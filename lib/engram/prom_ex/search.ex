@@ -69,7 +69,13 @@ defmodule Engram.PromEx.Search do
   use PromEx.Plugin
 
   alias Engram.PromEx.Buckets
-  alias Engram.PromEx.Search.{FilterResolveBuckets, GateWaitBuckets, PhaseBuckets}
+
+  alias Engram.PromEx.Search.{
+    FilterResolveBuckets,
+    GateWaitBuckets,
+    OverlapBuckets,
+    PhaseBuckets
+  }
 
   @stop_event [:engram, :search, :request, :stop]
   @degraded_event [:engram, :search, :degraded]
@@ -217,7 +223,7 @@ defmodule Engram.PromEx.Search do
           event_name: @keyword_shadow_event,
           measurement: :overlap_pct,
           description: "Share of the sparse top 10 kwsearch also returned, percent.",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.OverlapBuckets),
+          reporter_options: Buckets.opts(OverlapBuckets),
           keep: &(&1[:outcome] == :ok)
         ),
         distribution(
@@ -225,7 +231,7 @@ defmodule Engram.PromEx.Search do
           event_name: @keyword_shadow_event,
           measurement: :tantivy_ms,
           description: "kwsearch keyword leg latency in shadow compares.",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.FilterResolveBuckets),
+          reporter_options: Buckets.opts(FilterResolveBuckets),
           keep: &(&1[:outcome] == :ok)
         ),
         # keyword_feed trim (security F2): rows trimmed, those trimmed before
