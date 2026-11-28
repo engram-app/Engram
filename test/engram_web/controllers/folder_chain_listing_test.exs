@@ -106,14 +106,15 @@ defmodule EngramWeb.FolderChainListingTest do
       end
     end
 
-    test "no per-note name is read or decrypted", %{conn: conn} do
+    # Release M: each listing reads the vault's note names once (the
+    # derived path is the primary read) and decrypts no path it derived.
+    test "each listing reads the vault's note names once", %{conn: conn} do
       {_, queries} = QueryRecorder.record(fn -> {manifest(conn), tree(conn)} end)
       me = self()
       notes_reads = for %{sql: s, pid: ^me} <- queries, s =~ ~s(FROM "notes"), do: s
-      assert notes_reads != []
-      refute Enum.any?(notes_reads, &(&1 =~ ~s(n0."name_ciphertext")))
-      # One probe of the empty moved-folder index per listing, nothing else new.
-      assert [_, _] = for(%{sql: s, pid: ^me} <- queries, s =~ "notes_cascaded", do: s)
+      assert [_, _] = Enum.filter(notes_reads, &(&1 =~ ~s(n0."name_ciphertext")))
+      # One moved-folder probe per listing (the chain reads only select the column).
+      assert [_, _] = for(%{sql: s, pid: ^me} <- queries, s =~ "NOT m.notes_cascaded", do: s)
     end
 
     test "names on, folder_ops off: the manifest has no folder fields, the tree has them", %{

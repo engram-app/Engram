@@ -17,7 +17,9 @@ defmodule Engram.Folders.CheckpointAnnounceRaceTest do
   # the in-transaction shown path (before this re-read existed), plus 5 for
   # the post-commit re-read in its own tenant transaction (BEGIN, tenant
   # enter, chain read, tenant exit, COMMIT), none under the vault seq lock.
-  @moved_extra 6
+  # Release M: the unmoved checkpoint reads the note's chain too
+  # (`Location.shown_path/3` derives in every vault), so one less extra.
+  @moved_extra 5
 
   setup :authed_api_conn
 
