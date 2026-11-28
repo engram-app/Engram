@@ -60,6 +60,23 @@ defmodule Engram.Folders.WalkSql do
   @moved "EXISTS (SELECT 1 FROM folders m WHERE m.vault_id = ? AND NOT m.notes_cascaded " <>
            "AND m.deleted_at IS NULL)"
 
+  # Release M: a live note with no stored path key (release N's write
+  # shape; L's v5 CHECK lets a live note lack `path_hmac` when it has a name
+  # address). `path_id` is NULL exactly when `path_hmac` is (the
+  # `notes_split` trigger). Read as the vault's FIRST entry of
+  # `notes_path_live (vault_id, path_id)` in NULLS-first order, whose
+  # predicate this states verbatim: one index entry, whatever the plan. A
+  # plain `EXISTS ... path_id IS NULL` planned generic (a cached statement)
+  # as a filter over the vault's `notes_user_vault_live` entries
+  # (LocationRlsPlanTest). Param: vault id.
+  @keyless "EXISTS (SELECT 1 FROM (SELECT z.path_id FROM notes z WHERE z.vault_id = ? " <>
+             "AND z.deleted_at IS NULL AND NOT z.is_folder " <>
+             "ORDER BY z.path_id DESC NULLS FIRST LIMIT 1) zk WHERE zk.path_id IS NULL)"
+
+  # Whether a note lookup in the vault needs the name arms: a folder moved
+  # without a cascade, or a note found only by name. Params: vault id x2.
+  @named "(" <> @moved <> " OR " <> @keyless <> ")"
+
   # S5: whether a folder on the chain of `ref` (a folder id: a column or a
   # `?`) was renamed without a cascade, walking UP `parent_id` from it on the
   # primary key, O(depth), stopping at the first such folder. A note under
@@ -93,9 +110,13 @@ defmodule Engram.Folders.WalkSql do
   # name hash, the depth, the exact name hash, then the holder's.
   # `table` is `notes` or `attachments` (S6 step 6: the same name key,
   # `attachments_set_name_key`), `kind` the extra predicate on `m`.
-  name_match = fn table, kind, holder ->
+  #
+  # `gate` and `own`: notes send `@named` (one more vault id param) and also
+  # answer a note with no stored path key (release M, `@keyless`), whose
+  # name is its only address; attachments send `@moved` and the moved chain.
+  name_match = fn table, kind, holder, gate, own ->
     "(CASE WHEN " <>
-      @moved <>
+      gate <>
       " THEN (SELECT m.id FROM " <>
       table <>
       " m WHERE m.vault_id = ? AND m.name_key = (" <>
@@ -104,10 +125,12 @@ defmodule Engram.Folders.WalkSql do
       "AND m.deleted_at IS NULL " <>
       kind <>
       " AND " <>
-      moved_chain.("m.folder_ref_id") <>
+      own <>
       " AND NOT EXISTS (" <>
       holder <> ") ORDER BY m.id LIMIT 1) END)"
   end
+
+  note_own = "(m.path_hmac IS NULL OR " <> moved_chain.("m.folder_ref_id") <> ")"
 
   @moved_chain moved_chain.("?")
 
@@ -123,19 +146,34 @@ defmodule Engram.Folders.WalkSql do
   @here "AND (p.folder_ref_id IS NULL OR p.name_stamp IS DISTINCT FROM (p.path_nonce || " <>
           @stamp_version <> ") OR NOT " <> moved_chain.("p.folder_ref_id") <> ")"
 
-  @by_id name_match.(
-           "notes",
-           "AND m.kind = 'note'",
-           "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_id = ? " <>
-             "AND p.deleted_at IS NULL AND NOT p.is_folder " <> @here
-         )
+  @holder_by_id "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_id = ? " <>
+                  "AND p.deleted_at IS NULL AND NOT p.is_folder " <> @here
 
-  @by_hmac name_match.(
-             "notes",
-             "AND m.kind = 'note'",
-             "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_hmac = ? " <>
-               "AND p.deleted_at IS NULL AND p.kind = 'note' " <> @here
-           )
+  @holder_by_hmac "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_hmac = ? " <>
+                    "AND p.deleted_at IS NULL AND p.kind = 'note' " <> @here
+
+  @by_id name_match.("notes", "AND m.kind = 'note'", @holder_by_id, @named, note_own)
+
+  @by_hmac name_match.("notes", "AND m.kind = 'note'", @holder_by_hmac, @named, note_own)
+
+  # Release M: the note at a ROOT path found by name, a note with no stored
+  # path key on the vault's root row (`Engram.Folders.Rows.root_id/1`): no
+  # walk, one probe of `notes_name_key_live` by the bound key (the
+  # casefolded name hash plus the root row's id), the exact name, and no
+  # live note holding the path. NULL in a vault with no such note.
+  # Params: vault id (keyless), vault id, name key, exact name hash, then
+  # the holder's two.
+  root_match = fn holder ->
+    "(CASE WHEN " <>
+      @keyless <>
+      " THEN (SELECT m.id FROM notes m WHERE m.vault_id = ? AND m.name_key = ? " <>
+      "AND m.name_hmac = ? AND m.deleted_at IS NULL AND m.kind = 'note' " <>
+      "AND m.path_hmac IS NULL AND NOT EXISTS (" <>
+      holder <> ") ORDER BY m.id LIMIT 1) END)"
+  end
+
+  @root_by_id root_match.(@holder_by_id)
+  @root_by_hmac root_match.(@holder_by_hmac)
 
   # S6 step 6: an attachment is read at its stored path unless its name key
   # is current (`name_key`, kept by `attachments_set_name_key`: folder
@@ -147,7 +185,9 @@ defmodule Engram.Folders.WalkSql do
                  "attachments",
                  "",
                  "SELECT 1 FROM attachments p WHERE p.vault_id = ? AND p.path_hmac = ? " <>
-                   "AND p.deleted_at IS NULL " <> @att_here
+                   "AND p.deleted_at IS NULL " <> @att_here,
+                 @moved,
+                 moved_chain.("m.folder_ref_id")
                )
 
   # Many paths in one statement: their distinct prefixes as a trie, one row
@@ -199,13 +239,23 @@ defmodule Engram.Folders.WalkSql do
   @doc """
   The id of the note the path's folder row and name name, or NULL
   (the name match above): the holder keyed on `path_id` (`note_split` done).
-  Params: vault id x2, the walk's four, casefolded name hash, depth, exact
+  Params: vault id x3, the walk's four, casefolded name hash, depth, exact
   name hash, vault id, path id.
   """
   defmacro name_match_by_id, do: @by_id
 
   @doc "`name_match_by_id/0` with the holder keyed on `path_hmac` (before `note_split`)."
   defmacro name_match_by_hmac, do: @by_hmac
+
+  @doc """
+  The id of the note with no stored path key at a ROOT path, found by name
+  (release M), or NULL; the holder keyed on `path_id`. Params: vault id x2,
+  name key, exact name hash, vault id, path id.
+  """
+  defmacro root_match_by_id, do: @root_by_id
+
+  @doc "`root_match_by_id/0` with the holder keyed on `path_hmac` (before `note_split`)."
+  defmacro root_match_by_hmac, do: @root_by_hmac
 
   @doc """
   `name_match_by_hmac/0` for an attachment (S6 step 6), same params: the
@@ -215,6 +265,13 @@ defmodule Engram.Folders.WalkSql do
 
   @doc "`EXISTS` a live folder of the vault renamed without a cascade (param: vault id)."
   defmacro moved, do: @moved
+
+  @doc """
+  Whether a note lookup in the vault needs the name arms (release M): a
+  folder moved without a cascade, or a live note with no stored path key.
+  Params: vault id x2.
+  """
+  defmacro named, do: @named
 
   @doc """
   `EXISTS` a folder renamed without a cascade on the chain of the folder id

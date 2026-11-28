@@ -616,6 +616,7 @@ defmodule Engram.Links do
         basename_hmac: n.basename_hmac,
         path_ciphertext: n.path_ciphertext,
         path_nonce: n.path_nonce,
+        path_hmac: n.path_hmac,
         dek_version: n.dek_version,
         # Where the row is (S5, `shown_paths/2`).
         vault_id: n.vault_id,
@@ -654,10 +655,8 @@ defmodule Engram.Links do
   # candidate read (`moved__`), so a vault with no such folder reads nothing
   # more; a moved one reads its chains once.
   defp shown_paths(user, rows) do
-    with true <- Location.moved?(rows),
-         [_ | _] = chains <- Location.chains(rows) do
-      Location.listing_paths(user, {rows, chains})
-    else
+    case Location.chains(rows) do
+      [_ | _] = chains -> Location.listing_paths(user, {rows, chains})
       _ -> %{}
     end
   end
@@ -1382,6 +1381,7 @@ defmodule Engram.Links do
           basename_hmac: c.basename_hmac,
           path_ciphertext: c.path_ciphertext,
           path_nonce: c.path_nonce,
+          path_hmac: c.path_hmac,
           dek_version: c.dek_version,
           # Where the row is (S5, `shown_paths/2`).
           vault_id: c.vault_id,
@@ -1442,6 +1442,7 @@ defmodule Engram.Links do
           basename_hmac: c.basename_hmac,
           path_ciphertext: c.path_ciphertext,
           path_nonce: c.path_nonce,
+          path_hmac: c.path_hmac,
           dek_version: c.dek_version,
           # Where the row is (S5, `shown_paths/2`).
           vault_id: c.vault_id,

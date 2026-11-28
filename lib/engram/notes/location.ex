@@ -34,13 +34,18 @@ defmodule Engram.Notes.Location do
       an unmoved vault sends 0.83.0's statement as is: planning the arms
       cost 7 ms a call as `engram_app`. A moved vault adds depth + 2 index
       probes. Never a scan of a folder or a vault.
-    * **output paths** (`chains/1`, `put_paths/3`): a live note is shown where
-      its folder row puts it ONLY when a folder on its chain was renamed
-      without a cascade (`folders.notes_cascaded = false`, written from S5
-      on: S3 as S5's rollback target). Any other row shows its stored path,
-      drift included. One statement per batch, only in a vault holding such
-      a folder (`folders_moved_live`, one probe otherwise); the feed page
-      folds that probe into its own statement.
+    * **output paths** (`chains/1`, `put_paths/3`, `paths/3`, the
+      listings): release M reads every live note's path from its folder
+      row plus its name (`shown/4`, the one rule), in every vault: one chain
+      statement per batch. The derived path is used when the note's own
+      chain moved without a cascade (S5), when it has no stored path
+      (release N's write shape: M is N's rollback target), or, while
+      `on?/0`, when it equals the stored path (the decrypted path or
+      `path_hmac`). A row whose derived path disagrees (drift) is shown at
+      its stored path, as release L shows it, so L and M never disagree on
+      a row L can read; it and every other fallback (no name address, a
+      broken chain) is counted (`[:engram, :location, :read]` and a
+      `location fallback` log line).
 
   A name is trusted only while `name_stamp` is `stamp(path_nonce)` or
   `stamp(name_nonce)` (`NameKeys.current?/3`)
@@ -68,6 +73,13 @@ defmodule Engram.Notes.Location do
   stored paths. `on?/0` still gates the S3 wire extras and new uncascaded
   moves (`Engram.Folders.WriteStop.on?/0`).
 
+  Release M lookups: a note with no stored path key is found by name only
+  (`at/5`'s name arm, the root's included): `named?/2` and the in-statement
+  gate (`WalkSql.named/0`) also probe for such a note, so a vault without
+  one (every vault before release N) sends exactly L's lookup. Every other
+  row is found by its stored key, which for a row shown at its derived path
+  IS the derived path's key.
+
   Not read here: `notes.folder_hmac` (release E stops writing it).
   """
 
@@ -77,9 +89,11 @@ defmodule Engram.Notes.Location do
   alias Engram.Crypto.{Envelope, NameKeys, PathCrypto}
   alias Engram.DataMigrations.{Entry, NoteName}
   alias Engram.Folders.{Rows, WalkSql}
+  alias Engram.Logger.Metadata
   alias Engram.Notes.{Helpers, Keys, Name}
   alias Engram.Repo
 
+  require Logger
   require NameKeys
   require WalkSql
 
@@ -96,9 +110,22 @@ defmodule Engram.Notes.Location do
   @spec s5_reads() :: 2
   def s5_reads, do: 2
 
-  @doc "The columns `paths/2` reads from a row, beside `id`, `vault_id`, `deleted_at` and the path."
-  @spec fields() :: [:folder_ref_id | :name_ciphertext | :name_nonce | :name_stamp, ...]
-  def fields, do: [:folder_ref_id, :name_ciphertext, :name_nonce, :name_stamp]
+  @doc """
+  The columns `paths/2` reads from a row, beside `id`, `vault_id`,
+  `deleted_at` and the path ciphertext: the name address, and the stored
+  path key a derived path is checked against (release M, `shown/4`).
+  """
+  @spec fields() :: [
+          :folder_ref_id
+          | :name_ciphertext
+          | :name_nonce
+          | :name_stamp
+          | :path_hmac
+          | :path_nonce,
+          ...
+        ]
+  def fields,
+    do: [:folder_ref_id, :name_ciphertext, :name_nonce, :name_stamp, :path_hmac, :path_nonce]
 
   @doc "Whether readers use names (the `note_name` ledger is done, `name_reads` not off)."
   @spec on?() :: boolean()
@@ -156,13 +183,15 @@ defmodule Engram.Notes.Location do
   in-statement probe (`WalkSql.moved/0`) turns them off.
   """
   @spec named?(Ecto.UUID.t(), Ecto.UUID.t()) :: boolean()
-  def named?(user_id, vault_id), do: moved_vault?(user_id, vault_id)
-
-  defp moved_vault?(user_id, vault_id) do
+  def named?(user_id, vault_id) do
+    # Release M: also a vault holding a live note with no stored path key
+    # (release N's write shape), which only its name finds (`WalkSql.named/0`,
+    # one more index probe).
     Repo.with_tenant!(user_id, fn ->
       Repo.one(
         from(_ in fragment("(SELECT)"),
-          select: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+          select:
+            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         )
       )
     end)
@@ -210,12 +239,13 @@ defmodule Engram.Notes.Location do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          split when split != [] <- folder_split(paths) do
       Repo.with_tenant!(user.id, fn ->
-        ids = Rows.ids_by_path(user, vault_id, split |> Enum.map(&elem(&1, 1)) |> Enum.uniq())
+        folders = for {_, f, _} <- split, f != "", uniq: true, do: f
+        ids = if folders == [], do: %{}, else: Rows.ids_by_path(user, vault_id, folders)
 
         # One entry per PATH: case variants share a name key, not an entry.
         wanted =
           for {path, folder, name} <- split,
-              fid = ids[folder],
+              fid = if(folder == "", do: Rows.root_id(vault_id), else: ids[folder]),
               fid != nil,
               do: {path, Name.ci_hmac(fk, name) <> Ecto.UUID.dump!(fid), Name.hmac(fk, name)}
 
@@ -226,10 +256,12 @@ defmodule Engram.Notes.Location do
     end
   end
 
+  # A root path has the folder part "": its folder is the vault's root row
+  # (`Rows.root_id/1`), which only a note with no stored path key (release
+  # M) answers by name at, so no walk is sent for it.
   defp folder_split(paths) do
-    # A root path (no folder part) is never shown by name: skipped.
     for path <- Enum.uniq(paths),
-        {[_ | _] = folders, [name]} <- [path |> String.split("/") |> Enum.split(-1)],
+        {folders, [name]} <- [path |> String.split("/") |> Enum.split(-1)],
         do: {path, Enum.join(folders, "/"), name}
   end
 
@@ -268,7 +300,7 @@ defmodule Engram.Notes.Location do
         n.vault_id == type(^vault_id, Ecto.UUID) and n.name_key == parent_as(:k).key and
           not is_nil(n.name_key) and is_nil(n.deleted_at) and
           n.name_hmac == parent_as(:k).exact and
-          fragment(WalkSql.moved_chain(), n.folder_ref_id),
+          (is_nil(n.path_hmac) or fragment(WalkSql.moved_chain(), n.folder_ref_id)),
       order_by: n.id,
       limit: 1,
       select: %{id: n.id}
@@ -298,8 +330,14 @@ defmodule Engram.Notes.Location do
   # 0.83.0 did.
   defp named(filter_key, vault_id, path, path_key, ids?) do
     case path |> String.split("/") |> Enum.split(-1) do
-      {[], _root} ->
-        path_key
+      {[], [name]} ->
+        key = Name.ci_hmac(filter_key, name) <> Ecto.UUID.dump!(Rows.root_id(vault_id))
+        hmac = Crypto.hmac_field(filter_key, path)
+
+        dynamic(
+          [n],
+          ^path_key or n.id == ^root_match(vault_id, key, Name.hmac(filter_key, name), hmac, ids?)
+        )
 
       {folders, [name]} ->
         segs = Enum.map(folders, &Rows.name_hmac(filter_key, &1))
@@ -343,6 +381,7 @@ defmodule Engram.Notes.Location do
         type(^vault_id, Ecto.UUID),
         type(^vault_id, Ecto.UUID),
         type(^vault_id, Ecto.UUID),
+        type(^vault_id, Ecto.UUID),
         type(^segs, {:array, :binary}),
         type(^vault_id, Ecto.UUID),
         type(^segs, {:array, :binary}),
@@ -362,6 +401,7 @@ defmodule Engram.Notes.Location do
         type(^vault_id, Ecto.UUID),
         type(^vault_id, Ecto.UUID),
         type(^vault_id, Ecto.UUID),
+        type(^vault_id, Ecto.UUID),
         type(^segs, {:array, :binary}),
         type(^vault_id, Ecto.UUID),
         type(^segs, {:array, :binary}),
@@ -374,19 +414,44 @@ defmodule Engram.Notes.Location do
     )
   end
 
+  defp root_match(vault_id, key, exact, hmac, true) do
+    dynamic(
+      fragment(
+        WalkSql.root_match_by_id(),
+        type(^vault_id, Ecto.UUID),
+        type(^vault_id, Ecto.UUID),
+        type(^key, :binary),
+        type(^exact, :binary),
+        type(^vault_id, Ecto.UUID),
+        type(^Keys.id(hmac), Ecto.UUID)
+      )
+    )
+  end
+
+  defp root_match(vault_id, key, exact, hmac, false) do
+    dynamic(
+      fragment(
+        WalkSql.root_match_by_hmac(),
+        type(^vault_id, Ecto.UUID),
+        type(^vault_id, Ecto.UUID),
+        type(^key, :binary),
+        type(^exact, :binary),
+        type(^vault_id, Ecto.UUID),
+        type(^hmac, :binary)
+      )
+    )
+  end
+
   @doc """
   The folder rows `put_paths/3` needs to show `rows` where their folders
-  are: `Rows.chain_rows/3` (`moved_only`) for the folders of the rows
-  `derivable?/1` picks, one statement per vault among them, reading nothing
-  past one index probe unless the vault holds a folder moved without a
-  cascade. Call it inside the tenant transaction that read `rows`; nil while
-  names are off or no row has a folder.
+  are: `Rows.chain_rows/3` for the folders of the rows `derivable?/1`
+  picks, one statement per vault among them, O(distinct folders x depth)
+  primary-key probes. Release M reads them in every vault (the derived path
+  is the primary read, `shown/4`). Call it inside the tenant transaction
+  that read `rows`; nil when no row has a name address.
   """
   @spec chains([map()]) :: [map()] | nil
-  def chains(rows), do: read_chains(rows)
-
-  # `chains/1` past the names gate (a caller that already read it).
-  defp read_chains(rows) do
+  def chains(rows) do
     case Enum.filter(rows, &derivable?/1) do
       [] ->
         nil
@@ -394,34 +459,30 @@ defmodule Engram.Notes.Location do
       rows ->
         rows
         |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
-        |> Enum.flat_map(fn {vault_id, ids} ->
-          Rows.chain_rows(vault_id, Enum.uniq(ids), moved_only: true)
-        end)
+        |> Enum.flat_map(fn {vault_id, ids} -> Rows.chain_rows(vault_id, Enum.uniq(ids)) end)
     end
   end
 
   @doc """
-  The select extra a page query of `vault_id` carries so it needs no
-  `chains/1` read while nothing in the vault moved (`moved?/1`). Sent
-  whatever `on?/0` says: a moved vault always derives (the moduledoc's
-  latch).
+  The select extra a page query of `vault_id` carries: whether the vault
+  holds a folder moved without a cascade. Release M derives every page
+  whatever it says (`chains/1`); it still gates the attachment listing.
   """
   @spec moved_column(Ecto.UUID.t()) :: map()
   def moved_column(vault_id),
     do: %{moved__: dynamic(fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)))}
 
-  @doc "Whether a page read with `moved_column/1` must read `chains/1`."
+  @doc "Whether rows read with `moved_column/1` say the vault holds a folder moved without a cascade."
   @spec moved?([map()]) :: boolean()
   def moved?(rows), do: Enum.any?(rows, &(Map.get(&1, :moved__) == true))
 
   @doc """
-  `%{id => path}`: where each row IS for the lookup that found it. A row
-  `derivable?/1` in a vault with a folder moved without a cascade (the
-  same gate as `at/5`) gets its folder's path plus its name (one chain
-  read, in its own tenant block unless the caller is in one); any other
-  row, or one whose name or chain does not open, its stored path: the decrypted `:path`
-  it carries, else its `path_ciphertext` decrypted here. Rows are notes of
-  one user, from any of their vaults.
+  `%{id => path}`: where each row IS. A row gets its folder row's path plus
+  its name by `shown/4`'s rule (one chain read, in its own tenant block
+  unless the caller is in one); any other row, or one whose name or chain
+  does not open, its stored path: the decrypted `:path` it carries, else its
+  `path_ciphertext` decrypted here. Rows are notes of one user, from any of
+  their vaults. `derive?` false reads stored paths only.
   """
   @spec paths(map(), [map()], boolean()) :: %{Ecto.UUID.t() => String.t() | nil}
   def paths(user, rows, derive? \\ true)
@@ -434,24 +495,10 @@ defmodule Engram.Notes.Location do
         _ -> nil
       end
 
-    named = if derive?, do: Enum.filter(rows, &derivable?/1), else: []
-
     derived =
-      if dek && named != [] do
-        chains =
-          Repo.with_tenant!(user.id, fn ->
-            named
-            |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
-            |> Enum.flat_map(fn {vault_id, ids} ->
-              Rows.chain_rows(vault_id, Enum.uniq(ids), moved_only: true)
-            end)
-          end)
-
-        # The one rule (`put_paths/3`, the listings, the lookup's `here`):
-        # only a row whose OWN chain holds a folder moved without a cascade
-        # is shown at its chain plus name; any other row, drift included,
-        # at its stored path.
-        derive(dek, named, &Rows.moved_paths(dek, chains, &1))
+      if dek && derive? do
+        chains = Repo.with_tenant!(user.id, fn -> chains(rows) end)
+        shown(user, dek, rows, chains)
       else
         %{}
       end
@@ -462,23 +509,16 @@ defmodule Engram.Notes.Location do
   @doc """
   THE shown path of one note row: what every write decides old and new
   paths by (rename, relocate, re-create, the stale-key free). `paths/3`'s
-  rule; a row under no moved chain answers its stored path. `moved?` is the
-  vault's moved-folder bit when the caller read it with the row (the
-  `moved__` column), else `:probe` sends `named?/2`. nil when it does not
-  decrypt.
+  rule. nil when it does not decrypt. The third argument (the vault's
+  moved-folder bit) no longer gates anything: release M derives every row.
   """
   @spec shown_path(map(), map(), boolean() | :probe) :: String.t() | nil
-  def shown_path(user, row, moved? \\ :probe) do
-    moved? = if moved? == :probe, do: named?(user.id, row.vault_id), else: moved?
-    derive? = derivable?(row) and moved?
-    Map.get(paths(user, [row], derive?), row.id)
-  end
+  def shown_path(user, row, _moved? \\ :probe), do: Map.get(paths(user, [row]), row.id)
 
   @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
-  where their folder rows put them, for the notes under a folder moved
-  without a cascade (`chains/1`'s result, read with the notes; `:read`
-  reads it here). Every other note keeps its stored path.
+  where `shown/4` puts them (`chains/1`'s result, read with the notes;
+  `:read` reads it here). A note that falls back keeps its stored path.
   """
   @spec put_paths(map(), [struct()], [map()] | nil | :read) :: [struct()]
   def put_paths(user, notes, chains \\ :read)
@@ -490,44 +530,39 @@ defmodule Engram.Notes.Location do
         do: Repo.with_tenant!(user.id, fn -> chains(notes) end),
         else: chains
 
-    with [_ | _] <- chains,
-         {:ok, dek} <- Crypto.get_dek(user) do
-      moved = derive(dek, Enum.filter(notes, &derivable?/1), &Rows.moved_paths(dek, chains, &1))
+    case Crypto.get_dek(user) do
+      {:ok, dek} ->
+        shown = shown(user, dek, notes, chains)
 
-      Enum.map(notes, fn note ->
-        case Map.fetch(moved, note.id) do
-          {:ok, path} -> %{note | path: path, folder: Helpers.extract_folder(path)}
-          :error -> note
-        end
-      end)
-    else
-      _ -> notes
+        Enum.map(notes, fn note ->
+          case Map.fetch(shown, note.id) do
+            {:ok, path} when path != note.path ->
+              %{note | path: path, folder: Helpers.extract_folder(path)}
+
+            _ ->
+              note
+          end
+        end)
+
+      _ ->
+        notes
     end
   end
 
   @doc """
   What a whole-vault listing (`/sync/manifest`, `/vault/tree`) reads, in
-  its own tenant transaction, to serve its notes where their folder rows
-  put them, given rows it already read with `moved_column/1` (so they say
-  whether the vault holds a folder moved without a cascade, which no vault
-  does before S5; rows read without it, or none, say no): nil, reading
-  nothing, unless one does. Then the vault's live notes' location columns
-  (one O(notes) read of small columns, no content) and their moved chains.
+  its own tenant transaction, to serve its notes at their derived paths:
+  the vault's live notes' location columns (one O(notes) read of small
+  columns, no content; `notes_manifest_name` covers it) and their chains.
+  Release M reads it for every vault; `probed_rows` (rows read with
+  `moved_column/1`) no longer gates it.
   """
-  @spec listing_moves(map(), map(), [map()] | nil) :: {[map()], [map()]} | nil
-  def listing_moves(user, vault, probed_rows) do
-    if moved?(probed_rows || []), do: read_moves(user, vault)
-  end
+  @spec listing_moves(map(), map(), [map()] | nil) :: {[map()], [map()]}
+  def listing_moves(user, vault, _probed_rows), do: read_moves(user, vault)
 
-  @doc """
-  `listing_moves/3` for a listing that read no rows with `moved_column/1`:
-  one probe (`named?/2`) first, nil when the vault never moved a folder
-  without a cascade. Inside the caller's tenant transaction.
-  """
-  @spec vault_moves(map(), map()) :: {[map()], [map()]} | nil
-  def vault_moves(user, vault) do
-    if named?(user.id, vault.id), do: read_moves(user, vault)
-  end
+  @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
+  @spec vault_moves(map(), map()) :: {[map()], [map()]}
+  def vault_moves(user, vault), do: read_moves(user, vault)
 
   defp read_moves(user, vault) do
     rows =
@@ -536,30 +571,25 @@ defmodule Engram.Notes.Location do
           where:
             n.user_id == ^user.id and n.vault_id == ^vault.id and is_nil(n.deleted_at) and
               n.kind == "note",
-          select: map(n, ^[:id, :vault_id, :deleted_at, :path_nonce | fields()])
+          select: map(n, ^[:id, :vault_id, :deleted_at | fields()])
         )
       )
 
-    {rows, read_chains(rows)}
+    {rows, chains(rows) || []}
   end
 
   @doc """
-  `%{id => path}` for the notes of `listing_moves/3`'s answer that sit under
-  a folder moved without a cascade (`put_paths/3`'s rule): a listing serves
-  those at that path and every other note at its stored path. One name
-  decrypt per such note, none otherwise.
+  `%{id => path}` for the notes of `listing_moves/3`'s answer that `shown/4`
+  derives: a listing serves those at that path and every other note at its
+  stored path. One name decrypt and one HMAC per derivable note.
   """
   @spec listing_paths(map(), {[map()], [map()]} | nil) :: %{Ecto.UUID.t() => String.t()}
   def listing_paths(_user, nil), do: %{}
-  def listing_paths(_user, {_rows, []}), do: %{}
 
   def listing_paths(user, {rows, chains}) do
     case Crypto.get_dek(user) do
-      {:ok, dek} ->
-        derive(dek, Enum.filter(rows, &derivable?/1), &Rows.moved_paths(dek, chains, &1))
-
-      _ ->
-        %{}
+      {:ok, dek} -> shown(user, dek, rows, chains)
+      _ -> %{}
     end
   end
 
@@ -631,6 +661,100 @@ defmodule Engram.Notes.Location do
       NameKeys.current?(row.name_stamp, row.path_nonce, row.name_nonce)
   end
 
+  # Release M's one output rule: `%{id => derived path}` for the `rows` (of
+  # one user) shown at their folder row's path plus their name; every other
+  # row falls back to its stored path (the caller's `stored/2`). A
+  # `derivable?/1` row whose chain resolves (`chains`, `Rows.chain_info/3`)
+  # is shown at its derived path when its own chain moved without a cascade
+  # (S5), when it has no stored path (release N's write shape), or, while
+  # `on?/0`, when the derived path IS its stored path (the decrypted `:path`
+  # it carries, else its `path_hmac`). A row whose derived path disagrees
+  # (drift) keeps its stored path, as release L shows it, so M and L never
+  # disagree on a row L can read. Counted per call
+  # (`[:engram, :location, :read]`; a log line when anything fell back), so
+  # staging reads the fallback rate. CPU: one batch name decrypt, one HMAC
+  # per derived row that carries only a stored key.
+  defp shown(user, dek, rows, chains) do
+    {named, unnamed} = Enum.split_with(rows, &derivable?/1)
+
+    info =
+      Rows.chain_info(dek, chains || [], named |> Enum.map(& &1.folder_ref_id) |> Enum.uniq())
+
+    derived =
+      derive(dek, named, fn _ids -> Map.new(info, fn {id, {path, _}} -> {id, path} end) end)
+
+    on? = on?()
+
+    fk = fn ->
+      case Crypto.dek_filter_key(user) do
+        {:ok, fk} -> fk
+        _ -> nil
+      end
+    end
+
+    {kept, drift} =
+      Enum.reduce(named, {%{}, 0}, fn row, {kept, drift} = acc ->
+        case Map.fetch(derived, row.id) do
+          {:ok, path} ->
+            {_, moved?} = info[row.folder_ref_id]
+
+            if moved? or agrees?(row, path, dek, on?, fk),
+              do: {Map.put(kept, row.id, path), drift},
+              else: {kept, drift + 1}
+
+          :error ->
+            acc
+        end
+      end)
+
+    count(%{
+      derived: map_size(kept),
+      not_derivable: length(unnamed),
+      chain_broken: length(named) - map_size(derived),
+      drift: drift
+    })
+
+    kept
+  end
+
+  # The stored path a derived one is checked against: the decrypted `:path`
+  # the row carries, else its `path_hmac`, else its `path_ciphertext`
+  # decrypted (a narrow select). None of them: release N's row.
+  defp agrees?(row, path, dek, on?, fk) do
+    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext)} do
+      {nil, nil, nil} ->
+        true
+
+      _ when not on? ->
+        false
+
+      {stored, _, _} when is_binary(stored) ->
+        stored == path
+
+      {_, hmac, _} when is_binary(hmac) ->
+        with(key when is_binary(key) <- fk.(), do: Crypto.hmac_field(key, path) == hmac)
+
+      _ ->
+        stored(row, dek) == path
+    end
+  end
+
+  defp count(%{derived: d, not_derivable: n, chain_broken: c, drift: x} = counts) do
+    :telemetry.execute([:engram, :location, :read], counts, %{})
+
+    if n + c + x > 0,
+      do:
+        Logger.info(
+          "location fallback",
+          Metadata.with_category(:info, :sync,
+            derived: d,
+            not_derivable: n,
+            chain_broken: c,
+            drift: x
+          )
+        )
+  end
+
   # `rows`' folder paths (`folder_paths`, given their folder ids) joined
   # with their decrypted names; a row whose folder has no path there is left
   # out (it keeps its stored path), and its name is never decrypted: only
@@ -657,9 +781,13 @@ defmodule Engram.Notes.Location do
       rows ->
         for {row, {:ok, name}} <- Enum.zip(rows, decrypt_names(table, dek, rows)),
             into: %{},
-            do: {row.id, folders[row.folder_ref_id] <> "/" <> name}
+            do: {row.id, join(folders[row.folder_ref_id], name)}
     end
   end
+
+  # The root row's chain path is "" (`Rows.root_id/1`): a root note is its name.
+  defp join("", name), do: name
+  defp join(folder, name), do: folder <> "/" <> name
 
   # One native call for the batch (`Envelope.decrypt_many/3`); it is
   # all-or-nothing, so a row that will not open sends the batch through the

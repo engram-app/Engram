@@ -2299,7 +2299,7 @@ defmodule Engram.Notes do
     Note
     |> where([n], n.id == ^uuid)
     |> NoteBody.select_map(NoteBody.note_fields(), %{
-      moved__: dynamic([n], fragment(WalkSql.moved(), n.vault_id))
+      moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
     })
     |> Repo.one()
   end
@@ -4841,7 +4841,7 @@ defmodule Engram.Notes do
               where: n.kind == "note",
               select:
                 {struct(n, @note_meta_fields),
-                 fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
             )
             |> IdWindows.by_id(Map.keys(by_uuid))
 
@@ -5015,18 +5015,14 @@ defmodule Engram.Notes do
     query =
       from(n in scoped_live(user, vault),
         where: n.id == ^note_id,
-        select:
-          {struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields())),
-           fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+        select: struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields()))
       )
 
-    # Where the note is: its stored path, unless a folder on its chain moved
-    # without a cascade (S5). The moved-vault probe rides the read, so an
-    # unmoved vault reads no chain.
+    # Where the note is: its folder row's path plus its name (release M,
+    # `Location`), its stored path as the fallback. One chain read, O(depth).
     read = fn ->
       case Repo.one(query) do
-        {note, true} -> {note, Location.chains([note])}
-        {note, _} -> {note, nil}
+        %Note{} = note -> {note, Location.chains([note])}
         nil -> nil
       end
     end
@@ -5236,7 +5232,7 @@ defmodule Engram.Notes do
             select: {
               type(^nil, :binary),
               type(^nil, Ecto.UUID),
-              fragment(WalkSql.moved(), type(^vid, Ecto.UUID))
+              fragment(WalkSql.named(), type(^vid, Ecto.UUID), type(^vid, Ecto.UUID))
             }
           )
 
@@ -6030,7 +6026,7 @@ defmodule Engram.Notes do
               where: n.id in ^ids and n.kind == "note",
               select:
                 {struct(n, @note_meta_fields),
-                 fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
             )
             |> Repo.all()
             |> Enum.unzip()
@@ -7062,7 +7058,7 @@ defmodule Engram.Notes do
         user,
         max_bytes,
         moved,
-        &if(Location.moved?(&1), do: Location.chains(&1))
+        &Location.chains/1
       )
 
     notes = Enum.map(rows, &elem(&1, 0))
@@ -7965,19 +7961,25 @@ defmodule Engram.Notes do
     )
   end
 
-  @doc "Decrypts `raw_tree_note_rows/2`'s rows. Pure — no DB access."
-  @spec decrypt_tree_note_rows([tuple()], binary()) :: [map()]
-  def decrypt_tree_note_rows(rows, dek) do
+  @doc """
+  Decrypts `raw_tree_note_rows/2`'s rows. Pure — no DB access. A row in
+  `shown` (`Location.listing_paths/2`) is served at its derived path and not
+  decrypted (`PathCrypto.listing_paths!/5`); a row with no path at all is
+  left out.
+  """
+  @spec decrypt_tree_note_rows([tuple()], binary(), map()) :: [map()]
+  def decrypt_tree_note_rows(rows, dek, shown \\ %{}) do
     # One native call for the whole column (one key schedule, AAD built in
     # Rust). Parallel was measured SLOWER: copying results back to the
     # caller's heap rivals the AES-GCM work.
     Crypto.measure_decrypt_batch(:vault_tree_notes, length(rows), fn ->
       fields = Enum.map(rows, fn {_, raw_id, v, ct, nonce, _, _} -> {raw_id, v, ct, nonce} end)
 
-      Enum.zip_with(rows, PathCrypto.decrypt_many!(:notes, fields, dek), fn
-        {id, _, _, _, _, created, updated}, path ->
-          %{id: id, path: path, created_at: created, updated_at: updated}
-      end)
+      paths = PathCrypto.listing_paths!(:notes, Enum.map(rows, &elem(&1, 0)), fields, shown, dek)
+
+      for {{id, _, _, _, _, created, updated}, path} <- Enum.zip(rows, paths),
+          is_binary(path),
+          do: %{id: id, path: path, created_at: created, updated_at: updated}
     end)
   end
 
@@ -8442,7 +8444,7 @@ defmodule Engram.Notes do
       Repo.with_tenant(user.id, fn ->
         rows = Repo.all(query)
         notes = Enum.map(rows, &elem(NoteBody.to_note(&1, [:moved__]), 0))
-        {notes, if(Location.moved?(rows), do: Location.chains(notes))}
+        {notes, Location.chains(notes)}
       end)
 
     {:ok, Location.put_paths(user, decrypt_or_raise!(notes, user), chains)}
@@ -10481,7 +10483,7 @@ defmodule Engram.Notes do
         # vault's moved-folder bit rides the read (`moved__`): a vault with
         # none frees no stale key, one statement per note less.
         |> NoteBody.select_map(NoteBody.note_fields(), %{
-          moved__: dynamic([n], fragment(WalkSql.moved(), n.vault_id))
+          moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
         })
         |> Repo.all()
         |> Enum.map(&NoteBody.to_note(&1, [:moved__]))

@@ -284,15 +284,18 @@ defmodule EngramWeb.SyncController do
       Crypto.measure_decrypt_batch(:manifest_notes, length(note_rows), fn ->
         fields = Enum.map(note_rows, &{&1.raw, &1.v, &1.ct, &1.nonce})
 
-        Enum.zip_with(note_rows, PathCrypto.decrypt_many!(:notes, fields, dek), fn row, path ->
+        paths =
+          PathCrypto.listing_paths!(:notes, Enum.map(note_rows, & &1.id), fields, moved, dek)
+
+        for {row, path} <- Enum.zip(note_rows, paths), is_binary(path) do
           %{
             id: row.id,
-            path: Map.get(moved, row.id, path),
+            path: path,
             content_hash: row.hash,
             seq: shown_seq(row.seq, moved_seqs[row.id]),
             crdt_head: row.crdt_head
           }
-        end)
+        end
       end)
       |> Enum.sort_by(& &1.path)
 
@@ -301,7 +304,7 @@ defmodule EngramWeb.SyncController do
     # note to say it).
     {att_paths, att_seqs} =
       cond do
-        moves != nil ->
+        Location.moved?(note_rows) ->
           AttachmentLocation.listing(
             conn.assigns.current_user,
             conn.assigns.current_vault.id,

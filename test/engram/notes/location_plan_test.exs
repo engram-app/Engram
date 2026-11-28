@@ -137,4 +137,29 @@ defmodule Engram.Notes.LocationPlanTest do
     mark_moved!(ctx.user, ctx.vault)
     refute walk_line(lookup_plan(ctx.user, ctx.vault, "A/B/new.md", false)) =~ "never executed"
   end
+
+  # Release M: the moved-folder probe also asks whether the vault holds a
+  # live note with no stored path key (release N's write shape), one probe
+  # of `notes_path_live` by `(vault_id, path_id IS NULL)`, never a scan of
+  # the vault's notes, custom plan or generic.
+  test "the lookup probe reads notes_path_live for a note with no stored path", ctx do
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        refute Engram.Notes.Location.named?(ctx.user.id, ctx.vault.id)
+      end)
+
+    me = self()
+
+    [%{sql: sql, params: params}] =
+      for %{sql: sql, pid: ^me} = q <- queries, sql =~ "NULLS FIRST", do: q
+
+    plans = QueryPlan.rls_plans(ctx.user.id, sql, params)
+
+    for {kind, plan} <- [custom: plans.custom, generic: plans.generic] do
+      assert plan =~ "notes_path_live", "#{kind}:\n#{plan}"
+      assert plan =~ "folders_moved_live", "#{kind}:\n#{plan}"
+      refute plan =~ "Seq Scan", "#{kind}:\n#{plan}"
+      refute plan =~ "notes_user_vault_live", "#{kind}:\n#{plan}"
+    end
+  end
 end
