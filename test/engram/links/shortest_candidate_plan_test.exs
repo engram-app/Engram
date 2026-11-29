@@ -15,11 +15,12 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
   #     always: the (basename_hmac, path_length) index). Before: a grouped
   #     read of all 733 same-name rows.
   #
-  # Custom plans only. Forced generic plans of this union still walk the
-  # vault on (user_id, vault_id): the mis-pick in
-  # docs/context/notes-generic-plan-mis-pick.md, unreachable while the union
-  # stays unnamed (`TargetCandidatesPlanTest` pins that). Not async: ALTER
-  # TABLE.
+  # Custom plans only. A generic plan of this union re-runs the per-key
+  # minimum once per vault row (measured here: HMAC form 7,466 re-runs at
+  # ~18.7k buffer hits each; ids form a hash join over all 3,734 live
+  # notes), the mis-pick in docs/context/notes-generic-plan-mis-pick.md.
+  # Only the `:unnamed` union, pinned by `TargetCandidatesPlanTest`, keeps
+  # it out of reach: never drop that guard. Not async: ALTER TABLE.
   use Engram.DataCase, async: false
 
   alias Engram.DataMigrations
@@ -71,7 +72,7 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
     assert Notes.Keys.ids?() == on?
   end
 
-  @scan ~r/Scan(?: using (\w+))? on (notes|attachments) (\w+) \(actual rows=([\d.]+) loops=(\d+)\)/
+  @scan ~r/Scan(?: Backward)?(?: using (\w+))? on (notes|attachments) (\w+) \(actual rows=([\d.]+) loops=(\d+)\)/
   @removed ~r/Rows Removed by (?:Filter|Index Recheck): ([\d.]+)/
 
   # A few rows per probe; 733 is the hub.
