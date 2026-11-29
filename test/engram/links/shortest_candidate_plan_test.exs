@@ -51,7 +51,8 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
         for(i <- 2..@hub, do: "F#{i}/index.md") ++
         for(i <- 1..@others, do: "N#{i}.md") ++ ["zz/Source.md"]
 
-    src = user |> Fixtures.insert_notes!(vault, Enum.map(paths, &%{path: &1})) |> List.last()
+    ids = Fixtures.insert_notes!(user, vault, Enum.map(paths, &%{path: &1}))
+    {root, src} = {hd(ids), List.last(ids)}
 
     # The same shape in attachments (always the HMAC form): `img.png` x 733.
     (["img.png"] ++
@@ -65,7 +66,7 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
 
     QueryPlan.fresh!("notes")
     QueryPlan.fresh!("attachments")
-    %{user: user, vault: vault, src: src}
+    %{user: user, vault: vault, src: src, root: root}
   end
 
   defp ids_mode(on?) do
@@ -190,12 +191,12 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
       _ = note!(user, vault, "Del/index.md")
       :ok = Notes.delete_note(user, vault, "Del/index.md")
 
-      # A folder-shaped row on the same basename (path_hmac NULL, as N
-      # leaves a note's): never a note candidate.
+      # A folder-shaped row on the same basename with N's NULL keys
+      # (`path_hmac`, `path_length`): only `kind = 'note'` keeps it out.
       folder = note!(user, vault, "Fold/index.md")
 
       Repo.query!(
-        "UPDATE notes SET kind = 'folder', is_folder = true, path_hmac = NULL, " <>
+        "UPDATE notes SET kind = 'folder', is_folder = true, path_hmac = NULL, path_length = NULL, " <>
           "title_ciphertext = NULL, tags_ciphertext = NULL WHERE id = $1",
         [Ecto.UUID.dump!(folder)]
       )
@@ -262,7 +263,7 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
 
       parts =
         Map.new(plans, fn {mode, plan} ->
-          part = plan |> scans() |> Enum.filter(&(&1.text =~ "path_hmac IS NULL"))
+          part = keyless_part(plan)
           assert part != [], "#{mode}: no keyless part:\n#{plan}"
           {mode, {part |> Enum.map(& &1.read) |> Enum.sum(), plan}}
         end)
@@ -277,17 +278,9 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
       add_keyless!(user, vault, 1_001, 2_000)
       {rows, large} = keyless_reads(user, src)
 
-      # The rows: the 10 keyless (keyless part) and the 3 keyed (shortest
-      # part, one length), each once; no deleted, folder, other-vault or
-      # other-tenant row. `moved__` (the vault's name-arms gate, a keyless
-      # vault) is true on every row.
-      ids = for row <- rows, id <- row, is_binary(id) and byte_size(id) == 16, do: id
-      wanted = MapSet.new(ctx.keyless ++ ctx.keyed, &Ecto.UUID.dump!/1)
-      got = Enum.filter(ids, &MapSet.member?(wanted, &1))
-      assert length(rows) == 13 and length(got) == 13 and MapSet.new(got) == wanted
-
-      assert Enum.all?(rows, fn row -> Enum.filter(row, &is_boolean/1) == [true] end),
-             inspect(rows)
+      # The 10 keyless (keyless part) and the 3 keyed (shortest part, one
+      # length); no deleted, folder, other-vault or other-tenant row.
+      assert_union_rows!(rows, ctx.keyless ++ ctx.keyed)
 
       # Custom: the 10 `index` keyless rows plus a probe's slack, the same
       # at 1,000 and 3,000.
@@ -306,9 +299,33 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
   # union stays unnamed (`TargetCandidatesPlanTest`). Pinned so a fix that
   # bounds it shows up here.
   defp assert_generic_mis_pick!({read, plan}) do
-    [node] = plan |> scans() |> Enum.filter(&(&1.text =~ "path_hmac IS NULL"))
+    assert [node] = keyless_part(plan), "generic: not one keyless part node:\n#{plan}"
     refute node.cond =~ "basename_hmac", "generic keyless part now probes the basename:\n#{plan}"
     assert read > 10 + @probe, "generic keyless part read #{read}:\n#{plan}"
+  end
+
+  # The keyless part's scan: the only notes read naming `path_length IS
+  # NULL` (Index Cond or Filter). The `moved__` gate's subplan (`z_...`) and
+  # the minimum (`s...`) are not it; the gate also tests `path_hmac IS NULL`.
+  defp keyless_part(plan) do
+    plan
+    |> scans()
+    |> Enum.filter(
+      &(&1.table == "notes" and &1.alias =~ ~r/^n/ and &1.text =~ "path_length IS NULL")
+    )
+  end
+
+  # The union's rows are exactly `wanted` (note ids), each once, and
+  # `moved__` (the vault's name-arms gate: it holds keyless notes) is true
+  # on every row.
+  defp assert_union_rows!(rows, wanted) do
+    wanted = MapSet.new(wanted, &Ecto.UUID.dump!/1)
+    got = for row <- rows, id <- row, MapSet.member?(wanted, id), do: id
+    n = MapSet.size(wanted)
+    assert length(rows) == n and length(got) == n and MapSet.new(got) == wanted, inspect(rows)
+
+    assert Enum.all?(rows, fn row -> Enum.filter(row, &is_boolean/1) == [true] end),
+           inspect(rows)
   end
 
   # A keyed hub (`index` x 733, module setup) plus keyless notes elsewhere:
@@ -318,13 +335,17 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
     %{user: user, vault: vault, src: src} = ctx
     :ok = KeylessNotes.install_shape!()
     ids_mode(false)
-    for i <- 1..10, do: KeylessNotes.keyless!(note!(user, vault, "KI#{i}/index.md"))
+    keyless = for i <- 1..10, do: note!(user, vault, "KI#{i}/index.md")
+    Enum.each(keyless, &KeylessNotes.keyless!/1)
     :ok = Links.replace_links(user, vault, src, Parser.extract("[[index]]"))
 
     add_keyless!(user, vault, 1, 1_000)
     {_, small} = keyless_reads(user, src)
     add_keyless!(user, vault, 1_001, 2_000)
-    {_, large} = keyless_reads(user, src)
+    {rows, large} = keyless_reads(user, src)
+
+    # The 10 keyless rows and the hub's shortest (root `index.md`), each once.
+    assert_union_rows!(rows, keyless ++ [ctx.root])
 
     {read, plan} = large.custom
     assert read <= 10 + @probe, "custom keyless part read #{read}:\n#{plan}"
