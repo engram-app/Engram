@@ -211,11 +211,12 @@ defmodule EngramWeb.SyncController do
     # (`with_stored_paths/3`). Off (the kill switch, or names not filled
     # yet): release M's read of the stored paths, plus the locations
     # (`Location.listing_moves/3`).
-    names? = Location.on?()
+    named = if Location.on?(), do: complete_named(user, vault, moved)
+    names? = is_list(named)
 
     notes =
       if names?,
-        do: Repo.all(manifest_named_notes(user, vault, moved)),
+        do: named,
         else:
           Repo.all(
             union_all(
@@ -246,6 +247,47 @@ defmodule EngramWeb.SyncController do
     {notes, attachments, Engram.Folders.Wire.manifest_rows(vault), moves}
   end
 
+  # The named read, or nil when it does not hold every live note of the
+  # vault: a note missing from the manifest reads to the plugin as a remote
+  # delete, and it trashes the file. The vault's live-note count rides the
+  # same statement (`live__`, an index-only count, `notes_user_vault_path_v2`);
+  # an empty read counts in a statement of its own. A gap is a live note
+  # with no name stamp (which no writer leaves since the `note_name`
+  # ledger): logged at error, counted as `keyless_unanchored`, and this
+  # request falls back to release M's full read.
+  defp complete_named(user, vault, moved) do
+    rows = Repo.all(manifest_named_notes(user, vault, moved))
+
+    live =
+      case rows do
+        [%{live__: live} | _] ->
+          live
+
+        [] ->
+          Repo.one(
+            from(n in Engram.Notes.scoped_live(user, vault),
+              where: n.kind == "note",
+              select: count()
+            )
+          )
+      end
+
+    case live - length(rows) do
+      0 ->
+        rows
+
+      gap ->
+        :telemetry.execute([:engram, :location, :keyless_unanchored], %{count: gap}, %{})
+
+        Logger.error(
+          "sync manifest: live notes without a name stamp, full read",
+          Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+        )
+
+        nil
+    end
+  end
+
   # Every live note with a name stamp (prod: every live note), read
   # index-only from `notes_manifest_name`, whose predicate this states
   # verbatim (`Engram.Release.NotesPathExpand`): its key and INCLUDE columns
@@ -267,7 +309,13 @@ defmodule EngramWeb.SyncController do
         folder_ref_id: n.folder_ref_id,
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
-        name_stamp: n.name_stamp
+        name_stamp: n.name_stamp,
+        live__:
+          fragment(
+            "(SELECT count(*) FROM notes c WHERE c.user_id = ? AND c.vault_id = ? AND c.deleted_at IS NULL AND c.kind = 'note')",
+            type(^user.id, Ecto.UUID),
+            type(^vault.id, Ecto.UUID)
+          )
       }
     )
     |> NoteBody.join()

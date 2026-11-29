@@ -77,7 +77,11 @@ defmodule EngramWeb.SyncManifestPlanTest do
   end
 
   defp manifest_notes_sql(conn) do
-    [sql] = for sql <- statements(manifest(conn), "notes"), sql =~ ~s|uuid_send(n0."id")|, do: sql
+    # The first such statement: the decoys carry no name stamp, so with
+    # names on the named read is followed by the full read it falls back to.
+    [sql | _] =
+      for sql <- statements(manifest(conn), "notes"), sql =~ ~s|uuid_send(n0."id")|, do: sql
+
     sql
   end
 
@@ -140,7 +144,8 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
     me = self()
 
-    [%{sql: sql, params: params}] =
+    # The named read (the decoys' missing stamps then send it to the full read).
+    [%{sql: sql, params: params} | _] =
       for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s|uuid_send(n0."id")|, do: q
 
     refute sql =~ "path_ciphertext", sql
@@ -152,12 +157,14 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
     QueryPlan.all_visible!(@tables)
 
+    # `notes c` is the completeness count (`live__`), index-only and bound
+    # on the vault (EngramWeb.ManifestLocationFoldTest).
     for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params) do
       assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
       refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
 
       refute plan =~
-               ~r/Scan(?: Backward)? using (?!notes_manifest_name\b|notes_pkey\b|notes_path_live\b)\S+ on notes\b/,
+               ~r/Scan(?: Backward)? using (?!notes_manifest_name\b|notes_pkey\b|notes_path_live\b)\S+ on notes (?!c\b)/,
              "#{kind}:\n#{plan}"
     end
   end

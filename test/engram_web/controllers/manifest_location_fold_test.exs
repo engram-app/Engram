@@ -43,9 +43,12 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     assert [_one] = chain_reads(queries)
   end
 
+  # An empty named read proves nothing about the vault: its live-note count
+  # is a statement of its own (the completeness check), and no chain is read.
   test "a manifest listing no derivable note reads no chain", ctx do
     {[], queries} = record_manifest(ctx.conn)
-    assert [_one] = QueryPlan.reading(queries, "notes")
+    assert [_named, count] = QueryPlan.reading(queries, "notes")
+    assert count =~ "count(*)"
     assert chain_reads(queries) == []
   end
 
@@ -73,7 +76,46 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     for {kind, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
       assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
       refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
+
+      # The completeness count (`live__`): index-only, bound on the vault.
+      assert [[index, cond]] =
+               Regex.scan(
+                 ~r/Index Only Scan using (\S+) on notes c\b[^\n]*\n\s*Index Cond: ([^\n]*)/,
+                 plan,
+                 capture: :all_but_first
+               ),
+             "#{kind}:\n#{plan}"
+
+      assert cond =~ "vault_id =", "#{kind} #{index}:\n#{plan}"
+      refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes c\b/, "#{kind}:\n#{plan}"
     end
+  end
+
+  # A live note with no name stamp is not in `notes_manifest_name`; served
+  # from it alone, the manifest would drop it and the plugin would trash the
+  # file. The count gap sends the request to the full read, logged at error
+  # and counted.
+  test "a live note with no name stamp is still in the manifest", ctx do
+    %{conn: conn, user: u, vault: v} = ctx
+    for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
+
+    Engram.Repo.query!(
+      "UPDATE notes SET name_stamp = NULL WHERE id = (SELECT id FROM notes " <>
+        "WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1)",
+      [Ecto.UUID.dump!(v.id)]
+    )
+
+    ref =
+      :telemetry_test.attach_event_handlers(self(), [[:engram, :location, :keyless_unanchored]])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {notes, _} = record_manifest(conn)
+        assert Enum.sort(Enum.map(notes, & &1["path"])) == Enum.map(1..3, &"F#{&1}/n#{&1}.md")
+      end)
+
+    assert log =~ "live notes without a name stamp, full read"
+    assert_received {[:engram, :location, :keyless_unanchored], ^ref, %{count: 1}, _}
   end
 
   # A row the derived rule cannot serve (no folder reference) gets its
