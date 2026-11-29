@@ -120,9 +120,14 @@ hook_after_new_boot() {
   if [ "$FAULT" = m-keyless-row ]; then
     # N's shape on one live note M wrote: no stored path at all, only its
     # name and folder row. M must serve it from those (its derived read);
-    # L cannot, so L's view must differ from M's recorded one.
+    # L cannot, so L's view must differ from M's recorded one. One UPDATE,
+    # the same as Engram.KeylessNotes.keyless!/1 (test/support): the six path
+    # columns NULL and name_stamp re-anchored on the name nonce
+    # (NameKeys.stamp/1, version byte 1), as N writes it. Nulling path_nonce
+    # alone leaves the stamp on the old path nonce: the row is then not
+    # derivable and M's whole listing raises (run 46247119683).
     local planted
-    planted=$(sql "WITH u AS (UPDATE notes SET path_hmac = NULL, path_ciphertext = NULL, path_nonce = NULL WHERE id = (SELECT id FROM notes WHERE kind = 'note' AND deleted_at IS NULL AND name_hmac IS NOT NULL AND folder_ref_id IS NOT NULL ORDER BY id DESC LIMIT 1) RETURNING id) SELECT id FROM u")
+    planted=$(sql "WITH u AS (UPDATE notes SET path_hmac = NULL, path_ciphertext = NULL, path_nonce = NULL, path_ci_hmac = NULL, path_length = NULL, link_keys_stamp = NULL, name_stamp = name_nonce || '\\x01'::bytea WHERE id = (SELECT id FROM notes WHERE kind = 'note' AND deleted_at IS NULL AND name_hmac IS NOT NULL AND name_nonce IS NOT NULL AND folder_ref_id IS NOT NULL ORDER BY id DESC LIMIT 1) RETURNING id) SELECT id FROM u")
     echo "fault m-keyless-row: path_* NULL on note ${planted:-none}"
     [ -n "$planted" ] || fail "fault m-keyless-row: no live note matched, nothing planted"
     echo "$planted" > "$RUNNER_TEMP/keyless-id.txt"
