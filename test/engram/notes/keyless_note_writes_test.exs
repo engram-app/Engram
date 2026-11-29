@@ -110,4 +110,34 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
     assert {:ok, %{id: id}} = Notes.get_note(u, v, "A/B/x.md")
     assert id == n.id
   end
+
+  test "a client ctime is set on it by its derived path", %{user: u, vault: v, note: n} do
+    assert {:ok, 1} = Notes.set_client_ctimes(u, v, [%{path: "A/B/x.md", ctime: 1_700_000_000}])
+
+    %{rows: [[at]]} =
+      Repo.query!("SELECT ctime_at FROM notes WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+
+    assert at
+  end
+
+  # Its search name terms come from its name: the self-heal (drain, backfill,
+  # DEK rotation's resync) reads a stale note's filename from the path it
+  # does not have.
+  test "the name-terms self-heal writes its terms from its name", %{user: u, note: n} do
+    id = Ecto.UUID.dump!(n.id)
+    Repo.query!("UPDATE notes SET name_terms_stamp = NULL WHERE id = $1", [id])
+    Repo.query!("DELETE FROM name_terms WHERE ref_id = $1", [id])
+
+    assert Engram.Search.NameTerms.heal_user(Engram.Notes.Note, u.id) == 1
+    {:ok, fk} = Crypto.dek_filter_key(u)
+
+    %{rows: dims} = Repo.query!("SELECT dim FROM name_terms WHERE ref_id = $1", [id])
+    expected = Engram.Search.NameTerms.dims(["X", "x"], fk)
+    assert dims |> List.flatten() |> Enum.sort() == Enum.sort(Enum.uniq(expected))
+
+    %{rows: [[stamp]]} =
+      Repo.query!("SELECT name_terms_stamp FROM notes WHERE id = $1", [id])
+
+    refute binary_part(stamp, 0, 1) == <<0>>
+  end
 end

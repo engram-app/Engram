@@ -1326,37 +1326,74 @@ defmodule Engram.Notes do
       # `COALESCE(eff_created, ctime)` is its new value. Rows with a
       # frontmatter date keep `eff_created`; the others change one indexed
       # value, once per note.
-      {hmacs, ats, effs} =
-        entries
-        |> Map.new(fn %{path: path, ctime: ctime} ->
-          {Crypto.hmac_field(filter_key, PathSanitizer.sanitize(path)), ctime * 1.0}
-        end)
-        |> Enum.reduce({[], [], []}, fn {h, c}, {hs, as, es} ->
-          {[h | hs], [FileTime.to_at!(c) | as], [EffectiveDates.stored(nil, c) | es]}
-        end)
+      times = Map.new(entries, &{PathSanitizer.sanitize(&1.path), &1.ctime * 1.0})
 
-      query =
-        from(n in scoped_live(user, vault),
-          join:
-            v in fragment(
-              "SELECT * FROM unnest(?::bytea[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
-              ^hmacs,
-              ^ats,
-              ^effs
-            ),
-          on: n.path_hmac == field(v, :h),
-          where: is_nil(n.ctime_at) and n.kind == "note",
-          update: [
-            set: [
-              ctime_at: field(v, :a),
-              eff_created: fragment("COALESCE(?, ?)", n.eff_created, field(v, :e))
-            ]
-          ]
-        )
+      Repo.with_tenant!(user.id, fn ->
+        by_key = Map.new(times, fn {path, c} -> {Crypto.hmac_field(filter_key, path), c} end)
+        {keyed, _} = Repo.update_all(ctimes_query(user, vault, by_key, :path_hmac), [])
 
-      {n, _} = Repo.with_tenant!(user.id, fn -> Repo.update_all(query, []) end)
-      {:ok, n}
+        # Release M: a note with no stored path key (release N's shape) is
+        # found by name (`keyless_ids_at/3`, one probe while none exists).
+        by_id =
+          for {path, id} <- keyless_ids_at(user, vault, Map.keys(times)),
+              into: %{},
+              do: {id, times[path]}
+
+        {named, _} =
+          if by_id == %{},
+            do: {0, nil},
+            else: Repo.update_all(ctimes_query(user, vault, by_id, :id), [])
+
+        {:ok, keyed + named}
+      end)
     end
+  end
+
+  # The ctime UPDATE over `keys => ctime`, joined on `column`: `path_hmac`
+  # (keys are HMACs) or `id` (keys are note ids). Only rows with no ctime
+  # yet. Each join compares the plain column, so it drives its index.
+  defp ctimes_query(user, vault, keys, column) do
+    {ks, ats, effs} =
+      Enum.reduce(keys, {[], [], []}, fn {k, c}, {ks, as, es} ->
+        {[k | ks], [FileTime.to_at!(c) | as], [EffectiveDates.stored(nil, c) | es]}
+      end)
+
+    query =
+      case column do
+        :path_hmac ->
+          from(n in scoped_live(user, vault),
+            join:
+              v in fragment(
+                "SELECT * FROM unnest(?::bytea[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
+                ^ks,
+                ^ats,
+                ^effs
+              ),
+            on: n.path_hmac == field(v, :h)
+          )
+
+        :id ->
+          from(n in scoped_live(user, vault),
+            join:
+              v in fragment(
+                "SELECT * FROM unnest(?::uuid[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
+                type(^ks, {:array, Ecto.UUID}),
+                ^ats,
+                ^effs
+              ),
+            on: n.id == field(v, :h)
+          )
+      end
+
+    from([n, v] in query,
+      where: is_nil(n.ctime_at) and n.kind == "note",
+      update: [
+        set: [
+          ctime_at: field(v, :a),
+          eff_created: fragment("COALESCE(?, ?)", n.eff_created, field(v, :e))
+        ]
+      ]
+    )
   end
 
   @doc """
