@@ -47,6 +47,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
+  alias Engram.Notes.Location
   alias Engram.Notes.Name
   alias Engram.Notes.NoteBody
   alias Engram.Repo
@@ -1378,7 +1379,7 @@ defmodule Engram.Crypto.UserDekRotation do
         )
         |> Repo.all()
 
-      derived = rows |> Enum.map(& &1.note_id) |> Enum.uniq() |> derived_display(new_dek)
+      derived = rows |> Enum.map(& &1.note_id) |> Enum.uniq() |> derived_display(user_id, new_dek)
 
       Enum.each(rows, fn row ->
         sum =
@@ -1399,22 +1400,39 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   # note_id => %{position => %{text, heading_path}}, for the notes that decrypt.
-  defp derived_display([], _dek), do: %{}
+  defp derived_display([], _user_id, _dek), do: %{}
 
-  defp derived_display(note_ids, dek) do
-    Engram.Notes.Note
-    |> where([n], n.id in ^note_ids)
-    |> NoteBody.select_map(
-      [:id, :content_ciphertext, :content_nonce, :path_ciphertext, :path_nonce],
-      %{
-        points__:
-          dynamic(
-            [n],
-            fragment("(SELECT count(*) FROM chunk_points p WHERE p.note_id = ?)", n.id)
-          )
-      }
-    )
-    |> Repo.all()
+  defp derived_display(note_ids, user_id, dek) do
+    rows =
+      Engram.Notes.Note
+      |> where([n], n.id in ^note_ids)
+      |> NoteBody.select_map(
+        [
+          :id,
+          :vault_id,
+          :deleted_at,
+          :dek_version,
+          :content_ciphertext,
+          :content_nonce,
+          :path_ciphertext
+        ] ++
+          Location.fields(),
+        %{
+          points__:
+            dynamic(
+              [n],
+              fragment("(SELECT count(*) FROM chunk_points p WHERE p.note_id = ?)", n.id)
+            )
+        }
+      )
+      |> Repo.all()
+
+    # Release M: a note with no stored path (release N's shape) is chunked at
+    # its derived path, under the new DEK (`Location.paths_with/4`).
+    keyless =
+      Location.paths_with(%{id: user_id}, dek, Enum.filter(rows, &is_nil(&1.path_ciphertext)))
+
+    rows
     |> Enum.flat_map(fn %{
                           id: id,
                           content_ciphertext: content_ct,
@@ -1423,7 +1441,7 @@ defmodule Engram.Crypto.UserDekRotation do
                           path_nonce: path_nonce,
                           points__: count
                         } ->
-      with true <- is_binary(content_ct) and is_binary(path_ct),
+      with true <- is_binary(content_ct),
            {:ok, content} <-
              Envelope.decrypt(
                content_ct,
@@ -1431,8 +1449,7 @@ defmodule Engram.Crypto.UserDekRotation do
                dek,
                Crypto.aad_for_row(:notes, :content, id)
              ),
-           {:ok, path} <-
-             Envelope.decrypt(path_ct, path_nonce, dek, Crypto.aad_for_row(:notes, :path, id)) do
+           {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
         [{id, Indexing.display_chunks(content, path, count)}]
       else
         _ -> []
@@ -1440,6 +1457,16 @@ defmodule Engram.Crypto.UserDekRotation do
     end)
     |> Map.new()
   end
+
+  defp display_path(id, nil, _nonce, _dek, keyless) do
+    case keyless[id] do
+      path when is_binary(path) -> {:ok, path}
+      _ -> :error
+    end
+  end
+
+  defp display_path(id, ct, nonce, dek, _keyless),
+    do: Envelope.decrypt(ct, nonce, dek, Crypto.aad_for_row(:notes, :path, id))
 
   defp write_chunk_text(_id, nil), do: :ok
 
@@ -1513,9 +1540,14 @@ defmodule Engram.Crypto.UserDekRotation do
     Enum.each(notes, fn note ->
       map =
         case Crypto.maybe_decrypt_note_fields_with_dek(note, new_dek) do
-          {:ok, plain} -> Indexing.rekey_fingerprints(plain, old_key, new_key)
+          {:ok, plain} ->
+            # Release M: a keyless note at its derived path, under the new DEK.
+            plain = Location.with_path(%{id: user_id}, plain, new_dek)
+            Indexing.rekey_fingerprints(plain, old_key, new_key)
+
           # `sweep_notes` already failed loudly on a row that does not decrypt.
-          _ -> %{}
+          _ ->
+            %{}
         end
 
       remap_note_chunks(user_id, note.id, map)
@@ -2315,7 +2347,9 @@ defmodule Engram.Crypto.UserDekRotation do
           name_nonce: new_nonce,
           name_hmac: Name.hmac(new_filter_key, name),
           name_ci_hmac: Name.ci_hmac(new_filter_key, name),
-          name_stamp: NameKeys.stamp(new_nonce)
+          name_stamp: NameKeys.stamp(new_nonce),
+          # The link-target key is the file's basename: its name.
+          basename_hmac: Crypto.hmac_field(new_filter_key, Engram.Links.basename_key(name))
         ]
 
       :already_rotated ->

@@ -31,6 +31,9 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       )
     end)
 
+    # The keyword refresh paces on the collection's health.
+    Engram.QdrantStub.stub_healthy(bypass)
+
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     # A real vault row (its name decrypts): the DEK rotation test rewraps it.
     {:ok, vault, _} = Engram.Vaults.register_vault(user, "Keyless", Ecto.UUID.generate())
@@ -109,6 +112,24 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
     assert stamp == Engram.Crypto.NameKeys.stamp(nonce)
     assert {:ok, %{id: id}} = Notes.get_note(u, v, "A/B/x.md")
     assert id == n.id
+
+    # Its link-target key follows the new filter key too.
+    %{rows: [[basename]]} =
+      Repo.query!("SELECT basename_hmac FROM notes WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+
+    assert basename == Crypto.hmac_field(fk, Engram.Links.basename_key("x.md"))
+  end
+
+  # The post-flip fingerprint remap reads the note's path to re-chunk it.
+  test "a DEK rotation remaps its chunk fingerprints without failing", %{user: u, note: n} do
+    stub(Engram.MockEmbedder, :embed_texts, fn texts ->
+      {:ok, Enum.map(texts, fn _ -> List.duplicate(0.1, 3) end)}
+    end)
+
+    assert :ok = perform_job(EmbedNote, %{note_id: n.id})
+
+    log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = UserDekRotation.rotate_user(u.id) end)
+    refute log =~ "post-flip fingerprint remap failed"
   end
 
   test "a client ctime is set on it by its derived path", %{user: u, vault: v, note: n} do
@@ -166,5 +187,53 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
     assert id == n.id
     assert {:ok, %{id: kept}} = Notes.get_note(u, v, "K/y.md")
     assert kept == other.id
+  end
+
+  test "a delete by id tombstones it at its derived path", %{user: u, vault: v, note: n} do
+    assert :ok = Notes.delete_note_by_id(u, v, n.id)
+    tombstoned_at!(u, n.id, "A/B/x.md")
+  end
+
+  test "a keyword refresh resparses it", %{user: u, note: n} do
+    assert :ok =
+             perform_job(Engram.Workers.RefreshKeywordVectors, %{note_id: n.id, user_id: u.id})
+  end
+
+  test "the vault name index lists it at its derived path", %{user: u, vault: v} do
+    Engram.Notes.NameIndex.clear()
+    assert {:ok, paths, _total} = Engram.Notes.NameIndex.search(u, v, "x", 10)
+    assert "A/B/x.md" in paths
+  end
+
+  describe "links" do
+    setup %{user: u, vault: v} do
+      {:ok, source} =
+        Notes.upsert_note(u, v, %{"path" => "S/s.md", "content" => "see [[x]]"}, actor: "api")
+
+      assert :ok =
+               perform_job(Engram.Workers.ExtractNoteLinks, %{note_id: source.id, user_id: u.id})
+
+      %{source: source}
+    end
+
+    test "a link resolves to it, with its derived path", %{user: u, vault: v, note: n, source: s} do
+      assert {:note, id} = Engram.Links.resolve_target(u, v, "x", "wikilink")
+      assert id == n.id
+      assert [%{target_path: "A/B/x.md"}] = Engram.Links.links_for_note(u, s.id)
+      assert [%{source_path: "S/s.md"}] = Engram.Links.backlinks_for_note(u, n.id)
+    end
+
+    test "a keyless source shows its derived path in backlinks", %{user: u, vault: v, source: s} do
+      {:ok, target} =
+        Notes.upsert_note(u, v, %{"path" => "x2.md", "content" => "t"}, actor: "api")
+
+      {:ok, s2} =
+        Notes.upsert_note(u, v, %{"path" => "S/s2.md", "content" => "see [[x2]]"}, actor: "api")
+
+      assert :ok = perform_job(Engram.Workers.ExtractNoteLinks, %{note_id: s2.id, user_id: u.id})
+      :ok = KeylessNotes.keyless!(s2.id)
+      _ = s
+      assert [%{source_path: "S/s2.md"}] = Engram.Links.backlinks_for_note(u, target.id)
+    end
   end
 end

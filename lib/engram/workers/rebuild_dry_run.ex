@@ -150,6 +150,7 @@ defmodule Engram.Workers.RebuildDryRun do
     :ok = Rebuild.put_pending(user.id, note)
 
     with {:ok, note} <- Crypto.maybe_decrypt_note_fields(note, user),
+         note = Engram.Notes.Location.with_path(user, note),
          {:ok, est} <- Indexing.rebuild_estimate(note, user) do
       Rebuild.put_manifest(user.id, [
         Map.merge(est, %{

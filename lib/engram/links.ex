@@ -56,6 +56,11 @@ defmodule Engram.Links do
 
   require WalkSql
 
+  # The columns `note_paths/3` reads: the path envelope and the location
+  # columns `Location.paths_with/4` derives a keyless note's path from.
+  @path_fields [:id, :vault_id, :deleted_at, :path_ciphertext, :dek_version] ++
+                 Location.fields()
+
   @typedoc "A candidate set indexed by `index_candidates/1`."
   @type candidate_index :: %{
           sorted: [{binary(), String.t()}],
@@ -678,15 +683,14 @@ defmodule Engram.Links do
   defp decrypt_and_group(rows, dek, table, shown) do
     paths = decrypt_column(rows, dek, table, :path, &{&1.path_ciphertext, &1.path_nonce})
 
+    # A row with no stored path (release N's shape) has only its shown one.
     rows
     |> Enum.zip(paths)
-    |> Enum.reduce(%{}, fn
-      {_row, nil}, acc ->
-        acc
-
-      {row, stored}, acc ->
-        path = Map.get(shown, row.id, stored)
-        Map.update(acc, row.basename_hmac, [{row.id, path}], &[{row.id, path} | &1])
+    |> Enum.reduce(%{}, fn {row, stored}, acc ->
+      case Map.get(shown, row.id, stored) do
+        nil -> acc
+        path -> Map.update(acc, row.basename_hmac, [{row.id, path}], &[{row.id, path} | &1])
+      end
     end)
   end
 
@@ -1506,12 +1510,12 @@ defmodule Engram.Links do
       Repo.all(
         from(n in Note,
           where: n.user_id == ^user.id and n.kind == "note" and n.id in ^ids,
-          select: map(n, [:id, :path_ciphertext, :path_nonce, :dek_version])
+          select: map(n, ^@path_fields)
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+    paths = note_paths(user, rows, dek)
     for {row, path} <- Enum.zip(rows, paths), is_binary(path), into: %{}, do: {row.id, path}
   end
 
@@ -1534,6 +1538,22 @@ defmodule Engram.Links do
   # row falls back to per-row decrypts, which log it and yield nil for it
   # alone. ponytail: one bad row costs that read the per-row path; split the
   # batch around it if it ever shows in the decrypt metrics.
+  # Each row's decrypted path; a note with no stored path (release N's
+  # shape, M is N's rollback target) gets its derived one
+  # (`Location.paths_with/4`, one chain read, only when such a row is here).
+  defp note_paths(user, rows, dek) do
+    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+
+    case for({row, nil} <- Enum.zip(rows, paths), is_nil(row.path_ciphertext), do: row) do
+      [] ->
+        paths
+
+      keyless ->
+        derived = Location.paths_with(user, dek, keyless)
+        Enum.zip_with(rows, paths, &(&2 || derived[&1.id]))
+    end
+  end
+
   defp decrypt_column([], _dek, _table, _column, _field), do: []
 
   defp decrypt_column(rows, dek, table, column, field) do
@@ -1713,13 +1733,12 @@ defmodule Engram.Links do
           where:
             n.user_id == ^user.id and n.id in ^note_ids and n.kind == "note" and
               is_nil(n.deleted_at) and not is_nil(n.basename_hmac),
-          select:
-            map(n, [:id, :vault_id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version])
+          select: map(n, ^[:basename_hmac | @path_fields])
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+    paths = note_paths(user, rows, dek)
 
     for {n, path} <- Enum.zip(rows, paths),
         is_binary(path),
@@ -1939,30 +1958,15 @@ defmodule Engram.Links do
         Repo.all(
           from(n in Note,
             where: n.user_id == ^user.id and n.kind == "note" and n.id in ^source_ids,
-            select: %{
-              id: n.id,
-              path_ciphertext: n.path_ciphertext,
-              path_nonce: n.path_nonce,
-              title_ciphertext: n.title_ciphertext,
-              title_nonce: n.title_nonce,
-              dek_version: n.dek_version
-            }
+            select: map(n, ^[:title_ciphertext, :title_nonce | @path_fields])
           ),
           skip_tenant_check: true
         )
-        |> Map.new(fn n ->
+        |> then(&Enum.zip(&1, note_paths(user, &1, dek)))
+        |> Map.new(fn {n, path} ->
           {n.id,
            %{
-             path:
-               decrypt_field(
-                 n.path_ciphertext,
-                 n.path_nonce,
-                 dek,
-                 n.dek_version,
-                 :notes,
-                 :path,
-                 n.id
-               ),
+             path: path,
              title:
                decrypt_field(
                  n.title_ciphertext,

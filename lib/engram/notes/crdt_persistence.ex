@@ -44,6 +44,7 @@ defmodule Engram.Notes.CrdtPersistence do
     CrdtTransport,
     CrdtUpdateLog,
     Enqueue,
+    Location,
     Note,
     NoteBody
   }
@@ -433,8 +434,10 @@ defmodule Engram.Notes.CrdtPersistence do
   # A `.canvas`/`.base` doc stays byte-exact. A path that cannot be read is
   # treated as markdown: the heal is what bind has always run.
   defp markdown_doc?(note, user) do
-    case Crypto.maybe_decrypt_note_fields(note, user) do
-      {:ok, %Note{path: path}} when is_binary(path) -> CrdtBridge.markdown_path?(path)
+    with {:ok, %Note{} = note} <- Crypto.maybe_decrypt_note_fields(note, user),
+         %Note{path: path} when is_binary(path) <- Location.with_path(user, note) do
+      CrdtBridge.markdown_path?(path)
+    else
       _ -> true
     end
   end

@@ -5112,12 +5112,13 @@ defmodule Engram.Notes do
       # `:current` is the user-facing read: the note is shown where its folder
       # row and name put it (`Location`, its folder chain read in this
       # transaction). The stored-row reads (`:all`, `:crdt`) keep the stored
-      # path their callers write back.
+      # path their callers write back; a note with none (release N's shape)
+      # gets its derived path (`Location.with_path/3`), its only one.
       {:ok, result} =
         Repo.with_tenant(user.id, fn ->
           case Repo.one(query) do
             %Note{} = note ->
-              {:ok, decrypt_or_raise!(note, user)}
+              {:ok, Location.with_path(user, decrypt_or_raise!(note, user))}
 
             %{tail_ids__: _} = row ->
               {note, tail} = tail_result(row)

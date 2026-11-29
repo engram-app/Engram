@@ -902,7 +902,7 @@ defmodule Engram.Workers.EmbedNote do
   defp run_embed(note, user, vault, old_path_hmac_b64, opts) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted_note} ->
-        decrypted_note = with_path(user, decrypted_note)
+        decrypted_note = Engram.Notes.Location.with_path(user, decrypted_note)
 
         # If renamed, clean up old path's Qdrant points before re-indexing
         _ =
@@ -1164,15 +1164,6 @@ defmodule Engram.Workers.EmbedNote do
 
   defp stamp_embed_hash(note, dense?, count, pass, park, model),
     do: stamp(note, note.content_hash, dense?, count, pass, park, model)
-
-  # Release M: a note with no stored path (release N's write shape, M is
-  # N's rollback target) is indexed at its derived path
-  # (`Engram.Notes.Location.put_paths/3`, one chain read). Every other note
-  # keeps the path its decrypt gave it, so the pass costs what it did.
-  defp with_path(user, %{path: nil} = note),
-    do: user |> Engram.Notes.Location.put_paths([note]) |> hd()
-
-  defp with_path(_user, note), do: note
 
   defp indexed_hash(note) do
     with %User{} = user <- Accounts.get_user(note.user_id),

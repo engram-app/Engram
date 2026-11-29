@@ -495,6 +495,19 @@ defmodule Engram.Notes.Location do
         _ -> nil
       end
 
+    paths_with(user, dek, rows, derive?)
+  end
+
+  @doc """
+  `paths/3` under an explicit `dek`: a DEK rotation reads rows under the
+  new key before its flip makes it the user's (`Engram.Crypto.UserDekRotation`).
+  """
+  @spec paths_with(map(), binary() | nil, [map()], boolean()) ::
+          %{Ecto.UUID.t() => String.t() | nil}
+  def paths_with(user, dek, rows, derive? \\ true)
+  def paths_with(_user, _dek, [], _derive?), do: %{}
+
+  def paths_with(user, dek, rows, derive?) do
     derived =
       if dek && derive? do
         chains = Repo.with_tenant!(user.id, fn -> chains(rows) end)
@@ -513,6 +526,34 @@ defmodule Engram.Notes.Location do
   """
   @spec shown_path(map(), map()) :: String.t() | nil
   def shown_path(user, row), do: Map.get(paths(user, [row]), row.id)
+
+  @doc """
+  A decrypted note that has no path (release N's write shape: no stored
+  path; M is N's rollback target) with its `path` and `folder` set to its
+  derived path (`paths_with/4`, one chain read). Any other note is returned
+  as is, so a caller pays nothing for a note with a stored path. `dek`: an
+  explicit key (a DEK rotation), else the user's. The one fallback every
+  reader of a single decrypted note goes through (the index workers, the
+  CRDT bind, delete by id, the rotation's fingerprint remap).
+  """
+  @spec with_path(map(), struct(), binary() | nil) :: struct()
+  def with_path(user, note, dek \\ nil)
+
+  def with_path(user, %{path: nil} = note, dek) do
+    dek =
+      dek ||
+        case Crypto.get_dek(user) do
+          {:ok, dek} -> dek
+          _ -> nil
+        end
+
+    case Map.get(paths_with(user, dek, [note]), note.id) do
+      path when is_binary(path) -> %{note | path: path, folder: Helpers.extract_folder(path)}
+      _ -> note
+    end
+  end
+
+  def with_path(_user, note, _dek), do: note
 
   @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
