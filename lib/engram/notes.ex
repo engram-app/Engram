@@ -6044,33 +6044,38 @@ defmodule Engram.Notes do
   @spec delete_note_by_id(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
           :ok | {:error, :not_found}
   def delete_note_by_id(user, vault, id, opts \\ []) when is_binary(id) do
-    with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      SeqGate.with_vault(
-        vault.id,
-        fn ->
-          Repo.with_tenant!(user.id, fn ->
-            query =
-              from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
-              |> select([n], struct(n, ^@note_core_fields))
-
-            with %Note{} = note <- Repo.one(query),
-                 :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
-              :ok
-            else
-              _ -> {:error, :not_found}
-            end
-          end)
-        end,
-        timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
-      )
+    # A user with no key has no note to delete (`delete_note_reporting/4`
+    # answers `:absent` the same way); no key is provisioned on a delete.
+    case Crypto.dek_filter_key(user) do
+      {:ok, _} -> delete_by_id(user, vault, id, opts)
+      {:error, _} -> {:error, :not_found}
     end
+  end
+
+  defp delete_by_id(user, vault, id, opts) do
+    SeqGate.with_vault(
+      vault.id,
+      fn ->
+        Repo.with_tenant!(user.id, fn ->
+          query =
+            from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+            |> select([n], struct(n, ^@note_core_fields))
+
+          with %Note{} = note <- Repo.one(query),
+               :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
+            :ok
+          else
+            _ -> {:error, :not_found}
+          end
+        end)
+      end,
+      timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
+    )
   end
 
   # Where a tombstone of `note` (an undecrypted row) records it: its shown
   # path; a note with no stored path whose chain does not resolve (no shown
-  # path) at its name under the root (`Location.tombstone_path/2`). A
-  # tombstone is outside the live unique index, so that key collides with
-  # nothing and shows nowhere.
+  # path) at its name with its id under the root (`Location.tombstone_path/2`).
   defp tombstone_path(user, note) do
     case {Location.shown_path(user, note), note.path_hmac} do
       {path, _} when is_binary(path) -> path

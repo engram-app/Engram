@@ -331,17 +331,31 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       :ok
     end
 
-    test "a delete by id tombstones it at its name, logged", %{user: u, vault: v, note: n} do
+    # The plugin applies a catch-up delete by PATH: a tombstone at the bare
+    # name would trash an unrelated root note of that name on every device
+    # catching up (review of dce319e34). The id makes the path unholdable.
+    test "a delete by id tombstones it at its name with its id; a root namesake lives",
+         %{user: u, vault: v, note: n} do
+      {:ok, root} = Notes.upsert_note(u, v, %{"path" => "x.md", "content" => "r"}, actor: "api")
+
       log =
         ExUnit.CaptureLog.capture_log(fn -> assert :ok = Notes.delete_note_by_id(u, v, n.id) end)
 
-      tombstoned_at!(u, n.id, "x.md")
+      tombstoned_at!(u, n.id, "x (#{n.id}).md")
       assert log =~ "location keyless chain broken"
+
+      assert {:ok, %{id: id}} = Notes.get_note(u, v, "x.md")
+      assert id == root.id
+
+      {:ok, %{changes: changes}} = Notes.list_changes_by_seq(u, v, root.seq)
+      assert %{path: path} = Enum.find(changes, &(&1.id == n.id))
+      assert path == "x (#{n.id}).md"
+      refute Enum.any?(changes, &(&1.path == "x.md" and &1.id != root.id))
     end
 
-    test "a batch delete tombstones it at its name", %{user: u, vault: v, note: n} do
+    test "a batch delete tombstones it at its name with its id", %{user: u, vault: v, note: n} do
       assert {:ok, %{deleted: 1}} = Notes.batch_delete_notes(u, v, [n.id])
-      tombstoned_at!(u, n.id, "x.md")
+      tombstoned_at!(u, n.id, "x (#{n.id}).md")
     end
   end
 

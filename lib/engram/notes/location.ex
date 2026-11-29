@@ -789,10 +789,13 @@ defmodule Engram.Notes.Location do
 
   @doc """
   Where a tombstone records a note with no stored path and no shown path
-  (its chain does not resolve): its name under the root. A tombstone is
-  outside the live unique index, so this collides with nothing and is
-  shown nowhere; it keeps the note removable (review of eeecf151e). Logged
-  at error. Raises when the name itself does not decrypt (a DEK rotation in
+  (its chain does not resolve): its name, with its id, under the root,
+  `<stem> (<id>)<ext>`. A tombstone is outside the live unique index, so
+  this collides with nothing; it keeps the note removable (review of
+  eeecf151e). The id makes it a path no device holds a file at: the
+  plugin applies a catch-up delete by PATH, so the bare name would trash
+  an unrelated root note of that name (review of dce319e34). Logged at
+  error. Raises when the name itself does not decrypt (a DEK rotation in
   flight): the delete is retried.
   """
   @spec tombstone_path(map(), map()) :: String.t()
@@ -800,7 +803,7 @@ defmodule Engram.Notes.Location do
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, name} <- Name.decrypt(:notes, dek, row.id, row.name_ciphertext, row.name_nonce) do
       log_keyless_broken([row.id])
-      name
+      "#{Path.rootname(name)} (#{row.id})#{Path.extname(name)}"
     else
       _ -> raise "note #{row.id} has no shown path and its name does not decrypt"
     end
