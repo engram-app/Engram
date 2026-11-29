@@ -60,9 +60,9 @@ on:
         description: Per-pair rpc snippets under ci/rollback-compat/
         default: explicit-folders
       fault:
-        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. Any pair: verdict-count"
+        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. notes-read-switch: m-path-mismatch, zero-notes. Any pair: verdict-count"
         type: choice
-        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, verdict-count]
+        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, m-path-mismatch, verdict-count]
         default: none
 
 permissions:
@@ -160,12 +160,14 @@ jobs:
           # the loop's input and cut the loop short (delta review 6).
           sql() { dc exec -T postgres psql -U engram -d engram -v ON_ERROR_STOP=1 -Atc "$1" </dev/null; }
           fail() { echo "::error::$1"; echo "$1" >> "$FAILURES"; }
-          # Run a checks snippet on the running node; `mode` and `fault` are bound for it.
+          # Run a checks snippet on the running node; `mode`, `fault` and `args`
+          # (RPC_ARGS, a pair's own input, empty by default) are bound for it.
           # Its Logger lines come back on the rpc's stdout, not the container
           # log, so every rpc output is kept for the phase's error scan.
           rpc() { dc exec -T engram /app/bin/engram rpc "mode = \"$SHAPE\"
           fault = \"$FAULT\"
-          _ = {mode, fault}
+          args = \"${RPC_ARGS:-}\"
+          _ = {mode, fault, args}
           $(cat "$CHECKS_DIR/$1")" </dev/null | tee -a "$LOGS/rpc-${RPC_LOG:-misc}.log"; }
           # Value of a KEY=value line in rpc output.
           val() { grep -oE "^$1=.*" <<<"$2" | tail -1 | cut -d= -f2-; }

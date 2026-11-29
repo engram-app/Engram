@@ -17,6 +17,11 @@ upgrade followed by a rollback). This script is the client side of each phase:
   verify-old  On OLD after the rollback: /folders/explicit and the vault
               tree list exactly the seeded set with NEW's ids and parents,
               then a rename and a delete through OLD and both again.
+  seed-read-switch, view-read-switch, verify-read-switch
+              The notes-read-switch pair: NEW's write paths (nested creates,
+              rename, move, folder rename, deletes by path, batch, id and
+              folder, refused writes onto a taken path), NEW's view of every
+              note per read surface, then OLD's view judged against it.
 
 State (API key, vault id, expected folders) lives in a 0600 JSON file the
 workflow keeps in $RUNNER_TEMP; nothing secret is printed.
@@ -29,6 +34,7 @@ import json
 import os
 import posixpath
 import sys
+import time
 import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -313,20 +319,223 @@ def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool 
     print("verify-old: listings match")
 
 
+# --- notes-read-switch pair: NEW (release M) writes, OLD (L) reads them back ---
+
+RS_CHECKS = (
+    "nested-creates", "rename-move", "folder-rename", "deletes-tombstones",
+    "conflict-refusals", "dek-rotation-decrypt", "view-tree", "view-listing",
+    "view-manifest", "view-get-by-path", "view-get-by-id", "view-catchup",
+    "read-every-note",
+)
+
+
+def _live(client: ApiClient) -> dict[str, str]:
+    """The vault tree's live notes, id -> path."""
+    return {str(n["id"]): n["path"] for n in client.get_vault_tree().get("notes") or []}
+
+
+def seed_read_switch(api_url: str, state: str) -> None:
+    """Every write path release M changed, through REST: nested creates, a
+    rename and a move, a folder rename, deletes (by path, batch, by id,
+    folder), a re-create at a just-deleted path, and refused writes onto a
+    taken path. Records what each should leave for the judge."""
+    data = _load(state)
+    c = _client(api_url, data)
+    created = (
+        "N1/shallow.md", "N1/N2/N3/deep.md", "A/one.md", "A/B/two.md", "A/B/C/three.md",
+        "A/B/C/four.md", "Del/x.md", "Del/y.md", "Bulk/p.md", "Bulk/q.md", "Gone/r.md",
+        "Gone/s.md", "Gone/deep/t.md", "ById/n.md", "Taken/t.md", "Taken/u.md",
+    )
+    for path in created:
+        c.create_note(path, f"written by NEW: {path}")  # raises on any non-2xx
+    start = _live(c)
+    idof = {p: i for i, p in start.items()}
+    missing = sorted(set(created) - set(idof))
+    if missing:
+        raise SystemExit(f"seed-read-switch: NEW does not list its own creates {missing}")
+    expect: dict[str, dict[str, str]] = {
+        # Nested creates left alone, and OLD's own deep note.
+        "nested-creates": {idof[p]: p for p in ("N1/shallow.md", "N1/N2/N3/deep.md", "Legacy/Child/deep/note.md")},
+    }
+    # (2) a rename in place, a move across folders, and a move of OLD's note.
+    moves = {"A/one.md": "A/one-renamed.md", "A/B/two.md": "Moved/two.md", "Legacy/note.md": "Moved/legacy.md"}
+    for old, new in moves.items():
+        _expect(f"rename {old} -> {new}", c.rename_note(old, new), (200,))
+    expect["rename-move"] = {idof[o]: n for o, n in moves.items()}
+    # (3) a folder rename through REST (folder_ops gates only the plugin wire echo).
+    _expect("rename folder A/B/C -> A/C2", c.rename_folder("A/B/C", "A/C2"), (200,))
+    expect["folder-rename"] = {idof["A/B/C/three.md"]: "A/C2/three.md", idof["A/B/C/four.md"]: "A/C2/four.md"}
+    # (4) deletes: by path (one of NEW's, one of OLD's), batch, by id, a folder.
+    deleted = {}
+    for path in ("Del/x.md", "root-note.md"):
+        _expect(f"delete {path}", c.delete_note(path), (200, 204))
+        deleted[idof[path]] = path
+    _expect("batch delete Bulk/p.md Bulk/q.md", c.batch_delete_notes([idof["Bulk/p.md"], idof["Bulk/q.md"]]), (200,))
+    deleted |= {idof[p]: p for p in ("Bulk/p.md", "Bulk/q.md")}
+    r = c.session.delete(f"{c.base_url}/notes/by-id/{idof['ById/n.md']}", timeout=10)
+    _expect("delete ById/n.md by id", r.status_code, (200,))
+    deleted[idof["ById/n.md"]] = "ById/n.md"
+    r = c.session.delete(f"{c.base_url}/folders/Gone", params={"recursive": "true"}, timeout=10)
+    _expect("delete folder Gone (recursive)", r.status_code, (200, 204))
+    deleted |= {idof[p]: p for p in ("Gone/r.md", "Gone/s.md", "Gone/deep/t.md")}
+    # A re-create at a just-deleted path (the resurrect fence decides revive or new row).
+    _expect("delete Del/y.md", c.delete_note("Del/y.md"), (200, 204))
+    r = c.session.post(
+        f"{c.base_url}/notes", json={"path": "Del/y.md", "content": "re-created by NEW", "mtime": time.time()}, timeout=10
+    )
+    _expect("re-create Del/y.md", r.status_code, (200, 201, 409, 422))
+    revived = {i: p for i, p in _live(c).items() if p == "Del/y.md"}
+    if idof["Del/y.md"] not in revived:
+        deleted[idof["Del/y.md"]] = "Del/y.md"
+    print(f"re-create Del/y.md: HTTP {r.status_code}, live ids there {sorted(revived)}, first id {idof['Del/y.md']}")
+    # (5) refused writes onto a taken path: no row may appear or move.
+    before = _live(c)
+    r = c.session.post(f"{c.base_url}/notes", json={"path": "Taken/t.md", "content": "rival", "mtime": time.time()}, timeout=10)
+    conflicts = {"create onto Taken/t.md": [r.status_code, r.text[:200]]}
+    status = c.rename_note("Taken/u.md", "Taken/t.md")
+    conflicts["rename Taken/u.md onto Taken/t.md"] = [status, ""]
+    after = _live(c)
+    print(f"conflict replies on NEW: {json.dumps(conflicts)}")
+    if any(s not in (409, 422) for s, _ in conflicts.values()) or after != before:
+        raise SystemExit(f"seed-read-switch: NEW did not refuse a write onto a taken path {conflicts}, or rows changed")
+    expect["conflict-refusals"] = {idof["Taken/t.md"]: "Taken/t.md", idof["Taken/u.md"]: "Taken/u.md"}
+    # Every live row the writes should leave, id -> path.
+    renamed = {**expect["rename-move"], **expect["folder-rename"]}
+    live = {i: renamed.get(i, p) for i, p in start.items() if i not in deleted} | revived
+    if after != live:
+        raise SystemExit(f"seed-read-switch: NEW's tree {after} is not the expected live set {live}")
+    data["rs"] = {"expect": expect, "deleted": deleted, "live": live, "conflicts": conflicts}
+    _save(state, data)
+    print(f"seed-read-switch: {len(live)} live notes, {len(deleted)} tombstones expected")
+
+
+def _catchup(path: str) -> dict[str, list]:
+    """The node's catch-up feed since 0 (view.exs CHANGE lines), id -> [path, deleted, hash]."""
+    with open(path) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    return {str(r["id"]): [r["path"], r["deleted"], r.get("content_hash")] for r in rows}
+
+
+def _view(client: ApiClient, catchup: str) -> dict:
+    """What a node serves for every note, per read surface, id-keyed."""
+    tree = client.get_vault_tree()
+    notes = {str(n["id"]): n["path"] for n in tree.get("notes") or []}
+    folders = {f["name"] for f in tree.get("folders") or [] if f["name"]}
+    for p in notes.values():
+        folders |= _ancestors(p)
+    listing = {}
+    for folder in sorted(folders | {""}):
+        listing |= {str(n["id"]): n["path"] for n in client.list_folder_notes(folder)}
+    manifest = {str(n["id"]): [n["path"], n.get("content_hash")] for n in client.get_manifest().get("notes") or []}
+    by_path, by_id = {}, {}
+    for ident, path in sorted(notes.items()):
+        got = client.get_note(path)
+        by_path[path] = got and [str(got.get("id")), got.get("content_hash")]
+        r = client.session.get(f"{client.base_url}/notes/by-id/{ident}", timeout=10)
+        by_id[ident] = [r.json().get("path"), r.json().get("content_hash")] if r.status_code == 200 else r.status_code
+    return {
+        "tree": notes, "folders": sorted(folders), "listing": listing, "manifest": manifest,
+        "by_path": by_path, "by_id": by_id, "catchup": _catchup(catchup),
+    }
+
+
+def view_read_switch(api_url: str, state: str, catchup: str, out: str) -> None:
+    v = _view(_client(api_url, _load(state)), catchup)
+    with open(out, "w") as f:
+        json.dump(v, f)
+    print(f"view: {len(v['tree'])} live notes, {len(v['catchup'])} catch-up rows")
+
+
+def _diff(new: dict, old: dict) -> list[str]:
+    return [
+        f"{k}: NEW {new.get(k)!r}, OLD {old.get(k)!r}"
+        for k in sorted(set(new) | set(old), key=str)
+        if new.get(k) != old.get(k)
+    ]
+
+
+def _expectations(side: str, v: dict, rs: dict) -> dict[str, list[str]]:
+    """The writes' own expectations, on one side's view."""
+    errs: dict[str, list[str]] = {c: [] for c in RS_CHECKS}
+    for check, want in rs["expect"].items():
+        errs[check] += [f"{side}: note {i} at {v['tree'].get(i)!r}, want {p!r}" for i, p in want.items() if v["tree"].get(i) != p]
+    taken = [i for i, p in v["tree"].items() if p == "Taken/t.md"]
+    if len(taken) != 1:
+        errs["conflict-refusals"].append(f"{side}: {len(taken)} live notes at Taken/t.md, want 1")
+    tomb = errs["deletes-tombstones"]
+    if not rs["deleted"]:
+        tomb.append(f"{side}: no delete recorded, so no tombstone is compared")
+    for i, p in rs["deleted"].items():
+        row = v["catchup"].get(i)
+        if not row or row[0] != p or row[1] is not True:
+            tomb.append(f"{side}: catch-up row of deleted note {i} is {row}, want a tombstone at {p!r}")
+    feed_live = {i: r[0] for i, r in v["catchup"].items() if r[1] is False}
+    for label, got in (("tree", v["tree"]), ("catch-up live rows", feed_live)):
+        if got != rs["live"]:
+            tomb.append(
+                f"{side}: {label} missing {sorted(set(rs['live']) - set(got))}, extra {sorted(set(got) - set(rs['live']))}, "
+                f"moved {sorted(i for i in set(got) & set(rs['live']) if got[i] != rs['live'][i])}"
+            )
+    rot = errs["dek-rotation-decrypt"]
+    rot += [f"{side}: GET by id {i} answered {r}" for i, r in v["by_id"].items() if not isinstance(r, list) or r[0] != v["tree"][i]]
+    rot += [f"{side}: catch-up row {i} has no path" for i, r in v["catchup"].items() if not r[0]]
+    if not v["folders"]:
+        rot.append(f"{side}: the tree lists no folder name")
+    return errs
+
+
+def verify_read_switch(api_url: str, state: str, catchup: str, new_view: str, out: str, fault: str = "none") -> None:
+    """OLD's view of NEW's writes, path by path, against NEW's own (recorded
+    before the rollback). One VERDICT line per check in RS_CHECKS."""
+    data = _load(state)
+    client = _client(api_url, data)
+    rs = data["rs"]
+    with open(new_view) as f:
+        new = json.load(f)
+    old = _view(client, catchup)
+    with open(out, "w") as f:
+        json.dump(old, f)
+    errs = _expectations("NEW", new, rs)
+    for check, e in _expectations("OLD", old, rs).items():
+        errs[check] += e
+    for src in ("tree", "listing", "manifest", "by_path", "by_id", "catchup"):
+        if not new[src]:
+            errs[f"view-{src.replace('by_', 'get-by-')}"].append(f"NEW served no {src} rows, so nothing is compared")
+        errs[f"view-{src.replace('by_', 'get-by-')}"] += _diff(new[src], old[src])
+    # The zero-notes guard: OLD reads every note NEW served back by path.
+    errs["read-every-note"] += _read_every_note(client, new["tree"], fault)
+    for check in RS_CHECKS:
+        for e in errs[check][:20]:
+            print(f"::error::{check}: {e}")
+        print(f"VERDICT {check} {'FAIL' if errs[check] else 'PASS'}")
+    if any(errs.values()):
+        raise SystemExit(1)
+    print(f"verify-read-switch: {len(RS_CHECKS)} checks pass")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("phase", choices=["seed-old", "seed-new", "verify-old"])
+    p.add_argument("phase", choices=["seed-old", "seed-new", "verify-old", "seed-read-switch", "view-read-switch", "verify-read-switch"])
     p.add_argument("--api-url", required=True, help="e.g. http://localhost:8110/api")
     p.add_argument("--state", required=True, help="0600 JSON state file")
-    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes"], default="none")
+    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes", "m-path-mismatch"], default="none")
     p.add_argument("--with-notes", action="store_true", help="seed-old: notes too, nested")
     p.add_argument("--writes", action="store_true", help="verify-old: also folder create, note write/read/rename, MCP list_folder and search")
     p.add_argument("--read-notes", action="store_true", help="verify-old: read every listed note back by path")
+    p.add_argument("--catchup", help="view/verify-read-switch: the node's catch-up rows (view.exs CHANGE lines)")
+    p.add_argument("--new-view", help="verify-read-switch: NEW's view, recorded before the rollback")
+    p.add_argument("--out", help="view/verify-read-switch: where this node's view is written")
     a = p.parse_args()
     if a.phase == "seed-old":
         seed_old(a.api_url, a.state, a.with_notes)
     elif a.phase == "seed-new":
         seed_new(a.api_url, a.state, a.fault)
+    elif a.phase == "seed-read-switch":
+        seed_read_switch(a.api_url, a.state)
+    elif a.phase == "view-read-switch":
+        view_read_switch(a.api_url, a.state, a.catchup, a.out)
+    elif a.phase == "verify-read-switch":
+        verify_read_switch(a.api_url, a.state, a.catchup, a.new_view, a.out, a.fault)
     else:
         verify_old(a.api_url, a.state, a.writes, a.read_notes, a.fault)
 
