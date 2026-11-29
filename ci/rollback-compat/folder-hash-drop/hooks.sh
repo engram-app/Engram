@@ -42,10 +42,8 @@ hook_after_new_boot() {
   ddl_log_read
   # The boot's own baseline counted too: prepare_database's 4 ALTER DEFAULT
   # PRIVILEGES and 5 GRANTs (an extra GRANT from K would show here).
-  { printf '%s\n' 'ALTER TABLE public.folders' 'DROP index public.folders_full_path' \
-      'DROP table column public.folders.full_path_hmac'
-    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
-    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | sort > "$RUNNER_TEMP/ddl-want.txt"
+  ddl_baseline_want 'ALTER TABLE public.folders' 'DROP index public.folders_full_path' \
+    'DROP table column public.folders.full_path_hmac' > "$RUNNER_TEMP/ddl-want.txt"
   diff "$RUNNER_TEMP/ddl-want.txt" "$RUNNER_TEMP/ddl.txt" \
     || fail "K's boot DDL is not exactly the folder hash drop (diff above: < want, > got)"
   [ "$(sql "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'folders' AND column_name = 'full_path_hmac'")" -eq 0 ] \

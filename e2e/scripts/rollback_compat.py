@@ -423,9 +423,13 @@ def _view(client: ApiClient, catchup: str) -> dict:
     folders = {f["name"] for f in tree.get("folders") or [] if f["name"]}
     for p in notes.values():
         folders |= _ancestors(p)
+    # Keyed by (folder, id): a note listed under the wrong folder, or twice,
+    # must show (_expectations checks each entry against its folder).
     listing = {}
     for folder in sorted(folders | {""}):
-        listing |= {str(n["id"]): n["path"] for n in client.list_folder_notes(folder)}
+        for n in client.list_folder_notes(folder):
+            key = f"{folder}\t{n['id']}"
+            listing[key] = f"DUPLICATE {n['path']}" if key in listing else n["path"]
     manifest = {str(n["id"]): [n["path"], n.get("content_hash")] for n in client.get_manifest().get("notes") or []}
     by_path, by_id = {}, {}
     for ident, path in sorted(notes.items()):
@@ -476,11 +480,17 @@ def _expectations(side: str, v: dict, rs: dict) -> dict[str, list[str]]:
                 f"{side}: {label} missing {sorted(set(rs['live']) - set(got))}, extra {sorted(set(got) - set(rs['live']))}, "
                 f"moved {sorted(i for i in set(got) & set(rs['live']) if got[i] != rs['live'][i])}"
             )
+    listed = errs["view-listing"]
+    for key, path in v["listing"].items():
+        folder, ident = key.split("\t")
+        if path.startswith("DUPLICATE ") or posixpath.dirname(path) != folder:
+            listed.append(f"{side}: note {ident} listed under {folder!r} as {path!r}")
+    unlisted = set(v["tree"]) - {k.split("\t")[1] for k in v["listing"]}
+    if unlisted:
+        listed.append(f"{side}: tree notes no folder listing shows: {sorted(unlisted)}")
     rot = errs["dek-rotation-decrypt"]
     rot += [f"{side}: GET by id {i} answered {r}" for i, r in v["by_id"].items() if not isinstance(r, list) or r[0] != v["tree"][i]]
     rot += [f"{side}: catch-up row {i} has no path" for i, r in v["catchup"].items() if not r[0]]
-    if not v["folders"]:
-        rot.append(f"{side}: the tree lists no folder name")
     return errs
 
 
@@ -502,6 +512,11 @@ def verify_read_switch(api_url: str, state: str, catchup: str, new_view: str, ou
         if not new[src]:
             errs[f"view-{src.replace('by_', 'get-by-')}"].append(f"NEW served no {src} rows, so nothing is compared")
         errs[f"view-{src.replace('by_', 'get-by-')}"] += _diff(new[src], old[src])
+    if new["folders"] != old["folders"]:
+        errs["view-tree"].append(
+            f"folders: NEW only {sorted(set(new['folders']) - set(old['folders']))}, "
+            f"OLD only {sorted(set(old['folders']) - set(new['folders']))}"
+        )
     # The zero-notes guard: OLD reads every note NEW served back by path.
     errs["read-every-note"] += _read_every_note(client, new["tree"], fault)
     for check in RS_CHECKS:

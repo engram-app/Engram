@@ -21,9 +21,16 @@
 # or tombstone, carries path_*; the rotation returns :ok and bumps
 # dek_version; every job worker in the queue is a module L has, and no job
 # failed as an unknown worker.
+# The re-create at a just-deleted path accepts whichever way M's resurrect
+# fence goes (revive or a new row); it checks only that L agrees with M.
+# Listings are keyed by (folder, id) and every entry must sit in the folder
+# it was listed under; the folder sets of M and L must match.
 # Faults: m-path-mismatch rewrites one live note's path_hmac after M halts,
 # so L no longer finds it at the path M served (view-get-by-path and
-# read-every-note go red); zero-notes empties L's read-back.
+# read-every-note go red); zero-notes empties L's read-back. Only the hmac
+# lookups have a red proof: the other views are plain equality, and a
+# corrupted path_ciphertext fails its AEAD check loudly (a 500) rather than
+# reading as a different path.
 #
 # Sourced after rbc-lib.sh, ddl-log.sh and folder-checks.sh.
 
@@ -63,10 +70,8 @@ hook_before_new() { ddl_log_arm; }
 hook_after_new_boot() {
   local uid v0 v1 out n
   ddl_log_read
-  # The boot's own baseline: prepare_database's 4 ALTER DEFAULT PRIVILEGES
-  # and 5 GRANTs. M adds no schema, so anything else is a finding.
-  { for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
-    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | sort > "$RUNNER_TEMP/ddl-want.txt"
+  # M adds no schema: the boot's own baseline and nothing else.
+  ddl_baseline_want > "$RUNNER_TEMP/ddl-want.txt"
   diff "$RUNNER_TEMP/ddl-want.txt" "$RUNNER_TEMP/ddl.txt" \
     || fail "M's boot ran DDL beyond the GRANT baseline (diff above: < want, > got)"
   rs_view new-before
@@ -85,7 +90,20 @@ hook_after_new_boot() {
   echo "DEK rotation on M: $(val ROTATE "$out"), dek_version $v0 -> $v1"
   [ "$(val ROTATE "$out")" = :ok ] || fail "M's DEK rotation returned $(val ROTATE "$out")"
   [ "$v1" -gt "$v0" ] || fail "M's DEK rotation left dek_version at $v1"
+  # This stack has no vector store, so the rotation's one post-flip step that
+  # needs it fails its 3 attempts and requeues every note for a rebuild
+  # (EmbedNote jobs, jobs-allow.txt) and returns :ok. That requeue's error
+  # line is the only error the rotation may log; its text guard job is
+  # cancelled before the rotation returns.
+  local pat='"severity":"(error|critical|alert|emergency)"|\[error\]' want='incomplete after the flip: notes requeued for a rebuild' errs guards
+  errs=$(grep -E "$pat" <<<"$out" | grep -vF "$want" || true)
+  echo "rotation error lines: $(grep -E "$pat" <<<"$out" | grep -cF "$want" || true) expected requeue, $(grep -c . <<<"$errs" || true) other"
+  [ -z "$errs" ] || fail "M's DEK rotation logged errors other than the expected requeue: $(head -3 <<<"$errs" | tr '\n' ' ')"
+  guards=$(sql "SELECT coalesce(string_agg(state::text, ','), '') FROM oban_jobs WHERE worker = 'Engram.Workers.RotationTextGuard'")
+  echo "rotation text guard jobs: ${guards:-none}"
+  [ -z "$(tr ',' '\n' <<<"$guards" | grep -vx cancelled || true)" ] || fail "a rotation text guard job is $guards, want cancelled (L would run it)"
   rs_view new
+  [ "$(val NAME_READS "$RS_OUT")" = true ] || fail "M stopped reading names after the DEK rotation, so its recorded view is a path read"
   python3 e2e/scripts/rollback_compat.py view-read-switch --api-url "$API" --state "$STATE" \
     --catchup "$RUNNER_TEMP/catchup-new.jsonl" --out "$RUNNER_TEMP/view-new.json"
 }

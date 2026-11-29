@@ -32,3 +32,12 @@ ddl_log_read() {
   sql "SELECT tag || ' ' || coalesce(obj, '-') FROM rbc_ddl_log" | sort > "$RUNNER_TEMP/ddl.txt"
   sql "DROP EVENT TRIGGER rbc_ddl; DROP EVENT TRIGGER rbc_drop; DROP FUNCTION rbc_ddl(); DROP FUNCTION rbc_drop(); DROP TABLE rbc_ddl_log" >/dev/null
 }
+
+# The DDL every boot runs (prepare_database's 4 ALTER DEFAULT PRIVILEGES and
+# 5 GRANTs), sorted as ddl_log_read writes it, plus any pair-specific lines
+# given as arguments. Verified on L and M (run 46238708473).
+ddl_baseline_want() {
+  { printf '%s\n' "$@"
+    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
+    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | grep -v '^$' | sort
+}
