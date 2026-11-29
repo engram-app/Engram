@@ -35,8 +35,7 @@ defmodule Engram.Notes.PathWrites do
   alias Engram.Repo
   alias Engram.ServiceConfig
 
-  # ponytail: placeholder for M's release tag; set it to M's real tag when N
-  # is rebased onto M's final head.
+  # Release M (Engram#2729), the first release that reads keyless notes.
   @reads_release "release-v0.99.0"
 
   @ready_sql "SELECT coalesce((SELECT i.indisvalid FROM pg_index i " <>

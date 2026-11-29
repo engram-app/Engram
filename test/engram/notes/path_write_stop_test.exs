@@ -181,6 +181,78 @@ defmodule Engram.Notes.PathWriteStopTest do
     assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
   end
 
+  # Contract 1: the link-bound fix assumes `path_hmac` NULL implies
+  # `path_length` NULL, and M's tests model N's rows with
+  # `KeylessNotes.keyless!/1`: N's writer must leave exactly that shape.
+  test "a keyless write is KeylessNotes.keyless!'s shape, column for column",
+       %{user: u, vault: v} do
+    written = put(u, v, "S/a.md")
+    ServiceConfig.put_override(:path_write_stop, false)
+    modelled = put(u, v, "S/b.md")
+    :ok = KeylessNotes.keyless!(modelled.id)
+    assert nulls(written.id) == nulls(modelled.id)
+  end
+
+  defp nulls(id) do
+    %{rows: [[row]]} =
+      Repo.query!("SELECT to_jsonb(n) FROM notes n WHERE id = $1", [Ecto.UUID.dump!(id)])
+
+    Map.new(row, fn {col, val} -> {col, is_nil(val)} end)
+  end
+
+  # Contract 2: the stamp is re-anchored in the statement that strips the
+  # path (a rename of a keyed row), and a keyless row whose stamp is not
+  # anchored is logged at error and counted.
+  test "stripping the path re-anchors the stamp in the same write", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "R/a.md")
+    ServiceConfig.put_override(:path_write_stop, true)
+    assert {:ok, _} = Notes.rename_note(u, v, "R/a.md", "R/b.md")
+    keyless!(note.id)
+  end
+
+  test "a keyless row with an unanchored stamp is logged at error and counted",
+       %{user: u, vault: v} do
+    note = put(u, v, "U/a.md")
+    Repo.query!("UPDATE notes SET name_stamp = '\\x00' WHERE id = $1", [Ecto.UUID.dump!(note.id)])
+
+    ref =
+      :telemetry_test.attach_event_handlers(self(), [[:engram, :location, :keyless_unanchored]])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        Engram.Notes.Location.paths(u, [Fixtures.raw_note!(note.id)])
+      end)
+
+    assert log =~ "location keyless stamp not anchored"
+    assert_received {[:engram, :location, :keyless_unanchored], ^ref, %{count: 1}, _}
+  end
+
+  # Contract 6: the fallback line names why each row is not derivable.
+  test "the location fallback line carries a reason", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "W/a.md")
+    Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(note.id)])
+
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: :warning) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info, metadata: [:reason]], fn ->
+        Engram.Notes.Location.paths(u, [Fixtures.raw_note!(note.id)])
+      end)
+
+    assert log =~ "reason=no_folder_ref:1"
+  end
+
+  # M's keyless tombstone writer (`keyless_cols/2`) must store the path.
+  test "deleting a note N wrote keyless tombstones it keyed", %{user: u, vault: v} do
+    note = put(u, v, "X/a.md")
+    assert :deleted = Notes.delete_note_reporting(u, v, "X/a.md")
+    tombstone_at!(u, v, "X/a.md")
+    assert Fixtures.raw_note!(note.id).deleted_at
+  end
+
   describe "the gate" do
     test "is off while the name guard or the relaxed shape is missing" do
       ServiceConfig.put_override(:path_write_gate, :read)

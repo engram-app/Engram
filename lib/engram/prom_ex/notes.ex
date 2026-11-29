@@ -49,6 +49,7 @@ defmodule Engram.PromEx.Notes do
   @utf8_scrub_event [:engram, :notes, :utf8_scrub]
   @read_rebuild_event [:engram, :notes, :read_rebuild]
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
+  @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
 
   @impl true
   def event_metrics(opts) do
@@ -76,6 +77,13 @@ defmodule Engram.PromEx.Notes do
           measurement: :count,
           description:
             "note_bodies rows NoteBody wrote (every body write since the trigger drop)."
+        ),
+        sum(
+          metric_prefix ++ [:keyless_unanchored, :rows, :total],
+          event_name: @keyless_unanchored_event,
+          measurement: :count,
+          description:
+            "Live notes with no stored path whose name stamp is not current (no path at all)."
         )
       ]
     )

@@ -9802,7 +9802,7 @@ defmodule Engram.Notes do
     path = path || Location.tombstone_path(user, row)
 
     Keyword.take(
-      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path)),
+      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path), :keyed),
       @repath_cols
     )
   end
