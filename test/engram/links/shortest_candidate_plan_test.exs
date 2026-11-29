@@ -10,10 +10,10 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
   #   * join back: a probe on (basename, length), a few rows. Before, the
   #     ids form hashed every live note of the vault (3,734 rows through
   #     `notes_folder_ref`).
-  #   * minimum, ids form: one `notes_basename` descent per key, a few rows
-  #     (before: a grouped read of all 733 same-name rows). HMAC form
-  #     (notes before `note_split`, attachments always): still the grouped
-  #     read, bounded by the same-name count.
+  #   * minimum: one index descent per key, a few rows, in both forms (ids:
+  #     `notes_basename`; HMAC, notes before `note_split` and attachments
+  #     always: the (basename_hmac, path_length) index). Before: a grouped
+  #     read of all 733 same-name rows.
   #
   # Custom plans only. Forced generic plans of this union still walk the
   # vault on (user_id, vault_id): the mis-pick in
@@ -144,7 +144,7 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
       refute plan =~ "Seq Scan", plan
       scans = scans(plan)
 
-      for {table, ids_form?} <- [{"notes", unquote(ids?)}, {"attachments", false}] do
+      for table <- ["notes", "attachments"] do
         # Ecto aliases a subquery's tables `s...`: the minimum's reads.
         {minimum, outer} =
           scans |> Enum.filter(&(&1.table == table)) |> Enum.split_with(&(&1.alias =~ ~r/^s/))
@@ -157,9 +157,9 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
         assert Enum.any?(outer, &(&1.cond =~ ~r/path_len(gth)? = /)),
                "#{table}: no join-back probe on the length:\n#{plan}"
 
-        bound = if ids_form?, do: 2 * @probe, else: @hub
+        # Two bare keys (`index`, `img.png`), a descent each.
         read = minimum |> Enum.map(& &1.read) |> Enum.sum()
-        assert minimum != [] and read <= bound, "#{table} minimum read #{read}:\n#{plan}"
+        assert minimum != [] and read <= 2 * @probe, "#{table} minimum read #{read}:\n#{plan}"
       end
     end
   end

@@ -1511,21 +1511,32 @@ defmodule Engram.Links do
     keyless =
       where(live, [c], c.basename_hmac in ^keys.hmacs and is_nil(c.path_hmac))
 
-    # Grouped, not LATERAL per basename: Postgres's generic plan for a
-    # cached statement re-ran a correlated minimum once per row (650 ms on
-    # the hub fixture against 10 ms custom).
-    shortest_len =
+    # One minimum per key, as in `note_candidate_queries/3`: a descent of
+    # (user_id, vault_id, basename_hmac, path_length) each, not a grouped
+    # read of every same-name row. The keys drive it (unnest), not the
+    # outer rows, and the union is unnamed, so the generic plan that once
+    # re-ran a correlated minimum per row (650 ms on the hub fixture) is
+    # not reached.
+    min_len =
       from(m in schema,
         where:
           m.user_id == ^user_id and m.vault_id == ^vault_id and
-            m.basename_hmac in ^keys.bare_hmacs and is_nil(m.deleted_at) and
+            m.basename_hmac == parent_as(:bare_key).basename_hmac and is_nil(m.deleted_at) and
             keys_current(m.link_keys_stamp, m.path_nonce),
-        group_by: m.basename_hmac,
-        select: %{basename_hmac: m.basename_hmac, len: min(m.path_length)}
+        select: %{len: min(m.path_length)}
       )
 
+    min_len = if table == :notes, do: where(min_len, [m], m.kind == "note"), else: min_len
+
     shortest_len =
-      if table == :notes, do: where(shortest_len, [m], m.kind == "note"), else: shortest_len
+      from(k in fragment("SELECT unnest(?::bytea[]) AS basename_hmac", ^keys.bare_hmacs),
+        as: :bare_key,
+        inner_lateral_join: m in subquery(min_len),
+        on: true,
+        # The same fence as `note_candidate_queries/3`.
+        offset: 0,
+        select: %{basename_hmac: k.basename_hmac, len: m.len}
+      )
 
     shortest =
       join(live, :inner, [c], s in subquery(shortest_len),
