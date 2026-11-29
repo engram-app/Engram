@@ -455,17 +455,21 @@ class ApiClient:
         self._raise_for_status(resp)
         return resp.json()
 
-    def list_folder_paths(self, folder: str = "") -> set[str]:
-        """Every note path directly in `folder`, all pages followed."""
-        paths: set[str] = set()
+    def list_folder_notes(self, folder: str = "") -> list[dict]:
+        """Every note summary directly in `folder`, all pages followed."""
+        notes: list[dict] = []
         cursor = None
         for _ in range(1000):  # a cursor that never ends is a server bug
             page = self.list_folder(folder, cursor)
-            paths |= {n["path"] for n in page.get("notes") or []}
+            notes += page.get("notes") or []
             cursor = page.get("next_cursor")
             if not cursor:
-                return paths
+                return notes
         raise AssertionError(f"GET /folders/list?folder={folder!r} never reached its last page")
+
+    def list_folder_paths(self, folder: str = "") -> set[str]:
+        """Every note path directly in `folder`, all pages followed."""
+        return {n["path"] for n in self.list_folder_notes(folder)}
 
     def get_vault_tree(self) -> dict:
         """GET /vault/tree: every folder, note and attachment the web tree shows."""
