@@ -1,14 +1,25 @@
 defmodule Engram.Links.ShortestCandidatePlanTest do
   # The `shortest` part of the link-target union (`Links.target_candidates/4`)
-  # as prod runs it: `engram_app`, FORCE RLS, the tenant set, custom and
-  # forced generic plans (`QueryPlan.rls_plans/3`).
+  # as prod runs it: `engram_app`, FORCE RLS, the tenant set, in a CUSTOM
+  # plan (`QueryPlan.rls_plans/3`), on a 733-row hub basename in a vault of
+  # 3,734 notes and 3,733 attachments.
   #
-  # Its join back to the grouped minimum must read only the bare basename's
-  # rows. Without a basename filter on the outer side, it read every live
-  # note of the vault (a Hash Join over `notes_folder_ref`, 3,734 rows for a
-  # one-row minimum), so a hub basename cost O(vault). Both forms: the ids
-  # form (`note_split` done) and the HMAC form (notes before `note_split`,
-  # attachments always). Not async: ALTER TABLE.
+  # Rows read count what a scan returned plus what its filter removed, each
+  # times loops: a 733-row read that filters down to one row is not a probe.
+  #
+  #   * join back: a probe on (basename, length), a few rows. Before, the
+  #     ids form hashed every live note of the vault (3,734 rows through
+  #     `notes_folder_ref`).
+  #   * minimum, ids form: one `notes_basename` descent per key, a few rows
+  #     (before: a grouped read of all 733 same-name rows). HMAC form
+  #     (notes before `note_split`, attachments always): still the grouped
+  #     read, bounded by the same-name count.
+  #
+  # Custom plans only. Forced generic plans of this union still walk the
+  # vault on (user_id, vault_id): the mis-pick in
+  # docs/context/notes-generic-plan-mis-pick.md, unreachable while the union
+  # stays unnamed (`TargetCandidatesPlanTest` pins that). Not async: ALTER
+  # TABLE.
   use Engram.DataCase, async: false
 
   alias Engram.DataMigrations
@@ -60,18 +71,57 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
     assert Notes.Keys.ids?() == on?
   end
 
-  # Rows every scan node on `notes` or `attachments` returned, over its loops.
-  defp scan_rows(plan) do
-    ~r/\bon (?:notes|attachments)\b(?!_)[^\n]*actual rows=([\d.]+) loops=(\d+)/
-    |> Regex.scan(plan)
-    |> Enum.map(fn [_, rows, loops] ->
-      round(String.to_float(rows <> if(rows =~ ".", do: "", else: ".0"))) *
-        String.to_integer(loops)
+  @scan ~r/Scan(?: using (\w+))? on (notes|attachments) (\w+) \(actual rows=([\d.]+) loops=(\d+)\)/
+  @removed ~r/Rows Removed by (?:Filter|Index Recheck): ([\d.]+)/
+
+  # A few rows per probe; 733 is the hub.
+  @probe 4
+
+  # Every scan node on `notes` or `attachments` in `plan`: its table, alias,
+  # rows read ((returned + removed by filter or recheck) x loops) and its own
+  # Index Cond (a bitmap heap scan has none: its condition is a recheck).
+  defp scans(plan) do
+    plan
+    |> String.split("\n")
+    |> Enum.reduce([], fn line, acc ->
+      case {Regex.run(@scan, line), acc} do
+        {[_, _index, table, alias, rows, loops], _} ->
+          [%{table: table, alias: alias, rows: num(rows), loops: num(loops), lines: []} | acc]
+
+        {nil, [node | rest]} ->
+          if line =~ ~r/->|^\s*(InitPlan|SubPlan)/,
+            do: [Map.put(node, :done, true) | rest],
+            else: [if(node[:done], do: node, else: %{node | lines: [line | node.lines]}) | rest]
+
+        {nil, []} ->
+          []
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.map(fn node ->
+      own = Enum.join(node.lines, "\n")
+      removed = Enum.sum(for [_, n] <- Regex.scan(@removed, own), do: num(n))
+
+      cond =
+        Enum.find_value(
+          node.lines,
+          "",
+          &(Regex.run(~r/Index Cond: (.*)/, &1) |> then(fn m -> m && List.last(m) end))
+        )
+
+      %{
+        table: node.table,
+        alias: node.alias,
+        read: round((node.rows + removed) * node.loops),
+        cond: cond
+      }
     end)
   end
 
+  defp num(s), do: elem(Float.parse(s), 0)
+
   for ids? <- [true, false] do
-    test "ids mode #{ids?}: a hub basename's shortest part reads its rows, not the vault's",
+    test "ids mode #{ids?}: the shortest part probes, it never reads the hub or the vault",
          %{user: user, vault: vault, src: src} do
       ids_mode(unquote(ids?))
       :ok = Links.replace_links(user, vault, src, Parser.extract("[[index]] [[img.png]]"))
@@ -90,15 +140,26 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
 
       assert union.sql =~ "min(", union.sql
 
-      %{custom: custom, generic: generic} =
-        QueryPlan.rls_plans(user.id, union.sql, union.params)
+      %{custom: plan} = QueryPlan.rls_plans(user.id, union.sql, union.params)
+      refute plan =~ "Seq Scan", plan
+      scans = scans(plan)
 
-      for {mode, plan} <- [custom: custom, generic: generic] do
-        refute plan =~ "Seq Scan", "#{mode} plan:\n#{plan}"
-        # The grouped minimum reads the hub's rows; every other read is a
-        # probe. A read of the whole vault (3,734 notes, 3,733 attachments)
-        # is the bug.
-        assert Enum.max(scan_rows(plan)) <= @hub, "#{mode} plan:\n#{plan}"
+      for {table, ids_form?} <- [{"notes", unquote(ids?)}, {"attachments", false}] do
+        # Ecto aliases a subquery's tables `s...`: the minimum's reads.
+        {minimum, outer} =
+          scans |> Enum.filter(&(&1.table == table)) |> Enum.split_with(&(&1.alias =~ ~r/^s/))
+
+        # The join back (and the stale part, empty here): probes only, and
+        # one of them on the length.
+        for s <- outer,
+            do: assert(s.read <= @probe, "#{table} #{s.alias} read #{s.read}:\n#{plan}")
+
+        assert Enum.any?(outer, &(&1.cond =~ ~r/path_len(gth)? = /)),
+               "#{table}: no join-back probe on the length:\n#{plan}"
+
+        bound = if ids_form?, do: 2 * @probe, else: @hub
+        read = minimum |> Enum.map(& &1.read) |> Enum.sum()
+        assert minimum != [] and read <= bound, "#{table} minimum read #{read}:\n#{plan}"
       end
     end
   end
