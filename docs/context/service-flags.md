@@ -173,19 +173,6 @@ expiry alone is noticed on the client's next request or join, and logs
 `service flag paused_accounts entry expired, ignored user=<hash>` once per
 node.
 
-## Runbook: folder marker delete (`folder_marker_delete`)
-
-Switched on only once release E is verified and the #2523 re-probe reads 0
-(`Engram.DataMigrations.FolderMarkerDelete`).
-
-1. PR setting `"folder_marker_delete": true` (and, to change the pace,
-   `"folder_marker_delete_max_fixed": <1..100000>`, default 2000 a pass).
-2. Verify the flag line above for each task, then the next hourly pass:
-   `{service_name="engram", env="prod"} |= "folder_marker_delete"` shows its
-   skip warnings, and the ledger closes when no markers are left.
-3. Stop: a PR setting it `false` (or removing it: default off). The next
-   pass returns before any work.
-
 ## Runbook: pause an account (`paused_accounts`)
 
 Replaces `ClientLocks.quarantine_user` rpc on prod and staging. Add
