@@ -6035,15 +6035,48 @@ defmodule Engram.Notes do
   to a live note owned by the caller (unlike `delete_note/4` which is
   idempotent — callers of URL-by-id endpoints want a hard 404 signal).
 
-  Delegates to `delete_note/4` once ownership is verified, so Qdrant cleanup +
-  usage-meter decrement + `note_changed` broadcast all run as a side-effect.
+  Tombstones THE row it read, by id, at its shown path (`tombstone_note/5`,
+  as `delete_note/4` does once it found the row), so the index cleanup,
+  usage-meter decrement and `note_changed` broadcast all run. Never by
+  re-resolving the path: another live row holding that path's key (a drift
+  row) would be the one deleted (review of eeecf151e).
   """
   @spec delete_note_by_id(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
           :ok | {:error, :not_found}
   def delete_note_by_id(user, vault, id, opts \\ []) when is_binary(id) do
-    case get_note_row_by_id(user, vault, id) do
-      {:ok, note} -> delete_note(user, vault, note.path, opts)
-      {:error, :not_found} -> {:error, :not_found}
+    with {:ok, user} <- Crypto.ensure_user_dek(user) do
+      SeqGate.with_vault(
+        vault.id,
+        fn ->
+          Repo.with_tenant!(user.id, fn ->
+            query =
+              from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+              |> select([n], struct(n, ^@note_core_fields))
+
+            with %Note{} = note <- Repo.one(query),
+                 :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
+              :ok
+            else
+              _ -> {:error, :not_found}
+            end
+          end)
+        end,
+        timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
+      )
+    end
+  end
+
+  # Where a tombstone of `note` (an undecrypted row) records it: its shown
+  # path; a note with no stored path whose chain does not resolve (no shown
+  # path) at its name under the root (`Location.tombstone_path/2`). A
+  # tombstone is outside the live unique index, so that key collides with
+  # nothing and shows nowhere.
+  defp tombstone_path(user, note) do
+    case {Location.shown_path(user, note), note.path_hmac} do
+      {path, _} when is_binary(path) -> path
+      {nil, nil} -> Location.tombstone_path(user, note)
+      # A keyed row whose path will not decrypt: as before, a loud failure.
+      {nil, _} -> raise "note #{note.id} path decrypt failed"
     end
   end
 
@@ -8080,7 +8113,6 @@ defmodule Engram.Notes do
       paths = PathCrypto.listing_paths!(:notes, Enum.map(rows, &elem(&1, 0)), fields, shown, dek)
 
       for {{id, _, _, _, _, created, updated}, path} <- Enum.zip(rows, paths),
-          is_binary(path),
           do: %{id: id, path: path, created_at: created, updated_at: updated}
     end)
   end
@@ -9708,16 +9740,16 @@ defmodule Engram.Notes do
   # lets only a LIVE note lack `path_hmac`, and a tombstone is outside the
   # unique `notes_path_live`, so the key can collide with no live holder (a
   # stale or drift key, review of 354f19978). `[]` for any other row. A
-  # keyless note with no shown path (its name or chain will not open)
-  # raises: the tombstone would break the CHECK.
+  # keyless note with no shown path (its chain will not resolve) is
+  # tombstoned at its name under the root (`Location.tombstone_path/2`), so
+  # it stays removable (review of eeecf151e).
   defp keyless_cols(user, %{kind: "note", path_hmac: nil, path: path} = row) do
-    if is_binary(path),
-      do:
-        Keyword.take(
-          phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path)),
-          @repath_cols
-        ),
-      else: raise("note #{row.id} has no stored path and no shown path to tombstone it at")
+    path = path || Location.tombstone_path(user, row)
+
+    Keyword.take(
+      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path)),
+      @repath_cols
+    )
   end
 
   defp keyless_cols(_user, _row), do: []
@@ -9732,8 +9764,7 @@ defmodule Engram.Notes do
       keyless ->
         keyless
         |> decrypt_or_raise!(user)
-        |> then(&Location.put_paths(user, &1))
-        |> Map.new(&{&1.id, &1.path})
+        |> Map.new(&{&1.id, &1.path || Location.tombstone_path(user, &1)})
     end
   end
 

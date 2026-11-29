@@ -1242,10 +1242,12 @@ defmodule Engram.Links do
   end
 
   # Each candidate part and the key list it filters on (`candidate_queries/4`).
-  # `keyless`: release M, a note with no stored path (release N's shape)
-  # carries no link keys (`path_ci_*`, `path_length`, `link_keys_stamp`), so
-  # no other part reads it; its basename key alone fetches it and its shown
-  # path decides, as a stale row's does.
+  # `keyless` (HMAC form only, before `note_split`): release M, a note with
+  # no stored path (release N's shape) carries no link keys (`path_ci_*`,
+  # `path_length`, `link_keys_stamp`), and `keys_stale(NULL, NULL)` is
+  # false, so no other part of that form reads it; its basename key fetches
+  # it and its shown path decides, as a stale row's does. The id form needs
+  # none (see `note_candidate_queries/3`).
   @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs, keyless: :hmacs]
 
   # `[{basename_hmac, target_text}]` -> the indexed candidate sets
@@ -1418,13 +1420,6 @@ defmodule Engram.Links do
           c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and keys_v_current(c.link_keys_v)
       )
 
-    keyless =
-      where(
-        live,
-        [c],
-        c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and is_nil(c.path_id)
-      )
-
     shortest_len =
       from(m in Note,
         where:
@@ -1442,7 +1437,13 @@ defmodule Engram.Links do
             keys_v_current(c.link_keys_v)
       )
 
-    [stale: stale, pathed: pathed, shortest: shortest, keyless: keyless]
+    # No `keyless` part here: a note with no stored path has a NULL
+    # `link_keys_v` (the `notes_split` trigger reads it from the stamp, NULL
+    # with its path nonce), which `keys_v_stale` counts stale, so the `stale`
+    # part (the small partial `notes_link_keys_stale`) already returns it. A
+    # basename probe with `path_id IS NULL` would read every same-basename
+    # row of a hub (review of eeecf151e).
+    [stale: stale, pathed: pathed, shortest: shortest]
   end
 
   defp hmac_candidate_queries(user_id, vault_id, keys, table) do

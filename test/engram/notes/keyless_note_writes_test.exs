@@ -223,6 +223,17 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       assert [%{source_path: "S/s.md"}] = Engram.Links.backlinks_for_note(u, n.id)
     end
 
+    # Prod's id form (`note_split` done): the stale part returns it (its
+    # NULL `link_keys_v` reads stale); no keyless part is sent.
+    test "with the id keys, a link still resolves to it", %{user: u, vault: v, note: n} do
+      :ok = Engram.DataMigrations.mark_done("note_split", 1)
+      Engram.Cache.clear_local(:note_split)
+      on_exit(fn -> Engram.Cache.clear_local(:note_split) end)
+      assert Notes.Keys.ids?()
+      assert {:note, id} = Engram.Links.resolve_target(u, v, "x", "wikilink")
+      assert id == n.id
+    end
+
     test "a keyless source shows its derived path in backlinks", %{user: u, vault: v, source: s} do
       {:ok, target} =
         Notes.upsert_note(u, v, %{"path" => "x2.md", "content" => "t"}, actor: "api")
@@ -266,6 +277,71 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       assert {:ok, _} = Notes.delete_folder(u, v, "A")
       tombstoned_at!(u, n.id, "A/B/x.md")
       assert {nil, _} = tombstone(h.id)
+    end
+
+    # Review of eeecf151e: a delete by id re-resolved the path, and the drift
+    # holder of its key was the note deleted.
+    test "a delete by id tombstones it, never the holder", %{
+      user: u,
+      vault: v,
+      note: n,
+      holder: h
+    } do
+      assert :ok = Notes.delete_note_by_id(u, v, n.id)
+      tombstoned_at!(u, n.id, "A/B/x.md")
+      assert {nil, _} = tombstone(h.id)
+    end
+  end
+
+  # The holder is a STALE key (its own folder moved without a cascade), which
+  # a lookup skips (`Location.here/0`), so a single delete by path finds the
+  # keyless note; keying it live collided with the holder (23505).
+  describe "single delete with a stale key holding its shown path" do
+    setup %{user: u, vault: v} do
+      {:ok, holder} =
+        Notes.upsert_note(u, v, %{"path" => "Q/p.md", "content" => "p"}, actor: "api")
+
+      {:ok, fk} = Crypto.dek_filter_key(u)
+      q = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["Q"]) end)["Q"]
+      Repo.query!("UPDATE folders SET notes_cascaded = false WHERE id = $1", [Ecto.UUID.dump!(q)])
+
+      Repo.query!("UPDATE notes SET path_hmac = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(holder.id),
+        Crypto.hmac_field(fk, "A/B/x.md")
+      ])
+
+      %{holder: holder}
+    end
+
+    test "it is tombstoned, the holder untouched", %{user: u, vault: v, note: n, holder: h} do
+      assert :deleted = Notes.delete_note_reporting(u, v, "A/B/x.md")
+      tombstoned_at!(u, n.id, "A/B/x.md")
+      assert {nil, _} = tombstone(h.id)
+    end
+  end
+
+  # Review of eeecf151e: with a dead ancestor it has no shown path, so every
+  # listing of the vault fails (kept); it must still be removable. Its
+  # tombstone records its name under the root (outside the live unique
+  # index), logged at error.
+  describe "a broken chain" do
+    setup %{user: u, vault: v} do
+      a = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["A"]) end)["A"]
+      Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(a)])
+      :ok
+    end
+
+    test "a delete by id tombstones it at its name, logged", %{user: u, vault: v, note: n} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = Notes.delete_note_by_id(u, v, n.id) end)
+
+      tombstoned_at!(u, n.id, "x.md")
+      assert log =~ "location keyless chain broken"
+    end
+
+    test "a batch delete tombstones it at its name", %{user: u, vault: v, note: n} do
+      assert {:ok, %{deleted: 1}} = Notes.batch_delete_notes(u, v, [n.id])
+      tombstoned_at!(u, n.id, "x.md")
     end
   end
 

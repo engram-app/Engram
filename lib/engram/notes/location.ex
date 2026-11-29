@@ -769,7 +769,41 @@ defmodule Engram.Notes.Location do
       })
     )
 
+    # A note with no stored path whose chain does not resolve has no path
+    # at all: every listing of its vault fails until it is fixed. Named at
+    # error, so the failure has a cause an alert can key on.
+    case for(r <- named, not is_map_key(derived, r.id), stored_key(r) == :none, do: r.id) do
+      [] -> :ok
+      ids -> log_keyless_broken(ids)
+    end
+
     kept
+  end
+
+  defp log_keyless_broken(ids) do
+    Logger.error(
+      "location keyless chain broken",
+      Metadata.with_category(:error, :sync, note_ids: ids, chain_broken: length(ids))
+    )
+  end
+
+  @doc """
+  Where a tombstone records a note with no stored path and no shown path
+  (its chain does not resolve): its name under the root. A tombstone is
+  outside the live unique index, so this collides with nothing and is
+  shown nowhere; it keeps the note removable (review of eeecf151e). Logged
+  at error. Raises when the name itself does not decrypt (a DEK rotation in
+  flight): the delete is retried.
+  """
+  @spec tombstone_path(map(), map()) :: String.t()
+  def tombstone_path(user, row) do
+    with {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, name} <- Name.decrypt(:notes, dek, row.id, row.name_ciphertext, row.name_nonce) do
+      log_keyless_broken([row.id])
+      name
+    else
+      _ -> raise "note #{row.id} has no shown path and its name does not decrypt"
+    end
   end
 
   defp hmac_only?(row), do: is_nil(Map.get(row, :path)) and is_binary(Map.get(row, :path_hmac))
