@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.99.0](https://github.com/engram-app/Engram/compare/0.98.0...0.99.0) (2026-11-29)
+
+
+### Features
+
+* **notes:** release M, read note paths from folder row and name ([#2729](https://github.com/engram-app/Engram/issues/2729)) ([95708ec](https://github.com/engram-app/Engram/commit/95708ec3e4eaf8b8f5277610b38e562477540d20))
+
+
+### Bug Fixes
+
+* **crdt:** occupied for a text-equal rival genesis ([#2724](https://github.com/engram-app/Engram/issues/2724)) ([2f47a8b](https://github.com/engram-app/Engram/commit/2f47a8be042cbc68a0f6dd5ef49f8d636d85ef83))
+* **crdt:** reply id_conflict when a path is taken ([#2722](https://github.com/engram-app/Engram/issues/2722)) ([a288412](https://github.com/engram-app/Engram/commit/a288412ba5594c239c745441738a84dd95ebd9a2))
+* **notes:** savepoint move_note's write ([#2726](https://github.com/engram-app/Engram/issues/2726)) ([a9e28c9](https://github.com/engram-app/Engram/commit/a9e28c906e42b097bbb1ecf07ace4a7feb554242))
+
+
+### Performance Improvements
+
+* **search:** post-filter large folder scopes ([#2727](https://github.com/engram-app/Engram/issues/2727)) ([555443c](https://github.com/engram-app/Engram/commit/555443ca83aef0095e93f55354b03822b7de3bdb))
+
 ## [0.98.0](https://github.com/engram-app/Engram/compare/0.97.0...0.98.0) (2026-11-27)
 
 
