@@ -13,13 +13,23 @@ endpoint and no write path for it.
 ## Keys
 
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
-together): `folder_marker_delete`, `folder_marker_delete_max_fixed`,
-`folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
-`plugin_floor`, `paused_accounts`, `folder_path_hash_drop`, `notes_shape_relax`,
-`notes_name_unique_build`, `notes_manifest_name_build`. One map in `Overrides` (`@flags`) holds
+together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
+`plugin_floor`, `name_reads`, `paused_accounts`, `folder_path_hash_drop`,
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`. One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
 as a DB override (`Overrides.validate/2`).
+
+`name_reads` (boolean, default on, DB row fallback on self-host) is release
+M's read switch (`Engram.Notes.Location.on?/0`). `false` reverts a note's
+shown path to its stored path wherever the two would agree (every row L can
+read is shown as L shows it). It does NOT turn off: the folder-chain reads
+(still one statement per batch), the derived path of a note under a folder
+moved without a cascade (S5, the latch), the derived path of a note with no
+stored path (release N's shape, which has no other), and the by-name lookup
+arms in a vault holding either. It also turns off the S3 wire extras
+(`folder_id`/`name`), attachment name reads (`Engram.Attachments.Location`)
+and new uncascaded folder moves (`Engram.Folders.WriteStop.on?/0`). It takes effect within the flags poll.
 
 The owner-run boot steps' kill switches (booleans, default on, flags-only: a
 DB override is refused) are read once per boot for every pending step, before
@@ -162,19 +172,6 @@ id's sockets and rechecks the floor, since sockets may have joined first;
 expiry alone is noticed on the client's next request or join, and logs
 `service flag paused_accounts entry expired, ignored user=<hash>` once per
 node.
-
-## Runbook: folder marker delete (`folder_marker_delete`)
-
-Switched on only once release E is verified and the #2523 re-probe reads 0
-(`Engram.DataMigrations.FolderMarkerDelete`).
-
-1. PR setting `"folder_marker_delete": true` (and, to change the pace,
-   `"folder_marker_delete_max_fixed": <1..100000>`, default 2000 a pass).
-2. Verify the flag line above for each task, then the next hourly pass:
-   `{service_name="engram", env="prod"} |= "folder_marker_delete"` shows its
-   skip warnings, and the ledger closes when no markers are left.
-3. Stop: a PR setting it `false` (or removing it: default off). The next
-   pass returns before any work.
 
 ## Runbook: pause an account (`paused_accounts`)
 

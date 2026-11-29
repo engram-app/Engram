@@ -162,6 +162,12 @@ defmodule Engram.ServiceConfig.Overrides do
     client_logs_stop_writes: :db_fallback,
     plugin_floor_enabled: :db_fallback,
     plugin_floor: :db_fallback,
+    # Release M's read switch (`Engram.Notes.Location.on?/0`): a prod kill
+    # switch, so a reviewed flags PR flips it, never an rpc. `false` shows
+    # every keyed note at its stored path again; chain reads, S5-moved and
+    # keyless notes' derived paths and their name lookups stay on
+    # (docs/context/service-flags.md).
+    name_reads: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

@@ -446,9 +446,12 @@ defmodule Engram.Notes.LocationTest do
       assert Engram.QueryPlan.reading(queries, "folders") == []
     end
 
-    test "a feed page with no moved folder reads no folder rows", %{user: u, vault: v} do
+    # Release M derives every page from its folder rows: one chain statement
+    # per page, moved folder or not (O(distinct folders x depth) probes).
+    test "a feed page with no moved folder reads its chains in one statement",
+         %{user: u, vault: v} do
       {_, queries} = Engram.QueryRecorder.record(fn -> Notes.list_changes_by_seq(u, v, 0) end)
-      assert Engram.QueryPlan.reading(queries, "folders") == []
+      assert [_] = Engram.QueryPlan.reading(queries, "folders")
     end
 
     test "a feed page under a moved folder reads its chains in its own transaction",

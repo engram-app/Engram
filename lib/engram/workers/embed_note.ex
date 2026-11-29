@@ -902,6 +902,8 @@ defmodule Engram.Workers.EmbedNote do
   defp run_embed(note, user, vault, old_path_hmac_b64, opts) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted_note} ->
+        decrypted_note = Engram.Notes.Location.with_path(user, decrypted_note)
+
         # If renamed, clean up old path's Qdrant points before re-indexing
         _ =
           if old_path_hmac_b64 do

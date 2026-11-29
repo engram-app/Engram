@@ -76,6 +76,14 @@ defmodule Engram.QueryBudgetTest do
   # its write (`named?:`), so append, edits and rename are +1 too. It buys
   # back the 7 ms of planning the unnamed lookup paid for the walk and name
   # arms in every vault (staging MCP get_notes 40 ms against 0.83.0's 21).
+  # Release M (notes.path_* read switch): a note's path is read from its
+  # folder row plus its name in every vault, so every path below that shows
+  # a note reads that note's folder chain, ONE statement of O(depth)
+  # primary-key probes per batch (`Location.chains/1`): +1 on the catch-up
+  # page, GET notes/*path (its link targets), append, the checkpoint tick,
+  # the idle update (its checkpoint) and room open. The manifest adds the
+  # vault's location columns and its chains (+2; O(notes) small columns,
+  # covered by `notes_manifest_name`).
   @budgets %{
     # Read target 5. begin, tenant_enter, the note, commit.
     "mcp get_notes" => 5,
@@ -86,7 +94,7 @@ defmodule Engram.QueryBudgetTest do
     "mcp get_notes 20 canvas paths" => 5,
     # begin, enter, the page (rows + budget), commit; one resolve chunk:
     # begin, enter, tail rows, commit.
-    "catch-up page" => 8,
+    "catch-up page" => 9,
     # As "mcp get_notes", plus the local auth provider's users lookup by
     # `sub` (not cached; an API key resolves through the :api_key cache). The
     # grant behind the token's `gid` is read from the `:oauth_grant` cache:
@@ -141,8 +149,8 @@ defmodule Engram.QueryBudgetTest do
     # #2523); the folder rows (+1) are read only with `folder_ops` on, and the
     # notes' locations (+1) only in a vault holding a folder moved without a
     # cascade (none before S5).
-    "GET sync/manifest" => 6,
-    "GET notes/*path" => 6,
+    "GET sync/manifest" => 8,
+    "GET notes/*path" => 7,
     # The plugin's push: rotation lock, begin, enter, note row, crdt tail, seq
     # bump, UPDATE, revision touch, outbox INSERT + pg_notify, commit. The
     # response's links are parsed from its content: no note_links read.
@@ -160,7 +168,7 @@ defmodule Engram.QueryBudgetTest do
     # tenant transactions, not one (+6: two more begin/enter/commit), so the
     # merge and encryption hold no pool connection and the links read runs
     # after the write committed.
-    "POST notes/append" => 20,
+    "POST notes/append" => 21,
     # Not consolidated in Task 10b (no query-classify item; a rename claims its
     # path in the vault index room, which must commit before the row txn):
     #  1-4 claim validation txn (note ids at the paths).
@@ -218,14 +226,14 @@ defmodule Engram.QueryBudgetTest do
     # Oban's pg_notify. +1 (S5, #2609): the vault's moved-folder bit
     # (`Location.shown_path/3`, one `folders_moved_live` index probe), so the
     # post-commit announce carries the path the note is SHOWN at.
-    "CRDT checkpoint tick" => 14,
+    "CRDT checkpoint tick" => 15,
     # idle (was 48): bind 5 + delta 4 + the exit checkpoint 14 + the exit's
     # re-time of a CheckpointNote snoozed behind this room (one UPDATE on
     # oban_jobs, `CheckpointNote.retime_snoozed/1`, #2085 review).
-    "CRDT crdt_doc_update idle" => 24,
+    "CRDT crdt_doc_update idle" => 25,
     # open (was 25 at bee71923, 13 before wave 3): the channel's ownership +
     # path read 4 (`Notes.live_note_path/3`) + bind 5.
-    "CRDT room open" => 9
+    "CRDT room open" => 10
   }
 
   setup %{conn: conn} do

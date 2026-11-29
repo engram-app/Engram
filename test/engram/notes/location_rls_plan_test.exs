@@ -199,9 +199,11 @@ defmodule Engram.Notes.LocationRlsPlanTest do
       # `folders_moved_live` in the custom and the generic plan.
       assert [probe] = for({sql, p} <- plans, sql =~ "notes_cascaded", do: p)
 
+      # Release M: plus the vault's first `notes_path_live` entry.
       for mode <- [:custom, :generic] do
         assert probe[mode] =~ "folders_moved_live", probe[mode]
-        assert QueryPlan.buffers(probe[mode]) <= 2, probe[mode]
+        assert probe[mode] =~ "Index Scan Backward using notes_path_live", probe[mode]
+        assert QueryPlan.buffers(probe[mode]) <= 5, probe[mode]
       end
     end
 
@@ -343,7 +345,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
       # Search's recent and filter modes and the MCP recent resource. The
       # page reads `notes_recent_index` by design (newest first, stops at the
       # limit), so it is checked apart from the chain read. The moved bit
-      # rides the page, so an unmoved vault sends no other statement.
+      # rides the page; release M reads the page's chains in every vault.
       # `where:` (a filter's narrowing) keeps the page to the real notes; the
       # seeded ones do not decrypt.
       test "list_recent_notes", ctx do
@@ -359,9 +361,8 @@ defmodule Engram.Notes.LocationRlsPlanTest do
         assert custom =~ "notes_recent_index", custom
         refute_vault_scan!(rest)
 
-        if unquote(moved?),
-          do: assert(rest != %{}, "no chain read in a moved vault"),
-          else: assert(rest == %{}, inspect(Map.keys(rest)))
+        # Release M reads the page's chains in every vault.
+        assert rest != %{}, "no chain read"
       end
 
       test "list_folder", ctx do

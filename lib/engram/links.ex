@@ -56,6 +56,11 @@ defmodule Engram.Links do
 
   require WalkSql
 
+  # The columns `note_paths/3` reads: the path envelope and the location
+  # columns `Location.paths_with/4` derives a keyless note's path from.
+  @path_fields [:id, :vault_id, :deleted_at, :path_ciphertext, :dek_version] ++
+                 Location.fields()
+
   @typedoc "A candidate set indexed by `index_candidates/1`."
   @type candidate_index :: %{
           sorted: [{binary(), String.t()}],
@@ -616,6 +621,7 @@ defmodule Engram.Links do
         basename_hmac: n.basename_hmac,
         path_ciphertext: n.path_ciphertext,
         path_nonce: n.path_nonce,
+        path_hmac: n.path_hmac,
         dek_version: n.dek_version,
         # Where the row is (S5, `shown_paths/2`).
         vault_id: n.vault_id,
@@ -624,7 +630,7 @@ defmodule Engram.Links do
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
         name_stamp: n.name_stamp,
-        moved__: fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))
+        moved__: fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))
       }
     )
     |> Repo.all(skip_tenant_check: true)
@@ -654,10 +660,8 @@ defmodule Engram.Links do
   # candidate read (`moved__`), so a vault with no such folder reads nothing
   # more; a moved one reads its chains once.
   defp shown_paths(user, rows) do
-    with true <- Location.moved?(rows),
-         [_ | _] = chains <- Location.chains(rows) do
-      Location.listing_paths(user, {rows, chains})
-    else
+    case Location.page_chains(rows) do
+      [_ | _] = chains -> Location.listing_paths(user, {rows, chains})
       _ -> %{}
     end
   end
@@ -679,15 +683,14 @@ defmodule Engram.Links do
   defp decrypt_and_group(rows, dek, table, shown) do
     paths = decrypt_column(rows, dek, table, :path, &{&1.path_ciphertext, &1.path_nonce})
 
+    # A row with no stored path (release N's shape) has only its shown one.
     rows
     |> Enum.zip(paths)
-    |> Enum.reduce(%{}, fn
-      {_row, nil}, acc ->
-        acc
-
-      {row, stored}, acc ->
-        path = Map.get(shown, row.id, stored)
-        Map.update(acc, row.basename_hmac, [{row.id, path}], &[{row.id, path} | &1])
+    |> Enum.reduce(%{}, fn {row, stored}, acc ->
+      case Map.get(shown, row.id, stored) do
+        nil -> acc
+        path -> Map.update(acc, row.basename_hmac, [{row.id, path}], &[{row.id, path} | &1])
+      end
     end)
   end
 
@@ -1239,7 +1242,13 @@ defmodule Engram.Links do
   end
 
   # Each candidate part and the key list it filters on (`candidate_queries/4`).
-  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs]
+  # `keyless` (HMAC form only, before `note_split`): release M, a note with
+  # no stored path (release N's shape) carries no link keys (`path_ci_*`,
+  # `path_length`, `link_keys_stamp`), and `keys_stale(NULL, NULL)` is
+  # false, so no other part of that form reads it; its basename key fetches
+  # it and its shown path decides, as a stale row's does. The id form needs
+  # none (see `note_candidate_queries/3`).
+  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs, keyless: :hmacs]
 
   # `[{basename_hmac, target_text}]` -> the indexed candidate sets
   # `resolve_prefetched/3` needs to resolve every one of them.
@@ -1382,6 +1391,7 @@ defmodule Engram.Links do
           basename_hmac: c.basename_hmac,
           path_ciphertext: c.path_ciphertext,
           path_nonce: c.path_nonce,
+          path_hmac: c.path_hmac,
           dek_version: c.dek_version,
           # Where the row is (S5, `shown_paths/2`).
           vault_id: c.vault_id,
@@ -1390,7 +1400,8 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
-          moved__: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+          moved__:
+            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         }
       )
 
@@ -1427,6 +1438,12 @@ defmodule Engram.Links do
             keys_v_current(c.link_keys_v)
       )
 
+    # No `keyless` part here: a note with no stored path has a NULL
+    # `link_keys_v` (the `notes_split` trigger reads it from the stamp, NULL
+    # with its path nonce), which `keys_v_stale` counts stale, so the `stale`
+    # part (the small partial `notes_link_keys_stale`) already returns it. A
+    # basename probe with `path_id IS NULL` would read every same-basename
+    # row of a hub (review of eeecf151e).
     [stale: stale, pathed: pathed, shortest: shortest]
   end
 
@@ -1442,6 +1459,7 @@ defmodule Engram.Links do
           basename_hmac: c.basename_hmac,
           path_ciphertext: c.path_ciphertext,
           path_nonce: c.path_nonce,
+          path_hmac: c.path_hmac,
           dek_version: c.dek_version,
           # Where the row is (S5, `shown_paths/2`).
           vault_id: c.vault_id,
@@ -1450,7 +1468,8 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
-          moved__: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+          moved__:
+            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         }
       )
 
@@ -1471,6 +1490,9 @@ defmodule Engram.Links do
         c.path_ci_hmac in ^keys.path_keys and c.basename_hmac in ^keys.hmacs and
           keys_current(c.link_keys_stamp, c.path_nonce)
       )
+
+    keyless =
+      where(live, [c], c.basename_hmac in ^keys.hmacs and is_nil(c.path_hmac))
 
     # Grouped, not LATERAL per basename: Postgres's generic plan for a
     # cached statement re-ran a correlated minimum once per row (650 ms on
@@ -1495,7 +1517,9 @@ defmodule Engram.Links do
             keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
-    [stale: stale, pathed: pathed, shortest: shortest]
+    # Attachments are always keyed: no keyless part.
+    parts = [stale: stale, pathed: pathed, shortest: shortest]
+    if table == :notes, do: parts ++ [keyless: keyless], else: parts
   end
 
   defp note_paths_by_id(_user, [], _dek), do: %{}
@@ -1505,12 +1529,12 @@ defmodule Engram.Links do
       Repo.all(
         from(n in Note,
           where: n.user_id == ^user.id and n.kind == "note" and n.id in ^ids,
-          select: map(n, [:id, :path_ciphertext, :path_nonce, :dek_version])
+          select: map(n, ^@path_fields)
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+    paths = note_paths(user, rows, dek)
     for {row, path} <- Enum.zip(rows, paths), is_binary(path), into: %{}, do: {row.id, path}
   end
 
@@ -1533,6 +1557,22 @@ defmodule Engram.Links do
   # row falls back to per-row decrypts, which log it and yield nil for it
   # alone. ponytail: one bad row costs that read the per-row path; split the
   # batch around it if it ever shows in the decrypt metrics.
+  # Each row's decrypted path; a note with no stored path (release N's
+  # shape, M is N's rollback target) gets its derived one
+  # (`Location.paths_with/4`, one chain read, only when such a row is here).
+  defp note_paths(user, rows, dek) do
+    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+
+    case for({row, nil} <- Enum.zip(rows, paths), is_nil(row.path_ciphertext), do: row) do
+      [] ->
+        paths
+
+      keyless ->
+        derived = Location.paths_with(user, dek, keyless)
+        Enum.zip_with(rows, paths, &(&2 || derived[&1.id]))
+    end
+  end
+
   defp decrypt_column([], _dek, _table, _column, _field), do: []
 
   defp decrypt_column(rows, dek, table, column, field) do
@@ -1712,13 +1752,12 @@ defmodule Engram.Links do
           where:
             n.user_id == ^user.id and n.id in ^note_ids and n.kind == "note" and
               is_nil(n.deleted_at) and not is_nil(n.basename_hmac),
-          select:
-            map(n, [:id, :vault_id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version])
+          select: map(n, ^[:basename_hmac | @path_fields])
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
+    paths = note_paths(user, rows, dek)
 
     for {n, path} <- Enum.zip(rows, paths),
         is_binary(path),
@@ -1938,30 +1977,15 @@ defmodule Engram.Links do
         Repo.all(
           from(n in Note,
             where: n.user_id == ^user.id and n.kind == "note" and n.id in ^source_ids,
-            select: %{
-              id: n.id,
-              path_ciphertext: n.path_ciphertext,
-              path_nonce: n.path_nonce,
-              title_ciphertext: n.title_ciphertext,
-              title_nonce: n.title_nonce,
-              dek_version: n.dek_version
-            }
+            select: map(n, ^[:title_ciphertext, :title_nonce | @path_fields])
           ),
           skip_tenant_check: true
         )
-        |> Map.new(fn n ->
+        |> then(&Enum.zip(&1, note_paths(user, &1, dek)))
+        |> Map.new(fn {n, path} ->
           {n.id,
            %{
-             path:
-               decrypt_field(
-                 n.path_ciphertext,
-                 n.path_nonce,
-                 dek,
-                 n.dek_version,
-                 :notes,
-                 :path,
-                 n.id
-               ),
+             path: path,
              title:
                decrypt_field(
                  n.title_ciphertext,

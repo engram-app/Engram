@@ -843,7 +843,16 @@ defmodule Engram.Folders.Rows do
   absent. CPU only.
   """
   @spec chain_paths(binary(), [map()], [Ecto.UUID.t()]) :: %{Ecto.UUID.t() => String.t()}
-  def chain_paths(dek, rows, ids), do: paths_of(dek, rows, ids, fn _moved? -> true end)
+  def chain_paths(dek, rows, ids),
+    do: Map.new(chain_info(dek, rows, ids), fn {id, {path, _}} -> {id, path} end)
+
+  @doc """
+  `chain_paths/3` with, per id, whether its chain holds a folder renamed
+  without a cascade: `%{id => {full path, moved?}}`. One batch decrypt.
+  """
+  @spec chain_info(binary(), [map()], [Ecto.UUID.t()]) ::
+          %{Ecto.UUID.t() => {String.t(), boolean()}}
+  def chain_info(dek, rows, ids), do: paths_of(dek, rows, ids, fn _moved? -> true end, & &1)
 
   @doc """
   `chain_paths/3` for only the ids whose chain holds a folder renamed
@@ -851,7 +860,8 @@ defmodule Engram.Folders.Rows do
   folder still carry their old stored path.
   """
   @spec moved_paths(binary(), [map()], [Ecto.UUID.t()]) :: %{Ecto.UUID.t() => String.t()}
-  def moved_paths(dek, rows, ids), do: paths_of(dek, rows, ids, & &1)
+  def moved_paths(dek, rows, ids),
+    do: paths_of(dek, rows, ids, & &1, fn {path, _moved?} -> path end)
 
   @doc """
   `%{id => seq}` for the `ids` (folder ids) whose chain in `chain_rows/3`'s
@@ -887,9 +897,10 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  defp paths_of(_dek, [], _ids, _keep?), do: %{}
+  # `%{id => value.({path, moved?})}` for the ids `keep?.(moved?)` keeps.
+  defp paths_of(_dek, [], _ids, _keep?, _value), do: %{}
 
-  defp paths_of(dek, rows, ids, keep?) do
+  defp paths_of(dek, rows, ids, keep?, value) do
     named =
       for {r, {:ok, name}} <- Enum.zip(rows, decrypt_names(dek, rows)),
           into: %{},
@@ -899,7 +910,7 @@ defmodule Engram.Folders.Rows do
         {path, moved?} <- [chain_path(named, id, [], false, 0)],
         keep?.(moved?),
         into: %{},
-        do: {id, path}
+        do: {id, value.({path, moved?})}
   end
 
   # Joins `id`'s chain up to the root, and whether a folder on it was moved

@@ -640,6 +640,7 @@ defmodule Engram.Search.NameTerms do
         dek_version: n.dek_version,
         hmac: n.basename_hmac,
         path: {n.path_ciphertext, n.path_nonce},
+        name: {n.name_ciphertext, n.name_nonce},
         title: {n.title_ciphertext, n.title_nonce}
       }
     )
@@ -762,7 +763,7 @@ defmodule Engram.Search.NameTerms do
 
   # Note: {path, title}; folder: [segment].
   defp texts(Note, dek, row) do
-    with {:ok, path} <- field(dek, :path, row),
+    with {:ok, path} <- note_path(dek, row),
          {:ok, title} <- title(dek, row) do
       {path, title}
     else
@@ -776,6 +777,14 @@ defmodule Engram.Search.NameTerms do
       _ -> :error
     end
   end
+
+  # A note's terms read only its filename (`note_texts/2`). Release M: a
+  # note with no stored path (release N's write shape) has its name as its
+  # only address, and the name is that filename.
+  defp note_path(dek, %{path: {nil, _}, name: {ct, nonce}} = row) when is_binary(ct),
+    do: Engram.Notes.Name.decrypt(:notes, dek, row.id, ct, nonce)
+
+  defp note_path(dek, row), do: field(dek, :path, row)
 
   defp title(_dek, %{title: {nil, _}}), do: {:ok, nil}
   defp title(dek, row), do: field(dek, :title, row)

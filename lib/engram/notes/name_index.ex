@@ -120,9 +120,10 @@ defmodule Engram.Notes.NameIndex do
   end
 
   defp build(user, vault) do
-    {rows, moves} =
+    {rows, keyless, moves} =
       Repo.with_tenant!(user.id, fn ->
-        {raw_rows(user, vault), Location.vault_moves(user, vault)}
+        {rows, keyless} = raw_rows(user, vault)
+        {rows, keyless, Location.vault_moves(user, vault)}
       end)
 
     {:ok, dek} = Crypto.get_dek(user)
@@ -138,6 +139,7 @@ defmodule Engram.Notes.NameIndex do
     case result do
       {:ok, handle, bytes} ->
         _ = put_shown_paths(handle, user, moves)
+        _ = put_keyless(handle, user, dek, keyless)
         GenServer.call(__MODULE__, {:built, vault.id, handle, bytes}, @build_timeout)
         {:ok, handle}
 
@@ -169,6 +171,43 @@ defmodule Engram.Notes.NameIndex do
     end
   end
 
+  # Release M: a note with no stored path (release N's shape, M is N's
+  # rollback target) has no path for the native build to decrypt, so it is
+  # read apart (`keyless_rows/2`) and put at its derived path with its title
+  # after the build. One statement, empty in every vault before N.
+  defp put_keyless(_handle, _user, _dek, []), do: :ok
+
+  defp put_keyless(handle, user, dek, rows) do
+    paths = Location.paths_with(user, dek, rows)
+
+    puts =
+      for row <- rows, path = paths[row.id], is_binary(path) do
+        raw = Ecto.UUID.dump!(row.id)
+
+        title =
+          case Engram.Folders.Rows.decrypt_field(
+                 dek,
+                 :notes,
+                 :title,
+                 raw,
+                 row.dek_version,
+                 row.title_ciphertext,
+                 row.title_nonce
+               ) do
+            {:ok, title} -> title
+            :error -> ""
+          end
+
+        {:put, raw, path, title}
+      end
+
+    if puts != [], do: Native.name_index_patch(handle, puts), else: :ok
+  end
+
+  # The vault's live notes in ONE statement, as before release M: the rows
+  # the native build decrypts (`{raw id, AAD-bound?, path ct, nonce, title
+  # ct, nonce}`), and apart the ones with no stored path (release N's shape,
+  # `put_keyless/4`), which carry their location columns.
   defp raw_rows(user, vault) do
     bound = Crypto.row_version_aad_bound()
 
@@ -176,11 +215,28 @@ defmodule Engram.Notes.NameIndex do
       from(n in Notes.scoped_live(user, vault),
         where: n.kind == "note",
         select:
-          {fragment("uuid_send(?)", n.id),
-           fragment("coalesce(? >= ?, false)", n.dek_version, ^bound), n.path_ciphertext,
-           n.path_nonce, n.title_ciphertext, n.title_nonce}
+          map(
+            n,
+            ^([
+                :id,
+                :vault_id,
+                :deleted_at,
+                :path_ciphertext,
+                :path_nonce,
+                :dek_version,
+                :title_ciphertext,
+                :title_nonce
+              ] ++ Location.fields())
+          )
       )
     )
+    |> Enum.split_with(&is_binary(&1.path_ciphertext))
+    |> then(fn {keyed, keyless} ->
+      {Enum.map(keyed, fn n ->
+         {Ecto.UUID.dump!(n.id), (n.dek_version || 0) >= bound, n.path_ciphertext, n.path_nonce,
+          n.title_ciphertext, n.title_nonce}
+       end), keyless}
+    end)
   end
 
   @doc "Drops every cached index on this node (tests)."

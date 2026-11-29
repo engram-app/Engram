@@ -177,9 +177,7 @@ defmodule EngramWeb.VaultTreeController do
     moved = Location.listing_paths(user, raw.moves)
 
     notes =
-      raw.note_rows
-      |> Notes.decrypt_tree_note_rows(dek)
-      |> Enum.map(&%{&1 | path: Map.get(moved, &1.id, &1.path)})
+      Notes.decrypt_tree_note_rows(raw.note_rows, dek, moved)
 
     # Additive: each note's `folder_id` and `name`, and `folder_tree:
     # [%{id, parent_id, name}]` (folder rows; `folders` keeps its counts

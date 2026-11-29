@@ -1326,37 +1326,74 @@ defmodule Engram.Notes do
       # `COALESCE(eff_created, ctime)` is its new value. Rows with a
       # frontmatter date keep `eff_created`; the others change one indexed
       # value, once per note.
-      {hmacs, ats, effs} =
-        entries
-        |> Map.new(fn %{path: path, ctime: ctime} ->
-          {Crypto.hmac_field(filter_key, PathSanitizer.sanitize(path)), ctime * 1.0}
-        end)
-        |> Enum.reduce({[], [], []}, fn {h, c}, {hs, as, es} ->
-          {[h | hs], [FileTime.to_at!(c) | as], [EffectiveDates.stored(nil, c) | es]}
-        end)
+      times = Map.new(entries, &{PathSanitizer.sanitize(&1.path), &1.ctime * 1.0})
 
-      query =
-        from(n in scoped_live(user, vault),
-          join:
-            v in fragment(
-              "SELECT * FROM unnest(?::bytea[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
-              ^hmacs,
-              ^ats,
-              ^effs
-            ),
-          on: n.path_hmac == field(v, :h),
-          where: is_nil(n.ctime_at) and n.kind == "note",
-          update: [
-            set: [
-              ctime_at: field(v, :a),
-              eff_created: fragment("COALESCE(?, ?)", n.eff_created, field(v, :e))
-            ]
-          ]
-        )
+      Repo.with_tenant!(user.id, fn ->
+        by_key = Map.new(times, fn {path, c} -> {Crypto.hmac_field(filter_key, path), c} end)
+        {keyed, _} = Repo.update_all(ctimes_query(user, vault, by_key, :path_hmac), [])
 
-      {n, _} = Repo.with_tenant!(user.id, fn -> Repo.update_all(query, []) end)
-      {:ok, n}
+        # Release M: a note with no stored path key (release N's shape) is
+        # found by name (`keyless_ids_at/3`, one probe while none exists).
+        by_id =
+          for {path, id} <- keyless_ids_at(user, vault, Map.keys(times)),
+              into: %{},
+              do: {id, times[path]}
+
+        {named, _} =
+          if by_id == %{},
+            do: {0, nil},
+            else: Repo.update_all(ctimes_query(user, vault, by_id, :id), [])
+
+        {:ok, keyed + named}
+      end)
     end
+  end
+
+  # The ctime UPDATE over `keys => ctime`, joined on `column`: `path_hmac`
+  # (keys are HMACs) or `id` (keys are note ids). Only rows with no ctime
+  # yet. Each join compares the plain column, so it drives its index.
+  defp ctimes_query(user, vault, keys, column) do
+    {ks, ats, effs} =
+      Enum.reduce(keys, {[], [], []}, fn {k, c}, {ks, as, es} ->
+        {[k | ks], [FileTime.to_at!(c) | as], [EffectiveDates.stored(nil, c) | es]}
+      end)
+
+    query =
+      case column do
+        :path_hmac ->
+          from(n in scoped_live(user, vault),
+            join:
+              v in fragment(
+                "SELECT * FROM unnest(?::bytea[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
+                ^ks,
+                ^ats,
+                ^effs
+              ),
+            on: n.path_hmac == field(v, :h)
+          )
+
+        :id ->
+          from(n in scoped_live(user, vault),
+            join:
+              v in fragment(
+                "SELECT * FROM unnest(?::uuid[], ?::timestamptz[], ?::bigint[]) AS t(h, a, e)",
+                type(^ks, {:array, Ecto.UUID}),
+                ^ats,
+                ^effs
+              ),
+            on: n.id == field(v, :h)
+          )
+      end
+
+    from([n, v] in query,
+      where: is_nil(n.ctime_at) and n.kind == "note",
+      update: [
+        set: [
+          ctime_at: field(v, :a),
+          eff_created: fragment("COALESCE(?, ?)", n.eff_created, field(v, :e))
+        ]
+      ]
+    )
   end
 
   @doc """
@@ -2299,7 +2336,7 @@ defmodule Engram.Notes do
     Note
     |> where([n], n.id == ^uuid)
     |> NoteBody.select_map(NoteBody.note_fields(), %{
-      moved__: dynamic([n], fragment(WalkSql.moved(), n.vault_id))
+      moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
     })
     |> Repo.one()
   end
@@ -2602,15 +2639,23 @@ defmodule Engram.Notes do
   # nothing: a note whose own folder moved keeps its stale key, which is no
   # holder (`ids_at/3` drops it and `move_note` frees it). There
   # `shown_by_other?/4` decides: a key that is still `here()`, or a name match.
-  defp shown_check(moved?, user, vault, path, id) do
+  #
+  # Release M: in a vault holding a live note with no stored path key
+  # (release N's shape) `shown_by_other?/4` also runs after the keyed check:
+  # its name arm finds such a holder, which is refused `:taken`, the reply a
+  # keyed holder gets (N writes the path's holder without a key; it is the
+  # same holder). The probe runs whatever the row's bit said (a named bit no
+  # longer tells a moved folder from a keyless note).
+  defp shown_check(user, vault, path, id) do
     fn ->
-      {moved?, keyed?} =
-        if moved?, do: {true, false}, else: moved_or_keyed(user, vault, path, id)
+      {moved?, keyless?, keyed?} = moved_or_keyed(user, vault, path, id)
 
       cond do
-        keyed? and not moved? -> :taken
         moved? and shown_by_other?(user, vault, path, id) -> :conflict
-        true -> {:ok, moved?}
+        moved? -> {:ok, true}
+        keyed? -> :taken
+        keyless? and shown_by_other?(user, vault, path, id) -> :taken
+        true -> {:ok, keyless?}
       end
     end
   end
@@ -2641,6 +2686,7 @@ defmodule Engram.Notes do
             from(_ in fragment("(SELECT)"),
               select:
                 {fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID)),
+                 fragment(WalkSql.keyless(), type(^vault.id, Ecto.UUID)),
                  fragment("EXISTS ?", subquery(keyed))}
             ),
             prepare: :unnamed
@@ -2649,7 +2695,7 @@ defmodule Engram.Notes do
 
       # No filter key: no holder can be proven, as `located_ids_at/3` answers.
       {:error, _} ->
-        {Location.named?(user.id, vault.id), false}
+        {Location.named?(user.id, vault.id), false, false}
     end
   end
 
@@ -2669,7 +2715,7 @@ defmodule Engram.Notes do
 
     case move_note(prior, base_attrs, user, sanitized_path, folder, "sync", recording,
            free_slot: moved?,
-           check: shown_check(moved?, user, vault, sanitized_path, prior.id)
+           check: shown_check(user, vault, sanitized_path, prior.id)
          ) do
       {:ok, {:moved, _prev_hash, updated, _merged_text, _content_hash}} ->
         case Crypto.maybe_decrypt_note_fields(updated, user) do
@@ -4841,7 +4887,7 @@ defmodule Engram.Notes do
               where: n.kind == "note",
               select:
                 {struct(n, @note_meta_fields),
-                 fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
             )
             |> IdWindows.by_id(Map.keys(by_uuid))
 
@@ -5017,16 +5063,15 @@ defmodule Engram.Notes do
         where: n.id == ^note_id,
         select:
           {struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields())),
-           fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+           fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
       )
 
-    # Where the note is: its stored path, unless a folder on its chain moved
-    # without a cascade (S5). The moved-vault probe rides the read, so an
-    # unmoved vault reads no chain.
+    # Where the note is: its folder row's path plus its name (release M,
+    # `Location`, one chain read, O(depth)); with `name_reads` off only in a
+    # vault the probe that rides the read says needs it (release L).
     read = fn ->
       case Repo.one(query) do
-        {note, true} -> {note, Location.chains([note])}
-        {note, _} -> {note, nil}
+        {note, moved?} -> {note, Location.page_chains([%{moved__: moved?}], [note])}
         nil -> nil
       end
     end
@@ -5070,12 +5115,13 @@ defmodule Engram.Notes do
       # `:current` is the user-facing read: the note is shown where its folder
       # row and name put it (`Location`, its folder chain read in this
       # transaction). The stored-row reads (`:all`, `:crdt`) keep the stored
-      # path their callers write back.
+      # path their callers write back; a note with none (release N's shape)
+      # gets its derived path (`Location.with_path/3`), its only one.
       {:ok, result} =
         Repo.with_tenant(user.id, fn ->
           case Repo.one(query) do
             %Note{} = note ->
-              {:ok, decrypt_or_raise!(note, user)}
+              {:ok, Location.with_path(user, decrypt_or_raise!(note, user))}
 
             %{tail_ids__: _} = row ->
               {note, tail} = tail_result(row)
@@ -5236,7 +5282,7 @@ defmodule Engram.Notes do
             select: {
               type(^nil, :binary),
               type(^nil, Ecto.UUID),
-              fragment(WalkSql.moved(), type(^vid, Ecto.UUID))
+              fragment(WalkSql.named(), type(^vid, Ecto.UUID), type(^vid, Ecto.UUID))
             }
           )
 
@@ -5407,13 +5453,33 @@ defmodule Engram.Notes do
         _ -> []
       end
 
-    Enum.reduce(rows, %{}, fn {hmac, id}, acc ->
-      case Map.fetch(hmac_to_path, hmac) do
-        {:ok, path} -> Map.put(acc, path, id)
-        :error -> acc
-      end
-    end)
+    held =
+      Enum.reduce(rows, %{}, fn {hmac, id}, acc ->
+        case Map.fetch(hmac_to_path, hmac) do
+          {:ok, path} -> Map.put(acc, path, id)
+          :error -> acc
+        end
+      end)
+
+    Map.merge(keyless_ids_at(user, vault, Map.values(hmac_to_path) -- Map.keys(held)), held)
   end
+
+  # Release M: the notes with no stored path key (release N's shape) at
+  # `paths` in one vault, found by name (`Location.named_ids_at/4`: one
+  # walk of the distinct folders and one name-key probe set). Only when the
+  # vault holds such a note (`Location.named?/2`, one probe). An all-vaults
+  # call (no vault) does not see them: search names a vault on every path
+  # it resolves for display. ponytail: per-vault probe for the all-vaults
+  # call if a caller ever needs it.
+  defp keyless_ids_at(_user, _vault, []), do: %{}
+
+  defp keyless_ids_at(user, %{id: vault_id}, paths) do
+    if Location.named?(user.id, vault_id),
+      do: Location.named_ids_at(user, vault_id, paths),
+      else: %{}
+  end
+
+  defp keyless_ids_at(_user, _vault, _paths), do: %{}
 
   @doc """
   Renames a note to a new path. Sanitizes the new path, updates folder and title.
@@ -5896,19 +5962,24 @@ defmodule Engram.Notes do
   defp tombstone_note(user, vault, path, note, opts) do
     now = DateTime.utc_now()
     seq = Engram.Vaults.next_seq!(vault.id)
+    note = %{note | path: path}
+    keyed = keyless_cols(user, note)
 
     {updated, _} =
       from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
       |> Repo.update_all(
-        set: [
-          deleted_at: now,
-          updated_at: now,
-          seq: seq,
-          embed_hash: nil,
-          dense_indexed_hash: nil,
-          delete_op_id: Keyword.get(opts, :op_id)
-        ]
+        set:
+          [
+            deleted_at: now,
+            updated_at: now,
+            seq: seq,
+            embed_hash: nil,
+            dense_indexed_hash: nil,
+            delete_op_id: Keyword.get(opts, :op_id)
+          ] ++ keyed
       )
+
+    note = Map.merge(note, Map.new(keyed))
 
     # 0 rows: a concurrent delete won between our unlocked read and this
     # UPDATE. Nothing changed here, so nothing is counted, enqueued or
@@ -5916,7 +5987,7 @@ defmodule Engram.Notes do
     if updated == 0 do
       :absent
     else
-      [note] = repath_shown!(user, [%{note | path: path}], seq, now)
+      [note] = repath_shown!(user, [note], seq, now)
       finish_tombstone(user, vault, path, note, Keyword.put(opts, :seq, seq))
     end
   end
@@ -5967,15 +6038,53 @@ defmodule Engram.Notes do
   to a live note owned by the caller (unlike `delete_note/4` which is
   idempotent — callers of URL-by-id endpoints want a hard 404 signal).
 
-  Delegates to `delete_note/4` once ownership is verified, so Qdrant cleanup +
-  usage-meter decrement + `note_changed` broadcast all run as a side-effect.
+  Tombstones THE row it read, by id, at its shown path (`tombstone_note/5`,
+  as `delete_note/4` does once it found the row), so the index cleanup,
+  usage-meter decrement and `note_changed` broadcast all run. Never by
+  re-resolving the path: another live row holding that path's key (a drift
+  row) would be the one deleted (review of eeecf151e).
   """
   @spec delete_note_by_id(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
           :ok | {:error, :not_found}
   def delete_note_by_id(user, vault, id, opts \\ []) when is_binary(id) do
-    case get_note_row_by_id(user, vault, id) do
-      {:ok, note} -> delete_note(user, vault, note.path, opts)
-      {:error, :not_found} -> {:error, :not_found}
+    # A user with no key has no note to delete (`delete_note_reporting/4`
+    # answers `:absent` the same way); no key is provisioned on a delete.
+    case Crypto.dek_filter_key(user) do
+      {:ok, _} -> delete_by_id(user, vault, id, opts)
+      {:error, _} -> {:error, :not_found}
+    end
+  end
+
+  defp delete_by_id(user, vault, id, opts) do
+    SeqGate.with_vault(
+      vault.id,
+      fn ->
+        Repo.with_tenant!(user.id, fn ->
+          query =
+            from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+            |> select([n], struct(n, ^@note_core_fields))
+
+          with %Note{} = note <- Repo.one(query),
+               :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
+            :ok
+          else
+            _ -> {:error, :not_found}
+          end
+        end)
+      end,
+      timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
+    )
+  end
+
+  # Where a tombstone of `note` (an undecrypted row) records it: its shown
+  # path; a note with no stored path whose chain does not resolve (no shown
+  # path) at its name with its id under the root (`Location.tombstone_path/2`).
+  defp tombstone_path(user, note) do
+    case {Location.shown_path(user, note), note.path_hmac} do
+      {path, _} when is_binary(path) -> path
+      {nil, nil} -> Location.tombstone_path(user, note)
+      # A keyed row whose path will not decrypt: as before, a loud failure.
+      {nil, _} -> raise "note #{note.id} path decrypt failed"
     end
   end
 
@@ -6030,7 +6139,7 @@ defmodule Engram.Notes do
               where: n.id in ^ids and n.kind == "note",
               select:
                 {struct(n, @note_meta_fields),
-                 fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))}
+                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
             )
             |> Repo.all()
             |> Enum.unzip()
@@ -6061,29 +6170,59 @@ defmodule Engram.Notes do
   defp tombstone_batch(user, vault, notes, moved?) do
     live_ids = Enum.map(notes, & &1.id)
 
+    # Release M: a note with no stored path (release N's shape) is
+    # tombstoned at its shown path (`keyless_cols/2`); its index job names
+    # that path's key.
+    keyless = keyless_shown(user, notes)
+
     # Jobs insert inside the txn, so a failure rolls them back with the
     # tombstones; before the seq bump, so the vault lock does not cover them.
     # insert_all trades Enqueue.enqueue's per-job telemetry for one statement
     # (insert_all raises on error).
-    _ = notes |> Enum.map(&delete_note_index_job/1) |> Jobs.insert_chunked()
+    _ =
+      notes
+      |> Enum.map(&(keyless_key(user, keyless, &1) |> delete_note_index_job()))
+      |> Jobs.insert_chunked()
+
     :ok = stop_rooms_after_commit(live_ids)
 
     seq = Engram.Vaults.next_seq!(vault.id)
     now = DateTime.utc_now()
 
+    notes = Enum.map(notes, &%{&1 | path: keyless[&1.id] || &1.path})
+    {bare, keyed} = Enum.split_with(notes, &(&1.kind == "note" and is_nil(&1.path_hmac)))
+
     # One shared timestamp for every tombstone — the seq feed orders by
     # (seq, id), so same-stamp runs are harmless.
+    tombstone = [
+      deleted_at: now,
+      updated_at: now,
+      seq: seq,
+      embed_hash: nil,
+      dense_indexed_hash: nil
+    ]
+
+    keyed_ids = Enum.map(keyed, & &1.id)
+
     {updated, _} =
-      from(n in Note, where: n.id in ^live_ids and is_nil(n.deleted_at))
-      |> Repo.update_all(
-        set: [
-          deleted_at: now,
-          updated_at: now,
-          seq: seq,
-          embed_hash: nil,
-          dense_indexed_hash: nil
-        ]
-      )
+      from(n in Note, where: n.id in ^keyed_ids and is_nil(n.deleted_at))
+      |> Repo.update_all(set: tombstone)
+
+    # A keyless note: its shown path's columns in its tombstone statement
+    # (one per such note, none before release N).
+    {updated, bare} =
+      Enum.reduce(bare, {updated, []}, fn note, {count, acc} ->
+        cols = keyless_cols(user, note)
+
+        {n, _} =
+          from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
+          |> Repo.update_all(set: tombstone ++ cols)
+
+        {count + n, [Map.merge(note, Map.new(cols)) | acc]}
+      end)
+
+    by_id = Map.new(bare, &{&1.id, &1})
+    notes = Enum.map(notes, &Map.get(by_id, &1.id, &1))
 
     # In a vault holding a folder moved without a cascade only (the probe
     # rode the read): their shown paths (`Location.put_paths/3`), written to
@@ -7062,7 +7201,7 @@ defmodule Engram.Notes do
         user,
         max_bytes,
         moved,
-        &if(Location.moved?(&1), do: Location.chains(&1))
+        &Location.page_chains/1
       )
 
     notes = Enum.map(rows, &elem(&1, 0))
@@ -7965,19 +8104,24 @@ defmodule Engram.Notes do
     )
   end
 
-  @doc "Decrypts `raw_tree_note_rows/2`'s rows. Pure — no DB access."
-  @spec decrypt_tree_note_rows([tuple()], binary()) :: [map()]
-  def decrypt_tree_note_rows(rows, dek) do
+  @doc """
+  Decrypts `raw_tree_note_rows/2`'s rows. Pure — no DB access. A row in
+  `shown` (`Location.listing_paths/2`) is served at its derived path and not
+  decrypted (`PathCrypto.listing_paths!/5`); a row with no path at all
+  raises, as one whose path will not decrypt does.
+  """
+  @spec decrypt_tree_note_rows([tuple()], binary(), map()) :: [map()]
+  def decrypt_tree_note_rows(rows, dek, shown \\ %{}) do
     # One native call for the whole column (one key schedule, AAD built in
     # Rust). Parallel was measured SLOWER: copying results back to the
     # caller's heap rivals the AES-GCM work.
     Crypto.measure_decrypt_batch(:vault_tree_notes, length(rows), fn ->
       fields = Enum.map(rows, fn {_, raw_id, v, ct, nonce, _, _} -> {raw_id, v, ct, nonce} end)
 
-      Enum.zip_with(rows, PathCrypto.decrypt_many!(:notes, fields, dek), fn
-        {id, _, _, _, _, created, updated}, path ->
-          %{id: id, path: path, created_at: created, updated_at: updated}
-      end)
+      paths = PathCrypto.listing_paths!(:notes, Enum.map(rows, &elem(&1, 0)), fields, shown, dek)
+
+      for {{id, _, _, _, _, created, updated}, path} <- Enum.zip(rows, paths),
+          do: %{id: id, path: path, created_at: created, updated_at: updated}
     end)
   end
 
@@ -8442,7 +8586,7 @@ defmodule Engram.Notes do
       Repo.with_tenant(user.id, fn ->
         rows = Repo.all(query)
         notes = Enum.map(rows, &elem(NoteBody.to_note(&1, [:moved__]), 0))
-        {notes, if(Location.moved?(rows), do: Location.chains(notes))}
+        {notes, Location.page_chains(rows, notes)}
       end)
 
     {:ok, Location.put_paths(user, decrypt_or_raise!(notes, user), chains)}
@@ -9595,12 +9739,71 @@ defmodule Engram.Notes do
           do: {row.id, phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path))}
 
     :ok = BulkRename.update!(Enum.to_list(kws), @repath_cols, seq, now)
-    Enum.map(rows, &if(kw = kws[&1.id], do: struct(&1, kw), else: &1))
+    Enum.map(rows, &if(kw = kws[&1.id], do: Map.merge(&1, Map.new(kw)), else: &1))
+  end
+
+  # Release M (N's rollback target): the path columns of a live note with
+  # no stored path (release N's write shape), for its `path` (the shown
+  # one), to set IN the statement that tombstones it: release L's v5 CHECK
+  # lets only a LIVE note lack `path_hmac`, and a tombstone is outside the
+  # unique `notes_path_live`, so the key can collide with no live holder (a
+  # stale or drift key, review of 354f19978). `[]` for any other row. A
+  # keyless note with no shown path (its chain will not resolve) is
+  # tombstoned at its name under the root (`Location.tombstone_path/2`), so
+  # it stays removable (review of eeecf151e).
+  defp keyless_cols(user, %{kind: "note", path_hmac: nil, path: path} = row) do
+    path = path || Location.tombstone_path(user, row)
+
+    Keyword.take(
+      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path)),
+      @repath_cols
+    )
+  end
+
+  defp keyless_cols(_user, _row), do: []
+
+  # `%{id => shown path}` for the keyless rows of `notes` (undecrypted
+  # rows): one decrypt and one chain read, none when no row is keyless.
+  defp keyless_shown(user, notes) do
+    case Enum.filter(notes, &is_nil(&1.path_hmac)) do
+      [] ->
+        %{}
+
+      keyless ->
+        keyless
+        |> decrypt_or_raise!(user)
+        |> Map.new(&{&1.id, &1.path || Location.tombstone_path(user, &1)})
+    end
+  end
+
+  # A keyless row as its index job names it: the key of its shown path.
+  defp keyless_key(user, keyless, note) do
+    case Map.get(keyless, note.id) do
+      path when is_binary(path) ->
+        {:ok, fk} = Crypto.dek_filter_key(user)
+        %{note | path_hmac: Crypto.hmac_field(fk, path)}
+
+      _ ->
+        note
+    end
   end
 
   # Statement-size bound for the VALUES join: 500 rows × ≤25 params stays
   # well under Postgres's 65535-bind-param protocol limit.
   @rename_update_chunk 500
+
+  # `{rows, cols}` statements for `delete_scanned`: the keyed rows in chunks
+  # of `@rename_update_chunk` with no extra columns, each keyless row alone
+  # with its path columns (`keyless_cols/2`).
+  defp tombstone_chunks(matches) do
+    {keyed, bare} = Enum.split_with(matches, fn {_row, cols} -> cols == [] end)
+
+    keyed
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.chunk_every(@rename_update_chunk)
+    |> Enum.map(&{&1, []})
+    |> Kernel.++(Enum.map(bare, fn {row, cols} -> {[row], cols} end))
+  end
 
   # Rows per tombstone `insert_all` in rename_folder/4. A tombstone binds 29
   # parameters (9 base columns + 20 from full_aad_bound_kw/7), so 65535 allows
@@ -10165,10 +10368,13 @@ defmodule Engram.Notes do
       # not run while every folder writer of the vault waits on the lock.
       {:ok, dek} = Crypto.get_dek(user)
 
-      {:ok, {deleted_ids, seq}} =
+      {:ok, {deleted_ids, seq, matches}} =
         Repo.with_tenant(user.id, fn ->
           seq = Engram.Vaults.next_seq!(vault.id)
           placed_ok = placed_now(dek, vault.id, matches)
+          # Release M: a note with no stored path gets its shown path's
+          # columns IN its tombstone statement (`keyless_cols/2`).
+          matches = Enum.map(matches, &{&1, keyless_cols(user, &1)})
 
           # Chunked for the reason `@rename_update_chunk` already documents in
           # this module: each statement binds its rows' ids AND their fence
@@ -10178,24 +10384,27 @@ defmodule Engram.Notes do
           # its own rows.
           deleted =
             matches
-            |> Enum.chunk_every(@rename_update_chunk)
-            |> Enum.reduce(MapSet.new(), fn chunk, acc ->
+            |> tombstone_chunks()
+            |> Enum.reduce(MapSet.new(), fn {chunk, cols}, acc ->
               {_updated, returned_ids} =
                 chunk
                 |> fenced_delete_query(placed_ok)
                 |> Repo.update_all(
-                  set: [
-                    deleted_at: now,
-                    updated_at: now,
-                    seq: seq,
-                    embed_hash: nil,
-                    dense_indexed_hash: nil,
-                    delete_op_id: Keyword.get(opts, :op_id)
-                  ]
+                  set:
+                    [
+                      deleted_at: now,
+                      updated_at: now,
+                      seq: seq,
+                      embed_hash: nil,
+                      dense_indexed_hash: nil,
+                      delete_op_id: Keyword.get(opts, :op_id)
+                    ] ++ cols
                 )
 
               MapSet.union(acc, MapSet.new(returned_ids))
             end)
+
+          matches = Enum.map(matches, fn {row, cols} -> Map.merge(row, Map.new(cols)) end)
 
           # Each deleted note's tombstone at its shown path (the scan's).
           _ = repath_shown!(user, Enum.filter(matches, &MapSet.member?(deleted, &1.id)), seq, now)
@@ -10220,7 +10429,7 @@ defmodule Engram.Notes do
 
           if real_count > 0, do: :ok = UsageMeters.dec_notes_count(user.id, real_count)
           :ok = stop_rooms_after_commit(MapSet.to_list(deleted))
-          {deleted, seq}
+          {deleted, seq, matches}
         end)
 
       log_fenced_skips(user, vault, matches, deleted_ids)
@@ -10481,7 +10690,7 @@ defmodule Engram.Notes do
         # vault's moved-folder bit rides the read (`moved__`): a vault with
         # none frees no stale key, one statement per note less.
         |> NoteBody.select_map(NoteBody.note_fields(), %{
-          moved__: dynamic([n], fragment(WalkSql.moved(), n.vault_id))
+          moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
         })
         |> Repo.all()
         |> Enum.map(&NoteBody.to_note(&1, [:moved__]))
@@ -11071,10 +11280,14 @@ defmodule Engram.Notes do
   # can intervene, never paper over it.
   defp decrypt_or_raise!(nil, _user), do: nil
 
+  # Release M: a note with no stored path (release N's shape) comes back
+  # with its derived path (`Location.with_path/3`, `with_paths/2`), so every
+  # read here that shows, compares or re-writes a path has one; a note with
+  # a stored path costs nothing more.
   defp decrypt_or_raise!(%Note{} = note, user) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted} ->
-        decrypted
+        Location.with_path(user, decrypted)
 
       {:error, reason} ->
         DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
@@ -11098,6 +11311,7 @@ defmodule Engram.Notes do
         raise "Phase B note decryption failed (user_id=#{user.id} " <>
                 "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
     end)
+    |> then(&Location.with_paths(user, &1))
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the

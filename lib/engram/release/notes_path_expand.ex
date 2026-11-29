@@ -92,6 +92,10 @@ defmodule Engram.Release.NotesPathExpand do
                      "content_hash, folder_ref_id, name_ciphertext, name_nonce, name_stamp, " <>
                      "path_nonce) WHERE #{@live} AND name_stamp IS NOT NULL"
 
+  @doc "The v5 shape CHECK's `ALTER TABLE ... NOT VALID` (tests install it in their sandbox)."
+  @spec shape_v5() :: String.t()
+  def shape_v5, do: @shape_v5
+
   @doc "The name collision guard's index (`Engram.Notes.PathUniques` lists it)."
   def unique_index, do: @unique
 
