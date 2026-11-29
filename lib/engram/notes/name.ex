@@ -63,10 +63,18 @@ defmodule Engram.Notes.Name do
   @doc """
   The name columns of the `table` row `row_id` at `path`, whose path
   ciphertext is under `path_nonce`. A keyword list to splice into the row's
-  write next to its path columns.
+  write next to its path columns. `path_nonce` nil: the row stores no path
+  (release N, `Engram.Notes.PathWrites`), so the stamp is anchored on the
+  name's own nonce (`NameKeys.current?/3`).
   """
-  @spec keys(:notes | :attachments, <<_::256>>, binary(), Ecto.UUID.t(), String.t(), binary()) ::
-          keyword()
+  @spec keys(
+          :notes | :attachments,
+          <<_::256>>,
+          binary(),
+          Ecto.UUID.t(),
+          String.t(),
+          binary() | nil
+        ) :: keyword()
   def keys(table, dek, filter_key, row_id, path, path_nonce) when table in @tables do
     name = of_path(path)
     {ct, nonce} = Envelope.encrypt(name, dek, Crypto.aad_for_row(table, :name, row_id))
@@ -76,7 +84,7 @@ defmodule Engram.Notes.Name do
       name_nonce: nonce,
       name_hmac: hmac(filter_key, name),
       name_ci_hmac: ci_hmac(filter_key, name),
-      name_stamp: NameKeys.stamp(path_nonce)
+      name_stamp: NameKeys.stamp(path_nonce || nonce)
     ]
   end
 

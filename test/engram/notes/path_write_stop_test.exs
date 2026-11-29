@@ -1,0 +1,209 @@
+defmodule Engram.Notes.PathWriteStopTest do
+  # Release N stops writing `notes.path_*`: every live note write that sets a
+  # path leaves the row keyless (no stored path, the name stamp anchored on
+  # the name's own nonce), found and shown by its folder row and name
+  # (release M's readers, N's rollback target). Tombstones keep their path.
+  use Engram.DataCase, async: false
+
+  alias Engram.{Crypto, Fixtures, KeylessNotes, Notes, ServiceConfig, Vaults}
+  alias Engram.Crypto.NameKeys
+  alias Engram.Notes.PathWrites
+
+  setup do
+    :ok = KeylessNotes.install_shape!()
+    :ok = Fixtures.name_live_index!()
+    :ok = ServiceConfig.put_override(:path_write_gate, true)
+    {:ok, user} = Fixtures.user_with_dek_fixture()
+    {:ok, vault, _} = Vaults.register_vault(user, "N", Ecto.UUID.generate())
+    %{user: user, vault: vault}
+  end
+
+  defp put(user, vault, path, content \\ "# T\n\nbody") do
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
+
+    note
+  end
+
+  defp keyless!(id) do
+    n = Fixtures.raw_note!(id)
+
+    assert {n.path_ciphertext, n.path_nonce, n.path_hmac, n.path_ci_hmac, n.path_length,
+            n.link_keys_stamp} == {nil, nil, nil, nil, nil, nil}
+
+    assert n.name_stamp == NameKeys.stamp(n.name_nonce)
+    assert is_binary(n.folder_ref_id)
+    n
+  end
+
+  defp keyed!(user, id, path) do
+    {:ok, fk} = Crypto.dek_filter_key(user)
+    n = Fixtures.raw_note!(id)
+    assert n.path_hmac == Crypto.hmac_field(fk, path)
+    assert is_binary(n.path_ciphertext)
+    n
+  end
+
+  defp shown!(user, vault, path, id) do
+    assert {:ok, %{id: ^id, path: ^path}} = Notes.get_note(user, vault, path)
+  end
+
+  defp tombstone_at!(user, vault, path) do
+    {:ok, fk} = Crypto.dek_filter_key(user)
+    hmac = Crypto.hmac_field(fk, path)
+
+    assert Repo.exists?(
+             from(n in Engram.Notes.Note,
+               where:
+                 n.vault_id == ^vault.id and n.path_hmac == ^hmac and not is_nil(n.deleted_at)
+             ),
+             skip_tenant_check: true
+           )
+  end
+
+  test "a create writes a keyless row, found and shown at its path", %{user: u, vault: v} do
+    note = put(u, v, "A/B/x.md")
+    keyless!(note.id)
+    shown!(u, v, "A/B/x.md", note.id)
+  end
+
+  test "a root create names the root folder row", %{user: u, vault: v} do
+    note = put(u, v, "r.md")
+    assert keyless!(note.id).folder_ref_id == v.id
+    shown!(u, v, "r.md", note.id)
+  end
+
+  test "a content update of a keyless row writes no path or name column", %{user: u, vault: v} do
+    note = put(u, v, "A/x.md")
+    before = keyless!(note.id)
+    put(u, v, "A/x.md", "# T\n\nedited")
+    after_ = keyless!(note.id)
+    assert after_.name_nonce == before.name_nonce
+    assert {:ok, %{content: "# T\n\nedited"}} = Notes.get_note(u, v, "A/x.md")
+  end
+
+  test "a content update of a keyed row keeps it keyed", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "A/k.md")
+    keyed!(u, note.id, "A/k.md")
+    ServiceConfig.put_override(:path_write_stop, true)
+    put(u, v, "A/k.md", "# T\n\nedited")
+    keyed!(u, note.id, "A/k.md")
+    shown!(u, v, "A/k.md", note.id)
+  end
+
+  test "a rename writes the live row keyless and a keyed tombstone", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "A/old.md")
+    ServiceConfig.put_override(:path_write_stop, true)
+
+    assert {:ok, _} = Notes.rename_note(u, v, "A/old.md", "B/new.md")
+    keyless!(note.id)
+    shown!(u, v, "B/new.md", note.id)
+    tombstone_at!(u, v, "A/old.md")
+    assert {:error, :not_found} = Notes.get_note(u, v, "A/old.md")
+  end
+
+  test "a keyless row renames again", %{user: u, vault: v} do
+    note = put(u, v, "A/one.md")
+    assert {:ok, _} = Notes.rename_note(u, v, "A/one.md", "A/two.md")
+    keyless!(note.id)
+    shown!(u, v, "A/two.md", note.id)
+    tombstone_at!(u, v, "A/one.md")
+  end
+
+  test "a CRDT create writes a keyless row", %{user: u, vault: v} do
+    id = Ecto.UUID.generate()
+    assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "C/g.md")
+    keyless!(id)
+    shown!(u, v, "C/g.md", id)
+  end
+
+  test "a restore writes the restored row keyless", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "D/r.md")
+    op = Ecto.UUID.generate()
+    assert {:ok, %{notes: 1}} = Engram.Folders.delete(u, v, "D", recursive: true, op_id: op)
+    ServiceConfig.put_override(:path_write_stop, true)
+
+    {:ok, plan} = Notes.plan_restore(u, v, op, DateTime.add(DateTime.utc_now(), -1, :day))
+    assert {:ok, %{restored: [%{id: id}]}} = Notes.restore_notes(u, v, op, plan.notes)
+    assert id == note.id
+    keyless!(note.id)
+    shown!(u, v, "D/r.md", note.id)
+  end
+
+  test "a cascaded folder rename writes keyless rows and keyed tombstones", %{user: u, vault: v} do
+    ServiceConfig.put_override(:folder_write_stop, false)
+    note = put(u, v, "F/a.md")
+    assert {:ok, _} = Notes.rename_folder(u, v, "F", "H")
+    keyless!(note.id)
+    shown!(u, v, "H/a.md", note.id)
+    tombstone_at!(u, v, "F/a.md")
+  end
+
+  test "a second create at a keyless note's path updates it, never a duplicate",
+       %{user: u, vault: v} do
+    note = put(u, v, "E/d.md")
+    again = put(u, v, "E/d.md", "# T\n\nsecond")
+    assert again.id == note.id
+
+    assert [_] =
+             Repo.all(
+               from(n in Engram.Notes.Note,
+                 where: n.vault_id == ^v.id and n.kind == "note" and is_nil(n.deleted_at)
+               ),
+               skip_tenant_check: true
+             )
+  end
+
+  test "path_write_stop off writes the path again", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    note = put(u, v, "G/p.md")
+    keyed!(u, note.id, "G/p.md")
+
+    assert Fixtures.raw_note!(note.id).name_stamp ==
+             NameKeys.stamp(Fixtures.raw_note!(note.id).path_nonce)
+  end
+
+  test "the welcome seed keeps its path, and is still not a real note", %{user: u, vault: v} do
+    assert :ok = Vaults.WelcomeNote.seed(u, v)
+    welcome = Vaults.WelcomeNote.path_hmac(u)
+
+    assert Repo.exists?(
+             from(n in Engram.Notes.Note, where: n.vault_id == ^v.id and n.path_hmac == ^welcome),
+             skip_tenant_check: true
+           )
+
+    assert %{notes: 1, populated: false} = Vaults.content_counts(u, v.id)
+    put(u, v, "real.md")
+    Engram.Cache.clear_local(:note_counts)
+    assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
+  end
+
+  describe "the gate" do
+    test "is off while the name guard or the relaxed shape is missing" do
+      ServiceConfig.put_override(:path_write_gate, :read)
+      assert PathWrites.db_ready?()
+      Repo.query!("DROP INDEX notes_name_live")
+      refute PathWrites.db_ready?()
+    end
+
+    test "is off while the v4 shape CHECK is still in place" do
+      Repo.query!(
+        "ALTER TABLE notes ADD CONSTRAINT notes_kind_shape_v4_check CHECK (true) NOT VALID"
+      )
+
+      refute PathWrites.db_ready?()
+    end
+
+    test "flag off, or the gate closed, keeps writing paths" do
+      assert PathWrites.stop?()
+      ServiceConfig.put_override(:path_write_gate, false)
+      refute PathWrites.stop?()
+      ServiceConfig.put_override(:path_write_gate, true)
+      ServiceConfig.put_override(:path_write_stop, false)
+      refute PathWrites.stop?()
+    end
+  end
+end

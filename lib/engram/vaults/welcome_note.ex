@@ -165,7 +165,13 @@ defmodule Engram.Vaults.WelcomeNote do
     # so without it the seed itself satisfies the 0->1 probe behind the
     # `vault_populated` event and forwards the onboarding and /link waiting
     # screens before the user's real first sync has pushed anything.
-    case Notes.upsert_note(user, vault, attrs, announce_vault_populated: false, actor: "system") do
+    case Notes.upsert_note(user, vault, attrs,
+           announce_vault_populated: false,
+           actor: "system",
+           # Keyed (release N stores no path for other notes): the seed is
+           # told apart by its `path_hmac` (`path_hmac/1`).
+           store_path: true
+         ) do
       {:ok, _note} ->
         :ok
 
