@@ -510,3 +510,7 @@
 {"date":"2026-11-28","sha":"ff55a2934059e20ff170f8747578dc3540dc2638","workflow_run_id":"46155742857","suite":"e2e-crdt","result":"success","duration_s":520}
 {"date":"2026-11-28","sha":"ff55a2934059e20ff170f8747578dc3540dc2638","workflow_run_id":"46155742857","suite":"e2e-browser","result":"success","duration_s":637}
 {"date":"2026-11-28","sha":"ff55a2934059e20ff170f8747578dc3540dc2638","workflow_run_id":"46155742857","suite":"headless-protocol","result":"success","duration_s":47}
+{"date":"2026-11-29","sha":"95708ec3e4eaf8b8f5277610b38e562477540d20","workflow_run_id":"46274037309","suite":"e2e-clerk","result":"success","duration_s":863}
+{"date":"2026-11-29","sha":"95708ec3e4eaf8b8f5277610b38e562477540d20","workflow_run_id":"46274037309","suite":"e2e-crdt","result":"success","duration_s":559}
+{"date":"2026-11-29","sha":"95708ec3e4eaf8b8f5277610b38e562477540d20","workflow_run_id":"46274037309","suite":"e2e-browser","result":"success","duration_s":659}
+{"date":"2026-11-29","sha":"95708ec3e4eaf8b8f5277610b38e562477540d20","workflow_run_id":"46274037309","suite":"headless-protocol","result":"success","duration_s":45}
