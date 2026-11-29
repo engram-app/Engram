@@ -1761,7 +1761,8 @@ defmodule Engram.Notes do
   # `PathWrites`) holds no path key, and the caller's lookup was planned
   # before the row existed (in a vault with no keyless note it is the
   # path-key filter alone), so our own row is read first by id AND content
-  # nonce (only the row this insert made, never a racing same-id create's),
+  # nonce (only the row this insert made, never a racing same-id create's;
+  # the tenant transaction's RLS scopes the user),
   # and the caller's lookup runs only when the insert no-op'd. Still one
   # statement on the inserted path.
   defp refind(lookup_query, changeset, note_id, ours) do
@@ -1770,7 +1771,7 @@ defmodule Engram.Notes do
         from(n in exclude(lookup_query, :where),
           where:
             n.id == ^note_id and n.content_nonce == ^ours and
-              n.user_id == ^Ecto.Changeset.get_field(changeset, :user_id)
+              n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id)
         )
 
       Repo.one(ours_query) || Repo.one(lookup_query)
