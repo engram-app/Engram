@@ -630,7 +630,7 @@ defmodule Engram.Links do
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
         name_stamp: n.name_stamp,
-        moved__: fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID))
+        moved__: fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))
       }
     )
     |> Repo.all(skip_tenant_check: true)
@@ -660,7 +660,7 @@ defmodule Engram.Links do
   # candidate read (`moved__`), so a vault with no such folder reads nothing
   # more; a moved one reads its chains once.
   defp shown_paths(user, rows) do
-    case Location.chains(rows) do
+    case Location.page_chains(rows) do
       [_ | _] = chains -> Location.listing_paths(user, {rows, chains})
       _ -> %{}
     end
@@ -1400,7 +1400,8 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
-          moved__: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+          moved__:
+            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         }
       )
 
@@ -1467,7 +1468,8 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
-          moved__: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+          moved__:
+            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         }
       )
 

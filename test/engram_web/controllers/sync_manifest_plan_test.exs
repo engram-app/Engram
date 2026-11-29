@@ -97,9 +97,14 @@ defmodule EngramWeb.SyncManifestPlanTest do
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
     assert plan =~ "Index Only Scan using notes_manifest on notes", plan
 
+    # Release M: the vault's probe (`Location.moved_column/1`,
+    # `WalkSql.named/0`) also reads the vault's FIRST `notes_path_live`
+    # entry (a note with no stored path?), backward, one entry.
     refute plan =~
-             ~r/Scan(?: Backward)? using (?!notes_manifest(?:_long_path)?\b|notes_pkey\b)\S+ on notes\b/,
+             ~r/Scan(?: Backward)? using (?!notes_manifest(?:_long_path)?\b|notes_pkey\b|notes_path_live\b)\S+ on notes\b/,
            plan
+
+    refute plan =~ ~r/Index Scan using notes_path_live/, plan
 
     refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes\b/, plan
 

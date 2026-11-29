@@ -127,6 +127,17 @@ defmodule Engram.Notes.Location do
   def fields,
     do: [:folder_ref_id, :name_ciphertext, :name_nonce, :name_stamp, :path_hmac, :path_nonce]
 
+  # `name_reads` (a flags-file key, `Engram.ServiceConfig.Overrides`) off is
+  # exactly release L's reads, with two exceptions:
+  #   (a) reads L already had (S3/S5): a note under a folder moved without a
+  #       cascade is shown and found by name, and its chain read; the
+  #       moved-folder latch (`named?/2`) still sends the name arms;
+  #   (b) a note with no stored path (release N's shape) stays derived and
+  #       found by name: it has no stored path to fall back to.
+  # Every read release M added is gated here: the chain read of a keyed
+  # row (`chains/1`, `page_chains/2`), the derived shown path of a keyed row
+  # (`shown/4` `:off`, `shown_path/3`), and the whole-vault location read of
+  # the listings (`listing_moves/3`, `vault_moves/2`).
   @doc "Whether readers use names (the `note_name` ledger is done, `name_reads` not off)."
   @spec on?() :: boolean()
   def on?, do: Engram.ServiceConfig.get(:name_reads, true) == true and ledger_done?()
@@ -457,10 +468,33 @@ defmodule Engram.Notes.Location do
         nil
 
       rows ->
-        rows
-        |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
-        |> Enum.flat_map(fn {vault_id, ids} -> Rows.chain_rows(vault_id, Enum.uniq(ids)) end)
+        # `name_reads` off is release L: a keyed row's chain is read only in
+        # a vault holding a folder moved without a cascade (`moved_only`);
+        # a keyless row (exception b) still has its chain read.
+        {keyless, keyed} =
+          if on?(), do: {rows, []}, else: Enum.split_with(rows, &(stored_key(&1) == :none))
+
+        group_chains(keyless, []) ++ group_chains(keyed, moved_only: true)
     end
+  end
+
+  defp group_chains([], _opts), do: []
+
+  defp group_chains(rows, opts) do
+    rows
+    |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
+    |> Enum.flat_map(fn {vault_id, ids} -> Rows.chain_rows(vault_id, Enum.uniq(ids), opts) end)
+  end
+
+  @doc """
+  The chains a page read with `moved_column/1` needs (`chains/1`): with
+  `name_reads` on, always; off (release L), only when the page says its
+  vault holds a folder moved without a cascade or a note with no stored
+  path (exception b), so an unmoved vault sends no chain statement, as L did.
+  """
+  @spec page_chains([map()], [map()] | nil) :: [map()] | nil
+  def page_chains(probed_rows, rows \\ nil) do
+    if on?() or moved?(probed_rows), do: chains(rows || probed_rows)
   end
 
   @doc """
@@ -470,7 +504,10 @@ defmodule Engram.Notes.Location do
   """
   @spec moved_column(Ecto.UUID.t()) :: map()
   def moved_column(vault_id),
-    do: %{moved__: dynamic(fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)))}
+    do: %{
+      moved__:
+        dynamic(fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID)))
+    }
 
   @doc "Whether rows read with `moved_column/1` say the vault holds a folder moved without a cascade."
   @spec moved?([map()]) :: boolean()
@@ -524,8 +561,17 @@ defmodule Engram.Notes.Location do
   paths by (rename, relocate, re-create, the stale-key free). `paths/3`'s
   rule. nil when it does not decrypt.
   """
-  @spec shown_path(map(), map()) :: String.t() | nil
-  def shown_path(user, row), do: Map.get(paths(user, [row]), row.id)
+  @spec shown_path(map(), map(), boolean() | :probe) :: String.t() | nil
+  def shown_path(user, row, moved? \\ :probe)
+
+  def shown_path(user, row, moved?) do
+    derive? =
+      on?() or stored_key(row) == :none or
+        (derivable?(row) and
+           (moved? == true or (moved? == :probe and named?(user.id, row.vault_id))))
+
+    Map.get(paths(user, [row], derive?), row.id)
+  end
 
   @doc """
   A decrypted note that has no path (release N's write shape: no stored
@@ -614,12 +660,16 @@ defmodule Engram.Notes.Location do
   Release M reads it for every vault; `probed_rows` (rows read with
   `moved_column/1`) no longer gates it.
   """
-  @spec listing_moves(map(), map(), [map()] | nil) :: {[map()], [map()]}
-  def listing_moves(user, vault, _probed_rows), do: read_moves(user, vault)
+  @spec listing_moves(map(), map(), [map()] | nil) :: {[map()], [map()]} | nil
+  def listing_moves(user, vault, probed_rows) do
+    if on?() or moved?(probed_rows || []), do: read_moves(user, vault)
+  end
 
   @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
-  @spec vault_moves(map(), map()) :: {[map()], [map()]}
-  def vault_moves(user, vault), do: read_moves(user, vault)
+  @spec vault_moves(map(), map()) :: {[map()], [map()]} | nil
+  def vault_moves(user, vault) do
+    if on?() or named?(user.id, vault.id), do: read_moves(user, vault)
+  end
 
   defp read_moves(user, vault) do
     rows =
@@ -761,11 +811,19 @@ defmodule Engram.Notes.Location do
         end
       end)
 
+    # Names off (release L) reads a keyed row's chain only under a moved
+    # folder, so a keyed row with no derived path is `names_off`, not broken.
+    {broken, off} =
+      named
+      |> Enum.reject(&is_map_key(derived, &1.id))
+      |> Enum.split_with(&(on? or stored_key(&1) == :none))
+
     count(
       Map.merge(tally, %{
         derived: map_size(kept),
         not_derivable: length(unnamed),
-        chain_broken: length(named) - map_size(derived)
+        chain_broken: length(broken),
+        names_off: tally.names_off + length(off)
       })
     )
 

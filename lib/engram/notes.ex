@@ -2361,7 +2361,7 @@ defmodule Engram.Notes do
   end
 
   defp same_path?(%Note{} = note, user, sanitized_path, true) do
-    case Location.shown_path(user, note) do
+    case Location.shown_path(user, note, true) do
       nil -> {:error, :undecryptable}
       shown -> {:ok, shown == sanitized_path, shown}
     end
@@ -5061,14 +5061,17 @@ defmodule Engram.Notes do
     query =
       from(n in scoped_live(user, vault),
         where: n.id == ^note_id,
-        select: struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields()))
+        select:
+          {struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields())),
+           fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
       )
 
     # Where the note is: its folder row's path plus its name (release M,
-    # `Location`), its stored path as the fallback. One chain read, O(depth).
+    # `Location`, one chain read, O(depth)); with `name_reads` off only in a
+    # vault the probe that rides the read says needs it (release L).
     read = fn ->
       case Repo.one(query) do
-        %Note{} = note -> {note, Location.chains([note])}
+        {note, moved?} -> {note, Location.page_chains([%{moved__: moved?}], [note])}
         nil -> nil
       end
     end
@@ -7198,7 +7201,7 @@ defmodule Engram.Notes do
         user,
         max_bytes,
         moved,
-        &Location.chains/1
+        &Location.page_chains/1
       )
 
     notes = Enum.map(rows, &elem(&1, 0))
@@ -8583,7 +8586,7 @@ defmodule Engram.Notes do
       Repo.with_tenant(user.id, fn ->
         rows = Repo.all(query)
         notes = Enum.map(rows, &elem(NoteBody.to_note(&1, [:moved__]), 0))
-        {notes, Location.chains(notes)}
+        {notes, Location.page_chains(rows, notes)}
       end)
 
     {:ok, Location.put_paths(user, decrypt_or_raise!(notes, user), chains)}

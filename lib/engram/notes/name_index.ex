@@ -122,7 +122,8 @@ defmodule Engram.Notes.NameIndex do
   defp build(user, vault) do
     {rows, keyless, moves} =
       Repo.with_tenant!(user.id, fn ->
-        {raw_rows(user, vault), keyless_rows(user, vault), Location.vault_moves(user, vault)}
+        {rows, keyless} = raw_rows(user, vault)
+        {rows, keyless, Location.vault_moves(user, vault)}
       end)
 
     {:ok, dek} = Crypto.get_dek(user)
@@ -203,10 +204,16 @@ defmodule Engram.Notes.NameIndex do
     if puts != [], do: Native.name_index_patch(handle, puts), else: :ok
   end
 
-  defp keyless_rows(user, vault) do
+  # The vault's live notes in ONE statement, as before release M: the rows
+  # the native build decrypts (`{raw id, AAD-bound?, path ct, nonce, title
+  # ct, nonce}`), and apart the ones with no stored path (release N's shape,
+  # `put_keyless/4`), which carry their location columns.
+  defp raw_rows(user, vault) do
+    bound = Crypto.row_version_aad_bound()
+
     Repo.all(
       from(n in Notes.scoped_live(user, vault),
-        where: n.kind == "note" and is_nil(n.path_ciphertext),
+        where: n.kind == "note",
         select:
           map(
             n,
@@ -215,28 +222,21 @@ defmodule Engram.Notes.NameIndex do
                 :vault_id,
                 :deleted_at,
                 :path_ciphertext,
+                :path_nonce,
                 :dek_version,
                 :title_ciphertext,
                 :title_nonce
-              ] ++
-                Location.fields())
+              ] ++ Location.fields())
           )
       )
     )
-  end
-
-  defp raw_rows(user, vault) do
-    bound = Crypto.row_version_aad_bound()
-
-    Repo.all(
-      from(n in Notes.scoped_live(user, vault),
-        where: n.kind == "note" and not is_nil(n.path_ciphertext),
-        select:
-          {fragment("uuid_send(?)", n.id),
-           fragment("coalesce(? >= ?, false)", n.dek_version, ^bound), n.path_ciphertext,
-           n.path_nonce, n.title_ciphertext, n.title_nonce}
-      )
-    )
+    |> Enum.split_with(&is_binary(&1.path_ciphertext))
+    |> then(fn {keyed, keyless} ->
+      {Enum.map(keyed, fn n ->
+         {Ecto.UUID.dump!(n.id), (n.dek_version || 0) >= bound, n.path_ciphertext, n.path_nonce,
+          n.title_ciphertext, n.title_nonce}
+       end), keyless}
+    end)
   end
 
   @doc "Drops every cached index on this node (tests)."
