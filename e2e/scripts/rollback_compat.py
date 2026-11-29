@@ -365,6 +365,13 @@ def seed_read_switch(api_url: str, state: str) -> None:
     # (3) a folder rename through REST (folder_ops gates only the plugin wire echo).
     _expect("rename folder A/B/C -> A/C2", c.rename_folder("A/B/C", "A/C2"), (200,))
     expect["folder-rename"] = {idof["A/B/C/three.md"]: "A/C2/three.md", idof["A/B/C/four.md"]: "A/C2/four.md"}
+    # Name reads after the rotation (hooks.sh rotates before these writes):
+    # OLD's seeded note, its name rewrapped by the rotation, then moved by
+    # NEW, and a note moved by the folder rename, each found by its new path.
+    for path, ident in (("Moved/legacy.md", idof["Legacy/note.md"]), ("A/C2/three.md", idof["A/B/C/three.md"])):
+        got = c.get_note(path)
+        if not got or str(got.get("id")) != ident:
+            raise SystemExit(f"seed-read-switch: NEW reads {path} as {got and got.get('id')}, want {ident}")
     # (4) deletes: by path (one of NEW's, one of OLD's), batch, by id, a folder.
     deleted = {}
     for path in ("Del/x.md", "root-note.md"):

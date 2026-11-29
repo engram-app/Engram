@@ -242,12 +242,14 @@ jobs:
           # a job chain answers :more while the chain is in flight (name_terms
           # backfills through paced BackfillNameTerms hops), so a forced pass
           # racing it reads as not done. Due work only: a job scheduled far
-          # ahead (an hourly cron) or waiting out a retry does not count, and
-          # neither does a job that has snoozed: it has run here at least
-          # once and is waiting out an outage, as a retry does (this stack has
-          # no vector store, so a DeleteNoteIndex snoozes 31-90 s per attempt
-          # up to 20 times, run 46241457226).
-          due="SELECT count(*) FROM oban_jobs WHERE (state IN ('available', 'executing') OR (state = 'scheduled' AND scheduled_at < now() + interval '60 seconds')) AND coalesce((meta->>'snoozed')::int, 0) = 0"
+          # ahead (an hourly cron) or waiting out a retry does not count.
+          # One exception, by worker name: a DeleteNoteIndex that has snoozed
+          # already ran its local work (links, name terms) here and only waits
+          # out the vector store this stack does not have (31-90 s per snooze,
+          # up to 20, run 46241457226). Every other snoozing job counts, and
+          # one still snoozing or available after the wait fails the run.
+          snoozed="coalesce((meta->>'snoozed')::int, 0) > 0"
+          due="SELECT count(*) FROM oban_jobs WHERE (state IN ('available', 'executing') OR (state = 'scheduled' AND scheduled_at < now() + interval '60 seconds')) AND NOT (worker = 'Engram.Workers.DeleteNoteIndex' AND $snoozed)"
           for _ in $(seq 1 300); do
             [ "$(sql "$due")" -eq 0 ] && break
             sleep 1
@@ -256,6 +258,9 @@ jobs:
             sql "SELECT worker || ' ' || state FROM oban_jobs WHERE state IN ('available', 'executing', 'scheduled') ORDER BY 1" | sort | uniq -c | sed 's/^/  pending: /'
             fail "OLD's jobs did not drain within 300 s, so the forced passes would race them"
           fi
+          stuck=$(sql "SELECT coalesce(string_agg(worker || ':' || state || ':snoozed=' || coalesce(meta->>'snoozed', '0'), ' ' ORDER BY worker), '') FROM oban_jobs WHERE worker <> 'Engram.Workers.DeleteNoteIndex' AND (state = 'available' OR (state IN ('scheduled', 'executing') AND $snoozed))")
+          [ -z "$stuck" ] || fail "OLD jobs still snoozing or available after the drain wait: $stuck"
+          echo "DeleteNoteIndex jobs snoozing on the missing vector store: $(sql "SELECT count(*) FROM oban_jobs WHERE worker = 'Engram.Workers.DeleteNoteIndex' AND state IN ('scheduled', 'available', 'executing') AND $snoozed")"
           echo "OLD's due jobs drained; retrying jobs left: $(sql "SELECT coalesce(string_agg(DISTINCT worker, ' '), 'none') FROM oban_jobs WHERE state = 'retryable'")"
           if [ "$FAULT" = vault-lock ]; then
             # Hold every vault row FOR UPDATE through OLD's forced passes.
