@@ -1496,8 +1496,17 @@ defmodule Engram.Links do
           keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
+    # N's shape nulls `path_length` with `path_hmac`, so the basename and a
+    # NULL length are both Index Conds on (user_id, vault_id, basename_hmac,
+    # path_length): the basename's keyless rows. With `path_hmac IS NULL`
+    # alone, a custom plan read `notes_user_vault_path_v2` (every keyless
+    # note of the vault) or the basename's keyed rows (a hub's 733).
     keyless =
-      where(live, [c], c.basename_hmac in ^keys.hmacs and is_nil(c.path_hmac))
+      where(
+        live,
+        [c],
+        c.basename_hmac in ^keys.hmacs and is_nil(c.path_length) and is_nil(c.path_hmac)
+      )
 
     # The minimum per key (`per_key_min/3`), a descent of (user_id,
     # vault_id, basename_hmac, path_length).
