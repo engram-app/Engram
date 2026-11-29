@@ -25,6 +25,8 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
 
   alias Engram.DataMigrations
   alias Engram.Fixtures
+  alias Engram.Folders
+  alias Engram.KeylessNotes
   alias Engram.Links
   alias Engram.Links.Parser
   alias Engram.Notes
@@ -113,6 +115,7 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
       %{
         table: node.table,
         alias: node.alias,
+        text: own,
         read: round((node.rows + removed) * node.loops),
         cond: cond
       }
@@ -163,5 +166,169 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
         assert minimum != [] and read <= 2 * @probe, "#{table} minimum read #{read}:\n#{plan}"
       end
     end
+  end
+
+  # Release M's `keyless` part (HMAC form, notes only) on release N's row
+  # shape (`KeylessNotes.keyless!/1`: no stored path, no link keys,
+  # `basename_hmac` kept). The vault: 10 keyless notes named `index`, 3 keyed
+  # ones, a deleted `index` note, a folder-shaped row whose basename is
+  # `index`, and keyless notes over many other names, 1,000 then 3,000. The
+  # same name also lives keyless in another vault of this user and in
+  # another tenant, so a missing tenant or vault bound, a deleted row or a
+  # folder row would show up in the rows the part returns. `n_distinct = 40`
+  # (module setup) is the 40-tenant shape of notes-generic-plan-mis-pick.md.
+  describe "keyless part" do
+    setup %{user: user} do
+      :ok = KeylessNotes.install_shape!()
+      ids_mode(false)
+      vault = insert(:vault, user: user)
+
+      keyless = for i <- 1..10, do: note!(user, vault, "K#{i}/index.md")
+      Enum.each(keyless, &KeylessNotes.keyless!/1)
+      keyed = for i <- 1..3, do: note!(user, vault, "Q#{i}/index.md")
+
+      _ = note!(user, vault, "Del/index.md")
+      :ok = Notes.delete_note(user, vault, "Del/index.md")
+
+      # A folder-shaped row on the same basename (path_hmac NULL, as N
+      # leaves a note's): never a note candidate.
+      folder = note!(user, vault, "Fold/index.md")
+
+      Repo.query!(
+        "UPDATE notes SET kind = 'folder', is_folder = true, path_hmac = NULL, " <>
+          "title_ciphertext = NULL, tags_ciphertext = NULL WHERE id = $1",
+        [Ecto.UUID.dump!(folder)]
+      )
+
+      other_vault = insert(:vault, user: user)
+      {:ok, other_user} = Fixtures.user_with_dek_fixture()
+      other_users_vault = insert(:vault, user: other_user)
+
+      for {u, v} <- [{user, other_vault}, {other_user, other_users_vault}],
+          i <- 1..3,
+          do: KeylessNotes.keyless!(note!(u, v, "O#{i}/index.md"))
+
+      src = note!(user, vault, "zz/Source.md")
+      :ok = Links.replace_links(user, vault, src, Parser.extract("[[index]]"))
+      %{vault: vault, src: src, keyless: keyless, keyed: keyed}
+    end
+
+    defp note!(user, vault, path) do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => path, "content" => "x"}, actor: "api")
+
+      note.id
+    end
+
+    # `n` more keyless notes, a name each, over 50 folders, in bulk (an
+    # upsert each is minutes at this size). v5 asks a keyless note for a
+    # folder row and a `name_hmac`, which the bulk fixture does not write, so
+    # these rows get their folder's row and their path key's hash (never a
+    # candidate: other basenames). Then N's shape, `KeylessNotes.keyless!/1`,
+    # as for the `index` rows.
+    defp add_keyless!(user, vault, from, n) do
+      folders = for j <- 0..49, do: "D#{j}"
+
+      {:ok, {:ok, refs}} =
+        Repo.with_tenant(user.id, fn -> Folders.Rows.ensure_all(user, vault.id, folders) end)
+
+      paths = for i <- from..(from + n - 1), do: {"D#{rem(i, 50)}", "D#{rem(i, 50)}/n#{i}.md"}
+      ids = Fixtures.insert_notes!(user, vault, for({_, p} <- paths, do: %{path: p}))
+      dump = &Ecto.UUID.dump!/1
+
+      Repo.query!(
+        "UPDATE notes n SET folder_ref_id = v.f, name_hmac = n.path_hmac " <>
+          "FROM unnest($1::uuid[], $2::uuid[]) AS v(id, f) WHERE n.id = v.id",
+        [Enum.map(ids, dump), Enum.map(paths, fn {f, _} -> dump.(refs[f]) end)]
+      )
+
+      Enum.each(ids, &KeylessNotes.keyless!/1)
+      QueryPlan.fresh!("notes")
+    end
+
+    # The union, run as the tenant, and the keyless part's rows read and
+    # returned in the custom and generic plans.
+    defp keyless_reads(user, src) do
+      me = self()
+      {links, queries} = Engram.QueryRecorder.record(fn -> Links.links_for_note(user, src) end)
+      assert [%{dangling: false}] = links
+
+      union =
+        Enum.find(queries, &(&1.pid == me and &1.sql =~ @union)) ||
+          flunk("links_for_note/2 sent no candidate union")
+
+      rows = Repo.with_tenant!(user.id, fn -> Repo.query!(union.sql, union.params).rows end)
+      plans = QueryPlan.rls_plans(user.id, union.sql, union.params)
+
+      parts =
+        Map.new(plans, fn {mode, plan} ->
+          part = plan |> scans() |> Enum.filter(&(&1.text =~ "path_hmac IS NULL"))
+          assert part != [], "#{mode}: no keyless part:\n#{plan}"
+          {mode, {part |> Enum.map(& &1.read) |> Enum.sum(), plan}}
+        end)
+
+      {rows, parts}
+    end
+
+    test "all keyless: the basename's keyless rows, flat in vault size, right rows", ctx do
+      %{user: user, vault: vault, src: src} = ctx
+      add_keyless!(user, vault, 1, 1_000)
+      {_, small} = keyless_reads(user, src)
+      add_keyless!(user, vault, 1_001, 2_000)
+      {rows, large} = keyless_reads(user, src)
+
+      # The rows: the 10 keyless (keyless part) and the 3 keyed (shortest
+      # part, one length), each once; no deleted, folder, other-vault or
+      # other-tenant row. `moved__` (the vault's name-arms gate, a keyless
+      # vault) is true on every row.
+      ids = for row <- rows, id <- row, is_binary(id) and byte_size(id) == 16, do: id
+      wanted = MapSet.new(ctx.keyless ++ ctx.keyed, &Ecto.UUID.dump!/1)
+      got = Enum.filter(ids, &MapSet.member?(wanted, &1))
+      assert length(rows) == 13 and length(got) == 13 and MapSet.new(got) == wanted
+
+      assert Enum.all?(rows, fn row -> Enum.filter(row, &is_boolean/1) == [true] end),
+             inspect(rows)
+
+      # Custom: the 10 `index` keyless rows plus a probe's slack, the same
+      # at 1,000 and 3,000.
+      {read, plan} = large.custom
+      assert read <= 10 + @probe, "custom keyless part read #{read}:\n#{plan}"
+      assert read == elem(small.custom, 0), "custom: #{elem(small.custom, 0)} at 1,000, #{read}"
+
+      assert_generic_mis_pick!(large.generic)
+    end
+  end
+
+  # The generic plan of the keyless part is the documented mis-pick
+  # (docs/context/notes-generic-plan-mis-pick.md): a generic `= ANY($n)` is
+  # costed as 10 descents, so a vault-led index wins and the basename is a
+  # row filter, every keyless note of the vault read. Unreachable while the
+  # union stays unnamed (`TargetCandidatesPlanTest`). Pinned so a fix that
+  # bounds it shows up here.
+  defp assert_generic_mis_pick!({read, plan}) do
+    [node] = plan |> scans() |> Enum.filter(&(&1.text =~ "path_hmac IS NULL"))
+    refute node.cond =~ "basename_hmac", "generic keyless part now probes the basename:\n#{plan}"
+    assert read > 10 + @probe, "generic keyless part read #{read}:\n#{plan}"
+  end
+
+  # A keyed hub (`index` x 733, module setup) plus keyless notes elsewhere:
+  # the keyless part must read the 10 keyless `index` rows, not the hub's
+  # keyed rows or the vault's keyless notes.
+  test "keyed hub plus keyless notes: the keyless part reads only keyless index rows", ctx do
+    %{user: user, vault: vault, src: src} = ctx
+    :ok = KeylessNotes.install_shape!()
+    ids_mode(false)
+    for i <- 1..10, do: KeylessNotes.keyless!(note!(user, vault, "KI#{i}/index.md"))
+    :ok = Links.replace_links(user, vault, src, Parser.extract("[[index]]"))
+
+    add_keyless!(user, vault, 1, 1_000)
+    {_, small} = keyless_reads(user, src)
+    add_keyless!(user, vault, 1_001, 2_000)
+    {_, large} = keyless_reads(user, src)
+
+    {read, plan} = large.custom
+    assert read <= 10 + @probe, "custom keyless part read #{read}:\n#{plan}"
+    assert read == elem(small.custom, 0), "custom: #{elem(small.custom, 0)} at 1,000, #{read}"
+    assert_generic_mis_pick!(large.generic)
   end
 end
