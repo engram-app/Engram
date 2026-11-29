@@ -236,4 +236,65 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
       assert [%{source_path: "S/s2.md"}] = Engram.Links.backlinks_for_note(u, target.id)
     end
   end
+
+  # Review of 354f19978, HIGH 1: another live row holds the key of the
+  # keyless note's shown path (a stale or drift key). Keying the live row
+  # first collided on `notes_path_live`; the tombstone writes the key in the
+  # same statement, outside that unique index.
+  describe "delete with the shown path's key held by another row" do
+    setup %{user: u, vault: v} do
+      {:ok, holder} =
+        Notes.upsert_note(u, v, %{"path" => "Q/p.md", "content" => "p"}, actor: "api")
+
+      {:ok, fk} = Crypto.dek_filter_key(u)
+
+      Repo.query!("UPDATE notes SET path_hmac = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(holder.id),
+        Crypto.hmac_field(fk, "A/B/x.md")
+      ])
+
+      %{holder: holder}
+    end
+
+    test "a batch delete tombstones it", %{user: u, vault: v, note: n, holder: h} do
+      assert {:ok, %{deleted: 1}} = Notes.batch_delete_notes(u, v, [n.id])
+      tombstoned_at!(u, n.id, "A/B/x.md")
+      assert {nil, _} = tombstone(h.id)
+    end
+
+    test "a folder delete tombstones it", %{user: u, vault: v, note: n, holder: h} do
+      assert {:ok, _} = Notes.delete_folder(u, v, "A")
+      tombstoned_at!(u, n.id, "A/B/x.md")
+      assert {nil, _} = tombstone(h.id)
+    end
+  end
+
+  # HIGH 3: the meta backfill re-derives title and tags from the path.
+  # A note with no title line takes its title from its filename.
+  test "the note-meta backfill heals it", %{user: u, vault: v} do
+    {:ok, n} =
+      Notes.upsert_note(u, v, %{"path" => "A/B/plain.md", "content" => "no title"}, actor: "api")
+
+    :ok = KeylessNotes.keyless!(n.id)
+    Repo.query!("UPDATE notes SET meta_version = NULL WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+
+    assert {_, false} =
+             Engram.DataMigrations.NoteMeta.heal_window([n.id], %{repo: Repo, user_id: u.id})
+
+    %{rows: [[mv]]} =
+      Repo.query!("SELECT meta_version FROM notes WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+
+    assert mv
+  end
+
+  # LOW: a refused write's 409 body names the note where it is shown.
+  test "a stale-base refusal serves it at its derived path", %{user: u, vault: v} do
+    assert {:error, :version_conflict, %{path: "A/B/x.md"}} =
+             Notes.upsert_note(
+               u,
+               v,
+               %{"path" => "A/B/x.md", "content" => "new", "base_hash" => "stale"},
+               actor: "api"
+             )
+  end
 end

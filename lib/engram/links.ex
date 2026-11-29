@@ -1242,7 +1242,11 @@ defmodule Engram.Links do
   end
 
   # Each candidate part and the key list it filters on (`candidate_queries/4`).
-  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs]
+  # `keyless`: release M, a note with no stored path (release N's shape)
+  # carries no link keys (`path_ci_*`, `path_length`, `link_keys_stamp`), so
+  # no other part reads it; its basename key alone fetches it and its shown
+  # path decides, as a stale row's does.
+  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs, keyless: :hmacs]
 
   # `[{basename_hmac, target_text}]` -> the indexed candidate sets
   # `resolve_prefetched/3` needs to resolve every one of them.
@@ -1414,6 +1418,13 @@ defmodule Engram.Links do
           c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and keys_v_current(c.link_keys_v)
       )
 
+    keyless =
+      where(
+        live,
+        [c],
+        c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and is_nil(c.path_id)
+      )
+
     shortest_len =
       from(m in Note,
         where:
@@ -1431,7 +1442,7 @@ defmodule Engram.Links do
             keys_v_current(c.link_keys_v)
       )
 
-    [stale: stale, pathed: pathed, shortest: shortest]
+    [stale: stale, pathed: pathed, shortest: shortest, keyless: keyless]
   end
 
   defp hmac_candidate_queries(user_id, vault_id, keys, table) do
@@ -1477,6 +1488,9 @@ defmodule Engram.Links do
           keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
+    keyless =
+      where(live, [c], c.basename_hmac in ^keys.hmacs and is_nil(c.path_hmac))
+
     # Grouped, not LATERAL per basename: Postgres's generic plan for a
     # cached statement re-ran a correlated minimum once per row (650 ms on
     # the hub fixture against 10 ms custom).
@@ -1500,7 +1514,9 @@ defmodule Engram.Links do
             keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
-    [stale: stale, pathed: pathed, shortest: shortest]
+    # Attachments are always keyed: no keyless part.
+    parts = [stale: stale, pathed: pathed, shortest: shortest]
+    if table == :notes, do: parts ++ [keyless: keyless], else: parts
   end
 
   defp note_paths_by_id(_user, [], _dek), do: %{}

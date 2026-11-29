@@ -168,6 +168,8 @@ defmodule Engram.DataMigrations.NoteMeta do
 
   defp derive(user, note, tail) do
     with {:ok, dec} <- Crypto.maybe_decrypt_note_fields(note, user),
+         # Release M: a note with no stored path gets its derived one.
+         dec = Engram.Notes.Location.with_path(user, dec),
          {:ok, text} <- Notes.authoritative_content(user, dec, tail) do
       {title, tags} = Helpers.extract_title_and_tags(text, dec.path)
       meta? = (title || "") != (dec.title || "") or tags != (dec.tags || [])

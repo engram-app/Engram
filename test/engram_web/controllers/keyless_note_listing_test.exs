@@ -48,20 +48,15 @@ defmodule EngramWeb.KeylessNoteListingTest do
   end
 
   # A missing manifest entry reads to the plugin as a remote delete, so a
-  # note with no stored path whose folder chain does not resolve is listed
-  # at its name under the root (counted, logged) rather than dropped.
-  test "the manifest keeps a note with no stored path whose chain is broken",
-       %{conn: conn, user: u, vault: v, keyless: keyless} do
+  # note with no stored path whose folder chain does not resolve fails the
+  # listing (retried, nothing deleted), as a keyed note whose path will not
+  # decrypt does; it is never left out or shown somewhere invented.
+  test "the manifest refuses a note with no stored path whose chain is broken",
+       %{conn: conn, user: u, vault: v} do
     a = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["A"]) end)["A"]
     Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(a)])
 
-    log =
-      ExUnit.CaptureLog.capture_log(fn ->
-        body = json_response(get(conn, "/api/sync/manifest"), 200)
-        assert %{"path" => "n.md"} = Enum.find(body["notes"], &(&1["id"] == keyless.id))
-      end)
-
-    assert log =~ "location keyless chain broken"
+    assert_raise RuntimeError, ~r/no shown path/, fn -> get(conn, "/api/sync/manifest") end
   end
 
   test "a rename onto the note with no stored path conflicts", %{user: u, vault: v} do

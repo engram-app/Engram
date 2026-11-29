@@ -539,7 +539,7 @@ defmodule Engram.Notes.Location do
   @spec with_path(map(), struct(), binary() | nil) :: struct()
   def with_path(user, note, dek \\ nil)
 
-  def with_path(user, %{path: nil} = note, dek) do
+  def with_path(user, %{path: nil, kind: kind} = note, dek) when kind in ["note", nil] do
     dek =
       dek ||
         case Crypto.get_dek(user) do
@@ -554,6 +554,23 @@ defmodule Engram.Notes.Location do
   end
 
   def with_path(_user, note, _dek), do: note
+
+  @doc """
+  `with_path/3` for a list: the notes with no path (and only those) get
+  their derived paths in one chain read (`put_paths/3`). Nothing is read
+  for a list with none.
+  """
+  @spec with_paths(map(), [struct()]) :: [struct()]
+  def with_paths(user, notes) do
+    case Enum.filter(notes, &(&1.path == nil and Map.get(&1, :kind) in ["note", nil])) do
+      [] ->
+        notes
+
+      bare ->
+        shown = Map.new(put_paths(user, bare), &{&1.id, &1})
+        Enum.map(notes, &Map.get(shown, &1.id, &1))
+    end
+  end
 
   @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
@@ -744,19 +761,15 @@ defmodule Engram.Notes.Location do
         end
       end)
 
-    broken = Enum.reject(named, &Map.has_key?(derived, &1.id))
-    rooted = root_keyless(dek, broken)
-
     count(
       Map.merge(tally, %{
         derived: map_size(kept),
         not_derivable: length(unnamed),
-        chain_broken: length(broken)
-      }),
-      map_size(rooted)
+        chain_broken: length(named) - map_size(derived)
+      })
     )
 
-    Map.merge(kept, rooted)
+    kept
   end
 
   defp hmac_only?(row), do: is_nil(Map.get(row, :path)) and is_binary(Map.get(row, :path_hmac))
@@ -765,19 +778,6 @@ defmodule Engram.Notes.Location do
     case Crypto.dek_filter_key(user) do
       {:ok, fk} -> fk
       _ -> nil
-    end
-  end
-
-  # A row with no stored path whose chain does not resolve (a dead or
-  # missing ancestor) has no other address: it is shown at its name under
-  # the root rather than left out, because a listing that leaves a note out
-  # reads to the plugin as a remote delete. Counted and logged at warning.
-  # Ceiling: no lookup answers it there (the root arm keys the root row), so
-  # a client write to that path makes a second row instead of a lost one.
-  defp root_keyless(dek, broken) do
-    case Enum.filter(broken, &(stored_key(&1) == :none)) do
-      [] -> %{}
-      rows -> derive(dek, rows, fn ids -> Map.new(ids, &{&1, ""}) end)
     end
   end
 
@@ -811,7 +811,7 @@ defmodule Engram.Notes.Location do
 
   # `names_off` (the kill switch, L's output) rides the telemetry only: it
   # is no fallback, so the log line's fallback rate stays honest.
-  defp count(counts, rooted) do
+  defp count(counts) do
     :telemetry.execute([:engram, :location, :read], counts, %{})
     %{derived: d, not_derivable: n, chain_broken: c, drift: x} = counts
 
@@ -825,13 +825,6 @@ defmodule Engram.Notes.Location do
             chain_broken: c,
             drift: x
           )
-        )
-
-    if rooted > 0,
-      do:
-        Logger.warning(
-          "location keyless chain broken",
-          Metadata.with_category(:warning, :sync, chain_broken: rooted)
         )
 
     :ok

@@ -287,7 +287,7 @@ defmodule EngramWeb.SyncController do
         paths =
           PathCrypto.listing_paths!(:notes, Enum.map(note_rows, & &1.id), fields, moved, dek)
 
-        for {row, path} <- Enum.zip(note_rows, paths), is_binary(path) do
+        for {row, path} <- Enum.zip(note_rows, paths) do
           %{
             id: row.id,
             path: path,
