@@ -1431,8 +1431,12 @@ defmodule Engram.Links do
         select: %{basename_id: m.basename_id, len: min(m.path_len)}
       )
 
+    # The outer side names the keys too: the join alone let the planner hash
+    # every live note of the vault against the one-row minimum.
     shortest =
-      join(live, :inner, [c], s in subquery(shortest_len),
+      live
+      |> where([c], c.basename_id in type(^bare, {:array, Ecto.UUID}))
+      |> join(:inner, [c], s in subquery(shortest_len),
         on:
           c.basename_id == s.basename_id and c.path_len == s.len and
             keys_v_current(c.link_keys_v)
@@ -1510,8 +1514,11 @@ defmodule Engram.Links do
     shortest_len =
       if table == :notes, do: where(shortest_len, [m], m.kind == "note"), else: shortest_len
 
+    # Keyed on the outer side too, as in `note_candidate_queries/3`.
     shortest =
-      join(live, :inner, [c], s in subquery(shortest_len),
+      live
+      |> where([c], c.basename_hmac in ^keys.bare_hmacs)
+      |> join(:inner, [c], s in subquery(shortest_len),
         on:
           c.basename_hmac == s.basename_hmac and c.path_length == s.len and
             keys_current(c.link_keys_stamp, c.path_nonce)
