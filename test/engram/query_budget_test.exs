@@ -146,10 +146,11 @@ defmodule Engram.QueryBudgetTest do
     # Read target 5; floor 6: begin, enter, change_seq (it decides whether the
     # rows are read at all), notes rows, attachments rows, commit. The notes
     # read also carries the moved-folder probe (O(1) folder rename plan,
-    # #2523); the folder rows (+1) are read only with `folder_ops` on, and the
-    # notes' locations (+1) only in a vault holding a folder moved without a
-    # cascade (none before S5).
-    "GET sync/manifest" => 8,
+    # #2523) and, since release N, the notes' location columns; the folder
+    # rows (+1) are read only with `folder_ops` on, and the folder chains
+    # (+1) only when a listed note is derivable (release M read the
+    # locations in a statement of their own, 8).
+    "GET sync/manifest" => 7,
     "GET notes/*path" => 7,
     # The plugin's push: rotation lock, begin, enter, note row, crdt tail, seq
     # bump, UPDATE, revision touch, outbox INSERT + pg_notify, commit. The

@@ -87,26 +87,21 @@ defmodule EngramWeb.SyncManifestPlanTest do
   end
 
   # Prod 2026-11-03, the same 40k-note vault cold: the notes side read 9.3k
-  # heap pages (5.5 s at ~0.56 ms a read), about 5 rows a page. Under the
-  # tenant's generic plan (what a 6th or later call may run) the notes side
-  # is an index-only scan of `notes_manifest`, about 1.4k leaf pages for that
-  # vault. Rows whose path ciphertext is too long for a btree entry come from
-  # `notes_manifest_long_path`; the no-body head fallback probes `notes_pkey`
-  # per row. No other notes index and no heap scan of the vault.
-  test "the manifest's notes side is index-only on notes_manifest under a tenant", ctx do
+  # heap pages (5.5 s at ~0.56 ms a read), about 5 rows a page; the index-only
+  # `notes_manifest` read (0.98.0) is about 1.4k leaf pages for that vault.
+  #
+  # Release M added a second statement reading the vault's location columns,
+  # which no index carries (`path_hmac`), so a heap read of the vault came
+  # back (prod 0.99.0: +33.5 ms mean, 47 to 133 ms on the largest vault).
+  # Release N folds those columns into this one statement: one vault read
+  # instead of an index-only one plus a heap one, but not index-only. The
+  # index-only read returns only with a covering index carrying the location
+  # columns (a schema change awaiting an owner's yes). Until then: every
+  # notes read bound on the vault, no seq scan, the probe one entry.
+  test "the manifest's notes side reads only the vault under a tenant", ctx do
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
-    assert plan =~ "Index Only Scan using notes_manifest on notes", plan
-
-    # Release M: the vault's probe (`Location.moved_column/1`,
-    # `WalkSql.named/0`) also reads the vault's FIRST `notes_path_live`
-    # entry (a note with no stored path?), backward, one entry.
-    refute plan =~
-             ~r/Scan(?: Backward)? using (?!notes_manifest(?:_long_path)?\b|notes_pkey\b|notes_path_live\b)\S+ on notes\b/,
-           plan
-
+    QueryPlan.assert_notes_reads_bound!(plan)
     refute plan =~ ~r/Index Scan using notes_path_live/, plan
-
-    refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes\b/, plan
 
     # Index-only skips the heap only for all-visible pages: notes vacuums
     # often enough to keep its visibility map set.

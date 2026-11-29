@@ -228,7 +228,7 @@ defmodule EngramWeb.SyncController do
     # S5), the notes' locations, so they are served where their folder rows
     # put them.
     {notes, attachments, Engram.Folders.Wire.manifest_rows(vault),
-     Location.listing_moves(user, vault, notes)}
+     Location.listing_from(Enum.map(notes, &location_row(&1, vault.id)))}
   end
 
   # The manifest's notes, in two halves of one statement (UNION ALL). A
@@ -253,12 +253,41 @@ defmodule EngramWeb.SyncController do
         ct: n.path_ciphertext,
         nonce: n.path_nonce,
         hash: n.content_hash,
-        seq: n.seq
+        seq: n.seq,
+        # The location columns (`Location.fields/0`), in this one statement
+        # (release N): M read them again in a second one.
+        folder_ref_id: n.folder_ref_id,
+        name_ciphertext: n.name_ciphertext,
+        name_nonce: n.name_nonce,
+        name_stamp: n.name_stamp,
+        path_hmac: n.path_hmac
       }
     )
     |> path_half(half)
     |> NoteBody.join()
     |> select_merge(^Map.put(moved, :crdt_head, NoteBody.head_off_notes_scan()))
+  end
+
+  # A manifest row as `Location` reads one (`Location.listing_from/1`).
+  defp location_row(row, vault_id) do
+    Map.merge(
+      Map.take(row, [
+        :id,
+        :folder_ref_id,
+        :name_ciphertext,
+        :name_nonce,
+        :name_stamp,
+        :path_hmac,
+        :moved__
+      ]),
+      %{
+        vault_id: vault_id,
+        deleted_at: nil,
+        path_nonce: row.nonce,
+        path_ciphertext: row.ct,
+        dek_version: row.v
+      }
+    )
   end
 
   # A note under a folder moved without a cascade is served at the later of
