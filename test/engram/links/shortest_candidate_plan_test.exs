@@ -15,12 +15,16 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
   #     always: the (basename_hmac, path_length) index). Before: a grouped
   #     read of all 733 same-name rows.
   #
-  # Custom plans only. A generic plan of this union re-runs the per-key
-  # minimum once per vault row (measured here: HMAC form 7,466 re-runs at
-  # ~18.7k buffer hits each; ids form a hash join over all 3,734 live
-  # notes), the mis-pick in docs/context/notes-generic-plan-mis-pick.md.
-  # Only the `:unnamed` union, pinned by `TargetCandidatesPlanTest`, keeps
-  # it out of reach: never drop that guard. Not async: ALTER TABLE.
+  # The bounds are on CUSTOM plans. The forced GENERIC plan is the mis-pick
+  # in docs/context/notes-generic-plan-mis-pick.md, pinned here as a
+  # tripwire (`assert_generic_shortest_mis_pick!/3`): its join back walks
+  # the vault on (user_id, vault_id), and in the HMAC form the per-key
+  # minimum re-runs once per vault row. Prod never runs it: the union is
+  # sent UNNAMED, so every call gets a custom plan. That guard is
+  # `TargetCandidatesPlanTest` ("the union stays an unnamed statement",
+  # both forms, with a positive control); this file also refutes a prepared
+  # statement for the union it plans. Never drop that guard. Not async:
+  # ALTER TABLE.
   use Engram.DataCase, async: false
 
   alias Engram.DataMigrations
@@ -145,7 +149,12 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
 
       assert union.sql =~ "min(", union.sql
 
-      %{custom: plan} = QueryPlan.rls_plans(user.id, union.sql, union.params)
+      # Sent unnamed (`TargetCandidatesPlanTest` holds the positive control).
+      assert Repo.query!("SELECT 1 FROM pg_prepared_statements WHERE statement = $1", [
+               union.sql
+             ]).rows == []
+
+      %{custom: plan, generic: generic} = QueryPlan.rls_plans(user.id, union.sql, union.params)
       refute plan =~ "Seq Scan", plan
       scans = scans(plan)
 
@@ -165,8 +174,40 @@ defmodule Engram.Links.ShortestCandidatePlanTest do
         # Two bare keys (`index`, `img.png`), a descent each.
         read = minimum |> Enum.map(& &1.read) |> Enum.sum()
         assert minimum != [] and read <= 2 * @probe, "#{table} minimum read #{read}:\n#{plan}"
+
+        ids_form? = unquote(ids?) and table == "notes"
+        assert_generic_shortest_mis_pick!(generic, table, ids_form?)
       end
     end
+  end
+
+  # Tripwire for the shortest part's forced generic plan (the module header):
+  # the join back walks every live row of the vault on (user_id, vault_id),
+  # the basename only a row filter (measured 3,734 notes, 3,733 attachments);
+  # the per-key minimum reads one row in the ids form and, in the HMAC
+  # form, re-runs once per vault row (3,734 / 3,733). A change either way
+  # (a regression or a bounded generic plan) fails here: update the pin.
+  defp assert_generic_shortest_mis_pick!(plan, table, ids_form?) do
+    vault_rows = if table == "notes", do: @hub + @others + 1, else: @hub + @others
+
+    {minimum, outer} =
+      plan
+      |> scans()
+      |> Enum.filter(&(&1.table == table))
+      |> Enum.split_with(&(&1.alias =~ ~r/^s/))
+
+    assert Enum.any?(outer, &(&1.read >= vault_rows and not (&1.cond =~ "basename"))),
+           "#{table}: generic join back no longer walks the vault (update the pin):\n#{plan}"
+
+    read = minimum |> Enum.map(& &1.read) |> Enum.sum()
+
+    if ids_form?,
+      do: assert(read <= 2 * @probe, "#{table}: generic ids minimum read #{read}:\n#{plan}"),
+      else:
+        assert(
+          read >= vault_rows,
+          "#{table}: generic minimum no longer re-runs per row:\n#{plan}"
+        )
   end
 
   # Release M's `keyless` part (HMAC form, notes only) on release N's row
