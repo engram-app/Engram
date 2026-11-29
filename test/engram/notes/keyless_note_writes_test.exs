@@ -140,4 +140,31 @@ defmodule Engram.Notes.KeylessNoteWritesTest do
 
     refute binary_part(stamp, 0, 1) == <<0>>
   end
+
+  # A resurrect (a CRDT create of a tombstoned id) onto a taken path gets the
+  # reply a keyed holder gets (#2724's fence, #2722's reply), and the holder
+  # is untouched.
+  test "a resurrect onto its path is refused as onto a keyed holder", %{
+    user: u,
+    vault: v,
+    note: n
+  } do
+    {:ok, other} =
+      Notes.upsert_note(u, v, %{"path" => "K/y.md", "content" => "k"}, actor: "api")
+
+    refused =
+      for path <- ["A/B/x.md", "K/y.md"] do
+        {:ok, dead} =
+          Notes.upsert_note(u, v, %{"path" => "T/#{path}", "content" => "t"}, actor: "api")
+
+        :ok = Notes.delete_note(u, v, "T/#{path}")
+        Notes.genesis_crdt_note(u, v, dead.id, path) |> Tuple.delete_at(2)
+      end
+
+    assert refused == [{:error, :path_taken}, {:error, :path_taken}]
+    assert {:ok, %{id: id}} = Notes.get_note(u, v, "A/B/x.md")
+    assert id == n.id
+    assert {:ok, %{id: kept}} = Notes.get_note(u, v, "K/y.md")
+    assert kept == other.id
+  end
 end

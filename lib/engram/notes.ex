@@ -2639,15 +2639,23 @@ defmodule Engram.Notes do
   # nothing: a note whose own folder moved keeps its stale key, which is no
   # holder (`ids_at/3` drops it and `move_note` frees it). There
   # `shown_by_other?/4` decides: a key that is still `here()`, or a name match.
-  defp shown_check(moved?, user, vault, path, id) do
+  #
+  # Release M: in a vault holding a live note with no stored path key
+  # (release N's shape) `shown_by_other?/4` also runs after the keyed check:
+  # its name arm finds such a holder, which is refused `:taken`, the reply a
+  # keyed holder gets (N writes the path's holder without a key; it is the
+  # same holder). The probe runs whatever the row's bit said (a named bit no
+  # longer tells a moved folder from a keyless note).
+  defp shown_check(user, vault, path, id) do
     fn ->
-      {moved?, keyed?} =
-        if moved?, do: {true, false}, else: moved_or_keyed(user, vault, path, id)
+      {moved?, keyless?, keyed?} = moved_or_keyed(user, vault, path, id)
 
       cond do
-        keyed? and not moved? -> :taken
         moved? and shown_by_other?(user, vault, path, id) -> :conflict
-        true -> {:ok, moved?}
+        moved? -> {:ok, true}
+        keyed? -> :taken
+        keyless? and shown_by_other?(user, vault, path, id) -> :taken
+        true -> {:ok, keyless?}
       end
     end
   end
@@ -2678,6 +2686,7 @@ defmodule Engram.Notes do
             from(_ in fragment("(SELECT)"),
               select:
                 {fragment(WalkSql.moved(), type(^vault.id, Ecto.UUID)),
+                 fragment(WalkSql.keyless(), type(^vault.id, Ecto.UUID)),
                  fragment("EXISTS ?", subquery(keyed))}
             ),
             prepare: :unnamed
@@ -2686,7 +2695,7 @@ defmodule Engram.Notes do
 
       # No filter key: no holder can be proven, as `located_ids_at/3` answers.
       {:error, _} ->
-        {Location.named?(user.id, vault.id), false}
+        {Location.named?(user.id, vault.id), false, false}
     end
   end
 
@@ -2706,7 +2715,7 @@ defmodule Engram.Notes do
 
     case move_note(prior, base_attrs, user, sanitized_path, folder, "sync", recording,
            free_slot: moved?,
-           check: shown_check(moved?, user, vault, sanitized_path, prior.id)
+           check: shown_check(user, vault, sanitized_path, prior.id)
          ) do
       {:ok, {:moved, _prev_hash, updated, _merged_text, _content_hash}} ->
         case Crypto.maybe_decrypt_note_fields(updated, user) do

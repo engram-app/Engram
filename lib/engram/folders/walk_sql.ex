@@ -266,6 +266,9 @@ defmodule Engram.Folders.WalkSql do
   @doc "`EXISTS` a live folder of the vault renamed without a cascade (param: vault id)."
   defmacro moved, do: @moved
 
+  @doc "`EXISTS` a live note of the vault with no stored path key (release M; param: vault id)."
+  defmacro keyless, do: @keyless
+
   @doc """
   Whether a note lookup in the vault needs the name arms (release M): a
   folder moved without a cascade, or a live note with no stored path key.
