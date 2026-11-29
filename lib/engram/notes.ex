@@ -1774,9 +1774,30 @@ defmodule Engram.Notes do
               n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id)
         )
 
-      Repo.one(ours_query) || Repo.one(lookup_query)
+      Repo.one(ours_query) || Repo.one(lookup_query) || name_holder(lookup_query, changeset)
     else
       Repo.one(lookup_query)
+    end
+  end
+
+  # The live note at a no-op'd keyless insert's folder row and exact name
+  # (the `notes_name_live` slot it hit), any id: our own row is not there,
+  # so this is the create that won the race, and the caller adopts it as
+  # M does (`{:raced, existing}`). One probe of that unique index.
+  defp name_holder(lookup_query, changeset) do
+    with ref when is_binary(ref) <- Ecto.Changeset.get_field(changeset, :folder_ref_id),
+         name when is_binary(name) <- Ecto.Changeset.get_field(changeset, :name_hmac) do
+      Repo.one(
+        from(n in exclude(lookup_query, :where),
+          where:
+            n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id) and
+              n.folder_ref_id == ^ref and n.name_hmac == ^name and is_nil(n.deleted_at) and
+              n.kind == "note",
+          limit: 1
+        )
+      )
+    else
+      _ -> nil
     end
   end
 

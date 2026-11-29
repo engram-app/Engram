@@ -15,7 +15,10 @@ defmodule Engram.Notes.PathWrites do
     * the `path_write_stop` flag is not false (flags-only kill switch,
       default on). Off, writes store paths again; rows already keyless stay
       keyless and every release from M on reads them, so nothing needs a
-      repair;
+      repair. Once any keyless row exists, the rollback floor must never
+      drop below release M (0.99.0), whatever this flag says: `false` stops
+      new keyless writes but converts no row back, and nothing older than M
+      reads them;
     * the rollback floor is at or above `@reads_release`, the first release
       that reads keyless rows (M), so no rollback lands on a release that
       cannot. Compile-time; `:write_stop_floors, :assume` (test config only)

@@ -10,7 +10,13 @@ defmodule EngramWeb.ManifestLocationFoldTest do
 
   alias Engram.{Notes, QueryPlan, QueryRecorder}
 
+  # The named read runs only with release N's write gate open (opened here
+  # per process; `notes_name_live` is not built, so a test can still make
+  # the collision the gate rules out in prod). Notes written here are
+  # keyless (N's shape) unless a test closes the gate.
   setup %{conn: conn} do
+    :ok = Engram.KeylessNotes.install_shape!()
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
     user = insert(:user)
     vault = insert(:vault, user: user, is_default: true)
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
@@ -97,7 +103,10 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # and counted.
   test "a live note with no name stamp is still in the manifest", ctx do
     %{conn: conn, user: u, vault: v} = ctx
+    # Keyed rows: an unstamped row with no stored path has no path at all.
+    Engram.ServiceConfig.put_override(:path_write_stop, false)
     for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
+    Engram.ServiceConfig.put_override(:path_write_stop, true)
 
     Engram.Repo.query!(
       "UPDATE notes SET name_stamp = NULL WHERE id = (SELECT id FROM notes " <>
@@ -122,7 +131,10 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # stored path by id: one bounded statement, not a vault read.
   test "a row with no folder reference is served at its stored path", ctx do
     %{conn: conn, user: u, vault: v} = ctx
+    # Keyed rows (L/M's shape): a keyless one must keep its folder reference.
+    Engram.ServiceConfig.put_override(:path_write_stop, false)
     for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
+    Engram.ServiceConfig.put_override(:path_write_stop, true)
 
     Engram.Repo.query!(
       "UPDATE notes SET folder_ref_id = NULL WHERE vault_id = $1 AND kind = 'note' " <>
@@ -134,5 +146,46 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     assert Enum.sort(Enum.map(notes, & &1["path"])) == Enum.map(1..3, &"F#{&1}/n#{&1}.md")
     assert [_named, by_id] = QueryPlan.reading(queries, "notes")
     assert by_id =~ ~s("path_ciphertext")
+  end
+
+  # A drift row: its folder reference names folder Z while its stored path
+  # is A/x.md. M serves the stored path.
+  defp drift!(u, v) do
+    Engram.ServiceConfig.put_override(:path_write_stop, false)
+    put_note(u, v, "A/x.md")
+    put_note(u, v, "Z/y.md")
+    Engram.ServiceConfig.put_override(:path_write_stop, true)
+
+    Engram.Repo.query!(
+      "UPDATE notes d SET folder_ref_id = z.folder_ref_id FROM notes z " <>
+        "WHERE d.vault_id = $1 AND z.vault_id = $1 AND d.id <> z.id AND d.kind = 'note' " <>
+        "AND z.kind = 'note' AND d.created_at <= z.created_at " <>
+        "AND d.id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1)",
+      [Ecto.UUID.dump!(v.id)]
+    )
+  end
+
+  # Review of c0f403261, HIGH-1 (a): gate closed, the manifest is M's.
+  test "with the write gate closed a drift row is served at its stored path", ctx do
+    %{conn: conn, user: u, vault: v} = ctx
+    drift!(u, v)
+    Engram.ServiceConfig.put_override(:path_write_gate, false)
+    {notes, _} = record_manifest(conn)
+    assert Enum.sort(Enum.map(notes, & &1["path"])) == ["A/x.md", "Z/y.md"]
+  end
+
+  # HIGH-1 (b): two notes at one derived path send the request to M's read.
+  test "two notes at one derived path fall back to the full read", ctx do
+    %{conn: conn, user: u, vault: v} = ctx
+    drift!(u, v)
+    put_note(u, v, "Z/x.md")
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {notes, _} = record_manifest(conn)
+        assert Enum.sort(Enum.map(notes, & &1["path"])) == ["A/x.md", "Z/x.md", "Z/y.md"]
+      end)
+
+    assert log =~ "two notes at one derived path, full read"
   end
 end

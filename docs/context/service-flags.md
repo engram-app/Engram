@@ -52,6 +52,10 @@ fit defers to the next boot. Each pending step logs
 `path_write_stop` is flags-only but read at runtime, per write (not a boot
 step): default on, release N's live note writes store no `notes.path_*`
 (`Engram.Notes.PathWrites`); `false` stores paths again, no repair needed.
+Once any keyless (pathless) note exists, the rollback floor must never drop
+below release M (0.99.0), whatever `path_write_stop` says: `false` stops new
+keyless writes but does not convert existing rows back, and nothing older
+than M can read them.
 
 `paused_accounts` is flags-only: `[{"id": <uuid>, "until": <UTC ISO 8601, ends Z>}]`,
 at most 1000, `until` at most 30 days ahead (`ClientLocks.max_expiry_s/0`;

@@ -189,7 +189,7 @@ defmodule EngramWeb.SyncController do
   end
 
   # MUST run inside the caller's with_tenant block.
-  defp manifest_rows(user, vault) do
+  defp manifest_rows(user, vault, named_ok? \\ true) do
     # T3.6 — project `id` and `dek_version` so AAD-bound rows (v ≥ 2) can
     # reconstruct the bind string ("notes:path:<id>" / "attachments:path:<id>")
     # at decrypt time. Legacy rows (v = 1) decrypt with empty AAD.
@@ -211,7 +211,13 @@ defmodule EngramWeb.SyncController do
     # (`with_stored_paths/3`). Off (the kill switch, or names not filled
     # yet): release M's read of the stored paths, plus the locations
     # (`Location.listing_moves/3`).
-    named = if Location.on?(), do: complete_named(user, vault, moved)
+    # The named read only while release N's write gate is open: it requires
+    # a valid `notes_name_live`, so no two live notes share a folder row and
+    # name, and no two share a derived path. Closed, M's read.
+    named =
+      if named_ok? and Location.on?() and Engram.Notes.PathWrites.stop?(),
+        do: complete_named(user, vault, moved)
+
     names? = is_list(named)
 
     notes =
@@ -244,13 +250,15 @@ defmodule EngramWeb.SyncController do
         do: Location.listing_from(Enum.map(notes, &location_row(&1, vault.id))),
         else: Location.listing_moves(user, vault, notes)
 
-    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault), moves}
+    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault), moves,
+     if(names?, do: :named, else: :full)}
   end
 
   # The named read, or nil when it does not hold every live note of the
   # vault: a note missing from the manifest reads to the plugin as a remote
   # delete, and it trashes the file. The vault's live-note count rides the
-  # same statement (`live__`, an index-only count, `notes_user_vault_path_v2`);
+  # same statement (`live__`, an index-only count on an index bound on the
+  # vault: the planner takes `notes_folder_ref_live_id`, ManifestLocationFoldTest);
   # an empty read counts in a statement of its own. A gap is a live note
   # with no name stamp (which no writer leaves since the `note_name`
   # ledger): logged at error, counted as `keyless_unanchored`, and this
@@ -414,7 +422,12 @@ defmodule EngramWeb.SyncController do
   defp path_half(query, :long),
     do: where(query, [n], fragment("(octet_length(?) <= 2000) IS NOT TRUE", n.path_ciphertext))
 
-  defp render_manifest(conn, {note_rows, attachment_rows, folder_rows, moves}, dek, current_seq) do
+  defp render_manifest(
+         conn,
+         {note_rows, attachment_rows, folder_rows, moves, mode},
+         dek,
+         current_seq
+       ) do
     moved = Location.listing_paths(conn.assigns.current_user, moves)
     moved_seqs = Location.listing_seqs(moves)
     note_rows = with_stored_paths(conn.assigns.current_user, note_rows, moved)
@@ -442,6 +455,39 @@ defmodule EngramWeb.SyncController do
       end)
       |> Enum.sort_by(& &1.path)
 
+    if mode == :named and shared_path?(notes),
+      do: full_manifest(conn, dek),
+      else: render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+  end
+
+  # Backstop for the named read: two notes served at one path cannot happen
+  # while `notes_name_live` holds (the read's gate), and would let the
+  # plugin trash the file at the path neither note was served at. Logged at
+  # error; this request is served by release M's full read.
+  defp shared_path?(notes) do
+    notes
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn [a, b] -> is_binary(a.path) and a.path == b.path end)
+  end
+
+  defp full_manifest(conn, dek) do
+    user = conn.assigns.current_user
+    vault = conn.assigns.current_vault
+
+    Logger.error(
+      "sync manifest: two notes at one derived path, full read",
+      Metadata.with_category(:error, :sync, user_id: user.id, vault_id: vault.id)
+    )
+
+    {current, rows} =
+      Repo.with_tenant_snapshot!(user.id, fn ->
+        {Engram.Vaults.raw_current_seq(vault.id), manifest_rows(user, vault, false)}
+      end)
+
+    render_manifest(conn, rows, dek, current)
+  end
+
+  defp render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq) do
     # Attachments shown under a folder moved without a cascade (S6 step 6),
     # read only when the notes read says the vault holds one (or holds no
     # note to say it).

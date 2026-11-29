@@ -131,6 +131,9 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # ms mean). The stored path is read later only for rows the derived rule
   # cannot serve, by id.
   test "the manifest's notes side is index-only on notes_manifest_name under RLS", ctx do
+    # The named read runs only with release N's write gate open.
+    :ok = Engram.KeylessNotes.install_shape!()
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
     # The decoy rows' random path ciphertext fails the render's by-id step;
     # only the read is wanted.
     {_, queries} =

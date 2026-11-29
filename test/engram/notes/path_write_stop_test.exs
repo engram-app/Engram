@@ -253,6 +253,69 @@ defmodule Engram.Notes.PathWriteStopTest do
     assert Fixtures.raw_note!(note.id).deleted_at
   end
 
+  # Review of c0f403261, MEDIUM-2: deletes of rows N wrote, gate open.
+  test "a batch delete of a note N wrote tombstones it keyed", %{user: u, vault: v} do
+    note = put(u, v, "BD/a.md")
+    keyless!(note.id)
+    assert {:ok, %{deleted: 1}} = Notes.batch_delete_notes(u, v, [note.id])
+    tombstone_at!(u, v, "BD/a.md")
+  end
+
+  test "a folder delete of notes N wrote tombstones them keyed", %{user: u, vault: v} do
+    a = put(u, v, "FD/a.md")
+    b = put(u, v, "FD/sub/b.md")
+    Enum.each([a, b], &keyless!(&1.id))
+    assert {:ok, _} = Notes.delete_folder(u, v, "FD")
+    tombstone_at!(u, v, "FD/a.md")
+    tombstone_at!(u, v, "FD/sub/b.md")
+  end
+
+  test "a delete by id of a note N wrote tombstones it keyed", %{user: u, vault: v} do
+    note = put(u, v, "BI/a.md")
+    keyless!(note.id)
+    assert _ = Notes.delete_note_by_id(u, v, note.id)
+    tombstone_at!(u, v, "BI/a.md")
+  end
+
+  # Review LOW-1: the first keyless create in a vault losing a race to a
+  # create at the same path adopts the winner, as M does, rather than
+  # answering a conflict (its lookup was planned before any keyless row).
+  test "a first keyless create that loses a race answers as M does", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_stop, false)
+    m = race(u, v, "Race/keyed.md")
+    ServiceConfig.put_override(:path_write_stop, true)
+    n = race(u, v, "Race/keyless.md")
+
+    # M adopts the winner (`{:raced, existing}`), then answers the loser's
+    # write against it; N must answer the same, never a path conflict.
+    assert elem(n, 0) == elem(m, 0) and elem(n, 1) == elem(m, 1), inspect({m, n})
+
+    assert [_, _] =
+             Repo.all(
+               from(x in Engram.Notes.Note,
+                 where: x.vault_id == ^v.id and x.kind == "note" and is_nil(x.deleted_at)
+               ),
+               skip_tenant_check: true
+             )
+  end
+
+  defp race(u, v, path) do
+    Process.delete(:keyless_race_ran)
+
+    Engram.CheckpointInterleave.put_hook(fn
+      :before_bare_insert ->
+        if Process.put(:keyless_race_ran, true) != true do
+          {:ok, _} =
+            Notes.upsert_note(u, v, %{"path" => path, "content" => "theirs"}, actor: "api")
+        end
+
+      _ ->
+        :ok
+    end)
+
+    Notes.upsert_note(u, v, %{"path" => path, "content" => "mine"}, actor: "api")
+  end
+
   describe "the gate" do
     test "is off while the name guard or the relaxed shape is missing" do
       ServiceConfig.put_override(:path_write_gate, :read)
