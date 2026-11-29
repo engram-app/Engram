@@ -533,7 +533,7 @@ def main() -> None:
     p.add_argument("phase", choices=["seed-old", "seed-new", "verify-old", "seed-read-switch", "view-read-switch", "verify-read-switch"])
     p.add_argument("--api-url", required=True, help="e.g. http://localhost:8110/api")
     p.add_argument("--state", required=True, help="0600 JSON state file")
-    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes", "m-path-mismatch"], default="none")
+    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes", "m-path-mismatch", "m-keyless-row"], default="none")
     p.add_argument("--with-notes", action="store_true", help="seed-old: notes too, nested")
     p.add_argument("--writes", action="store_true", help="verify-old: also folder create, note write/read/rename, MCP list_folder and search")
     p.add_argument("--read-notes", action="store_true", help="verify-old: read every listed note back by path")

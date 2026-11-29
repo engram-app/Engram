@@ -60,9 +60,9 @@ on:
         description: Per-pair rpc snippets under ci/rollback-compat/
         default: explicit-folders
       fault:
-        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. notes-read-switch: m-path-mismatch, zero-notes. Any pair: verdict-count"
+        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. notes-read-switch: m-path-mismatch, m-keyless-row, zero-notes. Any pair: verdict-count"
         type: choice
-        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, m-path-mismatch, verdict-count]
+        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, m-path-mismatch, m-keyless-row, verdict-count]
         default: none
 
 permissions:
@@ -242,8 +242,12 @@ jobs:
           # a job chain answers :more while the chain is in flight (name_terms
           # backfills through paced BackfillNameTerms hops), so a forced pass
           # racing it reads as not done. Due work only: a job scheduled far
-          # ahead (an hourly cron) or waiting out a retry does not count.
-          due="SELECT count(*) FROM oban_jobs WHERE state IN ('available', 'executing') OR (state = 'scheduled' AND scheduled_at < now() + interval '60 seconds')"
+          # ahead (an hourly cron) or waiting out a retry does not count, and
+          # neither does a job that has snoozed: it has run here at least
+          # once and is waiting out an outage, as a retry does (this stack has
+          # no vector store, so a DeleteNoteIndex snoozes 31-90 s per attempt
+          # up to 20 times, run 46241457226).
+          due="SELECT count(*) FROM oban_jobs WHERE (state IN ('available', 'executing') OR (state = 'scheduled' AND scheduled_at < now() + interval '60 seconds')) AND coalesce((meta->>'snoozed')::int, 0) = 0"
           for _ in $(seq 1 300); do
             [ "$(sql "$due")" -eq 0 ] && break
             sleep 1
