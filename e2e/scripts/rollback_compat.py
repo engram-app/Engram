@@ -365,10 +365,17 @@ def seed_read_switch(api_url: str, state: str) -> None:
     # (3) a folder rename through REST (folder_ops gates only the plugin wire echo).
     _expect("rename folder A/B/C -> A/C2", c.rename_folder("A/B/C", "A/C2"), (200,))
     expect["folder-rename"] = {idof["A/B/C/three.md"]: "A/C2/three.md", idof["A/B/C/four.md"]: "A/C2/four.md"}
-    # Name reads after the rotation (hooks.sh rotates before these writes):
-    # OLD's seeded note, its name rewrapped by the rotation, then moved by
-    # NEW, and a note moved by the folder rename, each found by its new path.
-    for path, ident in (("Moved/legacy.md", idof["Legacy/note.md"]), ("A/C2/three.md", idof["A/B/C/three.md"])):
+    # Name reads after the rotation (hooks.sh rotates before these writes).
+    # Legacy/Child/deep/note.md is the one that proves the re-key: OLD seeded
+    # it before the rotation, which rewrapped its name and path, and nothing
+    # writes it after. The other two exercise reads of rows written after it:
+    # OLD's seeded note moved by NEW, and a note moved by the folder rename.
+    reads = (
+        ("Legacy/Child/deep/note.md", idof["Legacy/Child/deep/note.md"]),
+        ("Moved/legacy.md", idof["Legacy/note.md"]),
+        ("A/C2/three.md", idof["A/B/C/three.md"]),
+    )
+    for path, ident in reads:
         got = c.get_note(path)
         if not got or str(got.get("id")) != ident:
             raise SystemExit(f"seed-read-switch: NEW reads {path} as {got and got.get('id')}, want {ident}")
