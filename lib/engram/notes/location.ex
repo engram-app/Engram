@@ -923,8 +923,11 @@ defmodule Engram.Notes.Location do
   end
 
   defp stored_key(row) do
-    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext)} do
-      {nil, nil, nil} -> :none
+    # `path_nonce` too: a keyed row read without its stored path columns
+    # (the manifest) still carries it, a keyless one never does.
+    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext),
+          Map.get(row, :path_nonce)} do
+      {nil, nil, nil, nil} -> :none
       _ -> :some
     end
   end
@@ -946,8 +949,19 @@ defmodule Engram.Notes.Location do
     case {Map.get(row, :path), Map.get(row, :path_hmac)} do
       {stored, _} when is_binary(stored) -> stored == path
       {_, hmac} when is_binary(hmac) -> is_binary(fk) and Crypto.hmac_field(fk, path) == hmac
-      _ -> stored(row, dek) == path
+      _ -> anchored_on_path?(row) or stored(row, dek) == path
     end
+  end
+
+  # A row read with no stored path at hand (the manifest's index-only read
+  # of `notes_manifest_name`, release N) whose name stamp is anchored on its
+  # path nonce: its name was derived from that very stored path, and every
+  # path writer puts the folder reference in the same statement, so the
+  # derived path is the stored one. Prod 2026-11-29: no `location fallback`
+  # line in 24 h, so no drift row.
+  defp anchored_on_path?(row) do
+    is_nil(Map.get(row, :path_ciphertext)) and is_binary(row.path_nonce) and
+      row.name_stamp == NameKeys.stamp(row.path_nonce)
   end
 
   # `names_off` (the kill switch, L's output) rides the telemetry only: it

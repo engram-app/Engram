@@ -87,21 +87,29 @@ defmodule EngramWeb.SyncManifestPlanTest do
   end
 
   # Prod 2026-11-03, the same 40k-note vault cold: the notes side read 9.3k
-  # heap pages (5.5 s at ~0.56 ms a read), about 5 rows a page; the index-only
-  # `notes_manifest` read (0.98.0) is about 1.4k leaf pages for that vault.
-  #
-  # Release M added a second statement reading the vault's location columns,
-  # which no index carries (`path_hmac`), so a heap read of the vault came
-  # back (prod 0.99.0: +33.5 ms mean, 47 to 133 ms on the largest vault).
-  # Release N folds those columns into this one statement: one vault read
-  # instead of an index-only one plus a heap one, but not index-only. The
-  # index-only read returns only with a covering index carrying the location
-  # columns (a schema change awaiting an owner's yes). Until then: every
-  # notes read bound on the vault, no seq scan, the probe one entry.
-  test "the manifest's notes side reads only the vault under a tenant", ctx do
+  # heap pages (5.5 s at ~0.56 ms a read), about 5 rows a page. Under the
+  # tenant's generic plan (what a 6th or later call may run) the notes side
+  # is an index-only scan of `notes_manifest`, about 1.4k leaf pages for that
+  # vault. Rows whose path ciphertext is too long for a btree entry come from
+  # `notes_manifest_long_path`; the no-body head fallback probes `notes_pkey`
+  # per row. No other notes index and no heap scan of the vault.
+  # With names off (the `name_reads` kill switch, or the `note_name` ledger
+  # not done) the manifest reads stored paths as before release N.
+  test "the manifest's notes side is index-only on notes_manifest under a tenant", ctx do
+    Engram.ServiceConfig.put_override(:name_reads, false)
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
-    QueryPlan.assert_notes_reads_bound!(plan)
+    assert plan =~ "Index Only Scan using notes_manifest on notes", plan
+
+    # Release M: the vault's probe (`Location.moved_column/1`,
+    # `WalkSql.named/0`) also reads the vault's FIRST `notes_path_live`
+    # entry (a note with no stored path?), backward, one entry.
+    refute plan =~
+             ~r/Scan(?: Backward)? using (?!notes_manifest(?:_long_path)?\b|notes_pkey\b|notes_path_live\b)\S+ on notes\b/,
+           plan
+
     refute plan =~ ~r/Index Scan using notes_path_live/, plan
+
+    refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes\b/, plan
 
     # Index-only skips the heap only for all-visible pages: notes vacuums
     # often enough to keep its visibility map set.
@@ -112,12 +120,55 @@ defmodule EngramWeb.SyncManifestPlanTest do
     assert "autovacuum_vacuum_insert_scale_factor=0.02" in opts
   end
 
+  # Release N, names on (prod): ONE read of every stamped live note with
+  # its location columns, index-only on `notes_manifest_name` under the
+  # tenant, custom and generic. Release M read the stored paths here and the
+  # location columns again in a heap read of the vault (prod 0.99.0: +33.5
+  # ms mean). The stored path is read later only for rows the derived rule
+  # cannot serve, by id.
+  test "the manifest's notes side is index-only on notes_manifest_name under RLS", ctx do
+    # The decoy rows' random path ciphertext fails the render's by-id step;
+    # only the read is wanted.
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        try do
+          get(ctx.conn, "/api/sync/manifest")
+        rescue
+          RuntimeError -> :decoys
+        end
+      end)
+
+    me = self()
+
+    [%{sql: sql, params: params}] =
+      for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s|uuid_send(n0."id")|, do: q
+
+    refute sql =~ "path_ciphertext", sql
+
+    for t <- @tables do
+      Engram.Repo.query!("REINDEX TABLE #{t}")
+      Engram.Repo.query!("ANALYZE #{t}")
+    end
+
+    QueryPlan.all_visible!(@tables)
+
+    for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params) do
+      assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
+      refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
+
+      refute plan =~
+               ~r/Scan(?: Backward)? using (?!notes_manifest_name\b|notes_pkey\b|notes_path_live\b)\S+ on notes\b/,
+             "#{kind}:\n#{plan}"
+    end
+  end
+
   # The two halves split on `octet_length(path_ciphertext) <= 2000`: a
   # 2,000-byte ciphertext is in the index half, 2,001 bytes and a NULL in
   # the heap half. Each comes back exactly once from the statement the
   # manifest sends (run here as recorded, under the tenant: the render
   # cannot decrypt these rows).
   test "paths at 2,000 and 2,001 bytes and a NULL path each come back once", ctx do
+    Engram.ServiceConfig.put_override(:name_reads, false)
     %{user: user, vault: vault} = ctx
 
     edge =

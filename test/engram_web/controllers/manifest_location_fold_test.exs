@@ -8,7 +8,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # notes had no current name) measured one extra read and prod two.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.{Fixtures, Notes, QueryPlan, QueryRecorder}
+  alias Engram.{Notes, QueryPlan, QueryRecorder}
 
   setup %{conn: conn} do
     user = insert(:user)
@@ -49,25 +49,48 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     assert chain_reads(queries) == []
   end
 
-  # A large vault: the notes statement is planned under the tenant (RLS,
-  # engram_app), custom and generic, and reads only this vault's rows, by an
-  # index bound on the vault, never a seq scan of notes. Not index-only:
-  # `notes_manifest` does not carry the location columns (M's second read
-  # was a heap read of the vault too); a covering index would make it so.
-  test "the folded notes statement reads only the vault under RLS", ctx do
+  # A large vault, every note stamped (prod's shape): the one notes
+  # statement is index-only on `notes_manifest_name` under the tenant (RLS,
+  # engram_app), custom and generic, and no row needs its stored path.
+  test "the notes statement is index-only on notes_manifest_name under RLS", ctx do
     %{conn: conn, user: u, vault: v} = ctx
-    for i <- 1..5, do: put_note(u, v, "F#{i}/n#{i}.md")
-    _ = Fixtures.insert_notes!(u, v, for(i <- 1..400, do: %{"path" => "D#{rem(i, 20)}/d#{i}.md"}))
-    Engram.Repo.query!("ANALYZE notes")
+    for i <- 1..400, do: put_note(u, v, "D#{rem(i, 20)}/d#{i}.md")
 
-    {_, queries} = record_manifest(conn)
+    for t <- ~w(notes note_bodies) do
+      Engram.Repo.query!("REINDEX TABLE #{t}")
+      Engram.Repo.query!("ANALYZE #{t}")
+    end
+
+    QueryPlan.all_visible!(~w(notes note_bodies))
+
+    {notes, queries} = record_manifest(conn)
+    assert length(notes) == 400
     me = self()
 
     [%{sql: sql, params: params}] =
       for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s(FROM "notes"), do: q
 
     for {kind, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
-      QueryPlan.assert_notes_reads_bound!(plan, "#{kind}")
+      assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
+      refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
     end
+  end
+
+  # A row the derived rule cannot serve (no folder reference) gets its
+  # stored path by id: one bounded statement, not a vault read.
+  test "a row with no folder reference is served at its stored path", ctx do
+    %{conn: conn, user: u, vault: v} = ctx
+    for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
+
+    Engram.Repo.query!(
+      "UPDATE notes SET folder_ref_id = NULL WHERE vault_id = $1 AND kind = 'note' " <>
+        "AND id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1)",
+      [Ecto.UUID.dump!(v.id)]
+    )
+
+    {notes, queries} = record_manifest(conn)
+    assert Enum.sort(Enum.map(notes, & &1["path"])) == Enum.map(1..3, &"F#{&1}/n#{&1}.md")
+    assert [_named, by_id] = QueryPlan.reading(queries, "notes")
+    assert by_id =~ ~s("path_ciphertext")
   end
 end

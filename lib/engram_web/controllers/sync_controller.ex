@@ -205,13 +205,24 @@ defmodule EngramWeb.SyncController do
     # `folders_moved_live`, once per statement), so no statement of its own.
     moved = Location.moved_column(vault.id)
 
+    # Names on (release N): ONE read, index-only on `notes_manifest_name`
+    # (every stamped live note, with its location columns); the rows the
+    # derived rule cannot serve get their stored path afterwards, by id
+    # (`with_stored_paths/3`). Off (the kill switch, or names not filled
+    # yet): release M's read of the stored paths, plus the locations
+    # (`Location.listing_moves/3`).
+    names? = Location.on?()
+
     notes =
-      Repo.all(
-        union_all(
-          manifest_notes(user, vault, :short, moved),
-          ^manifest_notes(user, vault, :long, moved)
-        )
-      )
+      if names?,
+        do: Repo.all(manifest_named_notes(user, vault, moved)),
+        else:
+          Repo.all(
+            union_all(
+              manifest_notes(user, vault, :short, moved),
+              ^manifest_notes(user, vault, :long, moved)
+            )
+          )
 
     attachments =
       Repo.all(
@@ -227,8 +238,70 @@ defmodule EngramWeb.SyncController do
     # and, in a vault holding a folder moved without a cascade (none before
     # S5), the notes' locations, so they are served where their folder rows
     # put them.
-    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault),
-     Location.listing_from(Enum.map(notes, &location_row(&1, vault.id)))}
+    moves =
+      if names?,
+        do: Location.listing_from(Enum.map(notes, &location_row(&1, vault.id))),
+        else: Location.listing_moves(user, vault, notes)
+
+    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault), moves}
+  end
+
+  # Every live note with a name stamp (prod: every live note), read
+  # index-only from `notes_manifest_name`, whose predicate this states
+  # verbatim (`Engram.Release.NotesPathExpand`): its key and INCLUDE columns
+  # are all this reads. No stored path: `ct` is nil until
+  # `with_stored_paths/3` fills it for the few rows that need it.
+  defp manifest_named_notes(user, vault, moved) do
+    from(n in Note,
+      where:
+        n.user_id == ^user.id and n.vault_id == ^vault.id and is_nil(n.deleted_at) and
+          n.kind == "note" and not is_nil(n.name_stamp),
+      select: %{
+        id: n.id,
+        raw: fragment("uuid_send(?)", n.id),
+        v: n.dek_version,
+        ct: type(^nil, :binary),
+        nonce: n.path_nonce,
+        hash: n.content_hash,
+        seq: n.seq,
+        folder_ref_id: n.folder_ref_id,
+        name_ciphertext: n.name_ciphertext,
+        name_nonce: n.name_nonce,
+        name_stamp: n.name_stamp
+      }
+    )
+    |> NoteBody.join()
+    |> select_merge(^Map.put(moved, :crdt_head, NoteBody.head_off_notes_scan()))
+  end
+
+  # The stored path ciphertext of the `rows` the derived rule left out
+  # (`shown`: not derivable, a broken chain), read by primary key, so the
+  # cost is those rows, never the vault (prod 2026-11-29: none). Rows read
+  # by M's statement carry theirs already.
+  defp with_stored_paths(user, rows, shown) do
+    case for(r <- rows, is_nil(r.ct), not is_map_key(shown, r.id), do: r.id) do
+      [] ->
+        rows
+
+      ids ->
+        stored =
+          Repo.with_tenant!(user.id, fn ->
+            Repo.all(
+              from(n in Note,
+                where: n.id in ^ids and n.kind == "note",
+                select: {n.id, {n.path_ciphertext, n.path_nonce, n.dek_version}}
+              )
+            )
+          end)
+          |> Map.new()
+
+        Enum.map(rows, fn r ->
+          case stored[r.id] do
+            {ct, nonce, v} -> %{r | ct: ct, nonce: nonce, v: v}
+            nil -> r
+          end
+        end)
+    end
   end
 
   # The manifest's notes, in two halves of one statement (UNION ALL). A
@@ -253,14 +326,7 @@ defmodule EngramWeb.SyncController do
         ct: n.path_ciphertext,
         nonce: n.path_nonce,
         hash: n.content_hash,
-        seq: n.seq,
-        # The location columns (`Location.fields/0`), in this one statement
-        # (release N): M read them again in a second one.
-        folder_ref_id: n.folder_ref_id,
-        name_ciphertext: n.name_ciphertext,
-        name_nonce: n.name_nonce,
-        name_stamp: n.name_stamp,
-        path_hmac: n.path_hmac
+        seq: n.seq
       }
     )
     |> path_half(half)
@@ -277,7 +343,6 @@ defmodule EngramWeb.SyncController do
         :name_ciphertext,
         :name_nonce,
         :name_stamp,
-        :path_hmac,
         :moved__
       ]),
       %{
@@ -304,6 +369,7 @@ defmodule EngramWeb.SyncController do
   defp render_manifest(conn, {note_rows, attachment_rows, folder_rows, moves}, dek, current_seq) do
     moved = Location.listing_paths(conn.assigns.current_user, moves)
     moved_seqs = Location.listing_seqs(moves)
+    note_rows = with_stored_paths(conn.assigns.current_user, note_rows, moved)
 
     # One batch native call per column (`PathCrypto.decrypt_many!/3`): one key
     # schedule, AAD built in Rust from the raw ids selected above. Measured
