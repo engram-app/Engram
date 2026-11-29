@@ -1421,22 +1421,35 @@ defmodule Engram.Links do
           c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and keys_v_current(c.link_keys_v)
       )
 
-    shortest_len =
+    # One minimum per key, each a descent of `notes_basename` (path_len is
+    # its last column, so the first current row is the minimum), not a
+    # grouped read of every same-name row. A key with no row yields a NULL
+    # length, which the join drops.
+    min_len =
       from(m in Note,
         where:
           m.user_id == ^user_id and m.vault_id == ^vault_id and
-            m.basename_id in type(^bare, {:array, Ecto.UUID}) and is_nil(m.deleted_at) and
+            m.basename_id == parent_as(:bare_key).basename_id and is_nil(m.deleted_at) and
             m.kind == "note" and not m.is_folder and keys_v_current(m.link_keys_v),
-        group_by: m.basename_id,
-        select: %{basename_id: m.basename_id, len: min(m.path_len)}
+        select: %{len: min(m.path_len)}
       )
 
-    # The outer side names the keys too: the join alone let the planner hash
-    # every live note of the vault against the one-row minimum.
+    shortest_len =
+      from(
+        k in fragment("SELECT unnest(?::uuid[]) AS basename_id", type(^bare, {:array, Ecto.UUID})),
+        as: :bare_key,
+        inner_lateral_join: m in subquery(min_len),
+        on: true,
+        # A fence: pulled up into the join, the unnest drove the join back
+        # by basename alone and the minimum ran once per same-name row.
+        offset: 0,
+        select: %{basename_id: k.basename_id, len: m.len}
+      )
+
+    # The join back probes `notes_basename` on (basename_id, path_len):
+    # the rows at the shortest length, not every live note of the vault.
     shortest =
-      live
-      |> where([c], c.basename_id in type(^bare, {:array, Ecto.UUID}))
-      |> join(:inner, [c], s in subquery(shortest_len),
+      join(live, :inner, [c], s in subquery(shortest_len),
         on:
           c.basename_id == s.basename_id and c.path_len == s.len and
             keys_v_current(c.link_keys_v)
@@ -1514,11 +1527,8 @@ defmodule Engram.Links do
     shortest_len =
       if table == :notes, do: where(shortest_len, [m], m.kind == "note"), else: shortest_len
 
-    # Keyed on the outer side too, as in `note_candidate_queries/3`.
     shortest =
-      live
-      |> where([c], c.basename_hmac in ^keys.bare_hmacs)
-      |> join(:inner, [c], s in subquery(shortest_len),
+      join(live, :inner, [c], s in subquery(shortest_len),
         on:
           c.basename_hmac == s.basename_hmac and c.path_length == s.len and
             keys_current(c.link_keys_stamp, c.path_nonce)
