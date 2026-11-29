@@ -37,7 +37,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Auth.SessionInvalidator
   alias Engram.Backfill.IdWindows
   alias Engram.Crypto
-  alias Engram.Crypto.{DekCache, Envelope, MigrationRunner, RotationLock}
+  alias Engram.Crypto.{DekCache, Envelope, MigrationRunner, NameKeys, RotationLock}
   alias Engram.Crypto.KeyProvider.Resolver
   alias Engram.Folders.Folder
   alias Engram.Indexing
@@ -47,6 +47,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
+  alias Engram.Notes.Name
   alias Engram.Notes.NoteBody
   alias Engram.Repo
   alias Engram.Search.NameTerms
@@ -925,7 +926,7 @@ defmodule Engram.Crypto.UserDekRotation do
                   {:basename_hmac,
                    Crypto.hmac_field(new_filter_key, Engram.Links.basename_key(plaintext))}
                   | Engram.Links.path_keys(new_filter_key, plaintext, new_nonce) ++
-                      Engram.Notes.Name.keys(
+                      Name.keys(
                         :attachments,
                         new_dek,
                         new_filter_key,
@@ -2246,7 +2247,7 @@ defmodule Engram.Crypto.UserDekRotation do
                     {:basename_hmac,
                      Crypto.hmac_field(new_filter_key, Engram.Links.basename_key(plaintext))}
                     | Engram.Links.path_keys(new_filter_key, plaintext, new_nonce) ++
-                        Engram.Notes.Name.keys(
+                        Name.keys(
                           :notes,
                           new_dek,
                           new_filter_key,
@@ -2274,8 +2275,55 @@ defmodule Engram.Crypto.UserDekRotation do
 
     # If every column is already rotated (all return []), don't touch the row at all.
     # The caller checks `updates != []` before issuing the UPDATE.
-    base_updates ++ tag_updates ++ rewrap_crdt_state(note, old_dek, new_dek)
+    base_updates ++
+      tag_updates ++
+      rewrap_keyless_name(note, old_dek, new_dek, new_filter_key) ++
+      rewrap_crdt_state(note, old_dek, new_dek)
   end
+
+  # Release M: a live note with no stored path (release N's write shape)
+  # has no path to rebuild its name from (the `:path` column above), and its
+  # name is its only address. So its name envelope is rewrapped itself, its
+  # name hashes re-keyed under the new filter key, and its stamp anchored on
+  # the new name nonce (`NameKeys.current?/3`); the `notes_set_name_key`
+  # trigger re-keys `name_key`. Any note with a path gets its name from the
+  # path rewrap instead.
+  defp rewrap_keyless_name(
+         %{path_ciphertext: nil, name_ciphertext: ct, name_nonce: nonce} = note,
+         old_dek,
+         new_dek,
+         new_filter_key
+       )
+       when is_binary(ct) and is_binary(nonce) do
+    aad = Crypto.aad_for_row(:notes, :name, note.id)
+
+    case try_rewrap(ct, nonce, old_dek, new_dek, aad, aad,
+           table: :notes,
+           phase: :sweep_notes,
+           log: "T3.7 sweep_notes: decrypt failed under both old and new DEK",
+           log_meta: [user_id: note.user_id, row_id: note.id, column: :name],
+           on_both_failed:
+             {:raise,
+              "T3.7 sweep_notes: decrypt failed under both old and new DEK " <>
+                "for note id=#{note.id} column=name"}
+         ) do
+      {:ok, name} ->
+        {new_ct, new_nonce} = Envelope.encrypt(name, new_dek, aad)
+
+        [
+          name_ciphertext: new_ct,
+          name_nonce: new_nonce,
+          name_hmac: Name.hmac(new_filter_key, name),
+          name_ci_hmac: Name.ci_hmac(new_filter_key, name),
+          name_stamp: NameKeys.stamp(new_nonce)
+        ]
+
+      :already_rotated ->
+        []
+    end
+  end
+
+  defp rewrap_keyless_name(_note, _old_dek, _new_dek, _new_filter_key), do: []
 
   # crdt_state is handled apart from base_columns for two reasons. #1341.
   #

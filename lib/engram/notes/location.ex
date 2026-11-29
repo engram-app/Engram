@@ -509,11 +509,10 @@ defmodule Engram.Notes.Location do
   @doc """
   THE shown path of one note row: what every write decides old and new
   paths by (rename, relocate, re-create, the stale-key free). `paths/3`'s
-  rule. nil when it does not decrypt. The third argument (the vault's
-  moved-folder bit) no longer gates anything: release M derives every row.
+  rule. nil when it does not decrypt.
   """
-  @spec shown_path(map(), map(), boolean() | :probe) :: String.t() | nil
-  def shown_path(user, row, _moved? \\ :probe), do: Map.get(paths(user, [row]), row.id)
+  @spec shown_path(map(), map()) :: String.t() | nil
+  def shown_path(user, row), do: Map.get(paths(user, [row]), row.id)
 
   @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
@@ -683,64 +682,97 @@ defmodule Engram.Notes.Location do
     derived =
       derive(dek, named, fn _ids -> Map.new(info, fn {id, {path, _}} -> {id, path} end) end)
 
+    # One filter key per call, only when a row is checked by its HMAC.
+    fk = if Enum.any?(named, &hmac_only?/1), do: filter_key(user)
     on? = on?()
 
-    fk = fn ->
-      case Crypto.dek_filter_key(user) do
-        {:ok, fk} -> fk
-        _ -> nil
-      end
-    end
-
-    {kept, drift} =
-      Enum.reduce(named, {%{}, 0}, fn row, {kept, drift} = acc ->
+    {kept, tally} =
+      Enum.reduce(named, {%{}, %{drift: 0, names_off: 0}}, fn row, {kept, tally} = acc ->
         case Map.fetch(derived, row.id) do
           {:ok, path} ->
             {_, moved?} = info[row.folder_ref_id]
 
-            if moved? or agrees?(row, path, dek, on?, fk),
-              do: {Map.put(kept, row.id, path), drift},
-              else: {kept, drift + 1}
+            case if(moved?, do: :yes, else: agrees?(row, path, dek, on?, fk)) do
+              :yes -> {Map.put(kept, row.id, path), tally}
+              :no -> {kept, Map.update!(tally, :drift, &(&1 + 1))}
+              :off -> {kept, Map.update!(tally, :names_off, &(&1 + 1))}
+            end
 
           :error ->
             acc
         end
       end)
 
-    count(%{
-      derived: map_size(kept),
-      not_derivable: length(unnamed),
-      chain_broken: length(named) - map_size(derived),
-      drift: drift
-    })
+    broken = Enum.reject(named, &Map.has_key?(derived, &1.id))
+    rooted = root_keyless(dek, broken)
 
-    kept
+    count(
+      Map.merge(tally, %{
+        derived: map_size(kept),
+        not_derivable: length(unnamed),
+        chain_broken: length(broken)
+      }),
+      map_size(rooted)
+    )
+
+    Map.merge(kept, rooted)
   end
 
-  # The stored path a derived one is checked against: the decrypted `:path`
-  # the row carries, else its `path_hmac`, else its `path_ciphertext`
-  # decrypted (a narrow select). None of them: release N's row.
-  defp agrees?(row, path, dek, on?, fk) do
-    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext)} do
-      {nil, nil, nil} ->
-        true
+  defp hmac_only?(row), do: is_nil(Map.get(row, :path)) and is_binary(Map.get(row, :path_hmac))
 
-      _ when not on? ->
-        false
-
-      {stored, _, _} when is_binary(stored) ->
-        stored == path
-
-      {_, hmac, _} when is_binary(hmac) ->
-        with(key when is_binary(key) <- fk.(), do: Crypto.hmac_field(key, path) == hmac)
-
-      _ ->
-        stored(row, dek) == path
+  defp filter_key(user) do
+    case Crypto.dek_filter_key(user) do
+      {:ok, fk} -> fk
+      _ -> nil
     end
   end
 
-  defp count(%{derived: d, not_derivable: n, chain_broken: c, drift: x} = counts) do
+  # A row with no stored path whose chain does not resolve (a dead or
+  # missing ancestor) has no other address: it is shown at its name under
+  # the root rather than left out, because a listing that leaves a note out
+  # reads to the plugin as a remote delete. Counted and logged at warning.
+  # Ceiling: no lookup answers it there (the root arm keys the root row), so
+  # a client write to that path makes a second row instead of a lost one.
+  defp root_keyless(dek, broken) do
+    case Enum.filter(broken, &(stored_key(&1) == :none)) do
+      [] -> %{}
+      rows -> derive(dek, rows, fn ids -> Map.new(ids, &{&1, ""}) end)
+    end
+  end
+
+  defp stored_key(row) do
+    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext)} do
+      {nil, nil, nil} -> :none
+      _ -> :some
+    end
+  end
+
+  # Whether a derived path may be shown for a row that carries a stored
+  # path: `:yes` when it IS the stored path (the decrypted `:path` the row
+  # carries, else its `path_hmac`, else its `path_ciphertext` decrypted on a
+  # narrow select), `:no` when it disagrees (drift), `:off` while names are
+  # off (`on?/0`). A row with no stored path at all (release N's) is `:yes`.
+  defp agrees?(row, path, dek, on?, fk) do
+    cond do
+      stored_key(row) == :none -> :yes
+      not on? -> :off
+      true -> if(stored_is?(row, path, dek, fk), do: :yes, else: :no)
+    end
+  end
+
+  defp stored_is?(row, path, dek, fk) do
+    case {Map.get(row, :path), Map.get(row, :path_hmac)} do
+      {stored, _} when is_binary(stored) -> stored == path
+      {_, hmac} when is_binary(hmac) -> is_binary(fk) and Crypto.hmac_field(fk, path) == hmac
+      _ -> stored(row, dek) == path
+    end
+  end
+
+  # `names_off` (the kill switch, L's output) rides the telemetry only: it
+  # is no fallback, so the log line's fallback rate stays honest.
+  defp count(counts, rooted) do
     :telemetry.execute([:engram, :location, :read], counts, %{})
+    %{derived: d, not_derivable: n, chain_broken: c, drift: x} = counts
 
     if n + c + x > 0,
       do:
@@ -753,6 +785,15 @@ defmodule Engram.Notes.Location do
             drift: x
           )
         )
+
+    if rooted > 0,
+      do:
+        Logger.warning(
+          "location keyless chain broken",
+          Metadata.with_category(:warning, :sync, chain_broken: rooted)
+        )
+
+    :ok
   end
 
   # `rows`' folder paths (`folder_paths`, given their folder ids) joined

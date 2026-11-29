@@ -454,7 +454,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # (`discoverAnnouncedNote`). One index probe (`Location.named?/2`), plus
   # the chain read only in a vault holding such a folder. In the
   # checkpoint's transaction (no extra BEGIN/COMMIT), before its lock.
-  defp shown_path(user, row, moved?), do: {Location.shown_path(user, row, moved?), moved?}
+  defp shown_path(user, row, moved?), do: {Location.shown_path(user, row), moved?}
 
   # A folder move that commits between that read and this checkpoint's
   # commit leaves the read stale, and a plugin handed the pre-move path
@@ -472,7 +472,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   defp reresolve(user, row, path, true) do
     # Test seam (nil outside tests): the re-read is about to run.
     interleave_hook(:reresolve)
-    Location.shown_path(user, row, true) || path
+    Location.shown_path(user, row) || path
   rescue
     # Database errors only: anything else is a bug and raises as before.
     err in [DBConnection.ConnectionError, Postgrex.Error] ->

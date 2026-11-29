@@ -5,13 +5,11 @@ defmodule EngramWeb.KeylessNoteListingTest do
   # to decrypt a path it does not have.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.Crypto.NameKeys
   alias Engram.{Notes, Repo}
 
   setup %{conn: conn} do
-    # L's v5 shape is an owner boot step; in this sandbox transaction drop
-    # v4 so an N-shaped row can be written.
-    Repo.query!("ALTER TABLE notes DROP CONSTRAINT IF EXISTS notes_kind_shape_v4_check")
+    # Prod's shape CHECK (release L's v5), so a keyless note is live-only.
+    :ok = Engram.KeylessNotes.install_shape!()
 
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user, is_default: true)
@@ -24,11 +22,7 @@ defmodule EngramWeb.KeylessNoteListingTest do
     {:ok, keyless} =
       Notes.upsert_note(user, vault, %{"path" => "A/B/n.md", "content" => "n"}, actor: "api")
 
-    Repo.query!(
-      "UPDATE notes SET path_hmac = NULL, path_ciphertext = NULL, path_nonce = NULL, " <>
-        "name_stamp = name_nonce || $2 WHERE id = $1",
-      [Ecto.UUID.dump!(keyless.id), NameKeys.version()]
-    )
+    :ok = Engram.KeylessNotes.keyless!(keyless.id)
 
     %{
       conn: put_req_header(conn, "authorization", "Bearer #{api_key}"),
@@ -51,6 +45,23 @@ defmodule EngramWeb.KeylessNoteListingTest do
     body = json_response(get(conn, "/api/vault/tree"), 200)
     paths = Map.new(body["notes"], &{&1["id"], &1["path"]})
     assert paths == %{kept.id => "A/kept.md", keyless.id => "A/B/n.md"}
+  end
+
+  # A missing manifest entry reads to the plugin as a remote delete, so a
+  # note with no stored path whose folder chain does not resolve is listed
+  # at its name under the root (counted, logged) rather than dropped.
+  test "the manifest keeps a note with no stored path whose chain is broken",
+       %{conn: conn, user: u, vault: v, keyless: keyless} do
+    a = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["A"]) end)["A"]
+    Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(a)])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        body = json_response(get(conn, "/api/sync/manifest"), 200)
+        assert %{"path" => "n.md"} = Enum.find(body["notes"], &(&1["id"] == keyless.id))
+      end)
+
+    assert log =~ "location keyless chain broken"
   end
 
   test "a rename onto the note with no stored path conflicts", %{user: u, vault: v} do

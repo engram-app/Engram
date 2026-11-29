@@ -14,17 +14,14 @@ defmodule Engram.Notes.LocationReadSwitchTest do
   use Engram.DataCase, async: false
 
   alias Engram.Crypto
-  alias Engram.Crypto.NameKeys
   alias Engram.Folders.Rows
   alias Engram.Notes
   alias Engram.Notes.{Location, Note}
   alias Engram.Repo
 
   setup do
-    # L's v5 shape (a live note may lack path_hmac when it has a name
-    # address) is an owner boot step, not a migration; in this sandbox
-    # transaction drop v4 so N-shaped rows can be written.
-    Repo.query!("ALTER TABLE notes DROP CONSTRAINT IF EXISTS notes_kind_shape_v4_check")
+    # Prod's shape CHECK (release L's v5), so a keyless note is live-only.
+    :ok = Engram.KeylessNotes.install_shape!()
 
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)
@@ -54,15 +51,7 @@ defmodule Engram.Notes.LocationReadSwitchTest do
   defp sql!(sql, params), do: Repo.query!(sql, params)
   defp dump(id), do: Ecto.UUID.dump!(id)
 
-  # Release N's write shape: no stored path, the name stamp anchored on the
-  # name's own nonce.
-  defp keyless!(id) do
-    sql!(
-      "UPDATE notes SET path_hmac = NULL, path_ciphertext = NULL, path_nonce = NULL, " <>
-        "name_stamp = name_nonce || $2 WHERE id = $1",
-      [dump(id), NameKeys.version()]
-    )
-  end
+  defp keyless!(id), do: Engram.KeylessNotes.keyless!(id)
 
   defp row(user, id) do
     Repo.with_tenant!(user.id, fn ->

@@ -2324,7 +2324,7 @@ defmodule Engram.Notes do
   end
 
   defp same_path?(%Note{} = note, user, sanitized_path, true) do
-    case Location.shown_path(user, note, true) do
+    case Location.shown_path(user, note) do
       nil -> {:error, :undecryptable}
       shown -> {:ok, shown == sanitized_path, shown}
     end
@@ -5403,13 +5403,33 @@ defmodule Engram.Notes do
         _ -> []
       end
 
-    Enum.reduce(rows, %{}, fn {hmac, id}, acc ->
-      case Map.fetch(hmac_to_path, hmac) do
-        {:ok, path} -> Map.put(acc, path, id)
-        :error -> acc
-      end
-    end)
+    held =
+      Enum.reduce(rows, %{}, fn {hmac, id}, acc ->
+        case Map.fetch(hmac_to_path, hmac) do
+          {:ok, path} -> Map.put(acc, path, id)
+          :error -> acc
+        end
+      end)
+
+    Map.merge(keyless_ids_at(user, vault, Map.values(hmac_to_path) -- Map.keys(held)), held)
   end
+
+  # Release M: the notes with no stored path key (release N's shape) at
+  # `paths` in one vault, found by name (`Location.named_ids_at/4`: one
+  # walk of the distinct folders and one name-key probe set). Only when the
+  # vault holds such a note (`Location.named?/2`, one probe). An all-vaults
+  # call (no vault) does not see them: search names a vault on every path
+  # it resolves for display. ponytail: per-vault probe for the all-vaults
+  # call if a caller ever needs it.
+  defp keyless_ids_at(_user, _vault, []), do: %{}
+
+  defp keyless_ids_at(user, %{id: vault_id}, paths) do
+    if Location.named?(user.id, vault_id),
+      do: Location.named_ids_at(user, vault_id, paths),
+      else: %{}
+  end
+
+  defp keyless_ids_at(_user, _vault, _paths), do: %{}
 
   @doc """
   Renames a note to a new path. Sanitizes the new path, updates folder and title.
@@ -5892,6 +5912,7 @@ defmodule Engram.Notes do
   defp tombstone_note(user, vault, path, note, opts) do
     now = DateTime.utc_now()
     seq = Engram.Vaults.next_seq!(vault.id)
+    [note] = key_keyless!(user, [%{note | path: path}], seq, now)
 
     {updated, _} =
       from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
@@ -5912,7 +5933,7 @@ defmodule Engram.Notes do
     if updated == 0 do
       :absent
     else
-      [note] = repath_shown!(user, [%{note | path: path}], seq, now)
+      [note] = repath_shown!(user, [note], seq, now)
       finish_tombstone(user, vault, path, note, Keyword.put(opts, :seq, seq))
     end
   end
@@ -6057,15 +6078,27 @@ defmodule Engram.Notes do
   defp tombstone_batch(user, vault, notes, moved?) do
     live_ids = Enum.map(notes, & &1.id)
 
+    # Release M: a note with no stored path (release N's shape) is
+    # tombstoned at its shown path (`key_keyless!/4`); its index job names
+    # that path's key.
+    keyless = keyless_shown(user, notes)
+
     # Jobs insert inside the txn, so a failure rolls them back with the
     # tombstones; before the seq bump, so the vault lock does not cover them.
     # insert_all trades Enqueue.enqueue's per-job telemetry for one statement
     # (insert_all raises on error).
-    _ = notes |> Enum.map(&delete_note_index_job/1) |> Jobs.insert_chunked()
+    _ =
+      notes
+      |> Enum.map(&(keyless_key(user, keyless, &1) |> delete_note_index_job()))
+      |> Jobs.insert_chunked()
+
     :ok = stop_rooms_after_commit(live_ids)
 
     seq = Engram.Vaults.next_seq!(vault.id)
     now = DateTime.utc_now()
+
+    notes =
+      key_keyless!(user, Enum.map(notes, &%{&1 | path: keyless[&1.id] || &1.path}), seq, now)
 
     # One shared timestamp for every tombstone — the seq feed orders by
     # (seq, id), so same-stamp runs are harmless.
@@ -9597,7 +9630,50 @@ defmodule Engram.Notes do
           do: {row.id, phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path))}
 
     :ok = BulkRename.update!(Enum.to_list(kws), @repath_cols, seq, now)
-    Enum.map(rows, &if(kw = kws[&1.id], do: struct(&1, kw), else: &1))
+    Enum.map(rows, &if(kw = kws[&1.id], do: Map.merge(&1, Map.new(kw)), else: &1))
+  end
+
+  # Release M (N's rollback target): a live note with no stored path
+  # (release N's write shape) is written its shown path's columns, at the
+  # write's seq, BEFORE a statement tombstones it: release L's v5 CHECK lets
+  # only a LIVE note lack `path_hmac`. `rows` carry their shown `path`; the
+  # others pass through. A no-op (no statement) when none is keyless.
+  defp key_keyless!(user, rows, seq, now) do
+    case Enum.filter(rows, &(&1.kind == "note" and is_nil(&1.path_hmac))) do
+      [] ->
+        rows
+
+      keyless ->
+        keyed = Map.new(repath_shown!(user, keyless, seq, now), &{&1.id, &1})
+        Enum.map(rows, &Map.get(keyed, &1.id, &1))
+    end
+  end
+
+  # `%{id => shown path}` for the keyless rows of `notes` (undecrypted
+  # rows): one decrypt and one chain read, none when no row is keyless.
+  defp keyless_shown(user, notes) do
+    case Enum.filter(notes, &is_nil(&1.path_hmac)) do
+      [] ->
+        %{}
+
+      keyless ->
+        keyless
+        |> decrypt_or_raise!(user)
+        |> then(&Location.put_paths(user, &1))
+        |> Map.new(&{&1.id, &1.path})
+    end
+  end
+
+  # A keyless row as its index job names it: the key of its shown path.
+  defp keyless_key(user, keyless, note) do
+    case Map.get(keyless, note.id) do
+      path when is_binary(path) ->
+        {:ok, fk} = Crypto.dek_filter_key(user)
+        %{note | path_hmac: Crypto.hmac_field(fk, path)}
+
+      _ ->
+        note
+    end
   end
 
   # Statement-size bound for the VALUES join: 500 rows × ≤25 params stays
@@ -10167,10 +10243,13 @@ defmodule Engram.Notes do
       # not run while every folder writer of the vault waits on the lock.
       {:ok, dek} = Crypto.get_dek(user)
 
-      {:ok, {deleted_ids, seq}} =
+      {:ok, {deleted_ids, seq, matches}} =
         Repo.with_tenant(user.id, fn ->
           seq = Engram.Vaults.next_seq!(vault.id)
           placed_ok = placed_now(dek, vault.id, matches)
+          # Release M: a note with no stored path gets its shown path's
+          # columns before its tombstone (`key_keyless!/4`).
+          matches = key_keyless!(user, matches, seq, now)
 
           # Chunked for the reason `@rename_update_chunk` already documents in
           # this module: each statement binds its rows' ids AND their fence
@@ -10222,7 +10301,7 @@ defmodule Engram.Notes do
 
           if real_count > 0, do: :ok = UsageMeters.dec_notes_count(user.id, real_count)
           :ok = stop_rooms_after_commit(MapSet.to_list(deleted))
-          {deleted, seq}
+          {deleted, seq, matches}
         end)
 
       log_fenced_skips(user, vault, matches, deleted_ids)

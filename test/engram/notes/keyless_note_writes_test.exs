@@ -1,0 +1,113 @@
+defmodule Engram.Notes.KeylessNoteWritesTest do
+  # Release M is release N's rollback target: every write path M runs must
+  # handle a live note with no stored path (`Engram.KeylessNotes`), under
+  # prod's shape CHECK (release L's v5: a keyless note may only be live, so a
+  # tombstone must carry its path).
+  use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import Mox
+
+  alias Engram.{Crypto, KeylessNotes, Notes, Repo}
+  alias Engram.Crypto.UserDekRotation
+  alias Engram.Notes.Name
+  alias Engram.Workers.EmbedNote
+
+  setup :verify_on_exit!
+
+  setup do
+    :ok = KeylessNotes.install_shape!()
+
+    bypass = Bypass.open()
+    Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+    on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+
+    Bypass.stub(bypass, :any, :any, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        200,
+        ~s({"result": {"points": [], "next_page_offset": null}, "status": "ok"})
+      )
+    end)
+
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    # A real vault row (its name decrypts): the DEK rotation test rewraps it.
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "Keyless", Ecto.UUID.generate())
+
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => "A/B/x.md", "content" => "# X\n\nbody"},
+        actor: "api"
+      )
+
+    :ok = KeylessNotes.keyless!(note.id)
+    %{user: user, vault: vault, note: note}
+  end
+
+  defp tombstone(id) do
+    %{rows: [[deleted_at, hmac]]} =
+      Repo.query!("SELECT deleted_at, path_hmac FROM notes WHERE id = $1", [Ecto.UUID.dump!(id)])
+
+    {deleted_at, hmac}
+  end
+
+  defp tombstoned_at!(user, id, path) do
+    {:ok, fk} = Crypto.dek_filter_key(user)
+    {deleted_at, hmac} = tombstone(id)
+    assert deleted_at
+    assert hmac == Crypto.hmac_field(fk, path)
+  end
+
+  describe "delete" do
+    test "a single delete tombstones it at its shown path", %{user: u, vault: v, note: n} do
+      assert :deleted = Notes.delete_note_reporting(u, v, "A/B/x.md")
+      tombstoned_at!(u, n.id, "A/B/x.md")
+    end
+
+    test "a batch delete tombstones it at its shown path", %{user: u, vault: v, note: n} do
+      assert {:ok, %{deleted: 1}} = Notes.batch_delete_notes(u, v, [n.id])
+      tombstoned_at!(u, n.id, "A/B/x.md")
+    end
+
+    test "a folder delete tombstones it at its shown path", %{user: u, vault: v, note: n} do
+      assert {:ok, _} = Notes.delete_folder(u, v, "A")
+      tombstoned_at!(u, n.id, "A/B/x.md")
+    end
+  end
+
+  test "an embed pass indexes it at its derived path", %{note: n} do
+    stub(Engram.MockEmbedder, :embed_texts, fn texts ->
+      {:ok, Enum.map(texts, fn _ -> List.duplicate(0.1, 3) end)}
+    end)
+
+    assert :ok = perform_job(EmbedNote, %{note_id: n.id})
+    assert Engram.Fixtures.raw_note!(n.id).embed_hash
+  end
+
+  test "the search id join finds it by its derived path", %{user: u, vault: v, note: n} do
+    assert Notes.note_ids_for_paths(u, v, ["A/B/x.md", "A/B/none.md"]) == %{"A/B/x.md" => n.id}
+  end
+
+  # Its name is its only address: a rotation must rewrap it and re-key its
+  # name hashes under the new filter key, stamped on the new name nonce.
+  test "a DEK rotation rewraps and re-keys its name", %{user: u, vault: v, note: n} do
+    assert :ok = UserDekRotation.rotate_user(u.id)
+    u = Engram.Accounts.get_user_uncached(u.id)
+    {:ok, dek} = Crypto.get_dek(u)
+    {:ok, fk} = Crypto.dek_filter_key(u)
+
+    %{rows: [[ct, nonce, hmac, ci, stamp]]} =
+      Repo.query!(
+        "SELECT name_ciphertext, name_nonce, name_hmac, name_ci_hmac, name_stamp " <>
+          "FROM notes WHERE id = $1",
+        [Ecto.UUID.dump!(n.id)]
+      )
+
+    assert {:ok, "x.md"} = Name.decrypt(:notes, dek, n.id, ct, nonce)
+    assert hmac == Name.hmac(fk, "x.md")
+    assert ci == Name.ci_hmac(fk, "x.md")
+    assert stamp == Engram.Crypto.NameKeys.stamp(nonce)
+    assert {:ok, %{id: id}} = Notes.get_note(u, v, "A/B/x.md")
+    assert id == n.id
+  end
+end
