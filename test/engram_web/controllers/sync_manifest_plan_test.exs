@@ -162,7 +162,7 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
     # `notes c` is the completeness count (`live__`), index-only and bound
     # on the vault (EngramWeb.ManifestLocationFoldTest).
-    for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params) do
+    for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params, bitmapscan: false) do
       assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
       refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
 

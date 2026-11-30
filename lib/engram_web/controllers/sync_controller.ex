@@ -493,7 +493,7 @@ defmodule EngramWeb.SyncController do
     # note to say it).
     {att_paths, att_seqs} =
       cond do
-        Location.moved?(note_rows) ->
+        Location.folders_moved?(note_rows) ->
           AttachmentLocation.listing(
             conn.assigns.current_user,
             conn.assigns.current_vault.id,

@@ -127,6 +127,31 @@ defmodule Engram.Notes.Location do
   def fields,
     do: [:folder_ref_id, :name_ciphertext, :name_nonce, :name_stamp, :path_hmac, :path_nonce]
 
+  @doc """
+  THE field list of every partial `notes` select that shows or derives a
+  note's location (`with_path/3`, `paths/3`, `shown_path/3`, `put_paths/3`,
+  `chains/1`): the row's identity and AAD inputs, its stored path envelope,
+  and `fields/0`, plus the caller's `extra` fields. A list without
+  `fields/0` makes a keyless note (release N) look unanchored: no derived
+  path, an error log, a wrong extension. Every such select goes through
+  this; `test/lint/location_select_fields_lint_test.exs` fails on a field
+  list naming the stored path that does not.
+
+  `lean: true` leaves out what only a struct read needs (`kind`,
+  `user_id`, the folder envelope): a vault-wide read that only derives
+  paths (`Engram.Notes.NameIndex`), 60-120 B a row less.
+  """
+  @spec select_fields([atom()], keyword()) :: [atom()]
+  def select_fields(extra \\ [], opts \\ []) do
+    struct_only =
+      if opts[:lean], do: [], else: [:kind, :user_id, :folder_ciphertext, :folder_nonce]
+
+    Enum.uniq(
+      [:id, :vault_id, :deleted_at, :dek_version, :path_ciphertext, :path_nonce] ++
+        struct_only ++ fields() ++ extra
+    )
+  end
+
   # `name_reads` (a flags-file key, `Engram.ServiceConfig.Overrides`) off is
   # exactly release L's reads, with two exceptions:
   #   (a) reads L already had (S3/S5): a note under a folder moved without a
@@ -138,34 +163,6 @@ defmodule Engram.Notes.Location do
   # row (`chains/1`, `page_chains/2`), the derived shown path of a keyed row
   # (`shown/4` `:off`, `shown_path/3`), and the whole-vault location read of
   # the listings (`listing_moves/3`, `vault_moves/2`).
-  @doc """
-  THE field list of every partial `notes` select that shows or derives a
-  note's location (`with_path/3`, `paths/3`, `shown_path/3`, `put_paths/3`,
-  `chains/1`): the row's identity and AAD inputs, its stored path envelope,
-  and `fields/0`, plus the caller's `extra` fields. A list without
-  `fields/0` makes a keyless note (release N) look unanchored: no derived
-  path, an error log, a wrong extension. Every such select goes through
-  this; `test/lint/location_select_fields_lint_test.exs` fails on a field
-  list naming a path or name column that does not.
-  """
-  @spec select_fields([atom()]) :: [atom()]
-  def select_fields(extra \\ []) do
-    Enum.uniq(
-      [
-        :id,
-        :kind,
-        :user_id,
-        :vault_id,
-        :deleted_at,
-        :dek_version,
-        :path_ciphertext,
-        :path_nonce,
-        :folder_ciphertext,
-        :folder_nonce
-      ] ++ fields() ++ extra
-    )
-  end
-
   @doc "Whether readers use names (the `note_name` ledger is done, `name_reads` not off)."
   @spec on?() :: boolean()
   def on?, do: Engram.ServiceConfig.get(:name_reads, true) == true and ledger_done?()
@@ -534,12 +531,34 @@ defmodule Engram.Notes.Location do
   def moved_column(vault_id),
     do: %{
       moved__:
-        dynamic(fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID)))
+        dynamic(fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))),
+      folders_moved__: dynamic(fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)))
     }
 
   @doc "Whether rows read with `moved_column/1` say the vault holds a folder moved without a cascade."
   @spec moved?([map()]) :: boolean()
   def moved?(rows), do: Enum.any?(rows, &(Map.get(&1, :moved__) == true))
+
+  @doc """
+  Whether rows read with `moved_column/1` say a FOLDER of the vault moved
+  without a cascade (`moved?/1` also counts a keyless note, release N).
+  What gates the attachments' derived locations: an attachment is never
+  keyless, so only a moved folder changes where one is shown.
+  """
+  @spec folders_moved?([map()]) :: boolean()
+  def folders_moved?(rows), do: Enum.any?(rows, &(Map.get(&1, :folders_moved__) == true))
+
+  @doc "`folders_moved?/1` as a probe of its own (one `folders_moved_live` probe)."
+  @spec folders_moved?(Ecto.UUID.t(), Ecto.UUID.t()) :: boolean()
+  def folders_moved?(user_id, vault_id) do
+    Repo.with_tenant!(user_id, fn ->
+      Repo.one(
+        from(_ in fragment("(SELECT)"),
+          select: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID))
+        )
+      )
+    end)
+  end
 
   @doc """
   `%{id => path}`: where each row IS. A row gets its folder row's path plus

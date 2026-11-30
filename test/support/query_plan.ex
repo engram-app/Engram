@@ -235,6 +235,13 @@ defmodule Engram.QueryPlan do
       # Off, a Seq Scan still in the plan means no index can serve it.
       Repo.query!("SET LOCAL enable_seqscan = off")
 
+      # `bitmapscan: false`, as `generic_plan/2` takes it: a sandboxed table
+      # is never all-visible, so on a few hundred rows a bitmap heap scan
+      # ties an index-only one on cost and the pick flaps by test order; off,
+      # the question asked is whether an index answers every column.
+      unless Keyword.get(opts, :bitmapscan, true),
+        do: Repo.query!("SET LOCAL enable_bitmapscan = off")
+
       unless Keyword.get(opts, :sort, true),
         do:
           Repo.query!(

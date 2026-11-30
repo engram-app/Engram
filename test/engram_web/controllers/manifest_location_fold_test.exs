@@ -79,7 +79,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     [%{sql: sql, params: params}] =
       for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s(FROM "notes"), do: q
 
-    for {kind, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
+    for {kind, plan} <- QueryPlan.rls_plans(u.id, sql, params, bitmapscan: false) do
       assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
       refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
 
@@ -187,5 +187,30 @@ defmodule EngramWeb.ManifestLocationFoldTest do
       end)
 
     assert log =~ "two notes at one derived path, full read"
+  end
+
+  # Staging row 9 (release N): a keyless note set the manifest's moved
+  # latch, which `moved?/1` shares with the keyless probe, so the
+  # attachment locations opened a second tenant transaction (12 round trips
+  # against M's 9). Only a folder moved without a cascade moves an
+  # attachment: a keyless note's vault answers in one transaction, 7 calls.
+  test "a vault holding a keyless note answers in one transaction, 7 calls", ctx do
+    %{conn: conn, user: u, vault: v} = ctx
+    {:ok, note} = put_note(u, v, "K/a.md")
+    assert is_nil(Engram.Fixtures.raw_note!(note.id).path_hmac)
+
+    {_, queries} = record_manifest(conn)
+
+    # The manifest's transactions (auth's are the request's own): only the
+    # snapshot one, which reads the notes, the attachments and the chains.
+    manifest =
+      for t <- QueryRecorder.transactions(queries),
+          Enum.any?(t, &(&1 =~ ~s(FROM "attachments") or &1 =~ ~s(FROM "notes"))),
+          do: t
+
+    assert [one] = manifest, inspect(manifest, pretty: true)
+    # enter, change_seq, notes, attachments, chains, exit: with begin and
+    # commit, the budget's 7 calls plus the tenant exit (QueryBudgetTest).
+    assert length(one) == 6, Enum.join(one, "\n")
   end
 end

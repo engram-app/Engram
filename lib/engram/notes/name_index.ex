@@ -217,7 +217,7 @@ defmodule Engram.Notes.NameIndex do
         select:
           map(
             n,
-            ^Location.select_fields([:title_ciphertext, :title_nonce])
+            ^Location.select_fields([:title_ciphertext, :title_nonce], lean: true)
           )
       )
     )
