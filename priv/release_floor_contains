@@ -8,3 +8,4 @@ bbc77f8ebcdcaf0cd538d7c70c6c56c7b41c3d06 S6 step 6 attachment name reads (Engram
 26ac16f6654225537a9237f84c74c723b7499b15 S6 step 4 marker write stop (Engram#2649): the marker delete (FolderMarkerDelete.floors?/1) needs it on every rollback target
 e362467679bbdedf1ffde6419332522b73ad6764 S6 step 4 marker delete and its daily re-verify (Engram#2652): the floor is release E, the release that ships it
 ab025c59460ddb713e05eba8a917d54391e56b37 S6 step 3 full_path_hmac retirement (Engram#2707): release K drops the column, so every rollback target must stop reading it
+95708ec3e4eaf8b8f5277610b38e562477540d20 Release M note location reads (Engram#2729): N's path write stop (PathWrites.floors?/1) writes keyless rows that only M and later can read
