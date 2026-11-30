@@ -87,6 +87,8 @@ hook_after_new_boot() {
   keyless=$(sql "SELECT count(*) FROM notes WHERE $live_note AND id IN ($(pw_in <<<"$ids")) AND $keyless_row")
   echo "live notes N wrote: $total, keyless: $keyless"
   [ "$total" -ge 5 ] || fail "seed-read-switch left $total live notes N wrote, want at least 5"
+  # Shape of any row that is not keyless, as booleans only (which path_* are set, the stamp anchor).
+  sql "SELECT id, path_ciphertext IS NULL, path_nonce IS NULL, path_hmac IS NULL, path_ci_hmac IS NULL, path_length IS NULL, link_keys_stamp IS NULL, name_nonce IS NULL, name_stamp = name_nonce || '\\x01'::bytea, name_stamp = path_nonce || '\\x01'::bytea, seq, version FROM notes WHERE $live_note AND id IN ($(pw_in <<<"$ids")) AND NOT ($keyless_row)" | sed 's/^/not keyless (id, pct_null, pnonce_null, phmac_null, pci_null, plen_null, lks_null, nnonce_null, stamp_on_name, stamp_on_path, seq, version): /'
   [ "$keyless" -eq "$total" ] \
     || fail "N wrote $((total - keyless)) live notes with a path or an unanchored stamp: $(sql "SELECT string_agg(id::text, ' ') FROM notes WHERE $live_note AND id IN ($(pw_in <<<"$ids")) AND NOT ($keyless_row)")"
   tomb=$(sql "SELECT count(*) FROM notes WHERE kind = 'note' AND deleted_at IS NOT NULL AND path_hmac IS NULL")
