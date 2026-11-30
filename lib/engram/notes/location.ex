@@ -519,6 +519,7 @@ defmodule Engram.Notes.Location do
   """
   @spec page_chains([map()], [map()] | nil) :: [map()] | nil
   def page_chains(probed_rows, rows \\ nil) do
+    # Keyless rows need `moved__`, not `folders_moved__`: names off, it alone derives them.
     if on?() or moved?(probed_rows), do: chains(rows || probed_rows)
   end
 
@@ -709,6 +710,7 @@ defmodule Engram.Notes.Location do
   """
   @spec listing_moves(map(), map(), [map()] | nil) :: {[map()], [map()]} | nil
   def listing_moves(user, vault, probed_rows) do
+    # Keyless rows need `moved__`, not `folders_moved__`: names off, it alone derives them.
     if on?() or moved?(probed_rows || []), do: read_moves(user, vault)
   end
 
@@ -722,11 +724,13 @@ defmodule Engram.Notes.Location do
   columns in a second statement.
   """
   @spec listing_from([map()]) :: {[map()], [map()]} | nil
+  # Keyless rows need `moved__`, not `folders_moved__`: names off, it alone derives them.
   def listing_from(rows), do: if(on?() or moved?(rows), do: {rows, chains(rows) || []})
 
   @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
   @spec vault_moves(map(), map()) :: {[map()], [map()]} | nil
   def vault_moves(user, vault) do
+    # Keyless rows need `named?/2` (moved OR keyless), not `folders_moved?/2`.
     if on?() or named?(user.id, vault.id), do: read_moves(user, vault)
   end
 

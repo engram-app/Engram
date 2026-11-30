@@ -38,10 +38,13 @@ defmodule Engram.LocationSelectFieldsLintTest do
   # Exceptions, by file and the exact columns read (a line number would move
   # with every edit). Attachment selects read the attachments' own location
   # columns (`Engram.Attachments.Location`); the helper's base list is
-  # joined with `fields/0`; the vault tree's note rows and the manifest's
-  # names-off read take their locations from a read of their own
-  # (`Location.vault_moves/2`, `listing_moves/3`) and use the stored path
-  # only where no derived one is served.
+  # joined with `fields/0`. The vault tree's note rows and the manifest's
+  # names-off read DO return keyless rows; they are correct only because
+  # those rows' paths come from a listing read of their own
+  # (`Location.vault_moves/2`, `listing_moves/3`) gated on the `moved__` /
+  # `named?/2` latch, which a keyless note sets. Gating those on
+  # `folders_moved__` instead would leave keyless rows with no path and
+  # fail both listings (EngramWeb.KeylessNoteListingTest, names off).
   @allowed MapSet.new([
              {"engram/attachments/location.ex",
               [:id, :path_ciphertext, :path_hmac, :dek_version]},
