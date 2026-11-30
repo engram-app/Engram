@@ -22,6 +22,8 @@ upgrade followed by a rollback). This script is the client side of each phase:
               rename, move, folder rename, deletes by path, batch, id and
               folder, refused writes onto a taken path), NEW's view of every
               note per read surface, then OLD's view judged against it.
+              The path-write-stop pair reuses all three; `--old-deletes`
+              adds OLD's deletes of the notes NEW left keyless.
 
 State (API key, vault id, expected folders) lives in a 0600 JSON file the
 workflow keeps in $RUNNER_TEMP; nothing secret is printed.
@@ -36,6 +38,7 @@ import posixpath
 import sys
 import time
 import uuid
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -348,6 +351,8 @@ def seed_read_switch(api_url: str, state: str) -> None:
     )
     for path in created:
         c.create_note(path, f"written by NEW: {path}")  # raises on any non-2xx
+    # An edit: a content write onto an existing row.
+    c.create_note("N1/shallow.md", "edited by NEW", overwrite=True)
     start = _live(c)
     idof = {p: i for i, p in start.items()}
     missing = sorted(set(created) - set(idof))
@@ -418,7 +423,9 @@ def seed_read_switch(api_url: str, state: str) -> None:
     live = {i: renamed.get(i, p) for i, p in start.items() if i not in deleted} | revived
     if after != live:
         raise SystemExit(f"seed-read-switch: NEW's tree {after} is not the expected live set {live}")
-    data["rs"] = {"expect": expect, "deleted": deleted, "live": live, "conflicts": conflicts}
+    # The one live row no NEW write touched (OLD's, re-keyed only by a rotation).
+    untouched = [idof["Legacy/Child/deep/note.md"]]
+    data["rs"] = {"expect": expect, "deleted": deleted, "live": live, "conflicts": conflicts, "untouched": untouched}
     _save(state, data)
     print(f"seed-read-switch: {len(live)} live notes, {len(deleted)} tombstones expected")
 
@@ -508,9 +515,44 @@ def _expectations(side: str, v: dict, rs: dict) -> dict[str, list[str]]:
     return errs
 
 
-def verify_read_switch(api_url: str, state: str, catchup: str, new_view: str, out: str, fault: str = "none") -> None:
+def _old_deletes(client: ApiClient, keyless: list[str], live: dict[str, str]) -> list[str]:
+    """OLD deletes four notes NEW left keyless (by path, by id, a batch of
+    two); each must leave the manifest and the tree, and GET by path and by
+    id must find nothing."""
+    targets = [i for i in keyless if i in live][:4]
+    if len(targets) < 4:
+        return [f"{len(targets)} keyless live notes to delete, want 4"]
+    errors = []
+    status = client.delete_note(live[targets[0]])
+    if status not in (200, 204):
+        errors.append(f"OLD delete by path {live[targets[0]]}: HTTP {status}")
+    r = client.session.delete(f"{client.base_url}/notes/by-id/{targets[1]}", timeout=10)
+    if r.status_code != 200:
+        errors.append(f"OLD delete by id {targets[1]}: HTTP {r.status_code}")
+    status = client.batch_delete_notes(targets[2:])
+    if status != 200:
+        errors.append(f"OLD batch delete {targets[2:]}: HTTP {status}")
+    manifest = {str(n["id"]) for n in client.get_manifest().get("notes") or []}
+    tree = _live(client)
+    for i in targets:
+        if i in manifest or i in tree:
+            errors.append(f"note {i} ({live[i]}) still in OLD's {'manifest' if i in manifest else 'tree'} after its delete")
+        r = client.session.get(f"{client.base_url}/notes/{quote(live[i], safe='')}", timeout=10)
+        if r.status_code != 404:
+            errors.append(f"OLD GET {live[i]} after its delete: HTTP {r.status_code}, want 404")
+        r = client.session.get(f"{client.base_url}/notes/by-id/{i}", timeout=10)
+        if r.status_code not in (404, 410):
+            errors.append(f"OLD GET by id {i} after its delete: HTTP {r.status_code}, want 404 or 410")
+    print(f"OLD deleted keyless notes {targets}: {len(errors)} errors")
+    return errors
+
+
+def verify_read_switch(
+    api_url: str, state: str, catchup: str, new_view: str, out: str, fault: str = "none", old_deletes: str | None = None
+) -> None:
     """OLD's view of NEW's writes, path by path, against NEW's own (recorded
-    before the rollback). One VERDICT line per check in RS_CHECKS."""
+    before the rollback). One VERDICT line per check in RS_CHECKS, plus
+    old-deletes-keyless with `old_deletes` (a file of keyless note ids)."""
     data = _load(state)
     client = _client(api_url, data)
     rs = data["rs"]
@@ -533,13 +575,20 @@ def verify_read_switch(api_url: str, state: str, catchup: str, new_view: str, ou
         )
     # The zero-notes guard: OLD reads every note NEW served back by path.
     errs["read-every-note"] += _read_every_note(client, new["tree"], fault)
-    for check in RS_CHECKS:
+    checks = RS_CHECKS
+    if old_deletes:
+        # Last: it changes what OLD serves.
+        with open(old_deletes) as f:
+            keyless = f.read().split()
+        checks += ("old-deletes-keyless",)
+        errs["old-deletes-keyless"] = _old_deletes(client, keyless, new["tree"])
+    for check in checks:
         for e in errs[check][:20]:
             print(f"::error::{check}: {e}")
         print(f"VERDICT {check} {'FAIL' if errs[check] else 'PASS'}")
     if any(errs.values()):
         raise SystemExit(1)
-    print(f"verify-read-switch: {len(RS_CHECKS)} checks pass")
+    print(f"verify-read-switch: {len(checks)} checks pass")
 
 
 def main() -> None:
@@ -547,13 +596,14 @@ def main() -> None:
     p.add_argument("phase", choices=["seed-old", "seed-new", "verify-old", "seed-read-switch", "view-read-switch", "verify-read-switch"])
     p.add_argument("--api-url", required=True, help="e.g. http://localhost:8110/api")
     p.add_argument("--state", required=True, help="0600 JSON state file")
-    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes", "m-path-mismatch", "m-keyless-row"], default="none")
+    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes", "m-path-mismatch", "m-keyless-row", "n-stale-stamp"], default="none")
     p.add_argument("--with-notes", action="store_true", help="seed-old: notes too, nested")
     p.add_argument("--writes", action="store_true", help="verify-old: also folder create, note write/read/rename, MCP list_folder and search")
     p.add_argument("--read-notes", action="store_true", help="verify-old: read every listed note back by path")
     p.add_argument("--catchup", help="view/verify-read-switch: the node's catch-up rows (view.exs CHANGE lines)")
     p.add_argument("--new-view", help="verify-read-switch: NEW's view, recorded before the rollback")
     p.add_argument("--out", help="view/verify-read-switch: where this node's view is written")
+    p.add_argument("--old-deletes", help="verify-read-switch: file of keyless note ids OLD deletes after the judge")
     a = p.parse_args()
     if a.phase == "seed-old":
         seed_old(a.api_url, a.state, a.with_notes)
@@ -564,7 +614,7 @@ def main() -> None:
     elif a.phase == "view-read-switch":
         view_read_switch(a.api_url, a.state, a.catchup, a.out)
     elif a.phase == "verify-read-switch":
-        verify_read_switch(a.api_url, a.state, a.catchup, a.new_view, a.out, a.fault)
+        verify_read_switch(a.api_url, a.state, a.catchup, a.new_view, a.out, a.fault, a.old_deletes)
     else:
         verify_old(a.api_url, a.state, a.writes, a.read_notes, a.fault)
 
