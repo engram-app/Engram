@@ -47,15 +47,7 @@ l_ledgers() {
 
 # Phase 1, OLD (K) running: close FolderTable, then seed through K's writers.
 hook_seed_old() {
-  local out markers
-  out=$(rpc ../folder-table-ledgers.exs)
-  echo "$out"
-  [ "$(val LEDGERS_DONE "$out")" = true ] || fail "K's folder_table ledger did not close in phase 1"
-  [ "$(val EXPLICIT_READS "$out")" = true ] || fail "K does not read explicit folders from the flag after phase 1"
-  [ "$(val MARKER_STOP "$out")" = true ] || fail "K's writers are not on the marker stop path"
-  python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
-  markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
-  [ "$markers" -eq 0 ] || fail "K wrote $markers folder markers (marker stop off?)"
+  seed_old_with_notes
 }
 
 hook_before_new() { ddl_log_arm; }

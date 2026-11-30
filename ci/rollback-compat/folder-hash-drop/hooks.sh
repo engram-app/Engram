@@ -21,17 +21,7 @@
 
 # Phase 1, OLD (J) running: close FolderTable, then seed through J's writers.
 hook_seed_old() {
-  local out markers
-  out=$(rpc ../folder-table-ledgers.exs)
-  echo "$out"
-  [ "$(val LEDGERS_DONE "$out")" = true ] || fail "J's folder_table ledger did not close in phase 1"
-  [ "$(val EXPLICIT_READS "$out")" = true ] || fail "J does not read explicit folders from the flag after phase 1"
-  [ "$(val MARKER_STOP "$out")" = true ] || fail "J's writers are not on the marker stop path"
-  # Explicit folders (root and nested) and notes (root, nested, deep).
-  python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
-  markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
-  echo "live folder markers after J's seed: $markers"
-  [ "$markers" -eq 0 ] || fail "J wrote $markers folder markers (marker stop off?)"
+  seed_old_with_notes
   echo "folders with a full_path_hmac before K: $(sql "SELECT count(*) FROM folders WHERE full_path_hmac IS NOT NULL")"
 }
 

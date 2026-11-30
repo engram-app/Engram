@@ -1,5 +1,5 @@
 # Folder and note checks shared by the pairs whose OLD is release J or later
-# (folder-hash-drop, notes-path-expand). Sourced after rbc-lib.sh
+# (folder-hash-drop, notes-path-expand, notes-read-switch, path-write-stop). Sourced after rbc-lib.sh
 # (sql, rpc, val, fail, API, STATE).
 
 # After NEW's seed-new: each merge NEW's writers made leaves its survivor live
@@ -36,4 +36,20 @@ verify_old_rest() {
   [ "$(val EXPLICIT_READS "$out")" = true ] || fail "OLD lists explicit folders from markers, not the flag"
   python3 e2e/scripts/rollback_compat.py verify-old --api-url "$API" --state "$STATE" --writes "$@" \
     || fail "OLD's listings or REST smoke after the rollback do not match what NEW served"
+}
+
+# Phase 1, OLD running: close FolderTable (ci/rollback-compat/
+# folder-table-ledgers.exs), then seed explicit folders and notes (root,
+# nested, deep) through OLD's writers, with no folder marker.
+seed_old_with_notes() {
+  local out markers
+  out=$(rpc ../folder-table-ledgers.exs)
+  echo "$out"
+  [ "$(val LEDGERS_DONE "$out")" = true ] || fail "OLD's folder_table ledger did not close in phase 1"
+  [ "$(val EXPLICIT_READS "$out")" = true ] || fail "OLD does not read explicit folders from the flag after phase 1"
+  [ "$(val MARKER_STOP "$out")" = true ] || fail "OLD's writers are not on the marker stop path"
+  python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
+  markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
+  echo "live folder markers after OLD's seed: $markers"
+  [ "$markers" -eq 0 ] || fail "OLD wrote $markers folder markers (marker stop off?)"
 }

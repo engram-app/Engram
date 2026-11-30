@@ -49,7 +49,7 @@ rs_args() {
 # view.exs on the running node; $1 names the side. Catch-up rows go to
 # $RUNNER_TEMP/catchup-$1.jsonl, the rest of the output to RS_OUT.
 rs_view() {
-  RS_OUT=$(RPC_ARGS=$(rs_args) rpc view.exs)
+  RS_OUT=$(RPC_ARGS=$(rs_args) rpc ../notes-read-switch/view.exs)
   grep '^CHANGE ' <<<"$RS_OUT" | cut -c8- > "$RUNNER_TEMP/catchup-$1.jsonl" || true
   grep -q '^CATCHUP_END$' <<<"$RS_OUT" || fail "$1: the catch-up walk did not reach its last page"
   echo "$1: NAME_READS=$(val NAME_READS "$RS_OUT") FOLDER_OPS=$(val FOLDER_OPS "$RS_OUT") catch-up rows=$(wc -l < "$RUNNER_TEMP/catchup-$1.jsonl")"
@@ -57,15 +57,7 @@ rs_view() {
 
 # Phase 1, OLD (L) running: close FolderTable, then seed through L's writers.
 hook_seed_old() {
-  local out markers
-  out=$(rpc ../folder-table-ledgers.exs)
-  echo "$out"
-  [ "$(val LEDGERS_DONE "$out")" = true ] || fail "L's folder_table ledger did not close in phase 1"
-  [ "$(val EXPLICIT_READS "$out")" = true ] || fail "L does not read explicit folders from the flag after phase 1"
-  [ "$(val MARKER_STOP "$out")" = true ] || fail "L's writers are not on the marker stop path"
-  python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
-  markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
-  [ "$markers" -eq 0 ] || fail "L wrote $markers folder markers (marker stop off?)"
+  seed_old_with_notes
 }
 
 hook_before_new() { ddl_log_arm; }
@@ -79,7 +71,7 @@ hook_after_new_boot() {
   ddl_baseline_want > "$RUNNER_TEMP/ddl-want.txt"
   diff "$RUNNER_TEMP/ddl-want.txt" "$RUNNER_TEMP/ddl.txt" \
     || fail "M's boot ran DDL beyond the GRANT baseline (diff above: < want, > got)"
-  out=$(rpc name-ledger.exs)
+  out=$(rpc ../notes-read-switch/name-ledger.exs)
   echo "$out"
   [ "$(val NOTE_NAME_DONE "$out")" = true ] || fail "the note_name ledger did not close on M within 300 s"
   rs_view new-before
@@ -95,7 +87,7 @@ hook_after_new_boot() {
   # rewraps every path and name L seeded, and M writes under the new key.
   uid=$(rs_args | cut -d' ' -f1)
   v0=$(sql "SELECT dek_version FROM users WHERE id = '$uid'")
-  out=$(RPC_ARGS=$(rs_args) rpc rotate-dek.exs)
+  out=$(RPC_ARGS=$(rs_args) rpc ../notes-read-switch/rotate-dek.exs)
   v1=$(sql "SELECT dek_version FROM users WHERE id = '$uid'")
   echo "DEK rotation on M: $(val ROTATE "$out"), dek_version $v0 -> $v1"
   [ "$(val ROTATE "$out")" = :ok ] || fail "M's DEK rotation returned $(val ROTATE "$out")"
@@ -160,24 +152,28 @@ hook_snapshot() { folder_note_snapshot; }
 hook_old_checks() {
   local workers out
   workers=$(sql "SELECT coalesce(string_agg(DISTINCT worker, ' '), '') FROM oban_jobs")
-  out=$(RPC_ARGS="$workers" rpc workers-known.exs)
+  out=$(RPC_ARGS="$workers" rpc ../notes-read-switch/workers-known.exs)
   echo "job workers checked on L: $(val WORKERS_CHECKED "$out"), unknown: $(val WORKERS_UNKNOWN "$out")"
   [ "$(val WORKERS_CHECKED "$out")" -ge 1 ] || fail "no job worker to check, so an unknown one cannot show"
   [ -z "$(val WORKERS_UNKNOWN "$out")" ] || fail "L does not know NEW's job workers: $(val WORKERS_UNKNOWN "$out")"
 }
 
-# Phase 3: L's view of every note, judged against M's.
+# Phase 3: L's view of every note, judged against M's. A pair sourcing this
+# file sets RS_VERDICTS (the verdict count it wants) and RS_VERIFY_ARGS
+# (an array of extra verify-read-switch flags).
+RS_VERDICTS=13
+RS_VERIFY_ARGS=()
 hook_verify_old() {
   local out rc=0 total
   rs_view old
   out=$(python3 e2e/scripts/rollback_compat.py verify-read-switch --api-url "$API" --state "$STATE" \
     --catchup "$RUNNER_TEMP/catchup-old.jsonl" --new-view "$RUNNER_TEMP/view-new.json" \
-    --out "$LOGS/view-old.json" --fault "$FAULT") || rc=$?
+    --out "$LOGS/view-old.json" --fault "$FAULT" "${RS_VERIFY_ARGS[@]}") || rc=$?
   echo "$out"
   cp "$RUNNER_TEMP/view-new.json" "$LOGS/view-new.json" || true
   total=$(grep -c '^VERDICT ' <<<"$out" || true)
   echo "read-switch verdicts: $total, failed: $(grep -c '^VERDICT .* FAIL$' <<<"$out" || true)"
-  [ "$total" -eq 13 ] || fail "verify-read-switch printed $total verdicts, want 13"
+  [ "$total" -eq "$RS_VERDICTS" ] || fail "verify-read-switch printed $total verdicts, want $RS_VERDICTS"
   [ "$rc" -eq 0 ] || fail "L's view of M's writes differs from M's (VERDICT FAIL lines above)"
 }
 
