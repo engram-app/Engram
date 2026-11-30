@@ -82,12 +82,13 @@ defmodule Engram.Release.FloorTest do
   test "the floor covers release M's keyless note reads" do
     assert Floor.at_least?(Engram.Notes.PathWrites.reads_release())
 
-    assert [_] =
-             for(
-               line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
-               not String.starts_with?(line, "#"),
-               String.contains?(line, "Engram#2729"),
-               do: line
-             )
+    lines =
+      for line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
+          not String.starts_with?(line, "#"),
+          String.contains?(line, "Engram#2729"),
+          do: line
+
+    assert [line] = lines
+    assert line =~ ~r/\A[0-9a-f]{40} /
   end
 end
