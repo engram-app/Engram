@@ -60,9 +60,9 @@ on:
         description: Per-pair rpc snippets under ci/rollback-compat/
         default: explicit-folders
       fault:
-        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. notes-read-switch: m-path-mismatch, m-keyless-row, zero-notes. Any pair: verdict-count"
+        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. notes-read-switch: m-path-mismatch, m-keyless-row, zero-notes. path-write-stop: n-stale-stamp. Any pair: verdict-count"
         type: choice
-        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, m-path-mismatch, m-keyless-row, verdict-count]
+        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, m-path-mismatch, m-keyless-row, n-stale-stamp, verdict-count]
         default: none
 
 permissions:
@@ -151,6 +151,19 @@ jobs:
                 ENGRAM_MAINTENANCE_DB_PASSWORD: rbc-maint
           YAML
           fi
+          if [ -f "$CHECKS_DIR/service-flags.json" ]; then
+            # The pair's service flags file (staging's source kind,
+            # SERVICE_FLAGS_FILE), seen from phase 2 on: NEW's boot and the
+            # rollback, as prod's flags stay set when it rolls back. boot()
+            # sets the path; phase 1's `dc up` leaves it empty (no source).
+            mkdir -p "$RUNNER_TEMP/rbc-flags"
+            install -m 0644 "$CHECKS_DIR/service-flags.json" "$RUNNER_TEMP/rbc-flags/service-flags.json"
+            cat >> "$OVERRIDE" <<'YAML'
+                SERVICE_FLAGS_FILE: ${RBC_SERVICE_FLAGS_FILE:-}
+              volumes:
+                - ${RUNNER_TEMP}/rbc-flags:/etc/engram-rbc:ro
+          YAML
+          fi
           python3 -m pip install --user --quiet --break-system-packages "requests>=2.33.0"
           # Every helper below reads these; one definition.
           cat > "$RUNNER_TEMP/rbc-lib.sh" <<'SH'
@@ -171,8 +184,13 @@ jobs:
           $(cat "$CHECKS_DIR/$1")" </dev/null | tee -a "$LOGS/rpc-${RPC_LOG:-misc}.log"; }
           # Value of a KEY=value line in rpc output.
           val() { grep -oE "^$1=.*" <<<"$2" | tail -1 | cut -d= -f2-; }
-          # Boot IMAGE as the engram service (recreates the container; Postgres stays).
-          boot() { ENGRAM_CI_IMAGE="$1" dc up -d --no-build --wait engram; }
+          # Boot IMAGE as the engram service (recreates the container; Postgres
+          # stays), with the pair's service flags file when it has one.
+          boot() {
+            local flags=
+            [ -f "$CHECKS_DIR/service-flags.json" ] && flags=/etc/engram-rbc/service-flags.json
+            ENGRAM_CI_IMAGE="$1" RBC_SERVICE_FLAGS_FILE="$flags" dc up -d --no-build --wait engram
+          }
           # Save the running engram container's log as PHASE, then stop it.
           halt() {
             dc logs --no-color engram > "$LOGS/$1.log" 2>&1 || true
