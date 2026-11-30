@@ -1421,16 +1421,21 @@ defmodule Engram.Links do
           c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and keys_v_current(c.link_keys_v)
       )
 
-    shortest_len =
+    # The minimum per key (`per_key_min/3`), a descent of `notes_basename`.
+    min_len =
       from(m in Note,
         where:
-          m.user_id == ^user_id and m.vault_id == ^vault_id and
-            m.basename_id in type(^bare, {:array, Ecto.UUID}) and is_nil(m.deleted_at) and
+          m.user_id == ^user_id and m.vault_id == ^vault_id and is_nil(m.deleted_at) and
             m.kind == "note" and not m.is_folder and keys_v_current(m.link_keys_v),
-        group_by: m.basename_id,
-        select: %{basename_id: m.basename_id, len: min(m.path_len)}
+        select: %{len: min(m.path_len)}
       )
 
+    shortest_len =
+      from(k in fragment("SELECT unnest(?) AS basename_id", type(^bare, {:array, Ecto.UUID})))
+      |> per_key_min(:basename_id, min_len)
+
+    # The join back probes `notes_basename` on (basename_id, path_len):
+    # the rows at the shortest length, not every live note of the vault.
     shortest =
       join(live, :inner, [c], s in subquery(shortest_len),
         on:
@@ -1491,24 +1496,33 @@ defmodule Engram.Links do
           keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
+    # N's shape nulls `path_length` with `path_hmac`, so the basename and a
+    # NULL length are both Index Conds on (user_id, vault_id, basename_hmac,
+    # path_length): the basename's keyless rows. With `path_hmac IS NULL`
+    # alone, a custom plan read `notes_user_vault_path_v2` (every keyless
+    # note of the vault) or the basename's keyed rows (a hub's 733).
     keyless =
-      where(live, [c], c.basename_hmac in ^keys.hmacs and is_nil(c.path_hmac))
-
-    # Grouped, not LATERAL per basename: Postgres's generic plan for a
-    # cached statement re-ran a correlated minimum once per row (650 ms on
-    # the hub fixture against 10 ms custom).
-    shortest_len =
-      from(m in schema,
-        where:
-          m.user_id == ^user_id and m.vault_id == ^vault_id and
-            m.basename_hmac in ^keys.bare_hmacs and is_nil(m.deleted_at) and
-            keys_current(m.link_keys_stamp, m.path_nonce),
-        group_by: m.basename_hmac,
-        select: %{basename_hmac: m.basename_hmac, len: min(m.path_length)}
+      where(
+        live,
+        [c],
+        c.basename_hmac in ^keys.hmacs and is_nil(c.path_length) and is_nil(c.path_hmac)
       )
 
+    # The minimum per key (`per_key_min/3`), a descent of (user_id,
+    # vault_id, basename_hmac, path_length).
+    min_len =
+      from(m in schema,
+        where:
+          m.user_id == ^user_id and m.vault_id == ^vault_id and is_nil(m.deleted_at) and
+            keys_current(m.link_keys_stamp, m.path_nonce),
+        select: %{len: min(m.path_length)}
+      )
+
+    min_len = if table == :notes, do: where(min_len, [m], m.kind == "note"), else: min_len
+
     shortest_len =
-      if table == :notes, do: where(shortest_len, [m], m.kind == "note"), else: shortest_len
+      from(k in fragment("SELECT unnest(?::bytea[]) AS basename_hmac", ^keys.bare_hmacs))
+      |> per_key_min(:basename_hmac, min_len)
 
     shortest =
       join(live, :inner, [c], s in subquery(shortest_len),
@@ -1520,6 +1534,32 @@ defmodule Engram.Links do
     # Attachments are always keyed: no keyless part.
     parts = [stale: stale, pathed: pathed, shortest: shortest]
     if table == :notes, do: parts ++ [keyless: keyless], else: parts
+  end
+
+  # `%{key => k, len: min}` per row of `keys_from` (one `key` column, the
+  # caller's cast unnest): `min_len` (a `min(...)` select) run once per key,
+  # LATERAL, on that key's rows. Each is a descent of an index ending in the
+  # length, so a hub basename costs a probe, not a read of its rows. A key
+  # with no row yields a NULL length, which the join back drops.
+  #
+  # `offset: 0` is a fence: pulled up into the join, the unnest drove the
+  # join back by basename alone and the minimum ran once per same-name row.
+  #
+  # Custom plans only. A GENERIC plan of this union re-runs the per-key
+  # minimum once per vault row (measured on the hub fixture: HMAC form 7,466
+  # re-runs at ~18.7k buffer hits each; ids form a hash join over all 3,734
+  # live notes). Only the `:unnamed` union, pinned by
+  # `TargetCandidatesPlanTest`, keeps that out of reach: never drop it.
+  defp per_key_min(keys_from, key, min_len) do
+    min_len = where(min_len, [m], field(m, ^key) == field(parent_as(:bare_key), ^key))
+
+    from(k in keys_from,
+      as: :bare_key,
+      inner_lateral_join: m in subquery(min_len),
+      on: true,
+      offset: 0,
+      select: ^%{key => dynamic([k], field(k, ^key)), len: dynamic([_k, m], m.len)}
+    )
   end
 
   defp note_paths_by_id(_user, [], _dek), do: %{}
