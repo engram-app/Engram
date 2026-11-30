@@ -665,6 +665,18 @@ defmodule Engram.Notes.Location do
     if on?() or moved?(probed_rows || []), do: read_moves(user, vault)
   end
 
+  @doc """
+  `listing_moves/3` for a listing that read the location columns itself,
+  in its own one statement (`rows`: maps with `id`, `vault_id`,
+  `deleted_at`, `fields/0`, `path_ciphertext`, `dek_version` and
+  `moved__`, `moved_column/1`): only the chain read is added, and none
+  when no row is derivable. Call it inside the tenant transaction that
+  read `rows`. `/sync/manifest` (release N): M read the vault's location
+  columns in a second statement.
+  """
+  @spec listing_from([map()]) :: {[map()], [map()]} | nil
+  def listing_from(rows), do: if(on?() or moved?(rows), do: {rows, chains(rows) || []})
+
   @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
   @spec vault_moves(map(), map()) :: {[map()], [map()]} | nil
   def vault_moves(user, vault) do
@@ -818,10 +830,13 @@ defmodule Engram.Notes.Location do
       |> Enum.reject(&is_map_key(derived, &1.id))
       |> Enum.split_with(&(on? or stored_key(&1) == :none))
 
+    :ok = log_keyless_unanchored(unnamed)
+
     count(
       Map.merge(tally, %{
         derived: map_size(kept),
         not_derivable: length(unnamed),
+        reasons: Enum.frequencies_by(unnamed, &not_derivable_reason/1),
         chain_broken: length(broken),
         names_off: tally.names_off + length(off)
       })
@@ -836,6 +851,37 @@ defmodule Engram.Notes.Location do
     end
 
     kept
+  end
+
+  # Why a row is not `derivable?/1`, for the `location fallback` line.
+  defp not_derivable_reason(row) do
+    cond do
+      not is_nil(row.deleted_at) -> :tombstone
+      not is_binary(row.folder_ref_id) -> :no_folder_ref
+      not is_binary(row.name_ciphertext) -> :no_name
+      true -> :stale_stamp
+    end
+  end
+
+  # A live note with no stored path whose name stamp is not current has no
+  # path at all (no derived one, no stored one): every listing of its vault
+  # fails. Release N writes the stamp in the statement that strips the path
+  # (`Engram.Notes.PathWrites`), so this is a writer bug or a rollback
+  # writer: named at error and counted
+  # (`[:engram, :location, :keyless_unanchored]`) so an alert can key on it.
+  defp log_keyless_unanchored(unnamed) do
+    case for(r <- unnamed, is_nil(r.deleted_at), stored_key(r) == :none, do: r.id) do
+      [] ->
+        :ok
+
+      ids ->
+        :telemetry.execute([:engram, :location, :keyless_unanchored], %{count: length(ids)}, %{})
+
+        Logger.error(
+          "location keyless stamp not anchored",
+          Metadata.with_category(:error, :sync, note_ids: ids, not_derivable: length(ids))
+        )
+    end
   end
 
   defp log_keyless_broken(ids) do
@@ -877,8 +923,11 @@ defmodule Engram.Notes.Location do
   end
 
   defp stored_key(row) do
-    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext)} do
-      {nil, nil, nil} -> :none
+    # `path_nonce` too: a keyed row read without its stored path columns
+    # (the manifest) still carries it, a keyless one never does.
+    case {Map.get(row, :path), Map.get(row, :path_hmac), Map.get(row, :path_ciphertext),
+          Map.get(row, :path_nonce)} do
+      {nil, nil, nil, nil} -> :none
       _ -> :some
     end
   end
@@ -900,13 +949,28 @@ defmodule Engram.Notes.Location do
     case {Map.get(row, :path), Map.get(row, :path_hmac)} do
       {stored, _} when is_binary(stored) -> stored == path
       {_, hmac} when is_binary(hmac) -> is_binary(fk) and Crypto.hmac_field(fk, path) == hmac
-      _ -> stored(row, dek) == path
+      _ -> anchored_on_path?(row) or stored(row, dek) == path
     end
+  end
+
+  # A row read with no stored path at hand (the manifest's index-only read
+  # of `notes_manifest_name`, release N) whose name stamp is anchored on its
+  # path nonce: its name was derived from that very stored path, and every
+  # path writer puts the folder reference in the same statement, so the
+  # derived path is the stored one. Prod 2026-11-29: no `location fallback`
+  # line in 24 h, so no drift row.
+  defp anchored_on_path?(row) do
+    is_nil(Map.get(row, :path_ciphertext)) and is_binary(row.path_nonce) and
+      row.name_stamp == NameKeys.stamp(row.path_nonce)
   end
 
   # `names_off` (the kill switch, L's output) rides the telemetry only: it
   # is no fallback, so the log line's fallback rate stays honest.
+  # `reason`: the not-derivable rows by cause (`not_derivable_reason/1`),
+  # plus `broken_chain` for `chain_broken`, as `cause:count,...`, so a
+  # prod count can be proven to be tombstones.
   defp count(counts) do
+    {reasons, counts} = Map.pop(counts, :reasons, %{})
     :telemetry.execute([:engram, :location, :read], counts, %{})
     %{derived: d, not_derivable: n, chain_broken: c, drift: x} = counts
 
@@ -918,11 +982,20 @@ defmodule Engram.Notes.Location do
             derived: d,
             not_derivable: n,
             chain_broken: c,
-            drift: x
+            drift: x,
+            reason: reason_line(reasons, c)
           )
         )
 
     :ok
+  end
+
+  defp reason_line(reasons, chain_broken) do
+    reasons
+    |> Map.put(:broken_chain, chain_broken)
+    |> Enum.filter(fn {_, n} -> n > 0 end)
+    |> Enum.sort()
+    |> Enum.map_join(",", fn {cause, n} -> "#{cause}:#{n}" end)
   end
 
   # `rows`' folder paths (`folder_paths`, given their folder ids) joined

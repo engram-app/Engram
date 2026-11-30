@@ -12,6 +12,7 @@ defmodule Engram.Notes do
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
+  alias Engram.Crypto.NameKeys
   alias Engram.Crypto.PathCrypto
   alias Engram.Crypto.RotationGate
   alias Engram.FileTime
@@ -46,6 +47,7 @@ defmodule Engram.Notes do
     OkfFields,
     PathSanitizer,
     PathUniques,
+    PathWrites,
     PreImageFence,
     Revisions,
     TagsTerm,
@@ -1631,7 +1633,16 @@ defmodule Engram.Notes do
          },
          {:ok, encrypted} <- Crypto.encrypt_note_fields(merged_attrs, user, note_id) do
       phase_b =
-        inject_phase_b_fields(encrypted, user, note_id, sanitized_path, folder, crdt.tags)
+        inject_phase_b_fields(
+          encrypted,
+          user,
+          note_id,
+          sanitized_path,
+          folder,
+          crdt.tags,
+          nil,
+          if(write_opts[:store_path], do: :keyed, else: :live)
+        )
         |> inject_frontmatter_fields(user, note_id, crdt.merged_text)
         |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
         |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
@@ -1673,7 +1684,7 @@ defmodule Engram.Notes do
 
       case Repo.insert(changeset, on_conflict: :nothing) do
         {:ok, _} ->
-          case Repo.one(lookup_query) do
+          case refind(lookup_query, changeset, note_id, ours) do
             # Ours: its id AND its nonce. A row with our id but another
             # nonce is a create with the same client id that committed
             # first (an offline replay racing the live push), and this
@@ -1684,7 +1695,9 @@ defmodule Engram.Notes do
               _ = NoteBody.put!({note_id, changeset.changes})
               :ok = UsageMeters.inc_notes_count(user.id, 1)
               body = Map.take(changeset.changes, NoteBody.body_fields())
-              {:inserted, struct(inserted, body), crdt}
+              # The path it was written at: a keyless row (release N)
+              # decrypts none, and every caller announces this one.
+              {:inserted, %{struct(inserted, body) | path: sanitized_path, folder: folder}, crdt}
 
             %Note{} = existing ->
               :ok = NoteCommitted.discard!(job)
@@ -1741,6 +1754,50 @@ defmodule Engram.Notes do
           :ok = NoteCommitted.discard!(job)
           {:error, changeset}
       end
+    end
+  end
+
+  # The re-find after a bare insert. A keyless insert (release N,
+  # `PathWrites`) holds no path key, and the caller's lookup was planned
+  # before the row existed (in a vault with no keyless note it is the
+  # path-key filter alone), so our own row is read first by id AND content
+  # nonce (only the row this insert made, never a racing same-id create's;
+  # the tenant transaction's RLS scopes the user),
+  # and the caller's lookup runs only when the insert no-op'd. Still one
+  # statement on the inserted path.
+  defp refind(lookup_query, changeset, note_id, ours) do
+    if is_nil(Ecto.Changeset.get_field(changeset, :path_hmac)) do
+      ours_query =
+        from(n in exclude(lookup_query, :where),
+          where:
+            n.id == ^note_id and n.content_nonce == ^ours and
+              n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id)
+        )
+
+      Repo.one(ours_query) || Repo.one(lookup_query) || name_holder(lookup_query, changeset)
+    else
+      Repo.one(lookup_query)
+    end
+  end
+
+  # The live note at a no-op'd keyless insert's folder row and exact name
+  # (the `notes_name_live` slot it hit), any id: our own row is not there,
+  # so this is the create that won the race, and the caller adopts it as
+  # M does (`{:raced, existing}`). One probe of that unique index.
+  defp name_holder(lookup_query, changeset) do
+    with ref when is_binary(ref) <- Ecto.Changeset.get_field(changeset, :folder_ref_id),
+         name when is_binary(name) <- Ecto.Changeset.get_field(changeset, :name_hmac) do
+      Repo.one(
+        from(n in exclude(lookup_query, :where),
+          where:
+            n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id) and
+              n.folder_ref_id == ^ref and n.name_hmac == ^name and is_nil(n.deleted_at) and
+              n.kind == "note",
+          limit: 1
+        )
+      )
+    else
+      _ -> nil
     end
   end
 
@@ -5830,7 +5887,16 @@ defmodule Engram.Notes do
       tomb_id = mint_id()
 
       tomb_kw =
-        full_aad_bound_kw(user, tomb_id, "", "", old_path, Helpers.extract_folder(old_path), [])
+        full_aad_bound_kw(
+          user,
+          tomb_id,
+          "",
+          "",
+          old_path,
+          Helpers.extract_folder(old_path),
+          [],
+          :keyed
+        )
 
       tombstone =
         Map.merge(
@@ -9736,7 +9802,9 @@ defmodule Engram.Notes do
       for %{kind: "note", path: path} = row <- rows,
           is_binary(path) and row.path_hmac != Crypto.hmac_field(fk, path),
           into: %{},
-          do: {row.id, phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path))}
+          do:
+            {row.id,
+             phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path), :keyed)}
 
     :ok = BulkRename.update!(Enum.to_list(kws), @repath_cols, seq, now)
     Enum.map(rows, &if(kw = kws[&1.id], do: Map.merge(&1, Map.new(kw)), else: &1))
@@ -9755,7 +9823,7 @@ defmodule Engram.Notes do
     path = path || Location.tombstone_path(user, row)
 
     Keyword.take(
-      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path)),
+      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path), :keyed),
       @repath_cols
     )
   end
@@ -9953,7 +10021,18 @@ defmodule Engram.Notes do
               Enum.map(real_note_updates, fn {_note, old_path, _new_path, _new_folder, _title} ->
                 tomb_id = mint_id()
                 old_path_folder = Helpers.extract_folder(old_path)
-                full_kw = full_aad_bound_kw(user, tomb_id, "", "", old_path, old_path_folder, [])
+
+                full_kw =
+                  full_aad_bound_kw(
+                    user,
+                    tomb_id,
+                    "",
+                    "",
+                    old_path,
+                    old_path_folder,
+                    [],
+                    :keyed
+                  )
 
                 Map.merge(
                   %{
@@ -11611,8 +11690,17 @@ defmodule Engram.Notes do
   # `link_keys_stamp` and `name_stamp` sit in index keys and predicates, so no
   # content write (every CRDT checkpoint) could be a HOT update. A rename, a
   # legacy (pre-AAD) row or a filter-key change rebuilds them.
-  defp inject_phase_b_fields(attrs, user, note_id, path, folder, tags, stored \\ nil) do
-    Map.merge(attrs, Map.new(phase_b_keyword_for(user, note_id, path, folder, tags, stored)))
+  defp inject_phase_b_fields(
+         attrs,
+         user,
+         note_id,
+         path,
+         folder,
+         tags,
+         stored \\ nil,
+         row \\ :live
+       ) do
+    Map.merge(attrs, Map.new(phase_b_keyword_for(user, note_id, path, folder, tags, stored, row)))
   end
 
   # OKF fields AND parse_status from ONE parse of the persisted content. Both
@@ -11692,6 +11780,18 @@ defmodule Engram.Notes do
   # note may not carry, R9).
   defp stored_path?(nil, _filter_key, _path), do: false
 
+  # A keyless row (release N) keeps its location when its current name is
+  # `path`'s and the shown path it carries, if any, is `path`: nothing to
+  # rebuild, as for a stored path. Callers pass the row they found AT `path`
+  # (the upsert's lookup, a checkpoint's own note), so its folder is
+  # `path`'s; the shown-path check guards any that is not.
+  defp stored_path?(%Note{path_ciphertext: nil, path_hmac: nil} = stored, filter_key, path),
+    do:
+      stored.dek_version == Crypto.row_version_aad_bound() and stored.path in [nil, path] and
+        is_binary(stored.folder_ciphertext) and is_binary(stored.folder_ref_id) and
+        NameKeys.current?(stored.name_stamp, nil, stored.name_nonce) and
+        stored.name_hmac == Name.hmac(filter_key, Name.of_path(path))
+
   defp stored_path?(%Note{} = stored, filter_key, path),
     do:
       stored.dek_version == Crypto.row_version_aad_bound() and
@@ -11748,7 +11848,7 @@ defmodule Engram.Notes do
   # tags_nonce regardless of vault.encrypted. Before B.3 the plaintext `tags`
   # column was the system of record for unencrypted vaults; that column is
   # now gone, so this helper is the only place tags get persisted.
-  defp phase_b_keyword_for(user, note_id, path, folder, tags, stored) when is_list(tags) do
+  defp phase_b_keyword_for(user, note_id, path, folder, tags, stored, row) when is_list(tags) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
     tags_aad = Crypto.aad_for_row(:notes, :tags, note_id)
@@ -11759,7 +11859,7 @@ defmodule Engram.Notes do
     path_cols =
       if stored_path?(stored, filter_key, path),
         do: [],
-        else: phase_b_path_folder_for(user, note_id, path, folder)
+        else: phase_b_path_folder_for(user, note_id, path, folder, row)
 
     path_cols ++
       [
@@ -11789,7 +11889,8 @@ defmodule Engram.Notes do
   # bound AAD on each. Returns a keyword list suitable for Repo.update_all
   # `set: ...` or struct! splicing. Stamps `dek_version=2` so the read path
   # picks up AAD-bound semantics for the whole row in one atomic update.
-  defp full_aad_bound_kw(user, note_id, content, title, path, folder, tags) do
+  # `row`: `:live`, or `:keyed` (always stores its path, `path_kw/5`).
+  defp full_aad_bound_kw(user, note_id, content, title, path, folder, tags, row \\ :live) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
 
@@ -11827,7 +11928,7 @@ defmodule Engram.Notes do
       title_ciphertext: title_ct,
       title_nonce: title_n
     ] ++
-      path_kw(dek, filter_key, note_id, path) ++
+      path_kw(dek, filter_key, note_id, path, row) ++
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,
@@ -11842,13 +11943,14 @@ defmodule Engram.Notes do
   # Same as phase_b_keyword_for/5 but only re-keys path + folder. Used by
   # rename paths that don't change tags — preserves the existing tags_hmac /
   # tags_ciphertext on the row.
-  defp phase_b_path_folder_for(user, note_id, path, folder) do
+  # `row`: `:live`, or `:keyed` (always stores its path, `path_kw/5`).
+  defp phase_b_path_folder_for(user, note_id, path, folder, row \\ :live) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
     folder_aad = Crypto.aad_for_row(:notes, :folder, note_id)
     {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad)
 
-    path_kw(dek, filter_key, note_id, path) ++
+    path_kw(dek, filter_key, note_id, path, row) ++
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,
@@ -11861,7 +11963,33 @@ defmodule Engram.Notes do
   # (`Name.keys/6`, O(1) folder rename plan S2). The one place a note path is
   # written: both builders above call it, so every note writer stamps the name
   # from the same nonce as the path.
-  defp path_kw(dek, filter_key, note_id, path) do
+  #
+  # Release N (`PathWrites.stop?/0`): a LIVE row stores no path. Every path
+  # column is written NULL (an UPDATE clears a stale one), the name stamp is
+  # anchored on the name's own nonce, and the folder reference the writer
+  # puts beside it plus the name are the address. `:keyed` always stores the
+  # path: a tombstone (the shape CHECK needs it on a deleted note) and the
+  # welcome seed (`store_path: true`: `Vaults` and `populating_notes/2` tell
+  # the seed apart by its `path_hmac` alone, on an index-only read).
+  defp path_kw(dek, filter_key, note_id, path, row) do
+    if row == :live and PathWrites.stop?(),
+      do: keyless_kw(dek, filter_key, note_id, path),
+      else: keyed_kw(dek, filter_key, note_id, path)
+  end
+
+  defp keyless_kw(dek, filter_key, note_id, path) do
+    [
+      path_ciphertext: nil,
+      path_nonce: nil,
+      path_hmac: nil,
+      basename_hmac: Crypto.hmac_field(filter_key, Links.basename_key(path)),
+      path_ci_hmac: nil,
+      path_length: nil,
+      link_keys_stamp: nil
+    ] ++ Name.keys(:notes, dek, filter_key, note_id, path, nil)
+  end
+
+  defp keyed_kw(dek, filter_key, note_id, path) do
     {path_ct, path_n} = Envelope.encrypt(path, dek, Crypto.aad_for_row(:notes, :path, note_id))
 
     [

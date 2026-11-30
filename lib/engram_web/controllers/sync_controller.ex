@@ -189,7 +189,7 @@ defmodule EngramWeb.SyncController do
   end
 
   # MUST run inside the caller's with_tenant block.
-  defp manifest_rows(user, vault) do
+  defp manifest_rows(user, vault, named_ok? \\ true) do
     # T3.6 — project `id` and `dek_version` so AAD-bound rows (v ≥ 2) can
     # reconstruct the bind string ("notes:path:<id>" / "attachments:path:<id>")
     # at decrypt time. Legacy rows (v = 1) decrypt with empty AAD.
@@ -205,13 +205,31 @@ defmodule EngramWeb.SyncController do
     # `folders_moved_live`, once per statement), so no statement of its own.
     moved = Location.moved_column(vault.id)
 
+    # Names on (release N): ONE read, index-only on `notes_manifest_name`
+    # (every stamped live note, with its location columns); the rows the
+    # derived rule cannot serve get their stored path afterwards, by id
+    # (`with_stored_paths/3`). Off (the kill switch, or names not filled
+    # yet): release M's read of the stored paths, plus the locations
+    # (`Location.listing_moves/3`).
+    # The named read only while release N's write gate is open: it requires
+    # a valid `notes_name_live`, so no two live notes share a folder row and
+    # name, and no two share a derived path. Closed, M's read.
+    named =
+      if named_ok? and Location.on?() and Engram.Notes.PathWrites.stop?(),
+        do: complete_named(user, vault, moved)
+
+    names? = is_list(named)
+
     notes =
-      Repo.all(
-        union_all(
-          manifest_notes(user, vault, :short, moved),
-          ^manifest_notes(user, vault, :long, moved)
-        )
-      )
+      if names?,
+        do: named,
+        else:
+          Repo.all(
+            union_all(
+              manifest_notes(user, vault, :short, moved),
+              ^manifest_notes(user, vault, :long, moved)
+            )
+          )
 
     attachments =
       Repo.all(
@@ -227,8 +245,119 @@ defmodule EngramWeb.SyncController do
     # and, in a vault holding a folder moved without a cascade (none before
     # S5), the notes' locations, so they are served where their folder rows
     # put them.
-    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault),
-     Location.listing_moves(user, vault, notes)}
+    moves =
+      if names?,
+        do: Location.listing_from(Enum.map(notes, &location_row(&1, vault.id))),
+        else: Location.listing_moves(user, vault, notes)
+
+    {notes, attachments, Engram.Folders.Wire.manifest_rows(vault), moves,
+     if(names?, do: :named, else: :full)}
+  end
+
+  # The named read, or nil when it does not hold every live note of the
+  # vault: a note missing from the manifest reads to the plugin as a remote
+  # delete, and it trashes the file. The vault's live-note count rides the
+  # same statement (`live__`, an index-only count on an index bound on the
+  # vault: the planner takes `notes_folder_ref_live_id`, ManifestLocationFoldTest);
+  # an empty read counts in a statement of its own. A gap is a live note
+  # with no name stamp (which no writer leaves since the `note_name`
+  # ledger): logged at error, counted as `keyless_unanchored`, and this
+  # request falls back to release M's full read.
+  defp complete_named(user, vault, moved) do
+    rows = Repo.all(manifest_named_notes(user, vault, moved))
+
+    live =
+      case rows do
+        [%{live__: live} | _] ->
+          live
+
+        [] ->
+          Repo.one(
+            from(n in Engram.Notes.scoped_live(user, vault),
+              where: n.kind == "note",
+              select: count()
+            )
+          )
+      end
+
+    case live - length(rows) do
+      0 ->
+        rows
+
+      gap ->
+        :telemetry.execute([:engram, :location, :keyless_unanchored], %{count: gap}, %{})
+
+        Logger.error(
+          "sync manifest: live notes without a name stamp, full read",
+          Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+        )
+
+        nil
+    end
+  end
+
+  # Every live note with a name stamp (prod: every live note), read
+  # index-only from `notes_manifest_name`, whose predicate this states
+  # verbatim (`Engram.Release.NotesPathExpand`): its key and INCLUDE columns
+  # are all this reads. No stored path: `ct` is nil until
+  # `with_stored_paths/3` fills it for the few rows that need it.
+  defp manifest_named_notes(user, vault, moved) do
+    from(n in Note,
+      where:
+        n.user_id == ^user.id and n.vault_id == ^vault.id and is_nil(n.deleted_at) and
+          n.kind == "note" and not is_nil(n.name_stamp),
+      select: %{
+        id: n.id,
+        raw: fragment("uuid_send(?)", n.id),
+        v: n.dek_version,
+        ct: type(^nil, :binary),
+        nonce: n.path_nonce,
+        hash: n.content_hash,
+        seq: n.seq,
+        folder_ref_id: n.folder_ref_id,
+        name_ciphertext: n.name_ciphertext,
+        name_nonce: n.name_nonce,
+        name_stamp: n.name_stamp,
+        live__:
+          fragment(
+            "(SELECT count(*) FROM notes c WHERE c.user_id = ? AND c.vault_id = ? AND c.deleted_at IS NULL AND c.kind = 'note')",
+            type(^user.id, Ecto.UUID),
+            type(^vault.id, Ecto.UUID)
+          )
+      }
+    )
+    |> NoteBody.join()
+    |> select_merge(^Map.put(moved, :crdt_head, NoteBody.head_off_notes_scan()))
+  end
+
+  # The stored path ciphertext of the `rows` the derived rule left out
+  # (`shown`: not derivable, a broken chain), read by primary key, so the
+  # cost is those rows, never the vault (prod 2026-11-29: none). Rows read
+  # by M's statement carry theirs already.
+  defp with_stored_paths(user, rows, shown) do
+    case for(r <- rows, is_nil(r.ct), not is_map_key(shown, r.id), do: r.id) do
+      [] ->
+        rows
+
+      ids ->
+        stored =
+          Repo.with_tenant!(user.id, fn ->
+            Repo.all(
+              from(n in Note,
+                where: n.id in ^ids and n.kind == "note",
+                select: {n.id, {n.path_ciphertext, n.path_nonce, n.dek_version}}
+              )
+            )
+          end)
+          |> Map.new()
+
+        Enum.map(rows, fn r ->
+          case stored[r.id] do
+            {ct, nonce, v} -> %{r | ct: ct, nonce: nonce, v: v}
+            nil -> r
+          end
+        end)
+    end
   end
 
   # The manifest's notes, in two halves of one statement (UNION ALL). A
@@ -261,6 +390,27 @@ defmodule EngramWeb.SyncController do
     |> select_merge(^Map.put(moved, :crdt_head, NoteBody.head_off_notes_scan()))
   end
 
+  # A manifest row as `Location` reads one (`Location.listing_from/1`).
+  defp location_row(row, vault_id) do
+    Map.merge(
+      Map.take(row, [
+        :id,
+        :folder_ref_id,
+        :name_ciphertext,
+        :name_nonce,
+        :name_stamp,
+        :moved__
+      ]),
+      %{
+        vault_id: vault_id,
+        deleted_at: nil,
+        path_nonce: row.nonce,
+        path_ciphertext: row.ct,
+        dek_version: row.v
+      }
+    )
+  end
+
   # A note under a folder moved without a cascade is served at the later of
   # its own seq and the move's (`Location.listing_seqs/1`).
   defp shown_seq(seq, nil), do: seq
@@ -272,9 +422,15 @@ defmodule EngramWeb.SyncController do
   defp path_half(query, :long),
     do: where(query, [n], fragment("(octet_length(?) <= 2000) IS NOT TRUE", n.path_ciphertext))
 
-  defp render_manifest(conn, {note_rows, attachment_rows, folder_rows, moves}, dek, current_seq) do
+  defp render_manifest(
+         conn,
+         {note_rows, attachment_rows, folder_rows, moves, mode},
+         dek,
+         current_seq
+       ) do
     moved = Location.listing_paths(conn.assigns.current_user, moves)
     moved_seqs = Location.listing_seqs(moves)
+    note_rows = with_stored_paths(conn.assigns.current_user, note_rows, moved)
 
     # One batch native call per column (`PathCrypto.decrypt_many!/3`): one key
     # schedule, AAD built in Rust from the raw ids selected above. Measured
@@ -299,6 +455,39 @@ defmodule EngramWeb.SyncController do
       end)
       |> Enum.sort_by(& &1.path)
 
+    if mode == :named and shared_path?(notes),
+      do: full_manifest(conn, dek),
+      else: render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+  end
+
+  # Backstop for the named read: two notes served at one path cannot happen
+  # while `notes_name_live` holds (the read's gate), and would let the
+  # plugin trash the file at the path neither note was served at. Logged at
+  # error; this request is served by release M's full read.
+  defp shared_path?(notes) do
+    notes
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn [a, b] -> is_binary(a.path) and a.path == b.path end)
+  end
+
+  defp full_manifest(conn, dek) do
+    user = conn.assigns.current_user
+    vault = conn.assigns.current_vault
+
+    Logger.error(
+      "sync manifest: two notes at one derived path, full read",
+      Metadata.with_category(:error, :sync, user_id: user.id, vault_id: vault.id)
+    )
+
+    {current, rows} =
+      Repo.with_tenant_snapshot!(user.id, fn ->
+        {Engram.Vaults.raw_current_seq(vault.id), manifest_rows(user, vault, false)}
+      end)
+
+    render_manifest(conn, rows, dek, current)
+  end
+
+  defp render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq) do
     # Attachments shown under a folder moved without a cascade (S6 step 6),
     # read only when the notes read says the vault holds one (or holds no
     # note to say it).

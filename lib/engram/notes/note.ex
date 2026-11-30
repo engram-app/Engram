@@ -376,23 +376,21 @@ defmodule Engram.Notes.Note do
   end
 
   defp validate_required_for_kind(changeset) do
-    required_note = [
-      :user_id,
-      :vault_id,
-      :path_hmac,
-      :path_ciphertext,
-      :path_nonce,
-      # Not `:folder_hmac`: a note's folder is its `folder_ref_id`, and a
-      # later release stops writing the hash (R9). A marker still needs it.
-      :folder_ciphertext,
-      :folder_nonce,
-      :content_ciphertext,
-      :content_nonce,
-      :title_ciphertext,
-      :title_nonce,
-      :tags_ciphertext,
-      :tags_nonce
-    ]
+    required_note =
+      [:user_id, :vault_id] ++
+        address(changeset) ++
+        [
+          # Not `:folder_hmac`: a note's folder is its `folder_ref_id`, and a
+          # later release stops writing the hash (R9). A marker still needs it.
+          :folder_ciphertext,
+          :folder_nonce,
+          :content_ciphertext,
+          :content_nonce,
+          :title_ciphertext,
+          :title_nonce,
+          :tags_ciphertext,
+          :tags_nonce
+        ]
 
     required_folder = [
       :user_id,
@@ -409,5 +407,15 @@ defmodule Engram.Notes.Note do
       end
 
     validate_required(changeset, required)
+  end
+
+  # A note is addressed by its stored path, or (release N,
+  # `Engram.Notes.PathWrites`) by its name alone: no `path_hmac` and a name.
+  # The shape CHECK backs the rest (a keyless note is live and has a
+  # `folder_ref_id`, which writers put after this changeset is built).
+  defp address(changeset) do
+    if is_nil(get_field(changeset, :path_hmac)) and is_binary(get_field(changeset, :name_hmac)),
+      do: [:name_ciphertext, :name_nonce, :name_hmac, :name_stamp],
+      else: [:path_hmac, :path_ciphertext, :path_nonce]
   end
 end

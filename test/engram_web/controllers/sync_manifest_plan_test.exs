@@ -77,7 +77,11 @@ defmodule EngramWeb.SyncManifestPlanTest do
   end
 
   defp manifest_notes_sql(conn) do
-    [sql] = for sql <- statements(manifest(conn), "notes"), sql =~ ~s|uuid_send(n0."id")|, do: sql
+    # The first such statement: the decoys carry no name stamp, so with
+    # names on the named read is followed by the full read it falls back to.
+    [sql | _] =
+      for sql <- statements(manifest(conn), "notes"), sql =~ ~s|uuid_send(n0."id")|, do: sql
+
     sql
   end
 
@@ -93,7 +97,10 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # vault. Rows whose path ciphertext is too long for a btree entry come from
   # `notes_manifest_long_path`; the no-body head fallback probes `notes_pkey`
   # per row. No other notes index and no heap scan of the vault.
+  # With names off (the `name_reads` kill switch, or the `note_name` ledger
+  # not done) the manifest reads stored paths as before release N.
   test "the manifest's notes side is index-only on notes_manifest under a tenant", ctx do
+    Engram.ServiceConfig.put_override(:name_reads, false)
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
     assert plan =~ "Index Only Scan using notes_manifest on notes", plan
 
@@ -117,12 +124,61 @@ defmodule EngramWeb.SyncManifestPlanTest do
     assert "autovacuum_vacuum_insert_scale_factor=0.02" in opts
   end
 
+  # Release N, names on (prod): ONE read of every stamped live note with
+  # its location columns, index-only on `notes_manifest_name` under the
+  # tenant, custom and generic. Release M read the stored paths here and the
+  # location columns again in a heap read of the vault (prod 0.99.0: +33.5
+  # ms mean). The stored path is read later only for rows the derived rule
+  # cannot serve, by id.
+  test "the manifest's notes side is index-only on notes_manifest_name under RLS", ctx do
+    # The named read runs only with release N's write gate open.
+    :ok = Engram.KeylessNotes.install_shape!()
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
+    # The decoy rows' random path ciphertext fails the render's by-id step;
+    # only the read is wanted.
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        try do
+          get(ctx.conn, "/api/sync/manifest")
+        rescue
+          RuntimeError -> :decoys
+        end
+      end)
+
+    me = self()
+
+    # The named read (the decoys' missing stamps then send it to the full read).
+    [%{sql: sql, params: params} | _] =
+      for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s|uuid_send(n0."id")|, do: q
+
+    refute sql =~ "path_ciphertext", sql
+
+    for t <- @tables do
+      Engram.Repo.query!("REINDEX TABLE #{t}")
+      Engram.Repo.query!("ANALYZE #{t}")
+    end
+
+    QueryPlan.all_visible!(@tables)
+
+    # `notes c` is the completeness count (`live__`), index-only and bound
+    # on the vault (EngramWeb.ManifestLocationFoldTest).
+    for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params) do
+      assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
+      refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
+
+      refute plan =~
+               ~r/Scan(?: Backward)? using (?!notes_manifest_name\b|notes_pkey\b|notes_path_live\b)\S+ on notes (?!c\b)/,
+             "#{kind}:\n#{plan}"
+    end
+  end
+
   # The two halves split on `octet_length(path_ciphertext) <= 2000`: a
   # 2,000-byte ciphertext is in the index half, 2,001 bytes and a NULL in
   # the heap half. Each comes back exactly once from the statement the
   # manifest sends (run here as recorded, under the tenant: the render
   # cannot decrypt these rows).
   test "paths at 2,000 and 2,001 bytes and a NULL path each come back once", ctx do
+    Engram.ServiceConfig.put_override(:name_reads, false)
     %{user: user, vault: vault} = ctx
 
     edge =

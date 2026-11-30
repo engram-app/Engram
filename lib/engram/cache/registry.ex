@@ -217,6 +217,10 @@ defmodule Engram.Cache.Registry do
     # persistent_term, which a reopen erases on every node. TTL-only: a stale
     # `false` keeps writing the folder hash, the safe direction.
     %{name: :folder_hash_gate, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Whether the DB takes keyless notes (`Engram.Notes.PathWrites.db_ready?/0`,
+    # read on every note path write). TTL-only: an index built or dropped is
+    # seen within the minute; until then the old answer holds.
+    %{name: :path_write_gate, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Qdrant base URL => `%{disk:, heap:}` percent (Qdrant.pressure/0). The
     # TTL is the freshness: EmbedNote's preflight reads it per job.
     %{name: :qdrant_pressure, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
