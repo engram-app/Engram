@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.100.0](https://github.com/engram-app/Engram/compare/0.99.0...0.100.0) (2026-11-30)
+
+
+### Features
+
+* **notes:** release N, stop writing path_* on live notes ([#2732](https://github.com/engram-app/Engram/issues/2732)) ([e254ce2](https://github.com/engram-app/Engram/commit/e254ce24abdfd79430f0251abdb0d37b2d97160a))
+
+
+### Bug Fixes
+
+* **links:** bound shortest and keyless link candidates ([#2730](https://github.com/engram-app/Engram/issues/2730)) ([a053a2e](https://github.com/engram-app/Engram/commit/a053a2e9c76807ec4ae44364a784fb0e6eef21f1))
+* **notes:** read location fields in every partial note select ([#2734](https://github.com/engram-app/Engram/issues/2734)) ([b5e2688](https://github.com/engram-app/Engram/commit/b5e2688b917b7fa49ac1f07e4b331d25255d9eae))
+
 ## [0.99.0](https://github.com/engram-app/Engram/compare/0.98.0...0.99.0) (2026-11-29)
 
 
