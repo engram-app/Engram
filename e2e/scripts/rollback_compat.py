@@ -344,6 +344,8 @@ def seed_read_switch(api_url: str, state: str) -> None:
     taken path. Records what each should leave for the judge."""
     data = _load(state)
     c = _client(api_url, data)
+    # OLD's live notes before any NEW write (its seeds and the vault's welcome note).
+    before = set(_live(c))
     created = (
         "N1/shallow.md", "N1/N2/N3/deep.md", "A/one.md", "A/B/two.md", "A/B/C/three.md",
         "A/B/C/four.md", "Del/x.md", "Del/y.md", "Bulk/p.md", "Bulk/q.md", "Gone/r.md",
@@ -423,8 +425,11 @@ def seed_read_switch(api_url: str, state: str) -> None:
     live = {i: renamed.get(i, p) for i, p in start.items() if i not in deleted} | revived
     if after != live:
         raise SystemExit(f"seed-read-switch: NEW's tree {after} is not the expected live set {live}")
-    # The one live row no NEW write touched (OLD's, re-keyed only by a rotation).
-    untouched = [idof["Legacy/Child/deep/note.md"]]
+    # OLD's live rows no NEW write touched (its untouched seed and the vault's welcome
+    # note, re-keyed only by a rotation): not renamed, moved, deleted or re-created by NEW.
+    untouched = sorted(i for i in before if i in live and i not in renamed and i not in revived)
+    if idof["Legacy/Child/deep/note.md"] not in untouched:
+        raise SystemExit("seed-read-switch: OLD's Legacy/Child/deep/note.md is not in the untouched set")
     data["rs"] = {"expect": expect, "deleted": deleted, "live": live, "conflicts": conflicts, "untouched": untouched}
     _save(state, data)
     print(f"seed-read-switch: {len(live)} live notes, {len(deleted)} tombstones expected")
