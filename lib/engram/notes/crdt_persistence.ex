@@ -59,22 +59,10 @@ defmodule Engram.Notes.CrdtPersistence do
   # `Accounts.get_user!` DB round-trip on every keystroke.
   # What bind reads: ownership, the snapshot (and its AAD inputs) and the
   # stored content hash `projects?/3` compares. Never the content body.
-  @bind_fields [
-    :id,
-    :user_id,
-    :vault_id,
-    :deleted_at,
-    :dek_version,
-    :content_hash,
-    :crdt_state_ciphertext,
-    :crdt_state_nonce,
-    # The path (decrypted with its folder) says whether this is a markdown doc
-    # for the room-open heal below.
-    :path_ciphertext,
-    :path_nonce,
-    :folder_ciphertext,
-    :folder_nonce
-  ]
+  # The location (`Location.select_fields/1`: the stored path, else the
+  # folder row and name of a keyless note) says whether this is a markdown
+  # doc for the room-open heal below.
+  @bind_fields Location.select_fields([:content_hash, :crdt_state_ciphertext, :crdt_state_nonce])
 
   @impl true
   def bind(%{user_id: user_id, vault_id: vault_id, note_id: note_id} = state, _doc_name, doc) do

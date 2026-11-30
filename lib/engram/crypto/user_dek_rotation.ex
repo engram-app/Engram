@@ -1407,16 +1407,7 @@ defmodule Engram.Crypto.UserDekRotation do
       Engram.Notes.Note
       |> where([n], n.id in ^note_ids)
       |> NoteBody.select_map(
-        [
-          :id,
-          :vault_id,
-          :deleted_at,
-          :dek_version,
-          :content_ciphertext,
-          :content_nonce,
-          :path_ciphertext
-        ] ++
-          Location.fields(),
+        Location.select_fields([:content_ciphertext, :content_nonce]),
         %{
           points__:
             dynamic(

@@ -138,6 +138,34 @@ defmodule Engram.Notes.Location do
   # row (`chains/1`, `page_chains/2`), the derived shown path of a keyed row
   # (`shown/4` `:off`, `shown_path/3`), and the whole-vault location read of
   # the listings (`listing_moves/3`, `vault_moves/2`).
+  @doc """
+  THE field list of every partial `notes` select that shows or derives a
+  note's location (`with_path/3`, `paths/3`, `shown_path/3`, `put_paths/3`,
+  `chains/1`): the row's identity and AAD inputs, its stored path envelope,
+  and `fields/0`, plus the caller's `extra` fields. A list without
+  `fields/0` makes a keyless note (release N) look unanchored: no derived
+  path, an error log, a wrong extension. Every such select goes through
+  this; `test/lint/location_select_fields_lint_test.exs` fails on a field
+  list naming a path or name column that does not.
+  """
+  @spec select_fields([atom()]) :: [atom()]
+  def select_fields(extra \\ []) do
+    Enum.uniq(
+      [
+        :id,
+        :kind,
+        :user_id,
+        :vault_id,
+        :deleted_at,
+        :dek_version,
+        :path_ciphertext,
+        :path_nonce,
+        :folder_ciphertext,
+        :folder_nonce
+      ] ++ fields() ++ extra
+    )
+  end
+
   @doc "Whether readers use names (the `note_name` ledger is done, `name_reads` not off)."
   @spec on?() :: boolean()
   def on?, do: Engram.ServiceConfig.get(:name_reads, true) == true and ledger_done?()
