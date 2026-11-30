@@ -1,0 +1,82 @@
+# Context Doc: a REST/MCP-written .canvas lands EMPTY on every Obsidian device
+
+_Last verified: 2026-11-29_
+
+## Status
+Open, pre-existing (not caused by release N). Found in the release N staging
+table, row 15, finding F4. Server copy is intact; device copy is wrong; data
+loss is latent (needs a later local edit).
+
+## What This Is
+A `.canvas` has two incompatible storage shapes in its CRDT room, and the
+server and the plugin each use a different one:
+
+| Written by | Room doc (Yjs) | REST GET body / `notes.content` | What a fresh device writes to disk |
+|---|---|---|---|
+| REST or MCP (`write_note`, `create_note`) | JSON in the **Y.Text**; `nodes`/`edges` Y.Maps EMPTY | full JSON | `{"nodes": [], "edges": []}` (EMPTY) |
+| Obsidian plugin | structural: `nodes` Y.Map populated; Y.Text EMPTY | EMPTY (len 0; vestigial for canvas by design) | correct canvas |
+
+- Server side: every REST/MCP/web write enters the doc through
+  `maybe_merge_crdt` (`lib/engram/notes.ex`, ~line 4079) ->
+  `CrdtBridge.merge_plaintext_into_doc` (`lib/engram/notes/crdt_bridge.ex`).
+  That merges plain text into the Y.Text, for a canvas byte-exact. It never
+  builds the structural maps.
+- Plugin side: a `.canvas` is pulled ONLY through the room
+  (`src/sync.ts`, the `crdtOwnsBody` / `isCanvasPath` branch, comment
+  "Canvas converges via the Yjs handshake ONLY"; ~line 12339-12357 at 1.40.0,
+  ~13095 on main 2026-11-29). It projects the file from the Y.Maps via
+  `projectCanvas` and never writes REST `content` to disk. Empty maps ->
+  empty canvas.
+- Content hashes agree everywhere (manifest, GET, DB), so no drift check fires.
+
+## Evidence (staging, throwaway account, plugin 1.40.0, Obsidian 1.12.7)
+- Device A creates `plugin.canvas`; REST creates `rest-lf.canvas` and
+  `rest-crlf.canvas` (same valid JSON, LF and CRLF). Room probe: plugin
+  canvas `text_len=0 nodes_map=1`; REST canvases `text_len=99/103 nodes_map=0`.
+- Fresh device C on the same vault: `plugin.canvas` JSON-equal to what A
+  wrote; BOTH REST canvases are `{"nodes": [], "edges": []}`. LF fails too,
+  so it is not a line-ending issue.
+- Idle 120 s on the fresh device: no echo upload. Hashes, Y.Text lengths and
+  versions unchanged, 0 revisions.
+- `.base` files are unaffected: they land byte-for-byte equal (CRLF kept).
+- Not keyless-specific: N did not touch crdt_bridge, line_endings,
+  crdt_checkpoint or the merge path (`git diff fbf111b13 b5e2688b9`). That a
+  KEYED REST canvas behaves the same is code-read only, NOT device-tested.
+
+## Why it is data loss
+The device now has an empty canvas on disk while the server holds the real
+one. Idle, nothing happens. The first local edit on that device (the user
+adds a node to the "empty" board) pushes the empty structure plus the new
+node through the room, and the REST JSON is gone from the user's point of view.
+
+## Fix direction (not built)
+Pick ONE door, do not patch per caller:
+- Server: on a canvas write in the merge path, seed/update the structural
+  Y.Maps from the parsed JSON (the shape the plugin already reads), or
+- Plugin: when a canvas room has Y.Text and no maps, seed the maps from that
+  text once (and push), the same way a migrated REST-era canvas is seeded by
+  its first opener.
+The server-side fix covers every client (web, MCP, future ones); the plugin
+fix leaves the server holding two shapes. Also decide what REST GET returns
+for a plugin-created canvas (today an empty body).
+
+## Gotchas
+- Adding a REST/MCP write for ANY non-markdown type: check which Yjs shape
+  the plugin reads for that extension before routing it through
+  `maybe_merge_crdt`. Plain-text types (`.base`) are fine; structured ones
+  (`.canvas`) are not.
+- An empty REST body for a plugin-created canvas is expected, not a bug in
+  the read path; do not "fix" it by writing `content` to disk in the plugin
+  (the sync.ts comment explains why that stamps stale canvases).
+- A test that only compares server hashes will pass. Assert on a second
+  device's DISK file.
+
+## Failed Approaches / Dead Ends
+- Suspected CRLF handling first: ruled out, the LF canvas empties too.
+- Suspected keyless rows (release N): ruled out by code diff; same path on M.
+
+## References
+- `lib/engram/notes.ex` (`maybe_merge_crdt`), `lib/engram/notes/crdt_bridge.ex`
+- Plugin `src/sync.ts` canvas pull branch, `projectCanvas`
+- `docs/context/crdt-lineage-doubling.md`: the same `maybe_merge_crdt` door,
+  one-encoder rule for REST text into the doc
