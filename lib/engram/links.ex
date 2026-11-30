@@ -58,8 +58,7 @@ defmodule Engram.Links do
 
   # The columns `note_paths/3` reads: the path envelope and the location
   # columns `Location.paths_with/4` derives a keyless note's path from.
-  @path_fields [:id, :vault_id, :deleted_at, :path_ciphertext, :dek_version] ++
-                 Location.fields()
+  @path_fields Location.select_fields()
 
   @typedoc "A candidate set indexed by `index_candidates/1`."
   @type candidate_index :: %{

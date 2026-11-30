@@ -47,6 +47,19 @@ defmodule EngramWeb.KeylessNoteListingTest do
     assert paths == %{kept.id => "A/kept.md", keyless.id => "A/B/n.md"}
   end
 
+  # Names off (`name_reads` false), a keyless note's path comes only from
+  # the listing read gated on the `moved__` latch, which the keyless note
+  # sets (`folders_moved__` would not): both listings still serve it.
+  for {what, url} <- [manifest: "/api/sync/manifest", vault_tree: "/api/vault/tree"] do
+    test "names off, the #{what} lists the note with no stored path",
+         %{conn: conn, kept: kept, keyless: keyless} do
+      :ok = Engram.ServiceConfig.put_override(:name_reads, false)
+      body = json_response(get(conn, unquote(url)), 200)
+      paths = Map.new(body["notes"], &{&1["id"], &1["path"]})
+      assert paths == %{kept.id => "A/kept.md", keyless.id => "A/B/n.md"}
+    end
+  end
+
   # A missing manifest entry reads to the plugin as a remote delete, so a
   # note with no stored path whose folder chain does not resolve fails the
   # listing (retried, nothing deleted), as a keyed note whose path will not

@@ -113,37 +113,18 @@ defmodule Engram.Notes do
     :title_nonce,
     :tags_ciphertext,
     :tags_nonce,
-    :path_ciphertext,
-    :path_nonce,
-    :path_hmac,
-    :folder_ciphertext,
-    :folder_nonce,
     :folder_hmac,
     :tags_hmac,
-    :user_id,
-    :vault_id,
     :created_at,
     :updated_at,
     :parse_status,
-    :parse_reason,
-    # Where the note is by its folder row and name (`Engram.Notes.Location`).
-    :folder_ref_id,
-    :name_ciphertext,
-    :name_nonce,
-    :name_stamp
+    :parse_reason
   ]
+  # Where the note is (`Location.select_fields/1`).
+  @note_meta_fields Location.select_fields(@note_meta_fields)
 
   # A row's location columns, for `Location.paths/2` on a narrow select.
-  @located_fields [
-                    :id,
-                    :vault_id,
-                    :deleted_at,
-                    :dek_version,
-                    :path_ciphertext,
-                    :path_nonce,
-                    :path_hmac,
-                    :name_hmac
-                  ] ++ Location.fields()
+  @located_fields Location.select_fields([:name_hmac])
 
   @note_crdt_fields @note_meta_fields ++ [:crdt_state_ciphertext, :crdt_state_nonce]
 
@@ -5119,7 +5100,7 @@ defmodule Engram.Notes do
       from(n in scoped_live(user, vault),
         where: n.id == ^note_id,
         select:
-          {struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields())),
+          {struct(n, ^Location.select_fields()),
            fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
       )
 

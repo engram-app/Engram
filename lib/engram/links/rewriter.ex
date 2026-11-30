@@ -271,7 +271,7 @@ defmodule Engram.Links.Rewriter do
             n.id in ^ids and n.user_id == ^user.id and n.vault_id == ^vault.id and
               n.kind == "note" and is_nil(n.deleted_at),
           # The path and location columns only: never the body.
-          select: struct(n, ^Enum.uniq(Note.path_fields() ++ Location.fields()))
+          select: struct(n, ^Location.select_fields())
         )
       )
 
@@ -356,7 +356,7 @@ defmodule Engram.Links.Rewriter do
       distinct: [asc: field(n, ^path_col)],
       order_by: [desc: n.seq],
       # The path only: never the body.
-      select: struct(n, ^Note.path_fields())
+      select: struct(n, ^Location.select_fields())
     )
   end
 

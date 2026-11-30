@@ -76,9 +76,13 @@ defmodule Engram.Attachments.Location do
       :name_stamp
     ]
 
-  @doc "Whether a lookup in `vault_id` sends the name arms (`Engram.Notes.Location.named?/2`)."
+  @doc """
+  Whether a lookup in `vault_id` sends the name arms: a folder of the vault
+  moved without a cascade (`Engram.Notes.Location.folders_moved?/2`). An
+  attachment is never keyless, so a keyless NOTE (release N) is no reason.
+  """
   @spec named?(Ecto.UUID.t(), Ecto.UUID.t()) :: boolean()
-  defdelegate named?(user_id, vault_id), to: NoteLocation
+  defdelegate named?(user_id, vault_id), to: NoteLocation, as: :folders_moved?
 
   @doc """
   The filter for the live attachment at `path` (sanitized) in `vault_id`,
