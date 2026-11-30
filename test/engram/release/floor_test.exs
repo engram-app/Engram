@@ -74,4 +74,20 @@ defmodule Engram.Release.FloorTest do
     assert [line] = lines
     assert line =~ ~r/\A[0-9a-f]{40} /
   end
+
+  # Release N (Engram#2732): live notes stop storing path_* once the floor
+  # reaches the release that reads keyless rows (release M, Engram#2729), and
+  # the tag must contain M's merge commit (`priv/release_floor_contains`).
+  # Without this pin N merged with its write stop unreachable in prod.
+  test "the floor covers release M's keyless note reads" do
+    assert Floor.at_least?(Engram.Notes.PathWrites.reads_release())
+
+    assert [_] =
+             for(
+               line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
+               not String.starts_with?(line, "#"),
+               String.contains?(line, "Engram#2729"),
+               do: line
+             )
+  end
 end
