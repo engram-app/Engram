@@ -163,7 +163,8 @@ hook_old_checks() {
 # (an array of extra verify-read-switch flags).
 RS_VERDICTS=13
 RS_VERIFY_ARGS=()
-hook_verify_old() {
+hook_verify_old() { rs_verify_old; }
+rs_verify_old() {
   local out rc=0 total
   rs_view old
   out=$(python3 e2e/scripts/rollback_compat.py verify-read-switch --api-url "$API" --state "$STATE" \
@@ -174,7 +175,7 @@ hook_verify_old() {
   total=$(grep -c '^VERDICT ' <<<"$out" || true)
   echo "read-switch verdicts: $total, failed: $(grep -c '^VERDICT .* FAIL$' <<<"$out" || true)"
   [ "$total" -eq "$RS_VERDICTS" ] || fail "verify-read-switch printed $total verdicts, want $RS_VERDICTS"
-  [ "$rc" -eq 0 ] || fail "L's view of M's writes differs from M's (VERDICT FAIL lines above)"
+  [ "$rc" -eq 0 ] || fail "OLD's view of NEW's writes differs from NEW's (VERDICT FAIL lines above)"
 }
 
 # Phase 3, OLD (L) halted: no job failed as an unknown worker.
