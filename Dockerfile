@@ -175,12 +175,41 @@ RUN mix release && \
     sh -c 'grep -q ECS_ENABLE_CLUSTER /app/_build/prod/rel/engram/releases/*/env.sh || { echo "FATAL: clustering gate (ECS_ENABLE_CLUSTER) missing from release env.sh — was rel/ copied before mix release? See engram-app/Engram#710" >&2; exit 1; }' && \
     cp -r /app/_build/prod/rel/engram /app/_release
 
+# ─── pg_repack client (Engram.Release.NotesRepack) ────────────────────────
+# Only the client binary, out of the PGDG package, pinned by version AND
+# sha256. The client must report the exact version of the server extension
+# (prod RDS offers 1.5.3), or pg_repack refuses to run; NotesRepack checks it
+# again before touching anything. The package's other contents (the server
+# extension) and its postgresql-18 dependency are not wanted here, so it is
+# unpacked, not installed. At runtime the binary needs only libc and libpq5
+# (Depends: libpq5 >= 9.0, met by bookworm's). If PGDG prunes this file the
+# build fails here, loudly: bump both pins together with the RDS extension.
+FROM ${RUNNER_IMAGE} AS pg_repack
+ARG TARGETARCH
+ARG PG_REPACK_DEB=postgresql-18-repack_1.5.3-3.pgdg12+1
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update -y && apt-get install -y curl ca-certificates
+RUN set -e; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) sum=c473750cc84981e7740768e7cf130cdc1510f1e8df9c41d154507b5dd9b9b594 ;; \
+      arm64) sum=124aa4fd7fb8415e1bd5b24530c59c3dac7f6d801fa892bb43b72d516012bd7c ;; \
+      *) echo "no pinned pg_repack for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/r.deb "https://apt.postgresql.org/pub/repos/apt/pool/main/p/pg-repack/$(echo "${PG_REPACK_DEB}" | sed 's/+/%2B/')_${TARGETARCH:-amd64}.deb"; \
+    echo "${sum}  /tmp/r.deb" | sha256sum -c -; \
+    dpkg-deb --fsys-tarfile /tmp/r.deb | tar -xO ./usr/lib/postgresql/18/bin/pg_repack > /usr/local/bin/pg_repack; \
+    chmod 0755 /usr/local/bin/pg_repack
+
 # ─── Runner ───────────────────────────────────────────────────────────────
 FROM ${RUNNER_IMAGE}
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates curl
+    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates curl libpq5
+
+COPY --from=pg_repack /usr/local/bin/pg_repack /usr/local/bin/pg_repack
+RUN test "$(pg_repack --version)" = "pg_repack 1.5.3"
 
 # Set locale
 RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen

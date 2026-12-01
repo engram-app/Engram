@@ -187,8 +187,14 @@ defmodule Engram.Release.BootStep do
   @spec lock_key(String.t()) :: integer()
   def lock_key(name), do: :erlang.phash2({__MODULE__, name}, 2_147_483_647)
 
-  # {:ok, source label, flags} | :none | {:error, source label, reason}
-  defp read_flags(timeout_ms) do
+  @doc """
+  One read of the flags source outside the reader (an eval starts none):
+  `{:ok, source_label, flags}`, `:none` (no source configured) or
+  `{:error, source_label, reason}`. Never raises. Also used by
+  `Engram.Release.NotesRepack`.
+  """
+  # No @spec: dialyzer's :underspecs flags the literal labels.
+  def read_flags(timeout_ms \\ @flags_timeout_ms) do
     case Application.get_env(:engram, :service_flags) do
       nil ->
         :none

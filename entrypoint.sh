@@ -43,6 +43,14 @@ set -e
 # per-command override needs no Elixir-side plumbing.
 MIGRATOR_DATABASE_URL="${MIGRATOR_DATABASE_URL:-$DATABASE_URL}"
 
+# One-off: the pg_repack of `notes` (Engram.Release.NotesRepack). engram-infra's
+# prod-notes-repack workflow starts a task with this command. It needs the
+# table owner, so it runs as an eval on the admin login like the steps below,
+# and replaces them: a one-off task migrates nothing and starts no app.
+if [ "${1:-}" = "notes-repack" ]; then
+  DATABASE_URL="$MIGRATOR_DATABASE_URL" exec /app/bin/engram eval "Engram.Release.NotesRepack.main()"
+fi
+
 # One-shot PG18/uuidv7 cutover heal. Only fires when explicitly opted in AND
 # the schema is in the broken legacy integer-PK state (self-disabling — see
 # Engram.Release.reset_baseline/0). Used once to recover prod after the RDS

@@ -40,6 +40,12 @@ defmodule Engram.RawSqlTenantTableLintTest do
     # the @doc), so it DOES run under RLS tenant context — the raw SQL is needed
     # for the single-round-trip read-modify-write + row lock, not to bypass RLS.
     "engram/vaults.ex",
+    # Engram.Release.NotesRepack: the one-off pg_repack of `notes`, run on the
+    # table OWNER's login in its own eval (catalog reads, ALTER TABLE, the
+    # whole-table size estimate). Cross-tenant by design and safe: it turns
+    # FORCE off for the owner only and reads with `row_security = off`, so a
+    # policy that still applied raises instead of returning zero rows.
+    "engram/release/notes_repack.ex",
     # TrimKeywordFeed: the keyword_feed / keyword_deletions retention trim
     # (security F2). Cross-tenant by design and NOT on the app pool: it runs
     # on `Repo.maintenance()` as engram_maintenance, which every row reaches
