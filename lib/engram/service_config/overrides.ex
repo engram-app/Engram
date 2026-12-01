@@ -114,6 +114,9 @@ defmodule Engram.ServiceConfig.Overrides do
     inactivity_delete_grace_days: {:integer, 0..365},
     # The `NoteMeta` migration's kill switch (title/tags/links rule heal), default off.
     note_meta_backfill: :boolean,
+    # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
+    # `CanvasShape` sweep, default off (prod needs the owner's yes).
+    canvas_shape_heal: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,

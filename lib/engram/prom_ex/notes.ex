@@ -30,11 +30,16 @@ defmodule Engram.PromEx.Notes do
       (20261104000000): the body write rate. On a release that still has the
       trigger it reads zero (the trigger wrote first).
 
+    * `[:engram, :notes, :canvas_healed]`: `%{count: 1}`, metadata
+      `%{kind: "text_seeded" | "reprojected", source: "bind" | "sweep"}`. A
+      `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
+
   Metrics:
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
     * `engram_prom_ex_notes_read_rebuild_total`: no tags.
     * `engram_prom_ex_notes_body_sync_wrote_rows_total`: no tags.
+    * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -50,6 +55,7 @@ defmodule Engram.PromEx.Notes do
   @read_rebuild_event [:engram, :notes, :read_rebuild]
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
   @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
+  @canvas_healed_event [:engram, :notes, :canvas_healed]
 
   @impl true
   def event_metrics(opts) do
@@ -65,6 +71,12 @@ defmodule Engram.PromEx.Notes do
           description:
             "Invalid-UTF-8 scrubs by boundary (write | read | search | backfill | broadcast).",
           tags: [:boundary]
+        ),
+        counter(
+          metric_prefix ++ [:canvas_healed, :total],
+          event_name: @canvas_healed_event,
+          description: "Canvas rooms healed into the structural shape, by kind and source.",
+          tags: [:kind, :source]
         ),
         counter(
           metric_prefix ++ [:read_rebuild, :total],

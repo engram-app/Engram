@@ -3,7 +3,7 @@
 _Last verified: 2026-11-29_
 
 ## Status
-Open, pre-existing (not caused by release N). Found in the release N staging
+Fix built, not shipped (see Fix). Was open, pre-existing (not caused by release N). Found in the release N staging
 table, row 15, finding F4. Server copy is intact; device copy is wrong; data
 loss is latent (needs a later local edit).
 
@@ -49,7 +49,22 @@ one. Idle, nothing happens. The first local edit on that device (the user
 adds a node to the "empty" board) pushes the empty structure plus the new
 node through the room, and the REST JSON is gone from the user's point of view.
 
-## Fix direction (not built)
+## Fix (built on branch `fix/canvas-crdt-shape`, server side)
+- `Engram.Notes.CanvasCodec` ports `seedCanvasInto` / `projectCanvas` /
+  `canvasIsEmpty`. Cross-codec fixtures: `test/fixtures/canvas/`, plugin
+  `scripts/canvas-cross-codec.ts gen|check`.
+- Write: every merge picks its ingest by `CrdtBridge.shape/1`; a canvas goes
+  into the maps. Text that is not a canvas leaves the doc untouched and is
+  stored as is (the plugin's REST fallback).
+- Read/checkpoint: `CrdtBridge.projectable?/1` + `project/2` replace the
+  `.md` gates, so `notes.content` holds the board's JSON. A canvas stored as
+  "" is rebuilt from the doc on read until a checkpoint stores it.
+- Heal: `CanvasHeal` on bind and the `CanvasShape` sweep, both behind
+  `canvas_shape_heal` (default OFF), each after a history snapshot.
+- A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
+  stale stored body would delete nodes added since.
+
+## Fix direction (as first written)
 Pick ONE door, do not patch per caller:
 - Server: on a canvas write in the merge path, seed/update the structural
   Y.Maps from the parsed JSON (the shape the plugin already reads), or

@@ -4,7 +4,7 @@
     {
       "name": "basic",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"height\": 60,\n\t\t\t\"id\": \"n1\",\n\t\t\t\"text\": \"hello\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"width\": 250,\n\t\t\t\"x\": 0,\n\t\t\t\"y\": 0\n\t\t},\n\t\t{\n\t\t\t\"file\": \"Notes/ü.md\",\n\t\t\t\"height\": 400,\n\t\t\t\"id\": \"n2\",\n\t\t\t\"type\": \"file\",\n\t\t\t\"width\": 400,\n\t\t\t\"x\": -120.5,\n\t\t\t\"y\": 40\n\t\t}\n\t],\n\t\"edges\": [\n\t\t{\n\t\t\t\"fromNode\": \"n1\",\n\t\t\t\"fromSide\": \"right\",\n\t\t\t\"id\": \"e1\",\n\t\t\t\"toNode\": \"n2\",\n\t\t\t\"toSide\": \"left\"\n\t\t}\n\t]\n}",
-      "update_b64": "AQWV8duSCwAoAQVub2RlcwJuMQF2BwR0ZXh0dwVoZWxsbwJpZHcCbjEBeX0ABmhlaWdodH08BHR5cGV3BHRleHQBeH0ABXdpZHRofboDKAEFbm9kZXMCbjIBdgcBeX0oBmhlaWdodH2QBgV3aWR0aH2QBgRmaWxldwtOb3Rlcy/DvC5tZAJpZHcCbjIBeHzC8QAABHR5cGV3BGZpbGUIAQtub2Rlc19vcmRlcgJ3Am4xdwJuMigBBWVkZ2VzAmUxAXYFCGZyb21TaWRldwVyaWdodAJpZHcCZTEIZnJvbU5vZGV3Am4xBnRvU2lkZXcEbGVmdAZ0b05vZGV3Am4yCAELZWRnZXNfb3JkZXIBdwJlMQA="
+      "update_b64": "AQWl3MG8CAAoAQVub2RlcwJuMQF2BwZoZWlnaHR9PAR0ZXh0dwVoZWxsbwV3aWR0aH26AwJpZHcCbjEBeH0ABHR5cGV3BHRleHQBeX0AKAEFbm9kZXMCbjIBdgcCaWR3Am4yAXh8wvEAAAZoZWlnaHR9kAYBeX0oBXdpZHRofZAGBGZpbGV3C05vdGVzL8O8Lm1kBHR5cGV3BGZpbGUIAQtub2Rlc19vcmRlcgJ3Am4xdwJuMigBBWVkZ2VzAmUxAXYFAmlkdwJlMQhmcm9tTm9kZXcCbjEGdG9TaWRldwRsZWZ0BnRvTm9kZXcCbjIIZnJvbVNpZGV3BXJpZ2h0CAELZWRnZXNfb3JkZXIBdwJlMQA="
     },
     {
       "name": "empty_object",
@@ -19,17 +19,17 @@
     {
       "name": "meta_keys",
       "projected": "{\n\t\"zFuture\": {\n\t\t\"k\": [\n\t\t\t1,\n\t\t\t2.5,\n\t\t\tnull,\n\t\t\ttrue\n\t\t]\n\t},\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"a\",\n\t\t\t\"text\": \"x\",\n\t\t\t\"type\": \"text\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
-      "update_b64": "AQPoxZzjDwAoAQVub2RlcwFhAXYDBHRleHR3AXgCaWR3AWEEdHlwZXcEdGV4dAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA=="
+      "update_b64": "AQOr48f9BwAoAQVub2RlcwFhAXYDAmlkdwFhBHR5cGV3BHRleHQEdGV4dHcBeAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA=="
     },
     {
       "name": "crlf",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"c1\",\n\t\t\t\"text\": \"line1\\r\\nline2\",\n\t\t\t\"type\": \"text\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
-      "update_b64": "AQK1pNHcCAAoAQVub2RlcwJjMQF2AwR0eXBldwR0ZXh0AmlkdwJjMQR0ZXh0dwxsaW5lMQ0KbGluZTIIAQtub2Rlc19vcmRlcgF3AmMxAA=="
+      "update_b64": "AQLz2OPgCQAoAQVub2RlcwJjMQF2AwR0ZXh0dwxsaW5lMQ0KbGluZTIEdHlwZXcEdGV4dAJpZHcCYzEIAQtub2Rlc19vcmRlcgF3AmMxAA=="
     },
     {
       "name": "edit_sequence",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n3\",\n\t\t\t\"x\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"x\": 9\n\t\t}\n\t],\n\t\"edges\": []\n}",
-      "update_b64": "AQa/4qLbDwAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqL/iotsPAAF2AgF4fQkCaWR3Am4xiL/iotsPAwJ3Am4zdwJuMQG/4qLbDwEABA=="
+      "update_b64": "AQamt/WOBQAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqKa39Y4FAAF2AgJpZHcCbjEBeH0JiKa39Y4FAwJ3Am4zdwJuMQGmt/WOBQEABA=="
     }
   ]
 }
