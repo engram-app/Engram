@@ -288,27 +288,42 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     refute_broadcast "crdt_doc_ready", %{"doc_id" => _}, 300
   end
 
-  # The suppression above is only safe because SOMETHING ELSE re-signals: for
-  # `.md`, CrdtCheckpoint calls CrdtDeliver.announce_ready/4 on the next
-  # content-changing checkpoint. That call is path-gated to `.md`
-  # (crdt_deliver.ex:134) — so for a `.canvas`, which syncs through these same
-  # rooms with no extension gate, the suppressed announce is the ONLY re-attach
-  # signal a detached peer would ever get.
-  #
-  # Two devices on a canvas, room drains, both let go: the device whose user is
-  # drawing re-spins the room, and the device that is only WATCHING is attached
-  # to nothing and told nothing. It stays frozen until its own user draws.
-  test "a re-spin after a drain DOES re-announce for a note the checkpoint won't", ctx do
+  # A canvas is backstopped like markdown since F4: the checkpoint projects
+  # it and calls CrdtDeliver.announce_ready/4, so its drain re-spin is quiet.
+  test "a re-spin after a drain does NOT re-announce for a canvas either", ctx do
     %{socket: socket, user: user, vault: vault} = ctx
 
     {:ok, canvas} =
       Notes.upsert_note(user, vault, %{"path" => "board.canvas", "content" => "{}"}, actor: "api")
+
+    # The REST write's own deliver-out announce (canvases are delivered since F4).
+    assert_broadcast "crdt_doc_ready", %{"doc_id" => _}
 
     {client, room} = open_room(socket, canvas)
     assert_broadcast "crdt_doc_ready", %{"doc_id" => _}
 
     send(socket.channel_pid, {:crdt_room_drain, room})
     push_step1(socket, canvas, client)
+
+    refute_broadcast "crdt_doc_ready", %{"doc_id" => _}, 300
+  end
+
+  # The suppression above is only safe because SOMETHING ELSE re-signals: the
+  # checkpoint's CrdtDeliver.announce_ready/4, which is gated on
+  # CrdtBridge.projectable?/1 (markdown and canvas). A room on any other path
+  # (rooms have no extension gate) has no such backstop, so its suppressed
+  # announce would be the ONLY re-attach signal a detached, watching peer gets.
+  test "a re-spin after a drain DOES re-announce for a note the checkpoint won't", ctx do
+    %{socket: socket, user: user, vault: vault} = ctx
+
+    {:ok, data} =
+      Notes.upsert_note(user, vault, %{"path" => "data.base", "content" => "x"}, actor: "api")
+
+    {client, room} = open_room(socket, data)
+    assert_broadcast "crdt_doc_ready", %{"doc_id" => _}
+
+    send(socket.channel_pid, {:crdt_room_drain, room})
+    push_step1(socket, data, client)
 
     assert_broadcast "crdt_doc_ready", %{"doc_id" => _}, 3_000
   end

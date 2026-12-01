@@ -104,6 +104,8 @@ config :engram, :admin_bootstrap_lock_enabled, false
 # covered directly by Engram.Repo.TenancyGuardTest, which can also drop the
 # role — the interesting case a boot-time call could never reach.
 config :engram, :tenancy_guard_enabled, false
+# Compiles in `Engram.Notes.CanvasHeal`'s snapshot test seam (never in prod).
+config :engram, :canvas_heal_test_seams, true
 # No boot-time mint under the SQL sandbox; tests mint via SetupToken.mint/1.
 config :engram, :setup_token_on_boot, false
 

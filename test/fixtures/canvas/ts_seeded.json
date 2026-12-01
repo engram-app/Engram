@@ -6,7 +6,7 @@
       "inputs": [
         "{\"nodes\":[{\"id\":\"n1\",\"type\":\"text\",\"text\":\"hello\",\"x\":0,\"y\":0,\"width\":250,\"height\":60},{\"id\":\"n2\",\"type\":\"file\",\"file\":\"Notes/ü.md\",\"x\":-120.5,\"y\":40,\"width\":400,\"height\":400}],\"edges\":[{\"id\":\"e1\",\"fromNode\":\"n1\",\"fromSide\":\"right\",\"toNode\":\"n2\",\"toSide\":\"left\"}]}"
       ],
-      "update_b64": "AQXCzP1GACgBBW5vZGVzAm4xAXYHAmlkdwJuMQR0eXBldwR0ZXh0BHRleHR3BWhlbGxvAXh9AAF5fQAFd2lkdGh9ugMGaGVpZ2h0fTwoAQVub2RlcwJuMgF2BwJpZHcCbjIEdHlwZXcEZmlsZQRmaWxldwtOb3Rlcy/DvC5tZAF4fMLxAAABeX0oBXdpZHRofZAGBmhlaWdodH2QBggBC25vZGVzX29yZGVyAncCbjF3Am4yKAEFZWRnZXMCZTEBdgUCaWR3AmUxCGZyb21Ob2RldwJuMQhmcm9tU2lkZXcFcmlnaHQGdG9Ob2RldwJuMgZ0b1NpZGV3BGxlZnQIAQtlZGdlc19vcmRlcgF3AmUxAA==",
+      "update_b64": "AQWarJiLDQAoAQVub2RlcwJuMQF2BwJpZHcCbjEEdHlwZXcEdGV4dAR0ZXh0dwVoZWxsbwF4fQABeX0ABXdpZHRofboDBmhlaWdodH08KAEFbm9kZXMCbjIBdgcCaWR3Am4yBHR5cGV3BGZpbGUEZmlsZXcLTm90ZXMvw7wubWQBeHzC8QAAAXl9KAV3aWR0aH2QBgZoZWlnaHR9kAYIAQtub2Rlc19vcmRlcgJ3Am4xdwJuMigBBWVkZ2VzAmUxAXYFAmlkdwJlMQhmcm9tTm9kZXcCbjEIZnJvbVNpZGV3BXJpZ2h0BnRvTm9kZXcCbjIGdG9TaWRldwRsZWZ0CAELZWRnZXNfb3JkZXIBdwJlMQA=",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"hello\",\n\t\t\t\"x\": 0,\n\t\t\t\"y\": 0,\n\t\t\t\"width\": 250,\n\t\t\t\"height\": 60\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n2\",\n\t\t\t\"type\": \"file\",\n\t\t\t\"file\": \"Notes/ü.md\",\n\t\t\t\"x\": -120.5,\n\t\t\t\"y\": 40,\n\t\t\t\"width\": 400,\n\t\t\t\"height\": 400\n\t\t}\n\t],\n\t\"edges\": [\n\t\t{\n\t\t\t\"id\": \"e1\",\n\t\t\t\"fromNode\": \"n1\",\n\t\t\t\"fromSide\": \"right\",\n\t\t\t\"toNode\": \"n2\",\n\t\t\t\"toSide\": \"left\"\n\t\t}\n\t]\n}"
     },
     {
@@ -30,7 +30,7 @@
       "inputs": [
         "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"x\"}],\"edges\":[],\"zFuture\":{\"k\":[1,2.5,null,true]}}"
       ],
-      "update_b64": "AQONg5qnDwAoAQVub2RlcwFhAXYDAmlkdwFhBHR5cGV3BHRleHQEdGV4dHcBeAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA==",
+      "update_b64": "AQPCvsCiBgAoAQVub2RlcwFhAXYDAmlkdwFhBHR5cGV3BHRleHQEdGV4dHcBeAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA==",
       "projected": "{\n\t\"zFuture\": {\n\t\t\"k\": [\n\t\t\t1,\n\t\t\t2.5,\n\t\t\tnull,\n\t\t\ttrue\n\t\t]\n\t},\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"a\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"x\"\n\t\t}\n\t],\n\t\"edges\": []\n}"
     },
     {
@@ -38,7 +38,7 @@
       "inputs": [
         "{\r\n\t\"nodes\": [\r\n\t\t{\"id\": \"c1\", \"type\": \"text\", \"text\": \"line1\\r\\nline2\"}\r\n\t],\r\n\t\"edges\": []\r\n}"
       ],
-      "update_b64": "AQLk95qZCQAoAQVub2RlcwJjMQF2AwJpZHcCYzEEdHlwZXcEdGV4dAR0ZXh0dwxsaW5lMQ0KbGluZTIIAQtub2Rlc19vcmRlcgF3AmMxAA==",
+      "update_b64": "AQKLnogoACgBBW5vZGVzAmMxAXYDAmlkdwJjMQR0eXBldwR0ZXh0BHRleHR3DGxpbmUxDQpsaW5lMggBC25vZGVzX29yZGVyAXcCYzEA",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"c1\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"line1\\r\\nline2\"\n\t\t}\n\t],\n\t\"edges\": []\n}"
     },
     {
@@ -46,7 +46,7 @@
       "inputs": [
         "{\"nodes\":[{\"id\":\"v1\",\"x\":0.1,\"y\":-2.5e-7,\"w\":1e+21,\"big\":1152921504606847000,\"none\":null,\"nested\":{\"a\":{\"b\":[1,{\"c\":\"d\"}]},\"e\":[]}}],\"edges\":[]}"
       ],
-      "update_b64": "AQLRo3kAKAEFbm9kZXMCdjEBdgcCaWR3AnYxAXh7P7mZmZmZmZoBeXu+kMb3oLXtjQF3e0RLGuTW4u9QA2JpZ3xdgAAABG5vbmV+Bm5lc3RlZHYCAWF2AQFidQJ9AXYBAWN3AWQBZXUACAELbm9kZXNfb3JkZXIBdwJ2MQA=",
+      "update_b64": "AQK70JiaBAAoAQVub2RlcwJ2MQF2BwJpZHcCdjEBeHs/uZmZmZmZmgF5e76Qxvegte2NAXd7REsa5Nbi71ADYmlnfF2AAAAEbm9uZX4GbmVzdGVkdgIBYXYBAWJ1An0BdgEBY3cBZAFldQAIAQtub2Rlc19vcmRlcgF3AnYxAA==",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"v1\",\n\t\t\t\"x\": 0.1,\n\t\t\t\"y\": -2.5e-7,\n\t\t\t\"w\": 1e+21,\n\t\t\t\"big\": 1152921504606847000,\n\t\t\t\"none\": null,\n\t\t\t\"nested\": {\n\t\t\t\t\"a\": {\n\t\t\t\t\t\"b\": [\n\t\t\t\t\t\t1,\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"c\": \"d\"\n\t\t\t\t\t\t}\n\t\t\t\t\t]\n\t\t\t\t},\n\t\t\t\t\"e\": []\n\t\t\t}\n\t\t}\n\t],\n\t\"edges\": []\n}"
     },
     {
@@ -54,7 +54,7 @@
       "inputs": [
         "{\"nodes\":[{\"id\":\"d\",\"v\":1},{\"id\":\"e\",\"v\":2},{\"id\":\"d\",\"v\":3}],\"edges\":[]}"
       ],
-      "update_b64": "AQS7xNnHDQAhAQVub2RlcwFkASgBBW5vZGVzAWUBdgICaWR3AWUBdn0CqLvE2ccNAAF2AgJpZHcBZAF2fQMIAQtub2Rlc19vcmRlcgN3AWR3AWV3AWQBu8TZxw0BAAE=",
+      "update_b64": "AQStuLrTBAAhAQVub2RlcwFkASgBBW5vZGVzAWUBdgICaWR3AWUBdn0CqK24utMEAAF2AgJpZHcBZAF2fQMIAQtub2Rlc19vcmRlcgN3AWR3AWV3AWQBrbi60wQBAAE=",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"d\",\n\t\t\t\"v\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"e\",\n\t\t\t\"v\": 2\n\t\t}\n\t],\n\t\"edges\": []\n}"
     },
     {
@@ -62,8 +62,16 @@
       "inputs": [
         "{\"nodes\":[{\"id\":\"ü-1\",\"text\":\"日本語 😀   tab\\t quote\\\" slash\\\\\"}],\"edges\":[],\"clé\":\"valeur\"}"
       ],
-      "update_b64": "AQPfrtX1CgAoAQVub2RlcwTDvC0xAXYCAmlkdwTDvC0xBHRleHR3JeaXpeacrOiqniDwn5iAIOKAqCB0YWIJIHF1b3RlIiBzbGFzaFwIAQtub2Rlc19vcmRlcgF3BMO8LTEoAQtjYW52YXNfbWV0YQRjbMOpAXcGdmFsZXVyAA==",
+      "update_b64": "AQOM5JWbCQAoAQVub2RlcwTDvC0xAXYCAmlkdwTDvC0xBHRleHR3JeaXpeacrOiqniDwn5iAIOKAqCB0YWIJIHF1b3RlIiBzbGFzaFwIAQtub2Rlc19vcmRlcgF3BMO8LTEoAQtjYW52YXNfbWV0YQRjbMOpAXcGdmFsZXVyAA==",
       "projected": "{\n\t\"clé\": \"valeur\",\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"ü-1\",\n\t\t\t\"text\": \"日本語 😀   tab\\t quote\\\" slash\\\\\"\n\t\t}\n\t],\n\t\"edges\": []\n}"
+    },
+    {
+      "name": "huge_int",
+      "inputs": [
+        "{\"nodes\":[{\"id\":\"h\",\"big\":10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}],\"edges\":[]}"
+      ],
+      "update_b64": "AQKS4rrIAgAoAQVub2RlcwFoAXYCAmlkdwFoA2JpZ3x/gAAACAELbm9kZXNfb3JkZXIBdwFoAA==",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"h\",\n\t\t\t\"big\": null\n\t\t}\n\t],\n\t\"edges\": []\n}"
     },
     {
       "name": "edit_sequence",
@@ -71,7 +79,7 @@
         "{\"nodes\":[{\"id\":\"n1\",\"x\":0},{\"id\":\"n2\",\"x\":1}],\"edges\":[]}",
         "{\"nodes\":[{\"id\":\"n3\",\"x\":3},{\"id\":\"n1\",\"x\":9}],\"edges\":[]}"
       ],
-      "update_b64": "AQaP4LqaDQAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqI/gupoNAAF2AgJpZHcCbjEBeH0JSI/gupoNAgJ3Am4zdwJuMQGP4LqaDQEABA==",
+      "update_b64": "AQa21teYAQAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqLbW15gBAAF2AgJpZHcCbjEBeH0JSLbW15gBAgJ3Am4zdwJuMQG21teYAQEABA==",
       "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n3\",\n\t\t\t\"x\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"x\": 9\n\t\t}\n\t],\n\t\"edges\": []\n}"
     }
   ]

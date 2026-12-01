@@ -45,6 +45,8 @@ defmodule Engram.Notes.CanvasCodec do
 
   # 2^53 - 1, the largest integer a JS double holds exactly.
   @max_safe 9_007_199_254_740_991
+  # The largest finite double, as an integer.
+  @max_double trunc(1.797_693_134_862_315_7e308)
   @no_text %{nodes: [], edges: [], meta: %{}}
 
   @type element :: %{required(String.t()) => term()}
@@ -134,10 +136,33 @@ defmodule Engram.Notes.CanvasCodec do
   end
 
   defp fetch(map, key) do
-    case Yex.Map.fetch(map, key) do
+    case read(map, key) do
       {:ok, v} -> normalize(v)
       :error -> :missing
     end
+  end
+
+  # One entry. A value yjs can hold but the BEAM cannot (a double Infinity or
+  # NaN, which JSON.parse makes of a huge literal) makes the NIF raise; it is
+  # read as `:unreadable` so no read, checkpoint or bind crashes on it.
+  defp read(map, key) do
+    Yex.Map.fetch(map, key)
+  rescue
+    ArgumentError -> {:ok, :unreadable}
+  end
+
+  # The whole map, entry by entry (see read/2); `Yex.Map.to_map/1` raises on
+  # one such value.
+  defp read_map(map) do
+    map
+    |> Yex.Map.keys()
+    |> Enum.flat_map(fn k ->
+      case read(map, k) do
+        {:ok, v} -> [{k, v}]
+        :error -> []
+      end
+    end)
+    |> Map.new()
   end
 
   # Key-order-insensitive and number-kind-insensitive, as `canonicalJson`.
@@ -157,7 +182,7 @@ defmodule Engram.Notes.CanvasCodec do
   @spec project(Yex.Doc.t()) :: String.t()
   def project(%Yex.Doc{} = doc) do
     legacy = legacy_text(doc)
-    meta = Map.merge(legacy.meta, doc |> Yex.Doc.get_map(@meta) |> Yex.Map.to_map())
+    meta = Map.merge(legacy.meta, doc |> Yex.Doc.get_map(@meta) |> read_map())
     nodes = ordered_elements(doc, @nodes, @nodes_order, legacy.nodes)
     edges = ordered_elements(doc, @edges, @edges_order, legacy.edges)
 
@@ -171,11 +196,11 @@ defmodule Engram.Notes.CanvasCodec do
   # a merge can add to the map and the array separately, and a node must never
   # be dropped from disk. Then text-only elements (see project/1).
   defp ordered_elements(doc, map_name, order_name, legacy) do
-    map = doc |> Yex.Doc.get_map(map_name) |> Yex.Map.to_map()
+    map = doc |> Yex.Doc.get_map(map_name) |> read_map()
     order = doc |> Yex.Doc.get_array(order_name) |> Yex.Array.to_list()
     ids = Enum.uniq(Enum.filter(order, &Map.has_key?(map, &1)) ++ Enum.sort(Map.keys(map)))
     extra = for {_id, el} <- missing(legacy, map), do: ordered(el)
-    Enum.map(ids, &ordered(Map.fetch!(map, &1))) ++ extra
+    Enum.map(ids, &element(Map.fetch!(map, &1), &1)) ++ extra
   end
 
   # The elements of `elements` whose id `held` lacks, in first-seen order, the
@@ -258,7 +283,7 @@ defmodule Engram.Notes.CanvasCodec do
     map = Yex.Doc.get_map(doc, map_name)
     order = Yex.Doc.get_array(doc, order_name)
     held = Yex.Array.to_list(order)
-    added = missing(elements, Yex.Map.to_map(map))
+    added = missing(elements, read_map(map))
 
     Enum.each(added, fn {id, el} -> Yex.Map.set(map, id, el) end)
     new_ids = for {id, _} <- added, id not in held, do: id
@@ -267,7 +292,10 @@ defmodule Engram.Notes.CanvasCodec do
 
   # yrs hands every number back as a float: integral ones become integers so
   # they project (and compare) as JS prints them.
-  # An integer JS would hold as a double: outside the safe range.
+  # An integer JS would hold as a double: outside the safe range. Past the
+  # double range JSON.parse gives Infinity, which yjs stores and
+  # JSON.stringify writes as null, so it is null here (and never a raise).
+  defp js_numbers(v) when is_integer(v) and abs(v) > @max_double, do: nil
   defp js_numbers(v) when is_integer(v) and abs(v) > @max_safe, do: v * 1.0
   defp js_numbers(v) when is_map(v), do: Map.new(v, fn {k, x} -> {k, js_numbers(x)} end)
   defp js_numbers(v) when is_list(v), do: Enum.map(v, &js_numbers/1)
@@ -278,6 +306,13 @@ defmodule Engram.Notes.CanvasCodec do
   defp normalize(v) when is_map(v), do: Map.new(v, fn {k, x} -> {k, normalize(x)} end)
   defp normalize(v) when is_list(v), do: Enum.map(v, &normalize/1)
   defp normalize(v), do: v
+
+  # An element the BEAM cannot read (read/2) still shows on the board, by id;
+  # its fields stay in the doc for the devices that can read them.
+  defp element(:unreadable, id), do: ordered(%{"id" => id})
+  defp element(v, _id), do: ordered(v)
+
+  defp ordered(:unreadable), do: nil
 
   defp ordered(v) when is_map(v),
     do:

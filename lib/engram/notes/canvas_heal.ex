@@ -166,13 +166,18 @@ defmodule Engram.Notes.CanvasHeal do
     end
   end
 
-  # Test seam (unset outside tests, like CrdtCheckpoint's interleave hook):
-  # stands in for the history write so a test can prove a failed snapshot
-  # blocks the heal.
-  defp snapshot_fun,
-    do:
-      Application.get_env(:engram, :canvas_heal_snapshot) ||
-        (&Revisions.record_write(&1, @actor, true))
+  # Test seam: compiled in only where `:canvas_heal_test_seams` is set at
+  # compile time (config/test.exs), so no runtime config can swap the history
+  # write in prod. There, `:canvas_heal_snapshot` stands in for it so a test
+  # can prove a failed snapshot blocks the heal.
+  if Application.compile_env(:engram, :canvas_heal_test_seams, false) do
+    defp snapshot_fun,
+      do:
+        Application.get_env(:engram, :canvas_heal_snapshot) ||
+          (&Revisions.record_write(&1, @actor, true))
+  else
+    defp snapshot_fun, do: &Revisions.record_write(&1, @actor, true)
+  end
 
   defp emit(kind, source),
     do: :telemetry.execute(@event, %{count: 1}, %{kind: kind, source: source})

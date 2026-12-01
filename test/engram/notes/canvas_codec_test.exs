@@ -45,13 +45,18 @@ defmodule Engram.Notes.CanvasCodecTest do
   describe "cross-codec (yjs <-> Yex)" do
     test "every TS-seeded update decodes in Yex and projects the same canvas" do
       %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
-      assert length(cases) >= 9
+      assert length(cases) >= 10
 
       for %{"name" => name, "update_b64" => b64, "projected" => ts_projected} <- cases do
         {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
         ours = CanvasCodec.project(doc)
 
-        assert js(Jason.decode!(ours)) == js(Jason.decode!(ts_projected)), "case #{name}"
+        # A TS node holding Infinity cannot be read on the BEAM: it projects by
+        # id alone (its fields stay in the doc). Reading it must not raise.
+        if name == "huge_int",
+          do: assert(Jason.decode!(ours)["nodes"] == [%{"id" => "h"}]),
+          else: assert(js(Jason.decode!(ours)) == js(Jason.decode!(ts_projected)), "case #{name}")
+
         # Top-level shape: meta keys first, then nodes, then edges (as projectCanvas).
         assert ours |> Jason.decode!(objects: :ordered_objects) |> top_keys() |> Enum.take(-2) ==
                  ["nodes", "edges"]
@@ -65,7 +70,9 @@ defmodule Engram.Notes.CanvasCodecTest do
         {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
         # Duplicate ids: the order array holds the id twice and the projection
         # once, so the re-seed rewrites the order once. yjs does the same.
-        expected = if name == "duplicate_ids", do: 1, else: 0
+        # huge_int: the unreadable node is re-set from the null the TS side
+        # projected (Infinity -> null, as JSON.stringify writes it).
+        expected = if name in ["duplicate_ids", "huge_int"], do: 1, else: 0
 
         assert updates(doc, fn -> :ok = CanvasCodec.seed_into(doc, ts_projected) end) == expected,
                name
@@ -123,6 +130,13 @@ defmodule Engram.Notes.CanvasCodecTest do
       doc = seeded(~s({"nodes":[{"id":"a","x":-120.5,"y":40}],"edges":[]}))
       assert [%{"x" => -120.5, "y" => 40}] = parsed(doc)["nodes"]
       refute CanvasCodec.project(doc) =~ "40.0"
+    end
+
+    test "an integer literal past the double range projects as null, never raises" do
+      json = ~s({"nodes":[{"id":"h","big":1#{String.duplicate("0", 400)}}],"edges":[]})
+      doc = seeded(json)
+      assert [%{"id" => "h", "big" => nil}] = parsed(doc)["nodes"]
+      assert {:ok, %{nodes: [%{"big" => nil}]}} = CanvasCodec.parse(json)
     end
 
     test "concurrent per-element edits both survive" do
