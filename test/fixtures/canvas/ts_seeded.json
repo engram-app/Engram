@@ -1,0 +1,54 @@
+{
+  "generator": "yjs",
+  "cases": [
+    {
+      "name": "basic",
+      "inputs": [
+        "{\"nodes\":[{\"id\":\"n1\",\"type\":\"text\",\"text\":\"hello\",\"x\":0,\"y\":0,\"width\":250,\"height\":60},{\"id\":\"n2\",\"type\":\"file\",\"file\":\"Notes/ü.md\",\"x\":-120.5,\"y\":40,\"width\":400,\"height\":400}],\"edges\":[{\"id\":\"e1\",\"fromNode\":\"n1\",\"fromSide\":\"right\",\"toNode\":\"n2\",\"toSide\":\"left\"}]}"
+      ],
+      "update_b64": "AQXz8oDwDwAoAQVub2RlcwJuMQF2BwJpZHcCbjEEdHlwZXcEdGV4dAR0ZXh0dwVoZWxsbwF4fQABeX0ABXdpZHRofboDBmhlaWdodH08KAEFbm9kZXMCbjIBdgcCaWR3Am4yBHR5cGV3BGZpbGUEZmlsZXcLTm90ZXMvw7wubWQBeHzC8QAAAXl9KAV3aWR0aH2QBgZoZWlnaHR9kAYIAQtub2Rlc19vcmRlcgJ3Am4xdwJuMigBBWVkZ2VzAmUxAXYFAmlkdwJlMQhmcm9tTm9kZXcCbjEIZnJvbVNpZGV3BXJpZ2h0BnRvTm9kZXcCbjIGdG9TaWRldwRsZWZ0CAELZWRnZXNfb3JkZXIBdwJlMQA=",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"hello\",\n\t\t\t\"x\": 0,\n\t\t\t\"y\": 0,\n\t\t\t\"width\": 250,\n\t\t\t\"height\": 60\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n2\",\n\t\t\t\"type\": \"file\",\n\t\t\t\"file\": \"Notes/ü.md\",\n\t\t\t\"x\": -120.5,\n\t\t\t\"y\": 40,\n\t\t\t\"width\": 400,\n\t\t\t\"height\": 400\n\t\t}\n\t],\n\t\"edges\": [\n\t\t{\n\t\t\t\"id\": \"e1\",\n\t\t\t\"fromNode\": \"n1\",\n\t\t\t\"fromSide\": \"right\",\n\t\t\t\"toNode\": \"n2\",\n\t\t\t\"toSide\": \"left\"\n\t\t}\n\t]\n}"
+    },
+    {
+      "name": "empty_object",
+      "inputs": [
+        "{}"
+      ],
+      "update_b64": "AAA=",
+      "projected": "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
+    },
+    {
+      "name": "empty_arrays",
+      "inputs": [
+        "{\"nodes\":[],\"edges\":[]}"
+      ],
+      "update_b64": "AAA=",
+      "projected": "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
+    },
+    {
+      "name": "meta_keys",
+      "inputs": [
+        "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"x\"}],\"edges\":[],\"zFuture\":{\"k\":[1,2.5,null,true]}}"
+      ],
+      "update_b64": "AQObsquDBAAoAQVub2RlcwFhAXYDAmlkdwFhBHR5cGV3BHRleHQEdGV4dHcBeAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA==",
+      "projected": "{\n\t\"zFuture\": {\n\t\t\"k\": [\n\t\t\t1,\n\t\t\t2.5,\n\t\t\tnull,\n\t\t\ttrue\n\t\t]\n\t},\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"a\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"x\"\n\t\t}\n\t],\n\t\"edges\": []\n}"
+    },
+    {
+      "name": "crlf",
+      "inputs": [
+        "{\r\n\t\"nodes\": [\r\n\t\t{\"id\": \"c1\", \"type\": \"text\", \"text\": \"line1\\r\\nline2\"}\r\n\t],\r\n\t\"edges\": []\r\n}"
+      ],
+      "update_b64": "AQKKh9LjBgAoAQVub2RlcwJjMQF2AwJpZHcCYzEEdHlwZXcEdGV4dAR0ZXh0dwxsaW5lMQ0KbGluZTIIAQtub2Rlc19vcmRlcgF3AmMxAA==",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"c1\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"text\": \"line1\\r\\nline2\"\n\t\t}\n\t],\n\t\"edges\": []\n}"
+    },
+    {
+      "name": "edit_sequence",
+      "inputs": [
+        "{\"nodes\":[{\"id\":\"n1\",\"x\":0},{\"id\":\"n2\",\"x\":1}],\"edges\":[]}",
+        "{\"nodes\":[{\"id\":\"n3\",\"x\":3},{\"id\":\"n1\",\"x\":9}],\"edges\":[]}"
+      ],
+      "update_b64": "AQbP6tzVBQAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqM/q3NUFAAF2AgJpZHcCbjEBeH0JSM/q3NUFAgJ3Am4zdwJuMQHP6tzVBQEABA==",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n3\",\n\t\t\t\"x\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"x\": 9\n\t\t}\n\t],\n\t\"edges\": []\n}"
+    }
+  ]
+}
