@@ -240,10 +240,9 @@ defmodule Engram.NotesContentForReadTest do
     assert change.content == "LAST GOOD"
   end
 
-  # `.canvas` keeps its data in Y.Maps, not the markdown Y.Text, so `project_doc`
-  # returns "" for it. `crdt_checkpoint.ex` refuses to materialize that over the
-  # facade — the only non-Yjs copy of the board — and the read path must refuse
-  # it too.
+  # `.canvas` keeps its data in Y.Maps, not the markdown Y.Text, so the markdown
+  # `project_doc` returns "" for it. The read path projects it through its codec
+  # (`CrdtBridge.project/2`), never the markdown projection.
   test "a canvas note is never resolved through the markdown projection", ctx do
     %{user: user, vault: vault} = ctx
 
@@ -257,7 +256,7 @@ defmodule Engram.NotesContentForReadTest do
     {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
     change = Enum.find(changes, &(&1.path == "board.canvas"))
 
-    assert change.content == ~s({"nodes":[]})
+    assert change.content == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
   end
 
   # `delete_note/4` only sets deleted_at; nothing prunes the tail (the FK cascade

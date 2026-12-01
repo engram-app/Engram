@@ -2827,7 +2827,7 @@ defmodule Engram.Notes do
 
     base_attrs = %{
       kind: "note",
-      content: if(body, do: CrdtBridge.text_of(body), else: ""),
+      content: if(body, do: CrdtBridge.project(body, sanitized_path), else: ""),
       crdt_doc: body,
       title: nil,
       tags: [],
@@ -3332,7 +3332,32 @@ defmodule Engram.Notes do
   # The id-keyed REST rename (`upsert_pathless/1`) is the one caller that
   # passes client text, and it passes an undecrypted row: the virtual
   # `content` is nil, so it never takes this path.
+  #
+  # A canvas always takes its doc as it is (`unedited_canvas/3`).
   defp unedited_merge(%Note{content: content} = prior, content, user) when is_binary(content) do
+    if CrdtBridge.shape(prior.path) == :canvas,
+      do: unedited_canvas(prior, content, user),
+      else: unedited_markdown(prior, content, user)
+  end
+
+  defp unedited_merge(_prior, incoming, _user), do: {incoming, nil}
+
+  # A canvas never re-ingests its stored text on a move: a row whose body the
+  # pre-F4 structural checkpoint left stale would reconcile the board down to
+  # that body, deleting every node added since. The doc (snapshot + tail) is
+  # the move's text; ingesting its own projection back changes nothing.
+  defp unedited_canvas(prior, content, user) do
+    with {:ok, state} when is_binary(state) <- Crypto.decrypt_crdt_state(prior, user),
+         {:ok, doc} <- CrdtBridge.doc_from_state(state) do
+      rows = CrdtPersistence.tail_rows(prior.id, prior.vault_id)
+      _applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows)
+      {doc_text(doc, prior.path, content), doc}
+    else
+      _ -> {content, nil}
+    end
+  end
+
+  defp unedited_markdown(prior, content, user) do
     with true <- CrdtBridge.markdown_path?(prior.path),
          [_ | _] = rows <- CrdtPersistence.tail_rows(prior.id, prior.vault_id),
          {:ok, state} <- Crypto.decrypt_crdt_state(prior, user),
@@ -3345,8 +3370,6 @@ defmodule Engram.Notes do
       _ -> {content, nil}
     end
   end
-
-  defp unedited_merge(_prior, incoming, _user), do: {incoming, nil}
 
   # base_hash == stored_hash with a different served_hash and read_source
   # crdt_tail means a CRDT edit landed after the writer read: a correct refusal
@@ -3429,7 +3452,24 @@ defmodule Engram.Notes do
          existing.content_hash == rendered_hash(user, base_attrs.content, path))
   end
 
+  # A canvas renders through its codec (key order, whitespace), so a push of
+  # the board the row already holds is a no-op whatever its formatting.
   defp rendered_hash(user, content, path) do
+    if CrdtBridge.shape(path) == :canvas,
+      do: canvas_rendered_hash(user, content, path),
+      else: markdown_rendered_hash(user, content, path)
+  end
+
+  defp canvas_rendered_hash(user, content, path) do
+    with {:ok, %{text: text}} <- CrdtBridge.merge_plaintext(nil, content, merge_opts(path)),
+         {:ok, hash} <- content_hash(user, text) do
+      hash
+    else
+      _ -> nil
+    end
+  end
+
+  defp markdown_rendered_hash(user, content, path) do
     lf = LineEndings.to_lf(content)
 
     with true <- CrdtBridge.markdown_path?(path),
@@ -3504,9 +3544,9 @@ defmodule Engram.Notes do
       # Stale base declared: the note moved since this writer read it. Refuse
       # to merge (see upsert_note — a stale full-content push deletes newer
       # content convergently); the writer re-reads and retries or surfaces a
-      # conflict. A markdown base is checked against what a reader is served
+      # conflict. A markdown or canvas base is checked against what a reader is served
       # (`base_check/5`).
-      is_binary(base_hash) and CrdtBridge.markdown_path?(sanitized_path) ->
+      is_binary(base_hash) and CrdtBridge.projectable?(sanitized_path) ->
         case served_base(user, existing, base_hash, base_attrs) do
           {:stale, current, view} ->
             {:stale_base, current, view}
@@ -4083,7 +4123,10 @@ defmodule Engram.Notes do
 
   # A markdown merge diffs against the doc's LF view, so it never emits an op
   # on a CR already in the doc: only the room heals those (LineEndings).
-  defp merge_opts(path), do: [lf_view: CrdtBridge.markdown_path?(path)]
+  # The doc's shape picks the ingest: a canvas goes into the codec's maps,
+  # never the Y.Text (F4, docs/context/rest-canvas-empty-on-device.md).
+  defp merge_opts(path),
+    do: [lf_view: CrdtBridge.markdown_path?(path), shape: CrdtBridge.shape(path)]
 
   # A locked read-modify-write: `merge_doc` is this row's snapshot with the tail
   # already replayed, and `incoming_content` was derived from its projection.
@@ -4110,7 +4153,12 @@ defmodule Engram.Notes do
   defp merge_crdt(nil, _incoming, user, note_id, _vault_id, path, %Yex.Doc{} = doc) do
     with {:ok, state} <- Yex.encode_state_as_update(doc),
          do:
-           crdt_merge_result(%{state: state, text: CrdtBridge.text_of(doc)}, user, note_id, path)
+           crdt_merge_result(
+             %{state: state, text: CrdtBridge.project(doc, path)},
+             user,
+             note_id,
+             path
+           )
   end
 
   # A read-modify-write of a legacy row (no crdt_state) whose tail was empty
@@ -4180,7 +4228,7 @@ defmodule Engram.Notes do
 
         true ->
           with {:ok, snapshot_doc} <- CrdtBridge.doc_from_state(prior_state) do
-            if CrdtBridge.body_of(snapshot_doc) == "" do
+            if CrdtBridge.blank?(snapshot_doc, path) do
               # #1087 sibling of bind/3's seed guard: the ancestor check is
               # projected-BODY-emptiness, not snapshot-absence. A genesis row
               # stores an EMPTY-doc snapshot — three-way against that ancestor
@@ -4271,9 +4319,10 @@ defmodule Engram.Notes do
   # get_notes, the base_hash check and a 409 body all go through it, so a
   # hash a reader is given is a base a write accepts until the note's text
   # moves (`confirm_stale/5` keeps a checkpoint of that text from refusing it).
-  # A structural doc (`.canvas`) never projects to `content`.
+  # A canvas projects its board through `CanvasCodec` (`CrdtBridge.project/2`);
+  # any other non-markdown doc never projects to `content`.
   defp current_note(user, note, tail) do
-    if stored_current?(note, tail) or not CrdtBridge.markdown_path?(note.path),
+    if stored_current?(note, tail) or not CrdtBridge.projectable?(note.path),
       do: note,
       else: rebuilt_note(user, note, tail)
   end
@@ -4284,7 +4333,26 @@ defmodule Engram.Notes do
   # UPDATE (checkpoint, upsert); the one exception, the `BackfillCrdtState`
   # seed, writes the state only, and its body differs from the projection
   # only in line endings and frontmatter rendering.
-  defp stored_current?(note, tail), do: tail == [] and CrdtBridge.markdown_path?(note.path)
+  #
+  # One exception: a canvas whose stored body is "" was never projected (the
+  # pre-F4 structural checkpoint left every plugin canvas that way), so its
+  # board is read from the doc until a checkpoint stores it. A projected
+  # canvas, even an empty board, is never "".
+  defp stored_current?(note, tail),
+    do: tail == [] and CrdtBridge.projectable?(note.path) and not unprojected_canvas?(note)
+
+  defp unprojected_canvas?(note),
+    do: CrdtBridge.shape(note.path) == :canvas and note.content in [nil, ""]
+
+  # A doc's text for a row whose stored body is `stored`. A canvas doc with
+  # no structure and no text serves the stored body: a write that was not a
+  # canvas (`CrdtBridge` `:opaque`) keeps its bytes only there.
+  defp doc_text(doc, path, stored) do
+    if CrdtBridge.shape(path) == :canvas and CrdtBridge.blank?(doc, path) and
+         stored not in [nil, ""],
+       do: stored,
+       else: CrdtBridge.project(doc, path)
+  end
 
   defp rebuilt_note(user, note, tail) do
     :telemetry.execute([:engram, :notes, :read_rebuild], %{count: 1}, %{})
@@ -4566,7 +4634,7 @@ defmodule Engram.Notes do
     do: {rebuild.(current), projection(authority)}
 
   defp fenced(user, note, rows, authority, rebuild, base_hash, opts) do
-    if CrdtBridge.markdown_path?(note.path),
+    if CrdtBridge.projectable?(note.path),
       do: fenced_markdown(user, note, rows, authority, rebuild, base_hash, opts),
       else: fenced_text(user, authority, rebuild, base_hash)
   end
@@ -4838,7 +4906,7 @@ defmodule Engram.Notes do
       {:ok, state} ->
         with {:ok, doc} <- CrdtBridge.doc_from_state(state) do
           _replayed = CrdtPersistence.apply_tail_rows(doc, user, note.id, tail)
-          {:ok, CrdtBridge.project_doc(doc), doc}
+          {:ok, doc_text(doc, note.path, note.content), doc}
         end
 
       {:error, _} = err ->
@@ -4855,7 +4923,7 @@ defmodule Engram.Notes do
 
     if CrdtPersistence.apply_tail_rows(doc, user, note.id, tail) == [],
       do: {:ok, note.content || "", nil},
-      else: {:ok, CrdtBridge.project_doc(doc), doc}
+      else: {:ok, doc_text(doc, note.path, note.content), doc}
   end
 
   @doc """
@@ -7558,10 +7626,8 @@ defmodule Engram.Notes do
   defp resolve_stale_page(_user, _notes, :meta), do: %{}
 
   defp resolve_stale_page(user, notes, :all) do
-    # Markdown only. `crdt_checkpoint.ex` refuses this exact projection for
-    # structural docs: a `.canvas` keeps its data in Y.Maps, not the markdown
-    # Y.Text, so `project_doc` returns "" and would replace the façade — the
-    # only non-Yjs copy of the board — with an empty body under a matching hash.
+    # Projectable docs only (`CrdtBridge.projectable?/1`): markdown, and a
+    # canvas through its codec (an empty doc serves the façade, `doc_text/3`).
     #
     # Tombstones are excluded in the same pass: they never prune their tail
     # (`delete_note/4` only sets deleted_at; the FK cascade is hard-delete
@@ -7571,7 +7637,7 @@ defmodule Engram.Notes do
     candidates =
       Enum.filter(
         notes,
-        &(&1.kind == "note" and CrdtBridge.markdown_path?(&1.path) and is_nil(&1.deleted_at))
+        &(&1.kind == "note" and CrdtBridge.projectable?(&1.path) and is_nil(&1.deleted_at))
       )
 
     case candidates do
@@ -7769,8 +7835,8 @@ defmodule Engram.Notes do
     case CrdtBridge.doc_from_state(state) do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
-        text = CrdtBridge.project_doc(doc)
         stored = fresh.content || ""
+        text = doc_text(doc, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},

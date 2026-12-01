@@ -46,7 +46,22 @@ defmodule Engram.Notes.CrdtBindKeylessTest do
     refute_received {[:engram, :location, :keyless_unanchored], ^ref, _, _}
   end
 
-  for ext <- ~w(canvas base) do
+  # F4: a canvas is parsed into the codec's maps and round-trips as their projection.
+  test "a keyless .canvas round-trips as its projection through a room open and save",
+       %{user: u, vault: v} do
+    bytes = ~s({"nodes": [],\r\n "edges": []}\r\n)
+    skeleton = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
+    note = keyless!(u, v, "B/board.canvas", bytes)
+    {state, doc} = bind(u, note)
+
+    assert CrdtBridge.body_of(doc) == ""
+    assert CrdtBridge.project(doc, "B/board.canvas") == skeleton
+    _ = CrdtPersistence.unbind(state, note.id, doc)
+
+    assert {:ok, %{content: ^skeleton}} = Notes.get_note(u, v, "B/board.canvas")
+  end
+
+  for ext <- ~w(base) do
     test "a keyless .#{ext} round-trips byte-identical through a room open and save",
          %{user: u, vault: v} do
       bytes = ~s({"nodes": [],\r\n "edges": []}\r\n)

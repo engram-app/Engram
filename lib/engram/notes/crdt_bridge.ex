@@ -14,6 +14,7 @@ defmodule Engram.Notes.CrdtBridge do
   """
 
   alias Engram.Native
+  alias Engram.Notes.CanvasCodec
   alias Engram.Notes.CrdtTransport
   alias Engram.Notes.Frontmatter
   alias Engram.Notes.LineEndings
@@ -109,6 +110,44 @@ defmodule Engram.Notes.CrdtBridge do
   @spec markdown_path?(term()) :: boolean()
   def markdown_path?(path), do: is_binary(path) and String.ends_with?(path, ".md")
 
+  @doc """
+  The doc shape a note at `path` holds, as the plugin's `docKindFor` decides
+  it: `:canvas`, the structural maps of `Engram.Notes.CanvasCodec`, or
+  `:text`, the `content` Y.Text plus the frontmatter maps (markdown, and
+  every other text type, byte-exact).
+  """
+  @spec shape(term()) :: :canvas | :text
+  def shape(path),
+    do: if(is_binary(path) and String.ends_with?(path, ".canvas"), do: :canvas, else: :text)
+
+  @doc """
+  Whether a note at `path` holds a doc whose projection IS its content
+  (`notes.content`, reads, search, embeddings): markdown and canvas. The one
+  "project this doc" gate of the read path and the checkpoint.
+  """
+  @spec projectable?(term()) :: boolean()
+  def projectable?(path), do: markdown_path?(path) or shape(path) == :canvas
+
+  @doc "A doc's content for a note at `path`, by its shape (`shape/1`)."
+  @spec project(Yex.Doc.t(), term()) :: String.t()
+  def project(%Yex.Doc{} = doc, path), do: project_shape(doc, shape(path))
+
+  defp project_shape(doc, :canvas), do: CanvasCodec.project(doc)
+  defp project_shape(doc, :text), do: project_doc(doc)
+
+  @doc """
+  Whether `doc` holds nothing for `path`'s shape: no body (frontmatter alone
+  counts as nothing, as the merge's ancestor check always has), or for a
+  canvas no board (`CanvasCodec.blank?/1`).
+  """
+  @spec blank?(Yex.Doc.t(), term()) :: boolean()
+  def blank?(%Yex.Doc{} = doc, path) do
+    case shape(path) do
+      :canvas -> CanvasCodec.blank?(doc)
+      :text -> body_of(doc) == ""
+    end
+  end
+
   @doc "Rebuild full note plaintext from the doc's frontmatter + body."
   @spec project_doc(Yex.Doc.t()) :: String.t()
   def project_doc(%Yex.Doc{} = doc) do
@@ -201,9 +240,9 @@ defmodule Engram.Notes.CrdtBridge do
           {:ok, %{state: binary(), text: String.t()}} | {:error, term()}
   def merge_plaintext_into_doc(%Yex.Doc{} = doc, incoming, opts \\ [])
       when is_binary(incoming) do
-    with :ok <- ingest_plaintext(doc, incoming, opts),
+    with {:ok, ingested} <- ingest(doc, incoming, opts),
          {:ok, encoded} <- Yex.encode_state_as_update(doc) do
-      {:ok, %{state: encoded, text: project_doc(doc)}}
+      {:ok, %{state: encoded, text: merged_text(ingested, doc, incoming, opts)}}
     else
       {:error, reason} -> {:error, reason}
     end
@@ -244,11 +283,11 @@ defmodule Engram.Notes.CrdtBridge do
     # theoretically possible but Yjs-inherent and accepted as negligible.
     sv_before = Yex.encode_state_vector!(snapshot_doc)
 
-    with :ok <- ingest_plaintext(snapshot_doc, incoming, opts),
+    with {:ok, ingested} <- ingest(snapshot_doc, incoming, opts),
          {:ok, incoming_update} <- Yex.encode_state_as_update(snapshot_doc, sv_before),
          :ok <- Yex.apply_update(tail_doc, incoming_update),
          {:ok, encoded} <- Yex.encode_state_as_update(tail_doc) do
-      {:ok, %{state: encoded, text: project_doc(tail_doc)}}
+      {:ok, %{state: encoded, text: merged_text(ingested, tail_doc, incoming, opts)}}
     else
       {:error, reason} -> {:error, reason}
     end
@@ -310,6 +349,30 @@ defmodule Engram.Notes.CrdtBridge do
       if len > 0, do: Yex.Text.insert(text, from, binary_part(incoming, start, len))
     end
   end
+
+  # The ONE ingest every merge runs, by the doc's shape (`opts[:shape]`,
+  # `shape/1`; default `:text`). A canvas goes into the maps through the
+  # codec, as the plugin's save does. Text that is not a mergeable canvas
+  # leaves the doc untouched, as `seedCanvasInto` does (`:opaque`): the row
+  # keeps those bytes (the plugin's REST fallback), and the board in the doc
+  # is never replaced by them.
+  defp ingest(doc, incoming, opts) do
+    case Keyword.get(opts, :shape, :text) do
+      :canvas ->
+        if not String.valid?(incoming),
+          do: raise(ArgumentError, "ingest: plaintext is not valid UTF-8")
+
+        if CanvasCodec.seed_into(doc, incoming) == :ok, do: {:ok, :merged}, else: {:ok, :opaque}
+
+      :text ->
+        with :ok <- ingest_plaintext(doc, incoming, opts), do: {:ok, :merged}
+    end
+  end
+
+  defp merged_text(:opaque, _doc, incoming, _opts), do: incoming
+
+  defp merged_text(:merged, doc, _incoming, opts),
+    do: project_shape(doc, Keyword.get(opts, :shape, :text))
 
   @doc """
   Ingest full note plaintext into the doc's frontmatter Y.Map + order Y.Array and

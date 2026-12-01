@@ -560,7 +560,8 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        assert read_note(conn, "b.canvas")["content"] == ~s({"nodes":[],"edges":[]})
+        # F4: a canvas reads as its codec projection.
+        assert read_note(conn, "b.canvas")["content"] == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
       end)
 
     refute log =~ "empty over a non-empty facade"

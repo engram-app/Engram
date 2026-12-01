@@ -135,18 +135,11 @@ defmodule Engram.Notes.CanvasCodec do
   room `heal_text_seeded/1` has not healed yet) projects the union the heal
   would produce: the maps, plus every element and meta key only the text has.
   Read-only, so a checkpoint or a read never drops the REST-written board.
-  Text that is not a mergeable canvas, on a doc with no structure, projects
-  verbatim: those bytes are all the doc holds.
+  Text that is not a mergeable canvas is ignored, as the plugin ignores it.
   """
   @spec project(Yex.Doc.t()) :: String.t()
   def project(%Yex.Doc{} = doc) do
-    case legacy_text(doc) do
-      {:opaque, text} -> if empty?(doc), do: text, else: project(doc, @no_text)
-      legacy -> project(doc, legacy)
-    end
-  end
-
-  defp project(doc, legacy) do
+    legacy = legacy_text(doc)
     meta = Map.merge(legacy.meta, doc |> Yex.Doc.get_map(@meta) |> Yex.Map.to_map())
     nodes = ordered_elements(doc, @nodes, @nodes_order, legacy.nodes)
     edges = ordered_elements(doc, @edges, @edges_order, legacy.edges)
@@ -180,17 +173,21 @@ defmodule Engram.Notes.CanvasCodec do
   end
 
   defp legacy_text(doc) do
-    case CrdtBridge.body_of(doc) do
-      "" ->
-        @no_text
-
-      json ->
-        case parse(json) do
-          {:ok, parsed} -> parsed
-          :error -> {:opaque, json}
-        end
+    with json when json != "" <- CrdtBridge.body_of(doc),
+         {:ok, parsed} <- parse(json) do
+      parsed
+    else
+      _ -> @no_text
     end
   end
+
+  @doc """
+  True when the doc holds no board at all: no structure and no canvas JSON in
+  its text (what `project/1` renders as the bare skeleton). A board emptied by
+  its user is blank too; callers tell the two apart by whether state exists.
+  """
+  @spec blank?(Yex.Doc.t()) :: boolean()
+  def blank?(%Yex.Doc{} = doc), do: empty?(doc) and legacy_text(doc) == @no_text
 
   @doc "True when the doc carries no canvas structure (port of `canvasIsEmpty`)."
   @spec empty?(Yex.Doc.t()) :: boolean()

@@ -354,14 +354,12 @@ defmodule Engram.Notes.CrdtCheckpointTest do
     assert doc_id == note.id
   end
 
-  test "checkpoint on a .canvas doc persists Yjs state without clobbering content or churning seq",
+  test "checkpoint on a .canvas doc persists Yjs state and projects the board into content",
        ctx do
     %{user: user, vault: vault} = ctx
     # A canvas doc keeps its data in Y.Maps (nodes/edges), not the markdown content
-    # Y.Text — so text_of projects "". The checkpoint must NOT materialize that ""
-    # over notes.content (a silent wipe of the canvas JSON) nor bump seq. It DOES
-    # persist the structural Yjs snapshot: notes.content is vestigial for canvas,
-    # a new device rebuilds the board from the persisted Yjs deltas.
+    # Y.Text. Since F4 the checkpoint projects the maps through CanvasCodec, so
+    # notes.content (REST, MCP, search) holds the board a device drew.
     canvas_json = ~s({"nodes":[{"id":"n1","type":"text","text":"hi"}],"edges":[]})
 
     {:ok, note} =
@@ -378,26 +376,27 @@ defmodule Engram.Notes.CrdtCheckpointTest do
         )
       end)
 
-    # A canvas-shaped live doc: structural data in a Y.Map, content Y.Text empty.
+    # A canvas-shaped live doc: structural data in the maps, content Y.Text empty.
     doc = CrdtBridge.new_doc()
-    Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "n1", "hi")
+    :ok = Engram.Notes.CanvasCodec.seed_into(doc, ~s({"nodes":[{"id":"n1","text":"drawn"}]}))
 
     seq0 = Vaults.current_seq(user.id, vault.id)
     # `checkpoint_pruning`, not `checkpoint/5`: the latter discards the outcome,
     # so a canvas result the post-commit match can't read would pass unseen.
     assert {:written, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
 
-    # content preserved verbatim — NOT projected to "" from the empty content Y.Text.
+    # content is the board's projection, never "" from the empty content Y.Text.
     {:ok, fresh} = Notes.get_note(user, vault, "board.canvas")
-    assert fresh.content == canvas_json
-    # seq must NOT advance — structural doc, no phantom content edit.
-    assert Vaults.current_seq(user.id, vault.id) == seq0
+    assert fresh.content == Engram.Notes.CanvasCodec.project(doc)
+    assert [%{"id" => "n1", "text" => "drawn"}] = Jason.decode!(fresh.content)["nodes"]
+    # A content change: seq moves, like any edit.
+    assert Vaults.current_seq(user.id, vault.id) > seq0
 
     # The structural Yjs state IS persisted (nodes map survived the checkpoint).
     {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note!(note.id) end)
     {:ok, state} = Crypto.decrypt_crdt_state(raw, user)
     {:ok, rebuilt} = CrdtBridge.doc_from_state(state)
-    assert Yex.Map.to_map(Yex.Doc.get_map(rebuilt, "nodes")) == %{"n1" => "hi"}
+    assert Map.keys(Yex.Map.to_map(Yex.Doc.get_map(rebuilt, "nodes"))) == ["n1"]
   end
 
   test "checkpoint does NOT announce when text is unchanged (compaction — no re-pull spam)",

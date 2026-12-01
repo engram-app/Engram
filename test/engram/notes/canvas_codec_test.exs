@@ -168,8 +168,11 @@ defmodule Engram.Notes.CanvasCodecTest do
     end
 
     test "CRLF whitespace parses like LF; string values keep their CRs" do
-      doc =
-        seeded("{\r\n\"nodes\": [{\"id\": \"c\", \"text\": \"a\\r\\nb\"}],\r\n\"edges\": []\r\n}")
+      json =
+        ~s({"nodes": [{"id": "c", "text": "a\\r\\nb"}],"edges": []})
+        |> String.replace(",", ",\r\n")
+
+      doc = seeded(json)
 
       assert [%{"text" => "a\r\nb"}] = parsed(doc)["nodes"]
     end
