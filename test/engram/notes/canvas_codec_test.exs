@@ -45,13 +45,13 @@ defmodule Engram.Notes.CanvasCodecTest do
   describe "cross-codec (yjs <-> Yex)" do
     test "every TS-seeded update decodes in Yex and projects the same canvas" do
       %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
-      assert length(cases) >= 6
+      assert length(cases) >= 9
 
       for %{"name" => name, "update_b64" => b64, "projected" => ts_projected} <- cases do
         {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
         ours = CanvasCodec.project(doc)
 
-        assert Jason.decode!(ours) == Jason.decode!(ts_projected), "case #{name}"
+        assert js(Jason.decode!(ours)) == js(Jason.decode!(ts_projected)), "case #{name}"
         # Top-level shape: meta keys first, then nodes, then edges (as projectCanvas).
         assert ours |> Jason.decode!(objects: :ordered_objects) |> top_keys() |> Enum.take(-2) ==
                  ["nodes", "edges"]
@@ -61,13 +61,23 @@ defmodule Engram.Notes.CanvasCodecTest do
     test "re-seeding a TS doc with its own projection mints no op" do
       %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
 
-      for %{"update_b64" => b64, "projected" => ts_projected} <- cases do
+      for %{"name" => name, "update_b64" => b64, "projected" => ts_projected} <- cases do
         {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
-        assert updates(doc, fn -> :ok = CanvasCodec.seed_into(doc, ts_projected) end) == 0
+        # Duplicate ids: the order array holds the id twice and the projection
+        # once, so the re-seed rewrites the order once. yjs does the same.
+        expected = if name == "duplicate_ids", do: 1, else: 0
+
+        assert updates(doc, fn -> :ok = CanvasCodec.seed_into(doc, ts_projected) end) == expected,
+               name
       end
     end
 
-    test "Elixir-seeded updates are written for the yjs check script" do
+    # Every case seeds in Yex (a number past i64 used to raise). The fixture
+    # for the plugin's `scripts/canvas-cross-codec.ts check` is rewritten only
+    # with CANVAS_FIXTURE_WRITE=1 (client ids are random, so bytes differ per
+    # run); that Elixir -> yjs direction is checked by the plugin script on
+    # demand.
+    test "Elixir seeds every TS case (fixture for the yjs check script)" do
       %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
 
       out =
@@ -83,12 +93,15 @@ defmodule Engram.Notes.CanvasCodecTest do
           }
         end
 
-      File.write!(
-        @ex_fixture,
-        Jason.encode!(%{generator: "yex", cases: out}, pretty: true) <> "\n"
-      )
+      if System.get_env("CANVAS_FIXTURE_WRITE") == "1" do
+        File.write!(
+          @ex_fixture,
+          Jason.encode!(%{generator: "yex", cases: out}, pretty: true) <> "\n"
+        )
+      end
 
-      assert length(out) == length(cases)
+      for {%{"projected" => ours}, %{"projected" => ts}} <- Enum.zip(out, cases),
+          do: assert(js(Jason.decode!(ours)) == js(Jason.decode!(ts)))
     end
   end
 
@@ -276,6 +289,13 @@ defmodule Engram.Notes.CanvasCodecTest do
       assert CanvasCodec.heal_text_seeded(doc) == :noop
     end
   end
+
+  # Numbers as a JS double holds them, so 2^60 printed by JS (shortest digits)
+  # and by Elixir (exact digits) compare equal.
+  defp js(v) when is_number(v), do: v * 1.0
+  defp js(v) when is_map(v), do: Map.new(v, fn {k, x} -> {k, js(x)} end)
+  defp js(v) when is_list(v), do: Enum.map(v, &js/1)
+  defp js(v), do: v
 
   defp top_keys(%Jason.OrderedObject{values: kv}), do: Enum.map(kv, &elem(&1, 0))
 end

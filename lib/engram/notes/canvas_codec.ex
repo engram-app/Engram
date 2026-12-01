@@ -21,6 +21,18 @@ defmodule Engram.Notes.CanvasCodec do
   object's keys in a hash map, so element and meta keys project SORTED, where
   yjs keeps insertion order. The data is equal; the plugin parses canvas JSON
   structurally, so key order never produces a delta.
+
+  Numbers follow JS: `JSON.parse` yields doubles, so an integer outside the
+  safe range (2^53) is stored as a float, as yjs stores it (Yex would
+  otherwise make it a BigInt, or refuse one past i64).
+
+  Accepted risk (adversarial review of F4): the read-only projection and the
+  heal take the UNION of the maps and any canvas JSON still in the `content`
+  Y.Text, maps winning per id. A node a device deleted from the maps while
+  the old JSON still sits in the text comes back. That is chosen over the
+  alternative: the union is what recovers a board a device edited while it
+  showed empty, and a node coming back is recoverable where a lost one is not.
+  Once a room is healed its text is empty and the union is a no-op.
   """
 
   alias Engram.Notes.CrdtBridge
@@ -31,7 +43,7 @@ defmodule Engram.Notes.CanvasCodec do
   @edges_order "edges_order"
   @meta "canvas_meta"
 
-  # 2^53 - 1: integral floats inside it project as integers (as JS prints them).
+  # 2^53 - 1, the largest integer a JS double holds exactly.
   @max_safe 9_007_199_254_740_991
   @no_text %{nodes: [], edges: [], meta: %{}}
 
@@ -48,7 +60,12 @@ defmodule Engram.Notes.CanvasCodec do
     with {:ok, %{} = obj} <- Jason.decode(json),
          {:ok, nodes} <- elements(Map.get(obj, @nodes)),
          {:ok, edges} <- elements(Map.get(obj, @edges)) do
-      {:ok, %{nodes: nodes, edges: edges, meta: Map.drop(obj, [@nodes, @edges])}}
+      {:ok,
+       %{
+         nodes: Enum.map(nodes, &js_numbers/1),
+         edges: Enum.map(edges, &js_numbers/1),
+         meta: obj |> Map.drop([@nodes, @edges]) |> js_numbers()
+       }}
     else
       _ -> :error
     end
@@ -250,7 +267,14 @@ defmodule Engram.Notes.CanvasCodec do
 
   # yrs hands every number back as a float: integral ones become integers so
   # they project (and compare) as JS prints them.
-  defp normalize(v) when is_float(v) and v == trunc(v) and abs(v) <= @max_safe, do: trunc(v)
+  # An integer JS would hold as a double: outside the safe range.
+  defp js_numbers(v) when is_integer(v) and abs(v) > @max_safe, do: v * 1.0
+  defp js_numbers(v) when is_map(v), do: Map.new(v, fn {k, x} -> {k, js_numbers(x)} end)
+  defp js_numbers(v) when is_list(v), do: Enum.map(v, &js_numbers/1)
+  defp js_numbers(v), do: v
+
+  # JS prints an integral double below 1e21 as an integer.
+  defp normalize(v) when is_float(v) and v == trunc(v) and abs(v) < 1.0e21, do: trunc(v)
   defp normalize(v) when is_map(v), do: Map.new(v, fn {k, x} -> {k, normalize(x)} end)
   defp normalize(v) when is_list(v), do: Enum.map(v, &normalize/1)
   defp normalize(v), do: v
