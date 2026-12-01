@@ -128,6 +128,26 @@ defmodule Engram.Notes.CrdtBridge do
   @spec projectable?(term()) :: boolean()
   def projectable?(path), do: markdown_path?(path) or shape(path) == :canvas
 
+  @doc """
+  The merge options for a note at `path`, the ONE place a write picks its
+  ingest: the doc's shape (a canvas goes into the codec's maps, never the
+  Y.Text; F4, docs/context/rest-canvas-empty-on-device.md) and, for
+  markdown, the LF view.
+  """
+  @spec merge_opts(term()) :: keyword()
+  def merge_opts(path), do: [lf_view: markdown_path?(path), shape: shape(path)]
+
+  @doc """
+  Ingest whole-file `text` into `doc` by `path`'s shape (`merge_opts/1`),
+  the way every merge does. Text that is not a canvas leaves a canvas doc
+  untouched.
+  """
+  @spec ingest_for(Yex.Doc.t(), String.t(), term()) :: :ok
+  def ingest_for(%Yex.Doc{} = doc, text, path) when is_binary(text) do
+    {:ok, _} = ingest(doc, text, merge_opts(path))
+    :ok
+  end
+
   @doc "A doc's content for a note at `path`, by its shape (`shape/1`)."
   @spec project(Yex.Doc.t(), term()) :: String.t()
   def project(%Yex.Doc{} = doc, path), do: project_shape(doc, shape(path))

@@ -18,9 +18,11 @@ defmodule Engram.Notes.CanvasShapeTest do
 
   alias Engram.Notes.{
     CanvasCodec,
+    CanvasHeal,
     CrdtBridge,
     CrdtCheckpoint,
     CrdtPersistence,
+    CrdtRegistry,
     Revision,
     Revisions
   }
@@ -90,6 +92,18 @@ defmodule Engram.Notes.CanvasShapeTest do
     note
   end
 
+  # A bare live room, registered as production rooms are (crdt_deliver_test).
+  defp live_room(note_id) do
+    {:ok, room} =
+      Yex.Sync.SharedDoc.start(
+        [doc_name: note_id, doc_option: %Yex.Doc.Options{offset_kind: :utf16}, auto_exit: false],
+        name: CrdtRegistry.global_name(note_id)
+      )
+
+    on_exit(fn -> if Process.alive?(room), do: Process.exit(room, :kill) end)
+    room
+  end
+
   defp nodes(text), do: text |> Jason.decode!() |> Map.fetch!("nodes") |> Enum.map(& &1["id"])
 
   defp get!(user, vault, path) do
@@ -151,6 +165,27 @@ defmodule Engram.Notes.CanvasShapeTest do
         assert CrdtBridge.body_of(doc) == ""
         assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
       end
+    end
+  end
+
+  describe "blind overwrite (#2480)" do
+    test "an MCP write with no base_hash on an existing canvas is refused; a device node survives",
+         %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", @json)
+
+      # A device added n9 through the room (checkpointed into the state).
+      doc = room_doc(u, note.id)
+      board = doc |> CanvasCodec.project() |> Jason.decode!()
+      board = Map.update!(board, "nodes", &(&1 ++ [%{"id" => "n9"}]))
+      :ok = CanvasCodec.seed_into(doc, Jason.encode!(board))
+      put_state!(u, note.id, doc)
+
+      blind = %{"path" => "board.canvas", "content" => ~s({"nodes":[{"id":"n1"}],"edges":[]})}
+
+      assert {:error, :version_conflict, _} =
+               Notes.upsert_note(u, v, blind, actor: "mcp", require_base: true)
+
+      assert nodes(CanvasCodec.project(room_doc(u, note.id))) == ["n1", "n2", "n9"]
     end
   end
 
@@ -231,6 +266,53 @@ defmodule Engram.Notes.CanvasShapeTest do
       put_state!(u, note.id, doc)
       _ = bind(u, note)
       refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  describe "heal snapshot failure" do
+    setup do
+      Application.put_env(:engram, :canvas_heal_snapshot, fn _note -> :error end)
+      on_exit(fn -> Application.delete_env(:engram, :canvas_heal_snapshot) end)
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      :ok
+    end
+
+    test "bind: no snapshot, no heal", %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      doc = bind(u, note)
+
+      assert CrdtBridge.body_of(doc) == @json
+      assert CanvasCodec.empty?(doc)
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "sweep: no snapshot, the note is left for a later pass", %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+      refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  describe "sweep and live rooms" do
+    test "a note with a live room is left (the room heals it on bind)", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(u, v, "b.canvas")
+      _room = live_room(note.id)
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+    end
+  end
+
+  describe "deliver-out" do
+    test "a REST canvas write reaches a live room", %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"}],"edges":[]}))
+      room = live_room(note.id)
+
+      write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"},{"id":"b"}],"edges":[]}))
+
+      assert nodes(CanvasCodec.project(Yex.Sync.SharedDoc.get_doc(room))) == ["a", "b"]
     end
   end
 

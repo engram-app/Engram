@@ -3461,7 +3461,8 @@ defmodule Engram.Notes do
   end
 
   defp canvas_rendered_hash(user, content, path) do
-    with {:ok, %{text: text}} <- CrdtBridge.merge_plaintext(nil, content, merge_opts(path)),
+    with {:ok, %{text: text}} <-
+           CrdtBridge.merge_plaintext(nil, content, CrdtBridge.merge_opts(path)),
          {:ok, hash} <- content_hash(user, text) do
       hash
     else
@@ -3534,11 +3535,13 @@ defmodule Engram.Notes do
           same_as_stored?(existing, base_attrs, user, sanitized_path, opts) ->
         idempotent_repush(existing, %{base_attrs | content_hash: existing.content_hash})
 
-      # #2480 (markdown notes): a writer that must not blind-overwrite (MCP,
-      # external REST) declared no base. Creating stays open; replacing needs
-      # the hash it read. Other paths keep their pre-#2480 behaviour (#2497).
+      # #2480 (markdown and canvas notes): a writer that must not
+      # blind-overwrite (MCP, external REST) declared no base. Creating stays
+      # open; replacing needs the hash it read. A blind canvas write would
+      # reconcile away every node it lacks. Other paths keep their pre-#2480
+      # behaviour (#2497).
       is_nil(base_hash) and Keyword.get(opts, :require_base, false) and
-          CrdtBridge.markdown_path?(sanitized_path) ->
+          CrdtBridge.projectable?(sanitized_path) ->
         {:base_required, existing}
 
       # Stale base declared: the note moved since this writer read it. Refuse
@@ -4123,10 +4126,6 @@ defmodule Engram.Notes do
 
   # A markdown merge diffs against the doc's LF view, so it never emits an op
   # on a CR already in the doc: only the room heals those (LineEndings).
-  # The doc's shape picks the ingest: a canvas goes into the codec's maps,
-  # never the Y.Text (F4, docs/context/rest-canvas-empty-on-device.md).
-  defp merge_opts(path),
-    do: [lf_view: CrdtBridge.markdown_path?(path), shape: CrdtBridge.shape(path)]
 
   # A locked read-modify-write: `merge_doc` is this row's snapshot with the tail
   # already replayed, and `incoming_content` was derived from its projection.
@@ -4143,7 +4142,7 @@ defmodule Engram.Notes do
          %Yex.Doc{} = doc
        ) do
     with {:ok, merged} <-
-           CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, merge_opts(path)),
+           CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, CrdtBridge.merge_opts(path)),
          do: crdt_merge_result(merged, user, note_id, path)
   end
 
@@ -4171,7 +4170,11 @@ defmodule Engram.Notes do
     case CrdtPersistence.replay_tail(doc, user, note_id, vault_id) do
       [] ->
         with {:ok, merged} <-
-               CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, merge_opts(path)),
+               CrdtBridge.merge_plaintext_into_doc(
+                 doc,
+                 incoming_content,
+                 CrdtBridge.merge_opts(path)
+               ),
              do: crdt_merge_result(merged, user, note_id, path)
 
       [_ | _] ->
@@ -4214,7 +4217,7 @@ defmodule Engram.Notes do
           # Brand-new insert: no note row, no tail rows can exist yet. Skip the
           # replay entirely and call merge_plaintext/2 directly (restores the
           # simple two-way path that predates tail-aware merging).
-          CrdtBridge.merge_plaintext(nil, incoming_content, merge_opts(path))
+          CrdtBridge.merge_plaintext(nil, incoming_content, CrdtBridge.merge_opts(path))
 
         is_nil(prior_state) ->
           # Pre-CRDT note (existing %Note{} with nil crdt_state columns): tail
@@ -4223,7 +4226,12 @@ defmodule Engram.Notes do
           # text against the tail-inclusive doc to avoid full-body duplication.
           with {:ok, doc} <- CrdtBridge.doc_from_state(nil) do
             _count = CrdtPersistence.replay_tail(doc, user, note_id, vault_id)
-            CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, merge_opts(path))
+
+            CrdtBridge.merge_plaintext_into_doc(
+              doc,
+              incoming_content,
+              CrdtBridge.merge_opts(path)
+            )
           end
 
         true ->
@@ -4242,7 +4250,7 @@ defmodule Engram.Notes do
               CrdtBridge.merge_plaintext_into_doc(
                 snapshot_doc,
                 incoming_content,
-                merge_opts(path)
+                CrdtBridge.merge_opts(path)
               )
             else
               # Two independent docs from the same snapshot:
@@ -4261,7 +4269,7 @@ defmodule Engram.Notes do
                   snapshot_doc,
                   tail_doc,
                   incoming_content,
-                  merge_opts(path)
+                  CrdtBridge.merge_opts(path)
                 )
               end
             end

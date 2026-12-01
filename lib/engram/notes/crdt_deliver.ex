@@ -61,15 +61,14 @@ defmodule Engram.Notes.CrdtDeliver do
         ) :: :ok
   def deliver_out(user, vault_id, path, note, content)
       when is_binary(content) do
-    # CRDT manages MARKDOWN content only — the plugin's routeModify enrolls only
-    # `.md` into Yjs (the doc sync type is "markdown"; canvas and other types
-    # are separate, non-markdown-Yjs sync paths). Announcing CRDT for
-    # a non-markdown note (e.g. `.canvas`) makes the client enroll it into a Yjs
-    # doc, flush it to disk (marking the path recently-flushed), and then SUPPRESS
-    # the user's next real edit as an echo — silently dropping the write. Those
-    # files sync via the legacy push path, so only deliver/announce for `.md`.
-    if CrdtBridge.markdown_path?(path) do
-      push_to_live_room(user, note, Engram.Notes.LineEndings.to_lf(content))
+    # CRDT rooms hold markdown and canvas docs (`CrdtBridge.projectable?/1`,
+    # the plugin's `isCrdtEligiblePath`): both sync through the Yjs transport,
+    # a canvas through the structural maps. Since F4 a REST/MCP/web canvas
+    # write lands in those maps, so it is delivered like markdown: an open
+    # board converges live instead of staying stale until it is reopened.
+    # Other types never get a room.
+    if CrdtBridge.projectable?(path) do
+      push_to_live_room(user, note, Engram.Notes.LineEndings.for_path(content, path), path)
       # fanout_idle ALWAYS runs, even when a live room exists. It is NOT redundant
       # with the room's `update_v1`: `update_v1` broadcasts a DELTA (converges a
       # device that already holds the note, via gap-heal), while `fanout_idle`
@@ -181,11 +180,12 @@ defmodule Engram.Notes.CrdtDeliver do
   is redundant AND unsafe from the room's own unbind process (it would
   `GenServer.call` self). The announce is the only missing piece: it lets a
   client NOT enrolled in the room (e.g. Obsidian with the note closed) open one
-  and pull the just-persisted edit. Path-gated to `.md` like `deliver_out/5`.
+  and pull the just-persisted edit. Path-gated like `deliver_out/5`
+  (`CrdtBridge.projectable?/1`).
   """
   @spec announce_ready(String.t(), String.t(), String.t(), String.t()) :: :ok
   def announce_ready(user_id, vault_id, path, note_id) do
-    if CrdtBridge.markdown_path?(path), do: announce(user_id, vault_id, path, note_id)
+    if CrdtBridge.projectable?(path), do: announce(user_id, vault_id, path, note_id)
     :ok
   end
 
@@ -201,7 +201,7 @@ defmodule Engram.Notes.CrdtDeliver do
   # the doubling corruption this module exists to prevent, and the announce
   # (step 2) still fires so enrolled clients re-pull. Every skip is logged at
   # :error (Sentry-visible) — a sustained fallback rate must be loud.
-  defp push_to_live_room(user, note, content) do
+  defp push_to_live_room(user, note, content, path) do
     note_id = id_of(note)
 
     case CrdtRegistry.lookup(note_id) do
@@ -253,9 +253,7 @@ defmodule Engram.Notes.CrdtDeliver do
             :ok
 
           {:ok, nil, _seq} ->
-            room_apply(room, note_id, fn doc ->
-              CrdtBridge.ingest_plaintext(doc, content, lf_view: true)
-            end)
+            room_apply(room, note_id, fn doc -> CrdtBridge.ingest_for(doc, content, path) end)
 
           {:error, reason} ->
             # Already logged in load_merged_state. Deliberately no ingest —

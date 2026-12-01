@@ -92,11 +92,12 @@ defmodule Engram.Notes.CrdtDeliverTest do
       assert text =~ "fanout body"
     end
 
-    test "does NOT fan out for a non-.md note", %{user: user, vault: vault} do
+    # A canvas is delivered since F4 (projectable); other types are not.
+    test "does NOT fan out for a non-projectable note", %{user: user, vault: vault} do
       EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
       note_id = Ecto.UUID.generate()
 
-      assert :ok = CrdtDeliver.deliver_out(user.id, vault.id, "board.canvas", note_id, "x")
+      assert :ok = CrdtDeliver.deliver_out(user.id, vault.id, "data.txt", note_id, "x")
 
       refute_receive %Phoenix.Socket.Broadcast{event: "note_yjs_update"}, 100
     end
@@ -222,11 +223,11 @@ defmodule Engram.Notes.CrdtDeliverTest do
       }
     end
 
-    test "does NOT announce for a non-.md note", %{user: user, vault: vault} do
+    test "does NOT announce for a non-projectable note", %{user: user, vault: vault} do
       EngramWeb.Endpoint.subscribe("crdt:#{user.id}:#{vault.id}")
       note_id = Ecto.UUID.generate()
 
-      assert :ok = CrdtDeliver.announce_ready(user.id, vault.id, "board.canvas", note_id)
+      assert :ok = CrdtDeliver.announce_ready(user.id, vault.id, "data.txt", note_id)
 
       refute_receive %Phoenix.Socket.Broadcast{event: "crdt_doc_ready"}
     end

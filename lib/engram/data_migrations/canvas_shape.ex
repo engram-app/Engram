@@ -10,6 +10,10 @@ defmodule Engram.DataMigrations.CanvasShape do
     * `reprojected`: a plugin canvas whose `notes.content` is "" (the old
       structural checkpoint never projected it). A checkpoint writes it.
 
+  A note with a live room is left for a later pass (its room heals it on
+  bind; a detached checkpoint would race the room). A note counts as fixed
+  only once the checkpoint committed it.
+
   A canvas is only known by its encrypted path, so the walk reads every live
   AAD-bound note with CRDT state and decrypts the path of each (the body only
   for canvases): `IdWindows.heal_pass/4` over `notes` by primary key, on the

@@ -63,6 +63,14 @@ node through the room, and the REST JSON is gone from the user's point of view.
   `canvas_shape_heal` (default OFF), each after a history snapshot.
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.
+- A blind (no `base_hash`) MCP or API-key write to an existing canvas is
+  refused like markdown (#2480): it would reconcile away nodes it lacks.
+- Deliver-out and the room announce cover canvases (`projectable?`), so an
+  open board gets a REST write live.
+- Accepted risk: projection and heal take the UNION of the maps and the JSON
+  left in the Y.Text (maps win per id). A node deleted from the maps while
+  the old JSON still sat in the text comes back. Chosen over losing data: the
+  union is what recovers a board a device edited while it looked empty.
 
 ## Fix direction (as first written)
 Pick ONE door, do not patch per caller:
