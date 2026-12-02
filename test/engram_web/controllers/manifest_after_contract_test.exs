@@ -15,7 +15,7 @@ defmodule EngramWeb.ManifestAfterContractTest do
 
   setup %{conn: conn} do
     :ok = Engram.KeylessNotes.install_shape!()
-    user = insert(:user)
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user, is_default: true)
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
@@ -62,6 +62,8 @@ defmodule EngramWeb.ManifestAfterContractTest do
 
     assert Map.keys(found) |> Enum.sort() == ["A/x.md", "B/y.md"]
     assert {:ok, %{path: "B/y.md"}} = Notes.get_note(u, v, "B/y.md")
-    refute Enum.any?(lookups, &(&1.sql =~ ~r/"path_(id|hmac)" = (ANY\()?\$/)), Enum.map_join(lookups, "\n\n", & &1.sql)
+
+    refute Enum.any?(lookups, &(&1.sql =~ ~r/"path_(id|hmac)" = (ANY\()?\$/)),
+           Enum.map_join(lookups, "\n\n", & &1.sql)
   end
 end
