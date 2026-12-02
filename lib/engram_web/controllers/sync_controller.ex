@@ -13,6 +13,7 @@ defmodule EngramWeb.SyncController do
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Notes.NoteBody
+  alias Engram.Notes.PathWrites
   alias Engram.Repo
   alias EngramWeb.Schemas
 
@@ -218,8 +219,8 @@ defmodule EngramWeb.SyncController do
     # the full read below probes indexes P dropped (`notes_manifest*`).
     named =
       if named_ok? and
-           (Engram.Notes.PathWrites.contracted?() or
-              (Location.on?() and Engram.Notes.PathWrites.stop?())),
+           (PathWrites.contracted?() or
+              (Location.on?() and PathWrites.stop?())),
          do: complete_named(user, vault, moved)
 
     names? = is_list(named)
@@ -290,14 +291,31 @@ defmodule EngramWeb.SyncController do
 
       gap ->
         :telemetry.execute([:engram, :location, :keyless_unanchored], %{count: gap}, %{})
-
-        Logger.error(
-          "sync manifest: live notes without a name stamp, full read",
-          Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
-        )
-
-        nil
+        unstamped(vault, gap, PathWrites.contracted?())
     end
+  end
+
+  # Before release P's drop the full read serves the gap at its stored path.
+  # After it every row is keyless: the gap has no path at all, and the full
+  # read would only read the vault on dropped indexes and crash on it. A
+  # manifest without the note would read to the plugin as a remote delete,
+  # so the request is refused (503, the client retries) rather than served.
+  defp unstamped(vault, gap, false = _contracted) do
+    Logger.error(
+      "sync manifest: live notes without a name stamp, full read",
+      Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+    )
+
+    nil
+  end
+
+  defp unstamped(vault, gap, true) do
+    Logger.error(
+      "sync manifest: live notes without a name stamp, refusing to render",
+      Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+    )
+
+    raise EngramWeb.ManifestIncompleteError
   end
 
   # Every live note with a name stamp (prod: every live note), read
@@ -459,9 +477,27 @@ defmodule EngramWeb.SyncController do
       end)
       |> Enum.sort_by(& &1.path)
 
-    if mode == :named and shared_path?(notes),
-      do: full_manifest(conn, dek),
-      else: render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+    # After release P's drop no row has a stored path, so the full read
+    # would serve the same derived paths (on dropped indexes): served by
+    # name, logged at error.
+    cond do
+      mode != :named or not shared_path?(notes) ->
+        render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+
+      PathWrites.contracted?() ->
+        Logger.error(
+          "sync manifest: two notes at one derived path, no stored path left",
+          Metadata.with_category(:error, :sync,
+            user_id: conn.assigns.current_user.id,
+            vault_id: conn.assigns.current_vault.id
+          )
+        )
+
+        render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+
+      true ->
+        full_manifest(conn, dek)
+    end
   end
 
   # Backstop for the named read: two notes served at one path cannot happen

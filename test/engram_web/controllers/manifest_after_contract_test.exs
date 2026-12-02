@@ -56,4 +56,72 @@ defmodule EngramWeb.ManifestAfterContractTest do
     refute Enum.any?(lookups, &(&1.sql =~ ~r/"path_(id|hmac)" = (ANY\()?\$/)),
            Enum.map_join(lookups, "\n\n", & &1.sql)
   end
+
+  # Release M's full read is the backstop for the two cases below. After the
+  # drop every live row is keyless, so it has no stored path to add: it
+  # would read the vault on dropped indexes and serve what the named read
+  # serves. After the drop both are logged at error and served by name.
+  defp put_all(u, v, paths),
+    do:
+      for(
+        p <- paths,
+        do: {:ok, _} = Notes.upsert_note(u, v, %{"path" => p, "content" => "x"}, actor: "api")
+      )
+
+  defp manifest(conn) do
+    {resp, queries} = QueryRecorder.record(fn -> get(conn, "/api/sync/manifest") end)
+    assert %{"notes" => notes} = json_response(resp, 200)
+    {Enum.sort(Enum.map(notes, & &1["path"])), queries}
+  end
+
+  # No stored path is left to serve the unstamped note at; served without
+  # it, the plugin would trash its file. Refused (503), never a full read.
+  test "after the drop, a live note with no name stamp refuses the manifest",
+       %{conn: conn, user: u, vault: v} do
+    :ok = Engram.Fixtures.path_contract!()
+    put_all(u, v, ["F1/a.md", "F2/b.md", "F3/c.md"])
+
+    Engram.Repo.query!(
+      "UPDATE notes SET name_stamp = NULL WHERE vault_id = $1 AND kind = 'note' " <>
+        "AND id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1)",
+      [Ecto.UUID.dump!(v.id)]
+    )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {_, queries} =
+          QueryRecorder.record(fn ->
+            assert_error_sent 503, fn -> get(conn, "/api/sync/manifest") end
+          end)
+
+        refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
+      end)
+
+    assert log =~ "live notes without a name stamp, refusing to render"
+  end
+
+  test "after the drop, two notes at one derived path are logged, no full read",
+       %{conn: conn, user: u, vault: v} do
+    :ok = Engram.Fixtures.path_contract!()
+    put_all(u, v, ["A/x.md", "Z/y.md", "Z/x.md"])
+
+    # A drift row: A/x.md's folder reference names folder Z.
+    Engram.Repo.query!(
+      "UPDATE notes d SET folder_ref_id = z.folder_ref_id FROM notes z " <>
+        "WHERE d.vault_id = $1 AND z.vault_id = $1 AND d.kind = 'note' AND z.kind = 'note' " <>
+        "AND d.id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1) " <>
+        "AND z.id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id DESC LIMIT 1)",
+      [Ecto.UUID.dump!(v.id)]
+    )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {paths, queries} = manifest(conn)
+        # No stored path is left to tell them apart: both at the derived one.
+        assert paths == ["Z/x.md", "Z/x.md", "Z/y.md"]
+        refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
+      end)
+
+    assert log =~ "two notes at one derived path, no stored path left"
+  end
 end
