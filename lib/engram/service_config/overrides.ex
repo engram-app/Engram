@@ -129,6 +129,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # S6 step 6: the attachment name key fill ledger, kill switch and pace.
     attachment_name_key: :boolean,
     attachment_name_key_max_fixed: {:integer, 1..1_000_000},
+    # The note name key fill ledger (`DataMigrations.NoteNameKey`), kill
+    # switch and pace. Names-only reads wait on it (`Location.names_only?/0`).
+    note_name_key: :boolean,
+    note_name_key_max_fixed: {:integer, 1..1_000_000},
     # S6 step 1b: the root folder reference fill (`DataMigrations.RootRefs`).
     root_refs: :boolean,
     # S6 step 6 phase 2: folder renames leave attachments in place (kill switch).
@@ -183,6 +187,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
+    note_name_key: :db_fallback,
     folder_table_backfill: :db_fallback,
     name_terms_backfill: :db_fallback,
     note_meta_backfill: :db_fallback,

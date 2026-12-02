@@ -46,6 +46,7 @@ defmodule Engram.Workers.DataMigrationsRunner do
     Engram.DataMigrations.NameTerms,
     Engram.DataMigrations.NoteName,
     Engram.DataMigrations.AttachmentNameKey,
+    Engram.DataMigrations.NoteNameKey,
     Engram.DataMigrations.NoteMeta,
     Engram.DataMigrations.CanvasShape
   ]

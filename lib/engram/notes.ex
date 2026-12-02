@@ -9098,12 +9098,10 @@ defmodule Engram.Notes do
 
   defp uncascadable?(note), do: Location.derivable?(note)
 
-  # Fills `name_key` for any of `notes` that has none (rows no writer
-  # touched since 20261113100000): the by-name lookup must find each of them
-  # once its stored path goes stale. Naming `name_stamp` fires the
-  # `notes_set_name_key` trigger, which computes the key in SQL: no crypto,
-  # no seq, nothing a reader shows changes. One read, and one write of only the
-  # unkeyed rows when there are any: a vault pays it once per legacy row.
+  # Fills `name_key` for any of `notes` that has none (`Name.fill_keys/2`):
+  # the by-name lookup must find each of them once its stored path goes
+  # stale. A row it cannot key (no name hash, a stale stamp, a lock a writer
+  # held) is `:unkeyed`, and only the cascade moves it.
   defp key_names(_user, _vault, []), do: :ok
 
   defp key_names(user, vault, notes) do
@@ -9118,18 +9116,12 @@ defmodule Engram.Notes do
           )
         )
 
-      if unkeyed == [] do
-        :ok
-      else
-        Repo.update_all(
-          from(n in Note, where: n.id in ^unkeyed, update: [set: [name_stamp: n.name_stamp]]),
-          []
-        )
-
-        still =
-          Repo.exists?(from(n in Note, where: n.id in ^unkeyed and fragment("name_key IS NULL")))
-
-        if still, do: :unkeyed, else: :ok
+      # One read, and a write only when there are unkeyed rows: a vault pays
+      # it once per legacy row.
+      cond do
+        unkeyed == [] -> :ok
+        Name.fill_keys(Repo, unkeyed) == length(unkeyed) -> :ok
+        true -> :unkeyed
       end
     end)
   end

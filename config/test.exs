@@ -19,6 +19,11 @@ config :engram, :rate_limit_override, 10_000
 # `ServiceConfig.put_override(:name_reads_ledger, :read)`: the ledger row,
 # which the test DB never completes.
 config :engram, :name_reads_ledger, :done
+# Names-only reads (`Engram.Notes.Location.names_only?/0`) also wait on the
+# `note_name_key` ledger, done in prod once it has keyed every legacy note.
+# Every row a test writes is keyed by the trigger, so the suite runs as
+# done; a test of the gate puts `:note_name_key_ledger, :read`.
+config :engram, :note_name_key_ledger, :done
 # Folder listings read `folders.explicit` as in prod, where its ledgers are
 # done (`Engram.Folders.Rows.explicit_reads?/0`). A test of the marker
 # fallback puts a per-process override of `:explicit_folders_ledger`, `:read`.

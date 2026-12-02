@@ -150,8 +150,8 @@ defmodule Engram.Cache.Registry do
     # Whether every notes row carries wave 3's 16-byte ids (Engram.Notes.Keys);
     # the NoteSplit ledger, read at most once a minute per node.
     %{name: :note_split, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
-    # Whether the S2 `note_name` ledger is done (Engram.Notes.Location.on?/0),
-    # read at most once a minute per node.
+    # Whether the S2 `note_name` and `note_name_key` ledgers are done
+    # (Engram.Notes.Location.on?/0, names_only?/0), read at most once a minute per node.
     %{name: :note_name, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether listings read `folders.explicit` (Engram.Folders.Rows.explicit_reads?/0):
     # its ledgers, read at most once a minute per node.
