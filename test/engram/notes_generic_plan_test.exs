@@ -107,11 +107,68 @@ defmodule Engram.NotesGenericPlanTest do
     assert plan =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, plan
   end
 
-  test "wikilink resolution reads notes_basename", %{user: u, vault: v} do
-    plan =
-      plan_of(fn -> Links.resolve_target(u, v, "one", "wikilink") end, ~r/"basename_id" = ANY/)
+  # Release O: link candidates are read by `basename_hmac` on a
+  # `(user_id, vault_id, basename_hmac)` index, never by `basename_id` on
+  # `notes_basename`, which release P drops with
+  # `notes_user_id_vault_id_basename_hmac_path_length_index`. The union runs
+  # unnamed (`Keys.lookup?/1`: `basename_hmac` is a key column), so no named
+  # statement of it ever goes generic (7 runs, `no_generic`): forced generic,
+  # as engram_app, it walks `notes_recent_index` (1,003 buffers here). Its
+  # custom plan as engram_app (RLS), before and after P's drops, reads the
+  # candidates in a few index pages, not the vault's 1,002 rows. After P only
+  # the kept `notes_user_id_vault_id_basename_hmac_index` serves it, and the
+  # whole statement is bounded: `WalkSql.named/0`'s keyless probe is constant
+  # TRUE once `notes_path_live` is gone (before that it is release M's probe,
+  # not pinned here).
+  test "wikilink resolution reads a basename_hmac index unnamed, never notes_basename",
+       %{user: u, vault: v} do
+    for {phase, index, drops} <- [
+          {"O", ~r/notes_user_id_vault_id_basename_hmac(_path_length)?_index/, []},
+          {"after P", ~r/notes_user_id_vault_id_basename_hmac_index/,
+           ~w(notes_basename notes_user_id_vault_id_basename_hmac_path_length_index
+              notes_path_live notes_user_vault_path_v2)}
+        ] do
+      for i <- drops, do: Repo.query!("DROP INDEX IF EXISTS #{i}")
 
-    assert plan =~ "notes_basename", plan
+      resolve = fn -> assert {:note, _} = Links.resolve_target(u, v, "one", "wikilink") end
+      _ = QueryPlan.after_runs(resolve, ~r/"basename_hmac" = ANY/, no_generic: true)
+
+      {_, queries} = Engram.QueryRecorder.record(resolve)
+
+      assert [%{sql: sql, params: params}] =
+               Enum.filter(queries, &(&1.sql =~ ~r/"basename_hmac" = ANY/))
+
+      refute sql =~ "basename_id", sql
+      %{custom: plan} = QueryPlan.rls_plans(u.id, sql, params)
+      diag = "#{phase}\n#{plan}"
+      refute plan =~ "notes_basename", diag
+      assert candidate_buffers(plan, index) <= 4, diag
+
+      if drops != [] do
+        QueryPlan.assert_notes_reads_bound!(plan, diag)
+        assert QueryPlan.buffers(plan) <= 20, diag
+      end
+    end
+  end
+
+  # The buffers of the plan's read of notes on an index matching `index`,
+  # keyed by `basename_hmac` (fails when there is none).
+  defp candidate_buffers(plan, index) do
+    # An index scan of `notes n0`, or the bitmap index scan under its heap scan.
+    nodes =
+      Regex.scan(
+        ~r/(?:Index (?:Only )?Scan using (notes_\w+) on notes n0|Bitmap Index Scan on (notes_\w+))[^\n]*\n((?:\s+(?!->)[^\n]*\n)*)/,
+        plan
+      )
+      |> Enum.map(fn [_, a, b, body] -> {a <> b, body} end)
+      |> Enum.filter(fn {_, body} -> body =~ "basename_hmac" end)
+
+    assert [{name, body}] = nodes
+    assert name =~ index, plan
+    assert body =~ ~r/Index Cond: .*basename_hmac = ANY/, plan
+    assert body =~ "Buffers: shared hit=", plan
+    [_, n] = Regex.run(~r/Buffers: shared hit=(\d+)/, body)
+    String.to_integer(n)
   end
 
   # A vault created after the last ANALYZE (a first sync) has no entry in the

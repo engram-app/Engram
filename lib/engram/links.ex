@@ -1284,7 +1284,7 @@ defmodule Engram.Links do
     # The union stays UNNAMED (a custom plan per call, `Repo.prepare_query/3`)
     # like every keyed `notes` lookup: its generic plan walks the vault
     # (`notes_user_vault_live`, the key only a row filter), as the 11-02 path
-    # lookup did. `TargetCandidatesPlanTest` pins both.
+    # lookup did. `NotesGenericPlanTest` pins both.
     parts = for {part, k} <- @candidate_parts, keys[k] != [], do: part
 
     # One statement: the notes read below and the attachment parts.
@@ -1463,7 +1463,7 @@ defmodule Engram.Links do
   # minimum once per vault row (measured on the hub fixture: HMAC form 7,466
   # re-runs at ~18.7k buffer hits each; ids form a hash join over all 3,734
   # live notes). Only the `:unnamed` union, pinned by
-  # `TargetCandidatesPlanTest`, keeps that out of reach: never drop it.
+  # `NotesGenericPlanTest` (no_generic), keeps that out of reach: never drop it.
   defp per_key_min(keys_from, key, min_len) do
     min_len = where(min_len, [m], field(m, ^key) == field(parent_as(:bare_key), ^key))
 
