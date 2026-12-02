@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.101.1](https://github.com/engram-app/Engram/compare/0.101.0...0.101.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **ci:** rebuild on rerun when the sha image is missing ([#2744](https://github.com/engram-app/Engram/issues/2744)) ([1b4e266](https://github.com/engram-app/Engram/commit/1b4e2662fb1f661deb9d556817f98437ea780bf8))
+* **notes:** find keyless notes in batch reads ([#2745](https://github.com/engram-app/Engram/issues/2745)) ([ab327e9](https://github.com/engram-app/Engram/commit/ab327e9759c2a70816de72e5648e4557a6d8b85a))
+* **notes:** key legacy notes before names-only reads ([#2741](https://github.com/engram-app/Engram/issues/2741)) ([7767b7d](https://github.com/engram-app/Engram/commit/7767b7dfc2a3693b48e683f71c918d3320f97600))
+
 ## [0.101.0](https://github.com/engram-app/Engram/compare/0.100.0...0.101.0) (2026-12-02)
 
 
