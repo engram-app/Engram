@@ -1,0 +1,151 @@
+defmodule Engram.Release.NotesPathContract do
+  @moduledoc """
+  Release P's owner-run boot step, the contract of retiring `notes.path_*`:
+  drops the seven live-path indexes and the four link-key columns, with the
+  statements of migration 20261129100000 (kept there so the migration-gates
+  reference check sees every drop; this module parses the file, it never
+  loads it, `BootStep.migration_statements/1`). The tombstone path columns
+  (`path_ciphertext`, `path_nonce`, `path_hmac`, `path_id`) and their two
+  indexes stay: every delete freezes its shown path into them.
+
+  It is an `Engram.Release.BootStep` (ledger `notes_path_contract` v1, flag
+  `notes_path_contract`, default on, never fails boot), run after release
+  L's steps. Before any DDL it checks, and defers when one fails (the
+  ledger stays open, the next boot retries, boot continues):
+
+    * the rollback floor is at or above `reads_release/0`, release O, the
+      first release that reads none of the four columns (release N,
+      0.100.0, selects them in every `Note` struct read and resolves links
+      on them). Below it a rollback would fail every note read. The tag is
+      provisional until O ships (`floor_test.exs` is red until
+      `priv/release_floor_contains` names O's merge commit);
+    * the `note_name` and `root_refs` ledgers are done: until then O keeps
+      release N's stored-key reads, which need the indexes this drops (a
+      warning each boot, as release L's steps defer);
+    * the name collision guard `notes_name_live` is VALID (L's
+      `notes_name_unique_build`, flag default off on a self-host): O reads
+      by name alone only then (`Engram.Notes.Location.names_only?/0`), and
+      it replaces `notes_path_live` and `notes_user_vault_path_v2`, which
+      this drops (a warning each boot);
+    * no live note lacks a `name_key` (counted through the maintenance
+      credential, `NotesPathExpand.count/2`): every live note must be
+      findable by its folder row and name once its path keys are gone.
+
+  Then, in order, each statement once per boot (`BootStep.exec/3`): the
+  `notes_derive_core_keys` function and trigger without the two link keys
+  (a function lock, then SHARE ROW EXCLUSIVE on `notes` under the 5 s
+  `lock_timeout`), the index drops (CONCURRENTLY: no DML blocked, waits
+  bounded by the boot budget), the column drops (catalog only, ACCESS
+  EXCLUSIVE for milliseconds under the 5 s `lock_timeout`). All are
+  idempotent, so a deferred step resumes from any point.
+  """
+
+  alias Engram.DataMigrations
+  alias Engram.Logger.Metadata
+  alias Engram.Release.{BootStep, Floor, NotesPathExpand}
+
+  require Logger
+
+  @migration_file "priv/repo/migrations/20261129100000_drop_notes_path_keys_drops.exs"
+
+  @unkeyed "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND kind = 'note' " <>
+             "AND name_key IS NULL"
+
+  # The ledgers that make every live note findable by name: the S2 name fill
+  # and the S6 1b root folder references.
+  @prior [{"note_name", 1}, {"root_refs", 1}]
+
+  # Provisional: release O's tag (the release after N that stops reading the
+  # four columns).
+  @reads_release "release-v0.101.0"
+
+  @doc "The first release that reads none of the dropped columns (see the moduledoc)."
+  @spec reads_release() :: String.t()
+  def reads_release, do: @reads_release
+
+  @doc "The ledger name."
+  def name, do: "notes_path_contract"
+
+  @doc "The step, for `Engram.Release.boot_steps/0`."
+  @spec step() :: BootStep.t()
+  def step do
+    %BootStep{name: name(), version: 1, flag: :notes_path_contract, apply: &contract/1}
+  end
+
+  @doc "The DDL, in order (the drops migration's `@statements`)."
+  @spec statements() :: [String.t(), ...]
+  def statements, do: BootStep.migration_statements(@migration_file)
+
+  defp contract(session) do
+    with :ok <- floor(),
+         :ok <- prior_ledgers(session),
+         :ok <- name_guard(session),
+         :ok <- all_keyed(session),
+         do: BootStep.exec(session, statements())
+  end
+
+  # Every install, a fresh one included: the running release's rollback
+  # target may read the columns.
+  # `:contract_floors` `:assume` is for tests that run the drop itself.
+  defp floor do
+    if Application.get_env(:engram, :contract_floors, :enforce) == :assume or
+         Floor.at_least?(@reads_release),
+       do: :ok,
+       else: waiting_floor()
+  end
+
+  defp waiting_floor do
+    Logger.warning(
+      "notes_path_contract floor=#{Floor.tag()} below #{@reads_release}; the drop waits for it",
+      Metadata.with_category(:warning, :boot, migration: name())
+    )
+
+    {:defer, "floor_below=#{@reads_release}"}
+  end
+
+  # SaaS has both done. Any install that has not keeps N's stored-key
+  # reads in release O, a fresh one included until its runner closes them.
+  defp prior_ledgers(_session) do
+    case for {n, v} <- @prior, not DataMigrations.done?(n, v), do: n do
+      [] -> :ok
+      open -> deferred("ledgers_open=#{Enum.join(open, ",")}")
+    end
+  end
+
+  defp name_guard(session) do
+    case BootStep.index_state(session, NotesPathExpand.unique_index()) do
+      :valid -> :ok
+      state -> deferred("name_guard=#{state}")
+    end
+  end
+
+  # A warning: the install is not ready yet (a self-host with the guard's
+  # flag off, a backfill still running), not broken.
+  defp deferred(reason) do
+    Logger.warning(
+      "notes_path_contract #{reason}; the drop waits for it",
+      Metadata.with_category(:warning, :boot, migration: name())
+    )
+
+    {:defer, reason}
+  end
+
+  defp all_keyed(session) do
+    case NotesPathExpand.count(session, @unkeyed) do
+      {:ok, 0} -> :ok
+      {:ok, n} -> waiting("unkeyed=#{n}")
+      {:error, e} -> {:defer, e}
+    end
+  end
+
+  # An error line (alertable): the drop waits until the cause is fixed, and
+  # the ledger stays open.
+  defp waiting(reason) do
+    Logger.error(
+      "notes_path_contract #{reason}; the drop waits for it",
+      Metadata.with_category(:error, :boot, migration: name())
+    )
+
+    {:defer, reason}
+  end
+end

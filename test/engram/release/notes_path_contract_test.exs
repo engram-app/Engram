@@ -1,0 +1,315 @@
+defmodule Engram.Release.NotesPathContractTest do
+  @moduledoc """
+  Release P's owner-run boot step (`Engram.Release.NotesPathContract`):
+  drops the seven live-path indexes, `notes_basename` and the four link-key
+  columns, keeps the tombstone path columns and indexes, and waits (defers,
+  never fails boot) for the name guard and for every live note to carry a
+  `name_key`. Red without the step: every drop assertion below fails on the
+  migrated schema.
+
+  The step runs outside the sandbox (CONCURRENTLY cannot run in a
+  transaction), so each test commits its rows and, on exit, puts the schema
+  back with the drops migration's own `down` statements, so the shared test
+  DB ends as release N leaves it.
+  """
+  use Engram.DataCase, async: false
+
+  import Engram.ServiceFlagsHelpers, only: [use_source: 1]
+  import ExUnit.CaptureLog
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.Release.{BootStep, NotesPathContract, NotesPathExpand}
+  alias Engram.Repo
+
+  @dropped_indexes ~w(notes_path_live notes_user_vault_path_v2 notes_manifest
+                      notes_manifest_long_path notes_path_ci
+                      notes_user_id_vault_id_path_ci_hmac_index
+                      notes_user_id_vault_id_basename_hmac_path_length_index notes_basename)
+  @dropped_columns ~w(path_ci_hmac path_ci_id path_length path_len)
+  @tombstone_indexes ~w(notes_path_tomb notes_vault_path_tombstone_index)
+  @tombstone_columns ~w(path_ciphertext path_nonce path_hmac path_id)
+
+  defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
+
+  # `mix test` migrates in its own VM, so the migration module is not loaded
+  # here (nor known to the compiler): load it for its `restore_statements/0`.
+  # The name is read at runtime, as note_folder_hash_prep_timeout_test does.
+  setup_all do
+    name = "Elixir.Engram.Repo.Migrations.DropNotesPathKeysDrops"
+
+    unless loaded?(name),
+      do: Code.require_file("priv/repo/migrations/20261129100000_drop_notes_path_keys_drops.exs")
+
+    mod = String.to_existing_atom(name)
+    %{restore: mod.restore_statements()}
+  end
+
+  setup %{restore: restore} do
+    guard? = index(NotesPathExpand.unique_index()) == :valid
+
+    unboxed(fn ->
+      Repo.query!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} " <>
+          NotesPathExpand.unique_on()
+      )
+    end)
+
+    # The ledgers as found, put back on exit: `mix test` runs the boot steps
+    # (`engram.migrate`) before the suite, so a ledger this test leaves open
+    # makes the next run's migrate apply the drop to the shared test DB.
+    found = done_ledgers()
+    clear_ledger!()
+    # Prod's state: both name ledgers done. The precondition tests reopen them.
+    names_done!()
+    # The drop itself, here: the real floor is below its reads release.
+    Application.put_env(:engram, :contract_floors, :assume)
+    {:ok, agent} = Agent.start(fn -> [] end)
+    Process.put(:owners_agent, agent)
+
+    on_exit(fn ->
+      Application.delete_env(:engram, :contract_floors)
+      owners = Agent.get(agent, & &1)
+      Agent.stop(agent)
+      delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
+      unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
+
+      unless guard?,
+        do:
+          unboxed(fn -> Repo.query!("DROP INDEX IF EXISTS #{NotesPathExpand.unique_index()}") end)
+
+      clear_ledger!()
+      for n <- found, do: unboxed(fn -> :ok = Engram.DataMigrations.mark_done(n, 1) end)
+    end)
+
+    :ok
+  end
+
+  @ledgers ["notes_path_contract", "note_name", "root_refs"]
+
+  defp done_ledgers do
+    unboxed(fn ->
+      Repo.query!(
+        "SELECT name FROM data_migrations WHERE name = ANY($1) AND completed_at IS NOT NULL",
+        [@ledgers]
+      ).rows
+      |> List.flatten()
+    end)
+  end
+
+  defp loaded?(name) do
+    Code.ensure_loaded?(String.to_existing_atom(name))
+  rescue
+    ArgumentError -> false
+  end
+
+  defp clear_ledger! do
+    unboxed(fn ->
+      Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@ledgers])
+    end)
+
+    Engram.DataMigrations.reset_cache()
+  end
+
+  defp names_done! do
+    for n <- ~w(note_name root_refs),
+        do: unboxed(fn -> :ok = Engram.DataMigrations.mark_done(n, 1) end)
+  end
+
+  defp names_open! do
+    unboxed(fn ->
+      Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [~w(note_name root_refs)])
+    end)
+
+    Engram.DataMigrations.reset_cache()
+  end
+
+  defp run(opts \\ []),
+    do: unboxed(fn -> BootStep.run_all(Repo, [NotesPathContract.step()], opts) end)
+
+  defp index(name), do: unboxed(fn -> BootStep.index_state(%{repo: Repo}, name) end)
+
+  defp columns do
+    unboxed(fn ->
+      Repo.query!(
+        "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'notes'"
+      ).rows
+      |> List.flatten()
+    end)
+  end
+
+  defp ledger_done? do
+    unboxed(fn ->
+      Repo.query!(
+        "SELECT completed_at IS NOT NULL FROM data_migrations WHERE name = 'notes_path_contract'"
+      ).rows == [[true]]
+    end)
+  end
+
+  defp committed_note!(path) do
+    {:ok, user} = unboxed(fn -> Engram.Crypto.ensure_user_dek(insert(:user)) end)
+    vault = unboxed(fn -> insert(:vault, user: user) end)
+    Agent.update(Process.get(:owners_agent), &[user.id | &1])
+
+    {:ok, note} =
+      unboxed(fn ->
+        Engram.Notes.upsert_note(user, vault, %{"path" => path, "content" => "x"}, actor: "api")
+      end)
+
+    note
+  end
+
+  defp delete_owners!(ids) do
+    unboxed(fn ->
+      for t <- ~w(notes folders vaults),
+          do: Repo.query!("DELETE FROM #{t} WHERE user_id = ANY($1)", [ids])
+
+      Repo.query!("DELETE FROM users WHERE id = ANY($1)", [ids])
+
+      Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = ANY($1)", [
+        Enum.map(ids, &Ecto.UUID.load!/1)
+      ])
+    end)
+  end
+
+  test "drops the live-path indexes and link-key columns, keeps the tombstone ones" do
+    for i <- @dropped_indexes ++ @tombstone_indexes, do: assert(index(i) == :valid, i)
+
+    assert [{"notes_path_contract", :done}] = run()
+
+    for i <- @dropped_indexes, do: assert(index(i) == :absent, i)
+    for i <- @tombstone_indexes, do: assert(index(i) == :valid, i)
+    cols = columns()
+    for c <- @dropped_columns, do: refute(c in cols, c)
+    for c <- @tombstone_columns, do: assert(c in cols, c)
+    assert ledger_done?()
+
+    # Done: the next boot reads the ledger and runs nothing.
+    assert [{"notes_path_contract", :skipped}] = run()
+  end
+
+  test "a write after the drop fires the rewritten trigger" do
+    note = committed_note!("A/x.md")
+    assert [{"notes_path_contract", :done}] = run()
+
+    %{rows: [[path_id?, digest?]]} =
+      unboxed(fn ->
+        Repo.query!(
+          "UPDATE notes SET content_hash = 'ab', path_hmac = path_hmac WHERE id = $1 " <>
+            "RETURNING path_id IS NOT NULL, content_digest = '\\xab'::bytea",
+          [Ecto.UUID.dump!(note.id)]
+        )
+      end)
+
+    assert path_id? and digest?
+  end
+
+  test "rerun from a half-applied state finishes (every statement is idempotent)" do
+    unboxed(fn ->
+      Repo.query!("DROP INDEX notes_path_live")
+      Repo.query!("ALTER TABLE notes DROP COLUMN path_len")
+    end)
+
+    assert [{"notes_path_contract", :done}] = run()
+    for i <- @dropped_indexes, do: assert(index(i) == :absent, i)
+  end
+
+  test "defers, dropping nothing, while a live note has no name_key" do
+    note = committed_note!("A/x.md")
+
+    unboxed(fn ->
+      Repo.query!("UPDATE notes SET name_stamp = NULL WHERE id = $1", [Ecto.UUID.dump!(note.id)])
+    end)
+
+    log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+    assert log =~ "notes_path_contract unkeyed=1"
+    assert index("notes_path_live") == :valid
+    assert "path_ci_hmac" in columns()
+    refute ledger_done?()
+  end
+
+  test "defers, dropping nothing, without the name guard" do
+    unboxed(fn -> Repo.query!("DROP INDEX #{NotesPathExpand.unique_index()}") end)
+
+    log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+    assert log =~ "notes_path_contract name_guard=absent"
+    assert index("notes_path_live") == :valid
+  end
+
+  test "the notes_path_contract flag off runs nothing" do
+    path = Path.join(System.tmp_dir!(), "rel_op_flags_#{System.unique_integer([:positive])}.json")
+    File.write!(path, Jason.encode!(%{"notes_path_contract" => false}))
+    on_exit(fn -> File.rm(path) end)
+    use_source({:file, path})
+
+    assert [{"notes_path_contract", :disabled}] = run()
+    assert index("notes_path_live") == :valid
+  end
+
+  test "the statements are the drops migration's, trigger first, columns last" do
+    [function, trigger | rest] = NotesPathContract.statements()
+    assert function =~ "CREATE OR REPLACE FUNCTION notes_derive_core_keys()"
+    refute function =~ "path_ci_hmac"
+    refute function =~ "path_length"
+    assert trigger =~ "CREATE OR REPLACE TRIGGER notes_derive_core_keys"
+    refute trigger =~ "path_ci_hmac"
+
+    {drops, alters} = Enum.split_with(rest, &(&1 =~ "DROP INDEX CONCURRENTLY"))
+    assert drops == Enum.map(@dropped_indexes, &"DROP INDEX CONCURRENTLY IF EXISTS #{&1}")
+    assert alters == Enum.map(@dropped_columns, &"ALTER TABLE notes DROP COLUMN IF EXISTS #{&1}")
+  end
+
+  # No boot refusal (D1): an install whose name backfill or guard is not
+  # done keeps its path keys; the step defers with a warning each boot and
+  # the rest of boot carries on.
+  describe "the name ledgers precondition" do
+    test "open ledgers and a live note: the step defers, drops nothing, boot continues" do
+      _ = committed_note!("A/x.md")
+      names_open!()
+
+      log =
+        capture_log(fn ->
+          assert [{"notes_path_contract", :deferred}] = run()
+          # Boot continues: the full list runs to the end and returns.
+          assert {"notes_path_contract", :deferred} =
+                   List.keyfind(
+                     unboxed(fn -> BootStep.run_all(Repo, Engram.Release.boot_steps()) end),
+                     "notes_path_contract",
+                     0
+                   )
+        end)
+
+      assert log =~ "notes_path_contract ledgers_open=note_name,root_refs"
+      assert index("notes_path_live") == :valid
+      assert "path_ci_hmac" in columns()
+      refute ledger_done?()
+
+      # Once they close, the next boot drops.
+      names_done!()
+      assert [{"notes_path_contract", :done}] = run()
+      assert index("notes_path_live") == :absent
+    end
+
+    # A rollback to N (0.100.0) reads the four columns in every note read:
+    # below the floor the step defers on every install, a fresh one too.
+    test "a floor below the reads release: the step defers and drops nothing" do
+      Application.put_env(:engram, :contract_floors, :enforce)
+      refute Engram.Release.Floor.at_least?(NotesPathContract.reads_release())
+
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+
+      assert log =~ "notes_path_contract floor=release-v"
+      assert index("notes_path_live") == :valid
+      assert "path_ci_hmac" in columns()
+      refute ledger_done?()
+    end
+
+    # Release O keeps N's stored-key reads until the backfill is done, so a
+    # fresh install's step waits for its runner too.
+    test "open ledgers and no live note (a fresh install): the step defers" do
+      names_open!()
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+      assert log =~ "notes_path_contract ledgers_open="
+      assert index("notes_path_live") == :valid
+    end
+  end
+end

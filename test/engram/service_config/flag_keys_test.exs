@@ -14,8 +14,9 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Overrides.flag_keys() -- Overrides.keys() == []
   end
 
-  test "release L's boot-step kill switches are flags-only flag keys" do
-    for key <- ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build)a do
+  test "release L's and P's boot-step kill switches are flags-only flag keys" do
+    for key <-
+          ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build notes_path_contract)a do
       assert key in Overrides.flags_only(), "#{key} not flags-only"
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, false)

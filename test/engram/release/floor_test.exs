@@ -91,4 +91,24 @@ defmodule Engram.Release.FloorTest do
     assert [line] = lines
     assert line =~ ~r/\A[0-9a-f]{40} /
   end
+
+  # Release P (`Engram.Release.NotesPathContract`) drops notes.path_ci_hmac,
+  # path_ci_id, path_length and path_len. Release N (0.100.0) reads all
+  # four in every `Note` struct read and in link resolution, so a rollback
+  # past the drop would fail every note read. Release O stops those reads:
+  # the floor must reach O (`NotesPathContract.reads_release/0`) and its tag
+  # must contain O's merge commit (`priv/release_floor_contains`). Red until
+  # both.
+  test "the floor covers release O, which stops reading the notes path keys" do
+    assert Floor.at_least?(Engram.Release.NotesPathContract.reads_release())
+
+    lines =
+      for line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
+          not String.starts_with?(line, "#"),
+          String.contains?(line, "Engram#2739"),
+          do: line
+
+    assert [line] = lines
+    assert line =~ ~r/\A[0-9a-f]{40} /
+  end
 end

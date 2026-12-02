@@ -3,7 +3,8 @@ defmodule Engram.Release.BootStep do
   The owner-run boot steps `Engram.Release.migrate/0` runs after the
   migrations, on the migrator connection and inside the migration lock
   (release K's `Engram.Release.FolderHashDrop`, release L's
-  `Engram.Release.NotesPathExpand`; the list is `Engram.Release.boot_steps/0`).
+  `Engram.Release.NotesPathExpand`, release P's
+  `Engram.Release.NotesPathContract`; the list is `Engram.Release.boot_steps/0`).
   The shared shape lives here once:
 
     * a completion ledger per step (`Engram.DataMigrations`): a done step
@@ -369,6 +370,40 @@ defmodule Engram.Release.BootStep do
   catch
     _, _ -> :error
   end
+
+  @doc """
+  The `@statements` literals of the migration at `file` (a path under the
+  app's priv, e.g. `"priv/repo/migrations/<v>_<name>_drops.exs"`), read by
+  parsing the file, never by evaluating it: loading a migration runs code
+  (sobelow RCE.Compile) and re-requires its helper `lock_timeout_retry.exs`,
+  which the migrator has already compiled ("redefining module"). The
+  migration stays the one source of a drop's DDL, where the migration-gates
+  contract-references check reads it. The caller passes a literal suffix, so
+  nothing outside the release picks the file. Pinned in .sobelow-skips
+  (Traversal.FileModule). Raises unless the file holds exactly one
+  `@statements` list of string literals.
+  """
+  @spec migration_statements(String.t()) :: [String.t(), ...]
+  def migration_statements(file) do
+    path = Application.app_dir(:engram, file)
+
+    {_, found} =
+      path
+      |> File.read!()
+      |> Code.string_to_quoted!(file: path)
+      |> Macro.prewalk([], fn
+        {:@, _, [{:statements, _, [list]}]} = node, acc when is_list(list) -> {node, [list | acc]}
+        node, acc -> {node, acc}
+      end)
+
+    case found do
+      [[_ | _] = sqls] -> if Enum.all?(sqls, &is_binary/1), do: sqls, else: bad(path)
+      _ -> bad(path)
+    end
+  end
+
+  @spec bad(Path.t()) :: no_return()
+  defp bad(path), do: raise("#{path}: expected one @statements list of string literals")
 
   defp now, do: System.monotonic_time(:millisecond)
 
