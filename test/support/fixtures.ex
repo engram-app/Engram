@@ -656,6 +656,21 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Runs release P's drop (`Engram.Release.NotesPathContract.statements/0`)
+  inside the test's sandbox transaction, rolled back with it (without
+  CONCURRENTLY, which a transaction refuses), and points
+  `Engram.Notes.PathWrites.contracted?/0` at the catalog.
+  """
+  def path_contract! do
+    for sql <- Engram.Release.NotesPathContract.statements(),
+        do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
+
+    :ok = Engram.ServiceConfig.put_override(:path_contracted, :db)
+    true = Engram.Notes.PathWrites.contracted?()
+    :ok
+  end
+
+  @doc """
   Builds release L's `notes_name_live` (it ships dark) inside the test's
   sandbox transaction, so the rollback drops it with the test.
   """

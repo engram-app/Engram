@@ -9,9 +9,8 @@ defmodule EngramWeb.ManifestAfterContractTest do
   # lookup.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.{Notes, QueryRecorder, Repo, ServiceConfig}
+  alias Engram.{Notes, QueryRecorder, ServiceConfig}
   alias Engram.Notes.{Location, PathWrites}
-  alias Engram.Release.NotesPathContract
 
   setup %{conn: conn} do
     :ok = Engram.KeylessNotes.install_shape!()
@@ -20,15 +19,6 @@ defmodule EngramWeb.ManifestAfterContractTest do
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user, vault: vault}
-  end
-
-  # P's statements, inside the test's transaction (rolled back with it): no
-  # CONCURRENTLY there, which a transaction refuses.
-  defp contract! do
-    for sql <- NotesPathContract.statements(),
-        do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
-
-    assert PathWrites.contracted?()
   end
 
   # The full read's halves select the stored path ciphertext by its length.
@@ -40,7 +30,7 @@ defmodule EngramWeb.ManifestAfterContractTest do
 
     :ok = ServiceConfig.put_override(:path_contracted, :db)
     refute PathWrites.contracted?()
-    contract!()
+    :ok = Engram.Fixtures.path_contract!()
 
     # Everything that used to send the full read and the keyed lookup, off:
     # the `name_reads` flag (a flags file may still carry it), the ledger,
