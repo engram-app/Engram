@@ -19,9 +19,12 @@ defmodule Engram.Release.NotesPathContract do
       on them). Below it a rollback would fail every note read. The tag is
       provisional until O ships (`floor_test.exs` is red until
       `priv/release_floor_contains` names O's merge commit);
-    * the `note_name` and `root_refs` ledgers are done: until then O keeps
-      release N's stored-key reads, which need the indexes this drops (a
-      warning each boot, as release L's steps defer);
+    * the `note_name`, `root_refs` and `note_name_key` ledgers are done:
+      until then O keeps release N's stored-key reads, which need the
+      indexes this drops (a warning each boot, as release L's steps defer).
+      Once the drop has run, `Engram.Notes.PathWrites.contracted?/0` latches
+      names-only reads: a later reopen of `note_name_key` by its daily
+      re-verify never sends reads back to the dropped keys;
     * the name collision guard `notes_name_live` is VALID (L's
       `notes_name_unique_build`, flag default off on a self-host): O reads
       by name alone only then (`Engram.Notes.Location.names_only?/0`), and
@@ -41,6 +44,7 @@ defmodule Engram.Release.NotesPathContract do
   """
 
   alias Engram.DataMigrations
+  alias Engram.DataMigrations.NoteNameKey
   alias Engram.Logger.Metadata
   alias Engram.Release.{BootStep, Floor, NotesPathExpand}
 
@@ -51,9 +55,9 @@ defmodule Engram.Release.NotesPathContract do
   @unkeyed "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND kind = 'note' " <>
              "AND name_key IS NULL"
 
-  # The ledgers that make every live note findable by name: the S2 name fill
-  # and the S6 1b root folder references.
-  @prior [{"note_name", 1}, {"root_refs", 1}]
+  # The ledgers that make every live note findable by name: the S2 name fill,
+  # the S6 1b root folder references and the legacy notes' `name_key` fill.
+  @prior [{"note_name", 1}, {"root_refs", 1}, {NoteNameKey.name(), NoteNameKey.version()}]
 
   # Provisional: release O's tag (the release after N that stops reading the
   # four columns).

@@ -18,8 +18,10 @@ defmodule Engram.Release.NotesPathContractTest do
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.DataMigrations
+  alias Engram.Notes.Location
   alias Engram.Release.{BootStep, NotesPathContract, NotesPathExpand}
-  alias Engram.Repo
+  alias Engram.{Repo, ServiceConfig}
 
   @dropped_indexes ~w(notes_path_live notes_user_vault_path_v2 notes_manifest
                       notes_manifest_long_path notes_path_ci
@@ -59,7 +61,7 @@ defmodule Engram.Release.NotesPathContractTest do
     # makes the next run's migrate apply the drop to the shared test DB.
     found = done_ledgers()
     clear_ledger!()
-    # Prod's state: both name ledgers done. The precondition tests reopen them.
+    # Prod's state: the name ledgers done. The precondition tests reopen them.
     names_done!()
     # The drop itself, here: the real floor is below its reads release.
     Application.put_env(:engram, :contract_floors, :assume)
@@ -84,7 +86,7 @@ defmodule Engram.Release.NotesPathContractTest do
     :ok
   end
 
-  @ledgers ["notes_path_contract", "note_name", "root_refs"]
+  @ledgers ["notes_path_contract", "note_name", "root_refs", "note_name_key"]
 
   defp done_ledgers do
     unboxed(fn ->
@@ -110,14 +112,16 @@ defmodule Engram.Release.NotesPathContractTest do
     Engram.DataMigrations.reset_cache()
   end
 
+  @names ~w(note_name root_refs note_name_key)
+
   defp names_done! do
-    for n <- ~w(note_name root_refs),
+    for n <- @names,
         do: unboxed(fn -> :ok = Engram.DataMigrations.mark_done(n, 1) end)
   end
 
   defp names_open! do
     unboxed(fn ->
-      Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [~w(note_name root_refs)])
+      Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@names])
     end)
 
     Engram.DataMigrations.reset_cache()
@@ -278,7 +282,7 @@ defmodule Engram.Release.NotesPathContractTest do
                    )
         end)
 
-      assert log =~ "notes_path_contract ledgers_open=note_name,root_refs"
+      assert log =~ "notes_path_contract ledgers_open=note_name,root_refs,note_name_key"
       assert index("notes_path_live") == :valid
       assert "path_ci_hmac" in columns()
       refute ledger_done?()
@@ -301,6 +305,34 @@ defmodule Engram.Release.NotesPathContractTest do
       assert index("notes_path_live") == :valid
       assert "path_ci_hmac" in columns()
       refute ledger_done?()
+    end
+
+    test "the note_name_key ledger open: the step defers and drops nothing" do
+      unboxed(fn -> :ok = Engram.DataMigrations.reopen("note_name_key", 1) end)
+
+      log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
+      assert log =~ "notes_path_contract ledgers_open=note_name_key;"
+      assert "path_ci_hmac" in columns()
+      refute ledger_done?()
+    end
+
+    # The daily re-verify may reopen `note_name_key`. Before the drop that
+    # turns names-only reads off (stored keys still answer); after it the
+    # stored keys are gone, so the reopen must not send reads back to them.
+    test "after the drop, a note_name_key reopen keeps names-only reads" do
+      :ok = ServiceConfig.put_override(:path_contracted, :db)
+      :ok = ServiceConfig.put_override(:path_write_gate, true)
+      :ok = ServiceConfig.put_override(:note_name_key_ledger, :read)
+      Location.forget_done("note_name_key")
+      assert Location.names_only?()
+
+      unboxed(fn -> :ok = DataMigrations.reopen("note_name_key", 1) end)
+      refute Location.names_only?()
+
+      names_done!()
+      assert [{"notes_path_contract", :done}] = run()
+      unboxed(fn -> :ok = DataMigrations.reopen("note_name_key", 1) end)
+      assert Location.on?() and Location.names_only?()
     end
 
     # Release O keeps N's stored-key reads until the backfill is done, so a
