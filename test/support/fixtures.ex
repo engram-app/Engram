@@ -659,11 +659,13 @@ defmodule Engram.Fixtures do
   Runs release P's drop (`Engram.Release.NotesPathContract.statements/0`)
   inside the test's sandbox transaction, rolled back with it (without
   CONCURRENTLY, which a transaction refuses), and points
-  `Engram.Notes.PathWrites.contracted?/0` at the catalog.
+  `Engram.Notes.PathWrites.contracted?/0` at the catalog. `:indexes`
+  stops before the column ALTER (a drop whose ALTER deferred).
   """
-  def path_contract! do
-    for sql <- Engram.Release.NotesPathContract.statements(),
-        do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
+  def path_contract!(upto \\ :all) do
+    sqls = Engram.Release.NotesPathContract.statements()
+    sqls = if upto == :indexes, do: Enum.drop(sqls, -1), else: sqls
+    for sql <- sqls, do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
 
     :ok = Engram.ServiceConfig.put_override(:path_contracted, :db)
     true = Engram.Notes.PathWrites.contracted?()

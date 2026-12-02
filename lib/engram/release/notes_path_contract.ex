@@ -39,9 +39,11 @@ defmodule Engram.Release.NotesPathContract do
   `notes_derive_core_keys` function and trigger without the two link keys
   (a function lock, then SHARE ROW EXCLUSIVE on `notes` under the 5 s
   `lock_timeout`), the index drops (CONCURRENTLY: no DML blocked, waits
-  bounded by the boot budget), the column drops (catalog only, ACCESS
-  EXCLUSIVE for milliseconds under the 5 s `lock_timeout`). All are
-  idempotent, so a deferred step resumes from any point.
+  bounded by the boot budget), then the four column drops in one ALTER
+  (catalog only, ACCESS EXCLUSIVE for milliseconds under the 5 s
+  `lock_timeout`, a lock timeout retried, `drop_columns/3`). All are
+  idempotent, so a deferred step resumes from any point; once the index
+  drops have begun, `Engram.Notes.PathWrites.contracted?/0` is true.
   """
 
   alias Engram.DataMigrations
@@ -90,8 +92,40 @@ defmodule Engram.Release.NotesPathContract do
     with :ok <- floor(),
          :ok <- prior_ledgers(session),
          :ok <- name_guard(session),
-         :ok <- all_keyed(session),
-         do: BootStep.exec(session, statements())
+         :ok <- all_keyed(session) do
+      {ddl, [columns]} = Enum.split(statements(), -1)
+      with :ok <- BootStep.exec(session, ddl), do: drop_columns(session, columns)
+    end
+  end
+
+  @alter_attempts 3
+  @alter_backoff_ms 250
+
+  @doc false
+  # The column ALTER, last: it needs ACCESS EXCLUSIVE on a hot table, so a
+  # `lock_timeout` (5 s) is retried, up to 3 attempts with
+  # a growing pause, inside the boot budget (`BootStep.query/4` refuses a
+  # statement once it is spent). Left deferred, the index drops have run
+  # and `Engram.Notes.PathWrites.contracted?/0` already answers true.
+  @spec drop_columns(BootStep.session(), String.t(), pos_integer()) :: :ok | {:defer, term()}
+  def drop_columns(session, sql, attempt \\ 1) do
+    case BootStep.query(session, sql) do
+      {:ok, _} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}}
+      when attempt < @alter_attempts ->
+        Logger.warning(
+          "notes_path_contract column drop lock timeout attempt=#{attempt}; retrying",
+          Metadata.with_category(:warning, :boot, migration: name())
+        )
+
+        Process.sleep(@alter_backoff_ms * attempt)
+        drop_columns(session, sql, attempt + 1)
+
+      {:error, e} ->
+        {:defer, e}
+    end
   end
 
   # Every install, a fresh one included: the running release's rollback

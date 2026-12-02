@@ -210,6 +210,48 @@ defmodule Engram.Release.NotesPathContractTest do
     assert path_id? and digest?
   end
 
+  # The column ALTER needs ACCESS EXCLUSIVE on a hot table: a lock timeout
+  # is retried inside the boot budget, not left for the next deploy.
+  test "a lock timeout on the column drop is retried" do
+    {ddl, [alter]} = Enum.split(NotesPathContract.statements(), -1)
+    unboxed(fn -> Enum.each(ddl, &Repo.query!/1) end)
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        unboxed(fn ->
+          Repo.transaction(fn ->
+            Repo.query!("LOCK TABLE notes IN ACCESS SHARE MODE")
+            send(parent, :locked)
+            Process.sleep(1_500)
+          end)
+        end)
+      end)
+
+    assert_receive :locked, 5_000
+
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 unboxed(fn ->
+                   Repo.query!("SET lock_timeout = '1s'")
+
+                   try do
+                     NotesPathContract.drop_columns(
+                       %{repo: Repo, deadline: System.monotonic_time(:millisecond) + 15_000},
+                       alter
+                     )
+                   after
+                     Repo.query!("RESET lock_timeout")
+                   end
+                 end)
+      end)
+
+    Task.await(holder)
+    assert log =~ "notes_path_contract column drop lock timeout attempt=1; retrying"
+    for c <- @dropped_columns, do: refute(c in columns(), c)
+  end
+
   test "rerun from a half-applied state finishes (every statement is idempotent)" do
     unboxed(fn ->
       Repo.query!("DROP INDEX notes_path_live")

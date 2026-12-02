@@ -60,15 +60,21 @@ defmodule Engram.Notes.PathWrites do
       contracted?() or
         (ServiceConfig.get(:path_write_stop, true) != false and floors?() and gate?())
 
+  # The columns gone, or the first index the drop removes (`notes_path_live`,
+  # its first `DROP INDEX`) or the manifest's covering one: a drop whose
+  # column ALTER deferred has already taken the indexes the keyed writes
+  # and M's full read lean on, so names are the only address from there.
   @contracted_sql "SELECT NOT EXISTS (SELECT 1 FROM pg_attribute " <>
                     "WHERE attrelid = 'notes'::regclass AND attname = 'path_ci_hmac' " <>
-                    "AND NOT attisdropped)"
+                    "AND NOT attisdropped) " <>
+                    "OR to_regclass('public.notes_path_live') IS NULL " <>
+                    "OR to_regclass('public.notes_manifest') IS NULL"
 
   @doc """
   Whether release P's drop has run (`Engram.Release.NotesPathContract`: the
-  link-key columns are gone). From then on names are a note's only address
-  whatever any flag says: path writes stay stopped (`stop?/0`) and the
-  manifest never takes its full-read fallback. Cached a minute per node in
+  link-key columns are gone, or its index drops have begun). From then on
+  names are a note's only address whatever any flag says: path writes stay
+  stopped (`stop?/0`) and the manifest never takes its full-read fallback. Cached a minute per node in
   prod (`:path_contracted` unset). Test builds set it false
   (config/test.exs: no statement per call, no cached answer leaking between
   sandboxes); a test that runs the drop sets it `:db` (the catalog,
