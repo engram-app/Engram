@@ -23,7 +23,9 @@ defmodule Engram.Links.ReadTimeLinksPlanTest do
   alias Engram.Notes
   alias Engram.QueryPlan
 
-  @union ~r/FROM "notes".*UNION ALL/s
+  # Release O: a note's candidates are one read of the target basenames'
+  # live notes (`notes_user_id_vault_id_basename_hmac_index`).
+  @union ~r/FROM "notes".*"basename_hmac" = ANY/s
 
   setup do
     {:ok, user} = Fixtures.user_with_dek_fixture()

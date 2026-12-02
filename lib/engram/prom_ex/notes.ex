@@ -37,6 +37,12 @@ defmodule Engram.PromEx.Notes do
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
       canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.
 
+    * `[:engram, :links, :resolve]`: `%{decrypts: n}`, metadata `%{hub: bool}`.
+      One link-candidate batch (`Engram.Links`): release O fetches and
+      decrypts every live note of a target's basename, so a hub basename
+      (733 `index.md`) costs one decrypt per same-named note. `hub` is true
+      past 50.
+
   Metrics:
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
@@ -44,6 +50,8 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_body_sync_wrote_rows_total`: no tags.
     * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
     * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
+    * `engram_prom_ex_notes_link_resolve_decrypts` (histogram) and
+      `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -61,6 +69,7 @@ defmodule Engram.PromEx.Notes do
   @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
   @canvas_healed_event [:engram, :notes, :canvas_healed]
   @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
+  @link_resolve_event [:engram, :links, :resolve]
 
   @impl true
   def event_metrics(opts) do
@@ -106,8 +115,26 @@ defmodule Engram.PromEx.Notes do
           measurement: :count,
           description:
             "Live notes with no stored path whose name stamp is not current (no path at all)."
+        ),
+        distribution(
+          metric_prefix ++ [:link_resolve, :decrypts],
+          event_name: @link_resolve_event,
+          measurement: :decrypts,
+          description: "Rows one link-candidate batch decrypted.",
+          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Notes.LinkDecryptBuckets)
+        ),
+        counter(
+          metric_prefix ++ [:link_resolve, :hub, :total],
+          event_name: @link_resolve_event,
+          keep: &(&1.hub == true),
+          description: "Link-candidate batches that decrypted more than 50 rows."
         )
       ]
     )
   end
+end
+
+defmodule Engram.PromEx.Notes.LinkDecryptBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [1, 2, 5, 10, 25, 50, 100, 250, 500, 1_000]
 end

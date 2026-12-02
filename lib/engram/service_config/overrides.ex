@@ -174,6 +174,20 @@ defmodule Engram.ServiceConfig.Overrides do
     # keyless notes' derived paths and their name lookups stay on
     # (docs/context/service-flags.md).
     name_reads: :db_fallback,
+    # The canvas heal's kill switch (`Engram.DataMigrations.CanvasShape.enabled?/0`,
+    # also gating the bind-time heal in `Engram.Notes.CanvasHeal`), default
+    # off: a reviewed flags PR turns it on for prod and staging, a DB row on
+    # self-host.
+    canvas_shape_heal: :db_fallback,
+    # Every other DataMigration kill switch (each `enabled?/0` reading a
+    # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
+    # flags PR, never an rpc. FlagKeysTest fails on any one left out.
+    attachment_name_key: :db_fallback,
+    folder_table_backfill: :db_fallback,
+    name_terms_backfill: :db_fallback,
+    note_meta_backfill: :db_fallback,
+    note_name_backfill: :db_fallback,
+    root_refs: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

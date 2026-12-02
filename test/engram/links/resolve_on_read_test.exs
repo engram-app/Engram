@@ -92,11 +92,11 @@ defmodule Engram.Links.ResolveOnReadTest do
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
         Repo.update_all(Engram.Notes.Note,
-          set: [path_ci_hmac: nil, path_length: nil, link_keys_stamp: nil]
+          set: [link_keys_stamp: nil]
         )
 
         Repo.update_all(Engram.Attachments.Attachment,
-          set: [path_ci_hmac: nil, path_length: nil, link_keys_stamp: nil]
+          set: [link_keys_stamp: nil]
         )
 
         Repo.update_all(Engram.Links.NoteLink, set: [target_key_hmac: nil, link_keys_stamp: nil])
@@ -158,7 +158,7 @@ defmodule Engram.Links.ResolveOnReadTest do
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
         Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^stale.id),
-          set: [path_length: 1, link_keys_stamp: "junk"]
+          set: [link_keys_stamp: "junk"]
         )
       end)
 

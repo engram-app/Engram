@@ -1312,22 +1312,32 @@ defmodule Engram.Notes do
       times = Map.new(entries, &{PathSanitizer.sanitize(&1.path), &1.ctime * 1.0})
 
       Repo.with_tenant!(user.id, fn ->
+        # Release O: by name alone once names are the only address
+        # (`Location.names_only?/0`; release P drops the path index the
+        # keyed join probes). Otherwise release N's keyed join, then names.
+        names_only? = Location.names_only?()
         by_key = Map.new(times, fn {path, c} -> {Crypto.hmac_field(filter_key, path), c} end)
-        {keyed, _} = Repo.update_all(ctimes_query(user, vault, by_key, :path_hmac), [])
+
+        {keyed, _} =
+          if names_only?,
+            do: {0, nil},
+            else: Repo.update_all(ctimes_query(user, vault, by_key, :path_hmac), [])
 
         # Release M: a note with no stored path key (release N's shape) is
         # found by name (`keyless_ids_at/3`, one probe while none exists).
-        by_id =
-          for {path, id} <- keyless_ids_at(user, vault, Map.keys(times)),
-              into: %{},
-              do: {id, times[path]}
+        named =
+          if names_only?,
+            do: Location.named_ids_at(user, vault_id(vault), Map.keys(times)),
+            else: keyless_ids_at(user, vault, Map.keys(times))
 
-        {named, _} =
+        by_id = for {path, id} <- named, into: %{}, do: {id, times[path]}
+
+        {by_name, _} =
           if by_id == %{},
             do: {0, nil},
             else: Repo.update_all(ctimes_query(user, vault, by_id, :id), [])
 
-        {:ok, keyed + named}
+        {:ok, keyed + by_name}
       end)
     end
   end
@@ -1870,6 +1880,10 @@ defmodule Engram.Notes do
           # Only in a vault holding a folder moved without a cascade: one
           # statement, no row read anywhere else.
           where: fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)),
+          # Only while the slot exists: once release P drops `notes_path_live`
+          # no stale key holds anything, and this path-key read would read
+          # the vault (a one-time filter, so it never runs without its index).
+          where: fragment("to_regclass('notes_path_live') IS NOT NULL"),
           # The note being written may hold its own old key: never a holder.
           where: is_nil(type(^except, Ecto.UUID)) or n.id != type(^except, Ecto.UUID),
           select: struct(n, ^@located_fields)
@@ -2374,7 +2388,7 @@ defmodule Engram.Notes do
     Note
     |> where([n], n.id == ^uuid)
     |> NoteBody.select_map(NoteBody.note_fields(), %{
-      moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
+      moved__: dynamic([n], WalkSql.named_probe(n.vault_id))
     })
     |> Repo.one()
   end
@@ -2685,6 +2699,29 @@ defmodule Engram.Notes do
   # same holder). The probe runs whatever the row's bit said (a named bit no
   # longer tells a moved folder from a keyless note).
   defp shown_check(user, vault, path, id) do
+    if Location.names_only?(),
+      do: shown_check_by_name(user, vault, path, id),
+      else: shown_check_keyed(user, vault, path, id)
+  end
+
+  # Release O, names the only address (`Location.names_only?/0`): the holder
+  # is found by folder row and name alone (`shown_by_other?/4`), never by a
+  # stored path key, whose live index release P drops (a whole-vault read
+  # on every move and rename without it). The moved bit is the folders
+  # probe alone.
+  defp shown_check_by_name(user, vault, path, id) do
+    fn ->
+      moved? = Location.folders_moved?(user.id, vault.id)
+
+      cond do
+        not shown_by_other?(user, vault, path, id) -> {:ok, moved?}
+        moved? -> :conflict
+        true -> :taken
+      end
+    end
+  end
+
+  defp shown_check_keyed(user, vault, path, id) do
     fn ->
       {moved?, keyless?, keyed?} = moved_or_keyed(user, vault, path, id)
 
@@ -3302,6 +3339,10 @@ defmodule Engram.Notes do
         # `prev_hash != content_hash` broadcast guard would skip it — leaving
         # peers with the old-path delete but no new-path upsert (the note
         # vanishes on them until their next pull).
+        # A keyless row (no stored path) keeps the struct's OLD path through
+        # a later field decrypt, so every caller would answer the old one:
+        # the row now lives at `sanitized_path`, say so here once.
+        updated = Location.found_at(updated, sanitized_path)
         {:ok, {:moved, prev_hash, updated, crdt.merged_text, crdt.content_hash}}
 
       {:error, changeset} ->
@@ -5000,8 +5041,7 @@ defmodule Engram.Notes do
             from(n in scoped_live(user, vault),
               where: n.kind == "note",
               select:
-                {struct(n, @note_meta_fields),
-                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+                {struct(n, @note_meta_fields), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
             )
             |> IdWindows.by_id(Map.keys(by_uuid))
 
@@ -5176,8 +5216,7 @@ defmodule Engram.Notes do
       from(n in scoped_live(user, vault),
         where: n.id == ^note_id,
         select:
-          {struct(n, ^Location.select_fields()),
-           fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+          {struct(n, ^Location.select_fields()), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
       )
 
     # Where the note is: its folder row's path plus its name (release M,
@@ -5317,7 +5356,7 @@ defmodule Engram.Notes do
 
       query =
         from(n in live_notes(user, vault, ids?),
-          where: ^Location.at(filter_key, vault_id(vault), path, ids?, named?)
+          where: ^Location.at(user, filter_key, vault_id(vault), path, ids?, named?)
         )
 
       {:ok,
@@ -5385,6 +5424,23 @@ defmodule Engram.Notes do
   # (`Location.named_ids_at/3`, two statements per batch).
   defp ids_at(user, vault, paths) do
     case Crypto.dek_filter_key(user) do
+      # Release O, names the only address: by folder row and name alone,
+      # never the stored-key read below, whose live indexes release P drops.
+      {:ok, _} ->
+        if Location.names_only?() do
+          vid = vault_id(vault)
+          {Location.named_ids_at(user, vid, paths), Location.folders_moved?(user.id, vid)}
+        else
+          keyed_ids_at(user, vault, paths)
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp keyed_ids_at(user, vault, paths) do
+    case Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
         by_hmac = Map.new(paths, fn path -> {Crypto.hmac_field(filter_key, path), path} end)
         hmacs = Map.keys(by_hmac)
@@ -5396,7 +5452,7 @@ defmodule Engram.Notes do
             select: {
               type(^nil, :binary),
               type(^nil, Ecto.UUID),
-              fragment(WalkSql.named(), type(^vid, Ecto.UUID), type(^vid, Ecto.UUID))
+              WalkSql.named_probe(type(^vid, Ecto.UUID))
             }
           )
 
@@ -5454,7 +5510,7 @@ defmodule Engram.Notes do
             {named?,
              Repo.all(
                from(n in live_notes(user, vault, ids?),
-                 where: ^Location.at_any(filter_key, vault_id(vault), paths, ids?, named?),
+                 where: ^Location.at_any(user, filter_key, vault_id(vault), paths, ids?, named?),
                  select: map(n, ^@located_fields)
                )
              )}
@@ -5520,8 +5576,13 @@ defmodule Engram.Notes do
 
   def note_ids_for_paths(user, vault, paths) when is_list(paths) do
     case Crypto.dek_filter_key(user) do
+      # Release O: by folder row and name alone once names are the only
+      # address (`Location.names_only?/0`); release P drops the live path
+      # indexes the stored-key read below probes.
       {:ok, filter_key} ->
-        do_note_ids_for_paths(user, vault, paths, filter_key)
+        if match?(%{id: _}, vault) and Location.names_only?(),
+          do: Location.named_ids_at(user, vault.id, Enum.uniq(paths)),
+          else: do_note_ids_for_paths(user, vault, paths, filter_key)
 
       _ ->
         %{}
@@ -6261,8 +6322,7 @@ defmodule Engram.Notes do
             from(n in scoped(user, vault),
               where: n.id in ^ids and n.kind == "note",
               select:
-                {struct(n, @note_meta_fields),
-                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+                {struct(n, @note_meta_fields), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
             )
             |> Repo.all()
             |> Enum.unzip()
@@ -7427,7 +7487,7 @@ defmodule Engram.Notes do
     hmacs = Enum.map(paths, &Crypto.hmac_field(filter_key, &1))
     ids? = Keys.ids?()
     named? = Location.named?(user.id, vault_id(vault))
-    at = &Location.at_any(filter_key, vault_id(vault), &1, ids?, named?)
+    at = &Location.at_any(user, filter_key, vault_id(vault), &1, ids?, named?)
 
     base = from(n in live_notes(user, vault, ids?), where: ^at.(paths))
 
@@ -9798,8 +9858,6 @@ defmodule Engram.Notes do
     :path_nonce,
     :path_hmac,
     :basename_hmac,
-    :path_ci_hmac,
-    :path_length,
     :link_keys_stamp,
     :name_ciphertext,
     :name_nonce,
@@ -9821,8 +9879,6 @@ defmodule Engram.Notes do
     :path_nonce,
     :path_hmac,
     :basename_hmac,
-    :path_ci_hmac,
-    :path_length,
     :link_keys_stamp,
     :name_ciphertext,
     :name_nonce,
@@ -10824,7 +10880,7 @@ defmodule Engram.Notes do
         # vault's moved-folder bit rides the read (`moved__`): a vault with
         # none frees no stale key, one statement per note less.
         |> NoteBody.select_map(NoteBody.note_fields(), %{
-          moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
+          moved__: dynamic([n], WalkSql.named_probe(n.vault_id))
         })
         |> Repo.all()
         |> Enum.map(&NoteBody.to_note(&1, [:moved__]))
@@ -12038,8 +12094,6 @@ defmodule Engram.Notes do
       path_nonce: nil,
       path_hmac: nil,
       basename_hmac: Crypto.hmac_field(filter_key, Links.basename_key(path)),
-      path_ci_hmac: nil,
-      path_length: nil,
       link_keys_stamp: nil
     ] ++ Name.keys(:notes, dek, filter_key, note_id, path, nil)
   end
@@ -12053,7 +12107,7 @@ defmodule Engram.Notes do
       path_hmac: Crypto.hmac_field(filter_key, path),
       basename_hmac: Crypto.hmac_field(filter_key, Links.basename_key(path))
     ] ++
-      Links.path_keys(filter_key, path, path_n) ++
+      Links.note_keys() ++
       Name.keys(:notes, dek, filter_key, note_id, path, path_n)
   end
 end

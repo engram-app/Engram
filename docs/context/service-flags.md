@@ -15,10 +15,17 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `name_reads`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `path_write_stop`. One map in `Overrides` (`@flags`) holds
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `path_write_stop`, `canvas_shape_heal`, and the other DataMigration kill switches
+(`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
+`note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
 as a DB override (`Overrides.validate/2`).
+
+`canvas_shape_heal` (boolean, default OFF, DB row fallback on self-host) gates the
+canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
+`Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
+on only by a reviewed flags PR, after a staging proof.
 
 `name_reads` (boolean, default on, DB row fallback on self-host) is release
 M's read switch (`Engram.Notes.Location.on?/0`). `false` reverts a note's

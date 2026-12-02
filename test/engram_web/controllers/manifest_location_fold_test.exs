@@ -24,6 +24,19 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user, vault: vault}
   end
 
+  # Prod's path: the gate and the `notes_name_live` guard come from the
+  # per-minute node cache (`PathWrites`), not the uncached catalog reads an
+  # open `:path_write_gate` override makes. The gate is seeded open, as this
+  # file's override opens it; the guard is warmed by one real call before
+  # anything is measured.
+  defp warm_gate_cache! do
+    on_exit(fn -> Engram.Cache.clear_local(:path_write_gate) end)
+    :ok = Engram.Cache.put(:path_write_gate, :ready, true)
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, :read)
+    _ = Engram.Notes.PathWrites.name_guard_valid?()
+    :ok
+  end
+
   defp put_note(user, vault, path) do
     {:ok, _} = Notes.upsert_note(user, vault, %{"path" => path, "content" => "x"}, actor: "api")
   end
@@ -198,6 +211,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     %{conn: conn, user: u, vault: v} = ctx
     {:ok, note} = put_note(u, v, "K/a.md")
     assert is_nil(Engram.Fixtures.raw_note!(note.id).path_hmac)
+    warm_gate_cache!()
 
     {_, queries} = record_manifest(conn)
 

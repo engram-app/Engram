@@ -134,7 +134,12 @@ defmodule Engram.Repo.UtcSessionTest do
 
           {:ok, :ok} =
             Repo.with_tenant(user.id, fn ->
-              BulkRename.update!([{note.id, [path_length: 6]}], [:path_length], note.seq, stamp)
+              BulkRename.update!(
+                [{note.id, [link_keys_stamp: nil]}],
+                [:link_keys_stamp],
+                note.seq,
+                stamp
+              )
             end)
 
           assert_instant(epoch!("notes", "updated_at", note.id), stamp, 0.001)

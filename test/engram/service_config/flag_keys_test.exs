@@ -27,4 +27,26 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :name_reads in Overrides.flags_only()
     assert :ok = Overrides.validate(:name_reads, false)
   end
+
+  test "the canvas heal kill switch is a flag key with a DB fallback" do
+    assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
+    refute :canvas_shape_heal in Overrides.flags_only()
+    assert :ok = Overrides.validate(:canvas_shape_heal, true)
+  end
+
+  # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
+  # a flags PR could not flip them (the parser drops unknown keys). Every
+  # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`
+  # reads, must be a flag key.
+  test "every DataMigration kill-switch key is a flag key" do
+    keys =
+      for path <- Path.wildcard("lib/engram/data_migrations/*.ex"),
+          [_, body] <- Regex.scan(~r/def enabled\?(.*?)(?:\n\s*\n|\n\s*@)/s, File.read!(path)),
+          [_, key] <- Regex.scan(~r/ServiceConfig\.get\(:(\w+)/, body),
+          uniq: true,
+          do: String.to_existing_atom(key)
+
+    assert :canvas_shape_heal in keys, "the scan found no kill switches: #{inspect(keys)}"
+    assert keys -- Overrides.flag_keys() == []
+  end
 end

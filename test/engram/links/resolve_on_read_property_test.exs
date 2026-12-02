@@ -81,8 +81,8 @@ defmodule Engram.Links.ResolveOnReadPropertyTest do
       case {schema, state} do
         {Engram.Links.NoteLink, :missing} -> [target_key_hmac: nil, link_keys_stamp: nil]
         {Engram.Links.NoteLink, :stale} -> [target_key_hmac: junk, link_keys_stamp: junk]
-        {_, :missing} -> [path_ci_hmac: nil, path_length: nil, link_keys_stamp: nil]
-        {_, :stale} -> [path_ci_hmac: junk, path_length: 1, link_keys_stamp: junk]
+        {_, :missing} -> [link_keys_stamp: nil]
+        {_, :stale} -> [link_keys_stamp: junk]
       end
 
     Repo.update_all(query, set: set)

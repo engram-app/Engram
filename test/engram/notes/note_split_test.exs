@@ -68,12 +68,14 @@ defmodule Engram.Notes.NoteSplitTest do
     assert Ecto.UUID.load!(r["path_id"]) == id16(r["path_hmac"])
     assert Ecto.UUID.load!(r["folder_id"]) == id16(r["folder_hmac"])
     assert Ecto.UUID.load!(r["basename_id"]) == id16(r["basename_hmac"])
-    assert Ecto.UUID.load!(r["path_ci_id"]) == id16(r["path_ci_hmac"])
+    # Release O writes no link keys, so the trigger derives none.
+    assert {r["path_ci_hmac"], r["path_ci_id"], r["path_length"], r["path_len"]} ==
+             {nil, nil, nil, nil}
+
     assert Ecto.UUID.load!(r["type_id"]) == id16(r["type_hmac"])
     assert Enum.map(r["tag_ids"], &Ecto.UUID.load!/1) == Enum.map(r["tags_hmac"], &id16/1)
     assert r["is_folder"] == false
     assert r["key_version"] == r["dek_version"]
-    assert r["path_len"] == r["path_length"]
     assert r["parse_code"] == 0
     assert r["content_digest"] == Base.decode16!(r["content_hash"], case: :lower)
 

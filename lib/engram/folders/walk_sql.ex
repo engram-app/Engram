@@ -69,13 +69,28 @@ defmodule Engram.Folders.WalkSql do
   # plain `EXISTS ... path_id IS NULL` planned generic (a cached statement)
   # as a filter over the vault's `notes_user_vault_live` entries
   # (LocationRlsPlanTest). Param: vault id.
-  @keyless "EXISTS (SELECT 1 FROM (SELECT z.path_id FROM notes z WHERE z.vault_id = ? " <>
+  #
+  # Release O: once release P has dropped `notes_path_live` the probe would
+  # sort the vault's notes, so it answers TRUE without reading (every vault
+  # then derives its notes' paths). CASE fixes the order: the catalog check
+  # runs first, the probe only while the index exists.
+  @keyless "(CASE WHEN to_regclass('notes_path_live') IS NULL THEN TRUE ELSE " <>
+             "EXISTS (SELECT 1 FROM (SELECT z.path_id FROM notes z WHERE z.vault_id = ? " <>
              "AND z.deleted_at IS NULL AND NOT z.is_folder " <>
-             "ORDER BY z.path_id DESC NULLS FIRST LIMIT 1) zk WHERE zk.path_id IS NULL)"
+             "ORDER BY z.path_id DESC NULLS FIRST LIMIT 1) zk WHERE zk.path_id IS NULL) END)"
 
   # Whether a note lookup in the vault needs the name arms: a folder moved
   # without a cascade, or a note found only by name. Params: vault id x2.
   @named "(" <> @moved <> " OR " <> @keyless <> ")"
+
+  # Release O: `@named` unless names are the only address
+  # (`Engram.Notes.Location.names_only?/0`, the first param), then the
+  # moved-folder probe alone. Names answer every lookup there, so the
+  # keyless probe is never needed, and it reads the vault's live index
+  # until it meets a keyless row. A custom plan folds the CASE on the bound
+  # flag, so the dropped arm is not even planned; a generic one never runs
+  # it. Params: the flag, vault id x3.
+  @named_probe "(CASE WHEN ? THEN " <> @moved <> " ELSE " <> @named <> " END)"
 
   # S5: whether a folder on the chain of `ref` (a folder id: a column or a
   # `?`) was renamed without a cascade, walking UP `parent_id` from it on the
@@ -257,6 +272,32 @@ defmodule Engram.Folders.WalkSql do
   @doc "`root_match_by_id/0` with the holder keyed on `path_hmac` (before `note_split`)."
   defmacro root_match_by_hmac, do: @root_by_hmac
 
+  # Release O, names-only lookups (`Engram.Notes.Location.names_only?/0`:
+  # `notes_name_live` valid, so at most one live note per folder row and
+  # exact name). The live note one BOUND `(name_key, name_hmac)` pair
+  # names, a probe of `notes_name_key_live`; bound, not walked in the
+  # statement, which cost 7 ms of planning a call as `engram_app` (MCP
+  # get_notes 21 -> 40 ms on staging). Params: vault id, name key, exact
+  # name hash.
+  @note_id_by_key "(SELECT m.id FROM notes m WHERE m.vault_id = ? AND m.name_key = ? " <>
+                    "AND m.name_hmac = ? AND m.deleted_at IS NULL AND m.kind = 'note' " <>
+                    "ORDER BY m.id LIMIT 1)"
+
+  # The same, its folder walked in the statement: only for a path whose
+  # folder did not exist when the lookup was built (a write that creates
+  # the folder reruns the query it built first). Params: vault id, the
+  # walk's four, the casefolded name hash, the depth, the exact name hash.
+  @note_by_name "(SELECT m.id FROM notes m WHERE m.vault_id = ? AND m.name_key = (" <>
+                  @walk <>
+                  " SELECT ? || uuid_send(w.id) FROM w WHERE w.i = ?) AND m.name_hmac = ? " <>
+                  "AND m.deleted_at IS NULL AND m.kind = 'note' ORDER BY m.id LIMIT 1)"
+
+  @doc "The live note one bound `(name_key, name_hmac)` pair names, or NULL (see `@note_id_by_key`)."
+  defmacro note_id_by_key, do: @note_id_by_key
+
+  @doc "The live note a path's folder row and name name, walked in the statement, or NULL."
+  defmacro note_by_name, do: @note_by_name
+
   @doc """
   `name_match_by_hmac/0` for an attachment (S6 step 6), same params: the
   live attachment a path's folder row and name name, or NULL.
@@ -275,6 +316,24 @@ defmodule Engram.Folders.WalkSql do
   Params: vault id x2.
   """
   defmacro named, do: @named
+
+  @doc """
+  `named/0` for the `moved__` column of a read of `vault` (an expression:
+  `type(^id, Ecto.UUID)` or a row's `vault_id`), skipping its keyless probe
+  once names are the only address (`Engram.Notes.Location.names_only?/0`).
+  Use inside a query or `dynamic`.
+  """
+  defmacro named_probe(vault) do
+    quote do
+      fragment(
+        unquote(@named_probe),
+        type(^Engram.Notes.Location.names_only?(), :boolean),
+        unquote(vault),
+        unquote(vault),
+        unquote(vault)
+      )
+    end
+  end
 
   @doc """
   `EXISTS` a folder renamed without a cascade on the chain of the folder id

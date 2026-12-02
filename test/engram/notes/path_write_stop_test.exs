@@ -28,8 +28,8 @@ defmodule Engram.Notes.PathWriteStopTest do
   defp keyless!(id) do
     n = Fixtures.raw_note!(id)
 
-    assert {n.path_ciphertext, n.path_nonce, n.path_hmac, n.path_ci_hmac, n.path_length,
-            n.link_keys_stamp} == {nil, nil, nil, nil, nil, nil}
+    assert {n.path_ciphertext, n.path_nonce, n.path_hmac, n.link_keys_stamp} ==
+             {nil, nil, nil, nil}
 
     assert n.name_stamp == NameKeys.stamp(n.name_nonce)
     assert is_binary(n.folder_ref_id)
