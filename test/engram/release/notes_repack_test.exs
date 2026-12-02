@@ -120,6 +120,27 @@ defmodule Engram.Release.NotesRepackTest do
     :exit, _ -> :ok
   end
 
+  defp repack_named_session!(database) do
+    {:ok, conn} =
+      Postgrex.start_link(
+        Keyword.merge(Keyword.drop(Repo.config(), [:pool, :pool_size]),
+          database: database,
+          parameters: [application_name: "pg_repack"],
+          backoff_type: :stop
+        )
+      )
+
+    Process.unlink(conn)
+    on_exit(fn -> stop(conn) end)
+    conn
+  end
+
+  defp session?(pid) do
+    unboxed(fn ->
+      Repo.query!("SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid]).rows != []
+    end)
+  end
+
   describe "pure parts" do
     test "need is the worst-case peak (copy + its WAL) + the abort line + the margin" do
       assert NotesRepack.abort_free_bytes() == div(3 * @gib, 2)
@@ -159,6 +180,12 @@ defmodule Engram.Release.NotesRepackTest do
       assert env["PGPASSWORD"] == "p"
       assert env["PGSSLMODE"] == "verify-full"
       assert env["PGOPTIONS"] == "-c row_security=off"
+    end
+
+    test "the client's ERROR and WARNING lines keep their level" do
+      assert NotesRepack.client_level("ERROR: query failed: ERROR: permission denied") == :error
+      assert NotesRepack.client_level("WARNING: the table has a trigger") == :warning
+      assert NotesRepack.client_level(~s(INFO: repacking table "public.notes")) == :info
     end
 
     test "exit 0 only for what the launching push asked: done for true, disabled otherwise" do
@@ -255,7 +282,7 @@ defmodule Engram.Release.NotesRepackTest do
 
     test "the real version check runs after it (no extension here: mismatch)" do
       capture_log(fn ->
-        assert {:error, {:version_mismatch, _, _}} =
+        assert {:error, {:version_mismatch, _}} =
                  run(@on ++ [free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent"])
       end)
     end
@@ -446,30 +473,31 @@ defmodule Engram.Release.NotesRepackTest do
       assert log =~ ~r/\[error\].*notes_repack boot check found a dead run's leftovers force_off/
     end
 
-    test "a dead run's pg_repack session with no run: terminated" do
-      {:ok, orphan} =
-        Postgrex.start_link(
-          Keyword.merge(Keyword.drop(Repo.config(), [:pool, :pool_size]),
-            parameters: [application_name: "pg_repack"],
-            backoff_type: :stop
-          )
-        )
-
-      Process.unlink(orphan)
-      Postgrex.query!(orphan, "SELECT 1", [])
+    test "a dead run's pg_repack session in this database with no run: terminated" do
+      orphan = repack_named_session!(Repo.config()[:database])
+      %{rows: [[orphan_pid]]} = Postgrex.query!(orphan, "SELECT pg_backend_pid()", [])
 
       log =
         capture_log(fn ->
           assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned
         end)
 
+      # Its pool would reconnect a fresh one: stop it before the next test.
+      stop(orphan)
       assert log =~ "leftovers sessions"
+      refute session?(orphan_pid)
+    end
 
-      assert unboxed(fn ->
-               Repo.query!(
-                 "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pg_repack'"
-               ).rows
-             end) == [[0]]
+    test "a pg_repack-named session in ANOTHER database is not this run's: left alone" do
+      other = repack_named_session!("postgres")
+      %{rows: [[other_pid]]} = Postgrex.query!(other, "SELECT pg_backend_pid()", [])
+
+      log =
+        capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :ok end)
+
+      assert session?(other_pid)
+      stop(other)
+      refute log =~ "[error]"
     end
 
     test "while a run holds the lock: leaves everything alone" do
@@ -643,13 +671,11 @@ defmodule Engram.Release.NotesRepackTest do
     [node, rls, force, toast, policies] = as_repo(super_repo, &catalog/0)
     assert force
 
-    exe = System.find_executable("pg_repack")
-
     install = fn repo ->
       Postgrex.query!(su, "ALTER ROLE repack_owner SUPERUSER", [])
 
       try do
-        NotesRepack.install(repo, exe)
+        NotesRepack.install(repo)
       after
         Postgrex.query!(su, "ALTER ROLE repack_owner NOSUPERUSER", [])
       end
@@ -658,7 +684,7 @@ defmodule Engram.Release.NotesRepackTest do
     writer = start_writer(super_repo, owners)
     started = System.monotonic_time(:millisecond)
 
-    {result, _log} =
+    {result, log} =
       as_repo(owner_repo, fn ->
         with_log(fn ->
           NotesRepack.run(Repo,
@@ -675,7 +701,7 @@ defmodule Engram.Release.NotesRepackTest do
     send(writer, :stop)
     assert_receive {:writer_done, ops, errors}, 30_000
 
-    assert result == :done
+    assert result == :done, "run log:\n" <> log
     assert errors == []
     during = Enum.filter(ops, fn {_, _, at, _} -> at >= started and at <= finished end)
     assert MapSet.new(during, &elem(&1, 0)) == MapSet.new([:insert, :update, :delete])

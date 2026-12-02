@@ -235,7 +235,7 @@ defmodule Engram.Release.NotesRepack do
     with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo) end),
          {:ok, free} <- free_bytes(opts),
          :ok <- enough_disk(free, est),
-         :ok <- Keyword.get(opts, :install, &install(&1, exe)).(repo) do
+         :ok <- Keyword.get(opts, :install, &install/1).(repo) do
       before = relfilenode(repo)
       toast_before = toast_bytes(repo)
 
@@ -299,7 +299,8 @@ defmodule Engram.Release.NotesRepack do
   def cleanup(repo, opts \\ []) do
     repo.query!(
       "SELECT pg_terminate_backend(pid) FROM pg_stat_activity " <>
-        "WHERE application_name = 'pg_repack' AND pid <> pg_backend_pid()",
+        "WHERE application_name = 'pg_repack' AND datname = current_database() " <>
+        "AND pid <> pg_backend_pid()",
       [],
       log: false
     )
@@ -422,7 +423,8 @@ defmodule Engram.Release.NotesRepack do
   defp clean_leftovers(repo) do
     sessions =
       repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pg_repack'",
+        "SELECT count(*) FROM pg_stat_activity " <>
+          "WHERE application_name = 'pg_repack' AND datname = current_database()",
         [],
         log: false
       ).rows
@@ -636,17 +638,20 @@ defmodule Engram.Release.NotesRepack do
   # before installing anything, against what CREATE EXTENSION would install.
   @doc false
   # Public for the CI test, which installs as a temporarily elevated owner.
-  def install(repo, exe) do
+  # The command is the literal `pg_repack` on PATH (the release image puts
+  # the pinned client in /usr/local/bin), never a variable: no caller can
+  # point it at another program.
+  def install(repo) do
     %{rows: rows} =
       repo.query!("SELECT default_version FROM pg_available_extensions WHERE name = 'pg_repack'")
 
     with [[server]] <- rows,
-         true <- is_binary(exe),
-         {out, 0} <- System.cmd(exe, ["--version"], stderr_to_stdout: true, env: @no_secrets),
+         {out, 0} <-
+           System.cmd("pg_repack", ["--version"], stderr_to_stdout: true, env: @no_secrets),
          true <- String.trim(out) == "pg_repack " <> server do
       stmt!(repo, "CREATE EXTENSION IF NOT EXISTS pg_repack")
     else
-      _ -> {:error, {:version_mismatch, rows, exe}}
+      _ -> {:error, {:version_mismatch, rows}}
     end
   rescue
     e -> {:error, {:client, Metadata.safe_reason(e)}}
@@ -681,7 +686,7 @@ defmodule Engram.Release.NotesRepack do
   defp watch(port, ctx) do
     receive do
       {^port, {:data, {_, line}}} ->
-        log(:info, "pg_repack: " <> scrub(line))
+        log(client_level(line), "pg_repack: " <> scrub(line))
         watch(port, ctx)
 
       {^port, {:exit_status, 0}} ->
@@ -835,6 +840,17 @@ defmodule Engram.Release.NotesRepack do
     |> Enum.map(fn {k, v} -> {String.to_charlist(k), String.to_charlist(to_string(v))} end)
   end
 
+  # The client's own severity, so its ERROR and WARNING lines reach Loki
+  # (and a failing test's log) at theirs.
+  @doc false
+  def client_level(line) do
+    cond do
+      line =~ ~r/\b(ERROR|FATAL|PANIC)\b/ -> :error
+      line =~ ~r/\bWARNING\b/ -> :warning
+      true -> :info
+    end
+  end
+
   # pg_repack's error lines can carry a DETAIL with key values; keep the
   # sentence, drop the detail.
   defp scrub(line), do: line |> String.split("DETAIL") |> hd() |> String.slice(0, 300)
@@ -884,7 +900,7 @@ defmodule Engram.Release.NotesRepack do
   defp safe({:copy_over_estimate, copy, est}),
     do: "copy_over_estimate copy_bytes=#{copy} estimate_bytes=#{est}"
 
-  defp safe({:version_mismatch, rows, _exe}), do: "version_mismatch server=#{inspect(rows)}"
+  defp safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
   defp safe({:exit_status, n}), do: "exit_status #{n}"
   defp safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
   defp safe(reason), do: Metadata.safe_reason(reason)
