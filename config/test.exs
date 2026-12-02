@@ -46,6 +46,12 @@ config :engram, :path_write_gate, false
 # Release P's `Engram.Notes.PathWrites.contracted?/0`: false (the drop has
 # not run); a test that runs it sets `:db`.
 config :engram, :path_contracted, false
+# Release P's drop (`Engram.Release.NotesPathContract`) held: the floor now
+# reaches its reads release, so without this `mix test`'s pre-suite
+# `engram.migrate` would contract the shared test DB once its gates pass.
+# The suite runs on release O's schema; a test that runs the drop puts
+# `:assume` and restores `:hold`.
+config :engram, :contract_floors, :hold
 # Likewise the S6 root-row readers' release (`Rows.root_writes?/1`) until the
 # floor reaches it: tests write root references.
 config :engram, :root_refs_floor, :assume

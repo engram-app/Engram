@@ -94,10 +94,10 @@ defmodule Engram.Repo.Migrations.DropNotesPathKeysDrops do
     "DROP INDEX CONCURRENTLY IF EXISTS notes_user_id_vault_id_path_ci_hmac_index",
     "DROP INDEX CONCURRENTLY IF EXISTS notes_user_id_vault_id_basename_hmac_path_length_index",
     "DROP INDEX CONCURRENTLY IF EXISTS notes_basename",
-    "ALTER TABLE notes DROP COLUMN IF EXISTS path_ci_hmac",
-    "ALTER TABLE notes DROP COLUMN IF EXISTS path_ci_id",
-    "ALTER TABLE notes DROP COLUMN IF EXISTS path_length",
-    "ALTER TABLE notes DROP COLUMN IF EXISTS path_len"
+    # One statement: one ACCESS EXCLUSIVE wait (bounded by the 5 s
+    # lock_timeout), not four stacked ones on a hot table.
+    # A literal: the boot step reads string literals only.
+    "ALTER TABLE notes DROP COLUMN IF EXISTS path_ci_hmac, DROP COLUMN IF EXISTS path_ci_id, DROP COLUMN IF EXISTS path_length, DROP COLUMN IF EXISTS path_len"
   ]
 
   @doc false

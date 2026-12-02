@@ -19,6 +19,7 @@ defmodule Engram.Release.NotesPathContractTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.DataMigrations
+  alias Engram.DataMigrations.NoteNameKey
   alias Engram.Notes.Location
   alias Engram.Release.{BootStep, NotesPathContract, NotesPathExpand}
   alias Engram.{Repo, ServiceConfig}
@@ -63,13 +64,14 @@ defmodule Engram.Release.NotesPathContractTest do
     clear_ledger!()
     # Prod's state: the name ledgers done. The precondition tests reopen them.
     names_done!()
-    # The drop itself, here: the real floor is below its reads release.
+    # The drop itself, here: config/test.exs holds it (`:hold`).
+    floors = Application.fetch_env!(:engram, :contract_floors)
     Application.put_env(:engram, :contract_floors, :assume)
     {:ok, agent} = Agent.start(fn -> [] end)
     Process.put(:owners_agent, agent)
 
     on_exit(fn ->
-      Application.delete_env(:engram, :contract_floors)
+      Application.put_env(:engram, :contract_floors, floors)
       owners = Agent.get(agent, & &1)
       Agent.stop(agent)
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
@@ -80,21 +82,21 @@ defmodule Engram.Release.NotesPathContractTest do
           unboxed(fn -> Repo.query!("DROP INDEX IF EXISTS #{NotesPathExpand.unique_index()}") end)
 
       clear_ledger!()
-      for n <- found, do: unboxed(fn -> :ok = Engram.DataMigrations.mark_done(n, 1) end)
+      for [n, v] <- found, do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)
     end)
 
     :ok
   end
 
-  @ledgers ["notes_path_contract", "note_name", "root_refs", "note_name_key"]
+  @ledgers ["notes_path_contract" | for({n, _} <- NotesPathContract.prior(), do: n)]
 
   defp done_ledgers do
     unboxed(fn ->
       Repo.query!(
-        "SELECT name FROM data_migrations WHERE name = ANY($1) AND completed_at IS NOT NULL",
+        "SELECT name, version FROM data_migrations " <>
+          "WHERE name = ANY($1) AND completed_at IS NOT NULL",
         [@ledgers]
       ).rows
-      |> List.flatten()
     end)
   end
 
@@ -109,14 +111,15 @@ defmodule Engram.Release.NotesPathContractTest do
       Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@ledgers])
     end)
 
-    Engram.DataMigrations.reset_cache()
+    DataMigrations.reset_cache()
   end
 
-  @names ~w(note_name root_refs note_name_key)
+  @names for {n, _} <- NotesPathContract.prior(), do: n
 
+  # At the versions the step checks, so the found state is never rewritten.
   defp names_done! do
-    for n <- @names,
-        do: unboxed(fn -> :ok = Engram.DataMigrations.mark_done(n, 1) end)
+    for {n, v} <- NotesPathContract.prior(),
+        do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)
   end
 
   defp names_open! do
@@ -124,7 +127,7 @@ defmodule Engram.Release.NotesPathContractTest do
       Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@names])
     end)
 
-    Engram.DataMigrations.reset_cache()
+    DataMigrations.reset_cache()
   end
 
   defp run(opts \\ []),
@@ -259,7 +262,11 @@ defmodule Engram.Release.NotesPathContractTest do
 
     {drops, alters} = Enum.split_with(rest, &(&1 =~ "DROP INDEX CONCURRENTLY"))
     assert drops == Enum.map(@dropped_indexes, &"DROP INDEX CONCURRENTLY IF EXISTS #{&1}")
-    assert alters == Enum.map(@dropped_columns, &"ALTER TABLE notes DROP COLUMN IF EXISTS #{&1}")
+    # The four columns in ONE statement: one ACCESS EXCLUSIVE wait, not four.
+    assert alters == [
+             "ALTER TABLE notes " <>
+               Enum.map_join(@dropped_columns, ", ", &"DROP COLUMN IF EXISTS #{&1}")
+           ]
   end
 
   # No boot refusal (D1): an install whose name backfill or guard is not
@@ -295,20 +302,21 @@ defmodule Engram.Release.NotesPathContractTest do
 
     # A rollback to N (0.100.0) reads the four columns in every note read:
     # below the floor the step defers on every install, a fresh one too.
-    test "a floor below the reads release: the step defers and drops nothing" do
-      Application.put_env(:engram, :contract_floors, :enforce)
-      refute Engram.Release.Floor.at_least?(NotesPathContract.reads_release())
+    # The real floor now reaches the reads release, so the test config's
+    # `:hold` stands in for a lower one.
+    test "a held floor: the step defers and drops nothing" do
+      Application.put_env(:engram, :contract_floors, :hold)
 
       log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
 
-      assert log =~ "notes_path_contract floor=release-v"
+      assert log =~ "notes_path_contract floor_held"
       assert index("notes_path_live") == :valid
       assert "path_ci_hmac" in columns()
       refute ledger_done?()
     end
 
     test "the note_name_key ledger open: the step defers and drops nothing" do
-      unboxed(fn -> :ok = Engram.DataMigrations.reopen("note_name_key", 1) end)
+      unboxed(fn -> :ok = DataMigrations.reopen(NoteNameKey.name(), NoteNameKey.version()) end)
 
       log = capture_log(fn -> assert [{"notes_path_contract", :deferred}] = run() end)
       assert log =~ "notes_path_contract ledgers_open=note_name_key;"
@@ -326,12 +334,12 @@ defmodule Engram.Release.NotesPathContractTest do
       Location.forget_done("note_name_key")
       assert Location.names_only?()
 
-      unboxed(fn -> :ok = DataMigrations.reopen("note_name_key", 1) end)
+      unboxed(fn -> :ok = DataMigrations.reopen(NoteNameKey.name(), NoteNameKey.version()) end)
       refute Location.names_only?()
 
       names_done!()
       assert [{"notes_path_contract", :done}] = run()
-      unboxed(fn -> :ok = DataMigrations.reopen("note_name_key", 1) end)
+      unboxed(fn -> :ok = DataMigrations.reopen(NoteNameKey.name(), NoteNameKey.version()) end)
       assert Location.on?() and Location.names_only?()
     end
 
