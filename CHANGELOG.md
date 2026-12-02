@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.101.0](https://github.com/engram-app/Engram/compare/0.100.0...0.101.0) (2026-12-02)
+
+
+### Features
+
+* **notes:** release O, stop reading notes path-key columns ([#2739](https://github.com/engram-app/Engram/issues/2739)) ([09b9dc8](https://github.com/engram-app/Engram/commit/09b9dc86fcdd2c98eafef8921365504a8f7e4a96))
+
+
+### Bug Fixes
+
+* **notes:** canvases sync as structure, not text ([#2737](https://github.com/engram-app/Engram/issues/2737)) ([b511f63](https://github.com/engram-app/Engram/commit/b511f63176d973b237f79e451a8c091d00cc9926))
+
 ## [0.100.0](https://github.com/engram-app/Engram/compare/0.99.0...0.100.0) (2026-11-30)
 
 
