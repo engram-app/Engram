@@ -267,7 +267,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
                 shown = shown_path(user, note, Location.named?(user.id, note.vault_id))
 
                 result =
-                  if CrdtBridge.markdown_path?(note.path) do
+                  if CrdtBridge.projectable?(note.path) do
                     do_markdown_checkpoint(note, vault_id, note_id, live_state, prune, opts, user)
                   else
                     do_structural_checkpoint(note, vault_id, note_id, live_state, prune, user)
@@ -545,8 +545,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   defp do_markdown_checkpoint_union(note, vault_id, note_id, live_state, prune, opts, user) do
     with {:ok, union_doc} <- union_with_row_state(note, live_state, user),
-         text = CrdtBridge.text_of(union_doc),
-         :ok <- ensure_projection_safe(note, text),
+         text = CrdtBridge.project(union_doc, note.path),
+         :ok <- ensure_projection_safe(note, union_doc, text),
          {:ok, raw_state} <- encode(union_doc),
          :ok <- emit_doc_stats(union_doc, raw_state, text),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(raw_state, user, note_id),
@@ -588,16 +588,24 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # (`has_state?`, lib/engram/workers/checkpoint_note.ex), and the structural
   # branch below never projects text at all. Markdown-on-unbind was the one
   # path without it.
-  defp ensure_projection_safe(%Note{crdt_state_ciphertext: nil}, ""), do: {:skip, :no_crdt_state}
-  defp ensure_projection_safe(_note, _text), do: :ok
+  #
+  # A canvas doc projects a skeleton (`{"nodes": [], "edges": []}`) even when
+  # empty, so for a canvas "projects nothing" is `CrdtBridge.blank?/2`.
+  defp ensure_projection_safe(%Note{crdt_state_ciphertext: nil} = note, doc, text) do
+    if text == "" or
+         (CrdtBridge.shape(note.path) == :canvas and CrdtBridge.blank?(doc, note.path)),
+       do: {:skip, :no_crdt_state},
+       else: :ok
+  end
 
-  # Structural (non-markdown, e.g. `.canvas`) checkpoint. The doc keeps its data
-  # in Y.Maps, not the markdown content Y.Text — so `text_of` would project ""
-  # and clobber notes.content. So persist the Yjs snapshot opaquely (union-folded
-  # for monotonicity, same as markdown), prune the tail, and leave
-  # content/title/tags/version/seq untouched: notes.content is vestigial for
-  # canvas — a new device rebuilds the board from the persisted Yjs deltas
-  # (spec 2026-07-23). Returns equal hashes so the caller skips embed + announce.
+  defp ensure_projection_safe(_note, _doc, _text), do: :ok
+
+  # Non-projectable checkpoint (`CrdtBridge.projectable?/1` false: neither
+  # markdown nor canvas; a canvas projects through its codec in the markdown
+  # branch since F4). Persist the Yjs snapshot opaquely (union-folded for
+  # monotonicity, same as markdown), prune the tail, and leave
+  # content/title/tags/version/seq untouched. Returns equal hashes so the
+  # caller skips embed + announce.
   defp do_structural_checkpoint(note, vault_id, note_id, live_state, prune, user) do
     if legacy_row?(note) do
       {:skip, :legacy_row_needs_rebind}

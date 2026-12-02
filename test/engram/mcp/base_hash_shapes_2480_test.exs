@@ -150,7 +150,9 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   # case-sensitive, so `A.MD` is not markdown). The rest keep main's
   # behaviour; #2497 tracks them.
   @md_shapes Enum.filter(@shapes, fn {_, path} -> CrdtBridge.markdown_path?(path) end)
-  @plain_shapes @shapes -- @md_shapes
+  # A canvas joined #2480's blind-write refusal with F4 (projectable, and a
+  # blind canvas write reconciles nodes away): see canvas_shape_test.exs.
+  @plain_shapes Enum.reject(@shapes, fn {_, path} -> CrdtBridge.projectable?(path) end)
 
   defp shape(:md_no_tail, u, v, p), do: put!(u, v, p, @body)
 
@@ -560,7 +562,8 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        assert read_note(conn, "b.canvas")["content"] == ~s({"nodes":[],"edges":[]})
+        # F4: a canvas reads as its codec projection.
+        assert read_note(conn, "b.canvas")["content"] == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
       end)
 
     refute log =~ "empty over a non-empty facade"

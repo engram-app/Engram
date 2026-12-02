@@ -1,0 +1,60 @@
+{
+  "generator": "yex",
+  "cases": [
+    {
+      "name": "basic",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"height\": 60,\n\t\t\t\"id\": \"n1\",\n\t\t\t\"text\": \"hello\",\n\t\t\t\"type\": \"text\",\n\t\t\t\"width\": 250,\n\t\t\t\"x\": 0,\n\t\t\t\"y\": 0\n\t\t},\n\t\t{\n\t\t\t\"file\": \"Notes/ü.md\",\n\t\t\t\"height\": 400,\n\t\t\t\"id\": \"n2\",\n\t\t\t\"type\": \"file\",\n\t\t\t\"width\": 400,\n\t\t\t\"x\": -120.5,\n\t\t\t\"y\": 40\n\t\t}\n\t],\n\t\"edges\": [\n\t\t{\n\t\t\t\"fromNode\": \"n1\",\n\t\t\t\"fromSide\": \"right\",\n\t\t\t\"id\": \"e1\",\n\t\t\t\"toNode\": \"n2\",\n\t\t\t\"toSide\": \"left\"\n\t\t}\n\t]\n}",
+      "update_b64": "AQX+4JXwCgAoAQVub2RlcwJuMQF2BwZoZWlnaHR9PAV3aWR0aH26AwJpZHcCbjEBeH0ABHR5cGV3BHRleHQEdGV4dHcFaGVsbG8BeX0AKAEFbm9kZXMCbjIBdgcEZmlsZXcLTm90ZXMvw7wubWQBeX0oAXh8wvEAAAZoZWlnaHR9kAYCaWR3Am4yBXdpZHRofZAGBHR5cGV3BGZpbGUIAQtub2Rlc19vcmRlcgJ3Am4xdwJuMigBBWVkZ2VzAmUxAXYFCGZyb21TaWRldwVyaWdodAhmcm9tTm9kZXcCbjEGdG9Ob2RldwJuMgJpZHcCZTEGdG9TaWRldwRsZWZ0CAELZWRnZXNfb3JkZXIBdwJlMQA="
+    },
+    {
+      "name": "empty_object",
+      "projected": "{\n\t\"nodes\": [],\n\t\"edges\": []\n}",
+      "update_b64": "AAA="
+    },
+    {
+      "name": "empty_arrays",
+      "projected": "{\n\t\"nodes\": [],\n\t\"edges\": []\n}",
+      "update_b64": "AAA="
+    },
+    {
+      "name": "meta_keys",
+      "projected": "{\n\t\"zFuture\": {\n\t\t\"k\": [\n\t\t\t1,\n\t\t\t2.5,\n\t\t\tnull,\n\t\t\ttrue\n\t\t]\n\t},\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"a\",\n\t\t\t\"text\": \"x\",\n\t\t\t\"type\": \"text\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQPtoOLaDQAoAQVub2RlcwFhAXYDBHR5cGV3BHRleHQCaWR3AWEEdGV4dHcBeAgBC25vZGVzX29yZGVyAXcBYSgBC2NhbnZhc19tZXRhB3pGdXR1cmUBdgEBa3UEfQF8QCAAAH54AA=="
+    },
+    {
+      "name": "crlf",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"c1\",\n\t\t\t\"text\": \"line1\\r\\nline2\",\n\t\t\t\"type\": \"text\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQLBy7rcAgAoAQVub2RlcwJjMQF2AwR0eXBldwR0ZXh0AmlkdwJjMQR0ZXh0dwxsaW5lMQ0KbGluZTIIAQtub2Rlc19vcmRlcgF3AmMxAA=="
+    },
+    {
+      "name": "values",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"big\": 1152921504606846976,\n\t\t\t\"id\": \"v1\",\n\t\t\t\"nested\": {\n\t\t\t\t\"a\": {\n\t\t\t\t\t\"b\": [\n\t\t\t\t\t\t1,\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\"c\": \"d\"\n\t\t\t\t\t\t}\n\t\t\t\t\t]\n\t\t\t\t},\n\t\t\t\t\"e\": []\n\t\t\t},\n\t\t\t\"none\": null,\n\t\t\t\"w\": 1.0e21,\n\t\t\t\"x\": 0.1,\n\t\t\t\"y\": -2.5e-7\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQKE+vmpAQAoAQVub2RlcwJ2MQF2BwRub25lfgZuZXN0ZWR2AgFhdgEBYnUCfQF2AQFjdwFkAWV1AAF5e76Qxvegte2NAXh7P7mZmZmZmZoBd3tESxrk1uLvUAJpZHcCdjEDYmlnfF2AAAAIAQtub2Rlc19vcmRlcgF3AnYxAA=="
+    },
+    {
+      "name": "duplicate_ids",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"d\",\n\t\t\t\"v\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"e\",\n\t\t\t\"v\": 2\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQS6mqOlAgAhAQVub2RlcwFkASgBBW5vZGVzAWUBdgICaWR3AWUBdn0CqLqao6UCAAF2AgF2fQMCaWR3AWQIAQtub2Rlc19vcmRlcgN3AWR3AWV3AWQBupqjpQIBAAE="
+    },
+    {
+      "name": "unicode",
+      "projected": "{\n\t\"clé\": \"valeur\",\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"ü-1\",\n\t\t\t\"text\": \"日本語 😀   tab\\t quote\\\" slash\\\\\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQPavPadBgAoAQVub2RlcwTDvC0xAXYCAmlkdwTDvC0xBHRleHR3JeaXpeacrOiqniDwn5iAIOKAqCB0YWIJIHF1b3RlIiBzbGFzaFwIAQtub2Rlc19vcmRlcgF3BMO8LTEoAQtjYW52YXNfbWV0YQRjbMOpAXcGdmFsZXVyAA=="
+    },
+    {
+      "name": "huge_int",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"big\": null,\n\t\t\t\"id\": \"h\"\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQLm86XCAgAoAQVub2RlcwFoAXYCAmlkdwFoA2JpZ34IAQtub2Rlc19vcmRlcgF3AWgA"
+    },
+    {
+      "name": "huge_meta",
+      "projected": "{\n\t\"keep\": \"yes\",\n\t\"m\": null,\n\t\"nodes\": [],\n\t\"edges\": []\n}",
+      "update_b64": "AQKLnOKIBgAoAQtjYW52YXNfbWV0YQRrZWVwAXcDeWVzKAELY2FudmFzX21ldGEBbQF+AA=="
+    },
+    {
+      "name": "edit_sequence",
+      "projected": "{\n\t\"nodes\": [\n\t\t{\n\t\t\t\"id\": \"n3\",\n\t\t\t\"x\": 3\n\t\t},\n\t\t{\n\t\t\t\"id\": \"n1\",\n\t\t\t\"x\": 9\n\t\t}\n\t],\n\t\"edges\": []\n}",
+      "update_b64": "AQb9zYu5AgAhAQVub2RlcwJuMQEhAQVub2RlcwJuMgEBAQtub2Rlc19vcmRlcgIoAQVub2RlcwJuMwF2AgJpZHcCbjMBeH0DqP3Ni7kCAAF2AgF4fQkCaWR3Am4xiP3Ni7kCAwJ3Am4zdwJuMQH9zYu5AgEABA=="
+    }
+  ]
+}

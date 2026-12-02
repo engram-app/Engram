@@ -37,6 +37,7 @@ defmodule Engram.Notes.CrdtPersistence do
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
+    CanvasHeal,
     CheckpointGate,
     CrdtBridge,
     CrdtCheckpoint,
@@ -178,13 +179,19 @@ defmodule Engram.Notes.CrdtPersistence do
             # `notes.content` is a DERIVED projection maintained by the
             # checkpoint materializer.
 
-            markdown? = markdown_doc?(note, user)
+            path = doc_path(note, user)
+            markdown? = path == :unknown or CrdtBridge.markdown_path?(path)
             if markdown?, do: :ok = CrdtBridge.normalize_doc(doc)
+            # F4: a canvas room the pre-codec REST path filled as text heals
+            # here, behind its kill switch (`CanvasHeal`, default off).
+            _ =
+              if CrdtBridge.shape(path) == :canvas, do: CanvasHeal.heal_bound(user, note_id, doc)
+
             # The room's update path heals CRs live updates insert (update_v1/4).
             if in_room?(), do: Process.put(:crdt_markdown, markdown?)
 
             if in_room?(),
-              do: Process.put(:crdt_clean, applied == [] and projects?(doc, note, user))
+              do: Process.put(:crdt_clean, applied == [] and projects?(doc, path, note, user))
 
             :present
 
@@ -417,22 +424,23 @@ defmodule Engram.Notes.CrdtPersistence do
   # decrypt or a row another writer appended: those stay in the tail.
   defp remember_tail_id(id), do: Process.put(:crdt_tail_ids, [id | known_tail_ids()])
 
-  # Whether the bound doc projects the row's stored content (so a checkpoint
-  # of it would change nothing). A key error answers no: checkpoint as before.
-  # A `.canvas`/`.base` doc stays byte-exact. A path that cannot be read is
-  # treated as markdown: the heal is what bind has always run.
-  defp markdown_doc?(note, user) do
+  # The note's path, which picks the room-open heal: markdown's, a canvas's,
+  # none for other types. A path that cannot be read is `:unknown` and treated
+  # as markdown: the heal is what bind has always run.
+  defp doc_path(note, user) do
     with {:ok, %Note{} = note} <- Crypto.maybe_decrypt_note_fields(note, user),
          %Note{path: path} when is_binary(path) <- Location.with_path(user, note) do
-      CrdtBridge.markdown_path?(path)
+      path
     else
-      _ -> true
+      _ -> :unknown
     end
   end
 
-  defp projects?(doc, %Note{content_hash: hash}, user) do
+  # Whether the bound doc projects the row's stored content (so a checkpoint
+  # of it would change nothing). A key error answers no: checkpoint as before.
+  defp projects?(doc, path, %Note{content_hash: hash}, user) do
     case Crypto.dek_content_hash_key(user) do
-      {:ok, key} -> Crypto.hmac_content_hash(key, CrdtBridge.text_of(doc)) == hash
+      {:ok, key} -> Crypto.hmac_content_hash(key, CrdtBridge.project(doc, path)) == hash
       _ -> false
     end
   end

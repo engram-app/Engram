@@ -78,10 +78,12 @@ defmodule Engram.Notes.LineEndingsWriteTest do
     assert content(u, v, "Mixed.md") == "---\ntitle: T\n---\na\nb\nc\n"
   end
 
-  test "a canvas write keeps its bytes exactly", %{user: u, vault: v} do
+  # F4: a canvas is parsed into the codec's maps (CRLF is JSON whitespace) and
+  # stored as their projection; a body that is not a canvas keeps its bytes.
+  test "a CRLF canvas lands structurally; a non-canvas body byte-exact", %{user: u, vault: v} do
     canvas = "{\r\n  \"nodes\": [],\r\n  \"edges\": []\r\n}\r"
     write(u, v, "Board.canvas", canvas)
-    assert content(u, v, "Board.canvas") == canvas
+    assert content(u, v, "Board.canvas") == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
 
     # And through a second write (the merge path, not just the insert).
     canvas2 = "{\r\n  \"nodes\": [1],\r\n  \"edges\": []\r\n}\r"

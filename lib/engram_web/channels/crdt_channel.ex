@@ -2652,20 +2652,17 @@ defmodule EngramWeb.CrdtChannel do
   end
 
   # Suppressing the re-announce is only safe where SOMETHING ELSE re-signals.
-  # For `.md` that is `CrdtCheckpoint`, which calls `CrdtDeliver.announce_ready/4`
-  # on the next content-changing checkpoint (eager flush, ~250 ms).
+  # That is `CrdtCheckpoint`, which calls `CrdtDeliver.announce_ready/4` on the
+  # next content-changing checkpoint (eager flush, ~250 ms).
   #
-  # That call is itself path-gated to `.md` (crdt_deliver.ex:134). So for any
-  # other extension — `.canvas` today, which syncs through these same rooms with
-  # no extension gate — the suppressed announce is the ONLY re-attach signal a
-  # detached peer would get. Two devices on a canvas, room drains, both detach:
-  # the one whose user is drawing re-spins the room, and the one who is only
-  # WATCHING is attached to nothing and told nothing. It stays frozen until its
-  # own user happens to draw.
+  # That call is path-gated (`CrdtBridge.projectable?/1`: markdown, and canvas
+  # since F4 projects a canvas in the checkpoint). For any other extension the
+  # suppressed announce would be the ONLY re-attach signal a detached peer
+  # gets: two devices, room drains, both detach, and the one only WATCHING is
+  # attached to nothing and told nothing.
   #
-  # So suppress exactly what the backstop covers, and no more. If the `.md` gate
-  # in announce_ready/4 ever widens, widen this with it.
-  defp backstopped?(path), do: CrdtBridge.markdown_path?(path)
+  # So suppress exactly what the backstop covers, and no more: the same gate.
+  defp backstopped?(path), do: CrdtBridge.projectable?(path)
 
   # `{announce?, socket}` — false exactly once per drain, so a LATER drain of the
   # same doc_id is independently suppressed rather than the note going

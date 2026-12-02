@@ -399,7 +399,8 @@ defmodule Engram.Workers.BackfillCrdtState do
          {:ok, %{state: state}} <-
            CrdtBridge.merge_plaintext(
              nil,
-             LineEndings.for_path(note.content || "", note.path)
+             LineEndings.for_path(note.content || "", note.path),
+             CrdtBridge.merge_opts(note.path)
            ),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(state, user, note_id) do
       case write_seed(note_id, ct, nonce) do

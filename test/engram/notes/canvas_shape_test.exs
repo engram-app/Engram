@@ -1,0 +1,367 @@
+defmodule Engram.Notes.CanvasShapeTest do
+  @moduledoc """
+  F4 (docs/context/rest-canvas-empty-on-device.md): a `.canvas` room holds the
+  plugin's structural shape (`Engram.Notes.CanvasCodec`), whoever writes it.
+
+    * REST/MCP/web writes seed the maps, never the `content` Y.Text.
+    * Reads, the checkpoint and search see a plugin canvas's JSON.
+    * Bad-shape rooms (JSON in the Y.Text) heal on bind and by the
+      `CanvasShape` data migration, both behind the `canvas_shape_heal`
+      kill switch (default off), after a history snapshot of the old body.
+  """
+  use Engram.DataCase, async: false
+
+  import Ecto.Query
+
+  alias Engram.{Crypto, Notes, Repo, ServiceConfig}
+  alias Engram.DataMigrations.CanvasShape
+
+  alias Engram.Notes.{
+    CanvasCodec,
+    CanvasHeal,
+    CrdtBridge,
+    CrdtCheckpoint,
+    CrdtPersistence,
+    CrdtRegistry,
+    Revision,
+    Revisions
+  }
+
+  @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
+          ~s({"id":"n2","type":"text","text":"world","x":200,"y":0}],) <>
+          ~s("edges":[{"id":"e1","fromNode":"n1","toNode":"n2"}]})
+
+  setup do
+    user = insert(:user)
+    insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+    {:ok, user} = Crypto.ensure_user_dek(user)
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "Canvas", Ecto.UUID.generate())
+
+    test_pid = self()
+    handler = "canvas-healed-#{inspect(test_pid)}"
+
+    :telemetry.attach(
+      handler,
+      [:engram, :notes, :canvas_healed],
+      fn _event, %{count: 1}, meta, pid ->
+        send(pid, {:canvas_healed, meta.kind, meta.source})
+      end,
+      test_pid
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    %{user: user, vault: vault}
+  end
+
+  defp write(user, vault, path, content) do
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
+
+    note
+  end
+
+  defp room_doc(user, note_id) do
+    {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(note_id) end)
+    {:ok, state} = Crypto.decrypt_crdt_state(raw, user)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    doc
+  end
+
+  defp put_state!(user, note_id, doc) do
+    {:ok, state} = Yex.encode_state_as_update(doc)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, note_id)
+    Engram.Fixtures.write_note_body!(note_id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+  end
+
+  # A room the pre-fix REST path left: the JSON in the Y.Text, maps empty,
+  # notes.content the JSON.
+  defp bad_shape!(user, vault, path) do
+    note = write(user, vault, path, @json)
+    {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, @json)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    put_state!(user, note.id, doc)
+    note
+  end
+
+  # A canvas the plugin made before the fix: maps in the room, notes.content "".
+  defp plugin_canvas!(user, vault, path) do
+    note = write(user, vault, path, "")
+    doc = CrdtBridge.new_doc()
+    :ok = CanvasCodec.seed_into(doc, @json)
+    put_state!(user, note.id, doc)
+    note
+  end
+
+  # A bare live room, registered as production rooms are (crdt_deliver_test).
+  defp live_room(note_id) do
+    {:ok, room} =
+      Yex.Sync.SharedDoc.start(
+        [doc_name: note_id, doc_option: %Yex.Doc.Options{offset_kind: :utf16}, auto_exit: false],
+        name: CrdtRegistry.global_name(note_id)
+      )
+
+    on_exit(fn -> if Process.alive?(room), do: Process.exit(room, :kill) end)
+    room
+  end
+
+  defp nodes(text), do: text |> Jason.decode!() |> Map.fetch!("nodes") |> Enum.map(& &1["id"])
+
+  defp get!(user, vault, path) do
+    {:ok, note} = Notes.get_note(user, vault, path)
+    note
+  end
+
+  describe "write path" do
+    test "a REST canvas write lands in the maps, not the Y.Text", %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", @json)
+      doc = room_doc(u, note.id)
+
+      assert CrdtBridge.body_of(doc) == ""
+      refute CanvasCodec.empty?(doc)
+      # What the plugin's projectCanvas reads from the room.
+      assert Jason.decode!(CanvasCodec.project(doc)) == Jason.decode!(@json)
+      assert get!(u, v, "board.canvas").content == CanvasCodec.project(doc)
+    end
+
+    test "an update reconciles by id, as the plugin's save does", %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", @json)
+      write(u, v, "board.canvas", ~s({"nodes":[{"id":"n3"},{"id":"n1","x":9}],"edges":[]}))
+
+      doc = room_doc(u, note.id)
+      assert CrdtBridge.body_of(doc) == ""
+      assert nodes(CanvasCodec.project(doc)) == ["n3", "n1"]
+    end
+
+    test "CRLF and extra top-level keys", %{user: u, vault: v} do
+      note =
+        write(
+          u,
+          v,
+          "m.canvas",
+          "{\r\n\"nodes\": [{\"id\": \"a\"}],\r\n\"edges\": [],\r\n\"x\": 1\r\n}"
+        )
+
+      assert %{"x" => 1, "nodes" => [%{"id" => "a"}]} =
+               Jason.decode!(get!(u, v, "m.canvas").content)
+
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == ""
+    end
+
+    test "empty canvases store the skeleton", %{user: u, vault: v} do
+      for {json, path} <- [{"{}", "e1.canvas"}, {~s({"nodes":[],"edges":[]}), "e2.canvas"}] do
+        write(u, v, path, json)
+        assert get!(u, v, path).content == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
+      end
+    end
+
+    test "not a canvas (invalid JSON, an id-less node): bytes kept, board untouched",
+         %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", @json)
+
+      for bad <- ["{broken", ~s({"nodes":[{"type":"text"}],"edges":[]})] do
+        write(u, v, "board.canvas", bad)
+        assert get!(u, v, "board.canvas").content == bad
+        doc = room_doc(u, note.id)
+        assert CrdtBridge.body_of(doc) == ""
+        assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
+      end
+    end
+  end
+
+  describe "blind overwrite (#2480)" do
+    test "an MCP write with no base_hash on an existing canvas is refused; a device node survives",
+         %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", @json)
+
+      # A device added n9 through the room (checkpointed into the state).
+      doc = room_doc(u, note.id)
+      board = doc |> CanvasCodec.project() |> Jason.decode!()
+      board = Map.update!(board, "nodes", &(&1 ++ [%{"id" => "n9"}]))
+      :ok = CanvasCodec.seed_into(doc, Jason.encode!(board))
+      put_state!(u, note.id, doc)
+
+      blind = %{"path" => "board.canvas", "content" => ~s({"nodes":[{"id":"n1"}],"edges":[]})}
+
+      assert {:error, :version_conflict, _} =
+               Notes.upsert_note(u, v, blind, actor: "mcp", require_base: true)
+
+      assert nodes(CanvasCodec.project(room_doc(u, note.id))) == ["n1", "n2", "n9"]
+    end
+  end
+
+  describe "read path" do
+    test "a plugin-created canvas reads back non-empty over GET", %{user: u, vault: v} do
+      plugin_canvas!(u, v, "p.canvas")
+      assert nodes(get!(u, v, "p.canvas").content) == ["n1", "n2"]
+    end
+
+    test "the checkpoint projects a plugin canvas into notes.content", %{user: u, vault: v} do
+      note = plugin_canvas!(u, v, "p.canvas")
+      doc = room_doc(u, note.id)
+
+      :ok =
+        CanvasCodec.seed_into(doc, ~s({"nodes":[{"id":"n1"},{"id":"n2"},{"id":"n4"}],"edges":[]}))
+
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+
+      {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+      {:ok, dec} = Crypto.maybe_decrypt_note_fields(raw, u)
+      assert nodes(dec.content) == ["n1", "n2", "n4"]
+    end
+
+    test "a checkpoint of a bad-shape room keeps the REST board in notes.content",
+         %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, room_doc(u, note.id))
+      assert nodes(get!(u, v, "b.canvas").content) == ["n1", "n2"]
+    end
+  end
+
+  describe "heal on bind" do
+    defp bind(u, note) do
+      doc = CrdtBridge.new_doc()
+
+      _ =
+        CrdtPersistence.bind(
+          %{user_id: u.id, vault_id: note.vault_id, note_id: note.id},
+          note.id,
+          doc
+        )
+
+      doc
+    end
+
+    test "kill switch off (the default): a bad-shape room is left untouched", %{user: u, vault: v} do
+      refute CanvasShape.enabled?()
+      note = bad_shape!(u, v, "b.canvas")
+      doc = bind(u, note)
+
+      assert CrdtBridge.body_of(doc) == @json
+      assert CanvasCodec.empty?(doc)
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "kill switch on: healed in the room, after a recoverable history snapshot",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(u, v, "b.canvas")
+      before = get!(u, v, "b.canvas").content
+
+      doc = bind(u, note)
+
+      assert CrdtBridge.body_of(doc) == ""
+      assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
+      assert_received {:canvas_healed, "text_seeded", "bind"}
+
+      [rev] =
+        Repo.with_tenant!(u.id, fn ->
+          Repo.all(
+            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
+          )
+        end)
+
+      assert {:ok, ^before} = Revisions.decrypt_pending(rev, u)
+
+      # A structural room binds clean: no second heal.
+      put_state!(u, note.id, doc)
+      _ = bind(u, note)
+      refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  describe "heal snapshot failure" do
+    setup do
+      Application.put_env(:engram, :canvas_heal_snapshot, fn _note -> :error end)
+      on_exit(fn -> Application.delete_env(:engram, :canvas_heal_snapshot) end)
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      :ok
+    end
+
+    test "bind: no snapshot, no heal", %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      doc = bind(u, note)
+
+      assert CrdtBridge.body_of(doc) == @json
+      assert CanvasCodec.empty?(doc)
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "sweep: no snapshot, the note is left for a later pass", %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+      refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  describe "sweep and live rooms" do
+    test "a note with a live room is left (the room heals it on bind)", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(u, v, "b.canvas")
+      _room = live_room(note.id)
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+    end
+  end
+
+  describe "deliver-out" do
+    test "a REST canvas write reaches a live room", %{user: u, vault: v} do
+      note = write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"}],"edges":[]}))
+      room = live_room(note.id)
+
+      write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"},{"id":"b"}],"edges":[]}))
+
+      assert nodes(CanvasCodec.project(Yex.Sync.SharedDoc.get_doc(room))) == ["a", "b"]
+    end
+  end
+
+  describe "CanvasShape data migration" do
+    test "ships disabled" do
+      refute CanvasShape.enabled?()
+    end
+
+    test "heals bad shapes, re-projects plugin canvases, counts, then is done",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      bad = bad_shape!(u, v, "bad.canvas")
+      plugin = plugin_canvas!(u, v, "plugin.canvas")
+      write(u, v, "note.md", "# just markdown")
+      before = get!(u, v, "bad.canvas").content
+
+      result = CanvasShape.run_pass(batch: 1)
+      assert match?({:more, _}, result) or result == :done
+      drain(10)
+
+      assert_received {:canvas_healed, "text_seeded", "sweep"}
+      assert_received {:canvas_healed, "reprojected", "sweep"}
+      assert CrdtBridge.body_of(room_doc(u, bad.id)) == ""
+
+      {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(plugin.id) end)
+      {:ok, dec} = Crypto.maybe_decrypt_note_fields(raw, u)
+      assert nodes(dec.content) == ["n1", "n2"]
+
+      [rev] =
+        Repo.with_tenant!(u.id, fn ->
+          Repo.all(
+            from(r in Revision, where: r.note_id == ^bad.id and not is_nil(r.pending_ciphertext))
+          )
+        end)
+
+      assert {:ok, ^before} = Revisions.decrypt_pending(rev, u)
+
+      # Idempotent: another walk fixes nothing and closes the ledger.
+      assert CanvasShape.run_pass(batch: 1) == :done
+      refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  defp drain(0), do: flunk("CanvasShape never finished")
+
+  defp drain(n) do
+    case CanvasShape.run_pass(batch: 1) do
+      :done -> :ok
+      {:more, _} -> drain(n - 1)
+    end
+  end
+end

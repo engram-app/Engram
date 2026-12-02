@@ -236,8 +236,9 @@ defmodule Engram.DataMigrations.MaintenancePoolRegistryTest do
   test "every registered migration's pass and left/0 run on the maintenance pool" do
     assert {:fleet, _} = TenantScan.pool()
     stub_qdrant!()
-    # Ships off until staging validates it; its fleet path is covered here.
+    # Ship off until staging validates them; their fleet paths are covered here.
     Engram.ServiceConfig.put_override(:note_meta_backfill, true)
+    Engram.ServiceConfig.put_override(:canvas_shape_heal, true)
     rows = exercise(DataMigrationsRunner.migrations())
     report(rows)
     assert failures(rows) == []

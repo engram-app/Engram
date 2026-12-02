@@ -266,8 +266,9 @@ defmodule Engram.Notes.ContentOutboxTest do
       assert stored(u, note.id).content == "XY"
     end
 
-    # Delta D1: a canvas keeps its board in Y.Maps, so its text projection is
-    # "". Taking the tail doc as the relocate target stored "" over the board.
+    # Delta D1: a canvas keeps its board in Y.Maps, so its markdown projection
+    # is "". Since F4 a relocate takes the canvas doc as it is: re-ingesting a
+    # stale stored body would reconcile the board down to it (deleting n0).
     test "a canvas with a tail edit keeps its content on relocate", %{user: u, vault: v} do
       body = ~s({"nodes":[{"id":"n1","text":"hi"}],"edges":[]})
 
@@ -275,7 +276,7 @@ defmodule Engram.Notes.ContentOutboxTest do
         Notes.upsert_note(u, v, %{"path" => "b.canvas", "content" => body}, actor: "api")
 
       {:ok, doc} = CrdtBridge.doc_from_state(nil)
-      Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "n0", "base")
+      :ok = Engram.Notes.CanvasCodec.seed_into(doc, ~s({"nodes":[{"id":"n0","text":"base"}]}))
       {:ok, state} = Yex.encode_state_as_update(doc)
       {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, u, note.id)
 
@@ -287,13 +288,24 @@ defmodule Engram.Notes.ContentOutboxTest do
           )
         end)
 
-      Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "n1", "hi")
+      :ok =
+        Engram.Notes.CanvasCodec.seed_into(
+          doc,
+          ~s({"nodes":[{"id":"n0","text":"base"},{"id":"n1","text":"hi"}]})
+        )
+
       {:ok, update} = Yex.encode_state_as_update(doc)
       :ok = insert_tail!(u, v, note.id, update, note.id)
 
       {:ok, _} = Notes.genesis_crdt_note(u, v, note.id, "c.canvas")
 
-      assert stored(u, note.id).content == body
+      ids =
+        stored(u, note.id).content
+        |> Jason.decode!()
+        |> Map.fetch!("nodes")
+        |> Enum.map(& &1["id"])
+
+      assert ids == ["n0", "n1"]
     end
 
     # Delta D2, the feed's two refusals (`trust_projection?/5`) apply to a
