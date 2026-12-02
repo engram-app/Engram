@@ -202,6 +202,17 @@ defmodule Engram.Release.NotesRepackTest do
     end
   end
 
+  # The DataCase tag the real run needs (its sandbox outlives the default
+  # 120 s): proven by a short one running out.
+  @tag ownership_timeout: 100
+  test "the ownership_timeout tag reaches the sandbox owner" do
+    capture_log(fn ->
+      Process.sleep(400)
+
+      assert_raise DBConnection.OwnershipError, fn -> Repo.query!("SELECT 1") end
+    end)
+  end
+
   describe "the flag" do
     test "absent or false does nothing" do
       for value <- [:absent, false] do
@@ -650,7 +661,13 @@ defmodule Engram.Release.NotesRepackTest do
   # row's md5 in `repack_truth`, a plain table the repack never touches.
   @tag :pg_repack
   @tag timeout: 600_000
+  # The sandbox owner's default 120 s ran out in CI run 46807368285.
+  @tag ownership_timeout: 600_000
   test "a real run as a non-superuser owner under concurrent app writes keeps every committed write" do
+    # The run's info lines (progress, done, elapsed) into the failure log.
+    Logger.put_module_level(NotesRepack, :info)
+    on_exit(fn -> Logger.delete_module_level(NotesRepack) end)
+
     base = Repo.config()
     super_user = base[:username]
     {:ok, su} = Release.lock_session(base)
@@ -875,6 +892,10 @@ defmodule Engram.Release.NotesRepackTest do
               %{state | errors: [{kind, error} | state.errors]}
           end
 
+        # ~200 writes a second across both tenants: well above prod's notes
+        # write rate, and still a pace the log replay can catch up with
+        # (an unpaced writer can keep the log above switch_threshold).
+        Process.sleep(5)
         write_loop(%{state | i: state.i + 1})
     end
   end
@@ -887,7 +908,10 @@ defmodule Engram.Release.NotesRepackTest do
       })
 
     truth!(note.id)
-    owner
+    # Every insert becomes a later delete's target, so deletes never run
+    # out however long the run takes (CI run 46807368285 ran the seeded
+    # 980 per tenant dry: `no function clause matching in write/3`).
+    %{owner | doomed: owner.doomed ++ [note.id]}
   end
 
   defp write(:update, owner, i) do

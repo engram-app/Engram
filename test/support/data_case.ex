@@ -37,7 +37,13 @@ defmodule Engram.DataCase do
   Sets up the sandbox based on the test tags.
   """
   def setup_sandbox(tags) do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Engram.Repo, shared: not tags[:async])
+    # `@tag ownership_timeout: ms` for a test that legitimately holds its
+    # sandbox longer than the default 120 s (the real pg_repack run).
+    owner_opts =
+      [shared: not tags[:async]] ++
+        if tags[:ownership_timeout], do: [ownership_timeout: tags[:ownership_timeout]], else: []
+
+    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Engram.Repo, owner_opts)
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
 
     maybe_enforce_rls(tags)
