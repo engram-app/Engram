@@ -49,7 +49,6 @@ defmodule Engram.Links do
   alias Engram.Links.NoteLink
   alias Engram.Links.Parser
   alias Engram.Logger.DecryptFailure
-  alias Engram.Notes.Keys
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -120,26 +119,21 @@ defmodule Engram.Links do
     quote do: fragment(unquote(@keys_current_sql), unquote(stamp), unquote(nonce))
   end
 
-  # The same test on wave 3's `notes.link_keys_v` (the trigger's smallint
-  # reading of the stamp, major * 100 + minor), inlined for the same reason:
-  # `notes_link_keys_stale` carries this literal.
+  # The trigger's smallint reading of the stamp (`notes.link_keys_v`,
+  # major * 100 + minor), which `notes_link_keys_stale` carries.
   @link_keys_code @link_keys_version
                   |> String.split(".")
                   |> then(fn [major, minor | _] ->
                     String.to_integer(major) * 100 + String.to_integer(minor)
                   end)
-  @keys_v_stale_sql "? IS DISTINCT FROM #{@link_keys_code}"
-  @keys_v_current_sql "? = #{@link_keys_code}"
-
-  defmacrop keys_v_stale(v), do: quote(do: fragment(unquote(@keys_v_stale_sql), unquote(v)))
-  defmacrop keys_v_current(v), do: quote(do: fragment(unquote(@keys_v_current_sql), unquote(v)))
 
   @doc false
   # The Unicode version code `notes.link_keys_v` holds for current keys.
   def link_keys_code, do: @link_keys_code
 
   @doc """
-  The link resolution keys a note or attachment row stores for `path`:
+  The link resolution keys an attachment row stores for `path` (a note's
+  are `note_keys/0` since release O):
   `path_ci_hmac` (lowercased path, the folder-qualified lookup),
   `path_length` (graphemes, the first tiebreak), and `link_keys_stamp`.
 
@@ -157,6 +151,17 @@ defmodule Engram.Links do
       link_keys_stamp: path_nonce <> @link_keys_version
     ]
   end
+
+  @doc """
+  What a note row stores for link resolution since release O: no key, and a
+  NULL `link_keys_stamp`. Release O resolves notes by basename alone
+  (`target_candidates/4`) and release P drops the note's `path_ci_hmac` and
+  `path_length`. The stamp is NULL, never current, so a release that still
+  reads the keys (N, after a rollback) counts the row stale and decrypts it
+  instead of trusting keys O never wrote.
+  """
+  @spec note_keys() :: keyword()
+  def note_keys, do: [link_keys_stamp: nil]
 
   @doc "`path_keys/3` for a link edge: its `target_key_hmac` and stamp."
   @spec target_keys(binary(), String.t(), binary()) :: keyword()
@@ -607,31 +612,8 @@ defmodule Engram.Links do
   # hmacs, one query per table. `fetch_decrypted_candidates/5` is the
   # single-hmac projection of this.
   defp fetch_candidates_by_hmac(user, vault, hmacs, :notes, dek) do
-    ids? = Keys.ids?()
-
-    from(n in Note,
-      where:
-        n.user_id == ^user.id and n.vault_id == ^vault.id and n.kind == "note" and
-          is_nil(n.deleted_at),
-      where: ^Keys.in_any(:basename, hmacs, ids?),
-      where: ^Keys.kind_match(:note, ids?),
-      select: %{
-        id: n.id,
-        basename_hmac: n.basename_hmac,
-        path_ciphertext: n.path_ciphertext,
-        path_nonce: n.path_nonce,
-        path_hmac: n.path_hmac,
-        dek_version: n.dek_version,
-        # Where the row is (S5, `shown_paths/2`).
-        vault_id: n.vault_id,
-        deleted_at: n.deleted_at,
-        folder_ref_id: n.folder_ref_id,
-        name_ciphertext: n.name_ciphertext,
-        name_nonce: n.name_nonce,
-        name_stamp: n.name_stamp,
-        moved__: fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))
-      }
-    )
+    user.id
+    |> candidate_query(vault.id, hmacs)
     |> Repo.all(skip_tenant_check: true)
     |> then(&decrypt_and_group(&1, dek, :notes, shown_paths(user, &1)))
   end
@@ -651,6 +633,42 @@ defmodule Engram.Links do
     )
     |> Repo.all(skip_tenant_check: true)
     |> decrypt_and_group(dek, :attachments, %{})
+  end
+
+  # The live notes of `hmacs`' basenames, on
+  # `notes_user_id_vault_id_basename_hmac_index`, which release P keeps
+  # (it drops `notes_basename`, the `basename_id` form's index).
+  defp candidate_query(user_id, vault_id, hmacs) do
+    from(n in Note,
+      where:
+        n.user_id == ^user_id and n.vault_id == ^vault_id and n.kind == "note" and
+          is_nil(n.deleted_at) and n.basename_hmac in ^hmacs,
+      select: %{
+        table: fragment("?::integer", 1),
+        id: n.id,
+        basename_hmac: n.basename_hmac,
+        path_ciphertext: n.path_ciphertext,
+        path_nonce: n.path_nonce,
+        path_hmac: n.path_hmac,
+        dek_version: n.dek_version,
+        # Where the row is (S5, `shown_paths/2`).
+        vault_id: n.vault_id,
+        deleted_at: n.deleted_at,
+        folder_ref_id: n.folder_ref_id,
+        name_ciphertext: n.name_ciphertext,
+        name_nonce: n.name_nonce,
+        name_stamp: n.name_stamp,
+        moved__: fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
+      }
+    )
+  end
+
+  # `[:engram, :links, :resolve]`: the rows one candidate batch decrypts
+  # (`Engram.PromEx.Links`), `hub: true` past 50, so prod shows a hub
+  # basename's cost before the constant-time redesign.
+  @hub_decrypts 50
+  defp count_decrypts(n) do
+    :telemetry.execute([:engram, :links, :resolve], %{decrypts: n}, %{hub: n > @hub_decrypts})
   end
 
   # S5: `%{id => path}` for the candidates under a folder moved without a
@@ -795,16 +813,15 @@ defmodule Engram.Links do
 
   defp do_live_basename_count(user, vault, key, filter_key) do
     hmac = Crypto.hmac_field(filter_key, key)
-    ids? = Keys.ids?()
 
+    # On `notes_user_id_vault_id_basename_hmac_index`: release P drops
+    # `notes_basename`, the `basename_id` form's index.
     notes =
       Repo.one(
         from(n in Note,
           where:
             n.user_id == ^user.id and n.vault_id == ^vault.id and n.kind == "note" and
-              is_nil(n.deleted_at),
-          where: ^Keys.eq(:basename, hmac, ids?),
-          where: ^Keys.kind_match(:note, ids?),
+              is_nil(n.deleted_at) and n.basename_hmac == ^hmac,
           select: count(n.id)
         ),
         skip_tenant_check: true
@@ -1240,14 +1257,9 @@ defmodule Engram.Links do
     {resolved, candidates}
   end
 
-  # Each candidate part and the key list it filters on (`candidate_queries/4`).
-  # `keyless` (HMAC form only, before `note_split`): release M, a note with
-  # no stored path (release N's shape) carries no link keys (`path_ci_*`,
-  # `path_length`, `link_keys_stamp`), and `keys_stale(NULL, NULL)` is
-  # false, so no other part of that form reads it; its basename key fetches
-  # it and its shown path decides, as a stale row's does. The id form needs
-  # none (see `note_candidate_queries/3`).
-  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs, keyless: :hmacs]
+  # Each attachment candidate part and the key list it filters on
+  # (`hmac_candidate_queries/4`).
+  @candidate_parts [stale: :hmacs, pathed: :path_keys, shortest: :bare_hmacs]
 
   # `[{basename_hmac, target_text}]` -> the indexed candidate sets
   # `resolve_prefetched/3` needs to resolve every one of them.
@@ -1275,20 +1287,33 @@ defmodule Engram.Links do
     # lookup did. `TargetCandidatesPlanTest` pins both.
     parts = for {part, k} <- @candidate_parts, keys[k] != [], do: part
 
+    # One statement: the notes read below and the attachment parts.
     rows =
-      [:notes, :attachments]
-      |> Enum.flat_map(&candidate_queries(user.id, vault_id, keys, &1))
+      user.id
+      |> hmac_candidate_queries(vault_id, keys, :attachments)
       |> Enum.flat_map(fn {part, query} -> if part in parts, do: [query], else: [] end)
-      |> Enum.reduce(fn part, acc -> union_all(acc, ^part) end)
+      |> Enum.reduce(candidate_query(user.id, vault_id, keys.hmacs), fn part, acc ->
+        union_all(acc, ^part)
+      end)
       |> Repo.all(skip_tenant_check: true)
       |> Enum.uniq_by(&{&1.table, &1.id})
 
-    raw =
-      for {table, tag} <- [notes: 1, attachments: 2], into: %{} do
-        part = Enum.filter(rows, &(&1.table == tag))
-        shown = if table == :notes, do: shown_paths(user, part), else: %{}
-        {table, decrypt_and_group(part, dek, table, shown)}
-      end
+    {notes, rows} = Enum.split_with(rows, &(&1.table == 1))
+
+    # Release O: a note's candidates are every live note of the target's
+    # basename (`notes_user_id_vault_id_basename_hmac_index`), ranked here by
+    # their shown paths. The keyed parts read the link-key columns release P
+    # drops, and no kept index ranks a basename's notes by path length. The
+    # same cost as N's for a note with no stored path (its stale part read
+    # the basename's keyless rows). ponytail: a hub basename costs a fetch
+    # and decrypt of all its rows per call; `[:engram, :links, :resolve]`
+    # counts them until the constant-time redesign lands.
+    :ok = count_decrypts(length(notes) + length(rows))
+
+    raw = %{
+      notes: decrypt_and_group(notes, dek, :notes, shown_paths(user, notes)),
+      attachments: decrypt_and_group(rows, dek, :attachments, %{})
+    }
 
     indexed = index_groups(raw)
 
@@ -1308,10 +1333,11 @@ defmodule Engram.Links do
         indexed
 
       missed ->
+        all = fetch_candidates_by_hmac(user, %{id: vault_id}, missed, :attachments, dek)
+
         raw
-        |> Map.new(fn {table, groups} ->
-          all = fetch_candidates_by_hmac(user, %{id: vault_id}, missed, table, dek)
-          {table, Map.merge(groups, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)}
+        |> Map.update!(:attachments, fn groups ->
+          Map.merge(groups, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
         end)
         |> index_groups()
     end
@@ -1360,105 +1386,12 @@ defmodule Engram.Links do
   #
   # `table` tags the row (1 notes, 2 attachments). Runs inside the caller's
   # tenant transaction.
-  defp candidate_queries(user_id, vault_id, keys, :notes) do
-    if Keys.ids?(),
-      do: note_candidate_queries(user_id, vault_id, keys),
-      else: hmac_candidate_queries(user_id, vault_id, keys, :notes)
-  end
-
-  defp candidate_queries(user_id, vault_id, keys, :attachments),
-    do: hmac_candidate_queries(user_id, vault_id, keys, :attachments)
-
-  # The three parts on wave 3's notes keys (`notes_link_keys_stale`,
-  # `notes_path_ci`, `notes_basename`): 16-byte ids, the int2 key version,
-  # and the shortest length from `notes_basename`. Same rows as
-  # the HMAC form; the projection keeps `basename_hmac` for the grouping.
-  defp note_candidate_queries(user_id, vault_id, keys) do
-    to_ids = &Enum.map(&1, fn hmac -> Keys.id(hmac) end)
-
-    {hmacs, path_keys, bare} =
-      {to_ids.(keys.hmacs), to_ids.(keys.path_keys), to_ids.(keys.bare_hmacs)}
-
+  defp hmac_candidate_queries(user_id, vault_id, keys, :attachments) do
     live =
-      from(c in Note,
-        where:
-          c.user_id == ^user_id and c.vault_id == ^vault_id and is_nil(c.deleted_at) and
-            c.kind == "note" and not c.is_folder,
-        select: %{
-          table: fragment("?::integer", 1),
-          id: c.id,
-          basename_hmac: c.basename_hmac,
-          path_ciphertext: c.path_ciphertext,
-          path_nonce: c.path_nonce,
-          path_hmac: c.path_hmac,
-          dek_version: c.dek_version,
-          # Where the row is (S5, `shown_paths/2`).
-          vault_id: c.vault_id,
-          deleted_at: c.deleted_at,
-          folder_ref_id: c.folder_ref_id,
-          name_ciphertext: c.name_ciphertext,
-          name_nonce: c.name_nonce,
-          name_stamp: c.name_stamp,
-          moved__:
-            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
-        }
-      )
-
-    stale =
-      where(
-        live,
-        [c],
-        c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and not is_nil(c.basename_id) and
-          keys_v_stale(c.link_keys_v)
-      )
-
-    pathed =
-      where(
-        live,
-        [c],
-        c.path_ci_id in type(^path_keys, {:array, Ecto.UUID}) and
-          c.basename_id in type(^hmacs, {:array, Ecto.UUID}) and keys_v_current(c.link_keys_v)
-      )
-
-    # The minimum per key (`per_key_min/3`), a descent of `notes_basename`.
-    min_len =
-      from(m in Note,
-        where:
-          m.user_id == ^user_id and m.vault_id == ^vault_id and is_nil(m.deleted_at) and
-            m.kind == "note" and not m.is_folder and keys_v_current(m.link_keys_v),
-        select: %{len: min(m.path_len)}
-      )
-
-    shortest_len =
-      from(k in fragment("SELECT unnest(?) AS basename_id", type(^bare, {:array, Ecto.UUID})))
-      |> per_key_min(:basename_id, min_len)
-
-    # The join back probes `notes_basename` on (basename_id, path_len):
-    # the rows at the shortest length, not every live note of the vault.
-    shortest =
-      join(live, :inner, [c], s in subquery(shortest_len),
-        on:
-          c.basename_id == s.basename_id and c.path_len == s.len and
-            keys_v_current(c.link_keys_v)
-      )
-
-    # No `keyless` part here: a note with no stored path has a NULL
-    # `link_keys_v` (the `notes_split` trigger reads it from the stamp, NULL
-    # with its path nonce), which `keys_v_stale` counts stale, so the `stale`
-    # part (the small partial `notes_link_keys_stale`) already returns it. A
-    # basename probe with `path_id IS NULL` would read every same-basename
-    # row of a hub (review of eeecf151e).
-    [stale: stale, pathed: pathed, shortest: shortest]
-  end
-
-  defp hmac_candidate_queries(user_id, vault_id, keys, table) do
-    {schema, tag} = if table == :notes, do: {Note, 1}, else: {Attachment, 2}
-
-    live =
-      from(c in schema,
+      from(c in Attachment,
         where: c.user_id == ^user_id and c.vault_id == ^vault_id and is_nil(c.deleted_at),
         select: %{
-          table: fragment("?::integer", ^tag),
+          table: fragment("?::integer", 2),
           id: c.id,
           basename_hmac: c.basename_hmac,
           path_ciphertext: c.path_ciphertext,
@@ -1476,8 +1409,6 @@ defmodule Engram.Links do
             fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
         }
       )
-
-    live = if table == :notes, do: where(live, [c], c.kind == "note"), else: live
 
     stale =
       where(
@@ -1495,29 +1426,15 @@ defmodule Engram.Links do
           keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
-    # N's shape nulls `path_length` with `path_hmac`, so the basename and a
-    # NULL length are both Index Conds on (user_id, vault_id, basename_hmac,
-    # path_length): the basename's keyless rows. With `path_hmac IS NULL`
-    # alone, a custom plan read `notes_user_vault_path_v2` (every keyless
-    # note of the vault) or the basename's keyed rows (a hub's 733).
-    keyless =
-      where(
-        live,
-        [c],
-        c.basename_hmac in ^keys.hmacs and is_nil(c.path_length) and is_nil(c.path_hmac)
-      )
-
     # The minimum per key (`per_key_min/3`), a descent of (user_id,
     # vault_id, basename_hmac, path_length).
     min_len =
-      from(m in schema,
+      from(m in Attachment,
         where:
           m.user_id == ^user_id and m.vault_id == ^vault_id and is_nil(m.deleted_at) and
             keys_current(m.link_keys_stamp, m.path_nonce),
         select: %{len: min(m.path_length)}
       )
-
-    min_len = if table == :notes, do: where(min_len, [m], m.kind == "note"), else: min_len
 
     shortest_len =
       from(k in fragment("SELECT unnest(?::bytea[]) AS basename_hmac", ^keys.bare_hmacs))
@@ -1530,9 +1447,7 @@ defmodule Engram.Links do
             keys_current(c.link_keys_stamp, c.path_nonce)
       )
 
-    # Attachments are always keyed: no keyless part.
-    parts = [stale: stale, pathed: pathed, shortest: shortest]
-    if table == :notes, do: parts ++ [keyless: keyless], else: parts
+    [stale: stale, pathed: pathed, shortest: shortest]
   end
 
   # `%{key => k, len: min}` per row of `keys_from` (one `key` column, the

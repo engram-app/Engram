@@ -239,24 +239,122 @@ defmodule Engram.Notes.Location do
   are read once by the caller, so the filter and the partial-index
   predicates agree. Not `named?`: 0.83.0's path-key filter, nothing more.
   """
-  @spec at(binary(), Ecto.UUID.t(), String.t(), boolean(), boolean()) ::
+  @spec at(map(), binary(), Ecto.UUID.t(), String.t(), boolean(), boolean()) ::
           Ecto.Query.dynamic_expr()
-  def at(filter_key, vault_id, path, ids?, named?) do
-    path_key = Keys.eq(:path, Crypto.hmac_field(filter_key, path), ids?)
-    if named?, do: named(filter_key, vault_id, path, path_key, ids?), else: path_key
+  def at(user, filter_key, vault_id, path, ids?, named?),
+    do: at_any(user, filter_key, vault_id, [path], ids?, named?)
+
+  @doc """
+  `at/6` for any of `paths` (a few dozen at most). Release O: once names
+  are the only address (`names_only?/0`), by folder row and name alone
+  (`by_name/4`), never a stored path key, whose live indexes release P
+  drops. Otherwise release N's lookup, unchanged.
+  """
+  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean()) ::
+          Ecto.Query.dynamic_expr()
+  def at_any(user, filter_key, vault_id, paths, ids?, named?) do
+    if names_only?(),
+      do: by_name(user, filter_key, vault_id, paths),
+      else: stored_or_named(filter_key, vault_id, paths, ids?, named?)
   end
 
-  @doc "`at/5` for any of `paths` (a few dozen at most: one walk per path)."
-  @spec at_any(binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean()) ::
-          Ecto.Query.dynamic_expr()
-  def at_any(filter_key, _vault_id, paths, ids?, false),
+  defp stored_or_named(filter_key, _vault_id, [path], ids?, false),
+    do: Keys.eq(:path, Crypto.hmac_field(filter_key, path), ids?)
+
+  defp stored_or_named(filter_key, _vault_id, paths, ids?, false),
     do: Keys.in_any(:path, Enum.map(paths, &Crypto.hmac_field(filter_key, &1)), ids?)
 
-  def at_any(filter_key, vault_id, paths, ids?, true) do
+  defp stored_or_named(filter_key, vault_id, paths, ids?, true) do
     paths
     |> Enum.uniq()
-    |> Enum.map(&at(filter_key, vault_id, &1, ids?, true))
+    |> Enum.map(fn path ->
+      named(
+        filter_key,
+        vault_id,
+        path,
+        Keys.eq(:path, Crypto.hmac_field(filter_key, path), ids?),
+        ids?
+      )
+    end)
     |> Enum.reduce(dynamic(false), &dynamic(^&2 or ^&1))
+  end
+
+  @doc """
+  Whether names are a live note's only address (release O): the
+  `note_name` ledger is done and names are on (`on?/0`), and
+  `notes_name_live` is valid (`Engram.Notes.PathWrites.name_guard_valid?/0`), so a
+  folder row and exact name name at most one live note. Prod's install
+  is; a self-host or fresh one whose backfill or guard is not done keeps
+  release N's reads (stored keys, drift at its stored path), and release
+  P's drop waits for both.
+  """
+  @spec names_only?() :: boolean()
+  def names_only?, do: on?() and Engram.Notes.PathWrites.name_guard_valid?()
+
+  # Names only: ONE resolution of the distinct folder parts in their own
+  # `folders` statement, then one bound `notes_name_key_live` probe per
+  # path (`WalkSql.note_id_by_key/0`), so nothing is walked or planned in
+  # the `notes` statement. A path whose folder did not exist when this was
+  # built (a write creates it, then reruns the query it built first) walks
+  # in the statement (`WalkSql.note_by_name/0`).
+  defp by_name(user, filter_key, vault_id, paths) do
+    keys = Repo.with_tenant!(user.id, fn -> name_keys(user, filter_key, vault_id, paths) end)
+    resolved = MapSet.new(keys, &elem(&1, 0))
+
+    walked =
+      paths
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(resolved, &1))
+      |> Enum.map(&walked(filter_key, vault_id, &1))
+      |> Enum.reduce(dynamic(false), &dynamic(^&2 or ^&1))
+
+    Enum.reduce(keys, walked, fn {_path, key, exact}, acc ->
+      dynamic(
+        [n],
+        ^acc or
+          n.id ==
+            fragment(
+              WalkSql.note_id_by_key(),
+              type(^vault_id, Ecto.UUID),
+              type(^key, :binary),
+              type(^exact, :binary)
+            )
+      )
+    end)
+  end
+
+  defp walked(filter_key, vault_id, path) do
+    {folders, [name]} = path |> String.split("/") |> Enum.split(-1)
+    segs = Enum.map(folders, &Rows.name_hmac(filter_key, &1))
+
+    dynamic(
+      [n],
+      n.id ==
+        fragment(
+          WalkSql.note_by_name(),
+          type(^vault_id, Ecto.UUID),
+          type(^vault_id, Ecto.UUID),
+          type(^segs, {:array, :binary}),
+          type(^vault_id, Ecto.UUID),
+          type(^segs, {:array, :binary}),
+          type(^Name.ci_hmac(filter_key, name), :binary),
+          ^length(segs),
+          type(^Name.hmac(filter_key, name), :binary)
+        )
+    )
+  end
+
+  # `[{path, name_key, name_hmac}]` for the `paths` whose folder row exists
+  # (a root path is the vault's root row, no walk). Call inside the tenant.
+  defp name_keys(user, fk, vault_id, paths) do
+    split = folder_split(paths)
+    folders = for {_, f, _} <- split, f != "", uniq: true, do: f
+    ids = if folders == [], do: %{}, else: Rows.ids_by_path(user, vault_id, folders)
+
+    for {path, folder, name} <- split,
+        fid = if(folder == "", do: Rows.root_id(vault_id), else: ids[folder]),
+        fid != nil,
+        do: {path, Name.ci_hmac(fk, name) <> Ecto.UUID.dump!(fid), Name.hmac(fk, name)}
   end
 
   @doc """
@@ -856,6 +954,8 @@ defmodule Engram.Notes.Location do
     # One filter key per call, only when a row is checked by its HMAC.
     fk = if Enum.any?(named, &hmac_only?/1), do: filter_key(user)
     on? = on?()
+    # Drift is retired only where names are the only address (release O).
+    mode = if on? and Engram.Notes.PathWrites.name_guard_valid?(), do: :names_only, else: on?
 
     {kept, tally} =
       Enum.reduce(named, {%{}, %{drift: 0, names_off: 0}}, fn row, {kept, tally} = acc ->
@@ -863,7 +963,7 @@ defmodule Engram.Notes.Location do
           {:ok, path} ->
             {_, moved?} = info[row.folder_ref_id]
 
-            case if(moved?, do: :yes, else: agrees?(row, path, dek, on?, fk)) do
+            case if(moved?, do: :yes, else: agrees?(row, path, dek, mode, fk)) do
               :yes -> {Map.put(kept, row.id, path), tally}
               :no -> {kept, Map.update!(tally, :drift, &(&1 + 1))}
               :off -> {kept, Map.update!(tally, :names_off, &(&1 + 1))}
@@ -991,6 +1091,9 @@ defmodule Engram.Notes.Location do
   defp agrees?(row, path, dek, on?, fk) do
     cond do
       stored_key(row) == :none -> :yes
+      # Release O: names are the only address, so the derived path IS the
+      # path (no second note can derive it); drift is retired.
+      on? == :names_only -> :yes
       not on? -> :off
       true -> if(stored_is?(row, path, dek, fk), do: :yes, else: :no)
     end

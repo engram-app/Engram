@@ -73,6 +73,32 @@ defmodule Engram.Notes.PathWrites do
     end
   end
 
+  @guard_sql "SELECT coalesce((SELECT i.indisvalid FROM pg_index i " <>
+               "JOIN pg_class c ON c.oid = i.indexrelid " <>
+               "JOIN pg_namespace n ON n.oid = c.relnamespace " <>
+               "WHERE c.relname = $1 AND n.nspname = 'public'), false)"
+
+  @doc """
+  Whether `notes_name_live` is VALID: a folder row and exact name name at
+  most one live note (release O's `Engram.Notes.Location.names_only?/0`).
+  Cached a minute per node in prod. A test that opens the gate
+  (`:path_write_gate` true) still reads the catalog, uncached, so a test
+  that never built the index keeps release N's reads.
+  """
+  @spec name_guard_valid?() :: boolean()
+  def name_guard_valid? do
+    case ServiceConfig.get(:path_write_gate, :read) do
+      :read -> Engram.Cache.fetch(:path_write_gate, :name_guard, &guard_db?/0)
+      true -> guard_db?()
+      _ -> false
+    end
+  end
+
+  defp guard_db? do
+    %{rows: [[valid]]} = Repo.query!(@guard_sql, [NotesPathExpand.unique_index()], log: false)
+    valid
+  end
+
   @doc """
   Whether the database takes keyless notes: `notes_name_live` is valid and
   `notes_kind_shape_v4_check` is gone. One catalog statement, uncached.

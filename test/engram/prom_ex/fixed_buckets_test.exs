@@ -41,6 +41,7 @@ defmodule Engram.PromEx.FixedBucketsTest do
   # made explicit (origin/main 43febde99). Dashboards and alerts key on these
   # names and boundaries; a change here is a change to every panel on them.
   @scraped %{
+    "engram_prom_ex_notes_link_resolve_decrypts" => [1, 2, 5, 10, 25, 50, 100, 250, 500, 1_000],
     "engram_prom_ex_crdt_checkpoint_doc_bloat_ratio" => [1, 2, 3, 5, 10, 25, 50, 100, 500],
     "engram_prom_ex_crdt_checkpoint_doc_state_bytes" => [
       1_000,

@@ -212,7 +212,8 @@ defmodule Engram.QueryPlan do
   tenant setting is then inert). `sort: false` plans with both sort methods
   off, as a statement the app runs under those `SET LOCAL`s
   (`OrphanSweep`'s trashed page). `costs: true` keeps the cost estimates
-  (a failing plan test's diagnostics).
+  (a failing plan test's diagnostics). `summary: true` adds the summary
+  (`Planning Time`, read with `planning_ms/1`).
   """
   @spec rls_plans(Ecto.UUID.t(), String.t(), list(), keyword()) :: %{
           custom: String.t(),
@@ -221,10 +222,11 @@ defmodule Engram.QueryPlan do
   def rls_plans(user_id, sql, params, opts \\ []) do
     name = "rls_plan_#{System.unique_integer([:positive])}"
     costs = if Keyword.get(opts, :costs, false), do: "ON", else: "OFF"
+    summary = if Keyword.get(opts, :summary, false), do: "ON", else: "OFF"
 
     explain =
       if Keyword.get(opts, :analyze, true),
-        do: "EXPLAIN (ANALYZE, BUFFERS, COSTS #{costs}, TIMING OFF, SUMMARY OFF) ",
+        do: "EXPLAIN (ANALYZE, BUFFERS, COSTS #{costs}, TIMING OFF, SUMMARY #{summary}) ",
         else: "EXPLAIN (COSTS #{costs}) "
 
     rolled_back(fn ->
@@ -299,6 +301,13 @@ defmodule Engram.QueryPlan do
       nil ->
         0
     end
+  end
+
+  @doc "The `Planning Time` (ms) of an `rls_plans/4` plan read with `summary: true`."
+  @spec planning_ms(String.t()) :: float()
+  def planning_ms(plan) do
+    [_, ms] = Regex.run(~r/Planning Time: ([\d.]+) ms/, plan)
+    String.to_float(ms)
   end
 
   defp plan_text(%{rows: rows}), do: rows |> List.flatten() |> Enum.join("\n")

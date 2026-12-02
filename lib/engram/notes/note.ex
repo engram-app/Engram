@@ -157,10 +157,10 @@ defmodule Engram.Notes.Note do
     # existing rows; production writers (Task 4) stamp it on every write.
     field :basename_hmac, :binary
 
-    # Link resolution keys (`Engram.Links.path_keys/3`). Trusted only while
-    # `link_keys_stamp` matches the row; readers decrypt such rows otherwise.
-    field :path_ci_hmac, :binary
-    field :path_length, :integer
+    # Release O retired the note's link resolution keys and the ids the
+    # database derives from them: no field, so no struct read selects them,
+    # and release P drops the columns. The stamp stays, written NULL
+    # (`Engram.Links.note_keys/0`).
     field :link_keys_stamp, :binary
     # `Engram.Search.NameTerms`: `<<version>> <> basename_hmac` its terms were written for.
     field :name_terms_stamp, :binary
@@ -217,12 +217,10 @@ defmodule Engram.Notes.Note do
     # root, or a folder with no row yet.
     field :folder_ref_id, Ecto.UUID
     field :basename_id, :binary_id
-    field :path_ci_id, :binary_id
     field :type_id, :binary_id
     field :tag_ids, {:array, :binary_id}
     field :is_folder, :boolean
     field :key_version, :integer
-    field :path_len, :integer
     field :parse_code, :integer
     field :link_keys_v, :integer
     field :content_digest, :binary
@@ -249,8 +247,6 @@ defmodule Engram.Notes.Note do
     :folder_hmac,
     :tags_hmac,
     :basename_hmac,
-    :path_ci_hmac,
-    :path_length,
     :link_keys_stamp,
     :name_ciphertext,
     :name_nonce,

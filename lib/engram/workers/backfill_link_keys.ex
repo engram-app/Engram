@@ -116,6 +116,11 @@ defmodule Engram.Workers.BackfillLinkKeys do
 
   defp candidates_only(query, NoteLink), do: query
 
+  # Release O: a note carries no resolution keys (`Engram.Links.note_keys/0`)
+  # and release P drops them. Its table slot stays, so a queued chain's
+  # table index still names the same table.
+  defp candidates_only(query, Note), do: where(query, false)
+
   defp candidates_only(query, _schema),
     do: where(query, [r], not is_nil(r.basename_hmac) and not is_nil(r.path_ciphertext))
 

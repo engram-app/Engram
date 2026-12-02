@@ -99,10 +99,10 @@ defmodule Engram.Bookkeeping.DrainTest do
     end
 
     test "a stale link-key stamp queues the key backfill", %{user: u, vault: v} do
-      n = write!(u, v, "stale.md")
+      a = Engram.Fixtures.insert_attachment!(u, v, %{path: "img/stale.png"})
 
-      sql!("UPDATE notes SET link_keys_stamp = '\\x00'::bytea WHERE id = $1", [
-        Ecto.UUID.dump!(n.id)
+      sql!("UPDATE attachments SET link_keys_stamp = '\\x00'::bytea WHERE id = $1", [
+        Ecto.UUID.dump!(a.id)
       ])
 
       assert %{link_keys: 1} = Drain.run()
@@ -262,8 +262,8 @@ defmodule Engram.Bookkeeping.DrainTest do
       envelope: ~w(note_bodies_envelope_legacy
                    crdt_update_log_envelope_legacy vault_index_states_envelope_legacy
                    vault_index_update_log_envelope_legacy),
-      link_keys: ~w(notes_link_keys_stale_index attachments_link_keys_stale_index
-                    note_links_link_keys_stale_index),
+      # No notes probe since release O (`Engram.Links.note_keys/0`).
+      link_keys: ~w(attachments_link_keys_stale_index note_links_link_keys_stale_index),
       payload: ~w(note_index_state_unstamped),
       folder: ~w(notes_unresolved_folder attachments_folder_ref_stale),
       name_terms: ~w(notes_name_terms_stale folders_name_terms_stale)

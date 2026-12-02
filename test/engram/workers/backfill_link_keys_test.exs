@@ -28,7 +28,7 @@ defmodule Engram.Workers.BackfillLinkKeysTest do
   defp strip_keys(user) do
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        Repo.update_all(Note, set: [path_ci_hmac: nil, path_length: nil, link_keys_stamp: nil])
+        Repo.update_all(Note, set: [link_keys_stamp: nil])
 
         Repo.update_all(Attachment,
           set: [path_ci_hmac: nil, path_length: nil, link_keys_stamp: nil]
@@ -49,13 +49,9 @@ defmodule Engram.Workers.BackfillLinkKeysTest do
 
     assert :ok = perform_job(BackfillLinkKeys, %{"user_id" => ctx.user.id})
 
-    note = row(ctx.user, Note, ctx.note.id)
-
-    assert [
-             path_ci_hmac: note.path_ci_hmac,
-             path_length: note.path_length,
-             link_keys_stamp: note.link_keys_stamp
-           ] == Links.path_keys(ctx.filter_key, "a/Hub.md", note.path_nonce)
+    # Release O: a note carries no resolution keys (`Links.note_keys/0`);
+    # the worker leaves it alone.
+    assert row(ctx.user, Note, ctx.note.id).link_keys_stamp == nil
 
     att = row(ctx.user, Attachment, ctx.att.id)
 
@@ -80,7 +76,7 @@ defmodule Engram.Workers.BackfillLinkKeysTest do
     # stored ciphertext no longer matches what the key would be derived from.
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(n in Note, where: n.id == ^ctx.note.id),
+        Repo.update_all(from(a in Attachment, where: a.id == ^ctx.att.id),
           set: [path_ciphertext: <<0::256>>]
         )
       end)
@@ -89,7 +85,7 @@ defmodule Engram.Workers.BackfillLinkKeysTest do
       assert :ok = perform_job(BackfillLinkKeys, %{"user_id" => ctx.user.id})
     end)
 
-    assert row(ctx.user, Note, ctx.note.id).path_ci_hmac == nil
+    assert row(ctx.user, Attachment, ctx.att.id).path_ci_hmac == nil
     # An undecryptable row keeps the migration open.
     assert {:more, users: 1} = LinkResolutionKeys.run_pass()
   end
@@ -97,15 +93,26 @@ defmodule Engram.Workers.BackfillLinkKeysTest do
   test "a stale stamp is re-keyed", ctx do
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(n in Note, where: n.id == ^ctx.note.id),
+        Repo.update_all(from(a in Attachment, where: a.id == ^ctx.att.id),
           set: [link_keys_stamp: "stale"]
         )
       end)
 
     assert {:more, users: 1} = LinkResolutionKeys.run_pass()
     assert :ok = perform_job(BackfillLinkKeys, %{"user_id" => ctx.user.id})
-    note = row(ctx.user, Note, ctx.note.id)
-    assert note.link_keys_stamp == note.path_nonce <> Links.link_keys_version()
+    att = row(ctx.user, Attachment, ctx.att.id)
+    assert att.link_keys_stamp == att.path_nonce <> Links.link_keys_version()
+    assert LinkResolutionKeys.run_pass() == :done
+  end
+
+  # Release O: a note's NULL stamp (`Links.note_keys/0`) never opens the
+  # migration or queues a chain.
+  test "a note's NULL stamp is not missing keys", ctx do
+    {:ok, _} =
+      Repo.with_tenant(ctx.user.id, fn ->
+        Repo.update_all(Note, set: [link_keys_stamp: nil])
+      end)
+
     assert LinkResolutionKeys.run_pass() == :done
   end
 

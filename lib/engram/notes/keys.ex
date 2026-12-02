@@ -23,7 +23,6 @@ defmodule Engram.Notes.Keys do
     path: {:path_hmac, :path_id},
     folder: {:folder_hmac, :folder_id},
     basename: {:basename_hmac, :basename_id},
-    path_ci: {:path_ci_hmac, :path_ci_id},
     type: {:type_hmac, :type_id}
   }
 
@@ -150,12 +149,21 @@ defmodule Engram.Notes.Keys do
     do: for(%{source: %Ecto.SubQuery{query: q}} <- [from | joins], do: q)
 
   defp key_compare?({op, _, [left, right]}) when op in [:==, :in],
-    do: key_column?(left) or key_column?(right)
+    do: key_column?(left) or key_column?(right) or key_compare?(left) or key_compare?(right)
 
   defp key_compare?({op, _, args}) when op in [:and, :or, :not] and is_list(args),
     do: Enum.any?(args, &key_compare?/1)
 
+  # A fragment probing the name key (release O's names-only lookup,
+  # `WalkSql.note_id_by_key/0`): its generic plan read the whole vault
+  # (2,179 buffers against 6, `LocationNameLookupPlanTest`).
+  defp key_compare?({:fragment, _, parts}) when is_list(parts),
+    do: Enum.any?(parts, &name_key_part?/1)
+
   defp key_compare?(_), do: false
+
+  defp name_key_part?({:raw, sql}) when is_binary(sql), do: String.contains?(sql, "name_key")
+  defp name_key_part?(_), do: false
 
   defp key_column?({{:., _, [{:&, _, [0]}, column]}, _, _}), do: column in @key_columns
   defp key_column?(_), do: false

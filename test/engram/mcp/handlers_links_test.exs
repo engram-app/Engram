@@ -368,12 +368,12 @@ defmodule Engram.MCP.HandlersLinksTest do
 
       assert queries == [], "unexpected full fetch:\n#{Enum.join(queries, "\n")}"
 
-      # Control: once a link DOES use the tail spelling, the same matcher must
-      # see the fetch, or a reworded query would leave the assert above
-      # passing while checking nothing.
+      # Release O: a note's candidates are every live note of its basename,
+      # read in the candidate union itself, so even a link that uses the tail
+      # spelling sends no second fetch of the notes.
       seed(u, a, [{"Other.md", "see [[b/Note]]"}])
 
-      assert [_ | _] =
+      assert [] =
                Engram.TenantQueryCounter.count_matching_queries(
                  fn -> get(u, a, %{"paths" => ["a/b/Note.md"]}) end,
                  full_fetch?

@@ -165,11 +165,12 @@ defmodule Engram.Notes.NoteKeysTest do
 
     assert p =~ "notes_path_tomb", p
 
+    # Release O: candidates by `basename_hmac`, on the index release P keeps.
     {resolved, p} =
-      plan.(fn -> Links.resolve_target(u, v, "Target", "wikilink") end, ~r/"basename_id" = ANY/)
+      plan.(fn -> Links.resolve_target(u, v, "Target", "wikilink") end, ~r/"basename_hmac" = ANY/)
 
     assert resolved == {:note, target.id}
-    assert p =~ "notes_basename", p
+    assert p =~ "notes_user_id_vault_id_basename_hmac_index", p
 
     {{:ok, types}, p} = plan.(fn -> Notes.list_types(u, v) end, ~r/"type_id" IS NULL/)
     assert types == ["idea"]
