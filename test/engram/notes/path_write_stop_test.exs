@@ -316,6 +316,77 @@ defmodule Engram.Notes.PathWriteStopTest do
     Notes.upsert_note(u, v, %{"path" => path, "content" => "mine"}, actor: "api")
   end
 
+  # Release P retired `path_write_stop` (infra 1990 had turned it off in
+  # prod, so every writer stored paths again). With it off, no live-note
+  # writer may store `path_ciphertext`, `path_nonce` or `path_hmac`: the key
+  # set below is a no-op once the switch is gone, and red before P.
+  describe "every live-note writer, path_write_stop off" do
+    setup do
+      :ok = ServiceConfig.put_override(:path_write_stop, false)
+    end
+
+    defp pathless!(id) do
+      n = Fixtures.raw_note!(id)
+      assert {n.path_ciphertext, n.path_nonce, n.path_hmac} == {nil, nil, nil}
+    end
+
+    test "create", %{user: u, vault: v} do
+      pathless!(put(u, v, "W1/a.md").id)
+    end
+
+    test "upsert by path", %{user: u, vault: v} do
+      note = put(u, v, "W2/a.md")
+      assert put(u, v, "W2/a.md", "# T\n\nedited").id == note.id
+      pathless!(note.id)
+    end
+
+    test "rename", %{user: u, vault: v} do
+      note = put(u, v, "W3/a.md")
+      assert {:ok, _} = Notes.rename_note(u, v, "W3/a.md", "W3/b.md")
+      pathless!(note.id)
+    end
+
+    # REST refuses an id naming a LIVE note elsewhere (`:id_collision`); the
+    # id-keyed move (`move_note`) is a deleted note brought back at a new path.
+    test "move (a deleted note brought back by id at a new path)", %{user: u, vault: v} do
+      note = put(u, v, "W4/a.md")
+      :ok = Notes.delete_note(u, v, "W4/a.md")
+
+      assert {:ok, _} =
+               Notes.upsert_note(u, v, %{"id" => note.id, "path" => "W4b/a.md", "content" => "x"},
+                 actor: "api"
+               )
+
+      pathless!(note.id)
+      shown!(u, v, "W4b/a.md", note.id)
+    end
+
+    test "CRDT create and relocate", %{user: u, vault: v} do
+      id = Ecto.UUID.generate()
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "W5/g.md")
+      pathless!(id)
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "W5b/g.md")
+      pathless!(id)
+      shown!(u, v, "W5b/g.md", id)
+    end
+
+    test "batch move", %{user: u, vault: v} do
+      a = put(u, v, "W6/a.md")
+      b = put(u, v, "W6/b.md")
+      assert {:ok, %{moved: 2}} = Notes.batch_move_notes(u, v, [a.id, b.id], {:path, "W6b"})
+      Enum.each([a, b], &pathless!(&1.id))
+      shown!(u, v, "W6b/a.md", a.id)
+    end
+
+    test "folder rename cascade", %{user: u, vault: v} do
+      ServiceConfig.put_override(:folder_write_stop, false)
+      note = put(u, v, "W7/sub/a.md")
+      assert {:ok, _} = Notes.rename_folder(u, v, "W7", "W7b")
+      pathless!(note.id)
+      shown!(u, v, "W7b/sub/a.md", note.id)
+    end
+  end
+
   describe "the gate" do
     test "is off while the name guard or the relaxed shape is missing" do
       ServiceConfig.put_override(:path_write_gate, :read)
