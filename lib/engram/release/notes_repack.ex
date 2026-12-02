@@ -40,6 +40,10 @@ defmodule Engram.Release.NotesRepack do
    10. success only if the client exited 0 AND `notes` has a new
        relfilenode; then the ledger closes. Always: recovery again (step 2).
 
+  A run that dies uncleanly leaves FORCE off until the next repack task or
+  the next app boot: `ensure_forced/1`, the boot safety net, restores it
+  when no run holds the lock.
+
   Lock bounds (pg_repack 1.5.3): ACCESS EXCLUSIVE only to install the
   trigger and to swap, each attempt under `SET LOCAL lock_timeout` of
   100 ms rising to 1 s, giving up after `--wait-timeout` with
@@ -78,6 +82,61 @@ defmodule Engram.Release.NotesRepack do
   def version, do: @version
 
   @doc """
+  The session advisory lock a run holds for its whole length (recovery
+  included), and which `ensure_forced/1` must win before touching `notes`.
+  """
+  @spec lock_key() :: integer()
+  def lock_key, do: BootStep.lock_key(@name)
+
+  @doc """
+  The boot safety net (`Engram.Release.migrate/0`, every task start, both
+  roles): puts `FORCE ROW LEVEL SECURITY` back on `notes` when a run died
+  without its own recovery (task killed, OOM). Only when it wins the run's
+  advisory lock: re-forcing under a live run would make its copy or log
+  replay miss rows. Finding FORCE off with no run going is an error line.
+  Returns `:ok` (FORCE on), `:restored`, `:busy` (a run holds the lock) or
+  `:error`. Never raises; never fails boot.
+  """
+  @spec ensure_forced(module()) :: :ok | :restored | :busy | :error
+  def ensure_forced(repo) do
+    repo.checkout(fn ->
+      case repo.query!("SELECT pg_try_advisory_lock($1)", [lock_key()], log: false) do
+        %{rows: [[true]]} ->
+          try do
+            restore_force(repo)
+          after
+            repo.query!("SELECT pg_advisory_unlock($1)", [lock_key()], log: false)
+          end
+
+        _ ->
+          log(:info, "boot check skipped: a run holds the lock")
+          :busy
+      end
+    end)
+  rescue
+    e ->
+      log(:error, "boot check failed reason=#{Metadata.safe_reason(e)}")
+      :error
+  end
+
+  defp restore_force(repo) do
+    if force_off?(repo) do
+      log(:error, "boot check found notes FORCE ROW LEVEL SECURITY off with no run; restoring")
+      repo.query!("SET lock_timeout = '5s'")
+
+      try do
+        :ok = stmt!(repo, "ALTER TABLE notes FORCE ROW LEVEL SECURITY")
+      after
+        repo.query!("RESET lock_timeout")
+      end
+
+      :restored
+    else
+      :ok
+    end
+  end
+
+  @doc """
   The eval entry (`entrypoint.sh notes-repack`): starts the repo on the
   migrator login, runs, and halts 0 (done, skipped, disabled, busy) or 1.
   """
@@ -107,7 +166,7 @@ defmodule Engram.Release.NotesRepack do
   def run(repo, opts \\ []) do
     repo.checkout(
       fn ->
-        key = BootStep.lock_key(@name)
+        key = lock_key()
 
         case repo.query!("SELECT pg_try_advisory_lock($1)", [key], log: false) do
           %{rows: [[true]]} ->

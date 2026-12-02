@@ -274,6 +274,9 @@ defmodule Engram.Release do
   def migrate_and_drop(repo) do
     migrated = Ecto.Migrator.run(repo, :up, all: true)
     _ = Engram.Release.BootStep.run_all(repo, boot_steps())
+    # A one-off notes repack that died uncleanly leaves FORCE RLS off on
+    # `notes`; put it back, unless a repack is running (it holds the lock).
+    _ = Engram.Release.NotesRepack.ensure_forced(repo)
     _ = prepare_kwsearch_feed(repo)
     migrated
   end

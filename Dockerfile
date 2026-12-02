@@ -176,30 +176,18 @@ RUN mix release && \
     cp -r /app/_build/prod/rel/engram /app/_release
 
 # ─── pg_repack client (Engram.Release.NotesRepack) ────────────────────────
-# Only the client binary, out of the PGDG package, pinned by version AND
-# sha256. The client must report the exact version of the server extension
-# (prod RDS offers 1.5.3), or pg_repack refuses to run; NotesRepack checks it
-# again before touching anything. The package's other contents (the server
-# extension) and its postgresql-18 dependency are not wanted here, so it is
-# unpacked, not installed. At runtime the binary needs only libc and libpq5
-# (Depends: libpq5 >= 9.0, met by bookworm's). If PGDG prunes this file the
-# build fails here, loudly: bump both pins together with the RDS extension.
+# Only the client binary, from the one pin (scripts/pg-repack-fetch.sh:
+# version + sha256 per arch). The client must report the server extension's
+# exact version (prod RDS offers 1.5.3) or pg_repack refuses to run;
+# NotesRepack checks it again before touching anything. If PGDG prunes the
+# pinned file the build fails here, loudly.
 FROM ${RUNNER_IMAGE} AS pg_repack
 ARG TARGETARCH
-ARG PG_REPACK_DEB=postgresql-18-repack_1.5.3-3.pgdg12+1
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update -y && apt-get install -y curl ca-certificates
-RUN set -e; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) sum=c473750cc84981e7740768e7cf130cdc1510f1e8df9c41d154507b5dd9b9b594 ;; \
-      arm64) sum=124aa4fd7fb8415e1bd5b24530c59c3dac7f6d801fa892bb43b72d516012bd7c ;; \
-      *) echo "no pinned pg_repack for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /tmp/r.deb "https://apt.postgresql.org/pub/repos/apt/pool/main/p/pg-repack/$(echo "${PG_REPACK_DEB}" | sed 's/+/%2B/')_${TARGETARCH:-amd64}.deb"; \
-    echo "${sum}  /tmp/r.deb" | sha256sum -c -; \
-    dpkg-deb --fsys-tarfile /tmp/r.deb | tar -xO ./usr/lib/postgresql/18/bin/pg_repack > /usr/local/bin/pg_repack; \
-    chmod 0755 /usr/local/bin/pg_repack
+COPY scripts/pg-repack-fetch.sh /tmp/pg-repack-fetch.sh
+RUN sh /tmp/pg-repack-fetch.sh client /usr/local/bin
 
 # ─── Runner ───────────────────────────────────────────────────────────────
 FROM ${RUNNER_IMAGE}

@@ -179,35 +179,99 @@ larger than the rebuilt ones) + the sum of `pg_column_size` over every live
 varlena column (reads TOAST pointers, not values; inline values are counted
 twice). All upper bounds.
 
-### Expected cost at prod size (deduced, not measured)
+### Expected cost at prod size (projected, not measured)
 
-Prod 2026-11-29: heap ~420 MB, indexes ~1.09 GB, live varlena ~300 MB, so the
-estimate is about 1.8 GB and the check needs max(3 GiB, 2.7 GB) = 3 GiB
-against ~5.7 GB free.
+Method: `docs/context/backfill-wal-projection.md`. Its two lessons decide the
+shape here: WAL per row depends on full-page images (FPI), and the prod disk
+gate is the WAL RATE plus `FreeStorageSpace`, not the total.
 
-- Duration: the copy reads ~420 MB heap and ~300 MB live TOAST and writes the
-  same; then each index is rebuilt one after another (`-j` is not used, the
-  instance is a burstable 2-vCPU `db.t4g.medium`). Expect 10-30 minutes.
-  The run logs `elapsed_s` every minute and at the end; record the real
-  number here after the run.
-- WAL: every page of the new heap, TOAST and indexes is WAL-logged, so about
-  1.5-2 GB of WAL. With `wal_keep_size = 2048 MB` and no replicas it is
-  recycled after archiving; the transient peak sits on top of the flat
-  ~2.2 GB floor.
-- Disk peak: the new copy (~1.4-1.8 GB) plus transient WAL, so free storage
-  may dip by up to ~3.5 GB before the old copy is dropped. The watchdog aborts
-  under 1.5 GiB free. RDS storage autoscaling (free under 10% for 5 minutes)
-  is the backstop: it would grow the allocation, which cannot shrink back.
-- After: TOAST should drop from ~2.6 GB to under ~0.3 GB; free storage should
-  rise by about 2.4 GB net.
+Inputs (prod, 2026-11-29): 245,134 rows; heap ~420 MB; indexes ~1.09 GB;
+live varlena ~300 MB (~120 values over 2 KB).
+
+FPI per row, the term that doubled that doc's backfill: about **0** here.
+Every page pg_repack writes is a page of a NEW relation. Heap and TOAST
+inserts into a freshly extended page are logged with the init-page flag, not
+a page image, and a btree build writes each finished page once
+(`log_newpage`), which is the page image itself and nothing more. Density
+matching does not apply: there is no old page touched twice across a
+checkpoint. So WAL is close to the bytes written:
+
+| Part | WAL (deduced) |
+|---|---|
+| Heap copy: live tuple bytes + ~60 B record overhead x 245k rows | 0.3-0.43 GB |
+| TOAST copy: ~300 MB of live out-of-line values, ~2 KB chunks, + their TOAST index inserts | 0.3-0.35 GB |
+| Index builds: one page image per page of each rebuilt index (today 1.09 GB; rebuilt from a packed heap, smaller) | 0.7-1.09 GB |
+| Log-table replay of app writes during the run, ANALYZE | under 0.05 GB |
+| **Total** | **~1.4 GB modeled, ~2.0 GB pessimistic** (no index shrink, heap fully live, +15% records) |
+
+Duration: no `-j` (burstable 2-vCPU `db.t4g.medium`), indexes rebuilt one by
+one. The I/O is ~0.75 GB read (heap scan, ~150k TOAST chunk fetches by
+index) and ~3.5 GB written (new relations + WAL) against gp3's 125 MB/s and
+3,000 IOPS baseline: under a minute of pure throughput, a few minutes once
+the TOAST fetches are random and each index build rescans the new heap. Plus
+waiting for transactions older than the copy. **Expect 5-15 minutes**; the
+3 h watchdog ceiling is a backstop, not an estimate.
+
+Rate, the gate the projection doc names: ~1.4-2.0 GB over 5-15 min is
+**6-24 GB/h**, against prod's normal 0.8-1.2 GB/h. `TransactionLogsDiskUsage`
+held flat at 2.35-2.55 GB at the normal rate because WAL is archived and
+recycled; at 10-20x that rate archiving can fall behind, so count the whole
+run's WAL against free disk in the worst case.
+
+Disk peak, worst case: new copy (~1.4-1.8 GB, until the old one is dropped at
+the swap) + all of the run's WAL retained (~2.0 GB) = **~3.8 GB**, against
+~5.7 GB free: ~1.9 GB left. The pre-check's 3 GiB floor admits a start with
+as little as 3 GiB free, where that worst case would cross the watchdog's
+1.5 GiB abort line; that is the abort doing its job, not a disk-full. Start
+only with FreeStorageSpace above 4.5 GB (runbook). RDS storage autoscaling
+(free under 10% for 5 minutes) is the last backstop; it grows the
+allocation, which cannot shrink.
+
+After: TOAST from ~2.6 GB to under ~0.3 GB; free storage up about 2.4 GB net
+once WAL settles back to its floor. Record the real numbers here after the
+run (the run logs `elapsed_s`, TOAST before/after; the CloudWatch metrics
+are `TransactionLogsGeneration`, `TransactionLogsDiskUsage`,
+`FreeStorageSpace`).
 
 Constant-time rule: one table, once. The ledger and the flag stop any repeat.
 
+### The boot safety net
+
+`Engram.Release.migrate/0` (every task start, web and worker) calls
+`NotesRepack.ensure_forced/1` after the boot steps. It tries the run's
+session advisory lock (`NotesRepack.lock_key/0`, which a run holds from its
+first statement to its final recovery). If it wins and `notes` has FORCE
+off, it logs `notes_repack boot check found notes FORCE ROW LEVEL SECURITY
+off with no run; restoring` at error and re-forces it (5 s lock timeout). If
+a run holds the lock it does nothing: re-forcing mid-run would make the
+run's copy (as the owner) read zero rows. It never fails boot.
+
+### Proof before prod: the `pg-repack` CI job
+
+`verify.yml` job `pg-repack` (dispatch `-f pg_repack=true`, or `[pg-repack]`
+in the HEAD commit message) runs the `:pg_repack` test end to end: 200
+committed notes with ~4 KB of out-of-line data each in a column that is then
+dropped (prod's residue shape), then a real run. It asserts the row count and
+an md5 over every row's text are equal before and after, a new relfilenode,
+RLS enabled, FORCE on and the policy list unchanged, TOAST under a quarter of
+before, the ledger done, the extension gone, and a second run `skipped`.
+
+Image choices (`ci/pg-repack/`): the server is `postgres:18.4-bookworm`, the
+same 18.4 every CI job runs, in its bookworm variant because the one pin
+(`scripts/pg-repack-fetch.sh`, PGDG's bookworm build of 1.5.3, by sha256) is
+the file the release image takes its client from. The extension files are
+unpacked from that `.deb`, not apt-installed, so the server stays 18.4 (the
+package's Depends would pull a newer 18.x). PostgreSQL keeps the extension
+ABI stable within a major. The client runs where mix runs
+(`engram-mix-builder:ci` + `libpq5` + the pinned binary, selected with
+`MIXW_IMAGE`). The job ran nowhere yet when this was written: its first green
+run is the precondition below.
+
 ## Runbook
 
-Before: no release in flight or planned for the next hour (ask the merge-queue
-owner for the slot), staging validation not running, FreeStorageSpace above
-4 GB, and the image running in prod contains `Engram.Release.NotesRepack` and
+Before: a green `pg-repack` CI job on the commit being shipped; no release in
+flight or planned for the next hour (ask the merge-queue owner for the slot);
+staging validation not running; FreeStorageSpace above 4.5 GB; and the image running in prod contains `Engram.Release.NotesRepack` and
 the `pg_repack` binary (a release after this lands). The engram-infra PR that
 adds the flag key, the workflow and the IAM grant must be merged and applied
 first.
@@ -243,8 +307,10 @@ logs `aborted reason=flag_off`, then runs recovery on its way out. The same
 push also queues a recovery-only task: the workflow's concurrency group holds
 it until the running job ends, so it starts after the run and finds nothing
 to do (or exits `busy` if the run still holds its lock). A run that dies
-uncleanly (task killed, OOM) leaves the trigger and NO FORCE in place; the
-next task of either kind (flip the flag again) recovers first. Nobody runs SQL
+uncleanly (task killed, OOM) leaves the trigger and NO FORCE in place. The
+next app task start puts FORCE back (the boot safety net, an error line in
+Loki), and the next repack task of either kind (flip the flag again) also
+drops the leftover trigger and log table. Nobody runs SQL
 or `aws ecs stop-task` by hand.
 
 ### Rollback
@@ -265,10 +331,9 @@ line, and no `repack` schema remains (the next run's recovery logs either).
 
 ### Not tested
 
-- The real client run is the `:pg_repack`-tagged test in
-  `test/engram/release/notes_repack_test.exs`; it runs only with
-  `PG_REPACK_TESTS=1` against a Postgres with the extension and the binary on
-  PATH, which neither CI nor the dev box has.
+- The `pg-repack` CI job had not run yet when this was written (see above).
+- Concurrent app writes during a real run (the trigger and log replay) are
+  not exercised by the CI test; pg_repack's own regression suite covers them.
 - The CloudWatch call and the workflow's OIDC role on a `workflow_run` event
   were not exercised before the first prod run.
 
@@ -293,6 +358,7 @@ runs (batched with any other pending drops on the same table).
 - `docs/context/migrate-data-rollback-trap.md` (staged column retirement)
 - `docs/context/migration-column-type-rewrites.md` (which ALTERs rewrite, measuring via `relfilenode`)
 - `docs/context/migrations-playbook.md`
+- `docs/context/backfill-wal-projection.md` (the WAL method used above)
 - `docs/context/migrations-force-rls-data-dml.md` (the NO FORCE / FORCE pattern)
 - engram-infra `docs/context/service-flags-as-code.md` (flags PR procedure)
 - pg_repack 1.5.3 docs: https://reorg.github.io/pg_repack/

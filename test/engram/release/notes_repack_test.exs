@@ -195,25 +195,137 @@ defmodule Engram.Release.NotesRepackTest do
     assert forced?()
   end
 
-  @tag :pg_repack
-  test "a real run rewrites notes once and closes the ledger" do
-    before =
-      unboxed(fn ->
-        Repo.query!("SELECT relfilenode FROM pg_class WHERE oid = 'public.notes'::regclass").rows
+  defp no_force!,
+    do: unboxed(fn -> Repo.query!("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY") end)
+
+  # Another session holding the run's advisory lock, like a live run.
+  defp hold_run_lock! do
+    test = self()
+
+    holder =
+      spawn(fn ->
+        Sandbox.unboxed_run(Repo, fn ->
+          Repo.checkout(fn ->
+            Repo.query!("SELECT pg_advisory_lock($1)", [NotesRepack.lock_key()])
+            send(test, :locked)
+
+            receive do
+              :release -> Repo.query!("SELECT pg_advisory_unlock($1)", [NotesRepack.lock_key()])
+            end
+          end)
+        end)
+
+        send(test, :released)
       end)
+
+    assert_receive :locked, 5_000
+
+    on_exit(fn ->
+      send(holder, :release)
+    end)
+
+    holder
+  end
+
+  describe "the boot check (ensure_forced/1)" do
+    test "FORCE off and no run: restores it and logs an error" do
+      no_force!()
+
+      log =
+        capture_log(fn ->
+          assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :restored
+        end)
+
+      assert forced?()
+
+      assert log =~
+               ~r/\[error\].*notes_repack boot check found notes FORCE ROW LEVEL SECURITY off/
+    end
+
+    test "FORCE off while a run holds the lock: leaves it alone" do
+      no_force!()
+      holder = hold_run_lock!()
+
+      log =
+        capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :busy end)
+
+      refute forced?()
+      refute log =~ "[error]"
+      send(holder, :release)
+      assert_receive :released, 5_000
+    end
+
+    test "FORCE on: nothing to do" do
+      log =
+        capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :ok end)
+
+      assert forced?()
+      refute log =~ "[error]"
+    end
+  end
+
+  # The real client, end to end (verify.yml `pg-repack`): committed notes
+  # with TOAST residue of a dropped column, as in prod.
+  @tag :pg_repack
+  @tag timeout: 300_000
+  test "a real run rewrites notes once, keeps every row and frees dropped-column TOAST" do
+    {user, vault} =
+      unboxed(fn ->
+        {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+        vault = Engram.Fixtures.insert_vault!(user, "Repack")
+        entries = for i <- 1..200, do: %{path: "n#{i}.md", content: "note #{i}\n"}
+        _ = Engram.Fixtures.insert_notes!(user, vault, entries)
+
+        # ~4 KB of random (incompressible, so out-of-line) bytes per row in a
+        # column that is then dropped: the prod residue's shape.
+        Repo.query!("ALTER TABLE notes ADD COLUMN repack_junk bytea")
+
+        Repo.query!(
+          "UPDATE notes SET repack_junk = decode((SELECT string_agg(md5(random()::text || g::text || notes.id::text), '') " <>
+            "FROM generate_series(1, 128) g), 'hex')"
+        )
+
+        Repo.query!("ALTER TABLE notes DROP COLUMN repack_junk")
+        {user, vault}
+      end)
+
+    on_exit(fn ->
+      unboxed(fn ->
+        Repo.delete!(vault, skip_tenant_check: true)
+        Repo.delete!(user, skip_tenant_check: true)
+      end)
+    end)
+
+    snapshot = fn ->
+      unboxed(fn ->
+        %{rows: [row]} =
+          Repo.query!("""
+          SELECT (SELECT count(*) FROM notes),
+                 (SELECT md5(string_agg(n::text, '|' ORDER BY n.id)) FROM notes n),
+                 c.relfilenode, c.relrowsecurity, c.relforcerowsecurity,
+                 pg_total_relation_size(c.reltoastrelid),
+                 (SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
+          FROM pg_class c WHERE c.oid = 'public.notes'::regclass
+          """)
+
+        row
+      end)
+    end
+
+    [count, sum, node, rls, force, toast, policies] = snapshot.()
+    assert count >= 200
 
     capture_log(fn ->
       assert run(flags: @on, free_bytes: free({:ok, 100 * @gib}), watch_ms: 1_000) == :done
     end)
 
-    after_ =
-      unboxed(fn ->
-        Repo.query!("SELECT relfilenode FROM pg_class WHERE oid = 'public.notes'::regclass").rows
-      end)
-
-    assert before != after_
+    [count2, sum2, node2, rls2, force2, toast2, policies2] = snapshot.()
+    assert {count2, sum2} == {count, sum}
+    assert node2 != node
+    assert {rls2, force2, policies2} == {rls, force, policies}
+    assert rls2 and force2
+    assert toast2 < div(toast, 4)
     assert ledger() == true
-    assert forced?()
     refute extension?()
     assert run(flags: @on, free_bytes: free({:ok, 100 * @gib})) == :skipped
   end

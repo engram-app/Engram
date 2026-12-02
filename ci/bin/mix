@@ -18,6 +18,9 @@
 # DATABASE_URL from MIXW_DATABASE_URL (postgres by container name), since
 # localhost no longer reaches the published postgres port from inside it.
 #
+# MIXW_IMAGE runs mix in another image built on top of engram-mix-builder:ci
+# (verify.yml pg-repack: the same image plus the pg_repack client).
+#
 # The repo is also mounted at its host path, and /tmp + RUNNER_TEMP at theirs,
 # so absolute paths that steps pass to mix resolve the same in both places.
 set -euo pipefail
@@ -56,4 +59,4 @@ exec "$(dirname "$0")/ci-docker" run --rm -i --init "${net_args[@]}" \
   --label "engram-mixw=${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-local}" \
   "${mounts[@]}" -w "/app$rel" \
   "${env_args[@]}" \
-  engram-mix-builder:ci mix "$@"
+  "${MIXW_IMAGE:-engram-mix-builder:ci}" mix "$@"

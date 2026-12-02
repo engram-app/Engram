@@ -74,6 +74,11 @@ on:
         required: false
         type: boolean
         default: false
+      pg_repack:
+        description: "Also run the real pg_repack of notes (`:pg_repack` tests) against Postgres 18.4 + pg_repack 1.5.3"
+        required: false
+        type: boolean
+        default: false
 
 # A newer push to the same branch cancels the older run. Without this, 53 of
 # 221 branch runs (Oct 12-18) kept running after being superseded, ~1,460 wall-
@@ -3015,6 +3020,84 @@ jobs:
         if: always()
         run: docker rm -fv "$PG_CONTAINER" 2>/dev/null || true
 
+
+  # The real pg_repack run of Engram.Release.NotesRepack (`@tag :pg_repack`):
+  # copy, row counts and checksums equal, TOAST residue of a dropped column
+  # freed, RLS restored, FORCE boot check. Needs a server with the extension
+  # and the client where mix runs, both from the one pin
+  # (scripts/pg-repack-fetch.sh): see ci/pg-repack/. Opt-in:
+  # `gh workflow run verify.yml -f pg_repack=true`, or a push whose HEAD commit
+  # says `[pg-repack]`. A green run of this job is a precondition of the prod
+  # repack (docs/context/dropped-column-toast-residue.md).
+  pg-repack:
+    needs: [fingerprint, prebuild-mix]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pg_repack) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[pg-repack]'))
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 30
+    env:
+      PG_CONTAINER: engram-pg-repack-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+
+      - name: Start postgres with pg_repack
+        id: pg
+        run: |
+          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
+          docker build -q -t engram-pg-repack-postgres:ci -f ci/pg-repack/postgres.Dockerfile . >/dev/null
+          # fsync and full_page_writes stay ON: this job proves a rewrite.
+          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci
+          echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 30); do
+            docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1 && break
+            sleep 1
+          done
+
+      - name: Restore deps cache
+        id: cache-deps
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: deps
+          key: ${{ needs.prebuild-mix.outputs.deps-key }}
+          restore-keys: |
+            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
+
+      - name: Restore _build/test cache
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            _build/test
+            priv/native
+          key: ${{ needs.prebuild-mix.outputs.build-test-key }}
+          restore-keys: |
+            ${{ needs.prebuild-mix.outputs.build-test-restore }}
+
+      - name: Containerized mix with the pg_repack client
+        run: |
+          bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
+          docker build -q -t engram-mix-builder:pg-repack -f ci/pg-repack/mix.Dockerfile . >/dev/null
+          echo "MIXW_IMAGE=engram-mix-builder:pg-repack" >> "$GITHUB_ENV"
+
+      - name: Fetch deps (if missing or lockfile changed)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: mix deps.get --only test
+
+      - name: pg_repack run
+        env:
+          DATABASE_URL: postgresql://engram:engram@localhost:${{ steps.pg.outputs.pg_port }}/engram_test
+          MIX_TEST_PARTITION: "1"
+          PG_REPACK_TESTS: "1"
+        run: |
+          mix do ecto.create + engram.prepare_database + ecto.migrate
+          mix test --warnings-as-errors --only pg_repack test/engram/release/notes_repack_test.exs
+
+      - name: Stop postgres
+        if: always()
+        run: docker rm -fv "$PG_CONTAINER" 2>/dev/null || true
 
   storage-database:
     # Image-only, like the e2e suites: consumes only
