@@ -462,8 +462,7 @@ defmodule EngramWeb.SyncController do
         render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
 
       PathWrites.contracted?() ->
-        {notes, note_rows} = shared_at_stored(conn, notes, note_rows, moved, moved_seqs, dek)
-        render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+        refuse_shared(conn, notes)
 
       true ->
         full_manifest(conn, dek)
@@ -494,31 +493,24 @@ defmodule EngramWeb.SyncController do
     |> Enum.sort_by(& &1.path)
   end
 
-  # After release P's drop the full read has nothing to add over the named
-  # read but the stored paths, which survive on every row written keyed
-  # before the drop: the colliding notes are read by id (only those ids)
-  # and each one that has a stored path is served at it, as M would. A
-  # collision left (no stored path to tell them apart) refuses the manifest
-  # (503): served, the plugin would trash the file at the path neither note
-  # was served at.
-  defp shared_at_stored(conn, notes, note_rows, moved, moved_seqs, dek) do
-    shared = shared_ids(notes)
-    note_rows = with_stored_paths(conn.assigns.current_user, note_rows, Map.drop(moved, shared))
-    stored = for r <- note_rows, r.id in shared, is_binary(r.ct), do: r.id
-    notes = listed_notes(note_rows, Map.drop(moved, stored), moved_seqs, dek)
-    left? = shared_path?(notes)
-
+  # After release P's drop no path tells two notes at one derived path
+  # apart: a stored path left on a row written keyed before the drop goes
+  # stale at the first folder rename (nothing rewrites it), so it is never
+  # served. Refused (503), the ids hashed: served, the plugin would trash
+  # the file at the path neither note was served at. `notes_name_live`
+  # rules a real collision out, so this costs nothing in practice.
+  @spec refuse_shared(Plug.Conn.t(), [map()]) :: no_return()
+  defp refuse_shared(conn, notes) do
     Logger.error(
-      "sync manifest: two notes at one derived path, " <>
-        if(left?, do: "refusing to render", else: "served at their stored paths"),
+      "sync manifest: two notes at one derived path, refusing to render",
       Metadata.with_category(:error, :sync,
         user_id: conn.assigns.current_user.id,
-        vault_id: conn.assigns.current_vault.id
+        vault_id: conn.assigns.current_vault.id,
+        note_ids: notes |> shared_ids() |> Enum.map_join(",", &Engram.Crypto.HMAC.hash_id/1)
       )
     )
 
-    if left?, do: raise(EngramWeb.ManifestIncompleteError)
-    {notes, note_rows}
+    raise EngramWeb.ManifestIncompleteError
   end
 
   defp shared_ids(notes) do

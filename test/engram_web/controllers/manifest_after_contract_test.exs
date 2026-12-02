@@ -59,8 +59,7 @@ defmodule EngramWeb.ManifestAfterContractTest do
 
   # Release M's full read is the backstop for the two cases below. After the
   # drop it runs on dropped indexes and raises on any keyless row, so it is
-  # never taken: the stored paths it would add are read by id instead, and
-  # a case they cannot settle refuses the manifest (503).
+  # never taken: both cases refuse the manifest (503).
   defp put_all(u, v, paths) do
     Map.new(paths, fn p ->
       {:ok, n} = Notes.upsert_note(u, v, %{"path" => p, "content" => "x"}, actor: "api")
@@ -109,29 +108,40 @@ defmodule EngramWeb.ManifestAfterContractTest do
     assert log =~ "live notes without a name stamp, refusing to render"
   end
 
-  # Prod's vault after the drop: rows written keyed before it keep their
-  # stored path. A collision with one is served at it, as M's full read
-  # would, read by id: never both at the derived path.
-  test "after the drop, a collision is served at the stored path it has",
+  # Prod's vault after the drop: a row written keyed before it keeps its
+  # stored path, and a folder renamed after the drop (no cascade) leaves it
+  # stale. A collision is refused (503), never served at that stale path.
+  test "after the drop, a collision with a stale stored path refuses the manifest",
        %{conn: conn, user: u, vault: v} do
     :ok = ServiceConfig.put_override(:path_write_gate, false)
-    keyed = put_all(u, v, ["A/x.md", "Z/y.md"])
+    keyed = put_all(u, v, ["F/x.md"])
     :ok = Engram.Fixtures.path_contract!()
-    keyless = put_all(u, v, ["Z/x.md"])
-    assert Engram.Fixtures.raw_note!(keyless["Z/x.md"]).path_hmac == nil
-    drift!(keyed["A/x.md"], keyed["Z/y.md"])
+
+    assert {:ok, _} =
+             Engram.Repo.with_tenant(u.id, fn ->
+               Notes.rename_folder_uncascaded(u, v, "F", "G")
+             end)
+
+    assert {:ok, %{path: "G/x.md"}} = Notes.get_note_by_id(u, v, keyed["F/x.md"])
+    assert is_binary(Engram.Fixtures.raw_note!(keyed["F/x.md"]).path_ciphertext)
+
+    keyless = put_all(u, v, ["Z/x.md", "G/y.md"])
+    drift!(keyless["Z/x.md"], keyless["G/y.md"])
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        {paths, queries} = manifest(conn)
-        assert paths == ["A/x.md", "Z/x.md", "Z/y.md"]
+        {_, queries} =
+          QueryRecorder.record(fn ->
+            assert_error_sent 503, fn -> get(conn, "/api/sync/manifest") end
+          end)
+
         refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
       end)
 
-    assert log =~ "two notes at one derived path, served at their stored paths"
+    assert log =~ "two notes at one derived path, refusing to render"
   end
 
-  # Both keyless: no stored path tells them apart. Refused (503).
+  # Both keyless: refused (503) as well.
   test "after the drop, a keyless collision refuses the manifest",
        %{conn: conn, user: u, vault: v} do
     :ok = Engram.Fixtures.path_contract!()
