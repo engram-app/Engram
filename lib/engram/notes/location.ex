@@ -183,6 +183,13 @@ defmodule Engram.Notes.Location do
       ledger_row_done?(NoteNameKey.name(), NoteNameKey.version())
   end
 
+  @doc """
+  Drops this node's cached ledger answer for `name` (`ledger_row_done?/2`).
+  `Engram.DataMigrations.forget/2` calls it on every node a reopen reaches.
+  """
+  @spec forget_done(String.t()) :: :ok
+  def forget_done(name), do: Engram.Cache.evict_local(:note_name, {:done, name})
+
   defp ledger_row_done?(name, version) do
     Engram.Cache.fetch(:note_name, {:done, name}, fn ->
       Repo.exists?(

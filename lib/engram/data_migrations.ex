@@ -176,6 +176,10 @@ defmodule Engram.DataMigrations do
   @spec forget(String.t(), pos_integer()) :: :ok
   def forget(name, version) do
     _ = :persistent_term.erase({__MODULE__, name, version})
+    # The readers' own cache of the ledger row (`Location.names_only?/0`):
+    # left alone, a reopened `note_name_key` kept names the only address
+    # for its TTL, and the rows it reopened for were found at no path.
+    :ok = Engram.Notes.Location.forget_done(name)
     Engram.Backfill.IdWindows.reset_walk(name)
   end
 
