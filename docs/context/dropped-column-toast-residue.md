@@ -109,15 +109,21 @@ client and the server").
 
 ### What a run does
 
-1. Session advisory lock: one run at a time (a second exits `busy`).
-2. Recovery, whatever the flag says: terminate sessions with
-   `application_name = 'pg_repack'`, `DROP EXTENSION IF EXISTS pg_repack
-   CASCADE` (the documented cleanup of an interrupted run's trigger and log
-   table, pg_repack docs Diagnostics and AWS), `FORCE ROW LEVEL SECURITY` back
-   on `notes`. It runs again at the end of every run.
+1. The run's session advisory lock (`NotesRepack.lock_key/0`), held to the
+   very end. A second run exits `busy`; a boot's migrations and the boot
+   safety net try the same lock and stand aside (below).
+2. Cleanup (`NotesRepack.cleanup/2`), whatever the flag says: terminate
+   sessions with `application_name = 'pg_repack'`, `DROP EXTENSION IF EXISTS
+   pg_repack CASCADE` (the documented cleanup of an interrupted run's
+   trigger, log table and half-built copy, pg_repack docs Diagnostics and
+   AWS), `FORCE ROW LEVEL SECURITY` back on `notes`. Each exclusive
+   statement is retried like pg_repack's own `lock_exclusive` (lock timeout
+   100 ms rising to 1 s, 30 attempts), so it waits out readers without
+   queueing writers for more than a second at a time. It runs again at the
+   end of every run.
 3. Ledger `notes_repack` v1 done: stop (`skipped`).
-4. Flag `notes_repack` (flags-only, default off) not `true`: stop
-   (`disabled`).
+4. Flag `notes_repack` (flags-only, default off): `false` or absent stops
+   (`disabled`); an unreadable source is an error.
 5. `ALTER TABLE notes NO FORCE ROW LEVEL SECURITY`. The owner is subject to
    FORCE RLS and is not BYPASSRLS, so pg_repack's copy would read zero rows.
    NO FORCE only changes what the OWNER sees; `engram_app` and
@@ -125,20 +131,36 @@ client and the server").
    client run with `row_security = off`, so if any policy still applied, the
    copy would raise instead of silently copying a filtered table.
 6. Disk check (below). Abort unless free >= `NotesRepack.need_bytes/1` =
-   max(`NotesRepack.min_free_bytes/0` (4.5 GiB), 1.2 x the worst-case peak
-   `peak_bytes/1`: the copy plus all of its WAL retained).
+   the worst-case peak (`peak_bytes/1`: the copy plus all of its WAL
+   retained) + the in-run abort line (`abort_free_bytes/0`, 1.5 GiB) + a
+   margin (`margin_bytes/0`, 0.25 GiB). Those three are the one config
+   source (`lib/engram/release/notes_repack.ex`).
 7. Client version check, `CREATE EXTENSION pg_repack` (the master user is
    `rds_superuser`, which AWS documents as enough), record `notes`'
    relfilenode.
 8. `pg_repack --no-superuser-check --no-order --table=public.notes
    --wait-timeout=60 --no-kill-backend` (AWS: "You must connect using the -k
    option"). The login goes through libpq env vars, never argv.
-9. Every minute: a progress line, the flag (`false` or removed aborts), free
-   storage (under 1.5 GiB aborts), a 3 h ceiling. Abort = SIGINT; pg_repack's
-   handler cleans up its own objects, then recovery runs anyway.
-10. Done only if the client exited 0 AND `notes` has a new relfilenode (a
-    `--no-kill-backend` timeout can exit without rewriting). Then the ledger
-    closes and the run logs TOAST bytes before and after.
+9. A watchdog every 10 s, not trusting CloudWatch alone (it lags minutes):
+   free storage = the lower of CloudWatch and a local projection (free at
+   start minus the growth of `pg_database_size` and of the WAL directory
+   since start, read from Postgres); under the abort line aborts. So do the
+   flag going `false` or absent, three unknown CloudWatch readings in a row,
+   the new copy (`repack.table_*`) growing past the estimate, and the 3 h
+   ceiling. A progress line every minute. Abort = SIGINT; pg_repack's handler
+   cleans up its own objects; a client still running 60 s later is killed;
+   cleanup runs anyway.
+10. Done when `notes` has a new relfilenode, whatever the client's exit: a
+    swap commits atomically, so a client that errors after it (its post-swap
+    drop timing out) has still rewritten the table and must not be run
+    again. Then the ledger closes and the run logs TOAST bytes before and
+    after. No new relfilenode is a failure (a `--no-kill-backend` timeout can
+    exit 0 without rewriting).
+11. Exit code (`main/0`): the task gets the flag value the launching push set
+    (`NOTES_REPACK_EXPECT`) and exits 0 only for `done` when that is `true`,
+    or a cleanup-only `disabled` when it is `false`/absent. `skipped`,
+    `busy`, an unreadable flag or any error exit 1, so the workflow is never
+    green for a run that did not happen.
 
 ### Locks and concurrent writes
 
@@ -159,9 +181,16 @@ From pg_repack 1.5.3 (docs "Details" and `bin/pg_repack.c`):
   (`lib/pg_repack.sql.in`), so `engram_app` needs no grant on the log table;
   we do NOT run AWS's optional `GRANT INSERT ... TO PUBLIC`, which would let
   any role inject rows into the replay.
-- DDL on `notes` waits for the whole run: a release whose migrations or boot
-  steps ALTER `notes` would hit its 5 s lock timeout. Do not release during a
-  run.
+- DDL on `notes` would wait for the whole run, and every `notes` query would
+  queue behind that waiting DDL (the migrator runs with no `lock_timeout`).
+  So `Engram.Release.migrate/0` runs holding the run's lock
+  (`NotesRepack.exclude_run/3`): if a run holds it and migrations are
+  pending, the migrate eval raises with `a notes repack is running; refusing
+  to migrate`, the new task never starts, the deploy fails loudly and the
+  old tasks keep serving; retry the deploy after the run. With nothing
+  pending, the boot skips its boot steps and the safety net (a later boot
+  runs them) and starts. The other way round, a run that starts while a
+  boot migrates exits `busy`. Still: do not release during a run.
 - The copy runs in one long transaction, so the long-transaction alert may
   fire and VACUUM's horizon is held for the copy's length.
 - Dropped columns are copied as `NULL::integer` (`get_columns_for_create_as`),
@@ -221,15 +250,27 @@ recycled; at 10-20x that rate archiving can fall behind, so count the whole
 run's WAL against free disk in the worst case.
 
 Disk peak, worst case: new copy (~1.4-1.8 GB, until the old one is dropped at
-the swap) + all of the run's WAL retained (~2.0 GB) = **~3.8 GB**, against
-~5.7 GB free: ~1.9 GB left. The pre-check enforces this in code, from the
-sizes measured at run time: free must be at least max(4.5 GiB, 1.2 x (copy +
-copy x 1.15)) (`NotesRepack.need_bytes/1`; the floor is
-`NotesRepack.min_free_bytes/0`, the one value the runbook cites). At prod's
-~1.8 GB estimate the peak term is ~4.6 GB, so the 4.5 GiB (~4.8 GB) floor
-binds. The watchdog's 1.5 GiB abort line stays as the in-run guard. RDS storage autoscaling
-(free under 10% for 5 minutes) is the last backstop; it grows the
-allocation, which cannot shrink.
+the swap) + all of the run's WAL retained (~2.0 GB) = **~3.8 GB**. The code
+computes the same from the sizes measured at run time: `peak_bytes(est) =
+est x 2.15`, and refuses to start unless free >= peak + 1.5 GiB (the abort
+line) + 0.25 GiB (margin). By design a run that starts never reaches the
+abort line; the watchdog is for estimates that turn out wrong.
+
+At prod's ~1.81 GB estimate (2026-11-29): peak ~3.62 GiB, need ~5.37 GiB
+(~5.77 GB). Prod had ~5.7 GB (~5.31 GiB) free and falling ~0.1 GB/day, so
+**today the run would refuse to start**. Either free space comes first (a
+reviewed TF change raising `allocated_storage`; storage cannot shrink back,
+gp3 at roughly $0.115/GB-month, price not verified) or the estimate gets
+tighter (it is an upper bound: today's bloated index sizes, inline values
+counted twice). This is the owner's call; the code does not lower its bar.
+
+RDS storage autoscaling (free under 10% for 5 minutes) is the last backstop;
+it grows the allocation, which cannot shrink.
+
+The free-storage alert (5 GiB threshold) WILL fire during a run that starts
+near the floor: the dip takes free storage well under 5 GiB. Accepted, not
+silenced: announce the run window in the alert channel before the trigger PR
+merges; a page during the window with Loki progress lines moving is this run.
 
 After: TOAST from ~2.6 GB to under ~0.3 GB; free storage up about 2.4 GB net
 once WAL settles back to its floor. Record the real numbers here after the
@@ -241,14 +282,16 @@ Constant-time rule: one table, once. The ledger and the flag stop any repeat.
 
 ### The boot safety net
 
-`Engram.Release.migrate/0` (every task start, web and worker) calls
-`NotesRepack.ensure_forced/1` after the boot steps. It tries the run's
-session advisory lock (`NotesRepack.lock_key/0`, which a run holds from its
-first statement to its final recovery). If it wins and `notes` has FORCE
-off, it logs `notes_repack boot check found notes FORCE ROW LEVEL SECURITY
-off with no run; restoring` at error and re-forces it (5 s lock timeout). If
-a run holds the lock it does nothing: re-forcing mid-run would make the
-run's copy (as the owner) read zero rows. It never fails boot.
+`Engram.Release.migrate/0` (every task start, web and worker) runs, while it
+holds the run's lock (see "Locks"), `NotesRepack.ensure_forced/2`. It looks
+for a dead run's leftovers: FORCE off on `notes`, the extension still
+installed (which keeps the trigger logging every write into
+`repack.log_<oid>` and the half-built `repack.table_<oid>` on disk), or a
+`pg_repack` session. If it finds any, it logs `notes_repack boot check found
+a dead run's leftovers <which> with no run; cleaning up` at error and runs the
+same `cleanup/2` a run uses (with the retried exclusive statements). If a run
+holds the lock, nothing runs: re-forcing or dropping under a live run would
+break its copy or its replay. It never fails boot.
 
 ### Proof before prod: the `pg-repack` CI job
 
@@ -256,9 +299,14 @@ run's copy (as the owner) read zero rows. It never fails boot.
 in the HEAD commit message) runs the `:pg_repack` test end to end. Seed: two
 tenants, 1,000 committed notes each, every row carrying ~4 KB of random
 out-of-line bytes in a column that is then dropped (prod's residue shape).
-During the whole run a writer cycles across both tenants: inserts (the
-fixture's real insert path), 4 KB random `title_ciphertext` rewrites on 20 hot
-notes per tenant (TOASTed updates), and deletes. Each write commits in the
+`notes` is owned by a NON-superuser role with FORCE RLS on (prod's shape:
+the RDS master is not a superuser), so NO FORCE, the owner's copy under
+`row_security = off` and `--no-superuser-check` run for real; the owner
+creates the extension while briefly elevated, so it owns it as the RDS
+master does, and drops it as itself. During the whole run a writer cycles
+across both tenants as `engram_app` with the tenant set (under RLS): inserts
+(the fixture's real insert path), 4 KB random `title_ciphertext` rewrites on
+20 hot notes per tenant (TOASTed updates), and deletes. Each write commits in the
 same transaction as its row's md5 in `repack_truth`, a plain table pg_repack
 never touches. Asserts:
 
@@ -287,8 +335,9 @@ run is the precondition below.
 Before: a green `pg-repack` CI job on the commit being shipped; no release in
 flight or planned for the next hour (ask the merge-queue owner for the slot);
 staging validation not running; FreeStorageSpace above
-`NotesRepack.min_free_bytes/0` (4.5 GiB; the run refuses to start below it,
-or below 1.2 x its measured worst-case peak if that is higher); and the image running in prod contains `Engram.Release.NotesRepack` and
+`NotesRepack.need_bytes/1` at the current estimate (~5.4 GiB at prod's
+2026-11-29 size; the run refuses to start below it and logs both numbers);
+the alert channel told about the window (the 5 GiB alert will fire); and the image running in prod contains `Engram.Release.NotesRepack` and
 the `pg_repack` binary (a release after this lands). The engram-infra PR that
 adds the flag key, the workflow and the IAM grant must be merged and applied
 first.
@@ -307,12 +356,13 @@ prints the task ARN, exit code and the `notes_repack` lines).
 - Loki: `|= "notes_repack"` (category `boot`, so info lines ship). Expect in
   order: `flags read source=appconfig value=true`, `started estimate_bytes=...
   free_bytes=... toast_bytes=...`, `pg_repack: INFO: repacking table
-  "public.notes"`, a `progress elapsed_s=... free=... new_table_bytes=...
-  log_rows=...` line every minute, then `done toast_bytes_before=...
+  "public.notes"`, a `progress elapsed_s=... free_bytes=... cloudwatch=...
+  copy_bytes=... db_growth_bytes=...` line every minute, then `done toast_bytes_before=...
   toast_bytes_after=... elapsed_s=...`. Any `notes_repack aborted reason=...`
   is an error line.
-- CloudWatch `FreeStorageSpace` (the RDS panel or the free-storage alert): a
-  dip of up to ~3.5 GB during the run, then a rise above the start.
+- CloudWatch `FreeStorageSpace` (the RDS panel): a dip of up to ~3.8 GB
+  during the run, then a rise above the start. The 5 GiB free-storage alert
+  fires during the dip (accepted, see above).
 - The long-transaction alert may fire during the copy; it is this run if the
   Loki progress lines are moving.
 
@@ -324,10 +374,10 @@ logs `aborted reason=flag_off`, then runs recovery on its way out. The same
 push also queues a recovery-only task: the workflow's concurrency group holds
 it until the running job ends, so it starts after the run and finds nothing
 to do (or exits `busy` if the run still holds its lock). A run that dies
-uncleanly (task killed, OOM) leaves the trigger and NO FORCE in place. The
-next app task start puts FORCE back (the boot safety net, an error line in
-Loki), and the next repack task of either kind (flip the flag again) also
-drops the leftover trigger and log table. Nobody runs SQL
+uncleanly (task killed, OOM) leaves the trigger, the half-built copy and NO
+FORCE in place. The next app task start cleans all of it (the boot safety
+net, an error line in Loki), and so does the next repack task of either
+kind. Nobody runs SQL
 or `aws ecs stop-task` by hand.
 
 ### Rollback
@@ -342,7 +392,10 @@ line, and no `repack` schema remains (the next run's recovery logs either).
 
 - A flags PR removing `notes_repack` (it starts a recovery-only task, which
   finds nothing to do).
-- An engram-infra PR removing `app_read_rds_free_storage` from `rds.tf`.
+- An engram-infra PR deleting `main/envs/prod/notes_repack.tf` (the
+  CloudWatch grant and the workflow's role) and
+  `.github/workflows/prod-notes-repack.yml`, in the same PR that removes the
+  flag key.
 - Record here: the run's `elapsed_s`, TOAST before/after and the
   FreeStorageSpace change.
 

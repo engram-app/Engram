@@ -4,8 +4,10 @@ defmodule Engram.Release.NotesRepackTest do
   unboxed (its DDL commits), so each test leaves `notes` FORCE'd, without
   the extension and without a ledger row.
 
-  The real client run is tagged `:pg_repack` (excluded unless
-  PG_REPACK_TESTS=1): neither CI's Postgres nor the dev box has the
+  The watchdog and abort paths run against a fake client (a shell script)
+  with injected probes: no real waits, no pg_repack needed. The real client
+  run is tagged `:pg_repack` (excluded unless PG_REPACK_TESTS=1, verify.yml
+  `pg-repack`): neither CI's default Postgres nor the dev box has the
   extension or the binary.
   """
   use Engram.DataCase, async: false
@@ -13,10 +15,18 @@ defmodule Engram.Release.NotesRepackTest do
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.Release
   alias Engram.Release.NotesRepack
   alias Engram.Repo
 
   @gib 1024 * 1024 * 1024
+  @on [flag: &__MODULE__.flag_true/0]
+
+  # 4 KB of random bytes from the row id: out of line, not compressible.
+  @random_4k "decode((SELECT string_agg(md5(random()::text || g::text || id::text), '') " <>
+               "FROM generate_series(1, 128) g), 'hex')"
+
+  def flag_true, do: true
 
   defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
 
@@ -61,6 +71,9 @@ defmodule Engram.Release.NotesRepackTest do
     end)
   end
 
+  defp no_force!,
+    do: unboxed(fn -> Repo.query!("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY") end)
+
   defp extension? do
     unboxed(fn ->
       Repo.query!("SELECT 1 FROM pg_extension WHERE extname = 'pg_repack'").rows != []
@@ -76,58 +89,100 @@ defmodule Engram.Release.NotesRepackTest do
     end
   end
 
-  @on %{notes_repack: true}
+  # A fun returning `values` one per call, then the last one forever.
+  defp seq(values) do
+    key = make_ref()
 
-  # 4 KB of random bytes from the row id: out of line, not compressible.
-  @random_4k "decode((SELECT string_agg(md5(random()::text || g::text || id::text), '') " <>
-               "FROM generate_series(1, 128) g), 'hex')"
+    fn ->
+      case Process.get(key, values) do
+        [v] ->
+          v
 
-  defp gib(x), do: trunc(x * @gib)
-
-  test "need_bytes is 1.2 x the worst-case peak (copy + its WAL) with a 4.5 GiB floor" do
-    assert NotesRepack.min_free_bytes() == div(9 * @gib, 2)
-    assert NotesRepack.peak_bytes(1_000) == 2_150
-    assert NotesRepack.need_bytes(0) == NotesRepack.min_free_bytes()
-    # prod's ~1.8 GB estimate: the floor binds.
-    assert NotesRepack.need_bytes(1_800_000_000) == NotesRepack.min_free_bytes()
-    assert NotesRepack.need_bytes(4 * @gib) == div(4 * @gib * 215 * 12, 100 * 10)
+        [v | rest] ->
+          Process.put(key, rest)
+          v
+      end
+    end
   end
 
-  test "min_datapoint takes the smallest Minimum, and none is an error" do
-    xml = """
-    <GetMetricStatisticsResponse><GetMetricStatisticsResult><Datapoints>
-    <member><Minimum>6.1E9</Minimum></member>
-    <member><Minimum>5712345678.0</Minimum></member>
-    </Datapoints></GetMetricStatisticsResult></GetMetricStatisticsResponse>
-    """
-
-    assert NotesRepack.min_datapoint(xml) == {:ok, 5_712_345_678}
-
-    assert NotesRepack.min_datapoint("<r><Datapoints></Datapoints></r>") ==
-             {:error, :no_datapoints}
+  # Another session holding `key` as a session advisory lock until released.
+  defp hold_lock!(key) do
+    {:ok, conn} = Release.lock_session(Repo.config())
+    %{rows: [[true]]} = Postgrex.query!(conn, "SELECT pg_try_advisory_lock($1)", [key])
+    on_exit(fn -> stop(conn) end)
+    conn
   end
 
-  test "the client gets the repo's login through libpq env, never argv" do
-    env =
-      NotesRepack.pg_env(
-        hostname: "db",
-        port: 5432,
-        username: "u",
-        password: "p",
-        database: "d",
-        ssl: [verify: :verify_peer]
-      )
-      |> Map.new(fn {k, v} -> {to_string(k), to_string(v)} end)
+  # The session is linked to the test process, so by on_exit it may be gone.
+  defp stop(conn) do
+    GenServer.stop(conn)
+  catch
+    :exit, _ -> :ok
+  end
 
-    assert env["PGPASSWORD"] == "p"
-    assert env["PGSSLMODE"] == "verify-full"
-    assert env["PGOPTIONS"] == "-c row_security=off"
+  describe "pure parts" do
+    test "need is the worst-case peak (copy + its WAL) + the abort line + the margin" do
+      assert NotesRepack.abort_free_bytes() == div(3 * @gib, 2)
+      assert NotesRepack.margin_bytes() == div(@gib, 4)
+      assert NotesRepack.peak_bytes(1_000) == 2_150
+
+      assert NotesRepack.need_bytes(1_000) ==
+               2_150 + NotesRepack.abort_free_bytes() + NotesRepack.margin_bytes()
+    end
+
+    test "min_datapoint takes the smallest Minimum, and none is an error" do
+      xml = """
+      <GetMetricStatisticsResponse><GetMetricStatisticsResult><Datapoints>
+      <member><Minimum>6.1E9</Minimum></member>
+      <member><Minimum>5712345678.0</Minimum></member>
+      </Datapoints></GetMetricStatisticsResult></GetMetricStatisticsResponse>
+      """
+
+      assert NotesRepack.min_datapoint(xml) == {:ok, 5_712_345_678}
+
+      assert NotesRepack.min_datapoint("<r><Datapoints></Datapoints></r>") ==
+               {:error, :no_datapoints}
+    end
+
+    test "the client gets the repo's login through libpq env, never argv" do
+      env =
+        NotesRepack.pg_env(
+          hostname: "db",
+          port: 5432,
+          username: "u",
+          password: "p",
+          database: "d",
+          ssl: [verify: :verify_peer]
+        )
+        |> Map.new(fn {k, v} -> {to_string(k), to_string(v)} end)
+
+      assert env["PGPASSWORD"] == "p"
+      assert env["PGSSLMODE"] == "verify-full"
+      assert env["PGOPTIONS"] == "-c row_security=off"
+    end
+
+    test "exit 0 only for what the launching push asked: done for true, disabled otherwise" do
+      assert NotesRepack.exit_code("true", :done) == 0
+      assert NotesRepack.exit_code("false", :disabled) == 0
+      assert NotesRepack.exit_code("absent", :disabled) == 0
+
+      for r <- [:skipped, :busy, :disabled, {:error, :flag_unreadable}, {:error, :flag_off}] do
+        assert NotesRepack.exit_code("true", r) == 1, "#{inspect(r)}"
+      end
+
+      assert NotesRepack.exit_code("false", :busy) == 1
+      assert NotesRepack.exit_code("false", {:error, :flag_unreadable}) == 1
+    end
   end
 
   describe "the flag" do
     test "absent or false does nothing" do
-      for flags <- [%{}, %{notes_repack: false}] do
-        assert run(flags: flags, free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent") ==
+      for value <- [:absent, false] do
+        assert run(
+                 flag: fn -> value end,
+                 free_bytes: free({:ok, 100 * @gib}),
+                 pg_repack: "/nonexistent"
+               ) ==
                  :disabled
 
         refute_received :free_read
@@ -137,35 +192,60 @@ defmodule Engram.Release.NotesRepackTest do
       assert forced?()
       refute extension?()
     end
+
+    test "unreadable is an error, not a quiet no-op" do
+      capture_log(fn ->
+        assert run(flag: fn -> :unreadable end, free_bytes: free({:ok, 100 * @gib})) ==
+                 {:error, :flag_unreadable}
+      end)
+
+      refute_received :free_read
+      assert ledger() == nil
+    end
   end
 
   describe "the disk pre-check" do
-    test "4.4 GiB free aborts (the 4.5 GiB floor), touches nothing, restores FORCE" do
+    @est 2 * @gib
+
+    test "one byte under need_bytes aborts, touches nothing, restores FORCE" do
+      need = NotesRepack.need_bytes(@est)
+
       log =
         capture_log(fn ->
-          assert {:error, {:low_disk, free, need}} =
-                   run(flags: @on, free_bytes: free({:ok, gib(4.4)}), pg_repack: "/nonexistent")
+          assert {:error, {:low_disk, free, ^need}} =
+                   run(@on ++ [estimate: {:ok, @est}, free_bytes: free({:ok, need - 1})])
 
-          assert free == gib(4.4)
-          assert need == NotesRepack.min_free_bytes()
+          assert free == need - 1
         end)
 
       assert log =~
                ~r/\[error\].*notes_repack aborted reason=low_disk free_bytes=\d+ need_bytes=\d+/
 
-      assert_received :free_read
       assert ledger() == nil
       assert forced?()
       refute extension?()
     end
 
-    test "unknown free storage is an abort, never a guess" do
+    test "exactly need_bytes passes it (the next gate, install, stops this run)" do
+      need = NotesRepack.need_bytes(@est)
+
       capture_log(fn ->
         assert run(
-                 flags: @on,
-                 free_bytes: free({:error, :no_datapoints}),
-                 pg_repack: "/nonexistent"
-               ) ==
+                 @on ++
+                   [
+                     estimate: {:ok, @est},
+                     free_bytes: free({:ok, need}),
+                     install: fn _ -> {:error, :past_disk_check} end
+                   ]
+               ) == {:error, :past_disk_check}
+      end)
+
+      assert forced?()
+    end
+
+    test "unknown free storage is an abort, never a guess" do
+      capture_log(fn ->
+        assert run(@on ++ [free_bytes: free({:error, :no_datapoints}), pg_repack: "/nonexistent"]) ==
                  {:error, :no_datapoints}
       end)
 
@@ -173,14 +253,11 @@ defmodule Engram.Release.NotesRepackTest do
       assert forced?()
     end
 
-    test "4.6 GiB free passes it (the next gate, the client version, stops this run)" do
+    test "the real version check runs after it (no extension here: mismatch)" do
       capture_log(fn ->
         assert {:error, {:version_mismatch, _, _}} =
-                 run(flags: @on, free_bytes: free({:ok, gib(4.6)}), pg_repack: "/nonexistent")
+                 run(@on ++ [free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent"])
       end)
-
-      assert ledger() == nil
-      assert forced?()
     end
   end
 
@@ -188,156 +265,371 @@ defmodule Engram.Release.NotesRepackTest do
     test "a done run never runs again" do
       unboxed(fn -> Engram.DataMigrations.mark_done(NotesRepack.name(), NotesRepack.version()) end)
 
-      assert run(flags: @on, free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent") ==
+      assert run(@on ++ [free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent"]) ==
                :skipped
 
       refute_received :free_read
     end
   end
 
-  test "recovery puts FORCE back even with the flag off" do
-    unboxed(fn -> Repo.query!("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY") end)
-    refute forced?()
+  # A fake client: logs its pid, then waits. `int` is what it does on SIGINT.
+  defp fake_client!(int) do
+    dir = Path.join(System.tmp_dir!(), "fake_repack_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    mark = Path.join(dir, "mark")
+    exe = Path.join(dir, "pg_repack")
 
-    capture_log(fn -> assert run(flags: %{}) == :disabled end)
+    trap =
+      case int do
+        :cleanup -> "trap 'echo INT >> #{mark}; exit 1' INT"
+        :ignore -> "trap '' INT"
+        {:exit_after_ms, ms} -> "sleep #{ms / 1000}; exit 3"
+      end
 
-    assert forced?()
+    File.write!(exe, """
+    #!/bin/sh
+    echo $$ > #{mark}.pid
+    echo 'INFO: repacking table "public.notes"'
+    #{trap}
+    while :; do sleep 0.02; done
+    """)
+
+    File.chmod!(exe, 0o755)
+    %{exe: exe, mark: mark}
   end
 
-  defp no_force!,
-    do: unboxed(fn -> Repo.query!("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY") end)
+  defp os_alive?(pid),
+    do:
+      match?(
+        {_, 0},
+        System.cmd("sh", ["-c", "kill -0 #{pid}"],
+          stderr_to_stdout: true,
+          env: [{"DATABASE_URL", nil}]
+        )
+      )
 
-  # Another session holding the run's advisory lock, like a live run.
-  defp hold_run_lock! do
-    test = self()
+  # The run up to the client with every gate passed, the watchdog ticking
+  # every 20 ms, and nothing real installed.
+  defp watched(fake, opts) do
+    [
+      flag: &flag_true/0,
+      estimate: {:ok, @gib},
+      free_bytes: free({:ok, 100 * @gib}),
+      local_probe: fn _ -> %{db: 0, wal: 0, copy: 0} end,
+      install: fn _ -> :ok end,
+      pg_repack: fake.exe,
+      tick_ms: 20,
+      kill_after_ms: 2_000
+    ]
+    |> Keyword.merge(opts)
+  end
 
-    holder =
-      spawn(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
-          Repo.checkout(fn ->
-            Repo.query!("SELECT pg_advisory_lock($1)", [NotesRepack.lock_key()])
-            send(test, :locked)
+  describe "the watchdog" do
+    test "the flag going false mid-run SIGINTs the client and cleans up" do
+      fake = fake_client!(:cleanup)
 
-            receive do
-              :release -> Repo.query!("SELECT pg_advisory_unlock($1)", [NotesRepack.lock_key()])
-            end
-          end)
-        end)
-
-        send(test, :released)
+      capture_log(fn ->
+        assert run(watched(fake, flag: seq([true, true, false]))) == {:error, :flag_off}
       end)
 
-    assert_receive :locked, 5_000
+      assert File.read!(fake.mark) == "INT\n"
+      refute os_alive?(String.trim(File.read!(fake.mark <> ".pid")))
+      assert forced?()
+      refute extension?()
+      assert ledger() == nil
+    end
 
-    on_exit(fn ->
-      send(holder, :release)
-    end)
+    test "a client that ignores SIGINT is killed after kill_after_ms" do
+      fake = fake_client!(:ignore)
 
-    holder
+      log =
+        capture_log(fn ->
+          assert run(watched(fake, max_run_ms: 0, kill_after_ms: 100)) == {:error, :max_runtime}
+        end)
+
+      assert log =~ "client ignored SIGINT for 100 ms; killing it"
+      refute os_alive?(String.trim(File.read!(fake.mark <> ".pid")))
+      assert forced?()
+    end
+
+    test "CloudWatch dropping under the abort line aborts" do
+      fake = fake_client!(:cleanup)
+      low = NotesRepack.abort_free_bytes() - 1
+
+      capture_log(fn ->
+        assert run(watched(fake, free_bytes: seq([{:ok, 100 * @gib}, {:ok, low}]))) ==
+                 {:error, {:low_disk_during_run, low}}
+      end)
+
+      assert forced?()
+    end
+
+    test "the database's own growth aborts while CloudWatch still lags" do
+      fake = fake_client!(:cleanup)
+      start = 6 * @gib
+      grown = start - NotesRepack.abort_free_bytes() + 1
+
+      probe = seq([%{db: 0, wal: 0, copy: 0}, %{db: grown, wal: 0, copy: 0}])
+
+      capture_log(fn ->
+        assert {:error, {:low_disk_during_run, free}} =
+                 run(
+                   watched(fake,
+                     free_bytes: free({:ok, start}),
+                     estimate: {:ok, 0},
+                     local_probe: fn _ -> probe.() end
+                   )
+                 )
+
+        assert free < NotesRepack.abort_free_bytes()
+      end)
+    end
+
+    test "three unknown CloudWatch readings in a row abort" do
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert run(watched(fake, free_bytes: seq([{:ok, 100 * @gib}, {:error, :no_datapoints}]))) ==
+                 {:error, :free_storage_unknown}
+      end)
+    end
+
+    test "a copy growing past the estimate aborts" do
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert {:error, {:copy_over_estimate, _, _}} =
+                 run(watched(fake, local_probe: fn _ -> %{db: 0, wal: 0, copy: 2 * @gib} end))
+      end)
+    end
+
+    test "the 3 h ceiling aborts" do
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert run(watched(fake, max_run_ms: 0)) == {:error, :max_runtime}
+      end)
+
+      assert File.read!(fake.mark) == "INT\n"
+    end
+
+    test "a swap that committed counts even if the client then errors" do
+      # The probe's first call (the run's baseline, just before the client
+      # starts) rewrites notes: a new relfilenode, as a swap leaves. The
+      # client then exits 3.
+      fake = fake_client!({:exit_after_ms, 300})
+      rewrite = seq([:rewrite, :done])
+
+      probe = fn repo ->
+        if rewrite.() == :rewrite, do: repo.query!("VACUUM FULL notes")
+        %{db: 0, wal: 0, copy: 0}
+      end
+
+      log = capture_log(fn -> assert run(watched(fake, local_probe: probe)) == :done end)
+
+      assert log =~ "after the swap committed"
+      assert ledger() == true
+    end
   end
 
-  describe "the boot check (ensure_forced/1)" do
-    test "FORCE off and no run: restores it and logs an error" do
+  describe "the boot safety net (ensure_forced/2)" do
+    test "FORCE off and no run: cleans up and logs an error" do
       no_force!()
 
       log =
         capture_log(fn ->
-          assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :restored
+          assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned
         end)
 
       assert forced?()
-
-      assert log =~
-               ~r/\[error\].*notes_repack boot check found notes FORCE ROW LEVEL SECURITY off/
+      assert log =~ ~r/\[error\].*notes_repack boot check found a dead run's leftovers force_off/
     end
 
-    test "FORCE off while a run holds the lock: leaves it alone" do
+    test "a dead run's pg_repack session with no run: terminated" do
+      {:ok, orphan} =
+        Postgrex.start_link(
+          Keyword.merge(Keyword.drop(Repo.config(), [:pool, :pool_size]),
+            parameters: [application_name: "pg_repack"],
+            backoff_type: :stop
+          )
+        )
+
+      Process.unlink(orphan)
+      Postgrex.query!(orphan, "SELECT 1", [])
+
+      log =
+        capture_log(fn ->
+          assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned
+        end)
+
+      assert log =~ "leftovers sessions"
+
+      assert unboxed(fn ->
+               Repo.query!(
+                 "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pg_repack'"
+               ).rows
+             end) == [[0]]
+    end
+
+    test "while a run holds the lock: leaves everything alone" do
       no_force!()
-      holder = hold_run_lock!()
+      hold_lock!(NotesRepack.lock_key())
 
       log =
         capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :busy end)
 
       refute forced?()
       refute log =~ "[error]"
-      send(holder, :release)
-      assert_receive :released, 5_000
     end
 
-    test "FORCE on: nothing to do" do
+    test "nothing left over: nothing to do" do
       log =
         capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :ok end)
 
       assert forced?()
       refute log =~ "[error]"
     end
+
+    test "the FORCE statement waits out a reader instead of failing on its first 100 ms" do
+      no_force!()
+      {:ok, reader} = Release.lock_session(Repo.config())
+      on_exit(fn -> stop(reader) end)
+      Postgrex.query!(reader, "BEGIN", [])
+      Postgrex.query!(reader, "LOCK TABLE notes IN ACCESS SHARE MODE", [])
+      Task.start(fn -> Process.sleep(700) && Postgrex.query!(reader, "COMMIT", []) end)
+
+      capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned end)
+      assert forced?()
+    end
   end
 
-  # The real client, end to end (verify.yml `pg-repack`): two tenants'
-  # committed notes with TOAST residue of a dropped column, as in prod, and a
-  # writer running inserts, TOASTed updates and deletes across both tenants
-  # for the whole run. Ground truth: every write commits together with its
-  # row's md5 in `repack_truth`, a plain table the repack never touches, so
-  # after the swap `notes` must hash exactly as the truth does.
+  describe "boot migrations (exclude_run/3, Release.migrate_and_drop/2)" do
+    test "a run holding the lock with migrations pending: refuses loudly, runs nothing" do
+      hold_lock!(NotesRepack.lock_key())
+
+      log =
+        capture_log(fn ->
+          assert_raise RuntimeError, ~r/notes repack running/, fn ->
+            Release.migrate_and_drop(Repo, fn _ -> true end)
+          end
+        end)
+
+      assert log =~ ~r/\[error\].*a notes repack is running; refusing to migrate/
+    end
+
+    test "a run holding the lock with nothing pending: the work runs without the lock" do
+      hold_lock!(NotesRepack.lock_key())
+      assert NotesRepack.exclude_run(Repo.config(), fn -> false end, & &1) == false
+    end
+
+    test "no run: the work runs holding the lock, so a run cannot start under it" do
+      assert NotesRepack.exclude_run(Repo.config(), fn -> true end, fn held ->
+               assert held
+               capture_log(fn -> assert run(@on) == :busy end)
+               :ran
+             end) == :ran
+    end
+  end
+
+  # The real client, end to end (verify.yml `pg-repack`), with prod's role
+  # shape: `notes` owned by a NON-superuser (like the RDS master) and FORCE
+  # RLS on, so the owner-under-FORCE path, NO FORCE and
+  # `--no-superuser-check` run for real. The extension is created by that
+  # owner while briefly elevated, so it owns it as the RDS master does.
+  # Writers run as `engram_app` with a tenant set, under RLS, across two
+  # tenants, for the whole run: inserts (the fixture's real path), TOASTed
+  # title rewrites and deletes. Ground truth: each write commits with its
+  # row's md5 in `repack_truth`, a plain table the repack never touches.
   @tag :pg_repack
   @tag timeout: 600_000
-  test "a real run under concurrent writes keeps every committed write and frees dropped-column TOAST" do
-    owners =
-      unboxed(fn ->
-        owners =
-          for t <- 1..2 do
-            {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
-            vault = Engram.Fixtures.insert_vault!(user, "Repack #{t}")
-            entries = for i <- 1..1_000, do: %{path: "s#{i}.md", content: "seed #{i}\n"}
-            ids = Engram.Fixtures.insert_notes!(user, vault, entries)
-            %{user: user, vault: vault, hot: Enum.take(ids, 20), doomed: Enum.drop(ids, 20)}
-          end
-
-        # ~4 KB of random (incompressible, so out-of-line) bytes per row in a
-        # column that is then dropped: the prod residue's shape.
-        Repo.query!("ALTER TABLE notes ADD COLUMN repack_junk bytea")
-        Repo.query!("UPDATE notes SET repack_junk = #{@random_4k}")
-        Repo.query!("ALTER TABLE notes DROP COLUMN repack_junk")
-
-        Repo.query!("CREATE TABLE repack_truth (id uuid PRIMARY KEY, h text NOT NULL)")
-        Repo.query!("INSERT INTO repack_truth SELECT id, md5(n::text) FROM notes n")
-        owners
-      end)
+  test "a real run as a non-superuser owner under concurrent app writes keeps every committed write" do
+    base = Repo.config()
+    super_user = base[:username]
+    {:ok, su} = Release.lock_session(base)
 
     on_exit(fn ->
-      unboxed(fn ->
-        Repo.query!("DROP TABLE IF EXISTS repack_truth")
+      {:ok, su} = Release.lock_session(base)
 
-        for %{user: user, vault: vault} <- owners do
-          Repo.delete!(vault, skip_tenant_check: true)
-          Repo.delete!(user, skip_tenant_check: true)
-        end
-      end)
+      for sql <- [
+            "DROP TABLE IF EXISTS repack_truth",
+            "ALTER TABLE notes OWNER TO #{super_user}",
+            "DROP OWNED BY repack_owner",
+            "DROP ROLE IF EXISTS repack_owner"
+          ],
+          do: Postgrex.query(su, sql, [])
+
+      GenServer.stop(su)
     end)
 
-    [node, rls, force, toast, policies] = catalog()
+    for sql <- [
+          "CREATE ROLE repack_owner LOGIN PASSWORD 'repack' NOSUPERUSER NOBYPASSRLS",
+          "GRANT CREATE ON DATABASE #{base[:database]} TO repack_owner",
+          "GRANT pg_monitor TO repack_owner",
+          "GRANT SELECT, INSERT, UPDATE ON data_migrations TO repack_owner",
+          "ALTER TABLE notes OWNER TO repack_owner",
+          "ALTER TABLE notes FORCE ROW LEVEL SECURITY"
+        ],
+        do: Postgrex.query!(su, sql, [])
 
-    writer = start_writer(owners)
+    {:ok, super_repo} =
+      Repo.start_link(name: nil, pool: DBConnection.ConnectionPool, pool_size: 4)
+
+    owner_config = Keyword.merge(base, username: "repack_owner", password: "repack")
+
+    {:ok, owner_repo} =
+      Repo.start_link(
+        name: nil,
+        pool: DBConnection.ConnectionPool,
+        pool_size: 3,
+        username: "repack_owner",
+        password: "repack"
+      )
+
+    owners = as_repo(super_repo, fn -> seed!() end)
+    [node, rls, force, toast, policies] = as_repo(super_repo, &catalog/0)
+    assert force
+
+    exe = System.find_executable("pg_repack")
+
+    install = fn repo ->
+      Postgrex.query!(su, "ALTER ROLE repack_owner SUPERUSER", [])
+
+      try do
+        NotesRepack.install(repo, exe)
+      after
+        Postgrex.query!(su, "ALTER ROLE repack_owner NOSUPERUSER", [])
+      end
+    end
+
+    writer = start_writer(super_repo, owners)
     started = System.monotonic_time(:millisecond)
 
-    capture_log(fn ->
-      assert run(flags: @on, free_bytes: free({:ok, 100 * @gib}), watch_ms: 1_000) == :done
-    end)
+    {result, _log} =
+      as_repo(owner_repo, fn ->
+        with_log(fn ->
+          NotesRepack.run(Repo,
+            flag: &flag_true/0,
+            free_bytes: fn -> {:ok, 100 * @gib} end,
+            install: install,
+            conn_config: owner_config,
+            tick_ms: 500
+          )
+        end)
+      end)
 
     finished = System.monotonic_time(:millisecond)
     send(writer, :stop)
     assert_receive {:writer_done, ops, errors}, 30_000
 
+    assert result == :done
     assert errors == []
-    # Writes landed during the run, of every kind and for both tenants.
     during = Enum.filter(ops, fn {_, _, at, _} -> at >= started and at <= finished end)
     assert MapSet.new(during, &elem(&1, 0)) == MapSet.new([:insert, :update, :delete])
     assert MapSet.new(during, &elem(&1, 1)) == MapSet.new([0, 1])
-    # No write blocked for more than 5 s (the lock_timeout steps, the swap).
     assert Enum.max(Enum.map(ops, &elem(&1, 3))) < 5_000
 
-    # Every committed write is present after the swap, and nothing else.
-    unboxed(fn ->
+    as_repo(super_repo, fn ->
       %{rows: [truth]} =
         Repo.query!(
           "SELECT count(*), md5(string_agg(id::text || h, '|' ORDER BY id)) FROM repack_truth"
@@ -349,39 +641,71 @@ defmodule Engram.Release.NotesRepackTest do
         )
 
       assert actual == truth
+
+      [node2, rls2, force2, toast2, policies2] = catalog()
+      assert node2 != node
+      assert {rls2, force2, policies2} == {rls, force, policies}
+      assert rls2 and force2
+      assert toast2 < div(toast, 4)
+      assert Repo.query!("SELECT 1 FROM pg_extension WHERE extname = 'pg_repack'").rows == []
     end)
 
-    [node2, rls2, force2, toast2, policies2] = catalog()
-    assert node2 != node
-    assert {rls2, force2, policies2} == {rls, force, policies}
-    assert rls2 and force2
-    assert toast2 < div(toast, 4)
     assert ledger() == true
-    refute extension?()
-    assert run(flags: @on, free_bytes: free({:ok, 100 * @gib})) == :skipped
+  end
+
+  defp as_repo(pid, fun) do
+    prev = Repo.put_dynamic_repo(pid)
+
+    try do
+      fun.()
+    after
+      Repo.put_dynamic_repo(prev)
+    end
+  end
+
+  # Two tenants, 1,000 notes each, each row carrying ~4 KB of out-of-line
+  # random bytes in a column then dropped (prod's residue), and the truth
+  # table every writer can write.
+  defp seed! do
+    owners =
+      for t <- 1..2 do
+        {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+        vault = Engram.Fixtures.insert_vault!(user, "Repack #{t}")
+        entries = for i <- 1..1_000, do: %{path: "s#{i}.md", content: "seed #{i}\n"}
+        ids = Engram.Fixtures.insert_notes!(user, vault, entries)
+        %{user: user, vault: vault, hot: Enum.take(ids, 20), doomed: Enum.drop(ids, 20)}
+      end
+
+    Repo.query!("ALTER TABLE notes ADD COLUMN repack_junk bytea")
+    Repo.query!("UPDATE notes SET repack_junk = #{@random_4k}")
+    Repo.query!("ALTER TABLE notes DROP COLUMN repack_junk")
+    Repo.query!("CREATE TABLE repack_truth (id uuid PRIMARY KEY, h text NOT NULL)")
+    Repo.query!("GRANT ALL ON repack_truth TO engram_app")
+    Repo.query!("INSERT INTO repack_truth SELECT id, md5(n::text) FROM notes n")
+    owners
   end
 
   defp catalog do
-    unboxed(fn ->
-      %{rows: [row]} =
-        Repo.query!("""
-        SELECT c.relfilenode, c.relrowsecurity, c.relforcerowsecurity,
-               pg_total_relation_size(c.reltoastrelid),
-               (SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
-        FROM pg_class c WHERE c.oid = 'public.notes'::regclass
-        """)
+    %{rows: [row]} =
+      Repo.query!("""
+      SELECT c.relfilenode, c.relrowsecurity, c.relforcerowsecurity,
+             pg_total_relation_size(c.reltoastrelid),
+             (SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
+      FROM pg_class c WHERE c.oid = 'public.notes'::regclass
+      """)
 
-      row
-    end)
+    row
   end
 
   # Round-robin over the tenants: insert a note, rewrite a hot note's title
-  # with 4 KB (TOASTed), delete a seeded note. Each op commits with its truth
-  # row. Reports `{kind, tenant, at_ms, took_ms}` per committed op.
-  defp start_writer(owners) do
+  # with 4 KB (TOASTed), delete a seeded note. Each op runs as engram_app
+  # with its tenant set and commits with its truth row. Reports
+  # `{kind, tenant, at_ms, took_ms}` per committed op, and every failure.
+  defp start_writer(super_repo, owners) do
     test = self()
 
     spawn_link(fn ->
+      Repo.put_dynamic_repo(super_repo)
       done = write_loop(%{owners: List.to_tuple(owners), i: 0, ops: [], errors: []})
       send(test, {:writer_done, done.ops, done.errors})
     end)
@@ -399,7 +723,10 @@ defmodule Engram.Release.NotesRepackTest do
 
         result =
           try do
-            unboxed(fn -> Repo.transaction(fn -> write(kind, owner, state.i) end) end)
+            Repo.with_tenant(owner.user.id, fn ->
+              Repo.query!("SET LOCAL ROLE engram_app")
+              write(kind, owner, state.i)
+            end)
           rescue
             e -> {:error, Exception.message(e)}
           end
