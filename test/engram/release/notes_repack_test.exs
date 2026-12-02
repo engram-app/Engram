@@ -732,6 +732,35 @@ defmodule Engram.Release.NotesRepackTest do
            end) == [["repack_owner", false]]
 
     owners = as_repo(super_repo, fn -> seed!() end)
+
+    # sandbox: false commits for real: delete the two tenants (their vaults
+    # cascade to every note and its child rows, the writer's included) and
+    # prove nothing of theirs is left. Registered after the role cleanup, so
+    # it runs first (on_exit is LIFO), while the superuser still owns all.
+    user_ids = Enum.map(owners, &Ecto.UUID.dump!(&1.user.id))
+
+    on_exit(fn ->
+      {:ok, su} = Release.lock_session(base)
+
+      try do
+        Postgrex.query!(su, "DELETE FROM vaults WHERE user_id = ANY($1)", [user_ids])
+        Postgrex.query!(su, "DELETE FROM users WHERE id = ANY($1)", [user_ids])
+
+        %{rows: [[users, vaults, notes]]} =
+          Postgrex.query!(
+            su,
+            "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)), " <>
+              "(SELECT count(*) FROM vaults WHERE user_id = ANY($1)), " <>
+              "(SELECT count(*) FROM notes WHERE user_id = ANY($1))",
+            [user_ids]
+          )
+
+        assert {users, vaults, notes} == {0, 0, 0}
+      after
+        GenServer.stop(su)
+      end
+    end)
+
     [node, rls, force, toast, policies] = as_repo(super_repo, &catalog/0)
     assert force
 
