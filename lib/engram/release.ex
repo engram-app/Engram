@@ -372,7 +372,7 @@ defmodule Engram.Release do
   # One dedicated session for a session advisory lock held across a run
   # (also `Engram.Release.NotesRepack.exclude_run/3`). Closing it releases
   # the lock even if the holder raised.
-  @spec lock_session(keyword()) :: {:ok, pid()} | {:error, term()}
+  @spec lock_session(keyword()) :: GenServer.on_start()
   def lock_session(config) do
     config
     |> Keyword.drop([:pool, :pool_size, :parameters, :max_lifetime])

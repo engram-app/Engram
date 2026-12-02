@@ -658,14 +658,21 @@ defmodule Engram.Release.NotesRepackTest do
 
     owner_config = Keyword.merge(base, username: "repack_owner", password: "repack")
 
+    # A `url:` (CI's DATABASE_URL) is parsed AFTER the options and wins over
+    # `username:`, so the owner's login must be a url of its own, or this
+    # repo silently connects as the superuser (pg-repack run 46799340974).
+    owner_url =
+      "ecto://repack_owner:repack@#{base[:hostname]}:#{base[:port] || 5432}/#{base[:database]}"
+
     {:ok, owner_repo} =
-      Repo.start_link(
-        name: nil,
-        pool: DBConnection.ConnectionPool,
-        pool_size: 3,
-        username: "repack_owner",
-        password: "repack"
-      )
+      Repo.start_link(name: nil, pool: DBConnection.ConnectionPool, pool_size: 3, url: owner_url)
+
+    # The shape this test exists for: the run's session is the non-superuser owner.
+    assert as_repo(owner_repo, fn ->
+             Repo.query!(
+               "SELECT current_user, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+             ).rows
+           end) == [["repack_owner", false]]
 
     owners = as_repo(super_repo, fn -> seed!() end)
     [node, rls, force, toast, policies] = as_repo(super_repo, &catalog/0)
@@ -675,7 +682,15 @@ defmodule Engram.Release.NotesRepackTest do
       Postgrex.query!(su, "ALTER ROLE repack_owner SUPERUSER", [])
 
       try do
-        NotesRepack.install(repo)
+        result = NotesRepack.install(repo)
+
+        # Installed by the owner, so the owner owns the extension and its schema.
+        assert Repo.query!(
+                 "SELECT extowner::regrole::text, (SELECT nspowner::regrole::text FROM pg_namespace " <>
+                   "WHERE nspname = 'repack') FROM pg_extension WHERE extname = 'pg_repack'"
+               ).rows == [["repack_owner", "repack_owner"]]
+
+        result
       after
         Postgrex.query!(su, "ALTER ROLE repack_owner NOSUPERUSER", [])
       end

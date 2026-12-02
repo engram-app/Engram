@@ -98,15 +98,15 @@ defmodule Engram.Release.NotesRepack do
   The session advisory lock a run holds from its first statement to its
   final cleanup. Boot migrations and the boot safety net must win it first.
   """
-  @spec lock_key() :: integer()
+  @spec lock_key() :: non_neg_integer()
   def lock_key, do: BootStep.lock_key(@name)
 
   @doc "The in-run abort line: the watchdog aborts below this much free storage."
-  @spec abort_free_bytes() :: pos_integer()
+  # No @spec: dialyzer's :underspecs flags `pos_integer()` against the literal.
   def abort_free_bytes, do: @abort_free_bytes
 
   @doc "The slack a start keeps above the abort line at the worst-case peak."
-  @spec margin_bytes() :: pos_integer()
+  # No @spec: dialyzer's :underspecs flags `pos_integer()` against the literal.
   def margin_bytes, do: @margin_bytes
 
   @doc """
@@ -126,7 +126,7 @@ defmodule Engram.Release.NotesRepack do
   line, plus the margin. A start that passes ends the worst case at or above
   the abort line + margin, so the watchdog never has to fire by design.
   """
-  @spec need_bytes(non_neg_integer()) :: non_neg_integer()
+  @spec need_bytes(non_neg_integer()) :: pos_integer()
   def need_bytes(estimate), do: peak_bytes(estimate) + @abort_free_bytes + @margin_bytes
 
   @doc """
@@ -137,6 +137,7 @@ defmodule Engram.Release.NotesRepack do
   `:disabled` (a cleanup-only run) otherwise. Skipped, busy, an unreadable
   flag or an error exit 1, so the workflow is never falsely green.
   """
+  @spec main() :: no_return()
   def main do
     _ = Application.load(:engram)
     {:ok, _} = Application.ensure_all_started([:req, :ex_aws, :sweet_xml])

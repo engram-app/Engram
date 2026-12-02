@@ -3050,7 +3050,9 @@ jobs:
           docker build -q -t engram-pg-repack-postgres:ci -f ci/pg-repack/postgres.Dockerfile . >/dev/null
           # fsync and full_page_writes stay ON: this job proves a rewrite.
           ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci
+            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
+            -c log_line_prefix='%m [%p] %u@%d %a ' -c log_error_verbosity=verbose \
+            -c log_min_error_statement=error -c log_lock_waits=on
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
           for i in $(seq 1 30); do
             docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1 && break
@@ -3093,7 +3095,28 @@ jobs:
           PG_REPACK_TESTS: "1"
         run: |
           mix do ecto.create + engram.prepare_database + ecto.migrate
-          mix test --warnings-as-errors --only pg_repack test/engram/release/notes_repack_test.exs
+          # The client's output lines reach the test log through the run's
+          # logger; teed here so the artifact keeps them past the job log.
+          set +e
+          mix test --warnings-as-errors --only pg_repack test/engram/release/notes_repack_test.exs 2>&1 | tee pg-repack-test.log
+          exit "${PIPESTATUS[0]}"
+
+      # Every statement error with its user@database and the failing
+      # statement (log_min_error_statement), whatever the test printed.
+      - name: Collect postgres log
+        if: always()
+        run: docker logs "$PG_CONTAINER" > pg-repack-postgres.log 2>&1 || true
+
+      - name: Upload pg_repack logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-repack-logs-${{ github.run_id }}
+          path: |
+            pg-repack-test.log
+            pg-repack-postgres.log
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Stop postgres
         if: always()
