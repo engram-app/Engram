@@ -5363,7 +5363,11 @@ jobs:
             # set. CACHE_HIT_BOTH answered a different question ("did these
             # tests pass before") and overrode the right answer. A CI/docs-only
             # merge still skips, because DEPLOYABLE is empty for it.
-            if [ "${{ github.run_attempt }}" = "1" ] && [ -n "$DEPLOYABLE" ]; then
+            # A rerun skips only when an earlier attempt really pushed this
+            # commit's image. A first attempt that failed before the push
+            # (a hex timeout) left none, and skipping then fails the
+            # publishable check on every rerun.
+            if [ -n "$DEPLOYABLE" ] && { [ "${{ github.run_attempt }}" = "1" ] || ! docker manifest inspect "${GHCR_IMAGE}:${SHA_SHORT}" > /dev/null 2>&1; }; then
               echo "::notice::Version ${VERSION} already exists in GHCR and deployable paths changed in this merge. mix.exs versions are sticky between release-please cuts (only release-please bumps it), so this is expected — building anyway, keyed on sha-${SHA_SHORT}."
               echo "::group::Deployable paths changed since last imaged ancestor"; echo "$DEPLOYABLE"; echo "::endgroup::"
             else
