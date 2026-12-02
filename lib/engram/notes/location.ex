@@ -90,7 +90,7 @@ defmodule Engram.Notes.Location do
   alias Engram.DataMigrations.{Entry, NoteName, NoteNameKey}
   alias Engram.Folders.{Rows, WalkSql}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Helpers, Keys, Name}
+  alias Engram.Notes.{Helpers, Keys, Name, PathWrites}
   alias Engram.Repo
 
   require Logger
@@ -166,7 +166,7 @@ defmodule Engram.Notes.Location do
   # the listings (`listing_moves/3`, `vault_moves/2`).
   @doc "Whether readers use names (the `note_name` ledger is done, or the stored path keys are gone)."
   @spec on?() :: boolean()
-  def on?, do: Engram.Notes.PathWrites.contracted?() or ledger_done?()
+  def on?, do: PathWrites.contracted?() or ledger_done?()
 
   # Read from the ledger row itself, not `NoteName.done?/0`, whose `true` is
   # kept for the node's lifetime (`Engram.Notes.Keys.ids?/0` does the same).
@@ -309,8 +309,8 @@ defmodule Engram.Notes.Location do
   @spec names_only?() :: boolean()
   def names_only?,
     do:
-      Engram.Notes.PathWrites.contracted?() or
-        (on?() and name_keys_done?() and Engram.Notes.PathWrites.name_guard_valid?())
+      PathWrites.contracted?() or
+        (on?() and name_keys_done?() and PathWrites.name_guard_valid?())
 
   # Names only: ONE resolution of the distinct folder parts in their own
   # `folders` statement, then one bound `notes_name_key_live` probe per
@@ -1007,7 +1007,7 @@ defmodule Engram.Notes.Location do
     fk = if Enum.any?(named, &hmac_only?/1), do: filter_key(user)
     on? = on?()
     # Drift is retired only where names are the only address (release O).
-    mode = if on? and Engram.Notes.PathWrites.name_guard_valid?(), do: :names_only, else: on?
+    mode = if on? and PathWrites.name_guard_valid?(), do: :names_only, else: on?
 
     {kept, tally} =
       Enum.reduce(named, {%{}, %{drift: 0, names_off: 0}}, fn row, {kept, tally} = acc ->
