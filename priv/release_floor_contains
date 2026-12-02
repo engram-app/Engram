@@ -9,3 +9,6 @@ bbc77f8ebcdcaf0cd538d7c70c6c56c7b41c3d06 S6 step 6 attachment name reads (Engram
 e362467679bbdedf1ffde6419332522b73ad6764 S6 step 4 marker delete and its daily re-verify (Engram#2652): the floor is release E, the release that ships it
 ab025c59460ddb713e05eba8a917d54391e56b37 S6 step 3 full_path_hmac retirement (Engram#2707): release K drops the column, so every rollback target must stop reading it
 95708ec3e4eaf8b8f5277610b38e562477540d20 Release M note location reads (Engram#2729): N's path write stop (PathWrites.floors?/1) writes keyless rows that only M and later can read
+09b9dc86fcdd2c98eafef8921365504a8f7e4a96 Release O path-key read stop (Engram#2739): release P drops notes path_ci_hmac, path_ci_id, path_length and path_len, so every rollback target must stop reading them
+7767b7dfc2a3693b48e683f71c918d3320f97600 note_name_key backfill and names-only gate (Engram#2741): on a rollback target without it, names-only reads miss every live note with a NULL name_key
+ab327e9759c2a70816de72e5648e4557a6d8b85a keyless batch reads (Engram#2745): on a rollback target without it, MCP get_notes misses every keyless note
