@@ -58,15 +58,24 @@ defmodule EngramWeb.ManifestAfterContractTest do
   end
 
   # Release M's full read is the backstop for the two cases below. After the
-  # drop every live row is keyless, so it has no stored path to add: it
-  # would read the vault on dropped indexes and serve what the named read
-  # serves. After the drop both are logged at error and served by name.
-  defp put_all(u, v, paths),
-    do:
-      for(
-        p <- paths,
-        do: {:ok, _} = Notes.upsert_note(u, v, %{"path" => p, "content" => "x"}, actor: "api")
-      )
+  # drop it runs on dropped indexes and raises on any keyless row, so it is
+  # never taken: the stored paths it would add are read by id instead, and
+  # a case they cannot settle refuses the manifest (503).
+  defp put_all(u, v, paths) do
+    Map.new(paths, fn p ->
+      {:ok, n} = Notes.upsert_note(u, v, %{"path" => p, "content" => "x"}, actor: "api")
+      {p, n.id}
+    end)
+  end
+
+  # `drifted` gets `target`'s folder reference: shown in `target`'s folder.
+  defp drift!(drifted, target) do
+    Engram.Repo.query!(
+      "UPDATE notes d SET folder_ref_id = z.folder_ref_id FROM notes z " <>
+        "WHERE d.id = $1 AND z.id = $2",
+      [Ecto.UUID.dump!(drifted), Ecto.UUID.dump!(target)]
+    )
+  end
 
   defp manifest(conn) do
     {resp, queries} = QueryRecorder.record(fn -> get(conn, "/api/sync/manifest") end)
@@ -100,28 +109,61 @@ defmodule EngramWeb.ManifestAfterContractTest do
     assert log =~ "live notes without a name stamp, refusing to render"
   end
 
-  test "after the drop, two notes at one derived path are logged, no full read",
+  # Prod's vault after the drop: rows written keyed before it keep their
+  # stored path. A collision with one is served at it, as M's full read
+  # would, read by id: never both at the derived path.
+  test "after the drop, a collision is served at the stored path it has",
        %{conn: conn, user: u, vault: v} do
+    :ok = ServiceConfig.put_override(:path_write_gate, false)
+    keyed = put_all(u, v, ["A/x.md", "Z/y.md"])
     :ok = Engram.Fixtures.path_contract!()
-    put_all(u, v, ["A/x.md", "Z/y.md", "Z/x.md"])
-
-    # A drift row: A/x.md's folder reference names folder Z.
-    Engram.Repo.query!(
-      "UPDATE notes d SET folder_ref_id = z.folder_ref_id FROM notes z " <>
-        "WHERE d.vault_id = $1 AND z.vault_id = $1 AND d.kind = 'note' AND z.kind = 'note' " <>
-        "AND d.id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1) " <>
-        "AND z.id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id DESC LIMIT 1)",
-      [Ecto.UUID.dump!(v.id)]
-    )
+    keyless = put_all(u, v, ["Z/x.md"])
+    assert Engram.Fixtures.raw_note!(keyless["Z/x.md"]).path_hmac == nil
+    drift!(keyed["A/x.md"], keyed["Z/y.md"])
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
         {paths, queries} = manifest(conn)
-        # No stored path is left to tell them apart: both at the derived one.
-        assert paths == ["Z/x.md", "Z/x.md", "Z/y.md"]
+        assert paths == ["A/x.md", "Z/x.md", "Z/y.md"]
         refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
       end)
 
-    assert log =~ "two notes at one derived path, no stored path left"
+    assert log =~ "two notes at one derived path, served at their stored paths"
+  end
+
+  # Both keyless: no stored path tells them apart. Refused (503).
+  test "after the drop, a keyless collision refuses the manifest",
+       %{conn: conn, user: u, vault: v} do
+    :ok = Engram.Fixtures.path_contract!()
+    ids = put_all(u, v, ["A/x.md", "Z/y.md", "Z/x.md"])
+    drift!(ids["A/x.md"], ids["Z/y.md"])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {_, queries} =
+          QueryRecorder.record(fn ->
+            assert_error_sent 503, fn -> get(conn, "/api/sync/manifest") end
+          end)
+
+        refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
+      end)
+
+    assert log =~ "two notes at one derived path, refusing to render"
+  end
+
+  # A drop whose column ALTER deferred (lock timeout) has already dropped
+  # the indexes keyed writes and M's full read lean on: from there names
+  # are the only address, the switch off included, until a boot finishes.
+  test "after the index drops alone, writes are keyless and the manifest reads by name",
+       %{conn: conn, user: u, vault: v} do
+    :ok = ServiceConfig.put_override(:path_write_stop, false)
+    :ok = Engram.Fixtures.path_contract!(:indexes)
+    assert PathWrites.contracted?() and PathWrites.stop?()
+    ids = put_all(u, v, ["A/x.md", "B/y.md"])
+    assert Engram.Fixtures.raw_note!(ids["A/x.md"]).path_hmac == nil
+
+    {paths, queries} = manifest(conn)
+    assert paths == ["A/x.md", "B/y.md"]
+    refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
   end
 end
