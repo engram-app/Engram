@@ -185,6 +185,12 @@ defmodule Engram.Release.NotesRepackTest do
     test "the client's ERROR and WARNING lines keep their level" do
       assert NotesRepack.client_level("ERROR: query failed: ERROR: permission denied") == :error
       assert NotesRepack.client_level("WARNING: the table has a trigger") == :warning
+
+      assert NotesRepack.client_level(
+               "NOTICE: Waiting for 1 transactions to finish. First PID: 7"
+             ) ==
+               :warning
+
       assert NotesRepack.client_level(~s(INFO: repacking table "public.notes")) == :info
     end
 
@@ -202,15 +208,12 @@ defmodule Engram.Release.NotesRepackTest do
     end
   end
 
-  # The DataCase tag the real run needs (its sandbox outlives the default
-  # 120 s): proven by a short one running out.
-  @tag ownership_timeout: 100
-  test "the ownership_timeout tag reaches the sandbox owner" do
-    capture_log(fn ->
-      Process.sleep(400)
-
-      assert_raise DBConnection.OwnershipError, fn -> Repo.query!("SELECT 1") end
-    end)
+  # The DataCase tag the real run needs: with `sandbox: false` this test
+  # owns no sandbox connection, so it holds no transaction open.
+  @tag sandbox: false
+  test "the sandbox: false tag leaves the test without a sandbox transaction" do
+    assert_raise DBConnection.OwnershipError, fn -> Repo.query!("SELECT 1") end
+    assert unboxed(fn -> Repo.query!("SELECT 1").rows end) == [[1]]
   end
 
   describe "the flag" do
@@ -661,8 +664,11 @@ defmodule Engram.Release.NotesRepackTest do
   # row's md5 in `repack_truth`, a plain table the repack never touches.
   @tag :pg_repack
   @tag timeout: 600_000
-  # The sandbox owner's default 120 s ran out in CI run 46807368285.
-  @tag ownership_timeout: 600_000
+  # No sandbox owner: its BEGIN is a transaction older than the copy, which
+  # pg_repack waits out before the swap, forever (CI run 46815687237 sat in
+  # that wait for 10 minutes; 46807368285 only finished because the
+  # owner's 120 s ownership timeout killed it).
+  @tag sandbox: false
   test "a real run as a non-superuser owner under concurrent app writes keeps every committed write" do
     # The run's info lines (progress, done, elapsed) into the failure log.
     Logger.put_module_level(NotesRepack, :info)
@@ -696,8 +702,16 @@ defmodule Engram.Release.NotesRepackTest do
         ],
         do: Postgrex.query!(su, sql, [])
 
+    # The writers' sessions carry prod's app session settings
+    # (lock_timeout 10 s, idle-in-transaction 60 s), so a write blocked
+    # behind the repack fails the way a prod write would.
     {:ok, super_repo} =
-      Repo.start_link(name: nil, pool: DBConnection.ConnectionPool, pool_size: 4)
+      Repo.start_link(
+        name: nil,
+        pool: DBConnection.ConnectionPool,
+        pool_size: 4,
+        parameters: Engram.RuntimeConfig.repo_parameters(:app)
+      )
 
     owner_config = Keyword.merge(base, username: "repack_owner", password: "repack")
 
@@ -750,7 +764,10 @@ defmodule Engram.Release.NotesRepackTest do
             free_bytes: fn -> {:ok, 100 * @gib} end,
             install: install,
             conn_config: owner_config,
-            tick_ms: 500
+            tick_ms: 500,
+            # Abort (and clean up, asserted below) well inside the test's
+            # 600 s, so a stuck run fails with its own log, not a timeout.
+            max_run_ms: 240_000
           )
         end)
       end)
@@ -871,6 +888,16 @@ defmodule Engram.Release.NotesRepackTest do
           try do
             Repo.with_tenant(owner.user.id, fn ->
               Repo.query!("SET LOCAL ROLE engram_app")
+
+              # The first writes prove the shape: the app role, a tenant set.
+              if state.i < 2 do
+                [[role, tenant]] =
+                  Repo.query!("SELECT current_user, current_setting('app.current_tenant', true)").rows
+
+                if {role, tenant} != {"engram_app", owner.user.id},
+                  do: raise("writer runs as #{role} tenant #{inspect(tenant)}")
+              end
+
               write(kind, owner, state.i)
             end)
           rescue

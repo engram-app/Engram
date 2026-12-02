@@ -199,6 +199,15 @@ From pg_repack 1.5.3 (docs "Details" and `bin/pg_repack.c`):
   boot migrates exits `busy`. Still: do not release during a run.
 - The copy runs in one long transaction, so the long-transaction alert may
   fire and VACUUM's horizon is held for the copy's length.
+- Before the swap pg_repack waits for EVERY transaction older than its copy
+  to end, logging `NOTICE: Waiting for N transactions to finish. First PID:
+  n` (a `warning` line in Loki). One idle-in-transaction session stalls the
+  whole run while the run keeps holding SHARE UPDATE EXCLUSIVE. Prod bounds
+  this: the app pool's `idle_in_transaction_session_timeout` is 60 s, the
+  maintenance pool's 10 min (`Engram.RuntimeConfig.repo_parameters/1`); a
+  bastion or audit session is the remaining risk (stop it first). Beyond
+  that the 3 h ceiling aborts. CI hit exactly this with the test's own
+  sandbox transaction.
 - Dropped columns are copied as `NULL::integer` (`get_columns_for_create_as`),
   which is the point: their TOAST is never read.
 

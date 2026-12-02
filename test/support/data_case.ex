@@ -37,16 +37,17 @@ defmodule Engram.DataCase do
   Sets up the sandbox based on the test tags.
   """
   def setup_sandbox(tags) do
-    # `@tag ownership_timeout: ms` for a test that legitimately holds its
-    # sandbox longer than the default 120 s (the real pg_repack run).
-    owner_opts =
-      [shared: not tags[:async]] ++
-        if tags[:ownership_timeout], do: [ownership_timeout: tags[:ownership_timeout]], else: []
+    # `@tag sandbox: false`: no sandbox owner, so no transaction held open
+    # for the whole test. For a test whose subject waits out every older
+    # transaction (the real pg_repack run: its swap waits for them, and a
+    # sandbox owner's BEGIN never ends). Such a test reaches the DB through
+    # `Sandbox.unboxed_run/2` or a repo of its own.
+    unless tags[:sandbox] == false do
+      pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Engram.Repo, shared: not tags[:async])
+      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
+    end
 
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Engram.Repo, owner_opts)
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
-
-    maybe_enforce_rls(tags)
+    unless tags[:sandbox] == false, do: maybe_enforce_rls(tags)
 
     # The request-lookup caches are keyed by row id, so tests never share
     # entries, but the sandbox never commits: the NOTIFY triggers that evict

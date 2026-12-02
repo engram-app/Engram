@@ -850,7 +850,9 @@ defmodule Engram.Release.NotesRepack do
   def client_level(line) do
     cond do
       line =~ ~r/\b(ERROR|FATAL|PANIC)\b/ -> :error
-      line =~ ~r/\bWARNING\b/ -> :warning
+      # NOTICE carries "Waiting for N transactions to finish. First PID: n":
+      # the swap is stuck behind an older open transaction.
+      line =~ ~r/\b(WARNING|NOTICE)\b/ -> :warning
       true -> :info
     end
   end
