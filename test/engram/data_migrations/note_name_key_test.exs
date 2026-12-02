@@ -7,9 +7,13 @@ defmodule Engram.DataMigrations.NoteNameKeyTest do
   # `MaintenancePoolRegistryTest`, which takes every registered migration.
   use Engram.DataCase, async: false
 
-  alias Engram.{Fixtures, KeylessNotes, Notes, Repo, ServiceConfig}
   alias Engram.DataMigrations.NoteNameKey
+  alias Engram.Fixtures
+  alias Engram.KeylessNotes
+  alias Engram.Notes
   alias Engram.Notes.Location
+  alias Engram.Repo
+  alias Engram.ServiceConfig
 
   setup do
     {:ok, user} = Fixtures.user_with_dek_fixture()
