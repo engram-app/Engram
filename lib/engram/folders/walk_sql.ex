@@ -83,6 +83,15 @@ defmodule Engram.Folders.WalkSql do
   # without a cascade, or a note found only by name. Params: vault id x2.
   @named "(" <> @moved <> " OR " <> @keyless <> ")"
 
+  # Release O: `@named` unless names are the only address
+  # (`Engram.Notes.Location.names_only?/0`, the first param), then the
+  # moved-folder probe alone. Names answer every lookup there, so the
+  # keyless probe is never needed, and it reads the vault's live index
+  # until it meets a keyless row. A custom plan folds the CASE on the bound
+  # flag, so the dropped arm is not even planned; a generic one never runs
+  # it. Params: the flag, vault id x3.
+  @named_probe "(CASE WHEN ? THEN " <> @moved <> " ELSE " <> @named <> " END)"
+
   # S5: whether a folder on the chain of `ref` (a folder id: a column or a
   # `?`) was renamed without a cascade, walking UP `parent_id` from it on the
   # primary key, O(depth), stopping at the first such folder. A note under
@@ -307,6 +316,24 @@ defmodule Engram.Folders.WalkSql do
   Params: vault id x2.
   """
   defmacro named, do: @named
+
+  @doc """
+  `named/0` for the `moved__` column of a read of `vault` (an expression:
+  `type(^id, Ecto.UUID)` or a row's `vault_id`), skipping its keyless probe
+  once names are the only address (`Engram.Notes.Location.names_only?/0`).
+  Use inside a query or `dynamic`.
+  """
+  defmacro named_probe(vault) do
+    quote do
+      fragment(
+        unquote(@named_probe),
+        type(^Engram.Notes.Location.names_only?(), :boolean),
+        unquote(vault),
+        unquote(vault),
+        unquote(vault)
+      )
+    end
+  end
 
   @doc """
   `EXISTS` a folder renamed without a cascade on the chain of the folder id

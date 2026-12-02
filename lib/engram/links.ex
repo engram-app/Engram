@@ -658,7 +658,7 @@ defmodule Engram.Links do
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
         name_stamp: n.name_stamp,
-        moved__: fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
+        moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
       }
     )
   end
@@ -1405,8 +1405,7 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
-          moved__:
-            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
+          moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
         }
       )
 

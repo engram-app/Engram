@@ -2388,7 +2388,7 @@ defmodule Engram.Notes do
     Note
     |> where([n], n.id == ^uuid)
     |> NoteBody.select_map(NoteBody.note_fields(), %{
-      moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
+      moved__: dynamic([n], WalkSql.named_probe(n.vault_id))
     })
     |> Repo.one()
   end
@@ -5041,8 +5041,7 @@ defmodule Engram.Notes do
             from(n in scoped_live(user, vault),
               where: n.kind == "note",
               select:
-                {struct(n, @note_meta_fields),
-                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+                {struct(n, @note_meta_fields), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
             )
             |> IdWindows.by_id(Map.keys(by_uuid))
 
@@ -5217,8 +5216,7 @@ defmodule Engram.Notes do
       from(n in scoped_live(user, vault),
         where: n.id == ^note_id,
         select:
-          {struct(n, ^Location.select_fields()),
-           fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+          {struct(n, ^Location.select_fields()), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
       )
 
     # Where the note is: its folder row's path plus its name (release M,
@@ -5454,7 +5452,7 @@ defmodule Engram.Notes do
             select: {
               type(^nil, :binary),
               type(^nil, Ecto.UUID),
-              fragment(WalkSql.named(), type(^vid, Ecto.UUID), type(^vid, Ecto.UUID))
+              WalkSql.named_probe(type(^vid, Ecto.UUID))
             }
           )
 
@@ -6324,8 +6322,7 @@ defmodule Engram.Notes do
             from(n in scoped(user, vault),
               where: n.id in ^ids and n.kind == "note",
               select:
-                {struct(n, @note_meta_fields),
-                 fragment(WalkSql.named(), type(^vault.id, Ecto.UUID), type(^vault.id, Ecto.UUID))}
+                {struct(n, @note_meta_fields), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
             )
             |> Repo.all()
             |> Enum.unzip()
@@ -10883,7 +10880,7 @@ defmodule Engram.Notes do
         # vault's moved-folder bit rides the read (`moved__`): a vault with
         # none frees no stale key, one statement per note less.
         |> NoteBody.select_map(NoteBody.note_fields(), %{
-          moved__: dynamic([n], fragment(WalkSql.named(), n.vault_id, n.vault_id))
+          moved__: dynamic([n], WalkSql.named_probe(n.vault_id))
         })
         |> Repo.all()
         |> Enum.map(&NoteBody.to_note(&1, [:moved__]))

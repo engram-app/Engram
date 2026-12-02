@@ -211,6 +211,10 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     assert [one] = manifest, inspect(manifest, pretty: true)
     # enter, change_seq, notes, attachments, chains, exit: with begin and
     # commit, the budget's 7 calls plus the tenant exit (QueryBudgetTest).
+    # Not counted: the `notes_name_live` validity read
+    # (`PathWrites.name_guard_valid?/0`), cached a minute per node in prod and
+    # read every call only because this test opens `:path_write_gate`.
+    one = Enum.reject(one, &(&1 =~ "indisvalid"))
     assert length(one) == 6, Enum.join(one, "\n")
   end
 end

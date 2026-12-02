@@ -226,8 +226,7 @@ defmodule Engram.Notes.Location do
     Repo.with_tenant!(user_id, fn ->
       Repo.one(
         from(_ in fragment("(SELECT)"),
-          select:
-            fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))
+          select: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
         )
       )
     end)
@@ -643,8 +642,7 @@ defmodule Engram.Notes.Location do
   @spec moved_column(Ecto.UUID.t()) :: map()
   def moved_column(vault_id),
     do: %{
-      moved__:
-        dynamic(fragment(WalkSql.named(), type(^vault_id, Ecto.UUID), type(^vault_id, Ecto.UUID))),
+      moved__: dynamic(WalkSql.named_probe(type(^vault_id, Ecto.UUID))),
       folders_moved__: dynamic(fragment(WalkSql.moved(), type(^vault_id, Ecto.UUID)))
     }
 

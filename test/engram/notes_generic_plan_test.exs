@@ -113,61 +113,108 @@ defmodule Engram.NotesGenericPlanTest do
   # `notes_user_id_vault_id_basename_hmac_path_length_index`. The union runs
   # unnamed (`Keys.lookup?/1`: `basename_hmac` is a key column), so no named
   # statement of it ever goes generic (7 runs, `no_generic`): forced generic,
-  # as engram_app, it walks `notes_recent_index` (1,003 buffers here). Its
-  # custom plan as engram_app (RLS), before and after P's drops, reads the
-  # candidates in a few index pages, not the vault's 1,002 rows. After P only
-  # the kept `notes_user_id_vault_id_basename_hmac_index` serves it, and the
-  # whole statement is bounded: `WalkSql.named/0`'s keyless probe is constant
-  # TRUE once `notes_path_live` is gone (before that it is release M's probe,
-  # not pinned here).
+  # as engram_app, it walks `notes_recent_index` (1,003 buffers here).
+  #
+  # Each custom plan below is prod's (engram_app, RLS). On release N's path
+  # (names not the only address) the candidates are a few index pages; the
+  # statement's `moved__` column still carries N's keyless probe there.
+  # Names only, `WalkSql.named_probe/1` drops that probe, so the WHOLE
+  # statement is bounded and flat from 20 notes to 2,000; after P's drops
+  # only the kept `notes_user_id_vault_id_basename_hmac_index` serves it.
+  @either_basename_index ~r/notes_user_id_vault_id_basename_hmac(_path_length)?_index/
+
   test "wikilink resolution reads a basename_hmac index unnamed, never notes_basename",
        %{user: u, vault: v} do
-    for {phase, index, drops} <- [
-          {"O", ~r/notes_user_id_vault_id_basename_hmac(_path_length)?_index/, []},
-          {"after P", ~r/notes_user_id_vault_id_basename_hmac_index/,
-           ~w(notes_basename notes_user_id_vault_id_basename_hmac_path_length_index
-              notes_path_live notes_user_vault_path_v2)}
-        ] do
-      for i <- drops, do: Repo.query!("DROP INDEX IF EXISTS #{i}")
+    refute Engram.Notes.Location.names_only?()
+    plan = candidate_plan(u, v)
+    assert candidate_buffers(plan, @either_basename_index) <= 4, "N\n#{plan}"
 
-      resolve = fn -> assert {:note, _} = Links.resolve_target(u, v, "one", "wikilink") end
-      _ = QueryPlan.after_runs(resolve, ~r/"basename_hmac" = ANY/, no_generic: true)
+    :ok = Engram.KeylessNotes.install_shape!()
+    :ok = Engram.Fixtures.name_live_index!()
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
+    assert Engram.Notes.Location.names_only?()
 
-      {_, queries} = Engram.QueryRecorder.record(resolve)
+    {:ok, small, _} = Engram.Vaults.register_vault(u, "Scale", Ecto.UUID.generate())
 
-      assert [%{sql: sql, params: params}] =
-               Enum.filter(queries, &(&1.sql =~ ~r/"basename_hmac" = ANY/))
+    {:ok, _} =
+      Notes.upsert_note(u, small, %{"path" => "F/one.md", "content" => "x"}, actor: "api")
 
-      refute sql =~ "basename_id", sql
-      %{custom: plan} = QueryPlan.rls_plans(u.id, sql, params)
-      diag = "#{phase}\n#{plan}"
-      refute plan =~ "notes_basename", diag
-      assert candidate_buffers(plan, index) <= 4, diag
+    grow!(u, small, 19)
+    at_20 = bounded_plan!(u, small, @either_basename_index, "names only, 20 notes")
+    grow!(u, small, 1980)
+    at_2000 = bounded_plan!(u, small, @either_basename_index, "names only, 2,000 notes")
+    assert at_2000 <= at_20 + 2, "not flat: #{at_20} at 20 notes, #{at_2000} at 2,000"
 
-      if drops != [] do
-        QueryPlan.assert_notes_reads_bound!(plan, diag)
-        assert QueryPlan.buffers(plan) <= 20, diag
-      end
-    end
+    for i <- ~w(notes_basename notes_user_id_vault_id_basename_hmac_path_length_index
+               notes_path_live notes_user_vault_path_v2),
+        do: Repo.query!("DROP INDEX IF EXISTS #{i}")
+
+    bounded_plan!(
+      u,
+      small,
+      ~r/notes_user_id_vault_id_basename_hmac_index/,
+      "after P, 2,000 notes"
+    )
+  end
+
+  defp grow!(u, vault, n) do
+    seed =
+      for _ <- 1..n,
+          do:
+            build(:note,
+              path_hmac: :crypto.strong_rand_bytes(32),
+              basename_hmac: :crypto.strong_rand_bytes(32)
+            )
+
+    Engram.Fixtures.insert_notes!(u, vault, seed)
+    Repo.query!("ANALYZE notes")
+  end
+
+  # The custom plan (engram_app, RLS) of the candidate union resolving
+  # "one" in `vault`, after 7 runs in which it never went generic.
+  defp candidate_plan(u, vault) do
+    resolve = fn -> assert {:note, _} = Links.resolve_target(u, vault, "one", "wikilink") end
+    _ = QueryPlan.after_runs(resolve, ~r/"basename_hmac" = ANY/, no_generic: true)
+    {_, queries} = Engram.QueryRecorder.record(resolve)
+
+    assert [%{sql: sql, params: params}] =
+             Enum.filter(queries, &(&1.sql =~ ~r/"basename_hmac" = ANY/))
+
+    refute sql =~ "basename_id", sql
+    %{custom: plan} = QueryPlan.rls_plans(u.id, sql, params)
+    refute plan =~ "notes_basename", plan
+    plan
+  end
+
+  # The whole statement bounded: the candidates in a few index pages, every
+  # notes read keyed, at most 20 buffers. Returns the total.
+  defp bounded_plan!(u, vault, index, what) do
+    plan = candidate_plan(u, vault)
+    diag = "#{what}\n#{plan}"
+    assert candidate_buffers(plan, index) <= 4, diag
+    QueryPlan.assert_notes_reads_bound!(plan, diag)
+    refute plan =~ "zk", diag
+    total = QueryPlan.buffers(plan)
+    assert total <= 20, diag
+    total
   end
 
   # The buffers of the plan's read of notes on an index matching `index`,
   # keyed by `basename_hmac` (fails when there is none).
   defp candidate_buffers(plan, index) do
-    # An index scan of `notes n0`, or the bitmap index scan under its heap scan.
+    # Each plan node is its line up to the next `->`: an index scan of
+    # `notes n0`, or the bitmap index scan under its heap scan.
     nodes =
-      Regex.scan(
-        ~r/(?:Index (?:Only )?Scan using (notes_\w+) on notes n0|Bitmap Index Scan on (notes_\w+))[^\n]*\n((?:\s+(?!->)[^\n]*\n)*)/,
-        plan
-      )
-      |> Enum.map(fn [_, a, b, body] -> {a <> b, body} end)
-      |> Enum.filter(fn {_, body} -> body =~ "basename_hmac" end)
+      for node <- String.split(plan, ~r/\n(?=\s*->)/),
+          [_, name] <-
+            [Regex.run(~r/(?:Index (?:Only )?Scan using|Bitmap Index Scan on) (notes_\w+)/, node)],
+          node =~ ~r/Index Cond: [^\n]*basename_hmac = ANY/,
+          do: {name, node}
 
-    assert [{name, body}] = nodes
+    assert match?([_], nodes), plan
+    [{name, node}] = nodes
     assert name =~ index, plan
-    assert body =~ ~r/Index Cond: .*basename_hmac = ANY/, plan
-    assert body =~ "Buffers: shared hit=", plan
-    [_, n] = Regex.run(~r/Buffers: shared hit=(\d+)/, body)
+    [_, n] = Regex.run(~r/Buffers: shared hit=(\d+)/, node) || flunk("no buffers\n" <> plan)
     String.to_integer(n)
   end
 
