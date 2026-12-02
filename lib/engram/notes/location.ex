@@ -361,6 +361,24 @@ defmodule Engram.Notes.Location do
     )
   end
 
+  @doc """
+  `%{path => exact name hash <> folder row id (16 bytes)}` for the `paths`
+  whose folder row exists: what a live note's `name_hmac || uuid_send(folder_ref_id)`
+  is when it sits at that path (one `folders` read). Unique per live note
+  (`notes_name_live`), so it orders keyless rows by the asked path exactly
+  where two asked paths share a name.
+  """
+  @spec name_folder_keys(map(), binary(), Ecto.UUID.t(), [String.t()]) :: %{
+          String.t() => binary()
+        }
+  def name_folder_keys(user, fk, vault_id, paths) do
+    Repo.with_tenant!(user.id, fn ->
+      for {path, key, exact} <- name_keys(user, fk, vault_id, paths),
+          into: %{},
+          do: {path, exact <> binary_part(key, byte_size(key) - 16, 16)}
+    end)
+  end
+
   # `[{path, name_key, name_hmac}]` for the `paths` whose folder row exists
   # (a root path is the vault's root row, no walk). Call inside the tenant.
   defp name_keys(user, fk, vault_id, paths) do

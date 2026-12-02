@@ -75,13 +75,57 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
   test "get_notes_within past the budget cut still finds keyless notes", ctx do
     %{user: u, vault: v, ids: ids} = ctx
     # A small budget: the first statement reads a prefix, the greedy pass
-    # (`past_the_cut`) the rest. Each note is found, read or over budget.
-    got = within(u, v, Map.keys(ids), 1)
+    # (`past_the_cut`) the rest. The first asked note always ships; each
+    # other is found, read or over budget.
+    [first | _] = paths = @keyless ++ @keyed
+    got = within(u, v, paths, 1)
+    assert %{id: id} = got[first], "#{first}: #{inspect(got[first])}"
+    assert id == ids[first]
 
     for {path, id} <- ids do
       assert match?(%{id: ^id}, got[path]) or got[path] == :over_budget,
              "#{path}: #{inspect(got[path])}"
     end
+  end
+
+  # Incompressible: stored (compressed) about 3/4 of `bytes`.
+  defp big(u, v, path, bytes) do
+    body = Base.encode64(:crypto.strong_rand_bytes(div(bytes * 3, 4)))
+    {:ok, n} = Notes.upsert_note(u, v, %{"path" => path, "content" => body}, actor: "api")
+    n
+  end
+
+  # The budget cut follows request order for a keyless note too: it has no
+  # `path_hmac` to place it, so it sorted after every keyed note (and by id
+  # among keyless ones), and the first asked note came back over budget.
+  test "a big keyless note asked first ships before a keyed one", %{user: u, vault: v} do
+    # Keyed (a stored path key), as every pre-release-N row is.
+    ServiceConfig.put_override(:path_write_stop, false)
+    keyed = big(u, v, "Z/keyed.md", 2_000)
+    ServiceConfig.put_override(:path_write_stop, true)
+
+    assert %{rows: [[<<_, _::binary>>]]} =
+             Repo.query!("SELECT path_hmac FROM notes WHERE id = $1", [Ecto.UUID.dump!(keyed.id)])
+
+    keyless = big(u, v, "Z/keyless.md", 3_000)
+    :ok = KeylessNotes.keyless!(keyless.id)
+
+    got = within(u, v, ["Z/keyless.md", "Z/keyed.md"], 3_000)
+    assert %{id: id} = got["Z/keyless.md"], inspect(got["Z/keyless.md"])
+    assert id == keyless.id
+    assert got["Z/keyed.md"] == :over_budget
+  end
+
+  test "two asked keyless notes sharing a name ship in request order", %{user: u, vault: v} do
+    small = big(u, v, "Y/d.md", 2_000)
+    large = big(u, v, "X/d.md", 3_000)
+    :ok = KeylessNotes.keyless!(small.id)
+    :ok = KeylessNotes.keyless!(large.id)
+
+    got = within(u, v, ["X/d.md", "Y/d.md"], 3_000)
+    assert %{id: id} = got["X/d.md"], inspect(got["X/d.md"])
+    assert id == large.id
+    assert got["Y/d.md"] == :over_budget
   end
 
   test "MCP get_notes finds every keyed and keyless path", ctx do

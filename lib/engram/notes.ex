@@ -7500,7 +7500,10 @@ defmodule Engram.Notes do
     ord =
       dynamic(
         [n],
-        fragment("array_position(?, ?)", type(^hmacs, {:array, :binary}), n.path_hmac)
+        coalesce(
+          fragment("array_position(?, ?)", type(^hmacs, {:array, :binary}), n.path_hmac),
+          ^keyless_ord(user, filter_key, vault, paths)
+        )
       )
 
     # No CRDT state unless the note has a tail: nothing on the render path reads
@@ -7540,6 +7543,34 @@ defmodule Engram.Notes do
         true -> {path, fn -> nil end}
       end
     end)
+  end
+
+  # A keyless row's place in the request (it has no `path_hmac`), so the
+  # budget cut keeps request order and the first asked note always fits: by
+  # its name, or, where two asked paths share a name, by name and folder row
+  # (`Location.name_folder_keys/4`, one folder read, only then).
+  defp keyless_ord(user, filter_key, vault, paths) do
+    names = Enum.map(paths, &Name.hmac(filter_key, Name.of_path(&1)))
+
+    uniq = Enum.uniq(paths)
+
+    if uniq |> Enum.uniq_by(&Name.of_path/1) |> length() == length(uniq) do
+      dynamic([n], fragment("array_position(?, ?)", type(^names, {:array, :binary}), n.name_hmac))
+    else
+      keys = Location.name_folder_keys(user, filter_key, vault_id(vault), paths)
+      # An unresolved folder holds no note: an empty key matches no row.
+      keys = Enum.map(paths, &Map.get(keys, &1, <<>>))
+
+      dynamic(
+        [n],
+        fragment(
+          "array_position(?, ? || uuid_send(?))",
+          type(^keys, {:array, :binary}),
+          n.name_hmac,
+          n.folder_ref_id
+        )
+      )
+    end
   end
 
   # Shown at the path that found it (`decrypt_at/3`), as `get_note/3` is:
