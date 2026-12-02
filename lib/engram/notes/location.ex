@@ -183,6 +183,13 @@ defmodule Engram.Notes.Location do
       ledger_row_done?(NoteNameKey.name(), NoteNameKey.version())
   end
 
+  @doc """
+  Drops this node's cached ledger answer for `name` (`ledger_row_done?/2`).
+  `Engram.DataMigrations.forget/2` calls it on every node a reopen reaches.
+  """
+  @spec forget_done(String.t()) :: :ok
+  def forget_done(name), do: Engram.Cache.evict_local(:note_name, {:done, name})
+
   defp ledger_row_done?(name, version) do
     Engram.Cache.fetch(:note_name, {:done, name}, fn ->
       Repo.exists?(
@@ -352,6 +359,24 @@ defmodule Engram.Notes.Location do
           type(^Name.hmac(filter_key, name), :binary)
         )
     )
+  end
+
+  @doc """
+  `%{path => exact name hash <> folder row id (16 bytes)}` for the `paths`
+  whose folder row exists: what a live note's `name_hmac || uuid_send(folder_ref_id)`
+  is when it sits at that path (one `folders` read). Unique per live note
+  (`notes_name_live`), so it orders keyless rows by the asked path exactly
+  where two asked paths share a name.
+  """
+  @spec name_folder_keys(map(), binary(), Ecto.UUID.t(), [String.t()]) :: %{
+          String.t() => binary()
+        }
+  def name_folder_keys(user, fk, vault_id, paths) do
+    Repo.with_tenant!(user.id, fn ->
+      for {path, key, exact} <- name_keys(user, fk, vault_id, paths),
+          into: %{},
+          do: {path, exact <> binary_part(key, byte_size(key) - 16, 16)}
+    end)
   end
 
   # `[{path, name_key, name_hmac}]` for the `paths` whose folder row exists

@@ -7,6 +7,7 @@ defmodule Engram.DataMigrations.NoteNameKeyTest do
   # `MaintenancePoolRegistryTest`, which takes every registered migration.
   use Engram.DataCase, async: false
 
+  alias Engram.DataMigrations
   alias Engram.DataMigrations.NoteNameKey
   alias Engram.Fixtures
   alias Engram.KeylessNotes
@@ -75,6 +76,19 @@ defmodule Engram.DataMigrations.NoteNameKeyTest do
 
     ServiceConfig.put_override(:note_name_key_ledger, :done)
     assert Location.names_only?()
+  end
+
+  # Staging: a reopen (the daily re-verify found NULL keys) left
+  # `names_only?/0` true for the ledger cache's TTL, so the rows it reopened
+  # for were found at no path. The reopen evicts it on every node.
+  test "a reopen ends names-only reads at once" do
+    names_only_shape!()
+    ServiceConfig.put_override(:note_name_key_ledger, :read)
+    :ok = DataMigrations.mark_done(NoteNameKey.name(), NoteNameKey.version())
+    assert Location.names_only?()
+
+    :ok = DataMigrations.reopen(NoteNameKey.name(), NoteNameKey.version())
+    refute Location.names_only?()
   end
 
   test "keys every unkeyed live note, and is done only once none is left", %{user: u, vault: v} do

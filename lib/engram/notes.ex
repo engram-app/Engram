@@ -2406,7 +2406,13 @@ defmodule Engram.Notes do
   # S5: decided by the note's SHOWN path (`Location.shown_path/2`, the one
   # rule every write uses): a moved note's stored key is its old path.
   # Unmoved vault: the stored key decides, no statement, no decrypt (`nil`
-  # shown: the stored path). Moved vault: the shown path, derived.
+  # shown: the stored path). Moved vault: the shown path, derived. A
+  # keyless note (release N's shape) has no stored key: once names are the
+  # only address `moved?` is the moved-folder probe alone, so it is false
+  # there too, and only the shown path can decide.
+  defp same_path?(%Note{path_hmac: nil} = note, user, sanitized_path, false),
+    do: same_path?(note, user, sanitized_path, true)
+
   defp same_path?(%Note{} = note, user, sanitized_path, false) do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          do: {:ok, note.path_hmac == Crypto.hmac_field(fk, sanitized_path), nil}
@@ -7494,7 +7500,10 @@ defmodule Engram.Notes do
     ord =
       dynamic(
         [n],
-        fragment("array_position(?, ?)", type(^hmacs, {:array, :binary}), n.path_hmac)
+        coalesce(
+          fragment("array_position(?, ?)", type(^hmacs, {:array, :binary}), n.path_hmac),
+          ^keyless_ord(user, filter_key, vault, paths)
+        )
       )
 
     # No CRDT state unless the note has a tail: nothing on the render path reads
@@ -7534,6 +7543,34 @@ defmodule Engram.Notes do
         true -> {path, fn -> nil end}
       end
     end)
+  end
+
+  # A keyless row's place in the request (it has no `path_hmac`), so the
+  # budget cut keeps request order and the first asked note always fits: by
+  # its name, or, where two asked paths share a name, by name and folder row
+  # (`Location.name_folder_keys/4`, one folder read, only then).
+  defp keyless_ord(user, filter_key, vault, paths) do
+    names = Enum.map(paths, &Name.hmac(filter_key, Name.of_path(&1)))
+
+    uniq = Enum.uniq(paths)
+
+    if uniq |> Enum.uniq_by(&Name.of_path/1) |> length() == length(uniq) do
+      dynamic([n], fragment("array_position(?, ?)", type(^names, {:array, :binary}), n.name_hmac))
+    else
+      keys = Location.name_folder_keys(user, filter_key, vault_id(vault), paths)
+      # An unresolved folder holds no note: an empty key matches no row.
+      keys = Enum.map(paths, &Map.get(keys, &1, <<>>))
+
+      dynamic(
+        [n],
+        fragment(
+          "array_position(?, ? || uuid_send(?))",
+          type(^keys, {:array, :binary}),
+          n.name_hmac,
+          n.folder_ref_id
+        )
+      )
+    end
   end
 
   # Shown at the path that found it (`decrypt_at/3`), as `get_note/3` is:
@@ -7619,8 +7656,12 @@ defmodule Engram.Notes do
   # What `get_notes_within/4` keys a row by: the path hashes it answers,
   # so it lands on every path it was asked for.
   #
-  # With names off or no moved folder (`asked` nil, `Location.named?/2`),
-  # its stored `path_hmac`: the only match.
+  # With names off or no moved folder (`asked` nil, `Location.named?/2`)
+  # and names not the only address, its stored `path_hmac`: the lookup was
+  # by stored key, so every row has one. Once names are the only address
+  # (`Location.names_only?/0`) the lookup is by name, and `named?` is only
+  # the moved-folder probe: a keyless row (no `path_hmac`, release N's
+  # write shape) is found there too, so `asked` is always built.
   # With them on, a row read by its path (`Location.derivable?/1` false) is
   # at its stored path too. A row read by its folder and name matched SOME
   # asked path with its name; when its stored path is asked and no other
@@ -7629,13 +7670,13 @@ defmodule Engram.Notes do
   # path is stale, or two asked paths share the name) only those rows get
   # their path derived (`Location.paths/2`, one folder read, and only in
   # a vault with a folder moved without a cascade).
-  defp asked_paths(_filter_key, _paths, _hmacs, false), do: nil
-
-  defp asked_paths(filter_key, paths, hmacs, true),
-    do: %{
-      hmacs: MapSet.new(hmacs),
-      names: Enum.frequencies_by(paths, &Name.hmac(filter_key, Name.of_path(&1)))
-    }
+  defp asked_paths(filter_key, paths, hmacs, named?) do
+    if named? or Location.names_only?(),
+      do: %{
+        hmacs: MapSet.new(hmacs),
+        names: Enum.frequencies_by(paths, &Name.hmac(filter_key, Name.of_path(&1)))
+      }
+  end
 
   defp path_key_of(_user, _filter_key, _rows, nil), do: &[{:held, &1.path_hmac}]
 
@@ -7675,6 +7716,10 @@ defmodule Engram.Notes do
             MapSet.member?(held, derived) -> []
             true -> [{:named, derived}]
           end
+
+        # A keyless row with no derived path is shown at no path.
+        _ when is_nil(row.path_hmac) ->
+          []
 
         _ ->
           [{:held, row.path_hmac}]
