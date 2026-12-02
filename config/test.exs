@@ -43,6 +43,9 @@ config :engram, :write_stop_floors, :assume
 # `Engram.Notes.PathWrites`: the suite writes note paths (release M's shape)
 # unless a test turns keyless writes on per process (`put_override/2`).
 config :engram, :path_write_gate, false
+# Release P's `Engram.Notes.PathWrites.contracted?/0`: false (the drop has
+# not run); a test that runs it sets `:db`.
+config :engram, :path_contracted, false
 # Likewise the S6 root-row readers' release (`Rows.root_writes?/1`) until the
 # floor reaches it: tests write root references.
 config :engram, :root_refs_floor, :assume

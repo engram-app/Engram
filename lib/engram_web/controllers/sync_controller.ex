@@ -214,9 +214,13 @@ defmodule EngramWeb.SyncController do
     # The named read only while release N's write gate is open: it requires
     # a valid `notes_name_live`, so no two live notes share a folder row and
     # name, and no two share a derived path. Closed, M's read.
+    # Once release P's drop has run, the named read whatever any flag says:
+    # the full read below probes indexes P dropped (`notes_manifest*`).
     named =
-      if named_ok? and Location.on?() and Engram.Notes.PathWrites.stop?(),
-        do: complete_named(user, vault, moved)
+      if named_ok? and
+           (Engram.Notes.PathWrites.contracted?() or
+              (Location.on?() and Engram.Notes.PathWrites.stop?())),
+         do: complete_named(user, vault, moved)
 
     names? = is_list(named)
 
