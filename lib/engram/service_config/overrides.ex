@@ -153,6 +153,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # and link-key columns (`Engram.Release.NotesPathContract`), default on.
     # Flag-owned: the step reads the flags source once at boot.
     notes_path_contract: :boolean,
+    # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
+    # flags-only, default on: `false` writes `notes.path_*` again, until
+    # release P's drop has run (then ignored).
+    path_write_stop: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -190,7 +194,8 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_shape_relax: :flags_only,
     notes_name_unique_build: :flags_only,
     notes_manifest_name_build: :flags_only,
-    notes_path_contract: :flags_only
+    notes_path_contract: :flags_only,
+    path_write_stop: :flags_only
   }
   @flag_keys Map.keys(@flags)
   @flags_only for {key, :flags_only} <- @flags, do: key

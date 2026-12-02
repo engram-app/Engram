@@ -9,12 +9,17 @@ defmodule Engram.Notes.PathWrites do
   CHECK needs it on a deleted note). `Engram.Notes`' path builder is the one
   caller.
 
-  On once release P's drop has run (`contracted?/0`), unconditionally.
-  Before that, only while both of these hold, read per write, so an upgrade
-  needs no operator step (release P retired the `path_write_stop` kill
-  switch: once the live path indexes are gone a keyed write would answer
-  no lookup):
+  On once release P's drop has run (`contracted?/0`), unconditionally: the
+  live path indexes are gone, so a keyed write would answer no lookup.
+  Before that, only while all of these hold, read per write, so an upgrade
+  needs no operator step:
 
+    * the `path_write_stop` flag is not false (flags-only kill switch,
+      default on). Off, writes store paths again; rows already keyless stay
+      keyless and every release from M on reads them, so nothing needs a
+      repair. Once any keyless row exists, the rollback floor must never
+      drop below release M (0.99.0), whatever this flag says. Ignored once
+      the drop has run;
     * the rollback floor is at or above `@reads_release`, the first release
       that reads keyless rows (M), so no rollback lands on a release that
       cannot. Compile-time; `:write_stop_floors, :assume` (test config only)
@@ -50,7 +55,10 @@ defmodule Engram.Notes.PathWrites do
 
   @doc "Whether a live note write stores no path (see the moduledoc)."
   @spec stop?() :: boolean()
-  def stop?, do: contracted?() or (floors?() and gate?())
+  def stop?,
+    do:
+      contracted?() or
+        (ServiceConfig.get(:path_write_stop, true) != false and floors?() and gate?())
 
   @contracted_sql "SELECT NOT EXISTS (SELECT 1 FROM pg_attribute " <>
                     "WHERE attrelid = 'notes'::regclass AND attname = 'path_ci_hmac' " <>

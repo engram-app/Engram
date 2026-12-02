@@ -316,13 +316,16 @@ defmodule Engram.Notes.PathWriteStopTest do
     Notes.upsert_note(u, v, %{"path" => path, "content" => "mine"}, actor: "api")
   end
 
-  # Release P retired `path_write_stop` (infra 1990 had turned it off in
-  # prod, so every writer stored paths again). With it off, no live-note
-  # writer may store `path_ciphertext`, `path_nonce` or `path_hmac`: the key
-  # set below is a no-op once the switch is gone, and red before P.
-  describe "every live-note writer, path_write_stop off" do
+  # Once release P's drop has run, `path_write_stop` is ignored (infra 1990
+  # turned it off in prod, so every writer stores paths until then). After
+  # the drop no live-note writer may store `path_ciphertext`, `path_nonce`
+  # or `path_hmac`, the switch off included.
+  describe "after the drop, every live-note writer, path_write_stop off" do
     setup do
       :ok = ServiceConfig.put_override(:path_write_stop, false)
+      :ok = Fixtures.path_contract!()
+      # Neither the switch nor the write gate matters once the drop has run.
+      :ok = ServiceConfig.put_override(:path_write_gate, false)
     end
 
     defp pathless!(id) do
@@ -409,9 +412,17 @@ defmodule Engram.Notes.PathWriteStopTest do
       refute PathWrites.stop?()
     end
 
-    # Release P retired the `path_write_stop` kill switch.
-    test "path_write_stop is no flag key" do
-      assert :error = Engram.ServiceConfig.Overrides.flag_key("path_write_stop")
+    # Before release P's drop, the kill switch still rules (prod has it off).
+    test "path_write_stop off keeps writing paths until the drop", %{user: u, vault: v} do
+      assert {:ok, :path_write_stop} = Engram.ServiceConfig.Overrides.flag_key("path_write_stop")
+      assert :path_write_stop in Engram.ServiceConfig.Overrides.flags_only()
+      ServiceConfig.put_override(:path_write_stop, false)
+      refute PathWrites.stop?()
+      note = put(u, v, "PS/a.md")
+      keyed!(u, note.id, "PS/a.md")
+
+      :ok = Fixtures.path_contract!()
+      assert PathWrites.stop?()
     end
   end
 end

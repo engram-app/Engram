@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `canvas_shape_heal`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `canvas_shape_heal`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -58,12 +58,14 @@ fit defers to the next boot. Each pending step logs
 | `notes_manifest_name_build` | release L's build of `notes_manifest_name` |
 | `notes_path_contract` | release P's drop of the live `notes.path_*` indexes and link-key columns (`Engram.Release.NotesPathContract`) |
 
-Release P retired `path_write_stop` (release N's kill switch for its
-keyless writes): once P's drop has run, live note writes store no
-`notes.path_*` and the manifest reads by name whatever any flag says
-(`Engram.Notes.PathWrites.contracted?/0`). The flags schema drops the key
-when P ships. Once any keyless (pathless) note exists, the rollback floor
-must never drop below release M (0.99.0): nothing older than M reads them.
+`path_write_stop` is flags-only but read at runtime, per write (not a boot
+step): default on, release N's live note writes store no `notes.path_*`
+(`Engram.Notes.PathWrites`); `false` stores paths again, no repair needed.
+Once release P's drop has run (`Engram.Notes.PathWrites.contracted?/0`) it
+is ignored: live writes store no path and the manifest reads by name
+whatever any flag says. Once any keyless (pathless) note exists, the
+rollback floor must never drop below release M (0.99.0), whatever
+`path_write_stop` says: nothing older than M reads them.
 
 `paused_accounts` is flags-only: `[{"id": <uuid>, "until": <UTC ISO 8601, ends Z>}]`,
 at most 1000, `until` at most 30 days ahead (`ClientLocks.max_expiry_s/0`;
