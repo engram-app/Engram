@@ -664,7 +664,7 @@ defmodule Engram.Links do
   end
 
   # `[:engram, :links, :resolve]`: the rows one candidate batch decrypts
-  # (`Engram.PromEx.Links`), `hub: true` past 50, so prod shows a hub
+  # (`Engram.PromEx.Notes`), `hub: true` past 50, so prod shows a hub
   # basename's cost before the constant-time redesign.
   @hub_decrypts 50
   defp count_decrypts(n) do

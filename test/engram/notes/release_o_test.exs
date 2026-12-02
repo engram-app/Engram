@@ -126,4 +126,75 @@ defmodule Engram.Notes.ReleaseOTest do
       refute Enum.any?(sql, &(&1 =~ "RECURSIVE")), all
     end
   end
+
+  describe "names-only collision checks after the drop" do
+    # The post-P shape (and the rollback-to-O shape): the live path indexes
+    # gone, here inside the test's transaction. A move, rename or batch
+    # move must not read a stored path key: with no index it reads the vault.
+    defp drop_live_path_indexes! do
+      for i <- ~w(notes_path_live notes_user_vault_path_v2),
+          do: Repo.query!("DROP INDEX IF EXISTS #{i}")
+    end
+
+    defp path_key_reads(queries) do
+      for %{sql: sql} <- queries,
+          sql =~ ~s(FROM "notes"),
+          sql =~ ~r/"path_(id|hmac)" = (ANY\()?\$/,
+          # A tombstone read (`notes_path_tomb`, kept) is fine.
+          not String.contains?(sql, ~s|NOT (n0."deleted_at" IS NULL)|),
+          # `free_stale_slot`: gated on the index the drop removes, so it
+          # plans to a one-time false filter and reads no row (pinned below).
+          not String.contains?(sql, "to_regclass('notes_path_live') IS NOT NULL"),
+          do: sql
+    end
+
+    test "a rename, a CRDT relocate and a batch move send no stored path key read", %{
+      user: u,
+      vault: v
+    } do
+      names_only!()
+      a = put(u, v, "A/a.md")
+      _ = put(u, v, "A/held.md")
+      b = put(u, v, "B/b.md")
+      drop_live_path_indexes!()
+
+      {_, queries} =
+        QueryRecorder.record(fn ->
+          assert {:error, :conflict} = Notes.rename_note(u, v, "A/a.md", "A/held.md")
+          assert {:ok, _} = Notes.rename_note(u, v, "A/a.md", "A/c.md")
+          assert {:error, :id_conflict, _} = Notes.genesis_crdt_note(u, v, a.id, "A/held.md")
+          # The relocate answers the path it moved to, not the old one.
+          assert {:ok, %{path: "A/d.md"}} = Notes.genesis_crdt_note(u, v, a.id, "A/d.md")
+          assert {:ok, _} = Notes.batch_move_notes(u, v, [b.id], {:path, "A"})
+        end)
+
+      assert path_key_reads(queries) == [], Enum.join(path_key_reads(queries), "\n\n")
+
+      # As prod plans them (engram_app, RLS): no read of the vault's notes.
+      for %{sql: sql, params: params} <- queries,
+          sql =~ ~s(FROM "notes"),
+          sql =~ ~r/^\s*(WITH|SELECT)/i do
+        %{custom: plan} = QueryPlan.rls_plans(u.id, sql, params)
+        refute plan =~ "Seq Scan on notes", "#{sql}\n\n#{plan}"
+      end
+    end
+  end
+
+  describe "a keyed note under names only" do
+    # A welcome seed stays keyed (`store_path: true`: it is told apart by its
+    # stored `path_hmac`); names-only reads must still find it by name.
+    test "the welcome seed gets its ctime and its search id", %{user: u, vault: v} do
+      names_only!()
+      :ok = Engram.Vaults.WelcomeNote.seed(u, v)
+      path = Engram.Vaults.WelcomeNote.path()
+
+      %{^path => id} = Notes.note_ids_for_paths(u, v, [path])
+      assert {:ok, 1} = Notes.set_client_ctimes(u, v, [%{path: path, ctime: 1_700_000_000}])
+
+      %{rows: [[keyed?]]} =
+        Repo.query!("SELECT path_hmac IS NOT NULL FROM notes WHERE id = $1", [Ecto.UUID.dump!(id)])
+
+      assert keyed?
+    end
+  end
 end

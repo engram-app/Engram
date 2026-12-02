@@ -2699,6 +2699,29 @@ defmodule Engram.Notes do
   # same holder). The probe runs whatever the row's bit said (a named bit no
   # longer tells a moved folder from a keyless note).
   defp shown_check(user, vault, path, id) do
+    if Location.names_only?(),
+      do: shown_check_by_name(user, vault, path, id),
+      else: shown_check_keyed(user, vault, path, id)
+  end
+
+  # Release O, names the only address (`Location.names_only?/0`): the holder
+  # is found by folder row and name alone (`shown_by_other?/4`), never by a
+  # stored path key, whose live index release P drops (a whole-vault read
+  # on every move and rename without it). The moved bit is the folders
+  # probe alone.
+  defp shown_check_by_name(user, vault, path, id) do
+    fn ->
+      moved? = Location.folders_moved?(user.id, vault.id)
+
+      cond do
+        not shown_by_other?(user, vault, path, id) -> {:ok, moved?}
+        moved? -> :conflict
+        true -> :taken
+      end
+    end
+  end
+
+  defp shown_check_keyed(user, vault, path, id) do
     fn ->
       {moved?, keyless?, keyed?} = moved_or_keyed(user, vault, path, id)
 
@@ -3316,6 +3339,10 @@ defmodule Engram.Notes do
         # `prev_hash != content_hash` broadcast guard would skip it — leaving
         # peers with the old-path delete but no new-path upsert (the note
         # vanishes on them until their next pull).
+        # A keyless row (no stored path) keeps the struct's OLD path through
+        # a later field decrypt, so every caller would answer the old one:
+        # the row now lives at `sanitized_path`, say so here once.
+        updated = Location.found_at(updated, sanitized_path)
         {:ok, {:moved, prev_hash, updated, crdt.merged_text, crdt.content_hash}}
 
       {:error, changeset} ->
@@ -5398,6 +5425,23 @@ defmodule Engram.Notes do
   # and a note shown at a path by name alone is one
   # (`Location.named_ids_at/3`, two statements per batch).
   defp ids_at(user, vault, paths) do
+    case Crypto.dek_filter_key(user) do
+      # Release O, names the only address: by folder row and name alone,
+      # never the stored-key read below, whose live indexes release P drops.
+      {:ok, _} ->
+        if Location.names_only?() do
+          vid = vault_id(vault)
+          {Location.named_ids_at(user, vid, paths), Location.folders_moved?(user.id, vid)}
+        else
+          keyed_ids_at(user, vault, paths)
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp keyed_ids_at(user, vault, paths) do
     case Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
         by_hmac = Map.new(paths, fn path -> {Crypto.hmac_field(filter_key, path), path} end)

@@ -423,18 +423,32 @@ defmodule Engram.Notes.Location do
   end
 
   # One `*_name_key_live` probe (S6 step 6: attachments carry the same key).
-  defp holder_probe(:notes, vault_id),
-    do: holder_probe(from(n in "notes", where: n.kind == "note"), vault_id)
+  # A note with a stored key answers by name only under a folder moved
+  # without a cascade (its key answers elsewhere), except once names are the
+  # only address (release O, `names_only?/0`): then every live note answers
+  # by name, keyed or not (`notes_name_live` makes the match unique), since
+  # the stored-key reads are off (a welcome seed is keyed).
+  defp holder_probe(:notes, vault_id) do
+    query = from(n in "notes", where: n.kind == "note")
 
-  defp holder_probe(:attachments, vault_id), do: holder_probe(from(n in "attachments"), vault_id)
+    if names_only?(),
+      do: holder_probe(query, vault_id, dynamic(true)),
+      else: holder_probe(query, vault_id, keyed_only_moved())
+  end
 
-  defp holder_probe(query, vault_id) do
+  defp holder_probe(:attachments, vault_id),
+    do: holder_probe(from(n in "attachments"), vault_id, keyed_only_moved())
+
+  defp keyed_only_moved,
+    do: dynamic([n], is_nil(n.path_hmac) or fragment(WalkSql.moved_chain(), n.folder_ref_id))
+
+  defp holder_probe(query, vault_id, own) do
     from(n in query,
       where:
         n.vault_id == type(^vault_id, Ecto.UUID) and n.name_key == parent_as(:k).key and
           not is_nil(n.name_key) and is_nil(n.deleted_at) and
-          n.name_hmac == parent_as(:k).exact and
-          (is_nil(n.path_hmac) or fragment(WalkSql.moved_chain(), n.folder_ref_id)),
+          n.name_hmac == parent_as(:k).exact,
+      where: ^own,
       order_by: n.id,
       limit: 1,
       select: %{id: n.id}
