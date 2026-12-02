@@ -143,7 +143,7 @@ defmodule Engram.Release.NotesRepackTest do
 
   describe "pure parts" do
     test "need is the worst-case peak (copy + its WAL) + the abort line + the margin" do
-      assert NotesRepack.abort_free_bytes() == div(3 * @gib, 2)
+      assert NotesRepack.abort_free_bytes() == 3 * @gib
       assert NotesRepack.margin_bytes() == div(@gib, 4)
       assert NotesRepack.peak_bytes(1_000) == 2_150
 
@@ -422,12 +422,38 @@ defmodule Engram.Release.NotesRepackTest do
       end)
     end
 
-    test "a copy growing past the estimate aborts" do
+    test "a copy past the estimate does not abort while free disk is above the floor" do
       fake = fake_client!(:cleanup)
 
       capture_log(fn ->
-        assert {:error, {:copy_over_estimate, _, _}} =
-                 run(watched(fake, local_probe: fn _ -> %{db: 0, wal: 0, copy: 2 * @gib} end))
+        assert run(
+                 watched(fake,
+                   local_probe: fn _ -> %{db: 0, wal: 0, copy: 2 * @gib} end,
+                   flag: seq([true, true, true, false])
+                 )
+               ) == {:error, :flag_off}
+      end)
+    end
+
+    test "free disk exactly at the 3 GiB floor keeps running; one byte under aborts" do
+      assert NotesRepack.abort_free_bytes() == 3 * @gib
+      floor = NotesRepack.abort_free_bytes()
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert run(
+                 watched(fake,
+                   free_bytes: seq([{:ok, 100 * @gib}, {:ok, floor}]),
+                   flag: seq([true, true, true, false])
+                 )
+               ) == {:error, :flag_off}
+      end)
+
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert run(watched(fake, free_bytes: seq([{:ok, 100 * @gib}, {:ok, floor - 1}]))) ==
+                 {:error, {:low_disk_during_run, floor - 1}}
       end)
     end
 
@@ -715,6 +741,15 @@ defmodule Engram.Release.NotesRepackTest do
     finished = System.monotonic_time(:millisecond)
     send(writer, :stop)
     assert_receive {:writer_done, ops, errors}, 30_000
+
+    # Done or aborted, the run leaves nothing behind: no extension, no
+    # repack schema, FORCE back on (asserted first, so an abort still proves
+    # its cleanup).
+    as_repo(super_repo, fn ->
+      assert Repo.query!("SELECT 1 FROM pg_extension WHERE extname = 'pg_repack'").rows == []
+      assert Repo.query!("SELECT 1 FROM pg_namespace WHERE nspname = 'repack'").rows == []
+      assert [[_, _, true | _]] = [catalog()]
+    end)
 
     assert result == :done, "run log:\n" <> log
     assert errors == []

@@ -136,7 +136,7 @@ client and the server").
    copy would raise instead of silently copying a filtered table.
 6. Disk check (below). Abort unless free >= `NotesRepack.need_bytes/1` =
    the worst-case peak (`peak_bytes/1`: the copy plus all of its WAL
-   retained) + the in-run abort line (`abort_free_bytes/0`, 1.5 GiB) + a
+   retained) + the hard in-run abort floor (`abort_free_bytes/0`, 3 GiB) + a
    margin (`margin_bytes/0`, 0.25 GiB). Those three are the one config
    source (`lib/engram/release/notes_repack.ex`).
 7. Client version check, `CREATE EXTENSION pg_repack` (the master user is
@@ -148,10 +148,12 @@ client and the server").
 9. A watchdog every 10 s, not trusting CloudWatch alone (it lags minutes):
    free storage = the lower of CloudWatch and a local projection (free at
    start minus the growth of `pg_database_size` and of the WAL directory
-   since start, read from Postgres); under the abort line aborts. So do the
-   flag going `false` or absent, three unknown CloudWatch readings in a row,
-   the new copy (`repack.table_*`) growing past the estimate, and the 3 h
-   ceiling. A progress line every minute. Abort = SIGINT; pg_repack's handler
+   since start, read from Postgres); under the hard 3 GiB floor aborts. So
+   do the flag going `false` or absent, three unknown CloudWatch readings in
+   a row, and the 3 h ceiling. The copy's size is logged, not an abort
+   reason: concurrent writes grow a copy past a point-in-time estimate (CI
+   run 46803576894 aborted a healthy run at +0.6% before this changed), and
+   free disk is the hazard the floor already guards. A progress line every minute. Abort = SIGINT; pg_repack's handler
    cleans up its own objects; a client still running 60 s later is killed;
    cleanup runs anyway.
 10. Done when `notes` has a new relfilenode, whatever the client's exit: a
@@ -256,12 +258,12 @@ run's WAL against free disk in the worst case.
 Disk peak, worst case: new copy (~1.4-1.8 GB, until the old one is dropped at
 the swap) + all of the run's WAL retained (~2.0 GB) = **~3.8 GB**. The code
 computes the same from the sizes measured at run time: `peak_bytes(est) =
-est x 2.15`, and refuses to start unless free >= peak + 1.5 GiB (the abort
-line) + 0.25 GiB (margin). By design a run that starts never reaches the
+est x 2.15`, and refuses to start unless free >= peak + 3 GiB (the hard abort
+floor) + 0.25 GiB (margin). By design a run that starts never reaches the
 abort line; the watchdog is for estimates that turn out wrong.
 
-At prod's ~1.81 GB estimate (2026-11-29): peak ~3.62 GiB, need ~5.37 GiB
-(~5.77 GB). Prod had ~5.7 GB (~5.31 GiB) free and falling ~0.1 GB/day, so
+At prod's ~1.81 GB estimate (2026-11-29): peak ~3.62 GiB, need ~6.87 GiB
+(**~7.4 GB**). Prod had ~5.7 GB (~5.31 GiB) free and falling ~0.1 GB/day, so
 **today the run would refuse to start**. Either free space comes first (a
 reviewed TF change raising `allocated_storage`; storage cannot shrink back,
 gp3 at roughly $0.115/GB-month, price not verified) or the estimate gets
@@ -339,7 +341,7 @@ run is the precondition below.
 Before: a green `pg-repack` CI job on the commit being shipped; no release in
 flight or planned for the next hour (ask the merge-queue owner for the slot);
 staging validation not running; FreeStorageSpace above
-`NotesRepack.need_bytes/1` at the current estimate (~5.4 GiB at prod's
+`NotesRepack.need_bytes/1` at the current estimate (~6.9 GiB, ~7.4 GB, at prod's
 2026-11-29 size; the run refuses to start below it and logs both numbers);
 the alert channel told about the window (the 5 GiB alert will fire); and the image running in prod contains `Engram.Release.NotesRepack` and
 the `pg_repack` binary (a release after this lands). The engram-infra PR that

@@ -39,10 +39,13 @@ defmodule Engram.Release.NotesRepack do
     8. a watchdog every 10 s: free storage is the lower of CloudWatch (lags
        minutes) and a local projection (free at start minus the growth of
        `pg_database_size` and of the WAL directory since the start), and
-       under `abort_free_bytes/0` aborts; so do the flag going `false` or
-       absent, three unknown CloudWatch readings in a row, the new copy
-       growing past the estimate, and the 3 h ceiling. Abort is SIGINT (the
-       client cleans up itself), then SIGKILL after 60 s;
+       under `abort_free_bytes/0` (3 GiB, the hard floor) aborts; so do the
+       flag going `false` or absent, three unknown CloudWatch readings in a
+       row, and the 3 h ceiling. The copy's size is logged, never an abort
+       reason: disk is the hazard, and concurrent writes legitimately grow a
+       copy past a point-in-time estimate (CI run 46803576894 aborted a
+       healthy run at +0.6%). Abort is SIGINT (the client cleans up
+       itself), then SIGKILL after 60 s;
     9. done when `notes` has a new relfilenode, whatever the client's exit
        (a swap that committed before a late client error is done, never
        repacked again); then the ledger closes. Always: cleanup again.
@@ -71,7 +74,8 @@ defmodule Engram.Release.NotesRepack do
 
   # The disk config, one place: the runbook and the context doc cite
   # abort_free_bytes/0, margin_bytes/0 and need_bytes/1.
-  @abort_free_bytes div(3 * @gib, 2)
+  # The HARD in-run floor: below this much free storage the run aborts.
+  @abort_free_bytes 3 * @gib
   @margin_bytes div(@gib, 4)
   # WAL retained while writing the copy: the copy again plus record overhead.
   @wal_pct 115
@@ -758,7 +762,6 @@ defmodule Engram.Release.NotesRepack do
       flag(ctx.opts) in [false, :absent] -> {:abort, :flag_off}
       free < @abort_free_bytes -> {:abort, {:low_disk_during_run, free}}
       misses >= @free_misses -> {:abort, :free_storage_unknown}
-      probe.copy > ctx.est -> {:abort, {:copy_over_estimate, probe.copy, ctx.est}}
       true -> {:ok, ctx}
     end
   end
@@ -897,9 +900,6 @@ defmodule Engram.Release.NotesRepack do
 
   defp safe({:low_disk, free, need}), do: "low_disk free_bytes=#{free} need_bytes=#{need}"
   defp safe({:low_disk_during_run, free}), do: "low_disk_during_run free_bytes=#{free}"
-
-  defp safe({:copy_over_estimate, copy, est}),
-    do: "copy_over_estimate copy_bytes=#{copy} estimate_bytes=#{est}"
 
   defp safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
   defp safe({:exit_status, n}), do: "exit_status #{n}"
