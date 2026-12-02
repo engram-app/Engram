@@ -95,20 +95,22 @@ defmodule Engram.Release.FloorTest do
   # Release P (`Engram.Release.NotesPathContract`) drops notes.path_ci_hmac,
   # path_ci_id, path_length and path_len. Release N (0.100.0) reads all
   # four in every `Note` struct read and in link resolution, so a rollback
-  # past the drop would fail every note read. Release O stops those reads:
-  # the floor must reach O (`NotesPathContract.reads_release/0`) and its tag
-  # must contain O's merge commit (`priv/release_floor_contains`). Red until
-  # both.
-  test "the floor covers release O, which stops reading the notes path keys" do
+  # past the drop would fail every note read. Release O (0.101.0) stops
+  # those reads; 0.101.1 adds the `name_key` gate and keyless batch reads.
+  # The floor must reach `NotesPathContract.reads_release/0` and contain
+  # all three merge commits (`priv/release_floor_contains`).
+  test "the floor covers 0.101.1, which stops reading the notes path keys" do
+    assert Engram.Release.NotesPathContract.reads_release() == "release-v0.101.1"
     assert Floor.at_least?(Engram.Release.NotesPathContract.reads_release())
 
-    lines =
+    pinned =
       for line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
           not String.starts_with?(line, "#"),
-          String.contains?(line, "Engram#2739"),
           do: line
 
-    assert [line] = lines
-    assert line =~ ~r/\A[0-9a-f]{40} /
+    for pr <- ~w(Engram#2739 Engram#2741 Engram#2745) do
+      assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
+      assert line =~ ~r/\A[0-9a-f]{40} /
+    end
   end
 end

@@ -13,12 +13,13 @@ defmodule Engram.Release.NotesPathContract do
   L's steps. Before any DDL it checks, and defers when one fails (the
   ledger stays open, the next boot retries, boot continues):
 
-    * the rollback floor is at or above `reads_release/0`, release O, the
-      first release that reads none of the four columns (release N,
-      0.100.0, selects them in every `Note` struct read and resolves links
-      on them). Below it a rollback would fail every note read. The tag is
-      provisional until O ships (`floor_test.exs` is red until
-      `priv/release_floor_contains` names O's merge commit);
+    * the rollback floor is at or above `reads_release/0`, 0.101.1: release
+      O (0.101.0) is the first release that reads none of the four columns
+      (release N, 0.100.0, selects them in every `Note` struct read and
+      resolves links on them), and 0.101.1 adds the `name_key` gate and
+      keyless batch reads. Below it a rollback would fail or miss note
+      reads (`floor_test.exs` pins Engram#2739, #2741 and #2745 in
+      `priv/release_floor_contains`);
     * the `note_name`, `root_refs` and `note_name_key` ledgers are done:
       until then O keeps release N's stored-key reads, which need the
       indexes this drops (a warning each boot, as release L's steps defer).
@@ -44,7 +45,7 @@ defmodule Engram.Release.NotesPathContract do
   """
 
   alias Engram.DataMigrations
-  alias Engram.DataMigrations.NoteNameKey
+  alias Engram.DataMigrations.{NoteName, NoteNameKey, RootRefs}
   alias Engram.Logger.Metadata
   alias Engram.Release.{BootStep, Floor, NotesPathExpand}
 
@@ -57,11 +58,16 @@ defmodule Engram.Release.NotesPathContract do
 
   # The ledgers that make every live note findable by name: the S2 name fill,
   # the S6 1b root folder references and the legacy notes' `name_key` fill.
-  @prior [{"note_name", 1}, {"root_refs", 1}, {NoteNameKey.name(), NoteNameKey.version()}]
+  @prior for m <- [NoteName, RootRefs, NoteNameKey], do: {m.name(), m.version()}
 
-  # Provisional: release O's tag (the release after N that stops reading the
-  # four columns).
-  @reads_release "release-v0.101.0"
+  @doc "The `{name, version}` ledgers the drop waits for (see the moduledoc)."
+  @spec prior() :: [{String.t(), pos_integer()}]
+  def prior, do: @prior
+
+  # Release O (0.101.0) stops reading the four columns, but misses
+  # NULL-`name_key` notes and keyless MCP reads; 0.101.1 (Engram#2741,
+  # Engram#2745) is the first safe rollback target past the drop.
+  @reads_release "release-v0.101.1"
 
   @doc "The first release that reads none of the dropped columns (see the moduledoc)."
   @spec reads_release() :: String.t()
@@ -90,12 +96,15 @@ defmodule Engram.Release.NotesPathContract do
 
   # Every install, a fresh one included: the running release's rollback
   # target may read the columns.
-  # `:contract_floors` `:assume` is for tests that run the drop itself.
+  # `:contract_floors` (test config only): `:hold` keeps the drop waiting
+  # (config/test.exs: `mix test`'s pre-suite migrate never contracts the
+  # shared test DB), `:assume` is for tests that run the drop itself.
   defp floor do
-    if Application.get_env(:engram, :contract_floors, :enforce) == :assume or
-         Floor.at_least?(@reads_release),
-       do: :ok,
-       else: waiting_floor()
+    case Application.get_env(:engram, :contract_floors, :enforce) do
+      :assume -> :ok
+      :hold -> deferred("floor_held")
+      :enforce -> if Floor.at_least?(@reads_release), do: :ok, else: waiting_floor()
+    end
   end
 
   defp waiting_floor do
