@@ -88,6 +88,54 @@ defmodule Engram.Notes.Name do
     ]
   end
 
+  # A live note the `notes_set_name_key` trigger would key but has not ($2:
+  # `NameKeys.version/0`): the trigger's own conditions (20261127100000).
+  @keyable """
+  n.id = ANY($1) AND n.deleted_at IS NULL AND n.kind = 'note' AND n.name_key IS NULL
+    AND n.folder_ref_id IS NOT NULL AND n.name_ci_hmac IS NOT NULL
+    AND (n.name_stamp = n.path_nonce || $2::bytea OR n.name_stamp = n.name_nonce || $2::bytea)
+  """
+
+  @fill_keys_sql """
+  WITH c AS MATERIALIZED (
+    SELECT n.id FROM notes AS n
+    WHERE #{@keyable}
+    ORDER BY n.id
+    FOR NO KEY UPDATE OF n SKIP LOCKED
+  )
+  UPDATE notes AS n SET name_stamp = n.name_stamp
+  FROM c
+  WHERE n.id = c.id
+  """
+
+  @keyable_left_sql "SELECT EXISTS (SELECT 1 FROM notes AS n WHERE #{@keyable})"
+
+  @doc """
+  Fills `name_key` for the live notes among `ids` written before the
+  `notes_set_name_key` trigger (20261113100000) that no writer touched since,
+  so the by-name lookup finds them. `SET name_stamp = name_stamp` fires the
+  trigger, which computes the key in SQL: no crypto, no seq, nothing a reader
+  shows changes. Only rows the trigger would key are touched; a row a writer
+  holds is skipped. Runs on `repo` in the caller's transaction (tenant, or
+  the maintenance pool's fleet walk). Returns the rows keyed. The one filler:
+  the folder move (`Engram.Notes.rename_folder_uncascaded/4`) and the
+  `Engram.DataMigrations.NoteNameKey` ledger.
+  """
+  @spec fill_keys(module(), [Ecto.UUID.t()]) :: non_neg_integer()
+  def fill_keys(repo, ids) do
+    %{num_rows: n} = repo.query!(@fill_keys_sql, keyable_params(ids))
+    n
+  end
+
+  @doc "Whether a live note among `ids` is still one `fill_keys/2` would key (a skipped lock)."
+  @spec keyable_left?(module(), [Ecto.UUID.t()]) :: boolean()
+  def keyable_left?(repo, ids) do
+    %{rows: [[left]]} = repo.query!(@keyable_left_sql, keyable_params(ids))
+    left
+  end
+
+  defp keyable_params(ids), do: [Enum.map(ids, &Ecto.UUID.dump!/1), NameKeys.version()]
+
   @doc "Decrypts a stored name of the `table` row `row_id`."
   @spec decrypt(:notes | :attachments, <<_::256>>, Ecto.UUID.t(), binary(), binary()) ::
           {:ok, String.t()} | :error

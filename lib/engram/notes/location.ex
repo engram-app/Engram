@@ -87,7 +87,7 @@ defmodule Engram.Notes.Location do
 
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, NameKeys, PathCrypto}
-  alias Engram.DataMigrations.{Entry, NoteName}
+  alias Engram.DataMigrations.{Entry, NoteName, NoteNameKey}
   alias Engram.Folders.{Rows, WalkSql}
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Helpers, Keys, Name}
@@ -173,16 +173,21 @@ defmodule Engram.Notes.Location do
   # sets `:done`, prod's state, since its DB never completes the ledger
   # (`config/test.exs`).
   defp ledger_done? do
-    Engram.ServiceConfig.get(:name_reads_ledger, :read) == :done or ledger_row_done?()
+    Engram.ServiceConfig.get(:name_reads_ledger, :read) == :done or
+      ledger_row_done?(NoteName.name(), NoteName.version())
   end
 
-  defp ledger_row_done? do
-    Engram.Cache.fetch(:note_name, :done, fn ->
+  # `NoteNameKey`'s ledger, read the same way: every legacy live note keyed.
+  defp name_keys_done? do
+    Engram.ServiceConfig.get(:note_name_key_ledger, :read) == :done or
+      ledger_row_done?(NoteNameKey.name(), NoteNameKey.version())
+  end
+
+  defp ledger_row_done?(name, version) do
+    Engram.Cache.fetch(:note_name, {:done, name}, fn ->
       Repo.exists?(
         from(e in Entry,
-          where:
-            e.name == ^NoteName.name() and e.version >= ^NoteName.version() and
-              not is_nil(e.completed_at)
+          where: e.name == ^name and e.version >= ^version and not is_nil(e.completed_at)
         )
       )
     end)
@@ -280,15 +285,21 @@ defmodule Engram.Notes.Location do
 
   @doc """
   Whether names are a live note's only address (release O): the
-  `note_name` ledger is done and names are on (`on?/0`), and
-  `notes_name_live` is valid (`Engram.Notes.PathWrites.name_guard_valid?/0`), so a
-  folder row and exact name name at most one live note. Prod's install
+  `note_name` ledger is done and names are on (`on?/0`), the
+  `note_name_key` ledger is done (no live note the `notes_set_name_key`
+  trigger would key is unkeyed; a note it cannot key, with no folder
+  reference or name hash or a stale name, is `NoteName`'s and `RootRefs`'
+  work, gated by `on?/0` and P's own count; until then an unkeyed note is
+  found at no path), and `notes_name_live` is valid
+  (`Engram.Notes.PathWrites.name_guard_valid?/0`), so a folder row and exact
+  name name at most one live note. Prod's install
   is; a self-host or fresh one whose backfill or guard is not done keeps
   release N's reads (stored keys, drift at its stored path), and release
   P's drop waits for both.
   """
   @spec names_only?() :: boolean()
-  def names_only?, do: on?() and Engram.Notes.PathWrites.name_guard_valid?()
+  def names_only?,
+    do: on?() and name_keys_done?() and Engram.Notes.PathWrites.name_guard_valid?()
 
   # Names only: ONE resolution of the distinct folder parts in their own
   # `folders` statement, then one bound `notes_name_key_live` probe per
