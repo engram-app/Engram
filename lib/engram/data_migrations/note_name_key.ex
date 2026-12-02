@@ -21,11 +21,14 @@ defmodule Engram.DataMigrations.NoteNameKey do
   `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '5s'`,
   `FOR NO KEY UPDATE ... SKIP LOCKED`: a row a writer holds is skipped and
   counts as left. Per row one non-HOT update (`name_key` is indexed). Per-pass
-  cap: the `note_name_key_max_fixed` service override (rows, default 5,000).
+  cap: the `note_name_key_max_fixed` service override (rows, default 50,000).
 
   Kill switch: `enabled?/0` is the `note_name_key` service override (default
   on). Re-verified daily: every writer since 20261113100000 keys its row, so a
-  reopen is only a trigger that was missing.
+  reopen is only a trigger that was missing, or a row a writer held at the
+  10:00 pass. A reopen turns names-only reads off until a clean walk; safe
+  while the stored path indexes exist. Release P, which drops them, must not
+  follow a reopen back to stored-key reads (latch its gate).
   """
   @behaviour Engram.DataMigration
 
@@ -36,7 +39,9 @@ defmodule Engram.DataMigrations.NoteNameKey do
   require Logger
 
   @batch 200
-  @max_fixed 5_000
+  # 138,810 unkeyed prod rows (2026-12-02): 3 capped hourly passes plus one
+  # clean walk, about 4 h. 5,000 took ~29 passes.
+  @max_fixed 50_000
 
   @impl true
   def name, do: "note_name_key"

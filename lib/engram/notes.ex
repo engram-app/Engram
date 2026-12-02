@@ -9116,12 +9116,15 @@ defmodule Engram.Notes do
           )
         )
 
-      # One read, and a write only when there are unkeyed rows: a vault pays
-      # it once per legacy row.
-      cond do
-        unkeyed == [] -> :ok
-        Name.fill_keys(Repo, unkeyed) == length(unkeyed) -> :ok
-        true -> :unkeyed
+      # One read, and a write and a re-check only when there are unkeyed
+      # rows: a vault pays it once per legacy row. The re-check, not the
+      # touched count: a row a writer keyed in between is not touched.
+      if unkeyed == [] do
+        :ok
+      else
+        _ = Name.fill_keys(Repo, unkeyed)
+        still = from(n in Note, where: n.id in ^unkeyed and fragment("name_key IS NULL"))
+        if Repo.exists?(still), do: :unkeyed, else: :ok
       end
     end)
   end
