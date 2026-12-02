@@ -78,10 +78,19 @@ defmodule Engram.Release.NotesRepackTest do
 
   @on %{notes_repack: true}
 
-  test "need_bytes is 1.5 x the estimate with a 3 GiB floor" do
-    assert NotesRepack.need_bytes(0) == 3 * @gib
-    assert NotesRepack.need_bytes(2 * @gib) == 3 * @gib
-    assert NotesRepack.need_bytes(4 * @gib) == 6 * @gib
+  # 4 KB of random bytes from the row id: out of line, not compressible.
+  @random_4k "decode((SELECT string_agg(md5(random()::text || g::text || id::text), '') " <>
+               "FROM generate_series(1, 128) g), 'hex')"
+
+  defp gib(x), do: trunc(x * @gib)
+
+  test "need_bytes is 1.2 x the worst-case peak (copy + its WAL) with a 4.5 GiB floor" do
+    assert NotesRepack.min_free_bytes() == div(9 * @gib, 2)
+    assert NotesRepack.peak_bytes(1_000) == 2_150
+    assert NotesRepack.need_bytes(0) == NotesRepack.min_free_bytes()
+    # prod's ~1.8 GB estimate: the floor binds.
+    assert NotesRepack.need_bytes(1_800_000_000) == NotesRepack.min_free_bytes()
+    assert NotesRepack.need_bytes(4 * @gib) == div(4 * @gib * 215 * 12, 100 * 10)
   end
 
   test "min_datapoint takes the smallest Minimum, and none is an error" do
@@ -131,14 +140,14 @@ defmodule Engram.Release.NotesRepackTest do
   end
 
   describe "the disk pre-check" do
-    test "aborts under max(3 GiB, 1.5 x estimate), touches nothing, restores FORCE" do
+    test "4.4 GiB free aborts (the 4.5 GiB floor), touches nothing, restores FORCE" do
       log =
         capture_log(fn ->
           assert {:error, {:low_disk, free, need}} =
-                   run(flags: @on, free_bytes: free({:ok, 2 * @gib}), pg_repack: "/nonexistent")
+                   run(flags: @on, free_bytes: free({:ok, gib(4.4)}), pg_repack: "/nonexistent")
 
-          assert free == 2 * @gib
-          assert need >= 3 * @gib
+          assert free == gib(4.4)
+          assert need == NotesRepack.min_free_bytes()
         end)
 
       assert log =~
@@ -164,10 +173,10 @@ defmodule Engram.Release.NotesRepackTest do
       assert forced?()
     end
 
-    test "enough free storage passes it (the next gate, the client version, stops this run)" do
+    test "4.6 GiB free passes it (the next gate, the client version, stops this run)" do
       capture_log(fn ->
         assert {:error, {:version_mismatch, _, _}} =
-                 run(flags: @on, free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent")
+                 run(flags: @on, free_bytes: free({:ok, gib(4.6)}), pg_repack: "/nonexistent")
       end)
 
       assert ledger() == nil
@@ -264,63 +273,85 @@ defmodule Engram.Release.NotesRepackTest do
     end
   end
 
-  # The real client, end to end (verify.yml `pg-repack`): committed notes
-  # with TOAST residue of a dropped column, as in prod.
+  # The real client, end to end (verify.yml `pg-repack`): two tenants'
+  # committed notes with TOAST residue of a dropped column, as in prod, and a
+  # writer running inserts, TOASTed updates and deletes across both tenants
+  # for the whole run. Ground truth: every write commits together with its
+  # row's md5 in `repack_truth`, a plain table the repack never touches, so
+  # after the swap `notes` must hash exactly as the truth does.
   @tag :pg_repack
-  @tag timeout: 300_000
-  test "a real run rewrites notes once, keeps every row and frees dropped-column TOAST" do
-    {user, vault} =
+  @tag timeout: 600_000
+  test "a real run under concurrent writes keeps every committed write and frees dropped-column TOAST" do
+    owners =
       unboxed(fn ->
-        {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
-        vault = Engram.Fixtures.insert_vault!(user, "Repack")
-        entries = for i <- 1..200, do: %{path: "n#{i}.md", content: "note #{i}\n"}
-        _ = Engram.Fixtures.insert_notes!(user, vault, entries)
+        owners =
+          for t <- 1..2 do
+            {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+            vault = Engram.Fixtures.insert_vault!(user, "Repack #{t}")
+            entries = for i <- 1..1_000, do: %{path: "s#{i}.md", content: "seed #{i}\n"}
+            ids = Engram.Fixtures.insert_notes!(user, vault, entries)
+            %{user: user, vault: vault, hot: Enum.take(ids, 20), doomed: Enum.drop(ids, 20)}
+          end
 
         # ~4 KB of random (incompressible, so out-of-line) bytes per row in a
         # column that is then dropped: the prod residue's shape.
         Repo.query!("ALTER TABLE notes ADD COLUMN repack_junk bytea")
-
-        Repo.query!(
-          "UPDATE notes SET repack_junk = decode((SELECT string_agg(md5(random()::text || g::text || notes.id::text), '') " <>
-            "FROM generate_series(1, 128) g), 'hex')"
-        )
-
+        Repo.query!("UPDATE notes SET repack_junk = #{@random_4k}")
         Repo.query!("ALTER TABLE notes DROP COLUMN repack_junk")
-        {user, vault}
+
+        Repo.query!("CREATE TABLE repack_truth (id uuid PRIMARY KEY, h text NOT NULL)")
+        Repo.query!("INSERT INTO repack_truth SELECT id, md5(n::text) FROM notes n")
+        owners
       end)
 
     on_exit(fn ->
       unboxed(fn ->
-        Repo.delete!(vault, skip_tenant_check: true)
-        Repo.delete!(user, skip_tenant_check: true)
+        Repo.query!("DROP TABLE IF EXISTS repack_truth")
+
+        for %{user: user, vault: vault} <- owners do
+          Repo.delete!(vault, skip_tenant_check: true)
+          Repo.delete!(user, skip_tenant_check: true)
+        end
       end)
     end)
 
-    snapshot = fn ->
-      unboxed(fn ->
-        %{rows: [row]} =
-          Repo.query!("""
-          SELECT (SELECT count(*) FROM notes),
-                 (SELECT md5(string_agg(n::text, '|' ORDER BY n.id)) FROM notes n),
-                 c.relfilenode, c.relrowsecurity, c.relforcerowsecurity,
-                 pg_total_relation_size(c.reltoastrelid),
-                 (SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
-          FROM pg_class c WHERE c.oid = 'public.notes'::regclass
-          """)
+    [node, rls, force, toast, policies] = catalog()
 
-        row
-      end)
-    end
-
-    [count, sum, node, rls, force, toast, policies] = snapshot.()
-    assert count >= 200
+    writer = start_writer(owners)
+    started = System.monotonic_time(:millisecond)
 
     capture_log(fn ->
       assert run(flags: @on, free_bytes: free({:ok, 100 * @gib}), watch_ms: 1_000) == :done
     end)
 
-    [count2, sum2, node2, rls2, force2, toast2, policies2] = snapshot.()
-    assert {count2, sum2} == {count, sum}
+    finished = System.monotonic_time(:millisecond)
+    send(writer, :stop)
+    assert_receive {:writer_done, ops, errors}, 30_000
+
+    assert errors == []
+    # Writes landed during the run, of every kind and for both tenants.
+    during = Enum.filter(ops, fn {_, _, at, _} -> at >= started and at <= finished end)
+    assert MapSet.new(during, &elem(&1, 0)) == MapSet.new([:insert, :update, :delete])
+    assert MapSet.new(during, &elem(&1, 1)) == MapSet.new([0, 1])
+    # No write blocked for more than 5 s (the lock_timeout steps, the swap).
+    assert Enum.max(Enum.map(ops, &elem(&1, 3))) < 5_000
+
+    # Every committed write is present after the swap, and nothing else.
+    unboxed(fn ->
+      %{rows: [truth]} =
+        Repo.query!(
+          "SELECT count(*), md5(string_agg(id::text || h, '|' ORDER BY id)) FROM repack_truth"
+        )
+
+      %{rows: [actual]} =
+        Repo.query!(
+          "SELECT count(*), md5(string_agg(id::text || md5(n::text), '|' ORDER BY id)) FROM notes n"
+        )
+
+      assert actual == truth
+    end)
+
+    [node2, rls2, force2, toast2, policies2] = catalog()
     assert node2 != node
     assert {rls2, force2, policies2} == {rls, force, policies}
     assert rls2 and force2
@@ -329,4 +360,100 @@ defmodule Engram.Release.NotesRepackTest do
     refute extension?()
     assert run(flags: @on, free_bytes: free({:ok, 100 * @gib})) == :skipped
   end
+
+  defp catalog do
+    unboxed(fn ->
+      %{rows: [row]} =
+        Repo.query!("""
+        SELECT c.relfilenode, c.relrowsecurity, c.relforcerowsecurity,
+               pg_total_relation_size(c.reltoastrelid),
+               (SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = c.oid)
+        FROM pg_class c WHERE c.oid = 'public.notes'::regclass
+        """)
+
+      row
+    end)
+  end
+
+  # Round-robin over the tenants: insert a note, rewrite a hot note's title
+  # with 4 KB (TOASTed), delete a seeded note. Each op commits with its truth
+  # row. Reports `{kind, tenant, at_ms, took_ms}` per committed op.
+  defp start_writer(owners) do
+    test = self()
+
+    spawn_link(fn ->
+      done = write_loop(%{owners: List.to_tuple(owners), i: 0, ops: [], errors: []})
+      send(test, {:writer_done, done.ops, done.errors})
+    end)
+  end
+
+  defp write_loop(state) do
+    receive do
+      :stop -> state
+    after
+      0 ->
+        t = rem(state.i, 2)
+        kind = Enum.at([:insert, :update, :delete], rem(div(state.i, 2), 3))
+        owner = elem(state.owners, t)
+        t0 = System.monotonic_time(:millisecond)
+
+        result =
+          try do
+            unboxed(fn -> Repo.transaction(fn -> write(kind, owner, state.i) end) end)
+          rescue
+            e -> {:error, Exception.message(e)}
+          end
+
+        t1 = System.monotonic_time(:millisecond)
+
+        state =
+          case result do
+            {:ok, owner} ->
+              %{
+                state
+                | owners: put_elem(state.owners, t, owner),
+                  ops: [{kind, t, t1, t1 - t0} | state.ops]
+              }
+
+            error ->
+              %{state | errors: [{kind, error} | state.errors]}
+          end
+
+        write_loop(%{state | i: state.i + 1})
+    end
+  end
+
+  defp write(:insert, owner, i) do
+    note =
+      Engram.Fixtures.insert_note!(owner.user, owner.vault, %{
+        path: "w#{i}.md",
+        content: "w #{i}\n"
+      })
+
+    truth!(note.id)
+    owner
+  end
+
+  defp write(:update, owner, i) do
+    id = Enum.at(owner.hot, rem(i, length(owner.hot)))
+    Repo.query!("UPDATE notes SET title_ciphertext = #{@random_4k} WHERE id = $1", [uuid(id)])
+    truth!(id)
+    owner
+  end
+
+  defp write(:delete, %{doomed: [id | rest]} = owner, _i) do
+    Repo.query!("DELETE FROM notes WHERE id = $1", [uuid(id)])
+    Repo.query!("DELETE FROM repack_truth WHERE id = $1", [uuid(id)])
+    %{owner | doomed: rest}
+  end
+
+  defp truth!(id) do
+    Repo.query!(
+      "INSERT INTO repack_truth SELECT id, md5(n::text) FROM notes n WHERE id = $1 " <>
+        "ON CONFLICT (id) DO UPDATE SET h = EXCLUDED.h",
+      [uuid(id)]
+    )
+  end
+
+  defp uuid(id), do: Ecto.UUID.dump!(id)
 end

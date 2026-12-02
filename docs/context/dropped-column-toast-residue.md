@@ -124,7 +124,9 @@ client and the server").
    `engram_maintenance` keep their policies. Both the run's session and the
    client run with `row_security = off`, so if any policy still applied, the
    copy would raise instead of silently copying a filtered table.
-6. Disk check (below). Abort unless free >= max(3 GiB, 1.5 x estimate).
+6. Disk check (below). Abort unless free >= `NotesRepack.need_bytes/1` =
+   max(`NotesRepack.min_free_bytes/0` (4.5 GiB), 1.2 x the worst-case peak
+   `peak_bytes/1`: the copy plus all of its WAL retained).
 7. Client version check, `CREATE EXTENSION pg_repack` (the master user is
    `rds_superuser`, which AWS documents as enough), record `notes`'
    relfilenode.
@@ -220,10 +222,12 @@ run's WAL against free disk in the worst case.
 
 Disk peak, worst case: new copy (~1.4-1.8 GB, until the old one is dropped at
 the swap) + all of the run's WAL retained (~2.0 GB) = **~3.8 GB**, against
-~5.7 GB free: ~1.9 GB left. The pre-check's 3 GiB floor admits a start with
-as little as 3 GiB free, where that worst case would cross the watchdog's
-1.5 GiB abort line; that is the abort doing its job, not a disk-full. Start
-only with FreeStorageSpace above 4.5 GB (runbook). RDS storage autoscaling
+~5.7 GB free: ~1.9 GB left. The pre-check enforces this in code, from the
+sizes measured at run time: free must be at least max(4.5 GiB, 1.2 x (copy +
+copy x 1.15)) (`NotesRepack.need_bytes/1`; the floor is
+`NotesRepack.min_free_bytes/0`, the one value the runbook cites). At prod's
+~1.8 GB estimate the peak term is ~4.6 GB, so the 4.5 GiB (~4.8 GB) floor
+binds. The watchdog's 1.5 GiB abort line stays as the in-run guard. RDS storage autoscaling
 (free under 10% for 5 minutes) is the last backstop; it grows the
 allocation, which cannot shrink.
 
@@ -249,12 +253,23 @@ run's copy (as the owner) read zero rows. It never fails boot.
 ### Proof before prod: the `pg-repack` CI job
 
 `verify.yml` job `pg-repack` (dispatch `-f pg_repack=true`, or `[pg-repack]`
-in the HEAD commit message) runs the `:pg_repack` test end to end: 200
-committed notes with ~4 KB of out-of-line data each in a column that is then
-dropped (prod's residue shape), then a real run. It asserts the row count and
-an md5 over every row's text are equal before and after, a new relfilenode,
-RLS enabled, FORCE on and the policy list unchanged, TOAST under a quarter of
-before, the ledger done, the extension gone, and a second run `skipped`.
+in the HEAD commit message) runs the `:pg_repack` test end to end. Seed: two
+tenants, 1,000 committed notes each, every row carrying ~4 KB of random
+out-of-line bytes in a column that is then dropped (prod's residue shape).
+During the whole run a writer cycles across both tenants: inserts (the
+fixture's real insert path), 4 KB random `title_ciphertext` rewrites on 20 hot
+notes per tenant (TOASTed updates), and deletes. Each write commits in the
+same transaction as its row's md5 in `repack_truth`, a plain table pg_repack
+never touches. Asserts:
+
+- writes of every kind, for both tenants, committed between the run's start
+  and end (the trigger and log replay were exercised);
+- no write took 5 s or more (the lock steps and the swap), and none failed;
+- after the swap, `notes`' row count and md5 over (id, md5 of the row) equal
+  `repack_truth`'s: every committed write is present, nothing else is;
+- a new relfilenode, RLS enabled, FORCE on and the policy list unchanged,
+  TOAST under a quarter of before, the ledger done, the extension gone, and a
+  second run `skipped`.
 
 Image choices (`ci/pg-repack/`): the server is `postgres:18.4-bookworm`, the
 same 18.4 every CI job runs, in its bookworm variant because the one pin
@@ -271,7 +286,9 @@ run is the precondition below.
 
 Before: a green `pg-repack` CI job on the commit being shipped; no release in
 flight or planned for the next hour (ask the merge-queue owner for the slot);
-staging validation not running; FreeStorageSpace above 4.5 GB; and the image running in prod contains `Engram.Release.NotesRepack` and
+staging validation not running; FreeStorageSpace above
+`NotesRepack.min_free_bytes/0` (4.5 GiB; the run refuses to start below it,
+or below 1.2 x its measured worst-case peak if that is higher); and the image running in prod contains `Engram.Release.NotesRepack` and
 the `pg_repack` binary (a release after this lands). The engram-infra PR that
 adds the flag key, the workflow and the IAM grant must be merged and applied
 first.
@@ -332,8 +349,6 @@ line, and no `repack` schema remains (the next run's recovery logs either).
 ### Not tested
 
 - The `pg-repack` CI job had not run yet when this was written (see above).
-- Concurrent app writes during a real run (the trigger and log replay) are
-  not exercised by the CI test; pg_repack's own regression suite covers them.
 - The CloudWatch call and the workflow's OIDC role on a `workflow_run` event
   were not exercised before the first prod run.
 

@@ -24,9 +24,11 @@ defmodule Engram.Release.NotesRepack do
        would copy zero rows. The session and the client both run with
        `row_security = off`, so a policy that still applied raises instead
        of silently filtering the copy;
-    6. the disk check: free storage must be at least
-       max(3 GiB, 1.5 x the repacked size), the repacked size being the
-       heap + the indexes + every live varlena value (an upper bound);
+    6. the disk check: free storage must be at least `need_bytes/1` =
+       max(`min_free_bytes/0` (4.5 GiB), 1.2 x the worst-case peak). The
+       peak (`peak_bytes/1`) is the repacked copy (heap + indexes + every
+       live varlena value, an upper bound measured at run time) plus all of
+       the WAL that writing it generates, retained (the copy again, +15%);
        free storage is the MINIMUM CloudWatch `FreeStorageSpace` over the
        last 15 minutes (Postgres cannot see RDS free disk). Unknown is an
        abort;
@@ -65,7 +67,8 @@ defmodule Engram.Release.NotesRepack do
   @version 1
   @flag :notes_repack
   @gib 1024 * 1024 * 1024
-  @floor_bytes 3 * @gib
+  # The one disk floor: the runbook and the context doc cite min_free_bytes/0.
+  @min_free_bytes div(9 * @gib, 2)
   @abort_free_bytes div(3 * @gib, 2)
   @wait_timeout_s 60
   @watch_ms 60_000
@@ -318,9 +321,25 @@ defmodule Engram.Release.NotesRepack do
     end
   end
 
-  @doc "The free storage the run needs for an estimated repacked size."
+  @doc "The floor under any start: 4.5 GiB of free storage."
+  @spec min_free_bytes() :: pos_integer()
+  def min_free_bytes, do: @min_free_bytes
+
+  @doc """
+  The worst-case disk peak of a run, for an `estimate` of the repacked copy:
+  the copy, plus the WAL writing it generates if none of it is archived and
+  recycled before the swap. Every page of a new relation is WAL-logged once
+  (heap and TOAST inserts on fresh pages, a page image per built index page,
+  no repeated full-page images), so WAL is the copy plus ~15% record
+  overhead (docs/context/backfill-wal-projection.md, applied in
+  dropped-column-toast-residue.md).
+  """
+  @spec peak_bytes(non_neg_integer()) :: non_neg_integer()
+  def peak_bytes(estimate), do: estimate + div(estimate * 115, 100)
+
+  @doc "The free storage a run needs: max(`min_free_bytes/0`, 1.2 x `peak_bytes/1`)."
   @spec need_bytes(non_neg_integer()) :: non_neg_integer()
-  def need_bytes(estimate), do: max(@floor_bytes, div(estimate * 3, 2))
+  def need_bytes(estimate), do: max(@min_free_bytes, div(peak_bytes(estimate) * 12, 10))
 
   defp enough_disk(free, est) do
     need = need_bytes(est)
