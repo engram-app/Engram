@@ -644,6 +644,18 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Names off (`Engram.Notes.Location.on?/0`): the `note_name` ledger as the
+  test DB holds it, not done. The only way off since release P retired the
+  `name_reads` kill switch.
+  """
+  def names_off! do
+    :ok = Engram.ServiceConfig.put_override(:name_reads_ledger, :read)
+    Engram.Cache.clear_local(:note_name)
+    false = Engram.Notes.Location.on?()
+    :ok
+  end
+
+  @doc """
   Builds release L's `notes_name_live` (it ships dark) inside the test's
   sandbox transaction, so the rollback drops it with the test.
   """

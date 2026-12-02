@@ -44,11 +44,7 @@ defmodule EngramWeb.FolderChainListingTest do
   # The S4 folder-op wire, which alone adds the manifest's folder fields.
   defp wire_on!, do: ServiceConfig.put_override(:folder_ops, true)
 
-  defp names_off! do
-    ServiceConfig.put_override(:name_reads_ledger, :read)
-    Engram.Cache.clear_local(:note_name)
-    refute Notes.Location.on?()
-  end
+  defp names_off!, do: Engram.Fixtures.names_off!()
 
   describe "while writers cascade (no moved folder)" do
     test "both listings: stored paths, plus folder_id and name agreeing with them", %{

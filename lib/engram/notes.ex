@@ -5226,7 +5226,7 @@ defmodule Engram.Notes do
       )
 
     # Where the note is: its folder row's path plus its name (release M,
-    # `Location`, one chain read, O(depth)); with `name_reads` off only in a
+    # `Location`, one chain read, O(depth)); with names off only in a
     # vault the probe that rides the read says needs it (release L).
     read = fn ->
       case Repo.one(query) do

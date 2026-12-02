@@ -23,10 +23,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     end
   end
 
-  test "release M's name_reads kill switch is a flag key with a DB fallback" do
-    assert {:ok, :name_reads} = Overrides.flag_key("name_reads")
-    refute :name_reads in Overrides.flags_only()
-    assert :ok = Overrides.validate(:name_reads, false)
+  test "release P retired the name_reads kill switch" do
+    refute :name_reads in Overrides.flag_keys()
   end
 
   test "the canvas heal kill switch is a flag key with a DB fallback" do

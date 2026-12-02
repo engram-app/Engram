@@ -14,7 +14,7 @@ endpoint and no write path for it.
 
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
-`plugin_floor`, `name_reads`, `paused_accounts`, `folder_path_hash_drop`,
+`plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
 `notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `canvas_shape_heal`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
@@ -27,7 +27,8 @@ canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
 
-`name_reads` (boolean, default on, DB row fallback on self-host) is release
+`name_reads` (retired in release P, with `path_write_stop`: once P's drop
+has run there is no stored path key to read, so names are always on) was release
 M's read switch (`Engram.Notes.Location.on?/0`). `false` reverts a note's
 shown path to its stored path wherever the two would agree (every row L can
 read is shown as L shows it). It does NOT turn off: the folder-chain reads

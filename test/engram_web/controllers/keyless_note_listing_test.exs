@@ -47,13 +47,13 @@ defmodule EngramWeb.KeylessNoteListingTest do
     assert paths == %{kept.id => "A/kept.md", keyless.id => "A/B/n.md"}
   end
 
-  # Names off (`name_reads` false), a keyless note's path comes only from
+  # Names off (the `note_name` ledger not done), a keyless note's path comes only from
   # the listing read gated on the `moved__` latch, which the keyless note
   # sets (`folders_moved__` would not): both listings still serve it.
   for {what, url} <- [manifest: "/api/sync/manifest", vault_tree: "/api/vault/tree"] do
     test "names off, the #{what} lists the note with no stored path",
          %{conn: conn, kept: kept, keyless: keyless} do
-      :ok = Engram.ServiceConfig.put_override(:name_reads, false)
+      :ok = Engram.Fixtures.names_off!()
       body = json_response(get(conn, unquote(url)), 200)
       paths = Map.new(body["notes"], &{&1["id"], &1["path"]})
       assert paths == %{kept.id => "A/kept.md", keyless.id => "A/B/n.md"}

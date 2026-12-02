@@ -85,9 +85,6 @@ defmodule Engram.ServiceConfig.Overrides do
     backfill_max_xact_s: {:integer, 1..86_400},
     # The plugin's `folder_op` wire (#2523 S4), default off: `Engram.Folders.Wire`.
     folder_ops: :boolean,
-    # The S3 read switch's kill switch (#2523): off, notes are found and shown
-    # by their stored path again (`Engram.Notes.Location.on?/0`).
-    name_reads: :boolean,
     # `name_terms` backfill kill switch and the search leg's (`Engram.Search.NameTerms`).
     name_terms_backfill: :boolean,
     name_terms_search: :boolean,
@@ -173,12 +170,6 @@ defmodule Engram.ServiceConfig.Overrides do
     client_logs_stop_writes: :db_fallback,
     plugin_floor_enabled: :db_fallback,
     plugin_floor: :db_fallback,
-    # Release M's read switch (`Engram.Notes.Location.on?/0`): a prod kill
-    # switch, so a reviewed flags PR flips it, never an rpc. `false` shows
-    # every keyed note at its stored path again; chain reads, S5-moved and
-    # keyless notes' derived paths and their name lookups stay on
-    # (docs/context/service-flags.md).
-    name_reads: :db_fallback,
     # The canvas heal's kill switch (`Engram.DataMigrations.CanvasShape.enabled?/0`,
     # also gating the bind-time heal in `Engram.Notes.CanvasHeal`), default
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on

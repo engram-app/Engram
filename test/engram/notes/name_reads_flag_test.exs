@@ -1,11 +1,12 @@
 defmodule Engram.Notes.NameReadsFlagTest do
-  # The `name_reads` kill switch (`Engram.Notes.Location.on?/0`, release M's
-  # read switch) is a flags-file key: prod and staging flip it by a reviewed
-  # infra flags PR, never an rpc (the rule for prod kill switches).
+  # The `name_reads` kill switch (release M's read switch) is retired in
+  # release P: a flags file still carrying it no longer turns names off.
+  # Names off (`Engram.Notes.Location.on?/0`: the `note_name` ledger not
+  # done) still reads as release L did.
   # async: false: the flags live in node-wide `:persistent_term`.
   use Engram.DataCase, async: false
 
-  import Engram.ServiceFlagsHelpers, only: [start_flags: 1, write_flags: 2]
+  import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
 
   alias Engram.{Crypto, Notes, Repo}
   alias Engram.Notes.{Location, Note}
@@ -53,24 +54,22 @@ defmodule Engram.Notes.NameReadsFlagTest do
     {path, counts}
   end
 
-  test "a flags source with name_reads false turns the read switch off", %{user: u, note: n} do
+  test "a flags source with name_reads false leaves names on", %{user: u, note: n} do
     start_flags(%{"name_reads" => false})
-    refute Location.on?()
-
-    # Shown at its stored path, as release L shows it: no derived read.
-    assert {"A/B/x.md", %{derived: 0, names_off: 1}} = read(u, n.id)
-  end
-
-  test "without it the read switch is on", %{user: u, note: n} do
-    start_flags(%{})
     assert Location.on?()
     assert {"A/B/x.md", %{derived: 1, names_off: 0}} = read(u, n.id)
   end
 
-  # name_reads=false is release L's read behaviour for a keyed note: the
+  test "names off reads the stored path", %{user: u, note: n} do
+    Engram.Fixtures.names_off!()
+    # Shown at its stored path, as release L shows it: no derived read.
+    assert {"A/B/x.md", %{derived: 0, names_off: 1}} = read(u, n.id)
+  end
+
+  # Names off is release L's read behaviour for a keyed note: the
   # same path, and none of the reads release M added (each one chain
   # statement), so the query count is L's: M's count minus its chain reads.
-  describe "name_reads=false serves a keyed note as release L does" do
+  describe "names off serves a keyed note as release L does" do
     setup %{user: u} do
       v = insert(:vault, user: u)
 
@@ -94,12 +93,10 @@ defmodule Engram.Notes.NameReadsFlagTest do
 
     test "same paths, L's chain reads only, M's queries minus its own",
          %{user: u, vault: v, keyed: n} do
-      path = start_flags(%{})
       {_, on} = Engram.QueryRecorder.record(calls(u, v, n))
       assert chain_reads(on) > 0
 
-      write_flags(path, %{"name_reads" => false})
-      refute Location.on?()
+      Engram.Fixtures.names_off!()
       {{:ok, "P/Q/y.md"}, off} = Engram.QueryRecorder.record(calls(u, v, n))
 
       # The chain reads left are release L's own: in a vault with no moved

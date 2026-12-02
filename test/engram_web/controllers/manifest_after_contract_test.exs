@@ -1,14 +1,16 @@
 defmodule EngramWeb.ManifestAfterContractTest do
-  # Release P retired the `path_write_stop` kill switch: once its drop has
-  # run (`Engram.Release.NotesPathContract`, the link-key columns gone), the
-  # manifest reads by name whatever any flag says. Its full read probes the
-  # `notes_manifest*` indexes P dropped, so taking it would read the vault.
-  # Red before P: names off (`name_reads` false) or the write gate closed
-  # sent the full read.
+  # Release P retired the `path_write_stop` and `name_reads` kill switches:
+  # once its drop has run (`Engram.Release.NotesPathContract`, the link-key
+  # columns gone), the manifest and the by-path lookups read by name
+  # whatever any flag or the `note_name` ledger says. The manifest's full
+  # read probes the `notes_manifest*` indexes P dropped, so taking it would
+  # read the vault; a stored-key lookup would find nothing. Red before P:
+  # names off or the write gate closed sent the full read and the keyed
+  # lookup.
   use EngramWeb.ConnCase, async: false
 
   alias Engram.{Notes, QueryRecorder, Repo, ServiceConfig}
-  alias Engram.Notes.PathWrites
+  alias Engram.Notes.{Location, PathWrites}
   alias Engram.Release.NotesPathContract
 
   setup %{conn: conn} do
@@ -40,13 +42,26 @@ defmodule EngramWeb.ManifestAfterContractTest do
     refute PathWrites.contracted?()
     contract!()
 
-    # Every flag that used to send the full read, off.
+    # Everything that used to send the full read and the keyed lookup, off:
+    # the `name_reads` flag (a flags file may still carry it), the ledger,
+    # the write gate.
     :ok = ServiceConfig.put_override(:name_reads, false)
+    :ok = ServiceConfig.put_override(:name_reads_ledger, :read)
+    Engram.Cache.clear_local(:note_name)
     :ok = ServiceConfig.put_override(:path_write_gate, false)
+    assert Location.on?() and Location.names_only?()
 
     {resp, queries} = QueryRecorder.record(fn -> get(conn, "/api/sync/manifest") end)
     assert %{"notes" => notes} = json_response(resp, 200)
     assert Enum.sort(Enum.map(notes, & &1["path"])) == ["A/x.md", "B/y.md"]
     refute full_read?(queries), Enum.map_join(queries, "\n\n", & &1.sql)
+
+    # Lookups by path: by folder row and name, never a stored key.
+    {found, lookups} =
+      QueryRecorder.record(fn -> Notes.note_ids_for_paths(u, v, ["A/x.md", "B/y.md"]) end)
+
+    assert Map.keys(found) |> Enum.sort() == ["A/x.md", "B/y.md"]
+    assert {:ok, %{path: "B/y.md"}} = Notes.get_note(u, v, "B/y.md")
+    refute Enum.any?(lookups, &(&1.sql =~ ~r/"path_(id|hmac)" = (ANY\()?\$/)), Enum.map_join(lookups, "\n\n", & &1.sql)
   end
 end

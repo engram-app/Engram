@@ -29,7 +29,7 @@ defmodule Engram.Attachments.Location do
   so it is shown there too, and the lookup and the listings agree on it.
 
   Off (`Engram.Notes.Location.on?/0`: the `note_name` ledger, which names
-  attachments too, and the `name_reads` kill switch), every function here
+  attachments too, or release P's drop), every function here
   answers what the stored path did.
   """
 

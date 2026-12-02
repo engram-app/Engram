@@ -72,8 +72,7 @@ defmodule Engram.Notes.LocationSearchTest do
 
     # Names off (the ledger as the test DB holds it): a moved vault keeps
     # its derived path (the latch).
-    ServiceConfig.put_override(:name_reads_ledger, :read)
-    Engram.Cache.clear_local(:note_name)
+    Engram.Fixtures.names_off!()
     assert hit_paths(u, note) == ["Body/Iron.md"]
   end
 end

@@ -1,12 +1,10 @@
 defmodule EngramWeb.NameReadsOffListingTest do
-  # name_reads=false: the manifest and the vault tree serve a keyed note as
+  # Names off (the `note_name` ledger not done): the manifest and the vault tree serve a keyed note as
   # release L does, with none of release M's location reads (the vault's
   # name columns, its chains). A keyless note (release N's shape) is still
   # derived: it has no stored path to fall back to (exception b).
   # async: false: the flags live in node-wide `:persistent_term`.
   use EngramWeb.ConnCase, async: false
-
-  import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
 
   alias Engram.{KeylessNotes, Notes}
 
@@ -33,7 +31,7 @@ defmodule EngramWeb.NameReadsOffListingTest do
     do: Enum.count(queries, &(&1.sql =~ ~s(n0."name_ciphertext")))
 
   test "the manifest and tree read no names and serve the stored path", %{conn: conn, keyed: k} do
-    start_flags(%{"name_reads" => false})
+    Engram.Fixtures.names_off!()
 
     {_, queries} =
       Engram.QueryRecorder.record(fn ->
@@ -55,7 +53,7 @@ defmodule EngramWeb.NameReadsOffListingTest do
   test "a keyless note is still served at its derived path", %{conn: conn, user: u, vault: v} do
     {:ok, n} = Notes.upsert_note(u, v, %{"path" => "B/C/n.md", "content" => "n"}, actor: "api")
     :ok = KeylessNotes.keyless!(n.id)
-    start_flags(%{"name_reads" => false})
+    Engram.Fixtures.names_off!()
 
     body = json_response(get(conn, "/api/sync/manifest"), 200)
     assert %{"path" => "B/C/n.md"} = Enum.find(body["notes"], &(&1["id"] == n.id))
