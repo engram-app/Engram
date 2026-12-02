@@ -53,9 +53,10 @@ defmodule Engram.Notes.CanvasCodecTest do
 
         # A TS node holding Infinity cannot be read on the BEAM: it projects by
         # id alone (its fields stay in the doc). Reading it must not raise.
-        if name == "huge_int",
-          do: assert(Jason.decode!(ours)["nodes"] == [%{"id" => "h"}]),
-          else: assert(js(Jason.decode!(ours)) == js(Jason.decode!(ts_projected)), "case #{name}")
+        case name do
+          "huge_int" -> assert Jason.decode!(ours)["nodes"] == [%{"id" => "h"}]
+          _ -> assert js(Jason.decode!(ours)) == js(Jason.decode!(ts_projected)), "case #{name}"
+        end
 
         # Top-level shape: meta keys first, then nodes, then edges (as projectCanvas).
         assert ours |> Jason.decode!(objects: :ordered_objects) |> top_keys() |> Enum.take(-2) ==
@@ -70,9 +71,7 @@ defmodule Engram.Notes.CanvasCodecTest do
         {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
         # Duplicate ids: the order array holds the id twice and the projection
         # once, so the re-seed rewrites the order once. yjs does the same.
-        # huge_int: the unreadable node is re-set from the null the TS side
-        # projected (Infinity -> null, as JSON.stringify writes it).
-        expected = if name in ["duplicate_ids", "huge_int"], do: 1, else: 0
+        expected = if name == "duplicate_ids", do: 1, else: 0
 
         assert updates(doc, fn -> :ok = CanvasCodec.seed_into(doc, ts_projected) end) == expected,
                name
@@ -84,6 +83,32 @@ defmodule Engram.Notes.CanvasCodecTest do
     # with CANVAS_FIXTURE_WRITE=1 (client ids are random, so bytes differ per
     # run); that Elixir -> yjs direction is checked by the plugin script on
     # demand.
+    # An entry the BEAM cannot read (a yjs Infinity) is never overwritten from
+    # its own projection: writing back the id-only stub or the null would wipe
+    # the real value on every device.
+    for {name, key} <- [{"huge_int", "nodes"}, {"huge_meta", "canvas_meta"}] do
+      test "an unreadable #{key} entry survives its projection written back (#{name})" do
+        %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
+        %{"update_b64" => b64} = Enum.find(cases, &(&1["name"] == unquote(name)))
+        {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
+        {:ok, before} = Yex.encode_state_as_update(doc)
+
+        projected = CanvasCodec.project(doc)
+        assert updates(doc, fn -> :ok = CanvasCodec.seed_into(doc, projected) end) == 0
+        assert {:ok, ^before} = Yex.encode_state_as_update(doc)
+      end
+    end
+
+    test "unreadable entries are counted" do
+      %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
+      %{"update_b64" => b64} = Enum.find(cases, &(&1["name"] == "huge_meta"))
+      {:ok, doc} = CrdtBridge.doc_from_state(Base.decode64!(b64))
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :notes, :canvas_unreadable]])
+
+      assert %{"m" => nil, "keep" => "yes"} = Jason.decode!(CanvasCodec.project(doc))
+      assert_received {[:engram, :notes, :canvas_unreadable], ^ref, %{count: 1}, _}
+    end
+
     test "Elixir seeds every TS case (fixture for the yjs check script)" do
       %{"cases" => cases} = @ts_fixture |> File.read!() |> Jason.decode!()
 

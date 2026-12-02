@@ -34,12 +34,16 @@ defmodule Engram.PromEx.Notes do
       `%{kind: "text_seeded" | "reprojected", source: "bind" | "sweep"}`. A
       `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
 
+    * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
+      canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.
+
   Metrics:
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
     * `engram_prom_ex_notes_read_rebuild_total`: no tags.
     * `engram_prom_ex_notes_body_sync_wrote_rows_total`: no tags.
     * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
+    * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -56,6 +60,7 @@ defmodule Engram.PromEx.Notes do
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
   @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
   @canvas_healed_event [:engram, :notes, :canvas_healed]
+  @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
 
   @impl true
   def event_metrics(opts) do
@@ -77,6 +82,11 @@ defmodule Engram.PromEx.Notes do
           event_name: @canvas_healed_event,
           description: "Canvas rooms healed into the structural shape, by kind and source.",
           tags: [:kind, :source]
+        ),
+        counter(
+          metric_prefix ++ [:canvas_unreadable, :total],
+          event_name: @canvas_unreadable_event,
+          description: "Canvas entries the BEAM could not read (read as a stub, never written)."
         ),
         counter(
           metric_prefix ++ [:read_rebuild, :total],

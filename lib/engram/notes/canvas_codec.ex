@@ -35,7 +35,10 @@ defmodule Engram.Notes.CanvasCodec do
   Once a room is healed its text is empty and the union is a no-op.
   """
 
+  alias Engram.Logger.Metadata
   alias Engram.Notes.CrdtBridge
+
+  require Logger
 
   @nodes "nodes"
   @edges "edges"
@@ -145,10 +148,25 @@ defmodule Engram.Notes.CanvasCodec do
   # One entry. A value yjs can hold but the BEAM cannot (a double Infinity or
   # NaN, which JSON.parse makes of a huge literal) makes the NIF raise; it is
   # read as `:unreadable` so no read, checkpoint or bind crashes on it.
+  #
+  # The rescue is ArgumentError, not narrower: rustler reports the failed
+  # float encode as a bare `badarg`, whose message ("argument error") names
+  # no cause, so there is nothing stable to match on. Every one is logged
+  # and counted (`[:engram, :notes, :canvas_unreadable]`), never silent.
   defp read(map, key) do
     Yex.Map.fetch(map, key)
   rescue
-    ArgumentError -> {:ok, :unreadable}
+    ArgumentError ->
+      :telemetry.execute([:engram, :notes, :canvas_unreadable], %{count: 1}, %{})
+
+      # The key only (a node id or a top-level key name), never a value. The
+      # note id rides the caller's Logger metadata where it set one.
+      Logger.warning(
+        "canvas entry unreadable on the BEAM key=#{inspect(key)}",
+        Metadata.with_category(:warning, :sync, [])
+      )
+
+      {:ok, :unreadable}
   end
 
   # The whole map, entry by entry (see read/2); `Yex.Map.to_map/1` raises on
@@ -167,6 +185,11 @@ defmodule Engram.Notes.CanvasCodec do
 
   # Key-order-insensitive and number-kind-insensitive, as `canonicalJson`.
   defp same?(:missing, _), do: false
+  # An entry the BEAM cannot read (read/2) is never overwritten, whatever
+  # comes in: its projection is a stub (a node by id, a meta value as null),
+  # so a client writing that projection back would wipe the real value on
+  # every device. The devices' copy stays authoritative.
+  defp same?(:unreadable, _), do: true
   defp same?(cur, new), do: cur === normalize(new)
 
   @doc """
