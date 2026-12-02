@@ -504,6 +504,59 @@ defmodule Engram.Release.NotesRepackTest do
     end
   end
 
+  describe "exclusive statements (exclusive!/2)" do
+    test "take notes ACCESS EXCLUSIVE before the statement, in the same transaction" do
+      {:ok, %{rows: rows}} =
+        unboxed(fn ->
+          NotesRepack.exclusive!(
+            Repo,
+            "SELECT mode FROM pg_locks WHERE locktype = 'relation' " <>
+              "AND relation = 'public.notes'::regclass AND pid = pg_backend_pid() AND granted"
+          )
+        end)
+
+      assert ["AccessExclusiveLock"] in rows
+    end
+
+    test "an app write open on notes commits; the statement waits for it, then runs" do
+      no_force!()
+      {:ok, writer} = Release.lock_session(Repo.config())
+      on_exit(fn -> stop(writer) end)
+      Postgrex.query!(writer, "BEGIN", [])
+      Postgrex.query!(writer, "LOCK TABLE notes IN ROW EXCLUSIVE MODE", [])
+      test = self()
+
+      Task.start(fn ->
+        Process.sleep(700)
+        send(test, {:app_commit, Postgrex.query(writer, "COMMIT", [])})
+      end)
+
+      capture_log(fn -> assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned end)
+      assert_receive {:app_commit, {:ok, _}}, 5_000
+      assert forced?()
+    end
+
+    test "gives up after its attempts with an error line, leaving nothing half done" do
+      {:ok, blocker} = Release.lock_session(Repo.config())
+      on_exit(fn -> stop(blocker) end)
+      Postgrex.query!(blocker, "BEGIN", [])
+      Postgrex.query!(blocker, "LOCK TABLE notes IN ACCESS SHARE MODE", [])
+
+      log =
+        capture_log(fn ->
+          assert_raise Postgrex.Error, fn ->
+            unboxed(fn ->
+              NotesRepack.exclusive!(Repo, "ALTER TABLE notes NO FORCE ROW LEVEL SECURITY", 2)
+            end)
+          end
+        end)
+
+      Postgrex.query!(blocker, "ROLLBACK", [])
+      assert log =~ ~r/\[error\].*notes_repack gave up on ALTER TABLE notes after 2 attempts/
+      assert forced?()
+    end
+  end
+
   describe "boot migrations (exclude_run/3, Release.migrate_and_drop/2)" do
     test "a run holding the lock with migrations pending: refuses loudly, runs nothing" do
       hold_lock!(NotesRepack.lock_key())

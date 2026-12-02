@@ -117,9 +117,13 @@ client and the server").
    pg_repack CASCADE` (the documented cleanup of an interrupted run's
    trigger, log table and half-built copy, pg_repack docs Diagnostics and
    AWS), `FORCE ROW LEVEL SECURITY` back on `notes`. Each exclusive
-   statement is retried like pg_repack's own `lock_exclusive` (lock timeout
-   100 ms rising to 1 s, 30 attempts), so it waits out readers without
-   queueing writers for more than a second at a time. It runs again at the
+   statement is one transaction that first takes `LOCK TABLE notes IN ACCESS
+   EXCLUSIVE MODE` and only then runs (dropping the extension without that
+   takes the log table first and can deadlock with an app write whose
+   trigger needs it; pg_repack locks the table first for the same reason).
+   Retried with `SET LOCAL lock_timeout` rising 100 ms per attempt to 2 s,
+   15 attempts, then an error line; writers queue behind an attempt for at
+   most 2 s. It runs again at the
    end of every run.
 3. Ledger `notes_repack` v1 done: stop (`skipped`).
 4. Flag `notes_repack` (flags-only, default off): `false` or absent stops
@@ -202,7 +206,7 @@ Postgres cannot see RDS free disk. Options compared:
 
 | Source | Verdict |
 |---|---|
-| CloudWatch `FreeStorageSpace` (`GetMetricStatistics`, MINIMUM of the last 15 min, 1-min periods) | **Chosen.** The number the 5 GiB alert uses; counts WAL, temp files, logs and filesystem overhead. Needs one IAM grant (engram-infra `rds.tf` `app_read_rds_free_storage`, on the app IAM user because ex_aws signs with its static keys). No datapoint is an abort. |
+| CloudWatch `FreeStorageSpace` (`GetMetricStatistics`, MINIMUM of the last 15 min, 1-min periods) | **Chosen.** The number the 5 GiB alert uses; counts WAL, temp files, logs and filesystem overhead. Needs one IAM grant (engram-infra `main/envs/prod/notes_repack.tf` `app_read_rds_free_storage`, on the app IAM user because ex_aws signs with its static keys). No datapoint is an abort. |
 | Allocated storage from TF env minus `pg_database_size` minus WAL | Rejected. Storage autoscaling (`max_allocated_storage = 100`) changes the allocation outside TF, and `pg_database_size` misses WAL, temp files, other databases and filesystem overhead, so it overstates free space: the unsafe direction. |
 
 Estimate = `pg_relation_size(notes)` + `pg_indexes_size(notes)` (today's,

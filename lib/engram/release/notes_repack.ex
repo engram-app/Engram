@@ -230,7 +230,7 @@ defmodule Engram.Release.NotesRepack do
   defp repack(repo, opts) do
     started = now()
     exe = Keyword.get_lazy(opts, :pg_repack, fn -> System.find_executable("pg_repack") end)
-    :ok = exclusive!(repo, "ALTER TABLE notes NO FORCE ROW LEVEL SECURITY")
+    {:ok, _} = exclusive!(repo, "ALTER TABLE notes NO FORCE ROW LEVEL SECURITY")
 
     with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo) end),
          {:ok, free} <- free_bytes(opts),
@@ -307,7 +307,7 @@ defmodule Engram.Release.NotesRepack do
     :ok = Keyword.get(opts, :uninstall, &drop_extension/1).(repo)
 
     if force_off?(repo) do
-      :ok = exclusive!(repo, "ALTER TABLE notes FORCE ROW LEVEL SECURITY")
+      {:ok, _} = exclusive!(repo, "ALTER TABLE notes FORCE ROW LEVEL SECURITY")
       log(:info, "notes FORCE ROW LEVEL SECURITY restored")
     end
 
@@ -320,9 +320,11 @@ defmodule Engram.Release.NotesRepack do
   # Public for the CI test's privileged uninstall seam.
   def drop_extension(repo) do
     if extension?(repo),
-      do: exclusive!(repo, "DROP EXTENSION IF EXISTS pg_repack CASCADE"),
+      do: ok(exclusive!(repo, "DROP EXTENSION IF EXISTS pg_repack CASCADE")),
       else: :ok
   end
+
+  defp ok({:ok, _}), do: :ok
 
   defp extension?(repo) do
     repo.query!("SELECT 1 FROM pg_extension WHERE extname = 'pg_repack'", [], log: false).rows !=
@@ -336,31 +338,48 @@ defmodule Engram.Release.NotesRepack do
     not forced
   end
 
-  # An ACCESS EXCLUSIVE statement retried like pg_repack's own
-  # `lock_exclusive`: each attempt waits at most 100 ms, rising by 100 ms to
-  # 1 s, so writers queue behind it for at most a second at a time; 30
-  # attempts (~25 s) before giving up.
+  # An ACCESS EXCLUSIVE statement on `notes` (or one that needs it, like
+  # dropping the extension, which removes the trigger on `notes`). Each
+  # attempt is ONE transaction that takes `notes` first, then runs `sql`:
+  # dropping the extension without it takes the log table first and then
+  # waits for `notes`, while an app write holding `notes` waits for the log
+  # table through the trigger, and the deadlock detector may cancel the APP
+  # write (pg_repack takes the table first for the same reason). The lock
+  # wait is `SET LOCAL lock_timeout` rising 100 ms per attempt to 2 s, so
+  # writers queue behind an attempt for at most 2 s; 15 attempts, then an
+  # error line and a raise. Everything is SET LOCAL: nothing reaches the
+  # session (the migrator's must keep no lock_timeout). Returns `sql`'s
+  # result.
   @doc false
-  def exclusive!(repo, sql, attempts \\ 30), do: exclusive!(repo, sql, attempts, 1)
+  def exclusive!(repo, sql, attempts \\ 15), do: exclusive!(repo, sql, attempts, 1)
 
   defp exclusive!(repo, sql, attempts, i) do
-    repo.query!("SET lock_timeout = #{min(1_000, i * 100)}")
-
     result =
-      try do
-        timed(repo, sql, 30_000)
-      after
-        repo.query!("SET lock_timeout = '5s'")
-      end
+      repo.transaction(fn ->
+        repo.query!("SET LOCAL lock_timeout = #{min(2_000, i * 100)}")
+        repo.query!("SET LOCAL statement_timeout = 30000")
+
+        with {:ok, _} <- repo.query("LOCK TABLE public.notes IN ACCESS EXCLUSIVE MODE"),
+             {:ok, res} <- repo.query(sql, [], timeout: 35_000) do
+          res
+        else
+          {:error, e} -> repo.rollback(e)
+        end
+      end)
 
     case result do
-      {:ok, _} ->
-        :ok
+      {:ok, res} ->
+        {:ok, res}
 
       {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} when i < attempts ->
         exclusive!(repo, sql, attempts, i + 1)
 
       {:error, e} ->
+        log(
+          :error,
+          "gave up on #{sql |> String.split() |> Enum.take(3) |> Enum.join(" ")} after #{i} attempts reason=#{Metadata.safe_reason(e)}"
+        )
+
         raise e
     end
   end
@@ -674,7 +693,7 @@ defmodule Engram.Release.NotesRepack do
         {:error, {:exit_status, n}}
 
       :notes_repack_tick ->
-        case check(ctx) do
+        case safe_check(ctx) do
           {:ok, ctx} ->
             schedule(ctx)
             watch(port, ctx)
@@ -692,6 +711,14 @@ defmodule Engram.Release.NotesRepack do
     after
       0 -> :ok
     end
+  end
+
+  # A check that raises (the run's session dropped) must not orphan the
+  # client: it aborts like any other check.
+  defp safe_check(ctx) do
+    check(ctx)
+  rescue
+    e -> {:abort, {:watchdog, Metadata.safe_reason(e)}}
   end
 
   # Free storage now = the lower of CloudWatch (minutes behind) and the
