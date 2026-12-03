@@ -3860,9 +3860,10 @@ defmodule Engram.Indexing do
   # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
   # written; search still opens rows that hold one until a later release
   # stops reading it and a contract release drops the column.
-  # ponytail: a hit in a big note re-chunks the whole note, ~0.25 ms/KB (8 ms
-  # at 32 KB, ~2.5 s at the 10 MB cap). Slice by char_start/char_end if big
-  # notes show up in search latency.
+  # ponytail: search re-chunks each distinct hit note serially over the
+  # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
+  # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per
+  # note) if big notes show up in search latency.
   defp point_rows(entries, built, dek) do
     ck = Crypto.dek_content_hash_key_from_bytes(dek)
 
