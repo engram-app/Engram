@@ -114,6 +114,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
+    # Step 1 of retiring `chunks`: the `chunk_points` backfill
+    # (`DataMigrations.ChunkPoints`), default off until the previous release
+    # is gone.
+    chunk_points_backfill: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -191,6 +195,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
+    chunk_points_backfill: :db_fallback,
     note_name_key: :db_fallback,
     folder_table_backfill: :db_fallback,
     name_terms_backfill: :db_fallback,

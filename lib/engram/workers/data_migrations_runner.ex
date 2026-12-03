@@ -48,7 +48,8 @@ defmodule Engram.Workers.DataMigrationsRunner do
     Engram.DataMigrations.AttachmentNameKey,
     Engram.DataMigrations.NoteNameKey,
     Engram.DataMigrations.NoteMeta,
-    Engram.DataMigrations.CanvasShape
+    Engram.DataMigrations.CanvasShape,
+    Engram.DataMigrations.ChunkPoints
   ]
 
   @impl Oban.Worker
