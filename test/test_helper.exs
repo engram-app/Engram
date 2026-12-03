@@ -96,11 +96,17 @@ vendor_conformance_excluded =
 #   minutes of CPU and ~250 MB a case. Its own CI job runs them → HUGE_TESTS=1.
 huge_excluded = if System.get_env("HUGE_TESTS") == "1", do: [], else: [:huge]
 
+# - :pg_repack runs the real pg_repack client against the test DB: needs the
+#   binary on PATH and the extension in the server, which neither CI nor the
+#   dev box has → PG_REPACK_TESTS=1.
+pg_repack_excluded = if System.get_env("PG_REPACK_TESTS") == "1", do: [], else: [:pg_repack]
+
 case qdrant_excluded ++
        cluster_excluded ++
        integration_excluded ++
        vendor_conformance_excluded ++
-       huge_excluded do
+       huge_excluded ++
+       pg_repack_excluded do
   [] -> :ok
   excluded -> ExUnit.configure(exclude: excluded)
 end

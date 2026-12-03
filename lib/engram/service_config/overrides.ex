@@ -153,6 +153,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # and link-key columns (`Engram.Release.NotesPathContract`), default on.
     # Flag-owned: the step reads the flags source once at boot.
     notes_path_contract: :boolean,
+    # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
+    # flags-only, default OFF: `true` lets the run start, `false` or absent
+    # aborts a running one.
+    notes_repack: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -195,6 +199,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_name_unique_build: :flags_only,
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
+    notes_repack: :flags_only,
     path_write_stop: :flags_only
   }
   @flag_keys Map.keys(@flags)

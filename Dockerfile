@@ -175,12 +175,29 @@ RUN mix release && \
     sh -c 'grep -q ECS_ENABLE_CLUSTER /app/_build/prod/rel/engram/releases/*/env.sh || { echo "FATAL: clustering gate (ECS_ENABLE_CLUSTER) missing from release env.sh — was rel/ copied before mix release? See engram-app/Engram#710" >&2; exit 1; }' && \
     cp -r /app/_build/prod/rel/engram /app/_release
 
+# ─── pg_repack client (Engram.Release.NotesRepack) ────────────────────────
+# Only the client binary, from the one pin (scripts/pg-repack-fetch.sh:
+# version + sha256 per arch). The client must report the server extension's
+# exact version (prod RDS offers 1.5.3) or pg_repack refuses to run;
+# NotesRepack checks it again before touching anything. If PGDG prunes the
+# pinned file the build fails here, loudly.
+FROM ${RUNNER_IMAGE} AS pg_repack
+ARG TARGETARCH
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update -y && apt-get install -y curl ca-certificates
+COPY scripts/pg-repack-fetch.sh /tmp/pg-repack-fetch.sh
+RUN sh /tmp/pg-repack-fetch.sh client /usr/local/bin
+
 # ─── Runner ───────────────────────────────────────────────────────────────
 FROM ${RUNNER_IMAGE}
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates curl
+    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates curl libpq5
+
+COPY --from=pg_repack /usr/local/bin/pg_repack /usr/local/bin/pg_repack
+RUN test "$(pg_repack --version)" = "pg_repack 1.5.3"
 
 # Set locale
 RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen

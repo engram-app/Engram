@@ -51,9 +51,12 @@ defmodule Engram.Release.NotesPathExpandTest do
 
   defp finish!(owners) do
     delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
-    unboxed(fn -> Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@names]) end)
-
-    Engram.DataMigrations.reset_cache()
+    # From v4 again, not from whatever check the test left: the relax keeps
+    # an existing v5 as is (rerun-safety), so a test's own v5 (the half-done
+    # one is `CHECK (kind IN ('note', 'folder'))`) would otherwise outlive
+    # this module and let every later test in the partition write a note
+    # with no title (NotesBodyColumnsUnreferencedTest, CI run 46803576894).
+    reset!()
 
     # As release L leaves the schema: the name guard ships dark.
     assert run() == [

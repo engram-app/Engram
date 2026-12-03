@@ -270,13 +270,37 @@ defmodule Engram.Release do
   # migrations, on the same connection and lock (`Engram.Release.BootStep`).
   # This eval is the only place that holds the owner credential: nothing
   # owner-run is scheduled after boot.
+  #
+  # All of it runs holding the notes repack's lock
+  # (`Engram.Release.NotesRepack.exclude_run/3`): while a repack holds it,
+  # pending migrations fail this eval (DDL on `notes` would queue all notes
+  # traffic behind the repack), and boot steps and the repack safety net wait
+  # for a later boot. `pending?` is a seam for tests.
   @doc false
-  def migrate_and_drop(repo) do
-    migrated = Ecto.Migrator.run(repo, :up, all: true)
-    _ = Engram.Release.BootStep.run_all(repo, boot_steps())
-    _ = prepare_kwsearch_feed(repo)
-    migrated
+  def migrate_and_drop(repo, pending? \\ &pending_migrations?/1) do
+    Engram.Release.NotesRepack.exclude_run(repo.config(), fn -> pending?.(repo) end, fn
+      true ->
+        migrated = Ecto.Migrator.run(repo, :up, all: true)
+        _ = Engram.Release.BootStep.run_all(repo, boot_steps())
+        # A notes repack that died uncleanly left FORCE RLS off, its trigger
+        # or its half-built copy: clean them (we hold its lock).
+        _ = Engram.Release.NotesRepack.ensure_forced(repo, held: true)
+        _ = prepare_kwsearch_feed(repo)
+        migrated
+
+      false ->
+        Logger.warning(
+          "a notes repack is running; boot steps wait for a later boot",
+          Metadata.with_category(:warning, :boot, migration: "notes_repack")
+        )
+
+        _ = prepare_kwsearch_feed(repo)
+        []
+    end)
   end
+
+  defp pending_migrations?(repo),
+    do: Enum.any?(Ecto.Migrator.migrations(repo), &match?({:down, _, _}, &1))
 
   @doc """
   The one ordered list of owner-run boot steps: release K's folder path hash
@@ -333,11 +357,7 @@ defmodule Engram.Release do
   @doc false
   @spec with_migration_lock(keyword(), (-> result), pos_integer()) :: result when result: term()
   def with_migration_lock(config, fun, retry_ms \\ 2_000) do
-    {:ok, conn} =
-      config
-      |> Keyword.drop([:pool, :pool_size, :parameters, :max_lifetime])
-      |> Keyword.put(:pool_size, 1)
-      |> Postgrex.start_link()
+    {:ok, conn} = lock_session(config)
 
     try do
       await_migration_lock(conn, retry_ms, true)
@@ -346,6 +366,18 @@ defmodule Engram.Release do
       # Closing the session releases the lock, even if `fun` raised.
       GenServer.stop(conn)
     end
+  end
+
+  @doc false
+  # One dedicated session for a session advisory lock held across a run
+  # (also `Engram.Release.NotesRepack.exclude_run/3`). Closing it releases
+  # the lock even if the holder raised.
+  @spec lock_session(keyword()) :: GenServer.on_start()
+  def lock_session(config) do
+    config
+    |> Keyword.drop([:pool, :pool_size, :parameters, :max_lifetime])
+    |> Keyword.put(:pool_size, 1)
+    |> Postgrex.start_link()
   end
 
   defp await_migration_lock(conn, retry_ms, first?) do
