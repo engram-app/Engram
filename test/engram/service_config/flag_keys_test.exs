@@ -14,18 +14,17 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Overrides.flag_keys() -- Overrides.keys() == []
   end
 
-  test "release L's boot-step kill switches are flags-only flag keys" do
-    for key <- ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build)a do
+  test "release L's and P's boot-step kill switches are flags-only flag keys" do
+    for key <-
+          ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build notes_path_contract)a do
       assert key in Overrides.flags_only(), "#{key} not flags-only"
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, false)
     end
   end
 
-  test "release M's name_reads kill switch is a flag key with a DB fallback" do
-    assert {:ok, :name_reads} = Overrides.flag_key("name_reads")
-    refute :name_reads in Overrides.flags_only()
-    assert :ok = Overrides.validate(:name_reads, false)
+  test "release P retired the name_reads kill switch" do
+    refute :name_reads in Overrides.flag_keys()
   end
 
   test "the canvas heal kill switch is a flag key with a DB fallback" do

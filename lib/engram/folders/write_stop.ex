@@ -18,7 +18,7 @@ defmodule Engram.Folders.WriteStop do
       learn a folder move from `folder_changed` and the manifest's
       `folders`, since no note row carries it;
     * names are read (`Engram.Notes.Location.on?/0`: the `note_name` ledger
-      is done and `name_reads` is not off), so every reader derives.
+      is done, or release P's drop has run), so every reader derives.
 
     * the rollback floor is at or above the release with the moved-folder
       feed (`@reads_release`), so no rollback lands on code that misreads
@@ -33,10 +33,10 @@ defmodule Engram.Folders.WriteStop do
   Turning `folder_write_stop` off needs no re-cascade: every release at or
   above the floor serves the folders already moved this way.
 
-  Once moves exist, names stay read in those vaults whatever `name_reads`
-  or the `note_name` ledger say (`Engram.Notes.Location`'s latch): a
+  Once moves exist, names stay read in those vaults whatever the
+  `note_name` ledger says (`Engram.Notes.Location`'s latch): a
   path-only read there would show moved notes at their old paths and let a
-  create at the shown path duplicate one. So `name_reads` off, a reopened
+  create at the shown path duplicate one. So a reopened
   ledger or a `NoteName` version bump only stops NEW uncascaded moves (this
   `on?/0` reads `Location.on?/0`) and the S3 wire extras; a bumped ledger
   refills names while every moved vault keeps reading them, each row

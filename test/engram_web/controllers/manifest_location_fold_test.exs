@@ -117,9 +117,9 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   test "a live note with no name stamp is still in the manifest", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     # Keyed rows: an unstamped row with no stored path has no path at all.
-    Engram.ServiceConfig.put_override(:path_write_stop, false)
+    Engram.ServiceConfig.put_override(:path_write_gate, false)
     for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
-    Engram.ServiceConfig.put_override(:path_write_stop, true)
+    Engram.ServiceConfig.put_override(:path_write_gate, true)
 
     Engram.Repo.query!(
       "UPDATE notes SET name_stamp = NULL WHERE id = (SELECT id FROM notes " <>
@@ -145,9 +145,9 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   test "a row with no folder reference is served at its stored path", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     # Keyed rows (L/M's shape): a keyless one must keep its folder reference.
-    Engram.ServiceConfig.put_override(:path_write_stop, false)
+    Engram.ServiceConfig.put_override(:path_write_gate, false)
     for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
-    Engram.ServiceConfig.put_override(:path_write_stop, true)
+    Engram.ServiceConfig.put_override(:path_write_gate, true)
 
     Engram.Repo.query!(
       "UPDATE notes SET folder_ref_id = NULL WHERE vault_id = $1 AND kind = 'note' " <>
@@ -164,10 +164,10 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # A drift row: its folder reference names folder Z while its stored path
   # is A/x.md. M serves the stored path.
   defp drift!(u, v) do
-    Engram.ServiceConfig.put_override(:path_write_stop, false)
+    Engram.ServiceConfig.put_override(:path_write_gate, false)
     put_note(u, v, "A/x.md")
     put_note(u, v, "Z/y.md")
-    Engram.ServiceConfig.put_override(:path_write_stop, true)
+    Engram.ServiceConfig.put_override(:path_write_gate, true)
 
     Engram.Repo.query!(
       "UPDATE notes d SET folder_ref_id = z.folder_ref_id FROM notes z " <>

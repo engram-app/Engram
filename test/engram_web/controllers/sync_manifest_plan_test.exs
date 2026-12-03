@@ -97,10 +97,10 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # vault. Rows whose path ciphertext is too long for a btree entry come from
   # `notes_manifest_long_path`; the no-body head fallback probes `notes_pkey`
   # per row. No other notes index and no heap scan of the vault.
-  # With names off (the `name_reads` kill switch, or the `note_name` ledger
+  # With names off (the `note_name` ledger
   # not done) the manifest reads stored paths as before release N.
   test "the manifest's notes side is index-only on notes_manifest under a tenant", ctx do
-    Engram.ServiceConfig.put_override(:name_reads, false)
+    Engram.Fixtures.names_off!()
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
     assert plan =~ "Index Only Scan using notes_manifest on notes", plan
 
@@ -178,7 +178,7 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # manifest sends (run here as recorded, under the tenant: the render
   # cannot decrypt these rows).
   test "paths at 2,000 and 2,001 bytes and a NULL path each come back once", ctx do
-    Engram.ServiceConfig.put_override(:name_reads, false)
+    Engram.Fixtures.names_off!()
     %{user: user, vault: vault} = ctx
 
     edge =

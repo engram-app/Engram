@@ -1,7 +1,7 @@
 defmodule Engram.Notes.LocationLatchTest do
   # A vault holding a folder moved without a cascade (S5) reads names
   # whatever `Location.on?/0` says. Before the latch, names off (the
-  # `name_reads` kill switch, or a reopened / version-bumped `note_name`
+  # retired `name_reads` kill switch, or a reopened / version-bumped `note_name`
   # ledger) made every lookup read stored paths: the moved note's stored
   # path is its OLD one, so a write at its shown path minted a second live
   # note on the same folder row with the same name, and once names came back
@@ -24,10 +24,12 @@ defmodule Engram.Notes.LocationLatchTest do
     %{user: user, vault: vault}
   end
 
-  defp names!(on?) do
-    ServiceConfig.put_override(:name_reads, on?)
-    assert Location.on?() == on?
+  defp names!(true) do
+    ServiceConfig.put_override(:name_reads_ledger, :done)
+    assert Location.on?()
   end
+
+  defp names!(false), do: Engram.Fixtures.names_off!()
 
   defp live_count(vault) do
     %{rows: [[n]]} =

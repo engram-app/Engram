@@ -644,6 +644,35 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Names off (`Engram.Notes.Location.on?/0`): the `note_name` ledger as the
+  test DB holds it, not done. The only way off since release P retired the
+  `name_reads` kill switch.
+  """
+  def names_off! do
+    :ok = Engram.ServiceConfig.put_override(:name_reads_ledger, :read)
+    Engram.Cache.clear_local(:note_name)
+    false = Engram.Notes.Location.on?()
+    :ok
+  end
+
+  @doc """
+  Runs release P's drop (`Engram.Release.NotesPathContract.statements/0`)
+  inside the test's sandbox transaction, rolled back with it (without
+  CONCURRENTLY, which a transaction refuses), and points
+  `Engram.Notes.PathWrites.contracted?/0` at the catalog. `:indexes`
+  stops before the column ALTER (a drop whose ALTER deferred).
+  """
+  def path_contract!(upto \\ :all) do
+    sqls = Engram.Release.NotesPathContract.statements()
+    sqls = if upto == :indexes, do: Enum.drop(sqls, -1), else: sqls
+    for sql <- sqls, do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
+
+    :ok = Engram.ServiceConfig.put_override(:path_contracted, :db)
+    true = Engram.Notes.PathWrites.contracted?()
+    :ok
+  end
+
+  @doc """
   Builds release L's `notes_name_live` (it ships dark) inside the test's
   sandbox transaction, so the rollback drops it with the test.
   """

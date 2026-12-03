@@ -189,8 +189,9 @@ defmodule Engram.Release.NotesPathExpandTest do
     use_source({:file, path})
   end
 
-  test "the release runs one step list: K's drop, then L's three, in order" do
-    assert Enum.map(Release.boot_steps(), & &1.name) == ["folder_path_hash_drop" | @names]
+  test "the release runs one step list: K's drop, L's three, then P's contract" do
+    assert Enum.map(Release.boot_steps(), & &1.name) ==
+             ["folder_path_hash_drop" | @names] ++ ["notes_path_contract"]
   end
 
   describe "notes_shape_relax" do

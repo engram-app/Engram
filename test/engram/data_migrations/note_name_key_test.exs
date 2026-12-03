@@ -57,9 +57,9 @@ defmodule Engram.DataMigrations.NoteNameKeyTest do
        %{user: u, vault: v} do
     names_only_shape!()
     # Keyed (a stored path key), as every pre-release-N row is.
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     n = put(u, v, "A/n.md")
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
 
     assert [[true]] =
              Repo.query!("SELECT path_hmac IS NOT NULL FROM notes WHERE id = $1", [

@@ -172,6 +172,29 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert path_of(ctx, n.id) == "New/place.md"
     end
 
+    # Release P: after its drop the note has no stored path keys and names
+    # are its only address. The projection still compares derived paths and
+    # moves it by id.
+    test "after release P's drop, an entry moves a keyless note", ctx do
+      :ok = Engram.KeylessNotes.install_shape!()
+      :ok = Engram.Fixtures.name_live_index!()
+      :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
+      n = note(ctx, "Old/keyless.md")
+      assert Engram.Fixtures.raw_note!(n.id).path_hmac == nil
+
+      :ok = Engram.Fixtures.path_contract!()
+      :ok = Engram.ServiceConfig.put_override(:path_write_gate, false)
+      assert Engram.Notes.Location.names_only?()
+      seed_index(ctx, [{"New/keyless.md", n.id}])
+
+      assert :ok = run(ctx)
+      assert path_of(ctx, n.id) == "New/keyless.md"
+      assert {:ok, %{id: id}} = Notes.get_note(ctx.user, ctx.vault, "New/keyless.md")
+      assert id == n.id
+      assert {:error, :not_found} = Notes.get_note(ctx.user, ctx.vault, "Old/keyless.md")
+      assert Engram.Fixtures.raw_note!(n.id).path_hmac == nil
+    end
+
     # The no-churn guarantee comes from rename_note/4's {:no_change, note}
     # branch, not from a guard in the worker — this pins the PROPERTY, which is
     # what survives either implementation.

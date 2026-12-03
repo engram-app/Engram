@@ -85,9 +85,6 @@ defmodule Engram.ServiceConfig.Overrides do
     backfill_max_xact_s: {:integer, 1..86_400},
     # The plugin's `folder_op` wire (#2523 S4), default off: `Engram.Folders.Wire`.
     folder_ops: :boolean,
-    # The S3 read switch's kill switch (#2523): off, notes are found and shown
-    # by their stored path again (`Engram.Notes.Location.on?/0`).
-    name_reads: :boolean,
     # `name_terms` backfill kill switch and the search leg's (`Engram.Search.NameTerms`).
     name_terms_backfill: :boolean,
     name_terms_search: :boolean,
@@ -152,8 +149,13 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_shape_relax: :boolean,
     notes_name_unique_build: :boolean,
     notes_manifest_name_build: :boolean,
+    # Release P's owner-run boot drop of the live `notes.path_*` indexes
+    # and link-key columns (`Engram.Release.NotesPathContract`), default on.
+    # Flag-owned: the step reads the flags source once at boot.
+    notes_path_contract: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
-    # flags-only, default on: `false` writes `notes.path_*` again.
+    # flags-only, default on: `false` writes `notes.path_*` again, until
+    # release P's drop has run (then ignored).
     path_write_stop: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
@@ -172,12 +174,6 @@ defmodule Engram.ServiceConfig.Overrides do
     client_logs_stop_writes: :db_fallback,
     plugin_floor_enabled: :db_fallback,
     plugin_floor: :db_fallback,
-    # Release M's read switch (`Engram.Notes.Location.on?/0`): a prod kill
-    # switch, so a reviewed flags PR flips it, never an rpc. `false` shows
-    # every keyed note at its stored path again; chain reads, S5-moved and
-    # keyless notes' derived paths and their name lookups stay on
-    # (docs/context/service-flags.md).
-    name_reads: :db_fallback,
     # The canvas heal's kill switch (`Engram.DataMigrations.CanvasShape.enabled?/0`,
     # also gating the bind-time heal in `Engram.Notes.CanvasHeal`), default
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
@@ -198,6 +194,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_shape_relax: :flags_only,
     notes_name_unique_build: :flags_only,
     notes_manifest_name_build: :flags_only,
+    notes_path_contract: :flags_only,
     path_write_stop: :flags_only
   }
   @flag_keys Map.keys(@flags)

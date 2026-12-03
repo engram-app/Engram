@@ -35,11 +35,7 @@ defmodule Engram.Notes.LocationTest do
   end
 
   # The ledger as the test DB holds it (not done): names off.
-  defp names_off! do
-    ServiceConfig.put_override(:name_reads_ledger, :read)
-    Engram.Cache.clear_local(:note_name)
-    refute Location.on?()
-  end
+  defp names_off!, do: Engram.Fixtures.names_off!()
 
   defp sql!(sql, params), do: Repo.query!(sql, params)
 
@@ -200,15 +196,6 @@ defmodule Engram.Notes.LocationTest do
          %{user: u, vault: v, note: note} do
       move_folder_row!(u, folder_id(u, v, "A/B"), "C")
       names_off!()
-      assert found(u, v, "A/C/x.md") == note.id
-      assert found(u, v, "A/B/x.md") == nil
-    end
-
-    test "the name_reads override cannot turn a moved vault's names off",
-         %{user: u, vault: v, note: note} do
-      move_folder_row!(u, folder_id(u, v, "A/B"), "C")
-      ServiceConfig.put_override(:name_reads, false)
-      refute Location.on?()
       assert found(u, v, "A/C/x.md") == note.id
       assert found(u, v, "A/B/x.md") == nil
     end
@@ -412,8 +399,7 @@ defmodule Engram.Notes.LocationTest do
       on = notes_sql(calls)
       refute Enum.any?(on, &(&1 =~ "WITH RECURSIVE")), Enum.join(on, "\n\n")
 
-      ServiceConfig.put_override(:name_reads, false)
-      refute Location.on?()
+      names_off!()
       assert on == notes_sql(calls)
     end
 

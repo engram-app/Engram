@@ -177,9 +177,9 @@ defmodule Engram.Release.NotesPathExpand do
     if BootStep.index_state(session, @unique) == :valid do
       :ok
     else
-      case duplicates(session) do
-        {:ok, %{rows: [[0]]}} -> :ok
-        {:ok, %{rows: [[n]]}} -> duplicates_found(n)
+      case count(session, @duplicates) do
+        {:ok, 0} -> :ok
+        {:ok, n} -> duplicates_found(n)
         {:error, e} -> {:defer, e}
       end
     end
@@ -196,24 +196,35 @@ defmodule Engram.Release.NotesPathExpand do
     {:defer, "duplicates=#{count}"}
   end
 
-  # The migrator owns `notes` but is not a superuser, so FORCE RLS filters
-  # every row it reads: in prod a probe on its session counts nothing. The
-  # maintenance credential's `maintenance_all` policy sees every tenant, so
-  # the probe runs there when it is configured (SaaS), on a one-connection
-  # pool opened for it (the eval starts no app). Without it (self-host, whose
-  # migrator is a superuser) it runs on the migrator session.
-  defp duplicates(session) do
+  @doc """
+  `{:ok, n}` for a `SELECT count(*) ...` over every tenant's `notes`, or
+  `{:error, e}` (L's duplicate probe; release P's unkeyed probe). The
+  migrator owns `notes` but is not a superuser, so FORCE RLS filters every
+  row it reads: in prod a probe on its session counts nothing. The
+  maintenance credential's `maintenance_all` policy sees every tenant, so
+  the probe runs there when it is configured (SaaS), on a one-connection
+  pool opened for it (the eval starts no app). Without it (self-host, whose
+  migrator is a superuser) it runs on the migrator session.
+  """
+  @spec count(BootStep.session(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def count(session, sql) do
     left = BootStep.statement_ms(session)
 
-    if Application.get_env(:engram, :maintenance_repo_enabled, false) and left >= 1_000 do
-      with_maintenance(fn ->
-        Maintenance.transaction(fn ->
-          _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
-          Maintenance.query!(@duplicates, [], timeout: left + 5_000)
+    result =
+      if Application.get_env(:engram, :maintenance_repo_enabled, false) and left >= 1_000 do
+        with_maintenance(fn ->
+          Maintenance.transaction(fn ->
+            _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
+            Maintenance.query!(sql, [], timeout: left + 5_000)
+          end)
         end)
-      end)
-    else
-      BootStep.query(session, @duplicates)
+      else
+        BootStep.query(session, sql)
+      end
+
+    case result do
+      {:ok, %{rows: [[n]]}} -> {:ok, n}
+      {:error, e} -> {:error, e}
     end
   rescue
     e -> {:error, e}

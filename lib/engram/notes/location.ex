@@ -57,9 +57,9 @@ defmodule Engram.Notes.Location do
 
   Gate (`on?/0`): the S2 `note_name` ledger is done (read from the ledger
   row, cached a minute per node, so `DataMigrations.reopen/2` turns names
-  off within the minute) and the `name_reads` service override is not
-  false (a kill switch, no deploy). Off, a vault with no folder moved
-  without a cascade is read exactly as the path read did.
+  off within the minute), or release P's drop has run (no stored path key
+  is left to read, `PathWrites.contracted?/0`). Off, a vault with no
+  folder moved without a cascade is read exactly as the path read did.
 
   Latch: a vault holding a folder moved without a cascade (`named?/2`,
   `WalkSql.moved/0`, one `folders_moved_live` probe per operation, no vault
@@ -90,7 +90,7 @@ defmodule Engram.Notes.Location do
   alias Engram.DataMigrations.{Entry, NoteName, NoteNameKey}
   alias Engram.Folders.{Rows, WalkSql}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Helpers, Keys, Name}
+  alias Engram.Notes.{Helpers, Keys, Name, PathWrites}
   alias Engram.Repo
 
   require Logger
@@ -152,8 +152,9 @@ defmodule Engram.Notes.Location do
     )
   end
 
-  # `name_reads` (a flags-file key, `Engram.ServiceConfig.Overrides`) off is
-  # exactly release L's reads, with two exceptions:
+  # Names off (the `note_name` ledger not done; release P retired the
+  # `name_reads` kill switch, and once P's drop has run names are always
+  # on) is exactly release L's reads, with two exceptions:
   #   (a) reads L already had (S3/S5): a note under a folder moved without a
   #       cascade is shown and found by name, and its chain read; the
   #       moved-folder latch (`named?/2`) still sends the name arms;
@@ -163,9 +164,9 @@ defmodule Engram.Notes.Location do
   # row (`chains/1`, `page_chains/2`), the derived shown path of a keyed row
   # (`shown/4` `:off`, `shown_path/3`), and the whole-vault location read of
   # the listings (`listing_moves/3`, `vault_moves/2`).
-  @doc "Whether readers use names (the `note_name` ledger is done, `name_reads` not off)."
+  @doc "Whether readers use names (the `note_name` ledger is done, or the stored path keys are gone)."
   @spec on?() :: boolean()
-  def on?, do: Engram.ServiceConfig.get(:name_reads, true) == true and ledger_done?()
+  def on?, do: PathWrites.contracted?() or ledger_done?()
 
   # Read from the ledger row itself, not `NoteName.done?/0`, whose `true` is
   # kept for the node's lifetime (`Engram.Notes.Keys.ids?/0` does the same).
@@ -302,11 +303,14 @@ defmodule Engram.Notes.Location do
   name name at most one live note. Prod's install
   is; a self-host or fresh one whose backfill or guard is not done keeps
   release N's reads (stored keys, drift at its stored path), and release
-  P's drop waits for both.
+  P's drop waits for both. Once that drop has run, always (no stored key
+  is left to read).
   """
   @spec names_only?() :: boolean()
   def names_only?,
-    do: on?() and name_keys_done?() and Engram.Notes.PathWrites.name_guard_valid?()
+    do:
+      PathWrites.contracted?() or
+        (on?() and name_keys_done?() and PathWrites.name_guard_valid?())
 
   # Names only: ONE resolution of the distinct folder parts in their own
   # `folders` statement, then one bound `notes_name_key_live` probe per
@@ -640,7 +644,7 @@ defmodule Engram.Notes.Location do
         nil
 
       rows ->
-        # `name_reads` off is release L: a keyed row's chain is read only in
+        # Names off is release L: a keyed row's chain is read only in
         # a vault holding a folder moved without a cascade (`moved_only`);
         # a keyless row (exception b) still has its chain read.
         {keyless, keyed} =
@@ -660,7 +664,7 @@ defmodule Engram.Notes.Location do
 
   @doc """
   The chains a page read with `moved_column/1` needs (`chains/1`): with
-  `name_reads` on, always; off (release L), only when the page says its
+  names on, always; off (release L), only when the page says its
   vault holds a folder moved without a cascade or a note with no stored
   path (exception b), so an unmoved vault sends no chain statement, as L did.
   """
@@ -1003,7 +1007,7 @@ defmodule Engram.Notes.Location do
     fk = if Enum.any?(named, &hmac_only?/1), do: filter_key(user)
     on? = on?()
     # Drift is retired only where names are the only address (release O).
-    mode = if on? and Engram.Notes.PathWrites.name_guard_valid?(), do: :names_only, else: on?
+    mode = if on? and PathWrites.name_guard_valid?(), do: :names_only, else: on?
 
     {kept, tally} =
       Enum.reduce(named, {%{}, %{drift: 0, names_off: 0}}, fn row, {kept, tally} = acc ->

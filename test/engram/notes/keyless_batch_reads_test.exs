@@ -100,9 +100,9 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
   # among keyless ones), and the first asked note came back over budget.
   test "a big keyless note asked first ships before a keyed one", %{user: u, vault: v} do
     # Keyed (a stored path key), as every pre-release-N row is.
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     keyed = big(u, v, "Z/keyed.md", 2_000)
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
 
     assert %{rows: [[<<_, _::binary>>]]} =
              Repo.query!("SELECT path_hmac FROM notes WHERE id = $1", [Ecto.UUID.dump!(keyed.id)])

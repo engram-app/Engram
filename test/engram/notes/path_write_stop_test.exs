@@ -83,19 +83,19 @@ defmodule Engram.Notes.PathWriteStopTest do
   end
 
   test "a content update of a keyed row keeps it keyed", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "A/k.md")
     keyed!(u, note.id, "A/k.md")
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
     put(u, v, "A/k.md", "# T\n\nedited")
     keyed!(u, note.id, "A/k.md")
     shown!(u, v, "A/k.md", note.id)
   end
 
   test "a rename writes the live row keyless and a keyed tombstone", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "A/old.md")
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
 
     assert {:ok, _} = Notes.rename_note(u, v, "A/old.md", "B/new.md")
     keyless!(note.id)
@@ -120,11 +120,11 @@ defmodule Engram.Notes.PathWriteStopTest do
   end
 
   test "a restore writes the restored row keyless", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "D/r.md")
     op = Ecto.UUID.generate()
     assert {:ok, %{notes: 1}} = Engram.Folders.delete(u, v, "D", recursive: true, op_id: op)
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
 
     {:ok, plan} = Notes.plan_restore(u, v, op, DateTime.add(DateTime.utc_now(), -1, :day))
     assert {:ok, %{restored: [%{id: id}]}} = Notes.restore_notes(u, v, op, plan.notes)
@@ -157,8 +157,8 @@ defmodule Engram.Notes.PathWriteStopTest do
              )
   end
 
-  test "path_write_stop off writes the path again", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+  test "the gate closed writes the path again", %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "G/p.md")
     keyed!(u, note.id, "G/p.md")
 
@@ -187,7 +187,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   test "a keyless write is KeylessNotes.keyless!'s shape, column for column",
        %{user: u, vault: v} do
     written = put(u, v, "S/a.md")
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     modelled = put(u, v, "S/b.md")
     :ok = KeylessNotes.keyless!(modelled.id)
     assert nulls(written.id) == nulls(modelled.id)
@@ -204,9 +204,9 @@ defmodule Engram.Notes.PathWriteStopTest do
   # path (a rename of a keyed row), and a keyless row whose stamp is not
   # anchored is logged at error and counted.
   test "stripping the path re-anchors the stamp in the same write", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "R/a.md")
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
     assert {:ok, _} = Notes.rename_note(u, v, "R/a.md", "R/b.md")
     keyless!(note.id)
   end
@@ -230,7 +230,7 @@ defmodule Engram.Notes.PathWriteStopTest do
 
   # Contract 6: the fallback line names why each row is not derivable.
   test "the location fallback line carries a reason", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "W/a.md")
     Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(note.id)])
 
@@ -281,9 +281,9 @@ defmodule Engram.Notes.PathWriteStopTest do
   # create at the same path adopts the winner, as M does, rather than
   # answering a conflict (its lookup was planned before any keyless row).
   test "a first keyless create that loses a race answers as M does", %{user: u, vault: v} do
-    ServiceConfig.put_override(:path_write_stop, false)
+    ServiceConfig.put_override(:path_write_gate, false)
     m = race(u, v, "Race/keyed.md")
-    ServiceConfig.put_override(:path_write_stop, true)
+    ServiceConfig.put_override(:path_write_gate, true)
     n = race(u, v, "Race/keyless.md")
 
     # M adopts the winner (`{:raced, existing}`), then answers the loser's
@@ -316,6 +316,80 @@ defmodule Engram.Notes.PathWriteStopTest do
     Notes.upsert_note(u, v, %{"path" => path, "content" => "mine"}, actor: "api")
   end
 
+  # Once release P's drop has run, `path_write_stop` is ignored (infra 1990
+  # turned it off in prod, so every writer stores paths until then). After
+  # the drop no live-note writer may store `path_ciphertext`, `path_nonce`
+  # or `path_hmac`, the switch off included.
+  describe "after the drop, every live-note writer, path_write_stop off" do
+    setup do
+      :ok = ServiceConfig.put_override(:path_write_stop, false)
+      :ok = Fixtures.path_contract!()
+      # Neither the switch nor the write gate matters once the drop has run.
+      :ok = ServiceConfig.put_override(:path_write_gate, false)
+    end
+
+    defp pathless!(id) do
+      n = Fixtures.raw_note!(id)
+      assert {n.path_ciphertext, n.path_nonce, n.path_hmac} == {nil, nil, nil}
+    end
+
+    test "create", %{user: u, vault: v} do
+      pathless!(put(u, v, "W1/a.md").id)
+    end
+
+    test "upsert by path", %{user: u, vault: v} do
+      note = put(u, v, "W2/a.md")
+      assert put(u, v, "W2/a.md", "# T\n\nedited").id == note.id
+      pathless!(note.id)
+    end
+
+    test "rename", %{user: u, vault: v} do
+      note = put(u, v, "W3/a.md")
+      assert {:ok, _} = Notes.rename_note(u, v, "W3/a.md", "W3/b.md")
+      pathless!(note.id)
+    end
+
+    # REST refuses an id naming a LIVE note elsewhere (`:id_collision`); the
+    # id-keyed move (`move_note`) is a deleted note brought back at a new path.
+    test "move (a deleted note brought back by id at a new path)", %{user: u, vault: v} do
+      note = put(u, v, "W4/a.md")
+      :ok = Notes.delete_note(u, v, "W4/a.md")
+
+      assert {:ok, _} =
+               Notes.upsert_note(u, v, %{"id" => note.id, "path" => "W4b/a.md", "content" => "x"},
+                 actor: "api"
+               )
+
+      pathless!(note.id)
+      shown!(u, v, "W4b/a.md", note.id)
+    end
+
+    test "CRDT create and relocate", %{user: u, vault: v} do
+      id = Ecto.UUID.generate()
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "W5/g.md")
+      pathless!(id)
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "W5b/g.md")
+      pathless!(id)
+      shown!(u, v, "W5b/g.md", id)
+    end
+
+    test "batch move", %{user: u, vault: v} do
+      a = put(u, v, "W6/a.md")
+      b = put(u, v, "W6/b.md")
+      assert {:ok, %{moved: 2}} = Notes.batch_move_notes(u, v, [a.id, b.id], {:path, "W6b"})
+      Enum.each([a, b], &pathless!(&1.id))
+      shown!(u, v, "W6b/a.md", a.id)
+    end
+
+    test "folder rename cascade", %{user: u, vault: v} do
+      ServiceConfig.put_override(:folder_write_stop, false)
+      note = put(u, v, "W7/sub/a.md")
+      assert {:ok, _} = Notes.rename_folder(u, v, "W7", "W7b")
+      pathless!(note.id)
+      shown!(u, v, "W7b/sub/a.md", note.id)
+    end
+  end
+
   describe "the gate" do
     test "is off while the name guard or the relaxed shape is missing" do
       ServiceConfig.put_override(:path_write_gate, :read)
@@ -332,13 +406,23 @@ defmodule Engram.Notes.PathWriteStopTest do
       refute PathWrites.db_ready?()
     end
 
-    test "flag off, or the gate closed, keeps writing paths" do
+    test "the gate closed keeps writing paths" do
       assert PathWrites.stop?()
       ServiceConfig.put_override(:path_write_gate, false)
       refute PathWrites.stop?()
-      ServiceConfig.put_override(:path_write_gate, true)
+    end
+
+    # Before release P's drop, the kill switch still rules (prod has it off).
+    test "path_write_stop off keeps writing paths until the drop", %{user: u, vault: v} do
+      assert {:ok, :path_write_stop} = Engram.ServiceConfig.Overrides.flag_key("path_write_stop")
+      assert :path_write_stop in Engram.ServiceConfig.Overrides.flags_only()
       ServiceConfig.put_override(:path_write_stop, false)
       refute PathWrites.stop?()
+      note = put(u, v, "PS/a.md")
+      keyed!(u, note.id, "PS/a.md")
+
+      :ok = Fixtures.path_contract!()
+      assert PathWrites.stop?()
     end
   end
 end

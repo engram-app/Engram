@@ -13,6 +13,7 @@ defmodule EngramWeb.SyncController do
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Notes.NoteBody
+  alias Engram.Notes.PathWrites
   alias Engram.Repo
   alias EngramWeb.Schemas
 
@@ -214,9 +215,13 @@ defmodule EngramWeb.SyncController do
     # The named read only while release N's write gate is open: it requires
     # a valid `notes_name_live`, so no two live notes share a folder row and
     # name, and no two share a derived path. Closed, M's read.
+    # Once release P's drop has run, the named read whatever any flag says:
+    # the full read below probes indexes P dropped (`notes_manifest*`).
     named =
-      if named_ok? and Location.on?() and Engram.Notes.PathWrites.stop?(),
-        do: complete_named(user, vault, moved)
+      if named_ok? and
+           (PathWrites.contracted?() or
+              (Location.on?() and PathWrites.stop?())),
+         do: complete_named(user, vault, moved)
 
     names? = is_list(named)
 
@@ -286,14 +291,32 @@ defmodule EngramWeb.SyncController do
 
       gap ->
         :telemetry.execute([:engram, :location, :keyless_unanchored], %{count: gap}, %{})
-
-        Logger.error(
-          "sync manifest: live notes without a name stamp, full read",
-          Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
-        )
-
-        nil
+        unstamped(vault, gap, PathWrites.contracted?())
     end
+  end
+
+  # Before release P's drop the full read serves the gap at its stored path.
+  # After it the full read runs on dropped indexes and raises on any row
+  # written keyless (no stored path, no stamp to derive one). The drop's
+  # gate leaves no such row and no writer clears a stamp, so this is a
+  # writer bug: a manifest without the note would read to the plugin as a
+  # remote delete, so the request is refused (503, the client retries).
+  defp unstamped(vault, gap, false = _contracted) do
+    Logger.error(
+      "sync manifest: live notes without a name stamp, full read",
+      Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+    )
+
+    nil
+  end
+
+  defp unstamped(vault, gap, true) do
+    Logger.error(
+      "sync manifest: live notes without a name stamp, refusing to render",
+      Metadata.with_category(:error, :sync, vault_id: vault.id, not_derivable: gap)
+    )
+
+    raise EngramWeb.ManifestIncompleteError
   end
 
   # Every live note with a name stamp (prod: every live note), read
@@ -428,36 +451,75 @@ defmodule EngramWeb.SyncController do
          dek,
          current_seq
        ) do
-    moved = Location.listing_paths(conn.assigns.current_user, moves)
+    user = conn.assigns.current_user
+    moved = Location.listing_paths(user, moves)
     moved_seqs = Location.listing_seqs(moves)
-    note_rows = with_stored_paths(conn.assigns.current_user, note_rows, moved)
+    note_rows = with_stored_paths(user, note_rows, moved)
+    notes = listed_notes(note_rows, moved, moved_seqs, dek)
 
-    # One batch native call per column (`PathCrypto.decrypt_many!/3`): one key
-    # schedule, AAD built in Rust from the raw ids selected above. Measured
-    # 2-5x the per-row loop (docs/context/native-nifs.md). Parallel was
-    # slower: copying results back rivals the AES-GCM work.
-    notes =
-      Crypto.measure_decrypt_batch(:manifest_notes, length(note_rows), fn ->
-        fields = Enum.map(note_rows, &{&1.raw, &1.v, &1.ct, &1.nonce})
+    cond do
+      mode != :named or not shared_path?(notes) ->
+        render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
 
-        paths =
-          PathCrypto.listing_paths!(:notes, Enum.map(note_rows, & &1.id), fields, moved, dek)
+      PathWrites.contracted?() ->
+        refuse_shared(conn, notes)
 
-        for {row, path} <- Enum.zip(note_rows, paths) do
-          %{
-            id: row.id,
-            path: path,
-            content_hash: row.hash,
-            seq: shown_seq(row.seq, moved_seqs[row.id]),
-            crdt_head: row.crdt_head
-          }
-        end
-      end)
-      |> Enum.sort_by(& &1.path)
+      true ->
+        full_manifest(conn, dek)
+    end
+  end
 
-    if mode == :named and shared_path?(notes),
-      do: full_manifest(conn, dek),
-      else: render_listed(conn, notes, note_rows, attachment_rows, folder_rows, dek, current_seq)
+  # One batch native call per column (`PathCrypto.decrypt_many!/3`): one key
+  # schedule, AAD built in Rust from the raw ids selected above. Measured
+  # 2-5x the per-row loop (docs/context/native-nifs.md). Parallel was
+  # slower: copying results back rivals the AES-GCM work.
+  defp listed_notes(note_rows, moved, moved_seqs, dek) do
+    Crypto.measure_decrypt_batch(:manifest_notes, length(note_rows), fn ->
+      fields = Enum.map(note_rows, &{&1.raw, &1.v, &1.ct, &1.nonce})
+
+      paths =
+        PathCrypto.listing_paths!(:notes, Enum.map(note_rows, & &1.id), fields, moved, dek)
+
+      for {row, path} <- Enum.zip(note_rows, paths) do
+        %{
+          id: row.id,
+          path: path,
+          content_hash: row.hash,
+          seq: shown_seq(row.seq, moved_seqs[row.id]),
+          crdt_head: row.crdt_head
+        }
+      end
+    end)
+    |> Enum.sort_by(& &1.path)
+  end
+
+  # After release P's drop no path tells two notes at one derived path
+  # apart: a stored path left on a row written keyed before the drop goes
+  # stale at the first folder rename (nothing rewrites it), so it is never
+  # served. Refused (503), the ids hashed: served, the plugin would trash
+  # the file at the path neither note was served at. `notes_name_live`
+  # rules a real collision out, so this costs nothing in practice.
+  @spec refuse_shared(Plug.Conn.t(), [map()]) :: no_return()
+  defp refuse_shared(conn, notes) do
+    Logger.error(
+      "sync manifest: two notes at one derived path, refusing to render",
+      Metadata.with_category(:error, :sync,
+        user_id: conn.assigns.current_user.id,
+        vault_id: conn.assigns.current_vault.id,
+        note_ids: notes |> shared_ids() |> Enum.map_join(",", &Engram.Crypto.HMAC.hash_id/1)
+      )
+    )
+
+    raise EngramWeb.ManifestIncompleteError
+  end
+
+  defp shared_ids(notes) do
+    notes
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.flat_map(fn [a, b] ->
+      if is_binary(a.path) and a.path == b.path, do: [a.id, b.id], else: []
+    end)
+    |> Enum.uniq()
   end
 
   # Backstop for the named read: two notes served at one path cannot happen
