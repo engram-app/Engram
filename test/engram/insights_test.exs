@@ -178,6 +178,27 @@ defmodule Engram.InsightsTest do
     assert [%{client: "claude", calls: 3}] = a.by_client
   end
 
+  # Raw mcp_tool_called keeps 90 days (AnalyticsEventsPrune), so tool
+  # volumes read only that window, whatever the report's, and say since when:
+  # a 180-day view must not silently mix pruned and unpruned months.
+  test "ai_apps and converters read tool events only within the raw retention" do
+    p = payer()
+    old = signup(200)
+    event(old, "mcp_tool_called", %{"tool" => "old_tool", "client" => "claude"}, ago(100))
+    event(old, "payment_completed", %{"amount_bucket" => "under_10"}, ago(95))
+
+    a = Insights.report("ai_apps", :all, days: 365)
+    assert [%{tool: "search_notes", calls: 3}] = a.tools
+    assert [%{client: "claude", calls: 3}] = a.by_client
+
+    assert DateTime.diff(a.tools_since, DateTime.add(now(), -90, :day), :second) in -60..60
+
+    c = Insights.report("converters", :all, days: 365)
+    assert Enum.find(c.converters, &(&1.user_id == old.id)).before_paying.tools_used == 0
+    assert Enum.find(c.converters, &(&1.user_id == p.id)).before_paying.tools_used == 1
+    assert DateTime.diff(c.tools_since, a.tools_since, :second) in -60..60
+  end
+
   test "vaults: size distributions from the latest snapshot, vaults per user, growth" do
     u = signup(5)
     v1 = insert(:vault, user: u)

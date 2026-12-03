@@ -38,6 +38,56 @@ defmodule Engram.Maintenance.PrunePlansTest do
     refute sql =~ ~r/LIMIT \$\d/i, sql
   end
 
+  # Prod's mix (scale audit F1: 27% mcp_tool_called, 15% token issued) on
+  # both sides of the 90-day cutoff, seq scans allowed. A bitmap scan reads
+  # every entry past the cutoff before the LIMIT applies, so each batch would
+  # cost the whole backlog; an ordered index scan stops at the batch.
+  test "analytics_events raw 90-day batches: an ordered index scan, then pk probes" do
+    now = DateTime.utc_now()
+
+    # Enough rows that a batch (5,000) is a small part of each event's
+    # backlog, as in prod (1.2M rows): on fewer the LIMIT never stops a scan
+    # early and a bitmap is the cheaper plan.
+    for chunk <- Enum.chunk_every(1..120_000, 15_000) do
+      Repo.insert_all(
+        Engram.Analytics.Event,
+        for n <- chunk do
+          event =
+            cond do
+              rem(n, 100) < 27 -> "mcp_tool_called"
+              rem(n, 100) < 42 -> "mcp_oauth_token_issued"
+              true -> "e#{rem(n, 20)}"
+            end
+
+          %{event: event, props: %{}, inserted_at: DateTime.add(now, -rem(n, 200), :day)}
+        end
+      )
+    end
+
+    # Recorded in a savepoint rolled back after, so the plan sees the backlog.
+    {:error, [_two_year | raw]} =
+      Repo.transaction(fn ->
+        Repo.rollback(
+          deletes(
+            fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+            "analytics_events"
+          )
+        )
+      end)
+
+    assert length(raw) >= 2
+
+    # The seed's mcp_tool_called backlog is about two batches; the token
+    # backlog barely one, where a bitmap is as cheap (it reads one batch).
+    [sql | _] = for sql <- raw, sql =~ "'mcp_tool_called'", do: sql
+    refute sql =~ ~r/LIMIT \$\d/i, sql
+    plan = QueryPlan.generic_plan(sql, analyze: ["analytics_events"], fresh: true, seqscan: true)
+    assert plan =~ "Index Scan using analytics_events_event_inserted_at_index", plan
+    refute plan =~ "Bitmap", plan
+    refute plan =~ "Seq Scan", plan
+    assert Enum.any?(raw, &(&1 =~ "'mcp_oauth_token_issued'"))
+  end
+
   test "idempotency_keys: the expiry index serves the batch" do
     [sql | _] = deletes(fn -> Engram.Idempotency.prune_expired() end, "idempotency_keys")
 

@@ -16,7 +16,9 @@ defmodule Engram.Insights.Snapshot do
   rebuilds the event rollups of the 7 days before yesterday, so a missed
   run loses no activity. Account state cannot be recovered after the fact,
   so a healed day keeps `captured_at` NULL (and its state columns empty)
-  unless an earlier run captured it.
+  unless an earlier run captured it. Never rerun a day older than 90 days
+  (`AnalyticsEventsPrune.raw_retention_days/0`): its raw `mcp_tool_called`
+  is gone, so `mcp_tool_calls` would be rewritten from rollup remainders.
 
   Cross-tenant by design: reads every tenant through `Repo.maintenance()`.
   Set-based: a fixed number of queries whatever the user count. Never stores

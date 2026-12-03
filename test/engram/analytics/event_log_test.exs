@@ -216,6 +216,55 @@ defmodule Engram.Analytics.EventLogTest do
       assert Repo.all(from(e in Event, select: e.event, order_by: e.event)) == ["kept", "new"]
     end
 
+    # The high-volume raw events (scale audit F1) keep 90 days; their
+    # rollups and every funnel event keep two years.
+    test "prunes high-volume raw events after 90 days, keeps rollups and funnel events" do
+      now = DateTime.utc_now()
+      old = DateTime.add(now, -91, :day)
+
+      Repo.insert_all(
+        Event,
+        for event <-
+              ~w(mcp_tool_called mcp_oauth_token_issued mcp_tool_called_rollup surface_active
+                 surface_active_rollup signed_up vault_populated) do
+          %{event: event, props: %{}, inserted_at: old}
+        end ++
+          [%{event: "mcp_tool_called", props: %{}, inserted_at: DateTime.add(now, -89, :day)}]
+      )
+
+      assert {:ok, 2} = perform_job(AnalyticsEventsPrune, %{})
+
+      assert Repo.all(from(e in Event, select: e.event, order_by: e.event)) ==
+               ~w(mcp_tool_called mcp_tool_called_rollup signed_up surface_active
+                  surface_active_rollup vault_populated)
+    end
+
+    test "the raw-event prune deletes at most max_batches batches a run" do
+      old = DateTime.add(DateTime.utc_now(), -91, :day)
+      batch = AnalyticsEventsPrune.batch()
+
+      Repo.insert_all(
+        Event,
+        for(_ <- 1..(batch + 10), do: %{event: "mcp_tool_called", props: %{}, inserted_at: old})
+      )
+
+      assert AnalyticsEventsPrune.prune_raw(1) == batch
+      assert Repo.aggregate(Event, :count) == 10
+    end
+
+    test "with the analytics_raw_retention flag false, raw events keep two years" do
+      :ok = Engram.ServiceConfig.put_override(:analytics_raw_retention, false)
+      now = DateTime.utc_now()
+
+      Repo.insert_all(Event, [
+        %{event: "mcp_tool_called", props: %{}, inserted_at: DateTime.add(now, -91, :day)},
+        %{event: "mcp_tool_called", props: %{}, inserted_at: DateTime.add(now, -731, :day)}
+      ])
+
+      assert {:ok, 1} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.aggregate(Event, :count) == 1
+    end
+
     # Retention follows the readers: the operator reports look a user's
     # metrics up up to two years back (the longest report window), but read
     # vault metrics only for the last 30 days, and the per-user page within
