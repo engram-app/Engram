@@ -1292,15 +1292,15 @@ defmodule Engram.Crypto.UserDekRotation do
     :ok
   end
 
-  # Task 11.1: a point's display envelope (`chunk_points.display_ct`, notes
-  # over the display threshold only), bound to its point id. Only the
+  # Task 11.1: a point's display envelope (`chunk_points.display_ct`, only on
+  # rows indexed before indexing stopped writing it), bound to its point id. Only the
   # envelope is rewrapped: `slice_sum` and the offsets hold no plaintext and
   # no key. The
   # AAD does not change across a rotation, only the key. Old-then-new, so a
   # resumed rotation skips rows it already re-wrapped. A row unreadable under
   # both keys is NULLed rather than aborting the rotation: search then
-  # re-derives the text from the note content, and the next index pass
-  # writes the envelope again.
+  # re-derives the text from the note content (the next index pass writes
+  # no envelope).
   defp sweep_chunk_texts(%User{id: user_id}, old_dek, new_dek) do
     IdWindows.each_batch(user_id, Engram.Notes.ChunkPoint, fn batch_ids ->
       Repo.transaction(fn ->
