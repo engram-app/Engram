@@ -294,6 +294,26 @@ defmodule EngramWeb.OAuthMcpAnalyticsTest do
              }
   end
 
+  # One row per refresh was 15% of analytics_events (scale audit F1 b); the
+  # refresh count stays in `engram_prom_ex_oauth_token_total`.
+  test "a refresh_token grant emits no mcp_oauth_token_issued", %{client: client, user: user} do
+    {verifier, challenge} = pkce_pair()
+
+    %{"refresh_token" => rt} =
+      json_response(exchange(client, mint_code(client, user, challenge), verifier), 200)
+
+    assert event(drain(), "mcp_oauth_token_issued")
+
+    post(build_conn(), "/oauth/token", %{
+      "grant_type" => "refresh_token",
+      "refresh_token" => rt,
+      "client_id" => client.client_id
+    })
+    |> json_response(200)
+
+    refute event(drain(), "mcp_oauth_token_issued")
+  end
+
   test "a failed exchange emits mcp_oauth_token_failed, attributed to the code's user", %{
     client: client,
     user: user
