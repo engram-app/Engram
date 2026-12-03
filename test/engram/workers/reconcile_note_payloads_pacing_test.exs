@@ -451,6 +451,8 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
               vault: nil,
               user_id: user.id,
               vault_id: vault.id,
+              # At the root row, made below (`notes_live_folder_ref_check`).
+              folder_ref_id: vault.id,
               payload_hash: :crypto.strong_rand_bytes(32)
             )
 
@@ -459,6 +461,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
 
       bulk_insert!(Engram.Accounts.User, for({u, _, _, _} <- users, do: u))
       bulk_insert!(Engram.Vaults.Vault, for({_, v, _, _} <- users, do: v))
+      Engram.FolderRows.insert_placeholder_roots!(for {_, v, _, _} <- users, do: v.id)
       bulk_insert!(Engram.Notes.Note, for({_, _, n, _} <- users, do: n))
       users = for {u, _v, n, points} <- users, do: {u, n, points}
 

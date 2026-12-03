@@ -236,7 +236,18 @@ defmodule Engram.Repo.TenantTxnCommitResetTest do
 
       blank = %Note{}
       note = Engram.Factory.build(:note)
-      Repo.insert!(%{note | user: blank.user, vault: blank.vault, user_id: t, vault_id: vault_id})
+      # Live, so it names the vault's root row (`notes_live_folder_ref_check`).
+      root = Engram.FolderRows.insert_placeholder_root!(vault_id)
+
+      Repo.insert!(%{
+        note
+        | user: blank.user,
+          vault: blank.vault,
+          user_id: t,
+          vault_id: vault_id,
+          folder_ref_id: root
+      })
+
       :ok
     end
 

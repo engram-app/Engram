@@ -144,6 +144,7 @@ defmodule Engram.Bookkeeping.DrainTest do
     } do
       n = write!(u, v, "Lost/n.md")
       root = write!(u, v, "root2.md")
+      Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL")
       sql!("DELETE FROM folders")
 
@@ -247,6 +248,7 @@ defmodule Engram.Bookkeeping.DrainTest do
 
     test "an open FolderTable ledger is left to the hourly runner", %{user: u, vault: v} do
       write!(u, v, "Open/n.md")
+      Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL")
       sql!("DELETE FROM folders")
       assert %{folder: 1} = Drain.run()
@@ -330,6 +332,7 @@ defmodule Engram.Bookkeeping.DrainTest do
   } do
     for i <- 1..150, do: write!(u, v, "F#{rem(i, 5)}/n#{i}.md")
     lost = write!(u, v, "Lost/x.md")
+    Engram.LegacyNullRefs.allow!()
     sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(lost.id)])
 
     [{table, sql} | _] = Drain.probes(:folder)

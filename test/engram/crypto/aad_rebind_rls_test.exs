@@ -100,7 +100,7 @@ defmodule Engram.Crypto.AadRebindRlsTest do
     note =
       %Note{}
       |> Ecto.Changeset.cast(fields, Map.keys(fields))
-      |> Engram.Fixtures.insert_note_row!()
+      |> Engram.Fixtures.insert_note_row!(folder: "legacy")
 
     # Guard the fixture itself: if this ever lands v2, every assertion below
     # would pass for the wrong reason.

@@ -37,6 +37,7 @@ defmodule Engram.DataMigrations.FolderTableTest do
   # What the migration finds: rows written before the trigger and the folder
   # rows existed. Wipes both, as a pre-release database would look.
   defp unresolve! do
+    Engram.LegacyNullRefs.allow!()
     Repo.query!("UPDATE notes SET folder_ref_id = NULL")
     Repo.query!("UPDATE attachments SET folder_ref_id = NULL, folder_ref_stamp = NULL")
     Repo.query!("DELETE FROM folders")
@@ -311,6 +312,7 @@ defmodule Engram.DataMigrations.FolderTableTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       n = note!(u, v, "A/N.md")
       att = attachment!(u, v, "A/img.png")
       unresolve!()
@@ -319,8 +321,14 @@ defmodule Engram.DataMigrations.FolderTableTest do
 
       # The previous release writes a note into a folder that has no row yet
       # (the trigger leaves NULL), and an attachment loses its reference.
-      # (`insert_note!` is that writer: the app's own writers now create the row.)
-      fresh = Engram.Fixtures.insert_note!(u, v, %{path: "Fresh/Sub/Z.md", content: "# T"})
+      # (`insert_note!` with no reference is that writer.)
+      fresh =
+        Engram.Fixtures.insert_note!(u, v, %{
+          path: "Fresh/Sub/Z.md",
+          content: "# T",
+          folder_ref_id: nil
+        })
+
       assert ref("notes", fresh.id) == nil
 
       Repo.query!(

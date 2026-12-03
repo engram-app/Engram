@@ -192,15 +192,18 @@ defmodule Engram.CacheEvictionTriggersTest do
     end)
   end
 
+  # A live note names its vault's root row (`notes_live_folder_ref_check`).
   defp insert_note(user_id, vault_id) do
+    Engram.FolderRows.insert_placeholder_root!(vault_id, &sql/2)
+
     %{rows: [[id]]} =
       sql(
         """
-        INSERT INTO notes (user_id, vault_id, path_hmac, mtime_at, created_at, updated_at, seq,
-                           folder_ciphertext, folder_nonce, folder_hmac,
+        INSERT INTO notes (user_id, vault_id, folder_ref_id, path_hmac, mtime_at, created_at,
+                           updated_at, seq, folder_ciphertext, folder_nonce, folder_hmac,
                            title_ciphertext, tags_ciphertext)
-        VALUES ($1, $2, $3, to_timestamp(1), now(), now(), 1, '\\x00', '\\x00', '\\x00', '\\x00',
-                '\\x00')
+        VALUES ($1, $2, $2, $3, to_timestamp(1), now(), now(), 1, '\\x00', '\\x00', '\\x00',
+                '\\x00', '\\x00')
         RETURNING id
         """,
         [Ecto.UUID.dump!(user_id), Ecto.UUID.dump!(vault_id), :crypto.strong_rand_bytes(32)]
@@ -225,12 +228,14 @@ defmodule Engram.CacheEvictionTriggersTest do
 
       refute_receive {:notification, _, _, "note_counts_changed", _}, 300
 
-      other_vault = Ecto.UUID.dump!(insert_vault(user_id))
+      other_vault = insert_vault(user_id)
+      Engram.FolderRows.insert_placeholder_root!(other_vault, &sql/2)
+      other_vault = Ecto.UUID.dump!(other_vault)
       flush()
 
       for {set, params} <- [
             {"path_hmac = $2", [:crypto.strong_rand_bytes(32)]},
-            {"vault_id = $2", [other_vault]},
+            {"vault_id = $2, folder_ref_id = $2", [other_vault]},
             {"kind = 'folder', path_hmac = NULL, " <>
                "title_ciphertext = NULL, tags_ciphertext = NULL", []},
             {"deleted_at = now()", []}

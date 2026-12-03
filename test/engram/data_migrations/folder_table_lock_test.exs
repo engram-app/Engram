@@ -48,8 +48,19 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
     user: user,
     vault: vault
   } do
-    # The previous release's write (the app's own writers create the folder row).
+    # The previous release's write: no reference, no folder row (the app's
+    # own writers create the folder row).
     note = Engram.Fixtures.insert_note!(user, vault, %{path: "Dir/l.md", content: "x"})
+    Engram.LegacyNullRefs.allow_committed!(:real)
+
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
+          Ecto.UUID.dump!(note.id)
+        ])
+
+        Repo.query!("DELETE FROM folders WHERE user_id = $1", [Ecto.UUID.dump!(user.id)])
+      end)
 
     test = self()
 
@@ -159,6 +170,8 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
     note = Engram.Fixtures.insert_note!(user, vault, %{path: "Dir/d.md", content: "x"})
 
     # Back to what the previous release left: no folder row, no ref.
+    Engram.LegacyNullRefs.allow_committed!(:real)
+
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
         Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE user_id = $1", [

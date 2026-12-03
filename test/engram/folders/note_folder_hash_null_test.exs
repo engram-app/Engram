@@ -76,6 +76,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
 
     test "a raw restore of a note with no hash and a dead reference is healed",
          %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       n = note!(u, v, "A/n.md")
       a = ref(n)
       clear_hash!(n)
@@ -113,6 +114,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
     test "heals an unresolved note that has no hash", %{user: u, vault: v} do
       n = note!(u, v, "A/B/n.md")
       clear_hash!(n)
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(n.id)])
 
       FolderTable.run_pass(user_ids: [u.id])
@@ -124,6 +126,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
       n = note!(u, v, "top.md")
       clear_hash!(n)
       # As a writer before S6 step 1b left it: FolderTable never sets a root one.
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(n.id)])
 
       assert FolderTable.run_pass(user_ids: [u.id]) == :done

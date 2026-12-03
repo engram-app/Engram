@@ -132,6 +132,7 @@ defmodule Engram.Bookkeeping.CanaryTest do
     # No index can find a reference to a soft-deleted folder row, so the
     # canary counts it.
     test "a note whose reference names a deleted folder row", ctx do
+      Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
       {:ok, n} = Notes.upsert_note(u, v, %{"path" => "F/n.md", "content" => "x"}, actor: "api")
 

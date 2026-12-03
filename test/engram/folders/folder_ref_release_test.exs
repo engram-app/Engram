@@ -180,6 +180,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       lost = note!(u, v, "Gone/lost.md")
       row = FolderRows.ref("notes", lost.id)
       assert row
@@ -212,6 +213,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     end
 
     test "the drain heals the released reference back to a live row", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       :ok = Engram.DataMigrations.mark_done(FolderTable.name(), FolderTable.version())
       lost = note!(u, v, "Gone/lost.md")
       att = attachment!(u, v, "Gone/a.png")
@@ -240,6 +242,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       kept = note!(u, v, "Kept/n.md")
       gone = note!(u, v, "Gone/n.md")
       kept_row = FolderRows.ref("notes", kept.id)
@@ -302,6 +305,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # tenant). Red on d5dbcd173, whose deferred trigger ran at that outer
     # commit with no tenant and so, under FORCE RLS, updated nothing.
     test "a REST merge rename leaves no reference to the retired row", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       note!(u, v, "Src/n.md")
       src = FolderRows.tree(u)["Src"].id
       straggler = straggler!(u, v, src)
@@ -318,6 +322,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       {:ok, marker} = Notes.create_folder_marker(u, v, "Src")
       note!(u, v, "Src/n.md")
       src = FolderRows.tree(u)["Src"].id
@@ -467,6 +472,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     end
 
     test "a note whose reference names a dead row is re-pointed", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       n = note!(u, v, "P/n.md")
       live = FolderRows.ref("notes", n.id)
       dead = FolderRows.insert!(u, v, <<0::256>>, deleted_at: ~U[2026-11-01 00:00:00Z])
@@ -547,6 +553,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       n = note!(u, v, "Hard/n.md")
       a = attachment!(u, v, "Hard/a.png")
       row = FolderRows.ref("notes", n.id)

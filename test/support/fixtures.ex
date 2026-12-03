@@ -5,6 +5,7 @@ defmodule Engram.Fixtures do
 
   alias Engram.Accounts.User
   alias Engram.Crypto.Envelope
+  alias Engram.Folders.Rows
   alias Engram.Notes.Note
   alias Engram.Notes.NoteBody
   alias Engram.Repo
@@ -55,10 +56,13 @@ defmodule Engram.Fixtures do
         # stamp a real per-vault seq inside the tenant txn (next_seq!'s
         # row-lock contract) unless the caller overrode it.
         note_attrs = Map.put_new(note_attrs, :seq, Engram.Vaults.next_seq!(vault.id))
+        # Placed as every app writer places it (`notes_live_folder_ref_check`).
+        ref = Map.get_lazy(note_attrs, :folder_ref_id, fn -> folder_ref!(user, vault, folder) end)
 
         note =
           %Note{}
           |> Note.changeset(note_attrs)
+          |> Ecto.Changeset.put_change(:folder_ref_id, ref)
           |> Repo.insert!()
 
         # As every app writer: the body row in the same transaction, from
@@ -88,16 +92,18 @@ defmodule Engram.Fixtures do
 
     rows =
       for entry <- entries do
-        note =
+        {note, folder} =
           case entry do
             # The factory's seq is a placeholder: the allocator's block
             # below stamps it, as it does an attrs entry without `seq`.
+            # Its folder envelope is random bytes: placed at the root.
             %Note{} = note ->
-              %{note | seq: nil}
+              {%{note | seq: nil}, ""}
 
             attrs ->
-              {note_attrs, _, _, _} = note_attrs(user, vault, attrs)
-              %Note{} |> Note.changeset(note_attrs) |> Ecto.Changeset.apply_changes()
+              {note_attrs, _, folder, _} = note_attrs(user, vault, attrs)
+
+              {%Note{} |> Note.changeset(note_attrs) |> Ecto.Changeset.apply_changes(), folder}
           end
 
         note
@@ -107,13 +113,20 @@ defmodule Engram.Fixtures do
         # Nil fields left out, as `Repo.insert!/2` leaves out a nil
         # read-after-write column: the column default fills them.
         |> Map.reject(fn {_, v} -> is_nil(v) end)
+        |> Map.put(:folder, folder)
       end
 
     Repo.with_tenant!(user.id, fn ->
       last = Engram.Vaults.next_seq_block!(vault.id, length(rows))
+      # Placed as every app writer places them (`notes_live_folder_ref_check`).
+      folders = rows |> Enum.map(& &1.folder) |> Enum.uniq()
+      {:ok, refs} = Rows.ensure_all(user, vault.id, folders, root: true)
 
       rows =
         rows
+        |> Enum.map(fn row ->
+          row |> Map.put_new(:folder_ref_id, refs[row.folder]) |> Map.delete(:folder)
+        end)
         |> Enum.with_index(last - length(rows) + 1)
         |> Enum.map(fn {row, seq} -> Map.put_new(row, :seq, seq) end)
 
@@ -131,6 +144,23 @@ defmodule Engram.Fixtures do
   end
 
   defp with_dek(user), do: user
+
+  defp placed(cs, folder) do
+    if Ecto.Changeset.get_field(cs, :kind) == "note" and
+         is_nil(Ecto.Changeset.get_field(cs, :folder_ref_id)) do
+      user = Repo.get!(User, Ecto.Changeset.get_field(cs, :user_id), skip_tenant_check: true)
+      vault = %{id: Ecto.Changeset.get_field(cs, :vault_id)}
+      ref = Repo.with_tenant!(user.id, fn -> folder_ref!(user, vault, folder) end)
+      Ecto.Changeset.put_change(cs, :folder_ref_id, ref)
+    else
+      cs
+    end
+  end
+
+  defp folder_ref!(user, vault, folder) do
+    {:ok, id} = Rows.ensure(user, vault.id, folder, root: true)
+    id
+  end
 
   # The `notes` columns of a note `insert_note!/3` writes, and its path,
   # folder and tags (virtual on the schema).
@@ -599,16 +629,17 @@ defmodule Engram.Fixtures do
   envelope a test builds) and its body row, as an app writer does: the
   body ciphertexts are virtual on `Note` (R8(b2)), so `Repo.insert!/2`
   alone would drop them. Returns the note with them set.
-  """
-  def insert_note_row!(note_or_changeset, opts \\ [skip_tenant_check: true]) do
-    note = Repo.insert!(note_or_changeset, opts)
 
-    values =
-      case note_or_changeset do
-        %Ecto.Changeset{} = cs -> Ecto.Changeset.apply_changes(cs)
-        %Note{} = n -> n
-      end
-      |> Map.take(NoteBody.body_fields())
+  A note row with no `folder_ref_id` is placed at `folder:` (the folder
+  of its path, default the root), as every writer places it
+  (`notes_live_folder_ref_check`).
+  """
+  def insert_note_row!(note_or_changeset, opts \\ []) do
+    {folder, opts} = Keyword.pop(opts, :folder, "")
+    cs = placed(Ecto.Changeset.change(note_or_changeset), folder)
+    note = Repo.insert!(cs, Keyword.put_new(opts, :skip_tenant_check, true))
+
+    values = cs |> Ecto.Changeset.apply_changes() |> Map.take(NoteBody.body_fields())
 
     _ = NoteBody.put!({note.id, values})
     struct(note, values)
@@ -628,7 +659,7 @@ defmodule Engram.Fixtures do
 
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        Engram.Folders.Rows.ensure_all(user, vault.id, [folder | subfolders])
+        Rows.ensure_all(user, vault.id, [folder | subfolders])
       end)
 
     for i <- 1..atts//1 do

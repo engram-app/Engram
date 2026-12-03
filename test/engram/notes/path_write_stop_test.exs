@@ -257,6 +257,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   test "the location fallback line carries a reason", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "W/a.md")
+    Engram.LegacyNullRefs.allow!()
     Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(note.id)])
 
     Logger.configure(level: :info)

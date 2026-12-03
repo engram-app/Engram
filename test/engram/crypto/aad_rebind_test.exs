@@ -78,7 +78,7 @@ defmodule Engram.Crypto.AadRebindTest do
             :dek_version
           ]
         )
-        |> Engram.Fixtures.insert_note_row!()
+        |> Engram.Fixtures.insert_note_row!(folder: "legacy")
 
       assert legacy_note.dek_version == 1
 

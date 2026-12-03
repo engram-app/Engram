@@ -223,12 +223,18 @@ defmodule Engram.Release.NotesPathExpandTest do
       {user, vault} = committed_owner!()
       id = Ecto.UUID.dump!(committed_note!(user, vault, "A/x.md").id)
 
+      # A NULL folder row is refused by v5 and, from release Q3, by
+      # `notes_live_folder_ref_check` too: either name answers.
       for set <- ["name_hmac = NULL", "folder_ref_id = NULL"] do
-        assert_raise Postgrex.Error, ~r/notes_kind_shape_v5_check/, fn ->
-          unboxed(fn ->
-            Repo.query!("UPDATE notes SET path_hmac = NULL, #{set} WHERE id = $1", [id])
-          end)
-        end
+        assert_raise Postgrex.Error,
+                     ~r/notes_kind_shape_v5_check|notes_live_folder_ref_check/,
+                     fn ->
+                       unboxed(fn ->
+                         Repo.query!("UPDATE notes SET path_hmac = NULL, #{set} WHERE id = $1", [
+                           id
+                         ])
+                       end)
+                     end
       end
     end
 

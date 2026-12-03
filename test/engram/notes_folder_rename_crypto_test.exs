@@ -77,29 +77,32 @@ defmodule Engram.NotesFolderRenameCryptoTest do
 
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        Engram.Fixtures.insert_note_row!(%Notes.Note{
-          id: Ecto.UUID.generate(),
-          version: 1,
-          seq: Engram.Vaults.next_seq!(vault.id),
-          content_hash: Engram.Crypto.hmac_content_hash(content_key, content),
-          mtime: 0.0,
-          user_id: user.id,
-          vault_id: vault.id,
-          dek_version: 1,
-          content_ciphertext: content_ct,
-          content_nonce: content_n,
-          title_ciphertext: title_ct,
-          title_nonce: title_n,
-          path_ciphertext: path_ct,
-          path_nonce: path_n,
-          path_hmac: Engram.Crypto.hmac_field(filter_key, "Old/legacy.md"),
-          folder_ciphertext: folder_ct,
-          folder_nonce: folder_n,
-          folder_hmac: Engram.Crypto.hmac_field(filter_key, "Old"),
-          tags_ciphertext: tags_ct,
-          tags_nonce: tags_n,
-          tags_hmac: []
-        })
+        Engram.Fixtures.insert_note_row!(
+          %Notes.Note{
+            id: Ecto.UUID.generate(),
+            version: 1,
+            seq: Engram.Vaults.next_seq!(vault.id),
+            content_hash: Engram.Crypto.hmac_content_hash(content_key, content),
+            mtime: 0.0,
+            user_id: user.id,
+            vault_id: vault.id,
+            dek_version: 1,
+            content_ciphertext: content_ct,
+            content_nonce: content_n,
+            title_ciphertext: title_ct,
+            title_nonce: title_n,
+            path_ciphertext: path_ct,
+            path_nonce: path_n,
+            path_hmac: Engram.Crypto.hmac_field(filter_key, "Old/legacy.md"),
+            folder_ciphertext: folder_ct,
+            folder_nonce: folder_n,
+            folder_hmac: Engram.Crypto.hmac_field(filter_key, "Old"),
+            tags_ciphertext: tags_ct,
+            tags_nonce: tags_n,
+            tags_hmac: []
+          },
+          folder: "Old"
+        )
       end)
 
     {:ok, _} = Notes.rename_folder(user, vault, "Old", "New")
@@ -153,29 +156,32 @@ defmodule Engram.NotesFolderRenameCryptoTest do
 
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        Engram.Fixtures.insert_note_row!(%Notes.Note{
-          id: legacy_id,
-          version: 1,
-          seq: Engram.Vaults.next_seq!(vault.id),
-          content_hash: Engram.Crypto.hmac_content_hash(content_key, legacy_content),
-          mtime: 0.0,
-          user_id: user.id,
-          vault_id: vault.id,
-          dek_version: 1,
-          content_ciphertext: content_ct,
-          content_nonce: content_n,
-          title_ciphertext: title_ct,
-          title_nonce: title_n,
-          path_ciphertext: path_ct,
-          path_nonce: path_n,
-          path_hmac: Engram.Crypto.hmac_field(filter_key, "Old/legacy.md"),
-          folder_ciphertext: folder_ct,
-          folder_nonce: folder_n,
-          folder_hmac: Engram.Crypto.hmac_field(filter_key, "Old"),
-          tags_ciphertext: tags_ct,
-          tags_nonce: tags_n,
-          tags_hmac: []
-        })
+        Engram.Fixtures.insert_note_row!(
+          %Notes.Note{
+            id: legacy_id,
+            version: 1,
+            seq: Engram.Vaults.next_seq!(vault.id),
+            content_hash: Engram.Crypto.hmac_content_hash(content_key, legacy_content),
+            mtime: 0.0,
+            user_id: user.id,
+            vault_id: vault.id,
+            dek_version: 1,
+            content_ciphertext: content_ct,
+            content_nonce: content_n,
+            title_ciphertext: title_ct,
+            title_nonce: title_n,
+            path_ciphertext: path_ct,
+            path_nonce: path_n,
+            path_hmac: Engram.Crypto.hmac_field(filter_key, "Old/legacy.md"),
+            folder_ciphertext: folder_ct,
+            folder_nonce: folder_n,
+            folder_hmac: Engram.Crypto.hmac_field(filter_key, "Old"),
+            tags_ciphertext: tags_ct,
+            tags_nonce: tags_n,
+            tags_hmac: []
+          },
+          folder: "Old"
+        )
       end)
 
     {:ok, count} = Notes.rename_folder(user, vault, "Old", "New")

@@ -29,8 +29,10 @@ defmodule Engram.DataMigrations.RootRefsTest do
   end
 
   # What a previous-release node leaves: a root note with no reference.
-  defp old_release!(note),
-    do: Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(note.id)])
+  defp old_release!(note) do
+    Engram.LegacyNullRefs.allow!()
+    Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(note.id)])
+  end
 
   defp drop_root!(vault),
     do: Repo.query!("DELETE FROM folders WHERE id = $1", [dump(Rows.root_id(vault.id))])
