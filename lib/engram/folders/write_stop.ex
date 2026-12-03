@@ -106,7 +106,8 @@ defmodule Engram.Folders.WriteStop do
   at the target during the locked move, `raced` a note written after the
   scan). Hashed user and vault ids only: no path, no name, no count of
   notes. Emitted once per op by `Folders.rename/5` after the claim retries
-  settle, never per attempt or per note. `result` is whether the op
+  settle, never per attempt or per note. Shipped to Loki
+  (`Metadata.ship_to_loki/1`). `result` is whether the op
   committed (`ok`) or was refused or rolled back (`error`); a reason not in
   the list reads `unknown`, and this never raises.
   """
@@ -116,10 +117,14 @@ defmodule Engram.Folders.WriteStop do
 
     Logger.info(
       "folder_op cascade reason=#{reason} result=#{result}",
-      Metadata.with_category(:info, :sync,
+      :info
+      |> Metadata.with_category(:sync,
         user_id: HMAC.hash_user_id(to_string(user.id)),
         vault_id: HMAC.hash_id(to_string(vault.id))
       )
+      # Shipped so prod can count fallbacks before release Q2 deletes them;
+      # `:info` + `:sync` alone never reaches Loki. Once per op, never per note.
+      |> Metadata.ship_to_loki()
     )
 
     :ok

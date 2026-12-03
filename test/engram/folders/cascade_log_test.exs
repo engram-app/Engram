@@ -125,6 +125,23 @@ defmodule Engram.Folders.CascadeLogTest do
       refute line =~ "A/"
     end
 
+    test "the line ships to Loki (info + :sync is not an info-to-Loki category)",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:folder_write_stop, false)
+
+      {{:ok, _}, events} =
+        Engram.Test.LogCapture.with_events(fn -> Folders.rename(u, v, "A", "B") end)
+
+      assert [e] =
+               Enum.filter(events, fn
+                 %{msg: {:string, s}} -> IO.chardata_to_string(s) =~ "folder_op cascade"
+                 _ -> false
+               end)
+
+      assert e.meta[:loki_ship] == true
+      assert e.meta[:ship] == "loki"
+    end
+
     test "not_derivable cascades and logs its reason once", %{user: u, vault: v} do
       sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [Ecto.UUID.dump!(v.id)])
       assert [line] = lines(rename_log(u, v, "A", "B"))
