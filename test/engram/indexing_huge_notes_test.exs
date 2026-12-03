@@ -186,17 +186,14 @@ defmodule Engram.IndexingHugeNotesTest do
     rows = Repo.all(from(c in Chunk, where: c.user_id == ^ctx.user.id), skip_tenant_check: true)
 
     assert length(rows) > 4_369, "fixture must overflow one statement (got #{length(rows)})"
-    # Over the display threshold: every point row holds its envelope.
+    # No size stores a display envelope: every row slices from content.
     points =
       Repo.all(from(p in Engram.Notes.ChunkPoint, where: p.user_id == ^ctx.user.id),
         skip_tenant_check: true
       )
 
     assert length(points) == length(rows)
-    assert Enum.all?(points, &is_binary(&1.display_ct))
-    row = hd(points)
-    {:ok, dek} = Crypto.get_dek(ctx.user)
-    assert {:ok, {_text, _heading}} = Crypto.decrypt_chunk_text(row, dek, row.point_id)
+    assert Enum.all?(points, &(is_nil(&1.display_ct) and is_integer(&1.slice_sum)))
   end
 
   # Real Qdrant (the unit-tests CI job runs `:qdrant_integration`): a word in

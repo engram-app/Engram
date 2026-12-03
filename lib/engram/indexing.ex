@@ -3820,14 +3820,13 @@ defmodule Engram.Indexing do
   defp merge_keyword_vectors(built, _vectors), do: built
 
   defp prepared_map(note, plan, built, dek, note_payload, rebuild?, flat) do
-    mode = if display_ct?(note), do: :sealed, else: :sum
     qdrant_points = for(%{point: p} <- built, p != nil, do: p)
 
     {:ok,
      %{
        note: note,
        chunk_rows: Enum.map(built, & &1.row),
-       point_rows: point_rows(plan.entries, built, dek, mode),
+       point_rows: point_rows(plan.entries, built, dek),
        qdrant_points: qdrant_points,
        point_kinds: for(%{kind: k, dense?: d} <- built, do: {k, d}),
        # Straight from the plan, not re-derived from `built`. Two independent
@@ -3857,18 +3856,20 @@ defmodule Engram.Indexing do
   # gets a `chunk_points` row (written in the same transaction as its
   # `chunks` row, `commit_index/2`) carrying `slice_sum`, the checksum of its
   # chunk's display text; search derives the text from the note content
-  # (`display_chunks/3`). Only a note at or over `display_ct_threshold/0` also
-  # stores the text and heading, sealed as ONE envelope bound to the point
-  # id, so a hit there never decrypts and re-chunks the whole note. A reused
-  # point is sealed afresh from the chunk in hand: rows are rewritten
-  # wholesale anyway.
-  defp point_rows(entries, built, dek, mode) do
+  # (`display_chunks/3`), for every note size. `display_ct` (a second
+  # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
+  # written; search still opens rows that hold one until a later release
+  # stops reading it and a contract release drops the column.
+  # ponytail: a hit in a big note re-chunks the whole note, ~0.25 ms/KB (8 ms
+  # at 32 KB, ~2.5 s at the 10 MB cap). Slice by char_start/char_end if big
+  # notes show up in search latency.
+  defp point_rows(entries, built, dek) do
     ck = Crypto.dek_content_hash_key_from_bytes(dek)
 
     Enum.zip_with(entries, built, fn entry, %{row: row} ->
       chunk = entry_chunk(entry)
 
-      point = %{
+      %{
         point_id: row.qdrant_point_id,
         note_id: row.note_id,
         user_id: row.user_id,
@@ -3880,26 +3881,12 @@ defmodule Engram.Indexing do
         member_fps: member_fps(row.member_hmacs),
         display_ct: nil
       }
-
-      if mode == :sealed, do: Map.merge(point, seal(chunk, dek, row)), else: point
     end)
   end
 
   # The 16-hex member fingerprint prefixes as 8 raw bytes each, concatenated.
   defp member_fps(nil), do: nil
   defp member_fps(hexes), do: Enum.map_join(hexes, &Base.decode16!(&1, case: :mixed))
-
-  defp seal(chunk, dek, row),
-    do: Crypto.encrypt_chunk_text(chunk.text, chunk.heading_path, dek, row.qdrant_point_id)
-
-  # Design owner, 2026-10-21: 32 KB bounds the search re-chunk of one hit
-  # note to ~8 ms (~0.19-0.26 ms/KB measured), <= ~0.4 s at limit 50.
-  @display_ct_threshold 32 * 1024
-
-  defp display_ct?(note), do: byte_size(note.content || "") >= @display_ct_threshold
-
-  @doc "Notes whose plaintext content is at least this many bytes store each chunk's display envelope."
-  def display_ct_threshold, do: @display_ct_threshold
 
   @doc """
   A chunk's display-text checksum, as a signed int4 for the column: the

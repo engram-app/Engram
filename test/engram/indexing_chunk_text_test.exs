@@ -2,9 +2,8 @@ defmodule Engram.IndexingChunkTextTest do
   @moduledoc """
   Task 11.2, hybrid: the indexing pass writes a `chunk_points` row per point,
   in the same transaction as its `chunks` row, with the display-text
-  checksum (`slice_sum`), and for a note over the display threshold its text
-  and heading as ONE envelope (`display_ct`).
-  Search shows a small note's chunk re-derived from the note content. Every
+  checksum (`slice_sum`), and no `display_ct` at any note size.
+  Search shows every note's chunk re-derived from the note content. Every
   pass writes it: a v5 point's payload carries no text.
   """
   use Engram.DataCase, async: false
@@ -133,7 +132,7 @@ defmodule Engram.IndexingChunkTextTest do
       assert Enum.any?(texts(mine, ctx.user), fn {t, _} -> t =~ "Ferritin levels are low." end)
     end
 
-    test "a note over the threshold (300 KB) stores display_ct and displays from it", ctx do
+    test "a 300 KB note stores checksums only and displays from content", ctx do
       filler = String.duplicate("Iron stores and lab values. ", 11_000)
       big = content("Ferritin levels are low.") <> "\n## Appendix\n\n" <> filler
       assert byte_size(big) > 300_000
@@ -142,46 +141,27 @@ defmodule Engram.IndexingChunkTextTest do
       # shows no heading. The heading is what this test reads.
       assert {:ok, _count} = without_limits(fn -> Indexing.index_note(note, ctx.vault) end)
 
-      assert Enum.all?(points(note), &(is_binary(&1.display_ct) and is_integer(&1.slice_sum)))
-
-      # Search reads the envelope, not the content: corrupting the content
-      # ciphertext leaves every hit's text intact.
-      corrupt_content(note, ctx.user)
+      assert Enum.all?(points(note), &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
 
       pairs = texts(note, ctx.user)
       assert {_text, heading} = Enum.find(pairs, fn {t, _} -> t =~ "Ferritin levels are low." end)
       assert heading =~ "Ferritin"
     end
 
-    # The display threshold is on the note's plaintext size at index time:
-    # 32 KB and above store `display_ct`; below re-chunks at search.
+    # 32 KB was the old `display_ct` threshold: no size stores one now.
     defp sized(bytes) do
       head = content("Ferritin levels are low.") <> "\n## Appendix\n\n"
       filler = String.duplicate("Iron stores and lab values. ", div(bytes, 28) + 1)
       head <> binary_part(filler, 0, bytes - byte_size(head))
     end
 
-    # Search must not need the content: corrupt it, then read the hits.
-    defp corrupt_content(note, user) do
-      {:ok, _} =
-        Repo.with_tenant(user.id, fn ->
-          Engram.Fixtures.write_note_body!(note.id,
-            content_ciphertext: :crypto.strong_rand_bytes(64)
-          )
-        end)
-
-      # Content is read from `note_bodies`: damage the copy readers see.
-    end
-
-    test "a note of exactly 32 KB stores display_ct and displays from it", ctx do
-      assert Indexing.display_ct_threshold() == 32 * 1024
+    test "a note of exactly 32 KB stores checksums only and displays from content", ctx do
       note = put_note(ctx.user, ctx.vault, nil, sized(32 * 1024))
       assert byte_size(note.content) == 32 * 1024
       assert {:ok, _count} = Indexing.index_note(note, ctx.vault)
 
-      assert Enum.all?(points(note), &(is_binary(&1.display_ct) and is_integer(&1.slice_sum)))
+      assert Enum.all?(points(note), &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
 
-      corrupt_content(note, ctx.user)
       pairs = texts(note, ctx.user)
       assert {_text, heading} = Enum.find(pairs, fn {t, _} -> t =~ "Ferritin levels are low." end)
       assert heading =~ "Ferritin"
