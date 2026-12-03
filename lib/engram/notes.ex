@@ -8522,7 +8522,7 @@ defmodule Engram.Notes do
     # same seq). A `UNION ALL` of five legs, each on its own index and
     # decrypted outside Postgres:
     #  * the live notes grouped by `folder_ref_id` (leg 4), the folder ROW
-    #    they sit in, on `notes_folder_ref_live` (no folder envelope is
+    #    they sit in, on `notes_folder_ref_live_id` (no folder envelope is
     #    touched for them). The NULL group is the root plus the drift; the
     #    root row's group (`Rows.root_id/1`) names the empty path, so the
     #    two root groups sum into one entry;
@@ -8901,7 +8901,7 @@ defmodule Engram.Notes do
   # query. `drift` MUST be read before this is called (it reads the rows):
   # see `scan_with_drift/3` for why the order matters. Those whose
   # `folder_ref_id` names the live row at `folder`
-  # (`notes_folder_ref_live`), plus the drift notes (`drift`, `placed_drift/3`) whose
+  # (`notes_folder_ref_live_id`), plus the drift notes (`drift`, `placed_drift/3`) whose
   # envelope says `folder`. The root is a NULL reference that is not drift
   # (the drain predicate's complement within the NULL group), or a
   # reference to the root row, so a page and `raw_folder_count_rows/2`'s
@@ -9296,7 +9296,7 @@ defmodule Engram.Notes do
     end)
   end
 
-  # Two indexed probes: notes under the subtree (`notes_folder_ref_live`)
+  # Two indexed probes: notes under the subtree (`notes_folder_ref_live_id`)
   # above the scan's seq, and the scanned notes by primary key.
   defp raced?(user, vault, old_folder, notes) do
     max_seq = notes |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end)

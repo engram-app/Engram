@@ -6,7 +6,7 @@ defmodule Engram.NotesWholeVaultPlanTest do
   # Whole-vault live reads that do not state `kind = 'note'` (tag counts)
   # read `notes_user_vault_live (user_id, vault_id) WHERE deleted_at IS NULL`.
   # The folder counts group the live notes by `folder_ref_id` (R9.5 step 3),
-  # an index-only scan of `notes_folder_ref_live`; the drift both folder
+  # an index-only scan of `notes_folder_ref_live_id`; the drift both folder
   # readers merge is a page of `notes_unresolved_folder`. Before it they
   # borrowed `notes_user_id_vault_id_basename_hmac_index`, the only other
   # live-only `(.., vault_id, ..)` index (prod 2026-11-02: 277 scans/h).
