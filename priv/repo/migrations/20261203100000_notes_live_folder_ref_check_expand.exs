@@ -6,6 +6,8 @@ defmodule Engram.Repo.Migrations.NotesLiveFolderRefCheckExpand do
 
   alias Engram.Repo.Migrations.LockTimeoutRetry
 
+  require Logger
+
   @disable_ddl_transaction true
   @disable_migration_lock true
 
@@ -45,6 +47,43 @@ defmodule Engram.Repo.Migrations.NotesLiveFolderRefCheckExpand do
 
   @drop "ALTER TABLE notes DROP CONSTRAINT IF EXISTS notes_live_folder_ref_check"
 
-  def up, do: LockTimeoutRetry.with_lock_timeout(repo(), [@drop, @add])
+  # `notes_unresolved_folder`'s predicate (20261103130200), verbatim, so the
+  # partial index serves the count (0 rows in steady state).
+  @unresolved """
+  SELECT row_security_active('notes'),
+         CASE WHEN NOT row_security_active('notes') THEN
+           (SELECT count(*) FROM notes
+            WHERE kind = 'note' AND deleted_at IS NULL AND folder_ref_id IS NULL
+              AND octet_length(folder_ciphertext) > 16)
+         END
+  """
+
+  def up do
+    LockTimeoutRetry.with_lock_timeout(repo(), [@drop, @add])
+    log_unresolved(repo())
+  end
+
+  # The live notes the check refuses on their next UPDATE, logged once so a
+  # deploy shows them: those in a folder with no reference. Root notes with
+  # a NULL reference are not counted, as no index isolates them (`RootRefs`'
+  # daily re-verify probes them per vault). Under FORCE RLS a migrator that
+  # does not bypass it sees no row, so it then logs that it cannot count
+  # rather than a false 0.
+  defp log_unresolved(repo) do
+    case repo.query!(@unresolved) do
+      %{rows: [[true, _]]} ->
+        Logger.info("notes_live_folder_ref_check added; row security hides the NULL count")
+
+      %{rows: [[false, 0]]} ->
+        Logger.info("notes_live_folder_ref_check added; 0 live folder notes lack a reference")
+
+      %{rows: [[false, n]]} ->
+        Logger.warning(
+          "notes_live_folder_ref_check added; #{n} live folder notes lack a reference " <>
+            "and fail their next update until the drain fills them"
+        )
+    end
+  end
+
   def down, do: LockTimeoutRetry.with_lock_timeout(repo(), [@drop])
 end

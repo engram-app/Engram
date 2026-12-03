@@ -94,6 +94,9 @@ defmodule Engram.Folders.FolderRefTriggerTest do
     end
 
     test "hard-deleting a folder nulls the reference, not the vault", %{user: u, vault: v, fk: fk} do
+      # Legacy only: with `notes_live_folder_ref_check` (release Q3) prod
+      # raises check_violation here and the note keeps its reference (see
+      # live_folder_ref_check_test.exs, "a folder row dying under a live note").
       Engram.LegacyNullRefs.allow!()
       f = folder!(u, v, Rows.name_hmac(fk, "Dir"))
       note = write!(u, v, "Dir/A.md")

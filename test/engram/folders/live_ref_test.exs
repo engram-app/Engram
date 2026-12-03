@@ -57,6 +57,9 @@ defmodule Engram.Folders.LiveRefTest do
 
   describe "a plain writer setting a dead reference" do
     test "a note's and an attachment's become NULL, and both stay listed", %{user: u, vault: v} do
+      # Legacy only: with `notes_live_folder_ref_check` (release Q3) prod
+      # raises check_violation here and the note keeps its reference (see
+      # live_folder_ref_check_test.exs, "a folder row dying under a live note").
       Engram.LegacyNullRefs.allow!()
       n = put_note(u, v, "D/n.md")
       a = put_att(u, v, "D/a.png")

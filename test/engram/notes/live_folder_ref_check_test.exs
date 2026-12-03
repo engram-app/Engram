@@ -198,6 +198,30 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
       assert error.postgres.code == :check_violation
     end
 
+    # `folders_release_refs` (20261106100200) NULLs the live notes a dying
+    # folder row still holds. Under the check that is refused: the folder
+    # write fails, nothing changes, and the note keeps its reference (the
+    # drift row the drain used to heal is never written).
+    test "a folder row dying under a live note", %{user: u, vault: v} do
+      note = note!(u, v, "D/n.md")
+      row = ref(note.id)
+
+      assert {:error, %Postgrex.Error{postgres: pg}} =
+               Repo.transaction(fn ->
+                 case Repo.query("UPDATE folders SET deleted_at = now() WHERE id = $1", [
+                        Ecto.UUID.dump!(row)
+                      ]) do
+                   {:error, error} -> Repo.rollback(error)
+                   {:ok, _} -> :ok
+                 end
+               end)
+
+      assert pg.code == :check_violation
+      assert pg.constraint == "notes_live_folder_ref_check"
+      assert ref(note.id) == row
+      assert Engram.FolderRows.row(row).deleted_at == nil
+    end
+
     test "a tombstone and a folder marker may hold NULL", %{user: u, vault: v} do
       note = note!(u, v, "A/dead.md")
       :ok = Notes.delete_note(u, v, "A/dead.md")
