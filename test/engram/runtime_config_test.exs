@@ -313,6 +313,19 @@ defmodule Engram.RuntimeConfigTest do
     end
   end
 
+  describe "jwt_secret!/1" do
+    test "a 32-byte secret is accepted" do
+      secret = String.duplicate("s", 32)
+      assert RuntimeConfig.jwt_secret!(secret) == secret
+    end
+
+    test "a missing, empty or short secret refuses to boot" do
+      for secret <- [nil, "", String.duplicate("s", 31)] do
+        assert_raise RuntimeError, ~r/JWT_SECRET/, fn -> RuntimeConfig.jwt_secret!(secret) end
+      end
+    end
+  end
+
   describe "database_ssl/2" do
     test "returns [] when DATABASE_SSL is off (self-host / local pg)" do
       assert RuntimeConfig.database_ssl(getenv(%{}), "db.local") == []

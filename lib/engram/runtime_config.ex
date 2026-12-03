@@ -191,6 +191,26 @@ defmodule Engram.RuntimeConfig do
       else: []
   end
 
+  # Floor for every raw HMAC secret read from env (256 bits).
+  @min_secret_bytes 32
+
+  @doc """
+  `JWT_SECRET`, the HS256 key for internal JWTs. Raises when missing, empty,
+  or under #{@min_secret_bytes} bytes: a short HMAC key is brute-forceable
+  offline from any one token, and an empty one signs with no key at all.
+  """
+  @spec jwt_secret!(String.t() | nil) :: String.t()
+  def jwt_secret!(secret) do
+    case secret do
+      secret when is_binary(secret) and byte_size(secret) >= @min_secret_bytes ->
+        secret
+
+      _ ->
+        raise "environment variable JWT_SECRET must be set to #{@min_secret_bytes}+ bytes " <>
+                "(openssl rand -base64 48)"
+    end
+  end
+
   # Same rules as kwsearch's `Keys::parse`: each key trimmed, one or two
   # (current, next), each at least 32 bytes. A short key is a typo or a
   # placeholder, and a third key cannot be told apart from a mistake.
@@ -205,8 +225,8 @@ defmodule Engram.RuntimeConfig do
       length(keys) > 2 ->
         raise "KWSEARCH_TOKEN_KEYS takes at most two keys (current,next)"
 
-      Enum.any?(keys, &(byte_size(&1) < 32)) ->
-        raise "KWSEARCH_TOKEN_KEYS: every key needs 32+ bytes"
+      Enum.any?(keys, &(byte_size(&1) < @min_secret_bytes)) ->
+        raise "KWSEARCH_TOKEN_KEYS: every key needs #{@min_secret_bytes}+ bytes"
 
       true ->
         keys
