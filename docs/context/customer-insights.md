@@ -27,7 +27,13 @@ Event names and props are in `product-activity-analytics.md`.
    `Analytics.ClientEvents`, recorded here only, never forwarded to
    PostHog). Throttled counts no later event picks up are sent as
    `<event>_rollup` every 5 minutes (`Analytics.Folds`).
-   `AnalyticsEventsPrune` (hourly, :58) deletes rows older than 730 days.
+   `AnalyticsEventsPrune` (hourly, :58) deletes rows older than 730 days,
+   and `mcp_tool_called` / `mcp_oauth_token_issued` after 90 days (flag
+   `analytics_raw_retention`). Rollups are remainders, not summaries, so the
+   `ai_apps` tool volumes and `converters.tools_used` read tool events only
+   from `tools_since` (at most 90 days back, returned in the report);
+   older per-user tool counts live in `user_daily_metrics.mcp_tool_calls`.
+   `timeline/2` shows no raw tool events past 90 days.
    Config `:analytics_event_log` (default true; false in `config/test.exs`,
    a test turns it on and flushes with `EventLog.flush/0`).
 2. **Daily snapshots**: `Engram.Workers.DailySnapshot` (00:40 UTC) calls

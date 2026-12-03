@@ -31,6 +31,7 @@ defmodule Engram.Insights do
   alias Engram.Repo
   alias Engram.Repo.Utc
   alias Engram.Vaults.Vault
+  alias Engram.Workers.AnalyticsEventsPrune
 
   @reports ~w(funnel converters path_to_paid limits surfaces ai_apps vaults retention billing churn_signals)
 
@@ -336,6 +337,12 @@ defmodule Engram.Insights do
 
   defp since(days), do: DateTime.add(DateTime.utc_now(), -days, :day)
 
+  # Tool events are read no further back than raw `mcp_tool_called` is kept
+  # (`AnalyticsEventsPrune.raw_retention_days/0`): past it only the rollup
+  # remainders are left, which would undercount. Reports return it as
+  # `tools_since`.
+  defp tools_since(start), do: later(start, since(AnalyticsEventsPrune.raw_retention_days()))
+
   defp later(a, b), do: if(DateTime.compare(a, b) == :gt, do: a, else: b)
 
   # ── Reports ───────────────────────────────────────────────────
@@ -367,6 +374,8 @@ defmodule Engram.Insights do
   # Postgres. Fine at thousands of users; precompute per-user daily states
   # when payers x users outgrows a request.
   defp build("converters", repo, start) do
+    tools_since = tools_since(start)
+
     rows =
       sql(
         repo,
@@ -405,7 +414,8 @@ defmodule Engram.Insights do
            AND m.date = (s.cutoff AT TIME ZONE 'UTC')::date - 1
           CROSS JOIN LATERAL (
             SELECT
-              count(DISTINCT e.props->>'tool') FILTER (WHERE e.event = ANY($3)) AS tools_used,
+              count(DISTINCT e.props->>'tool')
+                FILTER (WHERE e.event = ANY($3) AND e.inserted_at >= $4) AS tools_used,
               count(*) FILTER (WHERE e.event = 'limit_hit') AS limits_hit,
               count(DISTINCT (e.inserted_at AT TIME ZONE 'UTC')::date)
                 FILTER (WHERE e.event = 'surface_active') AS days_active
@@ -434,12 +444,13 @@ defmodule Engram.Insights do
         GROUP BY y.payer_id, y.tenure, y.paid_at
         ORDER BY y.paid_at
         """,
-        [since_param(start), start, @tool_events]
+        [since_param(start), start, @tool_events, tools_since]
       )
 
     keys = ~w(notes vault_count obsidian_devices ai_apps tools_used limits_hit days_active)a
 
     %{
+      tools_since: tools_since,
       converters:
         Enum.map(rows, fn r ->
           %{
@@ -564,6 +575,7 @@ defmodule Engram.Insights do
   end
 
   defp build("ai_apps", repo, start) do
+    tools_since = tools_since(start)
     included = "JOIN users u ON u.id = e.user_id WHERE #{@included_sql} AND e.inserted_at >= $1"
 
     clients =
@@ -602,7 +614,7 @@ defmodule Engram.Insights do
         FROM analytics_events e #{included} AND e.event = ANY($2)
         GROUP BY 1 ORDER BY calls DESC
         """,
-        [start, @tool_events]
+        [tools_since, @tool_events]
       )
       |> Enum.map(fn %{"key" => k, "calls" => calls, "errors" => errors} ->
         %{label => k, calls: calls, errors: errors, error_pct: pct(errors, calls)}
@@ -612,6 +624,7 @@ defmodule Engram.Insights do
     %{
       clients: Enum.map(clients, &%{client: &1["client"], users: &1["users"]}),
       clients_per_user: Enum.map(per_user, &%{clients: &1["clients"], users: &1["users"]}),
+      tools_since: tools_since,
       tools: volume.(:tool),
       by_client: volume.(:client)
     }
