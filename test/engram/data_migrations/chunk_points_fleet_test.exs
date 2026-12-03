@@ -8,10 +8,13 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
   import Ecto.Query
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.{Crypto, Notes, Repo}
   alias Engram.Backfill.IdWindows
+  alias Engram.Crypto
   alias Engram.DataMigrations.ChunkPoints
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes
+  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
+  alias Engram.Repo
 
   # Committed: the pool is a second connection and cannot see sandbox rows.
   setup do
