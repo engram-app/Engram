@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.104.0](https://github.com/engram-app/Engram/compare/0.103.0...0.104.0) (2026-12-03)
+
+
+### Features
+
+* **analytics:** 90-day raw event retention ([#2757](https://github.com/engram-app/Engram/issues/2757)) ([46b54bf](https://github.com/engram-app/Engram/commit/46b54bf0d71e57a4994038a3dba3bcc63acc4cb2))
+* **notes:** live notes must name a folder row (Q3) ([#2754](https://github.com/engram-app/Engram/issues/2754)) ([6761254](https://github.com/engram-app/Engram/commit/67612546c7b9463c1bd09eef1db6814da9dc902f))
+
+
+### Bug Fixes
+
+* **oauth:** no analytics event per token refresh ([#2758](https://github.com/engram-app/Engram/issues/2758)) ([a15fa07](https://github.com/engram-app/Engram/commit/a15fa079bcce28ea01ef467e8126125d573c8297))
+* **release:** flush the repack exit line ([#2752](https://github.com/engram-app/Engram/issues/2752)) ([b76f626](https://github.com/engram-app/Engram/commit/b76f626b91f21cd37ef6c52c8d923805d6cb4e73))
+* **search:** stop writing display_ct for big notes ([#2755](https://github.com/engram-app/Engram/issues/2755)) ([9b096c1](https://github.com/engram-app/Engram/commit/9b096c1b746190c254fb6d8656d4b0a2bc7484d0))
+
+
+### Performance Improvements
+
+* **db:** audit index adds and duplicate drops ([#2756](https://github.com/engram-app/Engram/issues/2756)) ([f8a12e6](https://github.com/engram-app/Engram/commit/f8a12e62085c40b22abc7691578d1af15d976327))
+
 ## [0.103.0](https://github.com/engram-app/Engram/compare/0.102.0...0.103.0) (2026-12-03)
 
 
