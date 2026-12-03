@@ -175,6 +175,14 @@ defmodule EngramWeb.OAuthTokenController do
   # The funnel events behind the telemetry above, through `Engram.Analytics`.
   # Every prop is a bounded label: never a code, verifier, token or raw id.
 
+  # Not on a refresh: one row per refresh was 15% of analytics_events (scale
+  # audit F1 b). The refresh count stays in `engram_prom_ex_oauth_token_total`.
+  # Still take the grant_id, as the event would have (keep-alive reuses the process).
+  defp track_issued(_conn, :refresh_token, _client_props, _response) do
+    _ = OAuth.take_grant_id()
+    :ok
+  end
+
   defp track_issued(conn, grant_type, client_props, response) do
     props =
       client_props
