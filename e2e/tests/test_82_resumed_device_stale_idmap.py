@@ -96,7 +96,8 @@ async def test_resumed_device_with_stale_idmap_syncs_both_ways(
     # catchupSeq advances past the seed notes (live fan-out delivered them but
     # doesn't move the watermark).
     await _wait_for_persisted_catchup_seq(cdp_b, inst_b)
-    inst_b.stop()
+    # Keep the profile: a real restart does, and SecretStorage logins live there.
+    inst_b.stop(keep_config=True)
 
     def wipe_map(data):
         assert data.get("catchupSeq"), "precondition: catch-up watermark must be set"
