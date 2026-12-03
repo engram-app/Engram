@@ -278,7 +278,7 @@ defmodule EngramWeb.WebhookController do
     with {:ok, secret} <- fetch_notification_secret(),
          {:ok, timestamp} <- extract_timestamp(sig_header),
          {:ok, expected_sig} <- extract_h1_signature(sig_header),
-         :ok <- check_timestamp_age(timestamp) do
+         :ok <- Svix.check_age(timestamp, @max_signature_age_seconds) do
       signed_payload = "#{timestamp}:#{payload}"
 
       computed =
@@ -304,18 +304,8 @@ defmodule EngramWeb.WebhookController do
     end
   end
 
-  defp check_timestamp_age(timestamp_str) do
-    age = abs(System.system_time(:second) - String.to_integer(timestamp_str))
-
-    if age <= @max_signature_age_seconds do
-      :ok
-    else
-      {:error, "timestamp too old"}
-    end
-  end
-
   defp extract_timestamp(header) do
-    case Regex.run(~r/ts=(\d+)/, header) do
+    case Regex.run(~r/(?:^|;)ts=([^;]*)/, header) do
       [_, ts] -> {:ok, ts}
       _ -> {:error, "invalid signature format"}
     end

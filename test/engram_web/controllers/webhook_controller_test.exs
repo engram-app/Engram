@@ -37,6 +37,22 @@ defmodule EngramWeb.WebhookControllerTest do
       assert json_response(conn, 400)["error"] =~ "signature"
     end
 
+    test "returns 400 for a non-numeric or garbage-suffixed timestamp", %{conn: conn} do
+      payload = ~s({"event_type":"transaction.completed","data":{}})
+      now = System.system_time(:second)
+
+      for ts <- ["abc", "#{now}abc"] do
+        conn =
+          conn
+          |> recycle()
+          |> put_req_header("content-type", "application/json")
+          |> put_req_header("paddle-signature", "ts=#{ts};h1=#{sign(ts, payload)}")
+          |> post("/webhooks/paddle", payload)
+
+        assert json_response(conn, 400)["error"] =~ "timestamp", ts
+      end
+    end
+
     test "returns 400 for replayed signature with old timestamp", %{conn: conn} do
       payload = ~s({"event_type":"transaction.completed","data":{}})
       # 6 minutes ago — outside the 300-second window

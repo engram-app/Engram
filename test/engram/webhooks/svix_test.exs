@@ -59,5 +59,25 @@ defmodule Engram.Webhooks.SvixTest do
       assert {:error, reason} = Svix.verify("msg_1", "not-a-number", "{}", "v1,x", @secret)
       assert reason =~ "timestamp"
     end
+
+    test "rejects a timestamp with trailing garbage, even when correctly signed" do
+      ts = "#{System.system_time(:second)}abc"
+      payload = ~s({"a":1})
+      sig = sign("msg_1", ts, payload)
+
+      assert {:error, "invalid timestamp"} = Svix.verify("msg_1", ts, payload, sig, @secret)
+    end
+  end
+
+  describe "check_age/2" do
+    test "fresh, stale, and non-numeric timestamps" do
+      now = System.system_time(:second)
+      assert Svix.check_age("#{now}", 300) == :ok
+      assert Svix.check_age("#{now - 301}", 300) == {:error, "timestamp too old"}
+
+      for bad <- ["", "abc", "#{now}abc", "#{now}.5", " #{now}"] do
+        assert Svix.check_age(bad, 300) == {:error, "invalid timestamp"}, inspect(bad)
+      end
+    end
   end
 end
