@@ -190,6 +190,15 @@ defmodule Engram.Notes.PathWriteStopTest do
     assert %{notes: 1, populated: false} = Vaults.content_counts(u, v.id)
   end
 
+  # The seed's slot is case-sensitive (`notes_name_live`): a root case
+  # variant is a different file on Linux and Android, so it is a real note.
+  test "a root case variant of the seed's name is a real note", %{user: u, vault: v} do
+    assert :ok = Vaults.WelcomeNote.seed(u, v)
+    put(u, v, String.downcase(Vaults.WelcomeNote.path()))
+    Engram.Cache.clear_local(:note_counts)
+    assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
+  end
+
   test "a same-named note in a folder is a real note", %{user: u, vault: v} do
     assert :ok = Vaults.WelcomeNote.seed(u, v)
     put(u, v, "Sub/" <> Vaults.WelcomeNote.path())

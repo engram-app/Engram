@@ -714,8 +714,8 @@ defmodule Engram.Vaults do
 
   # `{vault_id, {all notes, populated?}}` (R5): `count(*)` reads only a
   # partial index's keys, and `populated` is an EXISTS per vault group that
-  # stops at its first real note, so its `name_key` read (the seed match,
-  # `WelcomeNote.real_note/1`) costs at most two heap rows. The old
+  # stops at its first real note, so its seed match (`name_hmac` and
+  # `folder_ref_id`, `WelcomeNote.real_note/1`) costs at most two heap rows. The old
   # `count(id) FILTER (path_hmac ...)` heap-scanned every live note (55 ms
   # vs ~5 ms on a 10k-note vault).
   defp select_note_counts(query, nil), do: select(query, [n], {n.vault_id, {count(), true}})
