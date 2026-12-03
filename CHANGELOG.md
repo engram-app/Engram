@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.102.0](https://github.com/engram-app/Engram/compare/0.101.1...0.102.0) (2026-12-03)
+
+
+### Features
+
+* **notes:** release P, drop the notes path keys ([#2747](https://github.com/engram-app/Engram/issues/2747)) ([ba91d1b](https://github.com/engram-app/Engram/commit/ba91d1b9f773aa9b6c0b094670374c3da8ca3070))
+
 ## [0.101.1](https://github.com/engram-app/Engram/compare/0.101.0...0.101.1) (2026-12-02)
 
 
