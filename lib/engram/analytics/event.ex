@@ -2,7 +2,8 @@ defmodule Engram.Analytics.Event do
   @moduledoc """
   One `Engram.Analytics` event, our own copy of what PostHog receives
   (`analytics_events`). Throttled, skipped on opt-out and pruned after two
-  years, so it is NOT an audit log. `user_id` is nil for an anonymous event.
+  years (the high-volume raw events after 90 days,
+  `Engram.Workers.AnalyticsEventsPrune`), so it is NOT an audit log. `user_id` is nil for an anonymous event.
   """
   use Engram.Schema
 

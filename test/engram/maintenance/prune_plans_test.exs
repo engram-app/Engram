@@ -38,6 +38,26 @@ defmodule Engram.Maintenance.PrunePlansTest do
     refute sql =~ ~r/LIMIT \$\d/i, sql
   end
 
+  test "analytics_events raw 90-day batch: the (event, inserted_at) index serves it" do
+    old = DateTime.add(DateTime.utc_now(), -91, :day)
+
+    Repo.insert_all(
+      Engram.Analytics.Event,
+      for(n <- 1..2_000, do: %{event: "e#{rem(n, 50)}", props: %{}, inserted_at: old})
+    )
+
+    [_two_year, sql | _] =
+      deletes(
+        fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+        "analytics_events"
+      )
+
+    refute sql =~ ~r/LIMIT \$\d/i, sql
+
+    assert QueryPlan.generic_plan(sql, analyze: ["analytics_events"], fresh: true) =~
+             "analytics_events_event_inserted_at_index"
+  end
+
   test "idempotency_keys: the expiry index serves the batch" do
     [sql | _] = deletes(fn -> Engram.Idempotency.prune_expired() end, "idempotency_keys")
 
