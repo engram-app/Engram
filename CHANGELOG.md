@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.103.0](https://github.com/engram-app/Engram/compare/0.102.0...0.103.0) (2026-12-03)
+
+
+### Features
+
+* release Q1 cascade log and keyless welcome seed ([#2750](https://github.com/engram-app/Engram/issues/2750)) ([982272c](https://github.com/engram-app/Engram/commit/982272c5d0ab862e4dd9ddd9119b169fb3c76716))
+* **release:** automated one-off pg_repack of notes ([#2740](https://github.com/engram-app/Engram/issues/2740)) ([d5918e9](https://github.com/engram-app/Engram/commit/d5918e96c988339d1971a42cebcfde23a3b914c6))
+
 ## [0.102.0](https://github.com/engram-app/Engram/compare/0.101.1...0.102.0) (2026-12-03)
 
 
