@@ -271,6 +271,25 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
     assert Enum.sort(point_ids(ctx.note)) == Enum.sort(before), "every point is reused"
   end
 
+  # Step 1 of retiring `chunks`: the index pass writes each point's
+  # fingerprint onto its `chunk_points` row, and the rotation re-keys that
+  # copy with the `chunks` one, so the two never disagree.
+  test "the index pass and the rotation keep chunk_points.context_hmac equal to chunks", ctx do
+    before = fingerprints(ctx.note)
+    assert map_size(before) > 2
+    assert Enum.all?(before, fn {_id, {c, p}} -> is_binary(c) and c == p end)
+
+    assert :ok = UserDekRotation.rotate_user(ctx.user.id)
+
+    after_rotation = fingerprints(ctx.note)
+    assert Map.keys(after_rotation) == Map.keys(before)
+
+    for {id, {c, p}} <- after_rotation do
+      assert c == p, "point #{id}: chunk_points must follow the chunks re-key"
+      assert c != elem(before[id], 0), "point #{id}: re-keyed under the new DEK"
+    end
+  end
+
   # The plugin sends the server's content_hash back as base_hash: moving it
   # under every synced client would turn their next push into a 409.
   test "the rotation leaves content_hash and embed_hash alone", ctx do
@@ -287,6 +306,18 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
   # ---------------------------------------------------------------------------
 
   defp reload_user(user), do: Repo.reload!(user, skip_tenant_check: true)
+
+  # point id => {chunks.context_hmac, chunk_points.context_hmac}
+  defp fingerprints(note) do
+    from(c in Chunk,
+      join: p in Engram.Notes.ChunkPoint,
+      on: p.point_id == c.qdrant_point_id,
+      where: c.note_id == ^note.id,
+      select: {c.qdrant_point_id, {c.context_hmac, p.context_hmac}}
+    )
+    |> Repo.all(skip_tenant_check: true)
+    |> Map.new()
+  end
 
   defp fresh(note, user) do
     {:ok, note} =
