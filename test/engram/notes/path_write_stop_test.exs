@@ -166,17 +166,33 @@ defmodule Engram.Notes.PathWriteStopTest do
              NameKeys.stamp(Fixtures.raw_note!(note.id).path_nonce)
   end
 
-  test "the welcome seed keeps its path, and is still not a real note", %{user: u, vault: v} do
+  # Release Q1: the seed is told apart by its root name key
+  # (`WelcomeNote.real_note/1`), so it is written keyless like every note.
+  test "the welcome seed stores no path, and is still not a real note", %{user: u, vault: v} do
     assert :ok = Vaults.WelcomeNote.seed(u, v)
-    welcome = Vaults.WelcomeNote.path_hmac(u)
-
-    assert Repo.exists?(
-             from(n in Engram.Notes.Note, where: n.vault_id == ^v.id and n.path_hmac == ^welcome),
-             skip_tenant_check: true
-           )
+    assert {:ok, %{id: id}} = Notes.get_note(u, v, Vaults.WelcomeNote.path())
+    assert keyless!(id).folder_ref_id == v.id
 
     assert %{notes: 1, populated: false} = Vaults.content_counts(u, v.id)
     put(u, v, "real.md")
+    Engram.Cache.clear_local(:note_counts)
+    assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
+  end
+
+  test "a seed written keyed by an earlier release is still not a real note",
+       %{user: u, vault: v} do
+    ServiceConfig.put_override(:path_write_gate, false)
+    assert :ok = Vaults.WelcomeNote.seed(u, v)
+    ServiceConfig.put_override(:path_write_gate, true)
+    {:ok, %{id: id}} = Notes.get_note(u, v, Vaults.WelcomeNote.path())
+    keyed!(u, id, Vaults.WelcomeNote.path())
+
+    assert %{notes: 1, populated: false} = Vaults.content_counts(u, v.id)
+  end
+
+  test "a same-named note in a folder is a real note", %{user: u, vault: v} do
+    assert :ok = Vaults.WelcomeNote.seed(u, v)
+    put(u, v, "Sub/" <> Vaults.WelcomeNote.path())
     Engram.Cache.clear_local(:note_counts)
     assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
   end

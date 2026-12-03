@@ -22,8 +22,11 @@ defmodule Engram.Vaults.WelcomeNote do
   deliberately uses none — see docs/context/codemirror-footnote-options.md.
   """
 
+  import Ecto.Query, only: [dynamic: 2]
+
   alias Engram.Logger.Metadata
   alias Engram.Notes
+  alias Engram.Notes.Name
 
   require Logger
 
@@ -102,14 +105,31 @@ defmodule Engram.Vaults.WelcomeNote do
   def path, do: @path
 
   @doc """
-  The welcome note's `path_hmac` for `user`, or nil when the user's filter key
-  is unavailable. Lets queries recognise the seed without decrypting paths.
+  A `where` fragment matching every note of a vault except the seed, or nil
+  when the user's filter key is unavailable (the seed cannot be recognised:
+  every note is real). Binds the query's first source.
+
+  The seed is the root note named `path/0`, matched by `name_key` (the
+  casefolded name plus the folder row, `notes_set_name_key`), the live
+  identity `notes_name_live` guards. So it matches a keyless seed and one an
+  earlier release wrote keyed, and a user's own `Welcome to Engram.md` at the
+  root (which takes the seed's slot) does not count either. A NULL
+  `name_key` (a note the trigger cannot key yet) counts as real.
   """
-  @spec path_hmac(Engram.Accounts.User.t()) :: binary() | nil
-  def path_hmac(user) do
+  @spec real_note(Engram.Accounts.User.t()) :: Ecto.Query.dynamic_expr() | nil
+  def real_note(user) do
     case Engram.Crypto.dek_filter_key(user) do
-      {:ok, filter_key} -> Engram.Crypto.hmac_field(filter_key, @path)
-      _no_key -> nil
+      {:ok, filter_key} ->
+        # The root row's id is the vault's id (`Engram.Folders.Rows.root_id/1`).
+        seed = Name.ci_hmac(filter_key, @path)
+
+        dynamic(
+          [n],
+          is_nil(n.name_key) or n.name_key != fragment("? || uuid_send(?)", ^seed, n.vault_id)
+        )
+
+      _no_key ->
+        nil
     end
   end
 
@@ -167,10 +187,7 @@ defmodule Engram.Vaults.WelcomeNote do
     # screens before the user's real first sync has pushed anything.
     case Notes.upsert_note(user, vault, attrs,
            announce_vault_populated: false,
-           actor: "system",
-           # Keyed (release N stores no path for other notes): the seed is
-           # told apart by its `path_hmac` (`path_hmac/1`).
-           store_path: true
+           actor: "system"
          ) do
       {:ok, _note} ->
         :ok

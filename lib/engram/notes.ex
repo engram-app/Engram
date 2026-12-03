@@ -1632,7 +1632,7 @@ defmodule Engram.Notes do
           folder,
           crdt.tags,
           nil,
-          if(write_opts[:store_path], do: :keyed, else: :live)
+          :live
         )
         |> inject_frontmatter_fields(user, note_id, crdt.merged_text)
         |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
@@ -11606,14 +11606,15 @@ defmodule Engram.Notes do
   # of THIS predicate (`Vaults.do_content_counts/2`), so a page deciding
   # whether to wait for the event must read `populated`, not `note_count`.
   #
-  # Matched by `path_hmac`, so a user's own `Welcome to Engram.md` overwrites
-  # the seed and does not count either; the event then fires on their next note.
+  # Matched by its root name key (`WelcomeNote.real_note/1`), so a user's own
+  # `Welcome to Engram.md` takes the seed's slot and does not count either; the
+  # event then fires on their next note.
   defp populating_notes(user, vault) do
     notes = from(n in scoped_live(user, vault), where: n.kind == "note")
 
-    case Engram.Vaults.WelcomeNote.path_hmac(user) do
+    case Engram.Vaults.WelcomeNote.real_note(user) do
       nil -> notes
-      welcome -> from(n in notes, where: is_nil(n.path_hmac) or n.path_hmac != ^welcome)
+      real -> where(notes, ^real)
     end
   end
 
@@ -12119,9 +12120,7 @@ defmodule Engram.Notes do
   # column is written NULL (an UPDATE clears a stale one), the name stamp is
   # anchored on the name's own nonce, and the folder reference the writer
   # puts beside it plus the name are the address. `:keyed` always stores the
-  # path: a tombstone (the shape CHECK needs it on a deleted note) and the
-  # welcome seed (`store_path: true`: `Vaults` and `populating_notes/2` tell
-  # the seed apart by its `path_hmac` alone, on an index-only read).
+  # path: a tombstone (the shape CHECK needs it on a deleted note).
   defp path_kw(dek, filter_key, note_id, path, row) do
     if row == :live and PathWrites.stop?(),
       do: keyless_kw(dek, filter_key, note_id, path),

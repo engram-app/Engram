@@ -440,7 +440,12 @@ defmodule Engram.VaultsTest do
       {_, queries} =
         Engram.QueryRecorder.record(fn -> Vaults.content_counts_for(user, [a, b]) end)
 
-      covered = ~w(user_id vault_id path_hmac deleted_at kind)
+      # `name_key` (release Q1, the welcome-seed match) is the one column no
+      # index pairs with these: release P dropped `notes_user_vault_path_v2`.
+      # It is read only inside the populated EXISTS, which stops at its first
+      # real note, so it costs at most two heap rows (the seed and one note)
+      # per vault, never a walk.
+      covered = ~w(user_id vault_id deleted_at kind name_key)
       assert [sql] = Engram.QueryPlan.reading(queries, "notes")
 
       for [alias_] <- Regex.scan(~r/FROM "notes" AS (s?n\d+)/, sql, capture: :all_but_first) do
