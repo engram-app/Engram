@@ -36,14 +36,20 @@ defmodule Engram.Webhooks.Svix do
     end
   end
 
-  defp check_age(timestamp_str, max_age) do
+  @doc """
+  Replay window check shared by every signed webhook (Svix and Paddle).
+  The timestamp must be a bare unix-seconds integer: trailing garbage is
+  `"invalid timestamp"`, never a crash, and never silently truncated.
+  """
+  @spec check_age(String.t() | nil, non_neg_integer()) :: :ok | {:error, String.t()}
+  def check_age(timestamp_str, max_age) do
     case Integer.parse(to_string(timestamp_str)) do
-      {ts, _} ->
+      {ts, ""} ->
         if abs(System.system_time(:second) - ts) <= max_age,
           do: :ok,
           else: {:error, "timestamp too old"}
 
-      :error ->
+      _ ->
         {:error, "invalid timestamp"}
     end
   end

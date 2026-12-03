@@ -960,9 +960,10 @@ if config_env() == :prod do
   # DATABASE_SSL=true enables TLS to the Postgres server (required by AWS RDS;
   # self-host local pg usually has none, so default off). Verification mode is
   # DATABASE_SSL_MODE: unset → `verify_none` (the long-standing default, kept so
-  # this can't break a running deploy); `verify-full` → `verify_peer` against
-  # the OS trust store with SNI + hostname check, closing the in-VPC MITM gap.
-  # verify-full is opt-in: flip it once the chain is confirmed on staging.
+  # this can't break a running deploy); `verify-full` → `verify_peer` with SNI
+  # + hostname check, closing the in-VPC MITM gap. Trust comes from
+  # DATABASE_SSL_CA_FILE when set, else the OS store. AWS RDS roots are in no
+  # public store: RDS needs DATABASE_SSL_CA_FILE=/app/certs/rds-global-bundle.pem.
   # See Engram.RuntimeConfig.database_ssl/2.
   #
   # Postgrex 0.20+ accepts the SSL opt list directly under `:ssl`.
@@ -1054,13 +1055,7 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
-  jwt_secret =
-    System.get_env("JWT_SECRET") ||
-      raise """
-      environment variable JWT_SECRET is missing.
-      """
-
-  config :joken, default_signer: jwt_secret
+  config :joken, default_signer: Engram.RuntimeConfig.jwt_secret!(System.get_env("JWT_SECRET"))
 
   config :engram, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 

@@ -19,10 +19,10 @@ defmodule Engram.ClerkHelpers do
   def issuer, do: @issuer
 
   @doc "Returns the JWKS JSON string containing the test public key."
-  def jwks_json do
+  def jwks_json(alg \\ "RS256") do
     {_kty, public_map} = JOSE.JWK.to_map(@public_jwk)
 
-    keys = [Map.merge(public_map, %{"kid" => @kid, "use" => "sig", "alg" => "RS256"})]
+    keys = [Map.merge(public_map, %{"kid" => @kid, "use" => "sig", "alg" => alg})]
 
     Jason.encode!(%{"keys" => keys})
   end
@@ -44,8 +44,8 @@ defmodule Engram.ClerkHelpers do
   end
 
   @doc "Signs a JWT with the test RSA private key and returns the compact token string."
-  def sign_clerk_jwt(claims) do
-    jws = %{"alg" => "RS256", "kid" => @kid}
+  def sign_clerk_jwt(claims, alg \\ "RS256") do
+    jws = %{"alg" => alg, "kid" => @kid}
 
     {_alg, token} =
       JOSE.JWK.sign(Jason.encode!(claims), jws, @jwk)
@@ -77,13 +77,13 @@ defmodule Engram.ClerkHelpers do
   Starts a Bypass server that serves the test JWKS at /.well-known/jwks.json.
   Returns the bypass and the JWKS URL.
   """
-  def start_jwks_server do
+  def start_jwks_server(alg \\ "RS256") do
     bypass = Bypass.open()
 
     Bypass.expect(bypass, "GET", "/.well-known/jwks.json", fn conn ->
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, jwks_json())
+      |> Plug.Conn.send_resp(200, jwks_json(alg))
     end)
 
     jwks_url = "http://localhost:#{bypass.port}/.well-known/jwks.json"

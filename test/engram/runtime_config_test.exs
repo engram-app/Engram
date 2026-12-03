@@ -313,6 +313,19 @@ defmodule Engram.RuntimeConfigTest do
     end
   end
 
+  describe "jwt_secret!/1" do
+    test "a 32-byte secret is accepted" do
+      secret = String.duplicate("s", 32)
+      assert RuntimeConfig.jwt_secret!(secret) == secret
+    end
+
+    test "a missing, empty or short secret refuses to boot" do
+      for secret <- [nil, "", String.duplicate("s", 31)] do
+        assert_raise RuntimeError, ~r/JWT_SECRET/, fn -> RuntimeConfig.jwt_secret!(secret) end
+      end
+    end
+  end
+
   describe "database_ssl/2" do
     test "returns [] when DATABASE_SSL is off (self-host / local pg)" do
       assert RuntimeConfig.database_ssl(getenv(%{}), "db.local") == []
@@ -338,6 +351,130 @@ defmodule Engram.RuntimeConfigTest do
     test "verify-full is ignored when SSL itself is off (must opt into TLS first)" do
       env = getenv(%{"DATABASE_SSL_MODE" => "verify-full"})
       assert RuntimeConfig.database_ssl(env, "db.rds.amazonaws.com") == []
+    end
+
+    @tag :tmp_dir
+    test "verify-full with DATABASE_SSL_CA_FILE trusts that bundle instead of the OS store",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "ca.pem")
+      File.write!(path, "")
+
+      env =
+        getenv(%{
+          "DATABASE_SSL" => "true",
+          "DATABASE_SSL_MODE" => "verify-full",
+          "DATABASE_SSL_CA_FILE" => path
+        })
+
+      assert [ssl: opts] = RuntimeConfig.database_ssl(env, "db.rds.amazonaws.com")
+      assert opts[:cacertfile] == path
+      refute Keyword.has_key?(opts, :cacerts)
+    end
+
+    test "a DATABASE_SSL_CA_FILE that does not exist refuses to boot" do
+      env =
+        getenv(%{
+          "DATABASE_SSL" => "true",
+          "DATABASE_SSL_MODE" => "verify-full",
+          "DATABASE_SSL_CA_FILE" => "/nonexistent/rds.pem"
+        })
+
+      assert_raise ArgumentError, ~r/DATABASE_SSL_CA_FILE/, fn ->
+        RuntimeConfig.database_ssl(env, "db.rds.amazonaws.com")
+      end
+    end
+
+    # A real handshake: a server whose cert chains to a PRIVATE root (as an
+    # RDS cert does) is accepted only when that root is in DATABASE_SSL_CA_FILE
+    # and the hostname matches.
+    @tag :tmp_dir
+    test "verify-full handshakes against a private CA only via the CA file, with hostname check",
+         %{tmp_dir: dir} do
+      %{server_config: server, client_config: client} =
+        :public_key.pkix_test_data(%{
+          server_chain: %{
+            root: [key: {:rsa, 2048, 65_537}, digest: :sha256],
+            peer: [
+              key: {:rsa, 2048, 65_537},
+              digest: :sha256,
+              extensions: [
+                {:Extension, {2, 5, 29, 17}, false, [{:dNSName, ~c"localhost"}]}
+              ]
+            ]
+          },
+          client_chain: %{
+            root: [key: {:rsa, 2048, 65_537}, digest: :sha256],
+            peer: [key: {:rsa, 2048, 65_537}, digest: :sha256]
+          }
+        })
+
+      ca_file = Path.join(dir, "private-root.pem")
+
+      File.write!(
+        ca_file,
+        :public_key.pem_encode(
+          for der <- client[:cacerts], do: {:Certificate, der, :not_encrypted}
+        )
+      )
+
+      {:ok, listen} =
+        :ssl.listen(0,
+          cert: server[:cert],
+          key: server[:key],
+          cacerts: server[:cacerts],
+          reuseaddr: true
+        )
+
+      {:ok, {_, port}} = :ssl.sockname(listen)
+
+      accept = fn ->
+        Task.async(fn ->
+          with {:ok, sock} <- :ssl.transport_accept(listen, 5_000) do
+            :ssl.handshake(sock, 5_000)
+          end
+        end)
+      end
+
+      connect = fn env, host ->
+        [ssl: opts] = RuntimeConfig.database_ssl(getenv(env), host)
+        server_task = accept.()
+        result = :ssl.connect(~c"localhost", port, opts, 5_000)
+        Task.await(server_task)
+        with {:ok, s} <- result, do: :ssl.close(s)
+        result
+      end
+
+      base = %{"DATABASE_SSL" => "true", "DATABASE_SSL_MODE" => "verify-full"}
+
+      assert {:ok, _} = connect.(Map.put(base, "DATABASE_SSL_CA_FILE", ca_file), "localhost")
+
+      assert {:error, {:tls_alert, {:unknown_ca, _}}} = connect.(base, "localhost")
+
+      assert {:error, {:tls_alert, {:bad_certificate, reason}}} =
+               connect.(Map.put(base, "DATABASE_SSL_CA_FILE", ca_file), "db.example.com")
+
+      assert to_string(reason) =~ "hostname_check_failed"
+
+      :ssl.close(listen)
+    end
+
+    test "the shipped RDS bundle holds the prod region's RDS roots" do
+      certs =
+        "certs/rds-global-bundle.pem"
+        |> File.read!()
+        |> :public_key.pem_decode()
+
+      subjects =
+        for {:Certificate, der, _} <- certs do
+          der
+          |> :public_key.pkix_decode_cert(:otp)
+          |> elem(1)
+          |> elem(6)
+          |> :public_key.pkix_normalize_name()
+          |> inspect()
+        end
+
+      assert Enum.any?(subjects, &(&1 =~ "Amazon RDS us-east-1 Root CA RSA2048 G1"))
     end
   end
 

@@ -208,6 +208,11 @@ RUN chown nobody /app
 
 COPY --from=builder --chown=nobody:root /app/_release ./
 COPY --chown=nobody:root --chmod=0755 entrypoint.sh /entrypoint.sh
+# AWS RDS server certs chain to private per-region RDS roots that no public
+# trust store (ca-certificates included) carries. DATABASE_SSL_MODE=verify-full
+# needs DATABASE_SSL_CA_FILE pointed here. Refresh (AWS adds roots over time):
+# curl -o certs/rds-global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+COPY --chown=nobody:root certs/rds-global-bundle.pem /app/certs/rds-global-bundle.pem
 
 USER nobody
 
