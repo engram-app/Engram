@@ -29,7 +29,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.DataMigrationsRunner =>
       "id windows (IdWindows.heal_pass) with a 240 s budget; daily re-verify only for reopening ledgers",
     Engram.Workers.ReconcileEmbeddings =>
-      "partial index notes_reconcile_due, 1,000-row pages; daily budget sweep reads note_index_state",
+      "partial index notes_reconcile_due_v2, 1,000-row pages; daily budget sweep reads note_index_state",
     Engram.Workers.OrphanSweep =>
       "250 scroll pages and 250 chunk pages per run, plus one 1,000-row notes_path_tomb page of trashed notes (partial index, pinned: sorts off so no other plan serves the order), each resuming at a persisted cursor; tenants from one facet request",
     Engram.Workers.DailySnapshot =>

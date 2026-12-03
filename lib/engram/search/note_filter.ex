@@ -157,7 +157,7 @@ defmodule Engram.Search.NoteFilter do
 
   # Only a search (`sample:`, it sizes its oversample from the answer) over a
   # folder alone, in one vault: the folder count is one index read of
-  # `notes_folder_ref_live`, bounded by its LIMIT. Another key beside it can
+  # `notes_folder_ref_live_id`, bounded by its LIMIT. Another key beside it can
   # make a match rare, and a bounded count of rare matches walks the vault.
   defp large_folder?(filter, cap, opts) do
     opts[:sample] != nil and opts[:within] == nil and opts[:large_folder] != false and
@@ -395,7 +395,7 @@ defmodule Engram.Search.NoteFilter do
     drift = Notes.drift_note_ids_under(ctx.user, ctx.vault, [path])
     ids = for %{id: id} <- Rows.subtree_refs(ctx.user, ctx.vault.id, [path]), do: id
 
-    # `folder_ref_id = ANY(...)`, an index-only scan of `notes_folder_ref_live`.
+    # `folder_ref_id = ANY(...)`, an index-only scan of `notes_folder_ref_live_id`.
     # `IS NOT NULL` keeps a root note's NULL false, so the test stays exact
     # under `not`. The drift notes (no reference yet, `Notes.drift_note_ids_under/3`)
     # are matched by id: a bounded list, empty in steady state.

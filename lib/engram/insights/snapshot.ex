@@ -423,7 +423,7 @@ defmodule Engram.Insights.Snapshot do
       )
 
     # Explicit folder rows no live note is in. Per row, one probe of
-    # `notes_folder_ref_live`; O(the chunk's folders).
+    # `notes_folder_ref_live_id`; O(the chunk's folders).
     holder =
       from(h in Note,
         where:

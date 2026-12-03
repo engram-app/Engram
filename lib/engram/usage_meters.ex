@@ -216,9 +216,8 @@ defmodule Engram.UsageMeters do
   Today's fleet view for the ceiling metrics: the most any one user spent
   today and how many users reached `ceiling`. One aggregate, no user ids out.
 
-  ponytail: scans `usage_meters` (one row per user) once per poll, about
-  10 ms at 100k rows. Add an index on `embed_day` if the poll ever shows in
-  `pg_stat_statements`.
+  Reads today's rows on `usage_meters_embed_day` (scale audit F12: the poll
+  scanned the whole table ~182 times an hour).
   """
   @spec day_stats(non_neg_integer(), keyword()) :: %{
           max: non_neg_integer(),

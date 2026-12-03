@@ -8,7 +8,7 @@ defmodule Engram.NotesVaultLivePlanTest do
   # `notes_folder_name_live` for that, an index built for a by-name probe
   # (prod 0.87.0: 9,757 scans, while no code names its expression). With it
   # gone the read must land on another vault-bound index (leading `vault_id`,
-  # or `user_id, vault_id`; `notes_folder_ref_live` is the expected one),
+  # or `user_id, vault_id`; `notes_folder_ref_live_id` is the expected one),
   # never a scan of the table.
   #
   # Custom (the call's own value) and generic (`PREPARE` under
