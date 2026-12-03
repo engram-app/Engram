@@ -103,6 +103,7 @@ defmodule Engram.Folders.ReviewFixesTest do
     # in the statement that soft-deletes the row. The note is then drift,
     # which every folder reader places by its decrypted folder (#2485 delta).
     test "a soft-deleted row's content is released and found by every reader", ctx do
+      Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
       note = put_note(u, v, "Y/n.md")
 
@@ -173,7 +174,9 @@ defmodule Engram.Folders.ReviewFixesTest do
 
   describe "backfill hardening" do
     test "a user under a DEK rotation lock is skipped and written nothing", %{user: u, vault: v} do
-      Engram.Fixtures.insert_note!(u, v, %{path: "L/n.md", content: "x"})
+      Engram.LegacyNullRefs.allow!()
+      # A previous-release write: no reference, no folder row.
+      Engram.Fixtures.insert_note!(u, v, %{path: "L/n.md", content: "x", folder_ref_id: nil})
 
       Repo.query!("UPDATE users SET dek_rotation_locked_at = now() WHERE id = $1", [
         Ecto.UUID.dump!(u.id)

@@ -24,6 +24,9 @@ defmodule Engram.DataMigrations.RootRefsFleetTest do
     jobs_before =
       Sandbox.unboxed_run(Repo, fn -> Repo.one(from(j in Oban.Job, select: max(j.id))) || 0 end)
 
+    # Committed rows below: lifted on real connections, restored on exit.
+    Engram.LegacyNullRefs.allow_committed!(:unboxed)
+
     made =
       Sandbox.unboxed_run(Repo, fn ->
         for i <- 1..2 do

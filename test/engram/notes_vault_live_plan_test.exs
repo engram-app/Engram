@@ -93,9 +93,14 @@ defmodule Engram.NotesVaultLivePlanTest do
 
     cols = Enum.map_join(cols, ", ", &hd/1)
 
+    # A live copy names the other vault's root row (`notes_live_folder_ref_check`).
+    Engram.FolderRows.insert_placeholder_root!(to.id)
+
     Repo.query!(
-      "INSERT INTO notes (id, user_id, vault_id, #{cols}) " <>
-        "SELECT gen_random_uuid(), $1, $2, #{cols} FROM notes WHERE vault_id = $3",
+      "INSERT INTO notes (id, user_id, vault_id, folder_ref_id, #{cols}) " <>
+        "SELECT gen_random_uuid(), $1, $2, " <>
+        "CASE WHEN kind = 'note' AND deleted_at IS NULL THEN $2::uuid END, #{cols} " <>
+        "FROM notes WHERE vault_id = $3",
       [Ecto.UUID.dump!(other.id), Ecto.UUID.dump!(to.id), Ecto.UUID.dump!(vault.id)]
     )
   end

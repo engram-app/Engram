@@ -43,6 +43,7 @@ defmodule Engram.Notes.NameKeyTriggerTest do
     {key, ci, ref} = row(note.id)
     assert ref == Ecto.UUID.dump!(v.id) and key == ci <> ref
 
+    Engram.LegacyNullRefs.allow!()
     Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(note.id)])
     assert {nil, _, nil} = row(note.id)
   end
@@ -69,6 +70,8 @@ defmodule Engram.Notes.NameKeyTriggerTest do
   test "the folder row's release clears it", %{user: u, vault: v} do
     note = note!(u, v, "A/x.md")
 
+    Engram.LegacyNullRefs.allow!()
+
     Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
       Ecto.UUID.dump!(note.id)
     ])
@@ -80,6 +83,7 @@ defmodule Engram.Notes.NameKeyTriggerTest do
   # folder row is trashed. A restore that names only `deleted_at` must still
   # recompute the key, or a revived folder row would match it by name.
   test "a restore into a trashed folder row clears it", %{user: u, vault: v} do
+    Engram.LegacyNullRefs.allow!()
     note = note!(u, v, "A/x.md")
     {key, _, ref} = row(note.id)
     assert is_binary(key)

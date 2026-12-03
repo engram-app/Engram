@@ -315,9 +315,17 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "control: a note with no reference (written by the previous release) is found", ctx do
+      Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
       put_note(u, v, "Target/n1.md")
-      old = Engram.Fixtures.insert_note!(u, v, %{path: "Target/Fresh/old.md", content: "x"})
+
+      old =
+        Engram.Fixtures.insert_note!(u, v, %{
+          path: "Target/Fresh/old.md",
+          content: "x",
+          folder_ref_id: nil
+        })
+
       assert FolderRows.ref("notes", old.id) == nil
 
       {:ok, rows} = Notes.scan_folders(u, v, ["Target"])
@@ -390,8 +398,10 @@ defmodule Engram.Folders.ReadsTest do
 
     # Drift: a non-root note with no reference (only the reference column is
     # written, so no notes trigger fires).
-    defp unref!(n),
-      do: Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(n.id)])
+    defp unref!(n) do
+      Engram.LegacyNullRefs.allow!()
+      Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(n.id)])
+    end
 
     defp page_ids(u, v, folder) do
       {:ok, %{notes: notes}} = Notes.list_notes_in_folder_page(u, v, folder)
@@ -500,6 +510,7 @@ defmodule Engram.Folders.ReadsTest do
         ])
 
     test "probe: a note whose row died moves with a rename of its folder", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       put_note(u, v, "Target/n1.md")
       lost = put_note(u, v, "Target/lost.md")
       put_note(u, v, "Gone/x.md")
@@ -518,6 +529,7 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "probe: a note under a retired row is deleted by a recursive delete", ctx do
+      Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
       put_note(u, v, "Src/n.md")
       kill_row!(u, "Src")
@@ -629,6 +641,7 @@ defmodule Engram.Folders.ReadsTest do
     test "the readers see the tenant's drift and references", %{user: u, vault: v} do
       {n, _root} = {put_note(u, v, "B/n.md"), put_note(u, v, "root.md")}
       d = put_note(u, v, "B/d.md")
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(d.id)])
 
       {:returned, {page, drift}} =
@@ -647,6 +660,7 @@ defmodule Engram.Folders.ReadsTest do
     test "control: another tenant reading this vault's ids gets zero rows", %{user: u, vault: v} do
       put_note(u, v, "B/n.md")
       d = put_note(u, v, "B/d.md")
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(d.id)])
       {:ok, other} = Engram.Fixtures.user_with_dek_fixture()
       ids = [FolderRows.tree(u)["B"].id]
@@ -752,6 +766,7 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "the listing page", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       {n, heal} = drifted_deep!(u, v)
 
       ids =
@@ -761,6 +776,7 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "a rename moves the note with its folder", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       {n, heal} = drifted_deep!(u, v)
 
       heal_after_folder_read("scan_with_drift", heal, fn ->
@@ -773,6 +789,7 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "a recursive delete deletes it", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       {_n, heal} = drifted_deep!(u, v)
 
       heal_after_folder_read("scan_with_drift", heal, fn ->
@@ -849,6 +866,7 @@ defmodule Engram.Folders.ReadsTest do
     # dead-reference drift arm counted the note, then the later folder-row read
     # saw the row live and counted its group too).
     test "P2: a row revived during the counts is not double counted", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       n = put_note(u, v, "Y/n.md")
       row = FolderRows.tree(u)["Y"].id
       Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [dump(row)])
@@ -867,6 +885,7 @@ defmodule Engram.Folders.ReadsTest do
 
     # P3: the folders implied by notes, with a heal after its first read.
     test "P3: implied folders keep a note healed between their reads", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       {_n, heal} = drifted_deep!(u, v)
 
       {:ok, folders} =

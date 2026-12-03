@@ -186,6 +186,7 @@ defmodule Engram.Notes.LocationTest do
 
     test "a row with no folder ref is read by its path", %{user: u, vault: v, note: note} do
       root = note!(u, v, "r.md")
+      Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(note.id)])
 
       assert found(u, v, "r.md") == root.id

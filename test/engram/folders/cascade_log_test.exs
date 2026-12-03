@@ -75,6 +75,7 @@ defmodule Engram.Folders.CascadeLogTest do
 
     test "drift: a placed note elsewhere in the vault has no folder reference",
          %{user: u, vault: v, other: other} do
+      Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(other.id)])
       assert {:ok, {:cascade, :drift}} = uncascaded(u, v, "A", "B")
     end

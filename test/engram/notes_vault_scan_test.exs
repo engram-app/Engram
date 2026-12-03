@@ -2,7 +2,8 @@ defmodule Engram.NotesVaultScanTest do
   # Whole-vault reads (2026-10-20 audit): tags, types and folder counts are
   # cached per vault change_seq, and a folder cascade fetches only the rows
   # under the folder.
-  use Engram.DataCase, async: true
+  # async: false: a drift test lifts `notes_live_folder_ref_check` (`Engram.LegacyNullRefs`).
+  use Engram.DataCase, async: false
 
   alias Engram.Notes
   alias Engram.QueryPlan
@@ -118,6 +119,7 @@ defmodule Engram.NotesVaultScanTest do
     # drift, counted by their decrypted folder: two dead rows, one folder,
     # summed), a root note, a soft-deleted note, and an empty marker.
     test "counts live, nested, dead-ref, root and marker rows", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       put!(u, v, "Live/a.md", "a")
       put!(u, v, "Live/Deep/b.md", "b")
       d1 = put!(u, v, "Dead/c.md", "c")

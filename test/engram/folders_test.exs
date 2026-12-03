@@ -1028,6 +1028,8 @@ defmodule Engram.FoldersTest do
           actor: "api"
         )
 
+      Engram.LegacyNullRefs.allow!()
+
       Engram.Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
         Ecto.UUID.dump!(note.id)
       ])
@@ -1058,6 +1060,8 @@ defmodule Engram.FoldersTest do
         Engram.Repo.query!("SELECT folder_ref_id FROM notes WHERE id = $1", [
           Ecto.UUID.dump!(note.id)
         ])
+
+      Engram.LegacyNullRefs.allow!()
 
       Engram.Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
         Ecto.UUID.dump!(note.id)

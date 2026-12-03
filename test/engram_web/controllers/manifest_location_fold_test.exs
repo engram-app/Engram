@@ -149,6 +149,8 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     for i <- 1..3, do: put_note(u, v, "F#{i}/n#{i}.md")
     Engram.ServiceConfig.put_override(:path_write_gate, true)
 
+    Engram.LegacyNullRefs.allow!()
+
     Engram.Repo.query!(
       "UPDATE notes SET folder_ref_id = NULL WHERE vault_id = $1 AND kind = 'note' " <>
         "AND id = (SELECT id FROM notes WHERE vault_id = $1 AND kind = 'note' ORDER BY id LIMIT 1)",

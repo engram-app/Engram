@@ -57,6 +57,7 @@ defmodule Engram.Folders.LiveRefTest do
 
   describe "a plain writer setting a dead reference" do
     test "a note's and an attachment's become NULL, and both stay listed", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       n = put_note(u, v, "D/n.md")
       a = put_att(u, v, "D/a.png")
       row = FolderRows.tree(u)["D"].id
@@ -89,6 +90,7 @@ defmodule Engram.Folders.LiveRefTest do
   # attachment) at it. Red before the trigger: both named the dead row and
   # were in no listing and no count.
   test "FolderTable pointing at a row that died meanwhile leaves both listed", ctx do
+    Engram.LegacyNullRefs.allow!()
     %{user: u, vault: v} = ctx
     n = put_note(u, v, "A/C/n.md")
     a = put_att(u, v, "A/C/a.png")

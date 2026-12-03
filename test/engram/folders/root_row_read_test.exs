@@ -19,6 +19,7 @@ defmodule Engram.Folders.RootRowReadTest do
     put!(user, vault, "A/a.md")
     root = FolderRows.insert_root!(user, vault, [new.id])
     # `old` as a previous-release writer leaves it, whatever this one wrote.
+    Engram.LegacyNullRefs.allow!()
     Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(old.id)])
     %{user: user, vault: vault, old: old, new: new, root: root}
   end
@@ -100,11 +101,13 @@ defmodule Engram.Folders.RootRowReadTest do
     assert {:ok, ["A"]} = Notes.list_folders_implied_by_notes(u, v)
   end
 
-  defp set_null!(ids),
-    do:
-      Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = ANY($1)", [
-        Enum.map(ids, &Ecto.UUID.dump!/1)
-      ])
+  defp set_null!(ids) do
+    Engram.LegacyNullRefs.allow!()
+
+    Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = ANY($1)", [
+      Enum.map(ids, &Ecto.UUID.dump!/1)
+    ])
+  end
 
   defp pages!(u, v, limit, cursor \\ nil, acc \\ []) do
     {:ok, %{notes: notes, next_cursor: next}} =

@@ -88,11 +88,13 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       assert folder_ref(note.id) == f
 
       # notes_set_folder_ref would put `f` back if it fired on this statement.
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(note.id)])
       assert folder_ref(note.id) == nil
     end
 
     test "hard-deleting a folder nulls the reference, not the vault", %{user: u, vault: v, fk: fk} do
+      Engram.LegacyNullRefs.allow!()
       f = folder!(u, v, Rows.name_hmac(fk, "Dir"))
       note = write!(u, v, "Dir/A.md")
       assert folder_ref(note.id) == f
@@ -109,6 +111,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       user: u,
       vault: v
     } do
+      Engram.LegacyNullRefs.allow!()
       note = write!(u, v, "Gone/A.md")
       dead = folder_ref(note.id)
       assert dead
@@ -141,6 +144,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
     test "a delete or an ordinary save does not touch the reference", %{user: u, vault: v} do
       note = write!(u, v, "Keep/A.md")
       ref = folder_ref(note.id)
+      Engram.LegacyNullRefs.allow!()
       Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(note.id)])
       Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(note.id)])
       assert folder_ref(note.id) == nil
