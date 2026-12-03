@@ -813,7 +813,8 @@ defmodule Engram.Release.NotesRepack do
   # The libpq environment for the client, from the repo's own config: the
   # password never reaches argv, and TLS follows the repo's `:ssl`
   # (`Engram.RuntimeConfig.database_ssl/2`): verify_peer is verify-full
-  # against the OS trust store, any other TLS is require. A Port's `env`
+  # against the repo's CA file (DATABASE_SSL_CA_FILE) or else the OS trust
+  # store, any other TLS is require. A Port's `env`
   # ADDS to the parent's environment: the client also inherits the eval's
   # (same container, same secrets; nothing new is exposed).
   @doc false
@@ -824,7 +825,7 @@ defmodule Engram.Release.NotesRepack do
           if opts[:verify] == :verify_peer,
             do: [
               {"PGSSLMODE", "verify-full"},
-              {"PGSSLROOTCERT", "/etc/ssl/certs/ca-certificates.crt"}
+              {"PGSSLROOTCERT", opts[:cacertfile] || "/etc/ssl/certs/ca-certificates.crt"}
             ],
             else: [{"PGSSLMODE", "require"}]
 

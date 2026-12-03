@@ -182,6 +182,20 @@ defmodule Engram.Release.NotesRepackTest do
       assert env["PGOPTIONS"] == "-c row_security=off"
     end
 
+    test "verify-full hands the client the repo's CA file, else the OS store" do
+      root = fn ssl ->
+        [hostname: "db", ssl: ssl]
+        |> NotesRepack.pg_env()
+        |> Map.new(fn {k, v} -> {to_string(k), to_string(v)} end)
+        |> Map.get("PGSSLROOTCERT")
+      end
+
+      assert root.(verify: :verify_peer, cacertfile: "/app/certs/rds-global-bundle.pem") ==
+               "/app/certs/rds-global-bundle.pem"
+
+      assert root.(verify: :verify_peer, cacerts: []) == "/etc/ssl/certs/ca-certificates.crt"
+    end
+
     test "the client's ERROR and WARNING lines keep their level" do
       assert NotesRepack.client_level("ERROR: query failed: ERROR: permission denied") == :error
       assert NotesRepack.client_level("WARNING: the table has a trigger") == :warning

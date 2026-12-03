@@ -556,13 +556,20 @@ defmodule Engram.RuntimeConfig do
       — the long-standing behavior, kept as the default so merging this can't
       break a running deploy.
     * SSL on, `DATABASE_SSL_MODE` in `verify-full`/`verify-peer` →
-      `verify: :verify_peer` against the OS trust store
-      (`:public_key.cacerts_get/0`; the runtime image ships `ca-certificates`,
-      which includes the Amazon Root CA that AWS RDS certs chain to), with SNI
-      and HTTPS-style hostname verification. This closes the MITM gap from
-      `verify_none`, but is **opt-in** — the operator flips
-      `DATABASE_SSL_MODE=verify-full` after confirming the chain validates on
-      staging, since a CA/SNI mismatch would otherwise block DB connections.
+      `verify: :verify_peer` with SNI and HTTPS-style hostname verification,
+      trusting `DATABASE_SSL_CA_FILE` (a PEM bundle) when set, else the OS
+      trust store (`:public_key.cacerts_get/0`). This closes the MITM gap
+      from `verify_none`, but is **opt-in**, since a CA/SNI mismatch would
+      block DB connections.
+
+  AWS RDS: server certs chain to private per-region RDS roots
+  (`rds-ca-rsa2048-g1` etc.) that NO public trust store carries, so the OS
+  store alone fails with `unknown_ca`. The image ships AWS's global bundle at
+  `/app/certs/rds-global-bundle.pem`; RDS needs
+  `DATABASE_SSL_MODE=verify-full` plus
+  `DATABASE_SSL_CA_FILE=/app/certs/rds-global-bundle.pem`. A self-hoster on a
+  publicly trusted Postgres needs only the mode. A CA file that does not exist
+  raises at boot rather than failing every connection later.
 
   `db_host` is the Postgres host (from `DATABASE_URL`), used for SNI +
   hostname-check.
@@ -570,23 +577,30 @@ defmodule Engram.RuntimeConfig do
   @spec database_ssl((String.t() -> String.t() | nil), String.t() | nil) :: keyword()
   def database_ssl(getenv, db_host) when is_function(getenv, 1) do
     if getenv.("DATABASE_SSL") in ["true", "1"] do
-      [ssl: ssl_opts(getenv.("DATABASE_SSL_MODE"), db_host)]
+      [ssl: ssl_opts(getenv.("DATABASE_SSL_MODE"), db_host, getenv.("DATABASE_SSL_CA_FILE"))]
     else
       []
     end
   end
 
-  defp ssl_opts(mode, db_host) when mode in ["verify-full", "verify-peer"] do
+  defp ssl_opts(mode, db_host, ca_file) when mode in ["verify-full", "verify-peer"] do
     [
       verify: :verify_peer,
-      cacerts: :public_key.cacerts_get(),
       server_name_indication: to_charlist(db_host || ""),
       customize_hostname_check: [
         match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
       ],
       depth: 4
-    ]
+    ] ++ trust_store(ca_file)
   end
 
-  defp ssl_opts(_mode, _db_host), do: [verify: :verify_none]
+  defp ssl_opts(_mode, _db_host, _ca_file), do: [verify: :verify_none]
+
+  defp trust_store(ca_file) when ca_file in [nil, ""], do: [cacerts: :public_key.cacerts_get()]
+
+  defp trust_store(ca_file) do
+    if File.regular?(ca_file),
+      do: [cacertfile: ca_file],
+      else: raise(ArgumentError, "DATABASE_SSL_CA_FILE not found: #{ca_file}")
+  end
 end

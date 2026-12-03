@@ -35,7 +35,8 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `MAINTENANCE_POOL_SIZE` | `2` | Pool size for the above, per node. Ignored unless `MAINTENANCE_DATABASE_URL` is set. Deliberately tiny: it serves a few cron jobs and never a request, and connections are the scarce resource on RDS (see `../engram-workspace/docs/context/prod-db-connection-budget.md`). |
 | `ECTO_IPV6` | unset | `true`/`1` → connect to Postgres over IPv6. |
 | `DATABASE_SSL` | off | `true` enables TLS to Postgres (required by AWS RDS) (via `RuntimeConfig.database_ssl/2`). |
-| `DATABASE_SSL_MODE` | `verify_none` | `verify-full` → `verify_peer` w/ OS trust store + SNI + hostname check. |
+| `DATABASE_SSL_MODE` | `verify_none` | `verify-full` → `verify_peer` + SNI + hostname check, trusting `DATABASE_SSL_CA_FILE` or else the OS store. |
+| `DATABASE_SSL_CA_FILE` | unset (OS store) | PEM CA bundle for `verify-full`. AWS RDS roots are in no public store, so RDS needs `/app/certs/rds-global-bundle.pem` (shipped in the image). Missing file → boot error. |
 | `SECRET_KEY_BASE` |, (required in prod) | Phoenix cookie/secret signing. Rotating it invalidates every in-flight Paddle checkout token (`Engram.Billing.CheckoutBinding`, no key list): rotate outside checkout hours, then run `Engram.Billing.Reconciliation.run(7)` and bind any `:missing_local` subscription per `paddle-integration.md` (recovery). |
 | `JWT_SECRET` |, (required in prod) | Joken default signer for internal JWTs. |
 | `DNS_CLUSTER_QUERY` | unset | `dns_cluster` DNS query for BEAM node discovery. When set, the rate limiter auto-selects the distributed ETS + Phoenix.PubSub backend; unset → plain ETS. |
