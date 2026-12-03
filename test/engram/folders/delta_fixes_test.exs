@@ -38,6 +38,7 @@ defmodule Engram.Folders.DeltaFixesTest do
 
   describe "Med 1: no reader trusts a ref to a deleted folder row" do
     test "the folder counts do not list a phantom folder", %{user: u, vault: v} do
+      Engram.LegacyNullRefs.allow!()
       note = put_note(u, v, "Y/n.md")
       put_note(u, v, "Other/o.md")
       other = FolderRows.tree(u)["Other"].id

@@ -60,13 +60,15 @@ defmodule Engram.Crypto.UserDekRotationFoldersTest do
     trashed = write!(user, vault, "Old/Gone/three.md")
     FolderTable.run_pass(user_ids: [user.id])
 
-    # A soft-deleted folder with a trashed note in it.
+    # A soft-deleted folder with a trashed note in it. The note goes first,
+    # as a recursive delete orders it: a live note under a dying folder row
+    # is refused (`notes_live_folder_ref_check`).
+    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(trashed.id)])
+
     Repo.query!(
       "UPDATE folders SET deleted_at = now() WHERE id = (SELECT folder_ref_id FROM notes WHERE id = $1)",
       [Ecto.UUID.dump!(trashed.id)]
     )
-
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(trashed.id)])
 
     before = folders(user.id)
     # Six folders and the root row (S6 step 1b, `Rows.root_id/1`).
@@ -127,11 +129,9 @@ defmodule Engram.Crypto.UserDekRotationFoldersTest do
     # The root row's empty name is re-keyed like any other (decrypted above).
     assert by_name[""].id == vault.id
 
-    # A trashed note in a soft-deleted folder loses its ref: the
-    # `notes_set_folder_ref` trigger resolves live folders only, and it fires
-    # on the `folder_hmac` rewrite. Nothing reads the ref yet, and the note
-    # re-enters `FolderTable`'s selection (live, ref NULL) when it is restored.
-    assert ref_id(trashed.id) == nil
+    # A trashed note in a soft-deleted folder keeps naming that row through
+    # the rotation (row ids do not change; a tombstone's ref is not released).
+    assert ref_id(trashed.id) == Ecto.UUID.dump!(by_name["Gone"].id)
 
     Repo.query!("UPDATE folders SET deleted_at = NULL WHERE id = $1", [
       Ecto.UUID.dump!(by_name["Gone"].id)

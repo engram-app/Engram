@@ -143,7 +143,7 @@ defmodule Engram.Notes.CrdtCheckpointLegacyRowTest do
       Repo.with_tenant(user.id, fn ->
         %Note{}
         |> Ecto.Changeset.cast(attrs, Map.keys(attrs))
-        |> Engram.Fixtures.insert_note_row!()
+        |> Engram.Fixtures.insert_note_row!(folder: "legacy")
       end)
 
     note

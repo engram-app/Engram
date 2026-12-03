@@ -164,6 +164,7 @@ defmodule Engram.Search.NoteFilterTest do
     # `DataMigrations.FolderTable` heals it) still carries the folder's key.
     for split <- [false, true] do
       test "folder: a note whose folder has no row yet (ids: #{split})", ctx do
+        Engram.LegacyNullRefs.allow!()
         if unquote(split), do: note_split_done!()
         x = note!(ctx, "A/x.md")
         _other = note!(ctx, "B/y.md")

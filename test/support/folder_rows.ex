@@ -36,18 +36,24 @@ defmodule Engram.FolderRows do
   `Repo.query!/2`; a test on its own connection passes its runner).
   """
   def insert_placeholder_root!(vault_id, query \\ &Repo.query!/2) do
+    insert_placeholder_roots!([vault_id], query)
+    vault_id
+  end
+
+  @doc "`insert_placeholder_root!/2` for many vaults, in one statement."
+  def insert_placeholder_roots!(vault_ids, query \\ &Repo.query!/2) do
     query.(
       """
       INSERT INTO folders (id, vault_id, user_id, parent_id, name_ciphertext, name_nonce,
                            name_hmac, dek_version)
       SELECT v.id, v.id, v.user_id, NULL, '\\x00', '\\x00', '\\x00', 2 FROM vaults v
-      WHERE v.id = $1
+      WHERE v.id = ANY($1)
       ON CONFLICT DO NOTHING
       """,
-      [Ecto.UUID.dump!(vault_id)]
+      [Enum.map(vault_ids, &Ecto.UUID.dump!/1)]
     )
 
-    vault_id
+    :ok
   end
 
   @doc """

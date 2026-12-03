@@ -903,7 +903,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
         Repo.with_tenant(user.id, fn ->
           %Engram.Notes.Note{}
           |> Ecto.Changeset.cast(attrs, Map.keys(attrs))
-          |> Engram.Fixtures.insert_note_row!()
+          |> Engram.Fixtures.insert_note_row!(folder: "rot")
         end)
 
       note

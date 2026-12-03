@@ -934,27 +934,30 @@ defmodule Engram.Notes.NoteBodyWriteTest do
     {tags_ct, tags_n} = enc.(:erlang.term_to_binary([]))
 
     note =
-      Engram.Fixtures.insert_note_row!(%Note{
-        content_hash: "h",
-        seq: 1,
-        mtime: 0.0,
-        user_id: user.id,
-        vault_id: vault.id,
-        content_ciphertext: content_ct,
-        content_nonce: content_n,
-        title_ciphertext: title_ct,
-        title_nonce: title_n,
-        path_ciphertext: path_ct,
-        path_nonce: path_n,
-        path_hmac: Crypto.hmac_field(filter_key, path),
-        folder_ciphertext: folder_ct,
-        folder_nonce: folder_n,
-        folder_hmac: Crypto.hmac_field(filter_key, folder),
-        tags_ciphertext: tags_ct,
-        tags_nonce: tags_n,
-        tags_hmac: [],
-        dek_version: 1
-      })
+      Engram.Fixtures.insert_note_row!(
+        %Note{
+          content_hash: "h",
+          seq: 1,
+          mtime: 0.0,
+          user_id: user.id,
+          vault_id: vault.id,
+          content_ciphertext: content_ct,
+          content_nonce: content_n,
+          title_ciphertext: title_ct,
+          title_nonce: title_n,
+          path_ciphertext: path_ct,
+          path_nonce: path_n,
+          path_hmac: Crypto.hmac_field(filter_key, path),
+          folder_ciphertext: folder_ct,
+          folder_nonce: folder_n,
+          folder_hmac: Crypto.hmac_field(filter_key, folder),
+          tags_ciphertext: tags_ct,
+          tags_nonce: tags_n,
+          tags_hmac: [],
+          dek_version: 1
+        },
+        folder: folder
+      )
 
     note
   end

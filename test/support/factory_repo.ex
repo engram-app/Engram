@@ -6,10 +6,11 @@ defmodule Engram.FactoryRepo do
   (the copy trigger that used to make it is gone), so neither does a test
   unless it deletes the row and says why.
 
-  A live note with no `folder_ref_id` is placed at its vault's root row
+  A note with no `folder_ref_id` is placed at its vault's root row
   (`Engram.Folders.Rows.root_id/1`, made here if missing), as every app
   writer places it: `notes_live_folder_ref_check` refuses a live note
-  without one (release Q3).
+  without one (release Q3), and a tombstone a test restores raw must
+  carry one too.
   """
 
   import Ecto.Query
@@ -22,7 +23,7 @@ defmodule Engram.FactoryRepo do
 
   def insert!(struct_or_changeset, opts \\ [])
 
-  def insert!(%Note{kind: "note", deleted_at: nil, folder_ref_id: nil} = note, opts) do
+  def insert!(%Note{kind: "note", folder_ref_id: nil} = note, opts) do
     note = with_vault(note)
     insert!(%{note | folder_ref_id: root!(note.vault_id)}, opts)
   end

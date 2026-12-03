@@ -66,6 +66,7 @@ defmodule EngramWeb.KeylessNoteListingTest do
   # decrypt does; it is never left out or shown somewhere invented.
   test "the manifest refuses a note with no stored path whose chain is broken",
        %{conn: conn, user: u, vault: v} do
+    Engram.LegacyNullRefs.allow!()
     a = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["A"]) end)["A"]
     Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(a)])
 
