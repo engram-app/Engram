@@ -157,6 +157,9 @@ defmodule Engram.Release.NotesRepack do
     expect = System.get_env("NOTES_REPACK_EXPECT", "true")
     code = exit_code(expect, result)
     log(:info, "exit expect=#{expect} result=#{inspect_result(result)} code=#{code}")
+    # System.halt/1 does not wait for the log handler: without the flush the
+    # exit line above was lost (staging table Q1 row 8).
+    Logger.flush()
     System.halt(code)
   end
 
