@@ -180,9 +180,9 @@ defmodule Engram.Notes.ReleaseOTest do
     end
   end
 
-  describe "a keyed note under names only" do
-    # A welcome seed stays keyed (`store_path: true`: it is told apart by its
-    # stored `path_hmac`); names-only reads must still find it by name.
+  describe "the welcome seed under names only" do
+    # Release Q1: the seed is keyless like every note (told apart by its root
+    # name key); names-only reads find it by name.
     test "the welcome seed gets its ctime and its search id", %{user: u, vault: v} do
       names_only!()
       :ok = Engram.Vaults.WelcomeNote.seed(u, v)
@@ -191,10 +191,10 @@ defmodule Engram.Notes.ReleaseOTest do
       %{^path => id} = Notes.note_ids_for_paths(u, v, [path])
       assert {:ok, 1} = Notes.set_client_ctimes(u, v, [%{path: path, ctime: 1_700_000_000}])
 
-      %{rows: [[keyed?]]} =
-        Repo.query!("SELECT path_hmac IS NOT NULL FROM notes WHERE id = $1", [Ecto.UUID.dump!(id)])
+      %{rows: [[keyless?]]} =
+        Repo.query!("SELECT path_hmac IS NULL FROM notes WHERE id = $1", [Ecto.UUID.dump!(id)])
 
-      assert keyed?
+      assert keyless?
     end
   end
 end

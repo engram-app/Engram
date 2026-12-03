@@ -659,19 +659,22 @@ defmodule Engram.Vaults do
     # `populated`: a live note other than the seeded welcome note. The same
     # predicate as `Notes`' vault_populated probe, so a client can tell whether
     # that event is still to come. `note_count` keeps counting the welcome note.
-    welcome = Engram.Vaults.WelcomeNote.path_hmac(user)
-
     # A live note of the outer group's vault other than the welcome seed.
     # With no filter key the seed cannot be recognised: every note is real.
     real =
-      welcome &&
-        from(r in Engram.Notes.Note,
-          where:
-            r.user_id == ^user_id and r.vault_id == parent_as(:n).vault_id and
-              is_nil(r.deleted_at) and r.kind == "note" and
-              (is_nil(r.path_hmac) or r.path_hmac != ^welcome),
-          select: 1
-        )
+      case Engram.Vaults.WelcomeNote.real_note(user) do
+        nil ->
+          nil
+
+        not_seed ->
+          from(r in Engram.Notes.Note,
+            where:
+              r.user_id == ^user_id and r.vault_id == parent_as(:n).vault_id and
+                is_nil(r.deleted_at) and r.kind == "note",
+            where: ^not_seed,
+            select: 1
+          )
+      end
 
     # Both reads in ONE `with_tenant/2` rather than two: they are a single
     # logical answer, and `notes` + `attachments` are both FORCE-RLS, so
@@ -709,11 +712,12 @@ defmodule Engram.Vaults do
     end)
   end
 
-  # `{vault_id, {all notes, populated?}}`, both answerable from an index
-  # alone (R5): `count(*)` reads only the partial index's keys, and
-  # `populated` is an EXISTS per vault group over `notes_user_vault_path_v2`
-  # that stops at its first real note. The old `count(id) FILTER (path_hmac
-  # ...)` heap-scanned every live note (55 ms vs ~5 ms on a 10k-note vault).
+  # `{vault_id, {all notes, populated?}}` (R5): `count(*)` reads only a
+  # partial index's keys, and `populated` is an EXISTS per vault group that
+  # stops at its first real note, so its seed match (`name_hmac` and
+  # `folder_ref_id`, `WelcomeNote.real_note/1`) costs at most two heap rows. The old
+  # `count(id) FILTER (path_hmac ...)` heap-scanned every live note (55 ms
+  # vs ~5 ms on a 10k-note vault).
   defp select_note_counts(query, nil), do: select(query, [n], {n.vault_id, {count(), true}})
 
   defp select_note_counts(query, real),
