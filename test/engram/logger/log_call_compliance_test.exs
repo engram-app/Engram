@@ -220,6 +220,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
   # has to be put in scope or written down here with a reason. That turns an
   # omission into a decision.
   @out_of_scope [
+    # `/sync/manifest`'s refusal: an exception with a fixed message, raised
+    # with no arguments (`SyncController`). No Logger call, carries no
+    # content, path, title or query.
+    "lib/engram_web/manifest_incomplete_error.ex",
     # The counting semaphore behind the page, parse and search gates: holds
     # pids, monitor refs and the callers' opaque keys (a user id at most). No
     # Logger call, never touches content, a path, a title or a query.

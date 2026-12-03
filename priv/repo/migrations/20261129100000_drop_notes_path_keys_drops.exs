@@ -1,3 +1,5 @@
+# safety_assured: "Raw SQL because Engram.Release.NotesPathContract runs these @statements as a boot step (up is a no-op), gated on floor release-v0.101.1, the note_name, root_refs and note_name_key ledgers, a valid notes_name_live and 0 unkeyed live notes. No lib/ code reads or writes notes.path_ci_hmac, path_ci_id, path_length or path_len: the Note schema has none of them, and the lib/ hits are the attachments columns of the same names (Engram.Links target lookup, Links.path_keys/3 for attachment rows) or comments."
+
 # Shared helper (down only); see the file for why it is not in lib/.
 Code.require_file("lock_timeout_retry.exs", __DIR__)
 
