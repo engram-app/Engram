@@ -41,15 +41,16 @@ defmodule Engram.Links.LinkKeysIndexTest do
   # reads and drain probes match only the 15.1 predicates: `down/0` must put
   # every one back, or each probe scans attachments and note_links.
   test "the rebuild migration's down restores all four 15.1 indexes" do
-    name = "Elixir.Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand"
+    # Bound to a variable: the migration module is loaded at runtime.
+    migration = Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand
 
-    unless Code.ensure_loaded?(String.to_atom(name)),
+    unless Code.ensure_loaded?(migration),
       do:
         Code.require_file(
           "priv/repo/migrations/20261204120000_rebuild_link_keys_stale_indexes_expand.exs"
         )
 
-    restored = String.to_existing_atom(name).restored()
+    restored = migration.restored()
 
     assert Enum.map(restored, &elem(&1, 0)) |> Enum.sort() ==
              ~w(attachments_link_keys_stale_index note_links_link_keys_stale_index
