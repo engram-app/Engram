@@ -1,0 +1,293 @@
+defmodule Engram.Folders.RenameRefusalTest do
+  # Release Q2: a folder rename or move ALWAYS takes the write stop (one
+  # folder row, no note row written). There is no cascade fallback. Each
+  # branch that used to fall back (`folder_op cascade reason=<r>`) is now
+  # served by the write stop, or refused with `{:error, :conflict}` (REST
+  # 409, MCP `path_conflict`, the wire's `"conflict"`, which the plugin
+  # answers with its per-file fallback) plus ONE `folder_op refused
+  # reason=<r>` line shipped to Loki.
+  use EngramWeb.ConnCase, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Engram.{Crypto, Folders, Notes, Repo, ServiceConfig}
+  alias Engram.Crypto.HMAC
+  alias Engram.Folders.{Folder, WriteStop}
+
+  setup :authed_api_conn
+
+  setup %{user: user, vault: vault} do
+    {:ok, user} = Crypto.ensure_user_dek(user)
+
+    for i <- 1..3, do: put!(user, vault, "A/n#{i}.md")
+    other = put!(user, vault, "Other/o.md")
+
+    # config/test.exs sets :warning.
+    previous = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: previous) end)
+
+    %{user: user, vault: vault, other: other}
+  end
+
+  defp put!(user, vault, path) do
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => "n"}, actor: "api")
+
+    note
+  end
+
+  defp sql!(sql, params), do: Repo.query!(sql, params)
+  defp dump(id), do: Ecto.UUID.dump!(id)
+
+  # Every note row of the vault as the columns a cascade writes.
+  defp note_rows(vault) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT id, seq, path_hmac, path_ciphertext, folder_ref_id, deleted_at, updated_at " <>
+          "FROM notes WHERE vault_id = $1 ORDER BY id",
+        [dump(vault.id)]
+      )
+
+    rows
+  end
+
+  defp folder_row(user, vault, path) do
+    Repo.with_tenant!(user.id, fn ->
+      id = Folders.Rows.ids_by_path(user, vault.id, [path])
+      if id[path], do: Repo.get!(Folder, id[path])
+    end)
+  end
+
+  # The write-stop leg called directly, as `Folders.rename/5`'s notes leg does.
+  defp leg(user, vault, old, new) do
+    Repo.with_tenant(user.id, fn -> Notes.rename_folder_uncascaded(user, vault, old, new) end)
+  end
+
+  defp rename_log(user, vault, old, new) do
+    capture_log([level: :info], fn ->
+      send(self(), {:r, Folders.rename(user, vault, old, new)})
+    end)
+    |> then(fn log ->
+      receive do
+        {:r, result} -> {result, log}
+      end
+    end)
+  end
+
+  defp lines(log), do: log |> String.split("\n") |> Enum.filter(&(&1 =~ "folder_op "))
+
+  # A refused op: `{:error, :conflict}`, no note row changed, one line.
+  defp assert_refused(user, vault, reason) do
+    before = note_rows(vault)
+    {result, log} = rename_log(user, vault, "A", "B")
+    assert result == {:error, :conflict}
+    assert note_rows(vault) == before
+    assert [line] = lines(log)
+    assert line =~ "folder_op refused reason=#{reason}"
+    line
+  end
+
+  describe "no switch decides it" do
+    test "with no folder_ops override a rename writes no note row", %{user: u, vault: v} do
+      before = note_rows(v)
+      assert {:ok, %{notes: 3, seq: seq}} = Folders.rename(u, v, "A", "B")
+      assert is_integer(seq)
+      assert note_rows(v) == before
+      refute folder_row(u, v, "B").notes_cascaded
+    end
+
+    test "folder_ops false is ignored", %{user: u, vault: v} do
+      ServiceConfig.put_override(:folder_ops, false)
+      before = note_rows(v)
+      assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "B")
+      assert note_rows(v) == before
+      refute folder_row(u, v, "B").notes_cascaded
+    end
+
+    test "the join features always advertise the folder-op wire" do
+      ServiceConfig.put_override(:folder_ops, false)
+      assert EngramWeb.UserChannel.features().folder_ops == true
+    end
+  end
+
+  describe "each former cascade reason" do
+    test "no_op: served, nothing written, the count returned", %{user: u, vault: v} do
+      before = note_rows(v)
+      assert {:ok, {:bare, 3}} = leg(u, v, "A", "A")
+      assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "A")
+      assert note_rows(v) == before
+    end
+
+    test "no_old_row: served as nothing to move (REST and MCP answer 404)",
+         %{user: u, vault: v} do
+      assert {:ok, {:bare, 0}} = leg(u, v, "Nope", "Elsewhere")
+
+      assert {:ok, %{notes: 0, attachments: 0, folders: 0}} =
+               Folders.rename(u, v, "Nope", "Elsewhere")
+    end
+
+    test "empty: an explicit empty folder's row moves alone", %{user: u, vault: v} do
+      {:ok, _} = Folders.create_markers(u, v, ["E"])
+      assert {:ok, %{notes: n, folders: f}} = Folders.rename(u, v, "E", "F")
+      assert n + f > 0
+      assert folder_row(u, v, "F")
+      refute folder_row(u, v, "E")
+    end
+
+    test "new_folder_exists: a rename onto a live folder is a conflict, never a merge",
+         %{user: u, vault: v} do
+      # `M` has a row and nothing directly in it, so the old pre-check let the
+      # cascade merge `A` into it.
+      put!(u, v, "M/sub/s.md")
+      before = note_rows(v)
+      {result, log} = rename_log(u, v, "A", "M")
+      assert result == {:error, :conflict}
+      assert note_rows(v) == before
+      assert folder_row(u, v, "A")
+      assert {:ok, %{path: "A/n1.md"}} = Notes.get_note(u, v, "A/n1.md")
+      assert [line] = lines(log)
+      assert line =~ "reason=new_folder_exists"
+    end
+
+    test "merge_raced: a folder appears at the target during the locked move",
+         %{user: u, vault: v} do
+      Engram.CheckpointInterleave.put_hook(fn
+        :folder_move_locked -> {:ok, _} = Folders.create_markers(u, v, ["B"])
+        _ -> :ok
+      end)
+
+      assert {:ok, {:refuse, :merge_raced}} = leg(u, v, "A", "B")
+    end
+
+    test "not_derivable: refused", %{user: u, vault: v} do
+      sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
+      assert {:ok, {:refuse, :not_derivable}} = leg(u, v, "A", "B")
+      assert_refused(u, v, "not_derivable")
+    end
+
+    test "drift: refused", %{user: u, vault: v, other: other} do
+      Engram.LegacyNullRefs.allow!()
+      sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(other.id)])
+      assert {:ok, {:refuse, :drift}} = leg(u, v, "A", "B")
+      assert_refused(u, v, "drift")
+    end
+
+    test "drift under a path with no folder row: refused", %{user: u, vault: v, other: other} do
+      Engram.LegacyNullRefs.allow!()
+      sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(other.id)])
+
+      sql!("UPDATE folders SET deleted_at = now() WHERE vault_id = $1 AND id = $2", [
+        dump(v.id),
+        dump(folder_row(u, v, "Other").id)
+      ])
+
+      assert {:ok, {:refuse, :drift}} = leg(u, v, "Other", "Moved")
+    end
+
+    test "unkeyed: refused", %{user: u, vault: v} do
+      sql!("UPDATE notes SET name_ci_hmac = NULL, name_key = NULL WHERE vault_id = $1", [
+        dump(v.id)
+      ])
+
+      assert {:ok, {:refuse, :unkeyed}} = leg(u, v, "A", "B")
+      assert_refused(u, v, "unkeyed")
+    end
+
+    test "raced once: the op re-plans and moves one folder row", %{user: u, vault: v} do
+      counter = :counters.new(1, [])
+
+      Engram.CheckpointInterleave.put_hook(fn
+        :folder_move_locked ->
+          :counters.add(counter, 1, 1)
+          if :counters.get(counter, 1) == 1, do: put!(u, v, "A/late.md")
+          :ok
+
+        _ ->
+          :ok
+      end)
+
+      {result, log} = rename_log(u, v, "A", "B")
+      assert {:ok, _} = result
+      assert :counters.get(counter, 1) == 2, "the op must have re-planned"
+      refute folder_row(u, v, "B").notes_cascaded
+      assert {:ok, %{path: "B/n1.md"}} = Notes.get_note(u, v, "B/n1.md")
+      assert lines(log) == []
+    end
+
+    test "raced on every attempt: conflict, one line", %{user: u, vault: v} do
+      counter = :counters.new(1, [])
+
+      Engram.CheckpointInterleave.put_hook(fn
+        :folder_move_locked ->
+          :counters.add(counter, 1, 1)
+          put!(u, v, "A/late#{:counters.get(counter, 1)}.md")
+          :ok
+
+        _ ->
+          :ok
+      end)
+
+      assert_refused(u, v, "raced")
+      assert :counters.get(counter, 1) == 2
+    end
+
+    test "not_ready (the old stop_off): names not read yet, refused before any claim",
+         %{user: u, vault: v} do
+      Engram.Fixtures.names_off!()
+      refute WriteStop.on?()
+
+      Engram.CheckpointInterleave.put_hook(fn
+        :folder_claimed -> flunk("a not-ready op must claim nothing")
+        _ -> :ok
+      end)
+
+      assert_refused(u, v, "not_ready")
+    end
+  end
+
+  describe "the refusal line" do
+    test "hashed ids only, shipped to Loki", %{user: u, vault: v} do
+      sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
+
+      line = assert_refused(u, v, "not_derivable")
+      assert line =~ HMAC.hash_user_id(u.id)
+      assert line =~ HMAC.hash_id(v.id)
+      refute line =~ u.id
+      refute line =~ v.id
+      refute line =~ "A/"
+
+      {{:error, :conflict}, events} =
+        Engram.Test.LogCapture.with_events(fn -> Folders.rename(u, v, "A", "B") end)
+
+      assert [e] =
+               Enum.filter(events, fn
+                 %{msg: {:string, s}} -> IO.chardata_to_string(s) =~ "folder_op refused"
+                 _ -> false
+               end)
+
+      assert e.meta[:loki_ship] == true
+      assert e.meta[:ship] == "loki"
+    end
+
+    test "a served move logs nothing", %{user: u, vault: v} do
+      {result, log} = rename_log(u, v, "A", "B")
+      assert {:ok, _} = result
+      assert lines(log) == []
+    end
+
+    test "an unknown reason reads unknown and does not raise", %{user: u, vault: v} do
+      log =
+        capture_log([level: :info], fn ->
+          assert :ok = WriteStop.log_refusal(u, v, :a_future_reason)
+        end)
+
+      assert [line] = lines(log)
+      assert line =~ "folder_op refused reason=unknown"
+    end
+
+    test "a malformed caller cannot raise", %{vault: v} do
+      capture_log([level: :info], fn -> assert :ok = WriteStop.log_refusal(nil, v, :drift) end)
+    end
+  end
+end
