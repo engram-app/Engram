@@ -93,6 +93,9 @@ defmodule Engram.Parsers.Markdown do
   indexed before it (`Engram.Indexing`). Contract: deleted with that
   candidate.
 
+  `frontmatter:` the caller's `FlatFields.frontmatter/1` of `content`,
+  reused instead of splitting and parsing the block again (parse once).
+
   Exception: when frontmatter is present, a synthetic chunk carrying the raw
   frontmatter block is appended last, with `heading_path` fixed to
   `"frontmatter"`, `kind` `"frontmatter"` and `char_start`/`char_end` both
@@ -102,36 +105,43 @@ defmodule Engram.Parsers.Markdown do
 
   def parse("", _path, _opts), do: []
 
-  def parse(content, path, opts) do
+  def parse(raw, path, opts) do
     # The frontmatter codec and the heading patterns all expect LF, so a CRLF
     # note lost its frontmatter chunk and had its body cut short (#1605).
     # Invalid UTF-8 is scrubbed: the Rust side takes only valid text.
     # A leading BOM is dropped here only, so a BOM note's frontmatter
     # chunks as frontmatter; the shared splitter (CRDT ingest) keeps it.
     content =
-      content
+      raw
       |> Helpers.scrub_utf8()
       |> LineEndings.to_lf()
       |> String.replace_prefix("\uFEFF", "")
 
-    {folder, title} =
-      if Keyword.get(opts, :legacy, false),
-        do: {extract_folder(path), Helpers.extract_title(content, path)},
-        else: {"", Engram.Native.note_title(content) || ""}
+    legacy? = Keyword.get(opts, :legacy, false)
+    folder = if legacy?, do: Helpers.extract_folder(path), else: ""
+    # `Helpers.extract_title/2`'s file-name fallback (pre-R3c), else none.
+    fallback = if legacy?, do: Helpers.title_fallback(path), else: ""
 
     # Structured files (JSON canvas, Obsidian bases) are keyword-only whole.
     data? = Path.extname(path) in @data_exts
 
-    fm = frontmatter(content)
+    fm = frontmatter(content, given_frontmatter(raw, content, opts))
+
+    # Parse once: the chunk call reads the title (`note_title/1`) off its
+    # own heading parse. Only aliases need it first, to drop the one that
+    # repeats it, and few notes have any.
+    {title, aliases} =
+      case alias_values(fm) do
+        [] ->
+          {{:derive, fallback}, []}
+
+        values ->
+          title = Engram.Native.note_title(content) || fallback
+          {title, dedup_aliases(values, title)}
+      end
 
     content
-    |> Engram.Native.chunk(
-      folder,
-      title,
-      aliases(fm, title),
-      lead(fm),
-      Keyword.get(opts, :legacy, false)
-    )
+    |> Engram.Native.chunk(folder, title, aliases, lead(fm), legacy?)
     |> canvas_cards(path, content)
     |> Enum.with_index(fn {text, context_text, embed_text, {headings, members}, char_start,
                            char_end, kind},
@@ -209,12 +219,32 @@ defmodule Engram.Parsers.Markdown do
   # there is none or it is not YAML.
   # Only the keys the prefix and lead read; a block naming none of them is
   # not parsed at all (review L5: YamlElixir on every embed pass).
-  defp frontmatter(content) do
-    with {block, _body} when is_binary(block) <- Frontmatter.split(content),
+  defp frontmatter(content, given) do
+    with {block, parsed} when is_binary(block) <-
+           if(is_nil(given), do: split(content), else: given),
          true <- String.contains?(block, ["alias" | KeyAliases.markers("description")]) do
-      block |> Frontmatter.parse() |> OkfFields.values()
+      (parsed || Frontmatter.parse(block)) |> OkfFields.values()
     else
       _ -> %{}
+    end
+  end
+
+  defp split(content) do
+    case Frontmatter.split(content) do
+      {block, _body} when is_binary(block) -> {block, nil}
+      _ -> nil
+    end
+  end
+
+  # The caller's `FlatFields.frontmatter/1` of the raw note (`:frontmatter`,
+  # `Engram.Indexing`): one split and YAML parse serve the filter fields and
+  # the chunk lead. Only when normalising left the note as it was (valid
+  # UTF-8, no CR, no BOM: almost every note); else the split above runs on
+  # the normalised text, as before. `false`: no frontmatter.
+  defp given_frontmatter(raw, content, opts) do
+    case Keyword.fetch(opts, :frontmatter) do
+      {:ok, fm} when raw == content -> fm || false
+      _ -> nil
     end
   end
 
@@ -225,7 +255,10 @@ defmodule Engram.Parsers.Markdown do
   and the title. The chunker joins them and caps the part at 200 chars.
   """
   @spec aliases(map(), String.t()) :: [String.t()]
-  def aliases(values, title) do
+  def aliases(values, title), do: values |> alias_values() |> dedup_aliases(title)
+
+  # `aliases/2` before the title is known: [] means no title is needed.
+  defp alias_values(values) do
     ["aliases", "alias"]
     |> Enum.flat_map(&List.wrap(values[&1]))
     |> Enum.flat_map(fn
@@ -234,6 +267,10 @@ defmodule Engram.Parsers.Markdown do
       _ -> []
     end)
     |> Enum.reject(&(&1 == ""))
+  end
+
+  defp dedup_aliases(values, title) do
+    values
     |> Enum.uniq_by(&String.downcase/1)
     |> Enum.reject(&(String.downcase(&1) == String.downcase(title)))
   end
@@ -262,11 +299,4 @@ defmodule Engram.Parsers.Markdown do
   end
 
   defp one_line(s), do: s |> String.split() |> Enum.join(" ")
-
-  defp extract_folder(path) do
-    case String.split(path, "/") do
-      [_filename] -> ""
-      parts -> parts |> Enum.drop(-1) |> Enum.join("/")
-    end
-  end
 end

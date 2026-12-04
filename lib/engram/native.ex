@@ -148,6 +148,8 @@ defmodule Engram.Native do
   the sections a min512 chunk joins (1 for one). Splits
   frontmatter itself. Valid UTF-8 only. `legacy`: the pre-R3c inputs
   (aliases in every prefix), byte for byte, for old reuse fingerprints.
+  `title` is the caller's, or `{:derive, fallback}`: `note_title(content) ||
+  fallback`, read off the chunk call's own heading parse (parse once).
   """
   def chunk(content, folder, title, aliases \\ [], lead \\ nil, legacy \\ false)
 

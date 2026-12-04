@@ -155,7 +155,7 @@ defmodule Engram.Notes.Helpers do
   """
   @spec extract_title(String.t(), String.t()) :: String.t() | nil
   def extract_title(content, path) do
-    Engram.Native.note_title(scrub_utf8(content)) || filename_without_extension(path)
+    Engram.Native.note_title(scrub_utf8(content)) || title_fallback(path)
   end
 
   @doc """
@@ -171,7 +171,7 @@ defmodule Engram.Notes.Helpers do
   @spec extract_title_and_tags(String.t(), String.t()) :: {String.t() | nil, [String.t()]}
   def extract_title_and_tags(content, path) do
     {title, tags} = Engram.Native.note_meta(scrub_utf8(content))
-    {title || filename_without_extension(path), tags}
+    {title || title_fallback(path), tags}
   end
 
   @doc """
@@ -186,11 +186,9 @@ defmodule Engram.Notes.Helpers do
     end
   end
 
-  # ---------------------------------------------------------------------------
-  # Private helpers
-  # ---------------------------------------------------------------------------
-
-  defp filename_without_extension(path) do
+  @doc "The title of a note with none of its own: its file name, no extension."
+  @spec title_fallback(String.t()) :: String.t()
+  def title_fallback(path) do
     case String.split(path, "/") |> List.last() do
       nil -> ""
       filename when is_binary(filename) -> Path.rootname(filename)
