@@ -5074,15 +5074,14 @@ defmodule Engram.Notes do
   Another user's ids never match: the read is tenant-scoped (RLS plus the
   user predicate), so this cannot confirm that someone else's id exists.
   """
-  @spec ids_in_other_vaults(map(), String.t(), [String.t()]) ::
-          {:ok, MapSet.t(String.t())} | {:error, term()}
-  def ids_in_other_vaults(_user, _vault_id, []), do: {:ok, MapSet.new()}
+  @spec ids_in_other_vaults(map(), String.t(), [String.t()]) :: MapSet.t(String.t())
+  def ids_in_other_vaults(_user, _vault_id, []), do: MapSet.new()
 
   def ids_in_other_vaults(user, vault_id, ids) when is_list(ids) do
     by_uuid = uuids_by_cast(ids)
 
     if map_size(by_uuid) == 0 do
-      {:ok, MapSet.new()}
+      MapSet.new()
     else
       query =
         from(n in Note,
@@ -5091,9 +5090,8 @@ defmodule Engram.Notes do
         )
         |> IdWindows.by_id(Map.keys(by_uuid))
 
-      {:ok,
-       Repo.with_tenant!(user.id, fn -> Repo.all(query) end)
-       |> MapSet.new(&Map.fetch!(by_uuid, &1))}
+      Repo.with_tenant!(user.id, fn -> Repo.all(query) end)
+      |> MapSet.new(&Map.fetch!(by_uuid, &1))
     end
   end
 

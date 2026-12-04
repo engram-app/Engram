@@ -338,7 +338,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
     # Another user's ids stay invisible (tenant-scoped) and read as unknown.
     with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids),
          missing = Enum.reject(ids, &Map.has_key?(notes, &1)),
-         {:ok, foreign} <- Notes.ids_in_other_vaults(user, vault_id, missing) do
+         foreign = Notes.ids_in_other_vaults(user, vault_id, missing) do
       notes = Enum.reduce(foreign, notes, &Map.put(&2, &1, :foreign))
       pass(user, vault, vault_id, entries, notes, passes_left, acc)
     end
