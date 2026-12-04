@@ -46,6 +46,11 @@ defmodule Engram.Workers.NoteCommitted do
     # The previous release ignores the key and waits the typing delay.
     args = if opts[:links_now?], do: Map.put(args, :links_now, true), else: args
 
+    # A never-embedded note (`Notes.commit_opts/2`): its dense pass is not
+    # deferred though a live create ranks 0. The previous release ignores
+    # the key and defers it as a typed edit.
+    args = if opts[:first_index?], do: Map.put(args, :first_index, true), else: args
+
     # A bulk create's link rank (`EmbedNote.links_priority/1`); absent is 0.
     args =
       case Keyword.get(opts, :links_priority, 0) do
@@ -93,6 +98,7 @@ defmodule Engram.Workers.NoteCommitted do
       finalize?: args["finalize"],
       embed_settle: settle(args["embed_settle"]),
       links_now?: args["links_now"] == true,
+      first_index?: args["first_index"] == true,
       links_priority: args["links_priority"] || 0
     )
   end

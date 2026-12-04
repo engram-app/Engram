@@ -156,6 +156,38 @@ defmodule EngramWeb.CrdtCreateShapingTest do
       end
     end
 
+    test "a live create ranks live yet embeds dense at once; a typed edit still defers",
+         %{user: user, vault: vault} do
+      {:ok, edited} =
+        Notes.upsert_note(user, vault, %{"path" => "Edited.md", "content" => "a"}, actor: "api")
+
+      Repo.with_tenant!(user.id, fn ->
+        Repo.update_all(from(n in Note, where: n.id == ^edited.id), set: [embed_hash: "embedded"])
+      end)
+
+      Repo.delete_all(Oban.Job)
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+      socket = join!(user, vault)
+
+      created = create!(socket, "Fresh.md")
+      assert committed_priority(created) == 0
+
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => "Edited.md", "content" => "a b"}, actor: "api")
+
+      dispatch_committed!()
+
+      # A first index is never a typed edit (embed on settle): its live rank
+      # must not defer its dense pass.
+      assert [%{priority: 0} = fresh] = all_enqueued(worker: EmbedNote, args: %{note_id: created})
+      refute Map.has_key?(fresh.args, "defer_dense")
+
+      assert [%{priority: 0} = edit] =
+               all_enqueued(worker: EmbedNote, args: %{note_id: edited.id})
+
+      assert edit.args["defer_dense"] == true
+    end
+
     test "a live edit's link job promotes a pending bulk one for the same note",
          %{user: user, vault: vault} do
       {:ok, note} =

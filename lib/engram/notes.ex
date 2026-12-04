@@ -2980,10 +2980,15 @@ defmodule Engram.Notes do
     links_now? = opts[:actor] == "mcp" or opts[:require_base] == true
 
     # `lane:` a crdt_create's admission (`SyncRateLimit.admit_vault_create/1`).
+    # `first_index?`: a live create ranks 0 like a typed edit but is never
+    # one, so it embeds dense at once (`ContentCommit`'s `defer_dense`).
     embed =
       if opts[:actor] == "mcp",
         do: [embed_priority: 0, embed_settle: :agent],
-        else: [embed_priority: EmbedNote.priority_for(note, opts[:lane])]
+        else: [
+          embed_priority: EmbedNote.priority_for(note, opts[:lane]),
+          first_index?: is_nil(note.embed_hash)
+        ]
 
     [links_now?: links_now?, links_priority: EmbedNote.links_priority(opts[:lane])] ++ embed
   end
