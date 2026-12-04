@@ -20,8 +20,6 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
   alias Engram.Vaults.Vault
   alias Engram.Workers.ReconcileAttachmentBlobs
 
-  require Logger
-
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)

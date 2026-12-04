@@ -172,6 +172,7 @@ defmodule Engram.IndexingVectorCacheTest do
 
     b = put_note(ctx.user, ctx.vault, "Home/Plan.md", content)
     test = self()
+
     reserve = fn tokens ->
       send(test, {:reserved, tokens})
       true

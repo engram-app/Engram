@@ -132,6 +132,7 @@ defmodule Engram.AnalyticsTest do
           assert_receive {:captured, body}, 1_000
           body
         end
+
       refute_receive {:captured, _}, 300
 
       by_key = Map.new(bodies, &{&1["properties"]["limit_key"], &1})

@@ -771,6 +771,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsTest do
          ctx do
       no_n_index(ctx)
       test_pid = self()
+
       ensure = fn ->
         send(test_pid, :ensured)
         :ok
