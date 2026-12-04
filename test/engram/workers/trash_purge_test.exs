@@ -238,6 +238,22 @@ defmodule Engram.Workers.TrashPurgeTest do
     refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
   end
 
+  # The batch goes to the oldest notes, not to whichever owner's id sorts
+  # first: the low-id owner's note is younger, so a run of one purges the
+  # high-id owner's.
+  test "a run spends its batch on the oldest notes across owners" do
+    switch_on()
+    low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
+    high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
+    young = trashed_note(low, insert(:vault, user: low), 31).note
+    old = trashed_note(high, insert(:vault, user: high), 100).note
+
+    assert :ok = TrashPurge.run(1, 10)
+
+    refute note_exists?(old.id), "the oldest note was passed over"
+    assert note_exists?(young.id)
+  end
+
   # A rename mints a fresh tombstone row for the OLD path (content_hash "",
   # no body) so offline clients pull a delete for it. Nobody trashed it, and
   # the purge must not touch it; the renamed note, once the user trashes it,

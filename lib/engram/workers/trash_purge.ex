@@ -75,8 +75,10 @@ defmodule Engram.Workers.TrashPurge do
         notes
         |> Enum.filter(&(DateTime.compare(&1.deleted_at, cutoff) == :lt))
         |> Enum.take(per_tenant)
-        |> Enum.map(&{Map.delete(&1, :deleted_at), cutoff})
+        |> Enum.map(&{&1, cutoff})
       end)
+      # group_by orders owners by id: re-sort so the batch is the oldest.
+      |> Enum.sort_by(fn {note, _cutoff} -> note.deleted_at end, DateTime)
       |> Enum.take(batch)
       |> Enum.map(fn {note, cutoff} -> purge_one(note, cutoff) end)
       |> Enum.frequencies()
@@ -91,8 +93,9 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   # Oldest first on `notes_trashed_deleted_at`. ponytail: one tenant with
-  # more than @scan old notes fills the scan and slows others to
-  # @per_tenant a run until it drains; partition by owner if that bites.
+  # more than @scan old notes fills the scan, so a run purges only its
+  # @per_tenant and no one else's until it drains (a 10k-note bulk delete
+  # is ~1000 runs); partition by owner if that bites.
   defp candidates(cutoff) do
     Repo.cross_tenant(fn ->
       Repo.maintenance().all(
