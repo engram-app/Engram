@@ -36,4 +36,28 @@ defmodule Engram.Links.LinkKeysIndexTest do
 
     assert rows == []
   end
+
+  # A rollback runs the previous release (Unicode 15.1 literal), whose stale
+  # reads and drain probes match only the 15.1 predicates: `down/0` must put
+  # every one back, or each probe scans attachments and note_links.
+  test "the rebuild migration's down restores all four 15.1 indexes" do
+    name = "Elixir.Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand"
+
+    unless Code.ensure_loaded?(String.to_atom(name)),
+      do:
+        Code.require_file(
+          "priv/repo/migrations/20261204120000_rebuild_link_keys_stale_indexes_expand.exs"
+        )
+
+    restored = String.to_existing_atom(name).restored()
+
+    assert Enum.map(restored, &elem(&1, 0)) |> Enum.sort() ==
+             ~w(attachments_link_keys_stale_index note_links_link_keys_stale_index
+                notes_link_keys_stale notes_link_keys_stale_index)
+
+    for {index, ddl} <- restored do
+      assert ddl =~ "\\x31352e312e30" or ddl =~ "IS DISTINCT FROM 1501",
+             "#{index} is not the 15.1 predicate: #{ddl}"
+    end
+  end
 end
