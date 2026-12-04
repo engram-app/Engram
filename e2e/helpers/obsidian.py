@@ -108,6 +108,9 @@ class ObsidianInstance:
         # stop() runs even when start() raised partway through.
         self._xvfb_stderr = None
         self._obsidian_stderr = None
+        # Set by stop(keep_config=True); the next async_start(restart=True)
+        # then reuses the profile instead of wiping it.
+        self._config_kept = False
 
     def start(self) -> None:
         """Start Xvfb, configure vault, launch Obsidian, enable plugin via CDP."""
@@ -134,8 +137,14 @@ class ObsidianInstance:
 
         logger.info("[%s] Fully ready", self.name)
 
-    def stop(self) -> None:
-        """Kill Obsidian (including extracted child processes) and Xvfb."""
+    def stop(self, *, keep_config: bool = False) -> None:
+        """Kill Obsidian (including extracted child processes) and Xvfb.
+
+        Args:
+            keep_config: Keep the profile dir (--user-data-dir), like a real
+                app restart. Obsidian SecretStorage lives there (encrypted in
+                the profile's localStorage), so wiping it signs the device out.
+        """
         logger.info("[%s] Stopping", self.name)
 
         # Sample liveness BEFORE the pkill below, or every teardown looks like
@@ -170,6 +179,13 @@ class ObsidianInstance:
                     proc.wait(timeout=5)
                 logger.info("[%s] %s stopped", self.name, label)
 
+        if keep_config:
+            # The old port would be read back before Chromium rewrites it.
+            (self.config_dir / DEVTOOLS_ACTIVE_PORT).unlink(missing_ok=True)
+            self._config_kept = True
+            return
+
+        self._config_kept = False
         # Clean up config dir
         if self.config_dir.exists():
             shutil.rmtree(self.config_dir, ignore_errors=True)
@@ -564,14 +580,17 @@ class ObsidianInstance:
         using asyncio.run(), which fails inside an already-running event loop.
 
         Args:
-            restart: If True, skip vault/config prep to preserve existing state
-                     (e.g. persisted offline queue in data.json).
+            restart: If True, skip vault prep to preserve existing state
+                     (e.g. persisted offline queue in data.json). The profile
+                     is also kept if the last stop() used keep_config=True.
         """
         logger.info("[%s] Starting (async) on display %s", self.name, self.display)
 
         if not restart:
             self._prepare_vault()
-        self._prepare_config()
+        if not (restart and self._config_kept):
+            self._prepare_config()
+        self._config_kept = False
         self._start_xvfb()
         self._start_obsidian()
         self._wait_for_cdp()
