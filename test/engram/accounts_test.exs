@@ -227,6 +227,19 @@ defmodule Engram.AccountsTest do
       assert found.id == user.id
     end
 
+    # Postgres lower() maps U+0130 to "i"; String.downcase gives "i" + U+0307.
+    # Folding only the input in Elixir missed this stored row.
+    test "matches a stored email whose letters Postgres folds differently" do
+      user = insert(:user, email: "\u0130nfo@Test.com")
+
+      user
+      |> Ecto.Changeset.change(%{password_hash: Bcrypt.hash_pwd_salt("longpassword1")})
+      |> Engram.Repo.update!(skip_tenant_check: true)
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == user.id
+    end
+
     test "does not match a gmail dot/plus alias of the stored email" do
       {:ok, _} = Accounts.create_user_with_password("me.foo@gmail.com", "longpassword1")
 
