@@ -22,10 +22,13 @@ defmodule Engram.CasefoldTest do
     end
   end
 
-  test "final sigma next to a frozen letter reads it as uncased, as Unicode 15.1 does" do
-    assert Casefold.downcase("ΑΣ\u{10D50}") == "ας\u{10D50}"
-    assert Casefold.downcase("\u{10D50}ΑΣ") == "\u{10D50}ας"
-    assert Casefold.downcase("ΑΣΑ\u{10D50}") == "ασα\u{10D50}"
+  test "each run between frozen letters is lowercased on its own" do
+    for s <- ["ΑΣ", "ΑΣΑ", "Ab Cd"] do
+      assert Casefold.downcase(s <> "\u{10D50}") == String.downcase(s) <> "\u{10D50}"
+      assert Casefold.downcase("\u{10D50}" <> s) == "\u{10D50}" <> String.downcase(s)
+      both = String.downcase(s) <> "\u{10D50}" <> String.downcase(s)
+      assert Casefold.downcase(s <> "\u{10D50}" <> s) == both
+    end
   end
 
   test "the keys that hash a lowercased name use it" do

@@ -71,6 +71,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/folders/",
     "lib/engram/attachments.ex",
     "lib/engram/crypto/",
+    # Lowercases the names the stored keys hash: pure, no Logger call.
+    "lib/engram/casefold.ex",
     "lib/engram/logs.ex",
     # In scope rather than out, on this file's own stated rule: its three
     # Logger calls are static strings today and cannot reach content, but
