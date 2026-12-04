@@ -1778,7 +1778,9 @@ defmodule Engram.Workers.EmbedNote do
   # now misses, `executing` is not pending) rather than leave it to the
   # `ReconcileEmbeddings` backstop.
   defp move_pending(%Oban.Job{id: id} = job, at, priority, changeset) do
-    case Repo.update_all(Jobs.pending_job(id), set: [scheduled_at: at] ++ keep_dense_now(job, changeset)) do
+    case Repo.update_all(Jobs.pending_job(id),
+           set: [scheduled_at: at] ++ keep_dense_now(job, changeset)
+         ) do
       {0, _} ->
         Oban.insert(changeset)
 
