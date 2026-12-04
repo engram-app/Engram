@@ -32,6 +32,7 @@ on:
           - obsidian-update
           - plan-triage
           - frontend-major-updates
+          - toolchain-drift
           - runner-diagnostics
           - dependency-submission
           - mcp-conformance
@@ -376,6 +377,108 @@ jobs:
                 title,
                 body,
                 labels: ['deps', 'frontend'],
+              })
+              core.info(`Opened issue #${created.number}`)
+            }
+
+  # ── Weekly: newer stable Erlang/OTP or Elixir than the Dockerfile pins.
+  # Dependabot cannot see these: the Dockerfile builds the image tag from ARGs.
+  # Same find-or-update as frontend-major-updates: ONE issue with a stable
+  # title whose body tracks the latest versions, so releases do not pile up.
+  # ponytail: issue only, no auto-bump PR; the digest pins still need a human.
+  toolchain-drift:
+    needs: when
+    if: |
+      (github.event_name == 'schedule' && needs.when.outputs.dow == '1')
+      || github.event.inputs.task == 'toolchain-drift'
+    runs-on: [self-hosted, linux, x64, isolated, light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: Dockerfile
+          sparse-checkout-cone-mode: false
+
+      - name: Compare pinned vs latest stable
+        id: scan
+        run: |
+          set -euo pipefail
+          pinned_otp=$(sed -n 's/^ARG OTP_VERSION=//p' Dockerfile)
+          pinned_ex=$(sed -n 's/^ARG ELIXIR_VERSION=//p' Dockerfile)
+          latest_otp=$(git ls-remote --tags https://github.com/erlang/otp.git 'OTP-*' \
+            | sed -n 's|.*refs/tags/OTP-\([0-9.]*\)$|\1|p' | sort -V | tail -1)
+          latest_ex=$(git ls-remote --tags https://github.com/elixir-lang/elixir.git 'v*' \
+            | sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -1)
+          # An empty value means a parse or ls-remote failure: fail loudly
+          # into alert-cron-failure rather than report "no drift".
+          for v in "$pinned_otp" "$pinned_ex" "$latest_otp" "$latest_ex"; do
+            [ -n "$v" ] || { echo "::error::empty version (pinned $pinned_otp/$pinned_ex, latest $latest_otp/$latest_ex)"; exit 1; }
+          done
+          echo "OTP pinned=$pinned_otp latest=$latest_otp; Elixir pinned=$pinned_ex latest=$latest_ex"
+          if [ "$pinned_otp" = "$latest_otp" ] && [ "$pinned_ex" = "$latest_ex" ]; then
+            echo "drift=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "drift=true"
+            echo "pinned_otp=$pinned_otp"
+            echo "pinned_ex=$pinned_ex"
+            echo "latest_otp=$latest_otp"
+            echo "latest_ex=$latest_ex"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Find or update tracking issue
+        if: steps.scan.outputs.drift == 'true'
+        uses: actions/github-script@v9
+        env:
+          PINNED_OTP: ${{ steps.scan.outputs.pinned_otp }}
+          PINNED_EX: ${{ steps.scan.outputs.pinned_ex }}
+          LATEST_OTP: ${{ steps.scan.outputs.latest_otp }}
+          LATEST_EX: ${{ steps.scan.outputs.latest_ex }}
+        with:
+          script: |
+            const title = 'toolchain drift: OTP/Elixir behind latest stable'
+            const e = process.env
+            const body = [
+              '| | Pinned (`Dockerfile`) | Latest stable |',
+              '|---|---|---|',
+              `| Erlang/OTP | \`${e.PINNED_OTP}\` | \`${e.LATEST_OTP}\` |`,
+              `| Elixir | \`${e.PINNED_EX}\` | \`${e.LATEST_EX}\` |`,
+              '',
+              'Bump `ARG OTP_VERSION` / `ARG ELIXIR_VERSION`, the image digests, `.tool-versions`, `ci/` and `verify.yml` together. Security patch releases (z in x.y.z) should go out within a week.',
+              '',
+              'Close this issue once bumped; the next weekly scan reopens a fresh one if drift remains.',
+              '',
+              `Scan: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            ].join('\n')
+
+            const { data: existing } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'deps',
+              per_page: 100,
+            })
+            const match = existing.find((i) => i.title === title)
+
+            if (match) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body,
+              })
+              core.info(`Updated existing issue #${match.number}`)
+            } else {
+              const { data: created } = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['deps'],
               })
               core.info(`Opened issue #${created.number}`)
             }
@@ -1180,6 +1283,7 @@ jobs:
       - obsidian-update
       - plan-triage
       - frontend-major-updates
+      - toolchain-drift
       - runner-diagnostics
       - dependency-submission
       - mcp-conformance
