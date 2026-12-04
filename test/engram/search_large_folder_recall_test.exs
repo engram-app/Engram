@@ -26,7 +26,7 @@ defmodule Engram.SearchLargeFolderRecallTest do
   """
   use Engram.DataCase, async: false
 
-  import Engram.Fixtures, only: [insert_chunk!: 4, insert_notes!: 3]
+  import Engram.Fixtures, only: [insert_chunks!: 4, insert_notes!: 3]
 
   alias Engram.QdrantStub
   alias Engram.Repo
@@ -130,43 +130,43 @@ defmodule Engram.SearchLargeFolderRecallTest do
 
     folder_notes =
       for {folder, n} <- @folders do
-        ids = insert_notes!(ctx.user, ctx.vault, for(i <- 1..n, do: note(folder, searched, i)))
+        [%{id: ref}] =
+          Repo.with_tenant!(ctx.user.id, fn ->
+            Engram.Folders.Rows.subtree_refs(ctx.user, ctx.vault.id, [folder])
+          end)
 
-        Repo.with_tenant!(ctx.user.id, fn ->
-          [%{id: ref}] = Engram.Folders.Rows.subtree_refs(ctx.user, ctx.vault.id, [folder])
-
-          Repo.update_all(from(n in Engram.Notes.Note, where: n.id in ^ids),
-            set: [folder_ref_id: ref]
-          )
-        end)
-
-        {folder, ids}
+        # Placed by the insert: moving rows afterwards rewrites each one.
+        entries = for i <- 1..n, do: note(folder, searched, i, ref)
+        {folder, insert_notes!(ctx.user, ctx.vault, entries)}
       end
 
     rest =
       insert_notes!(
         ctx.user,
         ctx.vault,
-        for(i <- 1..(@total - in_folders), do: note(nil, searched, i))
+        for(_ <- 1..(@total - in_folders), do: build(:note))
       )
 
     :rand.seed(:exsss, {7, 11, 13})
 
-    for {folder, ids} <- folder_notes ++ [{nil, rest}], id <- ids do
-      point = Ecto.UUID.generate()
+    points =
+      for {folder, ids} <- folder_notes ++ [{nil, rest}], id <- ids do
+        {folder, id, point(Ecto.UUID.generate(), id)}
+      end
 
-      if folder == searched,
-        do: insert_chunk!(ctx.user, %{id: id, vault_id: ctx.vault.id}, point, text: "text")
+    chunks = for {^searched, id, point} <- points, do: {id, point.id}
+    insert_chunks!(ctx.user, ctx.vault.id, chunks, text: "text")
 
-      point(point, id)
-    end
+    Enum.map(points, &elem(&1, 2))
   end
 
   # The searched folder's notes are real (a hit decrypts them); every other
   # note only counts, so it is a factory row (placeholder ciphertext, no
   # encryption cost).
-  defp note(folder, folder, i), do: %{path: "#{folder}/n#{i}.md", content: "n", title: "n#{i}"}
-  defp note(_folder, _searched, _i), do: build(:note)
+  defp note(folder, folder, i, _ref),
+    do: %{path: "#{folder}/n#{i}.md", content: "n", title: "n#{i}"}
+
+  defp note(_folder, _searched, _i, ref), do: build(:note, folder_ref_id: ref)
 
   defp point(id, note_id),
     do: %{id: id, n: FilterId.uuid(note_id), dense: unit(), keyword: unit()}
