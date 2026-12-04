@@ -83,8 +83,8 @@ def strip(expr):
     m = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     return m.group(1) if m else expr
 
-def ev(expr, ctx):
-    return eval(to_py(strip(expr), ctx), dict(FNS))
+def ev(expr, ctx, fns=None):
+    return eval(to_py(strip(expr), ctx), dict(FNS, **(fns or {})))
 
 def render(template, ctx):
     return re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(ev(m.group(1), ctx)), template)
@@ -92,37 +92,57 @@ def render(template, ctx):
 def truthy(v):
     return bool(v) and v != "false"
 
-def context(event, ref, actor="Rasbandit"):
+STATUS_FN = re.compile(r"\b(always|cancelled|success|failure)\s*\(")
+
+def needs_of(d):
+    n = d.get("needs", [])
+    return [n] if isinstance(n, str) else n
+
+def job_result(d, ctx):
+    # GitHub prefixes an `if:` that calls no status function with an
+    # implicit success(): every job in `needs` must have succeeded, so a
+    # skipped dependency skips this job too, whatever its own `if:` says.
+    deps_ok = all(ctx["needs"][n]["result"] == "success" for n in needs_of(d))
+    cond = d.get("if")
+    if cond is None:
+        return "success" if deps_ok else "skipped"
+    if not STATUS_FN.search(str(cond)) and not deps_ok:
+        return "skipped"
+    fns = {"fn_success": lambda: deps_ok,
+           "fn_failure": lambda: any(ctx["needs"][n]["result"] == "failure" for n in needs_of(d))}
+    return "success" if truthy(ev(cond, ctx, fns)) else "skipped"
+
+def context(event, ref, actor="Rasbandit", J=None):
+    J = jobs if J is None else J
     ctx = {"github": {
         "event_name": event, "ref": ref, "ref_name": ref.removeprefix("refs/heads/"),
         "actor": actor, "run_id": "4242", "repository": "engram-app/Engram",
         "event": {"inputs": {}, "client_payload": {}},
     }, "inputs": {}}
-    fp_outputs = {k: "false" for k in jobs["fingerprint"]["outputs"]}
+    fp_outputs = {k: "false" for k in J["fingerprint"]["outputs"]}
     fp_outputs.update({"e2e-target-suite": "", "e2e-target-pattern": ""})
-    fp_outputs["bot-pr"] = str(ev(jobs["fingerprint"]["outputs"]["bot-pr"], ctx)).lower()
-    ctx["needs"] = {name: {"result": "success", "outputs": {}} for name in jobs}
+    fp_outputs["bot-pr"] = str(ev(J["fingerprint"]["outputs"]["bot-pr"], ctx)).lower()
+    ctx["needs"] = {name: {"result": "success", "outputs": {}} for name in J}
     ctx["needs"]["fingerprint"]["outputs"] = fp_outputs
     # A job that does not run reports `skipped` to its dependents. Settle
     # that to a fixed point so chained `needs.X.result` reads are honest.
-    for _ in range(len(jobs)):
+    for _ in range(len(J) + 1):
         changed = False
-        for name, d in jobs.items():
-            cond = d.get("if")
-            res = "success" if cond is None or truthy(ev(cond, ctx)) else "skipped"
+        for name, d in J.items():
+            res = job_result(d, ctx)
             if ctx["needs"][name]["result"] != res:
                 ctx["needs"][name]["result"], changed = res, True
         if not changed:
             break
     return ctx
 
-QUEUE = context("merge_group", "refs/heads/gh-readonly-queue/main/pr-2800-0123456789abcdef0123456789abcdef01234567")
+QUEUE_REF = "refs/heads/gh-readonly-queue/main/pr-2800-0123456789abcdef0123456789abcdef01234567"
+QUEUE = context("merge_group", QUEUE_REF)
 BRANCH = context("push", "refs/heads/feat/example")
 MAIN = context("push", "refs/heads/main")
 
 def job_runs(name, ctx):
-    cond = jobs[name].get("if")
-    return True if cond is None else truthy(ev(cond, ctx))
+    return ctx["needs"][name]["result"] == "success"
 
 def expect(ok, msg):
     if not ok:
@@ -194,8 +214,34 @@ expect(re.search(r'\[ "\$\{\{ github\.event_name \}\}" = "merge_group" \] && IS_
 #    the queue branch matches no PR, so it must not run in the queue.
 mg_steps = jobs["migration-gates"]["steps"]
 vstep = next(s for s in mg_steps if s.get("name", "").startswith("Migration versions unique"))
-expect("merge_group" in vstep["run"] and "open-prs" in vstep["run"],
+def open_prs_guarded(run):
+    # The shell `if` that wraps the open-prs call, comments ignored, must
+    # itself exclude merge_group.
+    code = [l for l in run.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    i = next((k for k, l in enumerate(code) if "check_migration_versions.sh open-prs" in l), None)
+    guard = next((l for l in reversed(code[:i]) if l.lstrip().startswith("if ")), "") if i else ""
+    return '"${{ github.event_name }}" != "merge_group"' in guard
+expect(open_prs_guarded(vstep["run"]),
        "open-PR migration-version scan is skipped on merge_group")
+
+# 10. The evaluator itself must model GitHub's implicit success(): a job
+#     whose `if:` has no status function is skipped when any job it needs
+#     did not succeed. Without that, a change that skips prebuild-mix on
+#     merge_group would read as "lint runs" here while GitHub skips lint,
+#     unit-tests and migration-gates, and `ci` ejects every queue entry.
+import copy
+mutant = copy.deepcopy(jobs)
+mutant["prebuild-mix"]["if"] = "github.event_name != 'merge_group'"
+mq = context("merge_group", QUEUE_REF, J=mutant)
+for name in ["lint", "unit-tests", "migration-gates"]:
+    expect(mq["needs"][name]["result"] == "skipped",
+           f"self-test: '{name}' skips when the prebuild-mix it needs skips (implicit success())")
+
+# 11. Check 9 must read code, not prose: a comment that mentions
+#     merge_group cannot stand in for the guard itself.
+unguarded = vstep["run"].replace(' && [ "${{ github.event_name }}" != "merge_group" ]', "")
+expect(not open_prs_guarded(unguarded),
+       "self-test: check 9 fails when only a comment mentions merge_group")
 
 if errs:
     print("\n".join("FAIL: " + e for e in errs), file=sys.stderr)
