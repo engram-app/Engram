@@ -26,7 +26,8 @@ defmodule Engram.CasefoldTest do
 
   # Every scalar value against the golden table (absent means unchanged).
   defp exhaustive(golden, table, fun) do
-    expected = Map.new(golden[table], fn {hex, cps} -> {String.to_integer(hex, 16), text(cps)} end)
+    expected =
+      Map.new(golden[table], fn {hex, cps} -> {String.to_integer(hex, 16), text(cps)} end)
 
     wrong =
       for cp <- scalars(),
@@ -34,7 +35,8 @@ defmodule Engram.CasefoldTest do
           fun.(s) != Map.get(expected, cp, s),
           do: Integer.to_string(cp, 16)
 
-    assert wrong == [], "#{table} differs from Unicode 15 at #{Enum.join(Enum.take(wrong, 40), " ")}"
+    assert wrong == [],
+           "#{table} differs from Unicode 15 at #{Enum.join(Enum.take(wrong, 40), " ")}"
   end
 
   defp strings(golden, column, fun) do
@@ -66,7 +68,9 @@ defmodule Engram.CasefoldTest do
     strings(golden, 3, &Casefold.normalize(&1, :nfkd))
   end
 
-  test "OkfFields.normalize_type/1 (type and frontmatter hmacs) is the Unicode 15 one", %{golden: golden} do
+  test "OkfFields.normalize_type/1 (type and frontmatter hmacs) is the Unicode 15 one", %{
+    golden: golden
+  } do
     exhaustive(golden, "type", &OkfFields.normalize_type/1)
     strings(golden, 4, &OkfFields.normalize_type/1)
   end
@@ -90,11 +94,11 @@ defmodule Engram.CasefoldTest do
     end
   end
 
-  test "invalid UTF-8 is handled as String.normalize/2 handles it" do
-    for s <- [<<"Ab", 0xFF, "C">>, <<0xFF, "\u{1CCD6}">>, <<"\u{1CCD6}", 0xC3>>] do
-      assert Casefold.normalize(s, :nfkc) == String.normalize(s, :nfkc)
-      assert Casefold.normalize(s, :nfkd) == String.normalize(s, :nfkd)
-    end
+  test "invalid bytes pass through, as String.normalize/2 passes them" do
+    # Elixir 1.17 / OTP 27 output.
+    assert Casefold.normalize(<<"ﬁ", 0xFF, "\u{1CCD6}ﬁ">>, :nfkc) == <<"fi", 0xFF, "\u{1CCD6}fi">>
+    assert Casefold.normalize(<<"\u{1CCD6}", 0xC3>>, :nfkd) == <<"\u{1CCD6}", 0xC3>>
+    assert Casefold.normalize(<<"Ab", 0xFF, "C">>, :nfkc) == <<"Ab", 0xFF, "C">>
   end
 
   test "the keys that hash a lowercased name use it" do
@@ -129,7 +133,8 @@ defmodule Engram.CasefoldTest do
     lib/engram/release.ex
   )
   test "key modules fold only through Engram.Casefold" do
-    direct = ~r/String\.(downcase|upcase|normalize)\b|:unicode\.characters_to_nf|:string\.(lowercase|casefold)/
+    direct =
+      ~r/String\.(downcase|upcase|normalize)\b|:unicode\.characters_to_nf|:string\.(lowercase|casefold)/
 
     hits =
       for path <- @key_modules,

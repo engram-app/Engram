@@ -22,7 +22,7 @@ defmodule Engram.Auth.EmailNormalizer do
 
   @spec normalize(String.t()) :: String.t()
   def normalize(email) when is_binary(email) do
-    email = email |> String.trim() |> String.downcase()
+    email = email |> String.trim() |> Engram.Casefold.downcase()
 
     case String.split(email, "@", parts: 2) do
       [local, domain] -> apply_rules(local, domain)

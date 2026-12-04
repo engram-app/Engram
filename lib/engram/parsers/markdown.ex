@@ -271,8 +271,8 @@ defmodule Engram.Parsers.Markdown do
 
   defp dedup_aliases(values, title) do
     values
-    |> Enum.uniq_by(&String.downcase/1)
-    |> Enum.reject(&(String.downcase(&1) == String.downcase(title)))
+    |> Enum.uniq_by(&Engram.Casefold.downcase/1)
+    |> Enum.reject(&(Engram.Casefold.downcase(&1) == Engram.Casefold.downcase(title)))
   end
 
   @max_lead 200

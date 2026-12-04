@@ -308,7 +308,7 @@ defmodule Engram.Observability.PostHog do
   def analytics_id(email) when is_binary(email) do
     key = Application.fetch_env!(:engram, :hmac_key_analytics_id)
 
-    :crypto.mac(:hmac, :sha256, key, email |> String.trim() |> String.downcase())
+    :crypto.mac(:hmac, :sha256, key, email |> String.trim() |> Engram.Casefold.downcase())
     |> Base.encode16(case: :lower)
   end
 end
