@@ -728,6 +728,14 @@ config :engram, :census_ping, config_env() == :prod
 config :engram, :history_recording, true
 config :engram, :history_session_gap_minutes, 10
 
+# ENGRAM_SKIP_NIF=1 compiles the Elixir code without the Rust release build of
+# Engram.Native, for tools that only read code (the ElixirLS language server
+# on a small shared box). Engram.Native then has no NIF library: never run
+# the app or tests in this mode. Unset (every normal build) changes nothing.
+if System.get_env("ENGRAM_SKIP_NIF") == "1" do
+  config :engram, Engram.Native, skip_compilation?: true
+end
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"
