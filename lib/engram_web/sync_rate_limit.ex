@@ -44,7 +44,26 @@ defmodule EngramWeb.SyncRateLimit do
   # Account-wide ceiling = limit x this: "up to ten busy devices per account".
   @account_multiplier 10
 
+  # Per-vault note CREATES over the socket (`crdt_create` that makes a row),
+  # two fixed windows that must both allow, like the REST write budget.
+  # A RUNAWAY guard, not a throttle: a first sync is where users decide to
+  # buy, so a normal one must never wait on it. Measured prod 2026-11-30: a
+  # 1,626-file first sync peaked at ~1,050 creates in one minute and ~1,450
+  # in two. 2,000/min clears that peak with room; 10,000 per 10 minutes lets
+  # a 10k-note vault through at full speed and stops a client that creates
+  # notes in a loop for longer than that.
+  @create_burst 2_000
+  @create_burst_ms 60_000
+  @create_sustained_factor 5
+  @create_sustained_ms 600_000
+  # Creates in the current 10-minute window after which a vault is
+  # bulk-creating (a first sync, an import), not a person making notes. Its
+  # jobs then rank behind live writes: ORDER only, never a slower lane. With
+  # nothing else waiting they run at once, at full worker capacity.
+  @create_bulk_after 30
+
   @type class :: :handshake | :edit
+  @type create_lane :: :live | :bulk
 
   @doc """
   Charges `increment` units of `class` to the device and account buckets.
@@ -81,13 +100,94 @@ defmodule EngramWeb.SyncRateLimit do
       nil ->
         :ok
 
-      {{burst, burst_ms}, {sustained, sustained_ms}} ->
-        with {:allow, _} <- rest_hit("rest_write:#{user_id}", burst_ms, burst),
-             {:allow, _} <- rest_hit("rest_write_10m:#{user_id}", sustained_ms, sustained) do
-          :ok
-        else
-          {:deny, retry_after_ms} -> {:error, {:rate_limited, retry_after_ms}}
-        end
+      {burst, sustained} ->
+        hit_both(
+          "rest_write:#{user_id}",
+          "rest_write_10m:#{user_id}",
+          burst,
+          sustained,
+          :rest_write
+        )
+    end
+  end
+
+  @doc """
+  Whether `vault_id` may create one more note now, WITHOUT spending: a
+  `crdt_create` is only a create once the write says so, so the caller
+  charges `charge_vault_create/1` after a row was made. A rename or move
+  through the same frame never spends.
+
+  `{:ok, :bulk}` once the vault has created `vault_create_bulk_after/0` notes
+  in the current sustained window: its writes' jobs go behind every live
+  write (`Engram.Workers.EmbedNote.priority_for/2`). A refusal carries the ms
+  until the exhausted window frees, for the client's wait.
+
+  Peek then charge is not atomic, so concurrent creates can overshoot by the
+  number in flight; like every limiter here, it errs permissive.
+  """
+  @spec admit_vault_create(Ecto.UUID.t()) ::
+          {:ok, create_lane()} | {:error, {:rate_limited, pos_integer()}}
+  def admit_vault_create(vault_id) do
+    {{burst, burst_ms}, {sustained, sustained_ms}} = vault_create_limits()
+
+    sustained_left =
+      EngramWeb.RateLimiter.peek(create_key(:sustained, vault_id), sustained_ms, sustained)
+
+    cond do
+      EngramWeb.RateLimiter.peek(create_key(:burst, vault_id), burst_ms, burst) == 0 ->
+        {:error, {:rate_limited, EngramWeb.RateLimiter.window_reset_ms(burst_ms)}}
+
+      sustained_left == 0 ->
+        {:error, {:rate_limited, EngramWeb.RateLimiter.window_reset_ms(sustained_ms)}}
+
+      sustained - sustained_left >= vault_create_bulk_after() ->
+        {:ok, :bulk}
+
+      true ->
+        {:ok, :live}
+    end
+  end
+
+  @doc "Spends one create of `vault_id`'s budget (see `admit_vault_create/1`)."
+  @spec charge_vault_create(Ecto.UUID.t()) :: :ok
+  def charge_vault_create(vault_id) do
+    {burst, sustained} = vault_create_limits()
+    # Admitted already: a deny here is only a concurrent create's overshoot.
+    _ =
+      hit_both(
+        create_key(:burst, vault_id),
+        create_key(:sustained, vault_id),
+        burst,
+        sustained,
+        :vault_create
+      )
+
+    :ok
+  end
+
+  @doc "Creates a vault makes in one sustained window before it is bulk-creating."
+  @spec vault_create_bulk_after() :: pos_integer()
+  def vault_create_bulk_after, do: @create_bulk_after
+
+  # The burst limit is overridable for unit tests and CI/E2E stacks
+  # (VAULT_CREATE_RATE_LIMIT_OVERRIDE, CI-gated, see Engram.RuntimeConfig);
+  # the sustained window follows it.
+  defp vault_create_limits do
+    burst = Application.get_env(:engram, :vault_create_rate_limit_override) || @create_burst
+    {{burst, @create_burst_ms}, {@create_sustained_factor * burst, @create_sustained_ms}}
+  end
+
+  defp create_key(:burst, vault_id), do: "vault_create:#{vault_id}"
+  defp create_key(:sustained, vault_id), do: "vault_create_10m:#{vault_id}"
+
+  # Both fixed windows must allow (Hammer has no token bucket); the burst
+  # window is checked first so a refused burst does not spend sustained budget.
+  defp hit_both(burst_key, sustained_key, {burst, burst_ms}, {sustained, sustained_ms}, purpose) do
+    with {:allow, _} <- EngramWeb.RateLimiter.hit(burst_key, burst_ms, burst, purpose),
+         {:allow, _} <- EngramWeb.RateLimiter.hit(sustained_key, sustained_ms, sustained, purpose) do
+      :ok
+    else
+      {:deny, retry_after_ms} -> {:error, {:rate_limited, retry_after_ms}}
     end
   end
 
@@ -101,9 +201,6 @@ defmodule EngramWeb.SyncRateLimit do
         {{n, @rest_write_burst_ms}, {@rest_write_sustained_factor * n, @rest_write_sustained_ms}}
     end
   end
-
-  defp rest_hit(key, scale_ms, limit),
-    do: EngramWeb.RateLimiter.hit(key, scale_ms, limit, :rest_write)
 
   defp hit(key, limit, increment),
     do: EngramWeb.RateLimiter.hit(key, @scale_ms, limit, :other, increment)

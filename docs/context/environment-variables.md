@@ -224,6 +224,7 @@ Paddle is the Merchant-of-Record. Server keys gate API calls; the client token f
 | `CRDT_MSG_RATE_LIMIT_OVERRIDE` | ignored unless `CI=true` | `CrdtChannel` per-message budget override for CI/E2E only. |
 | `CLIENT_LOG_LINE_BUDGET_OVERRIDE` | ignored unless `CI=true` | `/api/logs` per-device line budget (default 500 stored lines per 10m; the per-user total is 4x) override for CI/E2E only. With `CI=true` the backend also stores every client log line, not just warn/error and the `Engram.Logs.PersistPolicy` allowlist (`Engram.RuntimeConfig.client_logs_persist_all?/2`; self-host stores everything too). On SaaS (no `CI`) the `client_logs_stop_writes` override can stop row writes, see `client-logs-loki-only-on-saas.md`. Retention is `:client_logs_retention_days` in config.exs (7). |
 | `CRDT_HS_RATE_LIMIT_OVERRIDE` | ignored unless `CI=true` | `CrdtChannel` handshake budget override for CI/E2E only. |
+| `VAULT_CREATE_RATE_LIMIT_OVERRIDE` | ignored unless `CI=true` | Per-vault `crdt_create` runaway cap (default 2,000/min; the 10-minute window, 5x, follows it) for CI/E2E only. |
 | `CI` | unset | `true` unlocks the five rate-limit overrides above. |
 
 > The canonical list of overridable limiters is

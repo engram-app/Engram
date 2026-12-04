@@ -1584,6 +1584,18 @@ defmodule Engram.Workers.EmbedNote do
   def priority_for(%Note{embed_hash: nil}), do: @backfill_priority
   def priority_for(%Note{}), do: 0
 
+  @doc """
+  `priority_for/1`, unless the write already knows its lane
+  (`EngramWeb.SyncRateLimit.admit_vault_create/1`): a vault bulk-creating
+  ranks `:bulk` behind every live write, and a person's single create ranks
+  `:live`, though both are never-embedded notes. Every job of the write
+  (NoteCommitted, EmbedNote, ExtractNoteLinks) takes this one priority.
+  """
+  @spec priority_for(Note.t(), :live | :bulk | nil) :: non_neg_integer()
+  def priority_for(_note, :live), do: 0
+  def priority_for(_note, :bulk), do: @backfill_priority
+  def priority_for(note, nil), do: priority_for(note)
+
   @doc "Seconds an edit waits before it embeds (the typing debounce). See `new_debounced/3`."
   @spec settle_seconds() :: non_neg_integer()
   def settle_seconds, do: Application.get_env(:engram, :embed_settle_seconds, 30)

@@ -174,11 +174,14 @@ defmodule Engram.Notes.ContentCommitTest do
     note_id = Ecto.UUID.generate()
     args = %{note_id: note_id, user_id: Ecto.UUID.generate(), finalize: false}
 
-    # An out-of-range priority makes the EmbedNote insert invalid.
+    # An out-of-range priority makes the write's inserts invalid (the link
+    # job takes the write's priority too, so it fails with the embed).
     assert {:error, _} = perform_job(NoteCommitted, Map.put(args, :embed_priority, 42))
     assert {:error, _} = perform_job(NoteCommitted, Map.put(args, :embed_priority, 42))
-    assert [_] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note_id})
+    assert [] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note_id})
 
+    # The retry lands each job once, and a second run dedupes onto them.
+    assert :ok = perform_job(NoteCommitted, Map.put(args, :embed_priority, 0))
     assert :ok = perform_job(NoteCommitted, Map.put(args, :embed_priority, 0))
     assert [_] = all_enqueued(worker: EmbedNote, args: %{note_id: note_id})
     assert [_] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note_id})

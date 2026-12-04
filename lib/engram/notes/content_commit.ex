@@ -32,6 +32,8 @@ defmodule Engram.Notes.ContentCommit do
 
   @spec enqueue_jobs(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def enqueue_jobs(note_id, user_id, opts \\ []) when is_binary(note_id) and is_binary(user_id) do
+    # One rank for the write's jobs: a bulk create's link extraction must not
+    # sit ahead of a live edit's in `indexing` any more than its embed may.
     priority = Keyword.get(opts, :embed_priority, 0)
     settle = Keyword.get(opts, :embed_settle)
 
@@ -47,8 +49,14 @@ defmodule Engram.Notes.ContentCommit do
       # #648 lever 1: cheap edge extraction must not ride the embed debounce
       # (30s) or the embed budget gate; ~2s leading edge, none for an agent.
       Enqueue.enqueue(
-        ExtractNoteLinks.new_debounced(note_id, user_id, Keyword.get(opts, :links_now?, false)),
-        "extract_note_links"
+        ExtractNoteLinks.new_debounced(
+          note_id,
+          user_id,
+          Keyword.get(opts, :links_now?, false),
+          priority
+        ),
+        "extract_note_links",
+        &Jobs.insert_promoting/1
       ),
       # #1710: move any version copy this write's transaction left behind.
       if(Keyword.fetch!(opts, :finalize?),
@@ -71,7 +79,8 @@ defmodule Engram.Notes.ContentCommit do
   so each worker's pending ids are dropped first, the way its own `unique`
   would: `EmbedNote.reject_already_queued/2` (which also promotes a pending
   job ranked worse than the new priority, so a restore never inherits a
-  backfill slot) and `Jobs.reject_pending/3` for the link extraction.
+  backfill slot) and `Jobs.reject_pending/3` for the link extraction, which
+  promotes the same way. Each note's link job takes its embed priority.
   Raises on a database error: called inside the caller's transaction, the
   jobs commit or roll back with it.
   """
@@ -79,21 +88,24 @@ defmodule Engram.Notes.ContentCommit do
   def enqueue_jobs_bulk([], _user_id), do: :ok
 
   def enqueue_jobs_bulk(entries, user_id) when is_binary(user_id) do
-    embeds =
+    jobs =
       entries
       |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
       |> Enum.flat_map(fn {priority, ids} ->
-        ids
-        |> EmbedNote.reject_already_queued(priority)
-        |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
+        embeds =
+          ids
+          |> EmbedNote.reject_already_queued(priority)
+          |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
+
+        links =
+          ExtractNoteLinks
+          |> Jobs.reject_pending(ids, executing: false, promote_to: priority)
+          |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id, false, priority))
+
+        embeds ++ links
       end)
 
-    links =
-      ExtractNoteLinks
-      |> Jobs.reject_pending(Enum.map(entries, &elem(&1, 0)), executing: false)
-      |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id))
-
-    _ = Jobs.insert_chunked(embeds ++ links)
+    _ = Jobs.insert_chunked(jobs)
     :ok
   end
 end

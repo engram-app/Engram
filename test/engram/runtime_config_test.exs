@@ -192,6 +192,7 @@ defmodule Engram.RuntimeConfigTest do
                {"PRE_AUTH_RATE_LIMIT_OVERRIDE", :pre_auth_rate_limit_override},
                {"CRDT_MSG_RATE_LIMIT_OVERRIDE", :crdt_msg_rate_limit_override},
                {"CRDT_HS_RATE_LIMIT_OVERRIDE", :crdt_hs_rate_limit_override},
+               {"VAULT_CREATE_RATE_LIMIT_OVERRIDE", :vault_create_rate_limit_override},
                {"CLIENT_LOG_LINE_BUDGET_OVERRIDE", :client_log_line_budget_override}
              ]
     end

@@ -159,7 +159,9 @@ defmodule Engram.Workers.ExtractNoteLinks do
 
   @doc """
   Leading-edge debounced job (~2s, `:link_extract_delay_seconds` app env key),
-  or available at once when `now?` (an agent or API write).
+  or available at once when `now?` (an agent or API write). `priority` is the
+  write's rank (`EmbedNote.priority_for/2`): a bulk create's extraction goes
+  behind every live one.
   """
   # `user_id` is REQUIRED and positional, not an option: `notes` is
   # RLS-scoped, the worker cannot discover the tenant from the note it is
@@ -174,15 +176,15 @@ defmodule Engram.Workers.ExtractNoteLinks do
   #
   # `unique: keys: [:note_id]` is unchanged on purpose — dedup must stay keyed
   # on the note alone, or the same note could collect one job per key shape.
-  @spec new_debounced(binary(), binary(), boolean()) :: Ecto.Changeset.t()
-  def new_debounced(note_id, user_id, now? \\ false) do
+  @spec new_debounced(binary(), binary(), boolean(), non_neg_integer()) :: Ecto.Changeset.t()
+  def new_debounced(note_id, user_id, now? \\ false, priority \\ 0) do
     # `now?`: no `schedule_in` at all, so the job is inserted `available`
     # rather than `scheduled` for a stager tick to promote.
     delay = if now?, do: [], else: [schedule_in: extract_delay_seconds()]
 
     new(
       %{note_id: note_id, user_id: user_id},
-      [unique: Engram.Jobs.unique({__MODULE__, :debounced})] ++ delay
+      [priority: priority, unique: Engram.Jobs.unique({__MODULE__, :debounced})] ++ delay
     )
   end
 

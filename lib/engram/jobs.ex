@@ -373,6 +373,28 @@ defmodule Engram.Jobs do
   end
 
   @doc """
+  `Oban.insert/1` that, when a unique conflict keeps an earlier pending job
+  ranked worse than this one, promotes that job (`promote/2`) instead of
+  leaving a live write behind a bulk one. A job that already started is
+  left alone.
+  """
+  @spec insert_promoting(Ecto.Changeset.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def insert_promoting(changeset) do
+    case Oban.insert(changeset) do
+      {:ok, %Oban.Job{conflict?: true, id: id, priority: held} = job} when is_integer(id) ->
+        wanted = Ecto.Changeset.get_field(changeset, :priority)
+        pending = from(j in Oban.Job, where: j.id == ^id and j.state in ^@pending_states)
+
+        if wanted < held and promote(pending, wanted) == 1,
+          do: {:ok, %{job | priority: wanted}},
+          else: {:ok, job}
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
   `note_ids` minus those with a pending job of `worker`. Order kept.
 
   Options:
