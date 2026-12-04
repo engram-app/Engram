@@ -40,8 +40,8 @@ defmodule Engram.Notes.CrdtRegistry do
   Scoped per VAULT, not per note. A per-note topic meant one subscription per
   room OPEN, and the enroll-everything client opens a room per note — measured
   at 309 bytes per subscription, that is ~725 KB per socket on a 2400-note vault
-  and ~707 MB per 1000 such clients, against the same 1024 MB task whose memory
-  this feature exists to protect. Self-defeating at the scale #1146 targets.
+  and ~707 MB per 1000 such clients, against the then 1024 MB task (now `memory_mib` in engram-infra
+  main/envs/prod/ecs.tf) whose memory this feature exists to protect. Self-defeating at the scale #1146 targets.
 
   Per-vault costs ONE subscription per channel, and needs no extra filtering:
   the drain carries the room pid, and a channel that does not hold that pid in

@@ -7,7 +7,7 @@ defmodule Engram.Notes.CrdtRoomLru do
 
   The idle drain (`CrdtCheckpointTimer`) bounds rooms that go QUIET. It does
   nothing for a room that is continuously active — and #1149 measured **7.91 MB
-  resident per 10k-note vault** against a 1024 MB task, so a pathological mix of
+  resident per 10k-note vault** against the then 1024 MB task, so a pathological mix of
   busy vaults still pins memory. This is the pressure valve for that case.
 
   ## It drains, it never kills

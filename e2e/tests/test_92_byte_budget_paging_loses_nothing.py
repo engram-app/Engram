@@ -2,7 +2,8 @@
 
 The catch-up page now stops at a byte budget as well as a row count, because a
 500-row page of 10 MB notes would try to build ~5 GB inside the prod container
-(budget sized against the old 820 MB cap; still holds at `container_mib`) and OOM the task — taking every other user on that node down with it.
+(budget sized against the old 820 MB cap; still holds at `container_mib`) and
+OOM the task, taking every other user on that node down with it.
 
 Splitting a feed is a data-loss risk, not just a perf change, and this one had a
 real one in it. Notes and attachments are two feeds merged by seq. Capping the

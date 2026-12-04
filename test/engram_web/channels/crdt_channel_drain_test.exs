@@ -641,8 +641,9 @@ defmodule EngramWeb.CrdtChannelDrainTest do
   # The drain subscription is PER CONNECTION, not per room. Per-room cost a
   # subscription for every note the enroll-everything client opens: measured at
   # 309 bytes each, ~725 KB per socket on a 2400-note vault and ~707 MB per 1000
-  # such clients — against the same 1024 MB task whose memory this feature
-  # exists to protect. A correctness suite cannot catch that; only counting can.
+  # such clients, against the then 1024 MB task (now `memory_mib` in
+  # engram-infra main/envs/prod/ecs.tf) whose memory this feature exists
+  # to protect. A correctness suite cannot catch that; only counting can.
   test "opening many rooms adds no drain subscriptions — one per connection", ctx do
     %{socket: socket, user: user, vault: vault, note: note} = ctx
     topic = CrdtRegistry.drain_topic(vault.id)

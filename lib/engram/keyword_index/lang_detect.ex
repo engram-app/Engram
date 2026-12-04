@@ -35,7 +35,7 @@ defmodule Engram.KeywordIndex.LangDetect do
   > measurement above supersedes it.
 
   Measured on prod (2026-07-03): full accuracy loaded ~945 MB off-heap (invisible
-  to `:erlang.memory`), which — on the 1024 MB Fargate task — OOM-crash-looped the
+  to `:erlang.memory`), which, on the then 1024 MB Fargate task, OOM-crash-looped the
   node whenever indexing ran (see #891/#892). We run **`low_accuracy_mode: true`**:
   ~17x smaller, and coarse language ID is all we need here (we only route to a
   *stemmer*, gated at `@floor` confidence with a raw-index fallback). To trade

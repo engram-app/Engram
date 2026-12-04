@@ -131,7 +131,8 @@ defmodule Engram.ObanQueueConfigTest do
   # detector loading ~945 MB of full-accuracy models off-heap during indexing
   # (fixed via `low_accuracy_mode: true`, re-measured at ~55 MB; see LangDetect +
   # docs/context/lingua-language-detection-memory.md). With that bounded, embed: 5
-  # is safe (peak ≈ 560 MB under the 1024 MB task). This ceiling just stops the
+  # is safe (peak ≈ 560 MB under the then 1024 MB task; now `memory_mib`
+  # in engram-infra main/envs/prod/ecs.tf). This ceiling just stops the
   # value being cranked into a new memory problem without a fresh measurement.
   test "embed queue concurrency stays within a memory-safe ceiling" do
     embed_limit = configured_queue_limit(:embed)
