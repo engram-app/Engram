@@ -320,16 +320,31 @@ defmodule Engram.Workers.TrashPurgeTest do
     # Prod's shape: live notes, some user trash, and far more tombstones a
     # rename minted (never purged), which an index on every tombstone would
     # walk on each run.
+    #
+    # 3000 tombstones, not a few hundred. The trashed index's cost turns on
+    # the `deleted_at` correlation (random v4 ids put the trashed notes in
+    # random heap order after `fresh`). Measured locally it sits at 0.70-0.74
+    # with 300 tombstones (their shared `deleted_at` ties sort by heap
+    # position), yet main's scheduled CI drew a full walk of
+    # `notes_vault_path_tombstone_index` plus a Sort (cost 97.6), the plan
+    # that wins with 300 tombstones only at a correlation near 0. With 3000
+    # the trashed index wins at any correlation (285 against 555 at 0), so
+    # the assertion no longer depends on which value ANALYZE lands on.
     for _ <- 1..200, do: insert(:note, user: u, vault: v)
     for d <- 1..50, do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
     tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
 
+    # The record is built in FROM, once per row: `(jsonb_populate_record(...)).*`
+    # in the select list runs the function once per column of `notes`, which
+    # took 37 s for 3000 rows.
     Repo.query!(
       """
       INSERT INTO notes
-      SELECT (jsonb_populate_record(NULL::notes, to_jsonb(n) ||
-        jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g))).*
-      FROM notes n, generate_series(1, 300) g WHERE n.id = $1
+      SELECT r.*
+      FROM notes n, generate_series(1, 3000) g,
+        jsonb_populate_record(NULL::notes, to_jsonb(n) ||
+          jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g)) r
+      WHERE n.id = $1
       """,
       [Ecto.UUID.dump!(tomb.id)],
       timeout: 120_000
