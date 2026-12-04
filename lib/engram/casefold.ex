@@ -22,7 +22,6 @@ defmodule Engram.Casefold do
             Enum.to_list(0x10D50..0x10D65) ++ Enum.to_list(0x16EA0..0x16EB8)
 
   @letters Enum.map(@frozen, &<<&1::utf8>>)
-  @pattern :binary.compile_pattern(@letters)
 
   @doc "The code points `downcase/1` leaves alone (cased letters new since 15.1)."
   @spec frozen() :: [non_neg_integer()]
@@ -30,11 +29,11 @@ defmodule Engram.Casefold do
 
   @spec downcase(String.t()) :: String.t()
   def downcase(text) when is_binary(text) do
-    if :binary.match(text, @pattern) == :nomatch do
+    if :binary.match(text, @letters) == :nomatch do
       String.downcase(text)
     else
       text
-      |> String.split(@pattern, include_captures: true)
+      |> String.split(@letters, include_captures: true)
       |> Enum.map_join(fn part -> if part in @letters, do: part, else: String.downcase(part) end)
     end
   end
