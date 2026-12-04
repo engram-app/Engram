@@ -200,6 +200,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Local Qdrant dies mid-upsert with `Req.TransportError: socket closed` while `docker inspect` still says healthy (SIGILL, not OOM — this host has no AVX2; read `RestartCount`, not `oom`) → `docs/context/local-qdrant-sigill-no-avx2.md`
 - PG18/UUIDv7 prod crash-loop root cause — in-place engine bump vs specced taint+recreate; `verify_schema_baseline/0` guard → `docs/context/pg18-uuidv7-prod-crashloop-2026-06-11.md`
 - A test fails or passes strangely on one branch right after another branch changed the Rust NIF (shared CARGO_TARGET_DIR loads the other branch's .so) → `docs/context/native-nifs.md`
+- Changing how a note's title or chunks are parsed (`note_title`, `chunk`, `{:derive, fallback}`, parse once, the title lookahead) → `docs/context/native-nifs.md` "Parse once"
 - `mjml` vs `lingua` rustler_precompiled version conflict — pin override → `docs/context/rustler-precompiled-nif-conflict.md`
 - Worktree compile fails on a dep module "not available" (`expo_po_parser`, `Hammer`); `mix deps.compile X` without `--force` silently no-ops; hardlinked `deps/` can omit yecc/leex-generated beams → `docs/context/worktree-deps-artifact-staleness.md`
 - `git push` from a worktree hangs or is rejected at the pre-push gates, `mix` reports `erts-14`/OTP 26, or `:opentelemetry` fails with `missing_module,opentelemetry_sup` (bare push runs the gates on the system OTP; always `mise exec -- git push`) → `docs/context/worktree-push-otp-mismatch-rebar-dep.md`

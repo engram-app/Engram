@@ -54,6 +54,35 @@ deletions: the minimum made each cut depend on where the chunk began.
 `chunker_golden.json.gz` pins v3 output; regenerate it only with a version
 bump.
 
+### Parse once (`chunk` derives the title, 2026-12-04)
+
+`Markdown.parse/3` used to call `note_title` (pulldown-cmark over the body
+for code ranges, up to the first `# ` line outside code: the whole note
+when it has none) and then `chunk` (pulldown-cmark over the body again for
+headings). Prod worker, 3 days: `note_title` 37.5 s over 26,404 calls next
+to `chunk` 400 s, one pair per parse, and ~7.5k of those parses were the
+legacy twins of `legacy_reuse`. Now `chunk` takes `{:derive, fallback}` and
+its heading pass collects the code ranges too (`segment_headings` reads the
+events `links::is_code` names): `links::Segments` cuts a body the same way
+for any visit, so the ranges equal `meta::title`'s own, and the title is
+read before any chunk is emitted. Rules:
+
+- Up to `TITLE_LOOKAHEAD` (4) segments are read ahead and wait in
+  `Pass::ahead` to be chunked; past that, or when the chunker's body is not
+  `meta::title`'s (a second BOM, an Excalidraw drawing stripped), the title
+  falls back to `meta::title_in`, today's parse. Same title either way.
+- A note with aliases still calls `note_title` first: aliases are
+  deduplicated against the title in Elixir (`String.downcase/1`, whose
+  Unicode tables are not Rust's), before the chunk call.
+- `prepare_index/4` hands `FlatFields.frontmatter/1` to `Markdown.parse/3`
+  (`frontmatter:`), used only when normalising left the note unchanged.
+- Pinned by `assert_derived_title` in the segmented-parse fuzz (every case,
+  behind 0-2 BOMs and an Excalidraw block, at segment 1, 8 and whole) and
+  `test/engram/parsers/parse_once_test.exs` (the old composition against
+  the new over the 809 golden notes and generated ones).
+- `parse_once_bench` (CI's Rust step) and `bench/parse_once.exs` (end to
+  end) measure it.
+
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)
 
 `Engram.Crypto.Envelope` runs on `native/engram_core/src/envelope.rs`
