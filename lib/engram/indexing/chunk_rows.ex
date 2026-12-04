@@ -37,12 +37,222 @@ defmodule Engram.Indexing.ChunkRows do
   Its own module so its raw statements (the per-row-values UPDATE and the
   recount, shapes `update_all` cannot express) are the only raw SQL here,
   as `Notes.BulkRename` does for notes.
+
+  ## Retiring `chunks` (step 2): which table is read, and whether `chunks` is written
+
+  `chunk_points` is the twin of `chunks`, row for row (step 1 added its
+  `context_hmac` and `Engram.DataMigrations.ChunkPoints` backfilled it).
+
+    * Reads (`points?/0`): every reader of chunk rows asks `source/0` (or
+      `table/0` for raw SQL), which is `chunk_points` once the
+      `chunk_points_backfill` ledger is done, else `chunks` as before. So a
+      self-host or a lagging prod that has not finished the backfill keeps
+      reading `chunks`, and one that has reads `chunk_points` only.
+    * Agreement (`check_twins/2`): while `chunks` is still written, the
+      reuse read compares the note's twins (position, span, fingerprint)
+      and counts a mismatch, `[:engram, :chunks, :twin_mismatch]` plus one
+      Loki line, without changing its answer.
+    * Writes (`write_chunks?/1`): `chunks` stops being written only when the
+      rollback floor is at or above `@reads_release` (the first release that
+      reads `chunk_points` only), the ledger is done, and the
+      `chunks_write_stop` kill switch (flags-only, default on) is not
+      false. Stopped, `write!/3` deletes the note's `chunks` rows instead of
+      writing them, so `chunks` only ever holds faithful twins (the
+      fingerprint clears, the re-key and the resparse length write keep
+      writing both tables): a backfill re-run or a kill-switch flip-back
+      then copies or rewrites nothing stale. Deletes of both tables stay as
+      they were; `chunk_points` also cascades from `notes`.
+    * Counters: `recount!/2` counts `table/0`, and every caller runs it
+      after its `chunk_points` write. The `chunks_sync_note_counts_*`
+      triggers still count `chunks` on a `chunks` write; once writes stop
+      they no longer fire.
   """
 
   import Ecto.Query
 
+  alias Engram.DataMigrations
+  alias Engram.Logger.Metadata
   alias Engram.Notes.{Chunk, ChunkPoint, Note}
+  alias Engram.Release.Floor
   alias Engram.Repo
+
+  require Logger
+
+  # The first release whose every reader reads `chunk_points` only once the
+  # backfill ledger is done (step 2 of retiring `chunks`). The rollback
+  # floor reaching it is what lets `chunks` writes stop: no rollback can then
+  # land on a release that reads a `chunks` table nobody writes. One
+  # constant: set it to the release that actually ships this change.
+  @reads_release "release-v0.107.0"
+
+  # The ledger whose done answer switches the readers. Fixed at version 1,
+  # not `ChunkPoints.version/0`: a later version bump re-runs the backfill
+  # but must never send readers back to a `chunks` that writes stopped on.
+  @ledger "chunk_points_backfill"
+  @ledger_version 1
+
+  @doc "The first release that reads `chunk_points` only: the floor `write_chunks?/1` needs."
+  @spec reads_release() :: String.t()
+  def reads_release, do: @reads_release
+
+  @doc """
+  Whether readers read `chunk_points` (the `chunk_points_backfill` ledger is
+  done), else `chunks`. Cached per node once true (`DataMigrations.done?/2`).
+  """
+  @spec points?() :: boolean()
+  def points?, do: DataMigrations.done?(@ledger, @ledger_version)
+
+  @doc """
+  The schema readers query and its point-id field: `{ChunkPoint, :point_id}`
+  or `{Chunk, :qdrant_point_id}` (`points?/0`).
+  """
+  @spec source() :: {module(), atom()}
+  def source, do: if(points?(), do: {ChunkPoint, :point_id}, else: {Chunk, :qdrant_point_id})
+
+  @doc "`source/0` for raw SQL: the table name and its point-id column."
+  @spec table() :: {String.t(), String.t()}
+  def table,
+    do: if(points?(), do: {"chunk_points", "point_id"}, else: {"chunks", "qdrant_point_id"})
+
+  @doc """
+  Whether `chunks` is still written (see the moduledoc): false only when the
+  `chunks_write_stop` kill switch is not false, the rollback floor reaches
+  `@reads_release` and readers are on `chunk_points`.
+  """
+  @spec write_chunks?(:assume | :enforce) :: boolean()
+  def write_chunks?(mode \\ Application.get_env(:engram, :write_stop_floors, :enforce)) do
+    not (Engram.ServiceConfig.get(:chunks_write_stop, true) != false and floors?(mode) and
+           points?())
+  end
+
+  @doc "Whether the rollback floor covers `@reads_release`. `:assume` (test config) skips it."
+  @spec floors?(:assume | :enforce) :: boolean()
+  def floors?(mode \\ Application.get_env(:engram, :write_stop_floors, :enforce)),
+    do: mode == :assume or Floor.at_least?(@reads_release)
+
+  @doc """
+  `note_id`'s rows from `source/0`, as maps of `point_id`, `position`,
+  `char_start`, `char_end`, `token_count`, `context_hmac`,
+  `member_hmacs` (`chunk_points.member_fps` read back as the 16-hex
+  prefixes `chunks.member_hmacs` holds) and `slice_sum` (the point's
+  `chunk_points` checksum, nil when it has none; on `chunks`, a LEFT JOIN
+  on the point's primary key in the same read). While both tables are
+  written the read also runs `check_twins/2`. In the caller's tenant.
+  """
+  @spec note_rows(Ecto.UUID.t()) :: [map()]
+  def note_rows(note_id) do
+    if points?() do
+      rows =
+        from(p in ChunkPoint,
+          where: p.note_id == ^note_id,
+          select: %{
+            point_id: p.point_id,
+            position: p.position,
+            char_start: p.char_start,
+            char_end: p.char_end,
+            token_count: p.token_count,
+            context_hmac: p.context_hmac,
+            member_hmacs: p.member_fps,
+            slice_sum: p.slice_sum
+          }
+        )
+        |> Repo.all()
+        |> Enum.map(&%{&1 | member_hmacs: member_hexes(&1.member_hmacs)})
+
+      if write_chunks?(), do: check_twins(note_id, rows)
+      rows
+    else
+      from(c in Chunk,
+        left_join: p in ChunkPoint,
+        on: p.point_id == c.qdrant_point_id,
+        where: c.note_id == ^note_id,
+        select: %{
+          point_id: c.qdrant_point_id,
+          position: c.position,
+          char_start: c.char_start,
+          char_end: c.char_end,
+          token_count: c.token_count,
+          context_hmac: c.context_hmac,
+          member_hmacs: c.member_hmacs,
+          slice_sum: p.slice_sum
+        }
+      )
+      |> Repo.all()
+    end
+  end
+
+  # `chunk_points.member_fps`: 8-byte prefixes concatenated; `chunks`
+  # stores each as 16 lowercase hex chars (`Engram.Native.hmac_hex_many/3`).
+  defp member_hexes(nil), do: nil
+  defp member_hexes(fps), do: for(<<fp::binary-8 <- fps>>, do: Base.encode16(fp, case: :lower))
+
+  @twin_fields [:position, :span, :context_hmac, :missing]
+
+  @doc """
+  The agreement check: compares `rows` (`note_id`'s `chunk_points` rows, as
+  `note_rows/1` reads them) with the note's `chunks` rows by point id. When
+  any differs on position, span (`char_start`/`char_end`) or
+  `context_hmac`, or exists in one table only, it emits
+  `[:engram, :chunks, :twin_mismatch]` (`count`: rows that differ; `fields`
+  in metadata) and ONE warning line shipped to Loki: counts and field
+  names, no ids. Never changes the caller's answer and never raises. Costs
+  one `(note_id)` probe of `chunks` per read, and only while `chunks` is
+  still written.
+  """
+  @spec check_twins(Ecto.UUID.t(), [map()]) :: :ok
+  def check_twins(note_id, rows) do
+    twins =
+      from(c in Chunk,
+        where: c.note_id == ^note_id and not is_nil(c.qdrant_point_id),
+        select: {c.qdrant_point_id, {c.position, c.char_start, c.char_end, c.context_hmac}}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    mine =
+      Map.new(rows, &{&1.point_id, {&1.position, &1.char_start, &1.char_end, &1.context_hmac}})
+
+    diffs =
+      twins
+      |> Map.merge(mine)
+      |> Map.keys()
+      |> Enum.map(&twin_diff(Map.get(mine, &1), Map.get(twins, &1)))
+      |> Enum.reject(&(&1 == []))
+
+    if diffs != [], do: report_mismatch(length(diffs), List.flatten(diffs))
+    :ok
+  rescue
+    # The check must never fail the read it rides on.
+    _ -> :ok
+  end
+
+  defp twin_diff(same, same), do: []
+  defp twin_diff(nil, _twin), do: [:missing]
+  defp twin_diff(_mine, nil), do: [:missing]
+
+  defp twin_diff({p1, s1, e1, h1}, {p2, s2, e2, h2}) do
+    for {name, true} <- [position: p1 != p2, span: {s1, e1} != {s2, e2}, context_hmac: h1 != h2],
+        do: name
+  end
+
+  defp report_mismatch(count, found) do
+    fields = @twin_fields |> Enum.filter(&(&1 in found)) |> Enum.join(",")
+    :telemetry.execute([:engram, :chunks, :twin_mismatch], %{count: count}, %{fields: fields})
+
+    Logger.warning(
+      "chunks twin mismatch rows=#{count} fields=#{fields}",
+      :warning |> Metadata.with_category(:data, fields: fields) |> Metadata.ship_to_loki()
+    )
+  end
+
+  @doc """
+  Scopes a `chunks` or `chunk_points` query to `{:notes, ids}` or to every
+  note of `{:user, user_id}`. `chunk_points` has no `user_id` index, so a
+  user's rows are reached through their notes.
+  """
+  @spec scope(Ecto.Queryable.t(), {:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}) ::
+          Ecto.Query.t()
+  def scope(q, scope), do: q |> Ecto.Queryable.to_query() |> scoped(scope)
 
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
   # and `vault_id` are the note's, so they never differ.
@@ -54,6 +264,18 @@ defmodule Engram.Indexing.ChunkRows do
   """
   @spec write!(Ecto.UUID.t(), [map()], pos_integer()) :: :ok
   def write!(note_id, rows, batch) do
+    if write_chunks?(), do: diff_write!(note_id, rows, batch), else: drop_chunks!(note_id)
+  end
+
+  # Writes stopped: the note's rows go (one indexed delete, nothing when it
+  # has none), so `chunks` never keeps a row its `chunk_points` twin moved
+  # away from.
+  defp drop_chunks!(note_id) do
+    {_, _} = Repo.delete_all(from(c in Chunk, where: c.note_id == ^note_id))
+    :ok
+  end
+
+  defp diff_write!(note_id, rows, batch) do
     old =
       from(c in Chunk, where: c.note_id == ^note_id, select: map(c, [:position | @fields]))
       |> Repo.all()
@@ -195,7 +417,8 @@ defmodule Engram.Indexing.ChunkRows do
 
   @doc """
   Sets each note's `points`, `len_rows`, `len_sum` on `note_index_state` to
-  what its `chunks` rows hold now: one statement, the note's own rows by
+  what its rows in `table/0` hold now (run it after the `chunk_points`
+  write): one statement, the note's own rows by
   `(note_id, position)`, and a row that already agrees is not rewritten.
   Inside a chunk writer's transaction (the caller's tenant, or the
   maintenance pool via `repo`). Counted, not adjusted, so it is exact
@@ -214,7 +437,7 @@ defmodule Engram.Indexing.ChunkRows do
         FROM (SELECT x.id, count(ch.note_id)::int AS p, count(ch.token_count)::int AS lr,
                      coalesce(sum(ch.token_count), 0)::bigint AS ls
               FROM unnest($1::uuid[]) AS x(id)
-              LEFT JOIN chunks ch ON ch.note_id = x.id
+              LEFT JOIN #{elem(table(), 0)} ch ON ch.note_id = x.id
               GROUP BY x.id) c
         WHERE s.note_id = c.id AND (s.points, s.len_rows, s.len_sum) IS DISTINCT FROM (c.p, c.lr, c.ls)
         """,

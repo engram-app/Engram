@@ -66,9 +66,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Indexing
+  alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{Chunk, Note, NoteIndexState}
+  alias Engram.Notes.{Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -853,7 +854,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   @tokens_per_chunk 512
 
   defp chunk_tokens(note_ids) do
-    from(c in Chunk,
+    from(c in elem(ChunkRows.source(), 0),
       where: c.note_id in ^note_ids,
       group_by: c.note_id,
       select: {c.note_id, count()}
@@ -1156,11 +1157,11 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # attempt (CrashGuard clears it on the note's next pass).
     stale_before = DateTime.add(now, -div(EmbedNote.timeout(nil), 1_000), :second)
 
-    # One pass over the user's rows (`idx_chunks_user`), then one join per
+    # One pass over the user's rows (`idx_chunks_user`; on `chunk_points`
+    # through the user's notes, `ChunkRows.scope/2`), then one join per
     # note, rather than a per-note probe the planner may turn into a scan.
     per_note =
-      from(c in Chunk,
-        where: c.user_id == ^user_id,
+      from(c in ChunkRows.scope(elem(ChunkRows.source(), 0), {:user, user_id}),
         group_by: c.note_id,
         select: %{
           note_id: c.note_id,
@@ -1426,7 +1427,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   defp over(cap) when is_integer(cap) and cap > 0 do
     dynamic(
       exists(
-        from(c in Chunk,
+        from(c in elem(ChunkRows.source(), 0),
           where: c.note_id == parent_as(:note).id and c.position >= ^cap,
           select: 1
         )

@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -66,6 +66,15 @@ is ignored: live writes store no path and the manifest reads by name
 whatever any flag says. Once any keyless (pathless) note exists, the
 rollback floor must never drop below release M (0.99.0), whatever
 `path_write_stop` says: nothing older than M reads them.
+
+`chunks_write_stop` is flags-only, read per index write: default on, the
+index pass stops writing `chunks` (step 2 of retiring it,
+`Engram.Indexing.ChunkRows.write_chunks?/1`) once the rollback floor is at or
+above `ChunkRows.reads_release/0` and the `chunk_points_backfill` ledger is
+done; until both hold it changes nothing. `false` writes `chunks` again from
+the next index of each note, no repair needed: readers stay on
+`chunk_points`, and a stopped write deleted the note's `chunks` rows, so none
+is stale.
 
 `analytics_raw_retention` is flags-only, read per prune run: default on,
 `Engram.Workers.AnalyticsEventsPrune` deletes the high-volume raw events

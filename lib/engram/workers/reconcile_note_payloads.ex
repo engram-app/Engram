@@ -67,11 +67,12 @@ defmodule Engram.Workers.ReconcileNotePayloads do
   alias Engram.Cluster.Readiness
   alias Engram.Crypto.RotationGate
   alias Engram.Indexing
+  alias Engram.Indexing.ChunkRows
   alias Engram.Indexing.PayloadV6
   alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{Chunk, Note, NoteIndexState}
+  alias Engram.Notes.{Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -300,13 +301,15 @@ defmodule Engram.Workers.ReconcileNotePayloads do
 
   # Notes with at least one Qdrant point, as `:note`.
   defp indexed_notes do
+    {schema, point} = ChunkRows.source()
+
     from(n in Note,
       as: :note,
       where:
         n.kind == "note" and
           exists(
-            from(c in Chunk,
-              where: c.note_id == parent_as(:note).id and not is_nil(c.qdrant_point_id)
+            from(c in schema,
+              where: c.note_id == parent_as(:note).id and not is_nil(field(c, ^point))
             )
           )
     )
@@ -756,10 +759,11 @@ defmodule Engram.Workers.ReconcileNotePayloads do
 
   defp n_points(notes) do
     note_ids = Enum.map(notes, & &1.id)
+    {schema, point} = ChunkRows.source()
 
-    from(c in Chunk,
-      where: c.note_id in ^note_ids and not is_nil(c.qdrant_point_id),
-      select: {c.note_id, c.qdrant_point_id}
+    from(c in schema,
+      where: c.note_id in ^note_ids and not is_nil(field(c, ^point)),
+      select: {c.note_id, field(c, ^point)}
     )
     |> Repo.all()
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))

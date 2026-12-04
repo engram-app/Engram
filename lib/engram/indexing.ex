@@ -941,8 +941,7 @@ defmodule Engram.Indexing do
               do: {:ok, counted},
               else:
                 Repo.with_tenant(user.id, fn ->
-                  {point_count(user.id, opts),
-                   Repo.one(from(o in Chunk, where: o.note_id == ^note_id, select: count()))}
+                  {point_count(user.id, opts), note_point_count(note_id)}
                 end)
 
           all - own + planned_points <= cap + div(cap * overshoot_pct, 100)
@@ -954,6 +953,12 @@ defmodule Engram.Indexing do
       nil ->
         true
     end
+  end
+
+  # The note's rows, from `chunk_points` once readers moved (`ChunkRows.source/0`).
+  defp note_point_count(note_id) do
+    {schema, _point} = ChunkRows.source()
+    Repo.one(from(o in schema, where: o.note_id == ^note_id, select: count()))
   end
 
   # nil: no ceiling.
@@ -975,7 +980,7 @@ defmodule Engram.Indexing do
   def point_count(user_id, opts \\ []) do
     {:ok, n} =
       Repo.with_tenant(user_id, fn ->
-        points_by_user(opts) |> where([v], v.user_id == ^user_id) |> Repo.one()
+        points_by_user(opts) |> where([owner: o], o.user_id == ^user_id) |> Repo.one()
       end)
 
     case n do
@@ -986,12 +991,15 @@ defmodule Engram.Indexing do
 
   @doc """
   `{user_id, points}` per user with any points: the one source of the point
-  count (`point_count/1`, the index budget sweep).
+  count (`point_count/1`, the index budget sweep). The binding named
+  `:owner` carries the `user_id` to filter on. The exact count reaches
+  `chunk_points` through `notes` (indexed on `user_id`; `chunk_points` is not).
   """
   @spec points_by_user(keyword()) :: Ecto.Query.t()
   def points_by_user(opts \\ []) do
     if not Keyword.get(opts, :exact, false) and NoteIndexStateLedger.counted?() do
       from(v in Engram.Vaults.Vault,
+        as: :owner,
         join: s in Engram.Notes.NoteIndexState,
         on: s.vault_id == v.id,
         group_by: v.user_id,
@@ -999,7 +1007,19 @@ defmodule Engram.Indexing do
         select: {v.user_id, type(sum(s.points), :integer)}
       )
     else
-      from(c in Chunk, as: :v, group_by: c.user_id, select: {c.user_id, count()})
+      case ChunkRows.source() do
+        {ChunkPoint, _} ->
+          from(p in ChunkPoint,
+            join: n in Note,
+            as: :owner,
+            on: n.id == p.note_id and n.kind == "note",
+            group_by: n.user_id,
+            select: {n.user_id, count()}
+          )
+
+        {Chunk, _} ->
+          from(c in Chunk, as: :owner, group_by: c.user_id, select: {c.user_id, count()})
+      end
     end
   end
 
@@ -1162,15 +1182,23 @@ defmodule Engram.Indexing do
     # opens its own scope and makes a Qdrant call, which must not run inside a
     # transaction.
     {:ok, has_chunks?} =
-      Repo.with_tenant(note.user_id, fn ->
-        Repo.exists?(from(c in Chunk, where: c.note_id == ^note.id))
-      end)
+      Repo.with_tenant(note.user_id, fn -> has_rows?(note.id) end)
 
     if has_chunks? do
       delete_note_index(note)
     else
       :ok
     end
+  end
+
+  @doc """
+  Whether `note_id` has any chunk row (`ChunkRows.source/0`). In the
+  caller's tenant: unscoped, RLS reads false for a note that has rows.
+  """
+  @spec has_rows?(Ecto.UUID.t()) :: boolean()
+  def has_rows?(note_id) do
+    {schema, _point} = ChunkRows.source()
+    Repo.exists?(from(c in schema, where: c.note_id == ^note_id))
   end
 
   # Shared with index_note/2's no_chunks branch: same [:engram, :indexing,
@@ -1276,11 +1304,14 @@ defmodule Engram.Indexing do
       # the comment above depends on is unchanged.
       committed =
         Repo.with_tenant(note.user_id, fn ->
-          # Lock order (`ChunkRows`): the note, its chunks, then its
-          # note_index_state row. The tier stamp writes that row (through
+          # Lock order (`ChunkRows`): the note, its chunks and
+          # `chunk_points`, then its note_index_state row. The tier stamp writes that row (through
           # the notes trigger), so it follows the chunk writes.
           content_current!(note)
           :ok = ChunkRows.write!(note.id, chunk_rows, @insert_batch)
+          write_point_rows(note, Map.get(prepared, :point_rows))
+          # After both tables (it counts the one readers read,
+          # `ChunkRows.table/0`), before the tier stamp takes the state row.
           _ = ChunkRows.recount!([note.id])
 
           # The kwsearch feed's rows commit with the chunk rows (a no-op while
@@ -1294,8 +1325,6 @@ defmodule Engram.Indexing do
 
           with {:ok, tier} <- Map.fetch(prepared, :index_tier),
                do: stamp_index_tier(note, tier, Map.get(prepared, :chunk_count))
-
-          write_point_rows(note, Map.get(prepared, :point_rows))
 
           # The version only when every point was written this pass (none
           # reused): a reused point may predate `n`, and is the backfill's.
@@ -1899,8 +1928,8 @@ defmodule Engram.Indexing do
             flag_notes_for_rebuild([note.id], Repo)
           else
             Repo.delete_all(from(c in Chunk, where: c.note_id == ^note.id))
-            _ = ChunkRows.recount!([note.id])
             Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id))
+            _ = ChunkRows.recount!([note.id])
           end
         end)
 
@@ -1946,10 +1975,12 @@ defmodule Engram.Indexing do
   def point_ids_for_note(note) do
     {:ok, point_ids} =
       Repo.with_tenant(note.user_id, fn ->
-        Chunk
+        {schema, point} = ChunkRows.source()
+
+        schema
         |> where([c], c.note_id == ^note.id)
         |> order_by([c], c.position)
-        |> select([c], c.qdrant_point_id)
+        |> select([c], field(c, ^point))
         |> Repo.all()
       end)
 
@@ -3080,23 +3111,17 @@ defmodule Engram.Indexing do
   # pays a full re-embed, and the prior pass's points are left orphaned in
   # Qdrant rather than being reused or replaced.
   #
-  # Each row also carries its point's `chunk_points.slice_sum` (nil when it
-  # has none), joined on the point's primary key in the same read: the
+  # From `chunk_points` once readers moved, with the twin agreement check
+  # (`ChunkRows.note_rows/1`). Each row also carries its point's
+  # `chunk_points.slice_sum` (nil when it has none), in the same read: the
   # legacy candidate's gate (`legacy_possible?/4`).
   defp indexed_rows(note) do
-    {:ok, rows} =
-      Repo.with_tenant(note.user_id, fn ->
-        Chunk
-        |> join(:left, [c], p in ChunkPoint, on: p.point_id == c.qdrant_point_id)
-        |> where([c], c.note_id == ^note.id)
-        |> select(
-          [c, p],
-          {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs, p.slice_sum}
-        )
-        |> Repo.all()
-      end)
+    {:ok, rows} = Repo.with_tenant(note.user_id, fn -> ChunkRows.note_rows(note.id) end)
 
-    rows
+    Enum.map(
+      rows,
+      &{&1.context_hmac, &1.point_id, &1.token_count, &1.member_hmacs, &1.slice_sum}
+    )
   end
 
   # What a point HOLDS is part of the fingerprint, not just its text (#1606).
@@ -3615,10 +3640,11 @@ defmodule Engram.Indexing do
     {:ok, {updated, _}} =
       Repo.with_tenant(note.user_id, fn ->
         :ok = ChunkRows.lock_notes!([note.id])
-        result = set_lengths.(Chunk, :qdrant_point_id)
+        chunks = set_lengths.(Chunk, :qdrant_point_id)
+        points = set_lengths.(ChunkPoint, :point_id)
         _ = ChunkRows.recount!([note.id])
-        _ = set_lengths.(ChunkPoint, :point_id)
-        result
+        # The rows readers read (`ChunkRows.source/0`) are the ones matched.
+        if ChunkRows.points?(), do: points, else: chunks
       end)
 
     # Fewer rows than points: a concurrent EmbedNote replaced the note's chunk
@@ -3640,6 +3666,25 @@ defmodule Engram.Indexing do
   end
 
   defp stored_rows(note) do
+    {:ok, rows} =
+      Repo.with_tenant(note.user_id, fn ->
+        if ChunkRows.points?(), do: stored_point_rows(note), else: stored_chunk_rows(note)
+      end)
+
+    rows
+  end
+
+  defp stored_point_rows(note) do
+    ChunkPoint
+    |> where([p], p.note_id == ^note.id)
+    |> select(
+      [p],
+      {p.context_hmac, p.point_id, {p.position, p.char_start, p.char_end}, p.slice_sum}
+    )
+    |> Repo.all()
+  end
+
+  defp stored_chunk_rows(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
         Chunk

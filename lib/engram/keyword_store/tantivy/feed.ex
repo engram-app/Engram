@@ -23,7 +23,6 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy.DeletionRow
   alias Engram.KeywordStore.Tantivy.FeedRow
-  alias Engram.Notes.Chunk
   alias Engram.Repo
 
   # kwfeed op codes.
@@ -155,10 +154,12 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   @spec note_points(String.t(), term()) :: [String.t()]
   def note_points(user_id, note_id) do
     in_tenant(user_id, fn ->
+      {schema, point} = ChunkRows.source()
+
       Repo.all(
-        from(c in Chunk,
-          where: c.note_id == ^uuid(note_id) and not is_nil(c.qdrant_point_id),
-          select: c.qdrant_point_id
+        from(c in schema,
+          where: c.note_id == ^uuid(note_id) and not is_nil(field(c, ^point)),
+          select: field(c, ^point)
         )
       )
     end)
