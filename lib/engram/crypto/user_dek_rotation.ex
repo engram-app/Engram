@@ -1561,26 +1561,8 @@ defmodule Engram.Crypto.UserDekRotation do
         # zero rows and still return :ok, a silent no-op. A row neither old-
         # nor new-key (text edited since its last index) is cleared, as
         # before; one a post-flip index already wrote under the new key stays.
-        {_, _} =
-          from(c in Engram.Notes.Chunk,
-            where:
-              c.note_id == ^note_id and not is_nil(c.context_hmac) and
-                c.context_hmac not in ^olds and c.context_hmac not in ^news
-          )
-          |> Repo.update_all(set: [context_hmac: nil])
-
-        from(c in Engram.Notes.Chunk,
-          join:
-            m in fragment(
-              "SELECT * FROM unnest(?::text[], ?::text[]) AS m(old, new)",
-              ^olds,
-              ^news
-            ),
-          on: c.context_hmac == m.old,
-          where: c.note_id == ^note_id,
-          update: [set: [context_hmac: m.new]]
-        )
-        |> Repo.update_all([])
+        # The `chunk_points` copies are re-keyed the same way, after.
+        ChunkRows.rekey_fingerprints!(note_id, olds, news)
       end)
 
     :ok
@@ -1750,9 +1732,7 @@ defmodule Engram.Crypto.UserDekRotation do
 
         {_, ids} = Repo.update_all(from(n in notes, select: n.id), set: [chunker_version: nil])
 
-        {_, _} =
-          from(c in Engram.Notes.Chunk, where: c.note_id in ^ids and not is_nil(c.context_hmac))
-          |> Repo.update_all(set: [context_hmac: nil])
+        _ = ChunkRows.clear_fingerprints!({:notes, ids})
 
         ids
       end)

@@ -41,7 +41,7 @@ defmodule Engram.Indexing.ChunkRows do
 
   import Ecto.Query
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.{Chunk, ChunkPoint, Note}
   alias Engram.Repo
 
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
@@ -111,6 +111,84 @@ defmodule Engram.Indexing.ChunkRows do
           Enum.map(col.(:member_hmacs), &(&1 && Jason.encode!(&1)))
         ]
       )
+
+    :ok
+  end
+
+  @doc """
+  Clears the chunk-reuse fingerprints (`context_hmac`) of `{:notes, ids}` or
+  of every note of `{:user, user_id}`: on `chunks` and on their
+  `chunk_points` twins, in that order (the lock order above), in the
+  caller's transaction and tenant (or the maintenance pool via `repo`).
+  The one clear every caller shares, so the copy on `chunk_points` (step 1
+  of retiring `chunks`) can never keep a marker the `chunks` row lost.
+  Returns the `chunks` rows cleared.
+  """
+  @spec clear_fingerprints!({:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}, module()) ::
+          non_neg_integer()
+  def clear_fingerprints!(scope, repo \\ Repo) do
+    {n, _} =
+      from(c in Chunk, where: not is_nil(c.context_hmac))
+      |> scoped(scope)
+      |> repo.update_all(set: [context_hmac: nil])
+
+    {_, _} =
+      from(p in ChunkPoint, where: not is_nil(p.context_hmac))
+      |> scoped(scope)
+      |> repo.update_all(set: [context_hmac: nil])
+
+    n
+  end
+
+  defp scoped(q, {:notes, ids}), do: where(q, [r], r.note_id in ^ids)
+
+  # `chunk_points` has no `user_id` index: reach a user's rows through
+  # their notes (`notes` is indexed on `user_id`, `chunk_points` on
+  # `(note_id, position)`), not by a scan of every point.
+  defp scoped(%{from: %{source: {_, ChunkPoint}}} = q, {:user, id}),
+    do:
+      where(
+        q,
+        [p],
+        p.note_id in subquery(
+          from(n in Note, where: n.user_id == ^id and n.kind == "note", select: n.id)
+        )
+      )
+
+  defp scoped(q, {:user, id}), do: where(q, [c], c.user_id == ^id)
+
+  @doc """
+  Re-keys a note's fingerprints after a DEK rotation (`olds` -> `news`, in
+  order): clears those under neither key (text edited since the last
+  index), then maps each old one to its new twin. On `chunks`, then on the
+  `chunk_points` twins, in the caller's tenant transaction, after its
+  `lock_notes!/2`.
+  """
+  @spec rekey_fingerprints!(Ecto.UUID.t(), [String.t()], [String.t()]) :: :ok
+  def rekey_fingerprints!(note_id, olds, news) do
+    for schema <- [Chunk, ChunkPoint] do
+      {_, _} =
+        from(r in schema,
+          where:
+            r.note_id == ^note_id and not is_nil(r.context_hmac) and
+              r.context_hmac not in ^olds and r.context_hmac not in ^news
+        )
+        |> Repo.update_all(set: [context_hmac: nil])
+
+      {_, _} =
+        from(r in schema,
+          join:
+            m in fragment(
+              "SELECT * FROM unnest(?::text[], ?::text[]) AS m(old, new)",
+              ^olds,
+              ^news
+            ),
+          on: r.context_hmac == m.old,
+          where: r.note_id == ^note_id,
+          update: [set: [context_hmac: m.new]]
+        )
+        |> Repo.update_all([])
+    end
 
     :ok
   end

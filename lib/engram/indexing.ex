@@ -1708,12 +1708,7 @@ defmodule Engram.Indexing do
     # Tenant-scoped: same filtered-UPDATE class as `forget_chunk_reuse/1`. The
     # tenant is the argument, so there is nothing to discover.
     {:ok, _} =
-      Repo.with_tenant(user_id, fn ->
-        Repo.update_all(
-          from(c in Chunk, where: c.user_id == ^user_id and not is_nil(c.context_hmac)),
-          set: [context_hmac: nil]
-        )
-      end)
+      Repo.with_tenant(user_id, fn -> ChunkRows.clear_fingerprints!({:user, user_id}) end)
 
     :ok
   end
@@ -1727,7 +1722,8 @@ defmodule Engram.Indexing do
       marker makes the "rebuild" reuse the very points it meant to replace. The
       reuse branch of `build_entry/3` does no embed, no tokenizer pass and no
       encryption, and discards the `avgdl` it is handed, so a stale BM25 weight
-      and `token_count` would survive verbatim (#1477).
+      and `token_count` would survive verbatim (#1477). Its `chunk_points`
+      copy is cleared with it (`ChunkRows.clear_fingerprints!/2`).
     * `notes.embed_hash`: `EmbedNote` skips a note whose `embed_hash` still
       equals its `content_hash`, which is every already-indexed note (#1607).
       `dense_indexed_hash` is KEPT: it is how `EmbedNote` tells this rebuild
@@ -1787,10 +1783,7 @@ defmodule Engram.Indexing do
       Repo.cross_tenant(fn ->
         # `not is_nil` keeps a re-run from rewriting rows that are already NULL
         # — dead tuples and WAL for no change.
-        _ =
-          Chunk
-          |> where([c], c.note_id in ^batch and not is_nil(c.context_hmac))
-          |> repo.update_all(set: [context_hmac: nil])
+        _ = ChunkRows.clear_fingerprints!({:notes, batch}, repo)
 
         {n, _} =
           Note
@@ -1813,12 +1806,7 @@ defmodule Engram.Indexing do
   # next index reuses point ids that no longer exist.
   defp forget_chunk_reuse(note) do
     {:ok, _} =
-      Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and not is_nil(c.context_hmac)),
-          set: [context_hmac: nil]
-        )
-      end)
+      Repo.with_tenant(note.user_id, fn -> ChunkRows.clear_fingerprints!({:notes, [note.id]}) end)
 
     :ok
   end
@@ -3485,21 +3473,27 @@ defmodule Engram.Indexing do
     {ids, counts} = Enum.unzip(lengths)
     ids = Enum.map(ids, &Ecto.UUID.dump!/1)
 
+    # The `chunk_points` twins move with them (step 1 of retiring `chunks`).
+    set_lengths = fn schema, point ->
+      schema
+      |> join(
+        :inner,
+        [r],
+        v in fragment("SELECT * FROM unnest(?::uuid[], ?::int[]) AS v(id, n)", ^ids, ^counts),
+        on: field(r, ^point) == v.id
+      )
+      |> where([r], r.note_id == ^note.id)
+      |> update([r, v], set: [token_count: v.n])
+      |> Repo.update_all([])
+    end
+
     {:ok, {updated, _}} =
       Repo.with_tenant(note.user_id, fn ->
         :ok = ChunkRows.lock_notes!([note.id])
-
-        Chunk
-        |> join(
-          :inner,
-          [c],
-          v in fragment("SELECT * FROM unnest(?::uuid[], ?::int[]) AS v(id, n)", ^ids, ^counts),
-          on: c.qdrant_point_id == v.id
-        )
-        |> where([c], c.note_id == ^note.id)
-        |> update([c, v], set: [token_count: v.n])
-        |> Repo.update_all([])
-        |> tap(fn _ -> ChunkRows.recount!([note.id]) end)
+        result = set_lengths.(Chunk, :qdrant_point_id)
+        _ = ChunkRows.recount!([note.id])
+        _ = set_lengths.(ChunkPoint, :point_id)
+        result
       end)
 
     # Fewer rows than points: a concurrent EmbedNote replaced the note's chunk
@@ -3877,6 +3871,7 @@ defmodule Engram.Indexing do
         char_start: row.char_start,
         char_end: row.char_end,
         token_count: row.token_count,
+        context_hmac: row.context_hmac,
         slice_sum: text_sum(ck, chunk.text),
         position: row.position,
         member_fps: member_fps(row.member_hmacs),

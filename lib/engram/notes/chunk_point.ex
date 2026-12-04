@@ -11,6 +11,12 @@ defmodule Engram.Notes.ChunkPoint do
   written (search re-derives every note's chunk now); a contract release
   drops it. `member_fps`: a merged point's member
   fingerprints, 8-byte prefixes concatenated.
+
+  `context_hmac`: the chunk-reuse fingerprint, a copy of the twin
+  `chunks.context_hmac` (step 1 of retiring `chunks`). Every writer and
+  clear of the `chunks` column writes this one in the same transaction
+  (`Engram.Indexing.ChunkRows`), and `Engram.DataMigrations.ChunkPoints`
+  copies it onto older rows. Nothing reads it yet.
   """
   use Ecto.Schema
 
@@ -27,5 +33,6 @@ defmodule Engram.Notes.ChunkPoint do
     field :position, :integer
     field :member_fps, :binary
     field :display_ct, :binary, redact: true
+    field :context_hmac, :string
   end
 end
