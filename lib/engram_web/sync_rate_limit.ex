@@ -168,7 +168,8 @@ defmodule EngramWeb.SyncRateLimit do
   end
 
   @doc "Creates a vault makes in one sustained window before it is bulk-creating."
-  @spec vault_create_bulk_after() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def vault_create_bulk_after, do: @create_bulk_after
 
   # The burst limit is overridable for unit tests and CI/E2E stacks
