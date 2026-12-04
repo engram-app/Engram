@@ -34,6 +34,7 @@ defmodule EngramWeb.CrdtChannel do
   alias Engram.Notes.PathSanitizer
   alias Engram.Notes.PathUniques
   alias EngramWeb.ChannelGate
+  alias EngramWeb.SyncRateLimit
   alias Yex.Sync.SharedDoc
 
   require Logger
@@ -374,7 +375,8 @@ defmodule EngramWeb.CrdtChannel do
 
     with :ok <- check_rate(socket, state_frame_class(b64)),
          {:ok, note_id} <- cast_doc_id(doc_id),
-         :ok <- validate_create_path(path) do
+         :ok <- validate_create_path(path),
+         {:ok, lane} <- admit_create(socket, note_id) do
       user = socket.assigns.current_user
       vault = socket.assigns.vault
 
@@ -393,11 +395,15 @@ defmodule EngramWeb.CrdtChannel do
       case Notes.genesis_crdt_note(user, vault, note_id, path,
              origin: socket.assigns[:client_type],
              seed: seed,
-             body: body_doc(body)
+             body: body_doc(body),
+             lane: lane
            ) do
         # A bulk import creates notes without ever sending an edit frame, so
         # count the create itself or an import-only user never shows as active.
+        # `:seeded` is the one leg that made (or revived) a row: a create,
+        # so it alone spends the vault's create budget.
         {:seeded, note, outcome} ->
+          :ok = SyncRateLimit.charge_vault_create(vault.id)
           note_created_activity(socket)
           put_frame_times(socket, note.id, payload)
           reply_created(note, reconcile_with_row(outcome, note), socket)
@@ -490,9 +496,19 @@ defmodule EngramWeb.CrdtChannel do
           {:reply, {:error, %{reason: "create_failed"}}, socket}
       end
     else
-      {:error, :rate_limited} -> {:reply, {:error, %{reason: "rate_limited"}}, socket}
-      {:error, :bad_doc_id} -> {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
-      {:error, :bad_path} -> {:reply, {:error, %{reason: "bad_path"}}, socket}
+      {:error, :rate_limited} ->
+        {:reply, {:error, %{reason: "rate_limited"}}, socket}
+
+      # Retryable, and nothing was written: the client sends the same create
+      # again after `retry_after_ms` (docs/api-contract.md, workspace repo).
+      {:error, {:rate_limited, retry_after_ms}} ->
+        {:reply, {:error, %{reason: "rate_limited", retry_after_ms: retry_after_ms}}, socket}
+
+      {:error, :bad_doc_id} ->
+        {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
+
+      {:error, :bad_path} ->
+        {:reply, {:error, %{reason: "bad_path"}}, socket}
     end
   end
 
@@ -2503,11 +2519,29 @@ defmodule EngramWeb.CrdtChannel do
   # about which rate lane an ill-formed payload bills, never about accepting it.
   defp state_frame_class(_b64), do: :edit
 
+  # The vault's create budget (`SyncRateLimit.admit_vault_create/1`). Peeked,
+  # not spent: the frame is a create only if the write makes a row. When the
+  # budget is spent, an id that already has a live row is a rename or move,
+  # not a create, and is let through; the PK read runs only then.
+  defp admit_create(socket, note_id) do
+    vault = socket.assigns.vault
+
+    case SyncRateLimit.admit_vault_create(vault.id) do
+      {:ok, lane} ->
+        {:ok, lane}
+
+      {:error, {:rate_limited, _ms}} = refused ->
+        if Notes.live_id?(socket.assigns.current_user, vault, note_id),
+          do: {:ok, :live},
+          else: refused
+    end
+  end
+
   # Budgets live in EngramWeb.SyncRateLimit, shared with the REST batch delete.
   defp check_rate(socket, class) do
     device = socket.assigns[:device_id] || socket.assigns[:conn_id]
 
-    case EngramWeb.SyncRateLimit.check(socket.assigns.current_user.id, device, class) do
+    case SyncRateLimit.check(socket.assigns.current_user.id, device, class) do
       :ok -> :ok
       {:error, {:rate_limited, _retry_after_ms}} -> {:error, :rate_limited}
     end

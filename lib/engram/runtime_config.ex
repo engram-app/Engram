@@ -20,6 +20,8 @@ defmodule Engram.RuntimeConfig do
   #     pushes ~1000 notes through the default 600 req/60s bucket.
   #   * CRDT_MSG_RATE_LIMIT_OVERRIDE  — CrdtChannel per-message budget
   #   * CRDT_HS_RATE_LIMIT_OVERRIDE   — CrdtChannel handshake (STEP1/STEP2) budget
+  #   * VAULT_CREATE_RATE_LIMIT_OVERRIDE — per-vault crdt_create burst
+  #     (EngramWeb.SyncRateLimit.admit_vault_create/1)
   #   * CLIENT_LOG_LINE_BUDGET_OVERRIDE — /api/logs per-device line budget
   #
   # The e2e harness's compressed workload (rapid edits, resumed-device rejoins)
@@ -30,6 +32,7 @@ defmodule Engram.RuntimeConfig do
     {"PRE_AUTH_RATE_LIMIT_OVERRIDE", :pre_auth_rate_limit_override},
     {"CRDT_MSG_RATE_LIMIT_OVERRIDE", :crdt_msg_rate_limit_override},
     {"CRDT_HS_RATE_LIMIT_OVERRIDE", :crdt_hs_rate_limit_override},
+    {"VAULT_CREATE_RATE_LIMIT_OVERRIDE", :vault_create_rate_limit_override},
     {"CLIENT_LOG_LINE_BUDGET_OVERRIDE", :client_log_line_budget_override}
   ]
 

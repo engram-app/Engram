@@ -1950,6 +1950,10 @@ defmodule Engram.Notes do
   call creates or resurrects the row, and the result is
   `{:seeded, note, fun_result}`. Other legs return their usual shapes and leave
   the seeding to the caller. See `seed_in_txn/2`.
+
+  `lane: :live | :bulk` ranks a created row's jobs
+  (`EngramWeb.SyncRateLimit.admit_vault_create/1`, `EmbedNote.priority_for/2`);
+  absent, a never-embedded note ranks as backfill.
   """
   @spec genesis_crdt_note(map(), map(), String.t(), String.t(), keyword()) ::
           {:ok, Note.t()}
@@ -1989,7 +1993,8 @@ defmodule Engram.Notes do
            origin: origin,
            recording: recording,
            seed: Keyword.get(opts, :seed),
-           body: Keyword.get(opts, :body)
+           body: Keyword.get(opts, :body),
+           lane: Keyword.get(opts, :lane)
          },
          {:ran, result, _claimed?} <- run_genesis(genesis, initial_claim(opts)) do
       {result, seed_outcome} = take_seed(result)
@@ -2223,11 +2228,21 @@ defmodule Engram.Notes do
           sanitized_path,
           folder,
           canonical_id,
-          g[:body]
+          g[:body],
+          g[:lane]
         )
 
       :none ->
-        genesis_adopt_or_insert(user, vault, canonical_id, sanitized_path, folder, nil, g[:body])
+        genesis_adopt_or_insert(
+          user,
+          vault,
+          canonical_id,
+          sanitized_path,
+          folder,
+          nil,
+          g[:body],
+          g[:lane]
+        )
     end
   end
 
@@ -2300,7 +2315,16 @@ defmodule Engram.Notes do
   # exists only so the re-mint is logged on the leg that actually inserts: an
   # OCCUPIED path adopts the note living there and never uses the fresh id, so
   # announcing a re-mint up at the call site would cry wolf on every adopt.
-  defp genesis_adopt_or_insert(user, vault, canonical_id, sanitized_path, folder, taken_id, body) do
+  defp genesis_adopt_or_insert(
+         user,
+         vault,
+         canonical_id,
+         sanitized_path,
+         folder,
+         taken_id,
+         body,
+         lane
+       ) do
     case note_by_path_query(user, vault, sanitized_path) do
       {:ok, lookup_query} ->
         case Repo.one(lookup_query) do
@@ -2323,7 +2347,8 @@ defmodule Engram.Notes do
                    sanitized_path,
                    folder,
                    lookup_query,
-                   body
+                   body,
+                   lane
                  ) do
               {:ok, _note, _tag} = ok ->
                 if taken_id, do: log_id_taken(user, vault.id, taken_id, canonical_id)
@@ -2862,7 +2887,7 @@ defmodule Engram.Notes do
   # inserted WITH its content and the client's own CRDT state: one notes
   # version and no in-transaction checkpoint (#1409's seed used to UPDATE the
   # bare row it had just inserted). Without it the row is bare, as before.
-  defp genesis_insert_bare(user, vault, id, sanitized_path, folder, lookup_query, body) do
+  defp genesis_insert_bare(user, vault, id, sanitized_path, folder, lookup_query, body, lane) do
     now = DateTime.utc_now()
 
     # A body is CRDT state encrypted under the user's current DEK, which a
@@ -2881,7 +2906,9 @@ defmodule Engram.Notes do
       user_id: user.id,
       vault_id: vault.id,
       created_at: now,
-      updated_at: now
+      updated_at: now,
+      # The create's lane, for its NoteCommitted job (`commit_opts/2`).
+      embed_opts: [lane: lane]
     }
 
     with :ok <- check_notes_cap(user) do
@@ -2952,12 +2979,18 @@ defmodule Engram.Notes do
   defp commit_opts(note, opts) do
     links_now? = opts[:actor] == "mcp" or opts[:require_base] == true
 
+    # `lane:` a crdt_create's admission (`SyncRateLimit.admit_vault_create/1`).
+    # `first_index?`: a live create ranks 0 like a typed edit but is never
+    # one, so it embeds dense at once (`ContentCommit`'s `defer_dense`).
     embed =
       if opts[:actor] == "mcp",
         do: [embed_priority: 0, embed_settle: :agent],
-        else: [embed_priority: EmbedNote.priority_for(note)]
+        else: [
+          embed_priority: EmbedNote.priority_for(note, opts[:lane]),
+          first_index?: is_nil(note.embed_hash)
+        ]
 
-    [links_now?: links_now?] ++ embed
+    [links_now?: links_now?, links_priority: EmbedNote.links_priority(opts[:lane])] ++ embed
   end
 
   # Phase 0 stale-base gate: a writer that declares the content_hash it READ
@@ -5337,6 +5370,14 @@ defmodule Engram.Notes do
   @spec note_exists?(Engram.Accounts.User.t(), map(), String.t()) :: boolean()
   def note_exists?(user, vault, path) do
     match?({:ok, %Note{}}, find_note_by_path(user, vault, path, [:id]))
+  end
+
+  @doc "Whether `id` is a live note of `user` in `vault`: one primary-key read, no decrypt."
+  @spec live_id?(Engram.Accounts.User.t(), map(), Ecto.UUID.t()) :: boolean()
+  def live_id?(user, vault, id) do
+    Repo.with_tenant!(user.id, fn ->
+      Repo.exists?(from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note"))
+    end)
   end
 
   defp find_note_by_path(user, vault, path, fields) do

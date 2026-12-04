@@ -1584,6 +1584,29 @@ defmodule Engram.Workers.EmbedNote do
   def priority_for(%Note{embed_hash: nil}), do: @backfill_priority
   def priority_for(%Note{}), do: 0
 
+  @doc """
+  `priority_for/1`, unless the write already knows its lane
+  (`EngramWeb.SyncRateLimit.admit_vault_create/1`): a vault bulk-creating
+  ranks `:bulk` behind every live write, and a person's single create ranks
+  `:live`, though both are never-embedded notes. The write's NoteCommitted
+  and EmbedNote take this priority; its ExtractNoteLinks takes
+  `links_priority/1`.
+  """
+  @spec priority_for(Note.t(), :live | :bulk | nil) :: non_neg_integer()
+  def priority_for(_note, :live), do: 0
+  def priority_for(_note, :bulk), do: @backfill_priority
+  def priority_for(note, nil), do: priority_for(note)
+
+  @doc """
+  The rank of a write's link extraction: last only for a `:bulk` create.
+  Unlike the embed, a note's links never wait as backfill just because its
+  first embed has not run yet (every new note's first ~30 s): extraction is
+  cheap and its backlinks are expected within seconds (#648).
+  """
+  @spec links_priority(:live | :bulk | nil) :: non_neg_integer()
+  def links_priority(:bulk), do: @backfill_priority
+  def links_priority(_lane), do: 0
+
   @doc "Seconds an edit waits before it embeds (the typing debounce). See `new_debounced/3`."
   @spec settle_seconds() :: non_neg_integer()
   def settle_seconds, do: Application.get_env(:engram, :embed_settle_seconds, 30)
@@ -1755,9 +1778,9 @@ defmodule Engram.Workers.EmbedNote do
   # now misses, `executing` is not pending) rather than leave it to the
   # `ReconcileEmbeddings` backstop.
   defp move_pending(%Oban.Job{id: id} = job, at, priority, changeset) do
-    pending = from(j in Oban.Job, where: j.id == ^id and j.state in ^Jobs.pending_states())
-
-    case Repo.update_all(pending, set: [scheduled_at: at] ++ keep_dense_now(job, changeset)) do
+    case Repo.update_all(Jobs.pending_job(id),
+           set: [scheduled_at: at] ++ keep_dense_now(job, changeset)
+         ) do
       {0, _} ->
         Oban.insert(changeset)
 
@@ -1765,9 +1788,7 @@ defmodule Engram.Workers.EmbedNote do
         # A more urgent write promotes the pending job instead of inheriting
         # its rank: an agent edit to a note whose first embed is still queued
         # at backfill priority must not wait behind an import.
-        promoted = if priority < job.priority, do: Jobs.promote(pending, priority), else: 0
-        job = %{job | scheduled_at: at}
-        {:ok, if(promoted == 1, do: %{job | priority: priority}, else: job)}
+        {:ok, Jobs.promote_job(%{job | scheduled_at: at}, priority)}
     end
   end
 end

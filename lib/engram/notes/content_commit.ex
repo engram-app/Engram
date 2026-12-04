@@ -13,7 +13,8 @@ defmodule Engram.Notes.ContentCommit do
 
   `:embed_settle` is passed to `EmbedNote.new_debounced/3` as `settle:`
   (`:agent` for an MCP write; absent means the default settle). A write
-  with neither that nor a backfill `:embed_priority` is a typed edit: its
+  with neither that, a backfill `:embed_priority` nor `:first_index?` (a
+  never-embedded note, which a live create ranks at 0) is a typed edit: its
   pass is keyword-only and its dense pass waits for the note to settle
   (`defer_dense:`, `Engram.Workers.EmbedNoteDense`).
 
@@ -34,21 +35,32 @@ defmodule Engram.Notes.ContentCommit do
   def enqueue_jobs(note_id, user_id, opts \\ []) when is_binary(note_id) and is_binary(user_id) do
     priority = Keyword.get(opts, :embed_priority, 0)
     settle = Keyword.get(opts, :embed_settle)
+    first_index? = Keyword.get(opts, :first_index?, false)
 
     [
       # A typed edit of an embedded note (interactive rank, no agent settle)
       # defers its dense pass until the note settles (`EmbedNoteDense`); a
-      # first index (backfill rank) and an agent write embed at once.
+      # first index (backfill rank, or a live create's 0) and an agent write
+      # embed at once.
       EmbedNote.insert_debounced(note_id, user_id,
         priority: priority,
         settle: settle,
-        defer_dense: priority == 0 and is_nil(settle)
+        defer_dense: priority == 0 and is_nil(settle) and not first_index?
       ),
       # #648 lever 1: cheap edge extraction must not ride the embed debounce
       # (30s) or the embed budget gate; ~2s leading edge, none for an agent.
+      # A bulk create's link extraction must not sit ahead of a live edit's
+      # in `indexing` (`EmbedNote.links_priority/1`); every other write's
+      # links run at 0 even while its embed still ranks as backfill.
       Enqueue.enqueue(
-        ExtractNoteLinks.new_debounced(note_id, user_id, Keyword.get(opts, :links_now?, false)),
-        "extract_note_links"
+        ExtractNoteLinks.new_debounced(
+          note_id,
+          user_id,
+          Keyword.get(opts, :links_now?, false),
+          Keyword.get(opts, :links_priority, 0)
+        ),
+        "extract_note_links",
+        &Jobs.insert_promoting/1
       ),
       # #1710: move any version copy this write's transaction left behind.
       if(Keyword.fetch!(opts, :finalize?),
@@ -71,7 +83,8 @@ defmodule Engram.Notes.ContentCommit do
   so each worker's pending ids are dropped first, the way its own `unique`
   would: `EmbedNote.reject_already_queued/2` (which also promotes a pending
   job ranked worse than the new priority, so a restore never inherits a
-  backfill slot) and `Jobs.reject_pending/3` for the link extraction.
+  backfill slot) and `Jobs.reject_pending/3` for the link extraction, which
+  promotes the same way. Link jobs rank live (`EmbedNote.links_priority/1`).
   Raises on a database error: called inside the caller's transaction, the
   jobs commit or roll back with it.
   """
@@ -88,12 +101,22 @@ defmodule Engram.Notes.ContentCommit do
         |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
       end)
 
+    # A restore is a person's action, not a bulk create: its links rank live
+    # (`EmbedNote.links_priority/1`), though its never-embedded notes' embeds
+    # rank as backfill.
+    links_priority = EmbedNote.links_priority(nil)
+
     links =
       ExtractNoteLinks
-      |> Jobs.reject_pending(Enum.map(entries, &elem(&1, 0)), executing: false)
-      |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id))
+      |> Jobs.reject_pending(Enum.map(entries, &elem(&1, 0)),
+        executing: false,
+        promote_to: links_priority
+      )
+      |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id, false, links_priority))
 
-    _ = Jobs.insert_chunked(embeds ++ links)
+    jobs = embeds ++ links
+
+    _ = Jobs.insert_chunked(jobs)
     :ok
   end
 end

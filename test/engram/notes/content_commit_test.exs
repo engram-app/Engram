@@ -27,6 +27,23 @@ defmodule Engram.Notes.ContentCommitTest do
     end
   end
 
+  # A trash restore is a person's action: its never-embedded notes embed at
+  # backfill rank, but their link extraction must not wait behind another
+  # user's bulk import, and a pending bulk link job for the note is promoted.
+  test "enqueue_jobs_bulk ranks restored notes' link jobs live", %{user: u} do
+    backfill = EmbedNote.backfill_priority()
+    [fresh, pending] = [Ecto.UUID.generate(), Ecto.UUID.generate()]
+    {:ok, _} = Oban.insert(ExtractNoteLinks.new_debounced(pending, u.id, false, backfill))
+
+    :ok = ContentCommit.enqueue_jobs_bulk([{fresh, backfill}, {pending, backfill}], u.id)
+
+    for id <- [fresh, pending] do
+      assert [%{priority: 0}] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: id})
+    end
+
+    assert [%{priority: ^backfill}] = all_enqueued(worker: EmbedNote, args: %{note_id: fresh})
+  end
+
   test "enqueue_jobs enqueues embed, links and finalize" do
     note_id = Ecto.UUID.generate()
 

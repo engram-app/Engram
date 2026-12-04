@@ -31,6 +31,18 @@ in any shipped client and were removed; a stray frame gets a
 `{"reason": "gone", "use": "crdt channel"}` error reply (catch-all — the
 channel never crashes on unknown frames, same posture as #862's stub).
 
+`crdt_create` has a per-vault runaway cap (`EngramWeb.SyncRateLimit.admit_vault_create/1`:
+2,000 creates a minute and 20,000 per 10 minutes, two fixed windows), sized so a
+normal first sync never meets it (prod peak 2026-11-30: ~1,050 a minute). Past
+it, a create that would make a new row replies `{reason: "rate_limited",
+retry_after_ms}`: nothing was written, so the client resends the same create
+after that wait. Renames and moves (an id with a live row) are never refused by
+it; only a create that made a row spends the budget. Once a vault has created
+30 notes in the current 10-minute window, its creates' NoteCommitted, EmbedNote
+and ExtractNoteLinks jobs rank at priority 9, behind every live write
+(`EmbedNote.priority_for/2`). That is order, not a slower lane: with nothing
+else waiting they run at once on full worker capacity.
+
 `folder_op {op: "move"|"create", op_id, folder_id, parent_id, name}` on
 `crdt:` (#2523 S4) exists only while the `folder_ops` runtime switch is on
 (a reviewed flag on SaaS and staging, `docs/context/service-flags.md`;
