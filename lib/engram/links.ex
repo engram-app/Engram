@@ -249,7 +249,7 @@ defmodule Engram.Links do
 
   # Own domain, so a lowercase path's key never equals its `path_hmac`.
   defp ci_hmac(filter_key, text),
-    do: Crypto.hmac_field(filter_key, "ci\0" <> String.downcase(text))
+    do: Crypto.hmac_field(filter_key, "ci\0" <> Engram.Casefold.downcase(text))
 
   @doc """
   Lowercased basename with `.md`/`.canvas` stripped (other extensions kept).
@@ -258,7 +258,7 @@ defmodule Engram.Links do
   """
   @spec basename_key(String.t()) :: String.t()
   def basename_key(path_or_target) do
-    base = path_or_target |> String.split("/") |> List.last() |> String.downcase()
+    base = path_or_target |> String.split("/") |> List.last() |> Engram.Casefold.downcase()
     ext = Path.extname(base)
     if ext in @note_exts, do: String.replace_suffix(base, ext, ""), else: base
   end
@@ -1836,7 +1836,7 @@ defmodule Engram.Links do
     # The full path and every shorter tail of it that still has a folder
     # (`a/b/note.md` -> `a/b/note.md`, `b/note.md`), each with and without a
     # note extension: a qualified link can name any of them (suffix_match/3).
-    segments = path |> String.downcase() |> String.split("/")
+    segments = path |> Engram.Casefold.downcase() |> String.split("/")
 
     pathed =
       for n <- (length(segments) - 1)..1//-1,
