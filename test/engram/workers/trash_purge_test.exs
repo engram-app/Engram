@@ -320,6 +320,15 @@ defmodule Engram.Workers.TrashPurgeTest do
     # Prod's shape: live notes, some user trash, and far more tombstones a
     # rename minted (never purged), which an index on every tombstone would
     # walk on each run.
+    #
+    # 3000 tombstones, not a few hundred: the factory's ids are random v4, so
+    # after `fresh` clusters on the key the trashed notes sit in random heap
+    # order and the `deleted_at` correlation is a coin toss. At correlation 0
+    # the trashed index is costed as a random heap read per row, and with 300
+    # tombstones a full walk of `notes_vault_path_tombstone_index` plus a Sort
+    # came out cheaper (cost 97.6; main's scheduled CI drew that plan). At
+    # 3000 the trashed index wins at any correlation (285 against 555 at 0),
+    # closer to prod, where rename tombstones outnumber trash further still.
     for _ <- 1..200, do: insert(:note, user: u, vault: v)
     for d <- 1..50, do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
     tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
@@ -329,7 +338,7 @@ defmodule Engram.Workers.TrashPurgeTest do
       INSERT INTO notes
       SELECT (jsonb_populate_record(NULL::notes, to_jsonb(n) ||
         jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g))).*
-      FROM notes n, generate_series(1, 300) g WHERE n.id = $1
+      FROM notes n, generate_series(1, 3000) g WHERE n.id = $1
       """,
       [Ecto.UUID.dump!(tomb.id)],
       timeout: 120_000
