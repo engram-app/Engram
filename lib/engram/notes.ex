@@ -2786,8 +2786,10 @@ defmodule Engram.Notes do
     # announce_ready discovery alone. Decide by the decrypted prior path.
     renamed? = prior.path != sanitized_path
 
+    # A trash-purge strip leaves no content (`HardDelete.strip_rows!/2`):
+    # it comes back empty, and the client's doc fills it through the room.
     base_attrs = %{
-      content: prior.content,
+      content: prior.content || "",
       title: prior.title,
       tags: prior.tags,
       content_hash: prior.content_hash,
@@ -7287,7 +7289,9 @@ defmodule Engram.Notes do
 
   defp stamp(note, stamps) do
     {_seq, at} = Map.fetch!(stamps, note.id)
-    note = %{note | deleted_at: nil}
+    # A stripped dead note (`HardDelete.strip_rows!/2`) has no body: served
+    # live here, it carries "" as a rename tombstone does, never null.
+    note = %{note | deleted_at: nil, content: note.content || ""}
 
     if note.updated_at && DateTime.compare(at, note.updated_at) != :gt,
       do: note,

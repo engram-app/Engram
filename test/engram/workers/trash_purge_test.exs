@@ -415,6 +415,84 @@ defmodule Engram.Workers.TrashPurgeTest do
     refute (change.content || "") =~ "secret"
   end
 
+  defp stripped_note(user, vault, path) do
+    {:ok, note} =
+      Engram.Notes.upsert_note(user, vault, %{"path" => path, "content" => "old words"},
+        actor: "api"
+      )
+
+    :ok = Engram.Notes.delete_note(user, vault, path)
+
+    Repo.update_all(
+      from(n in Note, where: n.id == ^note.id),
+      [set: [deleted_at: days_ago(31)]],
+      @skip
+    )
+
+    assert :stripped = HardDelete.strip_trashed(ref(note, user, vault), days_ago(30))
+    note
+  end
+
+  # A device offline past the strip still holds the file and its id, and
+  # re-creates it (crdt_create): the stripped row has no content, which the
+  # resurrect must read as empty, not crash the channel on.
+  test "a crdt_create of a stripped note's id resurrects it empty" do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    note = stripped_note(user, vault, "a.md")
+
+    assert {:ok, back} = Engram.Notes.genesis_crdt_note(user, vault, note.id, "a.md")
+    assert back.id == note.id
+    assert back.content == ""
+    row = Engram.Fixtures.raw_note!(note.id)
+    assert is_nil(row.deleted_at)
+    assert row.content_hash not in ["", nil], "a live note with the strip marker"
+  end
+
+  # The moved-folder feed serves a note that died under a moved folder as an
+  # upsert (deleted: false) at its tombstone path; a stripped one must carry
+  # "" as a rename tombstone does, never a null body on a live-looking row.
+  test "the moved-folder feed serves a stripped note with an empty body, not null" do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    ServiceConfig.put_override(:folder_ops, true)
+
+    for i <- 1..2 do
+      {:ok, _} =
+        Engram.Notes.upsert_note(user, vault, %{"path" => "A/n#{i}.md", "content" => "n#{i}"},
+          actor: "api"
+        )
+    end
+
+    cursor = Repo.with_tenant!(user.id, fn -> Engram.Vaults.raw_current_seq(vault.id) end)
+    {:ok, %{id: dead_id}} = Engram.Notes.get_note(user, vault, "A/n1.md")
+    {:ok, _} = Engram.Folders.rename(user, vault, "A", "B")
+    note = stripped_note_at(user, vault, dead_id, "B/n1.md")
+
+    page = Engram.Sync.merged_changes_page(user, vault, cursor, nil, 50, :all, nil, [])
+
+    assert [moved | _] = Enum.filter(page.page, &(&1.id == note.id and not &1.deleted))
+    assert moved.content == ""
+  end
+
+  defp stripped_note_at(user, vault, id, path) do
+    :ok = Engram.Notes.delete_note(user, vault, path)
+
+    Repo.update_all(
+      from(n in Note, where: n.id == ^id),
+      [set: [deleted_at: days_ago(31)]],
+      @skip
+    )
+
+    assert :stripped =
+             HardDelete.strip_trashed(
+               %{id: id, user_id: user.id, vault_id: vault.id},
+               days_ago(30)
+             )
+
+    %{id: id}
+  end
+
   describe "tenant isolation" do
     setup %{user: u, vault: v} do
       other = insert(:user)
