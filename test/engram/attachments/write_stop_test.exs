@@ -111,13 +111,18 @@ defmodule Engram.Attachments.WriteStopTest do
     assert WriteStop.on?(fleet.({:ok, 1}))
   end
 
-  test "with the note write stop off it is off, and the rename cascades", %{user: u, vault: v} do
-    ServiceConfig.put_override(:folder_ops, false)
+  # Release Q2: a folder move this install cannot serve is refused, never
+  # cascaded, so no attachment row moves either.
+  test "with the note write stop off it is off, and the rename is refused", %{
+    user: u,
+    vault: v
+  } do
+    Engram.Fixtures.names_off!()
     refute WriteStop.on?()
 
     before = rows(v)
-    {:ok, _} = Folders.rename(u, v, "A", "B")
-    refute rows(v) == before
+    assert {:error, :conflict} = Folders.rename(u, v, "A", "B")
+    assert rows(v) == before
   end
 
   test "an attachment that does not decrypt sends the rename to the cascade",
