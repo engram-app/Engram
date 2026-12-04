@@ -1,11 +1,12 @@
 """Test 107: plugin folder ops (Engram#2523 S4, Engram-obsidian#689) in real Obsidian.
 
-With the server's `folder_ops` switch on, a folder rename in Obsidian is ONE
+With the folder-op wire (always on since release Q2), a folder rename in Obsidian is ONE
 `folder_op` on the crdt socket: no per-note `crdt_create` relocation, no
 attachment re-upload, and the peer follows with one `vault.rename`. The plugin's
 simulator proves this against a model server; this module proves it against
 the real backend and two real Obsidian instances, plus the plugin attachment
 rename (`POST /attachments/rename`, unflagged) and the per-file fallback.
+The flag-off per-file case is gone with the switch (release Q2).
 
 Oracles (all scoped to a per-test uuid prefix, see
 docs/context/e2e-session-vault-scoping-trap.md):
@@ -18,9 +19,8 @@ docs/context/e2e-session-vault-scoping-trap.md):
   * `cdp.arm_vault_spy`: the create/delete/rename events Obsidian fired. A
     trash-then-redownload converges on disk and is only visible here.
 
-The switch is GLOBAL to the stack, so `folder_ops.folder_ops_on` flips it for one test
-and restores it in `finally`, and refuses to run under more than one xdist
-worker (e2e-clerk runs the suite serially, `-n 1`).
+`folder_ops.folder_ops_on` makes each device rejoin so it has read the wire's
+`features.folder_ops` before a test, and reloads them after a failed one.
 
 Plugin folder ops (Engram-obsidian#689) are on plugin main, so every case
 asserts them unconditionally: a plugin that loses `folderOps` or
@@ -57,8 +57,6 @@ from helpers.vault import (
 
 logger = logging.getLogger(__name__)
 
-
-_backstop = pytest.fixture(scope="module", autouse=True)(folder_ops.switch_backstop)
 
 
 def _layout(suffix: str, tag: str):
@@ -196,43 +194,6 @@ async def test_plugin_folder_rename_is_one_folder_op(
 
 
 # -- E: per-file fallback and old plugins (never skipped) --------------------
-
-
-@pytest.mark.asyncio
-async def test_folder_rename_flag_off_falls_back_per_file(
-    vault_a, vault_b, cdp_a, cdp_b, api_sync
-):
-    """Flag off: no folder_op, notes relocate per file, same end state."""
-    assert folder_ops.switch_reads() is False, "precondition: the folder_ops switch must be off"
-    old, new = _layout(uuid.uuid4().hex[:12], "Off")
-    rows = await _seed_folder(vault_a, vault_b, api_sync, old, with_attachment=True)
-
-    arm_routes(old)
-    await cdp_a.rename_file(old, new)
-    after, _ = folder_ops.wait_server_paths(api_sync, old, folder_ops.moved(rows, old, new))
-    for path in rows:
-        moved = path.replace(old, new, 1)
-        if path.endswith(".md"):
-            wait_for_content(vault_b, moved, "107")
-        else:
-            assert wait_for_binary_delivery(vault_b, moved, api_sync) == TINY_PNG
-    # Files, not the folder: the per-file path can leave the emptied folder
-    # on the peer (test_34 asserts files only too); measured at plugin a1029bdd.
-    for path in rows:
-        wait_for_file_gone(vault_b, path)
-
-    routes = read_routes()
-    logger.info("test_107 folder rename (flag off): %s", routes)
-    assert routes.folder_op == 0, f"a folder_op went to a flag-off server: {routes}"
-    assert routes.crdt_create >= 2, f"the two notes did not relocate per file: {routes}"
-    for path in rows:
-        if path.endswith(".md"):
-            moved = after[path.replace(old, new, 1)]
-            assert moved["id"] == rows[path]["id"], f"{path} changed identity: {moved}"
-    # The per-file attachment leg is a move, never a delete plus re-upload.
-    assert routes.attachment_rename == 1 and routes.attachment_upload == 0, (
-        f"the attachment was re-uploaded instead of moved: {routes}"
-    )
 
 
 @pytest.mark.asyncio

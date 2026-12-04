@@ -2,10 +2,11 @@
 test_108 folders moved without a cascade).
 
 Owns:
-  * the stack-global `folder_ops` switch (`folder_ops_on`, `switch_backstop`):
-    on, the server sends folder ops to plugins AND (S5 write stop,
-    `Engram.Folders.WriteStop`) moves a folder as ONE folder row, leaving the
-    notes under it at their old stored path;
+  * `folder_ops_on`: every device rejoins so it learns the folder-op wire
+    (always on since release Q2: there is no `folder_ops` switch to flip any
+    more), and with `write_stop` waits until the server can move folders
+    (`Engram.Folders.WriteStop.on?/0`): a folder moves as ONE folder row,
+    leaving the notes under it at their old stored path;
   * proof that a move really was uncascaded (`assert_uncascaded`), so a
     test of the S5 read paths can never pass on the cascade instead;
   * the server oracles every folder-op test reads (`wait_server_paths`,
@@ -22,12 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-
-import pytest
 
 from helpers.backend_rpc import backend_rpc
 from helpers.cdp import ENGINE_PATH
@@ -38,7 +36,7 @@ from helpers.vault import files_under
 logger = logging.getLogger(__name__)
 
 
-# -- the folder_ops switch ----------------------------------------------------
+# -- the folder-op wire -------------------------------------------------------
 
 
 def _lines(out: str) -> set[str]:
@@ -52,33 +50,10 @@ def _bool_rpc(label: str, elixir_bool: str) -> bool:
     return f"{label}=true" in lines
 
 
-def switch_reads() -> bool:
-    return _bool_rpc("switch", "Engram.Folders.Wire.enabled?()")
-
-
 def write_stop_on() -> bool:
-    """Whether a folder rename right now writes ONE folder row (S5)."""
+    """Whether a folder rename right now can be served (one folder row, S5).
+    Since release Q2 a server that cannot refuses the move; it never cascades."""
     return _bool_rpc("write_stop", "Engram.Folders.WriteStop.on?()")
-
-
-def set_switch(on: bool) -> None:
-    expr = (
-        'IO.inspect(Engram.ServiceConfig.override(:folder_ops, true, by: "e2e"))'
-        if on
-        else 'IO.inspect(Engram.ServiceConfig.clear(:folder_ops, by: "e2e"))'
-    )
-    out = backend_rpc(expr)
-    assert ":ok" in _lines(out), f"folder_ops switch write failed: {out!r}"
-    assert switch_reads() is on, f"folder_ops switch did not read {on} after setting it"
-
-
-def switch_backstop():
-    """Body of a module-scoped autouse fixture: the switch is a database row,
-    so a killed or timed-out run skips every `finally` and would leave it on
-    for a reused stack. Clear it before and after the module."""
-    set_switch(False)
-    yield
-    set_switch(False)
 
 
 async def plugin_folder_ops_enabled(cdp) -> bool:
@@ -118,21 +93,17 @@ async def run_cleanup(body_failed: bool, *steps) -> None:
 
 @asynccontextmanager
 async def folder_ops_on(*cdps, write_stop: bool = False):
-    """Turn the global switch on for one test, restore it even on failure.
+    """Make every device in `cdps` rejoin so it has read `features.folder_ops`
+    (always true since release Q2), for one test.
 
-    Every device in `cdps` rejoins so it learns the switch. With
-    `write_stop`, also wait until the S5 write stop reads on: a test of the
-    uncascaded read paths is vacuous on a cascading server.
+    With `write_stop`, also wait until the server can move folders
+    (`WriteStop.on?/0`): a test of the uncascaded read paths is vacuous on a
+    server that refuses the move. On a failed body each device is reloaded,
+    so a folder op the body left pending is replayed and acked before the
+    next test.
     """
-    workers = os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1")
-    if workers != "1":
-        pytest.fail(
-            f"the folder_ops switch is stack-global; under {workers} xdist workers "
-            "flipping it would change every concurrently running test"
-        )
     body_failed = False
     try:
-        set_switch(True)
         if write_stop:
             wait_write_stop_on()
         for cdp in cdps:
@@ -142,32 +113,19 @@ async def folder_ops_on(*cdps, write_stop: bool = False):
         body_failed = True
         raise
     finally:
-        # A failed body can leave a folder op pending. Replayed after the
-        # switch is off, it is refused `unknown_event`, which latches the
-        # plugin's `refusedForSession` for the rest of the session and fails
-        # every later folder-op test. So on failure reload each device while
-        # the switch is still on: the reload drops the in-memory latch and
-        # the rejoin replays the pending op where it can still be acked.
-        # ponytail: waits for the rejoin, not for the replay's ack; poll the
-        # plugin's pending op list here if a refusal still leaks.
         reloads = (
             [(f"reload {i}", lambda c=c: reload_rejoined(c)) for i, c in enumerate(cdps)]
             if body_failed
             else []
         )
-        await run_cleanup(
-            body_failed,
-            *reloads,
-            ("switch off", lambda: set_switch(False)),
-            *((f"rejoin {i}", lambda c=c: rejoin(c, False)) for i, c in enumerate(cdps)),
-        )
+        await run_cleanup(body_failed, *reloads)
 
 
 async def reload_rejoined(cdp) -> None:
     """Reload the plugin (a fresh engine: no session latch), wait until it has
     rejoined with folder ops on, then until every replayed op is acked (the
     folder-op queue and the note-op queue both empty), so nothing is left to
-    replay into a switched-off server."""
+    replay into the next test."""
     await cdp.reload_plugin()
     await cdp.wait_for_stream_connected()
     deadline = time.monotonic() + 30
@@ -187,9 +145,9 @@ def wait_write_stop_on(timeout: float = 30) -> None:
     deadline = time.monotonic() + timeout
     while not write_stop_on():
         assert time.monotonic() < deadline, (
-            "precondition: with folder_ops on, Engram.Folders.WriteStop.on?() never "
-            "read true (rollback floor, note_name ledger or fleet readiness), so "
-            "folder renames still cascade and no uncascaded read path is exercised"
+            "precondition: Engram.Folders.WriteStop.on?() never read true "
+            "(rollback floor, note_name ledger or fleet readiness), so the server "
+            "refuses folder moves and no uncascaded read path is exercised"
         )
         time.sleep(1)
 

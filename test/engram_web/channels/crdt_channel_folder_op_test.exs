@@ -1,5 +1,5 @@
 defmodule EngramWeb.CrdtChannelFolderOpTest do
-  # The plugin's `folder_op` frame (#2523 S4) behind the `folder_ops` switch.
+  # The plugin's `folder_op` frame (#2523 S4), always on since release Q2.
   use EngramWeb.ChannelCase, async: false
 
   alias Ecto.Adapters.SQL.Sandbox
@@ -56,32 +56,27 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       "name" => name
     }
 
-  describe "switch off" do
-    test "folder_op gets the unknown-event reply", %{user: user, vault: vault, a: a, b: b} do
+  # Release Q2: the wire is always on; `folder_ops` false is ignored.
+  describe "switch off is ignored" do
+    setup do
+      ServiceConfig.put_override(:folder_ops, false)
+      :ok
+    end
+
+    test "folder_op is applied", %{user: user, vault: vault, a: a, b: b} do
       socket = join!(user, vault)
-
-      ref = push(socket, "no_such_event", %{})
-      assert_reply ref, :error, unknown
-
       ref = push(socket, "folder_op", move(a, b, "A"))
-      assert_reply ref, :error, ^unknown
-      assert id_of(user, vault, "A") == a
+      assert_reply ref, :ok, %{folder_id: ^a, seq: seq}
+      assert is_integer(seq)
+      assert id_of(user, vault, "B/A") == a
     end
 
-    test "the crdt_create reply carries no folder_id", %{user: user, vault: vault} do
-      socket = join!(user, vault)
-      ref = push(socket, "crdt_create", %{"doc_id" => Ecto.UUID.generate(), "path" => "A/n.md"})
-      assert_reply ref, :ok, reply
-      refute Map.has_key?(reply, :folder_id)
-      refute Map.has_key?(reply, :folders)
-    end
-
-    test "the join replies do not advertise folder_ops", %{user: user, vault: vault} do
+    test "the join replies advertise folder_ops", %{user: user, vault: vault} do
       {:ok, reply, _} = subscribe_and_join(user_socket(user), "user:#{user.id}", %{})
-      refute reply.features[:folder_ops]
+      assert reply.features.folder_ops == true
 
       {:ok, reply, _} = join_sync(user_socket(user), user, vault)
-      refute reply.features[:folder_ops]
+      assert reply.features.folder_ops == true
     end
   end
 

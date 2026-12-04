@@ -1,16 +1,15 @@
 """Test 34: Folder rename propagates — notes appear at new paths on B.
 
-A creates notes in a folder. Server-side folder rename moves all notes
-(in-place path update + soft-deleted tombstone for old path). B receives
-the new paths live and sees old paths cleaned up via the tombstone delete
-signals — no manual pull backstop.
+A creates notes in a folder. A server-side folder rename moves the folder
+(one folder row since release Q2: `folder_changed`, the moved-folder feed).
+B receives the new paths live and the old paths go away, no manual pull
+backstop.
 """
 
 import uuid
 
 import pytest
 
-from helpers import folder_ops
 from helpers.log_oracle import wait_for_delivery
 from helpers.vault import (
     wait_for_file_gone,
@@ -79,19 +78,15 @@ async def test_folder_rename_only_empty_subfolder(
     vault_a, vault_b, cdp_a, cdp_b, api_sync
 ):
     """A folder whose only content is an explicit empty subfolder: after a
-    server-side rename (web app / MCP, folder_ops off, so folders.batch
-    "rename" is the only folder signal) B has the new folder and the old one
-    is gone. Before the plugin fix B kept the emptied old folder.
+    server-side rename (web app / MCP; `folder_changed` carries it, the wire
+    is always on since release Q2) B has the new folder and the old one is
+    gone. Before the plugin fix B kept the emptied old folder.
 
     `old` is explicit too (the staging AR6 shape). Renaming an IMPLICIT parent
     whose only content is an explicit bare subfolder moves nothing and answers
     404: a known server gap, tracked separately (red test parked on branch
     claude/implicit-parent-rename-red).
     """
-    # With folder_ops on, folder_changed would carry the rename instead and
-    # this would not exercise the folders.batch path.
-    assert folder_ops.switch_reads() is False, "precondition: folder_ops must be off"
-
     root = f"E2E/EmptySub34-{uuid.uuid4().hex[:12]}"
     old_folder, new_folder = f"{root}/old", f"{root}/new"
 
