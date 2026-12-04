@@ -16,15 +16,26 @@ import os
 import shutil
 import subprocess
 import time
+import warnings
 from pathlib import Path
 
 import requests
 
 from websockets.sync.client import connect as ws_connect
 
-from .cdp import CdpClient, CdpError
+from .cdp import MAIN_WINDOW_PROBE, CdpClient
 
 logger = logging.getLogger(__name__)
+
+# Resolves 'ok' only in the main window, so stop() can try targets in order.
+QUIT_EXPR = (
+    f"({MAIN_WINDOW_PROBE}) ? (setTimeout(() => (window.electron || require('electron'))"
+    ".remote.app.quit(), 0), 'ok') : 'not-main-window'"
+)
+
+
+class ObsidianQuitPath(UserWarning):
+    """Which way stop(keep_config=True) ended Obsidian; shown in CI's warnings summary."""
 
 DEFAULT_OBSIDIAN_BIN = Path.home() / "Applications" / "Obsidian.AppImage"
 # Pre-extracted directory (created by setup-runner.sh) skips squashfs extraction
@@ -198,48 +209,72 @@ class ObsidianInstance:
         if self.config_dir.exists():
             shutil.rmtree(self.config_dir, ignore_errors=True)
 
-    def _graceful_quit(self, timeout: float = 10) -> None:
-        """Ask Obsidian to quit via CDP and wait for it to exit.
+    def _graceful_quit(self, timeout: float = 10) -> bool:
+        """Ask Obsidian to quit via CDP and wait for it to exit. True if it did.
 
         Same call as Obsidian's own Relaunch button (`electron.remote.app.quit()`),
         deferred with setTimeout so the evaluate reply goes out before the
         process does. Sync websocket on purpose: stop() is sync but is called
         from async tests, so the async CdpClient can't be driven from here.
-        Falls through to the caller's pkill -9 on any failure or timeout.
-        """
-        pattern = f"user-data-dir={self.config_dir}"
-        try:
-            if self.cdp is None:
-                raise CdpError("no CDP client")
-            ws_url = self.cdp._list_page_targets()[0]["webSocketDebuggerUrl"]
-            with ws_connect(ws_url, open_timeout=5) as ws:
-                ws.send(json.dumps({
-                    "id": 1,
-                    "method": "Runtime.evaluate",
-                    "params": {
-                        "expression": "setTimeout(() => (window.electron || require('electron'))"
-                        ".remote.app.quit(), 0); 'ok'",
-                        "returnByValue": True,
-                    },
-                }))
-                ws.recv(timeout=5)
-        except Exception as e:  # any failure: the pkill -9 fallback still runs
-            logger.warning("[%s] Graceful quit not sent (%r); falling back to pkill -9", self.name, e)
-            return
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode != 0:
-                logger.warning(
-                    "[%s] Obsidian quit gracefully via app.quit() in %.1fs",
-                    self.name, timeout - (deadline - time.monotonic()),
-                )
-                return
-            time.sleep(0.25)
-        logger.warning(
-            "[%s] Obsidian still running %.0fs after app.quit(); falling back to pkill -9",
-            self.name, timeout,
-        )
+        Tries each page target until the main window (MAIN_WINDOW_PROBE, same
+        test `_resolve_ws_url` uses) answers 'ok': Obsidian 1.13+ can list the
+        settings window first. A JS exception reply counts as not sent. A send
+        whose reply is slow still waits the full `timeout` for exit, since the
+        quit may already be flushing. On False the caller pkills.
+        """
+        sent = False
+        try:
+            targets = self.cdp._list_page_targets() if self.cdp else []
+        except Exception as e:  # CDP gone: nothing to ask, pkill fallback runs
+            targets = []
+            logger.warning("[%s] Graceful quit: no CDP targets (%r)", self.name, e)
+        for target in targets:
+            try:
+                with ws_connect(target["webSocketDebuggerUrl"], open_timeout=5) as ws:
+                    ws.send(json.dumps({
+                        "id": 1,
+                        "method": "Runtime.evaluate",
+                        "params": {"expression": QUIT_EXPR, "returnByValue": True},
+                    }))
+                    try:
+                        resp = json.loads(ws.recv(timeout=5))
+                    except TimeoutError:
+                        sent = True  # evaluated or not, it may be quitting: wait it out
+                        break
+            except Exception as e:  # this target is unreachable; try the next
+                logger.warning("[%s] Graceful quit: target failed (%r)", self.name, e)
+                continue
+            if resp.get("result", {}).get("result", {}).get("value") == "ok":
+                sent = True
+                break
+            logger.warning("[%s] Graceful quit: target replied %s", self.name, resp)
+
+        if sent:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self._obsidian_exited():
+                    self._report_quit_path(
+                        f"graceful app.quit() in {timeout - (deadline - time.monotonic()):.1f}s"
+                    )
+                    return True
+                time.sleep(0.25)
+            self._report_quit_path(f"pkill -9 (still running {timeout:.0f}s after app.quit())")
+        else:
+            self._report_quit_path("pkill -9 (app.quit() not accepted by any CDP target)")
+        return False
+
+    def _obsidian_exited(self) -> bool:
+        return subprocess.run(
+            ["pgrep", "-f", f"user-data-dir={self.config_dir}"], capture_output=True
+        ).returncode != 0
+
+    def _report_quit_path(self, path: str) -> None:
+        """Log AND warn: the clerk e2e step runs under xdist, where log_cli
+        shows nothing, but the warnings summary prints even on a green run."""
+        msg = f"[{self.name}] Obsidian quit path: {path}"
+        logger.warning(msg)
+        warnings.warn(msg, ObsidianQuitPath, stacklevel=2)
 
     # Signals worth naming rather than leaving as a bare negative number.
     # -9 is the one that matters: the OOM killer and a stray `pkill -9` both
