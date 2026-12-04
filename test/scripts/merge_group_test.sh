@@ -17,8 +17,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
-python3 - "$WF" <<'PY'
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
 import re, sys, yaml
+from verify_wf import gate_args
 
 wf_path = sys.argv[1]
 wf = yaml.safe_load(open(wf_path))
@@ -176,8 +177,7 @@ for need in jobs["ci"]["needs"]:
     expect(job_runs(need, QUEUE), f"ci dependency '{need}' runs on merge_group")
 
 # 4. ...and `ci` treats none of those as an intended skip there.
-run = next(s["run"] for s in jobs["ci"]["steps"] if s.get("name") == "Check required jobs")
-for gate, expr in re.findall(r'"([\w-]+):\$\{\{ needs\.[\w-]+\.result \}\}:\$\{\{ (.*?) \}\}"', run):
+for gate, expr in gate_args(jobs):
     expect(ev(expr, QUEUE) is False, f"ci does not count a merge_group skip of '{gate}' as intended")
 
 # 5. Report-only e2e and every publish/deploy/alert job stay out of the queue.
