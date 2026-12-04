@@ -35,7 +35,6 @@ defmodule Engram.Notes do
     EffectiveDates,
     Enqueue,
     FlatFields,
-    FolderHash,
     Frontmatter,
     Helpers,
     Identity,
@@ -12301,7 +12300,10 @@ defmodule Engram.Notes do
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,
-        folder_hmac: FolderHash.for_note(filter_key, folder),
+        # A note carries no folder hash (release Q2): nothing at or above the
+        # rollback floor reads one; its folder is its `folder_ref_id`. A
+        # marker keeps its hash (`folder_only_aad_bound/4`).
+        folder_hmac: nil,
         tags_ciphertext: tags_ct,
         tags_nonce: tags_n,
         tags_hmac: Enum.map(tags || [], &Crypto.hmac_field(filter_key, &1)),
@@ -12323,7 +12325,7 @@ defmodule Engram.Notes do
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,
-        folder_hmac: FolderHash.for_note(filter_key, folder)
+        folder_hmac: nil
       ]
   end
 
