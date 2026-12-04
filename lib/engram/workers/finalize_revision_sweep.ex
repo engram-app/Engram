@@ -24,7 +24,6 @@ defmodule Engram.Workers.FinalizeRevisionSweep do
   alias Engram.Repo
   alias Engram.Workers.FinalizeRevision
 
-
   @stale_after_seconds 600
   @batch 1_000
 

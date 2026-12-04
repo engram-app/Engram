@@ -160,7 +160,9 @@ defmodule Engram.NotesVaultScanTest do
       put!(u, v, "root.md", "r")
 
       {_, reads} =
-        notes_reads(fn -> Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end) end)
+        notes_reads(fn ->
+          Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end)
+        end)
 
       assert [one] = reads, "notes reads:\n#{Enum.join(reads, "\n")}"
       assert one =~ "GROUP BY" and one =~ "UNION ALL"
