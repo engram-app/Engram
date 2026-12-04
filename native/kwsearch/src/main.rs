@@ -5,6 +5,7 @@
 mod feed;
 mod http;
 mod metrics;
+mod pem;
 mod row;
 mod shard;
 #[cfg(test)]
@@ -150,17 +151,8 @@ fn serve() {
 
 /// rustls on the listener (security F6). No plaintext mode.
 fn server_tls(cert: &str, key: &str) -> axum_server::tls_rustls::RustlsConfig {
-    use std::io::BufReader;
-    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(
-        std::fs::File::open(cert).expect("KW_TLS_CERT"),
-    ))
-    .collect::<Result<_, _>>()
-    .expect("KW_TLS_CERT");
-    let key = rustls_pemfile::private_key(&mut BufReader::new(
-        std::fs::File::open(key).expect("KW_TLS_KEY"),
-    ))
-    .expect("KW_TLS_KEY")
-    .expect("KW_TLS_KEY holds no key");
+    let certs = pem::certs(std::path::Path::new(cert)).expect("KW_TLS_CERT");
+    let key = pem::private_key(std::path::Path::new(key)).expect("KW_TLS_KEY");
     let mut c = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

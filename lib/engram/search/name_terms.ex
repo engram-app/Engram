@@ -340,7 +340,15 @@ defmodule Engram.Search.NameTerms do
   def on_folders_deleted([]), do: :ok
   def on_folders_deleted(ids), do: forget(Repo, Folder, @folder, ids)
 
+  # The refs' rows first (`FOR UPDATE`, id order), as every writer of their
+  # terms (`put/5`): a delete that took the term rows and then waited on a
+  # ref's row crossed a heal holding that row and writing those terms (#2773).
   defp forget(repo, schema, kind, ids) do
+    _ =
+      from(r in schema, where: r.id in ^ids, order_by: r.id, select: r.id)
+      |> lock_rows(:wait)
+      |> repo.all()
+
     repo.delete_all(from(r in Row, where: r.ref_id in ^ids and r.ref_kind == ^kind))
 
     # Whatever the row's state: a restore racing the delete leaves a LIVE
@@ -443,9 +451,16 @@ defmodule Engram.Search.NameTerms do
   # carries `hmac` (the key and name the dims were computed from) are
   # written: a renamed-since or rotated-since row is the self-heal's. Reads
   # the refs' rows, deletes and inserts the difference, stamps what moved.
-  defp put(repo, user_id, kind, refs) do
+  #
+  # Lock order (#2773): the refs' `notes` / `folders` rows, in id order,
+  # BEFORE any of their `name_terms` rows, the order the index pass already
+  # holds (`ChunkRows`: the note first). A heal that wrote the terms and then
+  # stamped the row deadlocked against an index pass holding the note.
+  # `lock`: `:wait`, or `:skip` (a background heal passes over a ref a live
+  # writer holds; that writer writes its terms, or the next tick heals it).
+  defp put(repo, user_id, kind, refs, lock \\ :wait) do
     schema = if kind == @note, do: Note, else: Folder
-    current = current_refs(repo, schema, kind, refs)
+    current = current_refs(repo, schema, kind, refs, lock)
     refs = Enum.filter(refs, fn {id, _, _, _} -> Map.has_key?(current, id) end)
 
     if refs != [] do
@@ -465,31 +480,35 @@ defmodule Engram.Search.NameTerms do
   end
 
   # %{id => {stamp, existing dims}} for the refs whose row's hmac is the one
-  # given: the row check and its term rows (at most 32 each, on
+  # given: the row check, its row lock and its term rows (at most 32 each, on
   # `name_terms_ref`) in ONE statement.
-  defp current_refs(repo, schema, kind, refs) do
+  defp current_refs(repo, schema, kind, refs, lock) do
     col = hmac_col(schema)
 
-    repo.all(
-      from(r in schema,
-        join:
-          v in fragment(
-            "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS t(id, h)",
-            ^Enum.map(refs, &Ecto.UUID.dump!(elem(&1, 0))),
-            ^Enum.map(refs, &elem(&1, 3))
-          ),
-        on: r.id == field(v, :id) and field(r, ^col) == field(v, :h),
-        select:
-          {r.id, r.name_terms_stamp,
-           fragment(
-             "ARRAY(SELECT t.dim FROM name_terms t WHERE t.ref_id = ? AND t.ref_kind = ?)",
-             r.id,
-             ^kind
-           )}
-      )
+    from(r in schema,
+      order_by: r.id,
+      join:
+        v in fragment(
+          "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS t(id, h)",
+          ^Enum.map(refs, &Ecto.UUID.dump!(elem(&1, 0))),
+          ^Enum.map(refs, &elem(&1, 3))
+        ),
+      on: r.id == field(v, :id) and field(r, ^col) == field(v, :h),
+      select:
+        {r.id, r.name_terms_stamp,
+         fragment(
+           "ARRAY(SELECT t.dim FROM name_terms t WHERE t.ref_id = ? AND t.ref_kind = ?)",
+           r.id,
+           ^kind
+         )}
     )
+    |> lock_rows(lock)
+    |> repo.all()
     |> Map.new(fn {id, stamp, dims} -> {id, {stamp, dims}} end)
   end
+
+  defp lock_rows(query, :wait), do: lock(query, "FOR UPDATE")
+  defp lock_rows(query, :skip), do: lock(query, "FOR UPDATE SKIP LOCKED")
 
   defp hmac_col(Note), do: :basename_hmac
   defp hmac_col(Folder), do: :name_hmac
@@ -565,7 +584,7 @@ defmodule Engram.Search.NameTerms do
     |> Enum.group_by(& &1.user_id)
     |> Enum.reduce(0, fn {user_id, rows}, fixed ->
       case user_keys(repo, user_id) do
-        {:ok, dek, fk} -> fixed + rewrite(repo, schema, user_id, dek, fk, rows)
+        {:ok, dek, fk} -> fixed + rewrite(repo, schema, user_id, {dek, fk}, rows, :skip)
         {:park, reason} -> fixed + skip(repo, schema, user_id, rows, reason)
         {:later, reason} -> fixed + later(user_id, rows, reason)
       end
@@ -610,7 +629,7 @@ defmodule Engram.Search.NameTerms do
   def resync(user_id, new_dek, new_fk, schema) do
     Engram.Backfill.IdWindows.each_batch(user_id, schema, fn ids ->
       rows = stale_rows(schema, Repo, ids, :all)
-      _ = rewrite(Repo, schema, user_id, new_dek, new_fk, rows)
+      _ = rewrite(Repo, schema, user_id, {new_dek, new_fk}, rows, :wait)
       :ok
     end)
   end
@@ -687,11 +706,14 @@ defmodule Engram.Search.NameTerms do
     end
   end
 
-  # Decrypt, then write the readable refs and stamp the unreadable ones out
-  # of the stale index. Returns the refs handled.
-  defp rewrite(_repo, _schema, _user_id, _dek, _fk, []), do: 0
+  # Decrypt, then stamp the unreadable refs out of the stale index and write
+  # the readable ones (`put/5`, `lock`: the heal `:skip`s a ref a live writer
+  # holds; the DEK rotation `:wait`s, as it must rewrite every ref). The
+  # stamps first, so the pass never waits on a row while it holds term rows.
+  # Returns the refs handled.
+  defp rewrite(_repo, _schema, _user_id, _keys, [], _lock), do: 0
 
-  defp rewrite(repo, schema, user_id, dek, fk, rows) do
+  defp rewrite(repo, schema, user_id, {dek, fk}, rows, lock) do
     {readable, unreadable} =
       rows
       |> Enum.map(&{&1, texts(schema, dek, &1)})
@@ -711,8 +733,8 @@ defmodule Engram.Search.NameTerms do
         end
       end
 
-    put(repo, user_id, kind, refs)
     skip(repo, schema, user_id, Enum.map(unreadable, &elem(&1, 0)), :undecryptable)
+    put(repo, user_id, kind, refs, lock)
     length(rows)
   end
 

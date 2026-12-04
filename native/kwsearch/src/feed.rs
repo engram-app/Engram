@@ -13,7 +13,6 @@ use crate::shard::{shard_of, Shard, SHARDS};
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::BTreeMap;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -83,16 +82,7 @@ pub fn read(db: &mut Client, cursor: (u64, i64), limit: i64) -> Result<Read, pos
 
 /// TLS connection to the feed database.
 pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Client, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    let pem = std::fs::File::open(ca_file).map_err(|e| format!("CA bundle: {e}"))?;
-    for c in rustls_pemfile::certs(&mut BufReader::new(pem)) {
-        roots
-            .add(c.map_err(|e| format!("CA bundle: {e}"))?)
-            .map_err(|e| format!("CA bundle: {e}"))?;
-    }
-    if roots.is_empty() {
-        return Err("CA bundle holds no certificate".into());
-    }
+    let roots = crate::pem::root_store(ca_file).map_err(|e| format!("CA bundle: {e}"))?;
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
