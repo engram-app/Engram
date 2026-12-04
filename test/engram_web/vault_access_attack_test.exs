@@ -1258,7 +1258,10 @@ defmodule EngramWeb.VaultAccessAttackTest do
         grant =
           oauth_grant(
             ctx,
-            if(@scope == "mcp", do: levels(ctx), else: {%{to_string(ctx.r.id) => "read"}, "none"}),
+            if(@scope == "mcp",
+              do: levels(ctx),
+              else: {%{to_string(ctx.r.id) => "read"}, "none"}
+            ),
             @scope
           )
 
@@ -1413,7 +1416,6 @@ defmodule EngramWeb.VaultAccessAttackTest do
            args: %{"vault_id" => vault.id, "user_id" => vault.user_id, "force" => true}
          }) do
       :ok -> :ok
-      {:ok, _} -> :ok
       other -> flunk("cleanup returned #{inspect(other)}")
     end
   end

@@ -418,7 +418,6 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
   # most days; at :warning that routine line drowns a real regression.
   test "a routine re-verify reopen logs at :info with what it found" do
     import ExUnit.CaptureLog
-    require Logger
     :ok = DataMigrations.mark_done("test_reverified_dirty", 1)
 
     warn =

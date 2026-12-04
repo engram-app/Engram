@@ -172,7 +172,10 @@ defmodule Engram.IndexingVectorCacheTest do
 
     b = put_note(ctx.user, ctx.vault, "Home/Plan.md", content)
     test = self()
-    reserve = fn tokens -> send(test, {:reserved, tokens}) && true end
+    reserve = fn tokens ->
+      send(test, {:reserved, tokens})
+      true
+    end
 
     assert {:ok, _count, 0, true} =
              Indexing.index_note_with_usage(b, ctx.vault, nil, reserve_tokens: reserve)

@@ -51,10 +51,7 @@ defmodule Mix.Tasks.Engram.RotateUserDekTest do
     @missing_user_id "00000000-0000-0000-0000-000000000099"
 
     test "exits with {:shutdown, 3} for missing user" do
-      exit_result =
-        catch_exit do
-          RotateUserDek.run(["--user-id", @missing_user_id])
-        end
+      exit_result = catch_exit(RotateUserDek.run(["--user-id", @missing_user_id]))
 
       assert exit_result == {:shutdown, 3},
              "Expected {:shutdown, 3} for not_found, got #{inspect(exit_result)}"
@@ -63,9 +60,7 @@ defmodule Mix.Tasks.Engram.RotateUserDekTest do
     test "prints user not found message to stderr for missing user" do
       output =
         capture_io(:stderr, fn ->
-          catch_exit do
-            RotateUserDek.run(["--user-id", @missing_user_id])
-          end
+          catch_exit(RotateUserDek.run(["--user-id", @missing_user_id]))
         end)
 
       assert output =~ "ERROR"
@@ -82,10 +77,7 @@ defmodule Mix.Tasks.Engram.RotateUserDekTest do
         skip_tenant_check: true
       )
 
-      exit_result =
-        catch_exit do
-          RotateUserDek.run(["--user-id", to_string(user.id)])
-        end
+      exit_result = catch_exit(RotateUserDek.run(["--user-id", to_string(user.id)]))
 
       assert exit_result == {:shutdown, 2},
              "Expected {:shutdown, 2} for rotation_in_progress, got #{inspect(exit_result)}"

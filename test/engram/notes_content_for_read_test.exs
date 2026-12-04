@@ -225,7 +225,7 @@ defmodule Engram.NotesContentForReadTest do
     {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note!(note.id) end)
     ct = raw.crdt_state_ciphertext
     last = byte_size(ct) - 1
-    <<head::binary-size(last), b>> = ct
+    <<head::binary-size(^last), b>> = ct
 
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->

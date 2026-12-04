@@ -14,8 +14,6 @@ defmodule Engram.DataMigrations.ProgressLogTest do
   alias Engram.Notes
   alias Engram.Test.LogCapture
 
-  require Logger
-
   setup do
     previous = Logger.level()
     Logger.configure(level: :info)

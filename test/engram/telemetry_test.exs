@@ -1,6 +1,8 @@
 defmodule Engram.TelemetryTest do
   use ExUnit.Case, async: true
 
+  import Engram.Test.Opaque
+
   alias Engram.Telemetry
 
   describe "error_kind/1" do
@@ -34,14 +36,6 @@ defmodule Engram.TelemetryTest do
     # exits rather than hand-written. Every one of them used to classify as
     # `:other` — the arm whose whole promise is that the detail rides the log
     # line instead — which is why three callers grew private unwrappers.
-    defp opaque(value) do
-      send(self(), value)
-
-      receive do
-        v -> v
-      end
-    end
-
     # No wall-clock bound: a crashing Task logs its crash report synchronously
     # before exiting, which under full-suite log load can exceed any fixed
     # budget. The ExUnit test timeout still bounds a genuine hang.

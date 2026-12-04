@@ -140,7 +140,7 @@ defmodule EngramWeb.MeteredSerializerTest do
     # while the recipient count walks ALL partitions. With pool_size > 1 the
     # broadcast count would multiply by the partitions touched. Raising
     # pool_size means moving the count first.
-    assert {:duplicate, 1, _} = :ets.lookup_element(Engram.PubSub, -2, 2)
+    assert {{:duplicate, _}, 1, _} = :ets.lookup_element(Engram.PubSub, -2, 2)
   end
 
   test "is the v2 serializer on both channel sockets, with v1 still accepted" do
