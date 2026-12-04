@@ -455,18 +455,10 @@ defmodule Engram.Release do
   end
 
   defp set_platform_role(repo, email, from, to, action) do
-    # lower() on both sides, as `Accounts.verify_password/2` does.
-    email = String.trim(email)
-
     user =
-      repo.one(
-        from(u in Engram.Accounts.User,
-          where:
-            fragment("lower(?)", u.email) == fragment("lower(?)", ^email) and
-              is_nil(u.deleted_at),
-          lock: "FOR UPDATE"
-        )
-      )
+      from(u in Engram.Accounts.User, where: is_nil(u.deleted_at), lock: "FOR UPDATE")
+      |> Engram.Accounts.where_email(email)
+      |> repo.one()
 
     cond do
       is_nil(user) ->

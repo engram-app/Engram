@@ -33,6 +33,13 @@ defmodule Engram.Insights.OperatorRoleTest do
       assert role(user) == "operator"
     end
 
+    test "finds a password signup whose address Postgres folds differently" do
+      {:ok, user} = Accounts.create_user_with_password("\u0130nfo@Example.com", "longpassword1")
+
+      assert :ok = Release.grant_operator("\u0130nfo@Example.com")
+      assert role(user) == "operator"
+    end
+
     test "an unknown or deleted email changes nothing" do
       insert(:user, email: "gone@example.com", deleted_at: DateTime.utc_now())
 
