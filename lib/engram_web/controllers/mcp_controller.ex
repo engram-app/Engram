@@ -418,7 +418,7 @@ defmodule EngramWeb.McpController do
   defp modern_dispatch(conn, %{"jsonrpc" => "2.0", "id" => _id, "method" => method} = params, id) do
     case dispatch(conn, method, params["params"] || %{}) do
       {:ok, result} ->
-        json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => modern_result(result, method)})
+        send_result(conn, id, modern_result(result, method))
 
       # An unrecognised method is 404 on HTTP in this era, not a 200 carrying
       # an error — the status is how a dual-era client tells a modern server
@@ -1649,12 +1649,17 @@ defmodule EngramWeb.McpController do
 
   # -- Response helpers --
 
-  defp send_jsonrpc(conn, id, {:ok, result}) do
-    json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => result})
-  end
+  defp send_jsonrpc(conn, id, {:ok, result}), do: send_result(conn, id, result)
 
   defp send_jsonrpc(conn, id, {:error, code, message}) do
     send_jsonrpc_error(conn, id, code, message)
+  end
+
+  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice).
+  # Its large strings are encoded in Rust (`Engram.JsonStrings`); the bytes
+  # are the ones `json/2` alone would send.
+  defp send_result(conn, id, result) do
+    json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => Engram.JsonStrings.prepare(result)})
   end
 
   defp send_jsonrpc_error(conn, id, code, message) do

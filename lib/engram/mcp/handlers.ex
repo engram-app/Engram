@@ -2274,7 +2274,9 @@ defmodule Engram.MCP.Handlers do
   canonical source, so we don't repeat it (#731). Path/Folder are filesystem
   metadata that never live in the body, so they are always included.
   """
-  def format_get_note(note) do
+  def format_get_note(note), do: note |> get_note_iodata() |> IO.iodata_to_binary()
+
+  defp get_note_iodata(note) do
     content = note.content || ""
 
     # One parse for both halves. `Frontmatter.split/1` returns {block | nil,
@@ -2291,11 +2293,15 @@ defmodule Engram.MCP.Handlers do
     title_lines = if body_has_title, do: [], else: ["# #{note.title}"]
     tag_lines = if inject_tags?, do: ["**Tags:** #{Enum.join(note.tags, ", ")}"], else: []
 
-    (title_lines ++
-       tag_lines ++
-       ["**Path:** #{note.path}", "**Folder:** #{note.folder || ""}"] ++
-       hash_lines(note) ++ ["", content])
-    |> Enum.join("\n")
+    # iodata: `get_notes` joins every note into its text block in ONE copy
+    # (`render_notes/5`), instead of a copy per note and another per join.
+    Enum.intersperse(
+      title_lines ++
+        tag_lines ++
+        ["**Path:** #{note.path}", "**Folder:** #{note.folder || ""}"] ++
+        hash_lines(note) ++ ["", content],
+      "\n"
+    )
   end
 
   # Text-only clients see no structuredContent, so the base_hash for a later
@@ -2493,8 +2499,11 @@ defmodule Engram.MCP.Handlers do
 
     rendered = if links, do: with_links(user, rendered), else: rendered
 
-    {:ok, Enum.map_join(rendered, "\n\n---\n\n", &elem(&1, 0)),
-     %{"notes" => Enum.map(rendered, &elem(&1, 1))}}
+    # Each entry's text is iodata until here: the one copy of every note's
+    # body into the text block is this join.
+    text = rendered |> Enum.map(&elem(&1, 0)) |> Enum.intersperse("\n\n---\n\n")
+
+    {:ok, IO.iodata_to_binary(text), %{"notes" => Enum.map(rendered, &elem(&1, 1))}}
   end
 
   # What the links read gets for a rendered note. A whole-note read hands
@@ -2514,7 +2523,7 @@ defmodule Engram.MCP.Handlers do
 
       {text, payload, src} ->
         {links, truncation} = Map.fetch!(payloads, link_id(src))
-        {text <> "\n\n" <> format_links(links, truncation), Map.merge(payload, links), src}
+        {[text, "\n\n" | format_links(links, truncation)], Map.merge(payload, links), src}
     end)
   end
 
@@ -2533,7 +2542,7 @@ defmodule Engram.MCP.Handlers do
     {text, payload} =
       if outline?,
         do: outline_entry(note, gate),
-        else: {format_get_note(note), note_payload(note)}
+        else: {get_note_iodata(note), note_payload(note)}
 
     {text, Map.put(payload, "found", true)}
   end
