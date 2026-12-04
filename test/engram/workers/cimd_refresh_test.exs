@@ -16,8 +16,6 @@ defmodule Engram.Workers.CimdRefreshTest do
   alias Engram.Repo
   alias Engram.Workers.CimdRefresh
 
-  require Logger
-
   setup :verify_on_exit!
 
   setup do

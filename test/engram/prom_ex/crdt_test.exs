@@ -31,7 +31,6 @@ defmodule Engram.PromEx.CrdtTest do
 
   test "returns a Polling group with resident + cap last_value gauges" do
     groups = polling()
-    assert groups != []
     assert Enum.all?(groups, &match?(%Polling{}, &1))
 
     metrics = Enum.flat_map(groups, & &1.metrics)

@@ -10,8 +10,6 @@ defmodule EngramWeb.CrdtChannelTracingTest do
 
   alias EngramWeb.UserSocket
 
-  require Logger
-
   setup do
     previous_level = Logger.level()
     Logger.configure(level: :info)
