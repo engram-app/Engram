@@ -9,7 +9,7 @@ and is safe (fuzz confirmed).
 ## Incident
 
 - 2026-10-03 10:02 MT a new user imported 342 notes.
-- `engram-worker-prod` (0.5 vCPU / 1 GiB, 820 MB container cap) was OOM-killed
+- `engram-worker-prod` (0.5 vCPU / 1 GiB, 820 MB container cap; task was 1 GiB then, now 2 GiB, see `container_mib` in engram-infra ecs.tf) was OOM-killed
   (exit 137, `OutOfMemoryError: container killed due to memory usage`) every
   1-14 min for about 6h.
 - Mitigated 16:38 MT: parked 4 notes (`embed_retry_after` +30d) and cancelled

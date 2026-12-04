@@ -6,7 +6,8 @@ defmodule Engram.Sync.PageGate do
   The byte budget in `Engram.Notes.list_changes_by_seq/4` caps what ONE page may
   carry. This caps how many of those can be in flight at once, so a burst of
   first syncs degrades into a queue instead of stacking N pages of memory on an
-  820 MB container. With a 4 MB budget and 8 slots the page working set stays
+  the prod container (sized against the old 820 MB cap; see `container_mib` in
+  engram-infra main/envs/prod/ecs.tf). With a 4 MB budget and 8 slots the page working set stays
   around 32 MB (times the ~3 copies a frame makes on its way out) rather than
   scaling with however many people signed up this minute.
 

@@ -4,7 +4,8 @@ defmodule Engram.NotesSeqFeedByteBudgetTest do
 
   `POST /notes` accepts a note up to 10 MB, and a catch-up page carries up to
   500 rows of full decrypted content in one WebSocket frame, so a page can try
-  to build ~5 GB inside an 820 MB prod container. The frame is copied roughly
+  to build ~5 GB inside the prod container (sized against the old 820 MB cap; still holds at
+  the current `container_mib`, engram-infra main/envs/prod/ecs.tf). The frame is copied roughly
   three times on the way out (Elixir term, JSON, transport buffer), so the real
   ceiling is well under even that. A BEAM OOM kills the ECS task, which drops
   every other user on that node — one account's data shape becomes everyone's
