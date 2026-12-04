@@ -336,9 +336,9 @@ defmodule Engram.Workers.ProjectVaultIndex do
     # Ids with no row here that name a note of ANOTHER vault of this user are
     # marked `:foreign` (one by-id read, only when something is missing).
     # Another user's ids stay invisible (tenant-scoped) and read as unknown.
-    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids),
-         missing = Enum.reject(ids, &Map.has_key?(notes, &1)),
-         foreign = Notes.ids_in_other_vaults(user, vault_id, missing) do
+    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids) do
+      missing = Enum.reject(ids, &Map.has_key?(notes, &1))
+      foreign = Notes.ids_in_other_vaults(user, vault_id, missing)
       notes = Enum.reduce(foreign, notes, &Map.put(&2, &1, :foreign))
       pass(user, vault, vault_id, entries, notes, passes_left, acc)
     end
