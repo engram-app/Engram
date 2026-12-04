@@ -134,7 +134,6 @@ defmodule Engram.Notes.PathWriteStopTest do
   end
 
   test "a cascaded folder rename writes keyless rows and keyed tombstones", %{user: u, vault: v} do
-    ServiceConfig.put_override(:folder_write_stop, false)
     note = put(u, v, "F/a.md")
     assert {:ok, _} = Notes.rename_folder(u, v, "F", "H")
     keyless!(note.id)
@@ -408,7 +407,6 @@ defmodule Engram.Notes.PathWriteStopTest do
     end
 
     test "folder rename cascade", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_write_stop, false)
       note = put(u, v, "W7/sub/a.md")
       assert {:ok, _} = Notes.rename_folder(u, v, "W7", "W7b")
       pathless!(note.id)

@@ -60,8 +60,8 @@ defmodule Engram.Folders.WriteStopTimingTest do
     assert {:ok, %{path: "Big3/n1000.md"}} = Notes.get_note(u, v, "Big3/n1000.md")
     assert {:error, :not_found} = Notes.get_note(u, v, "Big/n1.md")
 
-    ServiceConfig.put_override(:folder_write_stop, false)
-    {cascade_ms, {:ok, %{notes: @n}}} = timed(fn -> Folders.rename(u, v, "Big3", "Big4") end)
+    # The cascade a rollback target before release Q2 runs, for comparison.
+    {cascade_ms, {:ok, _}} = timed(fn -> Notes.rename_folder(u, v, "Big3", "Big4") end)
     assert {:ok, %{path: "Big4/n500.md"}} = Notes.get_note(u, v, "Big4/n500.md")
 
     IO.puts(

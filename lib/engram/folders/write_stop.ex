@@ -1,25 +1,22 @@
 defmodule Engram.Folders.WriteStop do
   @moduledoc """
-  Whether a folder rename or move writes ONE folder row instead of
-  cascading into every note under it (O(1) folder rename plan, S5,
-  Engram#2523). On, `Engram.Folders.rename/5` moves the folder row with
-  `notes_cascaded = false` at one seq, and readers derive each note's path
-  from its folder chain plus its name (`Engram.Notes.Location`). Off, or
-  for an op the write stop cannot serve (see `Engram.Notes.rename_folder_uncascaded/4`),
-  the cascade runs as before.
+  Whether this install can move a folder at all. Since release Q2 a folder
+  rename or move ALWAYS writes ONE folder row instead of cascading into
+  every note under it (O(1) folder rename plan, S5, Engram#2523):
+  `Engram.Folders.rename/5` moves the folder row with `notes_cascaded =
+  false` at one seq, and readers derive each note's path from its folder
+  chain plus its name (`Engram.Notes.Location`). There is no cascade
+  fallback: an op the write stop cannot serve (see
+  `Engram.Notes.rename_folder_uncascaded/4`) is refused `{:error,
+  :conflict}` with one `log_refusal/3` line, and the plugin answers that
+  with its per-file fallback.
 
-  On only while all of these hold, read per op, so an upgrade needs no
-  operator step and a self-host that skipped releases cascades until its
-  ledgers catch up:
+  `on?/0` holds while all of these do, read per op, so an upgrade needs no
+  operator step and a self-host that skipped releases refuses folder moves
+  only until its ledgers catch up:
 
-    * the `folder_write_stop` service override is not false (a kill switch,
-      default on, no deploy);
-    * the folder-op wire is on (`Engram.Folders.Wire.enabled?/0`): clients
-      learn a folder move from `folder_changed` and the manifest's
-      `folders`, since no note row carries it;
     * names are read (`Engram.Notes.Location.on?/0`: the `note_name` ledger
-      is done, or release P's drop has run), so every reader derives.
-
+      is done, or release P's drop has run), so every reader derives;
     * the rollback floor is at or above the release with the moved-folder
       feed (`@reads_release`), so no rollback lands on code that misreads
       or mis-serves these rows. Compile-time; `:write_stop_floors, :assume`
@@ -30,54 +27,52 @@ defmodule Engram.Folders.WriteStop do
       feed (`Engram.Notes.list_moved_changes/4`) and the manifest's moved
       seq, so no plugin floor is needed (god, 2026-11-17).
 
-  Turning `folder_write_stop` off needs no re-cascade: every release at or
-  above the floor serves the folders already moved this way.
+  The `folder_write_stop` kill switch and the `folder_ops` gate are gone
+  (release Q2): with no cascade to fall back to, a switch could only refuse
+  every folder move. The folder-op wire is always on (`Engram.Folders.Wire`).
 
   Once moves exist, names stay read in those vaults whatever the
   `note_name` ledger says (`Engram.Notes.Location`'s latch): a
   path-only read there would show moved notes at their old paths and let a
-  create at the shown path duplicate one. So a reopened
-  ledger or a `NoteName` version bump only stops NEW uncascaded moves (this
-  `on?/0` reads `Location.on?/0`) and the S3 wire extras; a bumped ledger
-  refills names while every moved vault keeps reading them, each row
-  trusted only while its name stamp is current.
+  create at the shown path duplicate one. So a reopened ledger or a
+  `NoteName` version bump only refuses NEW folder moves (this `on?/0` reads
+  `Location.on?/0`); a bumped ledger refills names while every moved vault
+  keeps reading them, each row trusted only while its name stamp is current.
 
   ## Preconditions to lower `s4_plugin`
 
-  `@s4_plugin` is a sentinel, so every plugin gets the moved-folder feed and
-  `folder_ops` is safe to enable. Lowering it to a real version turns the
-  feed off for those clients. Before that, set `@verified_folder_move_plugin`
+  `@s4_plugin` is a sentinel, so every plugin gets the moved-folder feed.
+  Lowering it to a real version turns the feed off for those clients.
+  Before that, set `@verified_folder_move_plugin`
   (`Engram.Folders.WriteStopFloorTest` keeps `@s4_plugin` at or above it) to
   a release that meets all of:
 
     * it applies folder moves for folders it did not create (the plugin fix
       for `followFolderMoveOnDisk` resolving `from`);
     * it has at least 7 days of adoption;
-    * a staging table with `folder_ops` on passes with a fresh and an
-      already-synced plugin at that version.
+    * a staging table with that plugin version passes with a fresh and an
+      already-synced plugin.
   """
 
   alias Engram.Cluster.Readiness
   alias Engram.Crypto.HMAC
-  alias Engram.Folders.Wire
   alias Engram.Logger.Metadata
   alias Engram.Notes.Location
   alias Engram.Release.Floor
 
   require Logger
 
-  @cascade_reasons [
-    :stop_off,
-    :no_op,
-    :no_old_row,
+  # What `Folders.rename/5` refuses a folder move for (`log_refusal/3`):
+  # `not_ready` is `on?/0` false; the rest are the write stop's own branches
+  # (`Engram.Notes.rename_folder_uncascaded/4`).
+  @refusal_reasons [
+    :not_ready,
     :new_folder_exists,
     :merge_raced,
-    :empty,
     :not_derivable,
     :drift,
     :unkeyed,
-    :raced,
-    :unknown
+    :raced
   ]
 
   # The release with the moved-folder feed and the shown-path announces
@@ -100,39 +95,37 @@ defmodule Engram.Folders.WriteStop do
   @fleet_level 2
 
   @doc """
-  One structured line for a folder op that fell back to the cascade, naming
-  the branch that decided it (the reasons are the `@cascade_reasons` atoms;
-  `new_folder_exists` is the pre-check, `merge_raced` a folder that appeared
-  at the target during the locked move, `raced` a note written after the
-  scan). Hashed user and vault ids only: no path, no name, no count of
-  notes. Emitted once per op by `Folders.rename/5` after the claim retries
-  settle, never per attempt or per note. Shipped to Loki
-  (`Metadata.ship_to_loki/1`). `result` is whether the op
-  committed (`ok`) or was refused or rolled back (`error`); a reason not in
-  the list reads `unknown`, and this never raises.
+  One structured line for a folder op the write stop refused, naming the
+  branch that decided it (the `@refusal_reasons` atoms: `not_ready` is
+  `on?/0` false, `new_folder_exists` the target check, `merge_raced` a
+  folder that appeared at the target during the locked move, `raced` a note
+  written under the folder after the scan, twice). Hashed user and vault ids
+  only: no path, no name, no count of notes. Emitted once per op by
+  `Folders.rename/5` after the claim retries settle, never per attempt or
+  per note, and only for an op that ended refused. Shipped to Loki
+  (`Metadata.ship_to_loki/1`). A reason not in the list reads `unknown`, and
+  this never raises.
   """
-  @spec log_cascade(map(), map(), term(), :ok | :error) :: :ok
-  def log_cascade(user, vault, reason, result) when result in [:ok, :error] do
-    reason = if reason in @cascade_reasons, do: reason, else: :unknown
+  @spec log_refusal(map(), map(), term()) :: :ok
+  def log_refusal(user, vault, reason) do
+    reason = if reason in @refusal_reasons, do: reason, else: :unknown
 
     Logger.info(
-      "folder_op cascade reason=#{reason} result=#{result}",
+      "folder_op refused reason=#{reason}",
       :info
       |> Metadata.with_category(:sync,
         user_id: HMAC.hash_user_id(to_string(user.id)),
         vault_id: HMAC.hash_id(to_string(vault.id))
       )
-      # Shipped so prod can count fallbacks before release Q2 deletes them;
       # `:info` + `:sync` alone never reaches Loki. Once per op, never per note.
       |> Metadata.ship_to_loki()
     )
 
     :ok
   rescue
-    # Logging must never fail an op that has already committed (or been
-    # refused): a raise here would turn a done rename into a 500.
+    # Logging must never turn a refusal into a 500.
     _ ->
-      Logger.warning("folder_op cascade log failed", Metadata.with_category(:warning, :sync, []))
+      Logger.warning("folder_op refusal log failed", Metadata.with_category(:warning, :sync, []))
       :ok
   end
 
@@ -148,12 +141,9 @@ defmodule Engram.Folders.WriteStop do
   @spec verified_folder_move_plugin() :: String.t() | nil
   def verified_folder_move_plugin, do: @verified_folder_move_plugin
 
-  @doc "Whether folder renames and moves write one folder row (see the moduledoc)."
+  @doc "Whether this install can serve a folder rename or move (see the moduledoc)."
   @spec on?() :: boolean()
-  def on? do
-    Engram.ServiceConfig.get(:folder_write_stop, true) != false and floors?() and
-      Wire.enabled?() and Location.on?() and fleet?()
-  end
+  def on?, do: floors?() and Location.on?() and fleet?()
 
   @doc "Whether the rollback floor covers the moved-folder feed release."
   @spec floors?(:assume | :enforce) :: boolean()

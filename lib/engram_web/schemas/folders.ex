@@ -179,7 +179,7 @@ defmodule EngramWeb.Schemas.FolderResponse do
         type: :array,
         items: EngramWeb.Schemas.FolderNode,
         description:
-          "Only while the server's folder_ops switch is on: the created folder and " <>
+          "The created folder and " <>
             "every ancestor, root first."
       }
     },
