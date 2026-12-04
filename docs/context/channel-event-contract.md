@@ -32,7 +32,7 @@ in any shipped client and were removed; a stray frame gets a
 channel never crashes on unknown frames, same posture as #862's stub).
 
 `crdt_create` has a per-vault runaway cap (`EngramWeb.SyncRateLimit.admit_vault_create/1`:
-2,000 creates a minute and 10,000 per 10 minutes, two fixed windows), sized so a
+2,000 creates a minute and 20,000 per 10 minutes, two fixed windows), sized so a
 normal first sync never meets it (prod peak 2026-11-30: ~1,050 a minute). Past
 it, a create that would make a new row replies `{reason: "rate_limited",
 retry_after_ms}`: nothing was written, so the client resends the same create

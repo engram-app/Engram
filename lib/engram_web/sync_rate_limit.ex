@@ -49,12 +49,14 @@ defmodule EngramWeb.SyncRateLimit do
   # A RUNAWAY guard, not a throttle: a first sync is where users decide to
   # buy, so a normal one must never wait on it. Measured prod 2026-11-30: a
   # 1,626-file first sync peaked at ~1,050 creates in one minute and ~1,450
-  # in two. 2,000/min clears that peak with room; 10,000 per 10 minutes lets
-  # a 10k-note vault through at full speed and stops a client that creates
-  # notes in a loop for longer than that.
+  # in two. 2,000/min clears that peak with room. 20,000 per 10 minutes lets
+  # a large vault hold that peak for the whole window (10,500 creates) with
+  # room, and stops a client that creates notes in a loop for longer than
+  # that. Below 10x the measured peak minute it would refuse a normal first
+  # sync of a 10k+ note vault.
   @create_burst 2_000
   @create_burst_ms 60_000
-  @create_sustained_factor 5
+  @create_sustained_factor 10
   @create_sustained_ms 600_000
   # Creates in the current 10-minute window after which a vault is
   # bulk-creating (a first sync, an import), not a person making notes. Its
