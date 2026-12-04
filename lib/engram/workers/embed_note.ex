@@ -1011,9 +1011,13 @@ defmodule Engram.Workers.EmbedNote do
 
           # A maintenance pass over budget kept the note's dense points
           # (`keep_dense`): nothing failed, and the budget sweep, not this
-          # job, decides whether the note floors.
+          # job, decides whether the note floors. Parked until edited: the
+          # pass changed nothing, so the sweep that queued it (the daily
+          # recap, the version term) would pick the same note again forever,
+          # and a version-stale one would hold its owner out of the budget
+          # sweep (`budget_users/3`). The edit's own pass ends the park.
           {:error, :over_budget} ->
-            :ok
+            Rebuild.park_until_edited(note)
 
           # The write is queued but not applied within its wait (Qdrant 200
           # with status "wait_timeout"), so the note is not stamped. Same as a

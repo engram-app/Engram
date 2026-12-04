@@ -325,6 +325,8 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
     # it (the recap re-picked the same notes daily), and the budget sweep's
     # old-chunker guard stops waiting on a rebuild that can never land:
     # before, one such note held its owner out of every demotion for good.
+    # (That the guard skips this stamp: ReconcilePointsBudgetTest, "an
+    # old-chunker note that is poison-parked does not block budgeting".)
     test "a version rebuild over budget parks the note until edited", %{
       user: user,
       vault: vault,
@@ -343,15 +345,15 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
       updated = reload(note)
       assert is_nil(updated.chunker_version)
       assert updated.embed_retry_after == EmbedNote.parked_until_edited()
-      assert {:ok, %{demoted: demoted}} = ReconcileEmbeddings.budget_sweep(20)
-      assert demoted > 0
     end
 
     test "a refusal is counted by reason", %{user: user, vault: vault, note: note} do
       stub_embedder()
       assert :ok = embed(note)
       seed_points(user, vault, 12_600)
-      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :indexing, :maintenance_refused]])
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :indexing, :maintenance_refused]])
 
       assert :ok =
                perform_job(EmbedNote, %{

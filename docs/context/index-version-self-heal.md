@@ -210,6 +210,33 @@ chains at most `@reverify_hops` (4) hops. A request is cleared only by a run
 whose version term ran with nothing left; a shut Qdrant gate leaves it for the
 next run.
 
+## A refused keep-dense pass parks until edited (2026-12-04)
+
+A recap (`recap: true`, the over-cap sweep) and a version rebuild run with
+`keep_dense: true`. When planning cannot index the note dense (`Indexing`
+`refusal/5`: `per_note_cap`, `oversized_chunk` or `account_budget`) the pass
+returns `{:error, :over_budget}` and leaves the note exactly as it was. Before
+this, EmbedNote just returned `:ok`, so:
+
+- the daily over-cap sweep picked the same notes every morning (prod: ~400 a
+  day, 823 on 2026-12-01; ~0 Voyage tokens, but the 0.5 vCPU worker pinned);
+- a refused version rebuild stayed version-stale with a lapsed backoff, which
+  `budget_users/3` reads as "a rebuild is coming": its owner was never
+  budgeted again.
+
+Now EmbedNote parks the note (`Rebuild.park_until_edited/1`, guarded on the
+content it loaded) and Indexing counts the refusal in
+`engram_prom_ex_indexing_maintenance_refused_total{reason}`. The edit's own
+pass ends the park (an over-cap edit floors the note, as any edit does).
+
+Why park and not floor: flooring would drop dense vectors from paying users'
+notes (a product call), and the budget sweep's `promotion/2` promotes a floor
+note without checking that it fits its per-note cap, so a floored unfittable
+note would be promoted and re-floored daily instead. Accepted cost of the
+park: such a note keeps its extra points over the cap, is skipped by the
+budget sweep's demotions (`busy`), and a later chunker bump does not rebuild
+it until it is edited (the same as a too-long park).
+
 ## Keyword v5: phrase pairs dropped (2026-10-27)
 
 v4 added an adjacent-word pair dim per chunk so a quoted query could match

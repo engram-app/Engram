@@ -36,6 +36,14 @@ defmodule Engram.PromEx.Indexing do
       content). That spend is ours, never charged to a user's embed cap, so
       this is the only place it is counted. Untagged.
 
+    * `engram_prom_ex_indexing_maintenance_refused_total{reason}`: keep-dense
+      maintenance passes (a recap, a version rebuild) that could not index the
+      note dense and left it as it was, parked until edited (`EmbedNote`).
+      `reason`: `per_note_cap` (still over the per-note cap after merging),
+      `oversized_chunk` (one chunk over the 7,500-token merge ceiling) or
+      `account_budget` (the account's points budget). Each note counts once
+      per content: a steady rate means new over-cap notes, not a loop.
+
     * `engram_prom_ex_indexing_points_written_total`: Qdrant points written
       by a commit (reused points excluded), tagged by `:kind` (`prose | data |
       frontmatter | drawing | canvas | base`) and `:dense` (`"true" | "false"`).
@@ -104,6 +112,7 @@ defmodule Engram.PromEx.Indexing do
   @rebuild_gated_event [:engram, :rebuild, :gated]
   @rebuild_ledger_event [:engram, :rebuild, :ledger]
   @maintenance_embed_event [:engram, :embed, :maintenance]
+  @maintenance_refused_event [:engram, :indexing, :maintenance_refused]
   @points_written_event [:engram, :indexing, :points_written]
   @chunks_event [:engram, :indexing, :chunks]
   @keys_skipped_event [:engram, :frontmatter_keys, :skipped]
@@ -291,6 +300,15 @@ defmodule Engram.PromEx.Indexing do
           description:
             "Embed tokens sent by version rebuilds (chunker or embed-model bump, content " <>
               "unchanged): our maintenance spend, never charged to a user's embed cap."
+        ),
+        sum(
+          metric_prefix ++ [:maintenance_refused, :total],
+          event_name: @maintenance_refused_event,
+          measurement: :count,
+          description:
+            "Keep-dense maintenance passes (recap, version rebuild) refused and parked " <>
+              "until edited, by reason: per_note_cap, oversized_chunk or account_budget.",
+          tags: [:reason]
         ),
         sum(
           metric_prefix ++ [:points_written, :total],
