@@ -5,18 +5,19 @@ defmodule Engram.Auth.EmailNormalizer do
   signup to prevent multi-account farming (pricing-v2 §A).
   """
 
-  # Each entry: domain => {canonical_domain, strip_dots?, strip_plus?}
+  # Each entry: domain => {canonical_domain, strip_dots?}. Every listed
+  # provider supports plus-addressing, so plus tags are always stripped.
   @providers %{
-    "gmail.com" => {"gmail.com", true, true},
-    "googlemail.com" => {"gmail.com", true, true},
-    "fastmail.com" => {"fastmail.com", false, true},
-    "fastmail.fm" => {"fastmail.fm", false, true},
-    "protonmail.com" => {"protonmail.com", false, true},
-    "proton.me" => {"proton.me", false, true},
-    "pm.me" => {"pm.me", false, true},
-    "icloud.com" => {"icloud.com", false, true},
-    "me.com" => {"me.com", false, true},
-    "mac.com" => {"mac.com", false, true}
+    "gmail.com" => {"gmail.com", true},
+    "googlemail.com" => {"gmail.com", true},
+    "fastmail.com" => {"fastmail.com", false},
+    "fastmail.fm" => {"fastmail.fm", false},
+    "protonmail.com" => {"protonmail.com", false},
+    "proton.me" => {"proton.me", false},
+    "pm.me" => {"pm.me", false},
+    "icloud.com" => {"icloud.com", false},
+    "me.com" => {"me.com", false},
+    "mac.com" => {"mac.com", false}
   }
 
   @spec normalize(String.t()) :: String.t()
@@ -36,9 +37,9 @@ defmodule Engram.Auth.EmailNormalizer do
 
   defp apply_rules(local, domain) do
     case Map.fetch(@providers, domain) do
-      {:ok, {canonical_domain, strip_dots?, strip_plus?}} ->
+      {:ok, {canonical_domain, strip_dots?}} ->
         local
-        |> maybe_strip_plus(strip_plus?)
+        |> strip_plus()
         |> maybe_strip_dots(strip_dots?)
         |> Kernel.<>("@" <> canonical_domain)
 
@@ -47,8 +48,7 @@ defmodule Engram.Auth.EmailNormalizer do
     end
   end
 
-  defp maybe_strip_plus(local, true), do: local |> String.split("+", parts: 2) |> hd()
-  defp maybe_strip_plus(local, false), do: local
+  defp strip_plus(local), do: local |> String.split("+", parts: 2) |> hd()
 
   defp maybe_strip_dots(local, true), do: String.replace(local, ".", "")
   defp maybe_strip_dots(local, false), do: local

@@ -21,7 +21,6 @@ defmodule Engram.Storage.Database do
 
   alias Engram.Repo
 
-  require Logger
 
   # Escape char for LIKE patterns so a storage_key containing `_`/`%` (paths
   # may) is matched literally in delete_prefix/1.
