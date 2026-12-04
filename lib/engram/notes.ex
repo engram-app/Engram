@@ -3007,7 +3007,7 @@ defmodule Engram.Notes do
         Repo.all(from(n in Note, where: n.vault_id == ^vault_id, select: n.id))
       end)
 
-    Enum.each(ids, &Engram.Notes.CrdtRegistry.terminate_room/1)
+    :ok = Engram.Notes.CrdtRegistry.terminate_rooms(ids)
 
     # The vault's INDEX room (#1150) is keyed by vault, not note, so the loop
     # above cannot reach it. Same invariant, same reason (#954: a room must not
@@ -6220,7 +6220,7 @@ defmodule Engram.Notes do
   # tail holds every update the room appended, and a later open of a deleted
   # note is refused at bind.
   defp stop_rooms_after_commit(note_ids) do
-    Repo.after_commit(fn -> Enum.each(note_ids, &Engram.Notes.CrdtRegistry.terminate_room/1) end)
+    Repo.after_commit(fn -> Engram.Notes.CrdtRegistry.terminate_rooms(note_ids) end)
   end
 
   @doc """

@@ -138,6 +138,36 @@ defmodule Engram.Cache do
     end)
   end
 
+  @doc """
+  `evict/2` for many keys at once: one local pass and ONE cluster message
+  (a vault delete evicts a key per note). A node on a release before this
+  ignores the message, so only caches added alongside it may use it.
+  """
+  @spec evict_many(atom(), [term()]) :: :ok
+  def evict_many(_cache, []), do: :ok
+
+  def evict_many(cache, keys) when is_list(keys) do
+    Engram.Repo.after_commit(fn ->
+      Enum.each(keys, &(:ok = evict_local(cache, &1)))
+
+      CacheSync.broadcast_from(
+        Process.whereis(Engram.Cache.Server),
+        {:engram_cache_evict_many, cache, keys}
+      )
+    end)
+  end
+
+  @doc "Rows in the cache's table (expired ones included until the sweep)."
+  @spec size(atom()) :: non_neg_integer()
+  def size(cache) do
+    case :ets.info(Registry.table(cache), :size) do
+      n when is_integer(n) -> n
+      :undefined -> 0
+    end
+  rescue
+    ArgumentError -> 0
+  end
+
   @spec evict_all(atom()) :: :ok
   def evict_all(cache) do
     Engram.Repo.after_commit(fn ->

@@ -273,6 +273,20 @@ defmodule Engram.Cache.Registry do
     # is a batched job, not a job per id. ~200 B a row, so a 15k-id vault is
     # ~3 MB per node until the sweep reaps it. Short in the suite so the
     # window test does not sleep an hour.
+    # Room-free doc updates this node applied (Engram.Notes.DocUpdateDedup):
+    # {vault_id, note_id, update_id} => {head, epoch}. TTL-only plus a row
+    # cap there; a row only hits while its note's epoch below is current.
+    %{name: :doc_update_seen, ttl: 600_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # note_id => the epoch (a ref) DocUpdateDedup stamps rows with. Evicted
+    # cluster-wide (`evict_many/2`) whenever the note's room is terminated:
+    # delete, vault delete, quarantine, state backfill, genesis race.
+    %{
+      name: :doc_update_epoch,
+      ttl: 1_800_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     %{
       name: :released_index_claims,
       ttl: if(Mix.env() == :test, do: 3_000, else: 3_600_000),

@@ -36,6 +36,9 @@ defmodule Engram.PromEx.Crdt do
     * `engram_prom_ex_crdt_room_start_total`, tags `[:source]`.
     * `engram_prom_ex_crdt_unroomed_step2_total`, tags `[:outcome]`, from
       `[:engram, :crdt, :unroomed_step2]` (Engram-obsidian#658).
+    * `engram_prom_ex_crdt_doc_update_dedup_total`, from
+      `[:engram, :crdt, :doc_update_dedup]`: exact repeats of a room-free
+      `crdt_doc_update` acked from memory, no room (`Engram.Notes.DocUpdateDedup`).
     * `engram_prom_ex_crdt_room_drain_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_genesis_reply_total`, tags `[:outcome, :client]`.
       One per SUCCESSFUL `crdt_create` reply (error replies are not
@@ -146,6 +149,7 @@ defmodule Engram.PromEx.Crdt do
   @drain_event [:engram, :crdt, :room_drain]
   @start_event [:engram, :crdt, :room_start]
   @unroomed_step2_event [:engram, :crdt, :unroomed_step2]
+  @doc_update_dedup_event [:engram, :crdt, :doc_update_dedup]
   @genesis_reply_event [:engram, :crdt, :genesis_reply]
   @checkpoint_event [:engram, :crdt, :index_checkpoint]
   @abort_event [:engram, :crdt, :checkpoint_abort]
@@ -219,6 +223,13 @@ defmodule Engram.PromEx.Crdt do
             "STEP2 frames for a doc the socket had released, by outcome " <>
               "(covered = dropped, no room | applied | failed).",
           tags: [:outcome]
+        ),
+        # Room-free doc updates acked from memory as exact repeats (same
+        # update_id), so no room started. The request-storm fix's proof.
+        counter(
+          metric_prefix ++ [:doc_update_dedup, :total],
+          event_name: @doc_update_dedup_event,
+          description: "Exact-repeat crdt_doc_update frames acked without a room."
         ),
         # A sum of :count, not a counter: `Engram.PromEx.ZeroInit` seeds all six
         # outcome x client series with a 0 at boot so `increase()` sees the

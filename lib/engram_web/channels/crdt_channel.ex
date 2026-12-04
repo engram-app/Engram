@@ -31,6 +31,7 @@ defmodule EngramWeb.CrdtChannel do
   alias Engram.Notes.CrdtRegistry
   alias Engram.Notes.CrdtRoom
   alias Engram.Notes.CrdtTransport
+  alias Engram.Notes.DocUpdateDedup
   alias Engram.Notes.PathSanitizer
   alias Engram.Notes.PathUniques
   alias EngramWeb.ChannelGate
@@ -615,21 +616,7 @@ defmodule EngramWeb.CrdtChannel do
       when is_binary(b64) do
     with :ok <- check_rate(socket, state_frame_class(b64)),
          {:ok, note_id} <- cast_doc_id(doc_id),
-         {:ok, frame} <- decode_frame(b64),
-         :ok <- guard_frame(frame),
-         {:ok, update} <- take_sync_update(frame),
-         {:ok, %{head: head}} <-
-           apply_room_free(
-             socket,
-             &CrdtTransport.apply_update(
-               &1,
-               &2,
-               note_id,
-               update,
-               :room_free_update,
-               frame_times(payload)
-             )
-           ) do
+         {:ok, %{head: head}} <- deduped_doc_update(socket, note_id, b64, payload) do
       note_sync_activity(socket)
       {:reply, {:ok, %{doc_id: note_id, head: head}}, socket}
     else
@@ -979,6 +966,46 @@ defmodule EngramWeb.CrdtChannel do
       )
 
       :ok
+  end
+
+  # An exact repeat (same `update_id`, checked against `b64`) of an update this
+  # node already applied is answered from memory with the head that apply
+  # returned: no decode, no room. Why that is safe: `Engram.Notes.DocUpdateDedup`.
+  # A frame with no id, or a malformed one, takes the apply path unchanged.
+  # The repeat's mtime/ctime are dropped with it: the same bytes carry no edit,
+  # and the next real edit brings the file times along.
+  defp deduped_doc_update(socket, note_id, b64, payload) do
+    vault_id = socket.assigns.vault.id
+    update_id = DocUpdateDedup.update_id(payload, b64)
+
+    case DocUpdateDedup.lookup(vault_id, note_id, update_id) do
+      {:ok, head} ->
+        :telemetry.execute([:engram, :crdt, :doc_update_dedup], %{count: 1}, %{})
+        {:ok, %{head: head}}
+
+      :miss ->
+        # Before the apply: a forget that lands during it must win.
+        epoch = DocUpdateDedup.epoch(note_id, update_id)
+
+        with {:ok, frame} <- decode_frame(b64),
+             :ok <- guard_frame(frame),
+             {:ok, update} <- take_sync_update(frame),
+             {:ok, %{head: head}} = ok <-
+               apply_room_free(
+                 socket,
+                 &CrdtTransport.apply_update(
+                   &1,
+                   &2,
+                   note_id,
+                   update,
+                   :room_free_update,
+                   frame_times(payload)
+                 )
+               ) do
+          :ok = DocUpdateDedup.remember(vault_id, note_id, update_id, epoch, head)
+          ok
+        end
+    end
   end
 
   # Run the apply on a task so the ROOM'S OBSERVER is that task, not this
