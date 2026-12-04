@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.105.0](https://github.com/engram-app/Engram/compare/0.104.0...0.105.0) (2026-12-04)
+
+
+### Features
+
+* **db:** chunk_points expand for chunks retirement ([#2760](https://github.com/engram-app/Engram/issues/2760)) ([5bd588f](https://github.com/engram-app/Engram/commit/5bd588ff9eb6f228d084fca8f90d0c928cf3295b))
+* **notes:** validate the live folder ref check ([#2766](https://github.com/engram-app/Engram/issues/2766)) ([7272ee2](https://github.com/engram-app/Engram/commit/7272ee2fcc95fc1524ef36613c459803842c093a))
+
+
+### Bug Fixes
+
+* crypto hardening (RDS TLS, JWT, webhooks) ([#2761](https://github.com/engram-app/Engram/issues/2761)) ([780bdc7](https://github.com/engram-app/Engram/commit/780bdc73c6eed6d88a8d0383c2af45e91a07ef73))
+* **e2e:** keep Obsidian profile on test_82 restart ([#2764](https://github.com/engram-app/Engram/issues/2764)) ([6168542](https://github.com/engram-app/Engram/commit/6168542168be234110f520dc225b36c968da3991))
+* **e2e:** quit Obsidian gracefully on keep_config ([#2765](https://github.com/engram-app/Engram/issues/2765)) ([5528ef5](https://github.com/engram-app/Engram/commit/5528ef5047193027814a69d1fe949518d7874ece))
+
 ## [0.104.0](https://github.com/engram-app/Engram/compare/0.103.0...0.104.0) (2026-12-03)
 
 
