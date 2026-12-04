@@ -113,4 +113,9 @@ defmodule Engram.Auth.EmailNormalizerTest do
       refute EmailNormalizer.same_identity?("user+x@acme.co", "user@acme.co")
     end
   end
+
+  test "lowercases with Unicode 15.1 tables, as the stored normalized_email was" do
+    # Garay capital letters (Unicode 16) have a lowercase only under 17.0.
+    assert EmailNormalizer.normalize("X\u{10D50}@Acme.co") == "x\u{10D50}@acme.co"
+  end
 end
