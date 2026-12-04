@@ -197,7 +197,7 @@ defmodule Engram.Notes.NoteKeysTest do
   end
 
   test "the index literal is this runtime's Unicode code" do
-    # notes_link_keys_stale inlines 1501; a Unicode upgrade must rebuild it.
-    assert Links.link_keys_code() == 1501
+    # notes_link_keys_stale inlines 1700; a Unicode upgrade must rebuild it.
+    assert Links.link_keys_code() == 1700
   end
 end

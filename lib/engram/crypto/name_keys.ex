@@ -59,7 +59,7 @@ defmodule Engram.Crypto.NameKeys do
   @doc "The casefolded `name_ci_hmac` of `name` in `domain`."
   @spec ci_hmac(binary(), String.t(), String.t()) :: binary()
   def ci_hmac(filter_key, domain, name),
-    do: Crypto.hmac_field(filter_key, domain <> String.downcase(name))
+    do: Crypto.hmac_field(filter_key, domain <> Engram.Casefold.downcase(name))
 
   @doc "The stamp that parks a row whose source does not decrypt."
   @spec unreadable(binary()) :: nonempty_binary()
