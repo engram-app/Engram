@@ -47,6 +47,14 @@ on:
     # spawned a second full CI run on head_branch=0.11.0. `**` is exhaustive
     # and needs no upkeep when a new tag shape appears.
     tags-ignore: ["**"]
+  # GitHub merge queue. The queue merges a PR only after the required checks
+  # (lint, unit-tests, ci) report on its queue commit: the PR squashed onto
+  # main plus any PRs ahead of it, on a `gh-readonly-queue/main/pr-<N>-<sha>`
+  # branch. Without this trigger the queue waits until its timeout and ejects
+  # every PR. A queue run reads this workflow from the queued commit.
+  # test/scripts/merge_group_test.sh checks every merge_group decision below.
+  merge_group:
+    types: [checks_requested]
   repository_dispatch:
     types: [plugin-e2e-trigger]
   # Nightly full-e2e convergence run + flake ledger (measurement, non-gating —
@@ -92,7 +100,9 @@ concurrency:
   # workflow_dispatch is per-run too: a dispatch is a deliberate run (a release
   # gate, a manual `-f huge=true`), never a superseded one. Grouping it by ref
   # let a second dispatch on the same branch or tag cancel the first.
-  group: verify-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.event_name != 'repository_dispatch')) && github.run_id || github.event.client_payload.plugin_branch || github.ref }}
+  # merge_group is per-run too: a cancelled queue run counts as a failed
+  # check and ejects the PR, so nothing may supersede one.
+  group: verify-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.ref == 'refs/heads/main' && github.event_name != 'repository_dispatch')) && github.run_id || github.event.client_payload.plugin_branch || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -242,10 +252,15 @@ jobs:
       #     secrets, so the e2e stack (Clerk creds, App tokens) cannot come up.
       #     They would fail on credentials, not on the dependency.
       #
+      #   merge_group: the queue commit runs the gates `ci` needs, not e2e.
+      #     e2e is report-only and `ci` ignores it, while three of its suites
+      #     hold heavy runners for 16-28 min each. The main push that follows
+      #     the merge runs e2e exactly as it always has.
+      #
       # No step needed — job `outputs:` are expressions with `github` in scope.
       # A workflow-level `env:` var would NOT work: job-level `if:` cannot see
       # the `env` context, which is why this has to route through an output.
-      bot-pr: ${{ startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
+      bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -494,6 +509,12 @@ jobs:
           # what bounds time-dependent checks like mix_audit's CVE database.
           IS_MAIN=false
           [ "${{ github.ref }}" = "refs/heads/main" ] && IS_MAIN=true
+          # The merge queue commit carries the squash message, so it can hold
+          # the branch's [e2e: ...] tag. Ignored there for the same reason as
+          # on main (below). Markers stay content-addressed: a queue tree that
+          # an earlier run already proved skips truthfully, like main.
+          IS_QUEUE=false
+          [ "${{ github.event_name }}" = "merge_group" ] && IS_QUEUE=true
           # is-full: the nightly schedule, [ci-full], and force_full validate
           # everything with no skips. The schedule clause is belt-and-suspenders
           # — GitHub always fires `schedule` against the default branch — but it
@@ -527,7 +548,7 @@ jobs:
           # self-hosted runner. Only the four known suite names match, so prose /
           # placeholder text never accidentally triggers a (non-mergeable) run.
           E2E_SUITE=""; E2E_PATTERN=""
-          if [ "$IS_FULL_RUN" != true ] && [ "$IS_MAIN" != true ]; then
+          if [ "$IS_FULL_RUN" != true ] && [ "$IS_MAIN" != true ] && [ "$IS_QUEUE" != true ]; then
             E2E_LINE=$(git log -1 --pretty=%B | grep -oiE '\[e2e:[[:space:]]*(clerk|crdt|local|browser)/[A-Za-z0-9_ .:/()-]+\]' | head -1 || true)
             if [ -n "$E2E_LINE" ]; then
               E2E_SUITE=$(printf '%s' "$E2E_LINE" | sed -E 's#.*\[e2e:[[:space:]]*(clerk|crdt|local|browser)/.*#\1#I' | tr 'A-Z' 'a-z')
@@ -3694,6 +3715,13 @@ jobs:
         # turned `ci` green with zero tests run (#2453).
         run: bash test/scripts/check_gates_test.sh
 
+      - name: merge queue (merge_group) self-check
+        # The queue path only runs once the ruleset enables the queue, so a
+        # drift that stalls or wrongly passes it would surface on a real
+        # merge. This evaluates the workflow's own expressions against a
+        # merge_group context on every push instead.
+        run: bash test/scripts/merge_group_test.sh
+
       - name: BEAM scheduler clamp self-check
         # Guards rel/env.sh's scheduler sizing. It ran in prod for an unknown
         # period doing NOTHING: written for cgroup quotas, but Fargate enforces
@@ -3958,7 +3986,15 @@ jobs:
     # (~20s); ~3min on a PR that touches migrations.
     # Enforced by the `ci` aggregate — the three standalone predecessor
     # jobs' results were never actually checked anywhere.
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    #
+    # Also runs on merge_group. The queue replaces "branch must be up to
+    # date", so the branch run may predate main code that still reads a
+    # column this PR drops. The queue commit has that code, so the drop-
+    # reference check sees it there. Diffs against origin/main stay sound:
+    # the queue commit always sits on top of main's tip, so a PR queued
+    # behind others is checked against their changes too (stricter, never
+    # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
+    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
     runs-on: [self-hosted, linux, x64, isolated]
     needs: [fingerprint, prebuild-mix]
     permissions:
@@ -4053,7 +4089,12 @@ jobs:
           # The squawk step's SQL renderer (lint_migrations.sh).
           bash test/scripts/render_migration_sql_test.sh
           bash priv/repo/check_migration_versions.sh tree
-          if [ "${{ steps.detect.outputs.touches }}" = "true" ]; then
+          # Not on merge_group: open-prs finds "self" by branch name, the
+          # queue branch matches no PR, so the PR would collide with its own
+          # migrations. The queue commit holds main plus every PR ahead of
+          # it, so `tree` above already catches a clash with anything that
+          # can land first; the PR's branch run did the open-PR scan.
+          if [ "${{ steps.detect.outputs.touches }}" = "true" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
             bash priv/repo/check_migration_versions.sh open-prs "$(git merge-base origin/main HEAD)"
           fi
 
@@ -4996,7 +5037,7 @@ jobs:
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
             "storage-database:${{ needs.storage-database.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-storage-database == 'true' || needs.prebuild-ci-image.result == 'skipped' }}" \
             "static-checks:${{ needs.static-checks.result }}:${{ github.event_name == 'repository_dispatch' }}" \
-            "migration-gates:${{ needs.migration-gates.result }}:${{ !(github.event_name == 'push' && github.ref != 'refs/heads/main') }}"
+            "migration-gates:${{ needs.migration-gates.result }}:${{ !((github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group') }}"
 
   # Nightly convergence ledger. MEASUREMENT ONLY — never gates anything (the
   # `ci` aggregate above already treats e2e-* as report-only per #1076) and is
