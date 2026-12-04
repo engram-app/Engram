@@ -2,6 +2,7 @@ defmodule Engram.CacheTest do
   use ExUnit.Case, async: false
 
   alias Engram.Cache
+  alias Engram.Cluster.CacheSync
 
   setup do
     Cache.clear_local(:test_cache)
@@ -38,7 +39,7 @@ defmodule Engram.CacheTest do
   end
 
   test "evict removes the key locally and broadcasts it" do
-    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = CacheSync.subscribe()
     Cache.put(:test_cache, :k, 1)
     :ok = Cache.evict(:test_cache, :k)
     assert Cache.get(:test_cache, :k) == :miss
@@ -60,7 +61,7 @@ defmodule Engram.CacheTest do
   end
 
   test "evict_many removes every key locally and broadcasts them once" do
-    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = CacheSync.subscribe()
     Cache.put(:test_cache, :a, 1)
     Cache.put(:test_cache, :b, 2)
     Cache.put(:test_cache, :c, 3)
@@ -248,7 +249,7 @@ defmodule Engram.CacheTest do
   end
 
   test "evict_all clears the cache and broadcasts" do
-    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = CacheSync.subscribe()
     Cache.put(:test_cache, :a, 1)
     Cache.put(:test_cache, :b, 2)
     :ok = Cache.evict_all(:test_cache)
