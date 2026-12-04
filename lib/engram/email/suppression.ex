@@ -33,14 +33,14 @@ defmodule Engram.Email.Suppression do
   @doc "True if `email` is on the suppression list (case-insensitive)."
   @spec suppressed?(String.t()) :: boolean()
   def suppressed?(email) when is_binary(email) do
-    normalized = String.downcase(email)
+    normalized = Engram.Casefold.downcase(email)
     Repo.exists?(from(s in __MODULE__, where: s.email == ^normalized))
   end
 
   defp changeset(suppression, attrs) do
     suppression
     |> cast(attrs, [:email, :reason])
-    |> update_change(:email, &String.downcase/1)
+    |> update_change(:email, &Engram.Casefold.downcase/1)
     |> validate_required([:email, :reason])
     # varchar(255), fed by the Resend webhook: an over-long address must come
     # back as a changeset error (acked + logged), not raise into a retry loop.

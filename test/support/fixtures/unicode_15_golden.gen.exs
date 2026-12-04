@@ -111,7 +111,8 @@ end
 
 rows =
   for s <- fixed ++ around ++ random do
-    "[" <> Enum.map_join([s, String.downcase(s), nfkc.(s), nfkd.(s), type.(s)], ",", json_list) <> "]"
+    "[" <>
+      Enum.map_join([s, String.downcase(s), nfkc.(s), nfkd.(s), type.(s)], ",", json_list) <> "]"
   end
 
 IO.puts("""

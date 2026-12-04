@@ -63,7 +63,7 @@ defmodule Engram.Notes.OkfFields do
   """
   @spec normalize_type(String.t()) :: String.t()
   def normalize_type(type) when is_binary(type) do
-    type |> String.normalize(:nfkc) |> Engram.Casefold.downcase()
+    type |> Engram.Casefold.normalize(:nfkc) |> Engram.Casefold.downcase()
   end
 
   @doc """
