@@ -20,7 +20,9 @@ from pathlib import Path
 
 import requests
 
-from .cdp import CdpClient
+from websockets.sync.client import connect as ws_connect
+
+from .cdp import CdpClient, CdpError
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +160,12 @@ class ObsidianInstance:
         # docs/context/e2e-simultaneous-failures-obsidian-death.md.
         self._report_premature_death()
 
+        # A kept profile must hold what the app wrote: SecretStorage lives in
+        # localStorage, which Chromium flushes lazily, so a SIGKILL right after
+        # sign-in restarts the device signed out. Quit cleanly first.
+        if keep_config:
+            self._graceful_quit()
+
         # Kill all processes using our user-data-dir (catches extracted binary children)
         # Must use SIGKILL — Obsidian ignores SIGTERM
         subprocess.run(
@@ -189,6 +197,49 @@ class ObsidianInstance:
         # Clean up config dir
         if self.config_dir.exists():
             shutil.rmtree(self.config_dir, ignore_errors=True)
+
+    def _graceful_quit(self, timeout: float = 10) -> None:
+        """Ask Obsidian to quit via CDP and wait for it to exit.
+
+        Same call as Obsidian's own Relaunch button (`electron.remote.app.quit()`),
+        deferred with setTimeout so the evaluate reply goes out before the
+        process does. Sync websocket on purpose: stop() is sync but is called
+        from async tests, so the async CdpClient can't be driven from here.
+        Falls through to the caller's pkill -9 on any failure or timeout.
+        """
+        pattern = f"user-data-dir={self.config_dir}"
+        try:
+            if self.cdp is None:
+                raise CdpError("no CDP client")
+            ws_url = self.cdp._list_page_targets()[0]["webSocketDebuggerUrl"]
+            with ws_connect(ws_url, open_timeout=5) as ws:
+                ws.send(json.dumps({
+                    "id": 1,
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": "setTimeout(() => (window.electron || require('electron'))"
+                        ".remote.app.quit(), 0); 'ok'",
+                        "returnByValue": True,
+                    },
+                }))
+                ws.recv(timeout=5)
+        except Exception as e:  # any failure: the pkill -9 fallback still runs
+            logger.warning("[%s] Graceful quit not sent (%r); falling back to pkill -9", self.name, e)
+            return
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode != 0:
+                logger.warning(
+                    "[%s] Obsidian quit gracefully via app.quit() in %.1fs",
+                    self.name, timeout - (deadline - time.monotonic()),
+                )
+                return
+            time.sleep(0.25)
+        logger.warning(
+            "[%s] Obsidian still running %.0fs after app.quit(); falling back to pkill -9",
+            self.name, timeout,
+        )
 
     # Signals worth naming rather than leaving as a bare negative number.
     # -9 is the one that matters: the OOM killer and a stray `pkill -9` both
