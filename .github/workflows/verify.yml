@@ -2491,7 +2491,7 @@ jobs:
           # docker auto-allocates an ephemeral port, but between resolve and
           # bind another runner (or any process) can claim it. Retry the run
           # up to 5 times; each retry gets a fresh allocation.
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test \
@@ -2975,7 +2975,7 @@ jobs:
             docker pull "${LOCAL_REGISTRY}/postgres:18.4" 2>/dev/null && PG_IMAGE="${LOCAL_REGISTRY}/postgres:18.4"
           fi
           # Same port-race retry as unit-tests.
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql "$PG_IMAGE" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
@@ -3070,7 +3070,7 @@ jobs:
           docker rm -f "$PG_CONTAINER" 2>/dev/null || true
           docker build -q -t engram-pg-repack-postgres:ci -f ci/pg-repack/postgres.Dockerfile . >/dev/null
           # fsync and full_page_writes stay ON: this job proves a rewrite.
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
             -c log_line_prefix='%m [%p] %u@%d %a ' -c log_error_verbosity=verbose \
             -c log_min_error_statement=error -c log_lock_waits=on
@@ -3707,6 +3707,11 @@ jobs:
         # Guards ci/bin/ci-docker-run-retry: retries only bind errors, cleans
         # up by name, bounded. Stub docker on PATH, no daemon needed.
         run: bash test/scripts/ci_docker_run_retry_test.sh
+
+      - name: CI Postgres shared-memory self-check
+        # Every workflow Postgres starts through ci/bin/ci-postgres-run, which
+        # raises docker's 64MB /dev/shm cap (#2780).
+        run: bash test/scripts/ci_postgres_run_test.sh
 
       - name: ci aggregate gate self-check
         # Guards ci/bin/check-gates: a gate skipped because an upstream job
@@ -4367,7 +4372,7 @@ jobs:
           # the worst kind of red: it costs a human a full investigation to
           # learn nothing. Observed on run 30662527833. Retry up to 5 times;
           # each attempt gets a fresh allocation.
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_n1 \
@@ -4790,7 +4795,7 @@ jobs:
           ci/bin/ci-docker network create "$PG_CONTAINER-net" >/dev/null
           echo "MIXW_NETWORK=$PG_CONTAINER-net" >> "$GITHUB_ENV"
           echo "MIXW_DATABASE_URL=postgresql://engram:engram@pg:5432/engram_dev" >> "$GITHUB_ENV"
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
             --network "$PG_CONTAINER-net" --network-alias pg \
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \

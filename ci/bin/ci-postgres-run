@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The one way a workflow starts a throwaway Postgres.
+#
+# Postgres puts the dynamic shared memory of parallel queries and parallel
+# index builds in /dev/shm, which docker caps at 64MB. Parallel test
+# partitions filled it: ERROR 53100 (disk_full) "could not resize shared
+# memory segment" (#2780). The size is a cap, not a reservation.
+#
+# Usage: ci-postgres-run <ci-docker-run-retry args>
+exec "$(dirname "$0")/ci-docker-run-retry" --shm-size=1g "$@"
