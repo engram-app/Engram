@@ -528,21 +528,37 @@ defmodule Engram.Accounts do
     result
   end
 
+  @doc """
+  `query` (on `User`) narrowed to the one user `email` names, ignoring case,
+  backed by `users_email_lower_index` (two probes, one round trip).
+
+  A password signup stores the address folded by `Engram.Casefold`; a
+  Clerk row keeps the provider's case. Postgres lower() and the Elixir fold
+  disagree on some letters (U+0130 gives "i" + U+0307 in Elixir, a plain "i"
+  in Postgres; letters newer than Unicode 15.1), so matching only one fold
+  misses the other kind of row. Both are tried, and when each names a
+  different user (the unique index on lower(email) allows that) the signup's
+  own fold wins.
+  """
+  @spec where_email(Ecto.Queryable.t(), String.t()) :: Ecto.Query.t()
+  def where_email(query, email) do
+    typed = String.trim(email)
+    folded = Engram.Casefold.downcase(typed)
+
+    from(u in query,
+      where:
+        fragment("lower(?)", u.email) == fragment("lower(?)", ^folded) or
+          fragment("lower(?)", u.email) == fragment("lower(?)", ^typed),
+      order_by: [desc: fragment("lower(?) = lower(?)", u.email, ^folded)],
+      limit: 1
+    )
+  end
+
   def verify_password(email, password) do
     # Case-insensitive on `email` (backed by `users_email_lower_index`), NOT
     # `normalized_email`: that column collapses gmail dots/plus tags for dup
     # detection, so matching on it would accept aliases as login identifiers.
-    # lower() on both sides, as `users_email_lower_index` and
-    # `find_or_create_by_external_id/3` do: Postgres folds some letters
-    # differently from `Engram.Casefold` (U+0130, letters newer than 15.1).
-    login_email = String.trim(email)
-
-    case Repo.one(
-           from(u in User,
-             where: fragment("lower(?)", u.email) == fragment("lower(?)", ^login_email)
-           ),
-           skip_tenant_check: true
-         ) do
+    case Repo.one(where_email(User, email), skip_tenant_check: true) do
       %User{password_hash: hash} = user when is_binary(hash) ->
         # Spec §10: block suspended/deleted at the login chokepoint. Check after
         # password verification so timing matches the wrong-password path.

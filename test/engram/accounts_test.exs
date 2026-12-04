@@ -240,6 +240,26 @@ defmodule Engram.AccountsTest do
       assert found.id == user.id
     end
 
+    # A password signup stores the Elixir fold (`Engram.Casefold`): U+0130
+    # becomes "i" + U+0307, which Postgres lower() keeps, while lower() of the
+    # typed address gives a plain "i". Comparing lower() alone missed it.
+    test "matches a password signup whose address Postgres folds differently" do
+      {:ok, user} = Accounts.create_user_with_password("\u0130nfo@Test.com", "longpassword1")
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == user.id
+    end
+
+    # Both folds can name a row ("i" + U+0307 vs a plain "i"): the unique
+    # index on lower(email) allows both, and the signup's own fold wins.
+    test "prefers the signup fold when both folds name a user" do
+      {:ok, signup} = Accounts.create_user_with_password("\u0130nfo@Test.com", "longpassword1")
+      {:ok, _plain} = Accounts.create_user_with_password("info@test.com", "otherpassword1")
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == signup.id
+    end
+
     test "does not match a gmail dot/plus alias of the stored email" do
       {:ok, _} = Accounts.create_user_with_password("me.foo@gmail.com", "longpassword1")
 
