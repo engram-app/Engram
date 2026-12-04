@@ -95,10 +95,8 @@ defmodule Engram.Notes.HardDelete do
     with :ok <- Indexing.delete_note_index(note, trashed_only: true) do
       {:ok, {rows, keys}} =
         Repo.with_tenant(user_id, fn ->
-          from(n in Note,
-            where:
-              n.id == ^id and n.kind == "note" and not is_nil(n.deleted_at) and
-                n.deleted_at < ^cutoff,
+          from(n in user_trashed(cutoff),
+            where: n.id == ^id,
             select: n.id,
             lock: "FOR UPDATE"
           )
@@ -109,6 +107,24 @@ defmodule Engram.Notes.HardDelete do
       :ok = delete_blobs(keys)
       if rows == [], do: :kept, else: :purged
     end
+  end
+
+  @doc """
+  Notes a user trashed before `cutoff`: the purge's predicate, and the
+  `notes_trashed_deleted_at` partial index's (keep the two in step).
+  `content_hash <> ''` leaves out the tombstone a rename mints for the old
+  path (`Notes.rename_note/5`, the folder rename cascade): a fresh row with
+  `content_hash: ""` that nobody trashed. A user delete is an UPDATE that
+  keeps the note's real hash. A NULL hash (a CRDT create whose content never
+  landed) is left out too: kept, never purged.
+  """
+  @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
+  def user_trashed(%DateTime{} = cutoff) do
+    from(n in Note,
+      where:
+        not is_nil(n.deleted_at) and n.kind == "note" and n.content_hash != "" and
+          n.deleted_at < ^cutoff
+    )
   end
 
   defp id_query(ids) when is_list(ids),

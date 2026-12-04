@@ -12,6 +12,10 @@ defmodule Engram.Workers.TrashPurge do
   restore window (`Billing.trash_retention_days/1`), so nothing still
   restorable is purged.
 
+  Only notes a user trashed (`HardDelete.user_trashed/1`): rename
+  tombstones are kept. Discovery reads `notes_trashed_deleted_at`, oldest
+  first.
+
   Tenancy: discovery is cross-tenant, on `Repo.maintenance()` (refused where
   RLS is enforced with no maintenance pool, `Repo.maintenance_only/3`); every
   delete runs in its owner's `with_tenant`.
@@ -27,7 +31,7 @@ defmodule Engram.Workers.TrashPurge do
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{HardDelete, Note}
+  alias Engram.Notes.HardDelete
   alias Engram.Repo
   alias Engram.ServiceConfig
 
@@ -80,16 +84,15 @@ defmodule Engram.Workers.TrashPurge do
     :ok
   end
 
-  # ponytail: unordered LIMIT over the trashed notes (no deleted_at index);
-  # one big tenant can fill the scan and slow others to @per_tenant a run.
-  # Add an index on notes (deleted_at) WHERE deleted_at IS NOT NULL if the
-  # backlog or the scan cost grows.
+  # Oldest first on `notes_trashed_deleted_at`. ponytail: one tenant with
+  # more than @scan old notes fills the scan and slows others to
+  # @per_tenant a run until it drains; partition by owner if that bites.
   defp candidates(cutoff) do
     Repo.cross_tenant(fn ->
       Repo.maintenance().all(
-        from(n in Note,
-          where: n.kind == "note" and not is_nil(n.deleted_at) and n.deleted_at < ^cutoff,
+        from(n in HardDelete.user_trashed(cutoff),
           select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id},
+          order_by: n.deleted_at,
           limit: @scan
         )
       )

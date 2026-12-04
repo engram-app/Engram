@@ -224,6 +224,67 @@ defmodule Engram.Workers.TrashPurgeTest do
     refute Enum.any?([a.id, b.id], &note_exists?/1)
   end
 
+  # A rename mints a fresh tombstone row for the OLD path (content_hash "",
+  # no body) so offline clients pull a delete for it. Nobody trashed it, and
+  # the purge must not touch it; the renamed note, once the user trashes it,
+  # is purged as usual.
+  test "keeps a 31-day-old rename tombstone, purges the user-trashed note" do
+    switch_on()
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+
+    {:ok, note} =
+      Engram.Notes.upsert_note(user, vault, %{"path" => "old.md", "content" => "x"}, actor: "api")
+
+    {:ok, _} = Engram.Notes.rename_note(user, vault, "old.md", "new.md")
+    assert :deleted = Engram.Notes.delete_note_reporting(user, vault, "new.md")
+
+    Repo.update_all(
+      from(n in Note, where: n.vault_id == ^vault.id),
+      [set: [deleted_at: days_ago(31)]],
+      @skip
+    )
+
+    [tomb_id] =
+      Repo.all(
+        from(n in Note, where: n.vault_id == ^vault.id and n.id != ^note.id, select: n.id),
+        @skip
+      )
+
+    assert :ok = perform_job(TrashPurge, %{})
+
+    assert note_exists?(tomb_id), "the rename tombstone was purged"
+    refute note_exists?(note.id), "the user-trashed note was kept"
+  end
+
+  test "discovery reads the trashed-notes index, oldest first", %{user: u, vault: v} do
+    switch_on()
+    # Prod's shape: live notes, some user trash, and far more tombstones a
+    # rename minted (never purged), which an index on every tombstone would
+    # walk on each run.
+    for _ <- 1..200, do: insert(:note, user: u, vault: v)
+    for d <- 1..50, do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
+    tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
+
+    Repo.query!(
+      """
+      INSERT INTO notes
+      SELECT (jsonb_populate_record(NULL::notes, to_jsonb(n) ||
+        jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g))).*
+      FROM notes n, generate_series(1, 300) g WHERE n.id = $1
+      """,
+      [Ecto.UUID.dump!(tomb.id)],
+      timeout: 120_000
+    )
+
+    {_, queries} = Engram.QueryRecorder.record(fn -> TrashPurge.run(0, 0) end)
+    [sql] = for s <- Engram.QueryPlan.reading(queries, "notes"), s =~ "deleted_at", do: s
+
+    plan = Engram.QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true, bitmapscan: false)
+    assert plan =~ "notes_trashed_deleted_at", plan
+    refute plan =~ "Sort", "the index order should serve ORDER BY deleted_at\n" <> plan
+  end
+
   describe "tenant isolation" do
     setup %{user: u, vault: v} do
       other = insert(:user)
