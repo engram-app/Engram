@@ -133,14 +133,7 @@ defmodule Engram.Accounts do
         {:ok, user}
 
       nil ->
-        case Repo.one(
-               # lower() on both sides, as users_email_lower_index does: Elixir's
-               # String.downcase folds some non-ASCII letters differently.
-               from(u in User,
-                 where: fragment("lower(?)", u.email) == fragment("lower(?)", ^email)
-               ),
-               skip_tenant_check: true
-             ) do
+        case Repo.one(where_email(User, email), skip_tenant_check: true) do
           %User{external_id: nil} = user ->
             user
             |> Ecto.Changeset.change(%{external_id: external_id})
