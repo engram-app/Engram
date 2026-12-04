@@ -195,9 +195,12 @@ RUN sh /tmp/pg-repack-fetch.sh client /usr/local/bin
 # ─── Runner ───────────────────────────────────────────────────────────────
 FROM ${RUNNER_IMAGE}
 
+# libsctp1: OTP 29's socket NIF dlopens libsctp.so.1 and, when it is
+# missing, prints an ESOCK warning to stdout on every `rpc`/`eval`, which
+# corrupts any caller that parses the command's output.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses6 locales ca-certificates curl libpq5
+    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses6 locales ca-certificates curl libpq5 libsctp1
 
 COPY --from=pg_repack /usr/local/bin/pg_repack /usr/local/bin/pg_repack
 RUN test "$(pg_repack --version)" = "pg_repack 1.5.3"
