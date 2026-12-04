@@ -455,15 +455,10 @@ defmodule Engram.Release do
   end
 
   defp set_platform_role(repo, email, from, to, action) do
-    email = email |> String.trim() |> String.downcase()
-
     user =
-      repo.one(
-        from(u in Engram.Accounts.User,
-          where: fragment("lower(?)", u.email) == ^email and is_nil(u.deleted_at),
-          lock: "FOR UPDATE"
-        )
-      )
+      from(u in Engram.Accounts.User, where: is_nil(u.deleted_at), lock: "FOR UPDATE")
+      |> Engram.Accounts.where_email(email)
+      |> repo.one()
 
     cond do
       is_nil(user) ->

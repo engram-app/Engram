@@ -160,7 +160,9 @@ defmodule Engram.NotesVaultScanTest do
       put!(u, v, "root.md", "r")
 
       {_, reads} =
-        notes_reads(fn -> Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end) end)
+        notes_reads(fn ->
+          Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end)
+        end)
 
       assert [one] = reads, "notes reads:\n#{Enum.join(reads, "\n")}"
       assert one =~ "GROUP BY" and one =~ "UNION ALL"
@@ -189,14 +191,16 @@ defmodule Engram.NotesVaultScanTest do
                ["Home/C.md", "Job/A.md", "Job/Sub/B.md", "Workshop/D.md"]
 
       # A vault big enough that the plan reflects selectivity, not a tiny
-      # table's cost ties (as NotesPathIndexPlanTest). Added after the rename:
-      # their ciphertext is not real, and only the plan reads them.
-      # One bulk INSERT (`Fixtures.insert_notes!/3`), not 1,000 round trips:
-      # the same factory rows, through the same triggers.
+      # table's cost ties (as NotesPathIndexPlanTest). Added after the rename,
+      # spread over 100 folders as a real vault is: since Q3 a live note
+      # always names a folder row, so 1,000 notes in one folder (the root)
+      # made `folder_ref_id = ANY($3)` look ~90% of the vault to the generic
+      # plan, and the index choice a cost tie that flaked. One bulk INSERT
+      # (`Fixtures.insert_notes!/3`), not 1,000 round trips.
       Engram.Fixtures.insert_notes!(
         u,
         v,
-        for(_ <- 1..1000, do: build(:note, folder_ref_id: nil))
+        for(i <- 1..1000, do: %{path: "Pad#{rem(i, 100)}/n#{i}.md"})
       )
 
       plan = QueryPlan.generic_plan(fetch, analyze: ["notes"], bitmapscan: false)

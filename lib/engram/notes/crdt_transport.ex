@@ -115,7 +115,7 @@ defmodule Engram.Notes.CrdtTransport do
   def safe_wire_frame?(<<0, 0, rest::binary>>) do
     case read_leb128_varuint(rest) do
       {:ok, sv_len, payload} when byte_size(payload) >= sv_len ->
-        <<sv::binary-size(sv_len), _::binary>> = payload
+        <<sv::binary-size(^sv_len), _::binary>> = payload
         plausible_state_vector?(sv)
 
       _ ->

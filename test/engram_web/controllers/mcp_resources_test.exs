@@ -355,10 +355,7 @@ defmodule EngramWeb.McpResourcesTest do
   end
 
   defp delete!(user, vault, path) do
-    case Engram.Notes.delete_note(user, vault, path) do
-      :ok -> :ok
-      {:ok, _} -> :ok
-    end
+    :ok = Engram.Notes.delete_note(user, vault, path)
   end
 
   defp restrict_key_to!(key_row, vault) do

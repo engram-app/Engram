@@ -6123,7 +6123,9 @@ defmodule Engram.Notes do
       # The tombstone's body only when this insert made its row (a no-op
       # insert names a row that is not ours).
       _ =
-        NoteBody.put!([{note.id, full_kw} | if(inserted == 1, do: [{tomb_id, tomb_kw}], else: [])])
+        NoteBody.put!([
+          {note.id, full_kw} | if(inserted == 1, do: [{tomb_id, tomb_kw}], else: [])
+        ])
 
       if inserted == 0 do
         require Logger

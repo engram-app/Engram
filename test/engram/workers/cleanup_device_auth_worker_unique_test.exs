@@ -4,8 +4,6 @@ defmodule Engram.Workers.CleanupDeviceAuthWorkerUniqueTest do
 
   alias Engram.Workers.CleanupDeviceAuthWorker
 
-  require Logger
-
   # A slow run must not stack the next tick behind it, and a failing DELETE
   # is not worth Oban's default 20 attempts: the next tick retries it.
   test "a pending run absorbs the next tick" do

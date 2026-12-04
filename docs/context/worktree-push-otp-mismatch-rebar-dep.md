@@ -35,8 +35,8 @@ The credo gate then fails because Stage B needs a compiled app.
 `.githooks/pre-push` (the repo sets `core.hooksPath=.githooks`) runs the quality
 gates **before any remote transfer** — Stage A is `mix format` + `mix compile
 --warnings-as-errors` in parallel, Stage B is `credo` + `sobelow`. Those gates
-invoke `mix` from `PATH`. The project pins `erlang 27.3.4.14` /
-`elixir 1.17.3-otp-27` in `.tool-versions` via mise, so only a `mise exec --`
+invoke `mix` from `PATH`. The project pins `erlang 29.1.3` /
+`elixir 1.20.5-otp-29` in `.tool-versions` via mise, so only a `mise exec --`
 invocation gets the right toolchain; a bare shell gets the system OTP 26.
 
 `:opentelemetry` is a rebar3 dep. Compiling it under OTP 26 leaves a
@@ -94,7 +94,7 @@ trees before concluding the blast radius was worktree-only.
 ## References
 
 - `.githooks/pre-push`, `.githooks/post-checkout`
-- `.tool-versions` (erlang 27.3.4.14 / elixir 1.17.3-otp-27)
+- `.tool-versions` (erlang 29.1.3 / elixir 1.20.5-otp-29)
 - Sibling worktree/hardlink failure with a different root cause (missing
   yecc/leex-generated beams) → `docs/context/worktree-deps-artifact-staleness.md`
 - `docs/context/testing-strategy.md` → "Quality tooling" (pre-push hook), "Local gate loop before pushing" (pipe-to-tail rule)

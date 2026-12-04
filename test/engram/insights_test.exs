@@ -1,6 +1,8 @@
 defmodule Engram.InsightsTest do
   use Engram.DataCase, async: true
 
+  import Engram.Test.Opaque
+
   alias Engram.Analytics.Event
   alias Engram.Insights
   alias Engram.Insights.UserDailyMetric
@@ -394,7 +396,7 @@ defmodule Engram.InsightsTest do
   end
 
   test "only :all is a scope" do
-    assert_raise FunctionClauseError, fn -> Insights.report("funnel", {:org, "x"}) end
+    assert_raise FunctionClauseError, fn -> Insights.report("funnel", opaque({:org, "x"})) end
     assert_raise FunctionClauseError, fn -> Insights.report("nope", :all) end
   end
 end

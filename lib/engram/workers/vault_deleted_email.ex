@@ -14,8 +14,6 @@ defmodule Engram.Workers.VaultDeletedEmail do
   alias Engram.Repo
   alias Engram.Vaults.Vault
 
-  require Logger
-
   @retention_days 30
 
   @impl Oban.Worker

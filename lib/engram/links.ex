@@ -43,6 +43,7 @@ defmodule Engram.Links do
 
   alias Engram.Attachments.Attachment
   alias Engram.Batch
+  alias Engram.Casefold
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Folders.WalkSql
@@ -97,8 +98,12 @@ defmodule Engram.Links do
   # the overflow.
   @insert_chunk Batch.insert_rows()
 
-  # Unicode decides `String.length/1` (graphemes) and `String.downcase/1`,
-  # so keys computed under another Unicode version are not trusted.
+  # `path_length` counts graphemes, which OTP's `:unicode_util` segments
+  # (OTP 29 joins Indic conjuncts that OTP 27 split), so keys computed under
+  # another runtime are not trusted. The stamp names Elixir's Unicode
+  # version, which moves with the OTP pin today; `NoteKeysTest` fails if one
+  # moves without the other. (`String.downcase/1` is frozen in
+  # `Engram.Casefold` and no longer depends on it.)
   @link_keys_version String.Unicode.version() |> Tuple.to_list() |> Enum.join(".")
 
   # The stamp test as SQL, the version inlined as a literal rather than a
@@ -120,7 +125,7 @@ defmodule Engram.Links do
   end
 
   # The trigger's smallint reading of the stamp (`notes.link_keys_v`,
-  # major * 100 + minor), which `notes_link_keys_stale` carries.
+  # major * 100 + minor).
   @link_keys_code @link_keys_version
                   |> String.split(".")
                   |> then(fn [major, minor | _] ->
@@ -249,7 +254,7 @@ defmodule Engram.Links do
 
   # Own domain, so a lowercase path's key never equals its `path_hmac`.
   defp ci_hmac(filter_key, text),
-    do: Crypto.hmac_field(filter_key, "ci\0" <> String.downcase(text))
+    do: Crypto.hmac_field(filter_key, "ci\0" <> Casefold.downcase(text))
 
   @doc """
   Lowercased basename with `.md`/`.canvas` stripped (other extensions kept).
@@ -258,7 +263,7 @@ defmodule Engram.Links do
   """
   @spec basename_key(String.t()) :: String.t()
   def basename_key(path_or_target) do
-    base = path_or_target |> String.split("/") |> List.last() |> String.downcase()
+    base = path_or_target |> String.split("/") |> List.last() |> Casefold.downcase()
     ext = Path.extname(base)
     if ext in @note_exts, do: String.replace_suffix(base, ext, ""), else: base
   end
@@ -469,7 +474,7 @@ defmodule Engram.Links do
   # Same extension-preference + cross-table-fallback rule as `resolve_target/4`,
   # reading from the prefetch instead of the DB.
   defp resolve_prefetched(candidates, hmac, target) do
-    ext = target |> Path.basename() |> Path.extname() |> String.downcase()
+    ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
 
     route_resolution(
       ext,
@@ -554,7 +559,7 @@ defmodule Engram.Links do
   defp do_resolve_target(user, vault, target, _link_type, filter_key, dek) do
     key = basename_key(target)
     hmac = Crypto.hmac_field(filter_key, key)
-    ext = target |> Path.basename() |> Path.extname() |> String.downcase()
+    ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
 
     route_resolution(
       ext,
@@ -741,7 +746,7 @@ defmodule Engram.Links do
       sorted
       |> Enum.with_index()
       |> Enum.reduce(%{}, fn {{id, path}, rank}, acc ->
-        Map.put_new(acc, String.downcase(path), {rank, id})
+        Map.put_new(acc, Casefold.downcase(path), {rank, id})
       end)
 
     %{sorted: sorted, by_path: by_path}
@@ -758,7 +763,7 @@ defmodule Engram.Links do
   # target takes the best-ranked same-basename candidate.
   defp resolve_from_candidates(%{sorted: sorted, by_path: by_path}, target, tag) do
     if String.contains?(target, "/") do
-      variants = Enum.map(["" | @note_exts], &String.downcase(target <> &1))
+      variants = Enum.map(["" | @note_exts], &Casefold.downcase(target <> &1))
 
       variants
       |> Enum.flat_map(fn variant ->
@@ -787,7 +792,7 @@ defmodule Engram.Links do
     suffixes = Enum.map(variants, &("/" <> &1))
 
     case Enum.find(sorted, fn {_id, path} ->
-           String.ends_with?(String.downcase(path), suffixes)
+           String.ends_with?(Casefold.downcase(path), suffixes)
          end) do
       nil -> :dangling
       {id, _path} -> {tag, id}
@@ -963,7 +968,7 @@ defmodule Engram.Links do
     if basename_key(target) != basename_key(old_path) do
       false
     else
-      ext = target |> Path.basename() |> Path.extname() |> String.downcase()
+      ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
 
       case route_resolution(
              ext,
@@ -1348,13 +1353,13 @@ defmodule Engram.Links do
   # second table only wins because the first came back dangling, and on a
   # partial set the first may hold a suffix match it never fetched.
   defp exact_path_hit?(indexed, hmac, target) do
-    variants = Enum.map(["" | @note_exts], &String.downcase(target <> &1))
-    first = target |> Path.basename() |> Path.extname() |> String.downcase() |> first_table()
+    variants = Enum.map(["" | @note_exts], &Casefold.downcase(target <> &1))
+    first = target |> Path.basename() |> Path.extname() |> Casefold.downcase() |> first_table()
 
     with {^first = tag, id} <- resolve_prefetched(indexed, hmac, target),
          %{sorted: sorted} <- get_in(indexed, [table_of(tag), hmac]),
          {_id, path} <- List.keyfind(sorted, id, 0) do
-      String.downcase(path) in variants
+      Casefold.downcase(path) in variants
     else
       _ -> false
     end
@@ -1655,7 +1660,7 @@ defmodule Engram.Links do
 
     texts =
       Map.new(Enum.zip(unkeyed, target_texts(unkeyed, dek)), fn {edge, text} ->
-        {edge.id, text && String.downcase(text)}
+        {edge.id, text && Casefold.downcase(text)}
       end)
 
     picked =
@@ -1836,7 +1841,7 @@ defmodule Engram.Links do
     # The full path and every shorter tail of it that still has a folder
     # (`a/b/note.md` -> `a/b/note.md`, `b/note.md`), each with and without a
     # note extension: a qualified link can name any of them (suffix_match/3).
-    segments = path |> String.downcase() |> String.split("/")
+    segments = path |> Casefold.downcase() |> String.split("/")
 
     pathed =
       for n <- (length(segments) - 1)..1//-1,

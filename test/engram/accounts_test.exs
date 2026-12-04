@@ -89,6 +89,23 @@ defmodule Engram.AccountsTest do
       assert linked.external_id == "clerk_user_link"
     end
 
+    # The email match uses `Accounts.where_email/2`, as password login does:
+    # U+0130 folds to "i" + U+0307 in `Engram.Casefold` (the signup and
+    # normalized_email identity) but to a plain "i" in Postgres lower().
+    # lower() alone linked the token to the plain-"i" row.
+    test "links the row whose signup fold matches a U+0130 email" do
+      folded = insert(:user, email: "i̇nfo@test.com")
+      _plain = insert(:user, email: "info@test.com")
+
+      assert {:ok, linked} =
+               Accounts.find_or_create_by_external_id("clerk_user_dotted", %{
+                 email: "İnfo@test.com"
+               })
+
+      assert linked.id == folded.id
+      assert linked.external_id == "clerk_user_dotted"
+    end
+
     test "refuses to relink a user that already has a different external_id" do
       user = insert(:user, email: "owned@test.com")
 
@@ -225,6 +242,39 @@ defmodule Engram.AccountsTest do
 
       assert {:ok, found} = Accounts.verify_password("upper.case@test.com", "longpassword1")
       assert found.id == user.id
+    end
+
+    # Postgres lower() maps U+0130 to "i"; String.downcase gives "i" + U+0307.
+    # Folding only the input in Elixir missed this stored row.
+    test "matches a stored email whose letters Postgres folds differently" do
+      user = insert(:user, email: "\u0130nfo@Test.com")
+
+      user
+      |> Ecto.Changeset.change(%{password_hash: Bcrypt.hash_pwd_salt("longpassword1")})
+      |> Engram.Repo.update!(skip_tenant_check: true)
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == user.id
+    end
+
+    # A password signup stores the Elixir fold (`Engram.Casefold`): U+0130
+    # becomes "i" + U+0307, which Postgres lower() keeps, while lower() of the
+    # typed address gives a plain "i". Comparing lower() alone missed it.
+    test "matches a password signup whose address Postgres folds differently" do
+      {:ok, user} = Accounts.create_user_with_password("\u0130nfo@Test.com", "longpassword1")
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == user.id
+    end
+
+    # Both folds can name a row ("i" + U+0307 vs a plain "i"): the unique
+    # index on lower(email) allows both, and the signup's own fold wins.
+    test "prefers the signup fold when both folds name a user" do
+      {:ok, signup} = Accounts.create_user_with_password("\u0130nfo@Test.com", "longpassword1")
+      {:ok, _plain} = Accounts.create_user_with_password("info@test.com", "otherpassword1")
+
+      assert {:ok, found} = Accounts.verify_password("\u0130nfo@Test.com", "longpassword1")
+      assert found.id == signup.id
     end
 
     test "does not match a gmail dot/plus alias of the stored email" do

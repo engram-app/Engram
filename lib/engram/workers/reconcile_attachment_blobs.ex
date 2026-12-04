@@ -148,7 +148,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   # truncated page is carried into the next one before it is decided.
   defp reconcile(user_id, vault_id) do
     prefix = "#{user_id}/#{vault_id}/objects/"
-    acc = %{seen: MapSet.new(), restored: 0, versioned?: false, listed?: false}
+    acc = %{seen: %{}, restored: 0, versioned?: false, listed?: false}
 
     case pages(user_id, vault_id, prefix, nil, [], acc) do
       {:ok, %{listed?: true, versioned?: false}} ->
@@ -164,7 +164,9 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         :ok = clear_unavailable()
         # Live keys with no entry at all, read AFTER the listing finished, so
         # an upload that landed meanwhile is caught by the exists? re-check.
-        missing = for {id, key} <- live_keys(user_id, vault_id), key not in seen, do: {id, key}
+        missing =
+          for {id, key} <- live_keys(user_id, vault_id), not is_map_key(seen, key), do: {id, key}
+
         :ok = report_unrecoverable(user_id, vault_id, missing)
         log_restored(vault_id, restored)
 
@@ -189,7 +191,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         acc = %{
           acc
           | restored: acc.restored + restore_page(user_id, vault_id, by_key),
-            seen: MapSet.union(acc.seen, by_key |> Map.keys() |> MapSet.new()),
+            seen: Map.merge(acc.seen, Map.new(by_key, fn {key, _} -> {key, true} end)),
             versioned?: acc.versioned? or Enum.any?(entries, &versioned_entry?/1),
             listed?: acc.listed? or entries != []
         }

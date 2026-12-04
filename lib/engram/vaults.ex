@@ -1382,7 +1382,7 @@ defmodule Engram.Vaults do
   defp slug_base(name) do
     name
     |> to_nfkd()
-    |> String.downcase()
+    |> Engram.Casefold.downcase()
     |> transliterate()
     # Combining marks left behind by the NFKD decomposition above.
     |> String.replace(~r/\p{Mn}/u, "")
@@ -1396,15 +1396,13 @@ defmodule Engram.Vaults do
     |> String.trim("-")
   end
 
-  # `:unicode.characters_to_nfkd_binary/1` returns an {:error, _, _} tuple on
-  # invalid UTF-8 rather than raising. Plug and Jason both reject invalid UTF-8
-  # upstream so this is currently unreachable over HTTP, but a FunctionClauseError
-  # deep in a normalization pipeline is a bad way to find that out.
+  # Invalid UTF-8 slugs to "" (the stored slug is ASCII). Plug and Jason both
+  # reject invalid UTF-8 upstream so this is currently unreachable over HTTP,
+  # but a FunctionClauseError deep in a normalization pipeline is a bad way to
+  # find that out. NFKD at Unicode 15.0 (`Engram.Casefold`): the slug is
+  # stored and `slugify_ref/1` compares against it.
   defp to_nfkd(name) do
-    case :unicode.characters_to_nfkd_binary(name) do
-      binary when is_binary(binary) -> binary
-      _ -> ""
-    end
+    if String.valid?(name), do: Engram.Casefold.normalize(name, :nfkd), else: ""
   end
 
   defp transliterate(binary) do

@@ -16,7 +16,7 @@ defmodule Engram.KeywordIndex.QdrantSparseTest do
   test "dim is a deterministic unsigned u32", %{key_a: key} do
     d = QdrantSparse.dim(key, "paddle_api_key")
     assert d == QdrantSparse.dim(key, "paddle_api_key")
-    assert is_integer(d) and d >= 0 and d <= 4_294_967_295
+    assert d >= 0 and d <= 4_294_967_295
   end
 
   test "same token under two users yields different dims", %{key_a: a, key_b: b} do

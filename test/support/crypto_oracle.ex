@@ -16,7 +16,7 @@ defmodule Engram.CryptoOracle do
 
   def decrypt(ct_with_tag, nonce, key, aad) when byte_size(ct_with_tag) >= 16 do
     size = byte_size(ct_with_tag) - 16
-    <<ct::binary-size(size), tag::binary-size(16)>> = ct_with_tag
+    <<ct::binary-size(^size), tag::binary-size(16)>> = ct_with_tag
 
     case :crypto.crypto_one_time_aead(:aes_256_gcm, key, nonce, ct, aad, tag, false) do
       plain when is_binary(plain) -> {:ok, plain}

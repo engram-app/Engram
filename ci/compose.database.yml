@@ -26,12 +26,8 @@ services:
     image: ${ENGRAM_CI_IMAGE:-engram-ci:local}
     build:
       context: ..
-      args:
-        # Bare image refs; runner's HTTPS_PROXY config caches via FastRaid
-        # transparently (see docs/context/runner-vm-setup.md Gotcha #6).
-        # No BUILDER_IMAGE here: the Dockerfile default is the single source,
-        # and it feeds the engram-deps hash (CI builds the deps stage directly).
-        RUNNER_IMAGE: debian:bookworm-20241202-slim
+      # No build args: the Dockerfile's BUILDER_IMAGE/RUNNER_IMAGE defaults are
+      # the single source (BUILDER_IMAGE also feeds the engram-deps hash).
     ports:
       - "${CI_ENGRAM_PORT:-8110}:4000"
     environment:

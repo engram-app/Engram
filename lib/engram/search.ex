@@ -24,7 +24,7 @@ defmodule Engram.Search do
   alias Engram.Vector.Qdrant
   alias EngramWeb.RateLimiter
 
-  require OpenTelemetry.Tracer, as: Tracer
+  alias OpenTelemetry.Tracer
 
   require Logger
 

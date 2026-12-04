@@ -11,8 +11,6 @@ defmodule Engram.ServiceConfig.FlagsTest do
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
 
-  require Logger
-
   setup do
     ServiceConfig.put_override(:service_overrides_enabled, true)
     Cache.clear_local(:service_overrides)

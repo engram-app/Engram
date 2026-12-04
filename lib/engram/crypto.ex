@@ -1049,7 +1049,7 @@ defmodule Engram.Crypto do
           candidates
           |> Enum.flat_map(&decrypt_one(&1, vaults_by_id, dek_or_nil, collection))
 
-        if decrypted == [] and candidates != [] do
+        if decrypted == [] do
           {:error, :decrypt_failed}
         else
           {:ok, decrypted}

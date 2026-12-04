@@ -46,6 +46,10 @@ defmodule Engram.Notes.KeyAliases do
   @fields Enum.map(@key_fields["fields"].values, &elem(&1, 0))
 
   @english MapSet.new(@fields ++ @key_fields["english"])
+  # A MapSet in a module attribute is a compile-time literal, which Dialyzer on
+  # OTP 29 reads as a plain map rather than the opaque `:sets` type; runtime
+  # readers use this plain map (`english?/1`) instead.
+  @english_index Map.new(@english, &{&1, true})
 
   @dir Path.expand("../../../frontend/src/i18n/locale/keys", __DIR__)
 
@@ -97,7 +101,11 @@ defmodule Engram.Notes.KeyAliases do
 
   @doc "Every English name a named field answers to; an alias equal to one is ignored."
   @spec english() :: MapSet.t(String.t())
-  def english, do: @english
+  def english, do: MapSet.new(Map.keys(@english_index))
+
+  @doc "Whether `name` (already lowercased) is one of `english/0`."
+  @spec english?(String.t()) :: boolean()
+  def english?(name), do: is_map_key(@english_index, name)
 
   @doc "The alias table's version (stamped on `notes.key_alias_version`)."
   def version, do: @version

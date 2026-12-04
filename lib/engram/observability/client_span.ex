@@ -19,8 +19,8 @@ defmodule Engram.Observability.ClientSpan do
   client's wall-clock instant exactly. `client_span_test` pins this
   round-trip against the in-memory exporter.
   """
+  alias OpenTelemetry.Span
   require OpenTelemetry.Tracer, as: Tracer
-  require OpenTelemetry.Span, as: Span
 
   @spec record(%{
           :traceparent => String.t(),
