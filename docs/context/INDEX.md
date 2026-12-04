@@ -6,6 +6,10 @@ Trigger → doc. Not auto-loaded: agents grep this file before non-trivial work 
 Grouped index into `docs/context/`. Each entry is a trigger → doc; read the doc itself for full detail.
 
 **Architecture & Decisions**
+- Writing raw DML in a migration on a tenant table (FORCE RLS makes it a silent 0-row success; dev/CI superuser hides it; `migration_rls_lint_test`) → `docs/context/migrations-force-rls-data-dml.md`
+- Adding or changing a cap on what one note costs (10 MB size, chunks, links, tags, outline, `get_notes` bytes), or a huge/hostile note blowing memory or CPU → `docs/context/document-bounds.md`
+- Writing or reading the `folders` table or `folder_ref_id`: the root row, which writers keep stored paths, explicit folders vs markers, when a reference or `name_stamp` is trustworthy → `docs/context/folder-rows-writers-and-reads.md`
+- Reshaping `notes`/`chunks` (table split, column types, indexes, round trips per hot path, size at 100k users); design-only research from 2026-10-20 → `docs/context/notes-chunks-hyperopt.md`
 - Changing chunking, tokenizing or what the keyword leg encodes (version stamps, the reconcile sweep, why "run X per vault after deploy" is a defect) (also: why quoted-phrase pairs were dropped, the query-time phrase check, the disk-peak trap of the in-place rewrite) → `docs/context/index-version-self-heal.md`
 - Adding a backfill that must reach existing rows (`Engram.DataMigration`, completion ledger, `any_row?`, `:done` semantics, why not an operator command) → `docs/context/data-migrations-ledger.md`
 - Sizing a DataMigration backfill's WAL/disk cost for prod, or a staging WAL measurement that looks cheap (staging touches a big share of a small table per checkpoint, so full-page images are shared; match density, not rows/min) → `docs/context/backfill-wal-projection.md`
@@ -36,6 +40,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Making a route edge-cacheable, or adding a host/path to the Cloudflare Cache Rule (headers that vary by request poison a shared entry; `Vary` is ignored) → `docs/context/edge-cache-request-varying-headers.md`
 
 **Sync & CRDT**
+- Changing the frontmatter fence rule (`---` open/close, BOM, CRLF), or web/backend/Obsidian disagree on what is frontmatter (Rust copy, TS copy, shared fixture table) → `docs/context/frontmatter-fence-rule.md`
 - Writing a delete/rename tombstone, broadcast or old path built from a note's stored `path_*` after folders can move without cascading (folder write stop, issue 2523 stage S5): use `Location.shown_path/3`, because the plugin applies catch-up deletes BY PATH and a stale path trashes an unrelated note → `docs/context/tombstone-shown-path-plugin-deletes-by-path.md`
 - Server-side sync protocol: seq change-log, `crdt_catchup_since` page builder, manifest, realtime channel (start here for sync work) → `docs/context/sync-protocol.md`
 - Phoenix Channel events, conflict flow, plugin integration → `docs/context/channel-event-contract.md`
@@ -61,6 +66,8 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - `y-indexeddb` `whenSynced` never resolves after `destroy()` → `docs/context/y-indexeddb-whensynced-destroy-hang.md`
 
 **Indexing & Search**
+- Asking who is spending Voyage tokens (Prometheus by tier, model, trigger), or the chunk reuse ratio → `docs/context/embed-cost-metrics.md`
+- Touching `payload_version`, `PayloadV6`, `ReconcileNotePayloads` or the vector point payload (the folder-row-id design is superseded; read the top banners first) → `docs/context/payload-v6.md`
 - Oban indexing pipeline — dedup/debounce, retry, re-indexing → `docs/context/async-indexing-pipeline.md`
 - Adding an Oban worker or cron, or code that marks rows for later processing (queue it when due; the queue throttles, crons are backstops; no two crons share a minute) → `docs/context/oban-scheduling-model.md`
 - Stranded Qdrant points after a rename → delete race → `docs/context/qdrant-orphan-points-rename-delete-race.md`
@@ -81,6 +88,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Lingua NIF memory — `low_accuracy_mode` dial, the #891 OOM crash-loop → `docs/context/lingua-language-detection-memory.md`
 
 **Billing & Pricing**
+- Slow or refused `POST /api/attachments` (402/413/415), ALB p95 alarm with flat CPU, or a parser 413 missing from route metrics and logs → `docs/context/attachment-upload-refusal-chain.md`
 - Paddle MoR integration, webhook signature, event lifecycle, `custom_data`, affiliate flow, list pagination (stop on `has_more`, never `next`) → `docs/context/paddle-integration.md`
 - Checking our Paddle integration against Paddle's docs, or "are we doing what Paddle recommends?" (webhook retry/ordering, checkout success signal, wallets, invoices, per_page max 30; gap table with owners) → `docs/context/paddle-conformance-audit.md`
 - `tier` values contract (default `free`, gate on `!active`) → `docs/context/billing-tier-frontend-contract.md`
@@ -91,6 +99,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Changing a request shape an older plugin still sends, or raising the plugin version floor (mark the old path `compat(plugin)`, delete shims at the floor) → `docs/context/plugin-compat-shims.md`
 
 **Auth, OAuth & MCP**
+- Publishing a Terms or Privacy version (`@version_meta`, `effective_date`, `material`; changing either re-emails everyone), or how users are notified → `docs/context/legal-change-notices.md`
 - Self-host first-run admin claim, the setup token printed at boot, `ENGRAM_SETUP_TOKEN` for CI/e2e/dev, or a fresh instance refusing signup with `setup_token_required` → `docs/context/self-host-setup-token.md`
 - Gating a Phoenix **channel** on onboarding/billing, or a paywalled account is syncing anyway (`RequireOnboarding` is a Plug and never runs on a socket; `user:` must stay UNGATED) → `docs/context/onboarding-gate-is-http-only.md`
 - A test asserting paywall/tier/onboarding behavior passes but shouldn't (`config/runtime.exs` clobbers `billing_enabled` to false for the whole suite) → `docs/context/onboarding-gate-is-http-only.md`
@@ -110,6 +119,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - How `/settings/connections` + the onboarding checklist identify an OAuth/MCP client (slug attribution, the three hosting classes, HTTPS trust model) → `docs/context/connections-client-identity.md`
 
 **Frontend / SPA**
+- Lighthouse reports bad CLS or signs you out on dev, `bun patch` not picked up by Vite, an i18n string ships untranslated, or a CM6 `HighlightStyle` never matches → `docs/context/webapp-frontend-dev-gotchas-lighthouse-patches-i18n.md`
 - Frontend SPA map — bootstrap chain, runtime router, api/sync/realtime layer, viewer/editor (start here for web-app work) → `docs/context/frontend-architecture.md`
 - Form controls and buttons: the one control height (`--spacing-control`), `<Input>` vs raw `<input>`, button role -> variant/size, the `<Button>` className rule → `docs/context/form-controls.md`
 - Adding/editing a UI string, adding a language, or a bad translation (translategemma pipeline, diff-only CI bot, model-free gates) → `docs/context/webapp-i18n.md`
@@ -142,6 +152,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - An old issue's description contradicts the code, or you are triaging a stale backlog (`Refs #N` drift + the detection recipe) → `docs/context/backlog-refs-drift.md`
 
 **Testing & CI**
+- Unit tests hit a 60 s timeout inside `code_server`, `redefining module ...Bucket_N` warnings, or adding a PromEx histogram → `docs/context/promex-runtime-bucket-code-server-stall.md`
 - Full test strategy, ExUnit tooling, CI pipeline, local gate loop before pushing, "a test must be able to fail" rules, quality lints (credo/sobelow/dialyzer) → `docs/context/testing-strategy.md`
 - CI pipeline & gating — what runs vs what gates, post testing-architecture migration → `docs/context/ci-pipeline-gating.md`
 - `ci` went green while an e2e suite was still running, or a test is red on a PR but main merged green (main fingerprint-skips every test job after a merge; only the 06:00 nightly re-runs all) → `docs/context/ci-pipeline-gating.md`
@@ -173,6 +184,8 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Touching sobelow or `.sobelow-skips`, or regenerating skips after a line shift (fingerprints defend locations not provenance; `rm` before `--mark-skip-all`) → `docs/context/sobelow-silent-no-op-and-fingerprint-skips.md`
 
 **Deploy & Infra**
+- Looking for client logs on SaaS (Loki vs the `client_logs` table, `client_logs_stop_writes`, LogQL replacements) → `docs/context/client-logs-loki-only-on-saas.md`
+- `oban_jobs` index bloat, the daily `Oban.Reindexer`, a manual `REINDEX CONCURRENTLY`, or leftover invalid `_ccnew` indexes → `docs/context/oban-jobs-reindex.md`
 - Every boot crash-loops on `checked out the connection for longer than 15000ms` with no slow query, writing a data migration that loops over users (checkout timeout, RLS pre-check, never log-and-continue, real boot budget), a group on one shared network gets 429s, testing a per-minute limiter, or a planned patch release shipped as a minor (any `feat:` commit) → `docs/context/boot-migration-and-shared-ip-limits.md`
 - AWS ECS deploy, backups, observability, security checklist → `docs/context/deploy-prod.md`
 - Shipping a change an older release cannot read, rolling prod back below a release, raising the rollback floor, or `release-floor-gate` / engram-infra `engram-rollback-floor` is red (`priv/release_floor`, `Engram.Release.Floor`, `[allow-below-floor]`) → `docs/context/rollback-floor.md`
@@ -195,6 +208,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Invalid UTF-8 at rest (bytea bypasses PG validation) → `Jason.encode` 500 at every JSON egress; fix + backfill task → `docs/context/invalid-utf8-at-rest-json-500.md`
 
 **Perf & Quality**
+- A query budget test fails, adding an `Engram.Cache` entry, or changing what runs inside `with_tenant` / `after_commit` on a hot path → `docs/context/request-query-budget.md`
 - A plan test passes but staging reads the whole vault, an expression index unused under RLS, or a predicate applying `||`/`uuid_send`/a cast to a column (non-leakproof quals cannot drive an index under FORCE RLS; superuser plan tests hide it; test with `QueryPlan.rls_plans/3` as `engram_app`) → `docs/context/rls-leakproof-index-quals.md`
 - Adding `prepare: :named` to a query, a keyed `notes` lookup reading a vault-led index, or a union whose planning outweighs its execution (generic plans pick `notes_user_vault_live` at 40 tenants; the link-target union stays unnamed; prune empty parts instead) → `docs/context/notes-generic-plan-mis-pick.md`
 - A folder walk probe reads every sibling (`folders_live_parent_id`/`folders_parent` with `name_hmac` a Filter), or two indexes share leading keys and the wrong one wins on height → `docs/context/notes-generic-plan-mis-pick.md` (fourth and fifth instances; the fifth is an unvacuumed table where parent-only indexes tie)
