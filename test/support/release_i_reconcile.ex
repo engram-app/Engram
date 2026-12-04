@@ -24,5 +24,5 @@ defmodule Engram.ReleaseIReconcile do
     do: Engram.Repo.query!("ALTER TABLE folders ADD COLUMN IF NOT EXISTS full_path_hmac bytea")
 
   @doc "Runs the boot migration's reconcile."
-  def run!, do: :ok = mod().reconcile(Engram.Repo)
+  def run!, do: :ok = apply(mod(), :reconcile, [Engram.Repo])
 end
