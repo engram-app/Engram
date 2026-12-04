@@ -57,12 +57,12 @@ echo "ok: summary lists inherited gates only"
 #     X needs nothing but fingerprint (which `ci` checks first). If X gains an
 #     upstream, X's failure-skip would count as intended.
 check_mirror() { # check_mirror <verify.yml>
-  python3 - "$1" <<'PY'
+  PYTHONPATH="$ROOT/test/scripts" python3 - "$1" <<'PY'
 import re, sys, yaml
+from verify_wf import gate_args
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 ci = jobs["ci"]
-run = next(s["run"] for s in ci["steps"] if s.get("name") == "Check required jobs")
-args = dict(re.findall(r'"([\w-]+):\$\{\{ needs\.[\w-]+\.result \}\}:\$\{\{ (.*?) \}\}"', run))
+args = dict(gate_args(jobs))
 tok = re.compile(r"needs\.fingerprint\.outputs\.[\w-]+|github\.(?:event_name|ref|actor)")
 as_list = lambda v: [v] if isinstance(v, str) else (v or [])
 errs = []

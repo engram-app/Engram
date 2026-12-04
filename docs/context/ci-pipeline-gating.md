@@ -168,12 +168,12 @@ fine — that control comparison is what isolates it.
 
 ## Gate summary by context
 
-| Check | PR | main (post-merge) | nightly | release (`release-v*`) |
-|---|---|---|---|---|
-| Deterministic (unit/lint/migration/…) | 🔒 gate | 🔒 gate ♻️ | runs | 🔒 gate |
-| Real-Obsidian e2e | 👁 report | 👁 report ♻️ | 👁 logged | 🔒 **blocks deploy** |
-| `headless-protocol` | 👁 report | 👁 report | 👁 logged | — |
-| Flake ledger | — | — | ✍️ writes | — |
+| Check | PR | merge queue (`merge_group`) | main (post-merge) | nightly | release (`release-v*`) |
+|---|---|---|---|---|---|
+| Deterministic (unit/lint/migration/…) | 🔒 gate | 🔒 gate ♻️ | 🔒 gate ♻️ | runs | 🔒 gate |
+| Real-Obsidian e2e | 👁 report | skip | 👁 report ♻️ | 👁 logged | 🔒 **blocks deploy** |
+| `headless-protocol` | 👁 report | skip | 👁 report | 👁 logged | — |
+| Flake ledger | — | skip | — | ✍️ writes | — |
 
 🔒 blocks · 👁 runs but informational · ✍️ measures · ♻️ replays the branch's
 proof when the content hash matches, executes on a miss
@@ -181,6 +181,31 @@ proof when the content hash matches, executes on a miss
 Only the nightly and the release gate are guaranteed **re-executions**. main is
 a content-equality check, not a re-run — which is the point, since re-deriving a
 result the branch already established cost ~1039 runner-min/week.
+
+## Merge queue (`merge_group`)
+
+`verify.yml` fires on `merge_group` so the GitHub merge queue can gate on
+`lint`, `unit-tests` and `ci`. The trigger is inert until the `protect-main`
+ruleset in engram-infra turns the queue on. Under the queue:
+
+- The queue commit is the PR squashed onto main plus every PR ahead of it,
+  on `gh-readonly-queue/main/pr-<N>-<sha>`. Gates run on that tree and reuse
+  content markers like main does. `record-pass` writes the marker, and main
+  fast-forwards to the same commit, so the main push replays it.
+- `migration gates` runs in the queue too. The queue drops "branch must be up
+  to date", so this is where a column drop meets main code merged after the
+  branch was cut. The open-PR migration-version scan is skipped there (the
+  queue branch matches no PR); the whole-tree duplicate check still runs.
+- The immutable-migrations check (static checks) diffs only the PR's own
+  squash commit (`HEAD~1..HEAD`) in the queue, because its
+  `[allow-migration-edit]` bypass is read from that commit's message. A
+  diff from main would blame every PR queued behind a bypassing PR.
+- e2e, `version-check` and every publish/deploy/alert job skip. Each queue
+  run gets its own concurrency group, because a cancelled queue run ejects
+  the PR.
+- `test/scripts/merge_group_test.sh` (in static checks) evaluates the
+  workflow's real expressions against a merge_group context. Change a gate's
+  `if:` and it tells you whether the queue still verifies it.
 
 ## The release gate (deploy-prod.yml)
 
