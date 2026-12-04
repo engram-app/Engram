@@ -711,6 +711,10 @@ defmodule Engram.Workers.EmbedNote do
   # Set by run_embed's `in_commit`: whether the stamp parked the note on the
   # bucket. Read and deleted in the same process once the pass returns.
   @budget_parked_key {__MODULE__, :budget_parked}
+  # Whether the committed pass took the stamp's `:settle` branch: a typed
+  # edit's keyword-only pass with a dense leg still to come. Not a floor pass,
+  # which is keyword-only by design and has no dense pass to schedule.
+  @dense_deferred_key {__MODULE__, :dense_deferred}
 
   @queue_clear [
     embed_budget_parked: nil,
@@ -973,18 +977,24 @@ defmodule Engram.Workers.EmbedNote do
                        do: WakeBudgetParked.schedule_park(user, need, next)
 
                 Process.put(@budget_parked_key, match?({:parked, _, _}, outcome))
+
+                Process.put(
+                  @dense_deferred_key,
+                  park == :settle and not dense? and is_nil(pass.index_tier)
+                )
               end
             ]
 
         result = index(note, decrypted_note, vault, user, index_opts, opts)
         parked? = Process.delete(@budget_parked_key) == true
+        deferred? = Process.delete(@dense_deferred_key) == true
 
         case result do
           # Parked on the bucket or the daily ceiling (not a floor pass: that
           # is sparse by design), reported by `report_park/4`.
-          {:ok, _count, embedded_bytes, dense?} ->
+          {:ok, _count, embedded_bytes, _dense?} ->
             if parked?, do: report_park(note, user, ceiling, opts[:budget_spent] == true)
-            :ok = after_pass(note, opts, embedded_bytes, dense?)
+            :ok = after_pass(note, opts, embedded_bytes, deferred?)
             {:ok, :stamp_cleared}
 
           # The v5 rebuild left `on` (halted, or switched off) after this job
@@ -1100,9 +1110,7 @@ defmodule Engram.Workers.EmbedNote do
   # ids) and, for a keyword-only pass of a typed edit, schedules its dense
   # pass. A failed schedule is logged by Enqueue; the `embed_retry_after`
   # backstop (`EmbedNoteDense.backstop_after/0`) re-queues it via the sweep.
-  defp after_pass(note, opts, embedded_bytes, dense?) do
-    deferred? = opts[:defer_dense] == true and not dense?
-
+  defp after_pass(note, opts, embedded_bytes, deferred?) do
     outcome =
       cond do
         deferred? -> :deferred
