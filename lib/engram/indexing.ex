@@ -3445,11 +3445,19 @@ defmodule Engram.Indexing do
   end
 
   defp note_language(chunks) do
-    chunks
-    |> Enum.filter(&(&1.kind == "prose"))
-    |> Enum.take(3)
-    |> Enum.map_join("\n\n", & &1.text)
-    |> detect_language()
+    language =
+      chunks
+      |> Enum.filter(&(&1.kind == "prose"))
+      |> Enum.take(3)
+      |> Enum.map_join("\n\n", & &1.text)
+      |> detect_language()
+
+    # The language mix of indexed notes (`Engram.PromEx.Indexing`).
+    :telemetry.execute([:engram, :indexing, :lang_detect], %{count: 1}, %{
+      lang: if(language, do: Atom.to_string(language), else: "raw")
+    })
+
+    language
   end
 
   @doc """
@@ -3779,10 +3787,9 @@ defmodule Engram.Indexing do
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
     # Language is a property of the NOTE, not of each chunk. Detecting per chunk
-    # meant one full Lingua detector build per chunk (the NIF rebuilds the
-    # detector on every call — deps/lingua/native/lingua_nif/src/lib.rs), i.e.
-    # 8-38x the work for a normal note, and it was the single largest on-CPU
-    # frame in prod during a bulk vault upload.
+    # meant one detection per chunk, 8-38x the work for a normal note, and it
+    # was the single largest on-CPU frame in prod during a bulk vault upload
+    # (then the hex lingua NIF, which also built a detector per call).
     #
     # Detecting once over the note body is also *more* accurate: lingua is far
     # more confident on a paragraph than on a one-line heading chunk. The

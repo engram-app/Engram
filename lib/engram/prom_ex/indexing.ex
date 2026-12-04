@@ -50,6 +50,13 @@ defmodule Engram.PromEx.Indexing do
       Sizes each embed-less lever. `drawing` stays 0 while drawing data is
       dropped; canvas and base are labelled from the note path.
 
+    * `engram_prom_ex_indexing_lang_detect_total{lang}`: note language
+      detections at index time (`Indexing.note_language/1`), tagged with the
+      stemmer code (`en`, `de`, ... the 23 in `lang_detect.rs` LANGS) or `raw`
+      (no stemmer: non-Latin, no prose, or under the confidence floor). The
+      real language mix of indexed notes. Search queries do not count. A
+      retried pass counts again.
+
     * `engram_prom_ex_indexing_chunks_total`: chunks per committed pass, tagged
       by `:outcome` (`embedded | reused | legacy`); the reuse ratio is
       `(reused + legacy) / (embedded + reused + legacy)`. `legacy`: reused
@@ -121,6 +128,7 @@ defmodule Engram.PromEx.Indexing do
   @maintenance_embed_event [:engram, :embed, :maintenance]
   @maintenance_refused_event [:engram, :indexing, :maintenance_refused]
   @points_written_event [:engram, :indexing, :points_written]
+  @lang_detect_event [:engram, :indexing, :lang_detect]
   @chunks_event [:engram, :indexing, :chunks]
   @embed_pass_event [:engram, :embed, :pass]
   @keys_skipped_event [:engram, :frontmatter_keys, :skipped]
@@ -326,6 +334,14 @@ defmodule Engram.PromEx.Indexing do
             "Qdrant points written by a commit (reused excluded), by chunk kind and " <>
               "whether the point carries a dense vector.",
           tags: [:kind, :dense]
+        ),
+        counter(
+          metric_prefix ++ [:lang_detect, :total],
+          event_name: @lang_detect_event,
+          description:
+            "Note language detections at index time, by stemmer code (en, de, ...) or raw " <>
+              "(no stemmer: non-Latin, no prose, or under the confidence floor).",
+          tags: [:lang]
         ),
         sum(
           metric_prefix ++ [:chunks, :total],
