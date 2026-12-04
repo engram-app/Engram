@@ -69,7 +69,13 @@ defmodule Engram.Workers.TrashPurge do
       |> Enum.group_by(& &1.user_id)
       |> Enum.flat_map(fn {user_id, notes} ->
         cutoff = cutoff(user_id, now)
-        notes |> Enum.take(per_tenant) |> Enum.map(&{&1, cutoff})
+
+        # A restore window longer than the scan's 30 days: its younger notes
+        # are not due, so they take no slot and get no index delete.
+        notes
+        |> Enum.filter(&(DateTime.compare(&1.deleted_at, cutoff) == :lt))
+        |> Enum.take(per_tenant)
+        |> Enum.map(&{Map.delete(&1, :deleted_at), cutoff})
       end)
       |> Enum.take(batch)
       |> Enum.map(fn {note, cutoff} -> purge_one(note, cutoff) end)
@@ -91,7 +97,7 @@ defmodule Engram.Workers.TrashPurge do
     Repo.cross_tenant(fn ->
       Repo.maintenance().all(
         from(n in HardDelete.user_trashed(cutoff),
-          select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id},
+          select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id, deleted_at: n.deleted_at},
           order_by: n.deleted_at,
           limit: @scan
         )

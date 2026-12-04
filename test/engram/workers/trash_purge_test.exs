@@ -224,6 +224,20 @@ defmodule Engram.Workers.TrashPurgeTest do
     refute Enum.any?([a.id, b.id], &note_exists?/1)
   end
 
+  # A plan window past 30 days: that owner's 40-day-old trash is still
+  # restorable, so it gets no index delete (and so takes no slot).
+  test "a note inside its owner's longer window is not touched", %{user: u, vault: v} do
+    switch_on()
+    insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 90})
+    %{note: kept, point: point} = trashed_note(u, v, 40)
+
+    assert :ok = perform_job(TrashPurge, %{})
+
+    assert note_exists?(kept.id)
+    assert count(Chunk, kept.id) == 1, "a restorable note lost its chunk rows"
+    refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
+  end
+
   # A rename mints a fresh tombstone row for the OLD path (content_hash "",
   # no body) so offline clients pull a delete for it. Nobody trashed it, and
   # the purge must not touch it; the renamed note, once the user trashes it,
