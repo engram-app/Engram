@@ -10,8 +10,6 @@ defmodule Engram.AttachmentsTest do
   alias Engram.Crypto
   alias Engram.Storage.InMemory
 
-  require Logger
-
   @path "photos/test.png"
   @valid_content Base.encode64("test image content")
 
@@ -587,8 +585,12 @@ defmodule Engram.AttachmentsTest do
 
     test "different bytes at the same path still write", %{user: user, vault: vault} do
       expect(Engram.MockStorage, :put, 2, fn _key, _binary, _opts -> :ok end)
+
       # The overwrite moves the row to a fresh key and releases the old blob.
-      expect(Engram.MockStorage, :delete, fn key -> send(self(), {:deleted, key}) && :ok end)
+      expect(Engram.MockStorage, :delete, fn key ->
+        send(self(), {:deleted, key})
+        :ok
+      end)
 
       {:ok, first} =
         Attachments.upsert_attachment(user, vault, %{
@@ -619,8 +621,12 @@ defmodule Engram.AttachmentsTest do
       # existing test.
       b64 = Base.encode64("PNGDATA")
       expect(Engram.MockStorage, :put, 2, fn _key, _binary, _opts -> :ok end)
+
       # The overwrite moves the row to a fresh key and releases the old blob.
-      expect(Engram.MockStorage, :delete, fn key -> send(self(), {:deleted, key}) && :ok end)
+      expect(Engram.MockStorage, :delete, fn key ->
+        send(self(), {:deleted, key})
+        :ok
+      end)
 
       {:ok, _} =
         Attachments.upsert_attachment(user, vault, %{
@@ -766,8 +772,12 @@ defmodule Engram.AttachmentsTest do
 
     test "updates existing attachment at same path", %{user: user, vault: vault} do
       expect(Engram.MockStorage, :put, 2, fn _key, _binary, _opts -> :ok end)
+
       # The overwrite moves the row to a fresh key and releases the old blob.
-      expect(Engram.MockStorage, :delete, fn key -> send(self(), {:deleted, key}) && :ok end)
+      expect(Engram.MockStorage, :delete, fn key ->
+        send(self(), {:deleted, key})
+        :ok
+      end)
 
       {:ok, v1} =
         Attachments.upsert_attachment(user, vault, %{
