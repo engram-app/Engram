@@ -321,24 +321,30 @@ defmodule Engram.Workers.TrashPurgeTest do
     # rename minted (never purged), which an index on every tombstone would
     # walk on each run.
     #
-    # 3000 tombstones, not a few hundred: the factory's ids are random v4, so
-    # after `fresh` clusters on the key the trashed notes sit in random heap
-    # order and the `deleted_at` correlation is a coin toss. At correlation 0
-    # the trashed index is costed as a random heap read per row, and with 300
-    # tombstones a full walk of `notes_vault_path_tombstone_index` plus a Sort
-    # came out cheaper (cost 97.6; main's scheduled CI drew that plan). At
-    # 3000 the trashed index wins at any correlation (285 against 555 at 0),
-    # closer to prod, where rename tombstones outnumber trash further still.
+    # 3000 tombstones, not a few hundred. The trashed index's cost turns on
+    # the `deleted_at` correlation (random v4 ids put the trashed notes in
+    # random heap order after `fresh`). Measured locally it sits at 0.70-0.74
+    # with 300 tombstones (their shared `deleted_at` ties sort by heap
+    # position), yet main's scheduled CI drew a full walk of
+    # `notes_vault_path_tombstone_index` plus a Sort (cost 97.6), the plan
+    # that wins with 300 tombstones only at a correlation near 0. With 3000
+    # the trashed index wins at any correlation (285 against 555 at 0), so
+    # the assertion no longer depends on which value ANALYZE lands on.
     for _ <- 1..200, do: insert(:note, user: u, vault: v)
     for d <- 1..50, do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
     tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
 
+    # The record is built in FROM, once per row: `(jsonb_populate_record(...)).*`
+    # in the select list runs the function once per column of `notes`, which
+    # took 37 s for 3000 rows.
     Repo.query!(
       """
       INSERT INTO notes
-      SELECT (jsonb_populate_record(NULL::notes, to_jsonb(n) ||
-        jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g))).*
-      FROM notes n, generate_series(1, 3000) g WHERE n.id = $1
+      SELECT r.*
+      FROM notes n, generate_series(1, 3000) g,
+        jsonb_populate_record(NULL::notes, to_jsonb(n) ||
+          jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g)) r
+      WHERE n.id = $1
       """,
       [Ecto.UUID.dump!(tomb.id)],
       timeout: 120_000
