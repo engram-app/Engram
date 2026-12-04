@@ -148,7 +148,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   # truncated page is carried into the next one before it is decided.
   defp reconcile(user_id, vault_id) do
     prefix = "#{user_id}/#{vault_id}/objects/"
-    acc = %{seen: MapSet.new(), restored: 0, versioned?: false, listed?: false}
+    acc = %{seen: MapSet.new([]), restored: 0, versioned?: false, listed?: false}
 
     case pages(user_id, vault_id, prefix, nil, [], acc) do
       {:ok, %{listed?: true, versioned?: false}} ->
