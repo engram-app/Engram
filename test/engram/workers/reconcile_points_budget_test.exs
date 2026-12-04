@@ -611,6 +611,34 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert [%{args: %{"note_id" => ^big}}] = budget_jobs(key: "index_budget", value: "promote")
     end
 
+    # A floor note with more text than its per-note cap of 7,500-token groups
+    # can hold floors again on the promotion's own pass (`Indexing`
+    # `refusal/5`): promoted every day for nothing. Skipped while the cap
+    # stands; a raised cap makes it eligible again. A parked note (until
+    # edited) is skipped too.
+    test "a floor note that cannot fit its per-note cap, or a parked one, is not promoted", %{
+      user: user,
+      vault: vault
+    } do
+      cap_override(user, "note_points_cap", 1)
+      [unfittable] = floor_notes(user, vault, 1, "floor_paid", 40_000, chunk_count: 20)
+      [parked] = floor_notes(user, vault, 1, "floor_paid", 1_000, chunk_count: 1)
+      [fits] = floor_notes(user, vault, 1, "floor_paid", 1_000, chunk_count: 1)
+      stamp!(user, [parked], embed_retry_after: EmbedNote.parked_until_edited())
+
+      assert {:ok, %{demoted: 0, promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
+      assert [%{args: %{"note_id" => ^fits}}] = budget_jobs(key: "index_budget", value: "promote")
+
+      # A cap that holds it (2 x 7,500 tokens): promoted. (`fits` sits out
+      # the backoff its own job stamped.)
+      cap_override(user, "note_points_cap", 2)
+      Repo.delete_all(Oban.Job)
+      assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
+
+      assert [%{args: %{"note_id" => ^unfittable}}] =
+               budget_jobs(key: "index_budget", value: "promote")
+    end
+
     test "over the cap, a floor note of several rows gets no demote job", %{
       user: user,
       vault: vault
