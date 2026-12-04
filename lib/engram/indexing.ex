@@ -101,9 +101,16 @@ defmodule Engram.Indexing do
       hashes here, so the stamp shares the index write's transaction instead
       of opening its own. `index_tier` is the tier this pass used: `floor_tier/2`,
       or a floor tier when a full pass would overrun `points_budget_ok?/3`.
+    * `:defer_dense`: a keyword-only pass that keeps the note's dense
+      vectors. Reused dense chunks stay dense; every chunk that would be
+      sent to the embedder is indexed keyword-only instead, and nothing is
+      reserved or sent (`dense?` is false when any was deferred). Vectors a
+      failed attempt retained are still used: they are paid for.
     * `:keep_dense`: a maintenance pass. If the plan would floor a note
       that has dense vectors now (over a budget, not a forced floor), return
-      `{:error, :over_budget}` and leave its index as it is.
+      `{:error, :over_budget}` and leave its index as it is. Counted in
+      `[:engram, :indexing, :maintenance_refused]` by `reason`
+      (`per_note_cap | oversized_chunk | account_budget`).
     * `:index_tier`: overrides the note's own `index_tier` (see
       `floor_tier/2`). `"floor"` / `"floor_paid"` take the floor path
       (`floor_plan/2`); an explicit `nil` asks for a full pass, which still
@@ -493,6 +500,9 @@ defmodule Engram.Indexing do
   defp fit_note(chunks, cap, merged?),
     do: chunks |> cap_chunks(cap, merged?) |> fit_positions(merged?)
 
+  # A keep-dense pass `refusal/5` turned away, by reason (`Engram.PromEx.Indexing`).
+  @maintenance_refused_event [:engram, :indexing, :maintenance_refused]
+
   # The per-note cap runs first, so the points budget below counts the points
   # a full pass would actually write.
   defp plan_index(note, user, chunks, {rows, points}, content_key, opts) do
@@ -504,8 +514,7 @@ defmodule Engram.Indexing do
         do: chunks,
         else: fit_note(chunks, cap, merged_rows?(rows))
 
-    case forced || over_note_cap_tier(note, capped, cap) ||
-           over_points_budget_tier(note, user, capped, points) do
+    case forced || refusal(note, user, capped, cap, points) do
       nil ->
         dense_opt = Keyword.get(opts, :dense, true)
 
@@ -514,10 +523,16 @@ defmodule Engram.Indexing do
 
         {nil, dense?, plan, retained}
 
-      tier ->
-        if !forced and Keyword.get(opts, :keep_dense, false) and dense_now?(note),
-          do: {:error, :over_budget},
-          else: {tier, false, floor_plan(note, chunks), nil}
+      tier when is_binary(tier) ->
+        {tier, false, floor_plan(note, chunks), nil}
+
+      reason ->
+        if Keyword.get(opts, :keep_dense, false) and dense_now?(note) do
+          :telemetry.execute(@maintenance_refused_event, %{count: 1}, %{reason: reason})
+          {:error, :over_budget}
+        else
+          {demoted_tier(note), false, floor_plan(note, chunks), nil}
+        end
     end
   end
 
@@ -557,9 +572,24 @@ defmodule Engram.Indexing do
   # least recently edited notes. Past that it floors.
   @inline_overshoot_pct 5
 
-  defp over_points_budget_tier(note, user, chunks, points) do
-    unless points_budget_ok?(user, note.id, length(chunks), @inline_overshoot_pct, points),
-      do: demoted_tier(note)
+  # Why a full pass cannot index the note dense, or nil when it can: still
+  # over the per-note cap after merging (every group at the ceiling), a
+  # single chunk over the ceiling, or the account's points budget. Any of
+  # them floors the note, or refuses a keep-dense maintenance pass.
+  defp refusal(note, user, chunks, cap, points) do
+    cond do
+      is_integer(cap) and length(chunks) > cap ->
+        :per_note_cap
+
+      Enum.any?(chunks, &oversized_chunk?/1) ->
+        :oversized_chunk
+
+      not points_budget_ok?(user, note.id, length(chunks), @inline_overshoot_pct, points) ->
+        :account_budget
+
+      true ->
+        nil
+    end
   end
 
   # ponytail: 7,500 estimated tokens (bytes / 4, as the reservation counts)
@@ -572,16 +602,19 @@ defmodule Engram.Indexing do
   # notes ever do.
   @max_merged_tokens 7_500
 
-  # Still over the cap after merging (every group at the ceiling), or a
-  # single chunk over the ceiling: the note floors.
-  defp over_note_cap_tier(note, chunks, cap) do
-    if (is_integer(cap) and length(chunks) > cap) or
-         Enum.any?(
-           chunks,
-           &(UsageMeters.estimate_tokens(IO.iodata_length(&1.embed_text)) > @max_merged_tokens)
-         ),
-       do: demoted_tier(note)
-  end
+  defp oversized_chunk?(chunk),
+    do: UsageMeters.estimate_tokens(IO.iodata_length(chunk.embed_text)) > @max_merged_tokens
+
+  @doc """
+  Whether `bytes` of note text can never fit a per-note cap of `cap` points:
+  even `cap` merged groups at the #{@max_merged_tokens}-token ceiling hold
+  less. A lower bound on what a pass refuses (`refusal/5` also counts each
+  chunk's context prefix, and a group closes before the ceiling), so a note
+  it clears may still floor, but one it flags always does.
+  """
+  @spec never_fits_note_cap?(non_neg_integer(), pos_integer()) :: boolean()
+  def never_fits_note_cap?(bytes, cap),
+    do: UsageMeters.estimate_tokens(bytes) > cap * @max_merged_tokens
 
   # "floor_paid" when the floor takes dense vectors away (the note's indexed
   # content has them) or the note already carries it, so its promotion is
@@ -870,7 +903,7 @@ defmodule Engram.Indexing do
   the count to 0 and every pass would fit.
 
   `overshoot_pct` lets the count pass the cap by that share (the inline
-  pass, see `over_points_budget_tier/4`).
+  pass, see `refusal/5`).
 
   No lock: two concurrent passes can both fit on one reading, so the cap can
   be overshot by one note's chunks. Accepted.
@@ -2035,12 +2068,21 @@ defmodule Engram.Indexing do
   defp price(note, rows, chunks, content_key, plan, opts) do
     texts = embed_texts(plan)
     reserve = Keyword.get(opts, :reserve_tokens, fn _tokens -> true end)
+    defer_dense? = Keyword.get(opts, :defer_dense, false)
 
     case retained(note, texts) do
       {:ok, vectors} ->
         if <<>> in vectors,
           do: partial_from_retained(note, rows, chunks, content_key, plan, vectors),
           else: {true, plan, vectors}
+
+      # A typed edit's keyword pass (`EmbedNote`'s `defer_dense`): nothing is
+      # sent, not even uncharged maintenance texts. Reused dense chunks keep
+      # their points; every text it would send goes keyword-only, for the
+      # note's settled dense pass (`EmbedNoteDense`) to embed.
+      :miss when defer_dense? ->
+        none = List.duplicate(0, length(sent_entry_indexes(plan)))
+        {true, flag_partial(note, rows, chunks, content_key, plan, MapSet.new(), none), nil}
 
       :miss ->
         {plan, charged, total} = with_charge(plan, rows, opts)

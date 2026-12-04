@@ -43,6 +43,28 @@ defmodule EngramWeb.EmbedStatusControllerTest do
       assert resp["indexed"] == 2
     end
 
+    # Parked with its dense vectors (a refused recap or version rebuild):
+    # semantic search still finds it, so it is not keyword-only.
+    test "a note parked with its dense vectors is not keyword-only", %{conn: conn} do
+      user = insert(:user)
+      insert(:vault, user: user, is_default: true)
+      {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
+      lift_api_rps_cap!(user)
+      conn = put_req_header(conn, "authorization", "Bearer #{api_key}")
+
+      insert(:note,
+        user: user,
+        content_hash: "d",
+        embed_hash: "d",
+        dense_indexed_hash: "d",
+        embed_retry_after: Engram.Workers.EmbedNote.parked_until_edited()
+      )
+
+      resp = get(conn, "/api/embed-status") |> json_response(200)
+      assert resp["keyword_only_too_long"] == 0
+      assert resp["indexed"] == 1
+    end
+
     test "excludes soft-deleted notes", %{conn: conn} do
       user = insert(:user)
       insert(:vault, user: user, is_default: true)

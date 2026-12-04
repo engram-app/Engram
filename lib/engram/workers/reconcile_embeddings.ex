@@ -1326,7 +1326,20 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # natural chunk count now un-merges under its per-note cap (an upgrade or
   # a raised override; at or below 0.75 x cap, `Indexing.merges?/3`), which a
   # recap pass unmerges.
-  defp promotion(n, note_cap) do
+  #
+  # Not a floor note with more text than its cap can hold
+  # (`Indexing.never_fits_note_cap?/2`): the promotion's own pass would
+  # floor it again, every day. A raised cap makes it eligible again. A
+  # parked note never gets here (`busy`).
+  defp promotion(n, note_cap) when is_integer(note_cap) and n.tier != nil do
+    if Indexing.never_fits_note_cap?(n.span, note_cap),
+      do: [],
+      else: promotion_args(n, note_cap)
+  end
+
+  defp promotion(n, note_cap), do: promotion_args(n, note_cap)
+
+  defp promotion_args(n, note_cap) do
     est = n.chunk_count || max(div(n.span + @chars_per_point - 1, @chars_per_point), 1)
     est = if note_cap, do: min(est, note_cap), else: est
     # A promotion re-embeds the note's whole text: its byte span / 4.

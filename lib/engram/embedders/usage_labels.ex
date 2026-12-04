@@ -3,8 +3,9 @@ defmodule Engram.Embedders.UsageLabels do
   The closed-enum labels an embed call's token telemetry carries:
 
     * `tier`: `:free | :paid`, the owner's plan class.
-    * `trigger`: `:edit | :rebuild | :upgrade | :retry | :reconcile`, why the
-      indexing pass ran.
+    * `trigger`: `:edit | :settle | :max_wait | :rebuild | :upgrade | :retry |
+      :reconcile`, why the indexing pass ran. `settle` and `max_wait` are the
+      deferred dense pass of a typed edit (`Engram.Workers.EmbedNoteDense`).
 
   `Engram.Indexing` scopes them around a pass; the Voyage adapter reads them
   where the billed tokens are known. They ride the process, not the embedder
@@ -14,7 +15,7 @@ defmodule Engram.Embedders.UsageLabels do
   """
 
   @tiers [:free, :paid]
-  @triggers [:edit, :rebuild, :upgrade, :retry, :reconcile]
+  @triggers [:edit, :settle, :max_wait, :rebuild, :upgrade, :retry, :reconcile]
   @key {__MODULE__, :labels}
 
   @type t :: %{tier: :free | :paid | :none, trigger: atom()}

@@ -36,6 +36,14 @@ defmodule Engram.PromEx.Indexing do
       content). That spend is ours, never charged to a user's embed cap, so
       this is the only place it is counted. Untagged.
 
+    * `engram_prom_ex_indexing_maintenance_refused_total{reason}`: keep-dense
+      maintenance passes (a recap, a version rebuild) that could not index the
+      note dense and left it as it was, parked until edited (`EmbedNote`).
+      `reason`: `per_note_cap` (still over the per-note cap after merging),
+      `oversized_chunk` (one chunk over the 7,500-token merge ceiling) or
+      `account_budget` (the account's points budget). Each note counts once
+      per content: a steady rate means new over-cap notes, not a loop.
+
     * `engram_prom_ex_indexing_points_written_total`: Qdrant points written
       by a commit (reused points excluded), tagged by `:kind` (`prose | data |
       frontmatter | drawing | canvas | base`) and `:dense` (`"true" | "false"`).
@@ -47,6 +55,13 @@ defmodule Engram.PromEx.Indexing do
       `(reused + legacy) / (embedded + reused + legacy)`. `legacy`: reused
       only by its pre-R3c inputs (`Indexing.legacy_reuse/6`); the R3c
       contract deletes that candidate once it reads 0 for 30 days.
+    * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
+      committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
+      `deferred` (a typed edit's keyword-only pass, dense waits for the note
+      to settle) or `none` (nothing to send, or the budget refused it).
+      `trigger`: the token metric's enum (`Embedders.UsageLabels`), where
+      `settle` / `max_wait` are the settled dense pass
+      (`Workers.EmbedNoteDense`). PromQL: `docs/context/embed-cost-metrics.md`.
     * `engram_prom_ex_indexing_frontmatter_keys_skipped_total`: new
       user-added frontmatter keys left out of the payload and `note_attrs`
       because the user is at the per-user key cap (`FrontmatterKeys.cap/0`).
@@ -87,7 +102,7 @@ defmodule Engram.PromEx.Indexing do
       `..._keyword_searches_total` (searches run keyword-only). No per-user
       series, by design.
 
-  Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`
+  Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`/`:trigger`
   (closed enums) and `:http_status` (an HTTP status). NEVER add note_id, user_id, or vault_id.
   """
 
@@ -104,8 +119,10 @@ defmodule Engram.PromEx.Indexing do
   @rebuild_gated_event [:engram, :rebuild, :gated]
   @rebuild_ledger_event [:engram, :rebuild, :ledger]
   @maintenance_embed_event [:engram, :embed, :maintenance]
+  @maintenance_refused_event [:engram, :indexing, :maintenance_refused]
   @points_written_event [:engram, :indexing, :points_written]
   @chunks_event [:engram, :indexing, :chunks]
+  @embed_pass_event [:engram, :embed, :pass]
   @keys_skipped_event [:engram, :frontmatter_keys, :skipped]
   @vector_cache_lookup_event [:engram, :vector_cache, :lookup]
   @vector_cache_write_event [:engram, :vector_cache, :write]
@@ -293,6 +310,15 @@ defmodule Engram.PromEx.Indexing do
               "unchanged): our maintenance spend, never charged to a user's embed cap."
         ),
         sum(
+          metric_prefix ++ [:maintenance_refused, :total],
+          event_name: @maintenance_refused_event,
+          measurement: :count,
+          description:
+            "Keep-dense maintenance passes (recap, version rebuild) refused and parked " <>
+              "until edited, by reason: per_note_cap, oversized_chunk or account_budget.",
+          tags: [:reason]
+        ),
+        sum(
           metric_prefix ++ [:points_written, :total],
           event_name: @points_written_event,
           measurement: :count,
@@ -308,6 +334,15 @@ defmodule Engram.PromEx.Indexing do
           description:
             "Chunks a committed indexing pass wrote, by outcome: embedded (new point), reused (kept in place), or legacy (kept, matched by its pre-R3c inputs). (reused + legacy) / all is the reuse ratio.",
           tags: [:outcome]
+        ),
+        counter(
+          metric_prefix ++ [:embed_passes, :total],
+          event_name: @embed_pass_event,
+          description:
+            "Committed EmbedNote passes, by outcome (embedded: sent Voyage tokens; deferred: " <>
+              "keyword-only, dense waits for the note to settle; none: nothing to send or refused) " <>
+              "and trigger (edit, settle, max_wait, rebuild, upgrade, retry, reconcile).",
+          tags: [:outcome, :trigger]
         ),
         sum(
           metric_prefix ++ [:frontmatter_keys_skipped, :total],

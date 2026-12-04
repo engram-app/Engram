@@ -10,6 +10,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Adding or changing a cap on what one note costs (10 MB size, chunks, links, tags, outline, `get_notes` bytes), or a huge/hostile note blowing memory or CPU → `docs/context/document-bounds.md`
 - Writing or reading the `folders` table or `folder_ref_id`: the root row, which writers keep stored paths, explicit folders vs markers, when a reference or `name_stamp` is trustworthy → `docs/context/folder-rows-writers-and-reads.md`
 - Reshaping `notes`/`chunks` (table split, column types, indexes, round trips per hot path, size at 100k users); design-only research from 2026-10-20 → `docs/context/notes-chunks-hyperopt.md`
+- The daily recap re-queues the same over-cap notes, a recap or version rebuild returns `:over_budget`, `maintenance_refused_total`, or a user never gets budget-swept → `docs/context/index-version-self-heal.md` (refused keep-dense pass section)
 - Changing chunking, tokenizing or what the keyword leg encodes (version stamps, the reconcile sweep, why "run X per vault after deploy" is a defect) (also: why quoted-phrase pairs were dropped, the query-time phrase check, the disk-peak trap of the in-place rewrite) → `docs/context/index-version-self-heal.md`
 - Adding a backfill that must reach existing rows (`Engram.DataMigration`, completion ledger, `any_row?`, `:done` semantics, why not an operator command) → `docs/context/data-migrations-ledger.md`
 - Sizing a DataMigration backfill's WAL/disk cost for prod, or a staging WAL measurement that looks cheap (staging touches a big share of a small table per checkpoint, so full-page images are shared; match density, not rows/min) → `docs/context/backfill-wal-projection.md`
@@ -68,7 +69,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 **Indexing & Search**
 - Asking who is spending Voyage tokens (Prometheus by tier, model, trigger), or the chunk reuse ratio → `docs/context/embed-cost-metrics.md`
 - Touching `payload_version`, `PayloadV6`, `ReconcileNotePayloads` or the vector point payload (the folder-row-id design is superseded; read the top banners first) → `docs/context/payload-v6.md`
-- Oban indexing pipeline — dedup/debounce, retry, re-indexing → `docs/context/async-indexing-pipeline.md`
+- Oban indexing pipeline: dedup/debounce, embed on settle (keyword pass per save, dense after 5 min quiet / 30 min ceiling), retry, re-indexing → `docs/context/async-indexing-pipeline.md`
 - Adding an Oban worker or cron, or code that marks rows for later processing (queue it when due; the queue throttles, crons are backstops; no two crons share a minute) → `docs/context/oban-scheduling-model.md`
 - Stranded Qdrant points after a rename → delete race → `docs/context/qdrant-orphan-points-rename-delete-race.md`
 - `DELETE /api/me` slow or 410 on retry, adding Qdrant work to a request path, or `test_62 test_member_delete_blocks_future_login` red on every branch at once (shared CI Qdrant stalled; e2e retry policy is `e2e/helpers/http_retry.py`) → `docs/context/account-delete-off-qdrant.md`

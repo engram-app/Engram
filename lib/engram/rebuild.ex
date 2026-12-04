@@ -713,10 +713,28 @@ defmodule Engram.Rebuild do
     {:error, :rebuild_double_pay}
   end
 
-  defp park_until_edited(note) do
+  @doc """
+  Parks `note` until its content changes (`EmbedNote.parked_until_edited/0`):
+  no sweep re-queues it, and the edit's own pass clears the stamp. Only the
+  content the caller loaded is parked: an edit that landed meanwhile has
+  its own pass coming, and parking it would hide that content from the
+  sweeps that back the pass up.
+  """
+  @spec park_until_edited(note_ref()) :: :ok
+  def park_until_edited(note) do
+    hash = Map.get(note, :content_hash)
+
+    same_content =
+      if is_nil(hash),
+        do: dynamic([n], is_nil(n.content_hash)),
+        else: dynamic([n], n.content_hash == ^hash)
+
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(from(n in Note, where: n.kind == "note" and n.id == ^note.id),
+        Note
+        |> where([n], n.kind == "note" and n.id == ^note.id)
+        |> where(^same_content)
+        |> Repo.update_all(
           set: [embed_retry_after: Engram.Workers.EmbedNote.parked_until_edited()]
         )
       end)
