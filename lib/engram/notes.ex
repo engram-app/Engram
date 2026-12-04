@@ -7163,8 +7163,10 @@ defmodule Engram.Notes do
 
     # Byte budget. `limit` caps ROWS; nothing capped BYTES, and POST /notes
     # accepts a 10 MB note — so a 500-row page could try to build ~5 GB inside
-    # an 820 MB prod container, OOM the BEAM and take the ECS task down with
-    # every other user on it.
+    # the prod container, OOM the BEAM and take the ECS task down with
+    # every other user on it. The budget was sized against the old 820 MB cap
+    # and still holds, with headroom, at the current `container_mib`
+    # (engram-infra main/envs/prod/ecs.tf).
     #
     # The budget has to bound the READ: trimming after Repo.all would already
     # have transferred and decrypted the rows it was meant to exclude. So the

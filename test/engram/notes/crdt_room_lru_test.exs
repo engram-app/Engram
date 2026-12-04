@@ -4,7 +4,7 @@ defmodule Engram.Notes.CrdtRoomLruTest do
 
   Idle-exit bounds rooms that go QUIET. It does nothing for a room that is
   continuously active, so a pathological mix of busy vaults still pins memory —
-  #1149 measured 7.91 MB resident per 10k-note vault against a 1024 MB task.
+  #1149 measured 7.91 MB resident per 10k-note vault against the then 1024 MB task.
   The LRU forces the least-recently-active rooms out under pressure.
 
   It forces a DRAIN, never a kill: draining is the one release path proven not

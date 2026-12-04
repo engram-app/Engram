@@ -43,8 +43,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
   It used to be opt-in and `nil` by default, which meant the drain armed only
   where something set it — CI — and prod ran with no room bound at all. On
   2026-08-18 that let a 1.7k-file vault upload leave ~2000 rooms resident
-  (process count 757 -> 2744, process memory 41 MB -> 324 MB against an 820 MB
-  container limit) with `crdt_room_drain_total` at 0/0 the whole window. A
+  (process count 757 -> 2744, process memory 41 MB -> 324 MB against the then-820 MB
+  container limit; see `container_mib` in engram-infra main/envs/prod/ecs.tf) with `crdt_room_drain_total` at 0/0 the whole window. A
   residency bound that defaults off is unbound in exactly the fleets that need
   it most. `CrdtIndexDoc` already reached this conclusion independently — see its
   "never to `nil`. There is no 'drain disabled' mode".
@@ -161,7 +161,7 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
     # drain shipped in #1382 was armed only where something set it — CI — and a
     # room in prod lived until its last observer left. On 2026-08-18 a 1.7k-file
     # vault upload left ~2000 rooms resident on 0.5-vCPU tasks (process count
-    # 757 -> 2744, process memory 41 MB -> 324 MB against an 820 MB limit) with
+    # 757 -> 2744, process memory 41 MB -> 324 MB against the then-820 MB limit) with
     # `crdt_room_drain_total` at 0/0 for the entire window.
     #
     # Defaulting off is the wrong shape for a residency bound: every environment

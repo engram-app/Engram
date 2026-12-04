@@ -169,7 +169,8 @@ config :engram, Oban,
     # off-heap during indexing (fixed via `low_accuracy_mode: true` → ~55 MB; see
     # lib/engram/keyword_index/lang_detect.ex + docs/context/lingua-language-detection-memory.md).
     # With that bounded, embed concurrency is back to 5 (peak ≈ 560 MB, safe under
-    # the 1024 MB task). ObanQueueConfigTest keeps a sane ceiling as a tripwire.
+    # the then 1024 MB task; now `memory_mib` in engram-infra
+    # main/envs/prod/ecs.tf). ObanQueueConfigTest keeps a sane ceiling as a tripwire.
     embed: 5,
     # A note whose embed killed the node once re-runs here ALONE, so a second
     # death is its own and not a neighbour's (EmbedNote.CrashGuard).

@@ -4,7 +4,8 @@ defmodule Engram.Sync.PageGateTest do
 
   The byte budget caps ONE page. This caps how many of those exist
   simultaneously, so a thundering herd of first syncs degrades into a queue
-  instead of stacking N pages of memory on an 820 MB container.
+  instead of stacking N pages of memory on the prod container (budget sized against the old 820 MB cap; still holds
+  at the current `container_mib`).
 
   It must QUEUE, never reject. The client's `walkOpLog` throws `OpLogFetchError`
   on a rejected fetch and aborts the whole walk, so a "busy, try later" reply

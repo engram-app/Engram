@@ -9,8 +9,8 @@ defmodule Engram.Workers.BackgroundPriority do
   The prod task is **0.5 vCPU** (`cpu = "512"`, engram-infra
   `main/envs/prod/ecs.tf`), so seven concurrent workers (`embed: 5`,
   `indexing: 2`) are heavily oversubscribed. Those limits were sized against
-  MEMORY — see the `config/config.exs` comment deriving them from the 1024 MB
-  task ceiling — not against CPU.
+  MEMORY (see the `config/config.exs` comment deriving them from the then 1024 MB
+  task ceiling, now `memory_mib` in the same ecs.tf), not against CPU.
 
   Measured on the 2026-08-20 1.7k-note upload, from ECS Container Insights
   (`ECS/ContainerInsights` `CpuUtilized`/`CpuReserved`, CPU units where

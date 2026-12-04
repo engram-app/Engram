@@ -250,7 +250,7 @@ count before calling it a storm: a large first import legitimately mints rooms.
 - **The drain topic is PER VAULT, not per note — this is a memory decision, not a style one.**
   Per-note meant one subscription per room OPEN, and the enroll-everything client opens a room per
   note. Measured 2026-08-14: **309 bytes per subscription**, so ~725 KB per socket on a 2400-note
-  vault and **~707 MB per 1000 such clients** — against the same 1024 MB task whose memory this
+  vault and **~707 MB per 1000 such clients**, against the then 1024 MB task (now `memory_mib` in engram-infra `main/envs/prod/ecs.tf`) whose memory this
   feature exists to protect. Self-defeating at the scale #1146 targets, and invisible to every
   correctness check: CI was fully green with the per-note version.
   Per-vault needs no extra routing, because the drain carries the room pid and
