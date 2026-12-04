@@ -98,8 +98,12 @@ defmodule Engram.Links do
   # the overflow.
   @insert_chunk Batch.insert_rows()
 
-  # Unicode decides `String.length/1` (graphemes) and `String.downcase/1`,
-  # so keys computed under another Unicode version are not trusted.
+  # `path_length` counts graphemes, which OTP's `:unicode_util` segments
+  # (OTP 29 joins Indic conjuncts that OTP 27 split), so keys computed under
+  # another runtime are not trusted. The stamp names Elixir's Unicode
+  # version, which moves with the OTP pin today; `NoteKeysTest` fails if one
+  # moves without the other. (`String.downcase/1` is frozen in
+  # `Engram.Casefold` and no longer depends on it.)
   @link_keys_version String.Unicode.version() |> Tuple.to_list() |> Enum.join(".")
 
   # The stamp test as SQL, the version inlined as a literal rather than a
@@ -121,7 +125,7 @@ defmodule Engram.Links do
   end
 
   # The trigger's smallint reading of the stamp (`notes.link_keys_v`,
-  # major * 100 + minor), which `notes_link_keys_stale` carries.
+  # major * 100 + minor).
   @link_keys_code @link_keys_version
                   |> String.split(".")
                   |> then(fn [major, minor | _] ->
