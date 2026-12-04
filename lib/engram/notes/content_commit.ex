@@ -81,7 +81,7 @@ defmodule Engram.Notes.ContentCommit do
   would: `EmbedNote.reject_already_queued/2` (which also promotes a pending
   job ranked worse than the new priority, so a restore never inherits a
   backfill slot) and `Jobs.reject_pending/3` for the link extraction, which
-  promotes the same way. Each note's link job takes its embed priority.
+  promotes the same way. Link jobs rank live (`EmbedNote.links_priority/1`).
   Raises on a database error: called inside the caller's transaction, the
   jobs commit or roll back with it.
   """
@@ -89,22 +89,29 @@ defmodule Engram.Notes.ContentCommit do
   def enqueue_jobs_bulk([], _user_id), do: :ok
 
   def enqueue_jobs_bulk(entries, user_id) when is_binary(user_id) do
-    jobs =
+    embeds =
       entries
       |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
       |> Enum.flat_map(fn {priority, ids} ->
-        embeds =
-          ids
-          |> EmbedNote.reject_already_queued(priority)
-          |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
-
-        links =
-          ExtractNoteLinks
-          |> Jobs.reject_pending(ids, executing: false, promote_to: priority)
-          |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id, false, priority))
-
-        embeds ++ links
+        ids
+        |> EmbedNote.reject_already_queued(priority)
+        |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
       end)
+
+    # A restore is a person's action, not a bulk create: its links rank live
+    # (`EmbedNote.links_priority/1`), though its never-embedded notes' embeds
+    # rank as backfill.
+    links_priority = EmbedNote.links_priority(nil)
+
+    links =
+      ExtractNoteLinks
+      |> Jobs.reject_pending(Enum.map(entries, &elem(&1, 0)),
+        executing: false,
+        promote_to: links_priority
+      )
+      |> Enum.map(&ExtractNoteLinks.new_debounced(&1, user_id, false, links_priority))
+
+    jobs = embeds ++ links
 
     _ = Jobs.insert_chunked(jobs)
     :ok
