@@ -230,9 +230,20 @@ content it loaded) and Indexing counts the refusal in
 pass ends the park (an over-cap edit floors the note, as any edit does).
 
 Why park and not floor: flooring would drop dense vectors from paying users'
-notes (a product call), and the budget sweep's `promotion/2` promotes a floor
-note without checking that it fits its per-note cap, so a floored unfittable
-note would be promoted and re-floored daily instead. Accepted cost of the
+notes (a product call), and a floored note that cannot fit its cap is not
+promotable either.
+
+The budget sweep's `promotion/2` used to promote a floor note without
+checking its per-note cap, so the promotion pass floored it again every day
+(0 Voyage, worker time only). It now skips a floor note whose text needs more
+than `cap x 7,500` estimated tokens (`Indexing.never_fits_note_cap?/2`, a
+lower bound: a note near the line can still slip through once a day). A
+raised cap makes it eligible again with no stamp to clear; parked notes are
+already skipped as `busy`.
+
+Budget churn is not a token cost: over 30 days to 2026-12-04 every
+`RebuildStaleNote` pass (demote, promote, recap; `trigger="rebuild"`) paid
+465K Voyage tokens against 309M for `edit` and 185M for `reconcile`. Accepted cost of the
 park: such a note keeps its extra points over the cap, is skipped by the
 budget sweep's demotions (`busy`), and a later chunker bump does not rebuild
 it until it is edited (the same as a too-long park).

@@ -631,6 +631,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
 
       # A cap that holds it (2 x 7,500 tokens): promoted. (`fits` sits out
       # the backoff its own job stamped.)
+      Repo.delete_all(from(o in Engram.Billing.UserLimitOverride, where: o.user_id == ^user.id))
       cap_override(user, "note_points_cap", 2)
       Repo.delete_all(Oban.Job)
       assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)

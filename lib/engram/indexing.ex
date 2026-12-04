@@ -600,6 +600,17 @@ defmodule Engram.Indexing do
   defp oversized_chunk?(chunk),
     do: UsageMeters.estimate_tokens(IO.iodata_length(chunk.embed_text)) > @max_merged_tokens
 
+  @doc """
+  Whether `bytes` of note text can never fit a per-note cap of `cap` points:
+  even `cap` merged groups at the #{@max_merged_tokens}-token ceiling hold
+  less. A lower bound on what a pass refuses (`refusal/5` also counts each
+  chunk's context prefix, and a group closes before the ceiling), so a note
+  it clears may still floor, but one it flags always does.
+  """
+  @spec never_fits_note_cap?(non_neg_integer(), pos_integer()) :: boolean()
+  def never_fits_note_cap?(bytes, cap),
+    do: UsageMeters.estimate_tokens(bytes) > cap * @max_merged_tokens
+
   # "floor_paid" when the floor takes dense vectors away (the note's indexed
   # content has them) or the note already carries it, so its promotion is
   # never charged again; else "floor".
