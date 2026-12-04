@@ -120,6 +120,25 @@ defmodule Engram.IndexingNoteCapTest do
       end)
   end
 
+  # Time travel for a sweep: a day later, every cooldown that a clock ends
+  # (a sweep backoff, a poison cooldown) has ended. A park until edited has not.
+  defp a_day_passes(note) do
+    day = DateTime.add(DateTime.utc_now(), 86_400, :second)
+
+    {:ok, _} =
+      Repo.with_tenant(note.user_id, fn ->
+        Repo.update_all(
+          from(n in Note, where: n.id == ^note.id and n.embed_retry_after <= ^day),
+          set: [embed_retry_after: DateTime.add(DateTime.utc_now(), -1, :second)]
+        )
+      end)
+  end
+
+  # `perform_job/2` runs a job's args but leaves its row `available`, which
+  # `reject_pending/2` would read as still queued.
+  defp complete!(%Oban.Job{id: id}),
+    do: Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [state: "completed"])
+
   describe "cap_chunks/2" do
     setup do
       chunks = Markdown.parse(sections(500), "Big.md")
@@ -1039,6 +1058,59 @@ defmodule Engram.IndexingNoteCapTest do
 
       assert [_only_the_first] =
                all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id})
+    end
+
+    # Prod 2026-12-01: 823 recaps a day, the same notes every morning. A note
+    # no merge fits under its cap (cap 1, ~150 KB: one 7,500-token group
+    # cannot hold it) is refused by the keep-dense recap and left unchanged,
+    # so it stays over the cap. Without the park, the next day's sweep picks
+    # it again, and the day after, for nothing.
+    test "a note no recap can fit is parked: not picked again until edited", %{
+      user: user,
+      vault: vault
+    } do
+      insert(:user_limit_override, user: user, key: "note_points_cap", value: %{"v" => 1})
+      filler = String.duplicate("lorem ipsum dolor ", 55)
+
+      content =
+        "# Big\n\n" <> Enum.map_join(1..150, "\n\n", fn i -> "## S#{i}\n\n#{filler}#{i}" end)
+
+      note = insert_note(user, vault, content)
+      stub_embedder()
+      without_limits(fn -> assert :ok = embed(note) end)
+      rows = rows_for(note)
+      assert length(rows) > 1
+
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+      assert [job] = all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id})
+      assert job.args["recap"] == true
+      assert :ok = perform_job(RebuildStaleNote, job.args)
+      complete!(job)
+
+      # Refused: the note keeps its dense points, still over the cap.
+      assert rows_for(note) == rows
+      assert reload(note).index_tier == nil
+
+      # The next morning: every clock cooldown has run out.
+      a_day_passes(note)
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+      assert all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id}) == []
+
+      # An edit ends the park: the edit's own pass floors the note (it cannot
+      # fit the cap dense) and clears the stamp.
+      {:ok, _} =
+        Engram.Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => note.path, "content" => content <> "\n\nedited", "mtime" => 2_000.0},
+          actor: "api"
+        )
+
+      assert :ok = embed(note)
+      edited = reload(note)
+      assert edited.embed_hash == edited.content_hash
+      assert is_nil(edited.embed_retry_after)
+      assert edited.index_tier == "floor_paid"
     end
 
     test "a Starter note of 500 is not selected", %{user: user, vault: vault} do

@@ -37,6 +37,15 @@ defmodule EngramWeb.EmbedStatusControllerTest do
       # Edited since: no longer the parked content.
       insert(:note, user: user, content_hash: "b", embed_hash: "old", embed_retry_after: park)
       insert(:note, user: user, content_hash: "c", embed_hash: "c")
+      # Parked with its dense vectors (a refused recap or version rebuild):
+      # semantic search still finds it, so it is not keyword-only.
+      insert(:note,
+        user: user,
+        content_hash: "d",
+        embed_hash: "d",
+        dense_indexed_hash: "d",
+        embed_retry_after: park
+      )
 
       resp = get(conn, "/api/embed-status") |> json_response(200)
       assert resp["keyword_only_too_long"] == 1
