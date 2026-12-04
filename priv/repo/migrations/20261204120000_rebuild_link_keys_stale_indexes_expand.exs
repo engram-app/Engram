@@ -52,21 +52,37 @@ defmodule Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand do
        String.replace(@stale_ver, "%s", "target_text_nonce")}
   ]
 
-  # No reader since release O. `down/0` puts back what 20261018230001 and
-  # 20261021110300 built.
-  @dropped [
+  # No reader since release O.
+  @dropped ["notes_link_keys_stale_index", "notes_link_keys_stale"]
+
+  @stale_151 "link_keys_stamp IS DISTINCT FROM (%s || '\\x31352e312e30'::bytea)"
+
+  # What `down/0` puts back: all four as 20261018230001 and 20261021110300
+  # built them, so a rolled-back (15.1) node's stale reads and drain probes
+  # find their indexes again instead of scanning attachments and note_links.
+  @restored [
     {"notes_link_keys_stale_index",
      "ON notes (user_id, vault_id, basename_hmac) WHERE basename_hmac IS NOT NULL AND " <>
-       "link_keys_stamp IS DISTINCT FROM (path_nonce || '\\x31352e312e30'::bytea)"},
+       String.replace(@stale_151, "%s", "path_nonce")},
+    {"attachments_link_keys_stale_index",
+     "ON attachments (user_id, vault_id, basename_hmac) WHERE basename_hmac IS NOT NULL AND " <>
+       String.replace(@stale_151, "%s", "path_nonce")},
+    {"note_links_link_keys_stale_index",
+     "ON note_links (user_id, vault_id, target_basename_hmac) WHERE " <>
+       String.replace(@stale_151, "%s", "target_text_nonce")},
     {"notes_link_keys_stale",
      "ON notes (vault_id, basename_id) WHERE basename_id IS NOT NULL AND " <>
        "link_keys_v IS DISTINCT FROM 1501"}
   ]
 
+  @doc false
+  # For `LinkKeysIndexTest`: the indexes `down/0` builds.
+  def restored, do: @restored
+
   def up do
     started = MigrationLog.now()
 
-    for {name, _} <- @dropped do
+    for name <- @dropped do
       repo().query!("DROP INDEX CONCURRENTLY IF EXISTS #{name}", [], timeout: :infinity)
     end
 
@@ -88,10 +104,15 @@ defmodule Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand do
     )
   end
 
-  # The rebuilt ones stay: the 15.1 literal is only right for 15.1 runtimes,
-  # and they are an optimisation. The dropped ones come back as they were.
+  # Back to the 15.1 literal the previous release reads with: the 17.0
+  # rebuilds are dropped (a kept one would stop `BoundedIndexBuild` building
+  # the old one under its name), then all four are built as before.
   def down do
-    BoundedIndexBuild.build!(repo(), @dropped,
+    for {name, _} <- @indexes, not outdated?(name) do
+      repo().query!("DROP INDEX CONCURRENTLY IF EXISTS #{name}", [], timeout: :infinity)
+    end
+
+    BoundedIndexBuild.build!(repo(), @restored,
       lock_key: 20_261_204_120_000,
       label: "rebuild_link_keys_stale_indexes_down"
     )
