@@ -128,6 +128,7 @@ defmodule Engram.Search.NameTerms do
   alias Engram.Crypto
   alias Engram.Folders.Folder
   alias Engram.Folders.Rows
+  alias Engram.Indexing.ChunkRows
   alias Engram.KeywordIndex.QdrantSparse
   alias Engram.KeywordIndex.Stopwords
   alias Engram.KeywordIndex.Tokenizer
@@ -344,11 +345,7 @@ defmodule Engram.Search.NameTerms do
   # terms (`put/5`): a delete that took the term rows and then waited on a
   # ref's row crossed a heal holding that row and writing those terms (#2773).
   defp forget(repo, schema, kind, ids) do
-    _ =
-      from(r in schema, where: r.id in ^ids, order_by: r.id, select: r.id)
-      |> lock_rows(:wait)
-      |> repo.all()
-
+    :ok = lock_refs(repo, schema, ids)
     repo.delete_all(from(r in Row, where: r.ref_id in ^ids and r.ref_kind == ^kind))
 
     # Whatever the row's state: a restore racing the delete leaves a LIVE
@@ -458,10 +455,13 @@ defmodule Engram.Search.NameTerms do
   # stamped the row deadlocked against an index pass holding the note.
   # `lock`: `:wait`, or `:skip` (a background heal passes over a ref a live
   # writer holds; that writer writes its terms, or the next tick heals it).
+  # The heal also passes over a ref no longer stale under the lock: a writer
+  # committed its terms after the heal's read (a new title keeps the hmac),
+  # and the heal's older texts must not replace them under a current stamp.
   defp put(repo, user_id, kind, refs, lock \\ :wait) do
     schema = if kind == @note, do: Note, else: Folder
     current = current_refs(repo, schema, kind, refs, lock)
-    refs = Enum.filter(refs, fn {id, _, _, _} -> Map.has_key?(current, id) end)
+    refs = Enum.filter(refs, &writable?(&1, current, lock))
 
     if refs != [] do
       have =
@@ -505,6 +505,25 @@ defmodule Engram.Search.NameTerms do
     |> lock_rows(lock)
     |> repo.all()
     |> Map.new(fn {id, stamp, dims} -> {id, {stamp, dims}} end)
+  end
+
+  defp writable?({id, _, _, h}, current, lock) do
+    case current do
+      %{^id => {stamp, _}} -> lock == :wait or stamp not in [stamp(h), unreadable_stamp(h)]
+      _ -> false
+    end
+  end
+
+  # The notes' lock is `ChunkRows.lock_notes!/2`, the one every note writer takes.
+  defp lock_refs(repo, Note, ids), do: ChunkRows.lock_notes!(ids, repo: repo)
+
+  defp lock_refs(repo, Folder, ids) do
+    _ =
+      from(f in Folder, where: f.id in ^ids, order_by: f.id, select: f.id)
+      |> lock_rows(:wait)
+      |> repo.all()
+
+    :ok
   end
 
   defp lock_rows(query, :wait), do: lock(query, "FOR UPDATE")
