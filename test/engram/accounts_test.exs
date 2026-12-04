@@ -89,6 +89,23 @@ defmodule Engram.AccountsTest do
       assert linked.external_id == "clerk_user_link"
     end
 
+    # The email match uses `Accounts.where_email/2`, as password login does:
+    # U+0130 folds to "i" + U+0307 in `Engram.Casefold` (the signup and
+    # normalized_email identity) but to a plain "i" in Postgres lower().
+    # lower() alone linked the token to the plain-"i" row.
+    test "links the row whose signup fold matches a U+0130 email" do
+      folded = insert(:user, email: "i̇nfo@test.com")
+      _plain = insert(:user, email: "info@test.com")
+
+      assert {:ok, linked} =
+               Accounts.find_or_create_by_external_id("clerk_user_dotted", %{
+                 email: "İnfo@test.com"
+               })
+
+      assert linked.id == folded.id
+      assert linked.external_id == "clerk_user_dotted"
+    end
+
     test "refuses to relink a user that already has a different external_id" do
       user = insert(:user, email: "owned@test.com")
 
