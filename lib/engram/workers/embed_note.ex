@@ -59,6 +59,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Vector.Qdrant
   alias Engram.Workers.BackgroundPriority
   alias Engram.Workers.EmbedNote.CrashGuard
+  alias Engram.Workers.EmbedNoteDense
   alias Engram.Workers.WakeBudgetParked
 
   require Logger
@@ -97,6 +98,7 @@ defmodule Engram.Workers.EmbedNote do
     case load(args, old_path_hmac_b64) do
       {:run, note, user, vault, opts} ->
         opts = if cap = args["budget_cap"], do: [{:budget_cap, cap} | opts], else: opts
+        opts = defer_dense(args, opts)
 
         run_and_stamp(
           note,
@@ -119,14 +121,33 @@ defmodule Engram.Workers.EmbedNote do
 
   defp embed_purpose(_job), do: []
 
+  # A typed edit's pass (`defer_dense`, `new_debounced/3`) indexes the
+  # keyword leg only; its dense pass waits for the note to settle
+  # (`EmbedNoteDense`). Only a plain content pass defers: a version rebuild,
+  # a budget move or a parked note keeps its own route, so our maintenance
+  # is never deferred into a metered pass.
+  @own_routes [:maintenance, :rebuild, :keep_dense, :index_tier, :budget_spent]
+
+  defp defer_dense(%{"defer_dense" => true}, opts) do
+    if Enum.any?(@own_routes, &Keyword.has_key?(opts, &1)),
+      do: opts,
+      else: [{:defer_dense, true} | opts]
+  end
+
+  defp defer_dense(_args, opts), do: opts
+
   # Why this pass runs, for the Voyage token metric's closed `trigger` enum
   # (`Engram.Embedders.UsageLabels`). A RebuildStaleNote is a version rebuild
   # or, with `upgrade: true`, a plan-model upgrade; a re-attempt is a retry;
   # backfill priority is the reconcile sweep; the rest is a user edit.
   @doc false
-  @spec embed_trigger(Oban.Job.t()) :: :edit | :rebuild | :upgrade | :retry | :reconcile
+  @spec embed_trigger(Oban.Job.t()) ::
+          :edit | :settle | :max_wait | :rebuild | :upgrade | :retry | :reconcile
   def embed_trigger(%Oban.Job{worker: "Engram.Workers.RebuildStaleNote", args: args}),
     do: if(args["upgrade"], do: :upgrade, else: :rebuild)
+
+  def embed_trigger(%Oban.Job{worker: "Engram.Workers.EmbedNoteDense"} = job),
+    do: EmbedNoteDense.trigger(job)
 
   def embed_trigger(%Oban.Job{attempt: attempt}) when attempt > 1, do: :retry
 
@@ -931,7 +952,8 @@ defmodule Engram.Workers.EmbedNote do
               :keep_dense,
               :embed_purpose,
               :embed_trigger,
-              :rebuild
+              :rebuild,
+              :defer_dense
             ]) ++
             [
               doc_model: model,
@@ -940,8 +962,10 @@ defmodule Engram.Workers.EmbedNote do
               # large. The stamp's outcome is read back below, once the
               # transaction has committed.
               in_commit: fn count, dense?, pass ->
+                park = if opts[:defer_dense], do: :settle, else: :budget
+
                 outcome =
-                  stamp_embed_hash(note, dense?, count, pass, :budget, pass.held_model || model)
+                  stamp_embed_hash(note, dense?, count, pass, park, pass.held_model || model)
 
                 # R6: a park schedules its wake in the same transaction.
                 _ =
@@ -958,8 +982,9 @@ defmodule Engram.Workers.EmbedNote do
         case result do
           # Parked on the bucket or the daily ceiling (not a floor pass: that
           # is sparse by design), reported by `report_park/4`.
-          {:ok, _count, _embedded_bytes, _dense?} ->
+          {:ok, _count, embedded_bytes, dense?} ->
             if parked?, do: report_park(note, user, ceiling, opts[:budget_spent] == true)
+            :ok = after_pass(note, opts, embedded_bytes, dense?)
             {:ok, :stamp_cleared}
 
           # The v5 rebuild left `on` (halted, or switched off) after this job
@@ -1071,6 +1096,29 @@ defmodule Engram.Workers.EmbedNote do
     end
   end
 
+  # Counts the committed pass (`[:engram, :embed, :pass]`, closed enums, no
+  # ids) and, for a keyword-only pass of a typed edit, schedules its dense
+  # pass. A failed schedule is logged by Enqueue; the `embed_retry_after`
+  # backstop (`EmbedNoteDense.backstop_after/0`) re-queues it via the sweep.
+  defp after_pass(note, opts, embedded_bytes, dense?) do
+    deferred? = opts[:defer_dense] == true and not dense?
+
+    outcome =
+      cond do
+        deferred? -> :deferred
+        embedded_bytes > 0 -> :embedded
+        true -> :none
+      end
+
+    :telemetry.execute([:engram, :embed, :pass], %{count: 1}, %{
+      outcome: outcome,
+      trigger: Keyword.get(opts, :embed_trigger, :edit)
+    })
+
+    _ = if deferred?, do: EmbedNoteDense.schedule(note.id, note.user_id, note.updated_at)
+    :ok
+  end
+
   # A version rebuild under `on` re-checks the mode right before Voyage and
   # charges what it sent to the ledger (`Rebuild.spend/2`), which also parks
   # a note that drifted past its estimate. Everything else indexes as is.
@@ -1137,8 +1185,9 @@ defmodule Engram.Workers.EmbedNote do
   # tokens a partial pass still needs: `deferred_tokens`,
   # `next_deferred_tokens`).
   # `sparse_park`: :budget (a refused or partial reservation parks the note on
-  # the Free bucket queue) or :too_long (an input over the model's window,
-  # parked until the content changes).
+  # the Free bucket queue), :too_long (an input over the model's window,
+  # parked until the content changes) or :settle (a typed edit's keyword-only
+  # pass, its dense pass scheduled for when the note settles).
   # `model`: the doc model the pass embedded with, stamped on a dense pass.
   # Returns `{:parked, need, next}` when it parked the note on the bucket,
   # else `:ok`.
@@ -1232,6 +1281,13 @@ defmodule Engram.Workers.EmbedNote do
             embed_model: nil,
             embed_retry_after: @parked_until_edited
           ] ++ @queue_clear
+
+        # Dense deferred to `EmbedNoteDense`, not refused: the queue and the
+        # model of the dense vectors the note kept are untouched. NULL dense
+        # hash so the sweep's dense backfill still sees the gap, held off
+        # until past the dense job's window (it is only the backstop).
+        sparse_park == :settle ->
+          [dense_indexed_hash: nil, embed_retry_after: EmbedNoteDense.backstop_after()]
 
         # A park always records a real need: a pass that deferred nothing
         # it priced keeps the note's own (#2197: 0 woke it on the next tick
@@ -1412,6 +1468,10 @@ defmodule Engram.Workers.EmbedNote do
     scheduled_at = DateTime.add(DateTime.utc_now(), settle_for(opts[:settle]), :second)
 
     args = %{note_id: note_id, user_id: user_id}
+
+    # A typed edit of an embedded note: keyword pass now, dense on settle
+    # (`EmbedNoteDense`). A previous release ignores the key and embeds.
+    args = if opts[:defer_dense], do: Map.put(args, :defer_dense, true), else: args
 
     args =
       if opts[:old_path_hmac],
@@ -1600,17 +1660,28 @@ defmodule Engram.Workers.EmbedNote do
   def insert_debounced(note_id, user_id, opts \\ []) do
     note_id
     |> new_debounced(user_id, opts)
-    |> Engram.Notes.Enqueue.enqueue("embed_note", &insert_clamped/1)
+    |> Engram.Notes.Enqueue.enqueue("embed_note", fn changeset ->
+      insert_settled(changeset, &max_wait_seconds(chunk_count(&1)))
+    end)
   end
 
-  defp insert_clamped(changeset) do
+  @doc """
+  The trailing debounce behind `insert_debounced/3`, for any per-note unique
+  job: inserts `changeset`, or on a conflict moves the pending job to this
+  insert's `scheduled_at`, clamped to its `inserted_at` plus `max_wait`
+  (`fn changeset -> seconds end`, asked only on a conflict), never earlier
+  than a backoff it is serving. `EmbedNoteDense.schedule/3` shares it.
+  """
+  @spec insert_settled(Ecto.Changeset.t(), (Ecto.Changeset.t() -> pos_integer())) ::
+          {:ok, Oban.Job.t()} | {:error, term()}
+  def insert_settled(changeset, max_wait) do
     case Oban.insert(changeset) do
       # `id` is nil when Oban could not take the unique lock and returned the
       # unsaved changeset as the conflict: nothing to move.
       {:ok, %Oban.Job{conflict?: true, id: id, inserted_at: %DateTime{} = start} = job}
       when is_integer(id) ->
         Engram.InterleaveHook.run(:embed_after_unique_lookup)
-        ceiling = DateTime.add(start, max_wait_seconds(chunk_count(changeset)), :second)
+        ceiling = DateTime.add(start, max_wait.(changeset), :second)
 
         at =
           changeset
@@ -1653,6 +1724,19 @@ defmodule Engram.Workers.EmbedNote do
     if backing_off?, do: latest(wanted, current), else: wanted
   end
 
+  # An agent write (no `defer_dense`) onto a pending typed edit: the merged
+  # job embeds at once, as the agent's own would (#2294). Never the other
+  # way: a typed edit does not defer an agent's pending embed.
+  defp keep_dense_now(%Oban.Job{args: %{"defer_dense" => true} = args}, changeset) do
+    new_args = Ecto.Changeset.get_field(changeset, :args) || %{}
+
+    if Map.get(new_args, :defer_dense) || Map.get(new_args, "defer_dense"),
+      do: [],
+      else: [args: Map.delete(args, "defer_dense")]
+  end
+
+  defp keep_dense_now(_job, _changeset), do: []
+
   defp earliest(a, b), do: if(DateTime.compare(a, b) == :gt, do: b, else: a)
   defp latest(a, b), do: if(DateTime.compare(a, b) == :lt, do: b, else: a)
 
@@ -1665,7 +1749,7 @@ defmodule Engram.Workers.EmbedNote do
   defp move_pending(%Oban.Job{id: id} = job, at, priority, changeset) do
     pending = from(j in Oban.Job, where: j.id == ^id and j.state in ^Jobs.pending_states())
 
-    case Repo.update_all(pending, set: [scheduled_at: at]) do
+    case Repo.update_all(pending, set: [scheduled_at: at] ++ keep_dense_now(job, changeset)) do
       {0, _} ->
         Oban.insert(changeset)
 

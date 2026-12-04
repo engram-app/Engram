@@ -267,6 +267,22 @@ if config_env() != :test do
     config :engram, :embed_settle_max_wait_seconds, String.to_integer(secs)
   end
 
+  # Dense (Voyage) pass of a typed edit (`Engram.Workers.EmbedNoteDense`). The
+  # keyword leg re-indexes on the settle above; the dense leg waits until the
+  # note has been quiet this long. Default 300s (5m). Higher = cheaper, but
+  # semantic search lags an edit longer. Blank reads the default.
+  case String.trim(System.get_env("EMBED_DENSE_SETTLE_SECONDS", "")) do
+    "" -> :ok
+    secs -> config :engram, :embed_dense_settle_seconds, String.to_integer(secs)
+  end
+
+  # The longest a continuously edited note waits for its dense pass, from its
+  # first deferred save. Default 1800s (30m); never below the dense settle.
+  case String.trim(System.get_env("EMBED_DENSE_MAX_WAIT_SECONDS", "")) do
+    "" -> :ok
+    secs -> config :engram, :embed_dense_max_wait_seconds, String.to_integer(secs)
+  end
+
   # Cooldown (seconds) parked on a note that exhausts its embed attempts, before
   # its scheduled retry runs. Caps re-billing on permanently-failing notes.
   # Default 6h (21_600). Lower it to retry broken notes sooner at higher cost.

@@ -55,6 +55,13 @@ defmodule Engram.PromEx.Indexing do
       `(reused + legacy) / (embedded + reused + legacy)`. `legacy`: reused
       only by its pre-R3c inputs (`Indexing.legacy_reuse/6`); the R3c
       contract deletes that candidate once it reads 0 for 30 days.
+    * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
+      committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
+      `deferred` (a typed edit's keyword-only pass, dense waits for the note
+      to settle) or `none` (nothing to send, or the budget refused it).
+      `trigger`: the token metric's enum (`Embedders.UsageLabels`), where
+      `settle` / `max_wait` are the settled dense pass
+      (`Workers.EmbedNoteDense`). PromQL: `docs/context/embed-cost-metrics.md`.
     * `engram_prom_ex_indexing_frontmatter_keys_skipped_total`: new
       user-added frontmatter keys left out of the payload and `note_attrs`
       because the user is at the per-user key cap (`FrontmatterKeys.cap/0`).
@@ -95,7 +102,7 @@ defmodule Engram.PromEx.Indexing do
       `..._keyword_searches_total` (searches run keyword-only). No per-user
       series, by design.
 
-  Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`
+  Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`/`:trigger`
   (closed enums) and `:http_status` (an HTTP status). NEVER add note_id, user_id, or vault_id.
   """
 
@@ -115,6 +122,7 @@ defmodule Engram.PromEx.Indexing do
   @maintenance_refused_event [:engram, :indexing, :maintenance_refused]
   @points_written_event [:engram, :indexing, :points_written]
   @chunks_event [:engram, :indexing, :chunks]
+  @embed_pass_event [:engram, :embed, :pass]
   @keys_skipped_event [:engram, :frontmatter_keys, :skipped]
   @vector_cache_lookup_event [:engram, :vector_cache, :lookup]
   @vector_cache_write_event [:engram, :vector_cache, :write]
@@ -326,6 +334,15 @@ defmodule Engram.PromEx.Indexing do
           description:
             "Chunks a committed indexing pass wrote, by outcome: embedded (new point), reused (kept in place), or legacy (kept, matched by its pre-R3c inputs). (reused + legacy) / all is the reuse ratio.",
           tags: [:outcome]
+        ),
+        counter(
+          metric_prefix ++ [:embed_passes, :total],
+          event_name: @embed_pass_event,
+          description:
+            "Committed EmbedNote passes, by outcome (embedded: sent Voyage tokens; deferred: " <>
+              "keyword-only, dense waits for the note to settle; none: nothing to send or refused) " <>
+              "and trigger (edit, settle, max_wait, rebuild, upgrade, retry, reconcile).",
+          tags: [:outcome, :trigger]
         ),
         sum(
           metric_prefix ++ [:frontmatter_keys_skipped, :total],

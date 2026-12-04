@@ -12,7 +12,10 @@ defmodule Engram.Notes.ContentCommit do
   `FinalizeRevision`.
 
   `:embed_settle` is passed to `EmbedNote.new_debounced/3` as `settle:`
-  (`:agent` for an MCP write; absent means the default settle).
+  (`:agent` for an MCP write; absent means the default settle). A write
+  with neither that nor a backfill `:embed_priority` is a typed edit: its
+  pass is keyword-only and its dense pass waits for the note to settle
+  (`defer_dense:`, `Engram.Workers.EmbedNoteDense`).
 
   `:links_now?` (an MCP or external REST write) schedules the link extraction
   with no typing delay (`ExtractNoteLinks.new_debounced/3`).
@@ -29,10 +32,17 @@ defmodule Engram.Notes.ContentCommit do
 
   @spec enqueue_jobs(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def enqueue_jobs(note_id, user_id, opts \\ []) when is_binary(note_id) and is_binary(user_id) do
+    priority = Keyword.get(opts, :embed_priority, 0)
+    settle = Keyword.get(opts, :embed_settle)
+
     [
+      # A typed edit of an embedded note (interactive rank, no agent settle)
+      # defers its dense pass until the note settles (`EmbedNoteDense`); a
+      # first index (backfill rank) and an agent write embed at once.
       EmbedNote.insert_debounced(note_id, user_id,
-        priority: Keyword.get(opts, :embed_priority, 0),
-        settle: Keyword.get(opts, :embed_settle)
+        priority: priority,
+        settle: settle,
+        defer_dense: priority == 0 and is_nil(settle)
       ),
       # #648 lever 1: cheap edge extraction must not ride the embed debounce
       # (30s) or the embed budget gate; ~2s leading edge, none for an agent.

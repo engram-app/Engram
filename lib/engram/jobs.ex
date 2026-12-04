@@ -102,6 +102,9 @@ defmodule Engram.Jobs do
     Engram.Workers.EmbedNote => [period: 60, keys: [:note_id], states: :incomplete],
     # Period is the caller's settle window (`EmbedNote.job/3`).
     {Engram.Workers.EmbedNote, :debounced} => [keys: [:note_id], states: @embed_pending],
+    # The dense pass of a typed edit (`EmbedNoteDense.schedule/3`, which
+    # passes its window as the period). Pending only, as above.
+    Engram.Workers.EmbedNoteDense => [period: 2_100, keys: [:note_id], states: @embed_pending],
     {Engram.Workers.ExtractNoteLinks, :debounced} => [
       period: 60,
       keys: [:note_id],

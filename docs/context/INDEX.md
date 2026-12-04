@@ -69,7 +69,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 **Indexing & Search**
 - Asking who is spending Voyage tokens (Prometheus by tier, model, trigger), or the chunk reuse ratio → `docs/context/embed-cost-metrics.md`
 - Touching `payload_version`, `PayloadV6`, `ReconcileNotePayloads` or the vector point payload (the folder-row-id design is superseded; read the top banners first) → `docs/context/payload-v6.md`
-- Oban indexing pipeline — dedup/debounce, retry, re-indexing → `docs/context/async-indexing-pipeline.md`
+- Oban indexing pipeline: dedup/debounce, embed on settle (keyword pass per save, dense after 5 min quiet / 30 min ceiling), retry, re-indexing → `docs/context/async-indexing-pipeline.md`
 - Adding an Oban worker or cron, or code that marks rows for later processing (queue it when due; the queue throttles, crons are backstops; no two crons share a minute) → `docs/context/oban-scheduling-model.md`
 - Stranded Qdrant points after a rename → delete race → `docs/context/qdrant-orphan-points-rename-delete-race.md`
 - `DELETE /api/me` slow or 410 on retry, adding Qdrant work to a request path, or `test_62 test_member_delete_blocks_future_login` red on every branch at once (shared CI Qdrant stalled; e2e retry policy is `e2e/helpers/http_retry.py`) → `docs/context/account-delete-off-qdrant.md`

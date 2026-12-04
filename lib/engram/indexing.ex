@@ -101,6 +101,11 @@ defmodule Engram.Indexing do
       hashes here, so the stamp shares the index write's transaction instead
       of opening its own. `index_tier` is the tier this pass used: `floor_tier/2`,
       or a floor tier when a full pass would overrun `points_budget_ok?/3`.
+    * `:defer_dense`: a keyword-only pass that keeps the note's dense
+      vectors. Reused dense chunks stay dense; every chunk that would be
+      sent to the embedder is indexed keyword-only instead, and nothing is
+      reserved or sent (`dense?` is false when any was deferred). Vectors a
+      failed attempt retained are still used: they are paid for.
     * `:keep_dense`: a maintenance pass. If the plan would floor a note
       that has dense vectors now (over a budget, not a forced floor), return
       `{:error, :over_budget}` and leave its index as it is. Counted in
@@ -2063,12 +2068,21 @@ defmodule Engram.Indexing do
   defp price(note, rows, chunks, content_key, plan, opts) do
     texts = embed_texts(plan)
     reserve = Keyword.get(opts, :reserve_tokens, fn _tokens -> true end)
+    defer_dense? = Keyword.get(opts, :defer_dense, false)
 
     case retained(note, texts) do
       {:ok, vectors} ->
         if <<>> in vectors,
           do: partial_from_retained(note, rows, chunks, content_key, plan, vectors),
           else: {true, plan, vectors}
+
+      # A typed edit's keyword pass (`EmbedNote`'s `defer_dense`): nothing is
+      # sent, not even uncharged maintenance texts. Reused dense chunks keep
+      # their points; every text it would send goes keyword-only, for the
+      # note's settled dense pass (`EmbedNoteDense`) to embed.
+      :miss when defer_dense? ->
+        none = List.duplicate(0, length(sent_entry_indexes(plan)))
+        {true, flag_partial(note, rows, chunks, content_key, plan, MapSet.new(), none), nil}
 
       :miss ->
         {plan, charged, total} = with_charge(plan, rows, opts)

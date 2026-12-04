@@ -6,9 +6,10 @@ per-user audit in the workspace repo's `docs/context/embed-spend-audit-recipe.md
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `engram_prom_ex_voyage_embed_tokens_total` | `purpose, model, tier, trigger` | Billed tokens. `tier` = `free\|paid\|none`; `trigger` = `edit\|rebuild\|upgrade\|retry\|reconcile\|none` (`none` = outside an indexing pass, e.g. search queries). |
+| `engram_prom_ex_voyage_embed_tokens_total` | `purpose, model, tier, trigger` | Billed tokens. `tier` = `free\|paid\|none`; `trigger` = `edit\|settle\|max_wait\|rebuild\|upgrade\|retry\|reconcile\|none` (`none` = outside an indexing pass, e.g. search queries). |
 | `engram_prom_ex_voyage_embed_tokens_per_chunk_bucket` | `purpose, model, le` | Histogram of batch-averaged tokens per chunk, one observation per Voyage request (tokens / texts; Voyage reports only the request total). Fixed buckets 25..8000. |
 | `engram_prom_ex_indexing_chunks_total` | `outcome` | Chunks per committed pass: `embedded` (new point built) or `reused` (kept in place). |
+| `engram_prom_ex_indexing_embed_passes_total` | `outcome, trigger` | One per committed `EmbedNote` pass. `outcome` = `embedded` (sent Voyage tokens) \| `deferred` (typed edit, keyword-only, dense waits for settle) \| `none` (nothing to send, or budget refused). `trigger` as above. |
 
 Old `sum by (purpose)` queries still work: the new labels only split series.
 
@@ -20,6 +21,18 @@ sum by (tier, model, trigger) (increase(engram_prom_ex_voyage_embed_tokens_total
 sum(increase(engram_prom_ex_indexing_chunks_total{outcome="reused"}[$__range]))
   / sum(increase(engram_prom_ex_indexing_chunks_total[$__range]))
 
+# dense (Voyage) passes per day, by why they ran
+sum by (trigger) (increase(engram_prom_ex_indexing_embed_passes_total{outcome="embedded"}[1d]))
+
+# typed-edit sessions collapsed: keyword-only passes per settled dense pass
+# (before embed-on-settle every typed save's pass was dense, so this was 0)
+sum(increase(engram_prom_ex_indexing_embed_passes_total{outcome="deferred"}[1d]))
+  / sum(increase(engram_prom_ex_indexing_embed_passes_total{outcome="embedded", trigger=~"settle|max_wait"}[1d]))
+
+# share of settled dense passes forced by the 30 min ceiling (still editing)
+sum(increase(engram_prom_ex_indexing_embed_passes_total{trigger="max_wait"}[1d]))
+  / sum(increase(engram_prom_ex_indexing_embed_passes_total{trigger=~"settle|max_wait"}[1d]))
+
 # median of the per-batch average tokens per chunk (not a per-chunk median)
 histogram_quantile(0.5, sum by (le) (rate(engram_prom_ex_voyage_embed_tokens_per_chunk_bucket{purpose="index"}[$__rate_interval])))
 ```
@@ -28,3 +41,15 @@ Caveats: `tier=none` also covers any embed call made outside `index_note_with_us
 cost), so the ratio is a chunk ratio, not a token ratio; use the token counter
 for money. `trigger=retry` is a re-attempt of an Oban job, `reconcile` is
 backfill-priority work (sweeps, key rotation).
+
+## Embed on settle (typed edits)
+
+A typed save (plugin or web editor, not MCP) of an already-embedded note
+re-indexes its keyword leg at the usual 30 s settle and sends Voyage nothing
+(`outcome="deferred"`). Its dense pass (`Engram.Workers.EmbedNoteDense`) runs
+after 5 min quiet (`trigger="settle"`), or at the 30 min ceiling while
+editing continues (`trigger="max_wait"`). Knobs: `EMBED_DENSE_SETTLE_SECONDS`,
+`EMBED_DENSE_MAX_WAIT_SECONDS`. Passes per note per day is not a series
+(no note ids); read it as dense passes a day over distinct notes edited a day
+(Postgres), or use the deferred / settled ratio above as passes per session.
+First index of a new note and MCP writes still embed at once (`trigger="edit"`).
