@@ -128,6 +128,7 @@ defmodule Engram.Search.NameTerms do
   alias Engram.Crypto
   alias Engram.Folders.Folder
   alias Engram.Folders.Rows
+  alias Engram.Indexing.ChunkRows
   alias Engram.KeywordIndex.QdrantSparse
   alias Engram.KeywordIndex.Stopwords
   alias Engram.KeywordIndex.Tokenizer
@@ -344,11 +345,7 @@ defmodule Engram.Search.NameTerms do
   # terms (`put/5`): a delete that took the term rows and then waited on a
   # ref's row crossed a heal holding that row and writing those terms (#2773).
   defp forget(repo, schema, kind, ids) do
-    _ =
-      from(r in schema, where: r.id in ^ids, order_by: r.id, select: r.id)
-      |> lock_rows(:wait)
-      |> repo.all()
-
+    :ok = lock_refs(repo, schema, ids)
     repo.delete_all(from(r in Row, where: r.ref_id in ^ids and r.ref_kind == ^kind))
 
     # Whatever the row's state: a restore racing the delete leaves a LIVE
@@ -515,6 +512,18 @@ defmodule Engram.Search.NameTerms do
       %{^id => {stamp, _}} -> lock == :wait or stamp not in [stamp(h), unreadable_stamp(h)]
       _ -> false
     end
+  end
+
+  # The notes' lock is `ChunkRows.lock_notes!/2`, the one every note writer takes.
+  defp lock_refs(repo, Note, ids), do: ChunkRows.lock_notes!(ids, repo: repo)
+
+  defp lock_refs(repo, Folder, ids) do
+    _ =
+      from(f in Folder, where: f.id in ^ids, order_by: f.id, select: f.id)
+      |> lock_rows(:wait)
+      |> repo.all()
+
+    :ok
   end
 
   defp lock_rows(query, :wait), do: lock(query, "FOR UPDATE")
