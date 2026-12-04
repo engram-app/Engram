@@ -153,6 +153,59 @@ defmodule Engram.Search.NameTermsLockOrderTest do
     assert stale_count(u) == 0
   end
 
+  # The heal reads a stale note (its name and title), then locks it to
+  # write. A writer that commits the note's terms in between (an index pass
+  # with a new title) leaves the row current: the heal must pass over it, not
+  # replace the writer's terms with the ones from its older read, which the
+  # current stamp would then keep forever.
+  test "the drain heal never overwrites terms a writer committed after its read",
+       %{user: u, note: note} do
+    :ok = make_stale!(u, note)
+    test = self()
+    {:ok, fk} = Crypto.dek_filter_key(u)
+    written = %{note | title: "Zebra quartz"}
+    want = MapSet.new(NameTerms.dims(["Zebra quartz", "Blood results"], fk))
+
+    handler = "nt-heal-read-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _event, _measure, meta, _ ->
+          if Process.get(:nt_heal) && meta.query =~ "path_ciphertext" &&
+               not (meta.query =~ "FOR UPDATE") do
+            Process.delete(:nt_heal)
+            send(test, {:heal_read, self()})
+            receive do: (:go -> :ok), after: (10_000 -> :ok)
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    heal =
+      Task.async(fn ->
+        CheckpointInterleave.checkout_real!()
+        Process.put(:nt_heal, true)
+        NameTerms.heal_user(Note, u.id)
+      end)
+
+    assert_receive {:heal_read, pid}, 5_000
+    :ok = NameTerms.on_note_written(u, written)
+    send(pid, :go)
+    assert is_integer(Task.await(heal, 15_000))
+
+    {:ok, dims} =
+      Repo.with_tenant(u.id, fn ->
+        Repo.all(from(r in Row, where: r.ref_id == ^note.id, select: r.dim))
+      end)
+
+    assert MapSet.new(dims) == want
+    assert stale_count(u) == 0
+  end
+
   test "a note delete takes the note row before its name_terms rows",
        %{user: u, note: note} do
     :ok = NameTerms.on_note_written(u, note)

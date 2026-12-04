@@ -458,10 +458,13 @@ defmodule Engram.Search.NameTerms do
   # stamped the row deadlocked against an index pass holding the note.
   # `lock`: `:wait`, or `:skip` (a background heal passes over a ref a live
   # writer holds; that writer writes its terms, or the next tick heals it).
+  # The heal also passes over a ref no longer stale under the lock: a writer
+  # committed its terms after the heal's read (a new title keeps the hmac),
+  # and the heal's older texts must not replace them under a current stamp.
   defp put(repo, user_id, kind, refs, lock \\ :wait) do
     schema = if kind == @note, do: Note, else: Folder
     current = current_refs(repo, schema, kind, refs, lock)
-    refs = Enum.filter(refs, fn {id, _, _, _} -> Map.has_key?(current, id) end)
+    refs = Enum.filter(refs, &writable?(&1, current, lock))
 
     if refs != [] do
       have =
@@ -505,6 +508,13 @@ defmodule Engram.Search.NameTerms do
     |> lock_rows(lock)
     |> repo.all()
     |> Map.new(fn {id, stamp, dims} -> {id, {stamp, dims}} end)
+  end
+
+  defp writable?({id, _, _, h}, current, lock) do
+    case current do
+      %{^id => {stamp, _}} -> lock == :wait or stamp not in [stamp(h), unreadable_stamp(h)]
+      _ -> false
+    end
   end
 
   defp lock_rows(query, :wait), do: lock(query, "FOR UPDATE")
