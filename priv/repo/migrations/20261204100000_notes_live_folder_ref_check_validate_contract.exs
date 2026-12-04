@@ -17,7 +17,8 @@ defmodule Engram.Repo.Migrations.NotesLiveFolderRefCheckValidateContract do
   VALIDATE scans `notes` under SHARE UPDATE EXCLUSIVE: reads and writes
   continue, only other DDL and VACUUM wait. It runs in a DO block that
   traps `check_violation` (a live note with a NULL reference) and
-  `query_canceled` (the 60 s statement_timeout), so such a database keeps
+  `query_canceled` (the 60 s statement_timeout) and `lock_not_available` (a
+  server-wide lock_timeout on a self-host), so such a database keeps
   the check NOT VALID and still boots. New and updated rows are checked
   either way; NOT VALID only means old rows were not proven. One line
   says which (`validated true/false`), shipped to Loki.
@@ -34,7 +35,7 @@ defmodule Engram.Repo.Migrations.NotesLiveFolderRefCheckValidateContract do
   DO $$
   BEGIN
     ALTER TABLE notes VALIDATE CONSTRAINT notes_live_folder_ref_check;
-  EXCEPTION WHEN check_violation OR query_canceled THEN
+  EXCEPTION WHEN check_violation OR query_canceled OR lock_not_available THEN
     RAISE WARNING 'notes_live_folder_ref_check left NOT VALID: %', SQLERRM;
   END
   $$
