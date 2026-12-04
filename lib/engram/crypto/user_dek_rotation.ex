@@ -2228,10 +2228,11 @@ defmodule Engram.Crypto.UserDekRotation do
 
               hmac_updates =
                 cond do
-                  # A note's folder hash goes through the R9 write gate
-                  # (`Engram.Notes.FolderHash`); a marker keeps its hash.
-                  column == :folder and note.kind == "note" and is_binary(plaintext) ->
-                    [{hmac_key, Engram.Notes.FolderHash.for_note(new_filter_key, plaintext)}]
+                  # A note carries no folder hash (release Q2: nothing reads
+                  # one; its folder is its `folder_ref_id`), so a rotation
+                  # clears a stale one. A marker keeps its hash.
+                  column == :folder and note.kind == "note" ->
+                    [{hmac_key, nil}]
 
                   hmac_key && is_binary(plaintext) ->
                     [{hmac_key, Crypto.hmac_field(new_filter_key, hmac_transform.(plaintext))}]
