@@ -904,7 +904,7 @@ jobs:
             }
           fi
 
-          ci/bin/ci-docker-run-retry -d --name "$PG_CONTAINER" \
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test \
