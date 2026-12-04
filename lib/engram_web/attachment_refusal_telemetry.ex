@@ -18,7 +18,6 @@ defmodule EngramWeb.AttachmentRefusalTelemetry do
   alias Engram.Billing
   alias EngramWeb.RequestMeta
 
-
   @impl true
   def init(opts), do: opts
 

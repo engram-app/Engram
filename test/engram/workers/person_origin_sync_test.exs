@@ -37,7 +37,9 @@ defmodule Engram.Workers.PersonOriginSyncTest do
 
   defp policy_effective_on(date) do
     Repo.update_all(
-      from(v in TermsVersion, where: v.document == "privacy_policy" and v.version == "2026-10-12"),
+      from(v in TermsVersion,
+        where: v.document == "privacy_policy" and v.version == "2026-10-12"
+      ),
       [set: [effective_date: date]],
       skip_tenant_check: true
     )
