@@ -32,15 +32,29 @@ pub fn title(s: &str) -> Option<String> {
 
 /// `title`, its code parse cut in `segment`-byte segments.
 pub(crate) fn title_in(s: &str, segment: usize) -> Option<String> {
+    title_start(s).unwrap_or_else(|body| {
+        // Code ranges are parsed only up to the first heading outside code:
+        // most notes title near the top, and the parse is the costly part.
+        let mut code = LazyCode::new(body, segment);
+        heading_title(body, |pos| code.at(pos))
+    })
+}
+
+/// The title when the frontmatter settles it (its `title:`, or None for a
+/// body with no `#`), else Err(body): the first `# heading` of `body` outside
+/// code (`heading_title`) is the title. The chunker answers that from its
+/// own heading parse (`chunker::Job`), so a note is parsed once.
+pub(crate) fn title_start(s: &str) -> Result<Option<String>, &str> {
     let fm = frontmatter(s);
     if let Some(t) = fm.and_then(|(fm, _)| fm_title(fm)) {
-        return Some(t);
+        return Ok(Some(t));
     }
-    // Code ranges are parsed only up to the first heading outside code:
-    // most notes title near the top, and the parse is the costly part.
     let body = body_of(s, fm);
-    let mut code = LazyCode::new(body, segment);
-    heading_title(body, |pos| code.at(pos))
+    if body.contains('#') {
+        Err(body)
+    } else {
+        Ok(None)
+    }
 }
 
 /// `title_in` as it was before the lazy parse: every code range first.
@@ -93,7 +107,7 @@ fn fm_title(fm: &str) -> Option<String> {
 }
 
 /// The first `# heading` whose start `code_at` puts in no code range.
-fn heading_title(
+pub(crate) fn heading_title(
     body: &str,
     mut code_at: impl FnMut(usize) -> Option<(usize, usize)>,
 ) -> Option<String> {
@@ -389,7 +403,7 @@ mod tests {
     fn chunks(content: &str, title: Option<String>) -> Vec<crate::chunker::Chunk> {
         let mut out = Vec::new();
         let title = title.unwrap_or_default();
-        crate::chunker::each_chunk(content, "", &title, &[], None, false, &mut out);
+        crate::chunker::each_chunk(content, "", title.as_str(), &[], None, false, &mut out);
         out
     }
 

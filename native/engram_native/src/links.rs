@@ -111,6 +111,17 @@ impl Segments {
         }
     }
 
+    /// Bytes per segment before a cut is looked for.
+    pub fn segment(&self) -> usize {
+        self.segment
+    }
+
+    /// Bytes of the body before the next segment: every segment up to here
+    /// has been read.
+    pub fn parsed(&self) -> usize {
+        self.start
+    }
+
     /// The next accepted segment's items, or None past the end of `body`.
     pub fn next<T>(
         &mut self,
@@ -172,8 +183,15 @@ fn forced_cut(body: &str, at: usize) -> usize {
 /// A code span needs a backtick, a fence ``` or `~~~`, and indented code
 /// four columns of indent: a tab or four spaces in a row. Without any of
 /// them pulldown-cmark finds no code, and most notes skip it entirely.
-fn may_have_code(s: &str) -> bool {
+pub(crate) fn may_have_code(s: &str) -> bool {
     s.contains(['`', '\t']) || s.contains("~~~") || s.contains("    ")
+}
+
+/// A code span or the start of a code block: a range a link, tag or title
+/// heading may not start in. The chunker's heading pass reads the same
+/// events (`chunker::segment_headings`), so it collects these ranges too.
+pub(crate) fn is_code(event: &Event) -> bool {
+    matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_)))
 }
 
 /// Pushes code ranges, offset by `base`. Returns the start of a fenced or
@@ -188,15 +206,15 @@ fn segment_code_ranges(s: &str, base: usize, out: &mut Vec<(usize, usize)>) -> O
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut open = None;
         for (event, r) in Parser::new_ext(s, Options::ENABLE_TABLES).into_offset_iter() {
+            if is_code(&event) {
+                ranges.push((r.start + base, r.end + base));
+            }
             match event {
-                Event::Code(_) => ranges.push((r.start + base, r.end + base)),
-                Event::Start(Tag::CodeBlock(kind)) => {
-                    ranges.push((r.start + base, r.end + base));
-                    if matches!(kind, CodeBlockKind::Fenced(_)) && r.end == s.len() {
-                        open = open.or(Some(r.start));
-                    }
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::HtmlBlock)
+                    if r.end == s.len() =>
+                {
+                    open = open.or(Some(r.start));
                 }
-                Event::Start(Tag::HtmlBlock) if r.end == s.len() => open = open.or(Some(r.start)),
                 _ => {}
             }
         }
@@ -295,7 +313,9 @@ impl<'a> LazyCode<'a> {
 
     /// Bytes of `body` whose code ranges are all known.
     fn parsed(&self) -> usize {
-        self.segments.as_ref().map_or(self.body.len(), |s| s.start)
+        self.segments
+            .as_ref()
+            .map_or(self.body.len(), Segments::parsed)
     }
 
     fn step(&mut self) -> bool {
@@ -866,6 +886,19 @@ mod tests {
                 crate::meta::title_whole(&doc, 1),
                 "title {doc:?}"
             );
+            // Parse once: the chunker's derived title is `meta::title`'s,
+            // behind a BOM or two, in Excalidraw, at any segment size.
+            for prefix in [
+                "",
+                "\u{FEFF}",
+                "\u{FEFF}\u{FEFF}",
+                "---\nexcalidraw-plugin: x\n---\n",
+            ] {
+                let doc = format!("{prefix}{doc}");
+                for seg in [1, 8, usize::MAX] {
+                    crate::chunker::assert_derived_title(&doc, seg, false);
+                }
+            }
             if !may_have_code(&doc) {
                 let mut ranges = Vec::new();
                 segment_code_ranges(&doc, 0, &mut ranges);

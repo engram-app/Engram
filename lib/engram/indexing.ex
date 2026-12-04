@@ -281,7 +281,11 @@ defmodule Engram.Indexing do
     * `{:error, reason}` — embed failed, encryption failed, etc.
   """
   def prepare_index(note, %Engram.Vaults.Vault{} = _vault, user \\ nil, opts \\ []) do
-    chunks = Markdown.parse(note.content || "", note.path)
+    # The frontmatter is split and parsed ONCE for the chunk lead, the
+    # timestamp heal and the filter fields (`build_prepared/6`); each used to
+    # parse it again.
+    frontmatter = FlatFields.frontmatter(note.content)
+    chunks = Markdown.parse(note.content || "", note.path, frontmatter: frontmatter)
 
     # An empty note needs no identity at all, so that branch stays ahead of the
     # fetch. Everything past it does: the embed below wants the `%User{}`,
@@ -291,9 +295,6 @@ defmodule Engram.Indexing do
       {:ok, :no_chunks}
     else
       user = user || Engram.Accounts.get_user_with_subscription!(note.user_id)
-      # The frontmatter is split and parsed ONCE for the timestamp heal and
-      # the filter fields (`build_prepared/6`); each used to parse it again.
-      frontmatter = FlatFields.frontmatter(note.content)
       {note, okf_healed?} = heal_okf_timestamp(note, frontmatter)
       opts = Keyword.put(opts, :frontmatter, frontmatter)
 
