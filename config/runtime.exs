@@ -901,6 +901,11 @@ if config_env() == :prod do
   # unset this. See EngramWeb.RemoteIp.
   config :engram, :trust_cf_connecting_ip, System.get_env("TRUST_CF_CONNECTING_IP") == "true"
 
+  # Skip formatting and writing log lines that Fluent Bit would not ship to
+  # Loki (Engram.Logger.ShipFilter). Off by default: those lines still reach
+  # the CloudWatch archive today, and self-host has no Loki at all.
+  config :engram, :drop_unshipped_logs, System.get_env("LOG_DROP_UNSHIPPED") == "true"
+
   # Telemetry/log HMAC key for hashing user ids in metric labels + logs.
   # Distinct from any encryption key. SaaS prod + staging set this via SOPS so
   # `user_id_hmac` correlates across restarts and deployments. CI test images

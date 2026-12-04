@@ -19,6 +19,7 @@ defmodule Engram.Application do
     warn_if_refresh_cookie_insecure()
     warn_if_split_fleet_unclustered()
     install_log_redaction_filter()
+    :ok = Engram.Logger.ShipFilter.maybe_install()
     # Sentry logger handler must attach AFTER the redaction filter so
     # error logs sent to Sentry have already had secrets scrubbed by
     # EngramWeb.RedactFilter. No-op when :sentry has no DSN configured.
