@@ -30,6 +30,7 @@ defmodule Engram.Application do
     Engram.Telemetry.ObanPluginErrorHandler.attach()
     :ok = Engram.Rebuild.attach()
     Engram.Telemetry.Heartbeat.log_boot_notice()
+    Engram.TLS.log_status()
     Engram.Workers.EmbedNote.CrashGuard.init()
 
     if Engram.Observability.Otel.enabled?(), do: Engram.Observability.Otel.attach_handlers()
