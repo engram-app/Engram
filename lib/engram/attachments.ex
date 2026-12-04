@@ -3071,8 +3071,36 @@ defmodule Engram.Attachments do
     )
   end
 
+  @s3_time_key :engram_attachment_s3_time
+
+  @doc """
+  `upsert_attachment/3` timed: `{result, %{total: t, s3: s, processing: t - s}}`,
+  native time units, for `[:engram, :attachments, :upload]`. `s3` sums every
+  storage PUT the upsert made (a lost race re-PUTs once); `processing` is
+  everything else (crypto, Postgres, locks).
+  """
+  def timed_upsert_attachment(user, vault, attrs) do
+    Process.put(@s3_time_key, 0)
+    start = System.monotonic_time()
+    result = upsert_attachment(user, vault, attrs)
+    total = System.monotonic_time() - start
+    s3 = Process.delete(@s3_time_key) || 0
+    {result, %{total: total, s3: s3, processing: max(total - s3, 0)}}
+  end
+
   defp store_external(key, binary, mime) do
-    case Storage.adapter().put(key, binary, content_type: mime) do
+    start = System.monotonic_time()
+    result = Storage.adapter().put(key, binary, content_type: mime)
+    duration = System.monotonic_time() - start
+
+    if Process.get(@s3_time_key),
+      do: Process.put(@s3_time_key, Process.get(@s3_time_key) + duration)
+
+    :telemetry.execute([:engram, :attachments, :s3_put], %{duration: duration}, %{
+      status: if(result == :ok, do: :ok, else: :error)
+    })
+
+    case result do
       :ok ->
         :ok
 

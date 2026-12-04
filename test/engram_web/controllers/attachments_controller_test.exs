@@ -49,6 +49,25 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert is_binary(att["updated_at"])
     end
 
+    test "emits upload size and timing, and the S3 PUT time", %{conn: conn} do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:engram, :attachments, :upload],
+          [:engram, :attachments, :s3_put]
+        ])
+
+      post(conn, "/api/attachments", %{path: "photos/timed.png", content_base64: @sample_base64})
+      |> json_response(200)
+
+      assert_received {[:engram, :attachments, :s3_put], ^ref, %{duration: s3}, %{status: :ok}}
+
+      assert_received {[:engram, :attachments, :upload], ^ref,
+                       %{total: total, s3: ^s3, processing: processing, bytes: bytes}, %{}}
+
+      assert bytes == byte_size(@sample_content)
+      assert total >= s3 and processing == total - s3
+    end
+
     # `content_hash` has been computed and stored on every write since the
     # encryption work, but no serializer ever returned it — so a client had no
     # way to ask "do you already have these exact bytes?" and force-push paths
