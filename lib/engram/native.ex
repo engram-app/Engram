@@ -82,6 +82,7 @@ defmodule Engram.Native do
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
     {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 1},
+    {:json_string, :json_string_nif, :json_string_dirty_nif, 1},
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
     {:envelope_open, :envelope_open_nif, :envelope_open_dirty_nif, 4},
     {:envelope_open_many, :envelope_open_many_nif, :envelope_open_many_dirty_nif, 3},
@@ -514,6 +515,21 @@ defmodule Engram.Native do
     {:ok, sized(:json_decode, text, [text])}
   rescue
     ArgumentError -> {:error, :invalid_json}
+  end
+
+  @doc """
+  `Jason.encode!/1` of one string, byte for byte (quotes included, Jason's
+  default escape), built in Rust straight into one binary. Jason's own
+  escape builds an iolist on the caller's heap: a slice and two list cells
+  per escaped byte, so a 4 MB note (a newline every ~60 bytes) cost MBs of
+  heap per encode. Wrap the result in `Jason.Fragment` to embed it. Up to
+  16 KB runs on the calling scheduler. Invalid UTF-8 raises
+  `Jason.EncodeError`, as Jason does.
+  """
+  def json_string(text) when is_binary(text) do
+    sized(:json_string, text, [text])
+  rescue
+    ArgumentError -> raise Jason.EncodeError, message: "invalid byte in string"
   end
 
   # Inline envelope calls (seal with mode :none, and every open of at most

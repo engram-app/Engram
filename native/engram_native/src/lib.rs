@@ -701,6 +701,19 @@ fn json_decode<'a>(env: Env<'a>, text: Binary<'a>) -> NifResult<(Term<'a>, usize
 
 sized_nif!(json_decode, json_decode_nif, json_decode_dirty_nif, <'a>(env, text: Binary<'a>) [text] -> NifResult<(Term<'a>, usize)>);
 
+/// `Jason.encode!/1` of one string, quotes included, byte for byte, built
+/// straight into its BEAM binary: no iodata, nothing on the caller's heap.
+/// Invalid UTF-8 is `badarg` (Jason raises there too). Peak is 0: the only
+/// allocation is the output binary itself.
+fn json_string<'a>(env: Env<'a>, text: Binary<'a>) -> NifResult<(Binary<'a>, usize)> {
+    let s = std::str::from_utf8(text.as_slice()).map_err(|_| Error::BadArg)?;
+    let mut out = NewBinary::new(env, json::escaped_len(s));
+    json::escape_string_into(s, out.as_mut_slice());
+    Ok((out.into(), 0))
+}
+
+sized_nif!(json_string, json_string_nif, json_string_dirty_nif, <'a>(env, text: Binary<'a>) [text] -> NifResult<(Binary<'a>, usize)>);
+
 /// `Base.decode64/1`'s contract: standard alphabet, padding required, no
 /// whitespace, unused trailing bits ignored (`"QR=="` is `"A"`, as in
 /// Elixir). The output is decoded straight into its BEAM binary.

@@ -594,6 +594,24 @@ Same Xeon at load 52 (other agents), `mix run`, us per call, best of 7:
 `frame_class_b64/1`'s 4-character prefix decode stays on `Base`: at 3 bytes
 the NIF does not win.
 
+### JSON string escape (`json_string`, 2026-12-04)
+
+`Engram.JsonStrings.prepare/1` swaps every string of 1 KB or more in an
+MCP tool result or a REST note reply for a `Jason.Fragment` holding
+`Native.json_string/1`: Jason's default escape, quotes included, byte for
+byte, written straight into one binary. Jason's own escape builds a slice
+and two list cells per escaped byte on the request process's heap, and a
+note body has a `\n` every ~60 bytes: a 4 MB get_notes reply (its content
+twice, text block and structuredContent) built ~67 MB of iolist there.
+Pyroscope (prod, 24 h, 2026-12-04) had `Jason.Encode.escape_json*` at
+9.6% of samples. Encode only (`bench/get_notes_encode.exs`, debug NIF):
+20 x 200 KB 683 -> 50 ms, peak heap 67 -> 0.14 MB. Parity: the property
+tests in `test/engram/native/json_string_test.exs` (Jason is the oracle)
+and the get_notes golden bytes
+(`test/support/fixtures/mcp_get_notes_golden.json`). Invalid UTF-8
+raises `Jason.EncodeError` as before. Release throughput:
+`json_string_bench` in CI's Rust step.
+
 ### Rival-lineage audit (`yjs_root_inserts`, 2026-10-20)
 
 `Engram.Notes.LineageAudit` (read-only, run via `bin/engram rpc`) lists every
@@ -703,10 +721,10 @@ bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test
 ## Scheduling
 
 `schedule = "DirtyCpu"` on everything whose input size the caller controls,
-EXCEPT small inputs on a hot path. Sixteen NIFs export a normal and a
+EXCEPT small inputs on a hot path. Seventeen NIFs export a normal and a
 `_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `chunk`,
 `frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
-`hmac_hex_many`, `json_decode`, `envelope_seal`, `envelope_open`, `envelope_open_many`,
+`hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`,
 `b64_decode`, `b64_encode`, `yjs_inserts_cr`. `tokens_with_len` is always
 dirty (through `call/4`): it allocates and stems per token, and
 `keyword_encode_bench` found no size small enough to be safely inline.
