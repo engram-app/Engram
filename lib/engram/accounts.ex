@@ -532,9 +532,15 @@ defmodule Engram.Accounts do
     # Case-insensitive on `email` (backed by `users_email_lower_index`), NOT
     # `normalized_email`: that column collapses gmail dots/plus tags for dup
     # detection, so matching on it would accept aliases as login identifiers.
-    login_email = email |> String.trim() |> Engram.Casefold.downcase()
+    # lower() on both sides, as `users_email_lower_index` and
+    # `find_or_create_by_external_id/3` do: Postgres folds some letters
+    # differently from `Engram.Casefold` (U+0130, letters newer than 15.1).
+    login_email = String.trim(email)
 
-    case Repo.one(from(u in User, where: fragment("lower(?)", u.email) == ^login_email),
+    case Repo.one(
+           from(u in User,
+             where: fragment("lower(?)", u.email) == fragment("lower(?)", ^login_email)
+           ),
            skip_tenant_check: true
          ) do
       %User{password_hash: hash} = user when is_binary(hash) ->
