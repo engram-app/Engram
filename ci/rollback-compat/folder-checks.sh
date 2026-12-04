@@ -1,6 +1,23 @@
-# Folder and note checks shared by the pairs whose OLD is release J or later
-# (folder-hash-drop, notes-path-expand). Sourced after rbc-lib.sh
+# Folder, note and job checks shared by the pairs whose OLD is release J or later
+# (folder-hash-drop, notes-path-expand, trash-purge). Sourced after rbc-lib.sh
 # (sql, rpc, val, fail, API, STATE).
+
+# Phase 1, OLD running: close FolderTable (folder-table-ledgers.exs), so
+# OLD's writers take the marker stop path as in prod, then seed explicit
+# folders and notes (root, nested, deep) through them. $1 names OLD in the
+# messages.
+seed_old_flag_era() {
+  local who=$1 out markers
+  out=$(rpc ../folder-table-ledgers.exs)
+  echo "$out"
+  [ "$(val LEDGERS_DONE "$out")" = true ] || fail "$who's folder_table ledger did not close in phase 1"
+  [ "$(val EXPLICIT_READS "$out")" = true ] || fail "$who does not read explicit folders from the flag after phase 1"
+  [ "$(val MARKER_STOP "$out")" = true ] || fail "$who's writers are not on the marker stop path"
+  python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
+  markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
+  echo "live folder markers after $who's seed: $markers"
+  [ "$markers" -eq 0 ] || fail "$who wrote $markers folder markers (marker stop off?)"
+}
 
 # After NEW's seed-new: each merge NEW's writers made leaves its survivor live
 # and explicit and the other row retired.
@@ -36,4 +53,13 @@ verify_old_rest() {
   [ "$(val EXPLICIT_READS "$out")" = true ] || fail "OLD lists explicit folders from markers, not the flag"
   python3 e2e/scripts/rollback_compat.py verify-old --api-url "$API" --state "$STATE" --writes "$@" \
     || fail "OLD's listings or REST smoke after the rollback do not match what NEW served"
+}
+
+# Due work no queue picked up: jobs executing for over 5 minutes or available
+# for over 60 s past their schedule, as "queue:worker:state" words, leaving
+# out the workers named (short names, e.g. TrimKeywordFeed). Empty when none.
+stuck_jobs() {
+  local skip="''" w
+  for w in "$@"; do skip="$skip, 'Engram.Workers.$w'"; done
+  sql "SELECT coalesce(string_agg(queue || ':' || worker || ':' || state, ' '), '') FROM oban_jobs WHERE worker NOT IN ($skip) AND (state = 'executing' AND attempted_at < now() - interval '5 minutes' OR state = 'available' AND scheduled_at < now() - interval '60 seconds')"
 }
