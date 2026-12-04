@@ -247,7 +247,7 @@ defmodule Engram.Accounts do
 
   def create_user_with_password(email, password, opts)
       when byte_size(password) >= 8 and byte_size(password) <= @max_password_bytes do
-    cleaned_email = email |> String.trim() |> String.downcase()
+    cleaned_email = email |> String.trim() |> Engram.Casefold.downcase()
     normalized = EmailNormalizer.normalize(email)
     external_id = Ecto.UUID.generate()
     password_hash = Bcrypt.hash_pwd_salt(password)
@@ -532,7 +532,7 @@ defmodule Engram.Accounts do
     # Case-insensitive on `email` (backed by `users_email_lower_index`), NOT
     # `normalized_email`: that column collapses gmail dots/plus tags for dup
     # detection, so matching on it would accept aliases as login identifiers.
-    login_email = email |> String.trim() |> String.downcase()
+    login_email = email |> String.trim() |> Engram.Casefold.downcase()
 
     case Repo.one(from(u in User, where: fragment("lower(?)", u.email) == ^login_email),
            skip_tenant_check: true

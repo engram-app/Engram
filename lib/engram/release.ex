@@ -455,7 +455,7 @@ defmodule Engram.Release do
   end
 
   defp set_platform_role(repo, email, from, to, action) do
-    email = email |> String.trim() |> String.downcase()
+    email = email |> String.trim() |> Engram.Casefold.downcase()
 
     user =
       repo.one(
