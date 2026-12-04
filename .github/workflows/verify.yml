@@ -3826,6 +3826,15 @@ jobs:
             exit 1
           fi
 
+          # Merge queue: the queue commit stacks one squash commit per PR
+          # (main <- A <- B; the ruleset is squash-only), and the bypass tag
+          # above is read from HEAD, i.e. this PR's message alone. Diffing
+          # from main would blame this PR for an edit A made under its own
+          # [allow-migration-edit] and eject every PR queued behind A. Diff
+          # only this PR's commit; A's run checked A's.
+          RANGE="origin/${BASE_REF}...HEAD"
+          [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && RANGE="HEAD~1..HEAD"
+
           failed=0
           # --diff-filter=MTD catches modifications, type changes, and deletions.
           # --no-renames disables git's default rename detection so a `git mv` of
@@ -3838,7 +3847,7 @@ jobs:
               echo "::error file=$file::Migration was modified in place. Applied migrations are immutable — write a NEW migration to amend the schema. (Bypass with PR label 'allow-migration-edit'.)"
               failed=1
             fi
-          done < <(git diff --name-only --no-renames --diff-filter=MTD "origin/${BASE_REF}...HEAD" -- 'priv/repo/migrations/*.exs')
+          done < <(git diff --name-only --no-renames --diff-filter=MTD "$RANGE" -- 'priv/repo/migrations/*.exs')
 
           if [ "$failed" -eq 0 ]; then
             echo "OK — no applied migrations modified in place."

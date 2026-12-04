@@ -196,6 +196,10 @@ ruleset in engram-infra turns the queue on. Under the queue:
   to date", so this is where a column drop meets main code merged after the
   branch was cut. The open-PR migration-version scan is skipped there (the
   queue branch matches no PR); the whole-tree duplicate check still runs.
+- The immutable-migrations check (static checks) diffs only the PR's own
+  squash commit (`HEAD~1..HEAD`) in the queue, because its
+  `[allow-migration-edit]` bypass is read from that commit's message. A
+  diff from main would blame every PR queued behind a bypassing PR.
 - e2e, `version-check` and every publish/deploy/alert job skip. Each queue
   run gets its own concurrency group, because a cancelled queue run ejects
   the PR.

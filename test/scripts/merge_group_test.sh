@@ -248,3 +248,40 @@ if errs:
     sys.exit(1)
 print("merge_group: all checks passed")
 PY
+
+# 12. Immutable-migrations check (static checks) on a queue commit. The
+#     queue stacks one squash commit per PR: main <- A <- B. A edits an
+#     applied migration under [allow-migration-edit]; B is unrelated. B's
+#     run must not inherit A's edit while reading only B's message, or every
+#     PR queued behind A is ejected. B editing one itself still fails.
+STEP_RUN=$(python3 - "$WF" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+print(next(s["run"] for s in wf["jobs"]["static-checks"]["steps"]
+           if s.get("name") == "Check migrations are not modified in place"))
+PY
+)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+queue_case() { # $1 = commit B's change: "unrelated" | "edit"
+  local d="$TMP/$1" mig=priv/repo/migrations/20260101000000_a.exs
+  git init -q --bare "$d/origin.git"
+  git init -q -b main "$d/w"
+  (
+    cd "$d/w"
+    git config user.email t@t; git config user.name t; git config commit.gpgsign false
+    git remote add origin "$d/origin.git"
+    mkdir -p priv/repo/migrations
+    echo v1 > "$mig"; git add -A; git commit -qm "feat: base"; git push -q origin main
+    echo v2 > "$mig"; git commit -qam "fix: amend [allow-migration-edit]"
+    if [ "$1" = edit ]; then echo v3 > "$mig"; else echo b > other.txt; git add other.txt; fi
+    git commit -qam "feat: b"
+    GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-2-abc GITHUB_EVENT_NAME=merge_group \
+      PR_LABELS=null bash -c "$STEP_RUN" >/dev/null 2>&1
+  )
+}
+if queue_case unrelated; then echo "ok: queue entry behind an [allow-migration-edit] PR is not blamed for its edit"
+else echo "FAIL: queue entry behind an [allow-migration-edit] PR fails the immutable-migrations check" >&2; exit 1; fi
+if queue_case edit; then echo "FAIL: a queue entry that edits an applied migration itself passes" >&2; exit 1
+else echo "ok: a queue entry that edits an applied migration itself still fails"; fi
+echo "merge_group: immutable-migrations queue cases passed"
