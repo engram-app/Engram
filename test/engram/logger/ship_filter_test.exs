@@ -50,6 +50,15 @@ defmodule Engram.Logger.ShipFilterTest do
       end
     end
 
+    # Fluent Bit's category rule (`$metadata['category'] ^(billing|...)$`) has
+    # no severity guard, so a :notice line in those categories ships too.
+    test "notice in an info-shipping category" do
+      for category <- [:billing, :crypto, :lifecycle, :oban, :boot] do
+        assert logged(:notice, "notice #{category}", Metadata.with_category(:notice, category)),
+               "#{category} notice must ship"
+      end
+    end
+
     test "info forced by the per-entry override" do
       meta = :info |> Metadata.with_category(:http, status: 428) |> Metadata.ship_to_loki()
       assert logged(:info, "forced http", meta)

@@ -68,7 +68,11 @@ defmodule Engram.Logger.Category do
       when level in [:warning, :error, :critical, :alert, :emergency],
       do: true
 
-  def loki_ship?(:info, category), do: category in @info_to_loki
+  # :notice too: the Fluent Bit category rule has no severity guard, and its
+  # severity rule skips :notice, so only the category can ship one.
+  def loki_ship?(level, category) when level in [:info, :notice],
+    do: category in @info_to_loki
+
   def loki_ship?(_level, _category), do: false
 
   # The string Fluent Bit matches for the per-entry override
