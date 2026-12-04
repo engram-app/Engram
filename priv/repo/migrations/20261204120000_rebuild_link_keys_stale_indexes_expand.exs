@@ -11,47 +11,64 @@ defmodule Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand do
   @disable_migration_lock true
 
   @moduledoc """
-  phase/expand: the four link-key "stale" partial indexes carry the Unicode
+  phase/expand: the link-key "stale" partial indexes carry the Unicode
   version their predicate inlines (20261018230001: "15.1.0", 20261021110300:
-  code 1501). Elixir 1.20 moves it to 17.0 ("17.0.0" = 0x31372e302e30, code
-  1700); a query only uses a partial index when its text matches, so the
-  readers (`Engram.Links`, `Engram.Bookkeeping.Drain`) would stop using them.
-  Rebuilt here under the same names with the new literal. `LinkKeysIndexTest`
-  and `NoteKeysTest` pin the match.
+  code 1501). Elixir 1.20 moves it to 17.0 ("17.0.0" = 0x31372e302e30); a
+  query only uses a partial index when its text matches, so the readers
+  (`Engram.Links`, `Engram.Bookkeeping.Drain`) would stop using them.
+
+  The two that have readers (attachments, note_links) are rebuilt here under
+  the same names with the new literal. The two on `notes` are dropped, not
+  rebuilt: since release O a note resolves by basename alone and carries a
+  NULL stamp (`Engram.Links.note_keys/0`), nothing reads them (no drain
+  probe, `BackfillLinkKeys` skips notes, the `Engram.Links` stale and current
+  queries are on attachments and note_links), and rebuilt they would cover
+  every note. `LinkKeysIndexTest` pins both halves.
 
   A valid index with the 15.1 literal is dropped first, then each is built by
   `BoundedIndexBuild` (INVALID leftovers are dropped, a current index is
   kept), so a rerun is a no-op. Between the drop and the build a query reads
-  the basename index instead: correct, slower, and nothing hot (the stale set
-  is empty once the backfill has run).
+  the basename index instead: correct, slower.
 
   Rolling deploy and rollback: a node on the 15.1 literal cannot use the
   rebuilt indexes and falls back the same way. Its keys are still right: the
   stored hashes do not change (`Engram.Casefold` freezes the lowercasing at
   15.1), only the stamp does, and a row whose stamp it does not recognise is
-  decrypted, never trusted. `LinkResolutionKeys` re-stamps them under
-  its own `17.0.0` ledger name.
+  decrypted, never trusted. The stamp has to move: OTP 29's grapheme rules
+  (`path_length`) differ from OTP 27's for existing characters (Indic
+  conjuncts). `LinkResolutionKeys` re-stamps attachments and note_links under
+  its own `17.0.0` ledger name; an old node's drain re-stamps them back, so a
+  rollback rewrites those rows again.
   """
 
   @stale_ver "link_keys_stamp IS DISTINCT FROM (%s || '\\x31372e302e30'::bytea)"
 
   @indexes [
-    {"notes_link_keys_stale_index",
-     "ON notes (user_id, vault_id, basename_hmac) WHERE basename_hmac IS NOT NULL AND " <>
-       String.replace(@stale_ver, "%s", "path_nonce")},
     {"attachments_link_keys_stale_index",
      "ON attachments (user_id, vault_id, basename_hmac) WHERE basename_hmac IS NOT NULL AND " <>
        String.replace(@stale_ver, "%s", "path_nonce")},
     {"note_links_link_keys_stale_index",
      "ON note_links (user_id, vault_id, target_basename_hmac) WHERE " <>
-       String.replace(@stale_ver, "%s", "target_text_nonce")},
+       String.replace(@stale_ver, "%s", "target_text_nonce")}
+  ]
+
+  # No reader since release O. `down/0` puts back what 20261018230001 and
+  # 20261021110300 built.
+  @dropped [
+    {"notes_link_keys_stale_index",
+     "ON notes (user_id, vault_id, basename_hmac) WHERE basename_hmac IS NOT NULL AND " <>
+       "link_keys_stamp IS DISTINCT FROM (path_nonce || '\\x31352e312e30'::bytea)"},
     {"notes_link_keys_stale",
      "ON notes (vault_id, basename_id) WHERE basename_id IS NOT NULL AND " <>
-       "link_keys_v IS DISTINCT FROM 1700"}
+       "link_keys_v IS DISTINCT FROM 1501"}
   ]
 
   def up do
     started = MigrationLog.now()
+
+    for {name, _} <- @dropped do
+      repo().query!("DROP INDEX CONCURRENTLY IF EXISTS #{name}", [], timeout: :infinity)
+    end
 
     for {name, _} <- @indexes, outdated?(name) do
       # Not `execute/1`: that is queued until `up/0` returns, after the build.
@@ -71,9 +88,14 @@ defmodule Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand do
     )
   end
 
-  # Nothing to undo: the 15.1 literal is only right for 15.1 runtimes, and the
-  # indexes are an optimisation.
-  def down, do: :ok
+  # The rebuilt ones stay: the 15.1 literal is only right for 15.1 runtimes,
+  # and they are an optimisation. The dropped ones come back as they were.
+  def down do
+    BoundedIndexBuild.build!(repo(), @dropped,
+      lock_key: 20_261_204_120_000,
+      label: "rebuild_link_keys_stale_indexes_down"
+    )
+  end
 
   # A valid index whose predicate is not the 17.0 one. Invalid ones are
   # `BoundedIndexBuild`'s to drop.
