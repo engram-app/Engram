@@ -231,7 +231,7 @@ defmodule Engram.Workers.OrphanSweep do
     # `confirm_and_delete/2` is what actually makes that safe.
     from = Cursor.get(@points_cursor)
 
-    case scan_pages(from && from["offset"], MapSet.new(), 0, 0) do
+    case scan_pages(from && from["offset"], MapSet.new([]), 0, 0) do
       {:ok, candidates, scanned} ->
         Logger.info(
           "orphan_sweep scanned Qdrant points",
