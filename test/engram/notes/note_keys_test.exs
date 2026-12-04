@@ -196,8 +196,17 @@ defmodule Engram.Notes.NoteKeysTest do
     assert p =~ "notes_type", p
   end
 
-  test "the index literal is this runtime's Unicode code" do
-    # notes_link_keys_stale inlines 1700; a Unicode upgrade must rebuild it.
+  test "the stamp code is this runtime's Unicode code" do
     assert Links.link_keys_code() == 1700
+  end
+
+  # `path_length` is segmented by OTP (`:unicode_util.gc/1`), but the stamp
+  # names Elixir's Unicode version. Bumping OTP alone would change lengths
+  # under an unchanged stamp, so stale lengths would be trusted. Moving
+  # either pin means a new stamp (and a re-stamp), decided here.
+  test "the link-key stamp moves with the OTP that segments graphemes" do
+    assert {Links.link_keys_version(), System.otp_release()} == {"17.0.0", "29"}
+    # OTP 28+ joins an Indic conjunct (GB9c); OTP 27 counted 2.
+    assert String.length("\u0915\u094D\u0937") == 1
   end
 end
