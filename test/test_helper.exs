@@ -101,7 +101,12 @@ huge_excluded = if System.get_env("HUGE_TESTS") == "1", do: [], else: [:huge]
 #   dev box has → PG_REPACK_TESTS=1.
 pg_repack_excluded = if System.get_env("PG_REPACK_TESTS") == "1", do: [], else: [:pg_repack]
 
+# - :bench prints timings and memory for a reviewer to compare before and
+#   after a change; it asserts nothing worth a CI minute → BENCH=1.
+bench_excluded = if System.get_env("BENCH") == "1", do: [], else: [:bench]
+
 case qdrant_excluded ++
+       bench_excluded ++
        cluster_excluded ++
        integration_excluded ++
        vendor_conformance_excluded ++
