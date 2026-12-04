@@ -1,33 +1,37 @@
 defmodule Engram.Notes.HardDelete do
   @moduledoc """
-  The one note hard delete: removes note rows for good, with everything they
-  own. `Engram.Workers.CleanupVault` (vault purge) and
-  `Engram.Workers.TrashPurge` (expired trash) both delete notes through it.
+  The two ways a note's content leaves for good, sharing their pieces
+  (`blob_keys/1`, `delete_blobs/1`):
 
-  What goes where:
+    * `delete_rows!/3`, the row delete, for `Engram.Workers.CleanupVault`
+      (vault purge). FK `ON DELETE CASCADE` from `notes` takes chunks,
+      chunk_points, note_attrs, note_index_state, note_bodies,
+      note_revisions, note_links (as source), crdt_update_log,
+      rebuild_manifest, embedding_cache.
+    * `strip_trashed/2` / `strip_rows!/2`, the strip, for
+      `Engram.Workers.TrashPurge` (trash past its window): the same children
+      deleted explicitly, the body emptied, and the row kept as a tombstone
+      the catch-up feed serves forever, since the plugin applies a catch-up
+      delete by path (docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
 
-    * FK `ON DELETE CASCADE` from `notes`: chunks, chunk_points, note_attrs,
-      note_index_state, note_bodies, note_revisions, note_links (as source),
-      crdt_update_log, rebuild_manifest, embedding_cache.
-    * Name terms (`name_terms`, no FK): already removed by the soft delete's
-      `DeleteNoteIndex`; `Bookkeeping.Drain` sweeps any left for a gone note.
-    * Revision blobs (`Storage.revision_key/4`, one per version, never shared
-      by another note): their keys are read BEFORE the rows go, and deleted
-      only after the transaction commits (`delete_blobs/1`), so a rollback
-      never leaves a row naming a deleted blob.
-    * Qdrant and keyword points: `Indexing.delete_note_index/2`, the existing
-      per-note index delete, before the row delete (`purge_trashed/2`).
+  Both: revision blobs (`Storage.revision_key/4`, one per version, never
+  shared by another note) are read BEFORE the rows go and deleted only after
+  commit (`delete_blobs/1`), so a rollback never leaves a row naming a
+  deleted blob. Qdrant and keyword points go through
+  `Indexing.delete_note_index/2`, the existing per-note index delete.
 
-  Attachments are not owned by a note (they are rows of their own, keyed by
-  path, with their own trash and `AttachmentBlobGC`), so nothing here touches
+  Attachments are not owned by a note (rows of their own, keyed by path,
+  with their own trash and `AttachmentBlobGC`), so nothing here touches
   them: two notes can embed one attachment.
   """
   import Ecto.Query
 
   alias Engram.Indexing
+  alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Note, Revision}
+  alias Engram.Notes.{Note, NoteBody, Revision}
   alias Engram.Repo
+  alias Engram.Search.NameTerms
   alias Engram.Storage
 
   require Logger
@@ -77,36 +81,102 @@ defmodule Engram.Notes.HardDelete do
   def delete_blobs(keys), do: Enum.each(keys, &delete_blob/1)
 
   @doc """
-  Hard-deletes one trashed note if it is still trashed and was deleted
-  before `cutoff`. Returns `:purged`, `:kept` (restored, younger than
-  `cutoff`, or already gone) or `{:error, reason}` from the index delete
-  (nothing deleted; safe to call again).
+  Strips one trashed note if it is still trashed and was deleted before
+  `cutoff`: its content and everything derived from it go, and the `notes`
+  row stays as a tombstone in the catch-up feed (`strip_rows!/1`). Returns
+  `:stripped`, `:kept` (restored, younger than `cutoff`, already stripped
+  or gone) or `{:error, reason}` from the index delete (nothing changed;
+  safe to call again).
 
   Restore-safe: the index delete re-checks under the note's row lock
   (`trashed_only: true`, a restored note keeps its rows and is flagged for
-  re-embed), and the row delete re-checks `deleted_at` under `FOR UPDATE`.
+  re-embed), and the strip re-checks `deleted_at` under `FOR UPDATE`.
   """
-  @spec purge_trashed(
+  @spec strip_trashed(
           %{id: Ecto.UUID.t(), user_id: Ecto.UUID.t(), vault_id: Ecto.UUID.t()},
           DateTime.t()
-        ) ::
-          :purged | :kept | {:error, term()}
-  def purge_trashed(%{id: id, user_id: user_id} = note, %DateTime{} = cutoff) do
+        ) :: :stripped | :kept | {:error, term()}
+  def strip_trashed(%{id: id, user_id: user_id} = note, %DateTime{} = cutoff) do
     with :ok <- Indexing.delete_note_index(note, trashed_only: true) do
-      {:ok, {rows, keys}} =
+      {:ok, {ids, keys}} =
         Repo.with_tenant(user_id, fn ->
-          from(n in user_trashed(cutoff),
-            where: n.id == ^id,
-            select: n.id,
-            lock: "FOR UPDATE"
-          )
+          from(n in user_trashed(cutoff), where: n.id == ^id, select: n.id, lock: "FOR UPDATE")
           |> Repo.all()
-          |> delete_rows!()
+          |> then(&strip_rows!(user_id, &1))
         end)
 
       :ok = delete_blobs(keys)
-      if rows == [], do: :kept, else: :purged
+      if ids == [], do: :kept, else: :stripped
     end
+  end
+
+  # Child rows keyed by `note_id` that a strip deletes (a row delete
+  # cascades them). Not `note_index_state` and `note_bodies`: every note has
+  # one of each (the bookkeeping canary reports a note without them and the
+  # fills re-create them), so they are emptied instead.
+  @children [
+    {"note_attrs", :note_id},
+    {"note_revisions", :note_id},
+    {"crdt_update_log", :note_id},
+    {"note_links", :source_note_id},
+    {"rebuild_manifest", :note_id},
+    {"embedding_cache", :note_id},
+    {"chunk_points", :note_id},
+    {"chunks", :note_id}
+  ]
+
+  # Everything on `notes` a strip clears. Kept, unchanged: what the catch-up
+  # delete reads (id, user, vault, kind, seq, deleted_at, the frozen path,
+  # the name and folder ref the shown path is derived from), and title and
+  # tags, which the shape CHECK requires on every note. `seq` is not bumped:
+  # see `Engram.Workers.TrashPurge`.
+  @strip [
+    content_hash: "",
+    content_nonce: nil,
+    crdt_state_nonce: nil,
+    crdt_head: nil,
+    delete_op_id: nil,
+    tags_hmac: [],
+    type_ciphertext: nil,
+    type_nonce: nil,
+    type_hmac: nil,
+    description_ciphertext: nil,
+    description_nonce: nil,
+    resource_ciphertext: nil,
+    resource_nonce: nil,
+    embed_hash: nil,
+    dense_indexed_hash: nil
+  ]
+
+  @doc """
+  Strips the notes `ids` inside the caller's tenant transaction, which must
+  hold their row locks: deletes their child rows and name terms, empties
+  their body, and clears their content columns (`content_hash: ""` takes
+  them out of `user_trashed/1`, so a strip is never repeated). Returns
+  `{ids, blob_keys}`, the keys for `delete_blobs/1` after commit.
+  """
+  @spec strip_rows!(Ecto.UUID.t(), [Ecto.UUID.t()]) :: {[Ecto.UUID.t()], [String.t()]}
+  def strip_rows!(_user_id, []), do: {[], []}
+
+  def strip_rows!(user_id, ids) do
+    blob_keys = blob_keys(ids)
+
+    for {table, key} <- @children do
+      from(r in table, where: field(r, ^key) in type(^ids, {:array, Ecto.UUID}))
+      |> Repo.delete_all()
+    end
+
+    _ = ChunkRows.recount!(ids)
+    for id <- ids, do: :ok = NameTerms.on_note_deleted(user_id, id)
+
+    empty = Enum.map(NoteBody.body_fields(), &{&1, nil})
+    _ = NoteBody.put!(Enum.map(ids, &{&1, empty}))
+
+    {_, _} =
+      from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}))
+      |> Repo.update_all(set: @strip)
+
+    {ids, blob_keys}
   end
 
   @doc """

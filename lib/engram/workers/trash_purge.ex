@@ -1,16 +1,28 @@
 defmodule Engram.Workers.TrashPurge do
   @moduledoc """
-  Hourly hard delete of notes trashed more than 30 days ago, through the one
-  note hard delete (`Engram.Notes.HardDelete.purge_trashed/2`).
+  Hourly purge of notes trashed more than 30 days ago: each is STRIPPED
+  (`Engram.Notes.HardDelete.strip_trashed/2`), its content, children, index
+  points and version blobs gone, its `notes` row kept as a tombstone.
+  Attachments are never touched (shared, with their own trash and GC).
+
+  Why a tombstone and not a row delete: the catch-up feed
+  (`Notes.list_changes_by_seq/4`) serves deletes as rows past a device's
+  cursor, and the plugin applies them by path. A device offline since
+  before the delete must still find the row, path and all.
+
+  `seq` is not bumped. A cursor below the tombstone's seq is served the
+  tombstone at that seq (now with no content); a cursor at or past it has
+  already applied the delete, and the strip changes nothing a delete reads.
+  A bump would re-send the delete to every device and buys nothing.
 
   Dark: does nothing (no query past the flag read) unless the flags-only
   `trash_purge` key is `true`.
 
-  Paced: each run reads at most `@scan` candidates, then purges at most
+  Paced: each run reads at most `@scan` candidates, then strips at most
   `@per_tenant` notes per owner and `@batch` in all; the next run takes the
   next ones. A tenant's window is the longer of 30 days and its plan's
   restore window (`Billing.trash_retention_days/1`), so nothing still
-  restorable is purged.
+  restorable is stripped.
 
   Only notes a user trashed (`HardDelete.user_trashed/1`): rename
   tombstones are kept. Discovery reads `notes_trashed_deleted_at`, oldest
@@ -18,7 +30,7 @@ defmodule Engram.Workers.TrashPurge do
 
   Tenancy: discovery is cross-tenant, on `Repo.maintenance()` (refused where
   RLS is enforced with no maintenance pool, `Repo.maintenance_only/3`); every
-  delete runs in its owner's `with_tenant`.
+  strip runs in its owner's `with_tenant`.
 
   Idempotent and restore-safe: a note restored, re-pushed or already gone by
   the time its turn comes is kept (`deleted_at` re-checked under the row
@@ -84,7 +96,7 @@ defmodule Engram.Workers.TrashPurge do
       |> Enum.frequencies()
 
     Logger.info(
-      "trash_purge purged=#{counts[:purged] || 0} kept=#{counts[:kept] || 0} " <>
+      "trash_purge stripped=#{counts[:stripped] || 0} kept=#{counts[:kept] || 0} " <>
         "failed=#{counts[:failed] || 0}",
       Metadata.with_category(:info, :oban, [])
     )
@@ -119,7 +131,7 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   defp purge_one(note, cutoff) do
-    case HardDelete.purge_trashed(note, cutoff) do
+    case HardDelete.strip_trashed(note, cutoff) do
       {:error, reason} ->
         Logger.warning(
           "trash_purge index delete failed, retried next run",

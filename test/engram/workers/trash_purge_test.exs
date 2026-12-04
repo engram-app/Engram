@@ -19,6 +19,12 @@ defmodule Engram.Workers.TrashPurgeTest do
 
   @skip [skip_tenant_check: true]
 
+  # What a device applying the catch-up delete reads, by path (see
+  # docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
+  @tombstone_keeps ~w(id user_id vault_id kind seq deleted_at path_ciphertext path_nonce
+                      path_hmac folder_ref_id name_ciphertext name_nonce name_hmac title_ciphertext
+                      tags_ciphertext dek_version)a
+
   setup do
     bypass = Bypass.open()
     Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
@@ -127,6 +133,15 @@ defmodule Engram.Workers.TrashPurgeTest do
 
   defp note_exists?(id), do: Repo.exists?(from(n in Note, where: n.id == ^id), @skip)
 
+  defp hash(id), do: Repo.one(from(n in Note, where: n.id == ^id, select: n.content_hash), @skip)
+
+  # Stripped: the row is still there (a tombstone in the feed), its content gone.
+  defp stripped?(id), do: hash(id) == ""
+
+  defp untouched?(id), do: note_exists?(id) and hash(id) not in ["", nil]
+
+  defp ref(note, user, vault), do: %{id: note.id, user_id: user.id, vault_id: vault.id}
+
   defp qdrant_deletes do
     receive do
       {:qdrant_delete, body} -> [body | qdrant_deletes()]
@@ -135,9 +150,11 @@ defmodule Engram.Workers.TrashPurgeTest do
     end
   end
 
-  test "purges a note trashed 31 days ago with every child row and blob", %{user: u, vault: v} do
+  test "strips a note trashed 31 days ago: children and blobs go, a tombstone with its path stays",
+       %{user: u, vault: v} do
     switch_on()
     %{note: note, point: point, blob_key: key} = trashed_note(u, v, 31)
+    before = Engram.Fixtures.raw_note!(note.id)
 
     # Precondition: each child exists, or the assertions below hold trivially.
     for schema <- [Chunk, ChunkPoint, NoteAttr, NoteIndexState, Revision],
@@ -147,12 +164,21 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     assert :ok = perform_job(TrashPurge, %{})
 
-    refute note_exists?(note.id)
-
-    for schema <- [Chunk, ChunkPoint, NoteAttr, NoteIndexState, Revision],
-        do: assert(count(schema, note.id) == 0, "#{inspect(schema)} row survived the purge")
+    for schema <- [Chunk, ChunkPoint, NoteAttr, Revision],
+        do: assert(count(schema, note.id) == 0, "#{inspect(schema)} row survived the strip")
 
     assert {:error, :not_found} = Storage.adapter().get(key)
+
+    # The tombstone: every column the catch-up delete reads, unchanged.
+    after_ = Engram.Fixtures.raw_note!(note.id)
+
+    for f <- @tombstone_keeps,
+        do: assert(Map.get(after_, f) == Map.get(before, f), "#{f} changed on strip")
+
+    assert after_.content_hash == ""
+    assert is_nil(after_.content_ciphertext) and is_nil(after_.crdt_state_ciphertext)
+    assert is_nil(after_.delete_op_id)
+    assert after_.tags_hmac == []
 
     deletes = qdrant_deletes()
     assert Enum.any?(deletes, &(&1 =~ point)), "no Qdrant delete by the note's point id"
@@ -166,7 +192,7 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     assert :ok = perform_job(TrashPurge, %{})
 
-    assert note_exists?(note.id)
+    assert untouched?(note.id)
     assert count(Revision, note.id) == 1
     assert {:ok, "v1"} = Storage.adapter().get(key)
   end
@@ -176,7 +202,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     note = insert(:note, user: u, vault: v, updated_at: days_ago(60))
 
     assert :ok = perform_job(TrashPurge, %{})
-    assert note_exists?(note.id)
+    assert untouched?(note.id)
   end
 
   test "keeps a note restored between selection and delete", %{user: u, vault: v} do
@@ -186,9 +212,9 @@ defmodule Engram.Workers.TrashPurgeTest do
     # The restore lands after the run picked the note.
     Repo.update_all(from(n in Note, where: n.id == ^note.id), [set: [deleted_at: nil]], @skip)
 
-    assert :kept = HardDelete.purge_trashed(selected, days_ago(30))
+    assert :kept = HardDelete.strip_trashed(selected, days_ago(30))
 
-    assert note_exists?(note.id)
+    assert untouched?(note.id)
     assert count(Chunk, note.id) == 1, "the restored note lost its chunk rows"
     assert count(Revision, note.id) == 1
     assert {:ok, "v1"} = Storage.adapter().get(key)
@@ -201,7 +227,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     sources = query_sources(fn -> assert :ok = perform_job(TrashPurge, %{}) end)
 
     assert sources -- ["service_overrides"] == [], "queried #{inspect(sources)} while off"
-    assert note_exists?(note.id)
+    assert untouched?(note.id)
     assert qdrant_deletes() == []
   end
 
@@ -209,19 +235,19 @@ defmodule Engram.Workers.TrashPurgeTest do
     %{note: note} = trashed_note(u, v, 31)
 
     assert :ok = perform_job(TrashPurge, %{})
-    assert note_exists?(note.id)
+    assert untouched?(note.id)
   end
 
-  test "a run purges at most per_tenant notes of one owner", %{user: u, vault: v} do
+  test "a run strips at most per_tenant notes of one owner", %{user: u, vault: v} do
     switch_on()
     a = trashed_note(u, v, 40).note
     b = trashed_note(u, v, 40).note
 
     assert :ok = TrashPurge.run(50, 1)
-    assert Enum.count([a.id, b.id], &note_exists?/1) == 1
+    assert Enum.count([a.id, b.id], &stripped?/1) == 1
 
     assert :ok = TrashPurge.run(50, 1)
-    refute Enum.any?([a.id, b.id], &note_exists?/1)
+    assert Enum.all?([a.id, b.id], &stripped?/1)
   end
 
   # A plan window past 30 days: that owner's 40-day-old trash is still
@@ -233,7 +259,7 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     assert :ok = perform_job(TrashPurge, %{})
 
-    assert note_exists?(kept.id)
+    assert untouched?(kept.id)
     assert count(Chunk, kept.id) == 1, "a restorable note lost its chunk rows"
     refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
   end
@@ -250,15 +276,15 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     assert :ok = TrashPurge.run(1, 10)
 
-    refute note_exists?(old.id), "the oldest note was passed over"
-    assert note_exists?(young.id)
+    assert stripped?(old.id), "the oldest note was passed over"
+    assert untouched?(young.id)
   end
 
   # A rename mints a fresh tombstone row for the OLD path (content_hash "",
   # no body) so offline clients pull a delete for it. Nobody trashed it, and
   # the purge must not touch it; the renamed note, once the user trashes it,
   # is purged as usual.
-  test "keeps a 31-day-old rename tombstone, purges the user-trashed note" do
+  test "keeps a 31-day-old rename tombstone, strips the user-trashed note" do
     switch_on()
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
@@ -281,10 +307,12 @@ defmodule Engram.Workers.TrashPurgeTest do
         @skip
       )
 
+    tomb = Engram.Fixtures.raw_note!(tomb_id)
+
     assert :ok = perform_job(TrashPurge, %{})
 
-    assert note_exists?(tomb_id), "the rename tombstone was purged"
-    refute note_exists?(note.id), "the user-trashed note was kept"
+    assert Engram.Fixtures.raw_note!(tomb_id) == tomb, "the rename tombstone was touched"
+    assert stripped?(note.id), "the user-trashed note was not stripped"
   end
 
   test "discovery reads the trashed-notes index, oldest first", %{user: u, vault: v} do
@@ -315,6 +343,78 @@ defmodule Engram.Workers.TrashPurgeTest do
     refute plan =~ "Sort", "the index order should serve ORDER BY deleted_at\n" <> plan
   end
 
+  test "a second run is a no-op", %{user: u, vault: v} do
+    switch_on()
+    %{note: note} = trashed_note(u, v, 31)
+    assert :ok = perform_job(TrashPurge, %{})
+    stripped = Engram.Fixtures.raw_note!(note.id)
+    _ = qdrant_deletes()
+
+    sources = query_sources(fn -> assert :ok = perform_job(TrashPurge, %{}) end)
+
+    assert Engram.Fixtures.raw_note!(note.id) == stripped
+    assert qdrant_deletes() == [], "the second run deleted index points again"
+    refute "note_revisions" in sources, "the second run picked the stripped note again"
+    assert :kept = HardDelete.strip_trashed(ref(note, u, v), days_ago(30))
+  end
+
+  # The only restore entry point is `Folders.restore_op/3` (MCP
+  # `restore_deleted`); there is no trash listing. A window that grows after
+  # the strip (an upgrade, an override) must not bring an empty note back.
+  test "a stripped note is not restorable" do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    insert(:user_limit_override, user: user, key: "trash_retention_days", value: %{"v" => 365})
+
+    {:ok, note} =
+      Engram.Notes.upsert_note(user, vault, %{"path" => "a.md", "content" => "x"}, actor: "api")
+
+    op = Ecto.UUID.generate()
+    assert :deleted = Engram.Notes.delete_note_reporting(user, vault, "a.md", op_id: op)
+
+    Repo.update_all(
+      from(n in Note, where: n.id == ^note.id),
+      [set: [deleted_at: days_ago(31)]],
+      @skip
+    )
+
+    # The strip of a 30-day run, before the window grew to 365 days.
+    assert :stripped = HardDelete.strip_trashed(ref(note, user, vault), days_ago(30))
+
+    assert {:ok, _} = Engram.Folders.restore_op(user, vault, op)
+
+    row = Engram.Fixtures.raw_note!(note.id)
+    refute is_nil(row.deleted_at), "the stripped note came back"
+    assert row.content_hash == ""
+  end
+
+  # The plugin applies a catch-up delete by path, so a device that was
+  # offline past the strip must still get it, path and all, with no content.
+  test "a device whose cursor predates the strip still gets the delete, with no content" do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    attrs = %{"path" => "Docs/secret.md", "content" => "secret words"}
+    {:ok, note} = Engram.Notes.upsert_note(user, vault, attrs, actor: "api")
+
+    cursor = Engram.Fixtures.raw_note!(note.id).seq
+    assert :deleted = Engram.Notes.delete_note_reporting(user, vault, "Docs/secret.md")
+
+    Repo.update_all(
+      from(n in Note, where: n.id == ^note.id),
+      [set: [deleted_at: days_ago(31)]],
+      @skip
+    )
+
+    assert :stripped = HardDelete.strip_trashed(ref(note, user, vault), days_ago(30))
+
+    {:ok, %{changes: changes}} = Engram.Notes.list_changes_by_seq(user, vault, cursor)
+
+    assert [change] = Enum.filter(changes, &(&1.id == note.id))
+    assert change.deleted
+    assert change.path == "Docs/secret.md"
+    refute (change.content || "") =~ "secret"
+  end
+
   describe "tenant isolation" do
     setup %{user: u, vault: v} do
       other = insert(:user)
@@ -332,7 +432,7 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     # Run as the superuser (trap 9): `with_tenant` drops to `engram_app` by
     # itself, so the scoping under test is exercised.
-    test "a purge naming the wrong owner deletes nothing", %{
+    test "a strip naming the wrong owner touches nothing", %{
       other: other,
       user: u,
       vault: v,
@@ -340,13 +440,13 @@ defmodule Engram.Workers.TrashPurgeTest do
     } do
       forged = %{id: note.id, user_id: other.id, vault_id: v.id}
 
-      assert :kept = HardDelete.purge_trashed(forged, days_ago(30))
-      assert note_exists?(note.id)
+      assert :kept = HardDelete.strip_trashed(forged, days_ago(30))
+      assert untouched?(note.id)
       assert count(Revision, note.id) == 1
 
-      # Same call with the real owner purges: the forged one failed on tenancy.
-      assert :purged = HardDelete.purge_trashed(%{forged | user_id: u.id}, days_ago(30))
-      refute note_exists?(note.id)
+      # Same call with the real owner strips: the forged one failed on tenancy.
+      assert :stripped = HardDelete.strip_trashed(%{forged | user_id: u.id}, days_ago(30))
+      assert stripped?(note.id)
     end
   end
 end
