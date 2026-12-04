@@ -125,6 +125,7 @@ defmodule Engram.CasefoldTest do
     lib/engram/crypto/name_keys.ex
     lib/engram/notes/okf_fields.ex
     lib/engram/notes/flat_fields.ex
+    lib/engram/notes/frontmatter_attrs.ex
     lib/engram/vaults.ex
     lib/engram/parsers/markdown.ex
     lib/engram/auth/email_normalizer.ex

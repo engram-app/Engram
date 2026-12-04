@@ -38,7 +38,7 @@ defmodule Engram.Notes.FrontmatterAttrs do
       # the shared field table (`KeyAliases.english/0`), so a field added
       # there is never also indexed as a user-added key.
       |> Enum.reject(fn {key, _} ->
-        KeyAliases.english?(String.downcase(key))
+        KeyAliases.english?(Engram.Casefold.downcase(key))
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.flat_map(fn {key, value} -> entries(key, value) end)
