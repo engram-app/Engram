@@ -33,6 +33,11 @@ defmodule Engram.Native do
   # recompiles it, and Rustler rebuilds the env's own library.
   @external_resource "priv/native/engram_native.so"
 
+  # lingua-rs is also a `cdylib`, and Rustler copies every library cargo
+  # reports, so each build leaves an unused `lingua.so` beside ours (it
+  # would ship in the release). Nothing loads it.
+  _ = File.rm("priv/native/lingua.so")
+
   @doc "Keyword query vector: `{indices, values}`, distinct dims, values 1.0."
   def encode_query_nif(_query, _filter_key, _language),
     do: :erlang.nif_error(:nif_not_loaded)
