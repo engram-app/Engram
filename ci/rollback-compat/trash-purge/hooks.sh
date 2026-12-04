@@ -34,14 +34,26 @@ trashed_index() {
   [ "$st" = "true partial=true" ] || fail "$1: notes_trashed_deleted_at is '$st', want a valid partial index on notes"
 }
 
-# The stripped note's row: still a tombstone, content gone. $1 names the moment.
+# The stripped note's row: still a tombstone, content gone. Revisions and
+# CRDT log alone prove nothing (a note created and deleted over REST may have
+# none before any strip), so this also needs the body row kept and empty, the
+# note_index_state row kept, and no derived row (chunks, chunk_points, links
+# out, attrs, name terms) left or re-created. $1 names the moment.
 stripped_row() {
   local id st
   id=$(cat "$RUNNER_TEMP/stripped-id.txt")
-  st=$(sql "SELECT coalesce((SELECT 'deleted=' || (deleted_at IS NOT NULL) || ' hash_empty=' || (content_hash = '') || ' revisions=' || (SELECT count(*) FROM note_revisions r WHERE r.note_id = n.id) || ' crdt_log=' || (SELECT count(*) FROM crdt_update_log l WHERE l.note_id = n.id) FROM notes n WHERE n.id = '$id'), 'absent')")
+  st=$(sql "SELECT coalesce((SELECT 'deleted=' || (deleted_at IS NOT NULL) || ' hash_empty=' || (content_hash = '')
+    || ' body_empty=' || (SELECT count(*) FROM note_bodies b WHERE b.note_id = n.id AND b.content_ct IS NULL AND b.crdt_ct IS NULL AND b.crdt_head IS NULL)
+    || ' index_state=' || (SELECT count(*) FROM note_index_state s WHERE s.note_id = n.id)
+    || ' revisions=' || (SELECT count(*) FROM note_revisions r WHERE r.note_id = n.id)
+    || ' crdt_log=' || (SELECT count(*) FROM crdt_update_log l WHERE l.note_id = n.id)
+    || ' derived=' || ((SELECT count(*) FROM chunks c WHERE c.note_id = n.id) + (SELECT count(*) FROM chunk_points p WHERE p.note_id = n.id)
+      + (SELECT count(*) FROM note_links k WHERE k.source_note_id = n.id) + (SELECT count(*) FROM note_attrs a WHERE a.note_id = n.id)
+      + (SELECT count(*) FROM name_terms t WHERE t.ref_kind = 0 AND t.ref_id = n.id))
+    FROM notes n WHERE n.id = '$id'), 'absent')")
   echo "$1: stripped note $id: $st"
-  [ "$st" = "deleted=true hash_empty=true revisions=0 crdt_log=0" ] \
-    || fail "$1: stripped note $id is '$st', want a tombstone with no content, revisions or CRDT log"
+  [ "$st" = "deleted=true hash_empty=true body_empty=1 index_state=1 revisions=0 crdt_log=0 derived=0" ] \
+    || fail "$1: stripped note $id is '$st', want a tombstone with an empty body row, its index state row, and no content, revisions, CRDT log or derived rows"
 }
 
 # The stripped tombstone in the node's catch-up feed. $1 names the node.
@@ -73,8 +85,10 @@ hook_after_new_boot() {
   python3 e2e/scripts/rollback_compat.py trash-note --api-url "$API" --state "$STATE"
   id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['trashed']['id'])" "$STATE")
   echo "$id" > "$RUNNER_TEMP/stripped-id.txt"
-  n=$(sql "WITH u AS (UPDATE notes SET deleted_at = now() - interval '400 days' WHERE id = '$id' AND kind = 'note' AND deleted_at IS NOT NULL AND content_hash <> '' RETURNING id) SELECT count(*) FROM u")
-  [ "$n" -eq 1 ] || fail "could not backdate the trashed note $id (matched $n rows)"
+  # Only a trashed note that still has content (a body row with ciphertext),
+  # so the empty body after the strip is the strip's doing.
+  n=$(sql "WITH u AS (UPDATE notes SET deleted_at = now() - interval '400 days' WHERE id = '$id' AND kind = 'note' AND deleted_at IS NOT NULL AND content_hash <> '' AND EXISTS (SELECT 1 FROM note_bodies b WHERE b.note_id = notes.id AND b.content_ct IS NOT NULL) RETURNING id) SELECT count(*) FROM u")
+  [ "$n" -eq 1 ] || fail "could not backdate the trashed note $id with its content (matched $n rows)"
   out=$(rpc new-strip.exs)
   echo "$out"
   [ "$(val STRIP_CANDIDATES "$out")" = 1 ] || fail "0.106's strip found '$(val STRIP_CANDIDATES "$out")' candidates, want the one trashed note"
