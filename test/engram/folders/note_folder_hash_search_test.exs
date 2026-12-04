@@ -62,7 +62,6 @@ defmodule Engram.Folders.NoteFolderHashSearchTest do
 
   defp done! do
     :ok = DataMigrations.mark_done(Stamps.name(), Stamps.version())
-    Engram.Cache.clear_local(:folder_hash_gate)
   end
 
   defp write!(u, v, path, body) do

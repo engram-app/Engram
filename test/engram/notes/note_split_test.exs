@@ -66,7 +66,8 @@ defmodule Engram.Notes.NoteSplitTest do
     r = row(note.id)
 
     assert Ecto.UUID.load!(r["path_id"]) == id16(r["path_hmac"])
-    assert Ecto.UUID.load!(r["folder_id"]) == id16(r["folder_hmac"])
+    # Release Q2: a note carries no folder hash, so no folder id derives.
+    assert {r["folder_hmac"], r["folder_id"]} == {nil, nil}
     assert Ecto.UUID.load!(r["basename_id"]) == id16(r["basename_hmac"])
     # Release O writes no link keys, so the trigger derives none.
     assert {r["path_ci_hmac"], r["path_ci_id"], r["path_length"], r["path_len"]} ==
