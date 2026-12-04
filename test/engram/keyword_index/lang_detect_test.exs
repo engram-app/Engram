@@ -18,12 +18,16 @@ defmodule Engram.KeywordIndex.LangDetectTest do
     assert LangDetect.detect("the deployment process was tested today") == :en
   end
 
-  test "keyboard mash now gets a stemmer, not nil" do
-    # Behaviour change (#lang-detect-once): with only the 24 stemmer
-    # languages as candidates, their confidences no longer share the mass
-    # of ~25 other languages, and this lands over the 0.40 floor. The hex
-    # detector (all Latin languages) answered nil.
-    assert LangDetect.detect("asdfghjkl qwerty zxcvbnm") == :no
+  test "nonsense Latin text returns nil (confidence below 0.40 floor)" do
+    assert LangDetect.detect("asdfghjkl qwerty zxcvbnm") == nil
+  end
+
+  test "short text and code stay raw, not a wrong stemmer" do
+    # Each got a stemmer when the candidates were only the 24 stemmer
+    # languages (cs, pl, nl, pt); with every Latin-script language they stay
+    # under the floor, as with the hex NIF.
+    for text <- ["café", "grazie", "foo_bar(baz) -> qux", "https://example.com/path?q=1"],
+        do: assert(LangDetect.detect(text) == nil, text)
   end
 
   test "pure non-Latin text is not sent to the detector (returns nil)" do
@@ -56,11 +60,8 @@ defmodule Engram.KeywordIndex.LangDetectTest do
     end
 
     test "a text the old detector gave a stemmer keeps that stemmer" do
-      # The old answers came from all ~50 Latin languages over 2,000
-      # graphemes; these from the 24 stemmer languages over 500 characters.
-      # All 648 texts the old one routed to a stemmer (English, German,
-      # French and every other one) keep it. What changed is only old nil
-      # (raw) texts: see the next test.
+      # The old answers read 2,000 graphemes, these 500 characters, over
+      # the same candidates (every Latin-script language).
       flips =
         for %{"text" => text, "code" => old} <- @golden,
             old != nil,
@@ -72,14 +73,28 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       assert Enum.count(@golden, &(&1["code"] == "en")) >= 500
     end
 
-    test "old raw texts that now get a stemmer are the documented 183" do
-      # Short queries, code, unmapped languages and word salad: under the
-      # floor among ~50 candidates, over it among 24. No floor separates
-      # them from real detections (lang_detect_sample_agreement in
-      # lang_detect.rs prints the sweep), so they are counted here to make
-      # any further drift a deliberate change.
-      moved = Enum.count(@golden, &(&1["code"] == nil and &1["new"] != nil))
-      assert moved == 183
+    test "within the sample, the top confidence matches the hex NIF" do
+      # Same detector over the same text when it fits in the 500-character
+      # sample. The hex NIF was not bit-stable: each call built a fresh
+      # HashSet of languages, so the per-language sums ran in a different
+      # order and the top confidence moved in its last bits (411 of 907
+      # texts between two calls, at most 3.4e-14 over 5 reruns). Hence the
+      # 1e-9 tolerance. The language itself is pinned through the stemmer
+      # code by the tests above. Text with no Latin letter never reaches
+      # lingua now, so it has no confidence to compare.
+      mismatches =
+        for %{"text" => text, "top" => [_lang, conf]} <- @golden,
+            String.length(text) <= 500,
+            Regex.match?(~r/\p{Latin}/u, text),
+            {_code, got} = Native.lang_detect(text),
+            abs(got - conf) > 1.0e-9,
+            do: {text, conf, got}
+
+      assert mismatches == []
+    end
+
+    test "no old raw text gets a stemmer" do
+      assert Enum.filter(@golden, &(&1["code"] == nil and &1["new"] != nil)) == []
     end
   end
 

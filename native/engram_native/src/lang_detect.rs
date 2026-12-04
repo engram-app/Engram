@@ -4,19 +4,23 @@
 //!
 //! Replaced the hex `lingua` 0.3.6 NIF, which built a detector over every
 //! Latin-script language (~50) for each call and classified 2,000 graphemes.
-//! Now (same lingua-rs 1.7.2 and models 1.2.0, low accuracy mode):
+//! Now (same lingua-rs 1.7.2 and models 1.2.0, same candidates, low accuracy
+//! mode):
 //! - one detector, built on first use and shared by every scheduler thread;
-//! - its candidates are only the languages we have a stemmer for (`LANGS`),
-//!   so text in another language picks the nearest of them or falls under
-//!   `FLOOR` (raw tokens, as before);
 //! - it reads the first `SAMPLE_CHARS` characters.
+//!
+//! The candidates stay every Latin-script language, not just the ones with a
+//! stemmer (`LANGS`): with only those 24, short or foreign text (`café`,
+//! `foo_bar(baz)`) cleared `FLOOR` for a wrong stemmer, 183 of the 907 golden
+//! texts, and no floor or letter-count gate separated them from real
+//! detections. A language without a stemmer gets raw tokens.
 //!
 //! Memory: lingua keeps n-gram models in process-global maps, loaded per
 //! language on first use. Low accuracy mode loads trigram models only (~55 MB
-//! for all ~50 Latin languages, less for these 24); full accuracy loaded
-//! ~945 MB and OOM-looped the 1 GB prod task (#891/#892). Never drop
-//! `with_low_accuracy_mode` without resizing the task. Only these 24
-//! languages' models are compiled in (Cargo.toml features).
+//! for the 49 Latin-script languages); full accuracy loaded ~945 MB and
+//! OOM-looped the 1 GB prod task (#891/#892). Never drop
+//! `with_low_accuracy_mode` without resizing the task. Only Latin-script
+//! models are compiled in (Cargo.toml features).
 
 use lingua::Language::{self, *};
 use lingua::{LanguageDetector, LanguageDetectorBuilder};
@@ -62,8 +66,7 @@ pub const SAMPLE_CHARS: usize = 500;
 /// `LanguageDetector` is `Sync` (sets, maps and `&'static` model maps;
 /// lingua documents one instance as safe across threads).
 static DETECTOR: LazyLock<LanguageDetector> = LazyLock::new(|| {
-    let languages: Vec<Language> = LANGS.iter().map(|(l, _)| *l).collect();
-    LanguageDetectorBuilder::from_languages(&languages)
+    LanguageDetectorBuilder::from_all_languages_with_latin_script()
         .with_low_accuracy_mode()
         .build()
 });
@@ -111,6 +114,11 @@ mod tests {
     use super::*;
 
     fn assert_sync<T: Sync + Send>() {}
+
+    #[test]
+    fn the_candidates_are_every_latin_script_language() {
+        assert_eq!(Language::all_with_latin_script().len(), 49);
+    }
 
     #[test]
     fn the_shared_detector_is_sync() {
@@ -232,17 +240,14 @@ mod tests {
         println!("old -> new at SAMPLE_CHARS: {moved:?}");
     }
 
-    // Per call, by sample: a detector built per call (what the hex NIF did,
-    // here over the same 24 languages) against the shared one. The old
-    // all-Latin numbers cannot run here (only 24 languages are compiled
-    // in); the PR has them from the hex NIF.
+    // Per call, by sample: a detector built per call over the whole text
+    // (what the hex NIF did) against the shared one reading `SAMPLE_CHARS`.
     //   cargo test -p engram_native --release lang_detect_bench -- --ignored --nocapture
     #[test]
     #[ignore]
     fn lang_detect_bench() {
         let base = "The quick brown fox jumps over the lazy dog while the farmer watches. ";
         let long = base.repeat(40);
-        let languages: Vec<Language> = LANGS.iter().map(|(l, _)| *l).collect();
         detect(b"warm the models");
         let median = |f: &dyn Fn() -> usize| {
             let mut v: Vec<u128> = (0..301)
@@ -262,13 +267,13 @@ mod tests {
                 long.chars().take(n).collect()
             };
             let per_call = median(&|| {
-                LanguageDetectorBuilder::from_languages(&languages)
+                LanguageDetectorBuilder::from_all_languages_with_latin_script()
                     .with_low_accuracy_mode()
                     .build()
                     .compute_language_confidence_values(text.as_str())
                     .len()
             });
-            let shared = median(&|| detect_sample(text.as_bytes(), n.max(1)).0.is_some() as usize);
+            let shared = median(&|| detect(text.as_bytes()).0.is_some() as usize);
             println!("lang_detect {n:>5} chars: built per call {per_call} us, shared {shared} us");
         }
     }

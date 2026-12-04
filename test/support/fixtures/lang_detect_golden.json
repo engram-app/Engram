@@ -55,7 +55,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "de uitrol is vandaag getest en er is niets kapotgegaan",
     "top": [
       "afrikaans",
@@ -154,7 +154,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "penerapan diuji hari ini dan tidak ada yang rusak",
     "top": [
       "malay",
@@ -217,7 +217,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "die ontplooiing is vandag getoets en niks het gebreek nie",
     "top": [
       "afrikaans",
@@ -226,7 +226,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "vendosja u testua sot dhe asgjë nuk u prish",
     "top": [
       "albanian",
@@ -235,7 +235,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "yerləşdirmə bu gün sınaqdan keçirildi və heç nə pozulmadı",
     "top": [
       "azerbaijani",
@@ -244,7 +244,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "implementacija je danas testirana i ništa se nije pokvarilo",
     "top": [
       "bosnian",
@@ -253,7 +253,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "uvedenie bolo dnes otestované a nič sa nepokazilo",
     "top": [
       "slovak",
@@ -262,7 +262,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "uvedba je bila danes preizkušena in nič se ni pokvarilo",
     "top": [
       "slovene",
@@ -271,7 +271,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "izvietošana šodien tika pārbaudīta un nekas nesalūza",
     "top": [
       "latvian",
@@ -280,7 +280,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "uppsetningin var prófuð í dag og ekkert bilaði",
     "top": [
       "icelandic",
@@ -289,7 +289,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "gallia est omnis divisa in partes tres quarum unam incolunt belgae",
     "top": [
       "latin",
@@ -298,7 +298,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "pelaksanaan telah diuji hari ini dan tiada apa yang rosak",
     "top": [
       "malay",
@@ -307,7 +307,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "i whakamātauria te tukunga i tēnei rā, kāore he mea i pakaru",
     "top": [
       "maori",
@@ -316,7 +316,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "ang paglalagay ay sinubukan ngayon at walang nasira",
     "top": [
       "tagalog",
@@ -325,7 +325,7 @@
   },
   {
     "code": null,
-    "new": "fr",
+    "new": null,
     "text": "việc triển khai đã được kiểm tra hôm nay và không có gì bị hỏng",
     "top": [
       "vietnamese",
@@ -334,7 +334,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "a ṣe idanwo imuṣiṣẹ loni ko si si ohun ti o bajẹ",
     "top": [
       "yoruba",
@@ -343,7 +343,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "uhambiso luvavanywe namhlanje kwaye akukho nto yaphukileyo",
     "top": [
       "xhosa",
@@ -352,7 +352,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "ukufakwa kuhlolwe namuhla futhi akukho okwephukile",
     "top": [
       "zulu",
@@ -361,7 +361,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "uwekaji ulijaribiwa leo na hakuna kilichoharibika",
     "top": [
       "swahili",
@@ -370,7 +370,7 @@
   },
   {
     "code": null,
-    "new": "da",
+    "new": null,
     "text": "cafodd y defnydd ei brofi heddiw ac ni thorrodd dim",
     "top": [
       "welsh",
@@ -379,7 +379,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "kugadzirisa kwakaedzwa nhasi uye hapana chakaputsika",
     "top": [
       "shona",
@@ -388,7 +388,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "dhaqangelinta maanta waa la tijaabiyay oo waxba ma jabin",
     "top": [
       "somali",
@@ -397,7 +397,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "ho kenngoa ho ile ha lekoa kajeno mme ha ho letho le robehileng",
     "top": [
       "sotho",
@@ -406,7 +406,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "ku tirhisiwa ka ringetiwa namuntlha naswona a ku na nchumu lowu tshoviweke",
     "top": [
       "tsonga",
@@ -415,7 +415,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "go tsenngwa go ne ga lekwa gompieno mme ga go sepe se se robegileng",
     "top": [
       "tswana",
@@ -424,7 +424,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "okuteekebwa kwagezesebbwa leero era tewali kyamenyese",
     "top": [
       "ganda",
@@ -433,7 +433,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "deploy",
     "top": [
       "tagalog",
@@ -442,7 +442,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "café",
     "top": [
       "czech",
@@ -631,7 +631,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "grazie",
     "top": [
       "polish",
@@ -730,7 +730,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "dónde está la biblioteca",
     "top": [
       "slovak",
@@ -748,7 +748,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "mix test path",
     "top": [
       "latin",
@@ -766,7 +766,7 @@
   },
   {
     "code": null,
-    "new": "hu",
+    "new": null,
     "text": "qué tal",
     "top": [
       "yoruba",
@@ -802,7 +802,7 @@
   },
   {
     "code": null,
-    "new": "ro",
+    "new": null,
     "text": "lorem ipsum dolor sit amet",
     "top": [
       "latin",
@@ -811,7 +811,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "asdfghjkl qwerty zxcvbnm",
     "top": [
       "maori",
@@ -892,7 +892,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "🎉 party",
     "top": [
       "polish",
@@ -910,7 +910,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "Москва moscow",
     "top": [
       "sotho",
@@ -919,7 +919,7 @@
   },
   {
     "code": null,
-    "new": "pt",
+    "new": null,
     "text": "https://example.com/path?q=1",
     "top": [
       "xhosa",
@@ -928,7 +928,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "foo_bar(baz) -> qux",
     "top": [
       "maori",
@@ -937,7 +937,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "```elixir\ndef f(x), do: x + 1\n```",
     "top": [
       "somali",
@@ -955,7 +955,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "#tag #another-tag [[Wiki Link]]",
     "top": [
       "yoruba",
@@ -1009,7 +1009,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "und és maanta niente nu hiçbir",
     "top": [
       "tagalog",
@@ -1027,7 +1027,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "a gegangen a",
     "top": [
       "german",
@@ -1054,7 +1054,7 @@
   },
   {
     "code": null,
-    "new": "da",
+    "new": null,
     "text": "się é vendosja i nchumu bonjour utrullinga keçirildi thorrodd die",
     "top": [
       "tswana",
@@ -1063,7 +1063,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "tra testades ang tijaabiyay",
     "top": [
       "xhosa",
@@ -1072,7 +1072,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "non var bajẹ est var prish hoje hari e akukho",
     "top": [
       "albanian",
@@ -1081,7 +1081,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "nay hari",
     "top": [
       "ganda",
@@ -1090,7 +1090,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "gracias namuntlha niets",
     "top": [
       "sotho",
@@ -1108,7 +1108,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "uitrol loni kwakaedzwa",
     "top": [
       "tsonga",
@@ -1117,7 +1117,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "uwekaji täna kiitos brofi pelaksanaan est nada và telah la yang teşekkürler hoje ti ko incolunt paglalagay ok whakamātauria waa",
     "top": [
       "tagalog",
@@ -1144,7 +1144,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "heddiw",
     "top": [
       "welsh",
@@ -1171,7 +1171,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "stricat gik przetestowane danas dag tástáil",
     "top": [
       "shona",
@@ -1198,7 +1198,7 @@
   },
   {
     "code": null,
-    "new": "ca",
+    "new": null,
     "text": "maanta utrullingen heç gün",
     "top": [
       "azerbaijani",
@@ -1207,7 +1207,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "testattiin ontplooiing ha bajẹ yang níor",
     "top": [
       "sotho",
@@ -1225,7 +1225,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "nenio luvavanywe zostało ei nesalūza namuntlha a prish heddiw i a despliegue gik heddiw dim hoje bu la və var",
     "top": [
       "tsonga",
@@ -1234,7 +1234,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "asgjë no ini n'a",
     "top": [
       "albanian",
@@ -1243,7 +1243,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "niks deplojo rosak tástáil uhambiso ka i i no s-a bonjour teşekkürler nə foi eta testada tirhisiwa nie era und",
     "top": [
       "shona",
@@ -1252,7 +1252,7 @@
   },
   {
     "code": null,
-    "new": "pt",
+    "new": null,
     "text": "i obrigado prófuð ez and implementacija nepokazilo da hỏng gün kapotgegaan testa provar imuṣiṣẹ utrullingen se ja hoje kaj go",
     "top": [
       "croatian",
@@ -1333,7 +1333,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "driftsättningen tra dhaqangelinta uitrol preizkušena ez í la gebreek hello",
     "top": [
       "somali",
@@ -1351,7 +1351,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "đã api bugün hodiaŭ",
     "top": [
       "vietnamese",
@@ -1378,7 +1378,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "ini tiada no ble implementarea dag, a a résumé og dim mme ei sinubukan wdrożenie ang le probó naïve se",
     "top": [
       "sotho",
@@ -1423,7 +1423,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "go edildi y sa era namuhla bylo implementacija sepe testattiin",
     "top": [
       "latin",
@@ -1441,7 +1441,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "hodiaŭ ku",
     "top": [
       "latin",
@@ -1450,7 +1450,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "es en nhasi vart kāore deploy dağıtım implantação bilaði et",
     "top": [
       "tagalog",
@@ -1468,7 +1468,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "i api vart testată deploy rotto okuteekebwa leero bolo nic sem robegileng tukunga och nenio deployment rikki je ingenting rien",
     "top": [
       "tagalog",
@@ -1477,7 +1477,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "broke imuṣiṣẹ",
     "top": [
       "yoruba",
@@ -1486,7 +1486,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "tirhisiwa niks uvedba res",
     "top": [
       "shona",
@@ -1495,7 +1495,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "kwaye sınaqdan",
     "top": [
       "azerbaijani",
@@ -1513,7 +1513,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "tirhisiwa imuṣiṣẹ e uppsetningin desplegament deploy kuhlolwe i ku sinubukan",
     "top": [
       "tsonga",
@@ -1522,7 +1522,7 @@
   },
   {
     "code": null,
-    "new": "hu",
+    "new": null,
     "text": "a hari he köszönöm",
     "top": [
       "zulu",
@@ -1540,7 +1540,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "pokvarilo",
     "top": [
       "slovene",
@@ -1549,7 +1549,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "kyamenyese triển stata vandag stricat rikki",
     "top": [
       "xhosa",
@@ -1576,7 +1576,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "bozulmadı rotto dag akukho nothing broke",
     "top": [
       "tsonga",
@@ -1585,7 +1585,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "testet lekoa kugadzirisa ezer naswona níor hỏng vart lowu va i waxba die kiitos da u deployment i kwaye ontplooiing",
     "top": [
       "tsonga",
@@ -1603,7 +1603,7 @@
   },
   {
     "code": null,
-    "new": "ca",
+    "new": null,
     "text": "không avui la ei",
     "top": [
       "zulu",
@@ -1621,7 +1621,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "je trencar",
     "top": [
       "indonesian",
@@ -1657,7 +1657,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "defnydd waa",
     "top": [
       "welsh",
@@ -1666,7 +1666,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "kaputt jabin penerapan na tack i e tsenngwa teşekkürler tack kugadzirisa ezer kiểm ngayon i midagi ulijaribiwa ga testades ei",
     "top": [
       "sotho",
@@ -1675,7 +1675,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "si naswona se ini kuhlolwe eta rien desplegament ble katki",
     "top": [
       "tsonga",
@@ -1684,7 +1684,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "gegangen ok kwakaedzwa ništa wdrożenie leero telah tesztelték, şey juurutust walang penerapan naïve uppsetningin es stykker an dağıtım quebrou nhasi",
     "top": [
       "tsonga",
@@ -1693,7 +1693,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "zepsuło waa",
     "top": [
       "somali",
@@ -1702,7 +1702,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "se izvietošana hari uwekaji nasira ja",
     "top": [
       "latvian",
@@ -1729,7 +1729,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "kenngoa va ga",
     "top": [
       "sotho",
@@ -1738,7 +1738,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "e na stricat otestováno edildi mikään",
     "top": [
       "shona",
@@ -1747,7 +1747,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "today stykker mme tukunga deploy testita letho agus gjekk avui y robegileng gallia ho nada est köszönöm tukunga in i",
     "top": [
       "tsonga",
@@ -1756,7 +1756,7 @@
   },
   {
     "code": null,
-    "new": "da",
+    "new": null,
     "text": "utrullingen rā, niks kāore",
     "top": [
       "maori",
@@ -1774,7 +1774,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "maanta rotto non yaphukileyo heute sem",
     "top": [
       "zulu",
@@ -1792,7 +1792,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "was pelaksanaan utrullinga kilichoharibika namhlanje dag,",
     "top": [
       "afrikaans",
@@ -1819,7 +1819,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "nay i nu tested và paglalagay",
     "top": [
       "tagalog",
@@ -1828,7 +1828,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "Bereitstellung waxba ma obrigado se is the quebrou diuji si gjekk ei tirhisiwa gün var i şey kuhlolwe is quarum",
     "top": [
       "tsonga",
@@ -1846,7 +1846,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "ezer ontplooiing dag, hari is se ukufakwa go ekkert heute",
     "top": [
       "afrikaans",
@@ -1891,7 +1891,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "tukunga quarum naïve",
     "top": [
       "shona",
@@ -1963,7 +1963,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "sot şey distribuzione probó a danes today ne getestet va",
     "top": [
       "tswana",
@@ -1972,7 +1972,7 @@
   },
   {
     "code": null,
-    "new": "da",
+    "new": null,
     "text": "täna pokvarilo gikk aujourd'hui testiti kiểm",
     "top": [
       "swahili",
@@ -1999,7 +1999,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "tika heute lekoa ukufakwa obrigado yaphukileyo nhasi uhambiso gebreek tshoviweke",
     "top": [
       "xhosa",
@@ -2008,7 +2008,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "és si in níor der ok hautsi ga chakaputsika ho",
     "top": [
       "shona",
@@ -2017,7 +2017,7 @@
   },
   {
     "code": null,
-    "new": "lt",
+    "new": null,
     "text": "nchumu vendosja dim",
     "top": [
       "albanian",
@@ -2026,7 +2026,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "résumé na hakuna belgae kiitos rompió và nesalūza käyttöönotto gjekk",
     "top": [
       "sotho",
@@ -2071,7 +2071,7 @@
   },
   {
     "code": null,
-    "new": "lt",
+    "new": null,
     "text": "hodiaŭ izvietošana",
     "top": [
       "latvian",
@@ -2080,7 +2080,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "go uvedba tested dağıtım si quarum",
     "top": [
       "shona",
@@ -2098,7 +2098,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "a in omnis tukunga prish été izvietošana de today getestet",
     "top": [
       "latvian",
@@ -2107,7 +2107,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "paglalagay",
     "top": [
       "tagalog",
@@ -2125,7 +2125,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "stata cafodd",
     "top": [
       "welsh",
@@ -2134,7 +2134,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "käyttöönotto danas nenio i testita thorrodd déploiement se się gì die da tika gick dag ha testades otestované rompió hiçbir",
     "top": [
       "sotho",
@@ -2143,7 +2143,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "i la kapotgegaan hapana mea en",
     "top": [
       "maori",
@@ -2152,7 +2152,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "heç pārbaudīta nto i otestováno lowu a go stata tack",
     "top": [
       "shona",
@@ -2170,7 +2170,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "kaj été utrullingen lekwa semmi kyamenyese da vandag akukho sepe",
     "top": [
       "tswana",
@@ -2224,7 +2224,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "y ma ingenting été se việc yaphukileyo ho nasira telah lekwa i ei var danes was tewali dag testada ngayon",
     "top": [
       "zulu",
@@ -2233,7 +2233,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "intet ja midagi rosak brofi telah udrulningen ni käyttöönotto og testattiin partes robegileng đã mea kwagezesebbwa kiểm api preizkušena przetestowane",
     "top": [
       "sotho",
@@ -2287,7 +2287,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "se izvietošana a testată brofi no diuji heç è i kiitos testada na läinud nesalūza walang a test otestováno gik",
     "top": [
       "swahili",
@@ -2296,7 +2296,7 @@
   },
   {
     "code": null,
-    "new": "da",
+    "new": null,
     "text": "eikä midagi pakaru getoets nie ho nie uvedenie đã kwakaedzwa idanwo kiitos gik stykke kugadzirisa deplojo yang teşekkürler gaur inniu",
     "top": [
       "shona",
@@ -2314,7 +2314,7 @@
   },
   {
     "code": null,
-    "new": "fr",
+    "new": null,
     "text": "hôm ṣe grazie",
     "top": [
       "croatian",
@@ -2368,7 +2368,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "testita a otestované at pokvarilo rosak i danes und có",
     "top": [
       "croatian",
@@ -2386,7 +2386,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "agus cafodd si no gì semmi ništa uvedenie se a ne nimic yang khai ingenting es hapana oui bị y",
     "top": [
       "tagalog",
@@ -2404,7 +2404,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "przetestowane uhambiso nə testet quarum dag",
     "top": [
       "ganda",
@@ -2413,7 +2413,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "rompiĝis kwagezesebbwa",
     "top": [
       "ganda",
@@ -2431,7 +2431,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "ist namuhla danas",
     "top": [
       "tsonga",
@@ -2458,7 +2458,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "nesalūza teşekkürler ku ha en ku",
     "top": [
       "ganda",
@@ -2467,7 +2467,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "i okuteekebwa",
     "top": [
       "ganda",
@@ -2476,7 +2476,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "uye ini hapana yerləşdirmə ok test",
     "top": [
       "azerbaijani",
@@ -2503,7 +2503,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "edildi keçirildi e nichts läinud kaj e kāore si se pokvarilo la si je tested không tesztelték, process fost bugün",
     "top": [
       "slovene",
@@ -2521,7 +2521,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "implementacija era testa ingenting i at hỏng không uhambiso obrigado eta waa hedapena ang nay a thorrodd pakaru nhasi quarum",
     "top": [
       "tagalog",
@@ -2530,7 +2530,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "waa testua a",
     "top": [
       "afrikaans",
@@ -2539,7 +2539,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "go utrullinga naïve ada",
     "top": [
       "tsonga",
@@ -2548,7 +2548,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "rusak tres e loni nay futhi tukunga da dnes la",
     "top": [
       "zulu",
@@ -2557,7 +2557,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "le kapotgegaan og ga nesugedo uhambiso nimic kyamenyese und ti ja luvavanywe u zepsuło chakaputsika leo jabin tidak nie có",
     "top": [
       "tsonga",
@@ -2566,7 +2566,7 @@
   },
   {
     "code": null,
-    "new": "sv",
+    "new": null,
     "text": "a uppsetningin okwephukile ingenting wurde testată udrulningen letho sönder ho",
     "top": [
       "tsonga",
@@ -2575,7 +2575,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "dan və va uwekaji gallia es teşekkürler nasazení namhlanje sa dziś sinubukan testattiin getestet leo nesugedo mme sem khai walang",
     "top": [
       "ganda",
@@ -2584,7 +2584,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "ble nay",
     "top": [
       "somali",
@@ -2611,7 +2611,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "test nchumu testirana ni i résumé",
     "top": [
       "swahili",
@@ -2638,7 +2638,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "dag namuhla tēnei wurde",
     "top": [
       "afrikaans",
@@ -2647,7 +2647,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "hari es uwekaji nasazení intet có kyamenyese dan utrullingen nichts",
     "top": [
       "tsonga",
@@ -2656,7 +2656,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "ni el go dim defnydd nepokazilo today hiçbir lekwa okuteekebwa",
     "top": [
       "shona",
@@ -2674,7 +2674,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "asgjë",
     "top": [
       "albanian",
@@ -2683,7 +2683,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "tijaabiyay ngayon pokvarilo gebreek",
     "top": [
       "somali",
@@ -2692,7 +2692,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "prófuð telah ini yang nchumu bị api preizkušena da akukho se mikään ni ada ga se ini rompiĝis diegimas sınaqdan",
     "top": [
       "tagalog",
@@ -2701,7 +2701,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "níor sinubukan a juurutust",
     "top": [
       "tagalog",
@@ -2719,7 +2719,7 @@
   },
   {
     "code": null,
-    "new": "ca",
+    "new": null,
     "text": "blev šodien divisa",
     "top": [
       "shona",
@@ -2737,7 +2737,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "läinud okwephukile i",
     "top": [
       "xhosa",
@@ -2746,7 +2746,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "e og leero api telah der",
     "top": [
       "tagalog",
@@ -2755,7 +2755,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "quebrou se mme",
     "top": [
       "english",
@@ -2791,7 +2791,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "tewali uvedenie ṣe si przetestowane bonjour distribuzione och ni el",
     "top": [
       "tswana",
@@ -2809,7 +2809,7 @@
   },
   {
     "code": null,
-    "new": "fi",
+    "new": null,
     "text": "estis dag, izvietošana a the wurde go ez chakaputsika test",
     "top": [
       "latvian",
@@ -2818,7 +2818,7 @@
   },
   {
     "code": null,
-    "new": "tr",
+    "new": null,
     "text": "se paglalagay",
     "top": [
       "tagalog",
@@ -2845,7 +2845,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "deplojo tested bhris rompió si keçirildi akukho i tástáil provar és udrulningen an kāore unam trencar no i hodiaŭ si",
     "top": [
       "shona",
@@ -2854,7 +2854,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "ni hari der te ku non i te jabin divisa",
     "top": [
       "tsonga",
@@ -2881,7 +2881,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "ei sepe i en buvo cassé ingenting café ini oggi ngayon se getest išbandytas zostało nə ohun nimic bila testattiin",
     "top": [
       "tagalog",
@@ -2890,7 +2890,7 @@
   },
   {
     "code": null,
-    "new": "es",
+    "new": null,
     "text": "ha không rien",
     "top": [
       "vietnamese",
@@ -2899,7 +2899,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "otestované test",
     "top": [
       "slovak",
@@ -2908,7 +2908,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "preizkušena",
     "top": [
       "slovene",
@@ -2917,7 +2917,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "oggi otestováno driftsättningen ništa",
     "top": [
       "slovak",
@@ -2926,7 +2926,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "leero deplojo is quarum se otestované si prish testet asgjë",
     "top": [
       "albanian",
@@ -2935,7 +2935,7 @@
   },
   {
     "code": null,
-    "new": "fr",
+    "new": null,
     "text": "šodien nije ho",
     "top": [
       "tsonga",
@@ -2944,7 +2944,7 @@
   },
   {
     "code": null,
-    "new": "eo",
+    "new": null,
     "text": "ile nesugedo bhris nesalūza heç gebreek í gì testita go oui bị ei go í i is luvavanywe es diuji",
     "top": [
       "xhosa",
@@ -2980,7 +2980,7 @@
   },
   {
     "code": null,
-    "new": "cs",
+    "new": null,
     "text": "kajeno",
     "top": [
       "slovene",
@@ -2989,7 +2989,7 @@
   },
   {
     "code": null,
-    "new": "lt",
+    "new": null,
     "text": "naswona no la lowu tirhisiwa leo stricat išbandytas ei despliegue",
     "top": [
       "tsonga",
@@ -3007,7 +3007,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "brofi en akukho deployment sot astăzi uvedenie hoje ulijaribiwa ni testa pokvarilo hello oggi dağıtım šiandien is uppsetningin testé nesugedo",
     "top": [
       "tagalog",
@@ -3016,7 +3016,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "ingenting a və rompió šiandien stricat se hoje mme gün",
     "top": [
       "latin",
@@ -3043,7 +3043,7 @@
   },
   {
     "code": null,
-    "new": "pt",
+    "new": null,
     "text": "da ku si akukho gebreek la tra tra hỏng qdrant a tēnei implantação het foi testet nije täna eta nada",
     "top": [
       "tagalog",
@@ -3070,7 +3070,7 @@
   },
   {
     "code": null,
-    "new": "pt",
+    "new": null,
     "text": "nchumu i hoje he",
     "top": [
       "tsonga",
@@ -3106,7 +3106,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "danes zostało",
     "top": [
       "slovak",
@@ -3115,7 +3115,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "en ho eta nerozbilo eta və",
     "top": [
       "slovak",
@@ -3133,7 +3133,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "de grazie a",
     "top": [
       "polish",
@@ -3142,7 +3142,7 @@
   },
   {
     "code": null,
-    "new": "no",
+    "new": null,
     "text": "uppsetningin",
     "top": [
       "icelandic",
@@ -3151,7 +3151,7 @@
   },
   {
     "code": null,
-    "new": "it",
+    "new": null,
     "text": "gì",
     "top": [
       "afrikaans",
@@ -3160,7 +3160,7 @@
   },
   {
     "code": null,
-    "new": "pt",
+    "new": null,
     "text": "đã",
     "top": [
       "afrikaans",
@@ -3196,7 +3196,7 @@
   },
   {
     "code": null,
-    "new": "pl",
+    "new": null,
     "text": "ku przetestowane cassé incolunt",
     "top": [
       "zulu",
@@ -3205,7 +3205,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "gegangen tewali a",
     "top": [
       "malay",
@@ -3628,7 +3628,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Context Doc: Bun lifecycle-script trust (pngquant-bin CI f",
     "top": [
       "maori",
@@ -4141,7 +4141,7 @@
   },
   {
     "code": null,
-    "new": "nl",
+    "new": null,
     "text": "# Context Doc: `crdt_create` is the web app's rename, so it ",
     "top": [
       "latin",
@@ -4195,7 +4195,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# The per-vault CRDT index room: shape, wire, residency, pro",
     "top": [
       "yoruba",
@@ -4735,7 +4735,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Context Doc: Elixir Architecture Decisions\n\n_Last verified",
     "top": [
       "latin",
@@ -4789,7 +4789,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Context Doc: Encryption-at-Rest Operations\n\n_Last verified",
     "top": [
       "latin",
@@ -4843,7 +4843,7 @@
   },
   {
     "code": null,
-    "new": "fr",
+    "new": null,
     "text": "# ExUnit Application.put_env race — async-mutator anti-patte",
     "top": [
       "latin",
@@ -5248,7 +5248,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Context Doc: the headless tier must mirror main.ts's CRDT ",
     "top": [
       "latin",
@@ -5788,7 +5788,7 @@
   },
   {
     "code": null,
-    "new": "de",
+    "new": null,
     "text": "# MCP OAuth 2.1 + DCR + CIMD: How It Works\n\n_Last verified: ",
     "top": [
       "german",
@@ -6166,7 +6166,7 @@
   },
   {
     "code": null,
-    "new": "id",
+    "new": null,
     "text": "# Oban scheduling model\n\n_Last verified: 2026-10-30_\n\nWhen t",
     "top": [
       "welsh",
@@ -6436,7 +6436,7 @@
   },
   {
     "code": null,
-    "new": "et",
+    "new": null,
     "text": "Title: PG18/UUIDv7 prod crash-loop (2026-06-11): missed DB w",
     "top": [
       "afrikaans",
@@ -6814,7 +6814,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# A Radix menu item that opens an inline editor needs `modal",
     "top": [
       "malay",
@@ -6976,7 +6976,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Context Doc: RLS cutover breaks API-key auth (`invalid_key",
     "top": [
       "tagalog",
@@ -7543,7 +7543,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# Tombstones must carry the SHOWN path: the plugin deletes b",
     "top": [
       "tagalog",
@@ -7921,7 +7921,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "# y-indexeddb `whenSynced` never resolves after `destroy()`\n",
     "top": [
       "tagalog",
@@ -7957,7 +7957,7 @@
   },
   {
     "code": null,
-    "new": "en",
+    "new": null,
     "text": "İstanbul ﬁle naïve é́",
     "top": [
       "xhosa",
@@ -7984,7 +7984,7 @@
   },
   {
     "code": null,
-    "new": "eu",
+    "new": null,
     "text": "x_y snake_case 0.75 ١٢٣ २०२६",
     "top": [
       "sotho",

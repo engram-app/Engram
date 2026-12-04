@@ -49,10 +49,15 @@ yrs = "0.25"
 # 1.2.0 in Cargo.lock (what the hex NIF shipped): a new model moves
 # confidences and so which keyword stemmer a note gets. A bump must keep
 # test/engram/keyword_index/lang_detect_test.exs (the golden set) green.
-# Only the languages lang_detect.rs LANGS maps to a stemmer are compiled in.
+# Every Latin-script language (the detector's candidates, as with the hex
+# NIF); the other scripts' models are not compiled in.
 lingua = { version = "=1.7.2", default-features = false, features = [
-  "basque", "bokmal", "catalan", "czech", "danish", "dutch", "english",
-  "esperanto", "estonian", "finnish", "french", "german", "hungarian",
-  "indonesian", "irish", "italian", "lithuanian", "nynorsk", "polish",
-  "portuguese", "romanian", "spanish", "swedish", "turkish",
+  "afrikaans", "albanian", "azerbaijani", "basque", "bokmal", "bosnian",
+  "catalan", "croatian", "czech", "danish", "dutch", "english", "esperanto",
+  "estonian", "finnish", "french", "ganda", "german", "hungarian",
+  "icelandic", "indonesian", "irish", "italian", "latin", "latvian",
+  "lithuanian", "malay", "maori", "nynorsk", "polish", "portuguese",
+  "romanian", "shona", "slovak", "slovene", "somali", "sotho", "spanish",
+  "swahili", "swedish", "tagalog", "tsonga", "tswana", "turkish",
+  "vietnamese", "welsh", "xhosa", "yoruba", "zulu",
 ] }

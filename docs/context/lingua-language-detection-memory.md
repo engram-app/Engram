@@ -6,7 +6,8 @@ _Last verified: 2026-12-04_
 Working. Since 2026-12-04 (perf/lang-detect-once) detection runs in our own NIF,
 `native/engram_native/src/lang_detect.rs`: lingua-rs 1.7.2 (models 1.2.0, the
 versions the hex `lingua` 0.3.6 NIF shipped), one shared detector, low accuracy
-mode, candidates limited to the 24 stemmer languages, 500-character sample. The
+mode, every Latin-script language as a candidate (as before), 500-character
+sample. Limiting candidates to the 24 stemmer languages was tried and dropped: short text and code cleared the floor for a wrong stemmer. The
 hex package is gone. The history below is from the hex NIF era.
 
 ## What This Is
