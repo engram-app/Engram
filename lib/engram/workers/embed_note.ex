@@ -1778,9 +1778,7 @@ defmodule Engram.Workers.EmbedNote do
   # now misses, `executing` is not pending) rather than leave it to the
   # `ReconcileEmbeddings` backstop.
   defp move_pending(%Oban.Job{id: id} = job, at, priority, changeset) do
-    pending = from(j in Oban.Job, where: j.id == ^id and j.state in ^Jobs.pending_states())
-
-    case Repo.update_all(pending, set: [scheduled_at: at] ++ keep_dense_now(job, changeset)) do
+    case Repo.update_all(Jobs.pending_job(id), set: [scheduled_at: at] ++ keep_dense_now(job, changeset)) do
       {0, _} ->
         Oban.insert(changeset)
 
@@ -1788,9 +1786,7 @@ defmodule Engram.Workers.EmbedNote do
         # A more urgent write promotes the pending job instead of inheriting
         # its rank: an agent edit to a note whose first embed is still queued
         # at backfill priority must not wait behind an import.
-        promoted = if priority < job.priority, do: Jobs.promote(pending, priority), else: 0
-        job = %{job | scheduled_at: at}
-        {:ok, if(promoted == 1, do: %{job | priority: priority}, else: job)}
+        {:ok, Jobs.promote_job(%{job | scheduled_at: at}, priority)}
     end
   end
 end
