@@ -231,13 +231,13 @@ defmodule Engram.Workers.OrphanSweep do
     # `confirm_and_delete/2` is what actually makes that safe.
     from = Cursor.get(@points_cursor)
 
-    case scan_pages(from && from["offset"], MapSet.new([]), 0, 0) do
+    case scan_pages(from && from["offset"], %{}, 0, 0) do
       {:ok, candidates, scanned} ->
         Logger.info(
           "orphan_sweep scanned Qdrant points",
           Metadata.with_category(:info, :oban,
             total_count: scanned,
-            result: %{candidates: MapSet.size(candidates)}
+            result: %{candidates: map_size(candidates)}
           )
         )
 
@@ -272,7 +272,7 @@ defmodule Engram.Workers.OrphanSweep do
     do: scan_pages_capped(offset, candidates, scanned, pages)
 
   defp scan_pages_capped(offset, candidates, scanned, pages) do
-    if MapSet.size(candidates) >= @max_candidates do
+    if map_size(candidates) >= @max_candidates do
       if offset, do: :ok = Cursor.put(@points_cursor, %{"offset" => offset})
 
       # Not silent: a sweep that stops early must say so, or a truncated run
@@ -297,10 +297,15 @@ defmodule Engram.Workers.OrphanSweep do
       {:ok, %{points: points, next_page_offset: next}} ->
         page = points |> Enum.map(& &1["id"]) |> Enum.filter(&is_binary/1) |> MapSet.new()
 
+        # `candidates` is a plain `%{id => true}` map: Dialyzer on OTP 29 cannot
+        # follow a MapSet through this recursion (a MapSet constructor's result
+        # is not opaque to it, a union's is).
+        present = chunk_point_ids(MapSet.to_list(page))
+
         candidates =
           page
-          |> MapSet.difference(chunk_point_ids(MapSet.to_list(page)))
-          |> MapSet.union(candidates)
+          |> Enum.reject(&MapSet.member?(present, &1))
+          |> Enum.reduce(candidates, &Map.put(&2, &1, true))
 
         scanned = scanned + MapSet.size(page)
 
@@ -318,10 +323,10 @@ defmodule Engram.Workers.OrphanSweep do
 
   defp confirm_and_delete(candidates, scanned) do
     cond do
-      MapSet.size(candidates) == 0 ->
+      map_size(candidates) == 0 ->
         0
 
-      runaway?(candidates, scanned) ->
+      runaway?(map_size(candidates), scanned) ->
         # Every delete here is irreversible without a paid re-embed, and the
         # authority we diff against is a database that can be restored, moved,
         # or repointed. A restore from a backup older than the last embed wave
@@ -332,7 +337,7 @@ defmodule Engram.Workers.OrphanSweep do
         Logger.error(
           "orphan_sweep aborting: candidate ratio implies a bad authority, not strays",
           Metadata.with_category(:error, :oban,
-            total_count: MapSet.size(candidates),
+            total_count: map_size(candidates),
             result: %{scanned: scanned, max_ratio: @max_candidate_ratio}
           )
         )
@@ -360,13 +365,13 @@ defmodule Engram.Workers.OrphanSweep do
         # that was already impossible.
         grace()
 
-        confirmed = MapSet.difference(candidates, chunk_point_ids(MapSet.to_list(candidates)))
-        delete_points(MapSet.to_list(confirmed))
+        ids = Map.keys(candidates)
+        present = chunk_point_ids(ids)
+        delete_points(Enum.reject(ids, &MapSet.member?(present, &1)))
     end
   end
 
-  defp runaway?(candidates, scanned) do
-    n = MapSet.size(candidates)
+  defp runaway?(n, scanned) do
     n >= @runaway_floor and scanned > 0 and n / scanned > @max_candidate_ratio
   end
 
@@ -530,7 +535,7 @@ defmodule Engram.Workers.OrphanSweep do
   defp confirm_and_flag(candidates, scanned, opts) do
     forced = Keyword.get(opts, :force, false)
 
-    if not forced and runaway?(MapSet.new(candidates), scanned) do
+    if not forced and runaway?(candidates |> Enum.uniq() |> length(), scanned) do
       # Same reasoning as the forward pass, pointed the other way and with a
       # bigger bill attached: if Qdrant is unreachable, empty, or repointed at
       # the wrong collection, EVERY chunk looks stranded. Acting on that nulls

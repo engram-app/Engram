@@ -11,9 +11,6 @@ defmodule Engram.Casefold do
   to 17.0; the only change to lowercase is 55 uppercase letters that did not
   exist in 15.1 (no existing mapping moved, `SpecialCasing` is identical).
   Leaving those 55 as they are makes the key the same on every Elixir.
-
-  Final-sigma context is kept: each run between two frozen letters is
-  lowercased on its own, and a 15.1 runtime treats those letters as uncased.
   """
 
   # Cased letters assigned after Unicode 15.1 (UnicodeData 15.1.0 vs 17.0.0,
@@ -24,17 +21,25 @@ defmodule Engram.Casefold do
   @letters Enum.map(@frozen, &<<&1::utf8>>)
 
   @doc "The code points `downcase/1` leaves alone (cased letters new since 15.1)."
-  @spec frozen() :: [non_neg_integer()]
   def frozen, do: @frozen
 
   @spec downcase(String.t()) :: String.t()
   def downcase(text) when is_binary(text) do
-    if :binary.match(text, @letters) == :nomatch do
-      String.downcase(text)
-    else
-      text
-      |> String.split(@letters, include_captures: true)
-      |> Enum.map_join(fn part -> if part in @letters, do: part, else: String.downcase(part) end)
+    case :binary.matches(text, @letters) do
+      [] -> String.downcase(text)
+      found -> fold(text, found)
     end
+  end
+
+  # Each run between two frozen letters is lowercased on its own.
+  defp fold(text, found) do
+    {parts, from} =
+      Enum.reduce(found, {[], 0}, fn {pos, len}, {acc, from} ->
+        run = String.downcase(binary_part(text, from, pos - from))
+        {[binary_part(text, pos, len), run | acc], pos + len}
+      end)
+
+    tail = String.downcase(binary_part(text, from, byte_size(text) - from))
+    IO.iodata_to_binary(Enum.reverse([tail | parts]))
   end
 end
