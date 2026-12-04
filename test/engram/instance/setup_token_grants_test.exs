@@ -58,7 +58,7 @@ defmodule Engram.Instance.SetupTokenGrantsTest do
     assert {:raised, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
              as_prod_role(&mint_read_burn/0)
 
-    Repo.query!(migration().grant_sql())
+    Repo.query!(apply(migration(), :grant_sql, []))
 
     assert {:returned, :ok} = as_prod_role(&mint_read_burn/0)
   end
@@ -66,6 +66,6 @@ defmodule Engram.Instance.SetupTokenGrantsTest do
   test "the grant SQL is a no-op where the table does not exist yet (previous release's schema)" do
     Repo.query!("DROP TABLE instance_setup_token")
 
-    assert %Postgrex.Result{} = Repo.query!(migration().grant_sql())
+    assert %Postgrex.Result{} = Repo.query!(apply(migration(), :grant_sql, []))
   end
 end

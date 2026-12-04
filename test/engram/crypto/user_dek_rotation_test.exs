@@ -354,7 +354,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
       # Flip a bit in the AEAD TAG rather than truncating: Envelope.decrypt/4
       # short-circuits on `byte_size - 16 < 0` before AES-GCM ever runs, so a
       # short blob would never exercise the tag check a real corruption trips.
-      <<head::binary-size(byte_size(row.update_ciphertext) - 1), last>> = row.update_ciphertext
+      head_size = byte_size(row.update_ciphertext) - 1
+      <<head::binary-size(^head_size), last>> = row.update_ciphertext
       corrupted = <<head::binary, Bitwise.bxor(last, 0xFF)>>
 
       {:ok, {1, _}} =

@@ -14,8 +14,6 @@ defmodule EngramWeb.McpVaultRefAdversarialTest do
 
   alias EngramWeb.McpController
 
-  require Logger
-
   defp named_vault!(user, name) do
     {:ok, vault, _} = Engram.Vaults.register_vault(user, name, Ecto.UUID.generate())
     vault

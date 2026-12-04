@@ -179,6 +179,7 @@ defmodule Engram.NotePointsCapFlagTest do
     # not the whole group (up to 30 KB of a Free embed bucket per edit).
     test "an edit inside a merged group charges the changed chunk", %{user: user, vault: vault} do
       parent = self()
+
       opts = [
         reserve_tokens: fn tokens ->
           send(parent, {:reserved, tokens})

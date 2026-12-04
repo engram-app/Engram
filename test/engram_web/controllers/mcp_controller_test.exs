@@ -1482,7 +1482,7 @@ defmodule EngramWeb.McpControllerTest do
 
       reason =
         try do
-          Map.fetch!(%{unrelated: secret}, :missing_key)
+          Map.fetch!(Engram.Test.Opaque.opaque(%{unrelated: secret}), :missing_key)
         rescue
           e -> e
         end
