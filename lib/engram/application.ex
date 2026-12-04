@@ -56,7 +56,7 @@ defmodule Engram.Application do
   #
   # Runs async and unlinked on purpose: the load depends on nothing in the
   # supervision tree, and doing it inline would hold start/2 — and therefore the
-  # Endpoint and the ECS health check — behind pure CPU work. The task is
+  # Endpoint and the ECS health check, behind pure CPU work. The task is
   # unlinked, so a failure there cannot crash the boot.
   defp maybe_warm_lang_models do
     # The spawned pid is deliberately dropped: nothing waits on the warmup and
