@@ -16,7 +16,7 @@ defmodule Engram.Cluster.CacheSync do
 
   Message shape: `{:cache_sync, payload}` where payload is one of
   `{:dek_evict, user_id}`, `:dek_evict_all`, `{:engram_cache_evict, cache, key}`,
-  `{:engram_cache_evict_all, cache}`, `{:data_migration_reopen, name, version}`. Each
+  `{:engram_cache_evict_many, cache, keys}`, `{:engram_cache_evict_all, cache}`, `{:data_migration_reopen, name, version}`. Each
   subscriber pattern-matches only its own payloads and ignores the rest.
   """
 

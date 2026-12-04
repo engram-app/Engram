@@ -2,6 +2,7 @@ defmodule Engram.CacheTest do
   use ExUnit.Case, async: false
 
   alias Engram.Cache
+  alias Engram.Cluster.CacheSync
 
   setup do
     Cache.clear_local(:test_cache)
@@ -38,7 +39,7 @@ defmodule Engram.CacheTest do
   end
 
   test "evict removes the key locally and broadcasts it" do
-    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = CacheSync.subscribe()
     Cache.put(:test_cache, :k, 1)
     :ok = Cache.evict(:test_cache, :k)
     assert Cache.get(:test_cache, :k) == :miss
@@ -57,6 +58,34 @@ defmodule Engram.CacheTest do
     send(Engram.Cache.Server, {:cache_sync, {:engram_cache_evict, :test_cache, :k}})
     _ = :sys.get_state(Engram.Cache.Server)
     assert Cache.get(:test_cache, :k) == :miss
+  end
+
+  test "evict_many removes every key locally and broadcasts them once" do
+    :ok = CacheSync.subscribe()
+    Cache.put(:test_cache, :a, 1)
+    Cache.put(:test_cache, :b, 2)
+    Cache.put(:test_cache, :c, 3)
+    :ok = Cache.evict_many(:test_cache, [:a, :b])
+    assert Cache.get(:test_cache, :a) == :miss
+    assert Cache.get(:test_cache, :b) == :miss
+    assert Cache.get(:test_cache, :c) == {:ok, 3}
+    assert_receive {:cache_sync, {:engram_cache_evict_many, :test_cache, [:a, :b]}}
+  end
+
+  test "a cache_sync evict_many from a peer clears the local rows" do
+    Cache.put(:test_cache, :a, 1)
+    Cache.put(:test_cache, :b, 2)
+    send(Engram.Cache.Server, {:cache_sync, {:engram_cache_evict_many, :test_cache, [:a, :b]}})
+    _ = :sys.get_state(Engram.Cache.Server)
+    assert Cache.get(:test_cache, :a) == :miss
+    assert Cache.get(:test_cache, :b) == :miss
+  end
+
+  test "size counts the table's rows" do
+    assert Cache.size(:test_cache) == 0
+    Cache.put(:test_cache, :a, 1)
+    assert Cache.size(:test_cache) == 1
+    assert Cache.size(:no_such_cache) == 0
   end
 
   # Pre-Engram.Cache nodes broadcast these during a rolling deploy (one
@@ -220,7 +249,7 @@ defmodule Engram.CacheTest do
   end
 
   test "evict_all clears the cache and broadcasts" do
-    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = CacheSync.subscribe()
     Cache.put(:test_cache, :a, 1)
     Cache.put(:test_cache, :b, 2)
     :ok = Cache.evict_all(:test_cache)

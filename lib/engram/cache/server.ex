@@ -79,6 +79,11 @@ defmodule Engram.Cache.Server do
     {:noreply, state}
   end
 
+  def handle_info({:cache_sync, {:engram_cache_evict_many, cache, keys}}, state) do
+    Enum.each(keys, &(:ok = Cache.evict_local(cache, &1)))
+    {:noreply, state}
+  end
+
   def handle_info({:cache_sync, {:engram_cache_evict_all, cache}}, state) do
     :ok = Cache.clear_local(cache)
     {:noreply, state}

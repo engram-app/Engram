@@ -1062,6 +1062,82 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert Enum.sort(job.args["note_ids"]) == Enum.sort(ids)
       assert_receive {:projection, %{released: 3, release_skipped: 0}, _}, 2_000
     end
+
+    # Prod 2026-11-29: vault B's index held 1,338 entries naming LIVE notes of
+    # the same user's vault A (a device published A's claims into B's room).
+    # Projection must never act on them in B, must release them at once (not
+    # after the one-hour grace), and must count them. Ids minted seconds ago,
+    # so the grace alone would have left them in place.
+    test "an entry naming a note of another vault is released at once and counted", ctx do
+      attach_projection_telemetry()
+
+      {:ok, other_vault, _} =
+        Vaults.register_vault(ctx.user, "OtherVault", Ecto.UUID.generate())
+
+      {:ok, foreign} =
+        Notes.upsert_note(ctx.user, other_vault, %{"path" => "a/x.md", "content" => "x"},
+          actor: "api"
+        )
+
+      mine = note(ctx, "mine.md")
+      seed_index(ctx, [{"x.md", foreign.id}, {"mine.md", mine.id}])
+
+      assert :ok = run(ctx)
+
+      assert [job] = release_jobs()
+      assert job.args["note_ids"] == [foreign.id]
+      assert_receive {:projection, %{foreign_vault: 1, released: 1, unresolved: 0}, _}, 2_000
+
+      :ok = drain_releases()
+      assert Map.keys(index_entries(ctx)) == ["mine.md"]
+
+      # The other vault's note is untouched: same vault, same path, live.
+      assert {:ok, %{vault_id: vid, path: "a/x.md"}} =
+               Notes.get_note_by_id(ctx.user, other_vault, foreign.id)
+
+      assert vid == other_vault.id
+    end
+
+    # Another USER's note id in this vault's index is invisible to every read
+    # here (tenant-scoped): it is a plain unknown id, never projected, never
+    # counted as foreign (that would confirm the id exists).
+    test "an entry naming another user's note is not foreign, and not projected", ctx do
+      attach_projection_telemetry()
+      stranger = insert(:user)
+      {:ok, stranger} = Crypto.ensure_user_dek(stranger)
+      insert(:user_limit_override, user: stranger, key: "vaults_cap", value: %{"v" => -1})
+      {:ok, s_vault, _} = Vaults.register_vault(stranger, "Theirs", Ecto.UUID.generate())
+
+      {:ok, theirs} =
+        Notes.upsert_note(stranger, s_vault, %{"path" => "t.md", "content" => "t"}, actor: "api")
+
+      seed_index(ctx, [{"t.md", theirs.id}])
+      assert :ok = run(ctx)
+
+      assert release_jobs() == []
+      assert_receive {:projection, %{foreign_vault: 0, unresolved: 1}, _}, 2_000
+      assert {:ok, %{path: "t.md"}} = Notes.get_note_by_id(stranger, s_vault, theirs.id)
+    end
+
+    # Prod 2026-11-29: one vault's 1,338 ids were released, re-claimed by the
+    # client, and released again 53 times, hourly. A third release of the same
+    # id is the loop signature; it is counted (`reclaim_loop`), with no user
+    # or vault in the metric's tags.
+    test "an id released a third time counts as a re-claim loop", ctx do
+      attach_projection_telemetry()
+      ids = stale_ids(2)
+      entries = Enum.with_index(ids, fn id, i -> {"loop/#{i}.md", id} end)
+
+      for round <- 1..3 do
+        seed_index(ctx, entries)
+        assert :ok = run(ctx)
+        looped = if round == 3, do: 2, else: 0
+        assert_receive {:projection, %{released: 2, reclaim_loop: ^looped}, _}, 2_000
+        :ok = drain_releases()
+        # The hour-long skip window passes (`:released_index_claims`).
+        Enum.each(ids, &Engram.Cache.evict_local(:released_index_claims, {ctx.vault.id, &1}))
+      end
+    end
   end
 
   # Prod 2026-10-16: 638 runs/day at ~900 ms each, almost all no-ops. Every
@@ -1069,7 +1145,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
   # decrypt, though only the path is ever read. One meta query per pass is the
   # budget; this pins that it does not scale with the entry count.
   describe "query budget" do
-    test "a no-op run reads the notes once, without content, however many entries", ctx do
+    test "a no-op run reads the notes in constant queries, without content", ctx do
       notes = for i <- 1..8, do: note(ctx, "budget/#{i}.md")
       ghosts = for i <- 1..4, do: {"ghost/#{i}.md", Ecto.UUID.generate()}
       seed_index(ctx, Enum.map(notes, &{&1.path, &1.id}) ++ ghosts)
@@ -1094,8 +1170,12 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
       queries = drain_queries(ref, [])
 
-      assert length(queries) == 1,
-             "expected one bulk notes read for 12 entries, got #{length(queries)}"
+      # One bulk read of this vault's rows, plus ONE by-id read of the user's
+      # other vaults for the 4 ids missing here (cross-vault entries,
+      # 2026-11-29). Constant either way, never per entry.
+      assert length(queries) == 2,
+             "expected one bulk notes read and one other-vault read for 12 entries, " <>
+               "got #{length(queries)}"
 
       # The outer select list only: the primary-key probe
       # (`IdWindows.by_id/2`) is a `SELECT *` subquery, whose unused content
@@ -1104,6 +1184,32 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
              "projection only needs the path; it must not fetch note content"
 
       for n <- notes, do: assert(path_of(ctx, n.id) == n.path)
+    end
+  end
+
+  describe "query budget with nothing missing" do
+    test "the other-vault read is skipped when every id is here", ctx do
+      notes = for i <- 1..5, do: note(ctx, "here/#{i}.md")
+      seed_index(ctx, Enum.map(notes, &{&1.path, &1.id}))
+      ref = make_ref()
+      test_pid = self()
+
+      :telemetry.attach(
+        {__MODULE__, ref},
+        [:engram, :repo, :query],
+        fn _event, _measure, meta, _cfg ->
+          if notes_read?(meta), do: send(test_pid, {ref, meta[:query]})
+        end,
+        nil
+      )
+
+      try do
+        assert :ok = run(ctx)
+      after
+        :telemetry.detach({__MODULE__, ref})
+      end
+
+      assert length(drain_queries(ref, [])) == 1
     end
   end
 

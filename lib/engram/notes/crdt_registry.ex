@@ -12,6 +12,7 @@ defmodule Engram.Notes.CrdtRegistry do
   `DynamicSupervisor` wired in `Engram.Application`).
   """
 
+  alias Engram.Notes.DocUpdateDedup
   alias Yex.Sync.SharedDoc
 
   @sup Engram.Notes.CrdtDocSupervisor
@@ -75,7 +76,21 @@ defmodule Engram.Notes.CrdtRegistry do
   lost: every room update is already in the durable tail-log.
   """
   @spec terminate_room(String.t()) :: :ok
-  def terminate_room(note_id) when is_binary(note_id) do
+  def terminate_room(note_id) when is_binary(note_id), do: terminate_rooms([note_id])
+
+  @doc """
+  `terminate_room/1` for many notes, with one cluster-wide
+  `DocUpdateDedup.forget/1`: every caller is discarding the room's state or
+  the note itself, so a remembered room-free update must not be acked from
+  memory any more.
+  """
+  @spec terminate_rooms([String.t()]) :: :ok
+  def terminate_rooms(note_ids) when is_list(note_ids) do
+    Enum.each(note_ids, &kill_room/1)
+    DocUpdateDedup.forget(note_ids)
+  end
+
+  defp kill_room(note_id) when is_binary(note_id) do
     case :global.whereis_name({:crdt_doc, note_id}) do
       :undefined ->
         :ok

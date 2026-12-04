@@ -42,7 +42,19 @@ one another's change. The lock does NOT cover `write_snapshot/5`, the room check
 the same row (#2176). The
 grace counts from the id's MINT time, so a re-claim of an old id is stale on arrival; released ids
 are remembered per node for an hour (`:released_index_claims` in `Engram.Cache.Registry`) and
-re-claims inside that window are skipped (`index_projection_release_skipped_total`).
+re-claims inside that window are skipped (`index_projection_release_skipped_total`). A third
+release of one id within 24 h on a node counts as a re-claim loop
+(`index_projection_reclaim_loop_total`, cache `:released_index_claim_counts`).
+
+Cross-vault entries (2026-11-29): one vault's room held 1,338 ids that were LIVE notes of the same
+user's other vault. The plugin's auth provider kept the old vault after a settings-dropdown switch,
+so REST read the old vault's manifest while the socket was on the new one, and the join-time
+manifest reconcile claimed those ids in the new vault's room, again after every release. A missing
+id is NOT a lost note: check the user's other vaults first. Projection now looks missing ids up in
+the user's other vaults (`Notes.ids_in_other_vaults/3`, one by-id read only when something is
+missing), never projects them, releases them without the one-hour grace, and counts them in
+`index_projection_foreign_vault_total`. Another user's id is invisible to that read (RLS plus the
+user predicate), so it stays a plain unknown id and nothing confirms it exists.
 
 Shipped: PR #1383 (`feat/crdt-index-room`). Refs #1150, #1146, #1152, #1550,
 engram-app/engram-workspace#167.

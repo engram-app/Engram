@@ -44,6 +44,9 @@ defmodule Engram.TenantScopeLintTest do
     # of the user's vaults (search resolves Qdrant paths without a vault);
     # the vault clause is added conditionally, so scoped/2 doesn't fit.
     {"engram/notes.ex", "defp do_note_ids_for_paths("},
+    # Cross-vault by design: finds which index-entry ids are notes of the
+    # user's OTHER vaults (`vault_id != ^`), which scoped/2 cannot express.
+    {"engram/notes.ex", "def ids_in_other_vaults(user, vault_id, ids)"},
     # Bulk per-vault content counts: `vault_id in ^ids` (a GROUP BY across
     # many vaults in one query, skip_tenant_check for performance) — the
     # single-vault `vault_id == ^` shape of Notes/Attachments.scoped/2
