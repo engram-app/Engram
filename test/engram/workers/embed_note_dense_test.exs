@@ -271,6 +271,24 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
       assert drain_embedded() == []
     end
 
+    test "a floor note's typed edit defers nothing and schedules no dense pass",
+         %{note: note} = ctx do
+      {:ok, {1, _}} =
+        Repo.with_tenant(ctx.user.id, fn ->
+          Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^note.id),
+            set: [index_tier: "floor"]
+          )
+        end)
+
+      :ok = type_save(ctx, "floored edit")
+      run_keyword_pass(note)
+
+      assert drain_embedded() == []
+      # Floor is keyword-only by design: no dense pass can ever follow it.
+      assert pending(EmbedNoteDense, note) == []
+      assert [{:none, :edit}] = drain_passes()
+    end
+
     test "delete during the settle window embeds nothing", %{note: note} = ctx do
       :ok = type_save(ctx, "doomed")
       run_keyword_pass(note)
