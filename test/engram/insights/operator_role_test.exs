@@ -26,6 +26,13 @@ defmodule Engram.Insights.OperatorRoleTest do
       assert id == user.id
     end
 
+    test "finds a stored email whose letters Postgres folds differently" do
+      user = insert(:user, email: "\u0130nfo@Example.com")
+
+      assert :ok = Release.grant_operator("\u0130nfo@Example.com")
+      assert role(user) == "operator"
+    end
+
     test "an unknown or deleted email changes nothing" do
       insert(:user, email: "gone@example.com", deleted_at: DateTime.utc_now())
 
