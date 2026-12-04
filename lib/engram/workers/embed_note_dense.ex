@@ -66,7 +66,7 @@ defmodule Engram.Workers.EmbedNoteDense do
       Repo.with_tenant(user_id, fn ->
         Repo.one(
           from(n in Note,
-            where: n.id == ^note_id and is_nil(n.deleted_at),
+            where: n.id == ^note_id and n.kind == "note" and is_nil(n.deleted_at),
             select: {n.content_hash, n.embed_hash, n.updated_at}
           )
         )
