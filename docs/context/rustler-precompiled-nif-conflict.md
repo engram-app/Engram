@@ -2,6 +2,10 @@
 
 _Last verified: 2026-10-03_
 
+> **2026-12-04:** `lingua` is gone (detection moved into `engram_native`). The
+> `rustler_precompiled ~> 0.10.0, override: true` in `mix.exs` stays for mjml
+> (pins `~> 0.9.0`); the `rustler` override went with lingua.
+
 ## What This Is
 engram pulls in multiple Rust NIFs through `rustler_precompiled`. Two of them
 pin **incompatible** `rustler_precompiled` requirements, which makes

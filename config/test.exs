@@ -261,7 +261,7 @@ config :engram, :analytics_event_log_flush_on_terminate, false
 # Legal seeder skipped at boot in tests — SeederTest seeds per-case.
 config :engram, :seed_legal_on_boot, false
 
-# The Lingua models are ~55 MB and load lazily on first use anyway; warming them
+# The language models (tens of MB) load lazily on first use anyway; warming them
 # on every `mix test` boot buys nothing and slows the suite. The lang_detect
 # tests exercise the real NIF and trigger the load themselves.
 config :engram, :warm_lang_models, false
