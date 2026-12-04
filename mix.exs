@@ -198,7 +198,7 @@ defmodule Engram.MixProject do
       {:mox, "~> 1.1", only: :test},
       {:bypass, "~> 2.1", only: :test},
       # Validates the MCP server card against the upstream JSON Schema (2020-12).
-      {:jsv, "~> 0.27.0", only: :test},
+      {:jsv, "~> 0.28.1", only: :test},
       {:stream_data, "~> 1.1", only: [:test, :dev]},
 
       # Quality tooling (dev/test only — never loaded in prod release)

@@ -131,6 +131,23 @@ defmodule Engram.Storage.S3Test do
   end
 
   describe "delete_many/1" do
+    test "sends DeleteObjects as POST /bucket/?delete, not as an object key", %{bypass: bypass} do
+      # ex_aws >= 2.8.0 percent-encodes the request path. ex_aws_s3 2.6.0 still
+      # put "?delete" in the path, so it went out as the object key
+      # "/bucket/%3Fdelete" and S3 deleted nothing. Pin the request shape so a
+      # dep bump cannot silently break blob deletion again.
+      Bypass.expect_once(bypass, "POST", "/#{@bucket}/", fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        assert Map.has_key?(conn.query_params, "delete")
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/xml")
+        |> Plug.Conn.resp(200, ~s(<?xml version="1.0"?><DeleteResult></DeleteResult>))
+      end)
+
+      assert {:ok, 1} = S3.delete_many(["a"])
+    end
+
     test "returns the key count when the DeleteResult carries no errors", %{bypass: bypass} do
       xml =
         ~s(<?xml version="1.0"?><DeleteResult>) <>
