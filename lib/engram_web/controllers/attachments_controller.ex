@@ -320,8 +320,16 @@ defmodule EngramWeb.AttachmentsController do
   end
 
   defp store_upload(conn, user, vault, params) do
-    case Attachments.upsert_attachment(user, vault, params) do
+    {result, timings} = Attachments.timed_upsert_attachment(user, vault, params)
+
+    case result do
       {:ok, att} ->
+        :telemetry.execute(
+          [:engram, :attachments, :upload],
+          Map.put(timings, :bytes, att.size_bytes || 0),
+          %{}
+        )
+
         json(conn, %{attachment: serialize_metadata(att)})
 
       {:error, :invalid_base64} ->

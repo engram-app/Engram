@@ -41,6 +41,42 @@ defmodule Engram.PromEx.FixedBucketsTest do
   # made explicit (origin/main 43febde99). Dashboards and alerts key on these
   # names and boundaries; a change here is a change to every panel on them.
   @scraped %{
+    "engram_prom_ex_search_phase_milliseconds" => [5, 25, 50, 100, 250, 1_000],
+    "engram_prom_ex_reliability_attachment_upload_milliseconds" => [
+      50,
+      100,
+      250,
+      500,
+      1_000,
+      2_500,
+      10_000
+    ],
+    "engram_prom_ex_reliability_attachment_upload_processing_milliseconds" => [
+      50,
+      100,
+      250,
+      500,
+      1_000,
+      2_500,
+      10_000
+    ],
+    "engram_prom_ex_reliability_attachment_s3_put_milliseconds" => [
+      50,
+      100,
+      250,
+      500,
+      1_000,
+      2_500,
+      10_000
+    ],
+    "engram_prom_ex_reliability_attachment_upload_bytes" => [
+      10_000,
+      100_000,
+      1_000_000,
+      5_000_000,
+      25_000_000,
+      100_000_000
+    ],
     "engram_prom_ex_notes_link_resolve_decrypts" => [1, 2, 5, 10, 25, 50, 100, 250, 500, 1_000],
     "engram_prom_ex_crdt_checkpoint_doc_bloat_ratio" => [1, 2, 3, 5, 10, 25, 50, 100, 500],
     "engram_prom_ex_crdt_checkpoint_doc_state_bytes" => [

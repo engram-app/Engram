@@ -82,6 +82,7 @@ defmodule Engram.PromEx.Search do
   @gate_event [:engram, :search, :gate]
   @filter_resolve_event [:engram, :search, :filter_resolve]
   @filter_page_event [:engram, :search, :filter_page]
+  @phase_event [:engram, :search, :phase]
 
   # Emitters that predate the filter labels (#2697) still count.
   @request_defaults %{filtered: false, scope: :none, surface: :internal}
@@ -137,6 +138,18 @@ defmodule Engram.PromEx.Search do
             "Time Postgres took to resolve a search's filter, by scope, path and id-count bucket.",
           reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.FilterResolveBuckets),
           tags: [:scope, :path, :ids],
+          unit: {:native, :millisecond}
+        ),
+        # Where a search's time goes: retrieve (embed + keyword/dense legs +
+        # fusion), post_filter, note_fetch (Postgres rows), decrypt, rerank,
+        # build (scrub + windowing). One label, `phase`: 6 values.
+        distribution(
+          metric_prefix ++ [:phase, :milliseconds],
+          event_name: @phase_event,
+          measurement: :duration,
+          description: "Duration of each search phase, by phase.",
+          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.PhaseBuckets),
+          tags: [:phase],
           unit: {:native, :millisecond}
         ),
         # The per-node search concurrency cap (`Engram.Search.Gate`): every
@@ -302,4 +315,9 @@ end
 defmodule Engram.PromEx.Search.FilterResolveBuckets do
   @moduledoc false
   use Engram.PromEx.Buckets, [1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500]
+end
+
+defmodule Engram.PromEx.Search.PhaseBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [5, 25, 50, 100, 250, 1_000]
 end

@@ -267,6 +267,23 @@ defmodule Engram.Search do
     end
   end
 
+  # Times one search phase into `[:engram, :search, :phase]` (duration in
+  # native units, `phase` the only label: bounded, no user or query). A phase
+  # that runs twice in one search (a widened post-filter round) emits twice.
+  defp phase(name, fun) do
+    start = System.monotonic_time()
+
+    try do
+      fun.()
+    after
+      :telemetry.execute(
+        [:engram, :search, :phase],
+        %{duration: System.monotonic_time() - start},
+        %{phase: name}
+      )
+    end
+  end
+
   defp do_search_instrumented(user, vault, query, opts) do
     cross_vault = Keyword.get(opts, :cross_vault, false)
     started_at = System.monotonic_time(:millisecond)
@@ -293,8 +310,9 @@ defmodule Engram.Search do
 
     result =
       do_search(user, vault, query, opts, filter)
-      |> scrub_result_utf8()
-      |> window_texts(query)
+      |> then(fn result ->
+        phase(:build, fn -> result |> scrub_result_utf8() |> window_texts(query) end)
+      end)
 
     emit_search_performed(
       user,
@@ -797,7 +815,7 @@ defmodule Engram.Search do
         # first (`in_scope/3`).
         legs =
           NameTerms.leg(
-            &run_legs(mode, user, query, &1, profile),
+            fn opts -> phase(:retrieve, fn -> run_legs(mode, user, query, opts, profile) end) end,
             user,
             vault_scope(vault, opts),
             mode,
@@ -809,7 +827,10 @@ defmodule Engram.Search do
                ranked_hits(legs, user, search_opts, within, fetch_limit),
              {:ok, candidates} <- payload_fallback(candidates, hits, user),
              vaults_by_id = load_candidate_vaults(user, vault, candidates),
-             {:ok, decrypted} <- decrypt_candidates(candidates, user, vaults_by_id, hits) do
+             {:ok, decrypted} <-
+               phase(:decrypt, fn ->
+                 decrypt_candidates(candidates, user, vaults_by_id, hits)
+               end) do
           decrypted =
             if phrases == [],
               do: decrypted,
@@ -820,7 +841,8 @@ defmodule Engram.Search do
 
           rerank_module = if rerank_for_user?, do: reranker(), else: Engram.Rerankers.None
 
-          with {:ok, ranked} <- rerank_module.rerank(query, decrypted, rerank_keep) do
+          with {:ok, ranked} <-
+                 phase(:rerank, fn -> rerank_module.rerank(query, decrypted, rerank_keep) end) do
             ranked |> rehydrate_display_fields(hits) |> diversify(group?, limit, diversity)
           end
         end
@@ -976,7 +998,8 @@ defmodule Engram.Search do
     wider = min(keep * @widen_factor, Qdrant.max_page())
 
     with {:ok, raw} <- legs.(search_opts),
-         {:ok, {kept, rowless}} <- within_filter(raw, user, within, keep) do
+         {:ok, {kept, rowless}} <-
+           phase(:post_filter, fn -> within_filter(raw, user, within, keep) end) do
       # A Qdrant page under its limit is all the tenant holds: nothing to widen.
       short? = length(kept) < keep and length(raw) >= limit
 
@@ -1343,7 +1366,10 @@ defmodule Engram.Search do
   #   own reason. If that leaves nothing, the search fails `:decrypt_failed`
   #   (a DEK or KMS outage), as the payload decrypt always has, rather than
   #   answering an empty page.
-  defp postgres_hits(candidates, user) do
+  defp postgres_hits(candidates, user),
+    do: phase(:note_fetch, fn -> do_postgres_hits(candidates, user) end)
+
+  defp do_postgres_hits(candidates, user) do
     ids = Enum.map(candidates, & &1[:qdrant_id])
     # The denominator of the hits_dropped / text_missing ratio alert.
     :telemetry.execute([:engram, :search, :hits], %{count: length(ids)}, %{})
