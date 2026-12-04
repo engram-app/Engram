@@ -176,6 +176,24 @@ defmodule EngramWeb.CrdtCreateShapingTest do
 
       assert [%{priority: 0}] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note.id})
     end
+
+    # Only a bulk create's links rank last. A note whose first embed has not
+    # run yet (every note for its first ~30 s) still files its embed as
+    # backfill, but its links must not wait behind another vault's import.
+    test "a write to a not-yet-embedded note keeps its link job live",
+         %{user: user, vault: vault} do
+      Repo.delete_all(Oban.Job)
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "Fresh.md", "content" => "see [[Other]]"},
+          actor: "api"
+        )
+
+      assert committed_priority(note.id) == EmbedNote.backfill_priority()
+      dispatch_committed!()
+
+      assert [%{priority: 0}] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note.id})
+    end
   end
 
   describe "per-vault create cap" do
@@ -189,6 +207,23 @@ defmodule EngramWeb.CrdtCreateShapingTest do
         assert {:ok, _lane} = SyncRateLimit.admit_vault_create(vault.id)
         :ok = SyncRateLimit.charge_vault_create(vault.id)
       end
+    end
+
+    # Prod's peak minute (1,050 creates) held for a whole 10-minute window
+    # is a large vault's normal first sync, not a runaway.
+    test "a first sync at the peak rate for 10 minutes is never refused", %{vault: vault} do
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+
+      {:allow, _} =
+        EngramWeb.RateLimiter.hit(
+          "vault_create_10m:#{vault.id}",
+          600_000,
+          1_000_000,
+          :other,
+          10_500
+        )
+
+      assert {:ok, :bulk} = SyncRateLimit.admit_vault_create(vault.id)
     end
 
     test "past the cap a create is refused retryably, and every note lands after the reset",
