@@ -5,13 +5,7 @@ defmodule Engram.ReleaseIReconcile do
   that skips to release K; `run!/0` is that boot run.
   """
 
-  @path "priv/repo/migrations/20261125100100_explicit_folder_reconcile_migrate.exs"
-
-  defp mod do
-    m = :"Elixir.Engram.Repo.Migrations.ExplicitFolderReconcileMigrate"
-    unless Code.ensure_loaded?(m), do: Code.require_file(@path)
-    m
-  end
+  defp mod, do: Engram.MigrationFile.load!("20261125100100_explicit_folder_reconcile_migrate.exs")
 
   @doc """
   Puts back the column release K drops, inside the calling test's sandbox
@@ -24,5 +18,5 @@ defmodule Engram.ReleaseIReconcile do
     do: Engram.Repo.query!("ALTER TABLE folders ADD COLUMN IF NOT EXISTS full_path_hmac bytea")
 
   @doc "Runs the boot migration's reconcile."
-  def run!, do: :ok = apply(mod(), :reconcile, [Engram.Repo])
+  def run!, do: :ok = mod().reconcile(Engram.Repo)
 end
