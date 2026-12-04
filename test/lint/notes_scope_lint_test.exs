@@ -34,7 +34,11 @@ defmodule Engram.NotesScopeLintTest do
     "engram/workers/embed_note.ex",
     # Wave 3 catch-up: folder markers need their derived keys too
     # (`is_folder`, `folder_id`), so the touch is kind-agnostic.
-    "engram/data_migrations/note_split.ex"
+    "engram/data_migrations/note_split.ex",
+    # Vault purge deletes every row of the vault by id, folder markers
+    # included (`HardDelete.delete_rows!/2`); the trash strip there filters
+    # `kind == "note"` itself.
+    "engram/notes/hard_delete.ex"
   ]
 
   test "every from(_ in Note, ...) in lib/ filters by kind or is allowlisted" do

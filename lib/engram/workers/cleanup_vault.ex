@@ -514,7 +514,9 @@ defmodule Engram.Workers.CleanupVault do
 
       # Note version blobs of whatever notes the batches left.
       revision_keys =
-        HardDelete.blob_keys(from(n in Note, where: n.vault_id == ^vault.id, select: n.id))
+        HardDelete.blob_keys(
+          from(n in Note, where: n.vault_id == ^vault.id and n.kind == "note", select: n.id)
+        )
 
       # A completed session shares its key with the attachment row.
       keys = Enum.uniq(attachment_keys ++ revision_keys ++ Enum.map(sessions, &elem(&1, 0)))

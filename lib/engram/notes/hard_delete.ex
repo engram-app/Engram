@@ -173,7 +173,7 @@ defmodule Engram.Notes.HardDelete do
     _ = NoteBody.put!(Enum.map(ids, &{&1, empty}))
 
     {_, _} =
-      from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}))
+      from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}) and n.kind == "note")
       |> Repo.update_all(set: @strip)
 
     {ids, blob_keys}
