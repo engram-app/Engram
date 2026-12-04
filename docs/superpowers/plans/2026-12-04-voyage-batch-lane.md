@@ -49,15 +49,14 @@ resolved lane reaches `embed_dense/3` (process-dictionary probe in test).
 
 ## Phase 2: first-sync packed lane (4-5 days, 1 PR)
 
-2.1 `embed_bulk` queue, limit 3; bulk-lane `EmbedNote` jobs insert there.
-Check the pool budget comment in `config/config.exs` (POOL_SIZE 15 budget) and
-`ObanQueueConfigTest`; update both. Test: a `lane: :bulk` create enqueues on
-`embed_bulk`, a `:live` one on `embed`.
+2.1 No `embed_bulk` queue and no bulk RPM cap (spec section 6 item 2: they
+would break the "order, not a slower lane" contract of `feat/first-sync-shaping`).
+Instead bound one packed job's duration. Test: an idle system runs bulk-lane
+jobs on every `embed` slot; a live edit enqueued during a packed job starts
+within one packed job's duration.
 
-2.2 Voyage throttle `:bulk` key (`VOYAGE_BULK_RPM`, unset = shares the index
-key as today) in `embedders/voyage.ex` `rpm_for/1`. Test: with
-`voyage_bulk_rpm: 1`, a second bulk call is throttled while an index call
-passes.
+2.2 Live RPM reserve (spec section 6 item 3) only if 2.6 shows live embeds
+throttled during first syncs; skipped otherwise.
 
 2.3 Pack claim: `Engram.Jobs.claim_pending/3` (extend the existing
 `reject_pending` claim, do not copy it) takes up to 63 more pending bulk
@@ -109,7 +108,8 @@ reservation.
 
 4.3 `VoyageBatchSubmit` (cron every 15 min + kick at 20,000 pending inputs):
 group by model, page, decrypt and re-plan per tenant, drop keys whose text is
-gone, build JSONL, upload, create, mark submitted, schedule poll. Respect the
+gone, drop items whose note is trashed or gone or whose account is marked
+deleted, build JSONL, upload, create, mark submitted, schedule poll. Respect the
 in-flight cap (20) and inputs cap (20,000). Tests: two models make two
 batches; at the in-flight cap nothing is submitted; a user's text never
 appears in any table or log (grep the captured log).
@@ -140,9 +140,12 @@ bucket.
 ## Phase 6: deletion boundary, metrics, status (1-2 days, PR D)
 
 6.1 `VoyageBatchPurgeUser` in the account-deletion flow: cancel batches holding
-the user's items, delete their input files, requeue other users' items. Test:
-after deletion no item of the user remains and the stubbed Voyage saw cancel +
-delete; other users' items are `pending` again.
+the user's items, delete their input files, requeue other users' items. The batch ids are read and the job
+inserted in the `mark_deleted` transaction, before `hard_delete/2` cascades the
+items away (spec 5.7). Test: through `Lifecycle.delete_account/2` (the real
+cascade, not a direct job call), the stubbed Voyage saw cancel + delete for the
+user's batch; no item of the user remains; other users' items are `pending`
+again. Fails if the purge reads items after the cascade.
 
 6.2 Metrics and alerts from spec 5.10 (PromEx plugin + `engram-infra`
 `grafana_alerts.tf` PR, staging first). Test: gauge values from seeded items.
@@ -170,5 +173,6 @@ shows. Test: controller test with seeded items.
 ## Effort
 
 Phase 0: 0.5 d. Phase 1: 1 d. Phase 2 (first sync): 4-5 d. Phases 3-6 (batch
-lane): 8-10 d. Recommended: Phases 0-2 now; Phases 3-6 on Todd's go after the
+lane): 8-10 d (the phases above sum to 6-8 d; the rest is the staging canary
+and mock-server work in Rollout, as spec section 7 counts it). Recommended: Phases 0-2 now; Phases 3-6 on Todd's go after the
 Phase 0 numbers (spec section 7 open question).

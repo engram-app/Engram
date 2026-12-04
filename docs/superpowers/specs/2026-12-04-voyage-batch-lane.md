@@ -151,7 +151,8 @@ All on a new `voyage_batch` queue, limit 1 per node (I/O bound, rare).
 - **`VoyageBatchSubmit`** (cron every 15 min, plus a `kick` when pending inputs
   pass 20,000): groups `pending` items by model, pages them (keyset by
   `first_queued_at`), builds JSONL per user tenant (`Repo.with_tenant`, DEK
-  decrypt), uploads, creates the batch with `request_params` `{model,
+  decrypt), drops (never uploads) an item whose note is trashed or gone or
+  whose account is marked deleted, uploads, creates the batch with `request_params` `{model,
   input_type: "document", output_dimension: 1024, output_dtype: "float",
   truncation: false}` (must match the cache key opts), marks items
   `submitted`, schedules a poll. Skips when in-flight batches are at our cap.
@@ -208,8 +209,13 @@ encryption, so:
 2. **Account deletion:** a `VoyageBatchPurgeUser` job runs in the deletion flow:
    for each in-flight batch holding that user's items it cancels the batch,
    deletes its input file, and requeues the other users' items (they lose at
-   most one batch of latency). Items cascade-delete with the user; the DEK is
-   destroyed, so even a late output line cannot be decrypted or written.
+   most one batch of latency). Items cascade-delete with the user, and
+   `Accounts.Lifecycle.hard_delete/2` runs the cascade before it enqueues its
+   follow-up jobs, so the purge cannot look the user's items up afterwards:
+   the batch ids are read and the purge job inserted in the same transaction
+   as `mark_deleted_in_transaction!/1` (before the cascade), with the
+   `voyage_batch_id`s as job args. The DEK is destroyed, so even a late
+   output line cannot be decrypted or written.
 3. **Note trash, purge, vault deletion:** results are dropped at ingest (note
    missing, trashed, or the `note_id` FK refuses the cache write). The text
    stays in Voyage's input file until the batch ends (at most 12 h) and is
@@ -287,16 +293,24 @@ Changes, all realtime:
    fewer requests for the same tokens (same price; tokens are what Voyage
    bills). A note whose plan fails or parks on budget falls out of the pack and
    runs alone. Bounded work per job (64 notes, the pass byte budget).
-2. **Own slots for live work.** Bulk-lane jobs move to an `embed_bulk` queue
-   (limit 3 per node) so the 5 `embed` slots stay free for edits, agent writes
-   and single creates. Costs 3 more DB connections per node; must be checked
-   against the pool budget comment in `config/config.exs` before merging.
-3. **Own Voyage budget for bulk.** The client throttle gets a `:bulk` key
-   (`VOYAGE_BULK_RPM`, start 1,000 of the 1,600 index RPM), so a first sync can
-   never consume the live edits' share. Packed requests are token-heavy, so the
-   real ceiling becomes Voyage's TPM for our usage tier (**not verified**: read
-   our tier and TPM in the Voyage dashboard; a higher tier is a spend decision
-   for Todd).
+2. **No reserved slots or budget for bulk.** `feat/first-sync-shaping`
+   already ranks bulk-lane jobs behind live ones in `embed`, and its contract
+   (`docs/api-contract.md`, workspace repo, "Bulk ordering") is "order, not a
+   slower lane: with nothing else waiting it runs at once on full worker
+   capacity". A separate `embed_bulk` queue (3 slots) or a bulk RPM cap
+   (1,000 of 1,600) would cap an idle-system first sync at 3 of 8 slots and
+   62% of the index RPM, breaking that contract and Todd's "maximum realtime
+   throughput". What live work still waits on is a RUNNING bulk job, so bound
+   that instead: one packed job is at most 64 notes and one pass byte budget
+   (item 1), which caps a live edit's wait at one packed job's duration
+   (measure it in item 5; target under 10 s). Packed requests are
+   token-heavy, so the real ceiling becomes Voyage's TPM for our usage tier
+   (**not verified**: read our tier and TPM in the Voyage dashboard; a higher
+   tier is a spend decision for Todd).
+3. **Live RPM reserve only if measured.** If item 5 shows live embeds
+   throttled during first syncs, add a small live reserve (bulk refused at
+   1,600 minus 200 RPM, live at the full 1,600) rather than a bulk cap; the
+   idle-system cost is then 12.5% of RPM, not 37.5%.
 4. **Recent notes first.** Within the bulk lane, notes modified in the last 30
    days get priority 8 instead of 9 (one field compare in
    `EmbedNote.priority_for/2`, which `feat/first-sync-shaping` introduces), so
