@@ -7,8 +7,7 @@ defmodule Engram.Observability.Otel do
   for log correlation.
   """
 
-  require Logger
-  require OpenTelemetry.Tracer, as: Tracer
+  alias OpenTelemetry.Tracer
 
   @doc """
   Marks the current span as an error when an HTTP call (a `Req` result) failed:

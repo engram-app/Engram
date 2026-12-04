@@ -2395,7 +2395,7 @@ defmodule Engram.Crypto.UserDekRotation do
     ct = note.tags_ciphertext
     nonce = note.tags_nonce
 
-    if is_nil(ct) or is_nil(nonce) do
+    if is_nil(nonce) do
       []
     else
       old_aad = old_aad_for(:notes, :tags, note)

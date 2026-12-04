@@ -85,7 +85,7 @@ defmodule Engram.Workers.LegalNoticeDispatch do
       })
     )
     |> Enum.chunk_every(@insert_chunk)
-    |> Enum.each(&oban().insert_all/1)
+    |> Enum.each(fn chunk -> oban().insert_all(chunk) end)
   end
 
   defp oban, do: Application.get_env(:engram, :oban_facade, Oban)
