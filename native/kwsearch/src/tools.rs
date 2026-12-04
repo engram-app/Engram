@@ -10,7 +10,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -673,11 +673,7 @@ fn du() {
 
 /// HTTPS client trusting KW_CA_FILE (the service's own test CA).
 fn agent() -> ureq::Agent {
-    let mut roots = rustls::RootCertStore::empty();
-    let pem = std::fs::read(env("KW_CA_FILE", "/secrets/ca.crt")).unwrap();
-    for c in rustls_pemfile::certs(&mut pem.as_slice()) {
-        roots.add(c.unwrap()).unwrap();
-    }
+    let roots = crate::pem::root_store(Path::new(&env("KW_CA_FILE", "/secrets/ca.crt"))).unwrap();
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
