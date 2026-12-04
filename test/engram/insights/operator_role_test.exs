@@ -34,6 +34,9 @@ defmodule Engram.Insights.OperatorRoleTest do
     end
 
     test "finds a password signup whose address Postgres folds differently" do
+      # The first password signup on a fresh instance claims admin; this
+      # signup must be an ordinary member for grant_operator to apply.
+      {:ok, _} = Engram.Instance.mark_bootstrap_complete()
       {:ok, user} = Accounts.create_user_with_password("\u0130nfo@Example.com", "longpassword1")
 
       assert :ok = Release.grant_operator("\u0130nfo@Example.com")

@@ -225,6 +225,9 @@ defmodule EngramWeb.NotesControllerBatchRateTest do
       |> post(~p"/api/notes/batch-delete", %{ids: ids})
     end
 
+    # Both requests in one epoch-aligned 10s window: a pair straddling the
+    # edge lands the second in a fresh window, where it is allowed.
+    EngramWeb.RateLimiter.await_fresh_window!()
     assert json_response(post_delete.(Enum.map(Enum.take(notes, 2), & &1.id)), 200)
 
     last = List.last(notes)
