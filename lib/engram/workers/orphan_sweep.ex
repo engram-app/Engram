@@ -371,6 +371,9 @@ defmodule Engram.Workers.OrphanSweep do
     end
   end
 
+  # `n` is a count of distinct candidates, never the collection itself: the
+  # spec lets Dialyzer reject a set or map passed by mistake.
+  @spec runaway?(non_neg_integer(), non_neg_integer()) :: boolean()
   defp runaway?(n, scanned) do
     n >= @runaway_floor and scanned > 0 and n / scanned > @max_candidate_ratio
   end
@@ -920,7 +923,7 @@ defmodule Engram.Workers.OrphanSweep do
   # restore, a repointed database. Deleting would drop live users' data.
   defp implausible_departures?(departed, total) do
     n = MapSet.size(departed)
-    runaway?(departed, total) or (n >= 2 and n * 2 > total)
+    runaway?(n, total) or (n >= 2 and n * 2 > total)
   end
 
   # The one spelling every side of the diff is compared in (`FilterId.canonical/1`).
