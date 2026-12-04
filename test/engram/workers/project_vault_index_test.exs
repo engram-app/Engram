@@ -1187,10 +1187,6 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
     end
   end
 
-  # Not a zero timeout: a handler's send/2 can still be in flight, and for a
-  # budget assertion an undercount is a false pass.
-  # A statement reading `notes`: as its source, or probed per id behind an
-  # `unnest` of the ids (`IdWindows.by_id/2`, whose source is the fragment).
   describe "query budget with nothing missing" do
     test "the other-vault read is skipped when every id is here", ctx do
       notes = for i <- 1..5, do: note(ctx, "here/#{i}.md")
@@ -1217,6 +1213,10 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
     end
   end
 
+  # Not a zero timeout: a handler's send/2 can still be in flight, and for a
+  # budget assertion an undercount is a false pass.
+  # A statement reading `notes`: as its source, or probed per id behind an
+  # `unnest` of the ids (`IdWindows.by_id/2`, whose source is the fragment).
   defp notes_read?(%{source: "notes"}), do: true
 
   defp notes_read?(%{query: q}) when is_binary(q),

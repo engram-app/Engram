@@ -5033,9 +5033,7 @@ defmodule Engram.Notes do
   @spec get_note_meta_by_ids(map(), map(), [String.t()]) ::
           {:ok, %{String.t() => Note.t()}} | {:error, term()}
   def get_note_meta_by_ids(user, vault, ids) when is_list(ids) do
-    # Cast up front: one non-UUID id would otherwise raise a CastError for the
-    # whole query. Keyed back to the caller's spelling of the id.
-    by_uuid = for id <- ids, {:ok, uuid} <- [Ecto.UUID.cast(id)], into: %{}, do: {uuid, id}
+    by_uuid = uuids_by_cast(ids)
 
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
       rows =
@@ -5081,7 +5079,7 @@ defmodule Engram.Notes do
   def ids_in_other_vaults(_user, _vault_id, []), do: {:ok, MapSet.new()}
 
   def ids_in_other_vaults(user, vault_id, ids) when is_list(ids) do
-    by_uuid = for id <- ids, {:ok, uuid} <- [Ecto.UUID.cast(id)], into: %{}, do: {uuid, id}
+    by_uuid = uuids_by_cast(ids)
 
     if map_size(by_uuid) == 0 do
       {:ok, MapSet.new()}
@@ -5098,6 +5096,11 @@ defmodule Engram.Notes do
        |> MapSet.new(&Map.fetch!(by_uuid, &1))}
     end
   end
+
+  # Cast up front: one non-UUID id would raise a CastError for the whole query.
+  # Keyed by the cast UUID, valued by the caller's spelling of the id.
+  defp uuids_by_cast(ids),
+    do: for(id <- ids, {:ok, uuid} <- [Ecto.UUID.cast(id)], into: %{}, do: {uuid, id})
 
   @doc """
   Worker-side note fetch from a job's args map. Picks the tenant-scoped path

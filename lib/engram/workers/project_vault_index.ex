@@ -522,7 +522,8 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
         Logger.warning(
           "vault index projection released #{length(fresh)} stale claim(s) for notes that " <>
-            "never arrived, skipped #{length(repeat)} released within the last hour, " <>
+            "never arrived or belong to another vault (#{totals.foreign_vault}), " <>
+            "skipped #{length(repeat)} released within the last hour, " <>
             "#{looped} released #{@reclaim_loop_releases}+ times (re-claim loop)",
           Metadata.with_category(:warning, :sync,
             user_id: user.id,
