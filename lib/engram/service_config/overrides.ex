@@ -169,6 +169,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # high-volume raw events, flags-only, default on: `false` keeps them
     # two years like every other event.
     analytics_raw_retention: :boolean,
+    # `Engram.Workers.TrashPurge`, the hard delete of notes trashed more than
+    # 30 days ago, flags-only, default OFF: `true` lets the hourly run purge.
+    trash_purge: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -210,7 +213,8 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
-    analytics_raw_retention: :flags_only
+    analytics_raw_retention: :flags_only,
+    trash_purge: :flags_only
   }
   @flag_keys Map.keys(@flags)
   @flags_only for {key, :flags_only} <- @flags, do: key

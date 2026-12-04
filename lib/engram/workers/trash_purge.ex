@@ -1,0 +1,126 @@
+defmodule Engram.Workers.TrashPurge do
+  @moduledoc """
+  Hourly hard delete of notes trashed more than 30 days ago, through the one
+  note hard delete (`Engram.Notes.HardDelete.purge_trashed/2`).
+
+  Dark: does nothing (no query past the flag read) unless the flags-only
+  `trash_purge` key is `true`.
+
+  Paced: each run reads at most `@scan` candidates, then purges at most
+  `@per_tenant` notes per owner and `@batch` in all; the next run takes the
+  next ones. A tenant's window is the longer of 30 days and its plan's
+  restore window (`Billing.trash_retention_days/1`), so nothing still
+  restorable is purged.
+
+  Tenancy: discovery is cross-tenant, on `Repo.maintenance()` (refused where
+  RLS is enforced with no maintenance pool, `Repo.maintenance_only/3`); every
+  delete runs in its owner's `with_tenant`.
+
+  Idempotent and restore-safe: a note restored, re-pushed or already gone by
+  the time its turn comes is kept (`deleted_at` re-checked under the row
+  lock). A failed index delete leaves the note for the next run.
+  """
+  use Oban.Worker, queue: :maintenance, max_attempts: 3
+
+  import Ecto.Query
+
+  alias Engram.Accounts.User
+  alias Engram.Billing
+  alias Engram.Logger.Metadata
+  alias Engram.Notes.{HardDelete, Note}
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+
+  require Logger
+
+  @min_days 30
+  @scan 500
+  @per_tenant 10
+  @batch 50
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.minutes(5)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{}) do
+    if ServiceConfig.get(:trash_purge, false) == true,
+      do: run(@batch, @per_tenant),
+      else: :ok
+  end
+
+  @doc false
+  def run(batch, per_tenant) do
+    Repo.maintenance_only(
+      "trash_purge",
+      "RLS is enforced and no maintenance pool is configured, so discovery would read zero rows",
+      fn -> purge(batch, per_tenant) end
+    )
+  end
+
+  defp purge(batch, per_tenant) do
+    now = DateTime.utc_now()
+
+    counts =
+      candidates(DateTime.add(now, -@min_days, :day))
+      |> Enum.group_by(& &1.user_id)
+      |> Enum.flat_map(fn {user_id, notes} ->
+        cutoff = cutoff(user_id, now)
+        notes |> Enum.take(per_tenant) |> Enum.map(&{&1, cutoff})
+      end)
+      |> Enum.take(batch)
+      |> Enum.map(fn {note, cutoff} -> purge_one(note, cutoff) end)
+      |> Enum.frequencies()
+
+    Logger.info(
+      "trash_purge purged=#{counts[:purged] || 0} kept=#{counts[:kept] || 0} " <>
+        "failed=#{counts[:failed] || 0}",
+      Metadata.with_category(:info, :oban, [])
+    )
+
+    :ok
+  end
+
+  # ponytail: unordered LIMIT over the trashed notes (no deleted_at index);
+  # one big tenant can fill the scan and slow others to @per_tenant a run.
+  # Add an index on notes (deleted_at) WHERE deleted_at IS NOT NULL if the
+  # backlog or the scan cost grows.
+  defp candidates(cutoff) do
+    Repo.cross_tenant(fn ->
+      Repo.maintenance().all(
+        from(n in Note,
+          where: n.kind == "note" and not is_nil(n.deleted_at) and n.deleted_at < ^cutoff,
+          select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id},
+          limit: @scan
+        )
+      )
+    end)
+  end
+
+  defp cutoff(user_id, now) do
+    days =
+      case Repo.get(User, user_id) do
+        %User{} = user -> max(@min_days, Billing.trash_retention_days(user))
+        nil -> @min_days
+      end
+
+    DateTime.add(now, -days, :day)
+  end
+
+  defp purge_one(note, cutoff) do
+    case HardDelete.purge_trashed(note, cutoff) do
+      {:error, reason} ->
+        Logger.warning(
+          "trash_purge index delete failed, retried next run",
+          Metadata.with_category(:warning, :oban,
+            note_id: note.id,
+            reason: Metadata.safe_reason(reason)
+          )
+        )
+
+        :failed
+
+      result ->
+        result
+    end
+  end
+end

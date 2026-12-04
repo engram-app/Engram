@@ -1,0 +1,261 @@
+defmodule Engram.Workers.TrashPurgeTest do
+  @moduledoc """
+  `TrashPurge` hard-deletes notes trashed more than 30 days ago through
+  `Engram.Notes.HardDelete`, every child row and blob included, and keeps
+  everything else: younger trash, live notes, a note restored mid-run,
+  another tenant's note. Off unless the `trash_purge` flag is on.
+  """
+  use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import Ecto.Query
+  import Engram.RlsCase
+
+  alias Engram.Notes.{Chunk, ChunkPoint, HardDelete, Note, NoteAttr, NoteIndexState, Revision}
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+  alias Engram.Storage
+  alias Engram.Workers.TrashPurge
+
+  @skip [skip_tenant_check: true]
+
+  setup do
+    bypass = Bypass.open()
+    Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+    on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+
+    test_pid = self()
+
+    # stub, not expect: the switch-off and control tests make no HTTP call.
+    Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:qdrant_delete, body})
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"result": true}))
+    end)
+
+    user = insert(:user)
+    vault = insert(:vault, user: user)
+    %{user: user, vault: vault}
+  end
+
+  defp switch_on, do: ServiceConfig.put_override(:trash_purge, true)
+
+  # Sources of every query this process runs during `fun`.
+  defp query_sources(fun) do
+    test_pid = self()
+    id = "trash-purge-#{inspect(make_ref())}"
+
+    handler = fn _event, _measurements, meta, _config ->
+      if self() == test_pid, do: send(test_pid, {:query_source, meta[:source]})
+    end
+
+    :telemetry.attach(id, [:engram, :repo, :query], handler, nil)
+
+    try do
+      fun.()
+    after
+      :telemetry.detach(id)
+    end
+
+    collect_sources()
+  end
+
+  defp collect_sources do
+    receive do
+      {:query_source, source} -> [source | collect_sources()]
+    after
+      0 -> []
+    end
+  end
+
+  defp days_ago(n), do: DateTime.add(DateTime.utc_now(), -n, :day)
+
+  # A trashed note with one row in every child table, and a stored version blob.
+  defp trashed_note(user, vault, days) do
+    note = insert(:note, user: user, vault: vault, deleted_at: days_ago(days))
+    point = Ecto.UUID.generate()
+
+    Repo.insert!(
+      %Chunk{
+        note_id: note.id,
+        user_id: user.id,
+        vault_id: vault.id,
+        position: 0,
+        char_start: 0,
+        char_end: 1,
+        qdrant_point_id: point
+      },
+      @skip
+    )
+
+    Repo.insert!(
+      %ChunkPoint{point_id: point, note_id: note.id, user_id: user.id, position: 0},
+      @skip
+    )
+
+    Repo.insert_all(
+      NoteAttr,
+      [%{note_id: note.id, user_id: user.id, vault_id: vault.id, key_id: 1, ord: 0, n: 1.0}],
+      @skip
+    )
+
+    rev =
+      Repo.insert!(
+        %Revision{
+          note_id: note.id,
+          user_id: user.id,
+          vault_id: vault.id,
+          actor: "api",
+          origin: "edit",
+          session_started_at: DateTime.utc_now()
+        },
+        @skip
+      )
+
+    key = Storage.revision_key(user.id, vault.id, note.id, rev.id)
+    :ok = Storage.adapter().put(key, "v1", [])
+    Repo.update_all(from(r in Revision, where: r.id == ^rev.id), [set: [storage_key: key]], @skip)
+
+    %{note: note, point: point, blob_key: key}
+  end
+
+  defp count(schema, note_id),
+    do: Repo.aggregate(from(r in schema, where: r.note_id == ^note_id), :count, @skip)
+
+  defp note_exists?(id), do: Repo.exists?(from(n in Note, where: n.id == ^id), @skip)
+
+  defp qdrant_deletes do
+    receive do
+      {:qdrant_delete, body} -> [body | qdrant_deletes()]
+    after
+      0 -> []
+    end
+  end
+
+  test "purges a note trashed 31 days ago with every child row and blob", %{user: u, vault: v} do
+    switch_on()
+    %{note: note, point: point, blob_key: key} = trashed_note(u, v, 31)
+
+    # Precondition: each child exists, or the assertions below hold trivially.
+    for schema <- [Chunk, ChunkPoint, NoteAttr, NoteIndexState, Revision],
+        do: assert(count(schema, note.id) == 1, "fixture has no #{inspect(schema)} row")
+
+    assert {:ok, "v1"} = Storage.adapter().get(key)
+
+    assert :ok = perform_job(TrashPurge, %{})
+
+    refute note_exists?(note.id)
+
+    for schema <- [Chunk, ChunkPoint, NoteAttr, NoteIndexState, Revision],
+        do: assert(count(schema, note.id) == 0, "#{inspect(schema)} row survived the purge")
+
+    assert {:error, :not_found} = Storage.adapter().get(key)
+
+    deletes = qdrant_deletes()
+    assert Enum.any?(deletes, &(&1 =~ point)), "no Qdrant delete by the note's point id"
+    filter_id = to_string(Engram.Vector.FilterId.uuid(note.id))
+    assert Enum.any?(deletes, &(&1 =~ filter_id)), "no Qdrant delete by the note id filter"
+  end
+
+  test "keeps a note trashed 29 days ago", %{user: u, vault: v} do
+    switch_on()
+    %{note: note, blob_key: key} = trashed_note(u, v, 29)
+
+    assert :ok = perform_job(TrashPurge, %{})
+
+    assert note_exists?(note.id)
+    assert count(Revision, note.id) == 1
+    assert {:ok, "v1"} = Storage.adapter().get(key)
+  end
+
+  test "keeps a live note", %{user: u, vault: v} do
+    switch_on()
+    note = insert(:note, user: u, vault: v, updated_at: days_ago(60))
+
+    assert :ok = perform_job(TrashPurge, %{})
+    assert note_exists?(note.id)
+  end
+
+  test "keeps a note restored between selection and delete", %{user: u, vault: v} do
+    %{note: note, blob_key: key} = trashed_note(u, v, 31)
+    selected = %{id: note.id, user_id: u.id, vault_id: v.id}
+
+    # The restore lands after the run picked the note.
+    Repo.update_all(from(n in Note, where: n.id == ^note.id), [set: [deleted_at: nil]], @skip)
+
+    assert :kept = HardDelete.purge_trashed(selected, days_ago(30))
+
+    assert note_exists?(note.id)
+    assert count(Chunk, note.id) == 1, "the restored note lost its chunk rows"
+    assert count(Revision, note.id) == 1
+    assert {:ok, "v1"} = Storage.adapter().get(key)
+  end
+
+  test "switch off: a no-op that queries no note", %{user: u, vault: v} do
+    ServiceConfig.put_override(:trash_purge, false)
+    %{note: note} = trashed_note(u, v, 31)
+
+    sources = query_sources(fn -> assert :ok = perform_job(TrashPurge, %{}) end)
+
+    assert sources -- ["service_overrides"] == [], "queried #{inspect(sources)} while off"
+    assert note_exists?(note.id)
+    assert qdrant_deletes() == []
+  end
+
+  test "switch absent: off by default", %{user: u, vault: v} do
+    %{note: note} = trashed_note(u, v, 31)
+
+    assert :ok = perform_job(TrashPurge, %{})
+    assert note_exists?(note.id)
+  end
+
+  test "a run purges at most per_tenant notes of one owner", %{user: u, vault: v} do
+    switch_on()
+    a = trashed_note(u, v, 40).note
+    b = trashed_note(u, v, 40).note
+
+    assert :ok = TrashPurge.run(50, 1)
+    assert Enum.count([a.id, b.id], &note_exists?/1) == 1
+
+    assert :ok = TrashPurge.run(50, 1)
+    refute Enum.any?([a.id, b.id], &note_exists?/1)
+  end
+
+  describe "tenant isolation" do
+    setup %{user: u, vault: v} do
+      other = insert(:user)
+      %{note: note} = trashed_note(u, v, 31)
+      %{other: other, note: note}
+    end
+
+    test "control: the dropped role cannot see the seeded note", %{note: note} do
+      assert {:returned, 0} =
+               as_prod_role(fn ->
+                 Repo.aggregate(from(n in Note, where: n.id == ^note.id), :count, @skip)
+               end),
+             "harness is not engaging RLS, so the isolation test below proves nothing"
+    end
+
+    # Run as the superuser (trap 9): `with_tenant` drops to `engram_app` by
+    # itself, so the scoping under test is exercised.
+    test "a purge naming the wrong owner deletes nothing", %{
+      other: other,
+      user: u,
+      vault: v,
+      note: note
+    } do
+      forged = %{id: note.id, user_id: other.id, vault_id: v.id}
+
+      assert :kept = HardDelete.purge_trashed(forged, days_ago(30))
+      assert note_exists?(note.id)
+      assert count(Revision, note.id) == 1
+
+      # Same call with the real owner purges: the forged one failed on tenancy.
+      assert :purged = HardDelete.purge_trashed(%{forged | user_id: u.id}, days_ago(30))
+      refute note_exists?(note.id)
+    end
+  end
+end
