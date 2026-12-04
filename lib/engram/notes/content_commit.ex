@@ -32,8 +32,6 @@ defmodule Engram.Notes.ContentCommit do
 
   @spec enqueue_jobs(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def enqueue_jobs(note_id, user_id, opts \\ []) when is_binary(note_id) and is_binary(user_id) do
-    # One rank for the write's jobs: a bulk create's link extraction must not
-    # sit ahead of a live edit's in `indexing` any more than its embed may.
     priority = Keyword.get(opts, :embed_priority, 0)
     settle = Keyword.get(opts, :embed_settle)
 
@@ -48,12 +46,15 @@ defmodule Engram.Notes.ContentCommit do
       ),
       # #648 lever 1: cheap edge extraction must not ride the embed debounce
       # (30s) or the embed budget gate; ~2s leading edge, none for an agent.
+      # A bulk create's link extraction must not sit ahead of a live edit's
+      # in `indexing` (`EmbedNote.links_priority/1`); every other write's
+      # links run at 0 even while its embed still ranks as backfill.
       Enqueue.enqueue(
         ExtractNoteLinks.new_debounced(
           note_id,
           user_id,
           Keyword.get(opts, :links_now?, false),
-          priority
+          Keyword.get(opts, :links_priority, 0)
         ),
         "extract_note_links",
         &Jobs.insert_promoting/1

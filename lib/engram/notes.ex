@@ -2985,7 +2985,7 @@ defmodule Engram.Notes do
         do: [embed_priority: 0, embed_settle: :agent],
         else: [embed_priority: EmbedNote.priority_for(note, opts[:lane])]
 
-    [links_now?: links_now?] ++ embed
+    [links_now?: links_now?, links_priority: EmbedNote.links_priority(opts[:lane])] ++ embed
   end
 
   # Phase 0 stale-base gate: a writer that declares the content_hash it READ

@@ -46,6 +46,13 @@ defmodule Engram.Workers.NoteCommitted do
     # The previous release ignores the key and waits the typing delay.
     args = if opts[:links_now?], do: Map.put(args, :links_now, true), else: args
 
+    # A bulk create's link rank (`EmbedNote.links_priority/1`); absent is 0.
+    args =
+      case Keyword.get(opts, :links_priority, 0) do
+        0 -> args
+        links_priority -> Map.put(args, :links_priority, links_priority)
+      end
+
     # At the embed's own rank: every content checkpoint passes through this
     # queue, so an interactive edit must not wait FIFO behind a first-sync
     # flood's dispatchers (EmbedNote.priority_for/1).
@@ -85,7 +92,8 @@ defmodule Engram.Workers.NoteCommitted do
       embed_priority: args["embed_priority"],
       finalize?: args["finalize"],
       embed_settle: settle(args["embed_settle"]),
-      links_now?: args["links_now"] == true
+      links_now?: args["links_now"] == true,
+      links_priority: args["links_priority"] || 0
     )
   end
 

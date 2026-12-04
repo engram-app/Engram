@@ -160,8 +160,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
   @doc """
   Leading-edge debounced job (~2s, `:link_extract_delay_seconds` app env key),
   or available at once when `now?` (an agent or API write). `priority` is the
-  write's rank (`EmbedNote.priority_for/2`): a bulk create's extraction goes
-  behind every live one.
+  write's link rank (`EmbedNote.links_priority/1`): a bulk create's
+  extraction goes behind every live one.
   """
   # `user_id` is REQUIRED and positional, not an option: `notes` is
   # RLS-scoped, the worker cannot discover the tenant from the note it is
