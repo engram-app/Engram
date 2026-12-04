@@ -13,15 +13,27 @@ defmodule Engram.Links.LinkKeysIndexTest do
     %{rows: rows} =
       Repo.query!("""
       SELECT indexname, indexdef FROM pg_indexes
-      WHERE indexname IN ('notes_link_keys_stale_index',
-                          'attachments_link_keys_stale_index',
+      WHERE indexname IN ('attachments_link_keys_stale_index',
                           'note_links_link_keys_stale_index')
       """)
 
-    assert length(rows) == 3
+    assert length(rows) == 2
 
     for [name, def] <- rows do
       assert def =~ literal, "#{name} predicate lacks #{literal}: #{def}"
     end
+  end
+
+  # Since release O a note resolves by basename alone and its stamp is NULL
+  # (`Links.note_keys/0`): nothing reads these, and kept they would index
+  # every note.
+  test "notes carry no link-key stale index" do
+    %{rows: rows} =
+      Repo.query!("""
+      SELECT indexname FROM pg_indexes
+      WHERE indexname IN ('notes_link_keys_stale_index', 'notes_link_keys_stale')
+      """)
+
+    assert rows == []
   end
 end
