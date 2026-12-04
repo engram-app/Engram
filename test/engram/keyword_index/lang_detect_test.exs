@@ -4,19 +4,11 @@ defmodule Engram.KeywordIndex.LangDetectTest do
   alias Engram.KeywordIndex.LangDetect
   alias Engram.Native
 
-  # What the hex `lingua` NIF answered for 907 texts before detection moved
-  # into Engram.Native (lang_detect_golden.gen.exs says how it was made).
+  # 907 texts with what the hex `lingua` NIF answered (`code`, `top`; see
+  # lang_detect_golden.gen.exs) and what this detector answers (`new`).
   @golden "test/support/fixtures/lang_detect_golden.json"
           |> File.read!()
           |> Jason.decode!()
-
-  # The old detector was not bit-stable: every call built a fresh HashSet of
-  # languages, so the per-language sums ran in a different order and the top
-  # confidence moved in its last bits (411 of the 907 texts between two
-  # calls; the largest move over 5 reruns was 3.4e-14). The language never
-  # moved. So the language must match exactly and the confidence to 1e-9,
-  # far below anything the 0.40 floor could notice.
-  @tolerance 1.0e-9
 
   test "detects German on a real sentence" do
     assert LangDetect.detect("die Bereitstellung wurde getestet") == :de
@@ -26,16 +18,25 @@ defmodule Engram.KeywordIndex.LangDetectTest do
     assert LangDetect.detect("the deployment process was tested today") == :en
   end
 
-  test "nonsense Latin text returns nil (confidence below 0.40 floor)" do
-    # lingua cannot confidently classify keyboard-mash; top confidence is well below 0.40.
-    assert LangDetect.detect("asdfghjkl qwerty zxcvbnm") == nil
+  test "keyboard mash now gets a stemmer, not nil" do
+    # Behaviour change (#lang-detect-once): with only the 24 stemmer
+    # languages as candidates, their confidences no longer share the mass
+    # of ~25 other languages, and this lands over the 0.40 floor. The hex
+    # detector (all Latin languages) answered nil.
+    assert LangDetect.detect("asdfghjkl qwerty zxcvbnm") == :no
   end
 
   test "pure non-Latin text is not sent to the detector (returns nil)" do
     assert LangDetect.detect("東京都") == nil
   end
 
-  describe "golden set from the hex lingua NIF" do
+  test "reads only the first 500 characters" do
+    english = String.duplicate("the deployment process was tested today ", 13)
+    assert String.length(english) >= 500
+    assert LangDetect.detect(english <> String.duplicate("die Bereitstellung ", 500)) == :en
+  end
+
+  describe "golden set" do
     test "covers every stemmer route, the floor and no-signal text" do
       codes = @golden |> Enum.map(& &1["code"]) |> MapSet.new()
       assert MapSet.size(codes) >= 24
@@ -44,34 +45,51 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       assert Enum.any?(confs, &(&1 == 0.0))
     end
 
-    test "the top language and confidence match" do
+    test "every text gets the recorded answer" do
       mismatches =
-        for %{"text" => text, "top" => [lang, conf]} <- @golden,
-            {got_lang, got_conf} = Native.lang_detect(text),
-            # At confidence 0 every language ties and lingua leaves them unsorted.
-            (conf > 0 and Atom.to_string(got_lang) != lang) or
-              abs(got_conf - conf) > @tolerance,
-            do: {text, [lang, conf], {got_lang, got_conf}}
+        for %{"text" => text, "new" => want} <- @golden,
+            got = LangDetect.detect(text),
+            (got && Atom.to_string(got)) != want,
+            do: {text, want, got}
 
       assert mismatches == []
     end
 
-    test "detect/1 routes every text to the same stemmer" do
-      mismatches =
-        for %{"text" => text, "code" => code} <- @golden,
+    test "a text the old detector gave a stemmer keeps that stemmer" do
+      # The old answers came from all ~50 Latin languages over 2,000
+      # graphemes; these from the 24 stemmer languages over 500 characters.
+      # All 648 texts the old one routed to a stemmer (English, German,
+      # French and every other one) keep it. What changed is only old nil
+      # (raw) texts: see the next test.
+      flips =
+        for %{"text" => text, "code" => old} <- @golden,
+            old != nil,
             got = LangDetect.detect(text),
-            (got && Atom.to_string(got)) != code,
-            do: {text, code, got}
+            (got && Atom.to_string(got)) != old,
+            do: {text, old, got}
 
-      assert mismatches == []
+      assert flips == []
+      assert Enum.count(@golden, &(&1["code"] == "en")) >= 500
+    end
+
+    test "old raw texts that now get a stemmer are the documented 183" do
+      # Short queries, code, unmapped languages and word salad: under the
+      # floor among ~50 candidates, over it among 24. No floor separates
+      # them from real detections (lang_detect_sample_agreement in
+      # lang_detect.rs prints the sweep), so they are counted here to make
+      # any further drift a deliberate change.
+      moved = Enum.count(@golden, &(&1["code"] == nil and &1["new"] != nil))
+      assert moved == 183
     end
   end
 
   describe "Native.lang_detect/1" do
     test "emits the NIF telemetry, always dirty" do
       ref = Engram.NativeScheduled.attach_nif_events()
-      assert {:english, _} = Native.lang_detect("hello there")
-      assert_receive {_, ^ref, %{input_bytes: 11}, %{nif: :lang_detect, dirty: true}}
+      text = "the deployment process was tested today"
+      assert {:en, _} = Native.lang_detect(text)
+      n = byte_size(text)
+      assert_receive {_, ^ref, %{input_bytes: ^n}, %{nif: :lang_detect, dirty: true}}
       :telemetry.detach(ref)
     end
 
@@ -83,11 +101,12 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       end)
     end
 
-    test "a warm call's peak is a few times the sample" do
+    test "a warm call's peak is bounded by the sample, not the input" do
       Native.lang_detect("warm up the models first")
-      text = String.duplicate("the quick brown fox jumps over the lazy dog ", 46)
-      {_, peak} = Native.lang_detect_nif(text)
-      assert peak <= 50 * byte_size(text) + 100_000, "#{peak} for #{byte_size(text)} B"
+      # 1 MB of input; only the first 500 characters are read.
+      text = String.duplicate("the quick brown fox jumps over the lazy dog ", 23_000)
+      {_, _, peak} = Native.lang_detect_nif(text)
+      assert peak <= 100_000, "#{peak} for #{byte_size(text)} B"
     end
   end
 end

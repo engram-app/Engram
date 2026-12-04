@@ -78,19 +78,44 @@ queries = ~w(deploy café Straße naïve über résumé el la der qdrant hello a
   bonjour danke gracias grazie obrigado tack kiitos köszönöm mulțumesc teşekkürler)
 
 multi = [
-  "search notes", "vault sync conflict", "wie geht es dir", "où est la gare",
-  "dónde está la biblioteca", "API key rotation", "mix test path", "Rust NIF port",
-  "qué tal", "ça va", "über alles", "x y z", "lorem ipsum dolor sit amet",
-  "asdfghjkl qwerty zxcvbnm", "die Bereitstellung wurde getestet",
+  "search notes",
+  "vault sync conflict",
+  "wie geht es dir",
+  "où est la gare",
+  "dónde está la biblioteca",
+  "API key rotation",
+  "mix test path",
+  "Rust NIF port",
+  "qué tal",
+  "ça va",
+  "über alles",
+  "x y z",
+  "lorem ipsum dolor sit amet",
+  "asdfghjkl qwerty zxcvbnm",
+  "die Bereitstellung wurde getestet",
   "the deployment process was tested today"
 ]
 
 edge = [
-  "", " ", "\n\n", "123 456 789", "a", "é", "...", "!!! ???", "🎉 party", "東京都 tokyo",
-  "Москва moscow", "https://example.com/path?q=1", "foo_bar(baz) -> qux",
-  "```elixir\ndef f(x), do: x + 1\n```", "## Heading\n\n- [ ] task one\n- [x] task two",
-  "#tag #another-tag [[Wiki Link]]", "ΣΑΣ σας Σ but also some English words",
-  "mixing English and Deutsch in einem Satz together", String.duplicate("na", 1000),
+  "",
+  " ",
+  "\n\n",
+  "123 456 789",
+  "a",
+  "é",
+  "...",
+  "!!! ???",
+  "🎉 party",
+  "東京都 tokyo",
+  "Москва moscow",
+  "https://example.com/path?q=1",
+  "foo_bar(baz) -> qux",
+  "```elixir\ndef f(x), do: x + 1\n```",
+  "## Heading\n\n- [ ] task one\n- [x] task two",
+  "#tag #another-tag [[Wiki Link]]",
+  "ΣΑΣ σας Σ but also some English words",
+  "mixing English and Deutsch in einem Satz together",
+  String.duplicate("na", 1000),
   String.duplicate("the quick brown fox ", 120)
 ]
 

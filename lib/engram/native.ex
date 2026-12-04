@@ -14,7 +14,7 @@ defmodule Engram.Native do
     * `live_bytes/0` is this library's live Rust heap, for leak tests.
     * `memory_snapshot/0` sets OS RSS against what the BEAM can see. The gap
       (`unaccounted`) is native memory nothing else reports: a third-party
-      NIF on its own allocator (y_ex, lingua) shows up only there.
+      NIF on its own allocator (y_ex, mjml) shows up only there.
   """
   # Rustler tracks the crate and its path dependencies (engram_core), not the
   # Cargo workspace root: without these a lockfile bump, a release-profile
@@ -101,6 +101,7 @@ defmodule Engram.Native do
     dense_json_nif: 1,
     sparse_json_nif: 2,
     md_outline_nif: 1,
+    lang_detect_nif: 1,
     yjs_root_inserts_nif: 2,
     envelope_counts_nif: 0,
     name_index_build_nif: 4,
@@ -256,6 +257,20 @@ defmodule Engram.Native do
   """
   def md_outline(text) when is_binary(text),
     do: call(:md_outline, text, %{dirty: true}, fn -> md_outline_nif(text) end)
+
+  @doc """
+  `{stemmer_code | nil, top_confidence}` for a note or query
+  (`Engram.KeywordIndex.LangDetect`; rules in native/engram_native/src/
+  lang_detect.rs). Reads at most the first 500 characters of `text`, so a
+  whole note can be passed. nil: no Latin-script letter, or the top
+  confidence is under 0.40. Always on a dirty scheduler.
+  """
+  def lang_detect(text) when is_binary(text) do
+    call(:lang_detect, byte_size(text), %{dirty: true}, fn ->
+      {code, confidence, peak} = lang_detect_nif(text)
+      {{code, confidence}, peak}
+    end)
+  end
 
   @doc """
   `{client, live_utf16_len, total_utf16_len}` for EVERY root insert (no

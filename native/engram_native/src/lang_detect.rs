@@ -1,0 +1,275 @@
+//! Per-note language detection for the keyword stemmer
+//! (`Engram.KeywordIndex.LangDetect`): which Snowball stemmer a Latin-script
+//! text gets, or none.
+//!
+//! Replaced the hex `lingua` 0.3.6 NIF, which built a detector over every
+//! Latin-script language (~50) for each call and classified 2,000 graphemes.
+//! Now (same lingua-rs 1.7.2 and models 1.2.0, low accuracy mode):
+//! - one detector, built on first use and shared by every scheduler thread;
+//! - its candidates are only the languages we have a stemmer for (`LANGS`),
+//!   so text in another language picks the nearest of them or falls under
+//!   `FLOOR` (raw tokens, as before);
+//! - it reads the first `SAMPLE_CHARS` characters.
+//!
+//! Memory: lingua keeps n-gram models in process-global maps, loaded per
+//! language on first use. Low accuracy mode loads trigram models only (~55 MB
+//! for all ~50 Latin languages, less for these 24); full accuracy loaded
+//! ~945 MB and OOM-looped the 1 GB prod task (#891/#892). Never drop
+//! `with_low_accuracy_mode` without resizing the task. Only these 24
+//! languages' models are compiled in (Cargo.toml features).
+
+use lingua::Language::{self, *};
+use lingua::{LanguageDetector, LanguageDetectorBuilder};
+use std::sync::LazyLock;
+
+/// lingua language -> Snowball stemmer code (`stem_languages/0`). Both
+/// Norwegian written forms stem as `no`.
+pub const LANGS: [(Language, &str); 24] = [
+    (English, "en"),
+    (German, "de"),
+    (French, "fr"),
+    (Spanish, "es"),
+    (Italian, "it"),
+    (Portuguese, "pt"),
+    (Dutch, "nl"),
+    (Danish, "da"),
+    (Finnish, "fi"),
+    (Hungarian, "hu"),
+    (Romanian, "ro"),
+    (Swedish, "sv"),
+    (Turkish, "tr"),
+    (Catalan, "ca"),
+    (Czech, "cs"),
+    (Esperanto, "eo"),
+    (Estonian, "et"),
+    (Indonesian, "id"),
+    (Irish, "ga"),
+    (Lithuanian, "lt"),
+    (Polish, "pl"),
+    (Basque, "eu"),
+    (Bokmal, "no"),
+    (Nynorsk, "no"),
+];
+
+/// Below this top confidence the text is indexed as raw tokens.
+pub const FLOOR: f64 = 0.40;
+
+/// Characters classified. Cost is linear in the sample (lingua scores each
+/// trigram against every candidate), and agreement with the 2,000-grapheme
+/// detector it replaced is in lang_detect_sample_agreement below.
+pub const SAMPLE_CHARS: usize = 500;
+
+/// `LanguageDetector` is `Sync` (sets, maps and `&'static` model maps;
+/// lingua documents one instance as safe across threads).
+static DETECTOR: LazyLock<LanguageDetector> = LazyLock::new(|| {
+    let languages: Vec<Language> = LANGS.iter().map(|(l, _)| *l).collect();
+    LanguageDetectorBuilder::from_languages(&languages)
+        .with_low_accuracy_mode()
+        .build()
+});
+
+/// The first `n` characters of the valid UTF-8 prefix of `bytes`, read no
+/// further than it needs (a note can be megabytes).
+pub fn sample(bytes: &[u8], n: usize) -> &str {
+    let head = &bytes[..bytes.len().min(n * 4)];
+    let text = match std::str::from_utf8(head) {
+        Ok(t) => t,
+        // A cut mid-character (or bad bytes): keep what decodes.
+        Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+    };
+    match text.char_indices().nth(n) {
+        Some((i, _)) => &text[..i],
+        None => text,
+    }
+}
+
+/// `(stemmer code or None, top confidence)` for the first `n` characters.
+/// Text with no Latin-script letter is not classified (CJK and other
+/// scripts are routed elsewhere): `(None, 0.0)`.
+pub fn detect_sample(bytes: &[u8], n: usize) -> (Option<&'static str>, f64) {
+    let text = sample(bytes, n);
+    if !re!(r"\p{Latin}").is_match(text) {
+        return (None, 0.0);
+    }
+    match DETECTOR.compute_language_confidence_values(text).first() {
+        Some(&(language, confidence)) if confidence >= FLOOR => (code(language), confidence),
+        Some(&(_, confidence)) => (None, confidence),
+        None => (None, 0.0),
+    }
+}
+
+pub fn detect(bytes: &[u8]) -> (Option<&'static str>, f64) {
+    detect_sample(bytes, SAMPLE_CHARS)
+}
+
+fn code(language: Language) -> Option<&'static str> {
+    LANGS.iter().find(|(l, _)| *l == language).map(|(_, c)| *c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_sync<T: Sync + Send>() {}
+
+    #[test]
+    fn the_shared_detector_is_sync() {
+        assert_sync::<LanguageDetector>();
+    }
+
+    #[test]
+    fn detects_and_maps_to_a_stemmer() {
+        assert_eq!(
+            detect(b"die Bereitstellung wurde heute getestet").0,
+            Some("de")
+        );
+        assert_eq!(
+            detect(b"the deployment process was tested today").0,
+            Some("en")
+        );
+        assert_eq!(
+            detect(b"utrullinga vart testa i dag og ingenting gjekk i stykke").0,
+            Some("no")
+        );
+    }
+
+    #[test]
+    fn non_latin_and_no_words_are_not_classified() {
+        assert_eq!(detect("東京都".as_bytes()), (None, 0.0));
+        assert_eq!(detect(b"123 ...").0, None);
+        assert_eq!(detect(b"").0, None);
+    }
+
+    #[test]
+    fn sample_counts_characters_and_survives_a_cut_character() {
+        assert_eq!(sample("aé東b".as_bytes(), 3), "aé東");
+        assert_eq!(sample("ab".as_bytes(), 5), "ab");
+        // n * 4 bytes cut "é" (2 bytes) in half: the valid prefix is kept.
+        assert_eq!(sample("aaaaaaaé".as_bytes(), 2), "aa");
+        assert_eq!(sample(&[b'a', 0xff, b'b'], 3), "a");
+    }
+
+    #[test]
+    fn every_stemmer_code_is_one_the_tokenizer_knows() {
+        let known = crate::tokenizer::LANGUAGES;
+        for (_, c) in LANGS {
+            assert!(known.contains(&c), "{c}");
+        }
+    }
+
+    // Agreement with the replaced detector (all Latin languages, 2,000
+    // graphemes) over the golden set, per sample size. Prints only.
+    //   cargo test -p engram_native --release lang_detect_sample_agreement -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn lang_detect_sample_agreement() {
+        let golden: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../test/support/fixtures/lang_detect_golden.json"
+        ))
+        .unwrap();
+        for n in [500, 1_000, 2_000] {
+            let (mut all, mut notes, mut short) = ((0, 0), (0, 0), (0, 0));
+            for case in &golden {
+                let text = case["text"].as_str().unwrap();
+                let old = case["code"].as_str();
+                let same = (detect_sample(text.as_bytes(), n).0 == old) as usize;
+                let len = text.chars().count();
+                all = (all.0 + same, all.1 + 1);
+                if len >= 1_000 {
+                    notes = (notes.0 + same, notes.1 + 1);
+                }
+                if len < 100 {
+                    short = (short.0 + same, short.1 + 1);
+                }
+            }
+            let pct =
+                |(a, b): (usize, usize)| format!("{a}/{b} ({:.1}%)", 100.0 * a as f64 / b as f64);
+            println!(
+                "sample {n:>5}: all {}, notes >=1000 chars {}, short <100 chars {}",
+                pct(all),
+                pct(notes),
+                pct(short)
+            );
+        }
+        let mut moved: std::collections::BTreeMap<(String, String), usize> = Default::default();
+        for case in &golden {
+            let text = case["text"].as_str().unwrap();
+            let (old, new) = (case["code"].as_str(), detect(text.as_bytes()).0);
+            if old != new {
+                let key = (
+                    old.unwrap_or("raw").to_string(),
+                    new.unwrap_or("raw").to_string(),
+                );
+                if text.len() < 40 && std::env::var("SHOW_SHORT").is_ok() {
+                    println!("{text:?}: {key:?}");
+                }
+                *moved.entry(key).or_default() += 1;
+            }
+        }
+        // Where a higher floor would put back the old raw answers: the new
+        // confidence of texts that moved, against texts that kept a stemmer.
+        let (mut flipped, mut kept): (Vec<f64>, Vec<f64>) = (vec![], vec![]);
+        for case in &golden {
+            let text = case["text"].as_str().unwrap();
+            let (new, conf) = detect(text.as_bytes());
+            match (case["code"].as_str(), new) {
+                (None, Some(_)) => flipped.push(conf),
+                (Some(o), Some(n)) if o == n => kept.push(conf),
+                _ => {}
+            }
+        }
+        for floor in [0.4, 0.5, 0.6, 0.7, 0.8, 0.9] {
+            let f = flipped.iter().filter(|c| **c >= floor).count();
+            let k = kept.iter().filter(|c| **c >= floor).count();
+            println!(
+                "floor {floor}: moved-to-stemmer still over {f}/{}, kept-stemmer still over {k}/{}",
+                flipped.len(),
+                kept.len()
+            );
+        }
+        let mut moved: Vec<_> = moved.into_iter().collect();
+        moved.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("old -> new at SAMPLE_CHARS: {moved:?}");
+    }
+
+    // Per call, by sample: a detector built per call (what the hex NIF did,
+    // here over the same 24 languages) against the shared one. The old
+    // all-Latin numbers cannot run here (only 24 languages are compiled
+    // in); the PR has them from the hex NIF.
+    //   cargo test -p engram_native --release lang_detect_bench -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn lang_detect_bench() {
+        let base = "The quick brown fox jumps over the lazy dog while the farmer watches. ";
+        let long = base.repeat(40);
+        let languages: Vec<Language> = LANGS.iter().map(|(l, _)| *l).collect();
+        detect(b"warm the models");
+        let median = |f: &dyn Fn() -> usize| {
+            let mut v: Vec<u128> = (0..301)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(f());
+                    t.elapsed().as_nanos()
+                })
+                .collect();
+            v.sort_unstable();
+            v[150] / 1000
+        };
+        for n in [0, 5, 20, 500, 1_000, 2_000] {
+            let text: String = if n == 5 {
+                "hello".into()
+            } else {
+                long.chars().take(n).collect()
+            };
+            let per_call = median(&|| {
+                LanguageDetectorBuilder::from_languages(&languages)
+                    .with_low_accuracy_mode()
+                    .build()
+                    .compute_language_confidence_values(text.as_str())
+                    .len()
+            });
+            let shared = median(&|| detect_sample(text.as_bytes(), n.max(1)).0.is_some() as usize);
+            println!("lang_detect {n:>5} chars: built per call {per_call} us, shared {shared} us");
+        }
+    }
+}
