@@ -7,6 +7,12 @@ defmodule Engram.TLSTest do
     assert Engram.TLS.pq_available?(), "crypto lacks mlkem768: #{inspect(:crypto.info_lib())}"
   end
 
+  test "pre-OTP-28 crypto (no :kems key) reports unavailable instead of crashing" do
+    refute Engram.TLS.pq_available?(hashs: [:sha256], ciphers: [], public_keys: [])
+    refute Engram.TLS.pq_available?(kems: [])
+    assert Engram.TLS.pq_available?(kems: [:mlkem768])
+  end
+
   test "x25519mlkem768 is the first default TLS 1.3 group" do
     assert [:x25519mlkem768 | _] = :ssl.groups(:default)
   end
