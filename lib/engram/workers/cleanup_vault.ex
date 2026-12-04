@@ -15,7 +15,7 @@ defmodule Engram.Workers.CleanupVault do
      grants, api_key_vaults, the vault row
   5. Remaining storage blobs (post-commit, best-effort), only after the DB is
      authoritative, chunked upload sessions included (open multipart uploads
-     aborted)
+     aborted), note version blobs included (`Engram.Notes.HardDelete`)
   """
 
   # Deliberately NO Oban `unique` key: a restore-then-re-delete cycle needs a
@@ -33,7 +33,7 @@ defmodule Engram.Workers.CleanupVault do
   alias Engram.Attachments.Upload
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.{Chunk, HardDelete, Note}
   alias Engram.Permissions
   alias Engram.Repo
   alias Engram.UsageMeters
@@ -386,7 +386,7 @@ defmodule Engram.Workers.CleanupVault do
     # Post-commit: delete storage blobs (best-effort)
     # If this fails, we have orphan blobs but no ghost rows — safe to retry
     Enum.each(multipart_uploads, &abort_multipart/1)
-    delete_storage_blobs(storage_keys)
+    HardDelete.delete_blobs(storage_keys)
 
     # Actual user-facing lifecycle event: the vault and all its data are gone.
     Logger.info(
@@ -422,8 +422,9 @@ defmodule Engram.Workers.CleanupVault do
       :restored ->
         :restored
 
-      rows ->
+      {rows, blob_keys} ->
         after_commit.(rows)
+        :ok = HardDelete.delete_blobs(blob_keys)
 
         if length(rows) == size,
           do: delete_batches(vault, schema, fields, in_txn, after_commit),
@@ -454,15 +455,25 @@ defmodule Engram.Workers.CleanupVault do
 
     ids = lock_owners(schema, ids)
 
-    # A note's delete cascades into its op log, revisions and links, so a
-    # batch costs more than its row count: allow it longer than the
-    # default 15s per-statement checkout timeout.
+    {rows, blob_keys} = delete_ids(schema, ids, fields)
+    :ok = in_txn.(rows)
+    {rows, blob_keys}
+  end
+
+  # A note's delete cascades into its op log, revisions and links, so a
+  # batch costs more than its row count: allow it longer than the
+  # default 15s per-statement checkout timeout. Notes go through the shared
+  # hard delete, which also returns their revision blob keys.
+  @batch_delete_opts [timeout: :timer.minutes(5)]
+
+  defp delete_ids(Note, ids, fields), do: HardDelete.delete_rows!(ids, fields, @batch_delete_opts)
+
+  defp delete_ids(schema, ids, fields) do
     {_n, rows} =
       from(r in schema, where: r.id in subquery(ids), select: map(r, ^fields))
-      |> Repo.delete_all(timeout: :timer.minutes(5))
+      |> Repo.delete_all(@batch_delete_opts)
 
-    :ok = in_txn.(rows)
-    rows
+    {rows, []}
   end
 
   # Soft-deleted notes were decremented at soft-delete time; folder markers
@@ -473,7 +484,7 @@ defmodule Engram.Workers.CleanupVault do
   end
 
   defp blob_keys(rows) do
-    rows |> Enum.map(& &1.storage_key) |> Enum.reject(&is_nil/1) |> delete_storage_blobs()
+    rows |> Enum.map(& &1.storage_key) |> Enum.reject(&is_nil/1) |> HardDelete.delete_blobs()
   end
 
   # Runs BEFORE the delete transaction, so it needs its own scope. Unscoped it
@@ -501,8 +512,12 @@ defmodule Engram.Workers.CleanupVault do
         |> select([u], {u.storage_key, u.s3_upload_id, not is_nil(u.assembled_at)})
         |> Repo.all()
 
+      # Note version blobs of whatever notes the batches left.
+      revision_keys =
+        HardDelete.blob_keys(from(n in Note, where: n.vault_id == ^vault.id, select: n.id))
+
       # A completed session shares its key with the attachment row.
-      keys = Enum.uniq(attachment_keys ++ Enum.map(sessions, &elem(&1, 0)))
+      keys = Enum.uniq(attachment_keys ++ revision_keys ++ Enum.map(sessions, &elem(&1, 0)))
       multipart = for {key, s3_id, false} <- sessions, do: {key, s3_id}
       {keys, multipart}
     end)
@@ -558,32 +573,6 @@ defmodule Engram.Workers.CleanupVault do
           vault_id: vault.id,
           reason: Metadata.safe_reason(e)
         )
-      )
-  end
-
-  defp delete_storage_blobs(keys) do
-    Enum.each(keys, &delete_storage_blob/1)
-  end
-
-  defp delete_storage_blob(key) do
-    case Engram.Storage.adapter().delete(key) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "CleanupVault: storage delete failed",
-          Metadata.with_category(:warning, :oban,
-            storage_key: key,
-            reason: Metadata.safe_reason(reason)
-          )
-        )
-    end
-  rescue
-    e ->
-      Logger.warning(
-        "CleanupVault: storage delete raised",
-        Metadata.with_category(:warning, :oban, storage_key: key, reason: Metadata.safe_reason(e))
       )
   end
 

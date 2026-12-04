@@ -236,6 +236,43 @@ defmodule Engram.Workers.CleanupVaultTest do
       refute Repo.get(Vault, vault.id, skip_tenant_check: true)
     end
 
+    # Note version blobs live under `revisions/`, outside the vault's key
+    # prefix, and their rows go by FK cascade: the purge used to leave them.
+    test "deletes the notes' version blobs", %{
+      bypass: bypass,
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      stub_qdrant(bypass)
+
+      rev =
+        Repo.insert!(
+          %Engram.Notes.Revision{
+            note_id: note.id,
+            user_id: user.id,
+            vault_id: vault.id,
+            actor: "api",
+            origin: "edit",
+            session_started_at: DateTime.utc_now()
+          },
+          skip_tenant_check: true
+        )
+
+      key = Engram.Storage.revision_key(user.id, vault.id, note.id, rev.id)
+      :ok = Engram.Storage.adapter().put(key, "v1", [])
+
+      Repo.update_all(
+        from(r in Engram.Notes.Revision, where: r.id == ^rev.id),
+        [set: [storage_key: key]],
+        skip_tenant_check: true
+      )
+
+      assert :ok = CleanupVault.perform_cleanup(vault.id, user.id)
+
+      assert {:error, :not_found} = Engram.Storage.adapter().get(key)
+    end
+
     test "decrements the owner's notes_count by the vault's live notes", %{
       bypass: bypass,
       user: user,
