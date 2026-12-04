@@ -5070,6 +5070,36 @@ defmodule Engram.Notes do
   end
 
   @doc """
+  Which of `ids` name a note of `user` in a vault OTHER than `vault_id`, live
+  or tombstoned. `ProjectVaultIndex` uses it to tell an index entry that leaked
+  in from another vault apart from a create that never arrived. One by-id read.
+  Another user's ids never match: the read is tenant-scoped (RLS plus the
+  user predicate), so this cannot confirm that someone else's id exists.
+  """
+  @spec ids_in_other_vaults(map(), String.t(), [String.t()]) ::
+          {:ok, MapSet.t(String.t())} | {:error, term()}
+  def ids_in_other_vaults(_user, _vault_id, []), do: {:ok, MapSet.new()}
+
+  def ids_in_other_vaults(user, vault_id, ids) when is_list(ids) do
+    by_uuid = for id <- ids, {:ok, uuid} <- [Ecto.UUID.cast(id)], into: %{}, do: {uuid, id}
+
+    if map_size(by_uuid) == 0 do
+      {:ok, MapSet.new()}
+    else
+      query =
+        from(n in Note,
+          where: n.user_id == ^user.id and n.vault_id != ^vault_id and n.kind == "note",
+          select: n.id
+        )
+        |> IdWindows.by_id(Map.keys(by_uuid))
+
+      {:ok,
+       Repo.with_tenant!(user.id, fn -> Repo.all(query) end)
+       |> MapSet.new(&Map.fetch!(by_uuid, &1))}
+    end
+  end
+
+  @doc """
   Worker-side note fetch from a job's args map. Picks the tenant-scoped path
   when the job carries a `user_id`, and the legacy unscoped one when it does
   not.

@@ -50,6 +50,8 @@ defmodule Engram.PromEx.Crdt do
     * `engram_prom_ex_crdt_index_projection_unresolved_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_released_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_release_skipped_total` — tags `[:phase]`.
+    * `engram_prom_ex_crdt_index_projection_reclaim_loop_total` — tags `[:phase]`.
+    * `engram_prom_ex_crdt_index_projection_foreign_vault_total` — tags `[:phase]`.
 
   `[:engram, :crdt, :index_projection]` — one event per projection run
   (`Engram.Workers.ProjectVaultIndex`), `%{phase: :converged | :unresolved | …}`.
@@ -601,6 +603,27 @@ defmodule Engram.PromEx.Crdt do
           measurement: :release_skipped,
           description:
             "Stale index claims skipped because the same id was released within the last hour.",
+          tags: [:phase]
+        ),
+        # A third (or later) release of the same id within 24 h on one node:
+        # a client re-claiming what the server keeps taking back (prod
+        # 2026-11-29). No user or vault tags; the warn log carries the vault.
+        sum(
+          metric_prefix ++ [:index_projection, :reclaim_loop, :total],
+          event_name: @projection_event,
+          measurement: :reclaim_loop,
+          description:
+            "Stale index claims released for the third time or more in 24 h (re-claim loop).",
+          tags: [:phase]
+        ),
+        # An entry naming a note of ANOTHER vault of the same user: a device
+        # published one vault's claims into another vault's index room (prod
+        # 2026-11-29). Released at once. No user or vault tags.
+        sum(
+          metric_prefix ++ [:index_projection, :foreign_vault, :total],
+          event_name: @projection_event,
+          measurement: :foreign_vault,
+          description: "Index entries naming a note of another vault, released at once.",
           tags: [:phase]
         )
       ]

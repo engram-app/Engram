@@ -293,6 +293,17 @@ defmodule Engram.Cache.Registry do
       cache_nil: false,
       evict_match: :key,
       pg_channel: nil
+    },
+    # {vault_id, note_id} => times ProjectVaultIndex released the id on this
+    # node. A third release counts toward `index_projection_reclaim_loop_total`
+    # (prod 2026-11-29: 1,338 ids released 53 times). 24 h, refreshed on each
+    # release, so an hourly loop never ages out; ~200 B a row.
+    %{
+      name: :released_index_claim_counts,
+      ttl: 86_400_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
     }
   ]
 

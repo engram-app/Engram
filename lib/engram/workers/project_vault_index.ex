@@ -106,6 +106,11 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   # See `Engram.Cache.Registry` for the window and its per-node ceiling.
   @released_cache :released_index_claims
+  # {vault_id, note_id} => how many times this node released the id (24 h).
+  # The release that brings an id to @reclaim_loop_releases is a re-claim loop:
+  # a client re-publishing a claim the server keeps taking back.
+  @release_counts :released_index_claim_counts
+  @reclaim_loop_releases 3
 
   # Ids named in the one summary line per run. Bounded so a 15k-id storm is
   # one short line, not a 15k-element list.
@@ -264,6 +269,8 @@ defmodule Engram.Workers.ProjectVaultIndex do
              malformed: 0,
              released: 0,
              release_skipped: 0,
+             reclaim_loop: 0,
+             foreign_vault: 0,
              conflict: 0,
              stale: []
            }
@@ -326,9 +333,14 @@ defmodule Engram.Workers.ProjectVaultIndex do
   defp pass(user, vault, vault_id, entries, passes_left, acc) do
     ids = for {_path, %{"note_id" => id}} when is_binary(id) <- entries, do: id
 
-    case Notes.get_note_meta_by_ids(user, vault, ids) do
-      {:ok, notes} -> pass(user, vault, vault_id, entries, notes, passes_left, acc)
-      {:error, _reason} = error -> error
+    # Ids with no row here that name a note of ANOTHER vault of this user are
+    # marked `:foreign` (one by-id read, only when something is missing).
+    # Another user's ids stay invisible (tenant-scoped) and read as unknown.
+    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids),
+         missing = Enum.reject(ids, &Map.has_key?(notes, &1)),
+         {:ok, foreign} <- Notes.ids_in_other_vaults(user, vault_id, missing) do
+      notes = Enum.reduce(foreign, notes, &Map.put(&2, &1, :foreign))
+      pass(user, vault, vault_id, entries, notes, passes_left, acc)
     end
   end
 
@@ -338,6 +350,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
         case apply_entry(user, vault, vault_id, entry, notes) do
           :conflict = result -> {tally(o, result), [entry | retry], stale}
           {:stale, note_id} -> {o, retry, [note_id | stale]}
+          {:foreign, note_id} -> {tally(o, :foreign_vault), retry, [note_id | stale]}
           result -> {tally(o, result), retry, stale}
         end
       end)
@@ -353,6 +366,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
       | applied: acc.applied + outcome.applied,
         unknown_note: acc.unknown_note + outcome.unknown_note,
         malformed: acc.malformed + outcome.malformed,
+        foreign_vault: acc.foreign_vault + outcome.foreign_vault,
         stale: stale ++ acc.stale,
         conflict: outcome.conflict,
         passes: acc.passes + 1
@@ -378,13 +392,19 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   defp blank_outcome,
-    do: %{applied: 0, noop: 0, conflict: 0, unknown_note: 0, malformed: 0}
+    do: %{applied: 0, noop: 0, conflict: 0, unknown_note: 0, malformed: 0, foreign_vault: 0}
 
   defp tally(outcome, key), do: Map.update!(outcome, key, &(&1 + 1))
 
   defp apply_entry(user, vault, vault_id, {path, %{"note_id" => note_id}}, notes)
        when is_binary(path) and is_binary(note_id) do
     case Map.fetch(notes, note_id) do
+      {:ok, :foreign} ->
+        # Another vault's note, published into THIS vault's index (prod
+        # 2026-11-29: 1,338 of them). Never projected here, released at once
+        # whatever its age: no create for it can ever land in this vault.
+        {:foreign, note_id}
+
       {:ok, note} when is_binary(note.path) ->
         # This `==` is what makes the fixpoint loop terminate: without it every
         # already-correct entry counts as progress and the loop always runs to
@@ -498,10 +518,12 @@ defmodule Engram.Workers.ProjectVaultIndex do
     case ReleaseIndexEntries.enqueue(user.id, vault_id, fresh) do
       {:ok, _job_or_skipped} ->
         Enum.each(fresh, &Cache.put(@released_cache, {vault_id, &1}, true))
+        looped = Enum.count(fresh, &(count_release(vault_id, &1) >= @reclaim_loop_releases))
 
         Logger.warning(
           "vault index projection released #{length(fresh)} stale claim(s) for notes that " <>
-            "never arrived, skipped #{length(repeat)} released within the last hour",
+            "never arrived, skipped #{length(repeat)} released within the last hour, " <>
+            "#{looped} released #{@reclaim_loop_releases}+ times (re-claim loop)",
           Metadata.with_category(:warning, :sync,
             user_id: user.id,
             vault_id: vault_id,
@@ -509,7 +531,12 @@ defmodule Engram.Workers.ProjectVaultIndex do
           )
         )
 
-        %{totals | released: length(fresh), release_skipped: length(repeat)}
+        %{
+          totals
+          | released: length(fresh),
+            release_skipped: length(repeat),
+            reclaim_loop: looped
+        }
 
       {:error, reason} ->
         # Enqueue.enqueue/2 already logged its own generic failure line, but
@@ -536,6 +563,22 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   defp recently_released?(vault_id, note_id),
     do: match?({:ok, _}, Cache.get(@released_cache, {vault_id, note_id}))
+
+  # Per node, like `@released_cache`: a loop that alternates nodes counts
+  # slower, never falsely. Read-then-put is not atomic, but one projection run
+  # per vault holds the `unique` slot, so two writers for one key do not race.
+  defp count_release(vault_id, note_id) do
+    key = {vault_id, note_id}
+
+    n =
+      case Cache.get(@release_counts, key) do
+        {:ok, n} when is_integer(n) -> n + 1
+        _ -> 1
+      end
+
+    :ok = Cache.put(@release_counts, key, n)
+    n
+  end
 
   defp rename(user, vault, note, path, vault_id) do
     # `note_id:`: `note.path` is from this pass's snapshot. If the note moved
@@ -576,7 +619,9 @@ defmodule Engram.Workers.ProjectVaultIndex do
            unknown_note: unknown_note,
            malformed: malformed,
            released: released,
-           release_skipped: release_skipped
+           release_skipped: release_skipped,
+           reclaim_loop: reclaim_loop,
+           foreign_vault: foreign_vault
          },
          duplicates
        ) do
@@ -593,10 +638,20 @@ defmodule Engram.Workers.ProjectVaultIndex do
         duplicate_note_ids: duplicates,
         released: released,
         release_skipped: release_skipped,
+        reclaim_loop: reclaim_loop,
+        foreign_vault: foreign_vault,
         passes: passes
       },
       %{phase: if(unresolved == 0, do: :converged, else: :unresolved)}
     )
+
+    if foreign_vault > 0 do
+      Logger.warning(
+        "vault index projection found #{foreign_vault} entr(ies) naming notes of another vault; " <>
+          "releasing them",
+        Metadata.with_category(:warning, :sync, user_id: user_id, vault_id: vault_id)
+      )
+    end
 
     if unresolved > 0 do
       Logger.warning(
@@ -615,7 +670,15 @@ defmodule Engram.Workers.ProjectVaultIndex do
   defp emit(phase) do
     :telemetry.execute(
       @event,
-      %{applied: 0, unresolved: 0, released: 0, release_skipped: 0, passes: 0},
+      %{
+        applied: 0,
+        unresolved: 0,
+        released: 0,
+        release_skipped: 0,
+        reclaim_loop: 0,
+        foreign_vault: 0,
+        passes: 0
+      },
       %{phase: phase}
     )
 
