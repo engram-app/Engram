@@ -326,7 +326,9 @@ defmodule Engram.IndexingHugeNotesTest do
 
         {{micros, result}, peak} =
           measure_peak(fn ->
-            :timer.tc(fn -> Indexing.index_note_with_usage(note, vault, nil, index_opts(tier)) end)
+            :timer.tc(fn ->
+              Indexing.index_note_with_usage(note, vault, nil, index_opts(tier))
+            end)
           end)
 
         voyage = Enum.drop(voyage_calls(dir), seen)
