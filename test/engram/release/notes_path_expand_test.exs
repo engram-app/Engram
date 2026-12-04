@@ -503,7 +503,10 @@ defmodule Engram.Release.NotesPathExpandTest do
           name: "budget_next",
           version: 1,
           flag: :budget_next,
-          apply: fn _ -> send(me, :ran) && :ok end
+          apply: fn _ ->
+            send(me, :ran)
+            :ok
+          end
         }
       ]
 

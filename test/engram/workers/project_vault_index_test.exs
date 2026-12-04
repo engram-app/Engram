@@ -907,7 +907,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
       original_dek = Repo.reload!(ctx.user).encrypted_dek
       last = byte_size(original_dek) - 1
-      <<head::binary-size(last), byte>> = original_dek
+      <<head::binary-size(^last), byte>> = original_dek
       set_dek!(ctx.user, <<head::binary, Bitwise.bxor(byte, 0xFF)>>)
 
       assert {:error, _} = perform_job(ReleaseIndexEntries, job.args)
@@ -932,7 +932,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       bad = note(ctx, "bad.md")
       original_ct = Engram.Fixtures.raw_note!(bad.id).path_ciphertext
       last = byte_size(original_ct) - 1
-      <<head::binary-size(last), byte>> = original_ct
+      <<head::binary-size(^last), byte>> = original_ct
       set_path_ciphertext!(bad, <<head::binary, Bitwise.bxor(byte, 0xFF)>>)
 
       # The bad note sits in the SECOND chunk, after `chunk` stale ids.

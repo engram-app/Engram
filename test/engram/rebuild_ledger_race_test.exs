@@ -19,7 +19,11 @@ defmodule Engram.RebuildLedgerRaceTest do
   setup do
     real_checkout!()
     Repo.query!("DELETE FROM rebuild_ledger")
-    on_exit(fn -> real_checkout!() && Repo.query!("DELETE FROM rebuild_ledger") end)
+    on_exit(fn ->
+      real_checkout!()
+      Repo.query!("DELETE FROM rebuild_ledger")
+    end)
+
     :ok
   end
 

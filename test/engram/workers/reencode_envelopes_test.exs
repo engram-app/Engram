@@ -444,7 +444,8 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
       note = legacy_note!(u, v, "a.md", @big)
       ok = legacy_note!(u, v, "b.md", @big)
       bad = reload(Note, id: note.id)
-      <<head::binary-size(byte_size(bad.content_ciphertext) - 1), last>> = bad.content_ciphertext
+      head_size = byte_size(bad.content_ciphertext) - 1
+      <<head::binary-size(^head_size), last>> = bad.content_ciphertext
       corrupt = <<head::binary, Bitwise.bxor(last, 0xFF)>>
 
       tenant!(u, fn ->

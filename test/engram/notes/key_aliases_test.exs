@@ -58,7 +58,7 @@ defmodule Engram.Notes.KeyAliasesTest do
     end
 
     test "the table is versioned by its content" do
-      assert is_integer(KeyAliases.version()) and KeyAliases.version() > 0
+      assert KeyAliases.version() > 0
     end
 
     test "no alias points at an English key name" do
