@@ -6,8 +6,9 @@
 //! Headings come from pulldown-cmark, so a `# comment` inside code is not a
 //! heading and setext headings count. Only top-level headings split: one
 //! inside a list item or block quote is part of that block.
-use crate::links::{Segments, SEGMENT};
+use crate::links::{range_at, Segments, SEGMENT};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::collections::VecDeque;
 
 /// ~4 bytes per token: 512 tokens.
 pub const MAX_CHUNK: usize = 2048;
@@ -134,6 +135,30 @@ fn budget(len: usize) -> usize {
 /// below it the budget is not checked.
 const COUNT_FROM: usize = 16 * 1024;
 
+/// The note's title, the head of every chunk's prefix.
+#[derive(Clone, Copy)]
+pub enum Title<'t> {
+    /// The caller's.
+    Given(&'t str),
+    /// `meta::title` of the content (the frontmatter `title:`, else the
+    /// first `# heading` outside code), else this fallback. Read from the
+    /// chunker's own heading parse, so a note is parsed once, not once for
+    /// the title (`Native.note_title`) and again to chunk it.
+    Derive(&'t str),
+}
+
+impl<'t> From<&'t str> for Title<'t> {
+    fn from(t: &'t str) -> Self {
+        Title::Given(t)
+    }
+}
+
+/// Heading segments `Job::new` reads ahead for a derived title before it
+/// falls back to the title's own lazy parse (`meta::title_in`). The title is
+/// the same either way; the cap keeps a note whose every `# ` line sits in
+/// code from parsing whole inside one call, or holding all its headings.
+const TITLE_LOOKAHEAD: usize = 4;
+
 /// `chunk`, handing each chunk to `sink` as it is made, so a huge note's
 /// chunks are never all held in Rust at once. Headings stream in segment by
 /// segment, so they are not all held either. The first pass stops at the
@@ -150,10 +175,10 @@ const COUNT_FROM: usize = 16 * 1024;
 /// `legacy`: the inputs as they were before R3c, byte for byte (aliases in
 /// every prefix, `Title (aka A, B) > H1`), for the reuse fingerprints of
 /// points indexed then (`Engram.Indexing`). Delete with that candidate.
-pub fn each_chunk(
+pub fn each_chunk<'t>(
     content: &str,
     folder: &str,
-    title: &str,
+    title: impl Into<Title<'t>>,
     aliases: &[String],
     lead: Option<&str>,
     legacy: bool,
@@ -171,6 +196,8 @@ pub struct Job<'a> {
     body: std::borrow::Cow<'a, str>,
     block: Option<String>,
     note: Note,
+    /// Bytes per heading segment (SEGMENT; tests cut smaller).
+    segment: usize,
     lead: Option<String>,
     lead_unused: bool,
     prose_seen: bool,
@@ -180,20 +207,50 @@ pub struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    pub fn new(
+    pub fn new<'t>(
         content: &'a str,
         folder: &str,
-        title: &str,
+        title: impl Into<Title<'t>>,
         aliases: &[String],
         lead: Option<&str>,
         legacy: bool,
     ) -> Self {
+        Self::new_in(
+            content,
+            folder,
+            title.into(),
+            aliases,
+            lead,
+            legacy,
+            SEGMENT,
+        )
+    }
+
+    /// `new`, its heading parse cut in `segment`-byte segments.
+    fn new_in(
+        content: &'a str,
+        folder: &str,
+        title: Title,
+        aliases: &[String],
+        lead: Option<&str>,
+        legacy: bool,
+        segment: usize,
+    ) -> Self {
+        let note = content;
         // A BOM before the fence still opens frontmatter here. Only for
         // chunking: the shared splitter (CRDT ingest, normalize) keeps its
         // byte contract.
         let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
         let (block, body) = crate::frontmatter::parts(content);
         let body = excalidraw(block.as_deref(), body);
+        let headings = may_have_heading(&body);
+        let mut pass = Pass::new(false, usize::MAX, segment);
+        let title = match title {
+            Title::Given(t) => t.to_string(),
+            Title::Derive(fallback) => derive_title(note, &body, headings, &mut pass)
+                .unwrap_or_else(|| fallback.to_string()),
+        };
+        let title = title.as_str();
         // The lead is for Voyage: it goes on the first chunk with a dense
         // input, not on a leading data or query block (review M4). Capped:
         // an over-length input is a permanent Voyage 400.
@@ -214,15 +271,17 @@ impl<'a> Job<'a> {
         } else {
             usize::MAX
         };
+        pass.limit = limit;
         Job {
-            headings: may_have_heading(&body),
+            headings,
             body,
             block,
             note: Note::new(folder, title, &aka, legacy),
+            segment,
             lead_unused: lead.is_some(),
             lead,
             prose_seen: false,
-            pass: Pass::new(false, limit),
+            pass,
             done: false,
         }
     }
@@ -233,6 +292,7 @@ impl<'a> Job<'a> {
             body: std::borrow::Cow::Owned(self.body.into_owned()),
             block: self.block,
             note: self.note,
+            segment: self.segment,
             lead: self.lead,
             lead_unused: self.lead_unused,
             prose_seen: self.prose_seen,
@@ -263,10 +323,10 @@ impl<'a> Job<'a> {
         let ended = loop {
             if self.pass.over {
                 emit.clear();
-                self.pass = Pass::new(true, usize::MAX);
+                self.pass = Pass::new(true, usize::MAX, self.segment);
             }
             let next = if self.headings {
-                self.pass.segments.next(body, &mut segment_headings_guarded)
+                self.pass.headings(body)
             } else {
                 None
             };
@@ -508,6 +568,8 @@ fn props(block: &str) -> String {
 /// One chunking pass over the body: where it is and what is pending.
 struct Pass {
     segments: Segments,
+    /// Segments read ahead for the title (`derive_title`), not yet chunked.
+    ahead: VecDeque<Vec<Heading>>,
     /// Chunks left before `over`: the body passed the budget.
     limit: usize,
     over: bool,
@@ -524,9 +586,10 @@ struct Pass {
 }
 
 impl Pass {
-    fn new(coalesce: bool, limit: usize) -> Self {
+    fn new(coalesce: bool, limit: usize, segment: usize) -> Self {
         Pass {
-            segments: Segments::new(SEGMENT),
+            segments: Segments::new(segment),
+            ahead: VecDeque::new(),
             limit,
             over: false,
             stack: Vec::new(),
@@ -537,6 +600,60 @@ impl Pass {
             coalesce,
             pending: None,
         }
+    }
+
+    /// The next segment's headings: one read ahead for the title, else
+    /// the next parsed.
+    fn headings(&mut self, body: &str) -> Option<Vec<Heading>> {
+        self.ahead
+            .pop_front()
+            .or_else(|| self.segments.next(body, &mut segment_headings_guarded))
+    }
+}
+
+/// `meta::title(note)`, its code ranges read off the chunker's heading parse
+/// of `body` when that parse covers the same bytes. Segments are a function
+/// of the body alone (`links::Segments`) and both visits read the same
+/// pulldown-cmark events, so the ranges are the ones `meta::title`'s own
+/// lazy parse finds; the parsed segments wait in `pass.ahead` to be chunked.
+/// Otherwise, or past TITLE_LOOKAHEAD segments, `meta::title_in` parses.
+fn derive_title(note: &str, body: &str, headings: bool, pass: &mut Pass) -> Option<String> {
+    let segment = pass.segments.segment();
+    let mbody = match crate::meta::title_start(note) {
+        Ok(title) => return title,
+        Err(mbody) => mbody,
+    };
+    // The chunker drops a second BOM and an Excalidraw drawing: its body is
+    // then other bytes, and the title parses on its own.
+    let shared = headings && std::ptr::eq(mbody, body);
+    if !shared {
+        return crate::meta::title_in(note, segment);
+    }
+    if !crate::links::may_have_code(body) {
+        return crate::meta::heading_title(body, |_| None);
+    }
+    let mut code = Vec::new();
+    let mut gave_up = false;
+    let title = crate::meta::heading_title(body, |pos| {
+        while pass.segments.parsed() <= pos && !gave_up {
+            if pass.ahead.len() >= TITLE_LOOKAHEAD {
+                gave_up = true;
+                break;
+            }
+            let mut visit = |s: &str, at, out: &mut Vec<Heading>| {
+                segment_headings_and_code(s, at, out, &mut code)
+            };
+            match pass.segments.next(body, &mut visit) {
+                Some(hs) => pass.ahead.push_back(hs),
+                None => break,
+            }
+        }
+        range_at(&code, pos)
+    });
+    if gave_up {
+        crate::meta::title_in(note, segment)
+    } else {
+        title
     }
 }
 
@@ -1008,17 +1125,46 @@ fn segment_headings_guarded(s: &str, at: usize, out: &mut Vec<Heading>) -> Optio
     // ponytail: a panicking segment loses its headings, not the note; its
     // text still chunks under the previous heading.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        segment_headings(s, at, out)
+        segment_headings(s, at, out, None)
     }))
     .unwrap_or(None)
 }
 
-/// Top-level headings with text, offset by `at`. Returns the start of a
-/// fenced or raw-HTML block running to the end of `s`, if any.
-fn segment_headings(s: &str, at: usize, out: &mut Vec<Heading>) -> Option<usize> {
+/// `segment_headings_guarded`, plus the segment's code ranges (offset by
+/// `at`) into `code`, as `links::code_ranges` reads them: a segment whose
+/// parse panicked adds none.
+fn segment_headings_and_code(
+    s: &str,
+    at: usize,
+    out: &mut Vec<Heading>,
+    code: &mut Vec<(usize, usize)>,
+) -> Option<usize> {
+    let mut ranges = Vec::new();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        segment_headings(s, at, out, Some(&mut ranges))
+    }))
+    .inspect(|_| code.append(&mut ranges))
+    .unwrap_or(None)
+}
+
+/// Top-level headings with text, offset by `at`, and every code range into
+/// `code` when given. Returns the start of a fenced or raw-HTML block
+/// running to the end of `s`, if any.
+fn segment_headings(
+    s: &str,
+    at: usize,
+    out: &mut Vec<Heading>,
+    mut code: Option<&mut Vec<(usize, usize)>>,
+) -> Option<usize> {
     let mut depth = 0usize;
     let mut open = None;
     for (event, r) in Parser::new_ext(s, Options::ENABLE_TABLES).into_offset_iter() {
+        if let Some(code) = code
+            .as_deref_mut()
+            .filter(|_| crate::links::is_code(&event))
+        {
+            code.push((at + r.start, at + r.end));
+        }
         match event {
             Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item) => depth += 1,
             Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item) => depth -= 1,
@@ -1491,6 +1637,26 @@ pub fn heading_spans(body: &str, segment: usize) -> (Vec<(usize, usize, usize, S
         spans.extend(hs.into_iter().map(|h| (h.level, h.start, h.end, h.text)))
     });
     (spans, may_have_heading(body))
+}
+
+/// For the segmented-parse fuzz in `links`: panics unless a derived title
+/// (`Title::Derive`) chunks `content` exactly as the title `meta::title`
+/// gives, read at `segment` (the old `note_title` + `chunk` pair).
+#[cfg(test)]
+pub fn assert_derived_title(content: &str, segment: usize, legacy: bool) {
+    let run = |title: Title| {
+        let al = ["Al".to_string()];
+        let mut job = Job::new_in(content, "f", title, &al, Some("T: d"), legacy, segment);
+        let mut out: Vec<Chunk> = Vec::new();
+        while !job.step(&mut out, 1) {}
+        (job.note.title, out)
+    };
+    let want = crate::meta::title_in(content, SEGMENT).unwrap_or_else(|| "fb".to_string());
+    assert_eq!(
+        run(Title::Derive("fb")),
+        run(Title::Given(&want)),
+        "{content:?} at {segment}"
+    );
 }
 
 #[cfg(test)]
@@ -2507,7 +2673,7 @@ mod tests {
         each_chunk(
             &note,
             &emoji,
-            &emoji,
+            emoji.as_str(),
             &aliases,
             Some(cut(&emoji, 400)),
             true,
@@ -2816,5 +2982,137 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(cut(&old), cut(&new));
+    }
+
+    // Parse once: a derived title is `note_title`'s, from the chunk parse.
+    #[test]
+    fn a_derived_title_is_the_note_title() {
+        let notes = [
+            "# Top\n\nbody",
+            "no heading at all",
+            "```\n# in code\n```\n# Real\n\ntext",
+            "`# span` x\n# After span\n",
+            "---\ntitle: From fm\n---\n# H1\n",
+            "---\naliases: [x]\n---\n\n```\n# not a title\n```\n# Real\n",
+            "\u{FEFF}---\ntitle: BOM\n---\n# H\n",
+            "\u{FEFF}# BOM then heading\n",
+            "\u{FEFF}\u{FEFF}# two BOMs\n\n```\n# c\n```\n",
+            "---\nexcalidraw-plugin: parsed\n---\n# Drawing\n```json\n{}\n```\n",
+            "Setext\n===\n\n# Atx\n",
+            "    # indented code\n\n# Title\n",
+            "> # quoted\n\n# Title\n",
+            "#tag only\n",
+            "",
+        ];
+        for n in notes {
+            for seg in [1, 7, SEGMENT] {
+                for legacy in [false, true] {
+                    assert_derived_title(n, seg, legacy);
+                }
+            }
+        }
+    }
+
+    // A title past every lookahead segment (each `# ` line before it is in
+    // code) falls back to the title's own parse, and still matches.
+    #[test]
+    fn a_title_past_the_lookahead_still_matches() {
+        let note = "```\n# c\n```\n\n".repeat(50) + "# Deep\n\nbody\n";
+        for seg in [1, 16, SEGMENT] {
+            assert_derived_title(&note, seg, false);
+        }
+        let mut job = Job::new_in(&note, "", Title::Derive(""), &[], None, false, 16);
+        assert_eq!(job.note.title, "Deep");
+        assert!(job.pass.ahead.len() <= TITLE_LOOKAHEAD);
+        let mut out: Vec<Chunk> = Vec::new();
+        while !job.step(&mut out, 1) {}
+        let mut whole = Vec::new();
+        each_chunk(&note, "", "Deep", &[], None, false, &mut whole);
+        assert_eq!(out, whole);
+    }
+
+    // A title near the top reads one segment ahead, not the whole note.
+    #[test]
+    fn a_title_near_the_top_reads_one_segment_ahead() {
+        let note = "# Top\n\n".to_string() + &"```\ncode\n```\n\npara\n\n".repeat(50_000);
+        let job = Job::new(&note, "", Title::Derive(""), &[], None, false);
+        assert_eq!(job.note.title, "Top");
+        assert_eq!(job.pass.ahead.len(), 1);
+        assert!(job.pass.segments.parsed() < 4 * SEGMENT);
+    }
+
+    /// Notes for `parse_once_bench`: (shape, notes), each shape ~1 MB.
+    fn bench_corpus() -> Vec<(&'static str, Vec<String>)> {
+        let prose = |i: usize| {
+            format!(
+                "Paragraph {i} about the vault, sync and search, with a [[link {i}]] and #tag{}.\n\n",
+                i % 7
+            )
+        };
+        let section = |i: usize| {
+            format!(
+                "## Section {i}\n\n{}- item {i}\n- item `{i}`\n\n```sh\n# step {i}\nmake run\n```\n\n{}",
+                prose(i),
+                prose(i + 1)
+            )
+        };
+        let note = |head: &str, sections: usize, salt: usize| {
+            head.to_string() + &(0..sections).map(|i| section(i + salt)).collect::<String>()
+        };
+        let many = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>();
+        vec![
+            // An H1 title near the top of a 4 KB note: the common case.
+            (
+                "h1, 4 KB x 250",
+                many(250, &|i| note(&format!("# Note {i}\n\n"), 12, i)),
+            ),
+            // No H1: every `# ` line is a shell comment in code, so the
+            // title parse reads the whole note to find none.
+            ("no h1, 16 KB x 64", many(64, &|i| note("", 48, i))),
+            // A frontmatter title: no title parse, before or after.
+            (
+                "fm title, 4 KB x 250",
+                many(250, &|i| note(&format!("---\ntitle: N{i}\n---\n"), 12, i)),
+            ),
+            // One big note, the sliced path's size.
+            ("h1, 1 MB x 1", vec![note("# Big\n\n", 3_000, 0)]),
+        ]
+    }
+
+    // Parse once, before and after: `note_title` then `chunk` (two parses
+    // of a note with an H1 and code) against `chunk` deriving the title from
+    // its own parse. Not run by default; CI's Rust step prints it in an
+    // optimised build (a debug build reads several times slower).
+    #[test]
+    #[ignore]
+    fn parse_once_bench() {
+        let best = |f: &dyn Fn()| {
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        for (shape, notes) in bench_corpus() {
+            let mb = notes.iter().map(String::len).sum::<usize>() as f64 / 1e6;
+            let before = best(&|| {
+                for n in &notes {
+                    let title = crate::meta::title(n).unwrap_or_default();
+                    each_chunk(n, "", title.as_str(), &[], None, false, &mut 0usize);
+                }
+            });
+            let after = best(&|| {
+                for n in &notes {
+                    each_chunk(n, "", Title::Derive(""), &[], None, false, &mut 0usize);
+                }
+            });
+            println!(
+                "parse_once {shape}: {mb:.2} MB, before {before:?}, after {after:?}, {:.0}% less",
+                100.0 * (1.0 - after.as_secs_f64() / before.as_secs_f64())
+            );
+        }
     }
 }

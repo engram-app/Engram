@@ -59,7 +59,7 @@ static ALLOCATOR: memory::Counting = memory::Counting;
 use engram_core::envelope;
 use hmac::{Hmac, KeyInit, Mac};
 use rustler::{
-    Atom, Binary, Encoder, Env, Error, ListIterator, NewBinary, NifResult, OwnedBinary,
+    Atom, Binary, Decoder, Encoder, Env, Error, ListIterator, NewBinary, NifResult, OwnedBinary,
     ResourceArc, Term,
 };
 use sha2::Sha256;
@@ -739,13 +739,41 @@ fn b64_encode<'a>(env: Env<'a>, bytes: Binary<'a>) -> NifResult<(Binary<'a>, usi
 
 sized_nif!(b64_encode, b64_encode_nif, b64_encode_dirty_nif, <'a>(env, bytes: Binary<'a>) [bytes] -> NifResult<(Binary<'a>, usize)>);
 
+/// `chunk/6`'s title: a binary (the caller's), or `{:derive, fallback}`
+/// (`chunker::Title::Derive`: the note's own, read off the chunk parse).
+enum TitleArg {
+    Given(String),
+    Derive(String),
+}
+
+impl<'a> Decoder<'a> for TitleArg {
+    fn decode(term: Term<'a>) -> NifResult<Self> {
+        if let Ok(title) = term.decode::<String>() {
+            return Ok(TitleArg::Given(title));
+        }
+        match term.decode::<(Atom, String)>()? {
+            (tag, fallback) if tag == derive() => Ok(TitleArg::Derive(fallback)),
+            _ => Err(Error::BadArg),
+        }
+    }
+}
+
+impl TitleArg {
+    fn as_title(&self) -> chunker::Title<'_> {
+        match self {
+            TitleArg::Given(t) => chunker::Title::Given(t),
+            TitleArg::Derive(f) => chunker::Title::Derive(f),
+        }
+    }
+}
+
 /// `Engram.Parsers.Markdown.parse/2`'s chunks (positions are assigned in
 /// Elixir), and the call's native peak.
 fn chunk<'a>(
     env: Env<'a>,
     content: &str,
     folder: &str,
-    title: &str,
+    title: TitleArg,
     aliases: Vec<String>,
     lead: Option<String>,
     legacy: bool,
@@ -755,7 +783,7 @@ fn chunk<'a>(
         chunker::each_chunk(
             content,
             folder,
-            title,
+            title.as_title(),
             &aliases,
             lead.as_deref(),
             legacy,
@@ -810,13 +838,20 @@ const STEP_SEGMENTS: usize = 1;
 fn chunk_job_nif(
     content: &str,
     folder: &str,
-    title: &str,
+    title: TitleArg,
     aliases: Vec<String>,
     lead: Option<String>,
     legacy: bool,
 ) -> (ResourceArc<ChunkJob>, usize) {
     memory::measured(|| {
-        let job = chunker::Job::new(content, folder, title, &aliases, lead.as_deref(), legacy);
+        let job = chunker::Job::new(
+            content,
+            folder,
+            title.as_title(),
+            &aliases,
+            lead.as_deref(),
+            legacy,
+        );
         ResourceArc::new(ChunkJob(std::sync::Mutex::new(job.into_owned())))
     })
 }
@@ -841,7 +876,7 @@ fn chunk_step_nif<'a>(env: Env<'a>, job: ResourceArc<ChunkJob>) -> NifResult<(St
     Ok(((done, terms.cleared, terms.out), peak))
 }
 
-sized_nif!(chunk, chunk_nif, chunk_dirty_nif, <'a>(env, content: &str, folder: &str, title: &str, aliases: Vec<String>, lead: Option<String>, legacy: bool) [content, folder, title, aliases, lead, legacy] -> (Vec<Term<'a>>, usize));
+sized_nif!(chunk, chunk_nif, chunk_dirty_nif, <'a>(env, content: &str, folder: &str, title: TitleArg, aliases: Vec<String>, lead: Option<String>, legacy: bool) [content, folder, title, aliases, lead, legacy] -> (Vec<Term<'a>>, usize));
 
 /// `Frontmatter.split/1` as offsets: nil, or {block_start, block_end,
 /// body_start, add_newline}, with the native peak. Takes raw bytes: invalid
@@ -955,7 +990,7 @@ fn yjs_inserts_cr(update: Binary) -> (Option<bool>, usize) {
 
 sized_nif!(yjs_inserts_cr, yjs_inserts_cr_nif, yjs_inserts_cr_dirty_nif, (update: Binary) [update] -> (Option<bool>, usize));
 
-rustler::atoms! { none, zstd, auto, reschedule }
+rustler::atoms! { none, zstd, auto, reschedule, derive }
 
 fn envelope_mode(mode: Atom) -> NifResult<envelope::Mode> {
     match mode {
