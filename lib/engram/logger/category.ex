@@ -68,6 +68,32 @@ defmodule Engram.Logger.Category do
       when level in [:warning, :error, :critical, :alert, :emergency],
       do: true
 
-  def loki_ship?(:info, category), do: category in @info_to_loki
+  # :notice too: the Fluent Bit category rule has no severity guard, and its
+  # severity rule skips :notice, so only the category can ship one.
+  def loki_ship?(level, category) when level in [:info, :notice],
+    do: category in @info_to_loki
+
   def loki_ship?(_level, _category), do: false
+
+  # The string Fluent Bit matches for the per-entry override
+  # (`$metadata['ship'] ^loki$` in engram-infra envs/prod/fluent-bit/firelens.conf).
+  @ship_marker "loki"
+
+  @doc "The `:ship` metadata value that forces one entry to Loki."
+  @spec ship_marker() :: String.t()
+  def ship_marker, do: @ship_marker
+
+  @doc """
+  Whether a log event with this level and metadata reaches Loki: the category
+  rule (`loki_ship?/2`) or the per-entry override `Metadata.ship_to_loki/1`
+  writes. `Engram.Logger.ShipFilter` drops everything else before it is
+  formatted, so this is both the shipping rule and the drop rule.
+
+  A superset of the Fluent Bit rules, never a subset: `:info` + `:websocket`
+  passes here and is not routed to Loki there (see `@info_to_loki`). Keeping
+  extra lines costs bytes; dropping a shipped one would lose a Loki line.
+  """
+  @spec ships?(Logger.level(), map()) :: boolean()
+  def ships?(level, %{} = meta),
+    do: loki_ship?(level, Map.get(meta, :category)) or Map.get(meta, :ship) == @ship_marker
 end

@@ -338,7 +338,7 @@ defmodule Engram.Logger.Metadata do
   """
   @spec ship_to_loki(keyword()) :: keyword()
   def ship_to_loki(metadata),
-    do: metadata |> Keyword.put(:loki_ship, true) |> Keyword.put(:ship, "loki")
+    do: metadata |> Keyword.put(:loki_ship, true) |> Keyword.put(:ship, Category.ship_marker())
 
   defp put_trace_context(metadata) do
     case Engram.Observability.Otel.span_context() do
