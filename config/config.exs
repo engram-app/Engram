@@ -294,6 +294,9 @@ config :engram, Oban,
         {"28 * * * *", Engram.Workers.InstallPingsPruner},
         # analytics_events: two-year retention.
         {"58 * * * *", Engram.Workers.AnalyticsEventsPrune},
+        # Hard delete of notes trashed > 30 days ago, a small paced batch
+        # per run; a no-op until the `trash_purge` flag is on.
+        {"22 * * * *", Engram.Workers.TrashPurge},
         # Self-healing data migrations (#1872): one pass of each one whose
         # ledger row is not done; a pass that finds no work closes it.
         # Also at boot, so an upgrade heals without waiting up to an hour. A boot
