@@ -45,7 +45,7 @@ services:
         # not, and BuildKit fails with "unexpected media type / not found".
         # No BUILDER_IMAGE here: the Dockerfile default is the single source,
         # and it feeds the engram-deps hash (CI builds the deps stage directly).
-        RUNNER_IMAGE: debian:bookworm-20241202-slim
+        RUNNER_IMAGE: debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
         # LAN Hex pull-through (set by CI env; empty for local dev = upstream).
         HEX_MIRROR: ${HEX_MIRROR:-}
         # Prebuilt toolchain + compiled-deps image (CI sets it; see the

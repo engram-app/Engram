@@ -12,12 +12,15 @@
 #
 # Multi-stage build: compile release in builder, run in minimal image
 # cache-bust: 2026-04-18-encryption-auto-provision
-ARG ELIXIR_VERSION=1.17.3
-ARG OTP_VERSION=27.3.4.14
-ARG DEBIAN_VERSION=bookworm-20260623-slim
+ARG ELIXIR_VERSION=1.20.5
+ARG OTP_VERSION=29.1.3
+ARG DEBIAN_VERSION=trixie-20261123-slim
 
-ARG BUILDER_IMAGE="hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
-ARG RUNNER_IMAGE="debian:${DEBIAN_VERSION}"
+# Digests pin the exact images for the versions above; bump them together.
+# trixie is required: its OpenSSL 3.5 is what gives OTP's crypto ML-KEM
+# (post-quantum TLS, x25519mlkem768 is OTP 29's default group). Refs #2759.
+ARG BUILDER_IMAGE="hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}@sha256:dd2f7f6045aeb22b7645270a32c32d531671cec4371cec13eb897f064240a176"
+ARG RUNNER_IMAGE="debian:${DEBIAN_VERSION}@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
 # The image the app compiles on top of: toolchain + fetched AND compiled prod
 # deps. Default = the `deps` stage below, so a plain `docker build` (self-host,
 # local) is self-contained. CI passes a prebuilt `${LOCAL_REGISTRY}/engram-deps:
@@ -76,12 +79,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 # Rust for the in-house NIFs (native/), BUILDER STAGE ONLY: the release ships
 # the compiled .so and the runner image has no Rust. Copied from the official
-# image pinned by DIGEST (same bookworm base, so the same glibc) rather than
+# image pinned by DIGEST (same trixie base, so the same glibc) rather than
 # piping an installer into a shell. Version matches
 # native/rust-toolchain.toml (the Cargo workspace's pin); keep the two in
 # sync.
-COPY --from=rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 /usr/local/rustup /usr/local/rustup
-COPY --from=rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 /usr/local/cargo /usr/local/cargo
+COPY --from=rust:1.95.0-slim-trixie@sha256:e14e87345b4d5964ddcc3491d27ee046a0f23820f340c3c1e24da6880141f7c0 /usr/local/rustup /usr/local/rustup
+COPY --from=rust:1.95.0-slim-trixie@sha256:e14e87345b4d5964ddcc3491d27ee046a0f23820f340c3c1e24da6880141f7c0 /usr/local/cargo /usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 
 WORKDIR /app
@@ -194,7 +197,7 @@ FROM ${RUNNER_IMAGE}
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates curl libpq5
+    apt-get update -y && apt-get install -y libstdc++6 openssl libncurses6 locales ca-certificates curl libpq5
 
 COPY --from=pg_repack /usr/local/bin/pg_repack /usr/local/bin/pg_repack
 RUN test "$(pg_repack --version)" = "pg_repack 1.5.3"
