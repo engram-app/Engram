@@ -308,6 +308,28 @@ defmodule Engram.Workers.OrphanSweepTest do
     assert {:ok, "live data"} = Storage.adapter().get("#{live.id}/1/keep.bin")
   end
 
+  test "a departed user's exports and note versions go with their attachments", %{
+    bypass: bypass
+  } do
+    live = insert(:user)
+    ghost_id = Ecto.UUID.generate()
+
+    for id <- [live.id, ghost_id] do
+      Storage.adapter().put("#{id}/1/a.bin", "x")
+      Storage.adapter().put("exports/#{id}/e/v.part-1of1.zip", "x")
+      Storage.adapter().put("revisions/#{id}/v/n/r", "x")
+    end
+
+    stub_qdrant(bypass, [])
+
+    assert :ok = perform_job(OrphanSweep, %{})
+
+    assert {:error, :not_found} = Storage.adapter().get("exports/#{ghost_id}/e/v.part-1of1.zip")
+    assert {:error, :not_found} = Storage.adapter().get("revisions/#{ghost_id}/v/n/r")
+    assert {:ok, "x"} = Storage.adapter().get("exports/#{live.id}/e/v.part-1of1.zip")
+    assert {:ok, "x"} = Storage.adapter().get("revisions/#{live.id}/v/n/r")
+  end
+
   # The attachment-prefix pass diffs the same `users` read and drops a whole
   # user's attachments, so it goes through the same guard.
   test "S3 refuses when most attachment prefixes look departed", %{bypass: bypass} do

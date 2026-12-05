@@ -1,8 +1,14 @@
 defmodule Engram.Storage do
   @moduledoc """
   Behaviour for S3-compatible file storage backends (MinIO local, Tigris prod).
-  All keys are scoped by user_id and vault_id prefix: "user_id/vault_id/path".
+  Every key embeds the owning user id; `user_prefixes/1` lists where.
   """
+
+  # Top-level trees that hold per-user blobs outside `<user_id>/`. Neither
+  # can equal a UUID.
+  @exports_root "exports/"
+  @revisions_root "revisions/"
+  @user_roots [@exports_root, @revisions_root]
 
   @callback put(key :: String.t(), binary :: binary(), opts :: keyword()) ::
               :ok | {:error, term()}
@@ -193,6 +199,60 @@ defmodule Engram.Storage do
   def revision_key(user_id, vault_id, note_id, revision_id)
       when is_binary(user_id) and is_binary(vault_id) and is_binary(note_id) and
              is_binary(revision_id) do
-    "revisions/#{user_id}/#{vault_id}/#{note_id}/#{revision_id}"
+    "#{@revisions_root}#{user_id}/#{vault_id}/#{note_id}/#{revision_id}"
   end
+
+  @doc """
+  Storage key for one part of a data export zip.
+  """
+  def export_key(user_id, export_id, vault_id, idx, of)
+      when is_binary(user_id) and is_binary(export_id) and is_binary(vault_id) do
+    "#{@exports_root}#{user_id}/#{export_id}/#{vault_id}.part-#{idx}of#{of}.zip"
+  end
+
+  @doc """
+  Every storage prefix that holds one user's blobs: the top-level `exports/`
+  and `revisions/` trees, then attachments under `<user_id>/`, always last
+  (see `delete_user_blobs/2`). The only list account hard-delete wipes, so a
+  new per-user key class must add its root here (the `user_prefixes/1` test
+  checks every key builder above is covered).
+
+  Callers pass the result to `delete_prefix/1`, so it must never widen past
+  this user: the id has to cast as a UUID (nil, "" and "/" raise rather
+  than produce `"exports/"`), and every prefix ends in "/" so it cannot
+  match a longer id.
+  """
+  # 36 bytes: only the hex text form. `Ecto.UUID.cast/1` also takes a raw
+  # 16-byte binary, which would turn arbitrary bytes into someone's id.
+  def user_prefixes(user_id) when is_binary(user_id) and byte_size(user_id) == 36 do
+    case Ecto.UUID.cast(user_id) do
+      {:ok, id} ->
+        Enum.map(@user_roots ++ [""], &"#{&1}#{id}/")
+
+      :error ->
+        raise FunctionClauseError, module: __MODULE__, function: :user_prefixes, arity: 1
+    end
+  end
+
+  @doc """
+  Deletes every blob of one user: each of `user_prefixes/1` through `delete`
+  (default: the adapter's `delete_prefix/1`), stopping at the first failure.
+  Returns `{:ok, count}` or `{:error, prefix, reason}`.
+
+  `<user_id>/` goes last, only once the rest are gone: it is the one prefix
+  the orphan sweep discovers departed users by, so a user whose `revisions/`
+  delete failed must keep it to be found and retried.
+  """
+  def delete_user_blobs(user_id, delete \\ &adapter_delete_prefix/1) do
+    user_id
+    |> user_prefixes()
+    |> Enum.reduce_while({:ok, 0}, fn prefix, {:ok, n} ->
+      case delete.(prefix) do
+        {:ok, count} -> {:cont, {:ok, n + count}}
+        {:error, reason} -> {:halt, {:error, prefix, reason}}
+      end
+    end)
+  end
+
+  defp adapter_delete_prefix(prefix), do: adapter().delete_prefix(prefix)
 end

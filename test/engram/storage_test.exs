@@ -17,6 +17,82 @@ defmodule Engram.StorageTest do
     end
   end
 
+  describe "user_prefixes/1" do
+    @uid "11111111-1111-1111-1111-111111111111"
+
+    test "covers every key builder that embeds a user id" do
+      prefixes = Storage.user_prefixes(@uid)
+      vid = "22222222-2222-2222-2222-222222222222"
+      id = "33333333-3333-3333-3333-333333333333"
+
+      keys = [
+        Storage.object_key(@uid, vid, id),
+        Storage.revision_key(@uid, vid, id, id),
+        Storage.export_key(@uid, id, vid, 1, 1)
+      ]
+
+      for key <- keys do
+        assert Enum.any?(prefixes, &String.starts_with?(key, &1)), "no prefix covers #{key}"
+      end
+    end
+
+    test "every prefix ends in a slash, so one id can never match a longer one" do
+      for prefix <- Storage.user_prefixes(@uid), do: assert(String.ends_with?(prefix, "/"))
+
+      longer = @uid <> "0"
+      refute Enum.any?(Storage.user_prefixes(@uid), &String.starts_with?("#{longer}/x", &1))
+    end
+
+    test "refuses nil, empty, and non-uuid ids instead of widening the prefix" do
+      for bad <- [nil, "", "/", "abc", "exports", @uid <> "/"] do
+        assert_raise FunctionClauseError, fn -> Storage.user_prefixes(bad) end
+      end
+    end
+
+    test "normalizes case so an upper-case id cannot dodge the wipe" do
+      assert Storage.user_prefixes(String.upcase(@uid)) == Storage.user_prefixes(@uid)
+    end
+  end
+
+  describe "delete_user_blobs/2" do
+    @uid "11111111-1111-1111-1111-111111111111"
+
+    test "wipes every prefix, the <user_id>/ one the orphan sweep finds users by last" do
+      test_pid = self()
+
+      delete = fn prefix ->
+        send(test_pid, {:deleted, prefix})
+        {:ok, 2}
+      end
+
+      assert {:ok, 6} = Storage.delete_user_blobs(@uid, delete)
+
+      deleted =
+        for _ <- Storage.user_prefixes(@uid) do
+          assert_received {:deleted, prefix}
+          prefix
+        end
+
+      assert Enum.sort(deleted) == Enum.sort(Storage.user_prefixes(@uid))
+      assert List.last(deleted) == "#{@uid}/"
+    end
+
+    # The sweep only discovers a departed user through `<user_id>/`. Deleting
+    # it while `revisions/<user_id>/` failed would orphan those blobs forever.
+    test "keeps <user_id>/ when another prefix fails, so the sweep can retry" do
+      test_pid = self()
+
+      delete = fn prefix ->
+        send(test_pid, {:deleted, prefix})
+        if String.starts_with?(prefix, "revisions/"), do: {:error, :s3_down}, else: {:ok, 1}
+      end
+
+      assert {:error, "revisions/" <> _, :s3_down} = Storage.delete_user_blobs(@uid, delete)
+      anchor = "#{@uid}/"
+      refute_received {:deleted, ^anchor}
+    end
+  end
+
   # A storage key ends up in the S3 URL, and from there in ExAws's own log
   # line, S3 access logs, CDN logs and bucket listings — none of which any
   # call-site control in this codebase can reach. So the key itself must not be

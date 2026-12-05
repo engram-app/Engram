@@ -200,9 +200,9 @@ defmodule Engram.Accounts.Lifecycle do
 
     # Step 2 (Qdrant) is a job queued inside the Step 4 transaction.
 
-    # Step 3: S3 prefixes — user blobs + exports. Retry once on failure.
-    _ = wipe_storage_prefix(user, "#{user.id}/")
-    _ = wipe_storage_prefix(user, "exports/#{user.id}/")
+    # Step 3: every per-user storage prefix (attachments, exports, note
+    # versions). Retry once on failure.
+    _ = Storage.delete_user_blobs(user.id, &wipe_storage_prefix(user, &1))
 
     # Read before Step 4 deletes the row: the answer a delete_account feedback
     # submit stashed there is sent only once the delete commits.
@@ -416,16 +416,17 @@ defmodule Engram.Accounts.Lifecycle do
   defp maybe_enqueue_paddle_retry(user_id, {:retry, sub_id}),
     do: PaddleCancelSubscription.enqueue(user_id, sub_id)
 
-  # Single retry on first failure. Second failure: log + continue. S3
-  # lifecycle rules sweep stragglers at the per-prefix 30-day mark.
+  # Single retry on first failure. Second failure: log, and
+  # `Storage.delete_user_blobs/2` stops there, leaving `<user_id>/` for the
+  # orphan sweep to find and retry.
   defp wipe_storage_prefix(user, prefix) do
     case Storage.adapter().delete_prefix(prefix) do
-      {:ok, _count} ->
-        :ok
+      {:ok, _count} = ok ->
+        ok
 
       {:error, first_reason} ->
         case Storage.adapter().delete_prefix(prefix) do
-          {:ok, _count} ->
+          {:ok, count} ->
             Logger.warning(
               "Storage prefix delete succeeded on retry during hard-delete",
               Metadata.with_category(:warning, :lifecycle,
@@ -435,7 +436,7 @@ defmodule Engram.Accounts.Lifecycle do
               )
             )
 
-            :ok
+            {:ok, count}
 
           {:error, retry_reason} ->
             Logger.error(
@@ -448,7 +449,7 @@ defmodule Engram.Accounts.Lifecycle do
               )
             )
 
-            :error
+            {:error, retry_reason}
         end
     end
   rescue
@@ -462,7 +463,7 @@ defmodule Engram.Accounts.Lifecycle do
         )
       )
 
-      :error
+      {:error, e}
   end
 
   defp delete_clerk_identity(%User{external_id: nil}), do: :ok

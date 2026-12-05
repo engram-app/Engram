@@ -228,6 +228,6 @@ defmodule Engram.Accounts.Export.Streamer do
   end
 
   defp part_key(export, vault, idx, of) do
-    "exports/#{export.user_id}/#{export.id}/#{vault.id}.part-#{idx}of#{of}.zip"
+    Storage.export_key(export.user_id, export.id, vault.id, idx, of)
   end
 end

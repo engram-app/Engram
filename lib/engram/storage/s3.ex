@@ -53,11 +53,22 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def delete_prefix(prefix) when is_binary(prefix) and prefix != "" do
-    case ExAws.S3.list_objects(bucket(), prefix: prefix) |> ExAws.request() do
-      {:ok, %{body: %{contents: contents}}} ->
+  def delete_prefix(prefix) when is_binary(prefix) and prefix != "",
+    do: delete_prefix_pages(prefix, [], 0)
+
+  # ListObjects caps a page at 1000 keys; follow the marker (the last key of
+  # the page, since NextMarker is only sent with a delimiter) until the
+  # listing is no longer truncated.
+  defp delete_prefix_pages(prefix, marker, acc) do
+    case ExAws.S3.list_objects(bucket(), [prefix: prefix] ++ marker) |> ExAws.request() do
+      {:ok, %{body: %{contents: contents, is_truncated: truncated}}} ->
         keys = Enum.map(contents, & &1.key)
-        delete_many(keys)
+
+        with {:ok, n} <- delete_many(keys) do
+          if truncated == "true" and keys != [],
+            do: delete_prefix_pages(prefix, [marker: List.last(keys)], acc + n),
+            else: {:ok, acc + n}
+        end
 
       {:error, reason} ->
         {:error, reason}
