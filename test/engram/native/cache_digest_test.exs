@@ -13,13 +13,14 @@ defmodule Engram.Native.CacheDigestTest do
   """
   # async: false: the leak test reads a process-wide counter.
   use ExUnit.Case, async: false
-  # Every code point through both paths: minutes on a loaded shared box.
-  @moduletag timeout: 900_000
   use ExUnitProperties
 
   alias Engram.Indexing.VectorCache
   alias Engram.Native
   alias Engram.Parsers.Markdown
+
+  # Every code point through both paths: minutes on a loaded shared box.
+  @moduletag timeout: 900_000
 
   @large [model: "voyage-4-large", dims: 1024, dtype: "float", input_type: "document"]
   @lite [model: "voyage-4-lite", dims: 1024, dtype: "float", input_type: "query"]
@@ -117,7 +118,8 @@ defmodule Engram.Native.CacheDigestTest do
           ),
           do: <<cp::utf8>>
 
-    assert length(letters) > 1_000
+    # OTP 27 (Unicode 15.0) has 996 of them.
+    assert length(letters) > 900
     others = letters |> Enum.take_every(div(length(letters), 64)) |> Enum.take(64)
 
     assert_same(for a <- letters, b <- others, t <- [a <> b, b <> a, a <> " " <> b], do: t)
@@ -207,6 +209,81 @@ defmodule Engram.Native.CacheDigestTest do
         [digests] -> assert digests == elixir(text), inspect(text, base: :hex)
       end
     end
+  end
+
+  # `VectorCache.normalize/1` and `digest/2` as they were on main e5e5e3d28,
+  # before this port touched the Elixir side too (`nfc_valid/1`): the oracle
+  # for existing cache keys, so the NIF and the new Elixir fallback are both
+  # held to the keys already stored.
+  defp old_normalize(text) do
+    text = IO.iodata_to_binary(text)
+
+    nfc =
+      case :unicode.characters_to_nfc_binary(text) do
+        normalized when is_binary(normalized) -> normalized
+        _error -> text
+      end
+
+    if String.valid?(nfc), do: String.replace(nfc, ~r/\p{Cf}/u, ""), else: nfc
+  end
+
+  # nil where main raised: `:unicode.characters_to_nfc_binary/1` raises
+  # badarg (not `{:error, _, _}`) on some invalid bytes, e.g. a ZWJ emoji
+  # then a stray 0x80. Such a text never got a key, so there is none to keep.
+  defp old_digests(text) do
+    normalized = old_normalize(text)
+    Enum.map(@prefixes, &:crypto.hash(:sha256, [&1, normalized]))
+  rescue
+    ArgumentError -> nil
+  end
+
+  property "digests_many/2 equals main's Elixir digest on any bytes" do
+    cf = for cp <- @cps, Regex.match?(~r/\p{Cf}/u, <<cp::utf8>>), do: <<cp::utf8>>
+
+    piece =
+      one_of([
+        string(:utf8, max_length: 6),
+        string(:printable, max_length: 6),
+        binary(max_length: 4),
+        member_of(cf),
+        member_of([
+          "\u{301}",
+          "e\u{301}",
+          "\u{E9}",
+          "\u{1100}\u{1161}",
+          "\u{AC00}",
+          "\u{9C7}\u{9BE}",
+          "\u{9CB}\u{9CB}",
+          "a\u{34F}\u{301}",
+          "\u{600}\u{FC}",
+          "\u{1F468}\u{200D}\u{1F469}",
+          "\u{1FAE9}",
+          <<0xED, 0xA0, 0x80>>,
+          <<0xC0, 0x80>>,
+          <<0xE2, 0x82>>,
+          <<0xF4, 0x90, 0x80, 0x80>>
+        ])
+      ])
+
+    check all(parts <- list_of(piece, max_length: 30), max_runs: 3_000) do
+      texts = [Enum.join(parts), parts]
+      got = VectorCache.digests_many(texts, @opts)
+
+      for {want, have} <- Enum.zip(Enum.map(texts, &old_digests/1), got), want != nil do
+        assert have == want, inspect(texts, base: :hex)
+      end
+    end
+  end
+
+  test "digests_many/2 equals main's Elixir digest on large texts" do
+    big = [
+      String.duplicate("plain ascii line\n", 200_000),
+      String.duplicate("caf\u{E9} \u{200B}na\u{EF}ve \u{FEFF}", 100_000),
+      String.duplicate("cafe\u{301} \u{AD}", 100_000),
+      String.duplicate(<<"ok ", 0xFF>>, 100_000)
+    ]
+
+    assert VectorCache.digests_many(big, @opts) == Enum.map(big, &old_digests/1)
   end
 
   test "digests_many/2 equals digests/2, falling back to Elixir where the NIF answers nil" do

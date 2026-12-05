@@ -3,10 +3,10 @@ defmodule Engram.Native.Utf8ScrubTest do
   use ExUnit.Case, async: false
   use ExUnitProperties
 
-  @moduletag timeout: 300_000
-
   alias Engram.Native
   alias Engram.Notes.Helpers
+
+  @moduletag timeout: 300_000
 
   # The Elixir scrub `Helpers.scrub_utf8/1` ran before it moved to Rust
   # (origin/main e5e5e3d28), kept here as the oracle. Its output is stored

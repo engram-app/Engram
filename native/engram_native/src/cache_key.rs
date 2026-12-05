@@ -199,8 +199,15 @@ mod tests {
 
     #[test]
     fn a_cf_char_newer_than_otps_pcre_is_kept() {
-        // U+0890 is Cf since Unicode 14; OTP 27's PCRE 8.45 does not match it.
-        assert_eq!(norm("a\u{890}b").as_deref(), Some("a\u{890}b"));
+        // U+13430 is Cf since Unicode 12; OTP 27's PCRE 8.45 does not match it.
+        assert_eq!(norm("a\u{13430}b").as_deref(), Some("a\u{13430}b"));
+    }
+
+    #[test]
+    fn a_prepend_cf_char_falls_back() {
+        // U+0890 is Cf (unknown to OTP's PCRE) and Prepend: OTP's
+        // per-cluster NFC joins it to the next character, so Elixir answers.
+        assert_eq!(norm("a\u{890}b"), None);
     }
 
     #[test]
