@@ -18,7 +18,8 @@ defmodule Engram.KeywordIndex.Stats do
   import Ecto.Query
 
   alias Engram.Cache
-  alias Engram.Notes.Chunk
+  alias Engram.Indexing.ChunkRows
+  alias Engram.Notes.{Chunk, ChunkPoint, Note}
   alias Engram.Notes.NoteIndexState
   alias Engram.Repo
 
@@ -57,10 +58,21 @@ defmodule Engram.KeywordIndex.Stats do
         )
         |> Repo.one()
       else
-        Chunk
-        |> where([c], c.vault_id == ^vault_id and not is_nil(c.token_count))
-        |> select([c], avg(c.token_count))
-        |> Repo.one()
+        case ChunkRows.source() do
+          {Chunk, _} ->
+            Chunk
+            |> where([c], c.vault_id == ^vault_id and not is_nil(c.token_count))
+            |> select([c], avg(c.token_count))
+            |> Repo.one()
+
+          # No `vault_id` on `chunk_points`: the vault's notes reach it.
+          {ChunkPoint, _} ->
+            ChunkPoint
+            |> join(:inner, [p], n in Note, on: n.id == p.note_id)
+            |> where([p, n], n.vault_id == ^vault_id and not is_nil(p.token_count))
+            |> select([p], avg(p.token_count))
+            |> Repo.one()
+        end
       end
     end)
     |> case do

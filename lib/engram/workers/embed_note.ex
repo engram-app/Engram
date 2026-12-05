@@ -732,11 +732,8 @@ defmodule Engram.Workers.EmbedNote do
 
   # Tenant-scoped: `chunks` is under FORCE RLS, and a tenant-less read sees
   # zero rows, which would run (not park) every budget-spent note.
-  defp has_chunks?(%Note{} = note) do
-    Repo.with_tenant!(note.user_id, fn ->
-      Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id))
-    end)
-  end
+  defp has_chunks?(%Note{} = note),
+    do: Repo.with_tenant!(note.user_id, fn -> Engram.Indexing.has_rows?(note.id) end)
 
   # Tenant-scoped for the same filtered-UPDATE reason as `maybe_mark_poison/3`.
   # A note parked before the queue existed has no need recorded: the whole

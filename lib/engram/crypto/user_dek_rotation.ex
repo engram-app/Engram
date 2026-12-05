@@ -1661,13 +1661,15 @@ defmodule Engram.Crypto.UserDekRotation do
   defp settle_undecryptable(user_id, skipped, status) do
     {:ok, named} =
       Repo.with_tenant(user_id, fn ->
-        from(c in Engram.Notes.Chunk,
+        {schema, point} = ChunkRows.source()
+
+        from(c in schema,
           join: n in Engram.Notes.Note,
           on: n.id == c.note_id,
           where:
-            c.user_id == ^user_id and c.qdrant_point_id in ^skipped and n.kind == "note" and
+            n.user_id == ^user_id and field(c, ^point) in ^skipped and n.kind == "note" and
               is_nil(n.deleted_at),
-          select: {c.qdrant_point_id, c.note_id}
+          select: {field(c, ^point), c.note_id}
         )
         |> Repo.all()
       end)

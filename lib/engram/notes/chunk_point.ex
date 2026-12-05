@@ -16,7 +16,8 @@ defmodule Engram.Notes.ChunkPoint do
   `chunks.context_hmac` (step 1 of retiring `chunks`). Every writer and
   clear of the `chunks` column writes this one in the same transaction
   (`Engram.Indexing.ChunkRows`), and `Engram.DataMigrations.ChunkPoints`
-  copies it onto older rows. Nothing reads it yet.
+  copies it onto older rows. Once that ledger is done every reader of chunk
+  rows reads this table instead of `chunks` (`ChunkRows.source/0`, step 2).
   """
   use Ecto.Schema
 

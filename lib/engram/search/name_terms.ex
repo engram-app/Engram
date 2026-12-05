@@ -134,7 +134,6 @@ defmodule Engram.Search.NameTerms do
   alias Engram.KeywordIndex.Tokenizer
   alias Engram.Links
   alias Engram.Logger.Metadata
-  alias Engram.Notes.Chunk
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Search.Fusion
@@ -1205,12 +1204,14 @@ defmodule Engram.Search.NameTerms do
 
   @doc false
   def first_points_query(note_ids) do
+    {schema, point} = ChunkRows.source()
+
     first =
-      from(c in Chunk,
-        where: c.note_id == field(parent_as(:n), :id) and not is_nil(c.qdrant_point_id),
+      from(c in schema,
+        where: c.note_id == field(parent_as(:n), :id) and not is_nil(field(c, ^point)),
         order_by: c.position,
         limit: 1,
-        select: %{point: c.qdrant_point_id}
+        select: %{point: field(c, ^point)}
       )
 
     from(n in fragment("SELECT unnest(?::uuid[]) AS id", type(^note_ids, {:array, Ecto.UUID})),

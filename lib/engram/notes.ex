@@ -16,6 +16,7 @@ defmodule Engram.Notes do
   alias Engram.Crypto.PathCrypto
   alias Engram.Crypto.RotationGate
   alias Engram.FileTime
+  alias Engram.Indexing.ChunkRows
   alias Engram.Jobs
   alias Engram.Links
   alias Engram.Logger.DecryptFailure
@@ -199,9 +200,14 @@ defmodule Engram.Notes do
   point ids: the hit's vault (from its note), its display text and heading,
   and the note's display fields. ONE query for the hits (`chunks`, joined to
   the note and to the point's `chunk_points` row), plus ONE notes query for
-  the content of the hit notes that slice their text (below). `chunks` stays
+  the content of the hit notes that slice their text (below). Until the
+  `chunk_points` backfill is done (`ChunkRows.points?/0`) `chunks` stays
   the existence check, so a point written before `chunk_points` keeps its
-  hit and falls back to the payload.
+  hit and falls back to the payload; once it is, `chunk_points` alone is
+  read. The backfill leaves two cases without a twin (a `chunks` row whose
+  position or point id another `chunk_points` row holds, see
+  `Engram.DataMigrations.ChunkPoints`); such a hit is dropped as stale, so
+  the switch waits for a prod count of them (the PR's hold criteria).
 
   Display text (hybrid, notes-chunks-hyperopt 2.4b), from `chunk_points`:
     * a row with `display_ct` (indexed before indexing stopped writing it) opens it;
@@ -232,21 +238,7 @@ defmodule Engram.Notes do
     # transaction: one more statement while names are on.
     {:ok, {rows, chains}} =
       Repo.with_tenant(user.id, fn ->
-        rows =
-          Repo.all(
-            from([c, n] in point_chunks(qdrant_ids),
-              left_join: p in ChunkPoint,
-              on: p.point_id == c.qdrant_point_id,
-              select:
-                {%{
-                   qdrant_point_id: c.qdrant_point_id,
-                   note_id: c.note_id,
-                   position: p.position,
-                   slice_sum: p.slice_sum,
-                   display_ct: p.display_ct
-                 }, struct(n, @note_meta_fields)}
-            )
-          )
+        rows = Repo.all(hit_rows(ChunkRows.source(), qdrant_ids))
 
         {rows, rows |> Enum.map(&elem(&1, 1)) |> Enum.uniq_by(& &1.id) |> Location.chains()}
       end)
@@ -282,24 +274,59 @@ defmodule Engram.Notes do
   def note_ids_by_qdrant_points(user, qdrant_ids) when is_list(qdrant_ids) do
     {:ok, rows} =
       Repo.with_tenant(user.id, fn ->
+        {_schema, point} = source = ChunkRows.source()
+
         Repo.all(
-          from([c, _n] in point_chunks(qdrant_ids), select: {c.qdrant_point_id, c.note_id})
+          from([c, _n] in point_chunks(source, qdrant_ids),
+            select: {field(c, ^point), c.note_id}
+          )
         )
       end)
 
     Map.new(rows, fn {point, note} -> {to_string(point), note} end)
   end
 
-  # The chunk rows (binding `c`) of live-kind notes (`n`) naming these
-  # Qdrant point ids; a malformed id names nothing.
-  defp point_chunks(qdrant_ids) do
+  # The hit rows. Once readers moved (`ChunkRows.points?/0`), `chunk_points`
+  # alone: its row is the existence check. Before, `chunks` with the point's
+  # `chunk_points` row LEFT JOINed (no row: the payload fallback).
+  defp hit_rows({ChunkPoint, _} = source, qdrant_ids) do
+    from([p, n] in point_chunks(source, qdrant_ids),
+      select:
+        {%{
+           qdrant_point_id: p.point_id,
+           note_id: p.note_id,
+           position: p.position,
+           slice_sum: p.slice_sum,
+           display_ct: p.display_ct
+         }, struct(n, @note_meta_fields)}
+    )
+  end
+
+  defp hit_rows({Chunk, _} = source, qdrant_ids) do
+    from([c, n] in point_chunks(source, qdrant_ids),
+      left_join: p in ChunkPoint,
+      on: p.point_id == c.qdrant_point_id,
+      select:
+        {%{
+           qdrant_point_id: c.qdrant_point_id,
+           note_id: c.note_id,
+           position: p.position,
+           slice_sum: p.slice_sum,
+           display_ct: p.display_ct
+         }, struct(n, @note_meta_fields)}
+    )
+  end
+
+  # The chunk rows (binding `c`, of `ChunkRows.source/0`) of live-kind notes
+  # (`n`) naming these Qdrant point ids; a malformed id names nothing.
+  defp point_chunks({schema, point}, qdrant_ids) do
     uuids =
       for id <- qdrant_ids, is_binary(id), {:ok, u} <- [Ecto.UUID.cast(id)], uniq: true, do: u
 
-    from(c in Chunk,
+    from(c in schema,
       join: n in ^notes_only(),
       on: n.id == c.note_id,
-      where: c.qdrant_point_id in ^uuids
+      where: field(c, ^point) in ^uuids
     )
   end
 
