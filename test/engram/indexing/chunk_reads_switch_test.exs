@@ -226,10 +226,12 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
       assert ChunkRows.write_chunks?(:assume)
     end
 
-    test "chunks are written while the rollback floor is below the reads release" do
+    # The floor raise (#2821) put the rollback floor at release-v0.107.1,
+    # above the reads release: the floor leg holds on the real floor.
+    test "chunks stop once the rollback floor reaches the reads release" do
       done!()
-      refute ChunkRows.floors?(:enforce)
-      assert ChunkRows.write_chunks?(:enforce)
+      assert ChunkRows.floors?(:enforce)
+      refute ChunkRows.write_chunks?(:enforce)
       refute ChunkRows.write_chunks?(:assume)
     end
 
@@ -249,9 +251,9 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
       assert :ok = Overrides.validate(:chunks_write_stop, false)
     end
 
-    test "the reads release is one constant past the current floor" do
+    test "the rollback floor reaches the reads release" do
       assert ChunkRows.reads_release() =~ ~r/\Arelease-v\d+\.\d+\.\d+\z/
-      refute Engram.Release.Floor.at_least?(ChunkRows.reads_release())
+      assert Engram.Release.Floor.at_least?(ChunkRows.reads_release())
     end
   end
 
