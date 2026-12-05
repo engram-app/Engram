@@ -1598,15 +1598,19 @@ defmodule Engram.Workers.EmbedNote do
   def priority_for(note, nil), do: priority_for(note)
 
   @doc """
-  The embed options a device or person's write of `note` passes to
-  `Engram.Workers.NoteCommitted`: its rank (`priority_for/2`) and
-  `first_index?` for a never-embedded note, so a live-ranked first index
-  embeds dense at once rather than deferring like a typed edit
-  (`Engram.Notes.ContentCommit`).
+  The job options a device or person's write of `note` passes to
+  `Engram.Workers.NoteCommitted`: its rank (`priority_for/2`), its link
+  extraction's rank (`links_priority/1`), and `first_index?` for a
+  never-embedded note, so a live-ranked first index embeds dense at once
+  rather than deferring like a typed edit (`Engram.Notes.ContentCommit`).
   """
   @spec write_opts(Note.t(), :live | :bulk | nil) :: keyword()
   def write_opts(%Note{} = note, lane),
-    do: [embed_priority: priority_for(note, lane), first_index?: is_nil(note.embed_hash)]
+    do: [
+      embed_priority: priority_for(note, lane),
+      links_priority: links_priority(lane),
+      first_index?: is_nil(note.embed_hash)
+    ]
 
   @doc """
   The rank of a write's link extraction: last only for a `:bulk` create.
