@@ -407,6 +407,30 @@ defmodule Engram.Accounts.LifecycleTest do
       refute Repo.get(User, user_id, skip_tenant_check: true)
     end
 
+    test "wipes every per-user storage prefix, including note version blobs, and no one else's" do
+      user = insert(:user, external_id: nil)
+      other = insert(:user, external_id: nil)
+
+      mine = [
+        "#{user.id}/vault1/objects/att",
+        "exports/#{user.id}/export-1/v.part-1of1.zip",
+        "revisions/#{user.id}/vault1/note1/rev1"
+      ]
+
+      theirs = [
+        "#{other.id}/vault1/objects/att",
+        "exports/#{other.id}/export-1/v.part-1of1.zip",
+        "revisions/#{other.id}/vault1/note1/rev1"
+      ]
+
+      Enum.each(mine ++ theirs, &InMemory.put(&1, "binary"))
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+
+      for key <- mine, do: refute(InMemory.exists?(key), "left behind: #{key}")
+      for key <- theirs, do: assert(InMemory.exists?(key), "wrongly deleted: #{key}")
+    end
+
     test "S3 prefix delete retries once on first failure, continues on second" do
       user = insert(:user, external_id: nil)
       user_id = user.id
@@ -415,11 +439,15 @@ defmodule Engram.Accounts.LifecycleTest do
       # without leaking a module into the global VM namespace.
       Application.put_env(:engram, :storage, Engram.MockStorage)
 
-      # Two prefixes ("#{user_id}/" + "exports/#{user_id}/") × 2 calls each
-      # (initial + retry) = 4 total delete_prefix invocations, all failing.
-      expect(Engram.MockStorage, :delete_prefix, 4, fn _prefix ->
-        {:error, :s3_down}
-      end)
+      # Every per-user prefix x 2 calls each (initial + retry), all failing.
+      expect(
+        Engram.MockStorage,
+        :delete_prefix,
+        2 * length(Engram.Storage.user_prefixes(user_id)),
+        fn _prefix ->
+          {:error, :s3_down}
+        end
+      )
 
       assert :ok = Lifecycle.hard_delete(user, :user)
       refute Repo.get(User, user_id, skip_tenant_check: true)
@@ -431,14 +459,18 @@ defmodule Engram.Accounts.LifecycleTest do
 
       Application.put_env(:engram, :storage, Engram.MockStorage)
 
-      # First call fails, retry succeeds — per prefix. Two prefixes = 4 calls,
-      # alternating fail/ok.
+      # First call fails, retry succeeds, per prefix: calls alternate fail/ok.
       {:ok, counter} = Agent.start_link(fn -> 0 end)
 
-      expect(Engram.MockStorage, :delete_prefix, 4, fn _prefix ->
-        n = Agent.get_and_update(counter, fn s -> {s + 1, s + 1} end)
-        if rem(n, 2) == 1, do: {:error, :s3_down}, else: {:ok, 0}
-      end)
+      expect(
+        Engram.MockStorage,
+        :delete_prefix,
+        2 * length(Engram.Storage.user_prefixes(user_id)),
+        fn _prefix ->
+          n = Agent.get_and_update(counter, fn s -> {s + 1, s + 1} end)
+          if rem(n, 2) == 1, do: {:error, :s3_down}, else: {:ok, 0}
+        end
+      )
 
       assert :ok = Lifecycle.hard_delete(user, :user)
       refute Repo.get(User, user_id, skip_tenant_check: true)

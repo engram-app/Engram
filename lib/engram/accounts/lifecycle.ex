@@ -200,9 +200,9 @@ defmodule Engram.Accounts.Lifecycle do
 
     # Step 2 (Qdrant) is a job queued inside the Step 4 transaction.
 
-    # Step 3: S3 prefixes — user blobs + exports. Retry once on failure.
-    _ = wipe_storage_prefix(user, "#{user.id}/")
-    _ = wipe_storage_prefix(user, "exports/#{user.id}/")
+    # Step 3: every per-user storage prefix (attachments, exports, note
+    # versions). Retry once on failure.
+    Enum.each(Storage.user_prefixes(user.id), &wipe_storage_prefix(user, &1))
 
     # Read before Step 4 deletes the row: the answer a delete_account feedback
     # submit stashed there is sent only once the delete commits.

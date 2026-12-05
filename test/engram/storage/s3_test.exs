@@ -193,6 +193,54 @@ defmodule Engram.Storage.S3Test do
     end
   end
 
+  describe "delete_prefix/1" do
+    # ListObjects returns at most 1000 keys per page. A user with more blobs
+    # than that (note versions add up fast) must still be wiped in full.
+    test "follows truncated listings until every page is deleted", %{bypass: bypass} do
+      {:ok, deleted} = Agent.start_link(fn -> [] end)
+
+      Bypass.expect(bypass, fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+
+        case conn.method do
+          "GET" ->
+            assert conn.query_params["prefix"] == "revisions/u/"
+
+            body =
+              case conn.query_params["marker"] do
+                nil ->
+                  "<ListBucketResult><IsTruncated>true</IsTruncated>" <>
+                    "<Contents><Key>revisions/u/a</Key></Contents>" <>
+                    "<Contents><Key>revisions/u/b</Key></Contents></ListBucketResult>"
+
+                "revisions/u/b" ->
+                  "<ListBucketResult><IsTruncated>false</IsTruncated>" <>
+                    "<Contents><Key>revisions/u/c</Key></Contents></ListBucketResult>"
+              end
+
+            Plug.Conn.resp(conn, 200, body)
+
+          "POST" ->
+            {:ok, body, conn} = Plug.Conn.read_body(conn)
+            keys = Regex.scan(~r{<Key>([^<]+)</Key>}, body, capture: :all_but_first)
+            Agent.update(deleted, &(&1 ++ List.flatten(keys)))
+            Plug.Conn.resp(conn, 200, "<DeleteResult></DeleteResult>")
+        end
+      end)
+
+      assert {:ok, 3} = S3.delete_prefix("revisions/u/")
+      assert Agent.get(deleted, & &1) == ["revisions/u/a", "revisions/u/b", "revisions/u/c"]
+    end
+
+    test "stops on a list failure instead of reporting success", %{bypass: bypass} do
+      Bypass.expect(bypass, "GET", "/#{@bucket}/", fn conn ->
+        Plug.Conn.resp(conn, 500, "boom")
+      end)
+
+      assert {:error, _} = S3.delete_prefix("revisions/u/")
+    end
+  end
+
   describe "list_versions/2" do
     test "keeps versions and delete markers apart, across pages", %{bypass: bypass} do
       page = fn conn, body -> Plug.Conn.resp(conn, 200, body) end
