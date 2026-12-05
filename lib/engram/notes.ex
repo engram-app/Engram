@@ -6334,9 +6334,12 @@ defmodule Engram.Notes do
           query =
             from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
             |> select([n], struct(n, ^@note_core_fields))
+            # The head off `notes` itself (not the body copy): the column every
+            # append and the invalidate trigger clear, for the base check.
+            |> select_merge([n], %{crdt_head: n.crdt_head})
 
           with %Note{} = note <- Repo.one(query),
-               :ok <- check_delete_base(user, vault, id, Keyword.get(opts, :base_sv)),
+               :ok <- check_delete_base(user, vault, note, Keyword.get(opts, :base_sv)),
                :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
             :ok
           else
@@ -6349,9 +6352,40 @@ defmodule Engram.Notes do
     )
   end
 
-  defp check_delete_base(_user, _vault, _id, nil), do: :ok
+  # Fast path: `base_sv` hashes to the note's stored head, so it IS the note's
+  # state vector and the caller saw everything: current, no doc rebuild. Safe
+  # without trusting any client bookkeeping, since equal hashes mean equal
+  # vectors, and a stored head is NULLed by every append in the append's own
+  # transaction (and by the trigger on any other write); an append racing this
+  # read is the same window the full check has. A NULL or different head
+  # (heads stored before the sorted format included) proves nothing either
+  # way: the full check decides.
+  # `[:engram, :crdt, :delete_base_check]` says which path ran, and how long a
+  # fallback took (Engram.PromEx.Crdt).
+  defp check_delete_base(_user, _vault, _note, nil), do: :ok
 
-  defp check_delete_base(user, vault, id, base_sv) do
+  defp check_delete_base(user, vault, %Note{} = note, base_sv) do
+    t0 = System.monotonic_time()
+
+    if note.crdt_head != nil and CrdtTransport.vector_head(base_sv) == {:ok, note.crdt_head} do
+      emit_delete_base_check(:fast, t0)
+      :ok
+    else
+      result = check_delete_base_by_rebuild(user, vault, note.id, base_sv)
+      emit_delete_base_check(:fallback, t0)
+      result
+    end
+  end
+
+  defp emit_delete_base_check(path, t0) do
+    :telemetry.execute(
+      [:engram, :crdt, :delete_base_check],
+      %{duration: System.monotonic_time() - t0},
+      %{path: path}
+    )
+  end
+
+  defp check_delete_base_by_rebuild(user, vault, id, base_sv) do
     case CrdtTransport.unseen_by?(user, vault, id, base_sv) do
       {:ok, false} ->
         :ok
