@@ -59,7 +59,7 @@ defmodule Engram.Notes.CrdtDoc do
                 %{user_id: user_id, vault_id: vault_id, note_id: note_id}},
              auto_exit: true
            ],
-           name: name
+           [name: name] ++ CrdtRoom.start_opts()
          ) do
       {:ok, room_pid} = result ->
         # Emitted here, not in CrdtRegistry.ensure_started/3: this is the only

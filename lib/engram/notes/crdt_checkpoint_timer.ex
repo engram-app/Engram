@@ -298,7 +298,15 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
     result = do_checkpoint(state)
 
     # Reset dirty anchor — we just flushed.
-    {:noreply, after_checkpoint(result, %{state | first_dirty_at: nil, settle_timer: nil})}
+    #
+    # Hibernate: the checkpoint is the one place this process touches the
+    # whole note (the room's encoded state, the row's decrypted state, the
+    # union's encoding and ciphertext, the text and its ciphertext, the
+    # fan-out frame: ~3.3x the note), and a quiet timer runs no collection,
+    # so those stayed referenced until the room exited (`idle_exit_ms`). The
+    # next message is a later edit or the idle drain, never a hot loop.
+    {:noreply, after_checkpoint(result, %{state | first_dirty_at: nil, settle_timer: nil}),
+     :hibernate}
   end
 
   # Room exited — we trap exits (Process.flag(:trap_exit, true) is set in init/1),
