@@ -110,7 +110,7 @@ defmodule Engram.Notes.CrdtIndexDoc do
             {Engram.Notes.CrdtIndexPersistence, %{user_id: user_id, vault_id: vault_id}},
           auto_exit: true
         ],
-        name: Engram.Notes.CrdtIndexRegistry.global_name(vault_id)
+        [name: Engram.Notes.CrdtIndexRegistry.global_name(vault_id)] ++ CrdtRoom.start_opts()
       )
 
     with {:ok, room_pid} <- result do

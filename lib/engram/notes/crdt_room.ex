@@ -27,7 +27,32 @@ defmodule Engram.Notes.CrdtRoom do
 
   @default_timeout 5_000
 
+  # Same idle delay Phoenix gives channels and Bandit gives connections.
+  @default_hibernate_after_ms 15_000
+
   @type result :: :ok | {:error, {:room_raised, String.t()}}
+
+  @doc """
+  The `GenServer` start options every room (note and index) takes, beside
+  its name.
+
+  `hibernate_after`: a room is a `y_ex` process, so its loop is not ours to
+  return `:hibernate` from. Without it the room kept, until it exited, every
+  binary bind and its last handshake touched: the decrypted snapshot, the
+  tail rows and the full state a STEP2 reply encodes (1-2x the note, held
+  for up to `idle_exit_ms`). A room idle this long collects them; the doc
+  itself lives in the NIF and is untouched. Configurable for tests
+  (`config :engram, Engram.Notes.CrdtRoom, hibernate_after_ms: ...`).
+  """
+  @spec start_opts() :: keyword()
+  def start_opts do
+    ms =
+      :engram
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.get(:hibernate_after_ms, @default_hibernate_after_ms)
+
+    [hibernate_after: ms]
+  end
 
   @doc """
   Runs `fun` inside `room` and returns `:ok`, or `{:error, {:room_raised, tag}}`

@@ -2635,6 +2635,8 @@ jobs:
           # Chunking with the title read off its own parse, against
           # note_title then chunk (before/after per note shape).
           cargo test -p engram_native --release --locked --all-features parse_once_bench -- --ignored --nocapture
+          # JSON string escape (MCP get_notes replies) throughput.
+          cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
 
       - name: engram_core links for wasm32 with no host imports (native/)
         # The plugin and web app will run native/engram_core as wasm32, so a

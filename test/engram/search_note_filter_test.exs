@@ -258,6 +258,8 @@ defmodule Engram.SearchNoteFilterTest do
 
     test "short at 4x widens ONCE to 16x and embeds once",
          %{user: user, vault: vault, drop_points: drops, keep_hit: keep_hit, respond: respond} do
+      phase_ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :phase]])
+      on_exit(fn -> :telemetry.detach(phase_ref) end)
       embed(1)
       # The 4x page is all non-matching; the 16x page reaches the match.
       respond.(fn _limit -> Enum.take(drops, 4) ++ [keep_hit] ++ Enum.drop(drops, 4) end)
@@ -279,6 +281,12 @@ defmodule Engram.SearchNoteFilterTest do
       # rounds: the hit counters see one read of one hit.
       assert_received {:hits, 1}
       refute_received {:hits, _}
+
+      # Each round times its read and its post-filter apart; the one
+      # survivor is then read, decrypted, reranked and built once.
+      assert phases(phase_ref) ==
+               [:retrieve, :post_filter, :retrieve, :post_filter] ++
+                 [:note_fetch, :decrypt, :rerank, :build]
     end
 
     test "still short at 16x: stops after two rounds and counts a short page",
@@ -747,4 +755,13 @@ defmodule Engram.SearchNoteFilterTest do
   end
 
   defp tenant(user, vault), do: [user_id: to_string(user.id), vault_id: to_string(vault.id)]
+
+  # The `[:engram, :search, :phase]` labels received so far, in order.
+  defp phases(ref) do
+    receive do
+      {[:engram, :search, :phase], ^ref, _, %{phase: phase}} -> [phase | phases(ref)]
+    after
+      0 -> []
+    end
+  end
 end

@@ -82,3 +82,137 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a> {
         Ok(Term::map_from_term_arrays(self.0, &keys, &values).expect("keys de-duplicated above"))
     }
 }
+
+/// What `Jason` (its default `:json` escape) writes for one byte of a
+/// string: 0 copies it, `b'u'` is `\u00XX` (uppercase hex), anything else
+/// is that letter after a backslash. Bytes from 0x80 up are UTF-8 and copy.
+const ESCAPE: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut b = 0;
+    while b < 0x20 {
+        t[b] = b'u';
+        b += 1;
+    }
+    t[0x08] = b'b';
+    t[0x09] = b't';
+    t[0x0A] = b'n';
+    t[0x0C] = b'f';
+    t[0x0D] = b'r';
+    t[b'"' as usize] = b'"';
+    t[b'\\' as usize] = b'\\';
+    t
+};
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Bytes `escape_string_into` writes for `s`, quotes included.
+pub fn escaped_len(s: &str) -> usize {
+    s.bytes().fold(2, |n, b| {
+        n + match ESCAPE[b as usize] {
+            0 => 1,
+            b'u' => 6,
+            _ => 2,
+        }
+    })
+}
+
+/// `s` as a JSON string, quotes included, byte for byte what
+/// `Jason.encode!(s)` returns. `out` must be `escaped_len(s)` long.
+pub fn escape_string_into(s: &str, out: &mut [u8]) {
+    let bytes = s.as_bytes();
+    let mut o = 0;
+    out[o] = b'"';
+    o += 1;
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let e = ESCAPE[b as usize];
+        if e == 0 {
+            continue;
+        }
+        let run = &bytes[start..i];
+        out[o..o + run.len()].copy_from_slice(run);
+        o += run.len();
+        if e == b'u' {
+            out[o..o + 6].copy_from_slice(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[(b >> 4) as usize],
+                HEX[(b & 0xF) as usize],
+            ]);
+            o += 6;
+        } else {
+            out[o] = b'\\';
+            out[o + 1] = e;
+            o += 2;
+        }
+        start = i + 1;
+    }
+    let run = &bytes[start..];
+    out[o..o + run.len()].copy_from_slice(run);
+    o += run.len();
+    out[o] = b'"';
+    debug_assert_eq!(o + 1, out.len());
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+
+    fn escape(s: &str) -> String {
+        let mut out = vec![0u8; escaped_len(s)];
+        escape_string_into(s, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn escapes_like_jason() {
+        assert_eq!(escape(""), "\"\"");
+        assert_eq!(escape("plain"), "\"plain\"");
+        assert_eq!(escape("a\"b\\c/d"), "\"a\\\"b\\\\c/d\"");
+        assert_eq!(escape("\u{8}\t\n\u{c}\r"), "\"\\b\\t\\n\\f\\r\"");
+        assert_eq!(escape("\u{0}\u{1f}\u{7f}"), "\"\\u0000\\u001F\u{7f}\"");
+        assert_eq!(escape("café 日本 🙂 \u{2028}"), "\"café 日本 🙂 \u{2028}\"");
+    }
+
+    // Release throughput of the get_notes escape, against serde_json's own
+    // string writer as a reference point (CI's Rust step prints it).
+    #[test]
+    #[ignore]
+    fn json_string_bench() {
+        let block = "## Section\n\nA paragraph about \"quoted\" things, café, 日本語 and 🙂.\n- path C:\\x\t(tab)\n\n";
+        for mb in [0.2f64, 4.0] {
+            let s = block.repeat((mb * 1e6) as usize / block.len());
+            let best = |f: &dyn Fn() -> usize| {
+                (0..7)
+                    .map(|_| {
+                        let t = std::time::Instant::now();
+                        std::hint::black_box(f());
+                        t.elapsed()
+                    })
+                    .min()
+                    .unwrap()
+            };
+            let ours = best(&|| {
+                let mut out = vec![0u8; escaped_len(&s)];
+                escape_string_into(&s, &mut out);
+                out.len()
+            });
+            let serde = best(&|| serde_json::to_vec(&s).unwrap().len());
+            println!(
+                "json_string {mb} MB: {:?} ({:.0} MB/s), serde_json {:?}",
+                ours,
+                s.len() as f64 / 1e6 / ours.as_secs_f64(),
+                serde
+            );
+        }
+    }
+
+    #[test]
+    fn every_byte_value_round_trips_through_serde() {
+        let s: String = (0u32..0x800).filter_map(char::from_u32).collect();
+        let back: String = serde_json::from_str(&escape(&s)).unwrap();
+        assert_eq!(back, s);
+    }
+}

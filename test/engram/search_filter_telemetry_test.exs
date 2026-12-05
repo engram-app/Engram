@@ -46,6 +46,31 @@ defmodule Engram.SearchFilterTelemetryTest do
     refute_received {@resolve, ^ref, _, _}
   end
 
+  test "an unfiltered search times retrieve and build phases, one label only",
+       %{bypass: bypass, user: user, vault: vault} do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :phase]])
+
+    Bypass.expect_once(bypass, "POST", "/collections/engram_notes/points/query", fn conn ->
+      Plug.Conn.send_resp(conn, 200, ~s({"result":{"points":[]}}))
+    end)
+
+    assert {:ok, []} = Search.search(user, vault, "iron", mode: :keyword)
+
+    phases = drain_phases(ref)
+    assert Enum.all?(phases, fn {d, meta} -> is_integer(d) and Map.keys(meta) == [:phase] end)
+    # Every phase an unfiltered search runs, each once, in order.
+    assert Enum.map(phases, fn {_, meta} -> meta.phase end) ==
+             [:retrieve, :note_fetch, :decrypt, :rerank, :build]
+  end
+
+  defp drain_phases(ref) do
+    receive do
+      {[:engram, :search, :phase], ^ref, %{duration: d}, meta} -> [{d, meta} | drain_phases(ref)]
+    after
+      0 -> []
+    end
+  end
+
   test "a filtered search tags the keys and scope on the span and the counter",
        %{user: user, vault: vault, ref: ref} do
     :otel_simple_processor.set_exporter(:otel_exporter_pid, self())

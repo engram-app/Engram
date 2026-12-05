@@ -84,6 +84,9 @@ defmodule Engram.PromEx.Reliability do
 
   use PromEx.Plugin
 
+  alias Engram.PromEx.Buckets
+  alias Engram.PromEx.Reliability.{UploadBytesBuckets, UploadMsBuckets}
+
   @fanout_drain_event [:engram, :fanout_pacer, :drain]
 
   @impl true
@@ -198,6 +201,40 @@ defmodule Engram.PromEx.Reliability do
           description: "Attachment reconcile runs that found bucket versions unavailable.",
           tags: [:reason]
         ),
+        # POST /api/attachments, from `Attachments.timed_upsert_attachment/3`.
+        # No labels on the first four; `status` (ok | error) on the S3 PUT.
+        distribution(
+          metric_prefix ++ [:attachment_upload, :milliseconds],
+          event_name: [:engram, :attachments, :upload],
+          measurement: :total,
+          description: "Whole attachment upsert time (S3 PUT plus our processing).",
+          reporter_options: Buckets.opts(UploadMsBuckets),
+          unit: {:native, :millisecond}
+        ),
+        distribution(
+          metric_prefix ++ [:attachment_upload_processing, :milliseconds],
+          event_name: [:engram, :attachments, :upload],
+          measurement: :processing,
+          description: "Attachment upsert time minus S3 PUT time (crypto, Postgres, locks).",
+          reporter_options: Buckets.opts(UploadMsBuckets),
+          unit: {:native, :millisecond}
+        ),
+        distribution(
+          metric_prefix ++ [:attachment_upload, :bytes],
+          event_name: [:engram, :attachments, :upload],
+          measurement: :bytes,
+          description: "Plaintext size of uploaded attachments.",
+          reporter_options: Buckets.opts(UploadBytesBuckets)
+        ),
+        distribution(
+          metric_prefix ++ [:attachment_s3_put, :milliseconds],
+          event_name: [:engram, :attachments, :s3_put],
+          measurement: :duration,
+          description: "Storage PUT time for an attachment blob, by status.",
+          reporter_options: Buckets.opts(UploadMsBuckets),
+          tags: [:status],
+          unit: {:native, :millisecond}
+        ),
         counter(
           metric_prefix ++ [:oban, :timeout, :total],
           event_name: [:engram, :oban, :timeout],
@@ -244,4 +281,14 @@ defmodule Engram.PromEx.Reliability do
       ]
     )
   end
+end
+
+defmodule Engram.PromEx.Reliability.UploadMsBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [50, 100, 250, 500, 1_000, 2_500, 10_000]
+end
+
+defmodule Engram.PromEx.Reliability.UploadBytesBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [10_000, 100_000, 1_000_000, 5_000_000, 25_000_000, 100_000_000]
 end

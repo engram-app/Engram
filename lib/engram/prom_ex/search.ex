@@ -68,6 +68,9 @@ defmodule Engram.PromEx.Search do
 
   use PromEx.Plugin
 
+  alias Engram.PromEx.Buckets
+  alias Engram.PromEx.Search.{FilterResolveBuckets, GateWaitBuckets, PhaseBuckets}
+
   @stop_event [:engram, :search, :request, :stop]
   @degraded_event [:engram, :search, :degraded]
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
@@ -82,6 +85,7 @@ defmodule Engram.PromEx.Search do
   @gate_event [:engram, :search, :gate]
   @filter_resolve_event [:engram, :search, :filter_resolve]
   @filter_page_event [:engram, :search, :filter_page]
+  @phase_event [:engram, :search, :phase]
 
   # Emitters that predate the filter labels (#2697) still count.
   @request_defaults %{filtered: false, scope: :none, surface: :internal}
@@ -135,8 +139,23 @@ defmodule Engram.PromEx.Search do
           measurement: :duration,
           description:
             "Time Postgres took to resolve a search's filter, by scope, path and id-count bucket.",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.FilterResolveBuckets),
+          reporter_options: Buckets.opts(FilterResolveBuckets),
           tags: [:scope, :path, :ids],
+          unit: {:native, :millisecond}
+        ),
+        # Where a search's time goes: retrieve (the Qdrant legs and their
+        # fusion, with the query embed, except a post-filtered search's: that
+        # one embeds once before its rounds, untimed here; the name leg's
+        # Postgres recall is untimed too), post_filter (once per round),
+        # note_fetch (Postgres rows), decrypt, rerank, build (scrub +
+        # windowing). One label, `phase`: 6 values.
+        distribution(
+          metric_prefix ++ [:phase, :milliseconds],
+          event_name: @phase_event,
+          measurement: :duration,
+          description: "Duration of each search phase, by phase.",
+          reporter_options: Buckets.opts(PhaseBuckets),
+          tags: [:phase],
           unit: {:native, :millisecond}
         ),
         # The per-node search concurrency cap (`Engram.Search.Gate`): every
@@ -156,7 +175,7 @@ defmodule Engram.PromEx.Search do
           event_name: @gate_event,
           measurement: :wait,
           description: "Time a search waited for a concurrency slot (or until refused).",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Search.GateWaitBuckets),
+          reporter_options: Buckets.opts(GateWaitBuckets),
           # A pool-busy refusal never waited on a gate.
           keep: &(&1[:gate] != :pool),
           tags: [:outcome, :gate],
@@ -302,4 +321,9 @@ end
 defmodule Engram.PromEx.Search.FilterResolveBuckets do
   @moduledoc false
   use Engram.PromEx.Buckets, [1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500]
+end
+
+defmodule Engram.PromEx.Search.PhaseBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [5, 25, 50, 100, 250, 1_000]
 end

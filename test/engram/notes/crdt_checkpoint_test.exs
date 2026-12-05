@@ -1314,7 +1314,8 @@ defmodule Engram.Notes.CrdtCheckpointTest do
       settle_timer: nil
     }
 
-    assert {:noreply, new_state} = CrdtCheckpointTimer.handle_info(:tick, state)
+    # `:hibernate`: every tick releases what its checkpoint touched.
+    assert {:noreply, new_state, :hibernate} = CrdtCheckpointTimer.handle_info(:tick, state)
     # Still reset the dirty anchor: the tick was handled, just with nothing to
     # flush, and leaving it set would re-arm against a room that is gone.
     assert new_state.first_dirty_at == nil

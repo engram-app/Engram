@@ -73,6 +73,16 @@ defmodule Engram.PromEx.SearchTest do
       assert d.name == [:engram, :prom_ex, :search, :filter_resolve, :milliseconds]
     end
 
+    test "times each search phase on [:engram, :search, :phase] by phase only" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Distribution{unit: :millisecond, tags: [:phase]} = d] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :search, :phase]))
+
+      assert d.name == [:engram, :prom_ex, :search, :phase, :milliseconds]
+    end
+
     test "counts gate outcomes and times the wait on [:engram, :search, :gate]" do
       metrics =
         PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)

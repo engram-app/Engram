@@ -163,6 +163,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/keyword_store/",
     # Rust NIF wrappers: note text and search queries pass through them.
     "lib/engram/native.ex",
+    # Pre-encodes reply strings (note bodies) for JSON.
+    "lib/engram/json_strings.ex",
     "lib/engram/embedder.ex",
     "lib/engram/embedders/",
     # Fourth widening, from the deny-list work below: `reranker.ex` sees search
