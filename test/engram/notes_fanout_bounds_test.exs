@@ -101,9 +101,12 @@ defmodule Engram.NotesFanoutBoundsTest do
     # the vault row lock until it commits. The broadcast needs every renamed
     # note's content decrypted; read inside that transaction, the decrypt held
     # the lock too. It runs after the commit.
+    # Since release Q2 `Folders.rename/5` runs the cascade only for a merge,
+    # so the target already holds a row with nothing directly in it.
     test "under Folders.rename the content read for the broadcast runs after commit", ctx do
       %{user: user, vault: vault} = ctx
       seed(user, vault, "Docs")
+      {:ok, _} = Folders.create_markers(user, vault, ["Archive/keep"])
       EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
 
       {{:ok, _}, queries} =
