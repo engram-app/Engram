@@ -242,7 +242,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # Without this, extract_title falls back to the UUID and
             # inject_phase_b_fields_pub gets nil path/folder → corrupts
             # path_hmac/folder_hmac so the row stops resolving by path.
-            case NoteBody.get(note_id) do
+            case NoteBody.get(note_id, row_fields(recording)) do
               # Deleted note (vault force-purge race): quiet skip, see checkpoint/5.
               nil ->
                 {:skip, :note_deleted}
@@ -421,6 +421,15 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
     :ok
   end
+
+  # The row the checkpoint reads. The old body (`content_ciphertext`, a full
+  # ciphertext copy of the note) has two readers, `had_text?/3` and
+  # `Revisions.record_write/3`, and both run only when history records this
+  # write. Unrecorded (the prod default), it was fetched from Postgres and
+  # held for nothing on every checkpoint. `content_nonce` stays: it is a
+  # 13-byte prefix read, and the fences compare the notes-side columns.
+  defp row_fields(true = _recording), do: NoteBody.note_fields()
+  defp row_fields(false), do: NoteBody.note_fields() -- [:content_ciphertext]
 
   defp live_state(state) when is_binary(state), do: {:ok, state}
   defp live_state(%Yex.Doc{} = doc), do: encode(doc)
