@@ -51,10 +51,13 @@ defmodule Engram.PromEx.Indexing do
       dropped; canvas and base are labelled from the note path.
 
     * `engram_prom_ex_indexing_chunks_total`: chunks per committed pass, tagged
-      by `:outcome` (`embedded | reused | legacy`); the reuse ratio is
-      `(reused + legacy) / (embedded + reused + legacy)`. `legacy`: reused
-      only by its pre-R3c inputs (`Indexing.legacy_reuse/6`); the R3c
-      contract deletes that candidate once it reads 0 for 30 days.
+      by `:outcome` (`embedded | kept_vector | reused | legacy`); the reuse
+      ratio is `(reused + legacy) / (embedded + kept_vector + reused +
+      legacy)`. `legacy`: reused only by its pre-R3c inputs
+      (`Indexing.legacy_reuse/6`); the R3c contract deletes that candidate
+      once it reads 0 for 30 days. `kept_vector`: a new point that kept its
+      old point's dense vector by its body after a title or heading rename
+      (`Indexing.keep_dense/5`, #2655), no Voyage call.
     * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
       committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
       `deferred` (a typed edit's keyword-only pass, dense waits for the note
@@ -332,7 +335,7 @@ defmodule Engram.PromEx.Indexing do
           event_name: @chunks_event,
           measurement: :count,
           description:
-            "Chunks a committed indexing pass wrote, by outcome: embedded (new point), reused (kept in place), or legacy (kept, matched by its pre-R3c inputs). (reused + legacy) / all is the reuse ratio.",
+            "Chunks a committed indexing pass wrote, by outcome: embedded (new point), kept_vector (new point, old dense vector kept after a title or heading rename), reused (kept in place), or legacy (kept, matched by its pre-R3c inputs). (reused + legacy) / all is the reuse ratio.",
           tags: [:outcome]
         ),
         counter(

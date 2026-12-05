@@ -354,6 +354,7 @@ defmodule Engram.Indexing do
            plan_index(note, user, chunks, {rows, points}, content_key, opts),
          {:ok, dense?, plan, retained} <-
            rebuild_sources(note, dense?, plan, retained, content_key, opts),
+         {:ok, plan} <- kept_vectors(note, dense?, plan),
          :ok = collect_garbage(n),
          texts = embed_texts(plan),
          {:ok, vectors} <- paid_once(note, retained, dense?, plan, texts, opts),
@@ -1381,11 +1382,15 @@ defmodule Engram.Indexing do
   # One event per outcome per committed pass: `point_kinds` holds the points
   # this commit built, `reused_point_ids` the ones kept in place, of which
   # `legacy_reused` matched only their pre-R3c inputs (`legacy_reuse/6`).
+  # `dense_kept` of the built points took a stored dense vector by their
+  # body (`keep_dense/5`, a title or heading rename): no Voyage call.
   defp emit_chunks(%{point_kinds: kinds, reused_point_ids: reused} = prepared) do
     legacy = Map.get(prepared, :legacy_reused, 0)
+    kept = Map.get(prepared, :dense_kept, 0)
 
     for {outcome, count} <- [
-          embedded: length(kinds),
+          embedded: length(kinds) - kept,
+          kept_vector: kept,
           reused: length(reused) - legacy,
           legacy: legacy
         ],
@@ -2258,7 +2263,7 @@ defmodule Engram.Indexing do
   # cache; the normalized mean of a capped group's members' old points, when
   # every member has one (C13); else Voyage. Sparse vectors are local.
   defp rebuild_sources(note, dense?, %{rebuild: {rows, chunks}} = plan, _retained, ck, opts) do
-    old = for {hmac, id, _tokens, _members} <- rows, id != nil, do: {hmac, id}
+    old = for {hmac, id, _tokens, _members, _dense} <- rows, id != nil, do: {hmac, id}
     by_member = for {hmac, id} <- old, hmac != nil, into: %{}, do: {short_hmac(hmac), id}
     sources = Enum.map(plan.entries, &old_sources(&1, dense?, by_member))
 
@@ -2281,6 +2286,39 @@ defmodule Engram.Indexing do
 
   defp rebuild_sources(_note, dense?, plan, retained, _ck, _opts),
     do: {:ok, dense?, plan, retained}
+
+  # The dense vectors `keep_dense/5` planned to keep (#2655), read from
+  # their points before the write deletes them, paged like a rebuild's. A
+  # point that has no dense vector (gone, or a row that drifted from its
+  # point) clears its row's key and fails the attempt: the retry plans that
+  # chunk as an embed, priced like any. Never sends it unpriced.
+  defp kept_vectors(note, dense?, plan) do
+    ids =
+      for {:embed, %{dense_from: id} = chunk} <- plan.entries,
+          not Map.has_key?(chunk, :vector),
+          do: id
+
+    with [_ | _] <- ids,
+         {:ok, found} <- old_dense(ids, dense?) do
+      case Enum.reject(ids, &Map.has_key?(found, &1)) do
+        [] ->
+          {:ok, %{plan | entries: Enum.map(plan.entries, &with_kept_vector(&1, found))}}
+
+        missing ->
+          :ok = ChunkRows.forget_dense_keys!(note, missing)
+          {:error, :kept_vector_missing}
+      end
+    else
+      [] -> {:ok, plan}
+      other -> other
+    end
+  end
+
+  defp with_kept_vector({:embed, %{dense_from: id} = chunk}, found)
+       when not is_map_key(chunk, :vector),
+       do: {:embed, Map.put(chunk, :vector, pack_vector(Map.fetch!(found, id)))}
+
+  defp with_kept_vector(entry, _found), do: entry
 
   # Priced like any pass (the reservation is maintenance for a dense note),
   # over only what is left to send. A refusal (a Free note parked on its
@@ -2339,6 +2377,9 @@ defmodule Engram.Indexing do
     ids = member_lookup(chunk, by_member)
     if dense_chunk?(chunk, dense?) and nil not in ids, do: ids, else: []
   end
+
+  defp old_sources({:embed, %{dense_from: id} = chunk}, dense?, _by_member),
+    do: if(dense_chunk?(chunk, dense?), do: [id], else: [])
 
   defp old_sources(_entry, _dense?, _by_member), do: []
 
@@ -2460,7 +2501,7 @@ defmodule Engram.Indexing do
   defp known_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, _point_id, _tokens, members} <- rows,
+        for {hmac, _point_id, _tokens, members, _dense} <- rows,
             h <- [hmac && short_hmac(hmac) | members || []],
             h != nil,
             do: h
@@ -2824,6 +2865,12 @@ defmodule Engram.Indexing do
   # names THAT model, so the row stays truthful about the vector it holds.
   # Last, a point indexed before R3c may match the chunk's pre-R3c inputs
   # (`legacy_reuse/6`). `note` is decrypted: the source of `chunks`.
+  #
+  # A chunk still unmatched may keep just the dense VECTOR of a point whose
+  # dense body (`embed_text` past its title and heading breadcrumb) is its
+  # own (`keep_dense/5`, #2655): a title or heading rename changes the
+  # breadcrumb of every chunk under it and no body, so it sends Voyage
+  # nothing. Its keyword vector and row are rebuilt from the new inputs.
   defp plan_chunks(chunks, rows, content_key, dense?, note) do
     alts =
       reuse_models()
@@ -2838,19 +2885,19 @@ defmodule Engram.Indexing do
       |> Enum.map(&drop_members/1)
 
     existing =
-      for {hmac, point_id, tokens, _members} <- rows,
+      for {hmac, point_id, tokens, _members, dense} <- rows,
           point_id != nil,
-          do: {hmac, point_id, tokens}
+          do: {hmac, point_id, tokens, dense}
 
     # A nil hmac is a row written before the column existed, or one whose key
     # a DEK rotation invalidated. It names a real point that still has to be
     # cleaned up, so it stays in `existing` — it just can never be matched.
     by_hmac =
       existing
-      |> Enum.reject(fn {hmac, _point_id, _tokens} -> is_nil(hmac) end)
+      |> Enum.reject(fn {hmac, _point_id, _tokens, _dense} -> is_nil(hmac) end)
       |> Enum.group_by(
-        fn {hmac, _point_id, _tokens} -> hmac end,
-        fn {_hmac, point_id, tokens} -> {point_id, tokens} end
+        fn {hmac, _point_id, _tokens, _dense} -> hmac end,
+        fn {_hmac, point_id, tokens, dense} -> {point_id, tokens, dense} end
       )
 
     models = [nil | reuse_models()]
@@ -2865,8 +2912,11 @@ defmodule Engram.Indexing do
         end
       end)
 
-    {entries, legacy} =
+    {entries, left, legacy} =
       legacy_reuse(entries, alts, left, note, content_key, dense?)
+
+    {entries, kept} = keep_dense(entries, alts, left, content_key, dense?)
+    entries = with_dense_keys(entries, content_key, dense?)
 
     reused = for {:reuse, _chunk, point_id, _tokens} <- entries, do: point_id
 
@@ -2875,18 +2925,175 @@ defmodule Engram.Indexing do
       dense?: dense?,
       reused_point_ids: reused,
       legacy_reused: legacy,
-      stale_point_ids: Enum.map(existing, fn {_h, id, _t} -> id end) -- reused
+      dense_kept: kept,
+      stale_point_ids: Enum.map(existing, &elem(&1, 1)) -- reused
     }
   end
 
   # Takes one of the rows stored under `stored` for `chunk`, which writes
   # `hmac` (the stored fingerprint itself, or its R3c successor): a reuse
   # entry and the rows left. `model`: the higher-tier model the point's
-  # vector is from, nil for the pass model.
+  # vector is from, nil for the pass model. The row's dense body key rides
+  # along: an equal fingerprint is an equal dense input, so an equal key.
   defp reuse_row(chunk, rows, stored, hmac, model) do
-    [{point_id, tokens} | rest] = Map.fetch!(rows, stored)
+    [{point_id, tokens, dense} | rest] = Map.fetch!(rows, stored)
     chunk = if model, do: Map.put(chunk, :vector_model, model), else: chunk
-    {{:reuse, %{chunk | context_hmac: hmac}, point_id, tokens}, Map.put(rows, stored, rest)}
+
+    {{:reuse, Map.merge(chunk, %{context_hmac: hmac, dense_hmac: dense}), point_id, tokens},
+     Map.put(rows, stored, rest)}
+  end
+
+  # #2655: each chunk still to embed whose dense body key (`dense_keys/3`,
+  # under the pass model, then each `reuse_models/0` one) names a stored
+  # point no chunk reused takes that point's dense vector instead of a
+  # Voyage call: `dense_from` is the point, whose vector `kept_vectors/4`
+  # reads before the write. The chunk is still written as a new point (its
+  # keyword vector, token count and row follow the new inputs) and the old
+  # one is deleted as stale. Its `context_hmac` and `dense_hmac` name the
+  # model the vector is from, as a reuse does.
+  #
+  # Lazy, as `legacy_reuse/6`: nothing is hashed unless a dense chunk is
+  # left to embed while a stored row with a key is left unmatched, so an
+  # edit that reuses everything, or one on a note indexed before the key
+  # existed, pays nothing here. Returns the entries and how many kept a
+  # vector.
+  defp keep_dense(entries, alts, left, content_key, dense?) do
+    by_key =
+      for {_hmac, rows} <- left,
+          {point_id, _tokens, dense} <- rows,
+          dense != nil,
+          reduce: %{} do
+        acc -> Map.update(acc, dense, [point_id], &[point_id | &1])
+      end
+
+    missed =
+      for {{:embed, chunk}, i} <- Enum.with_index(entries),
+          dense_chunk?(chunk, dense?),
+          do: i
+
+    if by_key == %{} or missed == [] do
+      {entries, 0}
+    else
+      kept_entries(entries, missed, alts, by_key, content_key)
+    end
+  end
+
+  defp kept_entries(entries, missed, alts, by_key, content_key) do
+    entries = List.to_tuple(entries)
+    alts = List.to_tuple(alts)
+    chunks = Enum.map(missed, &entry_chunk(elem(entries, &1)))
+    models = [nil | reuse_models()]
+
+    keys =
+      models
+      |> Enum.map(&dense_keys(content_key, chunks, &1))
+      |> transpose(length(chunks))
+
+    {kept, {_by_key, n}} =
+      Enum.zip([missed, chunks, keys])
+      |> Enum.map_reduce({by_key, 0}, fn {i, chunk, mine}, {acc, n} ->
+        candidates = Enum.zip([mine, [chunk.context_hmac | elem(alts, i)], models])
+
+        case Enum.find(candidates, fn {key, _, _} -> key && match?([_ | _], acc[key]) end) do
+          nil ->
+            {{i, {:embed, chunk}}, {acc, n}}
+
+          {key, hmac, model} ->
+            [point_id | rest] = Map.fetch!(acc, key)
+            chunk = if model, do: Map.put(chunk, :vector_model, model), else: chunk
+
+            chunk =
+              Map.merge(chunk, %{context_hmac: hmac, dense_hmac: key, dense_from: point_id})
+
+            {{i, {:embed, chunk}}, {Map.put(acc, key, rest), n + 1}}
+        end
+      end)
+
+    entries =
+      Enum.reduce(kept, entries, fn {i, entry}, acc -> put_elem(acc, i, entry) end)
+
+    {Tuple.to_list(entries), n}
+  end
+
+  # Every dense chunk's row stores its dense body key, so a later rename can
+  # keep its vector (`keep_dense/5`). A reuse carries the stored one; the
+  # rest (new chunks, and rows written before the key existed) are hashed
+  # here, under the model their vector is from. Anything not dense: nil.
+  defp with_dense_keys(entries, content_key, dense?) do
+    todo =
+      for {entry, i} <- Enum.with_index(entries),
+          chunk = entry_chunk(entry),
+          dense_chunk?(chunk, dense?) and Map.get(chunk, :dense_hmac) == nil,
+          do: {i, chunk}
+
+    keys =
+      todo
+      |> Enum.group_by(fn {_i, chunk} -> Map.get(chunk, :vector_model) end)
+      |> Enum.flat_map(fn {model, group} ->
+        Enum.zip(
+          Enum.map(group, &elem(&1, 0)),
+          dense_keys(content_key, Enum.map(group, &elem(&1, 1)), model)
+        )
+      end)
+      |> Map.new()
+
+    entries
+    |> Enum.with_index()
+    |> Enum.map(fn {entry, i} ->
+      chunk = entry_chunk(entry)
+
+      key =
+        cond do
+          not dense_chunk?(chunk, dense?) -> nil
+          Map.has_key?(keys, i) -> Map.fetch!(keys, i)
+          true -> chunk.dense_hmac
+        end
+
+      put_entry_chunk(entry, Map.put(chunk, :dense_hmac, key))
+    end)
+  end
+
+  defp put_entry_chunk({:reuse, _chunk, point_id, tokens}, chunk),
+    do: {:reuse, chunk, point_id, tokens}
+
+  defp put_entry_chunk({:embed, _chunk}, chunk), do: {:embed, chunk}
+
+  # A chunk's dense body key, leading 16 hex chars (`short_hmac/1`, as
+  # `chunks.member_hmacs`; matched only among one note's rows), or nil for
+  # a chunk with no body: a title-only input IS its breadcrumb, so a rename
+  # must re-embed it. The body is `embed_text` past `:crumb` (the chunker's
+  # cut, `Engram.Native.chunk/6`); the prefix names the model, and a merged
+  # group's `merged/`, as the fingerprints do.
+  defp dense_keys(_content_key, [], _model), do: []
+
+  defp dense_keys(content_key, chunks, model) do
+    prefix = "body/" <> fingerprint_prefix(true, model)
+    merged? = &Map.get(&1, :merged, false)
+    {merged, plain} = Enum.split_with(chunks, merged?)
+
+    hmacs = fn prefix, group ->
+      bodies = Enum.map(group, &dense_body/1)
+      present = for b <- bodies, b != "", do: {:input, b}
+
+      hexes =
+        hmac_inputs(content_key, prefix, present, fn b -> b end) |> Enum.map(&short_hmac/1)
+
+      {out, []} =
+        Enum.map_reduce(bodies, hexes, fn
+          "", left -> {nil, left}
+          _b, [hex | left] -> {hex, left}
+        end)
+
+      out
+    end
+
+    restitch(chunks, merged?, hmacs.("merged/" <> prefix, merged), hmacs.(prefix, plain))
+  end
+
+  defp dense_body(chunk) do
+    input = IO.iodata_to_binary(chunk.embed_text)
+    crumb = min(Map.get(chunk, :crumb, 0), byte_size(input))
+    binary_part(input, crumb, byte_size(input) - crumb)
   end
 
   # R3c expand: a point indexed before R3c is fingerprinted under the old
@@ -2913,7 +3120,7 @@ defmodule Engram.Indexing do
     missed = for {{:embed, _chunk}, i} <- Enum.with_index(entries), do: i
 
     if missed == [] or Enum.all?(left, &(elem(&1, 1) == [])) do
-      {entries, 0}
+      {entries, left, 0}
     else
       twins =
         entries |> Enum.map(&entry_chunk/1) |> legacy_twins(note) |> List.to_tuple()
@@ -2940,7 +3147,7 @@ defmodule Engram.Indexing do
           {i, Enum.zip([olds, news, models])}
         end)
 
-      {entries, {_left, hits}} =
+      {entries, {left, hits}} =
         entries
         |> Enum.with_index()
         |> Enum.map_reduce({left, 0}, fn {entry, i}, {acc, hits} ->
@@ -2955,7 +3162,7 @@ defmodule Engram.Indexing do
           end
         end)
 
-      {entries, hits}
+      {entries, left, hits}
     end
   end
 
@@ -3018,7 +3225,10 @@ defmodule Engram.Indexing do
       Repo.with_tenant(note.user_id, fn ->
         Chunk
         |> where([c], c.note_id == ^note.id)
-        |> select([c], {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs})
+        |> select(
+          [c],
+          {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs, c.dense_hmac}
+        )
         |> Repo.all()
       end)
 
@@ -3057,8 +3267,12 @@ defmodule Engram.Indexing do
     do: dense? and Markdown.dense_kind?(chunk.kind) and not Map.get(chunk, :sparse_only, false)
 
   # A dense chunk Voyage (or the vector cache) must supply: not one whose
-  # vector a v5 rebuild already sourced from Qdrant (`rebuild_sources/6`).
-  defp sent?(chunk, dense?), do: dense_chunk?(chunk, dense?) and not Map.has_key?(chunk, :vector)
+  # vector a v5 rebuild already sourced from Qdrant (`rebuild_sources/6`),
+  # nor one that keeps a stored point's vector by its body (`keep_dense/5`).
+  defp sent?(chunk, dense?),
+    do:
+      dense_chunk?(chunk, dense?) and not Map.has_key?(chunk, :vector) and
+        not Map.has_key?(chunk, :dense_from)
 
   # A merged chunk's point holds a length-capped keyword vector and no
   # `avgdl` length, so it never matches an unmerged chunk with the same
@@ -3157,15 +3371,11 @@ defmodule Engram.Indexing do
   # whole 30 MB note at once held ~60 MB extra on the job (Task 9.2).
   @hmac_slice 256
 
-  defp hmac_inputs(key, prefix, inputs) do
+  defp hmac_inputs(key, prefix, inputs, input \\ &fingerprint_input/1) do
     inputs
     |> Enum.chunk_every(@hmac_slice)
     |> Enum.flat_map(fn slice ->
-      Engram.Native.hmac_hex_many(
-        key,
-        prefix,
-        for({:input, c} <- slice, do: fingerprint_input(c))
-      )
+      Engram.Native.hmac_hex_many(key, prefix, for({:input, c} <- slice, do: input.(c)))
     end)
   end
 
@@ -3308,6 +3518,9 @@ defmodule Engram.Indexing do
         {:reuse, _chunk, _point_id, _tokens} ->
           %{acc | reused_points: acc.reused_points + 1}
 
+        {:embed, %{dense_from: _}} ->
+          %{acc | new_points: acc.new_points + 1}
+
         {:embed, %{merged: true, member_hmacs: hmacs}} when hmacs != [] ->
           if dense_chunk?(chunk, dense?) and nil not in member_lookup(chunk, known),
             do: %{acc | mean_pooled_points: acc.mean_pooled_points + 1},
@@ -3334,7 +3547,7 @@ defmodule Engram.Indexing do
   defp standalone_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, point_id, _tokens, nil} <- rows,
+        for {hmac, point_id, _tokens, nil, _dense} <- rows,
             hmac != nil and point_id != nil,
             do: short_hmac(hmac)
       )
@@ -3872,6 +4085,7 @@ defmodule Engram.Indexing do
        # is either a stray or a row pointing at nothing.
        reused_point_ids: plan.reused_point_ids,
        legacy_reused: Map.get(plan, :legacy_reused, 0),
+       dense_kept: Map.get(plan, :dense_kept, 0),
        stale_point_ids: unrewritten(plan.stale_point_ids, qdrant_points),
        payload_hash: payload_hash(note_payload),
        rebuild?: rebuild?,
@@ -3915,6 +4129,7 @@ defmodule Engram.Indexing do
         char_end: row.char_end,
         token_count: row.token_count,
         context_hmac: row.context_hmac,
+        dense_hmac: row.dense_hmac,
         slice_sum: text_sum(ck, chunk.text),
         position: row.position,
         member_fps: member_fps(row.member_hmacs),
@@ -4026,7 +4241,8 @@ defmodule Engram.Indexing do
       token_count: token_count,
       qdrant_point_id: point_id,
       context_hmac: chunk.context_hmac,
-      member_hmacs: Map.get(chunk, :member_hmacs)
+      member_hmacs: Map.get(chunk, :member_hmacs),
+      dense_hmac: Map.get(chunk, :dense_hmac)
     }
   end
 

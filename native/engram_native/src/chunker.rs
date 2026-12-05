@@ -30,17 +30,21 @@ const RUNT: usize = 512;
 /// One chunk: (text, context_text, embed_text, heading_path, char_start,
 /// char_end, kind). context_text carries the folder for keyword search
 /// (#1615); embed_text, the dense input, drops it (#1621). The 4th element
-/// is (heading path, members): the path is a list, title first (a heading
-/// may itself contain ` > `), and members counts the sections a min512
+/// is (heading path, members, crumb): the path is a list, title first (a
+/// heading may itself contain ` > `), members counts the sections a min512
 /// chunk joins (1 when it joins none), so keyword scoring can treat merged
-/// chunks apart (plan Task 14.1). kind is `prose`, `data`, `frontmatter`,
-/// `frontmatter_dense` or `drawing`: only prose and frontmatter_dense get
-/// a dense vector. (Rustler encodes tuples of at most 7.)
+/// chunks apart (plan Task 14.1), and crumb is the bytes of embed_text that
+/// are the title and heading breadcrumb with the line break(s) after it (0
+/// without one). `embed_text[crumb..]` is the dense body: what a title or
+/// heading rename leaves as it was, so the chunk's vector is kept (#2655).
+/// kind is `prose`, `data`, `frontmatter`, `frontmatter_dense` or
+/// `drawing`: only prose and frontmatter_dense get a dense vector.
+/// (Rustler encodes tuples of at most 7.)
 pub type Chunk = (
     String,
     String,
     String,
-    (Vec<String>, u16),
+    (Vec<String>, u16, u32),
     usize,
     usize,
     &'static str,
@@ -113,6 +117,7 @@ impl<S: Sink> Sink for Leading<'_, S> {
             }
             self.unused = None;
         }
+        c.3 .2 = crumb_end(&c.2, c.3 .2 as usize) as u32;
         self.sink.push(c)
     }
     fn clear(&mut self) {
@@ -401,17 +406,18 @@ fn tail(
             .filter(|t| !t.is_empty())
         {
             let mut c = make(note, &path, t, 0, 0, "frontmatter");
-            c.3 = (vec!["frontmatter".to_string()], 1);
+            c.3 = (vec!["frontmatter".to_string()], 1, c.3 .2);
             if std::mem::take(&mut dense) {
-                let input = match props(block) {
-                    v if v.is_empty() => note.head.clone(),
-                    v if note.head.is_empty() && !note.legacy => v,
-                    v => format!("{}\n\n{v}", note.head),
+                let (input, crumb) = match props(block) {
+                    v if v.is_empty() => (note.head.clone(), note.head.len()),
+                    v if note.head.is_empty() && !note.legacy => (v, 0),
+                    v => (format!("{}\n\n{v}", note.head), note.head.len()),
                 };
                 // No title, values or lead (R3c): nothing to embed, so the
                 // chunk stays keyword-only rather than send Voyage "".
                 if note.legacy || !input.is_empty() || emit.unused.is_some() {
                     c.2 = input;
+                    c.3 .2 = crumb as u32;
                     c.6 = FRONTMATTER_DENSE;
                 }
             }
@@ -1061,11 +1067,27 @@ fn make(note: &Note, path: &[String], text: &str, s: usize, e: usize, kind: &'st
         text.to_string(),
         input(&ctx),
         input(&emb),
-        (path.to_vec(), 1),
+        // The breadcrumb alone: `Leading` adds the line break(s) after it.
+        (path.to_vec(), 1, emb.len() as u32),
         s,
         e,
         kind,
     )
+}
+
+/// Where a dense input's body starts: after its `crumb` bytes of
+/// breadcrumb and the one or two line breaks that end it (`joined`,
+/// `with_lead_at`). 0 without a breadcrumb: the input is all body.
+fn crumb_end(input: &str, crumb: usize) -> usize {
+    if crumb == 0 || crumb > input.len() {
+        return 0;
+    }
+    let breaks = input.as_bytes()[crumb..]
+        .iter()
+        .take(2)
+        .take_while(|&&b| b == b'\n')
+        .count();
+    crumb + breaks
 }
 
 /// `head > h1 > h2 > leaf` in at most MAX_PREFIX bytes (Voyage rejects an
@@ -3114,5 +3136,80 @@ mod tests {
                 100.0 * (1.0 - after.as_secs_f64() / before.as_secs_f64())
             );
         }
+    }
+
+    // #2655: a chunk's dense body (`embed_text[crumb..]`) is what a title
+    // or heading rename leaves alone, so its vector is kept.
+    fn bodies(cs: &[Chunk]) -> Vec<(&str, &str)> {
+        cs.iter()
+            .filter(|c| c.6 == PROSE || c.6 == FRONTMATTER_DENSE)
+            .map(|c| (&c.2[..c.3 .2 as usize], &c.2[c.3 .2 as usize..]))
+            .collect()
+    }
+
+    fn lead_chunk(content: &str, title: &str, lead: Option<&str>) -> Vec<Chunk> {
+        let mut out = Vec::new();
+        each_chunk(content, "", title, &[], lead, false, &mut out);
+        out
+    }
+
+    #[test]
+    fn the_crumb_is_the_breadcrumb_and_its_line_breaks() {
+        let m = sized(600);
+        let note = format!("# T\n\n{m}\n\n## A\n\n{m}\n\n### B\n\n{m}");
+        let cs = lead_chunk(&note, "T", None);
+        let got: Vec<_> = bodies(&cs).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(got, ["T\n\n", "T > A\n\n", "T > A > B\n\n"]);
+        for c in &cs {
+            assert!(c.2[c.3 .2 as usize..].ends_with(c.0.as_str()));
+        }
+        // No title and no heading: all body.
+        let cs = lead_chunk(&m, "", None);
+        assert_eq!(bodies(&cs), [("", cs[0].0.as_str())]);
+    }
+
+    #[test]
+    fn a_title_rename_leaves_every_dense_body() {
+        let m = sized(600);
+        let note = format!("{m}\n\n## A\n\n{m}\n\n## B\n\n{m}");
+        let body = |t| -> Vec<String> {
+            bodies(&lead_chunk(&note, t, Some("Playbook: x")))
+                .into_iter()
+                .map(|(_, b)| b.to_string())
+                .collect()
+        };
+        assert_eq!(body("Old title"), body("A much longer new title"));
+        assert_eq!(body("Old title"), body(""));
+        // The lead stays in the body: an alias or description edit is a
+        // body change of the first chunk.
+        assert!(body("T")[0].starts_with("Playbook: x\n\n"));
+    }
+
+    #[test]
+    fn a_heading_rename_changes_only_the_body_that_holds_it() {
+        let m = sized(600);
+        let note =
+            |h: &str| format!("# T\n\n{m}\n\n## {h}\n\n{m}\n\n### Sub\n\n{m}\n\n## C\n\n{m}");
+        let a = lead_chunk(&note("Old"), "T", None);
+        let b = lead_chunk(&note("Renamed heading"), "T", None);
+        let (a, b) = (bodies(&a), bodies(&b));
+        assert_eq!(a.len(), b.len());
+        let changed: Vec<_> = (0..a.len()).filter(|&i| a[i].1 != b[i].1).collect();
+        assert_eq!(changed, [1], "only the chunk opening with the heading");
+        // Its child section's breadcrumb moved, its body did not.
+        assert_ne!(a[2].0, b[2].0);
+    }
+
+    #[test]
+    fn a_property_note_body_is_its_values() {
+        let note = "---\nstatus: open\nowner: Ann\n---\n";
+        let a = lead_chunk(note, "Old", None);
+        let b = lead_chunk(note, "New", None);
+        assert_eq!(bodies(&a).len(), 1);
+        assert_eq!(bodies(&a)[0].0, "Old\n\n");
+        assert_eq!(bodies(&a)[0].1, bodies(&b)[0].1);
+        // A title alone has no body: nothing to keep a vector by.
+        let c = lead_chunk("---\ntags: []\n---\n", "Old", None);
+        assert_eq!(bodies(&c), [("Old", "")]);
     }
 }

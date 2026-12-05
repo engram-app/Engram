@@ -63,6 +63,10 @@ defmodule Engram.Parsers.Markdown do
   - `:context_text` — "title > heading\\n\\ntext" for keyword search
   - `:embed_text`   — the same, for dense embedding. They are equal for
                       prose; a property note's dense input is its values
+  - `:crumb`        — bytes of `embed_text` that are the title and heading
+                      breadcrumb and the line break(s) after it (0 for
+                      none). The rest is the dense body, which a title or
+                      heading rename leaves as it was (#2655)
   - `:heading_path` — e.g. "Title > H1 > H2" (`:headings` joined, an
                       empty title left out)
   - `:headings`     — the same path as a list, title first ("" for none):
@@ -143,7 +147,7 @@ defmodule Engram.Parsers.Markdown do
     content
     |> Engram.Native.chunk(folder, title, aliases, lead(fm), legacy?)
     |> canvas_cards(path, content)
-    |> Enum.with_index(fn {text, context_text, embed_text, {headings, members}, char_start,
+    |> Enum.with_index(fn {text, context_text, embed_text, {headings, members, crumb}, char_start,
                            char_end, kind},
                           position ->
       %{
@@ -151,6 +155,7 @@ defmodule Engram.Parsers.Markdown do
         text: text,
         context_text: context_text,
         embed_text: embed_text,
+        crumb: crumb,
         heading_path: heading_path(headings),
         headings: headings,
         section_count: members,

@@ -143,9 +143,11 @@ defmodule Engram.Native do
 
   @doc """
   Chunks for `Engram.Parsers.Markdown.parse/2`: `[{text, context_text,
-  embed_text, {headings, section_count}, char_start, char_end, kind}]`,
-  before positions; `headings` is a list, title first, and `section_count`
-  the sections a min512 chunk joins (1 for one). Splits
+  embed_text, {headings, section_count, crumb}, char_start, char_end,
+  kind}]`, before positions; `headings` is a list, title first,
+  `section_count` the sections a min512 chunk joins (1 for one), and
+  `crumb` the bytes of `embed_text` before its dense body (the title and
+  heading breadcrumb and its line breaks). Splits
   frontmatter itself. Valid UTF-8 only. `legacy`: the pre-R3c inputs
   (aliases in every prefix), byte for byte, for old reuse fingerprints.
   `title` is the caller's, or `{:derive, fallback}`: `note_title(content) ||

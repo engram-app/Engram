@@ -125,10 +125,17 @@ heading-free section? If it is a handful, this is not worth building.
 
 ## Gotchas
 
-- `context_text` is `"folder > title > heading\n\ntext"`, and every
-  `build_heading_path/2` clause prepends the title. So chunk reuse keys on the
-  full embedded string, not the bare text — a title or folder change
-  invalidates every chunk in the note by design.
+- `context_text` is `"title > heading\n\ntext"` (no folder since R3c). Full
+  reuse (`context_hmac`) keys on the whole string, so a title or heading
+  rename misses it for every chunk under it. Since #2655 such a chunk still
+  keeps its dense vector when its **dense body** is unchanged: the chunker
+  returns `crumb` (bytes of `embed_text` that are the breadcrumb and its line
+  breaks), `chunks.dense_hmac` stores the 16-hex HMAC of the rest, and
+  `Indexing.keep_dense/5` copies the old point's vector into a new point
+  (new keyword vector, 0 Voyage tokens). The vector keeps the OLD breadcrumb
+  until the chunk's body next changes; the keyword leg has the new one. Rows
+  written before the column have NULL: any pass writes it (0 Voyage); a
+  rename before that pays one re-embed. A DEK rotation clears it the same way.
 - `char_start`/`char_end` on a chunk row are **section** offsets, so every
   sub-chunk of one section shares the same pair. They are not per-sub-chunk.
 - The bad shape is not "large notes". It is "large notes with no headings and

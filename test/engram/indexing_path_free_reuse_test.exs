@@ -243,7 +243,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
       Repo.update_all(
         from(c in Chunk, where: c.note_id == ^note.id and c.position == ^g.position),
-        [set: [context_hmac: hmac, member_hmacs: members]],
+        [set: [context_hmac: hmac, member_hmacs: members, dense_hmac: nil]],
         skip_tenant_check: true
       )
     end
@@ -380,7 +380,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
         for {chunk, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
           Repo.update_all(
             from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
-            [set: [context_hmac: hmac]],
+            [set: [context_hmac: hmac, dense_hmac: nil]],
             skip_tenant_check: true
           )
         end
@@ -424,7 +424,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
       for {group, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
         Repo.update_all(
           from(c in Chunk, where: c.note_id == ^note.id and c.position == ^group.position),
-          [set: [context_hmac: hmac]],
+          [set: [context_hmac: hmac, dense_hmac: nil]],
           skip_tenant_check: true
         )
       end
@@ -603,7 +603,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
           chunk.kind != "frontmatter" do
         Repo.update_all(
           from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
-          [set: [context_hmac: hmac]],
+          [set: [context_hmac: hmac, dense_hmac: nil]],
           skip_tenant_check: true
         )
       end
@@ -619,7 +619,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
       for {chunk, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
         Repo.update_all(
           from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
-          [set: [context_hmac: hmac]],
+          [set: [context_hmac: hmac, dense_hmac: nil]],
           skip_tenant_check: true
         )
       end

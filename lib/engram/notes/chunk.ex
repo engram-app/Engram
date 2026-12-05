@@ -22,6 +22,12 @@ defmodule Engram.Notes.Chunk do
     # Merged rows only: each member chunk's fingerprint, leading 16 hex
     # chars. See `Engram.Indexing.cap_chunks/4`.
     field :member_hmacs, {:array, :string}
+    # The chunk's dense body key, leading 16 hex chars: its dense input
+    # without the title and heading breadcrumb, under the model of the
+    # vector the point holds. A title or heading rename keeps the vector
+    # through it, with no Voyage call (#2655). Nil on a point with no dense
+    # vector and on rows written before the column.
+    field :dense_hmac, :string
 
     belongs_to :note, Engram.Notes.Note
     belongs_to :user, Engram.Accounts.User
@@ -41,6 +47,7 @@ defmodule Engram.Notes.Chunk do
       :qdrant_point_id,
       :context_hmac,
       :member_hmacs,
+      :dense_hmac,
       :note_id,
       :user_id,
       :vault_id

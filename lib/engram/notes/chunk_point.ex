@@ -17,6 +17,9 @@ defmodule Engram.Notes.ChunkPoint do
   clear of the `chunks` column writes this one in the same transaction
   (`Engram.Indexing.ChunkRows`), and `Engram.DataMigrations.ChunkPoints`
   copies it onto older rows. Nothing reads it yet.
+
+  `dense_hmac`: a copy of the twin `chunks.dense_hmac` (#2655), written
+  with it. Nothing reads it yet.
   """
   use Ecto.Schema
 
@@ -34,5 +37,6 @@ defmodule Engram.Notes.ChunkPoint do
     field :member_fps, :binary
     field :display_ct, :binary, redact: true
     field :context_hmac, :string
+    field :dense_hmac, :string
   end
 end

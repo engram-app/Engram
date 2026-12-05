@@ -46,7 +46,15 @@ defmodule Engram.Indexing.ChunkRows do
 
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
   # and `vault_id` are the note's, so they never differ.
-  @fields [:char_start, :char_end, :token_count, :qdrant_point_id, :context_hmac, :member_hmacs]
+  @fields [
+    :char_start,
+    :char_end,
+    :token_count,
+    :qdrant_point_id,
+    :context_hmac,
+    :member_hmacs,
+    :dense_hmac
+  ]
 
   @doc """
   Makes `note_id`'s rows equal `rows` (chunk row maps, one per position),
@@ -95,9 +103,10 @@ defmodule Engram.Indexing.ChunkRows do
         UPDATE chunks c SET char_start = u.cs, char_end = u.ce, token_count = u.tc,
           qdrant_point_id = u.pid, context_hmac = u.h,
           member_hmacs = CASE WHEN u.mh IS NULL THEN NULL
-            ELSE ARRAY(SELECT jsonb_array_elements_text(u.mh::jsonb)) END
+            ELSE ARRAY(SELECT jsonb_array_elements_text(u.mh::jsonb)) END,
+          dense_hmac = u.dh
         FROM unnest($2::int4[], $3::int4[], $4::int4[], $5::int8[], $6::uuid[], $7::text[],
-                    $8::text[]) AS u(pos, cs, ce, tc, pid, h, mh)
+                    $8::text[], $9::text[]) AS u(pos, cs, ce, tc, pid, h, mh, dh)
         WHERE c.note_id = $1 AND c.position = u.pos
         """,
         [
@@ -108,7 +117,8 @@ defmodule Engram.Indexing.ChunkRows do
           col.(:token_count),
           Enum.map(col.(:qdrant_point_id), &Ecto.UUID.dump!/1),
           col.(:context_hmac),
-          Enum.map(col.(:member_hmacs), &(&1 && Jason.encode!(&1)))
+          Enum.map(col.(:member_hmacs), &(&1 && Jason.encode!(&1))),
+          col.(:dense_hmac)
         ]
       )
 
@@ -116,7 +126,8 @@ defmodule Engram.Indexing.ChunkRows do
   end
 
   @doc """
-  Clears the chunk-reuse fingerprints (`context_hmac`) of `{:notes, ids}` or
+  Clears the chunk-reuse fingerprints (`context_hmac`, and the dense body
+  key `dense_hmac`, which reuses a vector as surely) of `{:notes, ids}` or
   of every note of `{:user, user_id}`: on `chunks` and on their
   `chunk_points` twins, in that order (the lock order above), in the
   caller's transaction and tenant (or the maintenance pool via `repo`).
@@ -128,14 +139,14 @@ defmodule Engram.Indexing.ChunkRows do
           non_neg_integer()
   def clear_fingerprints!(scope, repo \\ Repo) do
     {n, _} =
-      from(c in Chunk, where: not is_nil(c.context_hmac))
+      from(c in Chunk, where: not is_nil(c.context_hmac) or not is_nil(c.dense_hmac))
       |> scoped(scope)
-      |> repo.update_all(set: [context_hmac: nil])
+      |> repo.update_all(set: [context_hmac: nil, dense_hmac: nil])
 
     {_, _} =
-      from(p in ChunkPoint, where: not is_nil(p.context_hmac))
+      from(p in ChunkPoint, where: not is_nil(p.context_hmac) or not is_nil(p.dense_hmac))
       |> scoped(scope)
-      |> repo.update_all(set: [context_hmac: nil])
+      |> repo.update_all(set: [context_hmac: nil, dense_hmac: nil])
 
     n
   end
@@ -158,11 +169,42 @@ defmodule Engram.Indexing.ChunkRows do
   defp scoped(q, {:user, id}), do: where(q, [c], c.user_id == ^id)
 
   @doc """
+  Clears the dense body key (`dense_hmac`) of `note`'s rows for these points,
+  on `chunks` and their `chunk_points` twins: a pass found no dense vector
+  behind them (`Engram.Indexing`), so the retry must not plan to keep one.
+  Their own transaction, in the owner's tenant, after the note lock.
+  """
+  @spec forget_dense_keys!(map(), [Ecto.UUID.t()]) :: :ok
+  def forget_dense_keys!(note, point_ids) do
+    {:ok, :ok} =
+      Repo.with_tenant(note.user_id, fn ->
+        :ok = lock_notes!([note.id])
+
+        for {schema, point} <- [{Chunk, :qdrant_point_id}, {ChunkPoint, :point_id}] do
+          {_, _} =
+            from(r in schema,
+              where: r.note_id == ^note.id and field(r, ^point) in ^point_ids
+            )
+            |> Repo.update_all(set: [dense_hmac: nil])
+        end
+
+        :ok
+      end)
+
+    :ok
+  end
+
+  @doc """
   Re-keys a note's fingerprints after a DEK rotation (`olds` -> `news`, in
   order): clears those under neither key (text edited since the last
   index), then maps each old one to its new twin. On `chunks`, then on the
   `chunk_points` twins, in the caller's tenant transaction, after its
   `lock_notes!/2`.
+
+  The dense body keys (`dense_hmac`, #2655) are cleared, not re-keyed: a
+  full reuse carries a row's key forward unchanged, so an old-key one would
+  never match again. The note's next pass writes them under the new key; a
+  rename before that pays one re-embed, as before the column.
   """
   @spec rekey_fingerprints!(Ecto.UUID.t(), [String.t()], [String.t()]) :: :ok
   def rekey_fingerprints!(note_id, olds, news) do
@@ -188,6 +230,10 @@ defmodule Engram.Indexing.ChunkRows do
           update: [set: [context_hmac: m.new]]
         )
         |> Repo.update_all([])
+
+      {_, _} =
+        from(r in schema, where: r.note_id == ^note_id and not is_nil(r.dense_hmac))
+        |> Repo.update_all(set: [dense_hmac: nil])
     end
 
     :ok

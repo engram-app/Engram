@@ -27,9 +27,14 @@ defmodule Engram.Native.ChunkerTest do
     end)
   end
 
+  # The goldens predate `:crumb` (#2655), which adds a field and changes no
+  # input: compared without it here, pinned on its own below.
+  defp parsed(input, path, opts \\ []),
+    do: input |> Markdown.parse(path, opts) |> Enum.map(&Map.delete(&1, :crumb))
+
   test "legacy output matches the pre-R3c golden set byte for byte" do
     for %{input: input, path: path, chunks: chunks} <- @golden do
-      assert Markdown.parse(input, path, legacy: true) == expected(chunks),
+      assert parsed(input, path, legacy: true) == expected(chunks),
              "legacy chunker output changed for #{inspect(path)}: it must not, ever"
     end
   end
@@ -38,8 +43,28 @@ defmodule Engram.Native.ChunkerTest do
     assert length(@path_free) == length(@golden)
 
     for %{input: input, path: path, chunks: chunks} <- @path_free do
-      assert Markdown.parse(input, path) == expected(chunks),
+      assert parsed(input, path) == expected(chunks),
              "chunker output changed for #{inspect(path)}: bump @chunker_version and regenerate"
+    end
+  end
+
+  # #2655: over the golden notes, a dense chunk's `embed_text` is its
+  # breadcrumb (one line: the title and headings) and the dense body, which
+  # holds the chunk text. The body is what a title or heading
+  # rename leaves alone, so a wrong cut would re-embed on rename (too
+  # short a crumb) or keep a vector for a changed body (too long a one).
+  test "the crumb cuts every golden dense input at its breadcrumb" do
+    for %{input: input, path: path} <- @path_free,
+        c <- Markdown.parse(input, path),
+        Markdown.dense_kind?(c.kind) do
+      crumb = binary_part(c.embed_text, 0, c.crumb)
+      body = binary_part(c.embed_text, c.crumb, byte_size(c.embed_text) - c.crumb)
+      line = String.trim_trailing(crumb, "\n")
+
+      refute line =~ "\n", inspect({path, crumb})
+      assert crumb == "" or (byte_size(crumb) - byte_size(line)) in 1..2, inspect({path, crumb})
+      refute String.starts_with?(body, "\n"), inspect({path, body})
+      if c.kind == "prose", do: assert(String.ends_with?(body, c.text), inspect(path))
     end
   end
 
