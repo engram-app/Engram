@@ -1060,6 +1060,59 @@ defmodule Engram.IndexingNoteCapTest do
                all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id})
     end
 
+    # Staging 2026-12-04 (row 4) could not run this: its accounts are
+    # uncapped. A real Free account (no override): its 500-chunk note, over
+    # the Free per-note cap of 128, while the account sits past its 12,000
+    # points budget. The keep-dense recap is refused on the budget, parks
+    # the note, the next morning's sweep leaves it alone, and an edit ends
+    # the park.
+    test "a Free account at its points budget: the refused recap parks until edited", %{
+      user: user,
+      vault: vault
+    } do
+      assert Engram.Billing.effective_limit(user, :note_points_cap) == 128
+      assert Engram.Billing.effective_limit(user, :index_points_cap) == 12_000
+
+      content = sections(500)
+      note = insert_note(user, vault, content)
+      index_uncapped(note)
+      rows = rows_for(note)
+      seed_points(user, vault, 12_600)
+
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+      assert [job] = all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id})
+      assert job.args["recap"] == true
+      assert :ok = perform_job(RebuildStaleNote, job.args)
+      complete!(job)
+
+      # Refused: dense points kept, still over the cap, parked until edited.
+      assert rows_for(note) == rows
+      parked = reload(note)
+      assert parked.index_tier == nil
+      assert parked.embed_retry_after == EmbedNote.parked_until_edited()
+
+      # The next morning: every clock cooldown has run out, the park has not.
+      a_day_passes(note)
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+      assert all_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id}) == []
+
+      # An edit ends the park: its own pass (over budget, not keep-dense)
+      # floors the note and clears the stamp.
+      {:ok, _} =
+        Engram.Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => note.path, "content" => content <> "\n\nedited", "mtime" => 2_000.0},
+          actor: "api"
+        )
+
+      assert :ok = embed(note)
+      edited = reload(note)
+      assert edited.embed_hash == edited.content_hash
+      assert is_nil(edited.embed_retry_after)
+      assert edited.index_tier == "floor_paid"
+    end
+
     # Prod 2026-12-01: 823 recaps a day, the same notes every morning. A note
     # no merge fits under its cap (cap 1, ~150 KB: one 7,500-token group
     # cannot hold it) is refused by the keep-dense recap and left unchanged,

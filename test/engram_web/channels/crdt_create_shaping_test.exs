@@ -14,7 +14,7 @@ defmodule EngramWeb.CrdtCreateShapingTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Notes, Vaults}
-  alias Engram.Notes.{CrdtBridge, Note}
+  alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, Note}
   alias Engram.Repo
   alias Engram.Workers.{EmbedNote, ExtractNoteLinks, NoteCommitted}
   alias EngramWeb.SyncRateLimit
@@ -81,6 +81,16 @@ defmodule EngramWeb.CrdtCreateShapingTest do
     id = Ecto.UUID.generate()
     assert {:ok, %{doc_id: ^id}} = create(socket, id, path)
     id
+  end
+
+  # A typed edit as the room persists it: the note's stored doc with its
+  # text replaced, checkpointed.
+  defp type!(user, vault, note_id, text) do
+    {:ok, row} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note!(note_id) end)
+    {:ok, state} = Crypto.decrypt_crdt_state(row, user)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    :ok = CrdtBridge.diff_into_text(Yex.Doc.get_text(doc, CrdtBridge.text_name()), text)
+    CrdtCheckpoint.checkpoint(user.id, vault.id, note_id, doc)
   end
 
   defp committed_priority(note_id) do
@@ -225,6 +235,70 @@ defmodule EngramWeb.CrdtCreateShapingTest do
       dispatch_committed!()
 
       assert [%{priority: 0}] = all_enqueued(worker: ExtractNoteLinks, args: %{note_id: note.id})
+    end
+
+    # Staging 2026-12-04 (row 3): a device typing into a note it had just
+    # created, every 5 s, while another vault first-synced. 21 of 25 edits
+    # ran their NoteCommitted at backfill rank: the note was not embedded
+    # yet (its first embed waits for the typing to settle), and the
+    # checkpoint ranked by "never embedded" alone.
+    test "a typed edit of a not-yet-embedded note ranks live, outside a bulk create",
+         %{user: user, vault: vault} do
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+      socket = join!(user, vault)
+      id = create!(socket, "Typing.md")
+      dispatch_committed!()
+
+      :ok = type!(user, vault, id, "# Typing.md\n\nlive edit 1\n")
+
+      assert [%{priority: 0} = job] = all_enqueued(worker: NoteCommitted, args: %{note_id: id})
+      # Its first index still embeds dense at once, as the live create did.
+      assert job.args["first_index"] == true
+      dispatch_committed!()
+      assert [%{priority: 0} = embed] = all_enqueued(worker: EmbedNote, args: %{note_id: id})
+      refute Map.has_key?(embed.args, "defer_dense")
+    end
+
+    # The other side: a vault bulk-creating sends some bodies after the
+    # create (a note over the genesis cap goes through the room), and those
+    # checkpoints must keep the bulk rank.
+    test "a not-yet-embedded note's checkpoint ranks bulk while its vault bulk-creates",
+         %{user: user, vault: vault} do
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+      socket = join!(user, vault)
+
+      ids =
+        for i <- 1..(SyncRateLimit.vault_create_bulk_after() + 1), do: create!(socket, "I#{i}.md")
+
+      dispatch_committed!()
+
+      id = List.last(ids)
+      :ok = type!(user, vault, id, "# I.md\n\nbody sent after the create\n")
+
+      assert [%{priority: priority}] = all_enqueued(worker: NoteCommitted, args: %{note_id: id})
+      assert priority == EmbedNote.backfill_priority()
+    end
+
+    # An embedded note's edit ranks live whatever its vault is doing.
+    test "an embedded note's checkpoint ranks live while its vault bulk-creates",
+         %{user: user, vault: vault} do
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+      socket = join!(user, vault)
+
+      ids =
+        for i <- 1..(SyncRateLimit.vault_create_bulk_after() + 1), do: create!(socket, "E#{i}.md")
+
+      dispatch_committed!()
+      id = List.last(ids)
+
+      Repo.with_tenant!(user.id, fn ->
+        Repo.update_all(from(n in Note, where: n.id == ^id), set: [embed_hash: "embedded"])
+      end)
+
+      :ok = type!(user, vault, id, "# E.md\n\nedited\n")
+
+      assert [%{priority: 0} = job] = all_enqueued(worker: NoteCommitted, args: %{note_id: id})
+      refute job.args["first_index"]
     end
   end
 
