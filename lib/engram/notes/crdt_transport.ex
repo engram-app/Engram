@@ -546,25 +546,33 @@ defmodule Engram.Notes.CrdtTransport do
   end
 
   @doc """
-  The note's tail as `count:newest id` ('' when empty; uuidv7 ids, so the
-  newest is the latest append). Captured BEFORE a rebuild so
-  `store_head_if_unchanged/4` can detect a tail that changed under it: an
-  append moves the newest id, and a checkpoint that prunes older rows under
-  a newer one (`CrdtCheckpoint` prunes only the rows its room holds) moves
-  the count, where the newest id alone would not. Public for the CAS
-  regression tests. (No @spec — see backfill_head/3.)
+  The note's snapshot and tail as `snapshot nonce:tail row count`, captured
+  BEFORE a rebuild so `store_head_if_unchanged/4` can detect a doc that moved
+  under it. Every crdt_state write takes a fresh nonce (the same fence
+  `Notes` writers use), and every tail prune is a checkpoint that writes
+  one, so between two nonces the tail only grows: an append moves the count
+  and a checkpoint moves the nonce. Row ids are not part of it: they come
+  from each node's clock, so during a room handoff a row can commit with an
+  id below the tail's newest, and a prune of one row plus such an append
+  leaves count and newest id both unchanged. Public for the CAS regression
+  tests. (No @spec, see backfill_head/3.)
   """
   def tail_watermark(user, note_id) do
     {:ok, wm} =
       Repo.with_tenant(user.id, fn ->
         Repo.one(
-          from l in CrdtUpdateLog,
-            where: l.note_id == ^note_id,
-            select: fragment("coalesce(count(*)::text || ':' || max(?::text), '')", l.id)
+          from n in Note,
+            where: n.id == ^note_id,
+            select:
+              fragment(
+                "coalesce(encode(?, 'hex'), '') || ':' || (SELECT count(*) FROM crdt_update_log l WHERE l.note_id = ?)::text",
+                n.crdt_state_nonce,
+                n.id
+              )
         )
       end)
 
-    wm
+    wm || ""
   end
 
   @doc """
@@ -576,11 +584,12 @@ defmodule Engram.Notes.CrdtTransport do
   stale one accepts a delete that loses edits.
 
   The note row is locked first, and a note already locked is skipped: an
-  append in flight holds a key-share lock on it (the tail row's foreign key)
-  until it commits, and its row is invisible to this transaction until then,
-  so without the lock a watermark match could not tell it apart from no
-  append. Holding the lock, the tail is re-read in a fresh statement (READ
-  COMMITTED) and no append can commit until this one does.
+  append in flight holds a key-share lock on it until it commits, and its
+  row is invisible to this transaction until then, so without the lock a
+  watermark match could not tell it apart from no append. Holding the lock,
+  the tail is re-read in a fresh statement (READ COMMITTED). An append that
+  starts meanwhile waits on the lock (its first step, `CrdtPersistence`'s
+  `locked`) and then reads the head this stores, so it clears it.
   Returns `{:ok, {count, nil}}` (count is 0 when the CAS rejects). Public for
   the CAS regression tests. (No @spec — see backfill_head/3.)
   """
@@ -594,22 +603,29 @@ defmodule Engram.Notes.CrdtTransport do
             select: true
         )
 
-      stored =
-        if locked == true and tail_watermark(user, note_id) == watermark do
-          from(n in Note,
-            where: n.id == ^note_id and n.kind == "note" and is_nil(n.crdt_head)
-          )
-          |> Repo.update_all(set: [crdt_head: head])
-        else
-          {0, nil}
-        end
+      if locked == true do
+        stored =
+          if tail_watermark(user, note_id) == watermark do
+            from(n in Note,
+              where: n.id == ^note_id and n.kind == "note" and is_nil(n.crdt_head)
+            )
+            |> Repo.update_all(set: [crdt_head: head])
+          else
+            {0, nil}
+          end
 
-      # Won or lost, the body head follows the notes one: a lost CAS over a
-      # split (body NULL or different, notes set) heals it, so the next warm
-      # does not rebuild the doc again (`NoteBody.head_cold/0`). In step, it
-      # writes nothing.
-      NoteBody.sync!(note_id, [:crdt_head])
-      stored
+        # Won or lost, the body head follows the notes one: a lost CAS over a
+        # split (body NULL or different, notes set) heals it, so the next warm
+        # does not rebuild the doc again (`NoteBody.head_cold/0`). In step, it
+        # writes nothing. Only under the row lock: on a note a writer holds,
+        # the sync would wait on the body row that writer resets, then copy
+        # the notes head as of its own snapshot over that reset. The writer
+        # leaves both copies in step itself.
+        NoteBody.sync!(note_id, [:crdt_head])
+        stored
+      else
+        {0, nil}
+      end
     end)
   end
 
