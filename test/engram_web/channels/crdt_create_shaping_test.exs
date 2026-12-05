@@ -279,6 +279,28 @@ defmodule EngramWeb.CrdtCreateShapingTest do
       assert priority == EmbedNote.backfill_priority()
     end
 
+    # The same bulk body's link extraction: an over-cap note of a first sync
+    # must not promote its links job to rank 0 ahead of every live write's.
+    test "a bulk-lane checkpoint keeps its link extraction last",
+         %{user: user, vault: vault} do
+      EngramWeb.RateLimiter.reset_buckets!(@burst_ms)
+      socket = join!(user, vault)
+
+      ids =
+        for i <- 1..(SyncRateLimit.vault_create_bulk_after() + 1), do: create!(socket, "L#{i}.md")
+
+      dispatch_committed!()
+
+      id = List.last(ids)
+      :ok = type!(user, vault, id, "# L.md\n\nbody sent after the create [[Other]]\n")
+      dispatch_committed!()
+
+      assert [%{priority: priority}] =
+               all_enqueued(worker: ExtractNoteLinks, args: %{note_id: id})
+
+      assert priority == EmbedNote.backfill_priority()
+    end
+
     # An embedded note's edit ranks live whatever its vault is doing.
     test "an embedded note's checkpoint ranks live while its vault bulk-creates",
          %{user: user, vault: vault} do
