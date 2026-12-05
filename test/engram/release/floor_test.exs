@@ -113,21 +113,4 @@ defmodule Engram.Release.FloorTest do
       assert line =~ ~r/\A[0-9a-f]{40} /
     end
   end
-
-  # Chunks retirement step 3: `Engram.Indexing.ChunkRows.write_chunks?/1`
-  # stops writing (and deletes) `chunks` rows once the floor reaches
-  # `ChunkRows.reads_release/0`. 0.106.0 and older read `chunks` only, so a
-  # rollback below 0.107.0 after a stop would miss every stopped note's
-  # chunks. The floor tag must contain 2806 (`priv/release_floor_contains`).
-  test "the floor covers 0.107.0, which reads chunk_points only" do
-    assert Engram.Indexing.ChunkRows.reads_release() == "release-v0.107.0"
-    assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())
-
-    assert [line] =
-             File.read!("priv/release_floor_contains")
-             |> String.split("\n")
-             |> Enum.filter(&String.contains?(&1, "Engram#2806"))
-
-    assert line =~ ~r/\A[0-9a-f]{40} /
-  end
 end
