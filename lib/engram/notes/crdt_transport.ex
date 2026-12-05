@@ -22,7 +22,6 @@ defmodule Engram.Notes.CrdtTransport do
     CrdtPersistence,
     CrdtRegistry,
     CrdtRoom,
-    CrdtUpdateLog,
     Note,
     NoteBody
   }
@@ -579,9 +578,9 @@ defmodule Engram.Notes.CrdtTransport do
   Persist the head ONLY if the column is still NULL (don't overwrite a peer
   self-heal) AND the tail is still `watermark` (don't persist a head computed
   from a now-stale tail). A losing CAS leaves NULL for the next poll — bounded
-  one-poll staleness instead of a persisted stale head. A stored head is
-  trusted by the stale-delete fast path (`Notes.check_delete_base`), so a
-  stale one accepts a delete that loses edits.
+  one-poll staleness instead of a persisted stale head. Clients compare
+  stored heads to skip a sync (the plugin's open-note heal), so a stale one
+  hides edits from them.
 
   The note row is locked first, and a note already locked is skipped: an
   append in flight holds a key-share lock on it until it commits, and its
