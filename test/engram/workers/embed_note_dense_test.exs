@@ -300,6 +300,160 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
     end
   end
 
+  # Engram#2655, by design: a title or heading rename re-embeds the chunks
+  # under it. These pin that it is as cheap as it can be.
+  describe "title renames" do
+    defp titled(title, first),
+      do: String.replace(content(first), "# Plan", "# #{title}", global: false)
+
+    defp save_content(ctx, content) do
+      {:ok, _} =
+        Notes.upsert_note(
+          ctx.user,
+          ctx.vault,
+          %{
+            "path" => "Plan.md",
+            "content" => content,
+            "mtime" => 1_000.0 + System.unique_integer([:positive])
+          },
+          actor: "api"
+        )
+
+      _ = NoteCommittedDispatch.run()
+      :ok
+    end
+
+    # Each Voyage call's texts, in order.
+    defp embed_calls do
+      receive do
+        {:embedded, texts} -> [texts | embed_calls()]
+      after
+        0 -> []
+      end
+    end
+
+    defp settle_dense(note), do: run_dense(note, DateTime.add(DateTime.utc_now(), 301, :second))
+
+    defp capture_rename_embed do
+      id = "rename-embed-#{System.unique_integer([:positive])}"
+      me = self()
+
+      :telemetry.attach(
+        id,
+        [:engram, :indexing, :rename_embed],
+        fn _e, m, meta, _ -> send(me, {:rename_embed, m, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+    end
+
+    test "three renames in a row cost one Voyage call set, for the final title only",
+         %{note: note} = ctx do
+      for title <- ["Alpha", "Beta", "Gamma"] do
+        :ok = save_content(ctx, titled(title, "draft 0"))
+        run_keyword_pass(note)
+      end
+
+      assert drain_embedded() == []
+      assert length(pending(EmbedNoteDense, note)) == 1
+
+      assert :ok = settle_dense(note)
+      assert [texts] = embed_calls()
+      assert Enum.all?(texts, &(&1 =~ "Gamma"))
+      refute Enum.any?(texts, &(&1 =~ "Alpha" or &1 =~ "Beta"))
+    end
+
+    test "a rename plus a body edit in the same window is one dense pass", %{note: note} = ctx do
+      :ok = save_content(ctx, titled("Renamed", "draft 0"))
+      run_keyword_pass(note)
+      :ok = save_content(ctx, titled("Renamed", "edited body"))
+      run_keyword_pass(note)
+      _ = drain_passes()
+
+      assert :ok = settle_dense(note)
+      assert [_one_call] = embed_calls()
+      assert [{:embedded, :settle}] = drain_passes()
+      assert pending(EmbedNoteDense, note) == []
+    end
+
+    test "renaming back within the vector-cache window is free (cache TTL 24 h)",
+         %{note: note} = ctx do
+      :ok = save_content(ctx, titled("Other", "draft 0"))
+      run_keyword_pass(note)
+      assert :ok = settle_dense(note)
+      assert [_paid] = embed_calls()
+
+      :ok = save_content(ctx, content("draft 0"))
+      run_keyword_pass(note)
+      assert :ok = settle_dense(note)
+      assert embed_calls() == []
+    end
+
+    test "a second note with the same text is served from the vector cache", %{
+      user: user,
+      vault: vault
+    } do
+      twin =
+        Engram.Fixtures.insert_note!(user, vault, %{
+          path: "Twin.md",
+          content: content("draft 0")
+        })
+
+      assert :ok = perform_job(EmbedNote, %{note_id: twin.id, user_id: user.id})
+      assert embed_calls() == []
+    end
+
+    test "rename-attributed demand is counted once per burst, not per save",
+         %{note: note} = ctx do
+      capture_rename_embed()
+
+      for title <- ["Alpha", "Beta", "Gamma"] do
+        :ok = save_content(ctx, titled(title, "draft 0"))
+        run_keyword_pass(note)
+      end
+
+      assert_received {:rename_embed, %{chunks: 2, tokens: tokens}, %{deferred: "true"}}
+      assert tokens > 0
+      refute_received {:rename_embed, _, _}
+
+      assert :ok = settle_dense(note)
+      refute_received {:rename_embed, _, _}
+    end
+
+    test "a body edit is not rename spend", %{note: note} = ctx do
+      capture_rename_embed()
+      :ok = save_content(ctx, content("edited body"))
+      run_keyword_pass(note)
+      assert :ok = settle_dense(note)
+      refute_received {:rename_embed, _, _}
+    end
+
+    test "an immediate (agent) rename counts its paid chunks", %{note: note} = ctx do
+      capture_rename_embed()
+      :ok = type_save_agent(ctx, titled("Agent Title", "draft 0"))
+      run_keyword_pass(note)
+      assert_received {:rename_embed, %{chunks: 2}, %{deferred: "false"}}
+    end
+
+    defp type_save_agent(ctx, content) do
+      {:ok, _} =
+        Notes.upsert_note(
+          ctx.user,
+          ctx.vault,
+          %{
+            "path" => "Plan.md",
+            "content" => content,
+            "mtime" => 1_000.0 + System.unique_integer([:positive])
+          },
+          actor: "mcp"
+        )
+
+      _ = NoteCommittedDispatch.run()
+      :ok
+    end
+  end
+
   test "config: 5 min settle and 30 min ceiling, env-overridable" do
     Application.delete_env(:engram, :embed_dense_settle_seconds)
     Application.delete_env(:engram, :embed_dense_max_wait_seconds)

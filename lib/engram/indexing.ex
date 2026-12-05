@@ -1345,6 +1345,7 @@ defmodule Engram.Indexing do
         # counting its upsert too would count the same points twice.
         emit_points_written(prepared)
         emit_chunks(prepared)
+        emit_rename_embed(prepared)
         {:ok, length(chunk_rows)}
       end
     end
@@ -1440,6 +1441,25 @@ defmodule Engram.Indexing do
 
     :ok
   end
+
+  # Rename-attributed embed demand (`retitled_chunks/5`): chunks and estimated
+  # tokens, once per committed pass that saw the change. `deferred` is a typed
+  # edit's keyword pass, whose dense bill follows at settle (one bill for the
+  # whole burst); an upper bound of what is paid, a vector-cache hit or a
+  # rename undone before settle costs nothing.
+  defp emit_rename_embed(%{retitled: [_ | _] = chunks} = prepared) do
+    bytes = chunks |> Enum.map(&IO.iodata_length(&1.embed_text)) |> Enum.sum()
+
+    :telemetry.execute(
+      [:engram, :indexing, :rename_embed],
+      %{chunks: length(chunks), tokens: UsageMeters.estimate_tokens(bytes)},
+      %{deferred: to_string(Map.get(prepared, :deferred_dense?, false))}
+    )
+
+    :ok
+  end
+
+  defp emit_rename_embed(_prepared), do: :ok
 
   # A pass planned from content a newer edit has since replaced (a recap or
   # version rebuild running beside the edit's own EmbedNote) rolls back
@@ -2939,9 +2959,50 @@ defmodule Engram.Indexing do
       dense?: dense?,
       reused_point_ids: reused,
       legacy_reused: legacy,
+      retitled: retitled_chunks(entries, rows, reused, content_key, note),
       stale_point_ids: Enum.map(existing, fn {_h, id, _t} -> id end) -- reused
     }
   end
+
+  # The chunks this pass re-embeds ONLY because their title or heading prefix
+  # moved (Engram#2655, by design): the text is the text a stored row was
+  # built from, the fingerprint is not. Rename-attributed spend, counted by
+  # `emit_rename_embed/1`.
+  #
+  # Only against dense-held rows: when the note's last dense pass is its last
+  # pass (`embed_hash == dense_indexed_hash`). A typed burst's later keyword
+  # passes read keyword-only rows, whose text always matches, so counting
+  # there would charge the burst once per save and a dense backfill once more.
+  # The first pass of a burst (or an immediate agent write) sees the dense
+  # rows and counts the change once. Merged groups are skipped: their text
+  # is the members' join, which a row's checksum cannot attribute.
+  defp retitled_chunks(entries, rows, reused, content_key, %{
+         embed_hash: hash,
+         dense_indexed_hash: hash
+       })
+       when is_binary(hash) do
+    taken = MapSet.new(reused)
+
+    stale_sums =
+      for {_hmac, id, _tokens, _members, sum} <- rows,
+          id != nil,
+          sum != nil,
+          not MapSet.member?(taken, id),
+          into: MapSet.new(),
+          do: sum
+
+    if MapSet.size(stale_sums) == 0 do
+      []
+    else
+      for {:embed, chunk} <- entries,
+          Markdown.dense_kind?(chunk.kind),
+          not Map.get(chunk, :merged, false),
+          MapSet.member?(stale_sums, text_sum(content_key, chunk.text)),
+          do: chunk
+    end
+  end
+
+  defp retitled_chunks(_entries, _rows, _reused, _content_key, _note), do: []
 
   # Takes one of the rows stored under `stored` for `chunk`, which writes
   # `hmac` (the stored fingerprint itself, or its R3c successor): a reuse
@@ -3998,6 +4059,8 @@ defmodule Engram.Indexing do
        # is either a stray or a row pointing at nothing.
        reused_point_ids: plan.reused_point_ids,
        legacy_reused: Map.get(plan, :legacy_reused, 0),
+       retitled: Map.get(plan, :retitled, []),
+       deferred_dense?: Map.get(plan, :partial?, false),
        stale_point_ids: unrewritten(plan.stale_point_ids, qdrant_points),
        payload_hash: payload_hash(note_payload),
        rebuild?: rebuild?,
