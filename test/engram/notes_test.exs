@@ -2273,10 +2273,9 @@ defmodule Engram.NotesTest do
           actor: "api"
         )
 
-      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
-      expected_hmac = Engram.Crypto.hmac_field(filter_key, "projects/q3")
-
-      assert note.folder_hmac == expected_hmac
+      # Release Q2: a note carries no folder hash (its folder is its
+      # `folder_ref_id`); only the encrypted envelope.
+      assert note.folder_hmac == nil
       assert is_binary(note.folder_ciphertext)
       assert byte_size(note.folder_nonce) == 12
     end
@@ -2635,9 +2634,9 @@ defmodule Engram.NotesTest do
 
       {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
       assert after_row.path_hmac == Engram.Crypto.hmac_field(filter_key, "New/Note.md")
-      assert after_row.folder_hmac == Engram.Crypto.hmac_field(filter_key, "New")
+      # Release Q2: a note carries no folder hash.
+      assert after_row.folder_hmac == nil
       refute after_row.path_hmac == before.path_hmac
-      refute after_row.folder_hmac == before.folder_hmac
     end
   end
 

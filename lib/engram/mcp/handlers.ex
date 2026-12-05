@@ -634,6 +634,15 @@ defmodule Engram.MCP.Handlers do
           "new_folder must be a non-empty path outside the folder being renamed"
         )
 
+      # A refusal that clears on its own (`Folders.rename/5`); same meaning
+      # as the web app's toast (frontend/src/api/queries.ts).
+      {:error, :folder_unavailable} ->
+        ToolError.error(
+          :folder_unavailable,
+          "Folder #{old_folder} cannot be moved right now (the server is still " <>
+            "preparing it, or its notes changed during the move); try again shortly"
+        )
+
       # Catch-all (Bug 2): Folders.rename can surface a non-:conflict
       # {:error, reason} (e.g. a crypto failure in the attachment leg). Without
       # this clause it CaseClauseError'd → 500.

@@ -77,7 +77,6 @@ defmodule Engram.DataCase do
       # this, one test marking IndexVersions done (the runner's perform does,
       # on an empty DB) turns off the version sweeps in every later test.
       Engram.DataMigrations.reset_cache()
-      Engram.Cache.clear_local(:folder_hash_gate)
       Engram.Cache.clear_local(:chunk_reads_gate)
       reset_rebuild_gate()
     end

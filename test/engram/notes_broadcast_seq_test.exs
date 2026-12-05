@@ -98,11 +98,13 @@ defmodule Engram.NotesBroadcastSeqTest do
     assert del["seq"] == up["seq"]
   end
 
+  # The cascade (`Notes.rename_folder/4`): batch moves and merges still run
+  # it since release Q2; a plain folder rename writes one folder row.
   test "a folder rename cascade carries its one seq on both legs", %{user: user, vault: vault} do
     note = put_note(user, vault, "Old/a.md")
     drain()
 
-    {:ok, _} = Folders.rename(user, vault, "Old", "New")
+    {:ok, _} = Notes.rename_folder(user, vault, "Old", "New")
     up = next_event("upsert", "New/a.md")
     del = next_event("delete", "Old/a.md")
 

@@ -682,22 +682,9 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert reloaded_note.path_hmac == expected_path_hmac
     end
 
-    test "note folder_hmac matches new filter_key after rotation", %{user: user, note: note} do
+    test "a note's folder hash stays empty after rotation", %{user: user, note: note} do
       assert :ok = UserDekRotation.rotate_user(user.id)
-
-      reloaded_user =
-        Repo.one!(from(u in Engram.Accounts.User, where: u.id == ^user.id),
-          skip_tenant_check: true
-        )
-
-      reloaded_note =
-        Engram.Fixtures.raw_note!(note.id)
-
-      {:ok, new_dek} = Crypto.get_dek(reloaded_user)
-      new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
-      expected_folder_hmac = Crypto.hmac_field(new_filter_key, "subfolder")
-
-      assert reloaded_note.folder_hmac == expected_folder_hmac
+      assert Engram.Fixtures.raw_note!(note.id).folder_hmac == nil
     end
 
     test "note tags_hmac matches new filter_key after rotation", %{user: user, note: note} do
@@ -759,35 +746,10 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert id == vault.id
     end
 
-    test "note folder_hmac for empty folder is recomputed correctly", %{user: user, vault: vault} do
-      note =
-        Engram.Fixtures.insert_note!(user, vault, %{
-          path: "rootlevel.md",
-          content: "x",
-          folder: ""
-        })
-
-      assert :ok = UserDekRotation.rotate_user(user.id)
-
-      reloaded_user =
-        Repo.one!(from(u in Engram.Accounts.User, where: u.id == ^user.id),
-          skip_tenant_check: true
-        )
-
-      reloaded_note =
-        Engram.Fixtures.raw_note!(note.id)
-
-      {:ok, new_dek} = Crypto.get_dek(reloaded_user)
-      new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
-      expected = Crypto.hmac_field(new_filter_key, "")
-
-      assert reloaded_note.folder_hmac == expected
-    end
-
-    # R9 release E: once `note_payload_stamps` is done the sweep goes through
-    # the write gate (`Engram.Notes.FolderHash`). The null batch is not
-    # re-verified, so a hash this sweep re-adds would never be removed.
-    test "ledger done: a nested note loses its folder hash, root and marker keep theirs", %{
+    # Release Q2: a note carries no folder hash (nothing reads one), so a
+    # rotation clears every note's, the root's too; a marker keeps its hash,
+    # rewrapped under the new filter key (its path identity).
+    test "a rotation clears every note's folder hash; a marker keeps its own", %{
       user: user,
       vault: vault,
       note: nested
@@ -796,12 +758,6 @@ defmodule Engram.Crypto.UserDekRotationTest do
         Engram.Fixtures.insert_note!(user, vault, %{path: "top.md", content: "x", folder: ""})
 
       {:ok, marker} = Engram.Notes.create_folder_marker(user, vault, "M")
-
-      :ok =
-        Engram.DataMigrations.mark_done(
-          Engram.DataMigrations.NotePayloadStamps.name(),
-          Engram.DataMigrations.NotePayloadStamps.version()
-        )
 
       assert :ok = UserDekRotation.rotate_user(user.id)
 
@@ -814,9 +770,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
 
       assert Engram.Fixtures.raw_note!(nested.id).folder_hmac == nil
-
-      assert Engram.Fixtures.raw_note!(root.id).folder_hmac ==
-               Crypto.hmac_field(new_filter_key, "")
+      assert Engram.Fixtures.raw_note!(root.id).folder_hmac == nil
 
       assert Engram.Fixtures.raw_note!(marker.id).folder_hmac ==
                Crypto.hmac_field(new_filter_key, "M")

@@ -70,8 +70,8 @@ defmodule Engram.Notes.Location do
   Per row, a name is still trusted only while its stamp is current
   (`derivable?/1`, the `name_key` trigger), so a reopened or bumped
   `note_name` ledger only drops the rows it has not refilled back to their
-  stored paths. `on?/0` still gates the S3 wire extras and new uncascaded
-  moves (`Engram.Folders.WriteStop.on?/0`).
+  stored paths. `on?/0` still gates the S3 wire extras and new folder
+  moves (`Engram.Folders.WriteStop.on?/0`: off, a folder move is refused).
 
   Release M lookups: a note with no stored path key is found by name only
   (`at/5`'s name arm, the root's included): `named?/2` and the in-statement

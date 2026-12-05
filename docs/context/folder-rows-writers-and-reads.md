@@ -1,17 +1,24 @@
 # Context Doc: folder rows, who writes them, and when a reader may trust `folder_ref_id`
 
-_Last verified: 2026-11-17 (S6 step 1a root row reads)_
+_Last verified: 2026-12-04 (release Q2: no cascade fallback, notes stop writing `folder_hmac`)_
 
 ## What this is
 
-`folders` is a second, derived key for folders: one encrypted segment name per
-folder, `parent_id`, `full_path_hmac` (equal to `notes.folder_hmac`). Notes and
-attachments point at their folder with `folder_ref_id`. The STORED paths
-(`notes.path_*` / `folder_*`, attachment `path_*`, tombstones) are still the
-authority and are still written everywhere: the previous release is the
-rollback target and ignores the new column. A root item's `folder_ref_id` is
-NULL (the same as "not resolved yet"), or, from S6 step 1b on, the vault's
-root row (below).
+`folders` holds one encrypted segment name per folder, `parent_id` and
+`full_path_hmac` (equal to a folder marker's `folder_hmac`). Notes and
+attachments point at their folder with `folder_ref_id`, and since the S5
+write stop the folder chain plus each row's own name (below) IS where a note
+is: a folder rename or move writes ONE folder row (`notes_cascaded = false`)
+and no note row, so a note's stored path can be stale and readers derive
+(`Engram.Notes.Location`). Since release Q2 that is the only folder rename
+but one: a merge into a live folder at the target still runs the cascade
+(`Notes.rename_folder/4`), and so does `Folders.batch_move/4`. Notes no longer
+write `notes.folder_hmac` (markers still do: their path identity and the v5
+shape CHECK); nothing at or above the rollback floor reads a note's. A live
+note's `folder_ref_id` is never NULL (`notes_live_folder_ref_check`, release
+Q3: NOT VALID on a self-host that still had such rows, validated in prod); a
+root item's reference is the vault's root row (below), or NULL for an
+attachment and for rows older releases wrote.
 
 ## The root row (S6 step 1, Engram#2523)
 
@@ -67,24 +74,33 @@ no savepoint needed). Call it AFTER the vault seq lock like every other writer.
 | note create (REST, MCP, CRDT genesis) | `Notes.do_bare_insert` |
 | note move / CRDT relocate / resurrect / restore | `Notes.move_note` |
 | note rename (REST, MCP, ProjectVaultIndex, batch move) | `Notes.do_rename_note_inner` |
-| folder rename / move (batch) | `Notes.do_rename_folder`: `Rows.rename` then `Rows.ensure_all` |
+| folder rename / move (REST, MCP, wire) | `Folders.rename/5` -> `Notes.rename_folder_uncascaded/5`: `Rows.rename(.., uncascaded: seq)`, one row, no note row |
+| folder merge (rename onto a live folder), batch move | `Notes.do_rename_folder` (the cascade): `Rows.rename` then `Rows.ensure_all` |
 | folder marker create / revive | `Notes.upsert_folder_batch`, `do_create_folder_marker`: `Rows.ensure_markers` |
 | marker-only delete | `Notes.delete_folder_marker`: `Rows.unmark_explicit` |
 | folder delete / restore | `Folders.delete_scanned`, `Folders.do_restore_op` |
 | attachment upload (single, chunked) | `Attachments.write_row` (via `commit_row`) |
 | attachment move (single, batch, folder cascade) | `Attachments.do_move_attachment`, `apply_moves` |
 
-For notes the `notes_set_folder_ref` trigger turns `folder_hmac` into the
-reference; the writer's job is to make sure the row exists first. Attachments
-have no trigger: the writer sets `folder_ref_id` AND `folder_ref_stamp` (the
+Every note writer sets `folder_ref_id` itself from the row it ensured (the
+`notes_set_folder_ref` triggers that derived it from `folder_hmac` were
+dropped by 20261111000000). Attachments set `folder_ref_id` AND
+`folder_ref_stamp` (the
 `path_nonce` of the path the folder came from) through
 `Rows.attachment_ref/2`. A DEK rotation carries a current stamp to the new
 nonce (`Rows.carry_attachment_ref/3`).
 
 A folder rename updates the folder rows IN PLACE (ids survive): the renamed row
-takes the new name and parent, its descendants get a new `full_path_hmac`. That
-is descendant folders only; notes join by id and need nothing. When a live row
-already sits at the target, the source rows are folded into it (`merge_subtree`).
+takes the new name and parent. The write stop writes that one row only
+(descendant rows keep their stored `full_path_hmac`; readers walk names, never
+a stored path hash below a moved folder); the cascade also rewrites the
+descendants' hashes. Notes join by id and need nothing. When a live row
+already sits at the target, the source rows are folded into it
+(`merge_subtree`): the one case `Folders.rename/5` still cascades. Any other
+move the write stop cannot serve is refused `{:error, :folder_unavailable}`
+(REST 503, MCP `folder_unavailable`, wire `failed`); see
+`Engram.Folders.WriteStop` and `Notes.rename_folder_uncascaded/5` for the
+reasons.
 
 ## When may a reader trust a reference?
 
@@ -100,9 +116,11 @@ is the old whole-vault decrypt. (The ledger's `completed_at` watermark,
 the route, a row is kept only if its decrypted path is in the folder: the
 reference only narrows what is read.
 
-Notes need no timestamp: a NULL reference with a non-root `folder_hmac` is
-unresolved by construction (the stored hash classifies it), so
-`Notes.fetch_decrypted_live_rows` always adds those through the old decrypt.
+Notes need no timestamp: a live note with a NULL reference (drift, only on a
+database whose `notes_live_folder_ref_check` is still NOT VALID) and a
+non-root folder envelope is unresolved by construction, so
+`Notes.fetch_decrypted_live_rows` always adds those through the old decrypt,
+and a folder move under it is refused (`drift`) until the drain heals it.
 Markers never carry a reference; one is "resolved" when a live row sits at its
 path hash.
 
@@ -147,7 +165,8 @@ stage can derive a path from the folder chain plus the name:
   `name_ci_hmac`, `name_stamp` (`Engram.Notes.Name.keys/6`, written by the
   notes path builder and `Engram.Attachments.path_attrs/4`).
 - `folders`: `name_ci_hmac`, `name_stamp` (`Engram.Folders.Folder.name_keys/3`),
-  plus `seq` and `notes_cascaded`, unwritten until S5.
+  plus `seq` and `notes_cascaded` (written by the S5 write stop: `false` on
+  a row moved without a cascade).
 - A name is current only while `name_stamp` equals
   `Engram.Crypto.NameKeys.stamp/1` of its source nonce (`path_nonce`, or the
   folder's `name_nonce`). The `NoteName` ledger fills and heals the rest.
@@ -177,8 +196,9 @@ The notes `(vault_id, folder_ref_id, id)` index is S1's
 - A restore that cannot revive a folder row (a live sibling took the name) leaves
   restored notes pointing at a deleted row. Folder rows are soft-deleted, so
   the `ON DELETE SET NULL` FK never fires for them; the
-  `notes_set_folder_ref_on_restore` trigger (20261103140200) re-resolves the
-  reference on the restore itself (the live row, or NULL for the drain). The
+  restore writer sets the reference itself (`writers_set_folder_ref_test.exs`;
+  the `notes_set_folder_ref_on_restore` trigger was dropped by
+  20261111000000). The
   canary's `folder_ref` invariant counts any reference to a deleted row that
   is left (no partial index can express "names a deleted row").
 - An attachment whose path does not decrypt is stamped `'\x00' || path_nonce`

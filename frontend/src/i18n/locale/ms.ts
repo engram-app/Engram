@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "Nota dengan nama itu sudah wujud.",
 	"A folder with that name already exists.": "Folder dengan nama itu sudah wujud.",
 	"A file with that name already exists.": "Fail dengan nama itu sudah wujud.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Folder ini tidak boleh dialihkan sekarang. Cuba lagi sebentar lagi.",
 	"Note no longer exists.": "Nota tidak wujud lagi.",
 	"Folder no longer exists.": "Folder tidak wujud lagi.",
 	"File no longer exists.": "Fail tidak wujud lagi.",

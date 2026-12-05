@@ -215,12 +215,6 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
-    # :stamps_done => false while `NotePayloadStamps` is not done
-    # (`Engram.Notes.FolderHash.write?/0`, read on every note write). Only
-    # `false` is stored; `true` lives in `DataMigrations.done?/2`'s
-    # persistent_term, which a reopen erases on every node. TTL-only: a stale
-    # `false` keeps writing the folder hash, the safe direction.
-    %{name: :folder_hash_gate, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether the DB takes keyless notes (`Engram.Notes.PathWrites.db_ready?/0`,
     # read on every note path write). TTL-only: an index built or dropped is
     # seen within the minute; until then the old answer holds.

@@ -59,12 +59,12 @@ defmodule Engram.Folders do
 
   @type counts :: %{notes: non_neg_integer(), attachments: non_neg_integer()}
 
-  @cascade_key :engram_folder_op_cascade_reason
+  @op_key :engram_folder_op_fallback
 
   # `atomic/2` for a rename or batch move, whose index claims were made
   # BEFORE the transaction (a claim cannot join one: see
-  # `Notes.with_folder_claims/4`). The cascade consumes them under the lock,
-  # and a failure undoes them.
+  # `Notes.with_folder_claims/4`). The notes leg consumes them under the
+  # lock, and a failure undoes them.
   defp claimed_atomic(user, vault, claim_fun, fun) do
     Notes.with_folder_claims(user, vault, claim_fun, fn ->
       atomic(vault, fn ->
@@ -238,9 +238,21 @@ defmodule Engram.Folders do
 
   @doc """
   Renames or moves `old_folder` to `new_folder`, notes and attachments in one
-  transaction. The counts carry `seq:`, the op's seq, when the folder-op wire
-  is on (`Engram.Folders.Wire.changed/4`), else nil. `origin_device_id:`
-  names the device that asked, for its `folder_changed` echo.
+  transaction. The notes stay where they are: ONE folder row moves
+  (`Engram.Folders.WriteStop`). Since release Q2 the cascade runs only for
+  a merge (a live folder already holds `new_folder`); any other op the write
+  stop cannot serve is refused `{:error, :folder_unavailable}` before
+  anything moves: the install cannot move folders yet (`WriteStop.on?/0`,
+  asked only of a move with notes under it, never of a no-op, a folder with no note or a merge), the
+  vault holds drift or a note no reader can derive, or notes kept being
+  added, moved, renamed or deleted under the folder during the move. Each
+  clears on its own, so every client treats it as "try again" (REST 503
+  with Retry-After, MCP `folder_unavailable`, the wire's `"failed"`). Either
+  logs one `WriteStop.log_op/5` line. The
+  counts carry
+  `seq:`, the op's seq (`Engram.Folders.Wire.changed/4`; nil only when the
+  user's key could not be read for it). `origin_device_id:` names the device
+  that asked, for its `folder_changed` echo.
 
   `expect: {folder_id, parent_id}` (the folder-op wire, which names folders
   by id): under the folder lock, before anything moves, the live rows at
@@ -286,24 +298,26 @@ defmodule Engram.Folders do
       # it again for a stale-claim retry), so an attempt that fails at its
       # claim never leaves the one before it to be logged.
       claim = fn ->
-        Process.delete(@cascade_key)
+        Process.delete(@op_key)
         Notes.claim_folder_rename(user, vault, old_folder, new_folder, precheck)
       end
 
-      # Read before the transaction: the fleet check is an erpc to every node,
-      # never to be held under the folder-write lock and a pooled connection.
-      stop? = WriteStop.on?()
       # S6 step 6: attachments stay put too, when every one can be found by
       # name and the whole fleet reads them so (`Attachments.WriteStop`).
-      att_stop? = stop? and att_keyed? and AttachmentWriteStop.on?()
+      att_stop? = att_keyed? and AttachmentWriteStop.on?()
 
-      Process.delete(@cascade_key)
+      # Read before any claim or transaction: the fleet check is an erpc to
+      # every connected node, never to be held under the folder-write lock
+      # and a pooled connection. Only a move that writes one folder row asks.
+      ready? = WriteStop.on?()
+
+      Process.delete(@op_key)
 
       try do
         result =
           claimed_atomic(user, vault, claim, fn ->
             with :ok <- check_expected(user, vault, old_folder, new_folder, expect),
-                 {:ok, notes, how} <- notes_leg(user, vault, old_folder, new_folder, stop?),
+                 {:ok, notes, how} <- notes_leg(user, vault, old_folder, new_folder, ready?),
                  {:ok, folders} <-
                    move_bare_row(user, vault, old_folder, new_folder, notes, how, expect),
                  {:ok, atts} <- attachments_leg(user, vault, att_pairs, how, att_stop?) do
@@ -314,20 +328,19 @@ defmodule Engram.Folders do
             end
           end)
 
-        log_cascade(user, vault, result)
-        result
+        finish(user, vault, result)
       after
         # A raising op (or the next one on this process) never sees this
         # op's reason.
-        Process.delete(@cascade_key)
+        Process.delete(@op_key)
       end
     end
   end
 
-  # The wire is silent (`folder_ops` off), so `folders.batch` is the only
-  # folder-level signal: without it a device keeps the emptied old folder
-  # pinned as explicit. Not sent with the wire on: `folder_changed` carries the
-  # rename, and a released plugin's re-read runs outside its serial
+  # The wire sent nothing (`Wire.changed/4` could not read the user's key),
+  # so `folders.batch` is the only folder-level signal: without it a device
+  # keeps the emptied old folder pinned as explicit. Not sent otherwise:
+  # `folder_changed` carries the rename, and a released plugin's re-read runs outside its serial
   # folder-follow lane, so it could pre-create the target and break the
   # one-step on-disk rename. Queued with `Repo.after_commit/1`, after the notes
   # leg's own post-commit broadcasts, so clients get it last (with no outer
@@ -343,41 +356,62 @@ defmodule Engram.Folders do
     end)
   end
 
-  # The cascade reason of the attempt in flight, carried in the process
+  # `{kind, reason}` of the attempt in flight, carried in the process
   # dictionary because a stale claim reruns the whole attempt
-  # (`Notes.with_folder_claims/5`): `log_cascade/3` emits ONE line per op,
-  # after the retries settle, with whether the op committed.
-  defp log_cascade(user, vault, result) do
-    case Process.delete(@cascade_key) do
-      nil ->
-        :ok
+  # (`Notes.with_folder_claims/5`): `finish/3` emits ONE line per op, after
+  # the retries settle: a merge with whether it committed, a refusal only
+  # when the op ended refused (a `raced` first attempt whose re-plan commits
+  # logs nothing). An op that ended refused returns `:folder_unavailable`,
+  # whatever its last attempt returned (a second `raced` is the claim
+  # retry's `:conflict`), so no client reads it as "already exists".
+  defp finish(user, vault, result) do
+    ok? = match?({:ok, _}, result)
 
-      reason ->
-        WriteStop.log_cascade(
-          user,
-          vault,
-          reason,
-          if(match?({:ok, _}, result), do: :ok, else: :error)
-        )
+    case Process.delete(@op_key) do
+      nil ->
+        result
+
+      {:refused, _reason} when ok? ->
+        result
+
+      {:refused, reason} ->
+        WriteStop.log_op(user, vault, :refused, reason, :error)
+        {:error, :folder_unavailable}
+
+      {:cascade, reason} ->
+        WriteStop.log_op(user, vault, :cascade, reason, result(ok?))
+        result
     end
   end
 
-  # S5 (`WriteStop`): one folder row, no note row, when the write stop can
-  # serve the op; else, or with it off, the cascade. The attachments follow
-  # it (`attachments_leg/5`).
-  defp notes_leg(user, vault, old, new, stop?) do
-    uncascaded =
-      if stop?,
-        do: Notes.rename_folder_uncascaded(user, vault, old, new),
-        else: {:cascade, :stop_off}
+  defp result(true), do: :ok
+  defp result(false), do: :error
 
-    case uncascaded do
-      {:cascade, reason} ->
-        Process.put(@cascade_key, reason)
-        with {:ok, n} <- Notes.rename_folder(user, vault, old, new), do: {:ok, n, :cascaded}
-
+  # The write stop (`WriteStop`, release Q2): one folder row, no note row.
+  # `:uncascaded` when it moved the row; `:bare` when nothing under the path
+  # carried the move (`move_bare_row/7` moves the row, the attachment leg
+  # moves the attachments by path, as before). A merge runs the cascade,
+  # which merges (`:bare` too: an empty source moves its row alone, the
+  # attachments move by path, as before Q2). A branch it cannot serve is a
+  # refusal: `:raced` re-plans once (`Notes.with_folder_claims/5`), the rest
+  # end the attempt; `finish/3` turns either into `:folder_unavailable`.
+  # `ready?` (`WriteStop.on?/0`) is asked only of a move. The attachments
+  # follow it (`attachments_leg/5`).
+  defp notes_leg(user, vault, old, new, ready?) do
+    case Notes.rename_folder_uncascaded(user, vault, old, new, ready?: ready?) do
       {:ok, n} ->
         {:ok, n, :uncascaded}
+
+      {:bare, n} ->
+        {:ok, n, :bare}
+
+      {:merge, reason} ->
+        Process.put(@op_key, {:cascade, reason})
+        with {:ok, n} <- Notes.rename_folder(user, vault, old, new), do: {:ok, n, :bare}
+
+      {:refuse, reason} ->
+        Process.put(@op_key, {:refused, reason})
+        {:error, if(reason == :raced, do: :claims_stale, else: :folder_unavailable)}
 
       {:error, _} = err ->
         err
@@ -387,7 +421,7 @@ defmodule Engram.Folders do
   # S6 step 6 (`Attachments.WriteStop`): when the notes leg moved only the
   # folder row, the attachments under it stay where they are too, and
   # readers show them under the moved folder by name; the count is the
-  # attachments the move carried, none written. Else the cascade.
+  # attachments the move carried, none written. Else they move by path.
   defp attachments_leg(_user, _vault, pairs, :uncascaded, true), do: {:ok, length(pairs)}
 
   defp attachments_leg(user, vault, pairs, _how, _stop?),
@@ -410,7 +444,7 @@ defmodule Engram.Folders do
   # markers stop (or after a rollback from that release) has no marker to
   # carry the move (S6 step 4, #2649 review H1); a bare derived row keeps
   # today's 404. `{:ok, folder rows moved}`.
-  defp move_bare_row(user, vault, old, new, 0, :cascaded, {_id, _parent}) do
+  defp move_bare_row(user, vault, old, new, 0, :bare, {_id, _parent}) do
     Repo.with_tenant!(user.id, fn ->
       _ = Vaults.next_seq!(vault.id)
 
@@ -418,7 +452,7 @@ defmodule Engram.Folders do
     end)
   end
 
-  defp move_bare_row(user, vault, old, new, 0, :cascaded, nil) do
+  defp move_bare_row(user, vault, old, new, 0, :bare, nil) do
     Repo.with_tenant!(user.id, fn -> Rows.move_bare_explicit(user, vault.id, old, new) end)
   end
 
