@@ -191,17 +191,26 @@ defmodule Engram.NotesVaultScanTest do
       # A vault big enough that the plan reflects selectivity, not a tiny
       # table's cost ties (as NotesPathIndexPlanTest). Added after the rename:
       # their ciphertext is not real, and only the plan reads them.
-      # One bulk INSERT (`Fixtures.insert_notes!/3`), not 1,000 round trips:
-      # the same factory rows, through the same triggers.
+      # One bulk INSERT (`Fixtures.insert_notes!/3`), not 1,000 round trips.
+      # Spread over 100 folders, as a real vault is: in one folder (the root)
+      # the filler made `folder_ref_id` a single common value, and the
+      # generic `= ANY($n)` (costed as 10 values) was estimated at 896 of the
+      # vault's 1,004 rows, a tie with reading the whole vault (#2809).
       Engram.Fixtures.insert_notes!(
         u,
         v,
-        for(_ <- 1..1000, do: build(:note, folder_ref_id: nil))
+        for(i <- 1..1000, do: %{"path" => "F#{rem(i, 100)}/n#{i}.md", "content" => "x"})
       )
 
+      # Another tenant's live vault in the table, as in prod: `vault_id` is
+      # then a fraction of the table, not all of it.
+      {:ok, other} = Engram.Fixtures.user_with_dek_fixture()
+      other_vault = Engram.Fixtures.insert_vault!(other, "Other")
+      put!(other, other_vault, "X/a.md", "x")
+
       # `fresh: true`: the plan sees only this test's rows, not the dead index
-      # pages and scattered heap earlier tests leave (#2809: the planner then
-      # picked the path index with a `folder_ref_id` filter, est. 896 rows).
+      # pages and scattered heap earlier tests leave, which broke that tie
+      # either way (#2809: the path index with a `folder_ref_id` filter).
       plan = QueryPlan.generic_plan(fetch, analyze: ["notes"], fresh: true, bitmapscan: false)
       # Any reference index, named exactly (S1 added `notes_folder_ref_live_id`).
       assert plan =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, plan
