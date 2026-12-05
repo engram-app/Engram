@@ -21,6 +21,10 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
 
   # Bulk insert (`insert_notes!/3`): 1,000 upserts run past the sandbox's
   # 120 s ownership timeout. Returns `%{id: id}` maps, in path order.
+  # Folder moves here run the cascade (`Notes.rename_folder/4`, which batch
+  # moves and merges still take, release Q2) over fixture rows written
+  # before names: they pin the cascade's link chain. The write stop's chain
+  # is the "folder moved without a cascade" describe.
   defp seed_folder!(user, vault, folder, n) do
     user
     |> Engram.Fixtures.insert_notes!(
@@ -83,12 +87,17 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
 
   defp links(prefix, n), do: Enum.map_join(1..n, " ", &"[[#{prefix}/n#{&1}]]")
 
-  defp folder_move_rewrites_once(user, vault, n, seed \\ &seed_folder!/4) do
+  # `move`: the cascade over fixture rows, or `Folders.rename/5` (the write
+  # stop) over rows a writer named.
+  defp folder_move_rewrites_once(user, vault, n, seed \\ &seed_folder!/4, move \\ :cascade) do
     moved = seed.(user, vault, "docs", n)
     index = seed_source!(user, vault, "Index.md", links("docs", n))
     before = writes(user, index)
 
-    {:ok, %{notes: ^n}} = Engram.Folders.rename(user, vault, "docs", "archive")
+    case move do
+      :cascade -> {:ok, ^n} = Notes.rename_folder(user, vault, "docs", "archive")
+      :stop -> {:ok, %{notes: ^n}} = Engram.Folders.rename(user, vault, "docs", "archive")
+    end
 
     # One chain, on its own queue, not one per moved note.
     assert [job] = all_enqueued(worker: RewriteNoteLinks)
@@ -126,7 +135,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     # A linking note inside the moved folder moves in the same cascade.
     inside = seed_source!(user, vault, "docs/inside.md", "sib [[docs/n1]] [[docs/n2]]")
 
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     assert [_one_chain] = all_enqueued(worker: RewriteNoteLinks)
     drain!()
 
@@ -150,7 +159,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     end
 
     test "the index note is rewritten once, in one chain", ctx do
-      folder_move_rewrites_once(ctx.user, ctx.vault, 20, &seed_written!/4)
+      folder_move_rewrites_once(ctx.user, ctx.vault, 20, &seed_written!/4, :stop)
 
       assert Engram.Repo.with_tenant!(ctx.user.id, fn ->
                Repo.exists?(from(f in Engram.Folders.Folder, where: not f.notes_cascaded))
@@ -181,7 +190,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 2)
     index = seed_source!(user, vault, "Index.md", links("docs", 2))
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     [job] = all_enqueued(worker: RewriteNoteLinks)
 
     ServiceConfig.put_override(:link_rewrite, false)
@@ -198,7 +207,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 3)
     sources = for i <- 1..5, do: seed_source!(user, vault, "S#{i}.md", links("docs", 3))
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     [job] = all_enqueued(worker: RewriteNoteLinks)
     Repo.delete_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"))
 
@@ -234,7 +243,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
   test "a late edge to a folder-moved note is repaired from the folder chain's row", ctx do
     %{user: user, vault: vault} = ctx
     [n1 | _] = seed_folder!(user, vault, "docs", 2)
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     [folder_job] = all_enqueued(worker: RewriteNoteLinks)
 
     Repo.update_all(
@@ -281,7 +290,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 3)
     index = seed_source!(user, vault, "Index.md", links("docs", 3))
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     :ok = Notes.delete_note(user, vault, "archive/n2.md")
 
     ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :links, :rewrite, :failed]])
@@ -337,7 +346,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     {:ok, _} =
       Notes.upsert_note(user, vault, %{"path" => "Old.md", "content" => "#"}, actor: "api")
 
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     {:ok, _} = Notes.rename_note(user, vault, "Old.md", "Fresh.md")
 
     jobs = all_enqueued(worker: RewriteNoteLinks)
@@ -365,7 +374,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
       vault = insert(:vault, user: user)
       seed_folder!(user, vault, "docs", n)
       seed_source!(user, vault, "Index.md", links("docs", n))
-      {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+      {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
       [job] = all_enqueued(worker: RewriteNoteLinks, args: %{"vault_id" => vault.id})
 
       {_, queries} =
@@ -386,7 +395,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 2)
     index = seed_source!(user, vault, "Index.md", links("docs", 2))
-    {:ok, _} = Engram.Folders.rename(user, vault, "docs", "archive")
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     [job] = all_enqueued(worker: RewriteNoteLinks)
     Repo.delete_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"))
     good = hd(job.args["targets"])

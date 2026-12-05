@@ -1,8 +1,8 @@
 """Test 108: folders moved WITHOUT a cascade (O(1) folder rename plan,
 Engram#2523), end to end in real Obsidian, REST and MCP.
 
-With the `folder_ops` switch on, the S5 write stop (`Engram.Folders.WriteStop`,
-release B) renames ONE folder row (`notes_cascaded = false`) and leaves every
+The S5 write stop (`Engram.Folders.WriteStop`, the only folder rename since
+release Q2) renames ONE folder row (`notes_cascaded = false`) and leaves every
 note under it at its OLD stored path. Every reader must then show the note at
 its folder chain plus its name (the S5/S6 read switches, release D). A reader
 that still trusts the stored path shows a moved note at its old path, and a
@@ -27,8 +27,7 @@ All oracles are scoped to a per-test uuid prefix
 moved without a cascade behind (the session vault's `E2E/*108-*` trees, and
 `E2E/Chain108-*` plus `E2E/RootMv108-*` in the resumed pair's vault), so any
 vault they ran in reads every path by name from then on; a test that needs a
-vault with no such move must check `folder_ops.moved_folder_count` first. The switch is stack-global,
-so the suite must run serially (`folder_ops.folder_ops_on` enforces it).
+vault with no such move must check `folder_ops.moved_folder_count` first.
 """
 
 from __future__ import annotations
@@ -54,8 +53,6 @@ from helpers.vault import (
 )
 
 logger = logging.getLogger(__name__)
-
-_backstop = pytest.fixture(scope="module", autouse=True)(folder_ops.switch_backstop)
 
 # Long enough for a late tombstone, duplicate or conflict copy to land.
 SETTLE_SECONDS = 5

@@ -190,30 +190,26 @@ defmodule Engram.Folders.WriteStopTest do
     end
   end
 
-  describe "the cascade still serves what S5 cannot yet" do
-    test "folder_ops off: today's cascade", %{user: u, vault: v} do
+  # Release Q2: no switch turns the write stop off, and what it cannot
+  # serve is refused (`rename_refusal_test.exs` covers every reason).
+  describe "no cascade fallback" do
+    test "folder_ops off: still one folder row", %{user: u, vault: v} do
       ServiceConfig.put_override(:folder_ops, false)
       before = note_rows(v)
       assert {:ok, _} = Folders.rename(u, v, "A", "B")
-      assert note_rows(v) != before
-      assert folder_row(u, v, "B").notes_cascaded
+      assert note_rows(v) == before
+      refute folder_row(u, v, "B").notes_cascaded
     end
 
-    test "kill switch off: today's cascade", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_write_stop, false)
-      refute WriteStop.on?()
-      assert {:ok, _} = Folders.rename(u, v, "A", "B")
-      assert folder_row(u, v, "B").notes_cascaded
-    end
-
-    test "a stale name stamp under the folder: cascade", %{user: u, vault: v} do
+    test "a stale name stamp under the folder: refused, nothing moved", %{user: u, vault: v} do
       Repo.query!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [
         Ecto.UUID.dump!(v.id)
       ])
 
-      assert {:ok, _} = Folders.rename(u, v, "A", "B")
-      assert folder_row(u, v, "B").notes_cascaded
-      assert {:ok, %{path: "B/n1.md"}} = Notes.get_note(u, v, "B/n1.md")
+      before = note_rows(v)
+      assert {:error, :folder_unavailable} = Folders.rename(u, v, "A", "B")
+      assert note_rows(v) == before
+      assert WriteStop.on?()
     end
   end
 
@@ -230,12 +226,13 @@ defmodule Engram.Folders.WriteStopTest do
       assert {:ok, %{path: "C/n1.md"}} = Notes.get_note(u, v, "C/n1.md")
     end
 
-    test "a merge into a live folder: cascade", %{user: u, vault: v} do
+    test "a rename onto a live folder: conflict", %{user: u, vault: v} do
       put!(u, v, "M/m.md", "m")
       assert {:error, :conflict} = Folders.rename(u, v, "A", "M")
     end
   end
 
+  # `Notes.rename_folder/4` is the cascade a rollback target before Q2 runs.
   describe "rows S5 wrote, then a cascading writer (rollback to N-1)" do
     setup %{user: u, vault: v} do
       {:ok, _} = Folders.rename(u, v, "A", "B")
@@ -243,8 +240,7 @@ defmodule Engram.Folders.WriteStopTest do
     end
 
     test "a cascading rename of the moved folder lands every note", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_write_stop, false)
-      assert {:ok, %{notes: n}} = Folders.rename(u, v, "B", "C")
+      assert {:ok, n} = Notes.rename_folder(u, v, "B", "C")
       assert n == @n + 1
       assert {:ok, %{path: "C/n1.md"}} = Notes.get_note(u, v, "C/n1.md")
       assert {:ok, %{path: "C/sub/deep.md"}} = Notes.get_note(u, v, "C/sub/deep.md")

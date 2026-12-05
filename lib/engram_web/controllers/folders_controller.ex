@@ -345,15 +345,17 @@ defmodule EngramWeb.FoldersController do
     summary: "Rename / move a folder",
     description:
       "Renames or moves a folder from `old_path` to `new_path`, re-homing every note beneath it, " <>
-        "and returns the affected note count. Returns 404 when the source folder does not exist and " <>
-        "409 when the target path is already occupied.",
+        "and returns the affected note count. Returns 404 when the source folder does not exist, " <>
+        "409 when the target path is already occupied, and 503 `folder_unavailable` (with " <>
+        "`Retry-After`) when the folder cannot be moved right now: retry later.",
     tags: ["Folders"],
     request_body: {"Old + new path", "application/json", Schemas.RenameRequest, required: true},
     responses: [
       ok: {"Renamed", "application/json", Schemas.FolderRenameResponse},
       not_found: {"No such folder", "application/json", Schemas.Error},
       conflict: {"Target exists", "application/json", Schemas.Error},
-      unprocessable_entity: {"Target path cleans to nothing", "application/json", Schemas.Error}
+      unprocessable_entity: {"Target path cleans to nothing", "application/json", Schemas.Error},
+      service_unavailable: {"Cannot move it right now", "application/json", Schemas.Error}
     ]
   )
 
@@ -373,6 +375,11 @@ defmodule EngramWeb.FoldersController do
           count: count,
           attachments: att_count
         })
+
+      # A refusal that clears on its own (`Folders.rename/5`): not "already
+      # exists". 503, so `EngramWeb.Plugs.RetryAfter` adds a Retry-After.
+      {:error, :folder_unavailable} ->
+        conn |> put_status(503) |> json(%{error: "folder_unavailable"})
 
       # :conflict → 409, anything else → 500 internal, via action_fallback.
       {:error, _} = error ->

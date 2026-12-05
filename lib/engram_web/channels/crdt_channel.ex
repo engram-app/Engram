@@ -838,21 +838,20 @@ defmodule EngramWeb.CrdtChannel do
     end
   end
 
-  # The plugin's folder op (#2523 S4), owned by `Engram.Folders.Wire`. With
-  # the `folder_ops` switch off it is an unknown event, exactly as before.
+  # The plugin's folder op (#2523 S4), owned by `Engram.Folders.Wire`.
   @impl true
   def handle_in("folder_op", payload, socket) when is_map(payload) do
-    with true <- Wire.enabled?(),
-         :ok <- check_rate(socket, :handshake) do
-      %{current_user: user, vault: vault} = socket.assigns
+    case check_rate(socket, :handshake) do
+      :ok ->
+        %{current_user: user, vault: vault} = socket.assigns
 
-      case Wire.apply_op(user, vault, payload, socket.assigns[:device_id]) do
-        {:ok, ack} -> {:reply, {:ok, ack}, socket}
-        {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
-      end
-    else
-      false -> unknown_event(socket)
-      {:error, :rate_limited} -> {:reply, {:error, %{reason: "rate_limited"}}, socket}
+        case Wire.apply_op(user, vault, payload, socket.assigns[:device_id]) do
+          {:ok, ack} -> {:reply, {:ok, ack}, socket}
+          {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
+        end
+
+      {:error, :rate_limited} ->
+        {:reply, {:error, %{reason: "rate_limited"}}, socket}
     end
   end
 

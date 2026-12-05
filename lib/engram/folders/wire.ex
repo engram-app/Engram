@@ -1,23 +1,25 @@
 defmodule Engram.Folders.Wire do
   @moduledoc """
-  The plugin's folder-op wire (#2523, stage S4), behind the `folder_ops`
-  runtime switch (`Engram.ServiceConfig`, default off; staging turns it on
-  with `ServiceConfig.override(:folder_ops, true)`, no deploy).
-
-  `enabled?/0` is the ONE read of the switch: the join reply's
-  `features.folder_ops` (`EngramWeb.UserChannel.features/0`), the inbound
-  `folder_op` frame (`EngramWeb.CrdtChannel`) and the outbound events below
-  all go through it, so with it off the server behaves exactly as before.
+  The plugin's folder-op wire (#2523, stage S4). Always on since release Q2:
+  a folder move writes one folder row and no note row
+  (`Engram.Folders.WriteStop`), so clients learn it from `folder_changed`
+  and the manifest's `folders`. The `folder_ops` switch that gated it is no
+  longer read (`Engram.ServiceConfig.Overrides` keeps the key so a flags
+  file that still sets it, for a rollback to a release before Q2, loads
+  cleanly). The join reply's `features.folder_ops` is always true.
 
   Inbound, `folder_op {op, op_id, folder_id, parent_id, name}` (`apply_op/4`):
 
     * `"move"`: an absolute target (`parent_id` nil is the root). It runs
-      today's `Engram.Folders.rename/5`, which still cascades to every note
-      (correct before S5), and acks `%{seq: seq}`. A move to where the folder
-      already is acks the current seq and writes nothing. Refusals:
-      `"conflict"` (a DIFFERENT live folder holds the target), `"cycle"` (into
-      its own subtree; re-checked inside the write transaction under the vault
-      seq lock), `"not_found"` (the folder or parent has no live row),
+      `Engram.Folders.rename/5` (one folder row, no note row) and acks
+      `%{seq: seq}`. A move to where the folder already is acks the current
+      seq and writes nothing. A live folder at the target with nothing
+      directly in it is merged into (the cascade). Refusals: `"conflict"` (a
+      DIFFERENT live folder with a note or marker directly in it holds the
+      target, or the write stop cannot serve the move, which the plugin
+      answers with its per-file fallback), `"cycle"` (into its own
+      subtree; re-checked inside the write transaction under the vault seq
+      lock), `"not_found"` (the folder or parent has no live row),
       `"invalid_name"` (not one path segment, or it sanitizes to nothing).
     * `"create"`: find-or-create by `(parent, name)`, like `Rows.ensure/4`
       for every other writer: an existing folder of that name is the same
@@ -41,7 +43,7 @@ defmodule Engram.Folders.Wire do
 
   Today's per-note events keep flowing; these are additive.
 
-  Read side, also only while on: the sync manifest carries `folders: [{id,
+  Read side: the sync manifest carries `folders: [{id,
   parent_id, name}]` (every live folder, root parent null) and a
   `folder_id` and `name` per note (`manifest_rows/1`, `manifest/3`), and the
   `crdt_create` reply
@@ -54,19 +56,14 @@ defmodule Engram.Folders.Wire do
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Location, PathSanitizer}
   alias Engram.Repo
-  alias Engram.ServiceConfig
   alias Engram.Sync.Broadcast
   alias Engram.Vaults
 
   require Logger
 
-  @doc "Whether the wire is on. The only read of the `folder_ops` switch."
-  @spec enabled?() :: boolean()
-  def enabled?, do: ServiceConfig.get(:folder_ops, false) == true
-
   @type reply :: {:ok, map()} | {:error, String.t()}
 
-  @doc "Applies one inbound `folder_op` for `device_id`. Call only when `enabled?/0`."
+  @doc "Applies one inbound `folder_op` for `device_id`."
   @spec apply_op(map(), map(), map(), String.t() | nil) :: reply()
   def apply_op(user, vault, payload, device_id) do
     reply =
@@ -122,18 +119,20 @@ defmodule Engram.Folders.Wire do
   defp do_apply(_user, _vault, _payload, _device_id), do: {:error, "bad_frame"}
 
   # The ids are resolved to paths before the folder lock and the move runs by
-  # path (today's cascade). `expect:` re-checks both ids under the lock, so a
-  # move racing in between is refused `not_found` (the client re-resolves and
-  # retries) instead of moving whatever now sits at those paths. S5 moves by
-  # id under the lock.
+  # path. `expect:` re-checks both ids under the lock, so a move racing in
+  # between is refused `not_found` (the client re-resolves and retries)
+  # instead of moving whatever now sits at those paths.
   defp move(user, vault, {id, _parent} = expect, from, target, device_id) do
     case Folders.rename(user, vault, from, target, origin_device_id: device_id, expect: expect) do
       {:ok, %{seq: seq}} when is_integer(seq) -> {:ok, %{folder_id: id, seq: seq}}
-      # The switch went off mid-op: no seq was read with the write.
+      # No seq was read with the write (the user's key could not be read).
       {:ok, _} -> {:ok, %{folder_id: id, seq: Vaults.current_seq(user.id, vault.id)}}
       {:error, :conflict} -> {:error, "conflict"}
       {:error, :not_found} -> {:error, "not_found"}
       {:error, :invalid_path} -> {:error, "cycle"}
+      # Clears on its own: the plugin retries `failed` with backoff, then
+      # falls back per file (plugin/src/folder-ops.ts `RETRIED_REFUSALS`).
+      {:error, :folder_unavailable} -> {:error, "failed"}
       {:error, _} -> {:error, "failed"}
     end
   end
@@ -179,61 +178,61 @@ defmodule Engram.Folders.Wire do
   Emits `folder_changed` and the nudge for each of `folders` (their new
   paths) and returns the vault's seq, read in the caller's transaction so it
   is the op's own while the vault seq lock is held. A folder with no live row
-  emits nothing. With the switch off: no read, no event, nil.
+  emits nothing. nil (no read, no event) when the user's key cannot be read.
   """
   @spec changed(map(), map(), [String.t()], String.t() | nil) :: non_neg_integer() | nil
   def changed(user, vault, folders, device_id) do
     # A caller's user struct can predate its DEK (a first write provisions
     # it); without the key no row would be found and nothing emitted.
-    with true <- enabled?(),
-         {:ok, user} <- Crypto.ensure_user_dek(user) do
-      folders = Enum.uniq(folders)
-      parents = Map.new(folders, &{&1, Rows.parent_path(&1)})
-
-      Repo.with_tenant!(user.id, fn ->
-        ids = Rows.ids_by_path(user, vault.id, Enum.uniq(folders ++ Map.values(parents)))
-        seq = Vaults.raw_current_seq(vault.id)
-        topic = "sync:#{user.id}:#{vault.id}"
-
-        for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
-          Broadcast.emit(topic, "folder_changed", %{
-            folder_id: id,
-            parent_id: ids[parents[f]],
-            name: f |> String.split("/") |> List.last(),
-            seq: seq,
-            deleted: false,
-            device_id: device_id
-          })
-
-          Broadcast.emit(topic, "note_changed", %{
-            event_type: "upsert",
-            kind: "note",
-            path: nudge_path(f)
-          })
-        end
-
-        seq
-      end)
-    else
+    case Crypto.ensure_user_dek(user) do
+      {:ok, user} -> emit_changed(user, vault, folders, device_id)
       _ -> nil
     end
   end
 
+  defp emit_changed(user, vault, folders, device_id) do
+    folders = Enum.uniq(folders)
+    parents = Map.new(folders, &{&1, Rows.parent_path(&1)})
+
+    Repo.with_tenant!(user.id, fn ->
+      ids = Rows.ids_by_path(user, vault.id, Enum.uniq(folders ++ Map.values(parents)))
+      seq = Vaults.raw_current_seq(vault.id)
+      topic = "sync:#{user.id}:#{vault.id}"
+
+      for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
+        Broadcast.emit(topic, "folder_changed", %{
+          folder_id: id,
+          parent_id: ids[parents[f]],
+          name: f |> String.split("/") |> List.last(),
+          seq: seq,
+          deleted: false,
+          device_id: device_id
+        })
+
+        Broadcast.emit(topic, "note_changed", %{
+          event_type: "upsert",
+          kind: "note",
+          path: nudge_path(f)
+        })
+      end
+
+      seq
+    end)
+  end
+
   @doc """
   The manifest's folder rows, read in the manifest's tenant transaction
-  (`Rows.live_rows/1`), or nil with the switch off (no read). Cost: one
+  (`Rows.live_rows/1`). Cost: one
   O(folders) read here, then O(folders) name decrypts plus an O(notes) map
   lookup in `manifest/3`, next to the manifest's O(notes) path decrypts.
   """
-  @spec manifest_rows(map()) :: [map()] | nil
-  def manifest_rows(vault), do: if(enabled?(), do: Rows.live_rows(vault.id))
+  @spec manifest_rows(map()) :: [map()]
+  def manifest_rows(vault), do: Rows.live_rows(vault.id)
 
   @doc """
   Adds the folder list and each note's `folder_id` and `name` to a rendered
-  manifest (`Location.place/3`), given `manifest_rows/1`'s result (nil, the
-  switch off: the body unchanged). Only the switch adds them, never the name
-  reads alone: the S4 plugin takes a manifest `folders` list as the wire
-  being on, so `folder_ops` off must still mean no list. A note's folder is
+  manifest (`Location.place/3`), given `manifest_rows/1`'s result (nil: the
+  body unchanged). A note's folder is
   found by the path it is served at, not `notes.folder_ref_id`, so the
   manifest keeps its index-only notes read; a note whose folder has no row
   yet (drift) gets `folder_id: nil` and is placed by its path.
@@ -247,30 +246,22 @@ defmodule Engram.Folders.Wire do
   end
 
   @doc """
-  The `crdt_create` reply's extra fields while on: the note's `folder_id`
-  (nil at root) and its folder chain (`chain/3`). Off: none.
+  The `crdt_create` reply's extra fields: the note's `folder_id` (nil at
+  root) and its folder chain (`chain/3`).
   """
   @spec create_reply(map(), map(), map()) :: map()
   def create_reply(user, vault, note) do
-    if enabled?() do
-      folder = if is_binary(note.path), do: Rows.parent_path(note.path), else: ""
+    folder = if is_binary(note.path), do: Rows.parent_path(note.path), else: ""
 
-      %{
-        folder_id: Rows.public_ref(Map.get(note, :folder_ref_id), vault.id),
-        folders: chain(user, vault, folder)
-      }
-    else
-      %{}
-    end
+    %{
+      folder_id: Rows.public_ref(Map.get(note, :folder_ref_id), vault.id),
+      folders: chain(user, vault, folder)
+    }
   end
 
-  @doc """
-  `POST /folders`'s extra fields while on: the created folder's chain
-  (`chain/3`). Off: none.
-  """
+  @doc "`POST /folders`'s extra fields: the created folder's chain (`chain/3`)."
   @spec created_reply(map(), map(), String.t()) :: map()
-  def created_reply(user, vault, folder),
-    do: if(enabled?(), do: %{folders: chain(user, vault, folder)}, else: %{})
+  def created_reply(user, vault, folder), do: %{folders: chain(user, vault, folder)}
 
   # `[%{id, parent_id, name}]` for `folder` and every ancestor, root first
   # (root itself has no entry, so its children have parent_id nil), so a

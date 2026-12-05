@@ -330,7 +330,7 @@
             "x-validate": null
           },
           "folder_id": {
-            "description": "Notes only, and only while the server's folder_ops switch is on: the id of the note's folder (null at the root, or for a folder with no row yet).",
+            "description": "Notes only: the id of the note's folder (null at the root, or for a folder with no row yet).",
             "format": "uuid",
             "nullable": true,
             "type": "string",
@@ -696,7 +696,7 @@
             "x-validate": null
           },
           "folders": {
-            "description": "Only while the server's folder_ops switch is on: every live folder. The root has no entry; its children have parent_id null.",
+            "description": "Every live folder. The root has no entry; its children have parent_id null.",
             "items": {
               "$ref": "#/components/schemas/FolderNode"
             },
@@ -2925,7 +2925,7 @@
             "$ref": "#/components/schemas/Folder"
           },
           "folders": {
-            "description": "Only while the server's folder_ops switch is on: the created folder and every ancestor, root first.",
+            "description": "The created folder and every ancestor, root first.",
             "items": {
               "$ref": "#/components/schemas/FolderNode"
             },
@@ -5720,7 +5720,7 @@
     "/api/folders/rename": {
       "post": {
         "callbacks": {},
-        "description": "Renames or moves a folder from `old_path` to `new_path`, re-homing every note beneath it, and returns the affected note count. Returns 404 when the source folder does not exist and 409 when the target path is already occupied.",
+        "description": "Renames or moves a folder from `old_path` to `new_path`, re-homing every note beneath it, and returns the affected note count. Returns 404 when the source folder does not exist, 409 when the target path is already occupied, and 503 `folder_unavailable` (with `Retry-After`) when the folder cannot be moved right now: retry later.",
         "operationId": "folders-rename",
         "parameters": [],
         "requestBody": {
@@ -5774,6 +5774,16 @@
               }
             },
             "description": "Target path cleans to nothing"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Cannot move it right now"
           }
         },
         "summary": "Rename / move a folder",

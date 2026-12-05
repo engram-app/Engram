@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "Một ghi chú với tên đó đã tồn tại.",
 	"A folder with that name already exists.": "Một thư mục với tên đó đã tồn tại.",
 	"A file with that name already exists.": "Đã có một tệp với tên đó.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Không thể di chuyển thư mục này lúc này. Hãy thử lại sau ít phút.",
 	"Note no longer exists.": "Ghi chú này không còn tồn tại.",
 	"Folder no longer exists.": "Thư mục này không còn tồn tại.",
 	"File no longer exists.": "Tệp không còn tồn tại.",

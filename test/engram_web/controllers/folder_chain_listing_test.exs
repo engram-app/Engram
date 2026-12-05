@@ -41,7 +41,7 @@ defmodule EngramWeb.FolderChainListingTest do
 
   defp by_id(entries), do: Map.new(entries, &{&1["id"], &1})
 
-  # The S4 folder-op wire, which alone adds the manifest's folder fields.
+  # The S4 folder-op wire, always on since release Q2 (a no-op override).
   defp wire_on!, do: ServiceConfig.put_override(:folder_ops, true)
 
   defp names_off!, do: Engram.Fixtures.names_off!()
@@ -113,15 +113,15 @@ defmodule EngramWeb.FolderChainListingTest do
       assert [_, _] = for(%{sql: s, pid: ^me} <- queries, s =~ "NOT m.notes_cascaded", do: s)
     end
 
-    test "names on, folder_ops off: the manifest has no folder fields, the tree has them", %{
+    # Release Q2: the wire is always on, so `folder_ops` false is ignored.
+    test "names on, folder_ops false: both listings carry the folder fields", %{
       conn: conn
     } do
-      # The S4 plugin takes a manifest `folders` list as the wire being on:
-      # turning `folder_ops` off must still take it away.
+      ServiceConfig.put_override(:folder_ops, false)
       m = manifest(conn)
-      refute Map.has_key?(m, "folders")
-      refute Enum.any?(m["notes"], &Map.has_key?(&1, "folder_id"))
-      refute Enum.any?(m["notes"], &Map.has_key?(&1, "name"))
+      assert is_list(m["folders"])
+      assert Enum.all?(m["notes"], &Map.has_key?(&1, "folder_id"))
+      assert Enum.all?(m["notes"], &Map.has_key?(&1, "name"))
 
       t = tree(conn)
       assert is_list(t["folder_tree"])
@@ -171,15 +171,18 @@ defmodule EngramWeb.FolderChainListingTest do
                200
     end
 
-    test "names off: stored paths and no new fields", %{conn: conn, ids: ids} do
+    # The manifest's folder fields are the folder-op wire's, always on since
+    # release Q2 (placed by the path each note is served at); the tree's are
+    # the name reads'.
+    test "names off: stored paths, the tree has no new fields", %{conn: conn, ids: ids} do
       names_off!()
       m = manifest(conn)
       t = tree(conn)
 
-      refute Map.has_key?(m, "folders")
+      assert is_list(m["folders"])
       refute Map.has_key?(t, "folder_tree")
 
-      for body <- [m["notes"], t["notes"]], n <- body do
+      for n <- t["notes"] do
         refute Map.has_key?(n, "folder_id")
         refute Map.has_key?(n, "name")
       end
@@ -220,7 +223,7 @@ defmodule EngramWeb.FolderChainListingTest do
       end
     end
 
-    # With `folder_ops` off: the derived paths do not depend on the wire.
+    # The derived paths do not depend on the wire.
     test "a row the previous release rewrote (stale name stamp) keeps its stored path", %{
       conn: conn,
       ids: ids

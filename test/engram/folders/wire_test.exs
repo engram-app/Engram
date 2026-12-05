@@ -1,7 +1,7 @@
 defmodule Engram.Folders.WireTest do
   # `folder_changed` plus the old-plugin nudge from every folder surface (REST,
-  # MCP, the shared `Engram.Folders` entry points), and nothing at all while
-  # the `folder_ops` switch is off: prod must never half-enable it.
+  # MCP, the shared `Engram.Folders` entry points). Always on since release
+  # Q2 (the `folder_ops` switch is no longer read).
   use EngramWeb.ConnCase, async: true
 
   alias Engram.Folders
@@ -76,51 +76,19 @@ defmodule Engram.Folders.WireTest do
   defp folder_changed(events), do: for({"folder_changed", p} <- events, do: p)
   defp nudges(events), do: events |> Enum.filter(&nudge?/1) |> Enum.map(&elem(&1, 1))
 
-  describe "switch off (the default)" do
-    test "no surface emits folder_changed or the nudge", %{conn: conn, user: user, vault: vault} do
-      conn
-      |> post(~p"/api/folders/rename", %{"old_path" => "A", "new_path" => "A2"})
-      |> json_response(200)
-
-      {:ok, _, _} =
-        Handlers.handle("rename_folder", user, vault, %{"old_folder" => "B", "new_folder" => "B2"})
-
-      {:ok, _} = Folders.create_markers(user, vault, ["C"])
-      {:ok, %{folders: [%{id: c}]}} = Folders.create_markers(user, vault, ["D"])
-      {:ok, _} = Folders.batch_move(user, vault, [c], {:path, "A2"})
-      {:ok, _} = Folders.rename(user, vault, "A2", "A3")
-
-      events = broadcasts()
-      assert events != [], "the ops must still broadcast today's events"
-      assert folder_changed(events) == []
-      assert nudges(events) == []
-    end
-
-    test "the manifest carries no folders and no folder_id", %{
-      conn: conn,
+  # Release Q2: the wire is always on; `folder_ops` false is ignored.
+  describe "switch off is ignored" do
+    test "a rename still emits folder_changed and the nudge, and reports its seq", %{
       user: user,
       vault: vault
     } do
-      {:ok, _} =
-        Engram.Notes.upsert_note(user, vault, %{"path" => "A/n.md", "content" => "x"},
-          actor: "api"
-        )
+      ServiceConfig.put_override(:folder_ops, false)
+      assert {:ok, %{seq: seq}} = Folders.rename(user, vault, "A", "A2")
+      assert is_integer(seq)
 
-      body = conn |> get(~p"/api/sync/manifest") |> json_response(200)
-
-      refute Map.has_key?(body, "folders")
-      assert [note] = body["notes"]
-      refute Map.has_key?(note, "folder_id")
-    end
-
-    test "POST /folders carries no folders chain", %{conn: conn} do
-      body = conn |> post(~p"/api/folders", %{"folder" => "X/Y"}) |> json_response(201)
-      assert body == %{"folder" => %{"name" => "X/Y", "count" => 0}}
-    end
-
-    test "rename reports no seq", %{user: user, vault: vault} do
-      assert {:ok, counts} = Folders.rename(user, vault, "A", "A2")
-      refute Map.get(counts, :seq)
+      events = broadcasts()
+      assert [%{name: "A2"}] = folder_changed(events)
+      assert [_] = nudges(events)
     end
   end
 
@@ -257,23 +225,6 @@ defmodule Engram.Folders.WireTest do
     test "rename returns the op's seq", %{user: user, vault: vault} do
       assert {:ok, %{seq: seq}} = Folders.rename(user, vault, "A", "A2")
       assert seq == Engram.Vaults.current_seq(user.id, vault.id)
-    end
-
-    # #2523: a plugin follows the move as ONE op only if `folder_changed`
-    # lands before any per-file event of that move.
-    # The cascade (write stop off, release A) moves each note row and
-    # broadcasts it.
-    test "folder_changed is the first event of a rename, before note and attachment legs",
-         %{user: user, vault: vault} do
-      ServiceConfig.put_override(:folder_write_stop, false)
-      put_note_and_att!(user, vault, "A")
-
-      assert {:ok, %{attachments: 1}} = Folders.rename(user, vault, "A", "B/A")
-      events = broadcasts()
-
-      assert [{"folder_changed", _} | rest] = events
-      assert Enum.any?(rest, &att?/1)
-      assert Enum.any?(rest, &note?/1)
     end
 
     # S5 (write stop on) writes no note row, so it broadcasts no note: the
