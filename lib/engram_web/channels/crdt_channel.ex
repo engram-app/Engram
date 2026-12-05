@@ -697,9 +697,10 @@ defmodule EngramWeb.CrdtChannel do
       when is_reference(ref),
       do: {:reply, {:error, %{reason: "busy"}}, socket}
 
-  def handle_in("crdt_delete", %{"doc_id" => doc_id}, socket) do
+  def handle_in("crdt_delete", %{"doc_id" => doc_id} = payload, socket) do
     with :ok <- check_rate(socket, :handshake),
-         {:ok, note_id} <- cast_doc_id(doc_id) do
+         {:ok, note_id} <- cast_doc_id(doc_id),
+         {:ok, base_sv} <- cast_base_sv(payload["base_sv"]) do
       # The delete queues on the vault's SeqGate. Waiting HERE would stall
       # every other room on this socket for the whole wait, so it runs on a
       # task and replies through the socket ref.
@@ -712,12 +713,13 @@ defmodule EngramWeb.CrdtChannel do
       # `$callers`, which is what reaches the Repo (and the test sandbox).
       {:noreply,
        assign(socket,
-         delete_in_flight: delete_off_channel(socket, note_id),
+         delete_in_flight: delete_off_channel(socket, note_id, base_sv),
          delete_reply_to: socket_ref(socket)
        )}
     else
       {:error, :rate_limited} -> {:reply, {:error, %{reason: "rate_limited"}}, socket}
       {:error, :bad_doc_id} -> {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
+      {:error, :bad_base} -> {:reply, {:error, %{reason: "bad_base"}}, socket}
     end
   end
 
@@ -882,7 +884,7 @@ defmodule EngramWeb.CrdtChannel do
   # it (`handle_info({ref, reply})`), in the same step that frees the slot: a
   # task that replied to the socket itself raced its own :DOWN against the
   # client's next delete, which then hit the in-flight guard as `busy`.
-  defp delete_off_channel(socket, note_id) do
+  defp delete_off_channel(socket, note_id, base_sv) do
     user = socket.assigns.current_user
     vault = socket.assigns.vault
     device_id = socket.assigns[:device_id]
@@ -893,13 +895,27 @@ defmodule EngramWeb.CrdtChannel do
           # Idempotent: a :not_found means the row is already gone, the
           # desired end state, so it still replies :ok. origin_device_id
           # (#970) lets THIS device drop its own note_changed echo.
-          _ =
-            Notes.delete_note_by_id(user, vault, note_id,
-              origin_device_id: device_id,
-              gate_timeout: Engram.Vaults.SeqGate.channel_wait_ms()
-            )
+          case Notes.delete_note_by_id(user, vault, note_id,
+                 origin_device_id: device_id,
+                 gate_timeout: Engram.Vaults.SeqGate.channel_wait_ms(),
+                 base_sv: base_sv
+               ) do
+            # The note gained content this device never saw (#745): it stays,
+            # and the client gets the live row to restore it. Terminal, so
+            # the client does not retry.
+            {:error, :stale_base} ->
+              {:error,
+               %{
+                 reason: "stale_base",
+                 change: Notes.change_by_id(user, vault, note_id)
+               }}
 
-          {:ok, %{doc_id: note_id}}
+            {:error, :bad_base} ->
+              {:error, %{reason: "bad_base"}}
+
+            _ ->
+              {:ok, %{doc_id: note_id}}
+          end
         rescue
           # A shed wait is load, not a fault: a retryable reason, which both
           # clients' op queues retry on backoff.
@@ -1920,6 +1936,24 @@ defmodule EngramWeb.CrdtChannel do
   end
 
   defp cast_cursor_id(_), do: nil
+
+  # The state vector an offline delete was based on (#745). Absent from older
+  # plugins, whose deletes stay unconditional. A real vector is a few bytes
+  # per client that ever edited the note; the cap only bounds the decode.
+  @max_base_sv_b64 65_536
+  defp cast_base_sv(nil), do: {:ok, nil}
+
+  defp cast_base_sv(b64) when is_binary(b64) and byte_size(b64) <= @max_base_sv_b64 do
+    case Base.decode64(b64) do
+      {:ok, sv} ->
+        if CrdtTransport.plausible_state_vector?(sv), do: {:ok, sv}, else: {:error, :bad_base}
+
+      :error ->
+        {:error, :bad_base}
+    end
+  end
+
+  defp cast_base_sv(_), do: {:error, :bad_base}
 
   defp cast_doc_id(doc_id) do
     case Ecto.UUID.cast(doc_id) do

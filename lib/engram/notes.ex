@@ -29,6 +29,7 @@ defmodule Engram.Notes do
     CrdtBridge,
     CrdtDeliver,
     CrdtPersistence,
+    CrdtTransport,
     CrdtUpdateLog,
     EffectiveDates,
     Enqueue,
@@ -6305,9 +6306,17 @@ defmodule Engram.Notes do
   usage-meter decrement and `note_changed` broadcast all run. Never by
   re-resolving the path: another live row holding that path's key (a drift
   row) would be the one deleted (review of eeecf151e).
+
+  `base_sv:` (a Yjs state vector) makes the delete conditional on the caller
+  having seen every insert the note holds: `{:error, :stale_base}` and
+  nothing deleted otherwise (`CrdtTransport.unseen_by?/4`). A plugin sends it
+  on an offline delete, which is delivered however old (Engram-obsidian#745).
+  Checked under the vault gate, so no write lands between check and delete.
+  A doc that cannot be read is deleted as before: refusing would make the
+  note undeletable from that device.
   """
   @spec delete_note_by_id(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
-          :ok | {:error, :not_found}
+          :ok | {:error, :not_found | :stale_base | :bad_base}
   def delete_note_by_id(user, vault, id, opts \\ []) when is_binary(id) do
     # A user with no key has no note to delete (`delete_note_reporting/4`
     # answers `:absent` the same way); no key is provisioned on a delete.
@@ -6327,15 +6336,73 @@ defmodule Engram.Notes do
             |> select([n], struct(n, ^@note_core_fields))
 
           with %Note{} = note <- Repo.one(query),
+               :ok <- check_delete_base(user, vault, id, Keyword.get(opts, :base_sv)),
                :deleted <- tombstone_note(user, vault, tombstone_path(user, note), note, opts) do
             :ok
           else
+            {:error, reason} when reason in [:stale_base, :bad_base] -> {:error, reason}
             _ -> {:error, :not_found}
           end
         end)
       end,
       timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
     )
+  end
+
+  # Always the full check (rebuild the doc, compare vectors). A fast path that
+  # trusted the stored `crdt_head` was dropped: every way that column can lag
+  # the log is a wrongly accepted delete, for ~2-5 ms saved. Revisit only if
+  # this check's p95 passes ~20 ms on
+  # `engram_prom_ex_crdt_delete_base_check_duration_milliseconds`.
+  defp check_delete_base(_user, _vault, _id, nil), do: :ok
+
+  defp check_delete_base(user, vault, id, base_sv) do
+    t0 = System.monotonic_time()
+    result = check_delete_base_by_rebuild(user, vault, id, base_sv)
+
+    :telemetry.execute(
+      [:engram, :crdt, :delete_base_check],
+      %{duration: System.monotonic_time() - t0},
+      %{}
+    )
+
+    result
+  end
+
+  defp check_delete_base_by_rebuild(user, vault, id, base_sv) do
+    case CrdtTransport.unseen_by?(user, vault, id, base_sv) do
+      {:ok, false} ->
+        :ok
+
+      {:ok, true} ->
+        {:error, :stale_base}
+
+      {:error, :bad_since} ->
+        {:error, :bad_base}
+
+      {:error, kind} ->
+        Logger.warning(
+          "delete base unchecked, doc unreadable",
+          Metadata.with_category(:warning, :sync, doc_id: id, error_kind: kind)
+        )
+
+        :ok
+    end
+  end
+
+  @doc """
+  One note's row exactly as the seq feed (`list_changes_by_seq/4`) serves it,
+  tombstones included, or nil. Lets a refused delete hand the client the live
+  note to restore through its usual feed apply.
+  """
+  @spec change_by_id(map(), map(), String.t()) :: map() | nil
+  def change_by_id(user, vault, id) do
+    base = from(n in feed_rows(user, vault), where: n.id == ^id)
+
+    case serve_feed(user, vault, base, 1, :all, page_max_bytes(), nil) do
+      {[change], _} -> change
+      _ -> nil
+    end
   end
 
   # Where a tombstone of `note` (an undecrypted row) records it: its shown

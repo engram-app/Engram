@@ -14,7 +14,7 @@ defmodule Engram.Notes.CrdtTransport do
   import Bitwise
   import Ecto.Query
 
-  alias Engram.{Crypto, Notes, Repo}
+  alias Engram.{Crypto, Native, Notes, Repo}
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -22,19 +22,35 @@ defmodule Engram.Notes.CrdtTransport do
     CrdtPersistence,
     CrdtRegistry,
     CrdtRoom,
-    CrdtUpdateLog,
     Note,
     NoteBody
   }
 
   require Logger
 
-  @doc "sha256(state vector), url-safe base64 no padding. THE head marker."
+  @doc """
+  THE head marker: the doc's state vector through `vector_head/1`.
+
+  The vector is hashed with its clients sorted, because yrs encodes them in
+  hash-table order, which for colliding client ids is the order the updates
+  were applied: two rebuilds of one state could hash differently. A one-client
+  doc hashes exactly as the raw vector did before.
+  """
   @spec head_marker(Yex.Doc.t()) :: String.t()
   def head_marker(doc) do
-    sv = Yex.encode_state_vector!(doc)
-    Base.url_encode64(:crypto.hash(:sha256, sv), padding: false)
+    {:ok, head} = vector_head(Yex.encode_state_vector!(doc))
+    head
   end
+
+  @doc """
+  The head marker of a v1 state vector: sha256 of it re-encoded with its
+  clients sorted, url-safe base64 without padding (`Engram.Native.yjs_sv_head/1`).
+  Equal to a note's `crdt_head` exactly when the vector is the note's state
+  vector at the time that head was stored. `:error` for bytes that are not one
+  well-formed vector. Safe on client bytes.
+  """
+  @spec vector_head(binary()) :: {:ok, String.t()} | :error
+  def vector_head(sv) when is_binary(sv), do: Native.yjs_sv_head(sv)
 
   @doc """
   Return the Yjs update the client is missing plus the current head marker.
@@ -64,6 +80,28 @@ defmodule Engram.Notes.CrdtTransport do
         {:ok, update} -> {:ok, %{update: update, head: head_marker(doc)}}
         {:error, _} -> {:error, :bad_since}
       end
+    end
+  end
+
+  @doc """
+  Does the note hold content a client whose state vector is `base_sv` never
+  saw? The guard on a delete that may have waited offline for days
+  (Engram-obsidian#745): deleting a note another device edited since would
+  silently lose that edit.
+
+  True when the diff against `base_sv` carries any struct, i.e. the server
+  has an insert the client lacks. A client AHEAD of the server (its own
+  unsent edits) is not stale. A pure text deletion elsewhere advances no
+  state vector, so it reads as seen; deleting the note then loses nothing
+  this client did not see. Reuses `read_delta/4`'s diff and its guard against
+  crafted vectors, so an implausible one is `{:error, :bad_since}`.
+  """
+  @spec unseen_by?(map(), map(), String.t(), binary()) ::
+          {:ok, boolean()} | {:error, :not_found | :bad_since | :unreadable}
+  def unseen_by?(user, vault, note_id, base_sv) do
+    with {:ok, %{update: diff}} <- read_delta(user, vault, note_id, base_sv) do
+      # An update opens with varUint(number of clients with structs in it).
+      {:ok, match?({:ok, n, _} when n > 0, read_leb128_varuint(diff))}
     end
   end
 
@@ -507,49 +545,86 @@ defmodule Engram.Notes.CrdtTransport do
   end
 
   @doc """
-  Latest tail-row id for the note (uuidv7 → time-ordered, unique, monotonic on
-  append; falls to a lower value / '' on prune). Captured BEFORE a rebuild so
-  `store_head_if_unchanged/4` can detect a tail that advanced under it. Public
-  for the CAS regression tests. (No @spec — see backfill_head/3.)
+  The note's snapshot and tail as `snapshot nonce:tail row count`, captured
+  BEFORE a rebuild so `store_head_if_unchanged/4` can detect a doc that moved
+  under it. Every crdt_state write takes a fresh nonce (the same fence
+  `Notes` writers use), and every tail prune is a checkpoint that writes
+  one, so between two nonces the tail only grows: an append moves the count
+  and a checkpoint moves the nonce. Row ids are not part of it: they come
+  from each node's clock, so during a room handoff a row can commit with an
+  id below the tail's newest, and a prune of one row plus such an append
+  leaves count and newest id both unchanged. Public for the CAS regression
+  tests. (No @spec, see backfill_head/3.)
   """
   def tail_watermark(user, note_id) do
     {:ok, wm} =
       Repo.with_tenant(user.id, fn ->
         Repo.one(
-          from l in CrdtUpdateLog,
-            where: l.note_id == ^note_id,
-            select: fragment("coalesce(max(?::text), '')", l.id)
+          from n in Note,
+            where: n.id == ^note_id,
+            select:
+              fragment(
+                "coalesce(encode(?, 'hex'), '') || ':' || (SELECT count(*) FROM crdt_update_log l WHERE l.note_id = ?)::text",
+                n.crdt_state_nonce,
+                n.id
+              )
         )
       end)
 
-    wm
+    wm || ""
   end
 
   @doc """
   Persist the head ONLY if the column is still NULL (don't overwrite a peer
-  self-heal) AND the tail hasn't advanced since `watermark` was taken (don't
-  persist a head computed from a now-stale tail). A losing CAS leaves NULL for
-  the next poll — bounded one-poll staleness instead of a persisted stale head.
+  self-heal) AND the tail is still `watermark` (don't persist a head computed
+  from a now-stale tail). A losing CAS leaves NULL for the next poll — bounded
+  one-poll staleness instead of a persisted stale head. Clients compare
+  stored heads to skip a sync (the plugin's open-note heal), so a stale one
+  hides edits from them.
+
+  The note row is locked first, and a note already locked is skipped: an
+  append in flight holds a key-share lock on it until it commits, and its
+  row is invisible to this transaction until then, so without the lock a
+  watermark match could not tell it apart from no append. Holding the lock,
+  the tail is re-read in a fresh statement (READ COMMITTED). An append that
+  starts meanwhile waits on the lock (its first step, `CrdtPersistence`'s
+  `locked`) and then reads the head this stores, so it clears it.
   Returns `{:ok, {count, nil}}` (count is 0 when the CAS rejects). Public for
   the CAS regression tests. (No @spec — see backfill_head/3.)
   """
   def store_head_if_unchanged(user, note_id, head, watermark) do
     Repo.with_tenant(user.id, fn ->
-      from(n in Note,
-        where:
-          n.id == ^note_id and n.kind == "note" and is_nil(n.crdt_head) and
-            fragment(
-              "(SELECT coalesce(max(id::text), '') FROM crdt_update_log WHERE note_id = ?) = ?",
-              n.id,
-              ^watermark
+      locked =
+        Repo.one(
+          from n in Note,
+            where: n.id == ^note_id and n.kind == "note",
+            lock: "FOR UPDATE SKIP LOCKED",
+            select: true
+        )
+
+      if locked == true do
+        stored =
+          if tail_watermark(user, note_id) == watermark do
+            from(n in Note,
+              where: n.id == ^note_id and n.kind == "note" and is_nil(n.crdt_head)
             )
-      )
-      |> Repo.update_all(set: [crdt_head: head])
-      # Won or lost, the body head follows the notes one: a lost CAS over a
-      # split (body NULL or different, notes set) heals it, so the next warm
-      # does not rebuild the doc again (`NoteBody.head_cold/0`). In step, it
-      # writes nothing.
-      |> tap(fn _ -> NoteBody.sync!(note_id, [:crdt_head]) end)
+            |> Repo.update_all(set: [crdt_head: head])
+          else
+            {0, nil}
+          end
+
+        # Won or lost, the body head follows the notes one: a lost CAS over a
+        # split (body NULL or different, notes set) heals it, so the next warm
+        # does not rebuild the doc again (`NoteBody.head_cold/0`). In step, it
+        # writes nothing. Only under the row lock: on a note a writer holds,
+        # the sync would wait on the body row that writer resets, then copy
+        # the notes head as of its own snapshot over that reset. The writer
+        # leaves both copies in step itself.
+        NoteBody.sync!(note_id, [:crdt_head])
+        stored
+      else
+        {0, nil}
+      end
     end)
   end
 

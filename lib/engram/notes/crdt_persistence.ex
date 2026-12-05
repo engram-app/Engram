@@ -378,13 +378,24 @@ defmodule Engram.Notes.CrdtPersistence do
   #
   # A data-modifying CTE runs to completion whether or not the outer query
   # reads it.
+  #
+  # locked: the head reset must read the head AFTER any head self-heal that
+  # holds the note row (`CrdtTransport.store_head_if_unchanged/4`, FOR
+  # UPDATE). The statement snapshot cannot: it predates the heal's commit, so
+  # a head stored under this append would read as NULL and never be cleared,
+  # and the tail row's own foreign-key lock comes only at the end of the
+  # statement. A locking read waits for the heal and returns the row as
+  # committed. It is the same key-share lock the foreign key takes anyway,
+  # so it costs no extra write.
   @append_sql """
-  WITH appended AS (
+  WITH locked AS (
+    SELECT crdt_head FROM notes WHERE id = $2 FOR KEY SHARE
+  ), appended AS (
     INSERT INTO crdt_update_log (id, note_id, user_id, vault_id, update_ciphertext, update_nonce)
     VALUES ($1, $2, $3, $4, $5, $6)
   ), head_reset AS (
     UPDATE notes SET crdt_head = NULL
-    WHERE id = $2 AND kind = 'note' AND (crdt_head IS NOT NULL OR EXISTS (
+    WHERE id = $2 AND kind = 'note' AND ((SELECT crdt_head FROM locked) IS NOT NULL OR EXISTS (
       SELECT 1 FROM note_bodies b
       WHERE b.note_id = $2 AND b.user_id = $3 AND b.crdt_head IS NOT NULL))
     RETURNING 1

@@ -40,6 +40,10 @@ defmodule Engram.PromEx.Crdt do
       `[:engram, :crdt, :doc_update_dedup]`: exact repeats of a room-free
       `crdt_doc_update` acked from memory, no room (`Engram.Notes.DocUpdateDedup`).
     * `engram_prom_ex_crdt_room_drain_total` — tags `[:phase]`.
+    * `engram_prom_ex_crdt_delete_base_check_total` and
+      `..._delete_base_check_duration_milliseconds`, no tags, from
+      `[:engram, :crdt, :delete_base_check]`: count and time of a delete's
+      stale check (a full doc rebuild).
     * `engram_prom_ex_crdt_genesis_reply_total`, tags `[:outcome, :client]`.
       One per SUCCESSFUL `crdt_create` reply (error replies are not
       counted): `outcome` is `stored | absent | occupied | rival_lineage`,
@@ -160,6 +164,7 @@ defmodule Engram.PromEx.Crdt do
   @update_event [:engram, :crdt, :update_appended]
   @sweep_event [:engram, :crdt, :state_sweep]
   @fence_drift_event [:engram, :crdt, :checkpoint_fence_drift]
+  @delete_base_event [:engram, :crdt, :delete_base_check]
 
   @doc """
   Every `{outcome, client}` tag pair `EngramWeb.CrdtChannel` emits on
@@ -183,6 +188,22 @@ defmodule Engram.PromEx.Crdt do
     Event.build(
       :engram_crdt_event_metrics,
       [
+        # The stale-delete check on a `crdt_delete` with a `base_sv`
+        # (Notes.check_delete_base/4), always a full doc rebuild. Revisit a
+        # cheaper check only if its p95 passes ~20 ms.
+        counter(
+          metric_prefix ++ [:delete_base_check, :total],
+          event_name: @delete_base_event,
+          description: "Stale-delete checks run (each a full doc rebuild)."
+        ),
+        distribution(
+          metric_prefix ++ [:delete_base_check, :duration, :milliseconds],
+          event_name: @delete_base_event,
+          measurement: :duration,
+          description: "Stale-delete check time (a full doc rebuild).",
+          reporter_options: Buckets.opts(Engram.PromEx.Crdt.DeleteBaseCheckBuckets),
+          unit: {:native, :millisecond}
+        ),
         # Rooms ARRIVING, paired with room_drain below (rooms leaving). Rate of
         # this over a bulk import is the direct measure of the detached genesis
         # seed's headline claim: creating notes must not allocate a room each.
@@ -704,6 +725,11 @@ end
 defmodule Engram.PromEx.Crdt.ContentBytesBuckets do
   @moduledoc false
   use Engram.PromEx.Buckets, [500, 1_000, 5_000, 10_000, 50_000, 100_000, 500_000]
+end
+
+defmodule Engram.PromEx.Crdt.DeleteBaseCheckBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [1, 5, 10, 20, 50, 100, 250, 1_000]
 end
 
 defmodule Engram.PromEx.Crdt.UpdateBytesBuckets do

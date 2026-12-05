@@ -237,7 +237,7 @@ defmodule Engram.Notes.NoteBodyWriteTest do
     test "crdt_head: stored, then reset by a tail append", %{user: u, vault: v} do
       note = write!(u, v, "a.md", "first")
       head = String.duplicate("A", 43)
-      watermark = ""
+      watermark = CrdtTransport.tail_watermark(u, note.id)
 
       assert {:ok, {1, _}} = CrdtTransport.store_head_if_unchanged(u, note.id, head, watermark)
       assert_in_step!(u.id)

@@ -88,7 +88,8 @@ defmodule Engram.Native do
     {:envelope_open_many, :envelope_open_many_nif, :envelope_open_many_dirty_nif, 3},
     {:b64_decode, :b64_decode_nif, :b64_decode_dirty_nif, 1},
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
-    {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1}
+    {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
+    {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1}
   ]
 
   # NIFs reached only through a wrapper below that fixes their schedule.
@@ -290,6 +291,21 @@ defmodule Engram.Native do
     case sized(:yjs_inserts_cr, update, [update]) do
       nil -> :error
       found -> {:ok, found}
+    end
+  end
+
+  @doc """
+  The head marker of a Yjs v1 state vector: sha256 of the vector with its
+  clients sorted, url-safe base64 without padding (`CrdtTransport.head_marker/1`).
+  Sorted because yrs's own encoding depends on the order updates were applied.
+  `:error` for bytes that are not exactly one state vector. Any bytes, client
+  ones included: the decode is bounded by the input.
+  """
+  @spec yjs_sv_head(binary()) :: {:ok, String.t()} | :error
+  def yjs_sv_head(sv) when is_binary(sv) do
+    case sized(:yjs_sv_head, sv, [sv]) do
+      nil -> :error
+      head -> {:ok, head}
     end
   end
 
