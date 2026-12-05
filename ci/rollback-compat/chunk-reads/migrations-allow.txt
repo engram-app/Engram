@@ -1,0 +1,36 @@
+# Phase-3 data migration results this pair (0.107.0 rolled back to 0.106.0)
+# accepts other than `done`. Every other result fails, including a done
+# ledger that does not re-verify: each such skip is reviewed here, per pair,
+# because after a rollback in prod it never runs on NEW's data either.
+#
+# What 0.107.0 changes that 0.106.0's migrations could meet: no schema (no
+# migrations between them); its readers move to chunk_points once
+# chunk_points_backfill is done, and its chunk writer still writes `chunks`
+# below the floor (release-v0.101.1 < release-v0.107.0), so both tables stay
+# whole twins. hooks.sh proves that row for row. Taken from the trash-purge
+# pair's list (0.106.0 to 0.105.0, same modules but the four that define
+# reverify?, which re-run); the helpers they call were NOT traced.
+#
+# Format: <shape|*> <name before any ':'> <class> <reason>
+* index_versions skipped-done-noreverify done; reads live notes only, writes no chunks row
+* crdt_state_seed skipped-done-noreverify done; seeds CRDT state from note content, no chunk table
+* envelope_format skipped-done-noreverify done; encryption envelopes of note content, no chunk table
+* link_resolution_keys_unicode_15.1.0 skipped-done-noreverify done; link key stamps on candidates and edges, no chunk table
+* note_split skipped-done-noreverify done; note row split, no chunk table
+* note_index_state skipped-done-noreverify done; fills note_index_state for rows older than its trigger; 0.107.0's commit recounts in the same transaction
+* note_sizes skipped-done-noreverify done; size columns, no chunk table
+* folder_table skipped-done-noreverify closed in phase 1 (prod: since release D); folders only
+* note_name skipped-done-noreverify done; note name columns, no chunk table
+* key_aliases skipped-disabled runs only while the vector rebuild mode is on; note key aliases only
+* person_origin_backfill skipped-disabled needs the analytics keys (set in prod, not here); only enqueues PersonOriginSync jobs
+* note_meta skipped-disabled note_meta_backfill flag key defaults off; prod's value NOT verified; live notes only
+* canvas_shape skipped-disabled canvas_shape_heal is a :db_fallback flag key, default off; absent from prod's service_flags.json, a prod DB row NOT verified; canvas notes only
+# Prod has it ON and done (closed in phase 1 here, so its ledger is done and
+# not re-verified); selfhost ships it off. Either way 0.107.0 wrote both
+# tables (hooks.sh), so a 0.106.0 pass over 0.107.0's rows has nothing to copy.
+prod chunk_points_backfill skipped-done-noreverify done in prod and closed in phase 1; 0.107.0 kept chunks and chunk_points equal row for row (hooks.sh, phase 2)
+selfhost chunk_points_backfill skipped-disabled chunk_points_backfill is a :db_fallback flag key, default off, so off here as on a stock self-host
+# These two stay although most runs print them as unused: OLD's @reboot runner
+# closes them before the forced loop on some runs (timing).
+* note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns, no chunk table
+* name_terms skipped-done-noreverify closed by OLD's @reboot runner and its BackfillNameTerms chain before the loop (the workflow waits for it); names only
