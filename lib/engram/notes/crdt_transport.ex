@@ -14,7 +14,7 @@ defmodule Engram.Notes.CrdtTransport do
   import Bitwise
   import Ecto.Query
 
-  alias Engram.{Crypto, Notes, Repo}
+  alias Engram.{Crypto, Native, Notes, Repo}
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -29,12 +29,29 @@ defmodule Engram.Notes.CrdtTransport do
 
   require Logger
 
-  @doc "sha256(state vector), url-safe base64 no padding. THE head marker."
+  @doc """
+  THE head marker: the doc's state vector through `vector_head/1`.
+
+  The vector is hashed with its clients sorted, because yrs encodes them in
+  hash-table order, which for colliding client ids is the order the updates
+  were applied: two rebuilds of one state could hash differently. A one-client
+  doc hashes exactly as the raw vector did before.
+  """
   @spec head_marker(Yex.Doc.t()) :: String.t()
   def head_marker(doc) do
-    sv = Yex.encode_state_vector!(doc)
-    Base.url_encode64(:crypto.hash(:sha256, sv), padding: false)
+    {:ok, head} = vector_head(Yex.encode_state_vector!(doc))
+    head
   end
+
+  @doc """
+  The head marker of a v1 state vector: sha256 of it re-encoded with its
+  clients sorted, url-safe base64 without padding (`Engram.Native.yjs_sv_head/1`).
+  Equal to a note's `crdt_head` exactly when the vector is the note's state
+  vector at the time that head was stored. `:error` for bytes that are not one
+  well-formed vector. Safe on client bytes.
+  """
+  @spec vector_head(binary()) :: {:ok, String.t()} | :error
+  def vector_head(sv) when is_binary(sv), do: Native.yjs_sv_head(sv)
 
   @doc """
   Return the Yjs update the client is missing plus the current head marker.

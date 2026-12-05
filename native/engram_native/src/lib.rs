@@ -46,6 +46,7 @@ mod meta;
 mod mmr;
 mod names;
 mod outline;
+mod state_vector;
 mod text_diff;
 mod tokenizer;
 mod vectors;
@@ -989,6 +990,15 @@ fn yjs_inserts_cr(update: Binary) -> (Option<bool>, usize) {
 }
 
 sized_nif!(yjs_inserts_cr, yjs_inserts_cr_nif, yjs_inserts_cr_dirty_nif, (update: Binary) [update] -> (Option<bool>, usize));
+
+/// `CrdtTransport.head_marker/1` and the delete fast path: the head marker of
+/// a v1 state vector, clients sorted (see state_vector.rs), `None` for one
+/// that does not decode. Any bytes: a client's vector is checked here.
+fn yjs_sv_head(sv: Binary) -> (Option<String>, usize) {
+    memory::measured(|| state_vector::head(sv.as_slice()))
+}
+
+sized_nif!(yjs_sv_head, yjs_sv_head_nif, yjs_sv_head_dirty_nif, (sv: Binary) [sv] -> (Option<String>, usize));
 
 rustler::atoms! { none, zstd, auto, reschedule, derive }
 
