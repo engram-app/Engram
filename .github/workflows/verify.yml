@@ -974,7 +974,7 @@ jobs:
         # On a partial hit, `mix deps.get` reconciles the lockfile
         # against the restored deps/ and fetches the delta.
         #
-        # Runs inside engram-mix-builder:ci (built above, build-essential +
+        # Runs inside the mix-builder image ($MIX_BUILDER_TAG, built above, build-essential +
         # hex/rebar baked in), bind-mounted at /app, so Mix's absolute-
         # project-root check (embedded in the compile manifest) sees the
         # SAME path on every runner.
@@ -983,7 +983,7 @@ jobs:
           ci/bin/ci-docker run --rm \
             -v "$PWD:/app" -w /app \
             -e HEX_MIRROR="${HEX_MIRROR:-}" \
-            engram-mix-builder:ci \
+            "$MIX_BUILDER_TAG" \
             mix deps.get
 
       - name: Compile :dev and :test (parallel)
@@ -1004,7 +1004,7 @@ jobs:
           # them; it is a near no-op when _build was restored warm (lockfile
           # unchanged). Parallel per env to mirror the app-compile parallelism.
           #
-          # Each `mix` invocation runs inside engram-mix-builder:ci (built
+          # Each `mix` invocation runs inside the mix-builder image (built
           # above) bind-mounted at /app (not bare-metal on the host) — see
           # docs/context/ci-mix-compile-cache-runner-path.md. A bind mount is
           # a real mountpoint, so /app resolves identically via getcwd()
@@ -1019,7 +1019,7 @@ jobs:
               -e MIX_ENV="$1" \
               -e CI="${CI:-}" \
               -e HEX_MIRROR="${HEX_MIRROR:-}" \
-              engram-mix-builder:ci \
+              "$MIX_BUILDER_TAG" \
               sh -c "$2"
           }
 
@@ -3109,9 +3109,10 @@ jobs:
 
       - name: Containerized mix with the pg_repack client
         run: |
-          bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
-          docker build -q -t engram-mix-builder:pg-repack -f ci/pg-repack/mix.Dockerfile . >/dev/null
-          echo "MIXW_IMAGE=engram-mix-builder:pg-repack" >> "$GITHUB_ENV"
+          builder=$(bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}")
+          docker build -q -t "$builder-pg-repack" --build-arg "BUILDER=$builder" \
+            -f ci/pg-repack/mix.Dockerfile . >/dev/null
+          echo "MIXW_IMAGE=$builder-pg-repack" >> "$GITHUB_ENV"
 
       - name: Fetch deps (if missing or lockfile changed)
         if: steps.cache-deps.outputs.cache-hit != 'true'

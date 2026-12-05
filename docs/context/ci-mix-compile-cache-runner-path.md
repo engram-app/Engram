@@ -25,7 +25,11 @@ Details that matter:
 - **Builder image.** `MIX_BUILDER_IMAGE` is the same `hexpm/elixir` tag the
   release Dockerfile pins. The bare image has no C toolchain (`bcrypt_elixir`
   fails with `"make" not found`), so the job builds a derived
-  `engram-mix-builder:ci` with `build-essential`, `git`, hex and rebar baked in.
+  `engram-mix-builder:ci-<hash>` with `build-essential`, `git`, hex and rebar
+  baked in. The tag hashes the base image and Dockerfile
+  (`ci/mix-builder/setup.sh`, exported as `MIX_BUILDER_TAG`): runners on one VM
+  share its dockerd, and a single `:ci` tag let a branch on another Elixir
+  retag it mid-job (2026-12-04: lint compiled with Elixir 1.20 on a 1.17 PR).
 - **Use the bare Docker Hub tag, not `:5001`.** The `:5001` registry only holds
   the `engram-ci` images CI pushes itself. Docker Hub pulls already go through
   the `:5000` pull-through cache.

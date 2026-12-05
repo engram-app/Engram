@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Containerized `mix` for CI (put on PATH by ci/mix-builder/setup.sh).
 #
-# Runs mix in engram-mix-builder:ci with the repo bind-mounted at /app. Mix's
+# Runs mix in the mix-builder image (MIX_BUILDER_TAG) with the repo bind-mounted at /app. Mix's
 # compile manifest embeds the absolute project root and the OTP version, so a
 # _build compiled at /app (prebuild-mix) is only reusable by a mix that also
 # sees /app and the same OTP. Bare-metal mix on the runner recompiled the
@@ -18,7 +18,7 @@
 # DATABASE_URL from MIXW_DATABASE_URL (postgres by container name), since
 # localhost no longer reaches the published postgres port from inside it.
 #
-# MIXW_IMAGE runs mix in another image built on top of engram-mix-builder:ci
+# MIXW_IMAGE runs mix in another image built on top of the mix-builder one
 # (verify.yml pg-repack: the same image plus the pg_repack client).
 #
 # The repo is also mounted at its host path, and /tmp + RUNNER_TEMP at theirs,
@@ -59,4 +59,4 @@ exec "$(dirname "$0")/ci-docker" run --rm -i --init "${net_args[@]}" \
   --label "engram-mixw=${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-local}" \
   "${mounts[@]}" -w "/app$rel" \
   "${env_args[@]}" \
-  "${MIXW_IMAGE:-engram-mix-builder:ci}" mix "$@"
+  "${MIXW_IMAGE:-${MIX_BUILDER_TAG:?run ci/mix-builder/setup.sh first}}" mix "$@"
