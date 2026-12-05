@@ -22,6 +22,7 @@ defmodule Engram.MCP.ToolError do
     path_conflict version_conflict invalid_path invalid_arguments
     note_not_found note_too_large notes_cap_exceeded rate_limited tool_error
     attachment_not_found section_not_found folder_not_found note_state_drift
+    folder_unavailable
   )a
 
   @meta_key "engram.page/error_code"
@@ -44,6 +45,7 @@ defmodule Engram.MCP.ToolError do
           | :section_not_found
           | :folder_not_found
           | :note_state_drift
+          | :folder_unavailable
   @type t :: String.t() | {code(), String.t()}
   @type result :: %{
           required(String.t()) => boolean() | [map(), ...] | %{String.t() => String.t()}

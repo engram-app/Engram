@@ -3,10 +3,10 @@ defmodule Engram.Folders.RenameRefusalTest do
   # no note row written) unless it merges into a live folder at the target,
   # the one case the cascade still serves. Each other branch that used to
   # fall back (`folder_op cascade reason=<r>`) is now served by the write
-  # stop, or refused with `{:error, :conflict}` (REST 409, MCP
-  # `path_conflict`, the wire's `"conflict"`, which the plugin answers with
-  # its per-file fallback) plus ONE `folder_op refused reason=<r>` line
-  # shipped to Loki.
+  # stop, or refused with `{:error, :folder_unavailable}` (REST 503 with
+  # Retry-After, MCP `folder_unavailable`, the wire's `"failed"`, which the
+  # plugin retries with backoff, then answers with its per-file fallback)
+  # plus ONE `folder_op refused reason=<r>` line shipped to Loki.
   use EngramWeb.ConnCase, async: false
 
   import ExUnit.CaptureLog
@@ -78,11 +78,12 @@ defmodule Engram.Folders.RenameRefusalTest do
 
   defp lines(log), do: log |> String.split("\n") |> Enum.filter(&(&1 =~ "folder_op "))
 
-  # A refused op: `{:error, :conflict}`, no note row changed, one line.
+  # A refused op: `{:error, :folder_unavailable}`, no note row changed, one
+  # line.
   defp assert_refused(user, vault, reason) do
     before = note_rows(vault)
     {result, log} = rename_log(user, vault, "A", "B")
-    assert result == {:error, :conflict}
+    assert result == {:error, :folder_unavailable}
     assert note_rows(vault) == before
     assert [line] = lines(log)
     assert line =~ "folder_op refused reason=#{reason}"
@@ -244,17 +245,130 @@ defmodule Engram.Folders.RenameRefusalTest do
       assert :counters.get(counter, 1) == 2
     end
 
-    test "not_ready (the old stop_off): names not read yet, refused before any claim",
+    test "not_ready (the old stop_off): names not read yet, a move is refused",
+         %{user: u, vault: v} do
+      Engram.Fixtures.names_off!()
+      refute WriteStop.on?()
+      assert_refused(u, v, "not_ready")
+    end
+
+    test "not_ready: a no-op, a merge and an empty folder do not need it",
          %{user: u, vault: v} do
       Engram.Fixtures.names_off!()
       refute WriteStop.on?()
 
+      assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "A")
+
+      {:ok, _} = Folders.create_markers(u, v, ["E"])
+      assert {:ok, _} = Folders.rename(u, v, "E", "F")
+      assert folder_row(u, v, "F")
+
+      put!(u, v, "M/sub/s.md")
+      {result, log} = rename_log(u, v, "A", "M")
+      assert {:ok, %{notes: 3}} = result
+      assert [line] = lines(log)
+      assert line =~ "folder_op cascade reason=new_folder_exists result=ok"
+    end
+
+    # M1 (review of Q2): only a change to where a note is (a new or moved
+    # note, a rename, a delete) is a race; an edit to its body is not.
+    test "a concurrent content edit under the folder is not a race", %{user: u, vault: v} do
+      counter = :counters.new(1, [])
+
       Engram.CheckpointInterleave.put_hook(fn
-        :folder_claimed -> flunk("a not-ready op must claim nothing")
-        _ -> :ok
+        :folder_move_locked ->
+          :counters.add(counter, 1, 1)
+
+          {:ok, _} =
+            Notes.upsert_note(u, v, %{"path" => "A/n1.md", "content" => "edited"}, actor: "api")
+
+          :ok
+
+        _ ->
+          :ok
       end)
 
-      assert_refused(u, v, "not_ready")
+      {result, log} = rename_log(u, v, "A", "B")
+      assert {:ok, %{notes: 3}} = result
+      assert :counters.get(counter, 1) == 1, "an edit must not re-plan the op"
+      refute folder_row(u, v, "B").notes_cascaded
+      assert lines(log) == []
+    end
+
+    test "a concurrent note rename under the folder re-plans", %{user: u, vault: v} do
+      counter = :counters.new(1, [])
+
+      Engram.CheckpointInterleave.put_hook(fn
+        :folder_move_locked ->
+          :counters.add(counter, 1, 1)
+
+          if :counters.get(counter, 1) == 1,
+            do: {:ok, _} = Notes.rename_note(u, v, "A/n1.md", "A/x.md")
+
+          :ok
+
+        _ ->
+          :ok
+      end)
+
+      # The hook's rename runs in the op's transaction, so the first
+      # attempt's rollback takes it too: the re-plan moves the original.
+      {result, _log} = rename_log(u, v, "A", "B")
+      assert {:ok, _} = result
+      assert :counters.get(counter, 1) == 2, "a rename must re-plan the op"
+      assert {:ok, %{path: "B/n1.md"}} = Notes.get_note(u, v, "B/n1.md")
+    end
+  end
+
+  describe "readiness" do
+    # The rollback floor covers what a peer's build reads in prod; the check
+    # only stops a connected peer that answers a build too old to read moved
+    # folders (a multi-node self-host upgraded in a rolling restart).
+    defp fleet(answer),
+      do: [peers: fn -> [:"engram@10.0.0.9"] end, multicall: fn _ -> [answer] end]
+
+    test "a connected peer on a build before the S5 readers keeps it not ready" do
+      refute WriteStop.on?(fleet({:error, {:exception, :undef, []}}))
+      refute WriteStop.on?(fleet({:ok, 1}))
+      assert WriteStop.on?(fleet({:ok, 2}))
+    end
+
+    test "a deploy window is not a refusal: a peer that does not answer, or none connected" do
+      assert WriteStop.on?(fleet({:error, {:erpc, :timeout}}))
+      assert WriteStop.on?(peers: fn -> [] end, role: "web", query: "engram.internal")
+    end
+  end
+
+  describe "the error clients get" do
+    setup %{user: u, vault: v} do
+      sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
+      %{user: u, vault: v}
+    end
+
+    test "REST: 503 folder_unavailable with a Retry-After", %{conn: conn} do
+      conn = post(conn, "/api/folders/rename", %{"old_path" => "A", "new_path" => "B"})
+      assert json_response(conn, 503) == %{"error" => "folder_unavailable"}
+      assert [_] = get_resp_header(conn, "retry-after")
+    end
+
+    test "MCP: folder_unavailable, never \"already exists\"", %{user: u, vault: v} do
+      assert {:error, {:folder_unavailable, msg}} =
+               Engram.MCP.Handlers.handle("rename_folder", u, v, %{
+                 "old_folder" => "A",
+                 "new_folder" => "B"
+               })
+
+      assert msg =~ "try again"
+      refute msg =~ "already exists"
+    end
+
+    # The plugin retries `failed` with backoff, then falls back per file
+    # (plugin/src/folder-ops.ts `RETRIED_REFUSALS`); `conflict` is final.
+    test "wire: failed, which the plugin retries", %{user: u, vault: v} do
+      move = %{"op" => "move", "folder_id" => folder_row(u, v, "A").id, "name" => "B"}
+
+      assert Engram.Folders.Wire.apply_op(u, v, Map.put(move, "parent_id", nil), "dev") ==
+               {:error, "failed"}
     end
   end
 
@@ -269,7 +383,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       refute line =~ v.id
       refute line =~ "A/"
 
-      {{:error, :conflict}, events} =
+      {{:error, :folder_unavailable}, events} =
         Engram.Test.LogCapture.with_events(fn -> Folders.rename(u, v, "A", "B") end)
 
       assert [e] =

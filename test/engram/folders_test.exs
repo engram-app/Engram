@@ -642,14 +642,6 @@ defmodule Engram.FoldersTest do
       drain_broadcasts()
     end
 
-    defp collect_events(acc \\ []) do
-      receive do
-        %Phoenix.Socket.Broadcast{event: e} -> collect_events([e | acc])
-      after
-        100 -> Enum.reverse(acc)
-      end
-    end
-
     defp drain_broadcasts do
       receive do
         %Phoenix.Socket.Broadcast{} -> drain_broadcasts()

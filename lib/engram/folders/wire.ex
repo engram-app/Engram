@@ -130,6 +130,9 @@ defmodule Engram.Folders.Wire do
       {:error, :conflict} -> {:error, "conflict"}
       {:error, :not_found} -> {:error, "not_found"}
       {:error, :invalid_path} -> {:error, "cycle"}
+      # Clears on its own: the plugin retries `failed` with backoff, then
+      # falls back per file (plugin/src/folder-ops.ts `RETRIED_REFUSALS`).
+      {:error, :folder_unavailable} -> {:error, "failed"}
       {:error, _} -> {:error, "failed"}
     end
   end
