@@ -27,9 +27,7 @@ defmodule Engram.Notes.ManifestNamePlanTest do
     for _ <- 1..100, do: insert(:note, user: other, vault: insert(:vault, user: other))
     for _ <- 1..50, do: insert(:note, user: user, vault: vault, deleted_at: DateTime.utc_now())
 
-    Repo.query!("REINDEX TABLE notes")
-    Repo.query!("ANALYZE notes")
-    QueryPlan.all_visible!(["notes"])
+    QueryPlan.vacuumed!(["notes"])
 
     plans =
       QueryPlan.rls_plans(user.id, @sql, [Ecto.UUID.dump!(user.id), Ecto.UUID.dump!(vault.id)])

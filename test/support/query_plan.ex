@@ -363,6 +363,21 @@ defmodule Engram.QueryPlan do
   end
 
   @doc """
+  `tables` as a vacuumed prod table looks to the planner: each rewritten
+  and ANALYZEd from this test's rows (`fresh!/1`), then its visibility map
+  counted as set (`all_visible!/1`), for a test that asserts an index-only
+  scan. One heap pass per table: a `REINDEX TABLE` read the partition's
+  whole heap, every earlier test's dead rows included, once per index
+  (`notes` has dozens). Inside the test's transaction, rolled back with it;
+  `async: false` only.
+  """
+  @spec vacuumed!([String.t()]) :: :ok
+  def vacuumed!(tables) do
+    Enum.each(tables, &fresh!/1)
+    all_visible!(tables)
+  end
+
+  @doc """
   Prod's statistics shape on `folders`: `n_distinct` of `user_id` and
   `vault_id` set (40 tenants: a tenant or a vault is a fraction of the
   table; -1: every row looks unique), then ANALYZE. Callers pin the table

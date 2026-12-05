@@ -766,9 +766,8 @@ defmodule Engram.Search.NoteFilterTest do
       Engram.ServiceConfig.put_override(:folder_post_filter_ids, 2)
       seed_plan!(ctx)
       note_split_done!()
-      QueryPlan.fresh!("notes")
       # As vacuumed prod: the covering folder index is costed index-only.
-      QueryPlan.all_visible!(["notes"])
+      QueryPlan.vacuumed!(["notes"])
 
       {out, queries} =
         Engram.QueryRecorder.record(fn ->

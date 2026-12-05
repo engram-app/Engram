@@ -84,21 +84,30 @@ defmodule Engram.Fixtures do
   either attrs, written as `insert_note!/3` writes them (real ciphertext
   and HMACs), or a built `%Note{}` (`build(:note, ...)`), written as is in
   this vault. Returns the ids, in order.
+
+  A built `%Note{}` with no `folder_ref_id` is placed at the root, or with
+  `folders: n`, round-robin across `n` folder rows (`Pad1` to `Padn`), as
+  a real vault spreads its notes. Padding all at the root gives
+  `folder_ref_id` one value for nearly every row, so a generic
+  `folder_ref_id = ANY($n)` is costed as most of the vault and a plan test
+  of a folder-reference index turns on cost ties.
   """
-  def insert_notes!(user, vault, entries) do
+  def insert_notes!(user, vault, entries, opts \\ []) do
     user = with_dek(user)
     now = DateTime.utc_now()
     fields = NoteBody.note_fields()
+    pad = Keyword.get(opts, :folders)
 
     rows =
-      for entry <- entries do
+      for {entry, i} <- Enum.with_index(entries) do
         {note, folder} =
           case entry do
             # The factory's seq is a placeholder: the allocator's block
             # below stamps it, as it does an attrs entry without `seq`.
-            # Its folder envelope is random bytes: placed at the root.
+            # Its folder envelope is random bytes: placed at the root or a
+            # pad folder.
             %Note{} = note ->
-              {%{note | seq: nil}, ""}
+              {%{note | seq: nil}, if(pad, do: "Pad#{rem(i, pad) + 1}", else: "")}
 
             attrs ->
               {note_attrs, _, folder, _} = note_attrs(user, vault, attrs)
