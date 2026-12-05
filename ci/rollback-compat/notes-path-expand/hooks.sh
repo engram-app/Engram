@@ -32,12 +32,12 @@ l_schema() {
   local v5 v4 man uniq
   v5=$(sql "SELECT coalesce((SELECT convalidated::text FROM pg_constraint WHERE conrelid = 'public.notes'::regclass AND conname = 'notes_kind_shape_v5_check'), 'absent')")
   v4=$(sql "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.notes'::regclass AND conname = 'notes_kind_shape_v4_check'")
-  man=$(sql "SELECT coalesce((SELECT i.indisvalid::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'notes_manifest_name'), 'absent')")
+  man=$(index_state notes_manifest_name)
   uniq=$(sql "SELECT count(*) FROM pg_class WHERE relname = 'notes_name_live' AND relkind = 'i'")
-  echo "$1: v5 check valid=$v5, v4 check present=$v4, notes_manifest_name valid=$man, notes_name_live present=$uniq"
+  echo "$1: v5 check valid=$v5, v4 check present=$v4, notes_manifest_name $man, notes_name_live present=$uniq"
   [ "$v5" = true ] || fail "$1: notes_kind_shape_v5_check is $v5, want a valid constraint"
   [ "$v4" -eq 0 ] || fail "$1: notes_kind_shape_v4_check is still there"
-  [ "$man" = true ] || fail "$1: notes_manifest_name is $man, want a valid index"
+  [ "${man%% *}" = valid=true ] || fail "$1: notes_manifest_name is $man, want a valid index"
   [ "$uniq" -eq 0 ] || fail "$1: notes_name_live exists, but its step ships off"
 }
 
@@ -118,11 +118,11 @@ hook_old_jobs() {
   local id rows st stalled
   id=$(cat "$RUNNER_TEMP/trim-job-id.txt")
   rows=$(sql "SELECT count(*) FROM oban_jobs WHERE worker = 'Engram.Workers.TrimKeywordFeed'")
-  st=$(sql "SELECT state || ' attempt=' || attempt || ' errors=' || coalesce(array_length(errors, 1), 0) || ' unknown_worker=' || (errors[1]->>'error' LIKE '%unknown worker%') FROM oban_jobs WHERE id = ${id:-0}")
+  st=$(unknown_worker_job "$id")
   stalled=$(stuck_jobs TrimKeywordFeed)
   echo "TrimKeywordFeed rows: $rows; job $id: ${st:-absent}; other queues' stuck jobs: ${stalled:-none}"
   [ "$rows" -eq 1 ] || fail "K left $rows TrimKeywordFeed rows, want exactly the one L left (a retry or a new one)"
-  [ "$st" = "discarded attempt=1 errors=1 unknown_worker=true" ] \
+  [ "$st" = "discarded attempt=1 errors_per_attempt=true all_unknown_worker=true" ] \
     || fail "TrimKeywordFeed job $id on K is '${st:-absent}', want one discarded attempt with an unknown-worker error"
   [ -z "$stalled" ] || fail "other queues have stuck jobs after K met TrimKeywordFeed: $stalled"
 }

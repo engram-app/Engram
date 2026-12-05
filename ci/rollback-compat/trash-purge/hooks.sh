@@ -29,9 +29,9 @@ new_workers=(TrashPurge EmbedNoteDense)
 # The 0.106 index 0.105 must find and keep. $1 names the moment.
 trashed_index() {
   local st
-  st=$(sql "SELECT coalesce((SELECT (i.indisvalid AND i.indisready)::text || ' partial=' || (i.indpred IS NOT NULL)::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'notes_trashed_deleted_at' AND i.indrelid = 'public.notes'::regclass), 'absent')")
-  echo "$1: notes_trashed_deleted_at valid=$st"
-  [ "$st" = "true partial=true" ] || fail "$1: notes_trashed_deleted_at is '$st', want a valid partial index on notes"
+  st=$(index_state notes_trashed_deleted_at)
+  echo "$1: notes_trashed_deleted_at $st"
+  [ "$st" = "valid=true partial=true" ] || fail "$1: notes_trashed_deleted_at is '$st', want a valid partial index on notes"
 }
 
 # The stripped note's row: still a tombstone, content gone. Revisions and
@@ -146,14 +146,14 @@ hook_old_jobs() {
   for w in "${new_workers[@]}"; do
     id=$(cat "$RUNNER_TEMP/job-$w.txt")
     rows=$(sql "SELECT count(*) FROM oban_jobs WHERE worker = 'Engram.Workers.$w' AND inserted_at > '$since'")
-    st=$(sql "SELECT state || ' attempted=' || (attempt >= 1) || ' errors_per_attempt=' || (coalesce(array_length(errors, 1), 0) = attempt) || ' all_unknown_worker=' || coalesce((SELECT bool_and(e->>'error' LIKE '%unknown worker%') FROM unnest(errors) e), false) FROM oban_jobs WHERE id = ${id:-0}")
+    st=$(unknown_worker_job "$id")
     echo "$w: rows 0.105 inserted: $rows; job $id: ${st:-absent}"
     [ "$rows" -eq 0 ] || fail "0.105 inserted $rows $w rows, want none (it does not know the worker)"
     case "$st" in
       # available: a retry the stager made due just before the halt.
-      "retryable attempted=true errors_per_attempt=true all_unknown_worker=true" | \
-        "available attempted=true errors_per_attempt=true all_unknown_worker=true" | \
-        "discarded attempted=true errors_per_attempt=true all_unknown_worker=true") ;;
+      "retryable attempt="[1-9]*" errors_per_attempt=true all_unknown_worker=true" | \
+        "available attempt="[1-9]*" errors_per_attempt=true all_unknown_worker=true" | \
+        "discarded attempt="[1-9]*" errors_per_attempt=true all_unknown_worker=true") ;;
       *) fail "$w job $id on 0.105 is '${st:-absent}', want retried or discarded with only unknown-worker errors" ;;
     esac
   done

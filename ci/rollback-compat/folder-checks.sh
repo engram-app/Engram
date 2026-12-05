@@ -63,3 +63,16 @@ stuck_jobs() {
   for w in "$@"; do skip="$skip, 'Engram.Workers.$w'"; done
   sql "SELECT coalesce(string_agg(queue || ':' || worker || ':' || state, ' '), '') FROM oban_jobs WHERE worker NOT IN ($skip) AND (state = 'executing' AND attempted_at < now() - interval '5 minutes' OR state = 'available' AND scheduled_at < now() - interval '60 seconds')"
 }
+
+# A NEW index OLD must find and keep: "valid=<valid and ready>
+# partial=<has a WHERE>", or "absent". $1 is the index name.
+index_state() {
+  sql "SELECT coalesce((SELECT 'valid=' || (i.indisvalid AND i.indisready) || ' partial=' || (i.indpred IS NOT NULL) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = '$1'), 'absent')"
+}
+
+# A due job of a NEW-only worker, as OLD left it: "<state> attempt=<n>
+# errors_per_attempt=<one error per attempt> all_unknown_worker=<every error
+# is OLD's unknown worker>". Empty when the row is gone. $1 is the job id.
+unknown_worker_job() {
+  sql "SELECT state || ' attempt=' || attempt || ' errors_per_attempt=' || (coalesce(array_length(errors, 1), 0) = attempt) || ' all_unknown_worker=' || coalesce((SELECT bool_and(e->>'error' LIKE '%unknown worker%') FROM unnest(errors) e), false) FROM oban_jobs WHERE id = ${1:-0}"
+}
