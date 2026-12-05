@@ -565,6 +565,22 @@ describe("useRenameFolder", () => {
 			result.current.mutateAsync({ old_path: "a", new_path: "b" }),
 		).rejects.toMatchObject({ status: 409 });
 	});
+
+	it.each([
+		[
+			new ApiError(503, "folder_unavailable", 30),
+			"This folder can't be moved right now. Try again shortly.",
+		],
+		[new ApiError(409, "conflict"), "A folder with that name already exists."],
+	])("toasts what the server said (%s)", async (err, copy) => {
+		vi.mocked(toast.error).mockClear();
+		post.mockRejectedValue(err);
+		const { result } = renderHook(() => useRenameFolder(), { wrapper });
+		await act(async () => {
+			await result.current.mutateAsync({ old_path: "a", new_path: "b" }).catch(() => {});
+		});
+		expect(toast.error).toHaveBeenCalledWith(copy);
+	});
 });
 
 describe("useDeleteNote", () => {
