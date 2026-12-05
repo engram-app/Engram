@@ -431,6 +431,26 @@ defmodule Engram.Accounts.LifecycleTest do
       for key <- theirs, do: assert(InMemory.exists?(key), "wrongly deleted: #{key}")
     end
 
+    # The orphan sweep finds departed users only by `<user_id>/`. If a version
+    # blob delete fails twice, that prefix must stay so the sweep retries it.
+    test "keeps the attachment prefix when the version blob delete fails" do
+      user = insert(:user, external_id: nil)
+      user_id = user.id
+      test_pid = self()
+
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+
+      stub(Engram.MockStorage, :delete_prefix, fn prefix ->
+        send(test_pid, {:delete_prefix, prefix})
+        if String.starts_with?(prefix, "revisions/"), do: {:error, :s3_down}, else: {:ok, 0}
+      end)
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      refute Repo.get(User, user_id, skip_tenant_check: true)
+      anchor = "#{user_id}/"
+      refute_received {:delete_prefix, ^anchor}
+    end
+
     test "S3 prefix delete retries once on first failure, continues on second" do
       user = insert(:user, external_id: nil)
       user_id = user.id
@@ -439,11 +459,12 @@ defmodule Engram.Accounts.LifecycleTest do
       # without leaking a module into the global VM namespace.
       Application.put_env(:engram, :storage, Engram.MockStorage)
 
-      # Every per-user prefix x 2 calls each (initial + retry), all failing.
+      # The first prefix fails its initial call and its retry; the wipe stops
+      # there (`<user_id>/` stays for the orphan sweep) and the delete goes on.
       expect(
         Engram.MockStorage,
         :delete_prefix,
-        2 * length(Engram.Storage.user_prefixes(user_id)),
+        2,
         fn _prefix ->
           {:error, :s3_down}
         end

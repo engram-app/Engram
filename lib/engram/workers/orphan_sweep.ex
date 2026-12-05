@@ -1011,15 +1011,7 @@ defmodule Engram.Workers.OrphanSweep do
   # Discovery only sees `<user_id>/`, but once a user is known departed,
   # every prefix of theirs goes (exports and note versions included).
   defp delete_prefix([user_id]) do
-    user_id
-    |> Storage.user_prefixes()
-    |> Enum.reduce_while({:ok, 0}, fn prefix, {:ok, n} ->
-      case Storage.adapter().delete_prefix(prefix) do
-        {:ok, count} -> {:cont, {:ok, n + count}}
-        other -> {:halt, other}
-      end
-    end)
-    |> case do
+    case Storage.delete_user_blobs(user_id) do
       {:ok, _count} ->
         Logger.debug(
           "orphan_sweep deleted S3 prefix",

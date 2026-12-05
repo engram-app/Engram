@@ -54,6 +54,45 @@ defmodule Engram.StorageTest do
     end
   end
 
+  describe "delete_user_blobs/2" do
+    @uid "11111111-1111-1111-1111-111111111111"
+
+    test "wipes every prefix, the <user_id>/ one the orphan sweep finds users by last" do
+      test_pid = self()
+
+      delete = fn prefix ->
+        send(test_pid, {:deleted, prefix})
+        {:ok, 2}
+      end
+
+      assert {:ok, 6} = Storage.delete_user_blobs(@uid, delete)
+
+      deleted =
+        for _ <- Storage.user_prefixes(@uid) do
+          assert_received {:deleted, prefix}
+          prefix
+        end
+
+      assert Enum.sort(deleted) == Enum.sort(Storage.user_prefixes(@uid))
+      assert List.last(deleted) == "#{@uid}/"
+    end
+
+    # The sweep only discovers a departed user through `<user_id>/`. Deleting
+    # it while `revisions/<user_id>/` failed would orphan those blobs forever.
+    test "keeps <user_id>/ when another prefix fails, so the sweep can retry" do
+      test_pid = self()
+
+      delete = fn prefix ->
+        send(test_pid, {:deleted, prefix})
+        if String.starts_with?(prefix, "revisions/"), do: {:error, :s3_down}, else: {:ok, 1}
+      end
+
+      assert {:error, "revisions/" <> _, :s3_down} = Storage.delete_user_blobs(@uid, delete)
+      anchor = "#{@uid}/"
+      refute_received {:deleted, ^anchor}
+    end
+  end
+
   # A storage key ends up in the S3 URL, and from there in ExAws's own log
   # line, S3 access logs, CDN logs and bucket listings — none of which any
   # call-site control in this codebase can reach. So the key itself must not be
