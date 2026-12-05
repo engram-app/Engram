@@ -2219,6 +2219,92 @@ defmodule Engram.Workers.EmbedNoteTest do
       assert log =~ "embed_crash_guard_repeat_snooze"
     end
 
+    # #2800: an account hard delete that commits while an embed job holds
+    # the note it loaded. The stamp's UPDATE then matches no row; it used
+    # to report success, and the job carried on to a path lookup whose
+    # folders were gone ("location keyless chain broken" on every delete).
+    test "stamping a note whose account was deleted reports it gone", %{note: note, user: user} do
+      delete_account!(user)
+
+      assert CrashGuard.stamp(note) == {:error, :note_deleted}
+    end
+
+    # #2800, the later window: the delete commits while Voyage embeds, so
+    # PurgeUserVectors may already have run when this pass upserts. The pass
+    # must discard and remove the points it wrote, or they stay behind for a
+    # user who no longer exists until the daily OrphanSweep.
+    test "an account deleted while the note embeds leaves none of its points", %{
+      bypass: bypass,
+      note: note,
+      user: user
+    } do
+      parent = self()
+
+      Bypass.expect(bypass, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(parent, {:qdrant, conn.method, conn.request_path, body})
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, ~s({"result": true}))
+      end)
+
+      Bypass.pass(bypass)
+
+      expect(Engram.MockEmbedder, :embed_texts, fn texts ->
+        delete_account!(user)
+        {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)}
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:discard, :note_deleted} = perform_job(EmbedNote, args(note))
+        end)
+
+      refute log =~ "[error]"
+
+      requests = qdrant_requests()
+
+      {before_upsert, [{_, upsert} | after_upsert]} =
+        Enum.split_while(requests, fn {method, _body} -> method != :upsert end)
+
+      _ = before_upsert
+      upserted = for %{"id" => id} <- upsert["points"], do: id
+      assert upserted != []
+
+      deleted_after = for {:delete, %{"points" => ids}} <- after_upsert, id <- ids, do: id
+      assert upserted -- deleted_after == []
+    end
+
+    defp delete_account!(user) do
+      {:ok, _} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
+          Repo.delete_all(from(u in User, where: u.id == ^user.id), skip_tenant_check: true)
+        end)
+
+      :ok
+    end
+
+    # Point upserts and deletes, in the order Qdrant received them.
+    defp qdrant_requests do
+      receive do
+        {:qdrant, method, path, body} ->
+          kind =
+            cond do
+              method == "PUT" and String.ends_with?(path, "/points") -> :upsert
+              method == "POST" and String.ends_with?(path, "/points/delete") -> :delete
+              true -> nil
+            end
+
+          if kind,
+            do: [{kind, Jason.decode!(body)} | qdrant_requests()],
+            else: qdrant_requests()
+      after
+        0 -> []
+      end
+    end
+
     test "a live-stamp snooze emits telemetry", %{note: note} do
       stamp!(note, embed_started_by: CrashGuard.runner_id())
       parent = self()

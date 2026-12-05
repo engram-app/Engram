@@ -255,6 +255,11 @@ defmodule Engram.Indexing do
             forget_retained(prepared.retain)
             {:ok, count, prepared.embedded_bytes, prepared.dense?}
 
+          # No retry will reuse them: the note is gone (#2800).
+          {:error, :note_deleted} = err ->
+            forget_retained(prepared.retain)
+            err
+
           {:error, _} = err ->
             err
         end
@@ -1301,7 +1306,7 @@ defmodule Engram.Indexing do
           in_commit.(length(chunk_rows))
         end)
 
-      with {:ok, _} <- committed,
+      with {:ok, _} <- drop_written_if_deleted(committed, note, qdrant_points),
            :ok <-
              if(floor?,
                do: drop_replaced_points(note, stale_point_ids, qdrant_points, reused_point_ids),
@@ -1315,6 +1320,17 @@ defmodule Engram.Indexing do
       end
     end
   end
+
+  # The note is gone (`content_current!/1`): delete the points this pass
+  # upserted, which may have landed after the account's PurgeUserVectors.
+  # Reused points predate the pass, so the purge or the note delete already
+  # covered them. A failed delete leaves them for OrphanSweep, as before.
+  defp drop_written_if_deleted({:error, :note_deleted} = err, note, points) do
+    _ = delete_points(note.user_id, Enum.map(points, & &1.id))
+    err
+  end
+
+  defp drop_written_if_deleted(committed, _note, _points), do: committed
 
   # Delete-then-insert per note; nil (text off) leaves the note's
   # `chunk_points` as they are. ponytail: wholesale, unlike `chunks`: its
@@ -1402,23 +1418,29 @@ defmodule Engram.Indexing do
   # stamped `embed_hash`, so nothing would re-select the note and its index
   # would stay stale. Its new points become strays for OrphanSweep. The row
   # lock holds off the edit until this commit. A struct with no hash (built
-  # by hand) is not checked.
-  defp content_current!(%{content_hash: hash} = note) when is_binary(hash) do
+  # by hand) is not compared.
+  #
+  # A note deleted since the pass loaded it (its account hard-deleted while
+  # Voyage embedded, #2800) rolls back with `:note_deleted`, and
+  # `commit_index/2` removes the points this pass just wrote: the account's
+  # PurgeUserVectors may already have run, so nothing else would before the
+  # daily OrphanSweep. The lock is also the note lock `ChunkRows` takes first.
+  defp content_current!(note) do
     current =
       Repo.one(
         from(n in Note,
           where: n.id == ^note.id and n.kind == "note",
-          select: n.content_hash,
+          select: {n.content_hash},
           lock: "FOR UPDATE"
         )
       )
 
-    if current not in [nil, hash], do: Repo.rollback(:superseded)
-    :ok
+    case {current, note.content_hash} do
+      {nil, _} -> Repo.rollback(:note_deleted)
+      {{now}, hash} when is_binary(hash) and now not in [nil, hash] -> Repo.rollback(:superseded)
+      _ -> :ok
+    end
   end
-
-  # No hash to compare: still the note lock, first (`ChunkRows` lock order).
-  defp content_current!(note), do: :ok = ChunkRows.lock_notes!([note.id])
 
   # With the chunk rows, so the tier always names the rows that exist, and
   # compare-and-set on the tier this pass was planned from: if the index
