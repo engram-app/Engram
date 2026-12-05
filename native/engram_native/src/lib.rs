@@ -52,6 +52,7 @@ mod outline;
 mod state_vector;
 mod text_diff;
 mod tokenizer;
+mod utf8;
 mod vectors;
 mod yaml;
 mod yjs_lineage;
@@ -550,24 +551,38 @@ fn tokens_with_len_nif(text: &str, lang: Option<String>) -> ((Vec<String>, usize
     memory::measured(|| tokenizer::tokens_with_len(text, lang.as_deref()))
 }
 
-/// `Helpers.extract_title/2` without the file-name fallback, and the peak.
-fn note_title(content: &str) -> (Option<String>, usize) {
-    memory::measured(|| meta::title(content))
+/// `Helpers.scrub_utf8/1`: nil when `bytes` is valid UTF-8 (the caller
+/// keeps its own binary, no copy), else the scrubbed text (`utf8::scrub`).
+fn utf8_scrub<'a>(env: Env<'a>, bytes: Binary<'a>) -> (Term<'a>, usize) {
+    memory::measured(|| match utf8::scrub(bytes.as_slice()) {
+        (Cow::Borrowed(_), _) => rustler::types::atom::nil().encode(env),
+        (Cow::Owned(s), _) => s.encode(env),
+    })
 }
 
-sized_nif!(note_title, note_title_nif, note_title_dirty_nif, (content: &str) [content] -> (Option<String>, usize));
+sized_nif!(utf8_scrub, utf8_scrub_nif, utf8_scrub_dirty_nif, <'a>(env, bytes: Binary<'a>) [bytes] -> (Term<'a>, usize));
+
+/// `Helpers.extract_title/2` without the file-name fallback, and the peak.
+/// Takes any bytes: invalid UTF-8 is scrubbed here (`utf8::scrub`), so the
+/// caller makes no validity pass of its own.
+fn note_title(content: Binary) -> (Option<String>, usize) {
+    memory::measured(|| meta::title(&utf8::scrub(content.as_slice()).0))
+}
+
+sized_nif!(note_title, note_title_nif, note_title_dirty_nif, (content: Binary) [content] -> (Option<String>, usize));
 
 /// `Helpers.extract_title_and_tags/2` without the file-name fallback, and
-/// the peak.
-fn note_meta<'a>(env: Env<'a>, content: &str) -> ((Option<String>, Vec<Term<'a>>), usize) {
+/// the peak. Any bytes, scrubbed here, as `note_title`.
+fn note_meta<'a>(env: Env<'a>, content: Binary<'a>) -> ((Option<String>, Vec<Term<'a>>), usize) {
     memory::measured(|| {
+        let content = utf8::scrub(content.as_slice()).0;
         let mut tags = Vec::new();
-        let title = meta::title_and_tags(content, |t| tags.push(t.encode(env)));
+        let title = meta::title_and_tags(&content, |t| tags.push(t.encode(env)));
         (title, tags)
     })
 }
 
-sized_nif!(note_meta, note_meta_nif, note_meta_dirty_nif, <'a>(env, content: &str) [content] -> ((Option<String>, Vec<Term<'a>>), usize));
+sized_nif!(note_meta, note_meta_nif, note_meta_dirty_nif, <'a>(env, content: Binary<'a>) [content] -> ((Option<String>, Vec<Term<'a>>), usize));
 
 // A JSON number decodes to an integer when it has no fraction (`0`, `1`).
 fn number(t: Term) -> NifResult<f64> {

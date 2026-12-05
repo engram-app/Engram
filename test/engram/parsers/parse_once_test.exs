@@ -114,7 +114,8 @@ defmodule Engram.Parsers.ParseOnceTest do
   end
 
   # Fails before parse once: `note_title` ran in a call of its own, and the
-  # frontmatter was split and parsed again after the caller had.
+  # frontmatter was split and parsed again after the caller had. The one
+  # `utf8_scrub` is the parse's boundary validity check.
   test "a note is parsed by one chunk call, its frontmatter once" do
     raw = "---\ndescription: about\ntags: [a]\n---\n# Title\n\n```sh\n# c\n```\n\nbody"
 
@@ -124,7 +125,7 @@ defmodule Engram.Parsers.ParseOnceTest do
         Markdown.parse(raw, "x.md", frontmatter: given)
       end)
 
-    assert calls == %{chunk: 1, frontmatter_split: 1, frontmatter_parse: 1}
+    assert calls == %{chunk: 1, frontmatter_split: 1, frontmatter_parse: 1, utf8_scrub: 1}
 
     # Aliases are deduplicated against the title, so it is read first.
     with_alias = "---\naliases: [Title]\n---\n# Title\n"

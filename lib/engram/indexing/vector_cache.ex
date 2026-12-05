@@ -113,11 +113,14 @@ defmodule Engram.Indexing.VectorCache do
   @doc "NFC, then every `\\p{Cf}` (format) code point removed."
   @spec normalize(iodata()) :: binary()
   def normalize(text) do
-    nfc = text |> IO.iodata_to_binary() |> Embedder.nfc()
+    text = IO.iodata_to_binary(text)
 
-    # Not valid UTF-8 (`nfc/1` returned it as given): hashed as given, still
-    # keyed and still exact.
-    if String.valid?(nfc), do: String.replace(nfc, ~r/\p{Cf}/u, ""), else: nfc
+    # Not valid UTF-8 has no NFC form: hashed as given, still keyed and
+    # still exact. The NFC call is the validity check (no second pass).
+    case Embedder.nfc_valid(text) do
+      {:ok, nfc} -> String.replace(nfc, ~r/\p{Cf}/u, "")
+      :invalid -> text
+    end
   end
 
   @doc "The input digest: model, shape and normalized text."

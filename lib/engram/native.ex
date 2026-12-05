@@ -80,6 +80,7 @@ defmodule Engram.Native do
     {:link_extract, :link_extract_nif, :link_extract_dirty_nif, 2},
     {:note_title, :note_title_nif, :note_title_dirty_nif, 1},
     {:note_meta, :note_meta_nif, :note_meta_dirty_nif, 1},
+    {:utf8_scrub, :utf8_scrub_nif, :utf8_scrub_dirty_nif, 1},
     {:chunk, :chunk_nif, :chunk_dirty_nif, 6},
     {:frontmatter_split, :frontmatter_split_nif, :frontmatter_split_dirty_nif, 1},
     {:frontmatter_parse, :frontmatter_parse_nif, :frontmatter_parse_dirty_nif, 1},
@@ -234,13 +235,23 @@ defmodule Engram.Native do
   """
   def frontmatter_parse(block), do: sized(:frontmatter_parse, block, [block])
 
-  @doc "Frontmatter `title:`, else the first H1 outside code, else nil. Valid UTF-8 only."
+  @doc """
+  Frontmatter `title:`, else the first H1 outside code, else nil. Any bytes:
+  invalid UTF-8 is scrubbed in Rust (`utf8_scrub/1`'s rule) first.
+  """
   def note_title(content), do: sized(:note_title, content, [content])
+
+  @doc """
+  `Engram.Notes.Helpers.scrub_utf8/1`'s rule in Rust: nil when `bytes` is
+  valid UTF-8 (keep your binary, nothing is copied), else the text with
+  one U+FFFD per invalid byte (`native/engram_native/src/utf8.rs`).
+  """
+  def utf8_scrub(bytes) when is_binary(bytes), do: sized(:utf8_scrub, bytes, [bytes])
 
   @doc """
   `{note_title(content), tags}` in one call, tags being frontmatter tags then
   inline `#tags`, deduplicated: the code ranges both need are parsed once.
-  Valid UTF-8 only.
+  Any bytes, scrubbed in Rust first as `note_title/1`.
   """
   def note_meta(content), do: sized(:note_meta, content, [content])
 

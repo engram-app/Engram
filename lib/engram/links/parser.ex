@@ -63,7 +63,7 @@ defmodule Engram.Links.Parser do
     do: content |> extract(:infinity) |> elem(0)
 
   defp extract(content, limit) do
-    content = if String.valid?(content), do: content, else: Helpers.scrub_utf8(content, :write)
+    content = Helpers.scrub_utf8(content, :write)
     # usize::MAX for the NIF's "no limit".
     limit = if limit == :infinity, do: 0xFFFF_FFFF_FFFF_FFFF, else: limit
     {links, scrubs, cut?} = Engram.Native.link_extract(content, limit)

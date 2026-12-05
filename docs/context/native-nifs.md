@@ -120,6 +120,19 @@ re-embed). How it stays exact:
   tables against the running OTP. An OTP upgrade fails that last test:
   regenerate the tables only together with a decision on the cache keys.
 
+### UTF-8 scrub in Rust (`utf8_scrub`, 2026-12-04)
+
+`Helpers.scrub_utf8/1,2` (one U+FFFD per invalid BYTE, not per maximal
+subpart as `String::from_utf8_lossy` does) runs in Rust (`utf8.rs`, shared
+with the link extractor's percent-escape scrub). Valid input returns nil
+and the caller keeps its own binary: no copy. `note_title` and `note_meta`
+take any bytes and scrub inside, so `extract_title*/2` make no pass of their
+own; `VectorCache.normalize/1` takes validity from its NFC call. Pinned by
+the property test in `test/engram/native/utf8_scrub_test.exs` against the
+Elixir scrub it replaced (the output is stored and feeds `content_hash`).
+`Markdown.parse/3` still checks at its top: its frontmatter, alias and
+canvas steps run in Elixir before the chunk call and need valid text.
+
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)
 
 `Engram.Crypto.Envelope` runs on `native/engram_core/src/envelope.rs`
@@ -758,8 +771,8 @@ bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test
 ## Scheduling
 
 `schedule = "DirtyCpu"` on everything whose input size the caller controls,
-EXCEPT small inputs on a hot path. Seventeen NIFs export a normal and a
-`_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`,
+EXCEPT small inputs on a hot path. Eighteen NIFs export a normal and a
+`_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `utf8_scrub`,
 `cache_digests`, `chunk`,
 `frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
 `hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`,
