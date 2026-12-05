@@ -25,11 +25,12 @@
 * person_origin_backfill skipped-disabled needs the analytics keys (set in prod, not here); only enqueues PersonOriginSync jobs
 * note_meta skipped-disabled note_meta_backfill flag key defaults off; prod's value NOT verified; live notes only
 * canvas_shape skipped-disabled canvas_shape_heal is a :db_fallback flag key, default off; absent from prod's service_flags.json, a prod DB row NOT verified; canvas notes only
-# Prod has it ON and done (closed in phase 1 here, so its ledger is done and
-# not re-verified); selfhost ships it off. Either way 0.107.0 wrote both
-# tables (hooks.sh), so a 0.106.0 pass over 0.107.0's rows has nothing to copy.
-prod chunk_points_backfill skipped-done-noreverify done in prod and closed in phase 1; 0.107.0 kept chunks and chunk_points equal row for row (hooks.sh, phase 2)
-selfhost chunk_points_backfill skipped-disabled chunk_points_backfill is a :db_fallback flag key, default off, so off here as on a stock self-host
+# The runner checks the flag before the ledger, so both shapes report it
+# disabled (run 47582608564: prod, ledger closed in phase 1). Prod has the
+# flag ON, so after a real rollback 0.106.0 sees the ledger done instead;
+# either way 0.107.0 wrote both tables row for row (hooks.sh, phase 2), so
+# a 0.106.0 pass over 0.107.0's rows has nothing to copy.
+* chunk_points_backfill skipped-disabled chunk_points_backfill is a :db_fallback flag key, default off and unset here; 0.107.0 kept chunks and chunk_points equal row for row (hooks.sh, phase 2)
 # These two stay although most runs print them as unused: OLD's @reboot runner
 # closes them before the forced loop on some runs (timing).
 * note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns, no chunk table

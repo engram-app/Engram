@@ -62,10 +62,9 @@ api, state, term, *paths = sys.argv[1:]
 client = _client(api, _load(state))
 for path in paths:
     name = path.removesuffix(".md")
-    body = "\n\n".join(
-        f"## Section {i}\n\n{name} section {i} names {term} and enough prose to be its own chunk."
-        for i in range(1, 4)
-    )
+    # Long sections, so the parser cuts more than one chunk per note.
+    prose = " ".join(f"Sentence {j} of this section keeps the chunker busy." for j in range(60))
+    body = "\n\n".join(f"## Section {i}\n\n{name} section {i} names {term}. {prose}" for i in range(1, 4))
     client.create_note(path, f"# {name}\n\n{body}\n")  # raises on any non-2xx
 print(f"wrote {paths}")
 PY
