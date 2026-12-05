@@ -525,7 +525,7 @@ defmodule Engram.Folders.ReadsTest do
 
       # Release Q2: the rename is refused while the note is drift (it would
       # be left behind), and moves it once the heal has placed it.
-      assert {:error, :conflict} = Folders.rename(u, v, "Target", "Renamed")
+      assert {:error, :folder_unavailable} = Folders.rename(u, v, "Target", "Renamed")
       FolderTable.run_pass(user_ids: [u.id])
       assert {:ok, _} = Folders.rename(u, v, "Target", "Renamed")
       {:ok, rows} = Notes.scan_folders(u, v, ["Renamed"])

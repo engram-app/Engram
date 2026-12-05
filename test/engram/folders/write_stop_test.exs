@@ -207,7 +207,7 @@ defmodule Engram.Folders.WriteStopTest do
       ])
 
       before = note_rows(v)
-      assert {:error, :conflict} = Folders.rename(u, v, "A", "B")
+      assert {:error, :folder_unavailable} = Folders.rename(u, v, "A", "B")
       assert note_rows(v) == before
       assert WriteStop.on?()
     end

@@ -5720,7 +5720,7 @@
     "/api/folders/rename": {
       "post": {
         "callbacks": {},
-        "description": "Renames or moves a folder from `old_path` to `new_path`, re-homing every note beneath it, and returns the affected note count. Returns 404 when the source folder does not exist and 409 when the target path is already occupied.",
+        "description": "Renames or moves a folder from `old_path` to `new_path`, re-homing every note beneath it, and returns the affected note count. Returns 404 when the source folder does not exist, 409 when the target path is already occupied, and 503 `folder_unavailable` (with `Retry-After`) when the folder cannot be moved right now: retry later.",
         "operationId": "folders-rename",
         "parameters": [],
         "requestBody": {
@@ -5774,6 +5774,16 @@
               }
             },
             "description": "Target path cleans to nothing"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Cannot move it right now"
           }
         },
         "summary": "Rename / move a folder",
