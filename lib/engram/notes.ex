@@ -2986,12 +2986,9 @@ defmodule Engram.Notes do
     embed =
       if opts[:actor] == "mcp",
         do: [embed_priority: 0, embed_settle: :agent],
-        else: [
-          embed_priority: EmbedNote.priority_for(note, opts[:lane]),
-          first_index?: is_nil(note.embed_hash)
-        ]
+        else: EmbedNote.write_opts(note, opts[:lane])
 
-    [links_now?: links_now?, links_priority: EmbedNote.links_priority(opts[:lane])] ++ embed
+    [links_now?: links_now?] ++ embed
   end
 
   # Phase 0 stale-base gate: a writer that declares the content_hash it READ

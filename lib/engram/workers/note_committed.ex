@@ -46,7 +46,7 @@ defmodule Engram.Workers.NoteCommitted do
     # The previous release ignores the key and waits the typing delay.
     args = if opts[:links_now?], do: Map.put(args, :links_now, true), else: args
 
-    # A never-embedded note (`Notes.commit_opts/2`): its dense pass is not
+    # A never-embedded note (`EmbedNote.write_opts/2`): its dense pass is not
     # deferred though a live create ranks 0. The previous release ignores
     # the key and defers it as a typed edit.
     args = if opts[:first_index?], do: Map.put(args, :first_index, true), else: args

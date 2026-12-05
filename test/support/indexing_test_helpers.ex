@@ -28,6 +28,38 @@ defmodule Engram.IndexingTestHelpers do
     end
   end
 
+  @doc """
+  `count` chunk rows on filler notes, so the account already holds them.
+  One filler per 30,000 rows: `position` is a smallint, unique per note.
+  Generated in SQL: 100,000 rows through `insert_all` outlive the timeout.
+  """
+  def seed_points(user, vault, count) do
+    for n <- 0..div(count - 1, 30_000) do
+      size = min(30_000, count - n * 30_000)
+      filler = Engram.Fixtures.insert_note!(user, vault, %{path: "Filler#{n}.md", content: "x"})
+
+      {:ok, _} =
+        Engram.Repo.with_tenant(user.id, fn ->
+          Engram.Repo.query!(
+            """
+            INSERT INTO chunks
+              (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id)
+            SELECT $1, $2, $3, g, 0, 1, gen_random_uuid()
+            FROM generate_series(1, $4) g
+            """,
+            [
+              Ecto.UUID.dump!(filler.id),
+              Ecto.UUID.dump!(user.id),
+              Ecto.UUID.dump!(vault.id),
+              size
+            ]
+          )
+        end)
+    end
+
+    :ok
+  end
+
   # A note's misses past one pass's embed budget finish over several passes
   # (`{:error, :embed_continues}`, EmbedNote snoozes and runs the next).
   @max_passes 20

@@ -37,6 +37,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   }
 
   alias Engram.Workers.{EmbedNote, NoteCommitted}
+  alias EngramWeb.SyncRateLimit
 
   require Logger
 
@@ -451,6 +452,16 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   defp carry_out(other, _note, _shown), do: other
 
+  # The rank of a content checkpoint's jobs. An embedded note's edit is
+  # live (`EmbedNote.priority_for/1`). A never-embedded one is a person
+  # typing into a note whose first embed is still settling, unless its
+  # vault is bulk-creating: a first sync sends a body over the genesis cap
+  # after its create, through the room. Ranking on "never embedded" alone
+  # filed every typed edit of a new note as backfill (staging 2026-12-04:
+  # 21 of 25). One ETS peek, only for a never-embedded note.
+  defp checkpoint_lane(%{embed_hash: nil}, vault_id), do: SyncRateLimit.vault_lane(vault_id)
+  defp checkpoint_lane(_note, _vault_id), do: nil
+
   # The path the post-commit announces carry: the one the note is SHOWN at.
   # Under a folder moved without a cascade (S5) the stored path is the old
   # one, and a plugin handed it re-maps the id there and moves the file back
@@ -741,9 +752,14 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # the vault seq lock `next_seq!` takes (#1710 kept that lock short).
         # A lost fence below changed nothing and discards it.
         job =
-          NoteCommitted.insert!(note_id, user.id,
-            embed_priority: EmbedNote.priority_for(note),
-            finalize?: finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
+          NoteCommitted.insert!(
+            note_id,
+            user.id,
+            EmbedNote.write_opts(note, checkpoint_lane(note, vault_id)) ++
+              [
+                finalize?:
+                  finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
+              ]
           )
 
         changeset =

@@ -6,6 +6,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
   use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
+  import Engram.IndexingTestHelpers, only: [seed_points: 3]
   import Engram.RlsCase, only: [as_prod_role: 1]
   import Mox
   import Phoenix.ChannelTest, only: [subscribe_and_join: 4, push: 3, assert_reply: 3, socket: 3]
@@ -68,36 +69,6 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
     note = Engram.Fixtures.insert_note!(user, vault, %{path: "Five.md", content: @content})
     assert length(Engram.Parsers.Markdown.parse(@content, "Five.md")) == 5
     %{user: user, vault: vault, note: note}
-  end
-
-  # `count` chunk rows on filler notes, so the account already holds them.
-  # One filler per 30,000 rows: `position` is a smallint, unique per note.
-  # Generated in SQL: 100,000 rows through `insert_all` outlive the timeout.
-  defp seed_points(user, vault, count) do
-    for n <- 0..div(count - 1, 30_000) do
-      size = min(30_000, count - n * 30_000)
-      filler = Engram.Fixtures.insert_note!(user, vault, %{path: "Filler#{n}.md", content: "x"})
-
-      {:ok, _} =
-        Repo.with_tenant(user.id, fn ->
-          Repo.query!(
-            """
-            INSERT INTO chunks
-              (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id)
-            SELECT $1, $2, $3, g, 0, 1, gen_random_uuid()
-            FROM generate_series(1, $4) g
-            """,
-            [
-              Ecto.UUID.dump!(filler.id),
-              Ecto.UUID.dump!(user.id),
-              Ecto.UUID.dump!(vault.id),
-              size
-            ]
-          )
-        end)
-    end
-
-    :ok
   end
 
   defp rows_for(note) do

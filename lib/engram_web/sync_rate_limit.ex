@@ -131,9 +131,7 @@ defmodule EngramWeb.SyncRateLimit do
           {:ok, create_lane()} | {:error, {:rate_limited, pos_integer()}}
   def admit_vault_create(vault_id) do
     {{burst, burst_ms}, {sustained, sustained_ms}} = vault_create_limits()
-
-    sustained_left =
-      EngramWeb.RateLimiter.peek(create_key(:sustained, vault_id), sustained_ms, sustained)
+    sustained_left = sustained_left(vault_id)
 
     cond do
       EngramWeb.RateLimiter.peek(create_key(:burst, vault_id), burst_ms, burst) == 0 ->
@@ -142,12 +140,32 @@ defmodule EngramWeb.SyncRateLimit do
       sustained_left == 0 ->
         {:error, {:rate_limited, EngramWeb.RateLimiter.window_reset_ms(sustained_ms)}}
 
-      sustained - sustained_left >= vault_create_bulk_after() ->
-        {:ok, :bulk}
-
       true ->
-        {:ok, :live}
+        {:ok, lane(sustained, sustained_left)}
     end
+  end
+
+  @doc """
+  The lane `vault_id`'s writes take right now, without spending:
+  `admit_vault_create/1`'s, minus its refusal. For a write that is not a
+  create but cannot tell a person from a bulk push on its own: a CRDT
+  checkpoint of a never-embedded note is a person typing into a new note,
+  unless the vault is bulk-creating (a first sync sends some bodies after
+  their create, through the room).
+  """
+  @spec vault_lane(Ecto.UUID.t()) :: create_lane()
+  def vault_lane(vault_id) do
+    {_burst, {sustained, _ms}} = vault_create_limits()
+    lane(sustained, sustained_left(vault_id))
+  end
+
+  defp sustained_left(vault_id) do
+    {_burst, {sustained, sustained_ms}} = vault_create_limits()
+    EngramWeb.RateLimiter.peek(create_key(:sustained, vault_id), sustained_ms, sustained)
+  end
+
+  defp lane(sustained, sustained_left) do
+    if sustained - sustained_left >= vault_create_bulk_after(), do: :bulk, else: :live
   end
 
   @doc "Spends one create of `vault_id`'s budget (see `admit_vault_create/1`)."
