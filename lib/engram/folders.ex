@@ -59,7 +59,7 @@ defmodule Engram.Folders do
 
   @type counts :: %{notes: non_neg_integer(), attachments: non_neg_integer()}
 
-  @refusal_key :engram_folder_op_refusal_reason
+  @op_key :engram_folder_op_fallback
 
   # `atomic/2` for a rename or batch move, whose index claims were made
   # BEFORE the transaction (a claim cannot join one: see
@@ -239,12 +239,13 @@ defmodule Engram.Folders do
   @doc """
   Renames or moves `old_folder` to `new_folder`, notes and attachments in one
   transaction. The notes stay where they are: ONE folder row moves
-  (`Engram.Folders.WriteStop`, release Q2: no cascade fallback). An op the
-  write stop cannot serve is refused `{:error, :conflict}` before anything
-  moves, with one `WriteStop.log_refusal/3` line: the install cannot move
-  folders yet (`WriteStop.on?/0`), a live folder already holds `new_folder`
-  (never a merge), the vault holds drift or a note no reader can derive, or
-  notes kept landing under the folder during the move. The counts carry
+  (`Engram.Folders.WriteStop`). Since release Q2 the cascade runs only for
+  a merge (a live folder already holds `new_folder`); any other op the write
+  stop cannot serve is refused `{:error, :conflict}` before anything moves:
+  the install cannot move folders yet (`WriteStop.on?/0`), the vault holds
+  drift or a note no reader can derive, or notes kept landing under the
+  folder during the move. Either logs one `WriteStop.log_op/5` line. The
+  counts carry
   `seq:`, the op's seq (`Engram.Folders.Wire.changed/4`; nil only when the
   user's key could not be read for it). `origin_device_id:` names the device
   that asked, for its `folder_changed` echo.
@@ -290,8 +291,6 @@ defmodule Engram.Folders do
       # nothing; the transaction re-checks them under the lock.
       precheck = fn _pairs ->
         with :ok <- check_expected(user, vault, old_folder, new_folder, expect),
-             :ok <-
-               check_target_free(user, vault, String.trim_trailing(old_folder, "/"), new_folder),
              do: Attachments.check_move_targets(user, vault, att_pairs)
       end
 
@@ -299,7 +298,7 @@ defmodule Engram.Folders do
       # it again for a stale-claim retry), so an attempt that fails at its
       # claim never leaves the one before it to be logged.
       claim = fn ->
-        Process.delete(@refusal_key)
+        Process.delete(@op_key)
         Notes.claim_folder_rename(user, vault, old_folder, new_folder, precheck)
       end
 
@@ -307,7 +306,7 @@ defmodule Engram.Folders do
       # name and the whole fleet reads them so (`Attachments.WriteStop`).
       att_stop? = att_keyed? and AttachmentWriteStop.on?()
 
-      Process.delete(@refusal_key)
+      Process.delete(@op_key)
 
       try do
         result =
@@ -324,12 +323,12 @@ defmodule Engram.Folders do
             end
           end)
 
-        log_refusal(user, vault, result)
+        log_op(user, vault, result)
         result
       after
         # A raising op (or the next one on this process) never sees this
         # op's reason.
-        Process.delete(@refusal_key)
+        Process.delete(@op_key)
       end
     end
   end
@@ -341,35 +340,15 @@ defmodule Engram.Folders do
     if WriteStop.on?() do
       :ok
     else
-      WriteStop.log_refusal(user, vault, :not_ready)
+      WriteStop.log_op(user, vault, :refused, :not_ready, :error)
       {:error, :conflict}
     end
   end
 
-  # A live folder already at `new_folder`: refused before the claim. The
-  # write stop moves one row and re-points no note, so it never folds a
-  # folder into another (the cascade merged one with no note or marker
-  # directly in it; one with either was already a conflict, from
-  # `Notes.claim_folder_rename/5`'s gate, and is not logged). The notes leg
-  # re-checks under the lock (`new_folder_exists`, `merge_raced`). One
-  # indexed walk, O(depth).
-  defp check_target_free(_user, _vault, same, same), do: :ok
-
-  defp check_target_free(user, vault, _old, new) do
-    ids = Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [new]) end)
-
-    if ids[new] == nil do
-      :ok
-    else
-      Process.put(@refusal_key, :new_folder_exists)
-      {:error, :conflict}
-    end
-  end
-
-  # The wire is silent (`folder_ops` off), so `folders.batch` is the only
-  # folder-level signal: without it a device keeps the emptied old folder
-  # pinned as explicit. Not sent with the wire on: `folder_changed` carries the
-  # rename, and a released plugin's re-read runs outside its serial
+  # The wire sent nothing (`Wire.changed/4` could not read the user's key),
+  # so `folders.batch` is the only folder-level signal: without it a device
+  # keeps the emptied old folder pinned as explicit. Not sent otherwise:
+  # `folder_changed` carries the rename, and a released plugin's re-read runs outside its serial
   # folder-follow lane, so it could pre-create the target and break the
   # one-step on-disk rename. Queued with `Repo.after_commit/1`, after the notes
   # leg's own post-commit broadcasts, so clients get it last (with no outer
@@ -385,23 +364,32 @@ defmodule Engram.Folders do
     end)
   end
 
-  # The refusal reason of the attempt in flight, carried in the process
+  # `{kind, reason}` of the attempt in flight, carried in the process
   # dictionary because a stale claim reruns the whole attempt
-  # (`Notes.with_folder_claims/5`): `log_refusal/3` emits ONE line per op,
-  # after the retries settle, and only when the op ended refused (a `raced`
-  # first attempt whose re-plan commits logs nothing).
-  defp log_refusal(user, vault, result) do
-    case {Process.delete(@refusal_key), result} do
-      {nil, _} -> :ok
-      {_reason, {:ok, _}} -> :ok
-      {reason, _} -> WriteStop.log_refusal(user, vault, reason)
+  # (`Notes.with_folder_claims/5`): `log_op/3` emits ONE line per op, after
+  # the retries settle: a merge with whether it committed, a refusal only
+  # when the op ended refused (a `raced` first attempt whose re-plan commits
+  # logs nothing).
+  defp log_op(user, vault, result) do
+    ok? = match?({:ok, _}, result)
+
+    case Process.delete(@op_key) do
+      nil -> :ok
+      {:refused, _reason} when ok? -> :ok
+      {:refused, reason} -> WriteStop.log_op(user, vault, :refused, reason, :error)
+      {:cascade, reason} -> WriteStop.log_op(user, vault, :cascade, reason, result(ok?))
     end
   end
+
+  defp result(true), do: :ok
+  defp result(false), do: :error
 
   # The write stop (`WriteStop`, release Q2): one folder row, no note row.
   # `:uncascaded` when it moved the row; `:bare` when nothing under the path
   # carried the move (`move_bare_row/7` moves the row, the attachment leg
-  # moves the attachments by path, as before). A branch it cannot serve is a
+  # moves the attachments by path, as before). A merge runs the cascade,
+  # which merges (`:bare` too: an empty source moves its row alone, the
+  # attachments move by path, as before Q2). A branch it cannot serve is a
   # refusal: `:raced` re-plans once (`Notes.with_folder_claims/5`, then
   # `:conflict`), the rest are `:conflict`. The attachments follow it
   # (`attachments_leg/5`).
@@ -413,8 +401,12 @@ defmodule Engram.Folders do
       {:bare, n} ->
         {:ok, n, :bare}
 
+      {:merge, reason} ->
+        Process.put(@op_key, {:cascade, reason})
+        with {:ok, n} <- Notes.rename_folder(user, vault, old, new), do: {:ok, n, :bare}
+
       {:refuse, reason} ->
-        Process.put(@refusal_key, reason)
+        Process.put(@op_key, {:refused, reason})
         {:error, if(reason == :raced, do: :claims_stale, else: :conflict)}
 
       {:error, _} = err ->
