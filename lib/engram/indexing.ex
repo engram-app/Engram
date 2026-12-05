@@ -2599,18 +2599,25 @@ defmodule Engram.Indexing do
   defp with_cache_lookup(plan, texts, cache, user_bytes) do
     user_bytes = user_bytes || Enum.map(texts, &IO.iodata_length/1)
 
-    pairs =
-      Enum.zip_with(texts, user_bytes, fn text, ub ->
-        digest = VectorCache.digest(text, cache.key_opts)
-        {VectorCache.key_for_digest(cache.content_key, digest), digest, text, ub}
+    # Every text's digest under the pass model and each higher-tier one, in
+    # one batched NIF call: the text is normalized once, not once per model.
+    {pairs, alt_digests} =
+      [
+        VectorCache.digests_many(texts, [cache.key_opts | Map.get(cache, :reuse_key_opts, [])]),
+        texts,
+        user_bytes
+      ]
+      |> Enum.zip_with(fn [[digest | alts], text, ub] ->
+        {{VectorCache.key_for_digest(cache.content_key, digest), digest, text, ub}, alts}
       end)
+      |> Enum.unzip()
 
     keys = Enum.map(pairs, &elem(&1, 0))
 
     hits =
       cache.user_id
       |> VectorCache.get_many(cache.dek, keys)
-      |> with_higher_tier_hits(pairs, cache)
+      |> with_higher_tier_hits(pairs, alt_digests, cache)
 
     budget = max_pass_embed_bytes()
 
@@ -2660,13 +2667,15 @@ defmodule Engram.Indexing do
   # Misses under the pass model, looked up under each higher-tier model and
   # filed under the pass-model key. Hits are never re-written, so the cache
   # keeps every vector under the model that made it.
-  defp with_higher_tier_hits(hits, pairs, cache) do
-    Enum.reduce(Map.get(cache, :reuse_key_opts, []), hits, fn opts, acc ->
+  # `alt_digests`: per text, its digest under each `reuse_key_opts` model.
+  defp with_higher_tier_hits(hits, pairs, alt_digests, cache) do
+    alt_digests
+    |> Enum.zip_with(& &1)
+    |> Enum.reduce(hits, fn digests, acc ->
       wanted =
-        for {key, _digest, text, _ub} <- pairs,
+        for {{key, _digest, _text, _ub}, alt} <- Enum.zip(pairs, digests),
             not Map.has_key?(acc, key),
-            do:
-              {key, VectorCache.key_for_digest(cache.content_key, VectorCache.digest(text, opts))}
+            do: {key, VectorCache.key_for_digest(cache.content_key, alt)}
 
       found = VectorCache.get_many(cache.user_id, cache.dek, Enum.map(wanted, &elem(&1, 1)))
 

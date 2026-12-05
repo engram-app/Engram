@@ -86,6 +86,7 @@ defmodule Engram.Native do
     {:text_diff, :text_diff_nif, :text_diff_dirty_nif, 2},
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
+    {:cache_digests, :cache_digests_nif, :cache_digests_dirty_nif, 2},
     {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 1},
     {:json_string, :json_string_nif, :json_string_dirty_nif, 1},
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
@@ -429,6 +430,18 @@ defmodule Engram.Native do
     call(:sparse_json, [indices, values], %{dirty: false}, fn ->
       sparse_json_nif(indices, values)
     end)
+  end
+
+  @doc """
+  `Engram.Indexing.VectorCache.digests/2` for each of `texts` (binaries):
+  per text, one 32-byte SHA-256 of `prefix <> normalized text` per prefix,
+  in order, or nil for a text holding a code point OTP's Unicode tables do
+  not assign (the caller computes that one in Elixir). Byte-identical to the
+  Elixir digest; see `native/engram_native/src/cache_key.rs`. The caller
+  bounds the batch (`VectorCache.digests_many/2`).
+  """
+  def cache_digests(texts, prefixes) when is_list(texts) and is_list(prefixes) do
+    sized(:cache_digests, :erlang.iolist_size(texts), [texts, prefixes])
   end
 
   @doc """

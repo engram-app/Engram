@@ -37,6 +37,7 @@ macro_rules! re {
     }};
 }
 
+mod cache_key;
 mod chunker;
 mod frontmatter;
 mod json;
@@ -46,6 +47,7 @@ mod memory;
 mod meta;
 mod mmr;
 mod names;
+mod otp_unicode;
 mod outline;
 mod state_vector;
 mod text_diff;
@@ -663,6 +665,38 @@ fn sparse_json_nif<'a>(
         memory::measured(|| Ok(vectors::sparse_json(indices.as_slice(), values.as_slice()))),
     )
 }
+
+/// `VectorCache.digests/2` for each text: one 32-byte digest per prefix, in
+/// order, or nil for a text holding a code point OTP's Unicode tables do not
+/// assign (`cache_key.rs`; the wrapper computes it in Elixir). Each text is
+/// normalized once and borrowed when NFC already; only digests are built.
+fn cache_digests<'a>(
+    env: Env<'a>,
+    texts: Vec<Binary<'a>>,
+    prefixes: Vec<Binary<'a>>,
+) -> (Vec<Term<'a>>, usize) {
+    memory::measured(|| {
+        let prefixes: Vec<&[u8]> = prefixes.iter().map(|p| p.as_slice()).collect();
+
+        texts
+            .iter()
+            .map(|t| match cache_key::digests(t.as_slice(), &prefixes) {
+                None => rustler::types::atom::nil().encode(env),
+                Some(ds) => ds
+                    .iter()
+                    .map(|d| {
+                        let mut b = NewBinary::new(env, 32);
+                        b.as_mut_slice().copy_from_slice(d);
+                        Binary::from(b)
+                    })
+                    .collect::<Vec<Binary<'a>>>()
+                    .encode(env),
+            })
+            .collect()
+    })
+}
+
+sized_nif!(cache_digests, cache_digests_nif, cache_digests_dirty_nif, <'a>(env, texts: Vec<Binary<'a>>, prefixes: Vec<Binary<'a>>) [texts, prefixes] -> (Vec<Term<'a>>, usize));
 
 /// Lowercase hex HMAC-SHA256 of `prefix <> text` for each text, one key
 /// setup for the whole batch. Matches `Crypto.hmac_content_hash/2`.
