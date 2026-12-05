@@ -1,7 +1,7 @@
 defmodule Engram.Notes.DeleteBaseHeadTest do
-  # The stale-delete check's fast path (Engram-obsidian#745): a delete whose
-  # `base_sv` hashes to the note's stored `crdt_head` is current without
-  # rebuilding the doc. Anything else takes the full check unchanged.
+  # The stale-delete check (Engram-obsidian#745) always rebuilds the doc, even
+  # when `base_sv` hashes to the stored `crdt_head`: that column can lag the
+  # log, and trusting it would accept a stale delete. Plus the head format.
   # async: false: the edits below run in :global rooms.
   use Engram.DataCase, async: false
 
@@ -29,7 +29,7 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
     :telemetry.attach(
       id,
       @event,
-      fn _, measurements, meta, _ -> send(me, {:checked, meta.path, measurements}) end,
+      fn _, measurements, _meta, _ -> send(me, {:checked, measurements}) end,
       nil
     )
 
@@ -37,12 +37,12 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
     %{user: user, vault: vault, note: note}
   end
 
-  describe "the head fast path" do
-    test "a base_sv equal to the stored head deletes without loading the doc",
+  describe "the stale-delete check" do
+    test "a current base_sv deletes, through the full rebuild even when the stored head matches",
          %{user: user, vault: vault, note: note} do
       {_device, seen} = device_copy(user, vault, note.id)
       {:ok, head} = CrdtTransport.backfill_head(user, vault, note.id)
-      assert stored_head(user, vault, note.id) == head
+      assert {:ok, ^head} = CrdtTransport.vector_head(seen)
 
       {result, queries} =
         QueryRecorder.record(fn ->
@@ -51,40 +51,23 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
 
       assert result == :ok
       refute Notes.note_in_vault?(user, vault.id, note.id)
-      assert_received {:checked, :fast, _}
-      assert doc_reads(queries) == []
-    end
-
-    test "a NULL head falls back to the rebuild", %{user: user, vault: vault, note: note} do
-      {_device, seen} = device_copy(user, vault, note.id)
-      assert stored_head(user, vault, note.id) == nil
-
-      {result, queries} =
-        QueryRecorder.record(fn ->
-          Notes.delete_note_by_id(user, vault, note.id, base_sv: seen)
-        end)
-
-      assert result == :ok
-      assert_received {:checked, :fallback, %{duration: d}} when is_integer(d) and d >= 0
+      assert_received {:checked, %{duration: d}} when is_integer(d) and d >= 0
       assert doc_reads(queries) != []
     end
 
-    test "a mismatched head falls back: a stale base_sv is still refused",
-         %{user: user, vault: vault, note: note} do
+    test "a stale base_sv is refused", %{user: user, vault: vault, note: note} do
       {_device, stale} = device_copy(user, vault, note.id)
       edit_elsewhere(user, vault, note.id, "seen, then edited elsewhere")
       {:ok, _} = CrdtTransport.backfill_head(user, vault, note.id)
-      refute is_nil(stored_head(user, vault, note.id))
 
       assert Notes.delete_note_by_id(user, vault, note.id, base_sv: stale) ==
                {:error, :stale_base}
 
       assert Notes.note_in_vault?(user, vault.id, note.id)
-      assert_received {:checked, :fallback, _}
+      assert_received {:checked, _}
     end
 
-    test "a mismatched head falls back: a device ahead of the server deletes",
-         %{user: user, vault: vault, note: note} do
+    test "a device ahead of the server deletes", %{user: user, vault: vault, note: note} do
       {device, _} = device_copy(user, vault, note.id)
       {:ok, _} = CrdtTransport.backfill_head(user, vault, note.id)
       CrdtBridge.ingest_plaintext(device, "seen, and an unsent edit here")
@@ -93,28 +76,26 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
                base_sv: Yex.encode_state_vector!(device)
              ) == :ok
 
-      assert_received {:checked, :fallback, _}
+      assert_received {:checked, _}
     end
 
-    test "another device's append right after the head matched clears it: a stale base is refused",
+    test "another device's append after the head was stored: a stale base is refused",
          %{user: user, vault: vault, note: note} do
       {_device, seen} = device_copy(user, vault, note.id)
       {:ok, head} = CrdtTransport.backfill_head(user, vault, note.id)
       assert {:ok, ^head} = CrdtTransport.vector_head(seen)
 
       edit_elsewhere(user, vault, note.id, "seen, then edited elsewhere")
-      assert stored_head(user, vault, note.id) == nil
 
       assert Notes.delete_note_by_id(user, vault, note.id, base_sv: seen) ==
                {:error, :stale_base}
 
       assert Notes.note_in_vault?(user, vault.id, note.id)
-      assert_received {:checked, :fallback, _}
     end
 
-    test "no base_sv takes neither path", %{user: user, vault: vault, note: note} do
+    test "no base_sv runs no check", %{user: user, vault: vault, note: note} do
       assert Notes.delete_note_by_id(user, vault, note.id) == :ok
-      refute_received {:checked, _, _}
+      refute_received {:checked, _}
     end
   end
 
@@ -167,11 +148,6 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
     doc = Yex.Doc.new()
     Enum.each(order, &Yex.apply_update(doc, Map.fetch!(updates, &1)))
     doc
-  end
-
-  defp stored_head(user, vault, id) do
-    {:ok, note} = Notes.get_note_by_id(user, vault, id)
-    note.crdt_head
   end
 
   # Queries that rebuild the doc: its update log and its stored state.

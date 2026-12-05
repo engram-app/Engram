@@ -41,9 +41,9 @@ defmodule Engram.PromEx.Crdt do
       `crdt_doc_update` acked from memory, no room (`Engram.Notes.DocUpdateDedup`).
     * `engram_prom_ex_crdt_room_drain_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_delete_base_check_total` and
-      `..._delete_base_check_duration_milliseconds`, tags `[:path]`, from
-      `[:engram, :crdt, :delete_base_check]`: which way a delete's stale check
-      went (`fast`: stored head matched, `fallback`: doc rebuild) and its time.
+      `..._delete_base_check_duration_milliseconds`, no tags, from
+      `[:engram, :crdt, :delete_base_check]`: count and time of a delete's
+      stale check (a full doc rebuild).
     * `engram_prom_ex_crdt_genesis_reply_total`, tags `[:outcome, :client]`.
       One per SUCCESSFUL `crdt_create` reply (error replies are not
       counted): `outcome` is `stored | absent | occupied | rival_lineage`,
@@ -189,23 +189,19 @@ defmodule Engram.PromEx.Crdt do
       :engram_crdt_event_metrics,
       [
         # The stale-delete check on a `crdt_delete` with a `base_sv`
-        # (Notes.check_delete_base/4): `fast` matched the stored head and
-        # rebuilt nothing, `fallback` rebuilt the doc. Revisit the fast path
-        # (a stored state vector) when the fallback p95 passes ~20 ms or the
-        # fallback share keeps rising. `path` is fast | fallback.
+        # (Notes.check_delete_base/4), always a full doc rebuild. Revisit a
+        # cheaper check only if its p95 passes ~20 ms.
         counter(
           metric_prefix ++ [:delete_base_check, :total],
           event_name: @delete_base_event,
-          description: "Stale-delete checks by the path they took (fast | fallback).",
-          tags: [:path]
+          description: "Stale-delete checks run (each a full doc rebuild)."
         ),
         distribution(
           metric_prefix ++ [:delete_base_check, :duration, :milliseconds],
           event_name: @delete_base_event,
           measurement: :duration,
-          description: "Stale-delete check time by path; fallback is the doc rebuild.",
+          description: "Stale-delete check time (a full doc rebuild).",
           reporter_options: Buckets.opts(Engram.PromEx.Crdt.DeleteBaseCheckBuckets),
-          tags: [:path],
           unit: {:native, :millisecond}
         ),
         # Rooms ARRIVING, paired with room_drain below (rooms leaving). Rate of
