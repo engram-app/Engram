@@ -399,9 +399,18 @@ defmodule Engram.Workers.EmbedNote do
   # `:ok`s that never reach that transaction included (`:superseded`,
   # `:over_budget`, `:rebuild_double_pay`: #2449, they left the stamp and the
   # note's next jobs snoozed until it aged out).
+  #
+  # A note deleted since the job loaded it (an account hard delete racing the
+  # job, #2800) discards here, before the path lookup, the Voyage call and any
+  # Qdrant write.
   defp guarded_embed(note, user, vault, old_path_hmac_b64, opts) do
-    {:ok, started_at} = CrashGuard.stamp(note)
+    case CrashGuard.stamp(note) do
+      {:ok, started_at} -> embed_stamped(note, user, vault, old_path_hmac_b64, opts, started_at)
+      {:error, :note_deleted} -> {:discard, :note_deleted}
+    end
+  end
 
+  defp embed_stamped(note, user, vault, old_path_hmac_b64, opts, started_at) do
     try do
       run_embed(note, user, vault, old_path_hmac_b64, opts)
     catch
@@ -1043,6 +1052,11 @@ defmodule Engram.Workers.EmbedNote do
           # edit's own job indexes it. Nothing failed.
           {:error, :superseded} ->
             :ok
+
+          # The note (or its account, #2800) was deleted while this pass
+          # embedded. Indexing already removed the points it wrote.
+          {:error, :note_deleted} ->
+            {:discard, :note_deleted}
 
           # A maintenance pass over budget kept the note's dense points
           # (`keep_dense`): nothing failed, and the budget sweep, not this

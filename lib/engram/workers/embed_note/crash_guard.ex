@@ -108,20 +108,22 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
 
   @doc """
   Write the dead-man stamp right before embedding. Returns its `started_at`,
-  which `release/2` needs.
+  which `release/2` needs, or `{:error, :note_deleted}` when no row matched:
+  the note (or its whole account, #2800) was deleted after the job loaded it.
+  The UPDATE waits on a delete still in flight, so a 0 here is final.
   """
   def stamp(%Note{} = note) do
     at = DateTime.utc_now()
 
-    :ok =
-      write(note,
-        embed_started_at: at,
-        embed_started_by: runner_id(),
-        embed_started_hash: note.content_hash,
-        embed_crashes: if(note.embed_started_hash == note.content_hash, do: note.embed_crashes)
-      )
-
-    {:ok, at}
+    case update_count(note,
+           embed_started_at: at,
+           embed_started_by: runner_id(),
+           embed_started_hash: note.content_hash,
+           embed_crashes: if(note.embed_started_hash == note.content_hash, do: note.embed_crashes)
+         ) do
+      0 -> {:error, :note_deleted}
+      _ -> {:ok, at}
+    end
   end
 
   @doc """
@@ -285,11 +287,17 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
   end
 
   defp write(note, set) do
-    {:ok, _} =
+    _ = update_count(note, set)
+    :ok
+  end
+
+  # The number of rows the UPDATE matched.
+  defp update_count(note, set) do
+    {:ok, {count, _}} =
       Repo.with_tenant(note.user_id, fn ->
         Repo.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"), set: set)
       end)
 
-    :ok
+    count
   end
 end
