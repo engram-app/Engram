@@ -424,4 +424,61 @@ defmodule Engram.IndexingVectorCacheTest do
       assert UsageMeters.lifetime_embed_tokens(ctx.user.id) == 0
     end
   end
+
+  # Per plan, a Free pass looks each text up under its own model (lite) and
+  # under voyage-4-large: two digests a text, one normalization.
+  describe "a pass with a higher-tier reuse model" do
+    setup do
+      prev = Map.new([:billing_enabled, :embed_model], &{&1, Application.get_env(:engram, &1)})
+
+      on_exit(fn ->
+        for {k, v} <- prev do
+          if v == nil,
+            do: Application.delete_env(:engram, k),
+            else: Application.put_env(:engram, k, v)
+        end
+      end)
+
+      Application.put_env(:engram, :billing_enabled, true)
+      Application.put_env(:engram, :embed_model, "voyage-4-large")
+      test = self()
+
+      stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts ->
+        send(test, {:embedded, length(texts), 0, 0, 0})
+        {:ok, Enum.map(texts, fn _ -> [0.5, 0.25, -0.125] end)}
+      end)
+
+      :ok
+    end
+
+    test "reads each text once for both models: one digest call, each text's bytes once", ctx do
+      assert Engram.EmbedModels.reuse_models(ctx.user, "voyage-4-lite") == ["voyage-4-large"]
+      note = put_note(ctx.user, ctx.vault, "Plan.md", body(4))
+      ref = Engram.NativeScheduled.attach_nif_events()
+
+      assert {:ok, _, _, true} =
+               Indexing.index_note_with_usage(note, ctx.vault, ctx.user,
+                 doc_model: "voyage-4-lite"
+               )
+
+      assert embedded() == 4
+
+      digested =
+        Stream.repeatedly(fn ->
+          receive do
+            {[:engram, :nif, :call, :stop], ^ref, m, %{nif: :cache_digests}} -> m.input_bytes
+            {[:engram, :nif, :call, :stop], ^ref, _, _} -> 0
+          after
+            0 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+        |> Enum.reject(&(&1 == 0))
+
+      # Four dense texts of over 512 B each, read once in one call (not
+      # once per model).
+      assert [bytes] = digested
+      assert bytes > 4 * 512 and bytes < 2 * 4 * 1_100
+    end
+  end
 end

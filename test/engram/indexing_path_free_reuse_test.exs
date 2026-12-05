@@ -250,6 +250,23 @@ defmodule Engram.IndexingPathFreeReuseTest do
   end
 
   # `[:engram, :indexing, :chunks]` counts by outcome for one pass.
+  # `chunk` NIF calls `fun` makes: one per `Markdown.parse/3`.
+  defp chunk_calls(fun) do
+    ref = Engram.NativeScheduled.attach_nif_events()
+    fun.()
+
+    Stream.repeatedly(fn ->
+      receive do
+        {[:engram, :nif, :call, :stop], ^ref, _, %{nif: :chunk}} -> :chunk
+        {[:engram, :nif, :call, :stop], ^ref, _, _} -> :other
+      after
+        0 -> nil
+      end
+    end)
+    |> Enum.take_while(& &1)
+    |> Enum.count(&(&1 == :chunk))
+  end
+
   defp capture_outcomes(fun) do
     id = "p1-#{System.unique_integer()}"
     me = self()
@@ -569,23 +586,37 @@ defmodule Engram.IndexingPathFreeReuseTest do
       put(ctx, path, "# Iron Panel\n\n" <> body("Beta Edited"))
       index!(note, ctx)
 
-      indexed = fresh(note, ctx)
-      ref = Engram.NativeScheduled.attach_nif_events()
-      assert {:ok, _} = Indexing.index_note(indexed, ctx.vault)
+      assert chunk_calls(fn -> index!(note, ctx) end) == 1
+    end
 
-      calls =
-        Stream.repeatedly(fn ->
-          receive do
-            {[:engram, :nif, :call, :stop], ^ref, _, %{nif: :chunk}} -> :chunk
-            {[:engram, :nif, :call, :stop], ^ref, _, _} -> :other
-          after
-            0 -> nil
-          end
-        end)
-        |> Enum.take_while(& &1)
-        |> Enum.count(&(&1 == :chunk))
+    # The edit leaves a row over (the replaced text's) and a chunk unmatched
+    # (the new text), but no leftover row was built from any unmatched
+    # chunk's text, so no legacy twin can match: no second parse.
+    test "a one-chunk edit of a migrated note makes exactly one chunk NIF call", ctx do
+      path = "Health/Iron Panel.md"
+      note = put(ctx, path, "# Iron Panel\n\n" <> body("Beta"))
+      index!(note, ctx)
+      put(ctx, path, "# Iron Panel\n\n" <> body("Beta Edited"))
+      reset(ctx)
 
-      assert calls == 1
+      assert chunk_calls(fn -> index!(note, ctx) end) == 1
+      assert length(flush_voyage()) == 1
+    end
+
+    # A leftover row with no checksum cannot rule its twin out: the
+    # candidate stays on and the legacy note still keeps its points.
+    test "a legacy row with no checksum still gets the legacy candidate", ctx do
+      path = "Health/Iron Panel.md"
+      note = put(ctx, path, "# Iron Panel\n\n" <> body("Beta"))
+      index!(note, ctx)
+      legacy_rows!(ctx, note, Markdown.parse(fresh(note, ctx).content, path, legacy: true))
+      ids = Enum.map(rows(note), & &1.qdrant_point_id)
+
+      Repo.update_all(from(p in ChunkPoint, where: p.point_id in ^ids), [set: [slice_sum: nil]],
+        skip_tenant_check: true
+      )
+
+      assert_one_chunk_edit(ctx, note, "# Iron Panel\n\n" <> body("Beta Edited"))
     end
 
     # Some chunks fingerprint the same in both modes (here the frontmatter

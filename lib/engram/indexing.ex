@@ -2280,7 +2280,7 @@ defmodule Engram.Indexing do
   # cache; the normalized mean of a capped group's members' old points, when
   # every member has one (C13); else Voyage. Sparse vectors are local.
   defp rebuild_sources(note, dense?, %{rebuild: {rows, chunks}} = plan, _retained, ck, opts) do
-    old = for {hmac, id, _tokens, _members} <- rows, id != nil, do: {hmac, id}
+    old = for {hmac, id, _tokens, _members, _sum} <- rows, id != nil, do: {hmac, id}
     by_member = for {hmac, id} <- old, hmac != nil, into: %{}, do: {short_hmac(hmac), id}
     sources = Enum.map(plan.entries, &old_sources(&1, dense?, by_member))
 
@@ -2482,7 +2482,7 @@ defmodule Engram.Indexing do
   defp known_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, _point_id, _tokens, members} <- rows,
+        for {hmac, _point_id, _tokens, members, _sum} <- rows,
             h <- [hmac && short_hmac(hmac) | members || []],
             h != nil,
             do: h
@@ -2599,18 +2599,25 @@ defmodule Engram.Indexing do
   defp with_cache_lookup(plan, texts, cache, user_bytes) do
     user_bytes = user_bytes || Enum.map(texts, &IO.iodata_length/1)
 
-    pairs =
-      Enum.zip_with(texts, user_bytes, fn text, ub ->
-        digest = VectorCache.digest(text, cache.key_opts)
-        {VectorCache.key_for_digest(cache.content_key, digest), digest, text, ub}
+    # Every text's digest under the pass model and each higher-tier one, in
+    # one batched NIF call: the text is normalized once, not once per model.
+    {pairs, alt_digests} =
+      [
+        VectorCache.digests_many(texts, [cache.key_opts | Map.get(cache, :reuse_key_opts, [])]),
+        texts,
+        user_bytes
+      ]
+      |> Enum.zip_with(fn [[digest | alts], text, ub] ->
+        {{VectorCache.key_for_digest(cache.content_key, digest), digest, text, ub}, alts}
       end)
+      |> Enum.unzip()
 
     keys = Enum.map(pairs, &elem(&1, 0))
 
     hits =
       cache.user_id
       |> VectorCache.get_many(cache.dek, keys)
-      |> with_higher_tier_hits(pairs, cache)
+      |> with_higher_tier_hits(pairs, alt_digests, cache)
 
     budget = max_pass_embed_bytes()
 
@@ -2660,13 +2667,15 @@ defmodule Engram.Indexing do
   # Misses under the pass model, looked up under each higher-tier model and
   # filed under the pass-model key. Hits are never re-written, so the cache
   # keeps every vector under the model that made it.
-  defp with_higher_tier_hits(hits, pairs, cache) do
-    Enum.reduce(Map.get(cache, :reuse_key_opts, []), hits, fn opts, acc ->
+  # `alt_digests`: per text, its digest under each `reuse_key_opts` model.
+  defp with_higher_tier_hits(hits, pairs, alt_digests, cache) do
+    alt_digests
+    |> Enum.zip_with(& &1)
+    |> Enum.reduce(hits, fn digests, acc ->
       wanted =
-        for {key, _digest, text, _ub} <- pairs,
+        for {{key, _digest, _text, _ub}, alt} <- Enum.zip(pairs, digests),
             not Map.has_key?(acc, key),
-            do:
-              {key, VectorCache.key_for_digest(cache.content_key, VectorCache.digest(text, opts))}
+            do: {key, VectorCache.key_for_digest(cache.content_key, alt)}
 
       found = VectorCache.get_many(cache.user_id, cache.dek, Enum.map(wanted, &elem(&1, 1)))
 
@@ -2860,7 +2869,7 @@ defmodule Engram.Indexing do
       |> Enum.map(&drop_members/1)
 
     existing =
-      for {hmac, point_id, tokens, _members} <- rows,
+      for {hmac, point_id, tokens, _members, _sum} <- rows,
           point_id != nil,
           do: {hmac, point_id, tokens}
 
@@ -2887,8 +2896,10 @@ defmodule Engram.Indexing do
         end
       end)
 
+    sums = for {_hmac, id, _tokens, _members, sum} <- rows, id != nil, into: %{}, do: {id, sum}
+
     {entries, legacy} =
-      legacy_reuse(entries, alts, left, note, content_key, dense?)
+      legacy_reuse(entries, alts, {left, sums}, note, content_key, dense?)
 
     reused = for {:reuse, _chunk, point_id, _tokens} <- entries, do: point_id
 
@@ -2931,10 +2942,17 @@ defmodule Engram.Indexing do
   # contract, which deletes this and `Markdown.parse/3`'s `:legacy` once
   # `outcome="legacy"` of `[:engram, :indexing, :chunks]` reads 0 for 30
   # days.
-  defp legacy_reuse(entries, alts, left, note, content_key, dense?) do
+  #
+  # Gated on the text checksums too (`legacy_possible?/4`): a twin keeps
+  # its chunk's text, so a legacy row can only be one whose point was built
+  # from the text of a chunk still unmatched. An edit of a migrated note
+  # leaves over only the rows of the text it replaced, and pays no second
+  # parse (prod: ~0.2% of chunks came out legacy, the parse ran on most edits).
+  defp legacy_reuse(entries, alts, {left, sums}, note, content_key, dense?) do
     missed = for {{:embed, _chunk}, i} <- Enum.with_index(entries), do: i
 
-    if missed == [] or Enum.all?(left, &(elem(&1, 1) == [])) do
+    if missed == [] or Enum.all?(left, &(elem(&1, 1) == [])) or
+         not legacy_possible?(entries, missed, {left, sums}, content_key) do
       {entries, 0}
     else
       twins =
@@ -2978,6 +2996,32 @@ defmodule Engram.Indexing do
         end)
 
       {entries, hits}
+    end
+  end
+
+  # Whether any unmatched chunk could pair with a row left over through its
+  # legacy twin. A plain twin has the chunk's own text (`twin_of/2`), and a
+  # row's `slice_sum` is `text_sum/2` of the text its point was built from,
+  # so a plain chunk whose text no leftover row was built from cannot match.
+  # Conservative everywhere else: a merged chunk (its twin is paired by
+  # members, not text), or a leftover row with no checksum (no
+  # `chunk_points` row), keeps the candidate on. A checksum collision only
+  # costs the parse.
+  defp legacy_possible?(entries, missed, {left, sums}, content_key) do
+    left_sums = for {_hmac, ids} <- left, {id, _tokens} <- ids, do: Map.get(sums, id)
+
+    if nil in left_sums do
+      true
+    else
+      left_sums = MapSet.new(left_sums)
+      entries = List.to_tuple(entries)
+
+      Enum.any?(missed, fn i ->
+        {:embed, chunk} = elem(entries, i)
+
+        Map.get(chunk, :merged, false) or
+          MapSet.member?(left_sums, text_sum(content_key, chunk.text))
+      end)
     end
   end
 
@@ -3035,12 +3079,20 @@ defmodule Engram.Indexing do
   # matches. That is not a correctness break but a cost one: every index
   # pays a full re-embed, and the prior pass's points are left orphaned in
   # Qdrant rather than being reused or replaced.
+  #
+  # Each row also carries its point's `chunk_points.slice_sum` (nil when it
+  # has none), joined on the point's primary key in the same read: the
+  # legacy candidate's gate (`legacy_possible?/4`).
   defp indexed_rows(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
         Chunk
+        |> join(:left, [c], p in ChunkPoint, on: p.point_id == c.qdrant_point_id)
         |> where([c], c.note_id == ^note.id)
-        |> select([c], {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs})
+        |> select(
+          [c, p],
+          {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs, p.slice_sum}
+        )
         |> Repo.all()
       end)
 
@@ -3356,7 +3408,7 @@ defmodule Engram.Indexing do
   defp standalone_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, point_id, _tokens, nil} <- rows,
+        for {hmac, point_id, _tokens, nil, _sum} <- rows,
             hmac != nil and point_id != nil,
             do: short_hmac(hmac)
       )
@@ -3445,11 +3497,19 @@ defmodule Engram.Indexing do
   end
 
   defp note_language(chunks) do
-    chunks
-    |> Enum.filter(&(&1.kind == "prose"))
-    |> Enum.take(3)
-    |> Enum.map_join("\n\n", & &1.text)
-    |> detect_language()
+    language =
+      chunks
+      |> Enum.filter(&(&1.kind == "prose"))
+      |> Enum.take(3)
+      |> Enum.map_join("\n\n", & &1.text)
+      |> detect_language()
+
+    # The language mix of indexed notes (`Engram.PromEx.Indexing`).
+    :telemetry.execute([:engram, :indexing, :lang_detect], %{count: 1}, %{
+      lang: if(language, do: Atom.to_string(language), else: "raw")
+    })
+
+    language
   end
 
   @doc """
@@ -3779,10 +3839,9 @@ defmodule Engram.Indexing do
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
     # Language is a property of the NOTE, not of each chunk. Detecting per chunk
-    # meant one full Lingua detector build per chunk (the NIF rebuilds the
-    # detector on every call — deps/lingua/native/lingua_nif/src/lib.rs), i.e.
-    # 8-38x the work for a normal note, and it was the single largest on-CPU
-    # frame in prod during a bulk vault upload.
+    # meant one detection per chunk, 8-38x the work for a normal note, and it
+    # was the single largest on-CPU frame in prod during a bulk vault upload
+    # (then the hex lingua NIF, which also built a detector per call).
     #
     # Detecting once over the note body is also *more* accurate: lingua is far
     # more confident on a paragraph than on a one-line heading chunk. The

@@ -83,6 +83,56 @@ read before any chunk is emitted. Rules:
 - `parse_once_bench` (CI's Rust step) and `bench/parse_once.exs` (end to
   end) measure it.
 
+### Vector cache digests (`cache_digests`, 2026-12-04)
+
+`VectorCache.digest/2` (NFC, `\p{Cf}` stripped, SHA-256 under
+`"v1|model|dims|dtype|input_type|"`) ran once per dense text per model:
+a Free pass hashes under lite and again under large, so OTP's NFC (it walks
+code points and grapheme clusters) ran twice per text. Now
+`VectorCache.digests_many/2` makes one batched call per ~1 MB of text,
+normalizing each text once for every model (`cache_key.rs`). The digest is
+the cache key's input, so it must not drift by a byte (a miss is a paid
+re-embed). How it stays exact:
+
+- `\p{Cf}` is OTP's own table, not Rust's: OTP 27's PCRE 8.45 is older
+  Unicode (it does not match U+0890, Cf since Unicode 14).
+  `otp_unicode.rs` is generated from the running OTP
+  (`otp_unicode.gen.exs`) with OTP's assigned code points.
+- NFC is never computed in Rust. OTP's NFC composes per grapheme cluster
+  and does not follow the standard inside clusters that join marks: the
+  golden set found `a` CGJ U+0301, Bengali U+09C7 U+09BE, and even the
+  already-NFC U+09CB U+09CB and Telugu U+0C48 U+0C48 coming out differently
+  from `unicode-normalization` (which also has newer tables: Unicode 16 vs
+  OTP 27's 15.0). Rust answers only for text the quick check calls NFC made
+  of inert code points (`cache_key.rs` `inert`: assigned in OTP, ccc 0, not
+  a mark, no decomposition or a starter-then-marks one, so `é` and `й`
+  qualify), where neither side has anything to change. Anything else (NFD
+  text, combining marks, precomposed marks such as Indic vowel signs,
+  Hangul syllables, unassigned code points) gets nil and is digested in
+  Elixir by the same function as before, once per text for every model.
+- Not valid UTF-8 is hashed as given, both sides.
+- Pinned by `test/engram/native/cache_digest_test.exs`: the 809 golden notes
+  and every chunk text they parse to, every code point (alone and around
+  combining marks and format chars), the NFD of every assigned code point,
+  every Hangul syllable from its jamo, every OTP Cf code point, emoji ZWJ
+  sequences, every precomposed letter next to 64 others, invalid bytes, a
+  property over mixed scripts, and the pinned
+  tables against the running OTP. An OTP upgrade fails that last test:
+  regenerate the tables only together with a decision on the cache keys.
+
+### UTF-8 scrub in Rust (`utf8_scrub`, 2026-12-04)
+
+`Helpers.scrub_utf8/1,2` (one U+FFFD per invalid BYTE, not per maximal
+subpart as `String::from_utf8_lossy` does) runs in Rust (`utf8.rs`, shared
+with the link extractor's percent-escape scrub). Valid input returns nil
+and the caller keeps its own binary: no copy. `note_title` and `note_meta`
+take any bytes and scrub inside, so `extract_title*/2` make no pass of their
+own; `VectorCache.normalize/1` takes validity from its NFC call. Pinned by
+the property test in `test/engram/native/utf8_scrub_test.exs` against the
+Elixir scrub it replaced (the output is stored and feeds `content_hash`).
+`Markdown.parse/3` still checks at its top: its frontmatter, alias and
+canvas steps run in Elixir before the chunk call and need valid text.
+
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)
 
 `Engram.Crypto.Envelope` runs on `native/engram_core/src/envelope.rs`
@@ -721,8 +771,9 @@ bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test
 ## Scheduling
 
 `schedule = "DirtyCpu"` on everything whose input size the caller controls,
-EXCEPT small inputs on a hot path. Seventeen NIFs export a normal and a
-`_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `chunk`,
+EXCEPT small inputs on a hot path. Eighteen NIFs export a normal and a
+`_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `utf8_scrub`,
+`cache_digests`, `chunk`,
 `frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
 `hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`,
 `b64_decode`, `b64_encode`, `yjs_inserts_cr`. `tokens_with_len` is always

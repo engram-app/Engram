@@ -20,9 +20,7 @@ defmodule Engram.Notes.Helpers do
   input is returned byte-identical (no allocation churn for the common case).
   """
   @spec scrub_utf8(String.t()) :: String.t()
-  def scrub_utf8(str) when is_binary(str) do
-    if String.valid?(str), do: str, else: do_scrub_utf8(str, <<>>)
-  end
+  def scrub_utf8(str) when is_binary(str), do: Engram.Native.utf8_scrub(str) || str
 
   @scrub_boundaries [:write, :read, :search, :backfill, :broadcast]
 
@@ -53,11 +51,13 @@ defmodule Engram.Notes.Helpers do
   """
   @spec scrub_utf8(String.t(), :write | :read | :search | :backfill | :broadcast) :: String.t()
   def scrub_utf8(str, boundary) when is_binary(str) and boundary in @scrub_boundaries do
-    if String.valid?(str) do
-      str
-    else
-      report_scrub(boundary)
-      do_scrub_utf8(str, <<>>)
+    case Engram.Native.utf8_scrub(str) do
+      nil ->
+        str
+
+      scrubbed ->
+        report_scrub(boundary)
+        scrubbed
     end
   end
 
@@ -82,14 +82,6 @@ defmodule Engram.Notes.Helpers do
       )
     )
   end
-
-  defp do_scrub_utf8(<<>>, acc), do: acc
-
-  defp do_scrub_utf8(<<cp::utf8, rest::binary>>, acc),
-    do: do_scrub_utf8(rest, <<acc::binary, cp::utf8>>)
-
-  defp do_scrub_utf8(<<_bad, rest::binary>>, acc),
-    do: do_scrub_utf8(rest, <<acc::binary, "�">>)
 
   # Text fields of a `note_changed` upsert payload that originate from decrypted
   # note content and so could carry invalid UTF-8 at rest. `path` is structural
@@ -155,7 +147,7 @@ defmodule Engram.Notes.Helpers do
   """
   @spec extract_title(String.t(), String.t()) :: String.t() | nil
   def extract_title(content, path) do
-    Engram.Native.note_title(scrub_utf8(content)) || title_fallback(path)
+    Engram.Native.note_title(content) || title_fallback(path)
   end
 
   @doc """
@@ -170,7 +162,7 @@ defmodule Engram.Notes.Helpers do
   """
   @spec extract_title_and_tags(String.t(), String.t()) :: {String.t() | nil, [String.t()]}
   def extract_title_and_tags(content, path) do
-    {title, tags} = Engram.Native.note_meta(scrub_utf8(content))
+    {title, tags} = Engram.Native.note_meta(content)
     {title || title_fallback(path), tags}
   end
 

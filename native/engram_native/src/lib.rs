@@ -37,18 +37,22 @@ macro_rules! re {
     }};
 }
 
+mod cache_key;
 mod chunker;
 mod frontmatter;
 mod json;
+mod lang_detect;
 mod links;
 mod memory;
 mod meta;
 mod mmr;
 mod names;
+mod otp_unicode;
 mod outline;
 mod state_vector;
 mod text_diff;
 mod tokenizer;
+mod utf8;
 mod vectors;
 mod yaml;
 mod yjs_lineage;
@@ -547,24 +551,38 @@ fn tokens_with_len_nif(text: &str, lang: Option<String>) -> ((Vec<String>, usize
     memory::measured(|| tokenizer::tokens_with_len(text, lang.as_deref()))
 }
 
-/// `Helpers.extract_title/2` without the file-name fallback, and the peak.
-fn note_title(content: &str) -> (Option<String>, usize) {
-    memory::measured(|| meta::title(content))
+/// `Helpers.scrub_utf8/1`: nil when `bytes` is valid UTF-8 (the caller
+/// keeps its own binary, no copy), else the scrubbed text (`utf8::scrub`).
+fn utf8_scrub<'a>(env: Env<'a>, bytes: Binary<'a>) -> (Term<'a>, usize) {
+    memory::measured(|| match utf8::scrub(bytes.as_slice()) {
+        (Cow::Borrowed(_), _) => rustler::types::atom::nil().encode(env),
+        (Cow::Owned(s), _) => s.encode(env),
+    })
 }
 
-sized_nif!(note_title, note_title_nif, note_title_dirty_nif, (content: &str) [content] -> (Option<String>, usize));
+sized_nif!(utf8_scrub, utf8_scrub_nif, utf8_scrub_dirty_nif, <'a>(env, bytes: Binary<'a>) [bytes] -> (Term<'a>, usize));
+
+/// `Helpers.extract_title/2` without the file-name fallback, and the peak.
+/// Takes any bytes: invalid UTF-8 is scrubbed here (`utf8::scrub`), so the
+/// caller makes no validity pass of its own.
+fn note_title(content: Binary) -> (Option<String>, usize) {
+    memory::measured(|| meta::title(&utf8::scrub(content.as_slice()).0))
+}
+
+sized_nif!(note_title, note_title_nif, note_title_dirty_nif, (content: Binary) [content] -> (Option<String>, usize));
 
 /// `Helpers.extract_title_and_tags/2` without the file-name fallback, and
-/// the peak.
-fn note_meta<'a>(env: Env<'a>, content: &str) -> ((Option<String>, Vec<Term<'a>>), usize) {
+/// the peak. Any bytes, scrubbed here, as `note_title`.
+fn note_meta<'a>(env: Env<'a>, content: Binary<'a>) -> ((Option<String>, Vec<Term<'a>>), usize) {
     memory::measured(|| {
+        let content = utf8::scrub(content.as_slice()).0;
         let mut tags = Vec::new();
-        let title = meta::title_and_tags(content, |t| tags.push(t.encode(env)));
+        let title = meta::title_and_tags(&content, |t| tags.push(t.encode(env)));
         (title, tags)
     })
 }
 
-sized_nif!(note_meta, note_meta_nif, note_meta_dirty_nif, <'a>(env, content: &str) [content] -> ((Option<String>, Vec<Term<'a>>), usize));
+sized_nif!(note_meta, note_meta_nif, note_meta_dirty_nif, <'a>(env, content: Binary<'a>) [content] -> ((Option<String>, Vec<Term<'a>>), usize));
 
 // A JSON number decodes to an integer when it has no fraction (`0`, `1`).
 fn number(t: Term) -> NifResult<f64> {
@@ -662,6 +680,38 @@ fn sparse_json_nif<'a>(
         memory::measured(|| Ok(vectors::sparse_json(indices.as_slice(), values.as_slice()))),
     )
 }
+
+/// `VectorCache.digests/2` for each text: one 32-byte digest per prefix, in
+/// order, or nil for a text holding a code point OTP's Unicode tables do not
+/// assign (`cache_key.rs`; the wrapper computes it in Elixir). Each text is
+/// normalized once and borrowed when NFC already; only digests are built.
+fn cache_digests<'a>(
+    env: Env<'a>,
+    texts: Vec<Binary<'a>>,
+    prefixes: Vec<Binary<'a>>,
+) -> (Vec<Term<'a>>, usize) {
+    memory::measured(|| {
+        let prefixes: Vec<&[u8]> = prefixes.iter().map(|p| p.as_slice()).collect();
+
+        texts
+            .iter()
+            .map(|t| match cache_key::digests(t.as_slice(), &prefixes) {
+                None => rustler::types::atom::nil().encode(env),
+                Some(ds) => ds
+                    .iter()
+                    .map(|d| {
+                        let mut b = NewBinary::new(env, 32);
+                        b.as_mut_slice().copy_from_slice(d);
+                        Binary::from(b)
+                    })
+                    .collect::<Vec<Binary<'a>>>()
+                    .encode(env),
+            })
+            .collect()
+    })
+}
+
+sized_nif!(cache_digests, cache_digests_nif, cache_digests_dirty_nif, <'a>(env, texts: Vec<Binary<'a>>, prefixes: Vec<Binary<'a>>) [texts, prefixes] -> (Vec<Term<'a>>, usize));
 
 /// Lowercase hex HMAC-SHA256 of `prefix <> text` for each text, one key
 /// setup for the whole batch. Matches `Crypto.hmac_content_hash/2`.
@@ -963,6 +1013,17 @@ fn utf16_offsets(text: &str, at: Vec<usize>) -> NifResult<(Vec<usize>, usize)> {
 }
 
 sized_nif!(utf16_offsets, utf16_offsets_nif, utf16_offsets_dirty_nif, (text: &str, at: Vec<usize>) [text, at] -> NifResult<(Vec<usize>, usize)>);
+
+/// `Engram.KeywordIndex.LangDetect`: `{stemmer code or nil, top
+/// confidence}` for a note or query (lang_detect.rs reads at most its first
+/// `SAMPLE_CHARS` characters), and the peak. Always dirty: a sample takes
+/// up to milliseconds, and the first call loads the models (tens of MB).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn lang_detect_nif(env: Env, text: Binary) -> NifResult<(Option<Atom>, f64, usize)> {
+    let ((code, confidence), peak) = memory::measured(|| lang_detect::detect(text.as_slice()));
+    let code = code.map(|c| Atom::from_str(env, c)).transpose()?;
+    Ok((code, confidence, peak))
+}
 
 /// `Engram.MCP.Sections`' view of a note, from the note as stored:
 /// `{headings, explained_lines, safe_ranges}` (see outline.rs), or nil when

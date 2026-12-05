@@ -14,7 +14,7 @@ defmodule Engram.Native do
     * `live_bytes/0` is this library's live Rust heap, for leak tests.
     * `memory_snapshot/0` sets OS RSS against what the BEAM can see. The gap
       (`unaccounted`) is native memory nothing else reports: a third-party
-      NIF on its own allocator (y_ex, lingua) shows up only there.
+      NIF on its own allocator (y_ex, mjml) shows up only there.
   """
   # Rustler tracks the crate and its path dependencies (engram_core), not the
   # Cargo workspace root: without these a lockfile bump, a release-profile
@@ -32,6 +32,11 @@ defmodule Engram.Native do
   # until something else recompiled this module; now the changed digest
   # recompiles it, and Rustler rebuilds the env's own library.
   @external_resource "priv/native/engram_native.so"
+
+  # lingua-rs is also a `cdylib`, and Rustler copies every library cargo
+  # reports, so each build leaves an unused `lingua.so` beside ours (it
+  # would ship in the release). Nothing loads it.
+  _ = File.rm("priv/native/lingua.so")
 
   @doc "Keyword query vector: `{indices, values}`, distinct dims, values 1.0."
   def encode_query_nif(_query, _filter_key, _language),
@@ -75,12 +80,14 @@ defmodule Engram.Native do
     {:link_extract, :link_extract_nif, :link_extract_dirty_nif, 2},
     {:note_title, :note_title_nif, :note_title_dirty_nif, 1},
     {:note_meta, :note_meta_nif, :note_meta_dirty_nif, 1},
+    {:utf8_scrub, :utf8_scrub_nif, :utf8_scrub_dirty_nif, 1},
     {:chunk, :chunk_nif, :chunk_dirty_nif, 6},
     {:frontmatter_split, :frontmatter_split_nif, :frontmatter_split_dirty_nif, 1},
     {:frontmatter_parse, :frontmatter_parse_nif, :frontmatter_parse_dirty_nif, 1},
     {:text_diff, :text_diff_nif, :text_diff_dirty_nif, 2},
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
+    {:cache_digests, :cache_digests_nif, :cache_digests_dirty_nif, 2},
     {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 1},
     {:json_string, :json_string_nif, :json_string_dirty_nif, 1},
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
@@ -101,6 +108,7 @@ defmodule Engram.Native do
     dense_json_nif: 1,
     sparse_json_nif: 2,
     md_outline_nif: 1,
+    lang_detect_nif: 1,
     yjs_root_inserts_nif: 2,
     envelope_counts_nif: 0,
     name_index_build_nif: 4,
@@ -227,13 +235,23 @@ defmodule Engram.Native do
   """
   def frontmatter_parse(block), do: sized(:frontmatter_parse, block, [block])
 
-  @doc "Frontmatter `title:`, else the first H1 outside code, else nil. Valid UTF-8 only."
+  @doc """
+  Frontmatter `title:`, else the first H1 outside code, else nil. Any bytes:
+  invalid UTF-8 is scrubbed in Rust (`utf8_scrub/1`'s rule) first.
+  """
   def note_title(content), do: sized(:note_title, content, [content])
+
+  @doc """
+  `Engram.Notes.Helpers.scrub_utf8/1`'s rule in Rust: nil when `bytes` is
+  valid UTF-8 (keep your binary, nothing is copied), else the text with
+  one U+FFFD per invalid byte (`native/engram_native/src/utf8.rs`).
+  """
+  def utf8_scrub(bytes) when is_binary(bytes), do: sized(:utf8_scrub, bytes, [bytes])
 
   @doc """
   `{note_title(content), tags}` in one call, tags being frontmatter tags then
   inline `#tags`, deduplicated: the code ranges both need are parsed once.
-  Valid UTF-8 only.
+  Any bytes, scrubbed in Rust first as `note_title/1`.
   """
   def note_meta(content), do: sized(:note_meta, content, [content])
 
@@ -256,6 +274,20 @@ defmodule Engram.Native do
   """
   def md_outline(text) when is_binary(text),
     do: call(:md_outline, text, %{dirty: true}, fn -> md_outline_nif(text) end)
+
+  @doc """
+  `{stemmer_code | nil, top_confidence}` for a note or query
+  (`Engram.KeywordIndex.LangDetect`; rules in native/engram_native/src/
+  lang_detect.rs). Reads at most the first 500 characters of `text`, so a
+  whole note can be passed. nil: no Latin-script letter, or the top
+  confidence is under 0.40. Always on a dirty scheduler.
+  """
+  def lang_detect(text) when is_binary(text) do
+    call(:lang_detect, byte_size(text), %{dirty: true}, fn ->
+      {code, confidence, peak} = lang_detect_nif(text)
+      {{code, confidence}, peak}
+    end)
+  end
 
   @doc """
   `{client, live_utf16_len, total_utf16_len}` for EVERY root insert (no
@@ -409,6 +441,18 @@ defmodule Engram.Native do
     call(:sparse_json, [indices, values], %{dirty: false}, fn ->
       sparse_json_nif(indices, values)
     end)
+  end
+
+  @doc """
+  `Engram.Indexing.VectorCache.digests/2` for each of `texts` (binaries):
+  per text, one 32-byte SHA-256 of `prefix <> normalized text` per prefix,
+  in order, or nil for a text holding a code point OTP's Unicode tables do
+  not assign (the caller computes that one in Elixir). Byte-identical to the
+  Elixir digest; see `native/engram_native/src/cache_key.rs`. The caller
+  bounds the batch (`VectorCache.digests_many/2`).
+  """
+  def cache_digests(texts, prefixes) when is_list(texts) and is_list(prefixes) do
+    sized(:cache_digests, :erlang.iolist_size(texts), [texts, prefixes])
   end
 
   @doc """

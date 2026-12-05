@@ -76,6 +76,9 @@ defmodule Engram.Indexing.VectorCache do
   # `Rebuild.hold/1` through a rebuild longer than a day, and a Qdrant outage
   # longer than a day; both re-embed their pending notes once.
   @retention_hours 24
+  # Text a `digests_many/2` NIF call reads: bounds one dirty call (NFC
+  # quick-check and SHA-256 run at memory speed) and its native peak.
+  @digest_batch_bytes 1_048_576
   @prune_batch 10_000
 
   @get_many_sql """
@@ -110,17 +113,67 @@ defmodule Engram.Indexing.VectorCache do
   @doc "NFC, then every `\\p{Cf}` (format) code point removed."
   @spec normalize(iodata()) :: binary()
   def normalize(text) do
-    nfc = text |> IO.iodata_to_binary() |> Embedder.nfc()
+    text = IO.iodata_to_binary(text)
 
-    # Not valid UTF-8 (`nfc/1` returned it as given): hashed as given, still
-    # keyed and still exact.
-    if String.valid?(nfc), do: String.replace(nfc, ~r/\p{Cf}/u, ""), else: nfc
+    # Not valid UTF-8 has no NFC form: hashed as given, still keyed and
+    # still exact. The NFC call is the validity check (no second pass).
+    case Embedder.nfc_valid(text) do
+      {:ok, nfc} -> String.replace(nfc, ~r/\p{Cf}/u, "")
+      :invalid -> text
+    end
   end
 
   @doc "The input digest: model, shape and normalized text."
   @spec digest(iodata(), keyword()) :: digest()
-  def digest(text, opts) do
-    :crypto.hash(:sha256, [
+  def digest(text, opts), do: normalized_digest(normalize(text), opts)
+
+  @doc """
+  `digest/2` of `text` under each of `opts_list`, in order, normalizing
+  `text` once: a pass looks a text up under its own model and each
+  higher-tier one, and `normalize/1` (NFC) is the costly part.
+  """
+  @spec digests(iodata(), [keyword()]) :: [digest()]
+  def digests(text, opts_list) do
+    normalized = normalize(text)
+    Enum.map(opts_list, &normalized_digest(normalized, &1))
+  end
+
+  @doc """
+  `digests/2` for every text of `texts`, in order, in Rust
+  (`Engram.Native.cache_digests/2`, #{@digest_batch_bytes} bytes of text a
+  call). A text the NIF hands back (a code point OTP's Unicode tables do not
+  assign, so the crate's newer tables could disagree) is computed here.
+  """
+  @spec digests_many([iodata()], [keyword()]) :: [[digest()]]
+  def digests_many(texts, opts_list) do
+    prefixes = Enum.map(opts_list, &prefix/1)
+
+    texts
+    |> Enum.map(&IO.iodata_to_binary/1)
+    |> Enum.chunk_while({[], 0}, &batch_text/2, &flush_batch/1)
+    |> Enum.flat_map(fn batch ->
+      batch
+      |> Engram.Native.cache_digests(prefixes)
+      |> Enum.zip_with(batch, fn
+        nil, text -> digests(text, opts_list)
+        digests, _text -> digests
+      end)
+    end)
+  end
+
+  defp batch_text(text, {acc, bytes})
+       when acc != [] and bytes + byte_size(text) > @digest_batch_bytes,
+       do: {:cont, Enum.reverse(acc), {[text], byte_size(text)}}
+
+  defp batch_text(text, {acc, bytes}), do: {:cont, {[text | acc], bytes + byte_size(text)}}
+
+  defp flush_batch({[], _}), do: {:cont, {[], 0}}
+  defp flush_batch({acc, _}), do: {:cont, Enum.reverse(acc), {[], 0}}
+
+  defp normalized_digest(normalized, opts), do: :crypto.hash(:sha256, [prefix(opts), normalized])
+
+  defp prefix(opts) do
+    IO.iodata_to_binary([
       @version,
       "|",
       to_string(Keyword.fetch!(opts, :model)),
@@ -130,8 +183,7 @@ defmodule Engram.Indexing.VectorCache do
       Keyword.fetch!(opts, :dtype),
       "|",
       Keyword.fetch!(opts, :input_type),
-      "|",
-      normalize(text)
+      "|"
     ])
   end
 

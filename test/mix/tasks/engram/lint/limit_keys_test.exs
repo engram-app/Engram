@@ -150,17 +150,8 @@ defmodule Mix.Tasks.Engram.Lint.LimitKeysTest do
     end
   end
 
-  describe "self-scan against engram codebase" do
-    test "lint passes against current lib/ and test/" do
-      violations =
-        (Path.wildcard("lib/**/*.ex") ++ Path.wildcard("test/**/*.exs"))
-        |> Enum.flat_map(fn file ->
-          Lint.scan_source!(File.read!(file), file)
-        end)
-
-      assert violations == [],
-             "Found #{length(violations)} limit-key violations:\n" <>
-               Enum.map_join(violations, "\n", &inspect/1)
-    end
-  end
+  # No whole-repo self-scan here: the lint job runs `mix engram.lint.limit_keys`
+  # over the same lib/ and test/ files. As an async unit test it read ~1,000
+  # files through the one file server while 4,600 tests ran, and timed out at
+  # 60 s on CI (2026-12-04).
 end

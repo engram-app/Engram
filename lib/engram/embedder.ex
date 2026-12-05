@@ -33,9 +33,18 @@ defmodule Engram.Embedder do
   """
   @spec nfc(binary()) :: binary()
   def nfc(text) when is_binary(text) do
+    case nfc_valid(text) do
+      {:ok, normalized} -> normalized
+      :invalid -> text
+    end
+  end
+
+  @doc "`{:ok, nfc(text)}` for valid UTF-8, else `:invalid`: one pass for both answers."
+  @spec nfc_valid(binary()) :: {:ok, binary()} | :invalid
+  def nfc_valid(text) when is_binary(text) do
     case :unicode.characters_to_nfc_binary(text) do
-      normalized when is_binary(normalized) -> normalized
-      _error -> text
+      normalized when is_binary(normalized) -> {:ok, normalized}
+      _error -> :invalid
     end
   end
 end

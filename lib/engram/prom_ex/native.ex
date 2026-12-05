@@ -20,7 +20,7 @@ defmodule Engram.PromEx.Native do
     * `[:engram, :vm, :native_memory]`, polled: OS RSS against the BEAM's
       own total. `unaccounted` (RSS minus everything the BEAM's allocators
       know about) is the only signal for native memory held OUTSIDE them:
-      a third-party NIF on its own allocator (y_ex, lingua) shows up only
+      a third-party NIF on its own allocator (y_ex, mjml) shows up only
       there. Alert on its growth, not its level: shared libraries and code
       already put tens of MB there at boot, and it can even go negative,
       because the BEAM counts allocated memory the OS has not made resident.

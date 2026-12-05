@@ -87,7 +87,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Running voyage-4-nano in Ollama for staging/dev (official GGUF only, purpose prompts, NFC, dims, num_ctx, per-plan env, why self-host default stays nomic 768) → `docs/context/voyage-4-nano-ollama.md`
 - An edit re-embeds far more chunks than it changed, or you are about to change how `split_text/2` packs chunks (boundaries cascade to the end of the heading section; paragraph-granularity looks like a free fix and is not) → `docs/context/chunk-boundary-stability.md`
 - Measuring chunk reuse (repeated synthetic paragraphs + `MapSet` gives a wrong answer — match with multiplicity) → `docs/context/chunk-boundary-stability.md`
-- Lingua NIF memory — `low_accuracy_mode` dial, the #891 OOM crash-loop → `docs/context/lingua-language-detection-memory.md`
+- Language detection (lingua-rs in engram_native) memory: `low_accuracy_mode` dial, the #891 OOM crash-loop → `docs/context/lingua-language-detection-memory.md`
 
 **Billing & Pricing**
 - Slow or refused `POST /api/attachments` (402/413/415), ALB p95 alarm with flat CPU, or a parser 413 missing from route metrics and logs → `docs/context/attachment-upload-refusal-chain.md`

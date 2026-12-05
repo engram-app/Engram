@@ -564,7 +564,7 @@ fn decode(s: &str) -> (Cow<'_, str>, bool) {
     if !s.contains('%') {
         return (Cow::Borrowed(s), false);
     }
-    let (out, scrubbed) = scrub(uri_decode(s.as_bytes()));
+    let (out, scrubbed) = crate::utf8::scrub_owned(uri_decode(s.as_bytes()));
     (Cow::Owned(out), scrubbed)
 }
 
@@ -591,30 +591,6 @@ fn uri_decode(b: &[u8]) -> Vec<u8> {
         }
     }
     out
-}
-
-/// `Helpers.scrub_utf8/1`: one U+FFFD per invalid BYTE (not per maximal
-/// subpart, as `String::from_utf8_lossy` does). True if anything changed.
-fn scrub(b: Vec<u8>) -> (String, bool) {
-    let mut rest = match String::from_utf8(b) {
-        Ok(s) => return (s, false),
-        Err(e) => e.into_bytes(),
-    };
-    let mut out = String::with_capacity(rest.len() + 2);
-    loop {
-        match std::str::from_utf8(&rest) {
-            Ok(s) => {
-                out.push_str(s);
-                return (out, true);
-            }
-            Err(e) => {
-                let ok = e.valid_up_to();
-                out.push_str(std::str::from_utf8(&rest[..ok]).unwrap());
-                out.push('\u{FFFD}');
-                rest.drain(..ok + 1);
-            }
-        }
-    }
 }
 
 /// `~r/\A(?:[a-z][a-z0-9+.\-]*:|\/\/)/i`: a scheme or protocol-relative URL.

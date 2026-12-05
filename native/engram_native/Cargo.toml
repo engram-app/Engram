@@ -44,3 +44,20 @@ base64 = "0.22"
 # Rival-lineage audit (yjs_lineage.rs): walks a stored Yjs update with yrs's
 # public decoder. Same version as y_ex, so both read the same wire format.
 yrs = "0.25"
+# Language detection (lang_detect.rs), moved in from the hex `lingua` 0.3.6
+# NIF. Pinned exactly, with its `lingua-*-language-model` crates held at
+# 1.2.0 in Cargo.lock (what the hex NIF shipped): a new model moves
+# confidences and so which keyword stemmer a note gets. A bump must keep
+# test/engram/keyword_index/lang_detect_test.exs (the golden set) green.
+# Every Latin-script language (the detector's candidates, as with the hex
+# NIF); the other scripts' models are not compiled in.
+lingua = { version = "=1.7.2", default-features = false, features = [
+  "afrikaans", "albanian", "azerbaijani", "basque", "bokmal", "bosnian",
+  "catalan", "croatian", "czech", "danish", "dutch", "english", "esperanto",
+  "estonian", "finnish", "french", "ganda", "german", "hungarian",
+  "icelandic", "indonesian", "irish", "italian", "latin", "latvian",
+  "lithuanian", "malay", "maori", "nynorsk", "polish", "portuguese",
+  "romanian", "shona", "slovak", "slovene", "somali", "sotho", "spanish",
+  "swahili", "swedish", "tagalog", "tsonga", "tswana", "turkish",
+  "vietnamese", "welsh", "xhosa", "yoruba", "zulu",
+] }
