@@ -136,6 +136,10 @@ heading-free section? If it is a handful, this is not worth building.
   until the chunk's body next changes; the keyword leg has the new one. Rows
   written before the column have NULL: any pass writes it (0 Voyage); a
   rename before that pays one re-embed. A DEK rotation clears it the same way.
+  A body the note holds more than once (a template's same section under each
+  day) is keyed with its heading path past the title too (`section/`), so a
+  rename never hands it a sibling's vector, whatever the same edit inserts or
+  reorders; renaming the heading over such a body re-embeds it.
 - `char_start`/`char_end` on a chunk row are **section** offsets, so every
   sub-chunk of one section shares the same pair. They are not per-sub-chunk.
 - The bad shape is not "large notes". It is "large notes with no headings and

@@ -2943,7 +2943,7 @@ defmodule Engram.Indexing do
      Map.put(rows, stored, rest)}
   end
 
-  # #2655: each chunk still to embed whose dense body key (`dense_keys/3`,
+  # #2655: each chunk still to embed whose dense body key (`dense_keys/4`,
   # under the pass model, then each `reuse_models/0` one) names a stored
   # point no chunk reused takes that point's dense vector instead of a
   # Voyage call: `dense_from` is the point, whose vector `kept_vectors/4`
@@ -2958,11 +2958,10 @@ defmodule Engram.Indexing do
   # existed, pays nothing here. Returns the entries and how many kept a
   # vector.
   #
-  # Rows sharing a body key (a template's same section under each day) hold
-  # different vectors, one per breadcrumb. They are offered in position
-  # order (`existing`, as `indexed_rows/1` reads them), so the n-th chunk
-  # with a key takes the n-th old point with it: its own vector, never a
-  # sibling's.
+  # A body the note holds more than once is keyed with its heading path
+  # (`dense_keys/4`), so rows sharing a key hold one input past the title.
+  # They are offered in position order (`existing`, as `indexed_rows/1`
+  # reads them), so the n-th chunk with a key takes the n-th old point.
   defp keep_dense(entries, alts, left, existing, content_key, dense?) do
     unmatched =
       for {_hmac, rows} <- left, {point_id, _t, _d} <- rows, into: MapSet.new(), do: point_id
@@ -2982,11 +2981,12 @@ defmodule Engram.Indexing do
     if by_key == %{} or missed == [] do
       {entries, 0}
     else
-      kept_entries(entries, missed, alts, by_key, content_key)
+      kept_entries(entries, missed, alts, by_key, content_key, dense?)
     end
   end
 
-  defp kept_entries(entries, missed, alts, by_key, content_key) do
+  defp kept_entries(entries, missed, alts, by_key, content_key, dense?) do
+    dups = shared_bodies(entries, dense?)
     entries = List.to_tuple(entries)
     alts = List.to_tuple(alts)
     chunks = Enum.map(missed, &entry_chunk(elem(entries, &1)))
@@ -2994,7 +2994,7 @@ defmodule Engram.Indexing do
 
     keys =
       models
-      |> Enum.map(&dense_keys(content_key, chunks, &1))
+      |> Enum.map(&dense_keys(content_key, chunks, &1, dups))
       |> transpose(length(chunks))
 
     {kept, {_by_key, n}} =
@@ -3034,13 +3034,15 @@ defmodule Engram.Indexing do
           dense_chunk?(chunk, dense?) and Map.get(chunk, :dense_hmac) == nil,
           do: {i, chunk}
 
+    dups = if todo == [], do: MapSet.new(), else: shared_bodies(entries, dense?)
+
     keys =
       todo
       |> Enum.group_by(fn {_i, chunk} -> Map.get(chunk, :vector_model) end)
       |> Enum.flat_map(fn {model, group} ->
         Enum.zip(
           Enum.map(group, &elem(&1, 0)),
-          dense_keys(content_key, Enum.map(group, &elem(&1, 1)), model)
+          dense_keys(content_key, Enum.map(group, &elem(&1, 1)), model, dups)
         )
       end)
       |> Map.new()
@@ -3072,30 +3074,89 @@ defmodule Engram.Indexing do
   # must re-embed it. The body is `embed_text` past `:crumb` (the chunker's
   # cut, `Engram.Native.chunk/6`); the prefix names the model, and a merged
   # group's `merged/`, as the fingerprints do.
-  defp dense_keys(_content_key, [], _model), do: []
+  #
+  # A body the note holds more than once (`dups`, `shared_bodies/2`: a
+  # template's same section under each day) is keyed with its heading path
+  # past the title as well, under `section/`: a title rename still keeps
+  # each one's own vector, but a body can never take the vector of a
+  # sibling under another heading, whatever the same edit inserts, deletes
+  # or reorders. A merged group has no single path: a shared one gets no
+  # key and re-embeds.
+  defp dense_keys(_content_key, [], _model, _dups), do: []
 
-  defp dense_keys(content_key, chunks, model) do
+  defp dense_keys(content_key, chunks, model, dups) do
     prefix = "body/" <> fingerprint_prefix(true, model)
     merged? = &Map.get(&1, :merged, false)
     {merged, plain} = Enum.split_with(chunks, merged?)
 
     hmacs = fn prefix, group ->
-      bodies = Enum.map(group, &dense_body/1)
-      present = for b <- bodies, b != "", do: {:input, b}
+      inputs = Enum.map(group, &dense_key_input(&1, dups))
+      section? = &match?({:section, _}, &1)
+      {sections, bodies} = Enum.split_with(inputs, section?)
 
-      hexes =
-        hmac_inputs(content_key, prefix, present, fn b -> b end) |> Enum.map(&short_hmac/1)
-
-      {out, []} =
-        Enum.map_reduce(bodies, hexes, fn
-          "", left -> {nil, left}
-          _b, [hex | left] -> {hex, left}
-        end)
-
-      out
+      restitch(
+        inputs,
+        section?,
+        key_hexes(content_key, "section/" <> prefix, sections),
+        key_hexes(content_key, prefix, bodies)
+      )
     end
 
     restitch(chunks, merged?, hmacs.("merged/" <> prefix, merged), hmacs.(prefix, plain))
+  end
+
+  defp key_hexes(content_key, prefix, inputs) do
+    present = for {_scope, b} <- inputs, b != "", do: {:input, b}
+    hexes = hmac_inputs(content_key, prefix, present, fn b -> b end) |> Enum.map(&short_hmac/1)
+
+    {out, []} =
+      Enum.map_reduce(inputs, hexes, fn
+        {_scope, ""}, left -> {nil, left}
+        _input, [hex | left] -> {hex, left}
+      end)
+
+    out
+  end
+
+  # `{:body, body}`, or for a shared body `{:section, path + body}`: each
+  # heading past the title, then the body, length-prefixed so no two paths
+  # read alike. "" (no key) for no body, or a shared one with no path.
+  defp dense_key_input(chunk, dups) do
+    body = dense_body(chunk)
+
+    cond do
+      body == "" or not MapSet.member?(dups, body) ->
+        {:body, body}
+
+      match?([_title | _], Map.get(chunk, :headings)) and not Map.get(chunk, :merged, false) ->
+        [_title | path] = chunk.headings
+
+        {:section,
+         IO.iodata_to_binary([
+           Enum.map(path, &[Integer.to_string(byte_size(&1)), ":", &1]),
+           "|",
+           body
+         ])}
+
+      true ->
+        {:section, ""}
+    end
+  end
+
+  # The dense bodies more than one of the pass's dense chunks hold.
+  defp shared_bodies(entries, dense?) do
+    for entry <- entries,
+        chunk = entry_chunk(entry),
+        dense_chunk?(chunk, dense?),
+        body = dense_body(chunk),
+        body != "",
+        reduce: {MapSet.new(), MapSet.new()} do
+      {seen, dups} ->
+        if MapSet.member?(seen, body),
+          do: {seen, MapSet.put(dups, body)},
+          else: {MapSet.put(seen, body), dups}
+    end
+    |> elem(1)
   end
 
   defp dense_body(chunk) do

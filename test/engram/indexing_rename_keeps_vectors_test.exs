@@ -213,9 +213,9 @@ defmodule Engram.IndexingRenameKeepsVectorsTest do
     # A weekly template: the same "### Notes" body under each day. Their
     # bodies match, their breadcrumbs (so their vectors) do not. A rename
     # must give each chunk back its OWN old vector, never a sibling's.
-    defp week(title) do
+    defp week(title, names \\ ~w(Mon Tue Wed Thu Fri)) do
       days =
-        for d <- ~w(Mon Tue Wed Thu Fri),
+        for d <- names,
             do: "## #{d}\n\n#{d} plan #{@pad}\n\n### Notes\n\nSame notes #{@pad}\n"
 
       Enum.join([fm(title) | days], "\n")
@@ -231,6 +231,33 @@ defmodule Engram.IndexingRenameKeepsVectorsTest do
       assert sent == []
       assert dense(renamed, ctx.store) == before, "a vector moved to a sibling chunk"
     end
+
+    test "a rename that also inserts a day never hands a chunk a sibling's vector", ctx do
+      {note, _} = index!(ctx, week("Week 1", ~w(Mon Tue Thu Fri)))
+      [_, mon, _, tue, _, thu, _, fri] = ordered(dense(note, ctx.store))
+      assert length(Enum.uniq([mon, tue, thu, fri])) == 4
+
+      {renamed, _sent} = index!(ctx, week("Week one"))
+      [_, n_mon, _, n_tue, _, n_wed, _, n_thu, _, n_fri] = ordered(dense(renamed, ctx.store))
+
+      assert n_mon == mon and n_tue == tue
+      refute n_wed in [mon, tue, thu, fri], "Wed's notes took a sibling's vector"
+      refute n_thu in [mon, tue, fri], "Thu's notes took a sibling's vector"
+      refute n_fri in [mon, tue, thu], "Fri's notes took a sibling's vector"
+    end
+
+    test "a rename that also swaps two days keeps each its own vector", ctx do
+      {note, _} = index!(ctx, week("Week 1"))
+      [_, _, _, _, _, wed, _, thu, _, _] = ordered(dense(note, ctx.store))
+
+      {renamed, _sent} = index!(ctx, week("Week one", ~w(Mon Tue Thu Wed Fri)))
+      [_, _, _, _, _, n_thu, _, n_wed, _, _] = ordered(dense(renamed, ctx.store))
+
+      assert n_thu == thu and n_wed == wed, "a swapped day took its sibling's vector"
+    end
+
+    defp ordered(by_position),
+      do: by_position |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))
   end
 
   describe "an H1 title rename" do
