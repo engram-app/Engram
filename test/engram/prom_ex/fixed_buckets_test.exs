@@ -76,6 +76,17 @@ defmodule Engram.PromEx.FixedBucketsTest do
       5_000,
       10_000
     ],
+    # New with the stale-delete check (Engram-obsidian#745), not a re-pin.
+    "engram_prom_ex_crdt_delete_base_check_duration_milliseconds" => [
+      1,
+      5,
+      10,
+      20,
+      50,
+      100,
+      250,
+      1_000
+    ],
     "engram_prom_ex_crdt_update_bytes" => [
       64,
       256,
