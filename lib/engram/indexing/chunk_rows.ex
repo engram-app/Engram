@@ -85,11 +85,18 @@ defmodule Engram.Indexing.ChunkRows do
   # constant: set it to the release that actually ships this change.
   @reads_release "release-v0.107.0"
 
-  # The ledger whose done answer switches the readers. Fixed at version 1,
-  # not `ChunkPoints.version/0`: a later version bump re-runs the backfill
-  # but must never send readers back to a `chunks` that writes stopped on.
+  # The ledger whose done answer switches the readers, at version 1. Its
+  # row is one per name: a `ChunkPoints.version/0` bump or an operator
+  # `reopen/2` clears `completed_at`, which alone would send readers back to
+  # `chunks`. That is right before any write stopped (both tables are whole,
+  # and step 1's rollback remedy relies on it), wrong after.
   @ledger "chunk_points_backfill"
   @ledger_version 1
+
+  # Latched in the transaction of the first `chunks` write stop and never
+  # reopened: from then on `chunks` lacks rows, so readers stay on
+  # `chunk_points` whatever the ledger does.
+  @stopped "chunks_write_stopped"
 
   @doc "The first release that reads `chunk_points` only: the floor `write_chunks?/1` needs."
   @spec reads_release() :: String.t()
@@ -97,10 +104,12 @@ defmodule Engram.Indexing.ChunkRows do
 
   @doc """
   Whether readers read `chunk_points` (the `chunk_points_backfill` ledger is
-  done), else `chunks`. Cached per node once true (`DataMigrations.done?/2`).
+  done, or a `chunks` write has ever stopped), else `chunks`. Cached per
+  node once true (`DataMigrations.done?/2`).
   """
   @spec points?() :: boolean()
-  def points?, do: DataMigrations.done?(@ledger, @ledger_version)
+  def points?,
+    do: DataMigrations.done?(@ledger, @ledger_version) or DataMigrations.done?(@stopped, 1)
 
   @doc """
   The schema readers query and its point-id field: `{ChunkPoint, :point_id}`
@@ -271,6 +280,9 @@ defmodule Engram.Indexing.ChunkRows do
   # has none), so `chunks` never keeps a row its `chunk_points` twin moved
   # away from.
   defp drop_chunks!(note_id) do
+    :ok =
+      if DataMigrations.done?(@stopped, 1), do: :ok, else: DataMigrations.mark_done(@stopped, 1)
+
     {_, _} = Repo.delete_all(from(c in Chunk, where: c.note_id == ^note_id))
     :ok
   end

@@ -160,6 +160,39 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
       assert chunk_rows(note) == []
     end
 
+    # A `ChunkPoints.version/0` bump or an operator `reopen/2` clears the
+    # ledger's `completed_at` (one row per name). Once a write has stopped,
+    # `chunks` lacks rows, so readers must not go back to it.
+    test "readers stay on chunk_points after a stop, even when the ledger reopens",
+         %{user: u, note: note} do
+      done!()
+      id = Ecto.UUID.generate()
+      write!(note, [row(note, 0, id)])
+
+      Repo.insert!(%ChunkPoint{point_id: id, note_id: note.id, user_id: u.id, position: 0},
+        skip_tenant_check: true
+      )
+
+      assert chunk_rows(note) == []
+
+      _ = DataMigrations.note_open(@ledger, 2)
+      :ok = DataMigrations.forget(@ledger, 1)
+
+      assert ChunkRows.points?()
+      refute ChunkRows.write_chunks?()
+      assert Indexing.point_ids_for_note(note) == [id]
+    end
+
+    test "a reopen before any stop sends readers back to chunks" do
+      done!()
+      assert ChunkRows.points?()
+
+      _ = DataMigrations.note_open(@ledger, 2)
+      :ok = DataMigrations.forget(@ledger, 1)
+
+      refute ChunkRows.points?()
+    end
+
     test "chunks are written while the ledger is not done", %{note: note} do
       id = Ecto.UUID.generate()
       write!(note, [row(note, 0, id)])
