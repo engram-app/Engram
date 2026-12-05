@@ -1,0 +1,35 @@
+# Phase-3 data migration results this pair (0.106.0 rolled back to 0.105.0)
+# accepts other than `done`. Every other result fails, including a done
+# ledger that does not re-verify: each such skip is reviewed here, per pair,
+# because after a rollback in prod it never runs on NEW's data either.
+#
+# What 0.106 changes that 0.105's migrations could meet: the partial index
+# notes_trashed_deleted_at (additive), and TrashPurge's strip of notes
+# trashed past their window (Engram.Notes.HardDelete.strip_rows!/2: child
+# rows deleted, note_bodies emptied, content columns cleared, content_hash
+# '', the row kept as a tombstone with its path, name and seq). The strip is
+# behind the flags-only trash_purge key, default off and not set in prod;
+# this pair strips one note by hand (hooks.sh). No 0.105 module below
+# defines reverify? (git grep at 28961e29b), so none of the done ones re-runs.
+# Checked per module file at 28961e29b; the helpers they call were NOT traced.
+#
+# Format: <shape|*> <name before any ':'> <class> <reason>
+* index_versions skipped-done-noreverify done; reads live notes only (live_notes/1: deleted_at IS NULL), so never a stripped tombstone
+* crdt_state_seed skipped-done-noreverify done; BackfillCrdtState.seedable/0 is live notes only (deleted_at IS NULL), so a stripped tombstone with its CRDT state cleared is never seedable
+* envelope_format skipped-done-noreverify done; enqueues ReencodeEnvelopes per user with a format-0 envelope; the strip clears envelopes, writes none
+* link_resolution_keys_unicode_15.1.0 skipped-done-noreverify done; stamps link resolution keys on candidates and edges; the strip deletes the stripped note's edges, writes no unkeyed row
+* note_split skipped-done-noreverify done; its work is a note with no note_bodies row (or no is_folder), and the strip empties the body row, never deletes it
+* note_index_state skipped-done-noreverify done; fills note_index_state for rows older than its trigger; the strip keeps every note's row (emptied, not deleted)
+* note_sizes skipped-done-noreverify done; size columns for rows older than their triggers, live notes only for the note side
+* folder_table skipped-done-noreverify closed in phase 1 (prod: since release D); folders only, 0.106 changes no folder table
+* note_name skipped-done-noreverify done; names every row incl. tombstones, and the strip keeps a tombstone's name and path columns
+* key_aliases skipped-disabled runs only while the vector rebuild mode is on; note key aliases only
+* person_origin_backfill skipped-disabled needs the analytics keys (set in prod, not here); only enqueues PersonOriginSync jobs, touches no note table
+* note_meta skipped-disabled note_meta_backfill flag key defaults off; prod's value NOT verified (a DB override possible); live notes only
+* canvas_shape skipped-disabled canvas_shape_heal is a :db_fallback flag key (ServiceConfig.Overrides), default off; absent from prod's service_flags.json (engram-infra main), a prod DB row NOT verified; walks live AAD-bound notes with CRDT state only, so never a stripped tombstone
+* chunk_points_backfill skipped-disabled chunk_points_backfill is a :db_fallback flag key, default off, so off here (no flags source, no DB row). Prod has it ON (engram-infra main/envs/prod/service_flags.json), so after a real rollback 0.105 runs this pass hourly over 0.106's chunks rows; 0.106 changes no chunks or chunk_points writer (diff of indexing.ex and embed_note.ex) and the strip deletes a note's chunks and chunk_points together. NOT exercised here either way: this stack writes no chunks rows (no vector store)
+# These two stay although most runs print them as unused: OLD's @reboot runner
+# closes them before the forced loop on some runs (timing), and then the loop
+# reports them skipped (run 47443861818 did; 47443296795 ran them done).
+* note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns, work set eff_v <> version, which the strip does not move
+* name_terms skipped-done-noreverify closed by OLD's @reboot runner and its BackfillNameTerms chain before the loop (the workflow waits for it); live notes and folders; the strip deletes the stripped note's terms (NameTerms.on_note_deleted/2)

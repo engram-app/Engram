@@ -14,6 +14,8 @@ upgrade followed by a rollback). This script is the client side of each phase:
               merge restore and a rename onto an occupied folder (a merge). Snapshots the tree's (id, parent_id) per folder.
               `--fault unstamped-row` also creates "Unstamped", which the
               workflow then unstamps in SQL (what a missing stamp leaves).
+  trash-note  On NEW, after seed-new: a root note created and deleted (a
+              user trash), for a pair that strips it (trash-purge).
   verify-old  On OLD after the rollback: /folders/explicit and the vault
               tree list exactly the seeded set with NEW's ids and parents,
               then a rename and a delete through OLD and both again.
@@ -171,6 +173,25 @@ def seed_new(api_url: str, state: str, fault: str) -> None:
     print(f"seed-new: expected explicit folders {data['expected']}")
 
 
+TRASHED = "purge-me.md"
+
+
+def trash_note(api_url: str, state: str) -> None:
+    """A root note NEW trashes through its user delete (an UPDATE that keeps
+    the content hash, what TrashPurge strips). Created after seed-new's
+    snapshot, so verify-old's read-back must not list it either."""
+    data = _load(state)
+    client = _client(api_url, data)
+    client.create_note(TRASHED, "trashed on NEW, then stripped")  # raises on any non-2xx
+    ident = str((client.get_note(TRASHED) or {}).get("id") or "")
+    if not ident:
+        raise SystemExit(f"trash-note: NEW does not read back {TRASHED}")
+    _expect(f"delete {TRASHED}", client.delete_note(TRASHED), (200, 204))
+    data["trashed"] = {"id": ident, "path": TRASHED}
+    _save(state, data)
+    print(f"trash-note: {ident}")
+
+
 def _id(client: ApiClient, name: str) -> str:
     ident = _tree_rows(client.get_vault_tree()).get(name, [None])[0]
     if not ident:
@@ -301,6 +322,12 @@ def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool 
     errors += _check(client, expected, "after OLD rename + delete", rows)
     if read_notes:
         errors += _read_every_note(client, data.get("notes") or {}, fault)
+    trashed = data.get("trashed")
+    if trashed:
+        # A note NEW trashed (and the pair stripped): OLD must not serve it.
+        got = client.get_note(trashed["path"])
+        if got is not None:
+            errors.append(f"OLD serves {trashed['path']}, which NEW trashed (got id {got.get('id')})")
     if writes:
         errors += _smoke_writes(client, data)
         errors += _check(client, expected | {"PostRollback"}, "after OLD writes", rows)
@@ -315,7 +342,7 @@ def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("phase", choices=["seed-old", "seed-new", "verify-old"])
+    p.add_argument("phase", choices=["seed-old", "seed-new", "trash-note", "verify-old"])
     p.add_argument("--api-url", required=True, help="e.g. http://localhost:8110/api")
     p.add_argument("--state", required=True, help="0600 JSON state file")
     p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes"], default="none")
@@ -327,6 +354,8 @@ def main() -> None:
         seed_old(a.api_url, a.state, a.with_notes)
     elif a.phase == "seed-new":
         seed_new(a.api_url, a.state, a.fault)
+    elif a.phase == "trash-note":
+        trash_note(a.api_url, a.state)
     else:
         verify_old(a.api_url, a.state, a.writes, a.read_notes, a.fault)
 
