@@ -133,7 +133,7 @@ defmodule Engram.Indexing.ChunkRows do
   The schema readers query and its point-id field: `{ChunkPoint, :point_id}`
   or `{Chunk, :qdrant_point_id}` (`points?/0`).
   """
-  @spec source() :: {module(), atom()}
+  @spec source() :: {Chunk, :qdrant_point_id} | {ChunkPoint, :point_id}
   def source, do: if(points?(), do: {ChunkPoint, :point_id}, else: {Chunk, :qdrant_point_id})
 
   @doc "`source/0` for raw SQL: the table name and its point-id column."
