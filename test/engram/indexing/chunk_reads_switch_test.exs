@@ -139,6 +139,26 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
       assert {row.context_hmac, row.token_count, row.member_hmacs} == {"x", 7, hexes}
     end
 
+    # `slice_sum` gates the legacy candidate (`Indexing.legacy_possible?/4`):
+    # from the point row itself, or joined onto the `chunks` row by point id.
+    test "the reuse read carries each point's slice_sum from either table", %{note: note} do
+      sum = 123_456_789
+      p = point!(note, %{slice_sum: sum})
+      bare = point!(note, %{position: 1})
+      chunk!(note, %{qdrant_point_id: p.point_id})
+      chunk!(note, %{position: 1, qdrant_point_id: bare.point_id})
+      chunk!(note, %{position: 2})
+
+      sums = fn ->
+        Repo.with_tenant!(note.user_id, fn -> ChunkRows.note_rows(note.id) end)
+        |> Map.new(&{&1.position, &1.slice_sum})
+      end
+
+      assert sums.() == %{0 => sum, 1 => nil, 2 => nil}
+      done!()
+      assert sums.() == %{0 => sum, 1 => nil}
+    end
+
     test "the counters count chunk_points once the ledger is done", %{note: note} do
       chunk!(note, %{})
       point!(note, %{})
