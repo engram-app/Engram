@@ -324,6 +324,8 @@ defmodule Engram.Folders.Wire do
             {:error, reason} -> reason
           end
       )
+      # Forensic: one line per folder op, and the record of who moved what.
+      |> Metadata.ship_to_loki()
     )
   end
 end

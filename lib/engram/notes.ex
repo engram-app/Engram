@@ -2563,6 +2563,7 @@ defmodule Engram.Notes do
                       note_id: moved.id,
                       server_version: moved.version
                     )
+                    |> Metadata.ship_to_loki()
                   )
 
                   # #648/#1231 Phase 2 — server-side link rewrite for
