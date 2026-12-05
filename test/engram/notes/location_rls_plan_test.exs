@@ -274,7 +274,25 @@ defmodule Engram.Notes.LocationRlsPlanTest do
       # The statement's other half: the moved-folder probe.
       assert probe.custom =~ "folders_moved_live", probe.custom
       refute_vault_scan!(%{"probe" => probe})
-      assert QueryPlan.buffers(probe.custom) <= @lookup_buffers + 2, probe.custom
+
+      # The keyless probe (`zk`) reads the vault's highest live `path_id`
+      # backward on `notes_path_live`. `gone.md` was written and deleted
+      # after `fresh!/1`, inside this test's open transaction, so its
+      # entries stay in that index, dead to this snapshot and never killed.
+      # When its random `path_id` is the vault's highest (about 1 run in
+      # 1,000; CI measured 9 against 8, Engram#2793), the probe fetches its
+      # heap page before reaching the live row: one buffer more, and only
+      # then. Committed and pruned in prod, that entry is gone.
+      %{rows: [[gone_on_top?]]} =
+        Repo.query!(
+          "SELECT NOT EXISTS (SELECT 1 FROM notes l WHERE l.vault_id = g.vault_id " <>
+            "AND l.deleted_at IS NULL AND NOT l.is_folder AND l.path_id > g.path_id) " <>
+            "FROM notes g WHERE g.id = $1",
+          [Ecto.UUID.dump!(gone.id)]
+        )
+
+      bound = @lookup_buffers + 2 + if(gone_on_top?, do: 1, else: 0)
+      assert QueryPlan.buffers(probe.custom) <= bound, probe.custom
     end
 
     test "a moved folder, a held path: the stale-holder check walks up on an id key",
