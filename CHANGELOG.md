@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.106.0](https://github.com/engram-app/Engram/compare/0.105.0...0.106.0) (2026-12-05)
+
+
+### Features
+
+* dark trash purge strips 30-day-old trash ([#2769](https://github.com/engram-app/Engram/issues/2769)) ([2873e7a](https://github.com/engram-app/Engram/commit/2873e7a9fc92301e58a9f3436eaf5d94ac55366d))
+* dedup doc updates, drop cross-vault index entries ([#2785](https://github.com/engram-app/Engram/issues/2785)) ([e5e5e3d](https://github.com/engram-app/Engram/commit/e5e5e3d28565e5761c25cbff4101f3e447dcf6f9))
+* ENGRAM_SKIP_NIF skips the NIF build ([#2783](https://github.com/engram-app/Engram/issues/2783)) ([3646326](https://github.com/engram-app/Engram/commit/36463263b940b52b536d9d340e2088b8857b929c))
+* order bulk creates behind live writes ([#2789](https://github.com/engram-app/Engram/issues/2789)) ([d8be7f0](https://github.com/engram-app/Engram/commit/d8be7f047d46fbf5054d191c375afa3c08d47962))
+
+
+### Bug Fixes
+
+* bulk-seed the large-folder recall test ([#2777](https://github.com/engram-app/Engram/issues/2777)) ([37eb1f8](https://github.com/engram-app/Engram/commit/37eb1f85a843748ebd4935cd665f161db219b14a)), closes [#2775](https://github.com/engram-app/Engram/issues/2775)
+* embed on settle, stop recap requeue loop ([#2788](https://github.com/engram-app/Engram/issues/2788)) ([688764b](https://github.com/engram-app/Engram/commit/688764b642874a8ef94ddf17073c43ea8b177571))
+* heal must not overwrite newer name terms ([#2778](https://github.com/engram-app/Engram/issues/2778)) ([f3e9f01](https://github.com/engram-app/Engram/commit/f3e9f01ed4a5c7f917b43ff6d3699fe0c5a05960))
+* name_terms lock order; drop rustls-pemfile ([#2776](https://github.com/engram-app/Engram/issues/2776)) ([2ba77d0](https://github.com/engram-app/Engram/commit/2ba77d0330ac69dac557ecfe6728bf17027c2aee))
+* pin trash purge plan test against heap order ([#2782](https://github.com/engram-app/Engram/issues/2782)) ([afe1bf7](https://github.com/engram-app/Engram/commit/afe1bf7e35d0a6f23a7ba806bba5b0559c0c7222))
+* raise /dev/shm for CI Postgres ([#2790](https://github.com/engram-app/Engram/issues/2790)) ([0e43a72](https://github.com/engram-app/Engram/commit/0e43a72d49190ca2845653e8f00676eb03d1b82c))
+* rank typed edits of new notes live ([#2804](https://github.com/engram-app/Engram/issues/2804)) ([97b397e](https://github.com/engram-app/Engram/commit/97b397e418a2c6a3ea77ebf9863daf09e2e7b829))
+* ship forensic info lines to Loki ([#2803](https://github.com/engram-app/Engram/issues/2803)) ([127214b](https://github.com/engram-app/Engram/commit/127214b39c0896293e1fad3e2b8e567b2178ce3e))
+* wipe note version blobs on account delete ([#2805](https://github.com/engram-app/Engram/issues/2805)) ([c6ee9f6](https://github.com/engram-app/Engram/commit/c6ee9f6cbdd417bda5607418d958b2512c537654))
+
+
+### Performance Improvements
+
+* drop unshipped log lines at source ([#2787](https://github.com/engram-app/Engram/issues/2787)) ([733e0e9](https://github.com/engram-app/Engram/commit/733e0e991e3bd99228ce5db1f8e5c6bd19bc3cd8))
+* parse each note once on the index path ([#2791](https://github.com/engram-app/Engram/issues/2791)) ([4ce2731](https://github.com/engram-app/Engram/commit/4ce2731a70aaabf268f6198714b752c1d20cd0f7))
+
 ## [0.105.0](https://github.com/engram-app/Engram/compare/0.104.0...0.105.0) (2026-12-04)
 
 
