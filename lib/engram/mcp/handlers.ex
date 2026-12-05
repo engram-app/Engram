@@ -2523,7 +2523,7 @@ defmodule Engram.MCP.Handlers do
 
       {text, payload, src} ->
         {links, truncation} = Map.fetch!(payloads, link_id(src))
-        {[text, "\n\n" | format_links(links, truncation)], Map.merge(payload, links), src}
+        {[text, "\n\n", format_links(links, truncation)], Map.merge(payload, links), src}
     end)
   end
 
