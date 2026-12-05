@@ -268,6 +268,7 @@ defmodule Engram.Notes.LineageAudit do
         unreadable: acc.unreadable_count,
         last_id: acc.last_id
       )
+      |> Metadata.ship_to_loki()
     )
   end
 

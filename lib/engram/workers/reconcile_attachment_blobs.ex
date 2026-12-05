@@ -227,7 +227,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
 
       Logger.info(
         "attachment reconcile: bucket versions unavailable, restore from versions is off",
-        Metadata.with_category(:info, :sync, reason: reason)
+        Metadata.with_category(:info, :sync, reason: reason) |> Metadata.ship_to_loki()
       )
     end
 
@@ -315,6 +315,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
     Logger.info(
       "attachment blobs restored from bucket versions",
       Metadata.with_category(:info, :sync, vault_id: vault_id, total_count: restored)
+      |> Metadata.ship_to_loki()
     )
   end
 

@@ -584,7 +584,7 @@ defmodule Engram.Attachments do
 
     Logger.info(
       "attachment blob healed from client",
-      Metadata.with_category(:info, :sync, attachment_id: att.id)
+      Metadata.with_category(:info, :sync, attachment_id: att.id) |> Metadata.ship_to_loki()
     )
 
     false
