@@ -42,9 +42,15 @@ defmodule Engram.Notes.NoteKeysTest do
 
   defp mine(queries), do: Enum.filter(queries, &(&1.pid == self()))
 
+  # `fresh`: the plan from this test's rows only. Two indexes can serve the
+  # basename lookup on the same leading keys (`..._basename_hmac_index` and
+  # `..._basename_hmac_path_length_index`, kept until release P's contract
+  # step drops it): rebuilt, the narrower one is the cheaper by its size
+  # alone. Left as earlier tests left them, the dead entries each carries
+  # decided it (merge_group 47467591192 drew the wider one).
   defp plan_of(queries, pattern) do
     [sql | _] = for %{sql: sql} <- mine(queries), sql =~ pattern, do: sql
-    QueryPlan.generic_plan(sql)
+    QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true)
   end
 
   test "the mode follows the ledger", %{user: u, vault: v} do
@@ -93,15 +99,23 @@ defmodule Engram.Notes.NoteKeysTest do
     :ok = Notes.delete_note(u, v, "gone.md")
     {:ok, _} = Notes.create_folder_marker(u, v, "Marked")
 
-    for _ <- 1..1000 do
-      insert(:note,
-        user: u,
-        vault: v,
-        path_hmac: :crypto.strong_rand_bytes(32),
-        folder_hmac: :crypto.strong_rand_bytes(32),
-        basename_hmac: :crypto.strong_rand_bytes(32)
-      )
-    end
+    # Ten to a folder, as a real vault (`Fixtures.insert_notes!/4`): all at
+    # the root, a generic `folder_ref_id = $n` is costed as a third of the
+    # vault and an ordered scan of `notes_pkey` wins the folder page.
+    Engram.Fixtures.insert_notes!(
+      u,
+      v,
+      for(
+        _ <- 1..1000,
+        do:
+          build(:note,
+            path_hmac: :crypto.strong_rand_bytes(32),
+            folder_hmac: :crypto.strong_rand_bytes(32),
+            basename_hmac: :crypto.strong_rand_bytes(32)
+          )
+      ),
+      folders: 100
+    )
 
     # Decoy TOMBSTONES too. With one tombstone in the vault the tomb lookup
     # below is an exact cost tie (8.28 each, EXPLAIN 2026-11-12) between
@@ -110,16 +124,21 @@ defmodule Engram.Notes.NoteKeysTest do
     # filter path_id after a vault-wide bitmap scan; table stats then pick
     # either (CI run 43187059627 took the bitmap at 8.16). With 300 the
     # vault-wide scan is no longer a candidate, so the pin cannot flip.
-    for _ <- 1..300 do
-      insert(:note,
-        user: u,
-        vault: v,
-        path_hmac: :crypto.strong_rand_bytes(32),
-        folder_hmac: :crypto.strong_rand_bytes(32),
-        basename_hmac: :crypto.strong_rand_bytes(32),
-        deleted_at: DateTime.utc_now(:second)
-      )
-    end
+    Engram.Fixtures.insert_notes!(
+      u,
+      v,
+      for(
+        _ <- 1..300,
+        do:
+          build(:note,
+            path_hmac: :crypto.strong_rand_bytes(32),
+            folder_hmac: :crypto.strong_rand_bytes(32),
+            basename_hmac: :crypto.strong_rand_bytes(32),
+            deleted_at: DateTime.utc_now()
+          )
+      ),
+      folders: 100
+    )
 
     Engram.Repo.query!("ANALYZE notes")
     ids_on!()

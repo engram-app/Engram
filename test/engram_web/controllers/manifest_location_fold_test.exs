@@ -78,12 +78,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     %{conn: conn, user: u, vault: v} = ctx
     for i <- 1..400, do: put_note(u, v, "D#{rem(i, 20)}/d#{i}.md")
 
-    for t <- ~w(notes note_bodies) do
-      Engram.Repo.query!("REINDEX TABLE #{t}")
-      Engram.Repo.query!("ANALYZE #{t}")
-    end
-
-    QueryPlan.all_visible!(~w(notes note_bodies))
+    QueryPlan.vacuumed!(~w(notes note_bodies))
 
     {notes, queries} = record_manifest(conn)
     assert length(notes) == 400

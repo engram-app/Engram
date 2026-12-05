@@ -56,19 +56,14 @@ defmodule EngramWeb.SyncManifestPlanTest do
     end
   end
 
-  # Statistics as prod has them. REINDEX: a sandbox rolls its rows back, so
-  # an index carries every earlier test's dead entries until a vacuum (64
-  # pages for 300 rows here), which only a rebuild drops. ANALYZE, then the
-  # visibility map counted as set: a sandbox cannot VACUUM, and with no
-  # all-visible page every index-only scan is costed as a heap fetch per
-  # row. Prod's cold rows are all-visible.
+  # Statistics as prod has them (`QueryPlan.vacuumed!/1`): a sandbox rolls
+  # its rows back, so an index carries every earlier test's dead entries
+  # until a vacuum (64 pages for 300 rows here), which only a rebuild
+  # drops; and a sandbox cannot VACUUM, so with no all-visible page every
+  # index-only scan is costed as a heap fetch per row. Prod's cold rows are
+  # all-visible.
   defp plan(sql, tenant \\ nil) do
-    for t <- @tables do
-      Engram.Repo.query!("REINDEX TABLE #{t}")
-      Engram.Repo.query!("ANALYZE #{t}")
-    end
-
-    QueryPlan.all_visible!(@tables)
+    QueryPlan.vacuumed!(@tables)
 
     if tenant,
       do:
@@ -153,12 +148,7 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
     refute sql =~ "path_ciphertext", sql
 
-    for t <- @tables do
-      Engram.Repo.query!("REINDEX TABLE #{t}")
-      Engram.Repo.query!("ANALYZE #{t}")
-    end
-
-    QueryPlan.all_visible!(@tables)
+    QueryPlan.vacuumed!(@tables)
 
     # `notes c` is the completeness count (`live__`), index-only and bound
     # on the vault (EngramWeb.ManifestLocationFoldTest).
