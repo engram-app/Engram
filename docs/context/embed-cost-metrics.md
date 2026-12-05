@@ -10,7 +10,7 @@ per-user audit in the workspace repo's `docs/context/embed-spend-audit-recipe.md
 | `engram_prom_ex_voyage_embed_tokens_per_chunk_bucket` | `purpose, model, le` | Histogram of batch-averaged tokens per chunk, one observation per Voyage request (tokens / texts; Voyage reports only the request total). Fixed buckets 25..8000. |
 | `engram_prom_ex_indexing_chunks_total` | `outcome` | Chunks per committed pass: `embedded` (new point built) or `reused` (kept in place). |
 | `engram_prom_ex_indexing_embed_passes_total` | `outcome, trigger` | One per committed `EmbedNote` pass. `outcome` = `embedded` (sent Voyage tokens) \| `deferred` (typed edit, keyword-only, dense waits for settle) \| `none` (nothing to send, or budget refused). `trigger` as above. |
-| `engram_prom_ex_indexing_rename_embed_chunks_total` / `_tokens_total` | `deferred` | Rename-attributed spend: chunks (and estimated tokens, bytes/4) whose text is unchanged but whose title or heading prefix moved (Engram#2655, re-embed is by design). Counted once per burst, by the pass that first sees the change against dense-held rows. `deferred="true"`: a typed edit's keyword pass (dense bill follows at settle); `"false"`: an immediate (agent) pass. An upper bound of paid tokens: a vector-cache hit (24 h) or a rename undone before settle is free. Moves and path renames never count (the path is not in the fingerprint). |
+| `engram_prom_ex_indexing_rename_embed_chunks_total` / `_tokens_total` | `deferred` | Rename-attributed spend: chunks (and estimated tokens, bytes/4) whose text is unchanged but whose title or heading prefix moved (Engram#2655, re-embed is by design). Counted once per burst, by the pass that first sees the change against dense-held rows. `deferred="true"`: a typed edit's keyword pass (dense bill follows at settle); `"false"`: an immediate (agent) pass. An estimate, not a bound. Over: a vector-cache hit (24 h) or a rename undone before settle is free but counted. Under: a rename after another edit in the same settle window is not counted (that pass reads keyword-only rows). Never counted: moves and path renames (not in the fingerprint), model or chunker switches, floor and rebuild passes. |
 
 Old `sum by (purpose)` queries still work: the new labels only split series.
 
@@ -18,7 +18,7 @@ Old `sum by (purpose)` queries still work: the new labels only split series.
 # tokens by tier / model / trigger (indexing only)
 sum by (tier, model, trigger) (increase(engram_prom_ex_voyage_embed_tokens_total{purpose="index"}[$__range]))
 
-# rename-attributed tokens vs all index tokens (upper bound)
+# rename-attributed tokens vs all index tokens (estimate)
 sum(increase(engram_prom_ex_indexing_rename_embed_tokens_total[$__range]))
   / sum(increase(engram_prom_ex_voyage_embed_tokens_total{purpose="index"}[$__range]))
 

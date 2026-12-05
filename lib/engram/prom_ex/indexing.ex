@@ -67,7 +67,8 @@ defmodule Engram.PromEx.Indexing do
       tokens) whose text is unchanged but whose title or heading prefix moved,
       counted once per burst. `deferred="true"` is a typed edit's keyword
       pass (its dense bill follows at settle), `"false"` an immediate pass.
-      Upper bound of paid tokens. PromQL: `docs/context/embed-cost-metrics.md`.
+      An estimate: counts cache hits and undone renames, misses a rename
+      made after another edit in the same settle window. PromQL: `docs/context/embed-cost-metrics.md`.
     * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
       committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
       `deferred` (a typed edit's keyword-only pass, dense waits for the note
@@ -373,8 +374,8 @@ defmodule Engram.PromEx.Indexing do
           event_name: @rename_embed_event,
           measurement: :tokens,
           description:
-            "Estimated tokens (bytes/4) of the title/heading-rename re-embeds above: an upper " <>
-              "bound of paid Voyage tokens (a vector-cache hit or an undone rename is free).",
+            "Estimated tokens (bytes/4) of the title/heading-rename re-embeds above: an estimate " <>
+              "of paid Voyage tokens (counts cache hits, misses a rename after an earlier edit).",
           tags: [:deferred]
         ),
         counter(

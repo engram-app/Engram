@@ -1445,8 +1445,13 @@ defmodule Engram.Indexing do
   # Rename-attributed embed demand (`retitled_chunks/5`): chunks and estimated
   # tokens, once per committed pass that saw the change. `deferred` is a typed
   # edit's keyword pass, whose dense bill follows at settle (one bill for the
-  # whole burst); an upper bound of what is paid, a vector-cache hit or a
-  # rename undone before settle costs nothing.
+  # whole burst). An estimate: a vector-cache hit or a rename undone before
+  # settle costs nothing, and a rename after an earlier edit in the same
+  # settle window is not seen (that pass reads keyword-only rows).
+  # A rebuild sources its vectors from the old points (or the cache): what
+  # it re-fingerprints is a version move, not a rename, and mostly unpaid.
+  defp emit_rename_embed(%{rebuild?: true}), do: :ok
+
   defp emit_rename_embed(%{retitled: [_ | _] = chunks} = prepared) do
     bytes = chunks |> Enum.map(&IO.iodata_length(&1.embed_text)) |> Enum.sum()
 
@@ -2959,7 +2964,7 @@ defmodule Engram.Indexing do
       dense?: dense?,
       reused_point_ids: reused,
       legacy_reused: legacy,
-      retitled: retitled_chunks(entries, rows, reused, content_key, note),
+      retitled: retitled_chunks(entries, rows, reused, content_key, note, dense?),
       stale_point_ids: Enum.map(existing, fn {_h, id, _t} -> id end) -- reused
     }
   end
@@ -2976,11 +2981,29 @@ defmodule Engram.Indexing do
   # The first pass of a burst (or an immediate agent write) sees the dense
   # rows and counts the change once. Merged groups are skipped: their text
   # is the members' join, which a row's checksum cannot attribute.
-  defp retitled_chunks(entries, rows, reused, content_key, %{
-         embed_hash: hash,
-         dense_indexed_hash: hash
-       })
+  #
+  # Only when the title is the one input that can have moved
+  # (`rename_comparable?/2`): a fingerprint also moves with the pass model,
+  # the chunker, or a keyword-only (floor) pass, and none of those is a
+  # rename. Without the guard a model or chunker migration reported every
+  # unchanged chunk of the corpus as rename spend.
+  defp retitled_chunks(entries, rows, reused, content_key, note, dense?) do
+    if rename_comparable?(note, dense?),
+      do: retitled_chunks(entries, rows, reused, content_key),
+      else: []
+  end
+
+  defp rename_comparable?(%{embed_hash: hash, dense_indexed_hash: hash} = note, true)
        when is_binary(hash) do
+    {chunker, _keyword} = Rebuild.target_versions()
+
+    Map.get(note, :embed_model) in [pass_model() | reuse_models()] and
+      not Rebuild.behind?(Map.get(note, :chunker_version), chunker)
+  end
+
+  defp rename_comparable?(_note, _dense?), do: false
+
+  defp retitled_chunks(entries, rows, reused, content_key) do
     taken = MapSet.new(reused)
 
     stale_sums =
@@ -3001,8 +3024,6 @@ defmodule Engram.Indexing do
           do: chunk
     end
   end
-
-  defp retitled_chunks(_entries, _rows, _reused, _content_key, _note), do: []
 
   # Takes one of the rows stored under `stored` for `chunk`, which writes
   # `hmac` (the stored fingerprint itself, or its R3c successor): a reuse

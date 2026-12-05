@@ -24,6 +24,7 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
   # Over 512 B a section, so each section is its own chunk.
   @pad String.duplicate(" filler words here", 30)
   @pass_event [:engram, :embed, :pass]
+  @rename_event [:engram, :indexing, :rename_embed]
 
   defp content(first) do
     "# Plan\n\n## One\n\n#{first}#{@pad}\n\n" <>
@@ -92,13 +93,16 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
     %{user: user, vault: vault, note: note}
   end
 
-  defp drain_embedded do
+  # Each Voyage call's texts, in order.
+  defp embed_calls do
     receive do
-      {:embedded, texts} -> texts ++ drain_embedded()
+      {:embedded, texts} -> [texts | embed_calls()]
     after
       0 -> []
     end
   end
+
+  defp drain_embedded, do: Enum.concat(embed_calls())
 
   defp drain_passes do
     receive do
@@ -117,14 +121,16 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
   end
 
   # A typed save (plugin or web editor) and the jobs its outbox dispatches.
-  defp type_save(ctx, first, actor \\ "api") do
+  defp type_save(ctx, first, actor \\ "api"), do: save_content(ctx, content(first), actor)
+
+  defp save_content(ctx, content, actor \\ "api") do
     {:ok, _} =
       Notes.upsert_note(
         ctx.user,
         ctx.vault,
         %{
           "path" => "Plan.md",
-          "content" => content(first),
+          "content" => content,
           "mtime" => 1_000.0 + System.unique_integer([:positive])
         },
         actor: actor
@@ -306,46 +312,12 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
     defp titled(title, first),
       do: String.replace(content(first), "# Plan", "# #{title}", global: false)
 
-    defp save_content(ctx, content) do
-      {:ok, _} =
-        Notes.upsert_note(
-          ctx.user,
-          ctx.vault,
-          %{
-            "path" => "Plan.md",
-            "content" => content,
-            "mtime" => 1_000.0 + System.unique_integer([:positive])
-          },
-          actor: "api"
-        )
-
-      _ = NoteCommittedDispatch.run()
-      :ok
-    end
-
-    # Each Voyage call's texts, in order.
-    defp embed_calls do
-      receive do
-        {:embedded, texts} -> [texts | embed_calls()]
-      after
-        0 -> []
-      end
-    end
-
     defp settle_dense(note), do: run_dense(note, DateTime.add(DateTime.utc_now(), 301, :second))
 
     defp capture_rename_embed do
-      id = "rename-embed-#{System.unique_integer([:positive])}"
-      me = self()
-
-      :telemetry.attach(
-        id,
-        [:engram, :indexing, :rename_embed],
-        fn _e, m, meta, _ -> send(me, {:rename_embed, m, meta}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
+      ref = :telemetry_test.attach_event_handlers(self(), [@rename_event])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      ref
     end
 
     test "three renames in a row cost one Voyage call set, for the final title only",
@@ -413,12 +385,12 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
         run_keyword_pass(note)
       end
 
-      assert_received {:rename_embed, %{chunks: 2, tokens: tokens}, %{deferred: "true"}}
+      assert_received {@rename_event, _, %{chunks: 2, tokens: tokens}, %{deferred: "true"}}
       assert tokens > 0
-      refute_received {:rename_embed, _, _}
+      refute_received {@rename_event, _, _, _}
 
       assert :ok = settle_dense(note)
-      refute_received {:rename_embed, _, _}
+      refute_received {@rename_event, _, _, _}
     end
 
     test "a body edit is not rename spend", %{note: note} = ctx do
@@ -426,31 +398,44 @@ defmodule Engram.Workers.EmbedNoteDenseTest do
       :ok = save_content(ctx, content("edited body"))
       run_keyword_pass(note)
       assert :ok = settle_dense(note)
-      refute_received {:rename_embed, _, _}
+      refute_received {@rename_event, _, _, _}
     end
 
     test "an immediate (agent) rename counts its paid chunks", %{note: note} = ctx do
       capture_rename_embed()
-      :ok = type_save_agent(ctx, titled("Agent Title", "draft 0"))
+      :ok = save_content(ctx, titled("Agent Title", "draft 0"), "mcp")
       run_keyword_pass(note)
-      assert_received {:rename_embed, %{chunks: 2}, %{deferred: "false"}}
+      assert_received {@rename_event, _, %{chunks: 2}, %{deferred: "false"}}
     end
 
-    defp type_save_agent(ctx, content) do
-      {:ok, _} =
-        Notes.upsert_note(
-          ctx.user,
-          ctx.vault,
-          %{
-            "path" => "Plan.md",
-            "content" => content,
-            "mtime" => 1_000.0 + System.unique_integer([:positive])
-          },
-          actor: "mcp"
-        )
+    # Text unchanged, fingerprint moved, for a reason other than a rename:
+    # a model switch re-embeds every chunk, a floor pass embeds nothing.
+    test "a model switch is not rename spend", ctx do
+      prior = Application.get_env(:engram, :embed_model)
 
-      _ = NoteCommittedDispatch.run()
-      :ok
+      on_exit(fn ->
+        if prior,
+          do: Application.put_env(:engram, :embed_model, prior),
+          else: Application.delete_env(:engram, :embed_model)
+      end)
+
+      Application.put_env(:engram, :embed_model, "rename-test-switched-model")
+      capture_rename_embed()
+      :ok = save_content(ctx, content("agent body edit"), "mcp")
+      run_keyword_pass(ctx.note)
+
+      assert [_ | _] = drain_embedded()
+      refute_received {@rename_event, _, _, _}
+    end
+
+    test "a keyword-only (floor) pass is not rename spend", ctx do
+      capture_rename_embed()
+      {:ok, note} = Notes.get_note(ctx.user, ctx.vault, "Plan.md")
+
+      assert {:ok, _count, 0, false} =
+               Engram.Indexing.index_note_with_usage(note, ctx.vault, ctx.user, dense: false)
+
+      refute_received {@rename_event, _, _, _}
     end
   end
 
