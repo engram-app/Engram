@@ -411,21 +411,19 @@ defmodule Engram.Workers.EmbedNote do
   end
 
   defp embed_stamped(note, user, vault, old_path_hmac_b64, opts, started_at) do
-    try do
-      run_embed(note, user, vault, old_path_hmac_b64, opts)
-    catch
-      # `release/2` never raises, so the original is what propagates.
-      kind, reason ->
-        CrashGuard.release(note, started_at)
-        :erlang.raise(kind, reason, __STACKTRACE__)
-    else
-      {:ok, :stamp_cleared} ->
-        :ok
+    run_embed(note, user, vault, old_path_hmac_b64, opts)
+  catch
+    # `release/2` never raises, so the original is what propagates.
+    kind, reason ->
+      CrashGuard.release(note, started_at)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  else
+    {:ok, :stamp_cleared} ->
+      :ok
 
-      result ->
-        CrashGuard.release(note, started_at)
-        result
-    end
+    result ->
+      CrashGuard.release(note, started_at)
+      result
   end
 
   # Voyage/Qdrant non-2xx surface as {status, body}; pull the bounded HTTP
@@ -939,10 +937,7 @@ defmodule Engram.Workers.EmbedNote do
         decrypted_note = Engram.Notes.Location.with_path(user, decrypted_note)
 
         # If renamed, clean up old path's Qdrant points before re-indexing
-        _ =
-          if old_path_hmac_b64 do
-            Indexing.delete_points_by_path_hmac(decrypted_note, old_path_hmac_b64)
-          end
+        _ = drop_old_path_points(decrypted_note, old_path_hmac_b64)
 
         # The daily ceiling, or nil (`EmbedCeiling.tokens/1`): read once, so
         # the reservation and the park report agree.
@@ -1119,6 +1114,11 @@ defmodule Engram.Workers.EmbedNote do
         {:error, reason}
     end
   end
+
+  defp drop_old_path_points(_note, nil), do: :ok
+
+  defp drop_old_path_points(note, old_path_hmac_b64),
+    do: Indexing.delete_points_by_path_hmac(note, old_path_hmac_b64)
 
   # Counts the committed pass (`[:engram, :embed, :pass]`, closed enums, no
   # ids) and, for a keyword-only pass of a typed edit, schedules its dense
