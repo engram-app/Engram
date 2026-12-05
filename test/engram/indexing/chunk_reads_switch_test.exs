@@ -14,6 +14,7 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RlsCase, only: [as_prod_role: 1]
   import ExUnit.CaptureLog
 
   alias Engram.DataMigrations
@@ -35,7 +36,12 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
     %{user: user, vault: vault, note: note}
   end
 
-  defp done!, do: :ok = DataMigrations.mark_done(@ledger, 1)
+  # The ledger closes, and this node drops its cached "not done" (as the
+  # runner's node would within the gate's TTL).
+  defp done! do
+    :ok = DataMigrations.mark_done(@ledger, 1)
+    :ok = ChunkRows.forget_points()
+  end
 
   defp chunk!(note, attrs) do
     Repo.insert!(
@@ -229,6 +235,26 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
     end
   end
 
+  describe "read gate cache" do
+    # Until the ledger closes (permanently on a self-host whose backfill flag
+    # is off), `points?/0` must not cost a ledger query per call.
+    test "a not-done answer is cached, and forget drops it" do
+      refute ChunkRows.points?()
+
+      {_, queries} =
+        Engram.QueryRecorder.record(fn -> for _ <- 1..5, do: refute(ChunkRows.points?()) end)
+
+      assert Enum.filter(queries, &(&1.sql =~ "data_migrations")) == []
+
+      :ok = DataMigrations.mark_done(@ledger, 1)
+      # Stale for the TTL: the safe direction, both tables are still whole.
+      refute ChunkRows.points?()
+
+      :ok = DataMigrations.forget(@ledger, 1)
+      assert ChunkRows.points?()
+    end
+  end
+
   describe "agreement check" do
     setup do
       ref = make_ref()
@@ -264,6 +290,25 @@ defmodule Engram.Indexing.ChunkReadsSwitchTest do
       diverged!(note)
       _ = read(note)
       assert_received {:mismatch, %{count: 2}, %{fields: "missing"}}
+    end
+
+    # The probe runs inside the reuse read's tenant transaction. A Postgres
+    # error there (here: no SELECT on `chunks`; in prod a statement or lock
+    # timeout) must not abort that transaction, or the index pass fails.
+    test "a probe that fails in Postgres leaves the transaction usable", %{note: note} do
+      c = chunk!(note, %{})
+      point!(note, %{point_id: c.qdrant_point_id})
+      Repo.query!("REVOKE SELECT ON chunks FROM engram_app")
+
+      outcome =
+        as_prod_role(fn ->
+          Repo.with_tenant!(note.user_id, fn ->
+            rows = ChunkRows.note_rows(note.id)
+            {length(rows), Repo.query!("SELECT 1").rows}
+          end)
+        end)
+
+      assert {:returned, {1, [[1]]}} = outcome
     end
 
     test "agreeing twins count nothing", %{note: note} do

@@ -104,12 +104,30 @@ defmodule Engram.Indexing.ChunkRows do
 
   @doc """
   Whether readers read `chunk_points` (the `chunk_points_backfill` ledger is
-  done, or a `chunks` write has ever stopped), else `chunks`. Cached per
-  node once true (`DataMigrations.done?/2`).
+  done, or a `chunks` write has ever stopped), else `chunks`. `true` is
+  cached per node for good (`DataMigrations.done?/2`); `false` for the
+  `:chunk_reads_gate` TTL (a minute), so a node whose ledger is open (a
+  self-host with the backfill off, for good) pays no ledger query per read.
+  A stale `false` keeps reading `chunks`, which is whole until the first
+  stop, and that stop evicts it cluster-wide (`drop_chunks!/1`).
   """
   @spec points?() :: boolean()
-  def points?,
-    do: DataMigrations.done?(@ledger, @ledger_version) or DataMigrations.done?(@stopped, 1)
+  def points? do
+    DataMigrations.cached_done?(@ledger, @ledger_version) or
+      DataMigrations.cached_done?(@stopped, 1) or
+      Engram.Cache.fetch(:chunk_reads_gate, :points, &load_points/0)
+  end
+
+  # Only `false` is stored: `true` lives in `done?/2`'s persistent_term.
+  defp load_points do
+    if DataMigrations.done?(@ledger, @ledger_version) or DataMigrations.done?(@stopped, 1),
+      do: Engram.Cache.no_store(true),
+      else: false
+  end
+
+  @doc "Drops this node's cached `points?/0` answer (`DataMigrations.forget/2`, a reopen)."
+  @spec forget_points() :: :ok
+  def forget_points, do: Engram.Cache.evict_local(:chunk_reads_gate, :points)
 
   @doc """
   The schema readers query and its point-id field: `{ChunkPoint, :point_id}`
@@ -197,6 +215,14 @@ defmodule Engram.Indexing.ChunkRows do
 
   @twin_fields [:position, :span, :context_hmac, :missing]
 
+  # The first stop: the latch row, and every node's cached `points?/0`
+  # `false` dropped once it commits (`Engram.Cache.evict/2`), so no node
+  # keeps reading the `chunks` rows this stop deletes.
+  defp latch_stop! do
+    :ok = DataMigrations.mark_done(@stopped, 1)
+    Engram.Cache.evict(:chunk_reads_gate, :points)
+  end
+
   @doc """
   The agreement check: compares `rows` (`note_id`'s `chunk_points` rows, as
   `note_rows/1` reads them) with the note's `chunks` rows by point id. When
@@ -204,9 +230,14 @@ defmodule Engram.Indexing.ChunkRows do
   `context_hmac`, or exists in one table only, it emits
   `[:engram, :chunks, :twin_mismatch]` (`count`: rows that differ; `fields`
   in metadata) and ONE warning line shipped to Loki: counts and field
-  names, no ids. Never changes the caller's answer and never raises. Costs
-  one `(note_id)` probe of `chunks` per read, and only while `chunks` is
-  still written.
+  names, no ids. Never changes the caller's answer. Costs one `(note_id)`
+  probe of `chunks` per read, and only while `chunks` is still written.
+
+  The probe runs in a savepoint (`mode: :savepoint`): it rides the reuse
+  read's tenant transaction, and a Postgres error there (a statement or
+  lock timeout) would otherwise abort that transaction and fail the index
+  pass. Such an error skips the check (`[:engram, :chunks, :twin_check_failed]`).
+  Step 3 removes this check before it drops `chunks`.
   """
   @spec check_twins(Ecto.UUID.t(), [map()]) :: :ok
   def check_twins(note_id, rows) do
@@ -215,7 +246,7 @@ defmodule Engram.Indexing.ChunkRows do
         where: c.note_id == ^note_id and not is_nil(c.qdrant_point_id),
         select: {c.qdrant_point_id, {c.position, c.char_start, c.char_end, c.context_hmac}}
       )
-      |> Repo.all()
+      |> Repo.all(mode: :savepoint)
       |> Map.new()
 
     mine =
@@ -231,8 +262,15 @@ defmodule Engram.Indexing.ChunkRows do
     if diffs != [], do: report_mismatch(length(diffs), List.flatten(diffs))
     :ok
   rescue
-    # The check must never fail the read it rides on.
-    _ -> :ok
+    # Only a Postgres error, rolled back to the savepoint above: the
+    # transaction is intact, and a missed check must not fail the read it
+    # rides on. Counted, so a probe that always fails is visible.
+    e in Postgrex.Error ->
+      :telemetry.execute([:engram, :chunks, :twin_check_failed], %{count: 1}, %{
+        code: e.postgres && e.postgres.code
+      })
+
+      :ok
   end
 
   defp twin_diff(same, same), do: []
@@ -280,8 +318,7 @@ defmodule Engram.Indexing.ChunkRows do
   # has none), so `chunks` never keeps a row its `chunk_points` twin moved
   # away from.
   defp drop_chunks!(note_id) do
-    :ok =
-      if DataMigrations.done?(@stopped, 1), do: :ok, else: DataMigrations.mark_done(@stopped, 1)
+    :ok = if DataMigrations.done?(@stopped, 1), do: :ok, else: latch_stop!()
 
     {_, _} = Repo.delete_all(from(c in Chunk, where: c.note_id == ^note_id))
     :ok

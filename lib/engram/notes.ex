@@ -204,7 +204,10 @@ defmodule Engram.Notes do
   `chunk_points` backfill is done (`ChunkRows.points?/0`) `chunks` stays
   the existence check, so a point written before `chunk_points` keeps its
   hit and falls back to the payload; once it is, `chunk_points` alone is
-  read (every `chunks` row then has its twin).
+  read. The backfill leaves two cases without a twin (a `chunks` row whose
+  position or point id another `chunk_points` row holds, see
+  `Engram.DataMigrations.ChunkPoints`); such a hit is dropped as stale, so
+  the switch waits for a prod count of them (the PR's hold criteria).
 
   Display text (hybrid, notes-chunks-hyperopt 2.4b), from `chunk_points`:
     * a row with `display_ct` (indexed before indexing stopped writing it) opens it;
