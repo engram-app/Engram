@@ -171,15 +171,18 @@ defmodule EngramWeb.FolderChainListingTest do
                200
     end
 
-    test "names off: stored paths and no new fields", %{conn: conn, ids: ids} do
+    # The manifest's folder fields are the folder-op wire's, always on since
+    # release Q2 (placed by the path each note is served at); the tree's are
+    # the name reads'.
+    test "names off: stored paths, the tree has no new fields", %{conn: conn, ids: ids} do
       names_off!()
       m = manifest(conn)
       t = tree(conn)
 
-      refute Map.has_key?(m, "folders")
+      assert is_list(m["folders"])
       refute Map.has_key?(t, "folder_tree")
 
-      for body <- [m["notes"], t["notes"]], n <- body do
+      for n <- t["notes"] do
         refute Map.has_key?(n, "folder_id")
         refute Map.has_key?(n, "name")
       end

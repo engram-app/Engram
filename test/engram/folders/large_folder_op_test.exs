@@ -16,8 +16,15 @@ defmodule Engram.Folders.LargeFolderOpTest do
 
   @items 201
 
+  # The fixture writes rows as a release before names did; a writer names
+  # them (prod's shape), or the write stop refuses the move (`not_derivable`).
+  defp fill_named!(u, v, folder, n) do
+    :ok = Fixtures.fill_folder!(u, v, folder, n, 0)
+    :ok = Fixtures.name_notes!(u, v)
+  end
+
   test "Folders.rename of a folder with 201 items succeeds", %{user: u, vault: v} do
-    :ok = Fixtures.fill_folder!(u, v, "A", @items, 0)
+    :ok = fill_named!(u, v, "A", @items)
     assert {:ok, %{notes: 196}} = Folders.rename(u, v, "A", "B")
   end
 
@@ -30,7 +37,7 @@ defmodule Engram.Folders.LargeFolderOpTest do
   end
 
   test "MCP rename_folder of a folder with 201 items succeeds", %{user: u, vault: v} do
-    :ok = Fixtures.fill_folder!(u, v, "A", @items, 0)
+    :ok = fill_named!(u, v, "A", @items)
 
     assert {:ok, "Folder renamed: A -> B (196 notes" <> _, _} =
              Handlers.handle("rename_folder", u, v, %{"old_folder" => "A", "new_folder" => "B"})
@@ -41,7 +48,7 @@ defmodule Engram.Folders.LargeFolderOpTest do
     user: u,
     vault: v
   } do
-    :ok = Fixtures.fill_folder!(u, v, "A", @items, 0)
+    :ok = fill_named!(u, v, "A", @items)
 
     conn
     |> post(~p"/api/folders/rename", %{"old_path" => "A", "new_path" => "B"})
