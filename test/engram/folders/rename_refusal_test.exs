@@ -1,11 +1,12 @@
 defmodule Engram.Folders.RenameRefusalTest do
-  # Release Q2: a folder rename or move ALWAYS takes the write stop (one
-  # folder row, no note row written). There is no cascade fallback. Each
-  # branch that used to fall back (`folder_op cascade reason=<r>`) is now
-  # served by the write stop, or refused with `{:error, :conflict}` (REST
-  # 409, MCP `path_conflict`, the wire's `"conflict"`, which the plugin
-  # answers with its per-file fallback) plus ONE `folder_op refused
-  # reason=<r>` line shipped to Loki.
+  # Release Q2: a folder rename or move takes the write stop (one folder row,
+  # no note row written) unless it merges into a live folder at the target,
+  # the one case the cascade still serves. Each other branch that used to
+  # fall back (`folder_op cascade reason=<r>`) is now served by the write
+  # stop, or refused with `{:error, :conflict}` (REST 409, MCP
+  # `path_conflict`, the wire's `"conflict"`, which the plugin answers with
+  # its per-file fallback) plus ONE `folder_op refused reason=<r>` line
+  # shipped to Loki.
   use EngramWeb.ConnCase, async: false
 
   import ExUnit.CaptureLog
@@ -135,19 +136,30 @@ defmodule Engram.Folders.RenameRefusalTest do
       refute folder_row(u, v, "E")
     end
 
-    test "new_folder_exists: a rename onto a live folder is a conflict, never a merge",
+    # The one fallback left: a merge re-points the notes into the target's
+    # rows, which one folder row cannot do.
+    test "new_folder_exists: a rename onto a live folder merges through the cascade",
          %{user: u, vault: v} do
-      # `M` has a row and nothing directly in it, so the old pre-check let the
-      # cascade merge `A` into it.
+      # `M` has a row and nothing directly in it: a merge, not a conflict.
       put!(u, v, "M/sub/s.md")
-      before = note_rows(v)
+      assert {:ok, {:merge, :new_folder_exists}} = leg(u, v, "A", "M")
+
       {result, log} = rename_log(u, v, "A", "M")
+      assert {:ok, %{notes: 3}} = result
+      refute folder_row(u, v, "A")
+      assert {:ok, %{path: "M/n1.md"}} = Notes.get_note(u, v, "M/n1.md")
+      assert {:ok, %{path: "M/sub/s.md"}} = Notes.get_note(u, v, "M/sub/s.md")
+      assert [line] = lines(log)
+      assert line =~ "folder_op cascade reason=new_folder_exists result=ok"
+    end
+
+    test "a target with a note directly in it stays a conflict, no line",
+         %{user: u, vault: v} do
+      before = note_rows(v)
+      {result, log} = rename_log(u, v, "A", "Other")
       assert result == {:error, :conflict}
       assert note_rows(v) == before
-      assert folder_row(u, v, "A")
-      assert {:ok, %{path: "A/n1.md"}} = Notes.get_note(u, v, "A/n1.md")
-      assert [line] = lines(log)
-      assert line =~ "reason=new_folder_exists"
+      assert lines(log) == []
     end
 
     test "merge_raced: a folder appears at the target during the locked move",
@@ -157,7 +169,7 @@ defmodule Engram.Folders.RenameRefusalTest do
         _ -> :ok
       end)
 
-      assert {:ok, {:refuse, :merge_raced}} = leg(u, v, "A", "B")
+      assert {:ok, {:merge, :merge_raced}} = leg(u, v, "A", "B")
     end
 
     test "not_derivable: refused", %{user: u, vault: v} do
@@ -279,15 +291,17 @@ defmodule Engram.Folders.RenameRefusalTest do
     test "an unknown reason reads unknown and does not raise", %{user: u, vault: v} do
       log =
         capture_log([level: :info], fn ->
-          assert :ok = WriteStop.log_refusal(u, v, :a_future_reason)
+          assert :ok = WriteStop.log_op(u, v, :refused, :a_future_reason, :error)
         end)
 
       assert [line] = lines(log)
-      assert line =~ "folder_op refused reason=unknown"
+      assert line =~ "folder_op refused reason=unknown result=error"
     end
 
     test "a malformed caller cannot raise", %{vault: v} do
-      capture_log([level: :info], fn -> assert :ok = WriteStop.log_refusal(nil, v, :drift) end)
+      capture_log([level: :info], fn ->
+        assert :ok = WriteStop.log_op(nil, v, :refused, :drift, :error)
+      end)
     end
   end
 end

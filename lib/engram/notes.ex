@@ -9217,10 +9217,12 @@ defmodule Engram.Notes do
   every note under it (including subfolders). Returns `{:ok, count}` with
   the number of notes affected.
 
-  No folder rename or move takes it since release Q2 (`Folders.rename/5`
-  writes one folder row, `rename_folder_uncascaded/4`). Its engine still
-  serves `batch_move_folders/4` (`Folders.batch_move/4`, by marker id), and
-  tests use it as the cascading writer of a release a rollback lands on.
+  Since release Q2 a folder rename or move takes it only to merge into a
+  live folder at the target (`Folders.rename/5`, `rename_folder_uncascaded/4`
+  returns `{:merge, reason}`); every other one writes one folder row. Its
+  engine also serves `batch_move_folders/4` (`Folders.batch_move/4`, by
+  marker id), and tests use it as the cascading writer of a release a
+  rollback lands on.
   """
   @spec rename_folder(map(), map(), String.t(), String.t()) ::
           {:ok, integer()} | {:error, :conflict | term()}
@@ -9240,8 +9242,8 @@ defmodule Engram.Notes do
   (`Rows.rename/5` with `uncascaded:`) at one seq. No note row is written, no
   tombstone inserted, nothing broadcast per note: every reader derives the
   notes' paths from the folder chain plus their names (`Location`). Since
-  release Q2 it is the only folder rename; there is no cascade to fall back
-  to. Returns:
+  release Q2 it is the only folder rename but one: a merge into a live
+  folder at the target. Returns:
 
     * `{:ok, n}`: the row moved; `n` counts the live notes and markers now
       under the new path;
@@ -9250,11 +9252,13 @@ defmodule Engram.Notes do
       and MCP answer 404), a folder row with nothing under it (the caller
       moves the row alone, `Folders.move_bare_row/7`), or a no-op (the same
       path: nothing written, `n` counted, the planned claims consumed);
+    * `{:merge, reason}`: a live folder holds `new_folder`
+      (`new_folder_exists`), or one appeared there during the locked move
+      (`merge_raced`). A merge re-points the notes into the target's rows,
+      which one folder row cannot do: the caller runs the cascade
+      (`rename_folder/4`), which merges, and logs `reason`;
     * `{:refuse, reason}` for a branch it cannot serve (the caller refuses
-      the op and logs `reason`, `WriteStop.log_refusal/3`):
-      `new_folder_exists` (a live folder at the target: a merge would
-      re-point notes), `merge_raced` (one appeared during the locked move),
-      `drift` (placed drift in the vault, or under a path with no folder
+      the op and logs `reason`, `WriteStop.log_op/5`): `drift` (placed drift in the vault, or under a path with no folder
       row: a drift note the stored-folder filter dropped may still name the
       folder and would move silently; 0 rows in steady state, the drain
       heals it), `not_derivable` (a note under it no reader can derive: a
@@ -9281,6 +9285,7 @@ defmodule Engram.Notes do
   @spec rename_folder_uncascaded(map(), map(), String.t(), String.t()) ::
           {:ok, non_neg_integer()}
           | {:bare, non_neg_integer()}
+          | {:merge, :new_folder_exists | :merge_raced}
           | {:refuse, atom()}
           | {:error, term()}
   def rename_folder_uncascaded(user, vault, old_folder, new_folder) do
@@ -9310,8 +9315,9 @@ defmodule Engram.Notes do
   end
 
   # What the leg may do: `{:move, folder_id, notes, markers}`, `{:same,
-  # notes, markers}` (a no-op), `{:bare, 0}` (nothing to move) or
-  # `{:refuse, reason}`. The decisions are the ones the leg documents.
+  # notes, markers}` (a no-op), `{:bare, 0}` (nothing to move), `{:merge,
+  # :new_folder_exists}` or `{:refuse, reason}`. The decisions are the ones
+  # the leg documents.
   defp plan_uncascaded(user, vault, folder, folder) do
     {rows, _drift} = scan_with_drift(user, vault, [folder])
     {markers, notes} = Enum.split_with(rows, &(&1.kind == "folder"))
@@ -9325,7 +9331,7 @@ defmodule Engram.Notes do
       end)
 
     if ids[new_folder] != nil,
-      do: {:refuse, :new_folder_exists},
+      do: {:merge, :new_folder_exists},
       else: plan_scanned(user, vault, ids[old_folder], old_folder)
   end
 
@@ -9439,11 +9445,11 @@ defmodule Engram.Notes do
       # 404 for 0).
       {:ok, length(notes) + length(markers)}
     else
-      # A folder appeared at the target: refused. The claim committed but no
-      # row moved: report it (projection converges the map back to the rows).
+      # A folder appeared at the target: the caller runs the cascade, which
+      # merges and consumes (or, called directly, re-claims) every note it
+      # scans.
       {:ok, {:error, :merge}} ->
-        orphan.(:merge)
-        {:refuse, :merge_raced}
+        {:merge, :merge_raced}
 
       # A note under this folder was written after the scan: refused, and
       # the caller re-plans once (`with_folder_claims/4`). A scanned note
