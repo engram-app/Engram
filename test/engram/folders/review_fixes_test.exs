@@ -138,7 +138,7 @@ defmodule Engram.Folders.ReviewFixesTest do
 
       # Release Q2: a rename never moves drift silently. It is refused
       # until the heal places the note, then the folder row moves.
-      assert {:error, :conflict} = Folders.rename(u, v, "Y", "Z")
+      assert {:error, :folder_unavailable} = Folders.rename(u, v, "Y", "Z")
       assert live_paths(u, v) == ["Y/n.md"]
 
       FolderTable.run_pass(user_ids: [u.id])

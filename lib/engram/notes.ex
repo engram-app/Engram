@@ -9252,8 +9252,12 @@ defmodule Engram.Notes do
       folder and would move silently; 0 rows in steady state, the drain
       heals it), `not_derivable` (a note under it no reader can derive: a
       stale name stamp or no folder reference), `unkeyed` (a note the
-      name-key trigger cannot key), `raced` (a note written under it after
-      the scan: the caller re-plans once);
+      name-key trigger cannot key), `not_ready` (a move of a folder with
+      notes under it while `ready?:` is false,
+      `Engram.Folders.WriteStop.on?/0`: a no-op, a folder with no note under
+      it and a merge never ask), `raced` (after the scan a note was added or moved
+      under it, or a scanned one renamed, moved or deleted: the caller
+      re-plans once; an edit to a note's body is not a race);
     * `{:error, term}`.
 
   A note with no `name_key` yet (written before 20261113100000) has it
@@ -9271,28 +9275,25 @@ defmodule Engram.Notes do
 
   Runs in the caller's transaction (`Folders.rename/5`).
   """
-  @spec rename_folder_uncascaded(map(), map(), String.t(), String.t()) ::
+  @spec rename_folder_uncascaded(map(), map(), String.t(), String.t(), keyword()) ::
           {:ok, non_neg_integer()}
           | {:bare, non_neg_integer()}
           | {:merge, :new_folder_exists | :merge_raced}
           | {:refuse, atom()}
           | {:error, term()}
-  def rename_folder_uncascaded(user, vault, old_folder, new_folder) do
+  def rename_folder_uncascaded(user, vault, old_folder, new_folder, opts \\ []) do
     old_folder = String.trim_trailing(old_folder, "/")
     new_folder = String.trim_trailing(new_folder, "/")
 
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
       case plan_uncascaded(user, vault, old_folder, new_folder) do
+        # Readiness is about notes: with none under the folder (only
+        # explicit-folder markers, keyed by their stored path and rewritten
+        # here) no reader has anything to derive.
         {:move, folder_id, notes, markers} ->
-          case key_names(user, vault, notes) do
-            :ok ->
-              move_folder_row(user, vault, folder_id, {old_folder, new_folder}, notes, markers)
-
-            # A row the trigger cannot key (no name hash): no reader would
-            # find it once its stored path goes stale.
-            :unkeyed ->
-              {:refuse, :unkeyed}
-          end
+          if notes == [] or Keyword.get_lazy(opts, :ready?, &Engram.Folders.WriteStop.on?/0),
+            do: move_keyed(user, vault, folder_id, {old_folder, new_folder}, notes, markers),
+            else: {:refuse, :not_ready}
 
         {:same, notes, markers} ->
           same_folder(user, vault, notes, markers)
@@ -9300,6 +9301,18 @@ defmodule Engram.Notes do
         other ->
           other
       end
+    end
+  end
+
+  defp move_keyed(user, vault, folder_id, folders, notes, markers) do
+    case key_names(user, vault, notes) do
+      :ok ->
+        move_folder_row(user, vault, folder_id, folders, notes, markers)
+
+      # A row the trigger cannot key (no name hash): no reader would
+      # find it once its stored path goes stale.
+      :unkeyed ->
+        {:refuse, :unkeyed}
     end
   end
 
@@ -9507,8 +9520,14 @@ defmodule Engram.Notes do
     end)
   end
 
-  # Two indexed probes: notes under the subtree (`notes_folder_ref_live_id`)
-  # above the scan's seq, and the scanned notes by primary key.
+  # A race is a change to WHERE a note is, never to its body (review of Q2,
+  # M1: a content edit or CRDT checkpoint under the folder re-planned, then
+  # refused, the move). Two indexed probes, each bounded by the writes since
+  # the scan (`seq > max_seq`): a live note under the subtree
+  # (`notes_folder_ref_live_id`) the scan did not see (added or moved in),
+  # and the scanned notes written since, by primary key: deleted, moved to
+  # another folder row, or renamed (its `name_hmac` no longer the scanned
+  # name's) is a race; the same folder and name is an edit.
   defp raced?(user, vault, old_folder, notes) do
     max_seq = notes |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end)
     ids = Enum.map(notes, & &1.id)
@@ -9518,15 +9537,35 @@ defmodule Engram.Notes do
       from(n in Note,
         where:
           n.vault_id == ^vault.id and is_nil(n.deleted_at) and n.kind == "note" and
-            n.folder_ref_id in ^refs and n.seq > ^max_seq
+            n.folder_ref_id in ^refs and n.seq > ^max_seq and n.id not in ^ids
       )
-    ) or
-      (ids != [] and
-         Repo.exists?(
+    ) or relocated?(user, notes, ids, max_seq)
+  end
+
+  defp relocated?(_user, [], _ids, _max_seq), do: false
+
+  defp relocated?(user, notes, ids, max_seq) do
+    case Repo.all(
            from(n in Note,
-             where: n.id in ^ids and (n.seq > ^max_seq or not is_nil(n.deleted_at))
+             where: n.id in ^ids and n.seq > ^max_seq,
+             select: {n.id, n.folder_ref_id, n.name_hmac, n.deleted_at}
            )
-         ))
+         ) do
+      [] ->
+        false
+
+      written ->
+        {:ok, dek} = Crypto.get_dek(user)
+        fk = Crypto.dek_filter_key_from_bytes(dek)
+        scanned = Map.new(notes, &{&1.id, &1})
+
+        Enum.any?(written, fn {id, ref, name_hmac, deleted_at} ->
+          was = scanned[id]
+
+          deleted_at != nil or ref != was.folder_ref_id or
+            name_hmac != Name.hmac(fk, Name.of_path(was.path))
+        end)
+    end
   end
 
   # The folder's old path rides the link chain once, as user-DEK ciphertext
