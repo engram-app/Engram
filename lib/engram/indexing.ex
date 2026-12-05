@@ -1383,7 +1383,7 @@ defmodule Engram.Indexing do
   # this commit built, `reused_point_ids` the ones kept in place, of which
   # `legacy_reused` matched only their pre-R3c inputs (`legacy_reuse/6`).
   # `dense_kept` of the built points took a stored dense vector by their
-  # body (`keep_dense/5`, a title or heading rename): no Voyage call.
+  # body (`keep_dense/6`, a title or heading rename): no Voyage call.
   defp emit_chunks(%{point_kinds: kinds, reused_point_ids: reused} = prepared) do
     legacy = Map.get(prepared, :legacy_reused, 0)
     kept = Map.get(prepared, :dense_kept, 0)
@@ -2287,7 +2287,7 @@ defmodule Engram.Indexing do
   defp rebuild_sources(_note, dense?, plan, retained, _ck, _opts),
     do: {:ok, dense?, plan, retained}
 
-  # The dense vectors `keep_dense/5` planned to keep (#2655), read from
+  # The dense vectors `keep_dense/6` planned to keep (#2655), read from
   # their points before the write deletes them, paged like a rebuild's. A
   # point that has no dense vector (gone, or a row that drifted from its
   # point) clears its row's key and fails the attempt: the retry plans that
@@ -2868,7 +2868,7 @@ defmodule Engram.Indexing do
   #
   # A chunk still unmatched may keep just the dense VECTOR of a point whose
   # dense body (`embed_text` past its title and heading breadcrumb) is its
-  # own (`keep_dense/5`, #2655): a title or heading rename changes the
+  # own (`keep_dense/6`, #2655): a title or heading rename changes the
   # breadcrumb of every chunk under it and no body, so it sends Voyage
   # nothing. Its keyword vector and row are rebuilt from the new inputs.
   defp plan_chunks(chunks, rows, content_key, dense?, note) do
@@ -2915,7 +2915,7 @@ defmodule Engram.Indexing do
     {entries, left, legacy} =
       legacy_reuse(entries, alts, left, note, content_key, dense?)
 
-    {entries, kept} = keep_dense(entries, alts, left, content_key, dense?)
+    {entries, kept} = keep_dense(entries, alts, left, existing, content_key, dense?)
     entries = with_dense_keys(entries, content_key, dense?)
 
     reused = for {:reuse, _chunk, point_id, _tokens} <- entries, do: point_id
@@ -2957,14 +2957,22 @@ defmodule Engram.Indexing do
   # edit that reuses everything, or one on a note indexed before the key
   # existed, pays nothing here. Returns the entries and how many kept a
   # vector.
-  defp keep_dense(entries, alts, left, content_key, dense?) do
+  #
+  # Rows sharing a body key (a template's same section under each day) hold
+  # different vectors, one per breadcrumb. They are offered in position
+  # order (`existing`, as `indexed_rows/1` reads them), so the n-th chunk
+  # with a key takes the n-th old point with it: its own vector, never a
+  # sibling's.
+  defp keep_dense(entries, alts, left, existing, content_key, dense?) do
+    unmatched =
+      for {_hmac, rows} <- left, {point_id, _t, _d} <- rows, into: MapSet.new(), do: point_id
+
     by_key =
-      for {_hmac, rows} <- left,
-          {point_id, _tokens, dense} <- rows,
-          dense != nil,
-          reduce: %{} do
-        acc -> Map.update(acc, dense, [point_id], &[point_id | &1])
-      end
+      existing
+      |> Enum.filter(fn {_h, point_id, _t, dense} ->
+        dense != nil and MapSet.member?(unmatched, point_id)
+      end)
+      |> Enum.group_by(&elem(&1, 3), &elem(&1, 1))
 
     missed =
       for {{:embed, chunk}, i} <- Enum.with_index(entries),
@@ -3016,7 +3024,7 @@ defmodule Engram.Indexing do
   end
 
   # Every dense chunk's row stores its dense body key, so a later rename can
-  # keep its vector (`keep_dense/5`). A reuse carries the stored one; the
+  # keep its vector (`keep_dense/6`). A reuse carries the stored one; the
   # rest (new chunks, and rows written before the key existed) are hashed
   # here, under the model their vector is from. Anything not dense: nil.
   defp with_dense_keys(entries, content_key, dense?) do
@@ -3225,6 +3233,7 @@ defmodule Engram.Indexing do
       Repo.with_tenant(note.user_id, fn ->
         Chunk
         |> where([c], c.note_id == ^note.id)
+        |> order_by([c], c.position)
         |> select(
           [c],
           {c.context_hmac, c.qdrant_point_id, c.token_count, c.member_hmacs, c.dense_hmac}
@@ -3268,7 +3277,7 @@ defmodule Engram.Indexing do
 
   # A dense chunk Voyage (or the vector cache) must supply: not one whose
   # vector a v5 rebuild already sourced from Qdrant (`rebuild_sources/6`),
-  # nor one that keeps a stored point's vector by its body (`keep_dense/5`).
+  # nor one that keeps a stored point's vector by its body (`keep_dense/6`).
   defp sent?(chunk, dense?),
     do:
       dense_chunk?(chunk, dense?) and not Map.has_key?(chunk, :vector) and

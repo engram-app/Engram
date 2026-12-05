@@ -4,7 +4,7 @@ defmodule Engram.IndexingRenameKeepsVectorsTest do
   body. A title rename changes the breadcrumb of every chunk, and a heading
   rename that of every chunk under it, with no body changed. Neither may
   send Voyage a chunk whose body is unchanged: the chunk keeps its old
-  point's dense vector (`Indexing.keep_dense/5`), and only its keyword
+  point's dense vector (`Indexing.keep_dense/6`), and only its keyword
   vector and row follow the new inputs.
 
   Counted at the shared seams: every embed at `Engram.MockEmbedder`, every
@@ -206,6 +206,30 @@ defmodule Engram.IndexingRenameKeepsVectorsTest do
       {_note, []} = index!(ctx, note(fm("Renamed")))
       {_note, sent} = index!(ctx, note(fm("Iron panel")))
       assert sent == []
+    end
+  end
+
+  describe "sections with the same body" do
+    # A weekly template: the same "### Notes" body under each day. Their
+    # bodies match, their breadcrumbs (so their vectors) do not. A rename
+    # must give each chunk back its OWN old vector, never a sibling's.
+    defp week(title) do
+      days =
+        for d <- ~w(Mon Tue Wed Thu Fri),
+            do: "## #{d}\n\n#{d} plan #{@pad}\n\n### Notes\n\nSame notes #{@pad}\n"
+
+      Enum.join([fm(title) | days], "\n")
+    end
+
+    test "a title rename keeps each chunk's own vector", ctx do
+      {note, _} = index!(ctx, week("Week 1"))
+      before = dense(note, ctx.store)
+      assert map_size(before) == 10, "fixture: ten dense chunks"
+
+      {renamed, sent} = index!(ctx, week("Week one"))
+
+      assert sent == []
+      assert dense(renamed, ctx.store) == before, "a vector moved to a sibling chunk"
     end
   end
 

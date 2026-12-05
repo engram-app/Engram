@@ -131,7 +131,7 @@ heading-free section? If it is a handful, this is not worth building.
   keeps its dense vector when its **dense body** is unchanged: the chunker
   returns `crumb` (bytes of `embed_text` that are the breadcrumb and its line
   breaks), `chunks.dense_hmac` stores the 16-hex HMAC of the rest, and
-  `Indexing.keep_dense/5` copies the old point's vector into a new point
+  `Indexing.keep_dense/6` copies the old point's vector into a new point
   (new keyword vector, 0 Voyage tokens). The vector keeps the OLD breadcrumb
   until the chunk's body next changes; the keyword leg has the new one. Rows
   written before the column have NULL: any pass writes it (0 Voyage); a

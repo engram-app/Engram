@@ -57,7 +57,7 @@ defmodule Engram.PromEx.Indexing do
       (`Indexing.legacy_reuse/6`); the R3c contract deletes that candidate
       once it reads 0 for 30 days. `kept_vector`: a new point that kept its
       old point's dense vector by its body after a title or heading rename
-      (`Indexing.keep_dense/5`, #2655), no Voyage call.
+      (`Indexing.keep_dense/6`, #2655), no Voyage call.
     * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
       committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
       `deferred` (a typed edit's keyword-only pass, dense waits for the note
