@@ -67,6 +67,28 @@ defmodule Engram.Notes.CrdtTransport do
     end
   end
 
+  @doc """
+  Does the note hold content a client whose state vector is `base_sv` never
+  saw? The guard on a delete that may have waited offline for days
+  (Engram-obsidian#745): deleting a note another device edited since would
+  silently lose that edit.
+
+  True when the diff against `base_sv` carries any struct, i.e. the server
+  has an insert the client lacks. A client AHEAD of the server (its own
+  unsent edits) is not stale. A pure text deletion elsewhere advances no
+  state vector, so it reads as seen; deleting the note then loses nothing
+  this client did not see. Reuses `read_delta/4`'s diff and its guard against
+  crafted vectors, so an implausible one is `{:error, :bad_since}`.
+  """
+  @spec unseen_by?(map(), map(), String.t(), binary()) ::
+          {:ok, boolean()} | {:error, :not_found | :bad_since | :unreadable}
+  def unseen_by?(user, vault, note_id, base_sv) do
+    with {:ok, %{update: diff}} <- read_delta(user, vault, note_id, base_sv) do
+      # An update opens with varUint(number of clients with structs in it).
+      {:ok, match?({:ok, n, _} when n > 0, read_leb128_varuint(diff))}
+    end
+  end
+
   defp encode_update(doc, nil), do: Yex.encode_state_as_update(doc)
 
   defp encode_update(doc, sv) do

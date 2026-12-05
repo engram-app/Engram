@@ -6,7 +6,7 @@ defmodule EngramWeb.CrdtChannelTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, CheckpointInterleave, Crypto, Fixtures, Notes, Vaults}
-  alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtUpdateLog}
+  alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtTransport, CrdtUpdateLog}
   alias Engram.Repo
   alias Yex.Sync.SharedDoc
 
@@ -1937,6 +1937,69 @@ defmodule EngramWeb.CrdtChannelTest do
       assert id == note.id
       assert payload["device_id"] == device_id
     end
+
+    # Engram-obsidian#745: an offline delete is delivered however old, so it
+    # carries the state vector of what this device last saw (`base_sv`). The
+    # server refuses it if the note gained content since (another device's
+    # edit), and replies with the live row so the client restores the note.
+    test "a delete whose base_sv missed a later edit is refused; a current one deletes", %{
+      socket: socket,
+      user: user,
+      vault: vault
+    } do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "Notes/base.md", "content" => "seen"},
+          actor: "api"
+        )
+
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      {device, seen} = device_copy(user, vault, note.id)
+      edit_elsewhere(user, vault, note.id, "seen, then edited elsewhere")
+
+      ref = push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => b64(seen)})
+      assert_reply ref, :error, %{reason: "stale_base", change: change}
+      assert change.id == note.id
+      assert change.content == "seen, then edited elsewhere"
+      assert Notes.note_in_vault?(user, vault.id, note.id)
+
+      # The device's OWN unsent edit puts it ahead of the server: still current.
+      CrdtBridge.ingest_plaintext(device, "seen, then edited elsewhere, and here")
+      {:ok, %{update: missed}} = CrdtTransport.read_delta(user, vault, note.id, seen)
+      :ok = Yex.apply_update(device, missed)
+
+      ref =
+        push(socket, "crdt_delete", %{
+          "doc_id" => note.id,
+          "base_sv" => b64(Yex.encode_state_vector!(device))
+        })
+
+      assert_reply ref, :ok, %{doc_id: _}
+      refute Notes.note_in_vault?(user, vault.id, note.id)
+    end
+
+    test "a malformed base_sv is refused, and deletes nothing", %{socket: socket, note: note} do
+      for bad <- ["not base64!", b64(<<128, 128, 128, 128, 15>>)] do
+        ref = push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => bad})
+        assert_reply ref, :error, %{reason: "bad_base"}
+      end
+    end
+
+    # A device's copy of the note: its doc and state vector.
+    defp device_copy(user, vault, note_id) do
+      {:ok, %{update: full}} = CrdtTransport.read_delta(user, vault, note_id, nil)
+      doc = CrdtBridge.new_doc()
+      :ok = Yex.apply_update(doc, full)
+      {doc, Yex.encode_state_vector!(doc)}
+    end
+
+    defp edit_elsewhere(user, vault, note_id, text) do
+      {other, sv} = device_copy(user, vault, note_id)
+      CrdtBridge.ingest_plaintext(other, text)
+      {:ok, upd} = Yex.encode_state_as_update(other, sv)
+      {:ok, _} = CrdtTransport.apply_update(user, vault, note_id, upd)
+    end
+
+    defp b64(bin), do: Base.encode64(bin)
   end
 
   # #1409: the whole point of this frame is that it does NOT start a room.
