@@ -199,7 +199,10 @@ defmodule Engram.NotesVaultScanTest do
         for(_ <- 1..1000, do: build(:note, folder_ref_id: nil))
       )
 
-      plan = QueryPlan.generic_plan(fetch, analyze: ["notes"], bitmapscan: false)
+      # `fresh: true`: the plan sees only this test's rows, not the dead index
+      # pages and scattered heap earlier tests leave (#2809: the planner then
+      # picked the path index with a `folder_ref_id` filter, est. 896 rows).
+      plan = QueryPlan.generic_plan(fetch, analyze: ["notes"], fresh: true, bitmapscan: false)
       # Any reference index, named exactly (S1 added `notes_folder_ref_live_id`).
       assert plan =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, plan
     end
