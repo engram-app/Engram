@@ -140,6 +140,12 @@ function renameErrorToast(err: unknown, kind: "file" | "folder" | "attachment", 
 	if (joinRefused(err, t)) {
 		return;
 	}
+	// A folder move the server cannot make right now (503, release Q2): it
+	// clears on its own, so it must not read as "already exists".
+	if (err instanceof ApiError && err.status === 503 && err.message === "folder_unavailable") {
+		notify.error(t("This folder can't be moved right now. Try again shortly."));
+		return;
+	}
 	const conflict = (err instanceof ApiError && err.status === 409) || isNameTaken(err);
 	const gone = err instanceof ApiError && err.status === 404;
 	if (conflict) {
