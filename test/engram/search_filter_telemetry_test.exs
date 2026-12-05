@@ -56,9 +56,19 @@ defmodule Engram.SearchFilterTelemetryTest do
 
     assert {:ok, []} = Search.search(user, vault, "iron", mode: :keyword)
 
-    assert_received {[:engram, :search, :phase], ^ref, %{duration: d}, meta} when is_integer(d)
-    assert Map.keys(meta) == [:phase]
-    assert_received {[:engram, :search, :phase], ^ref, _, %{phase: :build}}
+    phases = drain_phases(ref)
+    assert Enum.all?(phases, fn {d, meta} -> is_integer(d) and Map.keys(meta) == [:phase] end)
+    # Every phase an unfiltered search runs, each once, in order.
+    assert Enum.map(phases, fn {_, meta} -> meta.phase end) ==
+             [:retrieve, :note_fetch, :decrypt, :rerank, :build]
+  end
+
+  defp drain_phases(ref) do
+    receive do
+      {[:engram, :search, :phase], ^ref, %{duration: d}, meta} -> [{d, meta} | drain_phases(ref)]
+    after
+      0 -> []
+    end
   end
 
   test "a filtered search tags the keys and scope on the span and the counter",
