@@ -13,7 +13,7 @@ defmodule Engram.JsonStrings do
   `prepare/1` walks plain maps and lists and swaps every string of at least
   `min_bytes/0` for a fragment; everything else (keys, small strings,
   structs, numbers) is left for Jason. The encoded output is byte for byte
-  what Jason alone writes (`test/engram/json_strings_test.exs`).
+  what Jason alone writes (`test/engram/native/json_string_test.exs`).
   """
 
   # Under this, Jason's escape is a few microseconds and builds little; the

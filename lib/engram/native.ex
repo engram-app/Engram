@@ -529,7 +529,8 @@ defmodule Engram.Native do
   def json_string(text) when is_binary(text) do
     sized(:json_string, text, [text])
   rescue
-    ArgumentError -> raise Jason.EncodeError, message: "invalid byte in string"
+    ArgumentError ->
+      reraise Jason.EncodeError, [message: "invalid byte in string"], __STACKTRACE__
   end
 
   # Inline envelope calls (seal with mode :none, and every open of at most

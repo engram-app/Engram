@@ -84,6 +84,9 @@ defmodule Engram.PromEx.Reliability do
 
   use PromEx.Plugin
 
+  alias Engram.PromEx.Buckets
+  alias Engram.PromEx.Reliability.{UploadBytesBuckets, UploadMsBuckets}
+
   @fanout_drain_event [:engram, :fanout_pacer, :drain]
 
   @impl true
@@ -205,7 +208,7 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :attachments, :upload],
           measurement: :total,
           description: "Whole attachment upsert time (S3 PUT plus our processing).",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Reliability.UploadMsBuckets),
+          reporter_options: Buckets.opts(UploadMsBuckets),
           unit: {:native, :millisecond}
         ),
         distribution(
@@ -213,7 +216,7 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :attachments, :upload],
           measurement: :processing,
           description: "Attachment upsert time minus S3 PUT time (crypto, Postgres, locks).",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Reliability.UploadMsBuckets),
+          reporter_options: Buckets.opts(UploadMsBuckets),
           unit: {:native, :millisecond}
         ),
         distribution(
@@ -221,15 +224,14 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :attachments, :upload],
           measurement: :bytes,
           description: "Plaintext size of uploaded attachments.",
-          reporter_options:
-            Engram.PromEx.Buckets.opts(Engram.PromEx.Reliability.UploadBytesBuckets)
+          reporter_options: Buckets.opts(UploadBytesBuckets)
         ),
         distribution(
           metric_prefix ++ [:attachment_s3_put, :milliseconds],
           event_name: [:engram, :attachments, :s3_put],
           measurement: :duration,
           description: "Storage PUT time for an attachment blob, by status.",
-          reporter_options: Engram.PromEx.Buckets.opts(Engram.PromEx.Reliability.UploadMsBuckets),
+          reporter_options: Buckets.opts(UploadMsBuckets),
           tags: [:status],
           unit: {:native, :millisecond}
         ),
