@@ -257,9 +257,8 @@ defmodule Engram.Notes.FieldCatalogTest do
 
     # Only this test's rows, all-visible as prod's cold rows are: with no
     # all-visible page an index-only scan ties a `note_attrs_pkey` scan at
-    # the cost floor, and CI drew the pkey (QueryPlan.all_visible!/1).
-    QueryPlan.fresh!("note_attrs")
-    QueryPlan.all_visible!(["note_attrs"])
+    # the cost floor, and CI drew the pkey (`QueryPlan.vacuumed!/1`).
+    QueryPlan.vacuumed!(["note_attrs"])
 
     for {sql, indexes} <- [{stats, ~w(h n d)}, {values, ~w(h)}] do
       plan = plan!(user, sql, params)

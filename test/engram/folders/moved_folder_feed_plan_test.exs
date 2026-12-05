@@ -105,8 +105,7 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
     for col <- ~w(user_id vault_id),
         do: Repo.query!("ALTER TABLE folders ALTER COLUMN #{col} SET (n_distinct = 40)")
 
-    QueryPlan.fresh!("folders")
-    QueryPlan.all_visible!(["folders"])
+    QueryPlan.vacuumed!(["folders"])
   end
 
   test "X3: the dead leg is index-only; old tombstones are rejected on the index", ctx do
