@@ -1212,8 +1212,8 @@ defmodule Engram.Folders.Rows do
   folder do not move, so the moved row is stamped `notes_cascaded = false`
   at the op's `seq` and readers derive its notes' paths from it. Refused
   with `{:error, :merge}` when a live folder already holds `new_folder`: a
-  merge re-points the notes, so the folder move is refused (release Q2; the
-  cascade that merged is `Engram.Notes.batch_move_folders/4`'s only).
+  merge re-points the notes, so only the cascade can do it (the one case
+  `Engram.Folders.rename/5` still cascades, release Q2).
   """
   @spec rename(map(), Ecto.UUID.t(), String.t(), String.t(), keyword()) ::
           :ok | {:error, term()}

@@ -13,9 +13,11 @@ defmodule Engram.Folders.Wire do
     * `"move"`: an absolute target (`parent_id` nil is the root). It runs
       `Engram.Folders.rename/5` (one folder row, no note row) and acks
       `%{seq: seq}`. A move to where the folder already is acks the current
-      seq and writes nothing. Refusals: `"conflict"` (a DIFFERENT live folder
-      holds the target, or the write stop cannot serve the move, which the
-      plugin answers with its per-file fallback), `"cycle"` (into its own
+      seq and writes nothing. A live folder at the target with nothing
+      directly in it is merged into (the cascade). Refusals: `"conflict"` (a
+      DIFFERENT live folder with a note or marker directly in it holds the
+      target, or the write stop cannot serve the move, which the plugin
+      answers with its per-file fallback), `"cycle"` (into its own
       subtree; re-checked inside the write transaction under the vault seq
       lock), `"not_found"` (the folder or parent has no live row),
       `"invalid_name"` (not one path segment, or it sanitizes to nothing).
@@ -179,37 +181,40 @@ defmodule Engram.Folders.Wire do
   def changed(user, vault, folders, device_id) do
     # A caller's user struct can predate its DEK (a first write provisions
     # it); without the key no row would be found and nothing emitted.
-    with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      folders = Enum.uniq(folders)
-      parents = Map.new(folders, &{&1, Rows.parent_path(&1)})
-
-      Repo.with_tenant!(user.id, fn ->
-        ids = Rows.ids_by_path(user, vault.id, Enum.uniq(folders ++ Map.values(parents)))
-        seq = Vaults.raw_current_seq(vault.id)
-        topic = "sync:#{user.id}:#{vault.id}"
-
-        for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
-          Broadcast.emit(topic, "folder_changed", %{
-            folder_id: id,
-            parent_id: ids[parents[f]],
-            name: f |> String.split("/") |> List.last(),
-            seq: seq,
-            deleted: false,
-            device_id: device_id
-          })
-
-          Broadcast.emit(topic, "note_changed", %{
-            event_type: "upsert",
-            kind: "note",
-            path: nudge_path(f)
-          })
-        end
-
-        seq
-      end)
-    else
+    case Crypto.ensure_user_dek(user) do
+      {:ok, user} -> emit_changed(user, vault, folders, device_id)
       _ -> nil
     end
+  end
+
+  defp emit_changed(user, vault, folders, device_id) do
+    folders = Enum.uniq(folders)
+    parents = Map.new(folders, &{&1, Rows.parent_path(&1)})
+
+    Repo.with_tenant!(user.id, fn ->
+      ids = Rows.ids_by_path(user, vault.id, Enum.uniq(folders ++ Map.values(parents)))
+      seq = Vaults.raw_current_seq(vault.id)
+      topic = "sync:#{user.id}:#{vault.id}"
+
+      for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
+        Broadcast.emit(topic, "folder_changed", %{
+          folder_id: id,
+          parent_id: ids[parents[f]],
+          name: f |> String.split("/") |> List.last(),
+          seq: seq,
+          deleted: false,
+          device_id: device_id
+        })
+
+        Broadcast.emit(topic, "note_changed", %{
+          event_type: "upsert",
+          kind: "note",
+          path: nudge_path(f)
+        })
+      end
+
+      seq
+    end)
   end
 
   @doc """
