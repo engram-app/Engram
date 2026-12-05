@@ -154,6 +154,10 @@ defmodule Engram.Folders.WritersSetFolderRefTest do
     assert assert_refs!(u, v) == 5
   end
 
+  # The cascade writes every stored folder: `Notes.rename_folder/4` plus
+  # `Attachments.move_folder_pairs/3` (batch moves still run them), and
+  # `Folders.rename/5` for a merge, the one case it still cascades since
+  # release Q2.
   test "folder rename cascade: plain, nested, and a merge into an existing folder",
        %{user: u, vault: v} do
     note!(u, v, "Old/n.md")
@@ -162,11 +166,20 @@ defmodule Engram.Folders.WritersSetFolderRefTest do
     note!(u, v, "Keep/k.md")
     note!(u, v, "Other/o.md")
 
-    {:ok, _} = app!(fn -> Folders.rename(u, v, "Old", "New") end)
+    # As `Folders.rename/5` cascaded before Q2: the attachments are planned
+    # by path first, then the notes leg moves the rows, then the pairs move.
+    {:ok, _} =
+      app!(fn ->
+        {:ok, pairs, _keyed?} = Attachments.folder_rename_plan(u, v, "Old", "New")
+
+        with {:ok, _} <- Notes.rename_folder(u, v, "Old", "New"),
+             do: Attachments.move_folder_pairs(u, v, pairs)
+      end)
+
     assert assert_refs!(u, v) == 5
 
     # "Other" lands inside "Keep", which already has a row.
-    {:ok, _} = app!(fn -> Folders.rename(u, v, "Other", "Keep/Other") end)
+    {:ok, _} = app!(fn -> Notes.rename_folder(u, v, "Other", "Keep/Other") end)
     assert assert_refs!(u, v) == 5
 
     # The merge: "New/Sub" onto "Was", whose row outlived its only note (a

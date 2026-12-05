@@ -701,7 +701,7 @@ defmodule Engram.FoldersTest do
       refute_receive %Phoenix.Socket.Broadcast{}, 150
     end
 
-    test "inside an outer tenant transaction, folders.batch goes out after it commits", %{
+    test "inside an outer tenant transaction, folder_changed goes out after it commits", %{
       user: user,
       vault: vault,
       topic: topic
@@ -711,14 +711,14 @@ defmodule Engram.FoldersTest do
       assert {:ok, :done} =
                Engram.Repo.with_tenant(user.id, fn ->
                  {:ok, _} = Folders.rename(user, vault, "Docs", "Archive")
-                 refute_received %Phoenix.Socket.Broadcast{event: "folders.batch"}
+                 refute_received %Phoenix.Socket.Broadcast{event: "folder_changed"}
                  :done
                end)
 
       assert_receive %Phoenix.Socket.Broadcast{
                        topic: ^topic,
-                       event: "folders.batch",
-                       payload: %{op: "rename", folder: "Archive"}
+                       event: "folder_changed",
+                       payload: %{name: "Archive"}
                      },
                      200
     end
@@ -737,8 +737,8 @@ defmodule Engram.FoldersTest do
 
       assert_receive %Phoenix.Socket.Broadcast{
                        topic: ^topic,
-                       event: "folders.batch",
-                       payload: %{op: "rename", folder: "Archive"}
+                       event: "folder_changed",
+                       payload: %{name: "Archive"}
                      },
                      200
     end
