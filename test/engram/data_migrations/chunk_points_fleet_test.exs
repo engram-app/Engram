@@ -32,7 +32,7 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
               actor: "api"
             )
 
-          # Position 0 has no twin; position 1's twin predates the column.
+          # Position 0 has no twin; position 1's twin disagrees and stays as is.
           c0 = chunk!(note, 0)
           c1 = chunk!(note, 1)
 
@@ -96,7 +96,7 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
     end)
   end
 
-  test "the fleet pass inserts and fixes twins of both tenants, then closes", %{made: made} do
+  test "the fleet pass inserts missing twins of both tenants, then closes", %{made: made} do
     test_pid = self()
     handler = {__MODULE__, make_ref()}
 
@@ -105,7 +105,7 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
       handler,
       [:engram, :repo, :query],
       fn _, _, %{repo: repo, query: sql}, _ ->
-        if repo == Engram.Repo.Maintenance and sql =~ ~r/^(INSERT INTO|UPDATE) "chunk_points"/,
+        if repo == Engram.Repo.Maintenance and sql =~ ~r/^INSERT INTO "chunk_points"/,
           do: send(test_pid, :fleet_write)
       end,
       nil
@@ -115,7 +115,7 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
 
     assert {:more, found} = ChunkPoints.run_pass()
     assert_received :fleet_write
-    assert found[:rows] >= 4
+    assert found[:rows] >= 2
 
     for {_user, note, chunks} <- made do
       points = points(note)
@@ -124,11 +124,12 @@ defmodule Engram.DataMigrations.ChunkPointsFleetTest do
       for {p, c} <- Enum.zip(points, chunks) do
         assert p.point_id == c.qdrant_point_id
         assert p.user_id == c.user_id
-        assert {p.context_hmac, p.token_count} == {c.context_hmac, c.token_count}
       end
 
-      # The pre-existing twin keeps its derived columns.
-      assert Enum.at(points, 1).slice_sum == 42
+      [p0, p1] = points
+      assert {p0.context_hmac, p0.token_count} == {nil, hd(chunks).token_count}
+      # The pre-existing twin is untouched.
+      assert {p1.token_count, p1.slice_sum} == {1, 42}
     end
 
     assert :done = drain()

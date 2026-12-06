@@ -2,7 +2,7 @@ defmodule Engram.KeywordIndex.StatsTest do
   use Engram.DataCase, async: true
 
   alias Engram.KeywordIndex.Stats
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
 
   setup do
@@ -19,16 +19,18 @@ defmodule Engram.KeywordIndex.StatsTest do
 
   test "averages token_count across the vault's chunks", %{user: u, vault: v, note: n} do
     for {pos, tc} <- [{0, 10}, {1, 20}, {2, 30}] do
-      Repo.insert!(%Chunk{
-        position: pos,
-        char_start: 0,
-        char_end: 1,
-        token_count: tc,
-        qdrant_point_id: Ecto.UUID.generate(),
-        note_id: n.id,
-        user_id: u.id,
-        vault_id: v.id
-      })
+      Repo.insert!(
+        %ChunkPoint{
+          position: pos,
+          char_start: 0,
+          char_end: 1,
+          token_count: tc,
+          point_id: Ecto.UUID.generate(),
+          note_id: n.id,
+          user_id: u.id
+        },
+        skip_tenant_check: true
+      )
     end
 
     assert Stats.avgdl(u.id, v.id) == 20.0

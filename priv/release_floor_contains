@@ -12,3 +12,4 @@ ab025c59460ddb713e05eba8a917d54391e56b37 S6 step 3 full_path_hmac retirement (En
 09b9dc86fcdd2c98eafef8921365504a8f7e4a96 Release O path-key read stop (Engram#2739): release P drops notes path_ci_hmac, path_ci_id, path_length and path_len, so every rollback target must stop reading them
 7767b7dfc2a3693b48e683f71c918d3320f97600 note_name_key backfill and names-only gate (Engram#2741): on a rollback target without it, names-only reads miss every live note with a NULL name_key
 ab327e9759c2a70816de72e5648e4557a6d8b85a keyless batch reads (Engram#2745): on a rollback target without it, MCP get_notes misses every keyless note
+6ab9415c7009a402d62625ba53179c7f2801900f 0.107.0 chunk_points reader switch and chunks write-stop latch (Engram#2806): 0.108.0 stops every chunks read and write, so every rollback target must read chunk_points

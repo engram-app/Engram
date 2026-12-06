@@ -179,7 +179,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
 
   # A query that reads the backfill's data, not its own job row.
   defp data_read?(query),
-    do: query.sql =~ ~r/"(notes|chunks|users|note_index_state|maintenance_cursors)"/
+    do: query.sql =~ ~r/"(notes|chunk_points|users|note_index_state|maintenance_cursors)"/
 
   defp heal(ctx), do: perform_job(ReconcileNotePayloads, %{"user_id" => ctx.user.id})
 
@@ -470,17 +470,20 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
           %{
             note_id: note.id,
             user_id: user.id,
-            vault_id: note.vault_id,
             position: i,
             char_start: 0,
             char_end: 1,
-            qdrant_point_id: point
+            point_id: point
           }
         end
 
       rows
       |> Enum.chunk_every(5_000)
-      |> Enum.each(&Repo.insert_all(Engram.Notes.Chunk, &1, skip_tenant_check: true))
+      |> Enum.each(&Repo.insert_all(Engram.Notes.ChunkPoint, &1, skip_tenant_check: true))
+
+      # `chunks` carried a trigger that kept `note_index_state.points` (the
+      # probe's `points > 0`); on `chunk_points` the writer recounts.
+      Engram.Indexing.ChunkRows.recount!(for({_user, note, _points} <- users, do: note.id), Repo)
 
       Agent.update(ctx.points, fn held ->
         for {user, _note, points} <- users,
@@ -550,7 +553,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
       assert :ok = result
       refute_received :read
       refute_received :rewrite
-      refute Enum.any?(queries, &(&1.sql =~ ~r/"(notes|chunks|users)"/))
+      refute Enum.any?(queries, &(&1.sql =~ ~r/"(notes|chunk_points|users)"/))
 
       assert [next] = fleet_jobs()
       assert DateTime.diff(next.scheduled_at, DateTime.utc_now(), :second) in 0..70
@@ -656,7 +659,12 @@ defmodule Engram.Workers.ReconcileNotePayloadsPacingTest do
 
       # No id window and no chunk read but the probe's own EXISTS.
       assert Enum.filter(queries, &(&1.sql =~ "unnest")) == []
-      assert Enum.all?(queries, &(not (&1.sql =~ ~s("chunks")) or &1.sql =~ "payload_version"))
+
+      assert Enum.all?(
+               queries,
+               &(not (&1.sql =~ ~s("chunk_points")) or &1.sql =~ "payload_version")
+             )
+
       # One probe per user (the setup's user too), each one tenant
       # transaction (begin, two set_configs, the EXISTS, commit), plus the
       # users page, the cursor and the job check.

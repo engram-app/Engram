@@ -66,10 +66,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Indexing
-  alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{Note, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -854,7 +853,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   @tokens_per_chunk 512
 
   defp chunk_tokens(note_ids) do
-    from(c in elem(ChunkRows.source(), 0),
+    from(c in ChunkPoint,
       where: c.note_id in ^note_ids,
       group_by: c.note_id,
       select: {c.note_id, count()}
@@ -1157,14 +1156,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # attempt (CrashGuard clears it on the note's next pass).
     stale_before = DateTime.add(now, -div(EmbedNote.timeout(nil), 1_000), :second)
 
-    # One pass over the user's rows (`idx_chunks_user`; on `chunk_points`
-    # through the user's notes, `ChunkRows.scope/2`), then one join per
-    # note, rather than a per-note probe the planner may turn into a scan.
+    # The user's live notes, each with one LATERAL aggregate of its own
+    # `chunk_points` rows by `(note_id, position)`: linear in the user's rows
+    # whatever the planner estimates. A per-user aggregate joined as a
+    # subquery (`chunk_points` has no `user_id` index) let a planner with
+    # stale estimates rerun the whole aggregate once per note.
     per_note =
-      from(c in ChunkRows.scope(elem(ChunkRows.source(), 0), {:user, user_id}),
-        group_by: c.note_id,
+      from(c in ChunkPoint,
+        where: c.note_id == parent_as(:note).id,
         select: %{
-          note_id: c.note_id,
           rows: count(),
           # Floor rows: no length and no reuse fingerprint (a merged row has
           # the fingerprint).
@@ -1174,7 +1174,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       )
 
     IndexVersions.live_notes()
-    |> join(:inner, [n], c in subquery(per_note), on: c.note_id == n.id)
+    |> where([n], n.user_id == ^user_id)
+    |> join(:inner_lateral, [n], c in subquery(per_note), on: true)
+    |> where([n, c], c.rows > 0)
     |> select([n, c], %{
       id: n.id,
       tier: n.index_tier,
@@ -1427,7 +1429,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   defp over(cap) when is_integer(cap) and cap > 0 do
     dynamic(
       exists(
-        from(c in elem(ChunkRows.source(), 0),
+        from(c in ChunkPoint,
           where: c.note_id == parent_as(:note).id and c.position >= ^cap,
           select: 1
         )

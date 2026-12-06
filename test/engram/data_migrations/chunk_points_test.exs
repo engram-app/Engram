@@ -1,5 +1,6 @@
 defmodule Engram.DataMigrations.ChunkPointsTest do
-  # Step 1 of retiring `chunks`: the `chunk_points` backfill. The per-user
+  # The `chunks` to `chunk_points` copy, as release 0.108.0 runs it (missing
+  # twins of live notes only, no fingerprint). The per-user
   # path runs here; the fleet maintenance-pool path of the same pass runs in
   # `MaintenancePoolRegistryTest`, which takes every registered migration.
   use Engram.DataCase, async: false
@@ -63,7 +64,8 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
 
   defp snapshot(note), do: Enum.map(points(note), &Map.from_struct/1)
 
-  test "inserts the missing rows from chunks, slice_sum and display_ct NULL", %{note: note} do
+  test "inserts the missing rows from chunks, slice_sum, display_ct and context_hmac NULL",
+       %{note: note} do
     c0 = chunk!(note, 0)
     c1 = chunk!(note, 1, member_hmacs: ["0123456789abcdef", "FEDCBA9876543210"])
     assert points(note) == []
@@ -77,7 +79,9 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
       assert p.user_id == c.user_id
       assert {p.position, p.char_start, p.char_end} == {c.position, c.char_start, c.char_end}
       assert p.token_count == c.token_count
-      assert p.context_hmac == c.context_hmac
+      # Never copied: a `chunks` fingerprint may be one a clear removed on
+      # `chunk_points`, and a stale one would reuse a vector for changed text.
+      assert is_nil(p.context_hmac)
       # Search reads a NULL checksum as "no derived text" and falls back to
       # the payload, exactly as for the missing row.
       assert is_nil(p.slice_sum)
@@ -91,23 +95,47 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
                Base.decode16!("FEDCBA9876543210")
   end
 
-  test "fixes a twin's context_hmac and token_count, keeps its other columns", %{note: note} do
+  test "never touches a twin that exists, even one that disagrees", %{note: note} do
     c0 = chunk!(note, 0)
     point!(c0, token_count: 1, context_hmac: nil, display_ct: <<1, 2>>)
-    c1 = chunk!(note, 1, context_hmac: nil)
-    point!(c1, token_count: c1.token_count, context_hmac: "stale")
+    before = snapshot(note)
+
+    assert :done = ChunkPoints.run_pass()
+    assert snapshot(note) == before
+  end
+
+  test "skips the rows of a trashed note", %{note: note} do
+    chunk!(note, 0)
+
+    Repo.update_all(
+      from(n in Engram.Notes.Note, where: n.id == ^note.id),
+      [set: [deleted_at: DateTime.utc_now()]],
+      skip_tenant_check: true
+    )
+
+    assert :done = ChunkPoints.run_pass()
+    assert points(note) == []
+  end
+
+  test "recounts the notes it copies into", %{note: note} do
+    chunk!(note, 0)
+    chunk!(note, 1)
+
+    Repo.query!("UPDATE note_index_state SET points = 0 WHERE note_id = $1", [
+      Ecto.UUID.dump!(note.id)
+    ])
 
     assert {:more, rows: 2} = ChunkPoints.run_pass()
 
-    assert [p0, p1] = points(note)
-    assert {p0.context_hmac, p0.token_count} == {c0.context_hmac, c0.token_count}
-    assert {p0.slice_sum, p0.display_ct} == {42, <<1, 2>>}
-    assert {p1.context_hmac, p1.token_count} == {nil, c1.token_count}
+    assert %{rows: [[2]]} =
+             Repo.query!("SELECT points FROM note_index_state WHERE note_id = $1", [
+               Ecto.UUID.dump!(note.id)
+             ])
   end
 
   test "idempotent: a second pass finds nothing and changes nothing", %{note: note} do
     c0 = chunk!(note, 0)
-    point!(c0, token_count: c0.token_count, context_hmac: c0.context_hmac)
+    point!(c0, [])
     chunk!(note, 1)
 
     assert {:more, rows: 1} = ChunkPoints.run_pass()
@@ -140,16 +168,24 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
     refute p.point_id == c0.qdrant_point_id
   end
 
-  test "ships off; switched off the runner runs no pass", %{note: note} do
+  test "ships on; switched off the runner runs no pass", %{note: note} do
     chunk!(note, 0)
+    assert ChunkPoints.enabled?()
 
+    ServiceConfig.put_override(:chunk_points_backfill, false)
     refute ChunkPoints.enabled?()
     assert :skipped = DataMigrationsRunner.run(ChunkPoints)
     assert points(note) == []
 
     ServiceConfig.put_override(:chunk_points_backfill, true)
-    assert ChunkPoints.enabled?()
     assert :more = DataMigrationsRunner.run(ChunkPoints)
     assert [_] = points(note)
+  end
+
+  test "off by itself once 0.107.0's write-stop latch is set" do
+    :ok = Engram.DataMigrations.mark_done("chunks_write_stopped", 1)
+    on_exit(fn -> Engram.DataMigrations.forget("chunks_write_stopped", 1) end)
+
+    refute ChunkPoints.enabled?()
   end
 end

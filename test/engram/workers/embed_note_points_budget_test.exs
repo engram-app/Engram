@@ -14,7 +14,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
 
   alias Engram.Crypto
   alias Engram.Indexing
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -74,7 +74,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
   defp rows_for(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id))
       end)
 
     rows
@@ -196,7 +196,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
       insert(:user_limit_override, user: user, key: "index_points_cap", value: %{"v" => 3})
 
       assert :ok = embed(note)
-      assert [%{qdrant_point_id: point_id, token_count: nil}] = rows_for(note)
+      assert [%{point_id: point_id, token_count: nil}] = rows_for(note)
       assert reload(note).index_tier == "floor"
 
       for _tick <- 1..2 do
@@ -217,7 +217,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
 
       # A re-delivered job is a no-op: same point.
       assert :ok = embed(note)
-      assert [%{qdrant_point_id: ^point_id}] = rows_for(note)
+      assert [%{point_id: ^point_id}] = rows_for(note)
     end
 
     test "the note's own chunks do not count against it", %{user: user, vault: vault, note: note} do
@@ -258,7 +258,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
     } do
       stub_embedder()
       assert :ok = embed(note)
-      ids = Enum.map(rows_for(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows_for(note), & &1.point_id)
       seed_points(user, vault, 12_600)
       {:ok, note} = Crypto.maybe_decrypt_note_fields(reload(note), user)
       edited = %{note | content: note.content <> "\n\n## More\n\nnew section here."}
@@ -266,7 +266,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
       assert {:error, :over_budget} =
                Indexing.index_note_with_usage(edited, vault, user, keep_dense: true)
 
-      assert Enum.map(rows_for(note), & &1.qdrant_point_id) == ids
+      assert Enum.map(rows_for(note), & &1.point_id) == ids
       assert reload(note).index_tier == nil
     end
 
@@ -370,7 +370,7 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
 
       # Control: the app role with no tenant sees zero rows.
       assert {:returned, 0} =
-               as_prod_role(fn -> Repo.aggregate(Chunk, :count, skip_tenant_check: true) end)
+               as_prod_role(fn -> Repo.aggregate(ChunkPoint, :count, skip_tenant_check: true) end)
 
       # Unscoped, a count would read 0 and say yes. It sets the tenant itself.
       assert {:returned, false} =

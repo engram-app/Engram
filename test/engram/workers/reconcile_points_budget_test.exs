@@ -12,7 +12,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
   alias Engram.Billing.LimitKeys
   alias Engram.Crypto
   alias Engram.Indexing
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Parsers.Markdown
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -230,16 +230,15 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
         Repo.with_tenant(user.id, fn ->
           Repo.query!(
             """
-            INSERT INTO chunks
-              (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id,
+            INSERT INTO chunk_points
+              (note_id, user_id, position, char_start, char_end, point_id,
                token_count, context_hmac)
-            SELECT n, $2, $3, g, 0, $5, gen_random_uuid(), $6, $7
-            FROM unnest($1::uuid[]) n, generate_series(0, $4 - 1) g
+            SELECT n, $2, g, 0, $4, gen_random_uuid(), $5, $6
+            FROM unnest($1::uuid[]) n, generate_series(0, $3 - 1) g
             """,
             [
               Enum.map(batch, &Ecto.UUID.dump!/1),
               Ecto.UUID.dump!(user.id),
-              Ecto.UUID.dump!(vault.id),
               rows,
               opts[:char_end],
               opts[:token_count],
@@ -253,7 +252,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
   end
 
   defp points(user) do
-    {:ok, n} = Repo.with_tenant(user.id, fn -> Repo.aggregate(Chunk, :count) end)
+    {:ok, n} = Repo.with_tenant(user.id, fn -> Repo.aggregate(ChunkPoint, :count) end)
     n
   end
 
@@ -274,7 +273,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
   defp rows_for(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id))
       end)
 
     rows
@@ -887,7 +886,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       user: user,
       note: note
     } do
-      ids = Enum.map(rows_for(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows_for(note), & &1.point_id)
       cap_override(user, "index_points_cap", 3)
 
       {:ok, _} =
@@ -896,7 +895,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
         end)
 
       assert :ok = perform_job(RebuildStaleNote, %{"note_id" => note.id, "user_id" => user.id})
-      assert Enum.map(rows_for(note), & &1.qdrant_point_id) == ids
+      assert Enum.map(rows_for(note), & &1.point_id) == ids
       assert reload(note).index_tier == nil
     end
 
@@ -906,7 +905,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert :ok = perform_job(EmbedNote, %{"note_id" => note.id, "user_id" => user.id})
       assert reload(note).dense_indexed_hash != nil
 
-      ids = Enum.map(rows_for(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows_for(note), & &1.point_id)
       # One point for ~40 KB: past the merged-point ceiling, so it would floor.
       cap_override(user, "note_points_cap", 1)
 
@@ -917,7 +916,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
                  "recap" => true
                })
 
-      assert Enum.map(rows_for(note), & &1.qdrant_point_id) == ids
+      assert Enum.map(rows_for(note), & &1.point_id) == ids
       assert reload(note).index_tier == nil
     end
   end
@@ -1010,19 +1009,19 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       qdrant: qdrant
     } do
       note = dense_note(user, vault)
-      old_ids = Enum.map(rows_for(note), & &1.qdrant_point_id)
+      old_ids = Enum.map(rows_for(note), & &1.point_id)
       stamp!(user, [note.id], index_tier: "floor_paid")
       qdrant_set(qdrant, refuse: :delete, writes: [])
 
       assert {:error, _} = perform_job(RebuildStaleNote, demote_args(note))
-      assert [%{token_count: nil, qdrant_point_id: floor_id}] = rows_for(note)
+      assert [%{token_count: nil, point_id: floor_id}] = rows_for(note)
       # The floor point was written before any delete was asked for.
       assert [:upsert, :delete] =
                for({kind, _} <- Agent.get(qdrant, & &1.writes), kind != :other, do: kind)
 
       qdrant_set(qdrant, refuse: nil, writes: [])
       assert :ok = perform_job(RebuildStaleNote, demote_args(note))
-      assert [%{token_count: nil, qdrant_point_id: new_floor}] = rows_for(note)
+      assert [%{token_count: nil, point_id: new_floor}] = rows_for(note)
 
       # The retry rewrites the floor under the same v5 id (same fingerprint),
       # so nothing is deleted by id: one delete by path, sparing the floor.

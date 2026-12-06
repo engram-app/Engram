@@ -13,7 +13,7 @@ defmodule Engram.SearchChunkTextSourceTest do
   import Mox
 
   alias Engram.{Crypto, Notes, Search, ServiceConfig}
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes.ChunkPoint
 
   setup :verify_on_exit!
 
@@ -48,21 +48,9 @@ defmodule Engram.SearchChunkTextSourceTest do
 
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
-        %Chunk{}
-        |> Chunk.changeset(%{
-          note_id: ctx.note.id,
-          user_id: ctx.user.id,
-          vault_id: ctx.vault.id,
-          position: pos,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: point_id
-        })
-        |> Repo.insert!()
-
-        # The point's `chunk_points` row holds the envelope; none = written
-        # with the write flag off.
-        if enc != %{}, do: insert_point!(ctx, point_id, pos, enc)
+        # The point's row holds the envelope; none = written with the write
+        # flag off.
+        insert_point!(ctx, point_id, pos, Map.merge(%{char_start: 0, char_end: 1}, enc))
       end)
   end
 
@@ -77,20 +65,13 @@ defmodule Engram.SearchChunkTextSourceTest do
   defp insert_sum_chunk!(ctx, point_id, pos, text) do
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
-        %Chunk{}
-        |> Chunk.changeset(%{
-          note_id: ctx.note.id,
-          user_id: ctx.user.id,
-          vault_id: ctx.vault.id,
-          position: pos,
+        ck = Crypto.dek_content_hash_key_from_bytes(ctx.dek)
+
+        insert_point!(ctx, point_id, pos,
           char_start: 0,
           char_end: byte_size(text),
-          qdrant_point_id: point_id
-        })
-        |> Repo.insert!()
-
-        ck = Crypto.dek_content_hash_key_from_bytes(ctx.dek)
-        insert_point!(ctx, point_id, pos, slice_sum: Engram.Indexing.text_sum(ck, text))
+          slice_sum: Engram.Indexing.text_sum(ck, text)
+        )
       end)
   end
 
@@ -248,7 +229,7 @@ defmodule Engram.SearchChunkTextSourceTest do
     {result, events} = with_event([:engram, :repo, :query], fn -> search(ctx) end)
 
     assert {:ok, [_ | _]} = result
-    assert Enum.count(events, fn {_m, meta} -> meta[:source] == "chunks" end) == 1
+    assert Enum.count(events, fn {_m, meta} -> meta[:source] == "chunk_points" end) == 1
     assert Enum.count(events, fn {_m, meta} -> meta[:source] == "notes" end) <= 2
   end
 
@@ -536,7 +517,7 @@ defmodule Engram.SearchChunkTextSourceTest do
     assert_received {:reranked, ["Ferritin from postgres."]}
   end
 
-  test "one chunks query per search, whatever the hit count", ctx do
+  test "one chunk_points query per search, whatever the hit count", ctx do
     ids = for _ <- 1..4, do: Ecto.UUID.generate()
     for {id, pos} <- Enum.with_index(ids), do: insert_chunk!(ctx, id, pos, "Ferritin #{pos}.")
     answer(ctx, for({id, i} <- Enum.with_index(ids), do: v5_point(ctx, id, 1.0 - i / 10)))
@@ -546,7 +527,7 @@ defmodule Engram.SearchChunkTextSourceTest do
 
     assert {:ok, hits} = result
     assert length(hits) == 4
-    assert Enum.count(events, fn {_m, meta} -> meta[:source] == "chunks" end) == 1
+    assert Enum.count(events, fn {_m, meta} -> meta[:source] == "chunk_points" end) == 1
   end
 
   test "the ranked query asks for no payload; a row with text needs no retrieve", ctx do

@@ -5,7 +5,7 @@ defmodule Engram.LegacyPoints do
   while `:legacy_filter_fields` is on (self-host collections keep v3 points
   until each note is rewritten).
 
-  A v3 index: random point ids on the chunk rows, no `chunk_points` rows, and
+  A v3 index: random point ids on the chunk rows, no text or checksum, and
   points whose payload is the legacy note payload (`v3_note_payload/1`, what
   the v3 writer built) plus the chunk text, title and
   heading encrypted per point (`Engram.Crypto.encrypt_qdrant_payload/4`).
@@ -13,7 +13,7 @@ defmodule Engram.LegacyPoints do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Crypto
-  alias Engram.Notes.{Chunk, ChunkPoint, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Repo
   alias Engram.Vector.Qdrant
 
@@ -29,27 +29,25 @@ defmodule Engram.LegacyPoints do
     {:ok, plain} = Crypto.maybe_decrypt_note_fields(raw, user)
 
     chunks =
-      Repo.all(from(c in Chunk, where: c.note_id == ^note_id and not is_nil(c.qdrant_point_id)),
-        skip_tenant_check: true
-      )
+      Repo.all(from(c in ChunkPoint, where: c.note_id == ^note_id), skip_tenant_check: true)
 
-    remap = Map.new(chunks, &{&1.qdrant_point_id, Ecto.UUID.generate()})
+    remap = Map.new(chunks, &{&1.point_id, Ecto.UUID.generate()})
 
+    # A v3 row names a random point id and holds no text or checksum (the
+    # text lives in the point's payload).
     {:ok, _} =
       Repo.with_tenant(raw.user_id, fn ->
-        Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note_id))
-
         for {old, new} <- remap do
           Repo.update_all(
-            from(c in Chunk, where: c.note_id == ^note_id and c.qdrant_point_id == ^old),
-            set: [qdrant_point_id: new]
+            from(c in ChunkPoint, where: c.note_id == ^note_id and c.point_id == ^old),
+            set: [point_id: new, slice_sum: nil, display_ct: nil, member_fps: nil]
           )
         end
       end)
 
     legacy =
       Map.new(chunks, fn chunk ->
-        id = Map.fetch!(remap, chunk.qdrant_point_id)
+        id = Map.fetch!(remap, chunk.point_id)
         {id, legacy_payload(raw, plain, chunk, user, id)}
       end)
 

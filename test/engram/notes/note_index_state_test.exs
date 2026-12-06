@@ -170,7 +170,7 @@ defmodule Engram.Notes.NoteIndexStateTest do
       for i <- 1..3, do: write!(u, v, "R#{i}.md", "# R\n\nbody #{i}")
       assert :done = Backfill.run_pass()
       :ok = DataMigrations.mark_done(Backfill.name(), Backfill.version())
-      tables = ~w(notes chunks note_index_state)
+      tables = ~w(notes chunk_points note_index_state)
       before = TableReads.count(tables)
 
       assert DataMigrationsRunner.run(Backfill, true) == :skipped
@@ -251,7 +251,7 @@ defmodule Engram.Notes.NoteIndexStateTest do
       %{rows: [[n]]} =
         Repo.query!(
           "SELECT coalesce(sum(seq_scan + idx_scan), 0)::bigint " <>
-            "FROM pg_stat_xact_user_tables WHERE relname = 'chunks'"
+            "FROM pg_stat_xact_user_tables WHERE relname = 'chunk_points'"
         )
 
       n
@@ -267,7 +267,7 @@ defmodule Engram.Notes.NoteIndexStateTest do
         id,
         [:engram, :repo, :query],
         fn _, _, %{query: q}, _ ->
-          if q =~ "FROM chunks c WHERE" do
+          if q =~ "FROM chunk_points c WHERE" do
             now = chunk_probes()
             send(test, {:probes, now - Process.get(:last_probes, 0)})
             Process.put(:last_probes, now)

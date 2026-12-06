@@ -7,7 +7,7 @@ defmodule Engram.Workers.OrphanSweepPointsTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
   alias Engram.Workers.OrphanSweep
 
@@ -56,14 +56,13 @@ defmodule Engram.Workers.OrphanSweepPointsTest do
     stranded = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Chunk{
+      %ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 10,
-        qdrant_point_id: kept
+        point_id: kept
       },
       skip_tenant_check: true
     )
@@ -101,14 +100,13 @@ defmodule Engram.Workers.OrphanSweepPointsTest do
     stranded_p2 = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Chunk{
+      %ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 10,
-        qdrant_point_id: kept
+        point_id: kept
       },
       skip_tenant_check: true
     )
@@ -189,14 +187,13 @@ defmodule Engram.Workers.OrphanSweepPointsTest do
     kept = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Chunk{
+      %ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 10,
-        qdrant_point_id: kept
+        point_id: kept
       },
       skip_tenant_check: true
     )
@@ -233,14 +230,13 @@ defmodule Engram.Workers.OrphanSweepPointsTest do
 
     Application.put_env(:engram, :orphan_sweep_point_grace_fun, fn ->
       Repo.insert!(
-        %Chunk{
+        %ChunkPoint{
           note_id: note.id,
           user_id: user.id,
-          vault_id: vault.id,
           position: 0,
           char_start: 0,
           char_end: 10,
-          qdrant_point_id: racing
+          point_id: racing
         },
         skip_tenant_check: true
       )

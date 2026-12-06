@@ -64,7 +64,7 @@ defmodule Engram.IndexingTest do
 
       # Postgres chunks rows should be created (skip_tenant_check: tests are trusted)
       import Ecto.Query
-      chunks = Engram.Repo.all(from(c in Engram.Notes.Chunk), skip_tenant_check: true)
+      chunks = Engram.Repo.all(from(c in Engram.Notes.ChunkPoint), skip_tenant_check: true)
       assert length(chunks) == chunk_count
     end
 
@@ -91,9 +91,10 @@ defmodule Engram.IndexingTest do
       refute Enum.any?(texts, &String.contains?(&1, "Health"))
     end
 
-    # `chunks.heading_path` was a plaintext copy of "Title > H1 > H2", written
-    # next to an encrypted copy in the Qdrant payload. Nothing reads the
-    # Postgres column, so it is no longer written (privacy audit 2026-09-26).
+    # Privacy guard (audit 2026-09-26): chunk rows never hold the plaintext
+    # heading path ("Title > H1 > H2") or any plaintext of the note. Release
+    # 0.108.0 moved chunk rows to `chunk_points`; the guard moves with them.
+    # Any column, today's or a future one, holding the heading fails it.
     test "chunk rows carry no plaintext heading path", %{bypass: bypass, note: note, vault: vault} do
       Engram.MockEmbedder
       |> expect(:embed_texts, fn texts -> {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)} end)
@@ -107,19 +108,34 @@ defmodule Engram.IndexingTest do
       assert {:ok, count} = Indexing.index_note(note, vault)
       assert count > 0
 
-      # The schema no longer knows the column (so the contract release can drop
-      # it without breaking the release before it); read it raw until then.
-      refute :heading_path in Engram.Notes.Chunk.__schema__(:fields)
+      refute Enum.any?(
+               Engram.Notes.ChunkPoint.__schema__(:fields),
+               &(&1 |> to_string() =~ "heading")
+             )
 
+      %{rows: columns} =
+        Engram.Repo.query!(
+          "SELECT column_name FROM information_schema.columns " <>
+            "WHERE table_name = 'chunk_points' AND column_name LIKE '%heading%'",
+          []
+        )
+
+      assert columns == []
+
+      # Every column of every row, as text: the heading ("Iron Panel"), the
+      # note's folder ("Health") and its body never appear in plaintext.
       %{rows: rows} =
         Engram.Repo.query!(
-          "SELECT heading_path FROM chunks WHERE note_id = $1",
+          "SELECT row_to_json(p)::text FROM chunk_points p WHERE p.note_id = $1",
           [Ecto.UUID.dump!(note.id)],
           skip_tenant_check: true
         )
 
       assert rows != []
-      assert Enum.all?(rows, &(&1 == [nil]))
+
+      for [json] <- rows, plain <- ["Iron Panel", "Health", "Ferritin"] do
+        refute json =~ plain, "a chunk_points row holds plaintext #{inspect(plain)}"
+      end
     end
 
     test "uses doc embed model when configured", %{bypass: bypass, note: note, vault: vault} do
@@ -636,7 +652,10 @@ defmodule Engram.IndexingTest do
 
       original_ids =
         Engram.Repo.all(
-          from(c in Engram.Notes.Chunk, where: c.note_id == ^plaintext_note.id, select: c.id),
+          from(c in Engram.Notes.ChunkPoint,
+            where: c.note_id == ^plaintext_note.id,
+            select: c.point_id
+          ),
           skip_tenant_check: true
         )
         |> Enum.sort()
@@ -658,7 +677,10 @@ defmodule Engram.IndexingTest do
       # happens when encryption fails.
       surviving_ids =
         Engram.Repo.all(
-          from(c in Engram.Notes.Chunk, where: c.note_id == ^plaintext_note.id, select: c.id),
+          from(c in Engram.Notes.ChunkPoint,
+            where: c.note_id == ^plaintext_note.id,
+            select: c.point_id
+          ),
           skip_tenant_check: true
         )
         |> Enum.sort()
@@ -780,7 +802,7 @@ defmodule Engram.IndexingTest do
       import Ecto.Query
 
       chunks =
-        Engram.Repo.all(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+        Engram.Repo.all(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
           skip_tenant_check: true
         )
 

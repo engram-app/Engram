@@ -197,15 +197,6 @@ defmodule Engram.Indexing.ChunkCountersTriggerTest do
     assert Repo.get(NoteIndexState, note.id, skip_tenant_check: true) == nil
   end
 
-  test "agrees with ChunkRows.recount!/2, the old absolute count", %{user: u, vault: v} do
-    note = note!(u, v, "a.md")
-    insert!(for p <- 0..11, do: row(note, p, p))
-    after_trigger = counters(note.id)
-    # Already exact: the old recount finds nothing to rewrite.
-    assert Engram.Indexing.ChunkRows.recount!([note.id]) == 0
-    assert counters(note.id) == after_trigger
-  end
-
   describe "RLS" do
     test "control: the app role with no tenant cannot write chunks", %{user: u, vault: v} do
       note = note!(u, v, "a.md")

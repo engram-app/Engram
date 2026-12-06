@@ -227,7 +227,6 @@ defmodule Engram.Notes.Note do
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
-    has_many :chunks, Engram.Notes.Chunk
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
   end
