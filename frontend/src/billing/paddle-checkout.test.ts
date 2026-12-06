@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const { initializePaddle } = vi.hoisted(() => ({ initializePaddle: vi.fn() }));
-vi.mock("@paddle/paddle-js", () => ({ initializePaddle }));
-
 import {
 	initPaddle,
 	type PaddleClientConfig,
 	resetPaddleForTests,
 	syncRetainCustomer,
 } from "./paddle-checkout";
+
+const { initializePaddle } = vi.hoisted(() => ({ initializePaddle: vi.fn() }));
+vi.mock("@paddle/paddle-js", () => ({ initializePaddle }));
 
 const config: PaddleClientConfig = { client_token: "live_tok", environment: "production" };
 
@@ -59,5 +58,15 @@ describe("Paddle.js single init (checkout + Retain)", () => {
 		await syncRetainCustomer(config, "ctm_01abc");
 		expect(initializePaddle).toHaveBeenCalledTimes(1);
 		expect(Update).toHaveBeenCalledWith({ pwCustomer: { id: "ctm_01abc" } });
+	});
+
+	it("resolves when an ad blocker stops Paddle.js, so Retain never raises an unhandled rejection", async () => {
+		initializePaddle.mockImplementation(() =>
+			Promise.reject(new Error("Failed to load Paddle.js - v1")),
+		);
+		await expect(syncRetainCustomer(config, "ctm_01abc")).resolves.toBeUndefined();
+		await expect(syncRetainCustomer(config, null)).resolves.toBeUndefined();
+		// The billing page still sees the failure and shows its own error.
+		await expect(initPaddle(config, false, vi.fn())).rejects.toThrow("Failed to load Paddle.js");
 	});
 });
