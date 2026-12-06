@@ -154,12 +154,10 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   @spec note_points(String.t(), term()) :: [String.t()]
   def note_points(user_id, note_id) do
     in_tenant(user_id, fn ->
-      {schema, point} = ChunkRows.source()
-
       Repo.all(
-        from(c in schema,
-          where: c.note_id == ^uuid(note_id) and not is_nil(field(c, ^point)),
-          select: field(c, ^point)
+        from(c in Engram.Notes.ChunkPoint,
+          where: c.note_id == ^uuid(note_id) and not is_nil(c.point_id),
+          select: c.point_id
         )
       )
     end)
