@@ -68,13 +68,14 @@ defmodule Engram.Legal.Seeder do
           "Added how AI assistants connected to Engram receive your notes, and how we handle government requests. Grafana Cloud is no longer a sub-processor."
       },
       # Notice-only, announced: the homepage now loads Paddle's payment-recovery
-      # script (new processing: visitor IP to Paddle and ProfitWell). Not material,
-      # so nobody is gated; the 14-day notice runs from deploy to 2026-12-19.
+      # script (new processing: visitor IP and user agent to Paddle and
+      # ProfitWell). Not material, so nobody is gated. The notice runs from
+      # deploy to 2026-12-19; a deploy on or after that date emails nobody.
       "2026-12-05" => %{
         material: false,
         effective_date: ~D[2026-12-19],
         changelog:
-          "The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address to Paddle and ProfitWell."
+          "The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell."
       }
     }
   }

@@ -32,7 +32,10 @@ defmodule Engram.Legal.SeederTest do
     assert %{material: false, effective_date: ~D[2026-12-19], changelog: changelog} =
              Seeder.version_meta()["privacy_policy"]["2026-12-05"]
 
+    # Matches what the 2026-12-05 policy text says Paddle and ProfitWell receive.
     assert changelog =~ "Paddle"
+    assert changelog =~ "IP address"
+    assert changelog =~ "user agent"
     assert Legal.required_floor("privacy_policy") == nil
   end
 
