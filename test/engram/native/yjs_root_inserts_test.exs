@@ -1,5 +1,6 @@
 defmodule Engram.Native.YjsRootInsertsTest do
-  use ExUnit.Case, async: true
+  # async: false: the leak check reads the process-wide native heap counter.
+  use ExUnit.Case, async: false
 
   alias Engram.Native
 

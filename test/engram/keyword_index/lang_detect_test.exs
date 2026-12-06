@@ -108,13 +108,8 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       :telemetry.detach(ref)
     end
 
-    test "a call keeps no native memory once the models are loaded" do
-      Native.lang_detect("warm up the models first")
-
-      Engram.NativeLeak.assert_no_leak(fn ->
-        Native.lang_detect("die Bereitstellung wurde heute getestet und nichts ist kaputt")
-      end)
-    end
+    # The leak check reads a process-wide counter, so it lives in the
+    # async: false LangDetectLeakTest.
 
     # The peak bound (1 MB input peaks the same as its 500-character sample)
     # is in lang_detect.rs, a_warm_calls_peak_is_bounded_by_the_sample_not_the_input.
