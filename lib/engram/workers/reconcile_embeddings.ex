@@ -1157,14 +1157,16 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # attempt (CrashGuard clears it on the note's next pass).
     stale_before = DateTime.add(now, -div(EmbedNote.timeout(nil), 1_000), :second)
 
-    # One pass over the user's rows (`idx_chunks_user`; on `chunk_points`
-    # through the user's notes, `ChunkRows.scope/2`), then one join per
-    # note, rather than a per-note probe the planner may turn into a scan.
+    # The user's live notes (named: RLS alone left the planner guessing,
+    # 108 notes for a 39,544-note tenant in prod), each with one LATERAL
+    # aggregate of its own rows by `(note_id, position)`: linear in the
+    # user's rows whatever the planner estimates. A per-user aggregate
+    # joined back to the notes planned as a nested loop filtering the whole
+    # aggregate once per note (prod 0.107.0).
     per_note =
-      from(c in ChunkRows.scope(elem(ChunkRows.source(), 0), {:user, user_id}),
-        group_by: c.note_id,
+      from(c in elem(ChunkRows.source(), 0),
+        where: c.note_id == parent_as(:note).id,
         select: %{
-          note_id: c.note_id,
           rows: count(),
           # Floor rows: no length and no reuse fingerprint (a merged row has
           # the fingerprint).
@@ -1174,7 +1176,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       )
 
     IndexVersions.live_notes()
-    |> join(:inner, [n], c in subquery(per_note), on: c.note_id == n.id)
+    |> where([n], n.user_id == ^user_id)
+    |> join(:inner_lateral, [n], c in subquery(per_note), on: true)
+    |> where([n, c], c.rows > 0)
     |> select([n, c], %{
       id: n.id,
       tier: n.index_tier,

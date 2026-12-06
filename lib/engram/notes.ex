@@ -388,16 +388,16 @@ defmodule Engram.Notes do
 
       {:ok, notes} =
         Repo.with_tenant(user.id, fn ->
-          from(n in Note, where: n.id in ^ids)
+          from(n in Note,
+            as: :note,
+            where: n.id in ^ids,
+            inner_lateral_join: p in subquery(ChunkRows.note_count(:note)),
+            as: :points,
+            on: true
+          )
           |> NoteBody.select_map(
             [:id, :kind, :user_id, :dek_version, :content_ciphertext, :content_nonce],
-            %{
-              points__:
-                dynamic(
-                  [n],
-                  fragment("(SELECT count(*) FROM chunk_points p WHERE p.note_id = ?)", n.id)
-                )
-            }
+            %{points__: dynamic([points: p], p.n)}
           )
           |> Repo.all()
           |> Enum.map(fn row ->
@@ -6149,7 +6149,9 @@ defmodule Engram.Notes do
       # The tombstone's body only when this insert made its row (a no-op
       # insert names a row that is not ours).
       _ =
-        NoteBody.put!([{note.id, full_kw} | if(inserted == 1, do: [{tomb_id, tomb_kw}], else: [])])
+        NoteBody.put!([
+          {note.id, full_kw} | if(inserted == 1, do: [{tomb_id, tomb_kw}], else: [])
+        ])
 
       if inserted == 0 do
         require Logger
