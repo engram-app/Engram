@@ -64,5 +64,6 @@
 	"Vault": "Kho lưu trữ",
 	"Note": "Ghi chú",
 	"Sync": "Đồng bộ hóa",
-	"Settings": "Cài đặt"
+	"Settings": "Cài đặt",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Công cụ khôi phục thanh toán của Paddle hiện được tải trên trang chủ và, với khách hàng đã đăng ký, cả trong ứng dụng. Paddle và ProfitWell nhận địa chỉ IP và user agent trình duyệt của bạn, và trong ứng dụng còn nhận ID khách hàng Paddle của bạn cùng cách bạn dùng ứng dụng."
 }

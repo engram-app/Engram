@@ -64,5 +64,6 @@
 	"Vault": "Хранилище",
 	"Note": "Заметка",
 	"Sync": "Синхронизировать",
-	"Settings": "Настройки"
+	"Settings": "Настройки",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Инструмент Paddle для восстановления платежей теперь загружается на главной странице, а для клиентов, оформивших подписку, и в приложении. Paddle и ProfitWell получают ваш IP-адрес и user agent браузера, а в приложении также ваш идентификатор клиента Paddle и сведения о том, как вы пользуетесь приложением."
 }
