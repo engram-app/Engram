@@ -1562,10 +1562,9 @@ defmodule Engram.Billing do
     end)
   end
 
+  # Every caller passes `event_attrs/3`, which always carries `:status`.
   defp hold_status(%{status: incoming} = attrs, locked),
     do: %{attrs | status: Dunning.stored_status(locked.status, incoming)}
-
-  defp hold_status(attrs, _locked), do: attrs
 
   # The attrs every subscription event writes: status, period, the stamp (when
   # the event carries one) and the tier (unless the price_id is unknown).

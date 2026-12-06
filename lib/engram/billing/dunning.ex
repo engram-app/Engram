@@ -48,11 +48,12 @@ defmodule Engram.Billing.Dunning do
   """
   @spec in_transaction(Subscription.t(), Subscription.t()) :: :ok
   def in_transaction(%Subscription{status: previous}, %Subscription{status: new} = updated) do
-    if transition(previous, new) == :lapsed do
-      :ok = Engram.Billing.stamp_free_after_paid(updated)
-      {:ok, _job} = PlanEndedEmail.enqueue(updated.user_id)
-    end
+    if transition(previous, new) == :lapsed, do: lapse(updated), else: :ok
+  end
 
+  defp lapse(updated) do
+    :ok = Engram.Billing.stamp_free_after_paid(updated)
+    {:ok, _job} = PlanEndedEmail.enqueue(updated.user_id)
     :ok
   end
 
