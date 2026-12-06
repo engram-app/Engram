@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { initializePaddle } = vi.hoisted(() => ({ initializePaddle: vi.fn() }));
+vi.mock("@paddle/paddle-js", () => ({ initializePaddle }));
+
+import {
+	initPaddle,
+	type PaddleClientConfig,
+	resetPaddleForTests,
+	syncRetainCustomer,
+} from "./paddle-checkout";
+
+const config: PaddleClientConfig = { client_token: "live_tok", environment: "production" };
+
+describe("Paddle.js single init (checkout + Retain)", () => {
+	const Update = vi.fn();
+	beforeEach(() => {
+		resetPaddleForTests();
+		Update.mockReset();
+		initializePaddle.mockReset();
+		initializePaddle.mockImplementation(async () => ({ Update }));
+	});
+
+	it("does not load Paddle.js for a user with no customer id", async () => {
+		await syncRetainCustomer(config, null);
+		expect(initializePaddle).not.toHaveBeenCalled();
+	});
+
+	it("initializes once with only the ctm_ id as pwCustomer", async () => {
+		await syncRetainCustomer(config, "ctm_01abc");
+		expect(initializePaddle).toHaveBeenCalledTimes(1);
+		const opts = initializePaddle.mock.calls[0]?.[0];
+		expect(opts?.pwCustomer).toEqual({ id: "ctm_01abc" });
+		expect(opts?.token).toBe("live_tok");
+	});
+
+	it("does not re-initialize for the same id or for the billing page", async () => {
+		await syncRetainCustomer(config, "ctm_01abc");
+		await syncRetainCustomer(config, "ctm_01abc");
+		await initPaddle(config, true, vi.fn());
+		expect(initializePaddle).toHaveBeenCalledTimes(1);
+		expect(Update).toHaveBeenCalledWith(
+			expect.objectContaining({ pwCustomer: { id: "ctm_01abc" }, checkout: expect.anything() }),
+		);
+	});
+
+	it("updates pwCustomer on user switch and clears it on logout", async () => {
+		await syncRetainCustomer(config, "ctm_01abc");
+		await syncRetainCustomer(config, "ctm_02def");
+		expect(Update).toHaveBeenLastCalledWith({ pwCustomer: { id: "ctm_02def" } });
+		await syncRetainCustomer(config, null);
+		expect(Update).toHaveBeenLastCalledWith({ pwCustomer: {} });
+		expect(initializePaddle).toHaveBeenCalledTimes(1);
+	});
+
+	it("checkout page opened first still carries the customer id from a later sync", async () => {
+		await initPaddle(config, false, vi.fn());
+		expect(initializePaddle.mock.calls[0]?.[0].pwCustomer).toBeUndefined();
+		await syncRetainCustomer(config, "ctm_01abc");
+		expect(initializePaddle).toHaveBeenCalledTimes(1);
+		expect(Update).toHaveBeenCalledWith({ pwCustomer: { id: "ctm_01abc" } });
+	});
+});
