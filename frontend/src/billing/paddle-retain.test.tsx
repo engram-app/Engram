@@ -1,5 +1,6 @@
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import PaddleRetain from "./paddle-retain";
 
 const { sync, useBillingConfig, useConfig } = vi.hoisted(() => ({
 	sync: vi.fn(),
@@ -10,8 +11,6 @@ vi.mock("./paddle-checkout", () => ({ syncRetainCustomer: sync, resetPaddleForTe
 vi.mock("../api/queries", () => ({ useBillingConfig }));
 vi.mock("../config-context", () => ({ useConfig }));
 
-import PaddleRetain from "./paddle-retain";
-
 const cfg = (customer_id: string | null) => ({
 	data: { client_token: "tok", environment: "production", customer_id },
 });
@@ -19,6 +18,7 @@ const cfg = (customer_id: string | null) => ({
 describe("PaddleRetain", () => {
 	beforeEach(() => {
 		sync.mockReset();
+		useBillingConfig.mockReset();
 		useConfig.mockReturnValue({ billingEnabled: true });
 	});
 
@@ -34,11 +34,12 @@ describe("PaddleRetain", () => {
 		expect(sync).toHaveBeenCalledWith(expect.anything(), null);
 	});
 
-	it("does nothing on self-host", () => {
+	it("does nothing on self-host, not even the billing config fetch", () => {
 		useConfig.mockReturnValue({ billingEnabled: false });
 		useBillingConfig.mockReturnValue(cfg("ctm_1"));
 		render(<PaddleRetain />);
 		expect(sync).not.toHaveBeenCalled();
+		expect(useBillingConfig).not.toHaveBeenCalled();
 	});
 
 	it("clears the customer on unmount (logout)", () => {
