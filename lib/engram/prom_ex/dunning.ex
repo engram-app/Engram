@@ -68,8 +68,11 @@ defmodule Engram.PromEx.Dunning do
     :ok
   end
 
-  # Spans every tenant, so it reads through the maintenance pool: on the app
-  # pool, RLS would hide other users' `subscriptions` rows and undercount.
+  # Spans every tenant, so it reads through the maintenance pool
+  # (`maintenance_all`), the sanctioned path for cross-tenant sweeps, as
+  # `Billing.Reconciliation` does. The app pool with no tenant would also see
+  # every row today, but only through `subscriptions_discovery`, a policy that
+  # exists for the Paddle webhook lookup and must not grow a metrics caller.
   defp past_due_count do
     Repo.cross_tenant(fn ->
       Repo.maintenance().one(
