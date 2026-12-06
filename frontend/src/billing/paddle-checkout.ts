@@ -49,6 +49,20 @@ export function checkoutSettings(isInline: boolean): CheckoutSettings {
 		: { displayMode: "overlay", theme: "light", variant: "one-page", allowLogout: false };
 }
 
+// ONE Paddle.js instance per page load. Paddle.Initialize may only run once;
+// every later caller (billing page, /pay, Retain) goes through Paddle.Update.
+let instance: Promise<Paddle | undefined> | null = null;
+// Paddle customer id (ctm_) for Retain, remembered so a checkout page that
+// boots Paddle first still carries it. Never an email or our own user id.
+let retainCustomerId: string | null = null;
+
+const pwCustomer = (id: string | null) => (id ? { id } : {});
+
+export function resetPaddleForTests() {
+	instance = null;
+	retainCustomerId = null;
+}
+
 // `locale: "en"` is only the default; every Checkout.open passes the full
 // settings again with the rendered app locale (see checkoutSettings).
 export function initPaddle(
@@ -56,10 +70,45 @@ export function initPaddle(
 	isInline: boolean,
 	eventCallback?: (event: PaddleEventData) => void,
 ): Promise<Paddle | undefined> {
-	return initializePaddle({
+	const checkout = { settings: { ...checkoutSettings(isInline), locale: "en" } };
+	if (instance) {
+		return instance.then((paddle) => {
+			paddle?.Update({ eventCallback, checkout, pwCustomer: pwCustomer(retainCustomerId) });
+			return paddle;
+		});
+	}
+	instance = initializePaddle({
 		token: config.client_token,
 		environment: config.environment,
 		eventCallback,
-		checkout: { settings: { ...checkoutSettings(isInline), locale: "en" } },
+		checkout,
+		...(retainCustomerId ? { pwCustomer: pwCustomer(retainCustomerId) } : {}),
 	});
+	return instance;
+}
+
+/**
+ * Paddle Retain (in-app payment recovery) needs Paddle.js on logged-in pages
+ * with the Paddle customer id. Users without one (free, never checked out)
+ * load nothing. A changed id or logout (null) goes through Paddle.Update.
+ */
+export async function syncRetainCustomer(
+	config: PaddleClientConfig,
+	customerId: string | null,
+): Promise<void> {
+	retainCustomerId = customerId;
+	if (instance) {
+		const paddle = await instance;
+		paddle?.Update({ pwCustomer: pwCustomer(customerId) });
+		return;
+	}
+	if (!customerId) {
+		return;
+	}
+	instance = initializePaddle({
+		token: config.client_token,
+		environment: config.environment,
+		pwCustomer: { id: customerId },
+	});
+	await instance;
 }

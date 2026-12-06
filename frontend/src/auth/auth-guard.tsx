@@ -11,6 +11,10 @@ const ReportLocale = lazy(() =>
 	whenLoaded(import("../i18n/report-locale")).then((m) => ({ default: m.ReportLocale })),
 );
 
+// Lazy for the same bundle-budget reason; Paddle.js itself loads only for users
+// with a Paddle customer id.
+const PaddleRetain = lazy(() => whenLoaded(import("../billing/paddle-retain")));
+
 export default function AuthGuard() {
 	const { isLoaded, isSignedIn } = useAuthAdapter();
 	const location = useLocation();
@@ -30,6 +34,7 @@ export default function AuthGuard() {
 		<>
 			<Suspense fallback={null}>
 				<ReportLocale />
+				<PaddleRetain />
 			</Suspense>
 			<Outlet />
 		</>

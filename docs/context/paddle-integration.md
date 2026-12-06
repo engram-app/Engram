@@ -252,3 +252,7 @@ Verified while shipping PR #2154 (`640b0750f`, live in prod build `11be25cf7`).
 
 - Affiliate-platform-specific integration (Rewardful etc.). Configured in their dashboards, not in our code.
 - Annual prices ($70/yr Starter, $140/yr Pro). Wired via the `*_annual_price_id` config keys; surfaced under `price_ids.{starter,pro}.annual` in `GET /api/billing/config`.
+
+## Paddle Retain in the SPA (in-app payment recovery)
+
+`frontend/src/billing/paddle-retain.tsx` (mounted in `AuthGuard`) calls `syncRetainCustomer` in `paddle-checkout.ts`, which boots Paddle.js with `pwCustomer: { id: "ctm_..." }`. The id is `customer_id` from `GET /api/billing/config` (`subscriptions.paddle_customer_id`). Users with no id load nothing. `paddle-checkout.ts` owns the single `Paddle.Initialize`; the billing page and `/pay` then go through `Paddle.Update`. Only the ctm_ id is shared, never email or our user id. CSP allows the ProfitWell Retain hosts (`lib/engram_web/csp.ex`).
