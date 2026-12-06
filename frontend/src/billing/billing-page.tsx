@@ -905,7 +905,9 @@ export default function BillingPage({
 		return <BillingPageSkeleton hideHeading={hideHeading} />;
 	}
 
-	const needsSubscription = !billing.active;
+	// A paused subscription is still live at Paddle: a fresh checkout would add a
+	// second one beside it, so its way back is the resume card, not the picker.
+	const needsSubscription = !billing.active && billing.subscription?.status !== "paused";
 	// Keep the panel mounted across the activation flip: the push that raises the
 	// `finalizing` bridge also flips billing.active → needsSubscription false.
 	const showPlanSection = needsSubscription || finalizing;
