@@ -121,27 +121,16 @@ defmodule Engram.Native.KeywordEncodeTest do
     # which grow with files read and connections held, not native heap.
     test "cgroup memory is anon + shmem, not page cache or kernel memory" do
       v2 = "anon 1000\nfile 9000\nkernel 7000\nsock 5000\nshmem 300\nshmem_thp 0\n"
-      assert Engram.Native.cgroup_user_bytes(v2, :v2) == 1300
-
-      v1 = "cache 9000\nrss 10\nshmem 1\ntotal_cache 9000\ntotal_rss 1000\ntotal_shmem 300\n"
-      assert Engram.Native.cgroup_user_bytes(v1, :v1) == 1300
-
-      assert Engram.Native.cgroup_user_bytes("file 9000\n", :v2) == nil
+      assert Engram.Native.cgroup_user_bytes(v2) == 1300
+      assert Engram.Native.cgroup_user_bytes("file 9000\n") == nil
     end
 
-    # On a v2 host the ROOT memory.stat is the whole machine: read our own.
-    test "cgroup path comes from /proc/self/cgroup" do
-      assert Engram.Native.cgroup_stat_paths("0::/system.slice/engram.service\n") ==
-               [{"/sys/fs/cgroup/system.slice/engram.service/memory.stat", :v2}]
-
-      assert Engram.Native.cgroup_stat_paths("0::/\n") ==
-               [{"/sys/fs/cgroup/memory.stat", :v2}]
-
-      assert Engram.Native.cgroup_stat_paths("5:cpu,cpuacct:/docker/ab\n4:memory:/docker/ab\n") ==
-               [
-                 {"/sys/fs/cgroup/memory/docker/ab/memory.stat", :v1},
-                 {"/sys/fs/cgroup/memory/memory.stat", :v1}
-               ]
+    # On a v2 host the ROOT memory.stat is the whole machine: only a private
+    # namespace root ("0::/", a container) is ours.
+    test "cgroup memory is read only at our own namespace root" do
+      assert Engram.Native.own_cgroup_root?("0::/\n")
+      refute Engram.Native.own_cgroup_root?("0::/system.slice/engram.service\n")
+      refute Engram.Native.own_cgroup_root?("5:cpu,cpuacct:/docker/ab\n4:memory:/docker/ab\n")
     end
 
     # Carriers an instance abandons to the pool leave its mbcs count and are

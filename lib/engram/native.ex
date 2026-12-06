@@ -771,51 +771,29 @@ defmodule Engram.Native do
          else: (_ -> nil)
   end
 
-  # `memory.stat` of the cgroup this process is in: v2 then v1. The path
-  # comes from /proc/self/cgroup, because the root's memory.stat exists on a
-  # v2 host and is the whole machine (a bare-metal self-host, or a container
-  # sharing the host cgroup namespace). In a container with its own namespace
-  # the path is "/" and the root IS the container (Fargate).
+  # anon + shmem from the cgroup v2 memory.stat, read only when this process
+  # sits at the root of its own cgroup namespace (/proc/self/cgroup is
+  # exactly "0::/"): a container with a private namespace, as on Fargate, so
+  # the root IS the container. Anywhere else the root memory.stat is the whole
+  # machine (a bare-metal self-host, a container sharing the host namespace)
+  # and v1's layout cannot be told apart from the host's, so those fall back
+  # to RSS. Both paths are literals: nothing read from a file names a file.
   defp cgroup_bytes do
-    case File.read("/proc/self/cgroup") do
-      {:ok, own} -> own |> cgroup_stat_paths() |> Enum.find_value(&read_cgroup_stat/1)
-      _ -> nil
-    end
-  end
-
-  defp read_cgroup_stat({path, version}) do
-    case File.read(path) do
-      {:ok, stat} -> cgroup_user_bytes(stat, version)
-      _ -> nil
-    end
+    with {:ok, own} <- File.read("/proc/self/cgroup"),
+         true <- own_cgroup_root?(own),
+         {:ok, stat} <- File.read("/sys/fs/cgroup/memory.stat"),
+         do: cgroup_user_bytes(stat),
+         else: (_ -> nil)
   end
 
   @doc false
-  # Candidate `{memory.stat path, version}` from /proc/self/cgroup. v1 also
-  # tries the mount root: Docker mounts a container's own memory cgroup there
-  # while /proc/self/cgroup still names the host path.
-  def cgroup_stat_paths(proc_self_cgroup) do
-    lines = String.split(proc_self_cgroup, "\n", trim: true)
-
-    v2 =
-      for "0::" <> path <- lines,
-          do: {Path.join(["/sys/fs/cgroup", path, "memory.stat"]), :v2}
-
-    v1 =
-      for line <- lines,
-          [_, controllers, path] <- [String.split(line, ":", parts: 3)],
-          "memory" in String.split(controllers, ","),
-          p <- Enum.uniq([path, "/"]),
-          do: {Path.join(["/sys/fs/cgroup/memory", p, "memory.stat"]), :v1}
-
-    v2 ++ v1
-  end
+  def own_cgroup_root?(proc_self_cgroup), do: String.trim(proc_self_cgroup) == "0::/"
 
   @doc false
-  # anon + shmem from memory.stat (v1: the hierarchical total_rss +
-  # total_shmem). shmem holds the JIT's memfd code pages, once.
-  def cgroup_user_bytes(stat, version) do
-    keys = if version == :v2, do: ["anon", "shmem"], else: ["total_rss", "total_shmem"]
+  # anon + shmem from a v2 memory.stat. shmem holds the JIT's memfd code
+  # pages, counted once.
+  def cgroup_user_bytes(stat) do
+    keys = ["anon", "shmem"]
 
     values =
       for line <- String.split(stat, "\n"),
