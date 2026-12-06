@@ -113,4 +113,28 @@ defmodule Engram.Release.FloorTest do
       assert line =~ ~r/\A[0-9a-f]{40} /
     end
   end
+
+  # Chunks retirement step 3: `Engram.Indexing.ChunkRows.write_chunks?/1`
+  # stops writing (and deletes) `chunks` rows once the floor reaches
+  # `ChunkRows.reads_release/0`. 0.106.0 and older read `chunks` only, so a
+  # rollback below 0.107.0 after a stop would miss every stopped note's
+  # chunks. The floor is 0.107.1, not 0.107.0: 0.107.0's budget sweep plans
+  # quadratic on prod for big tenants (Engram#2826), so it is not a safe
+  # rollback target. The floor tag must contain 2806 and 2826
+  # (`priv/release_floor_contains`).
+  test "the floor covers 0.107.1, which reads chunk_points only and sweeps linearly" do
+    assert Engram.Indexing.ChunkRows.reads_release() == "release-v0.107.0"
+    assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())
+    assert Floor.at_least?("release-v0.107.1")
+
+    pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
+
+    for {pr, sha} <- [
+          {"Engram#2806", "6ab9415c7009a402d62625ba53179c7f2801900f"},
+          {"Engram#2826", "a9573a4c06bb40b7cfb687cb71bc08ab79c05be4"}
+        ] do
+      assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
+      assert String.starts_with?(line, sha <> " "), pr
+    end
+  end
 end
