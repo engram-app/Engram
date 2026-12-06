@@ -9,6 +9,15 @@ import {
 	type PaddleEventData,
 } from "@paddle/paddle-js";
 
+// ONE Paddle.js instance per page load. Paddle.Initialize may only run once;
+// every later caller (billing page, /pay, Retain) goes through Paddle.Update.
+let instance: Promise<Paddle | undefined> | null = null;
+// Paddle customer id (ctm_) for Retain, remembered so a checkout page that
+// boots Paddle first still carries it. Never an email or our own user id.
+let retainCustomerId: string | null = null;
+
+const pwCustomer = (id: string | null) => (id ? { id } : {});
+
 /** What Paddle.js needs to boot: the public client-side token + environment. */
 export interface PaddleClientConfig {
 	client_token: string;
@@ -49,15 +58,6 @@ export function checkoutSettings(isInline: boolean): CheckoutSettings {
 		: { displayMode: "overlay", theme: "light", variant: "one-page", allowLogout: false };
 }
 
-// ONE Paddle.js instance per page load. Paddle.Initialize may only run once;
-// every later caller (billing page, /pay, Retain) goes through Paddle.Update.
-let instance: Promise<Paddle | undefined> | null = null;
-// Paddle customer id (ctm_) for Retain, remembered so a checkout page that
-// boots Paddle first still carries it. Never an email or our own user id.
-let retainCustomerId: string | null = null;
-
-const pwCustomer = (id: string | null) => (id ? { id } : {});
-
 export function resetPaddleForTests() {
 	instance = null;
 	retainCustomerId = null;
@@ -97,18 +97,25 @@ export async function syncRetainCustomer(
 	customerId: string | null,
 ): Promise<void> {
 	retainCustomerId = customerId;
-	if (instance) {
-		const paddle = await instance;
-		paddle?.Update({ pwCustomer: pwCustomer(customerId) });
-		return;
+	try {
+		if (instance) {
+			const paddle = await instance;
+			paddle?.Update({ pwCustomer: pwCustomer(customerId) });
+			return;
+		}
+		if (!customerId) {
+			return;
+		}
+		instance = initializePaddle({
+			token: config.client_token,
+			environment: config.environment,
+			pwCustomer: { id: customerId },
+		});
+		await instance;
+	} catch {
+		// Retain is best-effort on every logged-in page: an ad blocker or CDN
+		// outage stopping Paddle.js is expected and not actionable, and must not
+		// surface as an unhandled rejection in Sentry once per page load. The
+		// billing page awaits the same promise and shows its own error.
 	}
-	if (!customerId) {
-		return;
-	}
-	instance = initializePaddle({
-		token: config.client_token,
-		environment: config.environment,
-		pwCustomer: { id: customerId },
-	});
-	await instance;
 }
