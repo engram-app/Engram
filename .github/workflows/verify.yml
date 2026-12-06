@@ -1110,8 +1110,10 @@ jobs:
     # homelab runner_vm role — do NOT re-add scheduling needs here.)
     # lint: a red lint stops all four e2e suites (e2e-clerk, e2e-crdt,
     # e2e-browser, headless-protocol) before they spend heavy runner time on a
-    # PR that cannot merge anyway. This does delay e2e start until lint
-    # finishes (~3-5 min); a fingerprint-skipped or repository_dispatch-skipped
+    # PR that cannot merge anyway. This does delay e2e start until
+    # prebuild-mix + lint finish (~5 min on average, up to ~8, measured over
+    # 12 runs 2026-12-06), and the CI slot is held that much longer; a
+    # fingerprint-skipped or repository_dispatch-skipped
     # lint still lets e2e run (`needs.lint.result != 'failure'`, not
     # `== 'success'`).
     needs: [fingerprint, prebuild-ci-image, lint]
@@ -2449,9 +2451,11 @@ jobs:
     # benches, and the wasm32 no-host-imports guard. Split out of unit-tests
     # so an Elixir-only change does not re-run them (~0.5-2.5 min of a heavy
     # runner per unit-tests run) and a Rust-only failure is named on its own.
-    # Independent of `mix test`: mix runs in the mix-builder container with
-    # `skip_compilation?: true` and loads priv/native from the prebuild-mix
-    # cache; it never sees this job's CARGO_TARGET_DIR (runner $HOME). Gated
+    # Independent of `mix test`: mix runs in the mix-builder container, which
+    # restores priv/native from the prebuild-mix cache and, on a stale NIF,
+    # rebuilds it with the image's own Rust (ci/mix-builder/Dockerfile; ci/bin/mix
+    # drops the host CARGO_HOME/RUSTUP_HOME). It never sees this job's
+    # toolchain or CARGO_TARGET_DIR (runner $HOME). Gated
     # by `ci` (check-gates below), so it is required wherever `ci` is.
     # Fingerprint group `native` = native/ + the test/support/fixtures goldens
     # the Rust tests include_str!.

@@ -94,8 +94,10 @@ e2e matrix.
 `e2e-clerk`, `e2e-crdt`, `e2e-browser` and `headless-protocol` all need `lint`
 and skip when `needs.lint.result == 'failure'`. A lint that skipped (fingerprint
 marker, repository_dispatch) still lets them run. Cost: e2e now starts after
-lint (~3-5 min later); win: a red-lint PR no longer burns ~25 heavy-runner min
-of e2e.
+prebuild-mix + lint instead of prebuild-ci-image (~5 min later on average, up
+to ~8; 12 runs measured 2026-12-06), so a green PR's run, and its god CI slot,
+lasts that much longer; win: a red-lint PR no longer burns ~25 heavy-runner
+min of e2e.
 
 Short jobs pinned to the `light` pool (FastRaid `fastraid-*` runners only;
 `minipc-2` has no `light` label): `fingerprint`, `version-check`, `e2e-lint`,
