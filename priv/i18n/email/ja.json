@@ -56,9 +56,9 @@
 	"Read the full Terms of Service": "利用規約全文",
 	"Your notes are your AI's memory.": "あなたのノートが、AIの記憶です。",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "アプリの利用状況は、アカウント（メールアドレス、プラン、利用回数）と紐づいています。ノートの内容は送信されません。",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle の支払い回復ツールが、ホームページと、サブスクリプションに登録したことのあるお客様向けにアプリ内でも読み込まれるようになりました。Paddle と ProfitWell は、お客様の IP アドレスとブラウザーのユーザーエージェントを受け取り、アプリ内ではさらに Paddle の顧客 ID とアプリの利用状況も受け取ります。",
 	"Vault": "保管庫",
 	"Note": "ノート",
 	"Sync": "同期",
-	"Settings": "設定",
-	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle の支払い回復ツールが、ホームページと、サブスクリプションに登録したことのあるお客様向けにアプリ内でも読み込まれるようになりました。Paddle と ProfitWell は、お客様の IP アドレスとブラウザーのユーザーエージェントを受け取り、アプリ内ではさらに Paddle の顧客 ID とアプリの利用状況も受け取ります。"
+	"Settings": "設定"
 }

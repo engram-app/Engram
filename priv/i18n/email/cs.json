@@ -56,9 +56,9 @@
 	"Read the full Terms of Service": "Přečtěte si kompletní Podmínky používání",
 	"Your notes are your AI's memory.": "Vaše poznámky jsou pamětí vašeho AI asistenta.",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "Analytika aplikace je nyní propojena s vaším účtem (e-mail, plán, počty použití). Obsah vašich poznámek není nikdy odesílán.",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Nástroj Paddle pro obnovu plateb se nyní načítá na domovské stránce a u zákazníků, kteří si předplatili, také v aplikaci. Paddle a ProfitWell dostávají vaši IP adresu a user agent prohlížeče a v aplikaci také vaše ID zákazníka u Paddle a údaje o tom, jak aplikaci používáte.",
 	"Vault": "Trezor",
 	"Note": "Poznámka",
 	"Sync": "Synchronizace",
-	"Settings": "Nastavení",
-	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Nástroj Paddle pro obnovu plateb se nyní načítá na domovské stránce a u zákazníků, kteří si předplatili, také v aplikaci. Paddle a ProfitWell dostávají vaši IP adresu a user agent prohlížeče a v aplikaci také vaše ID zákazníka u Paddle a údaje o tom, jak aplikaci používáte."
+	"Settings": "Nastavení"
 }

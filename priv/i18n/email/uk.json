@@ -56,9 +56,9 @@
 	"Read the full Terms of Service": "Ознайомтеся з повними Умовами надання послуг",
 	"Your notes are your AI's memory.": "Ваші замітки – це пам'ять вашого ШІ.",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "Аналітика додатку тепер пов'язана з вашим обліковим записом (електронна пошта, тарифний план, кількість використаних ресурсів). Зміст ваших заміток ніколи не передається.",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Інструмент Paddle для відновлення платежів тепер завантажується на головній сторінці, а для клієнтів, які оформили підписку, і в застосунку. Paddle і ProfitWell отримують вашу IP-адресу та user agent браузера, а в застосунку також ваш ідентифікатор клієнта Paddle і дані про те, як ви користуєтеся застосунком.",
 	"Vault": "Сховище",
 	"Note": "Замітка",
 	"Sync": "Синхронізація",
-	"Settings": "Налаштування",
-	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Інструмент Paddle для відновлення платежів тепер завантажується на головній сторінці, а для клієнтів, які оформили підписку, і в застосунку. Paddle і ProfitWell отримують вашу IP-адресу та user agent браузера, а в застосунку також ваш ідентифікатор клієнта Paddle і дані про те, як ви користуєтеся застосунком."
+	"Settings": "Налаштування"
 }
