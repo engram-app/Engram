@@ -85,3 +85,19 @@ def test_read_timeout_is_not_retried(monkeypatch, sleeps):
     with pytest.raises(requests.ReadTimeout):
         ClerkClient("sk_test_fake").delete_user("user_x")
     assert len(calls) == 1
+
+
+def test_connect_failure_after_urllib3_retries_is_not_retried_again(monkeypatch, sleeps):
+    from urllib3.exceptions import MaxRetryError
+
+    calls = _script(monkeypatch, [requests.ConnectionError(MaxRetryError(None, "/", "refused"))])
+    with pytest.raises(requests.ConnectionError):
+        ClerkClient("sk_test_fake").find_user_by_email("e@example.com")
+    assert len(calls) == 1
+
+
+def test_connect_timeout_is_not_retried_again(monkeypatch, sleeps):
+    calls = _script(monkeypatch, [requests.ConnectTimeout("slow connect")])
+    with pytest.raises(requests.ConnectTimeout):
+        ClerkClient("sk_test_fake").find_user_by_email("f@example.com")
+    assert len(calls) == 1

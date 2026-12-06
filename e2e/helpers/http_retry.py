@@ -16,6 +16,7 @@ import time
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "OPTIONS"})
@@ -40,6 +41,15 @@ def retry(**overrides) -> Retry:
 RESET_BACKOFFS = (0.5, 1.0)  # 3 attempts total
 
 
+def _connect_already_retried(e: requests.ConnectionError) -> bool:
+    """urllib3's own connect retries are exhausted (MaxRetryError) or timed
+    out; looping again would multiply a 10 s connect timeout by 4 x 3 = 120 s
+    and blow the wall-clock budgets in clerk.py."""
+    return isinstance(e, requests.ConnectTimeout) or isinstance(
+        e.args[0] if e.args else None, MaxRetryError
+    )
+
+
 class ResetRetryAdapter(HTTPAdapter):
     """HTTPAdapter that re-sends once the server dropped a reused connection.
 
@@ -55,7 +65,9 @@ class ResetRetryAdapter(HTTPAdapter):
         for delay in RESET_BACKOFFS:
             try:
                 return super().send(request, **kw)
-            except requests.ConnectionError:
+            except requests.ConnectionError as e:
+                if _connect_already_retried(e):
+                    raise
                 time.sleep(delay)
         return super().send(request, **kw)
 
