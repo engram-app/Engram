@@ -893,23 +893,19 @@ jobs:
           # (measured 4081 tests under --stale vs 4081 full for the same tree).
           #
           # With the sha in the key every run misses, so every run SAVES a fresh
-          # _build, and the restore-key prefix below picks up the most recent one.
-          DEV_PREFIX="mix-build-dev-v2-${BEAM}-${{ hashFiles('mix.lock') }}-"
-          TEST_PREFIX="mix-build-test-v2-${BEAM}-${{ hashFiles('mix.lock') }}-"
-          DEV_KEY="${DEV_PREFIX}${{ github.sha }}"
-          TEST_KEY="${TEST_PREFIX}${{ github.sha }}"
+          # _build, and the restore-key prefix picks up the most recent one.
+          #
+          # The prefix is scoped twice. LOCKFILE: a beam-only prefix would reuse a
+          # _build compiled against a different dependency set, which crashes
+          # protocol consolidation on the incremental compile. REF: an unscoped
+          # prefix returns the newest entry from ANY branch, so a draft that
+          # renamed a function poisoned another PR's compile (#2827). The ref scope
+          # is in the saved key; restore-keys try the own branch, then main only.
+          # Logic and tests: ci/bin/build-cache-keys, test/scripts/build_cache_keys_test.sh.
           echo "deps=$DEPS_KEY" >> "$GITHUB_OUTPUT"
-          echo "build-dev=$DEV_KEY" >> "$GITHUB_OUTPUT"
-          echo "build-test=$TEST_KEY" >> "$GITHUB_OUTPUT"
-          # The fallback prefixes INCLUDE the lockfile hash on purpose. A
-          # beam-only prefix would let a restore cross a mix.lock change and
-          # reuse a _build compiled against a different dependency set, which
-          # crashes protocol consolidation on the incremental compile — the
-          # hazard the "No restore-keys" comments below were guarding against.
-          # Scoping the prefix to the lockfile keeps that guarantee while still
-          # allowing fallback to an older commit's build of the SAME deps.
-          echo "build-dev-restore=$DEV_PREFIX"   >> "$GITHUB_OUTPUT"
-          echo "build-test-restore=$TEST_PREFIX" >> "$GITHUB_OUTPUT"
+          LOCK_HASH="${{ hashFiles('mix.lock') }}" SHA="${{ github.sha }}" \
+            EVENT_NAME="${{ github.event_name }}" REF_NAME="${{ github.ref_name }}" \
+            HEAD_REF="${{ github.head_ref }}" ci/bin/build-cache-keys
 
       # runs-on/cache (SHA-pinned fork of actions/cache) stores the Elixir
       # deps/ + _build caches on the FastRaid MinIO over LAN, not GitHub's Azure
@@ -3728,6 +3724,11 @@ jobs:
         # The old inline loop passed every skip, so a prebuild-mix pull timeout
         # turned `ci` green with zero tests run (#2453).
         run: bash test/scripts/check_gates_test.sh
+
+      - name: _build cache key scoping self-check
+        # Guards ci/bin/build-cache-keys: prefix restores may only reuse main or
+        # the PR's own branch (#2827).
+        run: bash test/scripts/build_cache_keys_test.sh
 
       - name: merge queue (merge_group) self-check
         # The queue path only runs once the ruleset enables the queue, so a
