@@ -23,7 +23,7 @@ import requests
 
 from websockets.sync.client import connect as ws_connect
 
-from .cdp import MAIN_WINDOW_PROBE, CdpClient
+from .cdp import MAIN_WINDOW_PROBE, PLUGIN_ID, CdpClient
 
 logger = logging.getLogger(__name__)
 
@@ -596,6 +596,12 @@ class ObsidianInstance:
         Fresh Obsidian installs have restricted mode on. The gate is:
         localStorage.getItem("enable-plugin-" + app.appId) === "true"
         We set this flag, then load the plugin programmatically.
+
+        A kept profile (stop(keep_config=True)) boots with the flag already
+        set, so Obsidian loads the plugin itself. Loading it again races that
+        load into two instances; the second throws on registerView before its
+        onLayoutReady is wired, and if it is the one left in app.plugins the
+        engine never turns ready. Load only when Obsidian won't.
         """
         cdp = CdpClient(self.cdp_port)
 
@@ -625,17 +631,26 @@ class ObsidianInstance:
         else:
             raise TimeoutError("Plugin manifest not found")
 
-        # Enable community plugins by setting the localStorage flag
-        await cdp.evaluate(
-            'localStorage.setItem("enable-plugin-" + app.appId, "true")'
+        # Read before setting the flag: true means it was set when Obsidian
+        # booted, so its own startup is already loading the plugin (manifests
+        # are loaded above, which is when it starts).
+        auto_loads = await cdp.evaluate(
+            f'app.plugins.isEnabled() && app.plugins.enabledPlugins.has("{PLUGIN_ID}")'
         )
-        logger.info("[%s] Community plugins enabled via localStorage", self.name)
+        if auto_loads is True:
+            logger.info("[%s] Obsidian loads the plugin itself (kept profile)", self.name)
+        else:
+            # Enable community plugins by setting the localStorage flag
+            await cdp.evaluate(
+                'localStorage.setItem("enable-plugin-" + app.appId, "true")'
+            )
+            logger.info("[%s] Community plugins enabled via localStorage", self.name)
 
-        # Load the plugin (void return — don't try to serialize the result)
-        await cdp.evaluate(
-            'app.plugins.loadPlugin("engram-vault-sync").then(() => "ok")',
-            await_promise=True,
-        )
+            # Load the plugin (void return — don't try to serialize the result)
+            await cdp.evaluate(
+                f'app.plugins.loadPlugin("{PLUGIN_ID}").then(() => "ok")',
+                await_promise=True,
+            )
 
         # Wait for syncEngine.ready
         await cdp.wait_for_plugin_ready(timeout=30)
