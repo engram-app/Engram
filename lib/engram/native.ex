@@ -726,27 +726,73 @@ defmodule Engram.Native do
   end
 
   @doc """
-  `%{rss, erlang_total, erlang_system, nif_live, unaccounted}` in bytes.
-  `unaccounted = rss - erlang_total`: memory held outside every allocator
-  the BEAM knows about.
-  """
-  def memory_snapshot do
-    total = :erlang.memory(:total)
-    rss = rss_bytes()
+  `{measurements, %{source: source}}`, bytes. `measurements` is
+  `%{rss, charged, erlang_total, erlang_system, nif_live, allocated, unaccounted}`.
 
-    %{
-      rss: rss,
-      erlang_total: total,
-      erlang_system: :erlang.memory(:system),
-      nif_live: live_bytes(),
-      unaccounted: rss && rss - total
-    }
+  `unaccounted = charged - erlang_total`. `charged` is memory counted once:
+  the cgroup usage (`:cgroup`, what Fargate enforces) when readable, else
+  RSS (`:rss`). RSS alone overstates by the BEAM JIT's double-mapped code
+  pages (~55 MB), so `:rss` is the fallback only. `allocated` is the sum of
+  ERTS allocator carrier sizes; `allocated - erlang_total` is allocator slack.
+
+  Readers (`:rss`, `:cgroup`, `:total`, `:allocated`) are injectable for tests.
+  """
+  def memory_snapshot(readers \\ []) do
+    read = fn key, default -> Keyword.get(readers, key, default).() end
+    total = read.(:total, fn -> :erlang.memory(:total) end)
+    rss = read.(:rss, &rss_bytes/0)
+    cgroup = read.(:cgroup, &cgroup_bytes/0)
+    {charged, source} = charged_memory(cgroup, rss)
+
+    {%{
+       rss: rss,
+       charged: charged,
+       erlang_total: total,
+       erlang_system: :erlang.memory(:system),
+       nif_live: live_bytes(),
+       allocated: read.(:allocated, &allocator_carrier_bytes/0),
+       unaccounted: charged && charged - total
+     }, %{source: source}}
   end
+
+  @doc false
+  def charged_memory(cgroup, _rss) when is_integer(cgroup), do: {cgroup, :cgroup}
+  def charged_memory(_cgroup, rss) when is_integer(rss), do: {rss, :rss}
+  def charged_memory(_, _), do: {nil, :none}
 
   defp rss_bytes do
     with {:ok, status} <- File.read("/proc/self/status"),
          [_, kb] <- Regex.run(~r/VmRSS:\s+(\d+) kB/, status),
          do: String.to_integer(kb) * 1024,
          else: (_ -> nil)
+  end
+
+  # cgroup v2, then v1.
+  defp cgroup_bytes do
+    Enum.find_value(
+      ["/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"],
+      fn path ->
+        with {:ok, raw} <- File.read(path),
+             {n, _} <- Integer.parse(String.trim(raw)),
+             do: n,
+             else: (_ -> nil)
+      end
+    )
+  end
+
+  # Sum of mbcs + sbcs carrier sizes over every instance of every allocator.
+  # Cost is a few hundred terms per poll (15 s), no per-request work.
+  defp allocator_carrier_bytes do
+    for alloc <- :erlang.system_info(:alloc_util_allocators),
+        {:allocator, _} = key <- [{:allocator, alloc}],
+        instances = :erlang.system_info(key),
+        is_list(instances),
+        {:instance, _, info} <- instances,
+        {type, props} <- info,
+        type in [:mbcs, :sbcs, :mbcs_pool],
+        {:carriers_size, size, _, _} <- props,
+        reduce: 0 do
+      acc -> acc + size
+    end
   end
 end

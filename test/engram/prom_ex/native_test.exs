@@ -14,11 +14,18 @@ defmodule Engram.PromEx.NativeTest do
     :ok = Native.execute_native_memory()
 
     assert_receive {[:engram, :vm, :native_memory], ^ref,
-                    %{rss: rss, erlang_total: total, nif_live: live, unaccounted: gap}, %{}}
+                    %{
+                      rss: rss,
+                      charged: charged,
+                      erlang_total: total,
+                      nif_live: live,
+                      unaccounted: gap
+                    }, %{source: source}}
 
     # `unaccounted` can be NEGATIVE: the BEAM counts memory it has allocated,
     # some of which the OS has not made resident yet. Only its trend matters.
-    assert rss > 0 and gap == rss - total and is_integer(live)
+    assert rss > 0 and gap == charged - total and is_integer(live)
+    assert source in [:cgroup, :rss]
   end
 
   test "the poll emits [:engram, :nif, :envelope] per counted NIF" do

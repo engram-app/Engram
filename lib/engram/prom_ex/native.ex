@@ -18,7 +18,7 @@ defmodule Engram.PromEx.Native do
       their only count. Cumulative: read with `rate()`/`increase()`; a
       restart resets them.
     * `[:engram, :vm, :native_memory]`, polled: OS RSS against the BEAM's
-      own total. `unaccounted` (RSS minus everything the BEAM's allocators
+      own total. `unaccounted` (cgroup usage, else RSS, minus everything the BEAM's allocators
       know about) is the only signal for native memory held OUTSIDE them:
       a third-party NIF on its own allocator (y_ex, mjml) shows up only
       there. Alert on its growth, not its level: shared libraries and code
@@ -109,14 +109,20 @@ defmodule Engram.PromEx.Native do
         {__MODULE__, :execute_native_memory, []},
         for {key, description} <- [
               rss: "OS resident set size of the BEAM process.",
+              charged:
+                "Memory charged once: cgroup usage, else RSS (see unaccounted source tag).",
+              allocated:
+                "Sum of ERTS allocator carrier sizes; minus erlang_total is allocator slack.",
               erlang_total: "Everything the BEAM's own allocators account for.",
               nif_live: "Live Rust heap bytes of the in-house NIF library.",
-              unaccounted: "RSS the BEAM cannot attribute: native memory outside its allocators."
+              unaccounted:
+                "Charged memory (cgroup, else RSS) the BEAM cannot attribute; tag source says which."
             ] do
           last_value(prefix ++ [key, :bytes],
             event_name: @memory_event,
             measurement: key,
-            description: description
+            description: description,
+            tags: if(key == :unaccounted, do: [:source], else: [])
           )
         end
       )
@@ -138,7 +144,8 @@ defmodule Engram.PromEx.Native do
   def execute_native_memory do
     # nil (no /proc RSS) is passed through, not dropped: the Peep reporter
     # skips a nil measurement but records 1 for an absent key.
-    :telemetry.execute(@memory_event, Engram.Native.memory_snapshot(), %{})
+    {measurements, meta} = Engram.Native.memory_snapshot()
+    :telemetry.execute(@memory_event, measurements, meta)
   end
 end
 

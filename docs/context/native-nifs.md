@@ -710,7 +710,7 @@ following closes part of it:
    in the NIF instead (above, "Envelope telemetry"); the event cost 7x the
    crypto on a 40-byte field.
 4. **Watch what nobody attributes.** `[:engram, :vm, :native_memory]` (polled
-   every 15 s) reports `rss - :erlang.memory(:total)` as `unaccounted`. A
+   every 15 s) reports `charged - :erlang.memory(:total)` as `unaccounted`, where `charged` is cgroup usage (`memory.current` v2, `memory.usage_in_bytes` v1; what Fargate enforces), falling back to RSS (tag `source` says which). Before 2026-12 it was RSS minus total, which overstated by ~55 MB because the JIT double-maps code pages and RSS counts both; expect a one-time drop. `allocated` (sum of ERTS allocator carrier sizes) minus `erlang_total` is allocator slack. A
    third-party NIF on its own allocator only shows up there. It is tens of
    MB at boot (code, shared libraries) and can go negative (the BEAM counts
    allocated memory the OS has not made resident), so alert on growth, not

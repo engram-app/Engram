@@ -89,10 +89,32 @@ defmodule Engram.Native.KeywordEncodeTest do
     end
 
     test "memory_snapshot sets RSS against what the BEAM accounts for" do
-      snap = Engram.Native.memory_snapshot()
-      assert snap.rss > 0
-      assert snap.unaccounted == snap.rss - snap.erlang_total
+      {snap, %{source: source}} = Engram.Native.memory_snapshot()
+      assert snap.rss > 0 and source in [:cgroup, :rss]
+      assert snap.unaccounted == snap.charged - snap.erlang_total
       assert is_integer(snap.nif_live)
+      assert snap.allocated > 0
+    end
+
+    test "memory_snapshot prefers cgroup usage over RSS" do
+      r = [rss: fn -> 500 end, total: fn -> 200 end, allocated: fn -> 250 end]
+      {snap, meta} = Engram.Native.memory_snapshot([cgroup: fn -> 440 end] ++ r)
+      assert meta == %{source: :cgroup} and snap.unaccounted == 240 and snap.rss == 500
+      assert snap.allocated == 250
+    end
+
+    test "memory_snapshot falls back to RSS, then to nil" do
+      r = [total: fn -> 200 end, allocated: fn -> 0 end]
+
+      {snap, meta} =
+        Engram.Native.memory_snapshot([cgroup: fn -> nil end, rss: fn -> 500 end] ++ r)
+
+      assert meta == %{source: :rss} and snap.unaccounted == 300
+
+      {snap, meta} =
+        Engram.Native.memory_snapshot([cgroup: fn -> nil end, rss: fn -> nil end] ++ r)
+
+      assert meta == %{source: :none} and snap.unaccounted == nil
     end
   end
 end
