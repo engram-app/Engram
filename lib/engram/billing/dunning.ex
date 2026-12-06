@@ -26,6 +26,21 @@ defmodule Engram.Billing.Dunning do
   def transition(_previous, _new), do: nil
 
   @doc """
+  The status to store when Paddle reports `incoming` for a row now at `current`.
+
+  A paused subscription only reaches `past_due` through a resume (ours or the
+  customer portal's) whose charge was declined. Paddle then runs a fresh
+  30-day recovery on it. Mirroring that `past_due` would re-grant the paid tier
+  (`past_due` is entitled grace) for every declined resume, and the pause that
+  follows would send another lapse email. So the row stays `paused` until
+  Paddle reports a real outcome (active, paused, canceled).
+  `Engram.Billing.Reconciliation` uses this too, so the held row is not drift.
+  """
+  @spec stored_status(String.t() | nil, String.t() | nil) :: String.t() | nil
+  def stored_status("paused", "past_due"), do: "paused"
+  def stored_status(_current, incoming), do: incoming
+
+  @doc """
   Runs inside the row's transaction. On a lapse: drops the user to Free for
   good (stamps the Free acceptance, as a cancel does, so a lapsed account is not
   sent back to the plan wizard) and queues the one lapse email, atomically with
@@ -34,9 +49,7 @@ defmodule Engram.Billing.Dunning do
   @spec in_transaction(Subscription.t(), Subscription.t()) :: :ok
   def in_transaction(%Subscription{status: previous}, %Subscription{status: new} = updated) do
     if transition(previous, new) == :lapsed do
-      {:ok, _user, _won_or_lost} =
-        Engram.Onboarding.stamp_free_tier(%Engram.Accounts.User{id: updated.user_id})
-
+      :ok = Engram.Billing.stamp_free_after_paid(updated)
       {:ok, _job} = PlanEndedEmail.enqueue(updated.user_id)
     end
 

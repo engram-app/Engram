@@ -5,6 +5,8 @@ defmodule Engram.BillingDunningTest do
 
   import Mox
 
+  import Ecto.Query, only: [from: 2]
+
   alias Engram.Billing
   alias Engram.Workers.PlanEndedEmail
 
@@ -101,6 +103,38 @@ defmodule Engram.BillingDunningTest do
     assert {:ok, _} = Engram.Billing.Subscriptions.resume(user)
     deliver("subscription.updated", "active", "03")
     assert Billing.tier(user) == :pro
+  end
+
+  # Paddle: a resume whose charge is declined moves the paused subscription to
+  # past_due and Retain runs a fresh 30-day recovery. Mirroring that past_due
+  # would re-grant the paid tier (past_due is entitled) per declined resume.
+  test "a declined resume keeps the row paused: no new grace, no second email", %{user: user} do
+    deliver("subscription.past_due", "past_due", "01")
+    deliver("subscription.updated", "paused", "02")
+    assert_outcome(:lapsed)
+
+    deliver("subscription.past_due", "past_due", "03")
+    assert Billing.tier(user) == :free
+
+    assert Repo.reload!(Billing.get_subscription(user), skip_tenant_check: true).status ==
+             "paused"
+
+    deliver("subscription.updated", "paused", "04")
+    assert [_one] = all_enqueued(worker: PlanEndedEmail)
+
+    # The card is fixed during the new recovery: access comes back.
+    deliver("subscription.updated", "active", "05")
+    assert Billing.tier(user) == :pro
+  end
+
+  test "the lapse email skips a row whose tier has no paid plan", %{user: user} do
+    Repo.update_all(
+      from(s in Engram.Billing.Subscription, where: s.user_id == ^user.id),
+      [set: [status: "paused", tier: "free"]],
+      skip_tenant_check: true
+    )
+
+    assert :ok = perform_job(PlanEndedEmail, %{user_id: user.id})
   end
 
   test "resume refuses a subscription that is not paused", %{user: user} do

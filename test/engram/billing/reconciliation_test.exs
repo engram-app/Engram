@@ -167,6 +167,33 @@ defmodule Engram.Billing.ReconciliationTest do
                Reconciliation.run(7)
     end
 
+    test "a paused row held over Paddle's past_due (declined resume) is not drift" do
+      user = insert(:user)
+
+      insert(:subscription,
+        user: user,
+        paddle_subscription_id: "sub_held",
+        paddle_customer_id: "ctm_held",
+        tier: "starter",
+        status: "paused",
+        current_period_end: ~U[2026-06-30 00:00:00Z]
+      )
+
+      Engram.Paddle.ClientMock
+      |> expect(:list_subscriptions, fn _since ->
+        {:ok,
+         [
+           paddle_sub(%{
+             "id" => "sub_held",
+             "customer_id" => "ctm_held",
+             "status" => "past_due"
+           })
+         ]}
+      end)
+
+      assert %{drift: []} = Reconciliation.run(7)
+    end
+
     test "detects :tier_mismatch" do
       user = insert(:user)
 

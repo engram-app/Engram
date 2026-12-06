@@ -1459,7 +1459,7 @@ defmodule Engram.Billing do
     # acceptance timestamp. Same transaction as the subscription write.
     stamp_free = fn locked ->
       if user && is_nil(user.free_tier_accepted_at),
-        do: stamp_free_at_cancel(user, locked),
+        do: stamp_free_after_paid(locked),
         else: :ok
     end
 
@@ -1548,6 +1548,8 @@ defmodule Engram.Billing do
 
       if stale_event?(locked, occurred_at), do: Repo.rollback(:stale)
 
+      attrs = hold_status(attrs, locked)
+
       case locked |> Subscription.changeset(attrs) |> Repo.update() do
         {:ok, updated} ->
           :ok = in_transaction.(locked)
@@ -1559,6 +1561,11 @@ defmodule Engram.Billing do
       end
     end)
   end
+
+  defp hold_status(%{status: incoming} = attrs, locked),
+    do: %{attrs | status: Dunning.stored_status(locked.status, incoming)}
+
+  defp hold_status(attrs, _locked), do: attrs
 
   # The attrs every subscription event writes: status, period, the stamp (when
   # the event carries one) and the tier (unless the price_id is unknown).
@@ -1688,8 +1695,16 @@ defmodule Engram.Billing do
   # A Free stamp that finds no row must not roll back the cancel beside it:
   # Paddle's state is the truth, and a retry would find the same missing row.
   # Logged so the missing stamp is visible.
-  defp stamp_free_at_cancel(user, sub) do
-    case Engram.Onboarding.stamp_free_tier(user) do
+  @doc """
+  Stamps the Free acceptance on the owner of `sub` when a paid plan ends
+  (cancel, or a payment-recovery lapse in `Engram.Billing.Dunning`), so the
+  account drops to Free instead of back to the plan wizard. Runs inside the
+  subscription write's transaction. A missing user row is logged, not raised:
+  raising would roll back the status write and make Paddle retry forever.
+  """
+  @spec stamp_free_after_paid(Subscription.t()) :: :ok
+  def stamp_free_after_paid(%Subscription{user_id: user_id} = sub) do
+    case Engram.Onboarding.stamp_free_tier(%Engram.Accounts.User{id: user_id}) do
       {:ok, _user, _won_or_lost} ->
         :ok
 
@@ -1697,7 +1712,7 @@ defmodule Engram.Billing do
         Logger.warning(
           "free stamp at cancel found no user row",
           Metadata.with_category(:warning, :billing,
-            user_id: user.id,
+            user_id: user_id,
             paddle_subscription_id: sub.paddle_subscription_id
           )
         )
