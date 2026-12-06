@@ -60,5 +60,5 @@
 	"Note": "Ghi chú",
 	"Sync": "Đồng bộ hóa",
 	"Settings": "Cài đặt",
-	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Trang chủ hiện tải tập lệnh khôi phục thanh toán của Paddle, tập lệnh này gửi địa chỉ IP và user agent của trình duyệt của khách truy cập đến Paddle và ProfitWell."
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Công cụ khôi phục thanh toán của Paddle hiện được tải trên trang chủ và, với khách hàng đã đăng ký, cả trong ứng dụng. Paddle và ProfitWell nhận địa chỉ IP và user agent trình duyệt của bạn, và trong ứng dụng còn nhận ID khách hàng Paddle của bạn cùng cách bạn dùng ứng dụng."
 }

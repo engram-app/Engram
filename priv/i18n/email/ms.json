@@ -60,5 +60,5 @@
 	"Note": "Nota",
 	"Sync": "Segerakkan",
 	"Settings": "Tetapan",
-	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Laman utama kini memuatkan skrip pemulihan pembayaran Paddle, yang menghantar alamat IP dan ejen pengguna pelayar pelawat kepada Paddle dan ProfitWell."
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Alat pemulihan pembayaran Paddle kini dimuatkan di laman utama dan, bagi pelanggan yang telah melanggan, dalam aplikasi. Paddle dan ProfitWell menerima alamat IP dan ejen pengguna pelayar anda, dan dalam aplikasi juga ID pelanggan Paddle anda serta cara anda menggunakan aplikasi."
 }

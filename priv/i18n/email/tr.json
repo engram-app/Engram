@@ -60,5 +60,5 @@
 	"Note": "Not",
 	"Sync": "Senkronizasyon",
 	"Settings": "Ayarlar",
-	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Ana sayfa artık Paddle'ın ödeme kurtarma betiğini yüklüyor; bu betik, ziyaretçinin IP adresini ve tarayıcı kullanıcı aracısını Paddle ve ProfitWell'e gönderir."
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle'ın ödeme kurtarma aracı artık ana sayfada ve abone olmuş müşteriler için uygulamada da yükleniyor. Paddle ve ProfitWell IP adresinizi ve tarayıcı kullanıcı aracınızı, uygulamada ise ayrıca Paddle müşteri kimliğinizi ve uygulamayı nasıl kullandığınızı alır."
 }

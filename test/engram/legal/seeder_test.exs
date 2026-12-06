@@ -27,7 +27,7 @@ defmodule Engram.Legal.SeederTest do
     assert :ok = Seeder.seed()
 
     assert Legal.hash_for("privacy_policy", "2026-12-05") ==
-             "298f58513a803b2ba52e4d74c7be9a26dbc54a2bd193b0651df278965afcbc4f"
+             "1df3d76ea8001dc19122d90f8eebb8b4abd4bad13593064be39c7acf8b8356d2"
 
     assert %{material: false, effective_date: ~D[2026-12-19], changelog: changelog} =
              Seeder.version_meta()["privacy_policy"]["2026-12-05"]
@@ -36,6 +36,7 @@ defmodule Engram.Legal.SeederTest do
     assert changelog =~ "Paddle"
     assert changelog =~ "IP address"
     assert changelog =~ "user agent"
+    assert changelog =~ "customer ID"
     assert Legal.required_floor("privacy_policy") == nil
   end
 

@@ -60,5 +60,5 @@
 	"Note": "Notiz",
 	"Sync": "Synchronisieren",
 	"Settings": "Einstellungen",
-	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Die Startseite lädt jetzt das Zahlungswiederherstellungs-Skript von Paddle, das die IP-Adresse und den Browser-User-Agent eines Besuchers an Paddle und ProfitWell sendet."
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Das Zahlungswiederherstellungs-Tool von Paddle wird jetzt auf der Startseite und für Kunden mit Abonnement auch in der App geladen. Paddle und ProfitWell erhalten deine IP-Adresse und den Browser-User-Agent, in der App zusätzlich deine Paddle-Kunden-ID und Angaben dazu, wie du die App nutzt."
 }

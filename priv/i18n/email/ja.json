@@ -60,5 +60,5 @@
 	"Note": "ノート",
 	"Sync": "同期",
 	"Settings": "設定",
-	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "ホームページで Paddle の支払い回復スクリプトを読み込むようになりました。このスクリプトは、訪問者の IP アドレスとブラウザーのユーザーエージェントを Paddle と ProfitWell に送信します。"
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle の支払い回復ツールが、ホームページと、購読中のお客様向けにアプリ内でも読み込まれるようになりました。Paddle と ProfitWell は、お客様の IP アドレスとブラウザーのユーザーエージェントを受け取り、アプリ内ではさらに Paddle の顧客 ID とアプリの利用状況も受け取ります。"
 }
