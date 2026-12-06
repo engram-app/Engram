@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Sets source mtimes in prebuild-mix before a cached _build is restored.
+#
+# Mix 1.17 recompiles a source when its size changed, or when its mtime is
+# newer than the mtime recorded in the manifest AND its digest changed. A
+# same-size edit whose mtime is not newer is skipped. The restored _build may
+# come from another commit (the main fallback in ci/bin/build-cache-keys), and
+# its manifest records that commit's mtimes. With lib/ at last-commit time, a
+# file whose commit is older than the cached one kept the cached .beam: #2827
+# was exactly that (forget_copied -> forget_points, 13 bytes each).
+#
+#   lib/, test/support/: "now", so every source is newer than any cached
+#     compile and the digest decides. Re-hashing ~400 files costs milliseconds
+#     and recompiles 0 unchanged files.
+#   mix.exs, mix.lock, config/: last-commit time, as before, so an unchanged
+#     project or config file does not widen what Mix re-checks.
+#
+# Guarded by test/scripts/source_mtimes_test.sh.
+set -euo pipefail
+
+git ls-files -z -- mix.exs mix.lock config \
+  | xargs -0 -r -P 8 -I{} sh -c 'touch -d "@$(git log -1 --format=%ct -- "{}")" "{}"'
+git ls-files -z -- lib test/support | xargs -0 -r touch --

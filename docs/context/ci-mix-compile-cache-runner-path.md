@@ -53,13 +53,17 @@ exports `MIXW_NETWORK` + `MIXW_DATABASE_URL`; the wrapper then joins that
 network, publishes `$PORT` on 127.0.0.1 for Playwright and Vite, and points
 `DATABASE_URL` at `pg:5432`.
 
-### The mtime-normalize step is vestigial
-`prebuild-mix` also resets each source file's mtime to its last-commit time
-(which is why it checks out with `fetch-depth: 0`). That step does nothing
-useful. On Elixir 1.17 Mix uses mtime only to pick files to re-hash, then
-compares content digests. Touching every source to "now" recompiles 0 files
-(re-measured 2026-10-03 on 1.17.3 / OTP 27). The workflow comment claiming
-"no content-hash fallback" is wrong. See [ci-fingerprint-markers.md](ci-fingerprint-markers.md).
+### Source mtimes decide whether a same-size edit is seen
+On Elixir 1.17 Mix recompiles a source when its size changed, or when its
+mtime is newer than the mtime in the manifest AND its digest changed. A
+same-size edit with an older mtime is skipped silently (reproduced on 1.17.3:
+`:forget_copied` -> `:forget_points` at an older mtime kept the old .beam).
+`prebuild-mix` used to set every source to its last-commit time, so a _build
+restored from a newer commit hid such edits (#2827). `ci/bin/source-mtimes` now
+sets `lib/` and `test/support/` to "now" (the digest decides; recompiles 0
+unchanged files, re-measured 2026-10-03) and keeps `mix.exs`, `mix.lock` and
+`config/` at last-commit time, which is why the job checks out with
+`fetch-depth: 0`.
 
 ## Gotchas
 - `Cache hit` / `Cache restored successfully` only proves the bytes
