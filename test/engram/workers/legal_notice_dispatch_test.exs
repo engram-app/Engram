@@ -3,6 +3,7 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
   use Oban.Testing, repo: Engram.Repo
   import Ecto.Query
 
+  alias Engram.Legal.Seeder
   alias Engram.Legal.TermsVersion
   alias Engram.LegalFixtures
   alias Engram.Workers.LegalNoticeDispatch
@@ -44,14 +45,43 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
   # Models the real deploy: the 2026-10-12 notice already went out, then the
   # release carrying 2026-10-14 boots and seeds again. Nobody gets an email.
   test "deploying the silent 2026-10-14 privacy version emails nobody" do
-    assert :ok = Engram.Legal.Seeder.seed()
+    assert :ok = Seeder.seed()
 
-    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version == "2026-10-12")
+    # Later announced versions (2026-12-05) are stamped too: this test is about
+    # 2026-10-14 only, and the 12-05 send has its own test below.
+    from(v in TermsVersion,
+      where: v.document == "privacy_policy" and v.version in ["2026-10-12", "2026-12-05"]
+    )
     |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
-    assert :ok = Engram.Legal.Seeder.seed()
+    assert :ok = Seeder.seed()
     assert :ok = perform_job(LegalNoticeDispatch, %{})
     assert email_jobs() == []
+    assert Engram.Legal.required_floor("privacy_policy") == nil
+  end
+
+  # The shipped 2026-12-05 entry: notice-only, so the first dispatch after a
+  # deploy before its effective date emails each user once and a second run
+  # sends nothing more. From 2026-12-19 on, the same row is no longer due: a
+  # deploy that late announces nothing, and this test must not turn CI red.
+  test "the shipped privacy 2026-12-05 version emails once, notice-only", %{live: live} do
+    assert :ok = Seeder.seed()
+
+    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != "2026-12-05")
+    |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
+
+    assert :ok = perform_job(LegalNoticeDispatch, %{})
+
+    if Date.before?(Date.utc_today(), ~D[2026-12-19]) do
+      assert {live.id, "notice", "2026-12-05"} in email_jobs()
+    else
+      assert email_jobs() == []
+    end
+
+    sent = length(email_jobs())
+
+    assert :ok = perform_job(LegalNoticeDispatch, %{})
+    assert length(email_jobs()) == sent
     assert Engram.Legal.required_floor("privacy_policy") == nil
   end
 
