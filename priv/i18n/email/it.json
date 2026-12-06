@@ -56,9 +56,9 @@
 	"Read the full Terms of Service": "Leggi l'intero contratto di servizio",
 	"Your notes are your AI's memory.": "Le tue note sono la memoria della tua IA.",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "Le statistiche dell'app sono ora collegate al tuo account (email, piano, conteggio utilizzi). Il contenuto delle tue note non viene mai inviato.",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Lo strumento di recupero dei pagamenti di Paddle ora viene caricato nella home page e, per i clienti che si sono abbonati, anche nell'app. Paddle e ProfitWell ricevono il tuo indirizzo IP e lo user agent del browser e, nell'app, anche il tuo ID cliente Paddle e il modo in cui usi l'app.",
 	"Vault": "Vault",
 	"Note": "Nota",
 	"Sync": "Sincronizza",
-	"Settings": "Impostazioni",
-	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Lo strumento di recupero dei pagamenti di Paddle ora viene caricato nella home page e, per i clienti che si sono abbonati, anche nell'app. Paddle e ProfitWell ricevono il tuo indirizzo IP e lo user agent del browser e, nell'app, anche il tuo ID cliente Paddle e il modo in cui usi l'app."
+	"Settings": "Impostazioni"
 }
