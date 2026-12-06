@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.107.1](https://github.com/engram-app/Engram/compare/0.107.0...0.107.1) (2026-12-06)
+
+
+### Performance Improvements
+
+* **db:** per-note LATERAL chunk_points counts ([#2826](https://github.com/engram-app/Engram/issues/2826)) ([a9573a4](https://github.com/engram-app/Engram/commit/a9573a4c06bb40b7cfb687cb71bc08ab79c05be4))
+
 ## [0.107.0](https://github.com/engram-app/Engram/compare/0.106.0...0.107.0) (2026-12-05)
 
 
