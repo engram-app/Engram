@@ -1015,7 +1015,7 @@ defmodule Engram.Indexing do
           from(n in Note,
             as: :owner,
             where: n.kind == "note",
-            inner_lateral_join: c in subquery(note_rows_count()),
+            inner_lateral_join: c in subquery(ChunkRows.note_count(:owner)),
             on: true,
             group_by: n.user_id,
             having: sum(c.n) > 0,
@@ -1026,11 +1026,6 @@ defmodule Engram.Indexing do
           from(c in Chunk, as: :owner, group_by: c.user_id, select: {c.user_id, count()})
       end
     end
-  end
-
-  # The `:owner` note's `chunk_points` rows, counted by index.
-  defp note_rows_count do
-    from(c in ChunkPoint, where: c.note_id == parent_as(:owner).id, select: %{n: count()})
   end
 
   @doc "How many of the account's notes are on keyword-only search (a floor tier)."

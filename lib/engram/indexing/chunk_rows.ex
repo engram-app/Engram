@@ -292,6 +292,15 @@ defmodule Engram.Indexing.ChunkRows do
     )
   end
 
+  @doc """
+  The outer note's `chunk_points` rows, counted by `(note_id, position)`:
+  one `%{n: count}` row per note bound as `binding` (`parent_as/1`), for a
+  LATERAL join. The one per-note row count over a query's notes.
+  """
+  @spec note_count(atom()) :: Ecto.Query.t()
+  def note_count(binding),
+    do: from(p in ChunkPoint, where: p.note_id == parent_as(^binding).id, select: %{n: count()})
+
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
   # and `vault_id` are the note's, so they never differ.
   @fields [:char_start, :char_end, :token_count, :qdrant_point_id, :context_hmac, :member_hmacs]
