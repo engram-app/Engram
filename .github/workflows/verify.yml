@@ -3712,6 +3712,11 @@ jobs:
         # judged 1 of 20 and passed), skips need a closed ledger row.
         run: bash test/scripts/rollback_compat_judge_test.sh
 
+      - name: Rollback-compat chunk-reads self-check
+        # Guards ci/rollback-compat/chunk-reads/hooks.sh: the phase-2 control
+        # must serve the negative's note, or its miss on 0.106.0 proves nothing.
+        run: bash test/scripts/rollback_compat_chunk_reads_test.sh
+
       - name: CI port-race retry self-check
         # Guards ci/bin/ci-docker-run-retry: retries only bind errors, cleans
         # up by name, bounded. Stub docker on PATH, no daemon needed.
