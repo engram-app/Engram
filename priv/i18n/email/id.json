@@ -59,5 +59,6 @@
 	"Vault": "Vault",
 	"Note": "Catatan",
 	"Sync": "Sinkronisasi",
-	"Settings": "Pengaturan"
+	"Settings": "Pengaturan",
+	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Beranda kini memuat skrip pemulihan pembayaran Paddle, yang mengirimkan alamat IP dan user agent browser pengunjung ke Paddle dan ProfitWell."
 }

@@ -59,5 +59,6 @@
 	"Vault": "Sejf",
 	"Note": "Notatka",
 	"Sync": "Synchronizacja",
-	"Settings": "Ustawienia"
+	"Settings": "Ustawienia",
+	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "Strona główna ładuje teraz skrypt odzyskiwania płatności Paddle, który wysyła adres IP i user agent przeglądarki odwiedzającego do Paddle i ProfitWell."
 }

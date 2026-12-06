@@ -59,5 +59,6 @@
 	"Vault": "仓库",
 	"Note": "笔记",
 	"Sync": "同步",
-	"Settings": "设置"
+	"Settings": "设置",
+	"The homepage now loads Paddle's payment-recovery script, which sends a visitor's IP address and browser user agent to Paddle and ProfitWell.": "主页现在会加载 Paddle 的付款恢复脚本，该脚本会将访客的 IP 地址和浏览器用户代理发送给 Paddle 和 ProfitWell。"
 }
