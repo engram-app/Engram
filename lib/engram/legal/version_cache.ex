@@ -34,6 +34,19 @@ defmodule Engram.Legal.VersionCache do
   def versions(document),
     do: Cache.fetch(:legal_version, {:versions, document}, fn -> Legal.versions(document) end)
 
+  @doc """
+  True once `version` of `document` is published and in force: its
+  effective_date has arrived, or it has none. Gates behaviour that a not yet
+  effective version discloses. Reads the cached version list, never the DB.
+  """
+  @spec in_force?(String.t(), String.t(), Date.t()) :: boolean()
+  def in_force?(document, version, today \\ Date.utc_today()) do
+    document
+    |> versions()
+    |> Enum.find(&(&1.version == version))
+    |> Legal.in_force?(today)
+  end
+
   @spec current_version(String.t()) :: String.t() | nil
   def current_version(document),
     do:

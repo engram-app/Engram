@@ -242,6 +242,13 @@ export default {
 	"Please complete onboarding.": "Sila lengkapkan proses permulaan.",
 	"Limit reached": "Had telah dicapai",
 	"Upgrade to continue.": "Tingkatkan untuk meneruskan.",
+	"Your subscription is paused": "Langganan anda telah ditangguhkan",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"Melanjutkan langganan akan mengecas kad yang tersimpan sekarang dan memulakan tempoh pengebilan baharu. Jika kad anda telah berubah, kemas kini terlebih dahulu.",
+	"Could not resume. Please update your payment method and try again.":
+		"Tidak dapat melanjutkan. Sila kemas kini kaedah pembayaran anda dan cuba lagi.",
+	"Resume subscription": "Lanjutkan langganan",
+	"Update payment method": "Kemas kini kaedah pembayaran",
 	"Go to Engram": "Pergi ke Engram",
 	"Opening secure checkout…": "Membuka semakan selamat…",
 	"This payment link is invalid or has expired":
@@ -420,7 +427,6 @@ export default {
 	Payment: "Pembayaran",
 	"Next payment": "Pembayaran seterusnya",
 	"No upcoming payment": "Tiada pembayaran yang akan datang",
-	"Update payment method": "Kemas kini kaedah pembayaran",
 	Subscription: "Langganan",
 	"Cancels on {date}": "Dibatalkan pada {date}",
 	"Pauses on {date}": "Ditangguhkan pada {date}",

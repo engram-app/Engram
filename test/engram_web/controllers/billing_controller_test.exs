@@ -196,6 +196,43 @@ defmodule EngramWeb.BillingControllerTest do
       assert json_response(get(conn, "/api/billing/config"), 200)["customer_id"] == "ctm_known"
     end
 
+    # In-app Retain shares the ctm_ id and app engagement with ProfitWell. The
+    # privacy version that discloses it (2026-12-05) takes effect 2026-12-19;
+    # before then the in-force policy does not cover it, so no Retain id.
+    test "withholds the Retain customer id until the disclosing privacy version is in force",
+         %{conn: conn, user: user} do
+      Engram.LegalFixtures.reset_version_cache()
+      on_exit(&Engram.LegalFixtures.reset_version_cache/0)
+      insert(:subscription, user: user, paddle_customer_id: "ctm_known", status: "past_due")
+      Engram.Cache.evict(:subscription, user.id)
+
+      body = json_response(get(conn, "/api/billing/config"), 200)
+      assert body["customer_id"] == "ctm_known"
+      assert body["retain_customer_id"] == nil
+
+      tomorrow = Date.add(Date.utc_today(), 1)
+
+      version =
+        Engram.LegalFixtures.insert_version(
+          document: "privacy_policy",
+          version: "2026-12-05",
+          material: false,
+          effective_date: tomorrow
+        )
+
+      Engram.LegalFixtures.reset_version_cache()
+      assert json_response(get(conn, "/api/billing/config"), 200)["retain_customer_id"] == nil
+
+      version
+      |> Ecto.Changeset.change(effective_date: Date.utc_today())
+      |> Engram.Repo.update!(skip_tenant_check: true)
+
+      Engram.LegalFixtures.reset_version_cache()
+
+      assert json_response(get(conn, "/api/billing/config"), 200)["retain_customer_id"] ==
+               "ctm_known"
+    end
+
     test "returns 401 without auth" do
       conn = build_conn() |> get("/api/billing/config")
       assert json_response(conn, 401)
@@ -639,6 +676,46 @@ defmodule EngramWeb.BillingControllerTest do
 
     test "no active sub returns 422", %{conn: conn} do
       body = conn |> post("/api/billing/reverse-cancel") |> json_response(422)
+      assert body["error"] == "no_active_subscription"
+    end
+  end
+
+  describe "POST /api/billing/resume" do
+    @describetag :session_auth
+
+    test "resumes a paused subscription", %{conn: conn, user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_paused", status: "paused")
+
+      expect(Engram.Paddle.ClientMock, :resume_subscription, fn "sub_paused" ->
+        {:ok, %{"status" => "active"}}
+      end)
+
+      body = conn |> post("/api/billing/resume") |> json_response(202)
+      assert body["status"] == "active"
+    end
+
+    test "422 not_paused for an active subscription, without calling Paddle", %{
+      conn: conn,
+      user: user
+    } do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_live", status: "active")
+      body = conn |> post("/api/billing/resume") |> json_response(422)
+      assert body["error"] == "not_paused"
+    end
+
+    test "surfaces a declined card as paddle_rejected", %{conn: conn, user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_paused", status: "paused")
+
+      expect(Engram.Paddle.ClientMock, :resume_subscription, fn _ ->
+        {:error, {:paddle_error, 400, %{"error" => %{"code" => "subscription_payment_declined"}}}}
+      end)
+
+      body = conn |> post("/api/billing/resume") |> json_response(422)
+      assert body["paddle_code"] == "subscription_payment_declined"
+    end
+
+    test "no subscription returns 422", %{conn: conn} do
+      body = conn |> post("/api/billing/resume") |> json_response(422)
       assert body["error"] == "no_active_subscription"
     end
   end

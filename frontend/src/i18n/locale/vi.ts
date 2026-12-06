@@ -236,6 +236,13 @@ export default {
 	"Please complete onboarding.": "Vui lòng hoàn tất quá trình hướng dẫn.",
 	"Limit reached": "Đã đạt giới hạn",
 	"Upgrade to continue.": "Nâng cấp để tiếp tục.",
+	"Your subscription is paused": "Đăng ký của bạn đang tạm dừng",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"Tiếp tục thanh toán sẽ tính phí vào thẻ đã lưu và bắt đầu một chu kỳ thanh toán mới. Nếu thẻ của bạn đã thay đổi, hãy cập nhật trước.",
+	"Could not resume. Please update your payment method and try again.":
+		"Không thể tiếp tục. Vui lòng cập nhật phương thức thanh toán của bạn và thử lại.",
+	"Resume subscription": "Tiếp tục đăng ký",
+	"Update payment method": "Cập nhật phương thức thanh toán",
 	"Go to Engram": "Truy cập Engram",
 	"Opening secure checkout…": "Đang mở trang thanh toán an toàn…",
 	"This payment link is invalid or has expired":
@@ -415,7 +422,6 @@ export default {
 	Payment: "Thanh toán",
 	"Next payment": "Thanh toán tiếp theo",
 	"No upcoming payment": "Không có thanh toán sắp tới",
-	"Update payment method": "Cập nhật phương thức thanh toán",
 	Subscription: "Đăng ký",
 	"Cancels on {date}": "Hủy vào {date}",
 	"Pauses on {date}": "Tạm dừng vào {date}",

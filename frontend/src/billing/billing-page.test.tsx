@@ -224,6 +224,35 @@ describe("BillingPage — Paddle effect cleanup", () => {
 		return { qc, ...utils };
 	}
 
+	// A paused subscription is still live at Paddle. A new checkout would make a
+	// second subscription beside it (the paused one can be resumed later from
+	// the customer portal and bill again), so resume is the only way back here.
+	it("paused subscription: shows the resume card, not the plan picker", async () => {
+		mockBillingApi();
+		const base = get.getMockImplementation()!;
+		get.mockImplementation(async (url: string) => {
+			if (url === "/billing/status") {
+				return {
+					tier: "free",
+					active: false,
+					trial_days_remaining: 0,
+					subscription: { status: "paused", tier: "pro", current_period_end: null },
+					caps: {},
+				};
+			}
+			return base(url);
+		});
+		initializePaddleMock.mockImplementation(async () => ({
+			Checkout: { open: vi.fn(), close: vi.fn() },
+		}));
+
+		renderBilling({ inline: false });
+
+		await screen.findByRole("button", { name: "Resume subscription" });
+		expect(screen.queryAllByRole("button", { name: /^Choose /u })).toHaveLength(0);
+		expect(screen.queryByRole("radio", { name: /annual/iu })).toBeNull();
+	});
+
 	it("onboarding (inline): initializes Paddle with displayMode=inline and frameTarget", async () => {
 		mockBillingApi();
 		initializePaddleMock.mockImplementation(async () => ({

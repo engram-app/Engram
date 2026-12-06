@@ -231,6 +231,20 @@ defmodule Engram.Paddle.Client.HTTP do
   end
 
   @impl true
+  def resume_subscription(subscription_id) when is_binary(subscription_id) do
+    request(
+      :post,
+      "/subscriptions/" <> subscription_id <> "/resume",
+      "subscription-resume",
+      fn
+        %Req.Response{status: 200, body: %{"data" => data}} -> {:ok, data}
+        _ -> :error
+      end,
+      json: %{effective_from: "immediately", on_resume: "start_new_billing_period"}
+    )
+  end
+
+  @impl true
   def preview_subscription_update(subscription_id, items, opts \\ [])
       when is_binary(subscription_id) and is_list(items) do
     request(

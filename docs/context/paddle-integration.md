@@ -92,6 +92,24 @@ Whatever the overlay sends becomes `data.custom_data` on every subscription webh
 
 **Support note (refunds).** Refunding an upgrade charge (origin subscription_update) does not change access. After approving it, change the subscription back to the previous price in Paddle with proration_billing_mode do_not_bill. Revisit if this happens more than about twice a month.
 
+## Dunning lifecycle (failed renewal payments)
+
+Paddle Retain (payment recovery) owns the retries and the "payment failed, update your card" emails (about days 1, 3, 5 and 7, retrying for 30 days). The dashboard setting at the end of recovery is **pause**, not cancel. We own everything else. `Engram.Billing.Dunning` reads each transition from the one subscription row, under its `FOR UPDATE` lock, so a duplicate or retried webhook is no transition.
+
+| Step | Paddle event | Our status | Access | Who tells the user |
+|------|--------------|-----------|--------|--------------------|
+| Renewal fails | `subscription.past_due` | `past_due` | Paid tier kept (grace) | Paddle Retain emails; SPA banner "Payment failed" (`BillingAlertBanner`, links to `#settings/billing`, where Update opens the card overlay) |
+| Card fixed, retry works | `subscription.updated` -> active | `active` | Paid | Paddle receipt. **No email from us.** |
+| Recovery runs out | `subscription.updated` + `subscription.paused` | `paused` | Free (`tier/1`); Free acceptance stamped so the account is not sent back to the plan wizard | **Us, once**: "Your Engram {plan} plan has ended" (`PlanEndedEmail`, queued in the status-write transaction). SPA banner "paused" + a Resume card on the billing page |
+| Same, but canceled | `subscription.canceled` | `canceled` | Free | Same single email |
+| Voluntary cancel from active, or a later paused -> canceled | `subscription.canceled` | `canceled` | Free | **No lapse email** (the transition must start at `past_due`) |
+
+- **Once per lapse**: the email is enqueued only when the locked row goes `past_due` -> `paused|canceled`. Paddle redelivers; the second delivery finds the row already `paused` and enqueues nothing. The worker also re-checks that the plan is still lapsed, so a recovery between enqueue and send sends nothing. Accepted gap: a `paused` event delivered before its `past_due` (out of order) sees `active -> paused`, so no email.
+- **Resume** (`POST /api/billing/resume`, `Subscriptions.resume/1`, Paddle `POST /subscriptions/{id}/resume`, `effective_from: immediately`, `on_resume: start_new_billing_period`). Checked in Paddle docs 2026-12-05 (Perplexity summary of developer.paddle.com, not re-read in full): resume bills a NEW period at once; the old past-due transaction was cancelled by the pause and is not collected; `continue_existing_billing_period` is unavailable for a subscription paused while past_due. A declined card answers `subscription_payment_declined` (422 `paddle_rejected`) and Paddle moves the subscription to `past_due` with a fresh recovery run. We keep the row `paused` through that (`Dunning.stored_status/2`, also used by `Billing.Reconciliation` so it is not drift): mirroring `past_due` would re-grant the paid tier for 30 days per declined resume, and the next pause would email again. A real outcome (active, paused, canceled) is mirrored as usual. Not verified in sandbox.
+- **No second checkout while paused**: the billing page hides the plan picker for a `paused` subscription (it is still live at Paddle, so a new checkout would create a second one). Residual: the logged-out `/pay` link can still start one.
+- **Update card while paused**: the update-payment-method transaction (`GET /subscriptions/{id}/update-payment-method-transaction`) is documented for `active` and `past_due` only, so for `paused` the SPA opens the customer portal link (`/api/billing/portal?action=update_payment`) instead.
+- **Metrics** (`Engram.PromEx.Dunning`, scraped at `/metrics`): `*_dunning_total{outcome=entered|recovered|lapsed}` and the gauge `*_dunning_past_due_subscriptions` (aggregate with `max`). There is no Discord or Grafana alert rule in this repo for them; alert rules live in engram-infra and none exist yet for these.
+
 ## Retries and ordering
 
 Paddle retries a webhook only when we answer non-2xx (exponential backoff, up to 60 attempts over about two days on live), and it does not guarantee delivery order. `EngramWeb.WebhookController.paddle/2` and `Engram.Billing.upsert_from_paddle_event/1` handle both:
@@ -234,3 +252,7 @@ Verified while shipping PR #2154 (`640b0750f`, live in prod build `11be25cf7`).
 
 - Affiliate-platform-specific integration (Rewardful etc.). Configured in their dashboards, not in our code.
 - Annual prices ($70/yr Starter, $140/yr Pro). Wired via the `*_annual_price_id` config keys; surfaced under `price_ids.{starter,pro}.annual` in `GET /api/billing/config`.
+
+## Paddle Retain in the SPA (in-app payment recovery)
+
+`frontend/src/billing/paddle-retain.tsx` (mounted in `AuthGuard`) calls `syncRetainCustomer` in `paddle-checkout.ts`, which boots Paddle.js with `pwCustomer: { id: "ctm_..." }`. The id is `retain_customer_id` from `GET /api/billing/config` (`subscriptions.paddle_customer_id`), null until the privacy version disclosing in-app Retain (2026-12-05, effective 2026-12-19) is in force (`Billing.retain_customer_id/2`). Users with no id load nothing. `paddle-checkout.ts` owns the single `Paddle.Initialize`; the billing page and `/pay` then go through `Paddle.Update`. Only the ctm_ id is shared, never email or our user id. CSP allows the ProfitWell Retain hosts (`lib/engram_web/csp.ex`).

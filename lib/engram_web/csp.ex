@@ -166,11 +166,21 @@ defmodule EngramWeb.CSP do
   defp paddle_directives do
     hosts = ["https://*.paddle.com"]
 
+    # Paddle Retain (in-app payment recovery, ProfitWell) loads its script and
+    # talks to these hosts once Paddle.js is initialised with a customer id.
+    # Same list the marketing site's CSP uses (engram-marketing#290);
+    # `retain-widgets.paddle.com` is already covered by `*.paddle.com`.
+    retain_connect = [
+      "https://www2.profitwell.com",
+      "https://retain-api.profitwell.com",
+      "https://api.profitwell-events.com"
+    ]
+
     %{
-      "script-src" => hosts,
+      "script-src" => hosts ++ ["https://public.profitwell.com"],
       "style-src" => hosts,
-      "connect-src" => hosts,
-      "frame-src" => hosts
+      "connect-src" => hosts ++ retain_connect,
+      "frame-src" => hosts ++ ["https://www2.profitwell.com", "https://retain-api.profitwell.com"]
     }
   end
 

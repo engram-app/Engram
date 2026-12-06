@@ -246,6 +246,13 @@ export default {
 	"Please complete onboarding.": "Lütfen kurulumu tamamlayın.",
 	"Limit reached": "Sınıra ulaşıldı",
 	"Upgrade to continue.": "Devam etmek için yükseltin.",
+	"Your subscription is paused": "Aboneliğiniz askıya alındı",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"Aboneliği yeniden başlatmak, kayıtlı kartınızdan ücret alacak ve yeni bir faturalandırma dönemi başlatacaktır. Kartınız değiştiyse, öncelikle güncelleyin.",
+	"Could not resume. Please update your payment method and try again.":
+		"Aboneliği başlatamadık. Lütfen ödeme yönteminizi güncelleyin ve tekrar deneyin.",
+	"Resume subscription": "Aboneliği başlat",
+	"Update payment method": "Ödeme yöntemini güncelleyin",
 	"Go to Engram": "Engram bölümüne gidin",
 	"Opening secure checkout…": "Güvenli ödeme işlemine başlanıyor…",
 	"This payment link is invalid or has expired": "Bu ödeme bağlantısı geçersiz veya süresi dolmuş",
@@ -425,7 +432,6 @@ export default {
 	Payment: "Ödeme",
 	"Next payment": "Bir sonraki ödeme",
 	"No upcoming payment": "Yaklaşan ödeme yok",
-	"Update payment method": "Ödeme yöntemini güncelleyin",
 	Subscription: "Abonelik",
 	"Cancels on {date}": "{date} tarihinde iptal olur",
 	"Pauses on {date}": "{date} tarihinde duraklatılır",

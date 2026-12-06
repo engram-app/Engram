@@ -17,6 +17,8 @@ const testConfig: EngramConfig = {
 	wsBase: "",
 };
 
+const { billingSub } = vi.hoisted(() => ({ billingSub: { status: "active" } }));
+
 vi.mock("../api/queries", async () => {
 	const actual = await vi.importActual<typeof import("../api/queries")>("../api/queries");
 	// ONE array, not `[]` per call. The real hook is a react-query `select`,
@@ -26,7 +28,7 @@ vi.mock("../api/queries", async () => {
 	const noFolders: never[] = [];
 	return {
 		...actual,
-		useBillingStatus: () => ({ data: { subscription: { status: "active" } } }),
+		useBillingStatus: () => ({ data: { subscription: { ...billingSub } } }),
 		useSearch: () => ({ data: [], isLoading: false, error: null }),
 		// AttachmentUploadProvider and the sidebar read useFolders; stub it so this
 		// layout test makes no real fetch.
@@ -73,6 +75,24 @@ describe("AppLayout", () => {
 			addEventListener: vi.fn(),
 			removeEventListener: vi.fn(),
 		}) as any;
+	});
+
+	it.each([
+		["past_due", "Update payment method"],
+		["paused", "Resume subscription"],
+	])("shows a billing banner while %s", (status, action) => {
+		billingSub.status = status;
+		renderLayout();
+		expect(screen.getByRole("link", { name: action })).toHaveAttribute(
+			"href",
+			"/#settings/billing",
+		);
+		billingSub.status = "active";
+	});
+
+	it("shows no billing banner while active", () => {
+		renderLayout();
+		expect(screen.queryByRole("link", { name: "Update payment method" })).toBeNull();
 	});
 
 	it("does NOT render the old top header", () => {

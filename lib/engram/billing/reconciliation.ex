@@ -235,7 +235,7 @@ defmodule Engram.Billing.Reconciliation do
           }
         ]
 
-      paddle_sub["status"] != local.status ->
+      Engram.Billing.Dunning.stored_status(local.status, paddle_sub["status"]) != local.status ->
         [
           %{
             subscription_id: id,

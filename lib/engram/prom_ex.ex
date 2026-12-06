@@ -37,6 +37,7 @@ defmodule Engram.PromEx do
       Engram.PromEx.Crdt,
       Engram.PromEx.Reliability,
       Engram.PromEx.Installs,
+      Engram.PromEx.Dunning,
       Engram.PromEx.RateLimiter,
       Engram.PromEx.SeqGate,
       Engram.PromEx.Profiling,

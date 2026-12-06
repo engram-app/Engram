@@ -1456,6 +1456,9 @@ export interface BillingConfig extends PaddleClientConfig {
 	// The user's Paddle customer id (`ctm_…`) once they have one, else null.
 	// Absent on an older backend.
 	customer_id?: string | null;
+	// Same id for in-app Paddle Retain, null until the privacy version that
+	// discloses Retain is in force.
+	retain_customer_id?: string | null;
 	// Passed verbatim to Paddle.Checkout.open as customData. `sig` is the
 	// server's signature over user_id, checked by the webhook.
 	custom_data: {
@@ -2142,6 +2145,15 @@ export function useReverseCancel() {
 	return useMutation({
 		mutationFn: () => api.post<Record<string, unknown>>("/billing/reverse-cancel"),
 		onSuccess: () => invalidateBillingState(qc),
+	});
+}
+
+export function useResumeSubscription() {
+	const qc = useQueryClient();
+	return useMutation({
+		mutationFn: () => api.post<Record<string, unknown>>("/billing/resume"),
+		// Settled, not success: a declined resume can still move the subscription.
+		onSettled: () => invalidateBillingState(qc),
 	});
 }
 

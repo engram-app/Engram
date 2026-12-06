@@ -55,6 +55,25 @@ defmodule EngramWeb.CSPTest do
       assert frame_src(header) =~ "https://*.paddle.com"
     end
 
+    test "whitelists the Paddle Retain (ProfitWell) hosts" do
+      Application.put_env(:engram, :clerk_issuer, nil)
+
+      header = CSP.header()
+
+      assert script_src(header) =~ "https://public.profitwell.com"
+
+      for host <- [
+            "https://www2.profitwell.com",
+            "https://retain-api.profitwell.com",
+            "https://api.profitwell-events.com"
+          ] do
+        assert connect_src(header) =~ host
+      end
+
+      assert frame_src(header) =~ "https://www2.profitwell.com"
+      assert frame_src(header) =~ "https://retain-api.profitwell.com"
+    end
+
     test "always whitelists Cloudflare Web Analytics (edge-injected beacon)" do
       # CF Web Analytics injects `<script src="https://static.cloudflareinsights.com/
       # beacon.min.js/...">` at edge time when the dashboard toggle is on. The
