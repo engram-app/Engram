@@ -121,8 +121,7 @@ defmodule Engram.Notes.HardDelete do
     {"note_links", :source_note_id},
     {"rebuild_manifest", :note_id},
     {"embedding_cache", :note_id},
-    {"chunk_points", :note_id},
-    {"chunks", :note_id}
+    {"chunk_points", :note_id}
   ]
 
   # Everything on `notes` a strip clears. Kept, unchanged: what the catch-up
@@ -166,6 +165,7 @@ defmodule Engram.Notes.HardDelete do
       |> Repo.delete_all()
     end
 
+    :ok = ChunkRows.retire!(ids)
     _ = ChunkRows.recount!(ids)
     for id <- ids, do: :ok = NameTerms.on_note_deleted(user_id, id)
 
