@@ -41,9 +41,12 @@ defmodule Engram.PromEx.Crdt do
       `crdt_doc_update` acked from memory, no room (`Engram.Notes.DocUpdateDedup`).
     * `engram_prom_ex_crdt_room_drain_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_delete_base_check_total` and
-      `..._delete_base_check_duration_milliseconds`, no tags, from
+      `..._delete_base_check_duration_milliseconds`, tags `[:outcome]`, from
       `[:engram, :crdt, :delete_base_check]`: count and time of a delete's
-      stale check (a full doc rebuild).
+      stale check (a full doc rebuild). `outcome` is `ok | stale_base |
+      bad_base | unreadable` (`stale_base` is a refused delete; `unreadable`
+      is a doc that could not be read, deleted unchecked). A delete with no
+      `base_sv` runs no check and emits nothing.
     * `engram_prom_ex_crdt_genesis_reply_total`, tags `[:outcome, :client]`.
       One per SUCCESSFUL `crdt_create` reply (error replies are not
       counted): `outcome` is `stored | absent | occupied | rival_lineage`,
@@ -194,12 +197,14 @@ defmodule Engram.PromEx.Crdt do
         counter(
           metric_prefix ++ [:delete_base_check, :total],
           event_name: @delete_base_event,
+          tags: [:outcome],
           description: "Stale-delete checks run (each a full doc rebuild)."
         ),
         distribution(
           metric_prefix ++ [:delete_base_check, :duration, :milliseconds],
           event_name: @delete_base_event,
           measurement: :duration,
+          tags: [:outcome],
           description: "Stale-delete check time (a full doc rebuild).",
           reporter_options: Buckets.opts(Engram.PromEx.Crdt.DeleteBaseCheckBuckets),
           unit: {:native, :millisecond}

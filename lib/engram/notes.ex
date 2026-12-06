@@ -6387,12 +6387,12 @@ defmodule Engram.Notes do
 
   defp check_delete_base(user, vault, id, base_sv) do
     t0 = System.monotonic_time()
-    result = check_delete_base_by_rebuild(user, vault, id, base_sv)
+    {result, outcome} = check_delete_base_by_rebuild(user, vault, id, base_sv)
 
     :telemetry.execute(
       [:engram, :crdt, :delete_base_check],
       %{duration: System.monotonic_time() - t0},
-      %{}
+      %{outcome: outcome}
     )
 
     result
@@ -6401,13 +6401,13 @@ defmodule Engram.Notes do
   defp check_delete_base_by_rebuild(user, vault, id, base_sv) do
     case CrdtTransport.unseen_by?(user, vault, id, base_sv) do
       {:ok, false} ->
-        :ok
+        {:ok, :ok}
 
       {:ok, true} ->
-        {:error, :stale_base}
+        {{:error, :stale_base}, :stale_base}
 
       {:error, :bad_since} ->
-        {:error, :bad_base}
+        {{:error, :bad_base}, :bad_base}
 
       {:error, kind} ->
         Logger.warning(
@@ -6415,7 +6415,7 @@ defmodule Engram.Notes do
           Metadata.with_category(:warning, :sync, doc_id: id, error_kind: kind)
         )
 
-        :ok
+        {:ok, :unreadable}
     end
   end
 
