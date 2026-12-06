@@ -66,6 +66,17 @@ defmodule Engram.Legal.Seeder do
         effective_date: nil,
         changelog:
           "Added how AI assistants connected to Engram receive your notes, and how we handle government requests. Grafana Cloud is no longer a sub-processor."
+      },
+      # Notice-only, announced: Paddle's payment-recovery tool (Retain) now loads on
+      # the homepage and, for subscribed customers, in the app (new processing:
+      # IP and user agent to Paddle and ProfitWell; in the app also the Paddle
+      # customer ID and engagement). Not material, so nobody is gated. The notice runs from
+      # deploy to 2026-12-19; a deploy on or after that date emails nobody.
+      "2026-12-05" => %{
+        material: false,
+        effective_date: ~D[2026-12-19],
+        changelog:
+          "Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app."
       }
     }
   }
