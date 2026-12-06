@@ -56,9 +56,9 @@
 	"Read the full Terms of Service": "查看完整服务条款",
 	"Your notes are your AI's memory.": "您的笔记是AI的记忆。",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "应用分析已与您的账户关联（邮箱、套餐、使用量）。您的笔记内容绝不会被发送。",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle 的付款恢复工具现在会在主页加载，对已订阅的客户也会在应用内加载。Paddle 和 ProfitWell 会收到你的 IP 地址和浏览器用户代理，在应用内还会收到你的 Paddle 客户 ID 以及你使用应用的方式。",
 	"Vault": "仓库",
 	"Note": "笔记",
 	"Sync": "同步",
-	"Settings": "设置",
-	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle 的付款恢复工具现在会在主页加载，对已订阅的客户也会在应用内加载。Paddle 和 ProfitWell 会收到你的 IP 地址和浏览器用户代理，在应用内还会收到你的 Paddle 客户 ID 以及你使用应用的方式。"
+	"Settings": "设置"
 }
