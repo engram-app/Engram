@@ -41,10 +41,10 @@ defmodule Engram.Legal.VersionCache do
   """
   @spec in_force?(String.t(), String.t(), Date.t()) :: boolean()
   def in_force?(document, version, today \\ Date.utc_today()) do
-    Enum.any?(versions(document), fn v ->
-      v.version == version and
-        (is_nil(v.effective_date) or Date.compare(v.effective_date, today) != :gt)
-    end)
+    document
+    |> versions()
+    |> Enum.find(&(&1.version == version))
+    |> Legal.in_force?(today)
   end
 
   @spec current_version(String.t()) :: String.t() | nil

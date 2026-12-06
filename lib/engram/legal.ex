@@ -93,6 +93,16 @@ defmodule Engram.Legal do
     |> Repo.one(skip_tenant_check: true)
   end
 
+  @doc """
+  True when `version` (a row, or nil for a version that does not exist) is in
+  force on `today`: it has no effective_date, or that date has arrived. The one
+  rule for gating behaviour that a not yet effective version discloses.
+  """
+  @spec in_force?(TermsVersion.t() | nil, Date.t()) :: boolean()
+  def in_force?(nil, _today), do: false
+  def in_force?(%{effective_date: nil}, _today), do: true
+  def in_force?(%{effective_date: date}, today), do: Date.compare(date, today) != :gt
+
   @doc "The full row for a version, or nil. Used for changelog/effective_date in the notice."
   @spec get(document :: String.t(), version :: String.t()) :: TermsVersion.t() | nil
   def get(document, version) do
