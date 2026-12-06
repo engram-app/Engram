@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.107.2](https://github.com/engram-app/Engram/compare/0.107.1...0.107.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* add privacy policy 2026-12-05 manifest ([#2833](https://github.com/engram-app/Engram/issues/2833)) ([1905d91](https://github.com/engram-app/Engram/commit/1905d914676c2032007039d110c4331d7860a7fd))
+* **e2e:** don't double-load plugin on restart ([#2850](https://github.com/engram-app/Engram/issues/2850)) ([363827e](https://github.com/engram-app/Engram/commit/363827ebf1dc03bf479d556d86458bcc42f6967b))
+* **e2e:** retry Clerk calls on dropped connections ([#2849](https://github.com/engram-app/Engram/issues/2849)) ([1d2d4bc](https://github.com/engram-app/Engram/commit/1d2d4bc0d97d28a808bf99a557173a164479a9f9))
+* pin lang_detect peak test to one thread ([#2839](https://github.com/engram-app/Engram/issues/2839)) ([19ea638](https://github.com/engram-app/Engram/commit/19ea6380466b6a304c7e49cd9939132aa3f3bade))
+* preflight reads collection info on a miss ([#2831](https://github.com/engram-app/Engram/issues/2831)) ([c854c7d](https://github.com/engram-app/Engram/commit/c854c7d11a394ddca10be4c02ab998036211a32d))
+* run native leak checks in sync modules ([#2845](https://github.com/engram-app/Engram/issues/2845)) ([e1de02c](https://github.com/engram-app/Engram/commit/e1de02c5d889c1024e8d59b9f7baaa65eae05103))
+* **test:** reset done cache in UtcSessionTest ([#2847](https://github.com/engram-app/Engram/issues/2847)) ([686e28f](https://github.com/engram-app/Engram/commit/686e28f83dccaaae82aa1cda3d750f9612053fee)), closes [#2846](https://github.com/engram-app/Engram/issues/2846)
+
 ## [0.107.1](https://github.com/engram-app/Engram/compare/0.107.0...0.107.1) (2026-12-06)
 
 
