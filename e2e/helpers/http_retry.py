@@ -12,6 +12,8 @@ a read error.
 
 from __future__ import annotations
 
+import time
+
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -33,6 +35,29 @@ def retry(**overrides) -> Retry:
     }
     opts.update(overrides)
     return Retry(read=0, **opts)
+
+
+RESET_BACKOFFS = (0.5, 1.0)  # 3 attempts total
+
+
+class ResetRetryAdapter(HTTPAdapter):
+    """HTTPAdapter that re-sends once the server dropped a reused connection.
+
+    urllib3 files RemoteDisconnected / connection reset under "read", which
+    `retry()` keeps off, so an idle keep-alive connection the server closed
+    fails the call. Only for clients whose mutations are idempotent (Clerk:
+    create_user reuses an existing user, delete_user accepts 404). A read
+    timeout is `requests.ReadTimeout`, not a `ConnectionError`, and is never
+    retried here.
+    """
+
+    def send(self, request, **kw):
+        for delay in RESET_BACKOFFS:
+            try:
+                return super().send(request, **kw)
+            except requests.ConnectionError:
+                time.sleep(delay)
+        return super().send(request, **kw)
 
 
 class RetryClient:
