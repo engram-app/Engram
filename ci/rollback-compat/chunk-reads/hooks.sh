@@ -104,10 +104,11 @@ hook_after_new_boot() {
       || fail "0.107.0 indexed $p as '$c $pts $same', want equal chunks and chunk_points rows, more than 0, row for row"
     [ "${t#term=}" -ge 1 ] 2>/dev/null || fail "0.107.0's chunks of $p name $term in '${t#term=}' chunks, want at least 1"
   done
-  # Control: 0.107.0's own hit reader returns every kept point.
+  # Control: 0.107.0's own hit reader returns every point, the negative's
+  # note included, so its miss on 0.106.0 can only be the deleted chunks rows.
   out=$(rpc hits-probe.exs)
   echo "$out"
-  for p in "${kept[@]}"; do
+  for p in "${kept[@]}" "$gone"; do
     read -r _ _ pts hits _ < <(grep -E "^HITS $p " <<<"$out") || true
     ok=$(text_ok "$p" "$out")
     [ "${hits#hits=}" = "${pts#points=}" ] && [ "$ok" = "${pts#points=}" ] && [ "${pts#points=}" -gt 0 ] 2>/dev/null \
