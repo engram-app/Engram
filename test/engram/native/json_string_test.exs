@@ -28,7 +28,7 @@ defmodule Engram.Native.JsonStringTest do
   end
 
   test "large strings on both sides of the dirty boundary" do
-    line = "a \"q\" \\ /\t\r\n\u0001\u007F café 🙂  "
+    line = "a \"q\" \\ /\t\r\n\u0001\u007F café 🙂\u2028 "
 
     for n <- [16_383, 16_384, 16_385, 4_000_000] do
       body = String.duplicate(line, div(n, byte_size(line)))
