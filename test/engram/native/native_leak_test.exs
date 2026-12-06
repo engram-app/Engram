@@ -43,4 +43,46 @@ defmodule Engram.NativeLeakTest do
       end)
     end
   end
+
+  test "native work in another process fails the check", %{keep: keep} do
+    # The counter is process-wide: what an async test module's neighbours
+    # allocate lands in the window. lang_detect_test (async) failed all 10
+    # windows in CI with 2.8-602 KB deltas from the rest of the suite (#2818).
+    # The checked function keeps nothing; a neighbour keeps memory while
+    # it runs (synchronously, so every window sees it).
+    neighbour = Task.async(fn -> neighbour_loop(keep) end)
+
+    assert_raise ExUnit.AssertionError, fn ->
+      NativeLeak.assert_no_leak(fn ->
+        send(neighbour.pid, {:keep, self()})
+        assert_receive :kept
+      end)
+    end
+
+    send(neighbour.pid, :stop)
+    Task.await(neighbour)
+  end
+
+  test "every module reading the native heap counter is async: false" do
+    async =
+      for path <- Path.wildcard("test/**/*_test.exs"),
+          src = File.read!(path),
+          src =~ ~r/assert_no_leak|live_bytes\(/,
+          src =~ ~r/use ExUnit\.Case,\s*async: true|use Engram\.\w+Case,\s*async: true/,
+          do: path
+
+    assert async == []
+  end
+
+  defp neighbour_loop(keep) do
+    receive do
+      {:keep, from} ->
+        keep.()
+        send(from, :kept)
+        neighbour_loop(keep)
+
+      :stop ->
+        :ok
+    end
+  end
 end
