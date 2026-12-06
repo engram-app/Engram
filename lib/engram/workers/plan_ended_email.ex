@@ -7,12 +7,15 @@ defmodule Engram.Workers.PlanEndedEmail do
   ran.
   """
 
-  use Oban.Worker, queue: :maintenance, max_attempts: 5
+  use Oban.Worker, queue: :events, max_attempts: 5
 
   alias Engram.Accounts
   alias Engram.Billing
   alias Engram.Billing.Subscription
   alias Engram.Mailer
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.seconds(30)
 
   @spec enqueue(String.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue(user_id), do: %{user_id: user_id} |> new() |> Oban.insert()

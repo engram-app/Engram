@@ -69,7 +69,7 @@ defmodule Engram.BillingDunningTest do
       {:ok, "id"}
     end)
 
-    assert %{success: 1} = Oban.drain_queue(queue: :maintenance)
+    assert %{success: 1} = Oban.drain_queue(queue: :events)
   end
 
   test "past_due -> canceled emails once", %{user: _user} do

@@ -68,9 +68,13 @@ defmodule Engram.PromEx.Dunning do
     :ok
   end
 
+  # Spans every tenant, so it reads through the maintenance pool: on the app
+  # pool, RLS would hide other users' `subscriptions` rows and undercount.
   defp past_due_count do
-    Repo.one(from(s in Subscription, where: s.status == "past_due", select: count(s.id)),
-      skip_tenant_check: true
-    )
+    Repo.cross_tenant(fn ->
+      Repo.maintenance().one(
+        from(s in Subscription, where: s.status == "past_due", select: count(s.id))
+      )
+    end)
   end
 end
