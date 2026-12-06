@@ -643,6 +643,46 @@ defmodule EngramWeb.BillingControllerTest do
     end
   end
 
+  describe "POST /api/billing/resume" do
+    @describetag :session_auth
+
+    test "resumes a paused subscription", %{conn: conn, user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_paused", status: "paused")
+
+      expect(Engram.Paddle.ClientMock, :resume_subscription, fn "sub_paused" ->
+        {:ok, %{"status" => "active"}}
+      end)
+
+      body = conn |> post("/api/billing/resume") |> json_response(202)
+      assert body["status"] == "active"
+    end
+
+    test "422 not_paused for an active subscription, without calling Paddle", %{
+      conn: conn,
+      user: user
+    } do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_live", status: "active")
+      body = conn |> post("/api/billing/resume") |> json_response(422)
+      assert body["error"] == "not_paused"
+    end
+
+    test "surfaces a declined card as paddle_rejected", %{conn: conn, user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_paused", status: "paused")
+
+      expect(Engram.Paddle.ClientMock, :resume_subscription, fn _ ->
+        {:error, {:paddle_error, 400, %{"error" => %{"code" => "subscription_payment_declined"}}}}
+      end)
+
+      body = conn |> post("/api/billing/resume") |> json_response(422)
+      assert body["paddle_code"] == "subscription_payment_declined"
+    end
+
+    test "no subscription returns 422", %{conn: conn} do
+      body = conn |> post("/api/billing/resume") |> json_response(422)
+      assert body["error"] == "no_active_subscription"
+    end
+  end
+
   describe "POST /api/billing/plan-change/preview" do
     test "returns Paddle proration preview shape", %{conn: conn, user: user} do
       insert(:subscription, user: user, paddle_subscription_id: "sub_preview")

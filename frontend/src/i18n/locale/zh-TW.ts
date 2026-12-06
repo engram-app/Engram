@@ -218,6 +218,13 @@ export default {
 	"Please complete onboarding.": "請完成設定。",
 	"Limit reached": "已達上限",
 	"Upgrade to continue.": "升級以繼續。",
+	"Your subscription is paused": "您的訂閱已暫停",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"重新啟動將立即從您儲存的卡片扣款，並開始新的計費週期。如果您的卡片已變更，請先更新。",
+	"Could not resume. Please update your payment method and try again.":
+		"重新啟動失敗。請更新您的付款方式並再次嘗試。",
+	"Resume subscription": "重新啟動訂閱",
+	"Update payment method": "更新付款方式",
 	"Go to Engram": "前往 Engram",
 	"Opening secure checkout…": "正在開啟安全結帳…",
 	"This payment link is invalid or has expired": "該付款連結無效或已過期",
@@ -393,7 +400,6 @@ export default {
 	Payment: "付款",
 	"Next payment": "下次付款",
 	"No upcoming payment": "無即將到期的付款",
-	"Update payment method": "更新付款方式",
 	Subscription: "訂閱",
 	"Cancels on {date}": "於 {date} 停止",
 	"Pauses on {date}": "於 {date} 暫停",

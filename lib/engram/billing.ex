@@ -9,6 +9,7 @@ defmodule Engram.Billing do
   import Ecto.Query
 
   alias Engram.Billing.CheckoutBinding
+  alias Engram.Billing.Dunning
   alias Engram.Billing.EntitlementCache
   alias Engram.Billing.LimitKeys
   alias Engram.Billing.PlanCache
@@ -1535,6 +1536,13 @@ defmodule Engram.Billing do
   # and land in the wrong order. Returns the updated row with `previous` set,
   # `{:error, :stale}`, or `{:error, changeset}`.
   defp update_existing(sub, attrs, occurred_at, in_transaction) do
+    result = locked_update(sub, attrs, occurred_at, in_transaction)
+
+    with {:ok, updated} <- result, do: Dunning.report(updated)
+    result
+  end
+
+  defp locked_update(sub, attrs, occurred_at, in_transaction) do
     Repo.with_tenant(sub.user_id, fn ->
       locked = Repo.one!(from(s in Subscription, where: s.id == ^sub.id, lock: "FOR UPDATE"))
 
@@ -1543,6 +1551,7 @@ defmodule Engram.Billing do
       case locked |> Subscription.changeset(attrs) |> Repo.update() do
         {:ok, updated} ->
           :ok = in_transaction.(locked)
+          :ok = Dunning.in_transaction(locked, updated)
           %{updated | previous: %{tier: locked.tier, status: locked.status}}
 
         {:error, changeset} ->

@@ -155,6 +155,19 @@ defmodule Engram.Paddle.Client do
             ) :: {:ok, map()} | {:error, term()}
 
   @doc """
+  Resume a paused subscription now, starting a new billing period.
+
+  Paddle endpoint: `POST /subscriptions/{id}/resume` with
+  `{"effective_from": "immediately", "on_resume": "start_new_billing_period"}`.
+  Paddle bills the new period at once; a declined card leaves the subscription
+  `past_due` or answers `subscription_payment_declined`. A subscription paused
+  by exhausted payment recovery cannot continue its old period. The webhook
+  mirror syncs the resulting state; callers don't write here.
+  """
+  @callback resume_subscription(subscription_id :: String.t()) ::
+              {:ok, map()} | {:error, term()}
+
+  @doc """
   Apply a subscription update (plan change).
 
   Paddle endpoint: `PATCH /subscriptions/{id}` with body

@@ -6,6 +6,7 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { useT } from "@/i18n/locale-provider";
 import { useBillingStatus } from "../api/queries";
 import { useChannel } from "../api/use-channel";
+import { BillingAlertBanner } from "../billing/billing-alert-banner";
 import { UsageBanner } from "../billing/usage-limits";
 import { LegalNoticeBanner } from "../legal/legal-notice-banner";
 import { useConnectionCreatedNotice } from "../oauth/use-connection-created-notice";
@@ -92,6 +93,7 @@ function DesktopLayout() {
 							aria-hidden="true"
 							className="grid-overlay pointer-events-none absolute inset-0 z-0 opacity-30"
 						/>
+						<BillingAlertBanner />
 						<TrialBanner />
 						<LegalNoticeBanner />
 						<UsageBanner />

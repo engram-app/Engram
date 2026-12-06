@@ -372,6 +372,16 @@ defmodule EngramWeb.BillingController do
     end)
   end
 
+  @doc "Resume a subscription Paddle paused after payment recovery ran out."
+  def resume_subscription(conn, _params) do
+    with_billing(conn, fn ->
+      case Subscriptions.resume(conn.assigns.current_user) do
+        {:error, :not_paused} -> conn |> put_status(422) |> json(%{error: "not_paused"})
+        result -> respond_paddle(result, conn, ok_status: 202)
+      end
+    end)
+  end
+
   @doc "Reverse a scheduled cancel before its effective date."
   def reverse_cancel(conn, _params) do
     with_billing(conn, fn ->

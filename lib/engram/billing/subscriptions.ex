@@ -201,6 +201,32 @@ defmodule Engram.Billing.Subscriptions do
     end
   end
 
+  @doc """
+  Resume the user's paused subscription (payment recovery ran out). Paddle bills
+  a new period immediately, so this only runs for a row we know is `paused`.
+
+  No idempotency key: a retry after a declined card must reach Paddle again, and
+  Paddle itself refuses to resume a subscription that is not paused. Returns
+  `{:ok, paddle_data}`, `{:error, :no_active_subscription | :not_paused |
+  :paddle_unavailable | {:paddle_error, status, body}}`.
+  """
+  @spec resume(User.t()) ::
+          {:ok, map()}
+          | {:error,
+             :no_active_subscription
+             | :not_paused
+             | :paddle_unavailable
+             | {:paddle_error, integer(), map()}}
+  def resume(user) do
+    case Billing.get_subscription(user) do
+      %Subscription{status: "paused"} -> with_active_sub(user, &resume_at_paddle/1)
+      %Subscription{paddle_subscription_id: id} when is_binary(id) -> {:error, :not_paused}
+      _ -> {:error, :no_active_subscription}
+    end
+  end
+
+  defp resume_at_paddle(sub_id), do: Client.impl().resume_subscription(sub_id)
+
   defp with_active_sub(user, fun) do
     case Billing.get_subscription(user) do
       %Subscription{paddle_subscription_id: sub_id} when is_binary(sub_id) ->

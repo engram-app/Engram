@@ -253,6 +253,13 @@ export default {
 	"Please complete onboarding.": "Veuillez compléter l'installation.",
 	"Limit reached": "Limite atteinte",
 	"Upgrade to continue.": "Passe à un abonnement supérieur pour continuer.",
+	"Your subscription is paused": "Ton abonnement est suspendu",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"La reprise de ton abonnement débite ta carte enregistrée et démarre une nouvelle période de facturation. Si ta carte a changé, mets-la à jour.",
+	"Could not resume. Please update your payment method and try again.":
+		"Impossible de reprendre l'abonnement. Mets à jour ton mode de paiement et réessaie.",
+	"Resume subscription": "Reprendre l'abonnement",
+	"Update payment method": "Mettre à jour le mode de paiement",
 	"Go to Engram": "Va à Engram",
 	"Opening secure checkout…": "Ouverture du processus de paiement sécurisé…",
 	"This payment link is invalid or has expired": "Ce lien de paiement n'est pas valide ou a expiré",
@@ -435,7 +442,6 @@ export default {
 	Payment: "Paiement",
 	"Next payment": "Prochain paiement",
 	"No upcoming payment": "Aucun paiement prévu",
-	"Update payment method": "Mettre à jour le mode de paiement",
 	Subscription: "Abonnement",
 	"Cancels on {date}": "Annulation le {date}",
 	"Pauses on {date}": "Pause le {date}",

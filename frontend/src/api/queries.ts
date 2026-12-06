@@ -2145,6 +2145,15 @@ export function useReverseCancel() {
 	});
 }
 
+export function useResumeSubscription() {
+	const qc = useQueryClient();
+	return useMutation({
+		mutationFn: () => api.post<Record<string, unknown>>("/billing/resume"),
+		// Settled, not success: a declined resume can still move the subscription.
+		onSettled: () => invalidateBillingState(qc),
+	});
+}
+
 export interface PlanChangePreview {
 	old_total: number;
 	new_total: number;

@@ -30,6 +30,7 @@ import CurrentPlanCard from "./current-plan-card";
 import { downloadInvoice } from "./download-invoice";
 import EmbedBucketRow from "./embed-bucket-row";
 import { checkoutSettings, INLINE_FRAME_TARGET, initPaddle } from "./paddle-checkout";
+import PausedSubscriptionCard from "./paused-subscription-card";
 import PaymentMethodCard from "./payment-method-card";
 import PendingChangeBanner from "./pending-change-banner";
 import {
@@ -923,7 +924,9 @@ export default function BillingPage({
 	}
 
 	async function handleUpdatePayment() {
-		if (!paddle) {
+		// Paddle's update-payment transaction covers active and past_due only; a
+		// paused subscription changes its card in the customer portal.
+		if (!paddle || billing?.subscription?.status === "paused") {
 			openPortal("update_payment");
 			return;
 		}
@@ -997,6 +1000,10 @@ export default function BillingPage({
 						/>
 					)}
 				</CurrentPlanCard>
+			)}
+
+			{billing.subscription?.status === "paused" && (
+				<PausedSubscriptionCard onUpdatePayment={handleUpdatePayment} />
 			)}
 
 			{!hideHeading && <UsagePanel />}
