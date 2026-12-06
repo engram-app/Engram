@@ -603,6 +603,25 @@ defmodule Engram.IndexingPathFreeReuseTest do
       assert length(flush_voyage()) == 1
     end
 
+    # The same gate once readers read `chunk_points` (`ChunkRows.points?/0`):
+    # the reuse read takes `slice_sum` from the point row itself.
+    test "a one-chunk edit of a migrated note, read from chunk_points, makes one chunk call",
+         ctx do
+      on_exit(fn -> Engram.DataMigrations.forget("chunk_points_backfill", 1) end)
+      :ok = Engram.DataMigrations.mark_done("chunk_points_backfill", 1)
+      :ok = Engram.Indexing.ChunkRows.forget_points()
+      assert Engram.Indexing.ChunkRows.points?()
+
+      path = "Health/Iron Panel.md"
+      note = put(ctx, path, "# Iron Panel\n\n" <> body("Beta"))
+      index!(note, ctx)
+      put(ctx, path, "# Iron Panel\n\n" <> body("Beta Edited"))
+      reset(ctx)
+
+      assert chunk_calls(fn -> index!(note, ctx) end) == 1
+      assert length(flush_voyage()) == 1
+    end
+
     # A leftover row with no checksum cannot rule its twin out: the
     # candidate stays on and the legacy note still keeps its points.
     test "a legacy row with no checksum still gets the legacy candidate", ctx do

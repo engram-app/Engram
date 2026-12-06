@@ -165,6 +165,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
     path_write_stop: :boolean,
+    # Step 2 of retiring `chunks` (`Engram.Indexing.ChunkRows.write_chunks?/1`),
+    # flags-only, default on: `false` keeps writing `chunks` even once the
+    # rollback floor and the `chunk_points_backfill` ledger allow the stop.
+    chunks_write_stop: :boolean,
     # `Engram.Workers.AnalyticsEventsPrune`'s 90-day retention of the
     # high-volume raw events, flags-only, default on: `false` keeps them
     # two years like every other event.
@@ -213,6 +217,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
+    chunks_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only
   }

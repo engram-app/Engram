@@ -16,6 +16,7 @@ defmodule Engram.Vector.PointIds do
 
   import Ecto.Query
 
+  alias Engram.Indexing.ChunkRows
   alias Engram.Notes.Chunk
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -39,14 +40,16 @@ defmodule Engram.Vector.PointIds do
   def known(ids) do
     repo = Repo.maintenance()
 
+    {schema, point} = ChunkRows.source()
+
     ids
     |> cast_uuids()
     |> Enum.chunk_every(@id_query_batch)
     |> Enum.reduce(MapSet.new(), fn batch, acc ->
       Repo.cross_tenant(fn ->
-        Chunk
-        |> where([c], c.qdrant_point_id in ^batch)
-        |> select([c], c.qdrant_point_id)
+        schema
+        |> where([c], field(c, ^point) in ^batch)
+        |> select([c], field(c, ^point))
         |> repo.all()
         |> Enum.reject(&is_nil/1)
         |> Enum.into(acc)
@@ -55,9 +58,12 @@ defmodule Engram.Vector.PointIds do
   end
 
   @doc """
-  Up to `limit` chunk rows after `after_id` (keyset on `chunks.id`), as
-  `{chunk_id, note_id, point_id, user_id}`. `user_ids: [...]` restricts the
-  walk to those owners.
+  Up to `limit` chunk rows after `after_id` (keyset on `chunks.id`, or on
+  `chunk_points.point_id` once readers moved, `ChunkRows.source/0`), as
+  `{chunk_id, note_id, point_id, user_id}` (`chunk_id` is the point id on
+  `chunk_points`). `user_ids: [...]` restricts the walk to those owners. A
+  cursor saved by the other source only moves the walk's start: the sweep
+  wraps around.
 
   Live notes in live vaults only. A soft-deleted note's points are removed on
   delete, so its rows would read as stranded and get flagged for a rebuild
@@ -77,17 +83,20 @@ defmodule Engram.Vector.PointIds do
     repo = Repo.maintenance()
     user_ids = Keyword.get(opts, :user_ids)
 
+    {schema, point} = ChunkRows.source()
+    key = if schema == Chunk, do: :id, else: point
+
     Repo.cross_tenant(fn ->
-      Chunk
+      schema
       |> join(:inner, [c], n in Note, on: n.id == c.note_id)
       |> join(:inner, [c, n], v in Vault, on: v.id == n.vault_id)
       |> where([c, n, v], is_nil(n.deleted_at) and is_nil(v.deleted_at))
-      |> where([c], not is_nil(c.qdrant_point_id))
-      |> then(fn q -> if after_id, do: where(q, [c], c.id > ^after_id), else: q end)
-      |> then(fn q -> if user_ids, do: where(q, [c], c.user_id in ^user_ids), else: q end)
-      |> order_by([c], asc: c.id)
+      |> where([c], not is_nil(field(c, ^point)))
+      |> then(fn q -> if after_id, do: where(q, [c], field(c, ^key) > ^after_id), else: q end)
+      |> then(fn q -> if user_ids, do: where(q, [c, n], n.user_id in ^user_ids), else: q end)
+      |> order_by([c], asc: field(c, ^key))
       |> limit(^limit)
-      |> select([c], {c.id, c.note_id, c.qdrant_point_id, c.user_id})
+      |> select([c], {field(c, ^key), c.note_id, field(c, ^point), c.user_id})
       |> repo.all()
     end)
   end

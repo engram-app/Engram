@@ -141,7 +141,7 @@ defmodule Engram.DataMigrations.NoteIndexState do
                     WHEN ROW(s.points, s.len_rows, s.len_sum) IS DISTINCT FROM (
                            SELECT ROW(count(*)::int, count(c.token_count)::int,
                                       coalesce(sum(c.token_count), 0)::bigint)
-                           FROM chunks c WHERE c.note_id = n.id)
+                           FROM #{elem(ChunkRows.table(), 0)} c WHERE c.note_id = n.id)
                     THEN 'drifted' ELSE 'ok' END
         FROM notes n LEFT JOIN note_index_state s ON s.note_id = n.id
         WHERE n.id = ANY($1::uuid[]) AND n.kind = 'note'

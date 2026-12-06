@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.107.1](https://github.com/engram-app/Engram/compare/0.107.0...0.107.1) (2026-12-06)
+
+
+### Performance Improvements
+
+* **db:** per-note LATERAL chunk_points counts ([#2826](https://github.com/engram-app/Engram/issues/2826)) ([a9573a4](https://github.com/engram-app/Engram/commit/a9573a4c06bb40b7cfb687cb71bc08ab79c05be4))
+
+## [0.107.0](https://github.com/engram-app/Engram/compare/0.106.0...0.107.0) (2026-12-05)
+
+
+### Features
+
+* **db:** read chunk_points, gate chunks writes ([#2806](https://github.com/engram-app/Engram/issues/2806)) ([6ab9415](https://github.com/engram-app/Engram/commit/6ab9415c7009a402d62625ba53179c7f2801900f))
+
+
+### Bug Fixes
+
+* discard embed of a note deleted mid-job ([#2802](https://github.com/engram-app/Engram/issues/2802)) ([85945ae](https://github.com/engram-app/Engram/commit/85945ae90e9aa5fef760a46fb3267f3f8b5ed551))
+* refuse a delete based on a stale note ([#2814](https://github.com/engram-app/Engram/issues/2814)) ([f2f9e9d](https://github.com/engram-app/Engram/commit/f2f9e9dbef94727420650071113c9e2d1c75342b))
+
+
+### Performance Improvements
+
+* cheaper web note paths ([#2801](https://github.com/engram-app/Engram/issues/2801)) ([778b573](https://github.com/engram-app/Engram/commit/778b5735cafe0a726cf0c3d72d36ead16174ae09))
+* cheaper worker index path ([#2797](https://github.com/engram-app/Engram/issues/2797)) ([2214b58](https://github.com/engram-app/Engram/commit/2214b58bd33bd38a4461cdc548e92f5caa15b7eb))
+
 ## [0.106.0](https://github.com/engram-app/Engram/compare/0.105.0...0.106.0) (2026-12-05)
 
 
