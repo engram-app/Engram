@@ -756,6 +756,7 @@ defmodule Engram.Workers.ReconcileNotePayloads do
 
   defp n_points(notes) do
     note_ids = Enum.map(notes, & &1.id)
+
     from(c in ChunkPoint,
       where: c.note_id in ^note_ids and not is_nil(c.point_id),
       select: {c.note_id, c.point_id}
