@@ -113,4 +113,19 @@ defmodule Engram.Release.FloorTest do
       assert line =~ ~r/\A[0-9a-f]{40} /
     end
   end
+
+  # Release 0.108.0 stops every `chunks` read and write (`ChunkRows`). Every
+  # release before 0.107.0 reads `chunks`, which would then miss every note
+  # re-indexed since; 0.107.0 reads `chunk_points` once its write-stop latch
+  # is set. The floor must reach `ChunkRows.reads_release/0` and contain
+  # 0.107.0's reader switch (Engram#2806, `priv/release_floor_contains`).
+  # Red until 0.107.0 ships and the floor is raised: the 0.108.0 HOLD.
+  test "the floor covers 0.107.0, the last release that may read chunks" do
+    assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())
+
+    assert Enum.any?(
+             File.read!("priv/release_floor_contains") |> String.split("\n"),
+             &(&1 =~ ~r/\A[0-9a-f]{40} .*Engram#2806/)
+           )
+  end
 end

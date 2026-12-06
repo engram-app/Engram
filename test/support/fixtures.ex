@@ -252,11 +252,11 @@ defmodule Engram.Fixtures do
   def sorted_point_ids(n), do: Enum.sort(for _ <- 1..n, do: Ecto.UUID.generate())
 
   @doc """
-  Inserts the `chunks` row search keys a Qdrant hit on: `point_id` must be
+  Inserts the `chunk_points` row search keys a Qdrant hit on: `point_id` must be
   the hit's point id (a UUID); a hit with no row is dropped. The vault and
   the display fields come from `note`.
 
-  Without `:text` the row has no `chunk_points` text, so search takes the
+  Without `:text` the row has no text, so search takes the
   hit's text from the payload fallback retrieve (answer it with
   `Engram.QdrantStub.stub_retrieve/2`). With `:text` (and `:heading`) the
   text is in Postgres, encrypted under the user's DEK, and no retrieve runs.
@@ -271,28 +271,12 @@ defmodule Engram.Fixtures do
   `insert_chunk!/4` for many `{note_id, point_id}` pairs of one vault, in one
   transaction with bulk inserts. The options apply to every row.
   """
-  def insert_chunks!(user, vault_id, pairs, opts \\ []) do
+  # The vault argument names the pairs' vault; `chunk_points` has no column for it.
+  def insert_chunks!(user, _vault_id, pairs, opts \\ []) do
     pos = Keyword.get(opts, :position, 0)
-
-    rows =
-      for {note_id, point_id} <- pairs do
-        %{
-          note_id: note_id,
-          user_id: user.id,
-          vault_id: vault_id,
-          position: pos,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: point_id
-        }
-      end
-
-    points = if opts[:text], do: chunk_point_rows(user, pairs, pos, opts), else: []
+    points = chunk_point_rows(user, pairs, pos, opts)
 
     Repo.with_tenant!(user.id, fn ->
-      for batch <- Enum.chunk_every(rows, 1000),
-          do: Repo.insert_all(Engram.Notes.Chunk, batch)
-
       for batch <- Enum.chunk_every(points, 1000),
           do: Repo.insert_all(Engram.Notes.ChunkPoint, batch)
     end)
@@ -301,13 +285,23 @@ defmodule Engram.Fixtures do
   end
 
   defp chunk_point_rows(user, pairs, pos, opts) do
-    {:ok, dek} = Engram.Crypto.get_dek(user)
+    dek = if opts[:text], do: elem(Engram.Crypto.get_dek(user), 1)
 
     for {note_id, point_id} <- pairs do
-      %{display_ct: ct} =
-        Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id)
+      ct =
+        if dek,
+          do:
+            Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id).display_ct
 
-      %{point_id: point_id, note_id: note_id, user_id: user.id, position: pos, display_ct: ct}
+      %{
+        point_id: point_id,
+        note_id: note_id,
+        user_id: user.id,
+        position: pos,
+        char_start: 0,
+        char_end: 1,
+        display_ct: ct
+      }
     end
   end
 
