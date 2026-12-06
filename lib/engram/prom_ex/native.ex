@@ -18,8 +18,8 @@ defmodule Engram.PromEx.Native do
       their only count. Cumulative: read with `rate()`/`increase()`; a
       restart resets them.
     * `[:engram, :vm, :native_memory]`, polled: OS RSS against the BEAM's
-      own total. `unaccounted` (cgroup usage, else RSS, minus everything the BEAM's allocators
-      know about) is the only signal for native memory held OUTSIDE them:
+      own total. `unaccounted` (cgroup anon + shmem, else RSS, minus
+      everything the BEAM's allocators know about) is the only signal for native memory held OUTSIDE them:
       a third-party NIF on its own allocator (y_ex, mjml) shows up only
       there. Alert on its growth, not its level: shared libraries and code
       already put tens of MB there at boot, and it can even go negative,
@@ -110,7 +110,7 @@ defmodule Engram.PromEx.Native do
         for {key, description} <- [
               rss: "OS resident set size of the BEAM process.",
               charged:
-                "Memory charged once: cgroup usage, else RSS (see unaccounted source tag).",
+                "Memory counted once: cgroup anon + shmem, else RSS (see unaccounted source tag).",
               allocated:
                 "Sum of ERTS allocator carrier sizes; minus erlang_total is allocator slack.",
               erlang_total: "Everything the BEAM's own allocators account for.",
