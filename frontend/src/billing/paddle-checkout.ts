@@ -15,8 +15,23 @@ let instance: Promise<Paddle | undefined> | null = null;
 // Paddle customer id (ctm_) for Retain, remembered so a checkout page that
 // boots Paddle first still carries it. Never an email or our own user id.
 let retainCustomerId: string | null = null;
+// True while Paddle holds a Retain id. `pwCustomer: {}` is Paddle's anonymous
+// Retain mode, so it is sent only to clear an id Paddle already has (logout),
+// never to a page that has not been given one: before the privacy version
+// disclosing in-app Retain is in force the backend sends no id at all.
+let retainIdSent = false;
 
-const pwCustomer = (id: string | null) => (id ? { id } : {});
+function retainFields(id: string | null): { pwCustomer?: { id?: string } } {
+	if (id) {
+		retainIdSent = true;
+		return { pwCustomer: { id } };
+	}
+	if (!retainIdSent) {
+		return {};
+	}
+	retainIdSent = false;
+	return { pwCustomer: {} };
+}
 
 /** What Paddle.js needs to boot: the public client-side token + environment. */
 export interface PaddleClientConfig {
@@ -61,6 +76,7 @@ export function checkoutSettings(isInline: boolean): CheckoutSettings {
 export function resetPaddleForTests() {
 	instance = null;
 	retainCustomerId = null;
+	retainIdSent = false;
 }
 
 // `locale: "en"` is only the default; every Checkout.open passes the full
@@ -73,7 +89,7 @@ export function initPaddle(
 	const checkout = { settings: { ...checkoutSettings(isInline), locale: "en" } };
 	if (instance) {
 		return instance.then((paddle) => {
-			paddle?.Update({ eventCallback, checkout, pwCustomer: pwCustomer(retainCustomerId) });
+			paddle?.Update({ eventCallback, checkout, ...retainFields(retainCustomerId) });
 			return paddle;
 		});
 	}
@@ -82,7 +98,7 @@ export function initPaddle(
 		environment: config.environment,
 		eventCallback,
 		checkout,
-		...(retainCustomerId ? { pwCustomer: pwCustomer(retainCustomerId) } : {}),
+		...retainFields(retainCustomerId),
 	});
 	return instance;
 }
@@ -100,7 +116,10 @@ export async function syncRetainCustomer(
 	try {
 		if (instance) {
 			const paddle = await instance;
-			paddle?.Update({ pwCustomer: pwCustomer(customerId) });
+			const fields = retainFields(customerId);
+			if (fields.pwCustomer) {
+				paddle?.Update(fields);
+			}
 			return;
 		}
 		if (!customerId) {
@@ -109,7 +128,7 @@ export async function syncRetainCustomer(
 		instance = initializePaddle({
 			token: config.client_token,
 			environment: config.environment,
-			pwCustomer: { id: customerId },
+			...retainFields(customerId),
 		});
 		await instance;
 	} catch {

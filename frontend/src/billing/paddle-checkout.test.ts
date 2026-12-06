@@ -60,6 +60,26 @@ describe("Paddle.js single init (checkout + Retain)", () => {
 		expect(Update).toHaveBeenCalledWith({ pwCustomer: { id: "ctm_01abc" } });
 	});
 
+	// pwCustomer: {} is Paddle's "anonymous visitor" Retain mode. Without a
+	// Retain id (none yet, or before the disclosing privacy version is in
+	// force) a reopened billing page or a sync must not turn it on.
+	it("never sends an anonymous pwCustomer when Retain was never given an id", async () => {
+		await initPaddle(config, true, vi.fn());
+		await initPaddle(config, true, vi.fn());
+		await syncRetainCustomer(config, null);
+		for (const [opts] of Update.mock.calls) {
+			expect(opts).not.toHaveProperty("pwCustomer");
+		}
+	});
+
+	it("clears the id once on logout, then stops sending pwCustomer", async () => {
+		await syncRetainCustomer(config, "ctm_01abc");
+		await syncRetainCustomer(config, null);
+		expect(Update).toHaveBeenLastCalledWith({ pwCustomer: {} });
+		await initPaddle(config, true, vi.fn());
+		expect(Update.mock.lastCall?.[0]).not.toHaveProperty("pwCustomer");
+	});
+
 	it("resolves when an ad blocker stops Paddle.js, so Retain never raises an unhandled rejection", async () => {
 		initializePaddle.mockImplementation(() =>
 			Promise.reject(new Error("Failed to load Paddle.js - v1")),
