@@ -292,15 +292,6 @@ defmodule Engram.Indexing.ChunkRows do
     )
   end
 
-  @doc """
-  Scopes a `chunks` or `chunk_points` query to `{:notes, ids}` or to every
-  note of `{:user, user_id}`. `chunk_points` has no `user_id` index, so a
-  user's rows are reached through their notes.
-  """
-  @spec scope(Ecto.Queryable.t(), {:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}) ::
-          Ecto.Query.t()
-  def scope(q, scope), do: q |> Ecto.Queryable.to_query() |> scoped(scope)
-
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
   # and `vault_id` are the note's, so they never differ.
   @fields [:char_start, :char_end, :token_count, :qdrant_point_id, :context_hmac, :member_hmacs]

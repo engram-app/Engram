@@ -993,7 +993,10 @@ defmodule Engram.Indexing do
   `{user_id, points}` per user with any points: the one source of the point
   count (`point_count/1`, the index budget sweep). The binding named
   `:owner` carries the `user_id` to filter on. The exact count reaches
-  `chunk_points` through `notes` (indexed on `user_id`; `chunk_points` is not).
+  `chunk_points` through `notes` (indexed on `user_id`; `chunk_points` is
+  not), one LATERAL count per note on `(note_id, position)`: linear in the
+  rows whatever the planner estimates. A plain join planned under RLS as a
+  hash of the whole `chunk_points` index filtered by tenant.
   """
   @spec points_by_user(keyword()) :: Ecto.Query.t()
   def points_by_user(opts \\ []) do
@@ -1009,18 +1012,25 @@ defmodule Engram.Indexing do
     else
       case ChunkRows.source() do
         {ChunkPoint, _} ->
-          from(p in ChunkPoint,
-            join: n in Note,
+          from(n in Note,
             as: :owner,
-            on: n.id == p.note_id and n.kind == "note",
+            where: n.kind == "note",
+            inner_lateral_join: c in subquery(note_rows_count()),
+            on: true,
             group_by: n.user_id,
-            select: {n.user_id, count()}
+            having: sum(c.n) > 0,
+            select: {n.user_id, type(sum(c.n), :integer)}
           )
 
         {Chunk, _} ->
           from(c in Chunk, as: :owner, group_by: c.user_id, select: {c.user_id, count()})
       end
     end
+  end
+
+  # The `:owner` note's `chunk_points` rows, counted by index.
+  defp note_rows_count do
+    from(c in ChunkPoint, where: c.note_id == parent_as(:owner).id, select: %{n: count()})
   end
 
   @doc "How many of the account's notes are on keyword-only search (a floor tier)."
