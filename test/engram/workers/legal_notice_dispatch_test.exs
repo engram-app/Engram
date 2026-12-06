@@ -59,8 +59,10 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
     assert Engram.Legal.required_floor("privacy_policy") == nil
   end
 
-  # The shipped 2026-12-05 entry: notice-only, so the first dispatch after
-  # deploy emails each user once and a second run sends nothing more.
+  # The shipped 2026-12-05 entry: notice-only, so the first dispatch after a
+  # deploy before its effective date emails each user once and a second run
+  # sends nothing more. From 2026-12-19 on, the same row is no longer due: a
+  # deploy that late announces nothing, and this test must not turn CI red.
   test "the shipped privacy 2026-12-05 version emails once, notice-only", %{live: live} do
     assert :ok = Engram.Legal.Seeder.seed()
 
@@ -68,7 +70,13 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
     |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
     assert :ok = perform_job(LegalNoticeDispatch, %{})
-    assert {live.id, "notice", "2026-12-05"} in email_jobs()
+
+    if Date.before?(Date.utc_today(), ~D[2026-12-19]) do
+      assert {live.id, "notice", "2026-12-05"} in email_jobs()
+    else
+      assert email_jobs() == []
+    end
+
     sent = length(email_jobs())
 
     assert :ok = perform_job(LegalNoticeDispatch, %{})
