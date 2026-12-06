@@ -3710,7 +3710,10 @@ jobs:
         # Guards ci/rollback-compat/judge-migrations.sh: every OLD data
         # migration gets a verdict (a helper that read the loop's stdin once
         # judged 1 of 20 and passed), skips need a closed ledger row.
-        run: bash test/scripts/rollback_compat_judge_test.sh
+        # Also ddl_log_expect: exact boot DDL, including a NEW with none.
+        run: |
+          bash test/scripts/rollback_compat_judge_test.sh
+          bash test/scripts/rollback_compat_ddl_expect_test.sh
 
       - name: CI port-race retry self-check
         # Guards ci/bin/ci-docker-run-retry: retries only bind errors, cleans

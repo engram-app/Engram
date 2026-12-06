@@ -36,11 +36,12 @@ ddl_log_read() {
 # Fails unless NEW's boot DDL (ddl.txt above) is exactly the given
 # "<tag> <object>" lines plus the boot's own baseline: prepare_database's 4
 # ALTER DEFAULT PRIVILEGES and 5 GRANTs (an extra GRANT from NEW shows). $1
-# names the expected change in the failure; the rest are the lines.
+# names the expected change in the failure; the rest are the lines, none for
+# a NEW that ships no DDL.
 ddl_log_expect() {
   local what=$1
   shift
-  { printf '%s\n' "$@"
+  { if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
     for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
     for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | sort > "$RUNNER_TEMP/ddl-want.txt"
   diff "$RUNNER_TEMP/ddl-want.txt" "$RUNNER_TEMP/ddl.txt" \
