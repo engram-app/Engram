@@ -91,6 +91,45 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
                {:error, :stale_base}
 
       assert Notes.note_in_vault?(user, vault.id, note.id)
+      assert_received {:checked, _, %{outcome: :stale_base}}
+    end
+
+    test "a base_sv that is not a state vector is refused as bad_base",
+         %{user: user, vault: vault, note: note} do
+      assert Notes.delete_note_by_id(user, vault, note.id, base_sv: <<128, 128, 128, 128, 15>>) ==
+               {:error, :bad_base}
+
+      assert Notes.note_in_vault?(user, vault.id, note.id)
+      assert_received {:checked, %{duration: d}, %{outcome: :bad_base}} when is_integer(d)
+    end
+
+    test "a doc that cannot be read deletes unchecked, tagged unreadable",
+         %{user: user, vault: vault, note: note} do
+      {_device, seen} = device_copy(user, vault, note.id)
+      junk = <<1>> <> :crypto.strong_rand_bytes(12) <> :crypto.strong_rand_bytes(32)
+
+      Engram.Repo.with_tenant!(user.id, fn ->
+        Engram.Repo.query!("UPDATE note_bodies SET crdt_ct = $1 WHERE note_id = $2", [
+          junk,
+          Ecto.UUID.dump!(note.id)
+        ])
+      end)
+
+      assert Notes.delete_note_by_id(user, vault, note.id, base_sv: seen) == :ok
+      refute Notes.note_in_vault?(user, vault.id, note.id)
+      assert_received {:checked, _, %{outcome: :unreadable}}
+    end
+
+    # A raise inside the check (a DB error mid-rebuild, a bad caller value)
+    # still counts and times the check, then propagates unchanged.
+    test "a raise inside the check is counted as exception and re-raised",
+         %{user: user, vault: vault, note: note} do
+      assert_raise FunctionClauseError, fn ->
+        Notes.delete_note_by_id(user, vault, note.id, base_sv: :not_a_vector)
+      end
+
+      assert_received {:checked, %{duration: d}, %{outcome: :exception}} when is_integer(d)
+      refute_received {:checked, _, _}
     end
 
     test "no base_sv runs no check", %{user: user, vault: vault, note: note} do

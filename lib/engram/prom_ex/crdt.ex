@@ -44,8 +44,9 @@ defmodule Engram.PromEx.Crdt do
       `..._delete_base_check_duration_milliseconds`, tags `[:outcome]`, from
       `[:engram, :crdt, :delete_base_check]`: count and time of a delete's
       stale check (a full doc rebuild). `outcome` is `ok | stale_base |
-      bad_base | unreadable` (`stale_base` is a refused delete; `unreadable`
-      is a doc that could not be read, deleted unchecked). A delete with no
+      bad_base | unreadable | exception` (`stale_base` is a refused delete;
+      `unreadable` is a doc that could not be read, deleted unchecked;
+      `exception` is a raise mid-check, re-raised). A delete with no
       `base_sv` runs no check and emits nothing.
     * `engram_prom_ex_crdt_genesis_reply_total`, tags `[:outcome, :client]`.
       One per SUCCESSFUL `crdt_create` reply (error replies are not
