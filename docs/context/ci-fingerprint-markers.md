@@ -72,13 +72,13 @@ fresh build, with a **lockfile-scoped** restore-key prefix for fallback.
 > consolidation (`FunctionClauseError` in `:elixir_erl.dynamic_form/1`). The
 > lockfile hash in the prefix is what prevents it.
 
-Also verified and rejected: normalizing source mtimes in the consumers.
-`prebuild-mix` has such a step and it is **vestigial** — on Elixir 1.17,
-touching every source to `now` recompiles 0 files, because the compiler
-compares content digests and only uses mtime to pick what to re-hash
-(re-measured 2026-10-03 on 1.17.3). Adding it (plus the `fetch-depth: 0` it
-needs) is pure cost. The real `prebuild-mix` recompile cause was the absolute
-project root in the manifest; see
+Also verified and rejected: normalizing source mtimes to commit time in the
+consumers. It is worse than useless: Mix 1.17 skips a same-size edit whose
+mtime is not newer than the manifest's, so commit-time mtimes let a restored
+_build from a newer commit hide such an edit (#2827). `prebuild-mix` now sets
+`lib/` and `test/support/` to "now" via `ci/bin/source-mtimes`; touching every
+source to "now" recompiles 0 unchanged files (re-measured 2026-10-03 on
+1.17.3). See
 [ci-mix-compile-cache-runner-path.md](ci-mix-compile-cache-runner-path.md).
 
 ## main is not special any more

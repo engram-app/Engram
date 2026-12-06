@@ -784,7 +784,7 @@ jobs:
       # Same builder image the release Dockerfile pins (ELIXIR_VERSION/OTP_VERSION
       # ARGs). `mix deps.get`/`mix compile` run INSIDE this image, bind-mounted
       # at a fixed /app, instead of bare-metal on the host — see the
-      # "Normalize source mtimes" step's comment and docs/context/ci-mix-compile-cache-runner-path.md
+      # "Set source mtimes" step (ci/bin/source-mtimes) and docs/context/ci-mix-compile-cache-runner-path.md
       # for why: Mix's compile manifest embeds the absolute project root path
       # (confirmed by decoding a real compile.elixir manifest), and the isolated
       # runner pool never gives two runs the same host checkout path
@@ -819,7 +819,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           clean: false  # Preserve _build/ + deps/ for incremental compile
-          # Full history required: the mtime-normalize step below runs
+          # Full history required: the source-mtimes step below runs
           # `git log -1 -- <file>` per file to find its true last-modifying
           # commit. The default shallow clone (depth 1) has only the tip
           # commit, so every existing file resolves to that ONE commit's
@@ -828,16 +828,13 @@ jobs:
           # touched" again, indistinguishable from a fresh checkout).
           fetch-depth: 0
 
-      - name: Normalize source mtimes to last-commit-time
-        # Vestigial: on Elixir 1.17 Mix compares content digests and uses mtime
-        # only to pick files to re-hash, so touching sources recompiles 0 files
-        # (re-measured 2026-10-03). The real full-recompile cause was the
-        # absolute project root in the manifest, fixed by the /app bind mount.
-        # Candidate for removal along with fetch-depth: 0. See
-        # docs/context/ci-mix-compile-cache-runner-path.md.
-        run: |
-          git ls-files -z -- lib test/support mix.exs mix.lock config \
-            | xargs -0 -P 8 -I{} sh -c 'touch -d "@$(git log -1 --format=%ct -- "{}")" "{}"'
+      - name: Set source mtimes before the _build restore
+        # Mix 1.17 re-hashes a same-size source only when its mtime is newer
+        # than the restored manifest's, so lib/ at commit time let a cached
+        # _build from a newer commit hide a same-size edit (#2827). lib/ and
+        # test/support/ get "now"; mix.exs, mix.lock and config/ keep
+        # last-commit time (needs fetch-depth: 0). See ci/bin/source-mtimes.
+        run: ci/bin/source-mtimes
 
       - name: Resolve OTP/Elixir version
         id: beam
@@ -893,23 +890,19 @@ jobs:
           # (measured 4081 tests under --stale vs 4081 full for the same tree).
           #
           # With the sha in the key every run misses, so every run SAVES a fresh
-          # _build, and the restore-key prefix below picks up the most recent one.
-          DEV_PREFIX="mix-build-dev-v2-${BEAM}-${{ hashFiles('mix.lock') }}-"
-          TEST_PREFIX="mix-build-test-v2-${BEAM}-${{ hashFiles('mix.lock') }}-"
-          DEV_KEY="${DEV_PREFIX}${{ github.sha }}"
-          TEST_KEY="${TEST_PREFIX}${{ github.sha }}"
+          # _build, and the restore-key prefix picks up the most recent one.
+          #
+          # The prefix is scoped twice. LOCKFILE: a beam-only prefix would reuse a
+          # _build compiled against a different dependency set, which crashes
+          # protocol consolidation on the incremental compile. REF: an unscoped
+          # prefix returns the newest entry from ANY branch, so a draft that
+          # renamed a function poisoned another PR's compile (#2827). The ref scope
+          # is in the saved key; restore-keys try the own branch, then main only.
+          # Logic and tests: ci/bin/build-cache-keys, test/scripts/build_cache_keys_test.sh.
           echo "deps=$DEPS_KEY" >> "$GITHUB_OUTPUT"
-          echo "build-dev=$DEV_KEY" >> "$GITHUB_OUTPUT"
-          echo "build-test=$TEST_KEY" >> "$GITHUB_OUTPUT"
-          # The fallback prefixes INCLUDE the lockfile hash on purpose. A
-          # beam-only prefix would let a restore cross a mix.lock change and
-          # reuse a _build compiled against a different dependency set, which
-          # crashes protocol consolidation on the incremental compile — the
-          # hazard the "No restore-keys" comments below were guarding against.
-          # Scoping the prefix to the lockfile keeps that guarantee while still
-          # allowing fallback to an older commit's build of the SAME deps.
-          echo "build-dev-restore=$DEV_PREFIX"   >> "$GITHUB_OUTPUT"
-          echo "build-test-restore=$TEST_PREFIX" >> "$GITHUB_OUTPUT"
+          LOCK_HASH="${{ hashFiles('mix.lock') }}" SHA="${{ github.sha }}" \
+            EVENT_NAME="${{ github.event_name }}" REF_NAME="${{ github.ref_name }}" \
+            HEAD_REF="${{ github.head_ref }}" ci/bin/build-cache-keys
 
       # runs-on/cache (SHA-pinned fork of actions/cache) stores the Elixir
       # deps/ + _build caches on the FastRaid MinIO over LAN, not GitHub's Azure
@@ -3728,6 +3721,16 @@ jobs:
         # The old inline loop passed every skip, so a prebuild-mix pull timeout
         # turned `ci` green with zero tests run (#2453).
         run: bash test/scripts/check_gates_test.sh
+
+      - name: _build cache key scoping self-check
+        # Guards ci/bin/build-cache-keys: prefix restores may only reuse main or
+        # the PR's own branch (#2827).
+        run: bash test/scripts/build_cache_keys_test.sh
+
+      - name: source mtimes self-check
+        # Guards ci/bin/source-mtimes: lib/ must be newer than any cached
+        # compile, or Mix skips a same-size edit (#2827).
+        run: bash test/scripts/source_mtimes_test.sh
 
       - name: merge queue (merge_group) self-check
         # The queue path only runs once the ruleset enables the queue, so a

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Computes the _build cache key and restore-key lists for prebuild-mix.
+#
+# A prefix restore returns the newest entry matching the prefix from ANY ref,
+# so an unscoped prefix let a draft branch's _build (e.g. one that renamed a
+# function) poison an unrelated PR's incremental compile (#2827). The ref scope
+# is therefore part of the saved key, and restore-keys only name two scopes:
+#   1. the caller's own scope (its own earlier pushes)
+#   2. main (always warm, always reviewed code)
+# Scope "main" is only ever produced by a push to main; every other ref gets
+# "b" + a hash of its branch name, so the two cannot collide (a fork branch
+# named "main" still hashes).
+#
+# Inputs (env): BEAM LOCK_HASH SHA EVENT_NAME REF_NAME HEAD_REF
+# Output: key=value lines (build-dev, build-test, build-dev-restore,
+# build-test-restore) appended to $GITHUB_OUTPUT; restore values are
+# newline-separated lists, ready for `restore-keys`.
+set -euo pipefail
+
+: "${BEAM:?}" "${LOCK_HASH:?}" "${SHA:?}" "${EVENT_NAME:?}" "${REF_NAME:?}"
+HEAD_REF="${HEAD_REF:-}"
+OUT="${GITHUB_OUTPUT:-/dev/stdout}"
+
+if [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
+  SCOPE="main"
+else
+  # pull_request: head_ref is the branch; merge_group/others: ref_name.
+  SCOPE="b$(printf '%s' "${HEAD_REF:-$REF_NAME}" | sha1sum | cut -c1-12)"
+fi
+
+for env in dev test; do
+  BASE="mix-build-${env}-v2-${BEAM}-${LOCK_HASH}-"
+  {
+    echo "build-${env}=${BASE}${SCOPE}-${SHA}"
+    echo "build-${env}-restore<<EOF_RESTORE"
+    echo "${BASE}${SCOPE}-"
+    [ "$SCOPE" = "main" ] || echo "${BASE}main-"
+    echo "EOF_RESTORE"
+  } >> "$OUT"
+done
