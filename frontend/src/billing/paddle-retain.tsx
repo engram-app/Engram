@@ -5,7 +5,9 @@ import { syncRetainCustomer } from "./paddle-checkout";
 
 function RetainCustomerSync() {
 	const { data: config } = useBillingConfig();
-	const customerId = config?.customer_id ?? null;
+	// Not `customer_id`: the backend sends this one only once the privacy
+	// version disclosing in-app Retain is in force.
+	const customerId = config?.retain_customer_id ?? null;
 	const token = config?.client_token;
 	const environment = config?.environment;
 

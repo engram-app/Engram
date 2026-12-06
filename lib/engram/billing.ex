@@ -602,6 +602,24 @@ defmodule Engram.Billing do
     end
   end
 
+  # The privacy version that discloses in-app Paddle Retain (ctm_ id and app
+  # engagement shared with ProfitWell). Its seeded effective_date is the one
+  # source of truth for when the app may start sharing.
+  @retain_privacy_version "2026-12-05"
+
+  @doc """
+  The Paddle customer id for in-app Paddle Retain, or nil while the privacy
+  version disclosing Retain is not yet in force (or the user has no id).
+  """
+  @spec retain_customer_id(String.t() | nil, Date.t()) :: String.t() | nil
+  def retain_customer_id(customer_id, today \\ Date.utc_today())
+  def retain_customer_id(nil, _today), do: nil
+
+  def retain_customer_id(customer_id, today) do
+    if Engram.Legal.VersionCache.in_force?("privacy_policy", @retain_privacy_version, today),
+      do: customer_id
+  end
+
   # ── Customer Portal ────────────────────────────────────────────
 
   @doc """

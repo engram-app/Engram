@@ -196,6 +196,43 @@ defmodule EngramWeb.BillingControllerTest do
       assert json_response(get(conn, "/api/billing/config"), 200)["customer_id"] == "ctm_known"
     end
 
+    # In-app Retain shares the ctm_ id and app engagement with ProfitWell. The
+    # privacy version that discloses it (2026-12-05) takes effect 2026-12-19;
+    # before then the in-force policy does not cover it, so no Retain id.
+    test "withholds the Retain customer id until the disclosing privacy version is in force",
+         %{conn: conn, user: user} do
+      Engram.LegalFixtures.reset_version_cache()
+      on_exit(&Engram.LegalFixtures.reset_version_cache/0)
+      insert(:subscription, user: user, paddle_customer_id: "ctm_known", status: "past_due")
+      Engram.Cache.evict(:subscription, user.id)
+
+      body = json_response(get(conn, "/api/billing/config"), 200)
+      assert body["customer_id"] == "ctm_known"
+      assert body["retain_customer_id"] == nil
+
+      tomorrow = Date.add(Date.utc_today(), 1)
+
+      version =
+        Engram.LegalFixtures.insert_version(
+          document: "privacy_policy",
+          version: "2026-12-05",
+          material: false,
+          effective_date: tomorrow
+        )
+
+      Engram.LegalFixtures.reset_version_cache()
+      assert json_response(get(conn, "/api/billing/config"), 200)["retain_customer_id"] == nil
+
+      version
+      |> Ecto.Changeset.change(effective_date: Date.utc_today())
+      |> Engram.Repo.update!(skip_tenant_check: true)
+
+      Engram.LegalFixtures.reset_version_cache()
+
+      assert json_response(get(conn, "/api/billing/config"), 200)["retain_customer_id"] ==
+               "ctm_known"
+    end
+
     test "returns 401 without auth" do
       conn = build_conn() |> get("/api/billing/config")
       assert json_response(conn, 401)

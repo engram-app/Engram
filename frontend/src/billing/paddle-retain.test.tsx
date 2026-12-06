@@ -11,8 +11,13 @@ vi.mock("./paddle-checkout", () => ({ syncRetainCustomer: sync, resetPaddleForTe
 vi.mock("../api/queries", () => ({ useBillingConfig }));
 vi.mock("../config-context", () => ({ useConfig }));
 
-const cfg = (customer_id: string | null) => ({
-	data: { client_token: "tok", environment: "production", customer_id },
+const cfg = (retain_customer_id: string | null) => ({
+	data: {
+		client_token: "tok",
+		environment: "production",
+		customer_id: retain_customer_id,
+		retain_customer_id,
+	},
 });
 
 describe("PaddleRetain", () => {
@@ -32,6 +37,19 @@ describe("PaddleRetain", () => {
 		useBillingConfig.mockReturnValue(cfg(null));
 		render(<PaddleRetain />);
 		expect(sync).toHaveBeenCalledWith(expect.anything(), null);
+	});
+
+	it("does not share the checkout customer id before Retain is disclosed", () => {
+		useBillingConfig.mockReturnValue({
+			data: {
+				client_token: "tok",
+				environment: "production",
+				customer_id: "ctm_1",
+				retain_customer_id: null,
+			},
+		});
+		render(<PaddleRetain />);
+		expect(sync).not.toHaveBeenCalledWith(expect.anything(), "ctm_1");
 	});
 
 	it("does nothing on self-host, not even the billing config fetch", () => {
