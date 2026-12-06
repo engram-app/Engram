@@ -12,7 +12,7 @@ defmodule Engram.Workers.OrphanSweepTrashedIndexTest do
 
   import Ecto.Query
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint, as: Chunk
   alias Engram.Repo
   alias Engram.Workers.DeleteNoteIndex
   alias Engram.Workers.OrphanSweep
@@ -56,11 +56,10 @@ defmodule Engram.Workers.OrphanSweepTrashedIndexTest do
       %Chunk{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 1,
-        qdrant_point_id: Ecto.UUID.generate()
+        point_id: Ecto.UUID.generate()
       },
       skip_tenant_check: true
     )

@@ -42,15 +42,14 @@ defmodule Engram.IndexingTestHelpers do
         Engram.Repo.with_tenant(user.id, fn ->
           Engram.Repo.query!(
             """
-            INSERT INTO chunks
-              (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id)
-            SELECT $1, $2, $3, g, 0, 1, gen_random_uuid()
-            FROM generate_series(1, $4) g
+            INSERT INTO chunk_points
+              (note_id, user_id, position, char_start, char_end, point_id)
+            SELECT $1, $2, g, 0, 1, gen_random_uuid()
+            FROM generate_series(1, $3) g
             """,
             [
               Ecto.UUID.dump!(filler.id),
               Ecto.UUID.dump!(user.id),
-              Ecto.UUID.dump!(vault.id),
               size
             ]
           )

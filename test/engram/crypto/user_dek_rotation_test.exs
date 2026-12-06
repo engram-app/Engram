@@ -584,16 +584,6 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       {:ok, _} =
         Repo.with_tenant(user.id, fn ->
-          Repo.insert!(%Engram.Notes.Chunk{
-            note_id: note.id,
-            user_id: user.id,
-            vault_id: vault.id,
-            position: 0,
-            char_start: 0,
-            char_end: byte_size(text),
-            qdrant_point_id: point_id
-          })
-
           Repo.insert!(%Engram.Notes.ChunkPoint{
             point_id: point_id,
             note_id: note.id,
@@ -1197,14 +1187,13 @@ defmodule Engram.Crypto.UserDekRotationTest do
             )
 
           Repo.insert!(
-            %Engram.Notes.Chunk{
+            %Engram.Notes.ChunkPoint{
               note_id: note.id,
               user_id: user.id,
-              vault_id: vault.id,
               position: 0,
               char_start: 0,
               char_end: 4,
-              qdrant_point_id: Ecto.UUID.generate()
+              point_id: Ecto.UUID.generate()
             },
             skip_tenant_check: true
           )
@@ -2053,7 +2042,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       assert [nil] =
                Repo.all(
-                 from(c in Engram.Notes.Chunk,
+                 from(c in Engram.Notes.ChunkPoint,
                    where: c.note_id == ^note.id,
                    select: c.context_hmac
                  ),
@@ -3164,14 +3153,13 @@ defmodule Engram.Crypto.UserDekRotationTest do
       )
 
     Repo.insert!(
-      %Engram.Notes.Chunk{
+      %Engram.Notes.ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 4,
-        qdrant_point_id: if(named?, do: bad, else: good),
+        point_id: if(named?, do: bad, else: good),
         context_hmac: "stale"
       },
       skip_tenant_check: true

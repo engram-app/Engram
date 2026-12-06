@@ -148,9 +148,10 @@ defmodule Engram.IndexingVectorCacheTest do
   # Every chunk's fingerprint stays KNOWN (moved into `member_hmacs`) but no
   # row can be reused (no `context_hmac`), and the cache is empty: the next
   # pass re-embeds them all and `changed_tokens/2` counts none of them.
+  # (`member_fps` holds 8-byte prefixes of the fingerprint, 16 hex chars.)
   defp known_but_unreusable(note) do
     Repo.query!(
-      "UPDATE chunks SET member_hmacs = coalesce(member_hmacs, '{}') || ARRAY[left(context_hmac, 16)], context_hmac = NULL WHERE note_id = $1",
+      "UPDATE chunk_points SET member_fps = coalesce(member_fps, ''::bytea) || decode(left(context_hmac, 16), 'hex'), context_hmac = NULL WHERE note_id = $1",
       [Ecto.UUID.dump!(note.id)]
     )
 

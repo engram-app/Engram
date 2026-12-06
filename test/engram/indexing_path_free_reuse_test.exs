@@ -23,7 +23,6 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Chunk
   alias Engram.Notes.ChunkPoint
   alias Engram.Parsers.Markdown
 
@@ -94,7 +93,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
   end
 
   defp rows(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position),
       skip_tenant_check: true
     )
   end
@@ -157,7 +156,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
   # The one-chunk edit: Beta's text changes, Alpha, Gamma (and any
   # frontmatter chunk) do not.
   defp assert_one_chunk_edit(ctx, note, content) do
-    before = Map.new(rows(note), &{&1.position, &1.qdrant_point_id})
+    before = Map.new(rows(note), &{&1.position, &1.point_id})
     reset(ctx)
 
     put(ctx, fresh(note, ctx).path, content)
@@ -172,7 +171,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
     assert length(deleted(ctx)) == 1, "one stale point to drop: #{inspect(requests(ctx))}"
 
-    now = Map.new(rows(note), &{&1.position, &1.qdrant_point_id})
+    now = Map.new(rows(note), &{&1.position, &1.point_id})
     kept = Enum.count(now, fn {pos, id} -> before[pos] == id end)
     assert kept == map_size(now) - 1, "every unchanged chunk keeps its point"
   end
@@ -235,15 +234,19 @@ defmodule Engram.IndexingPathFreeReuseTest do
   # the frozen legacy golden set).
   defp legacy_rows!(ctx, note, groups) do
     for {g, hmac} <- Enum.zip(groups, fingerprints(groups, ctx.user)) do
-      # A merged group's `member_hmacs`: its members' own legacy
-      # fingerprints, leading 16 hex, as 0.81.0 wrote them.
+      # A merged group's `member_fps`: its members' own legacy
+      # fingerprints, 8-byte prefixes concatenated, as 0.81.0 wrote them.
       members =
         if Map.get(g, :merged, false),
-          do: g.members |> fingerprints(ctx.user) |> Enum.map(&binary_part(&1, 0, 16))
+          do:
+            g.members
+            |> fingerprints(ctx.user)
+            |> Enum.map(&Base.decode16!(binary_part(&1, 0, 16), case: :mixed))
+            |> IO.iodata_to_binary()
 
       Repo.update_all(
-        from(c in Chunk, where: c.note_id == ^note.id and c.position == ^g.position),
-        [set: [context_hmac: hmac, member_hmacs: members]],
+        from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^g.position),
+        [set: [context_hmac: hmac, member_fps: members]],
         skip_tenant_check: true
       )
     end
@@ -396,7 +399,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
         for {chunk, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
           Repo.update_all(
-            from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
+            from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^chunk.position),
             [set: [context_hmac: hmac]],
             skip_tenant_check: true
           )
@@ -440,7 +443,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
       for {group, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
         Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and c.position == ^group.position),
+          from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^group.position),
           [set: [context_hmac: hmac]],
           skip_tenant_check: true
         )
@@ -455,14 +458,14 @@ defmodule Engram.IndexingPathFreeReuseTest do
         end)
 
       assert edited
-      before = Map.new(rows(note), &{&1.position, &1.qdrant_point_id})
+      before = Map.new(rows(note), &{&1.position, &1.point_id})
       reset(ctx)
       put(ctx, path, edited)
       index!(note, ctx)
 
       sent = flush_voyage()
       assert length(sent) in 1..3, "the edit's group only, Voyage got #{length(sent)}"
-      kept = Enum.count(rows(note), &(before[&1.position] == &1.qdrant_point_id))
+      kept = Enum.count(rows(note), &(before[&1.position] == &1.point_id))
       assert kept >= map_size(before) - 3
     end
 
@@ -551,7 +554,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
       # No checksum: resparse's position-and-offsets fallback (`same_text?/3`)
       # could otherwise match every row without the legacy twins.
-      ids = Enum.map(rows(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows(note), & &1.point_id)
 
       Repo.update_all(from(p in ChunkPoint, where: p.point_id in ^ids), [set: [slice_sum: nil]],
         skip_tenant_check: true
@@ -603,25 +606,6 @@ defmodule Engram.IndexingPathFreeReuseTest do
       assert length(flush_voyage()) == 1
     end
 
-    # The same gate once readers read `chunk_points` (`ChunkRows.points?/0`):
-    # the reuse read takes `slice_sum` from the point row itself.
-    test "a one-chunk edit of a migrated note, read from chunk_points, makes one chunk call",
-         ctx do
-      on_exit(fn -> Engram.DataMigrations.forget("chunk_points_backfill", 1) end)
-      :ok = Engram.DataMigrations.mark_done("chunk_points_backfill", 1)
-      :ok = Engram.Indexing.ChunkRows.forget_points()
-      assert Engram.Indexing.ChunkRows.points?()
-
-      path = "Health/Iron Panel.md"
-      note = put(ctx, path, "# Iron Panel\n\n" <> body("Beta"))
-      index!(note, ctx)
-      put(ctx, path, "# Iron Panel\n\n" <> body("Beta Edited"))
-      reset(ctx)
-
-      assert chunk_calls(fn -> index!(note, ctx) end) == 1
-      assert length(flush_voyage()) == 1
-    end
-
     # A leftover row with no checksum cannot rule its twin out: the
     # candidate stays on and the legacy note still keeps its points.
     test "a legacy row with no checksum still gets the legacy candidate", ctx do
@@ -629,7 +613,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
       note = put(ctx, path, "# Iron Panel\n\n" <> body("Beta"))
       index!(note, ctx)
       legacy_rows!(ctx, note, Markdown.parse(fresh(note, ctx).content, path, legacy: true))
-      ids = Enum.map(rows(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows(note), & &1.point_id)
 
       Repo.update_all(from(p in ChunkPoint, where: p.point_id in ^ids), [set: [slice_sum: nil]],
         skip_tenant_check: true
@@ -652,7 +636,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
       for {chunk, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)),
           chunk.kind != "frontmatter" do
         Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
+          from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^chunk.position),
           [set: [context_hmac: hmac]],
           skip_tenant_check: true
         )
@@ -668,7 +652,7 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
       for {chunk, hmac} <- Enum.zip(legacy, fingerprints(legacy, ctx.user)) do
         Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
+          from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^chunk.position),
           [set: [context_hmac: hmac]],
           skip_tenant_check: true
         )

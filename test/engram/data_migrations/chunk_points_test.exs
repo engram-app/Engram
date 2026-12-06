@@ -106,7 +106,9 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
 
   test "skips the rows of a trashed note", %{note: note} do
     chunk!(note, 0)
-    Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^note.id),
+
+    Repo.update_all(
+      from(n in Engram.Notes.Note, where: n.id == ^note.id),
       [set: [deleted_at: DateTime.utc_now()]],
       skip_tenant_check: true
     )
@@ -118,6 +120,7 @@ defmodule Engram.DataMigrations.ChunkPointsTest do
   test "recounts the notes it copies into", %{note: note} do
     chunk!(note, 0)
     chunk!(note, 1)
+
     Repo.query!("UPDATE note_index_state SET points = 0 WHERE note_id = $1", [
       Ecto.UUID.dump!(note.id)
     ])

@@ -11,7 +11,7 @@ defmodule Engram.SearchTenantIdfTest do
 
   import ExUnit.CaptureLog
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.QdrantFilterView
   alias Engram.QdrantStub
   alias Engram.Repo
@@ -84,18 +84,16 @@ defmodule Engram.SearchTenantIdfTest do
     rows =
       for pos <- 1..n//1 do
         %{
-          id: Ecto.UUID.generate(),
           position: pos,
           char_start: 0,
           char_end: 1,
-          qdrant_point_id: Ecto.UUID.generate(),
+          point_id: Ecto.UUID.generate(),
           note_id: note.id,
-          user_id: user.id,
-          vault_id: note.vault_id
+          user_id: user.id
         }
       end
 
-    Repo.insert_all(Chunk, rows)
+    Repo.insert_all(ChunkPoint, rows)
   end
 
   describe "tenant_idf?/1" do
