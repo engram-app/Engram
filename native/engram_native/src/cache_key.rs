@@ -8,8 +8,9 @@
 //! crate's own Unicode version (`otp_unicode.rs`, generated from the OTP
 //! the release runs):
 //!
-//! - `\p{Cf}` is OTP's PCRE table (8.45, older than current Unicode), not
-//!   `char::is_format` or the `regex` crate's.
+//! - `\p{Cf}` is OTP's PCRE table (PCRE2 10.47 in OTP 29, Unicode 16.0,
+//!   older than OTP's own 17.0), not `char::is_format` or the `regex`
+//!   crate's.
 //! - NFC is never computed here. OTP's NFC composes per grapheme cluster
 //!   and does not follow the standard inside clusters that join marks: the
 //!   golden set found drift on `a` CGJ U+0301, Bengali U+09C7 U+09BE, and
@@ -17,7 +18,7 @@
 //!   answers only for text the quick check calls NFC made of `inert` code
 //!   points, where neither side has anything to change. Everything else
 //!   (NFD text, combining marks, precomposed marks, Hangul syllables, code
-//!   points OTP does not assign: the crate has Unicode 16, OTP 27 has 15.0)
+//!   points OTP does not assign; the crate and OTP 29 both have Unicode 17.0)
 //!   gets `None`, and the caller computes it in Elixir.
 //!
 //! Not valid UTF-8 has no NFC form and is hashed as given, as in Elixir.
@@ -47,7 +48,7 @@ fn in_table(table: &[(u32, u32)], c: char) -> bool {
         .is_ok()
 }
 
-/// Grapheme_Cluster_Break=Prepend (Unicode 15.0, OTP 27's version): a
+/// Grapheme_Cluster_Break=Prepend (Unicode 17.0, OTP 29's version): a
 /// Prepend code point joins the NEXT character's cluster, so `U+0600 ü` is
 /// one cluster, and OTP's per-cluster NFC drifts on it (golden set).
 static PREPEND: &[(u32, u32)] = &[
@@ -60,9 +61,9 @@ static PREPEND: &[(u32, u32)] = &[
     (0x110BD, 0x110BD),
     (0x110CD, 0x110CD),
     (0x111C2, 0x111C3),
+    (0x113D1, 0x113D1),
     (0x1193F, 0x1193F),
     (0x11941, 0x11941),
-    (0x11A3A, 0x11A3A),
     (0x11A84, 0x11A89),
     (0x11D46, 0x11D46),
     (0x11F02, 0x11F02),
@@ -198,23 +199,26 @@ mod tests {
     }
 
     #[test]
-    fn a_cf_char_newer_than_otps_pcre_is_kept() {
-        // U+13430 is Cf since Unicode 12; OTP 27's PCRE 8.45 does not match it.
-        assert_eq!(norm("a\u{13430}b").as_deref(), Some("a\u{13430}b"));
+    fn an_egyptian_format_control_goes() {
+        // U+13430 is Cf since Unicode 12. OTP 27's PCRE 8.45 did not match
+        // it; OTP 29's PCRE2 (Unicode 16.0) does, so Elixir strips it too.
+        assert_eq!(norm("a\u{13430}b").as_deref(), Some("ab"));
     }
 
     #[test]
     fn a_prepend_cf_char_falls_back() {
-        // U+0890 is Cf (unknown to OTP's PCRE) and Prepend: OTP's
+        // U+0890 is Cf and Prepend: OTP's
         // per-cluster NFC joins it to the next character, so Elixir answers.
         assert_eq!(norm("a\u{890}b"), None);
     }
 
     #[test]
     fn a_code_point_otp_does_not_assign_falls_back() {
-        // U+1FAE9 was added in Unicode 16; OTP 27 has 15.0.
-        assert_eq!(norm("x \u{1FAE9}"), None);
+        // U+1FAFF is unassigned in Unicode 17.0 (OTP 29's version).
+        assert_eq!(norm("x \u{1FAFF}"), None);
         assert_eq!(norm("\u{E0080}"), None);
+        // U+1FAE9 (Unicode 16) is assigned in OTP 29: answered here.
+        assert_eq!(norm("x \u{1FAE9}").as_deref(), Some("x \u{1FAE9}"));
     }
 
     #[test]
