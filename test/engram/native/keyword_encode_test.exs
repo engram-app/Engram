@@ -89,10 +89,67 @@ defmodule Engram.Native.KeywordEncodeTest do
     end
 
     test "memory_snapshot sets RSS against what the BEAM accounts for" do
-      snap = Engram.Native.memory_snapshot()
-      assert snap.rss > 0
-      assert snap.unaccounted == snap.rss - snap.erlang_total
+      {snap, %{source: source}} = Engram.Native.memory_snapshot()
+      assert snap.rss > 0 and source in [:cgroup, :rss]
+      assert snap.unaccounted == snap.charged - snap.erlang_total
       assert is_integer(snap.nif_live)
+      assert snap.allocated > 0
+    end
+
+    test "memory_snapshot prefers cgroup usage over RSS" do
+      r = [rss: fn -> 500 end, total: fn -> 200 end, allocated: fn -> 250 end]
+      {snap, meta} = Engram.Native.memory_snapshot([cgroup: fn -> 440 end] ++ r)
+      assert meta == %{source: :cgroup} and snap.unaccounted == 240 and snap.rss == 500
+      assert snap.allocated == 250
+    end
+
+    test "memory_snapshot falls back to RSS, then to nil" do
+      r = [total: fn -> 200 end, allocated: fn -> 0 end]
+
+      {snap, meta} =
+        Engram.Native.memory_snapshot([cgroup: fn -> nil end, rss: fn -> 500 end] ++ r)
+
+      assert meta == %{source: :rss} and snap.unaccounted == 300
+
+      {snap, meta} =
+        Engram.Native.memory_snapshot([cgroup: fn -> nil end, rss: fn -> nil end] ++ r)
+
+      assert meta == %{source: :none} and snap.unaccounted == nil
+    end
+
+    # memory.current holds page cache and kernel memory (socket buffers),
+    # which grow with files read and connections held, not native heap.
+    test "cgroup memory is anon + shmem, not page cache or kernel memory" do
+      v2 = "anon 1000\nfile 9000\nkernel 7000\nsock 5000\nshmem 300\nshmem_thp 0\n"
+      assert Engram.Native.cgroup_user_bytes(v2) == 1300
+      assert Engram.Native.cgroup_user_bytes("file 9000\n") == nil
+    end
+
+    # On a v2 host the ROOT memory.stat is the whole machine: only a private
+    # namespace root ("0::/", a container) is ours.
+    test "cgroup memory is read only at our own namespace root" do
+      assert Engram.Native.own_cgroup_root?("0::/\n")
+      refute Engram.Native.own_cgroup_root?("0::/system.slice/engram.service\n")
+      refute Engram.Native.own_cgroup_root?("5:cpu,cpuacct:/docker/ab\n4:memory:/docker/ab\n")
+    end
+
+    # Carriers an instance abandons to the pool leave its mbcs count and are
+    # reported only under mbcs_pool, as a 2-tuple.
+    test "allocated counts mbcs, sbcs and pooled carriers" do
+      sizes = [
+        {:eheap_alloc,
+         [
+           {:instance, 0,
+            [
+              {:mbcs, [{:blocks, []}, {:carriers_size, 100, 0, 0}]},
+              {:mbcs_pool, [{:blocks, []}, {:carriers_size, 40}]},
+              {:sbcs, [{:blocks, []}, {:carriers_size, 7, 0, 0}]}
+            ]}
+         ]},
+        {:disabled_alloc, false}
+      ]
+
+      assert Engram.Native.allocator_carrier_bytes(sizes) == 147
     end
   end
 end

@@ -726,22 +726,43 @@ defmodule Engram.Native do
   end
 
   @doc """
-  `%{rss, erlang_total, erlang_system, nif_live, unaccounted}` in bytes.
-  `unaccounted = rss - erlang_total`: memory held outside every allocator
-  the BEAM knows about.
-  """
-  def memory_snapshot do
-    total = :erlang.memory(:total)
-    rss = rss_bytes()
+  `{measurements, %{source: source}}`, bytes. `measurements` is
+  `%{rss, charged, erlang_total, erlang_system, nif_live, allocated, unaccounted}`.
 
-    %{
-      rss: rss,
-      erlang_total: total,
-      erlang_system: :erlang.memory(:system),
-      nif_live: live_bytes(),
-      unaccounted: rss && rss - total
-    }
+  `unaccounted = charged - erlang_total`. `charged` is memory counted once:
+  anonymous plus shared memory charged to this process's own cgroup
+  (`:cgroup`), else RSS (`:rss`). RSS alone overstates by the BEAM JIT's
+  double-mapped code pages (~55 MB), so `:rss` is the fallback only. Not
+  `memory.current`: that also holds page cache and kernel memory (socket
+  buffers, slab), which grow with files read and connections held, not with
+  native heap, and would read as a leak. `allocated` is the sum of ERTS
+  allocator carrier sizes (including carriers abandoned to the pool);
+  `allocated - erlang_total` is allocator slack.
+
+  Readers (`:rss`, `:cgroup`, `:total`, `:allocated`) are injectable for tests.
+  """
+  def memory_snapshot(readers \\ []) do
+    read = fn key, default -> Keyword.get(readers, key, default).() end
+    total = read.(:total, fn -> :erlang.memory(:total) end)
+    rss = read.(:rss, &rss_bytes/0)
+    cgroup = read.(:cgroup, &cgroup_bytes/0)
+    {charged, source} = charged_memory(cgroup, rss)
+
+    {%{
+       rss: rss,
+       charged: charged,
+       erlang_total: total,
+       erlang_system: :erlang.memory(:system),
+       nif_live: live_bytes(),
+       allocated: read.(:allocated, fn -> allocator_carrier_bytes() end),
+       unaccounted: charged && charged - total
+     }, %{source: source}}
   end
+
+  @doc false
+  def charged_memory(cgroup, _rss) when is_integer(cgroup), do: {cgroup, :cgroup}
+  def charged_memory(_cgroup, rss) when is_integer(rss), do: {rss, :rss}
+  def charged_memory(_, _), do: {nil, :none}
 
   defp rss_bytes do
     with {:ok, status} <- File.read("/proc/self/status"),
@@ -749,4 +770,68 @@ defmodule Engram.Native do
          do: String.to_integer(kb) * 1024,
          else: (_ -> nil)
   end
+
+  # anon + shmem from the cgroup v2 memory.stat, read only when this process
+  # sits at the root of its own cgroup namespace (/proc/self/cgroup is
+  # exactly "0::/"): a container with a private namespace, as on Fargate, so
+  # the root IS the container. Anywhere else the root memory.stat is the whole
+  # machine (a bare-metal self-host, a container sharing the host namespace)
+  # and v1's layout cannot be told apart from the host's, so those fall back
+  # to RSS. Both paths are literals: nothing read from a file names a file.
+  defp cgroup_bytes do
+    with {:ok, own} <- File.read("/proc/self/cgroup"),
+         true <- own_cgroup_root?(own),
+         {:ok, stat} <- File.read("/sys/fs/cgroup/memory.stat"),
+         do: cgroup_user_bytes(stat),
+         else: (_ -> nil)
+  end
+
+  @doc false
+  def own_cgroup_root?(proc_self_cgroup), do: String.trim(proc_self_cgroup) == "0::/"
+
+  @doc false
+  # anon + shmem from a v2 memory.stat. shmem holds the JIT's memfd code
+  # pages, counted once.
+  def cgroup_user_bytes(stat) do
+    keys = ["anon", "shmem"]
+
+    values =
+      for line <- String.split(stat, "\n"),
+          [k, v] <- [String.split(line, " ", parts: 2)],
+          k in keys,
+          {n, ""} <- [Integer.parse(String.trim(v))],
+          into: %{},
+          do: {k, n}
+
+    if map_size(values) == length(keys), do: values |> Map.values() |> Enum.sum()
+  end
+
+  # Sum of carrier sizes over every instance of every allocator: mbcs and
+  # sbcs ({carriers_size, cur, last_max, max}) plus mbcs_pool, carriers an
+  # instance abandoned, which leave its mbcs count ({carriers_size, cur}).
+  # One `allocator_sizes` request for every allocator (sizes only), not one
+  # full `{allocator, A}` per allocator: 0.03 ms vs 0.3 ms at 1 scheduler,
+  # 3.4 ms vs 7.8 ms at 16. The caller waits on the schedulers' aux work and
+  # blocks none. Once per 15 s poll.
+  defp allocator_carrier_bytes do
+    {:allocator_sizes, :erlang.system_info(:alloc_util_allocators)}
+    |> :erlang.system_info()
+    |> allocator_carrier_bytes()
+  end
+
+  @doc false
+  def allocator_carrier_bytes(allocator_sizes) do
+    for {_alloc, instances} when is_list(instances) <- allocator_sizes,
+        {:instance, _, info} <- instances,
+        {type, props} when type in [:mbcs, :sbcs, :mbcs_pool] <- info,
+        prop <- props,
+        size = carriers_size(prop),
+        reduce: 0 do
+      acc -> acc + size
+    end
+  end
+
+  defp carriers_size({:carriers_size, size, _, _}), do: size
+  defp carriers_size({:carriers_size, size}), do: size
+  defp carriers_size(_), do: 0
 end
