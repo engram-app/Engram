@@ -777,14 +777,15 @@ defmodule Engram.Native do
   # sharing the host cgroup namespace). In a container with its own namespace
   # the path is "/" and the root IS the container (Fargate).
   defp cgroup_bytes do
-    with {:ok, own} <- File.read("/proc/self/cgroup") do
-      Enum.find_value(cgroup_stat_paths(own), fn {path, version} ->
-        case File.read(path) do
-          {:ok, stat} -> cgroup_user_bytes(stat, version)
-          _ -> nil
-        end
-      end)
-    else
+    case File.read("/proc/self/cgroup") do
+      {:ok, own} -> own |> cgroup_stat_paths() |> Enum.find_value(&read_cgroup_stat/1)
+      _ -> nil
+    end
+  end
+
+  defp read_cgroup_stat({path, version}) do
+    case File.read(path) do
+      {:ok, stat} -> cgroup_user_bytes(stat, version)
       _ -> nil
     end
   end
