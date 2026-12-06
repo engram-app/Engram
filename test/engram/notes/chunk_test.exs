@@ -23,4 +23,18 @@ defmodule Engram.Notes.ChunkTest do
     assert cs.valid?
     assert Ecto.Changeset.get_field(cs, :token_count) == 7
   end
+
+  # chunks.created_at had no reader: 20261026000300 stopped writing it and
+  # the contract migration dropped it. (Moved here from the diff-write test,
+  # which 0.108.0 removed with the diff write.)
+  test "chunks has no created_at column" do
+    %{rows: [[n]]} =
+      Repo.query!("""
+      SELECT count(*)::int FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'chunks'
+        AND column_name = 'created_at'
+      """)
+
+    assert n == 0
+  end
 end

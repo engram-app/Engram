@@ -9,7 +9,7 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
   alias Engram.Workers.OrphanSweep
 
@@ -68,14 +68,13 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
 
   defp insert_chunk!(note, point_id) do
     Repo.insert!(
-      %Chunk{
+      %ChunkPoint{
         note_id: note.id,
         user_id: note.user_id,
-        vault_id: note.vault_id,
         position: 0,
         char_start: 0,
         char_end: 10,
-        qdrant_point_id: point_id
+        point_id: point_id
       },
       skip_tenant_check: true
     )
@@ -123,7 +122,7 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
     note = insert(:note, user: user, vault: vault, embed_hash: "cafe", content_hash: "cafe")
     chunk = insert_chunk!(note, Ecto.UUID.generate())
 
-    Repo.update_all(where(Chunk, id: ^chunk.id), [set: [context_hmac: "h"]],
+    Repo.update_all(where(ChunkPoint, point_id: ^chunk.point_id), [set: [context_hmac: "h"]],
       skip_tenant_check: true
     )
 
@@ -131,7 +130,7 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
     kept_point = Ecto.UUID.generate()
     kept = insert_chunk!(kept_note, kept_point)
 
-    Repo.update_all(where(Chunk, id: ^kept.id), [set: [context_hmac: "k"]],
+    Repo.update_all(where(ChunkPoint, point_id: ^kept.point_id), [set: [context_hmac: "k"]],
       skip_tenant_check: true
     )
 
@@ -139,8 +138,8 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
 
     assert :ok = perform_job(OrphanSweep, %{})
 
-    assert is_nil(Repo.get!(Chunk, chunk.id, skip_tenant_check: true).context_hmac)
-    assert Repo.get!(Chunk, kept.id, skip_tenant_check: true).context_hmac == "k"
+    assert is_nil(Repo.get!(ChunkPoint, chunk.point_id, skip_tenant_check: true).context_hmac)
+    assert Repo.get!(ChunkPoint, kept.point_id, skip_tenant_check: true).context_hmac == "k"
   end
 
   test "leaves a note alone when Qdrant has every point its chunks name", %{bypass: bypass} do
@@ -388,7 +387,7 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
     prior = Application.get_env(:engram, :orphan_sweep_point_grace_fun)
 
     Application.put_env(:engram, :orphan_sweep_point_grace_fun, fn ->
-      Repo.delete_all(Chunk, skip_tenant_check: true)
+      Repo.delete_all(ChunkPoint, skip_tenant_check: true)
     end)
 
     on_exit(fn -> Application.put_env(:engram, :orphan_sweep_point_grace_fun, prior) end)

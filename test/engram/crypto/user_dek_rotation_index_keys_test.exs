@@ -28,7 +28,7 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
   alias Engram.Crypto.UserDekRotation
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.QueryRecorder
   alias Engram.Search
   alias Engram.Vector.PayloadKeys
@@ -107,7 +107,7 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
     %{user: user, vault: vault, note: note, store: store}
   end
 
-  # The fingerprint remap writes chunks, and every chunk statement's trigger
+  # The fingerprint remap writes chunk_points, and every chunk statement's trigger
   # takes the note's `note_index_state` row: the note lock must come first,
   # as for every chunk writer (`ChunkRows`, "Lock order"), or a concurrent
   # reindex of the note can deadlock with it.
@@ -116,7 +116,7 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
     {:ok, queries} = QueryRecorder.record(fn -> UserDekRotation.rotate_user(ctx.user.id) end)
 
     sqls = Enum.map(queries, & &1.sql)
-    remap = Enum.find_index(sqls, &(&1 =~ ~r/^UPDATE "chunks" .*"context_hmac"/s))
+    remap = Enum.find_index(sqls, &(&1 =~ ~r/^UPDATE "chunk_points" .*"context_hmac"/s))
     assert remap, "the rotation must remap the note's chunk fingerprints"
     assert Enum.at(sqls, remap - 1) =~ ~r/^SELECT id::text FROM notes WHERE id = ANY.*FOR UPDATE/
   end
@@ -193,11 +193,12 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
     assert raw.chunker_version == nil, "version-stale, so EmbedNote rebuilds it as maintenance"
     assert raw.embed_hash == raw.content_hash, "never the metered content path"
 
-    assert Repo.all(from(c in Chunk, where: c.note_id == ^ctx.note.id, select: c.context_hmac),
+    assert Repo.all(
+             from(c in ChunkPoint, where: c.note_id == ^ctx.note.id, select: c.context_hmac),
              skip_tenant_check: true
            )
            |> Enum.all?(&is_nil/1),
-           "no chunk may reuse a point whose text is under the retired DEK"
+           "no point may reuse a point whose text is under the retired DEK"
 
     # Enqueued now, not left for the daily re-verify.
     assert_enqueued(worker: Engram.Workers.EmbedNote, args: %{note_id: ctx.note.id})
@@ -271,22 +272,20 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
     assert Enum.sort(point_ids(ctx.note)) == Enum.sort(before), "every point is reused"
   end
 
-  # Step 1 of retiring `chunks`: the index pass writes each point's
-  # fingerprint onto its `chunk_points` row, and the rotation re-keys that
-  # copy with the `chunks` one, so the two never disagree.
-  test "the index pass and the rotation keep chunk_points.context_hmac equal to chunks", ctx do
+  # The index pass writes each point's fingerprint onto its `chunk_points`
+  # row, and the rotation re-keys it under the new DEK.
+  test "the index pass writes and the rotation re-keys chunk_points.context_hmac", ctx do
     before = fingerprints(ctx.note)
     assert map_size(before) > 2
-    assert Enum.all?(before, fn {_id, {c, p}} -> is_binary(c) and c == p end)
+    assert Enum.all?(before, fn {_id, f} -> is_binary(f) end)
 
     assert :ok = UserDekRotation.rotate_user(ctx.user.id)
 
     after_rotation = fingerprints(ctx.note)
     assert Map.keys(after_rotation) == Map.keys(before)
 
-    for {id, {c, p}} <- after_rotation do
-      assert c == p, "point #{id}: chunk_points must follow the chunks re-key"
-      assert c != elem(before[id], 0), "point #{id}: re-keyed under the new DEK"
+    for {id, f} <- after_rotation do
+      assert is_binary(f) and f != before[id], "point #{id}: re-keyed under the new DEK"
     end
   end
 
@@ -307,13 +306,11 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
 
   defp reload_user(user), do: Repo.reload!(user, skip_tenant_check: true)
 
-  # point id => {chunks.context_hmac, chunk_points.context_hmac}
+  # point id => chunk_points.context_hmac
   defp fingerprints(note) do
-    from(c in Chunk,
-      join: p in Engram.Notes.ChunkPoint,
-      on: p.point_id == c.qdrant_point_id,
-      where: c.note_id == ^note.id,
-      select: {c.qdrant_point_id, {c.context_hmac, p.context_hmac}}
+    from(p in ChunkPoint,
+      where: p.note_id == ^note.id,
+      select: {p.point_id, p.context_hmac}
     )
     |> Repo.all(skip_tenant_check: true)
     |> Map.new()
@@ -337,7 +334,7 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
   end
 
   defp point_ids(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, select: c.qdrant_point_id),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, select: c.point_id),
       skip_tenant_check: true
     )
   end

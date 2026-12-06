@@ -10,7 +10,6 @@ defmodule Engram.Notes.LocationSearchTest do
 
   alias Engram.{Crypto, Indexing, Notes, ServiceConfig}
   alias Engram.Folders.Rows
-  alias Engram.Notes.Chunk
 
   setup :verify_on_exit!
 
@@ -46,7 +45,8 @@ defmodule Engram.Notes.LocationSearchTest do
 
   defp hit_paths(user, note) do
     ids =
-      Repo.all(from(c in Chunk, where: c.note_id == ^note.id, select: c.qdrant_point_id),
+      Repo.all(
+        from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id, select: c.point_id),
         skip_tenant_check: true
       )
       |> Enum.map(&to_string/1)

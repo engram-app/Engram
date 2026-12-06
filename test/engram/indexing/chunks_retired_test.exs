@@ -116,6 +116,7 @@ defmodule Engram.Indexing.ChunksRetiredTest do
       chunk!(note, %{})
       point!(note, %{})
       point!(note, %{position: 1})
+
       Repo.query!("UPDATE note_index_state SET points = 0 WHERE note_id = $1", [
         Ecto.UUID.dump!(note.id)
       ])

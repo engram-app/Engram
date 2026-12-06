@@ -183,15 +183,14 @@ defmodule Engram.Accounts.LifecycleTest do
 
       chunk =
         Repo.insert!(
-          %Engram.Notes.Chunk{
+          %Engram.Notes.ChunkPoint{
             note_id: note.id,
             user_id: user.id,
-            vault_id: vault.id,
             position: 0,
             char_start: 0,
             char_end: 10,
             token_count: 3,
-            qdrant_point_id: Ecto.UUID.generate(),
+            point_id: Ecto.UUID.generate(),
             context_hmac: String.duplicate("a", 64)
           },
           skip_tenant_check: true
@@ -201,12 +200,12 @@ defmodule Engram.Accounts.LifecycleTest do
 
       assert :ok = Lifecycle.soft_delete(user, :user)
 
-      reloaded = Repo.get!(Engram.Notes.Chunk, chunk.id, skip_tenant_check: true)
+      reloaded = Repo.get!(Engram.Notes.ChunkPoint, chunk.point_id, skip_tenant_check: true)
       assert is_nil(reloaded.context_hmac)
 
       # The row itself must SURVIVE — the hard-delete sweep is what collects it,
       # and deleting it here would be a different (worse) change.
-      assert reloaded.qdrant_point_id == chunk.qdrant_point_id
+      assert reloaded.point_id == chunk.point_id
     end
 
     test "telemetry carries the passed-in reason atom" do
