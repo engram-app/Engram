@@ -23,6 +23,23 @@ defmodule Engram.Legal.SeederTest do
     assert :ok = Seeder.verify()
   end
 
+  test "privacy 2026-12-05 is a notice-only version effective 2026-12-19" do
+    assert :ok = Seeder.seed()
+
+    assert Legal.hash_for("privacy_policy", "2026-12-05") ==
+             "1df3d76ea8001dc19122d90f8eebb8b4abd4bad13593064be39c7acf8b8356d2"
+
+    assert %{material: false, effective_date: ~D[2026-12-19], changelog: changelog} =
+             Seeder.version_meta()["privacy_policy"]["2026-12-05"]
+
+    # Matches what the 2026-12-05 policy text says Paddle and ProfitWell receive.
+    assert changelog =~ "Paddle"
+    assert changelog =~ "IP address"
+    assert changelog =~ "user agent"
+    assert changelog =~ "customer ID"
+    assert Legal.required_floor("privacy_policy") == nil
+  end
+
   test "seed/0 is idempotent" do
     assert :ok = Seeder.seed()
     assert :ok = Seeder.seed()

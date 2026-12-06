@@ -59,5 +59,6 @@
 	"Vault": "보관함",
 	"Note": "노트",
 	"Sync": "동기화",
-	"Settings": "설정"
+	"Settings": "설정",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "이제 Paddle의 결제 복구 도구가 홈페이지와, 구독한 적이 있는 고객의 경우 앱에서도 로드됩니다. Paddle과 ProfitWell은 IP 주소와 브라우저 사용자 에이전트를 받으며, 앱에서는 Paddle 고객 ID와 앱 사용 방식도 받습니다."
 }

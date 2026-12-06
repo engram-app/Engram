@@ -59,5 +59,6 @@
 	"Vault": "Coffre",
 	"Note": "Note",
 	"Sync": "Synchroniser",
-	"Settings": "Paramètres"
+	"Settings": "Paramètres",
+	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "L'outil de récupération des paiements de Paddle se charge désormais sur la page d'accueil et, pour les clients qui se sont abonnés, dans l'application. Paddle et ProfitWell reçoivent ton adresse IP et le user agent de ton navigateur, et dans l'application aussi ton identifiant client Paddle et la façon dont tu utilises l'application."
 }

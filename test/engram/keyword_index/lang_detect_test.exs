@@ -116,12 +116,9 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       end)
     end
 
-    test "a warm call's peak is bounded by the sample, not the input" do
-      Native.lang_detect("warm up the models first")
-      # 1 MB of input; only the first 500 characters are read.
-      text = String.duplicate("the quick brown fox jumps over the lazy dog ", 23_000)
-      {_, _, peak} = Native.lang_detect_nif(text)
-      assert peak <= 100_000, "#{peak} for #{byte_size(text)} B"
-    end
+    # The peak bound (1 MB input peaks the same as its 500-character sample)
+    # is in lang_detect.rs, a_warm_calls_peak_is_bounded_by_the_sample_not_the_input.
+    # The peak includes regex cache growth on whichever dirty scheduler
+    # thread runs the call; only a Rust test can pin the thread (#2818).
   end
 end

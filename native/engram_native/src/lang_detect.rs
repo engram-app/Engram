@@ -148,6 +148,32 @@ mod tests {
         assert_eq!(detect(b"").0, None);
     }
 
+    // "Warm" means warm on THIS thread for THIS text: the lazy-DFA caches of
+    // the per-thread `\p{Latin}` clone (`re!`) and of lingua's static
+    // regexes grow the first time a thread sees a text shape. After a short
+    // warm-up text the first 1 MB call peaked at 389-399 KB, then 8.5 KB
+    // every call; a thread that never ran detect peaked at 73 KB. The Elixir
+    // version could not pick its dirty scheduler thread or test order, so
+    // it failed at random (#2818). min of 3: other tests in this binary use
+    // lingua's shared regex pools at the same time, and a busy pool hands
+    // this thread a fresh cache.
+    #[test]
+    fn a_warm_calls_peak_is_bounded_by_the_sample_not_the_input() {
+        use crate::memory::measured;
+        let big = "the quick brown fox jumps over the lazy dog ".repeat(23_000);
+        let head = sample(big.as_bytes(), SAMPLE_CHARS).to_owned();
+        let peak = |text: &str| {
+            detect(text.as_bytes());
+            (0..3)
+                .map(|_| measured(|| detect(text.as_bytes())).1)
+                .min()
+                .unwrap()
+        };
+        let (big_peak, head_peak) = (peak(&big), peak(&head));
+        assert_eq!(big_peak, head_peak, "1 MB input vs its sample");
+        assert!(big_peak <= 100_000, "{big_peak} for {} B", big.len());
+    }
+
     #[test]
     fn sample_counts_characters_and_survives_a_cut_character() {
         assert_eq!(sample("aé東b".as_bytes(), 3), "aé東");

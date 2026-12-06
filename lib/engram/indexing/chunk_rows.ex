@@ -293,13 +293,13 @@ defmodule Engram.Indexing.ChunkRows do
   end
 
   @doc """
-  Scopes a `chunks` or `chunk_points` query to `{:notes, ids}` or to every
-  note of `{:user, user_id}`. `chunk_points` has no `user_id` index, so a
-  user's rows are reached through their notes.
+  The outer note's `chunk_points` rows, counted by `(note_id, position)`:
+  one `%{n: count}` row per note bound as `binding` (`parent_as/1`), for a
+  LATERAL join. The one per-note row count over a query's notes.
   """
-  @spec scope(Ecto.Queryable.t(), {:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}) ::
-          Ecto.Query.t()
-  def scope(q, scope), do: q |> Ecto.Queryable.to_query() |> scoped(scope)
+  @spec note_count(atom()) :: Ecto.Query.t()
+  def note_count(binding),
+    do: from(p in ChunkPoint, where: p.note_id == parent_as(^binding).id, select: %{n: count()})
 
   # The columns a row is compared and rewritten on. `note_id`, `user_id`
   # and `vault_id` are the note's, so they never differ.
