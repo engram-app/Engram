@@ -42,6 +42,11 @@ defmodule Engram.Vector.QdrantBackpressureTest do
     end)
   end
 
+  # No segment cap known: the disk reserve falls back to 0.35x the collection.
+  defp stub_no_collection_info(bypass) do
+    Bypass.stub(bypass, "GET", "/collections/engram_notes", &Plug.Conn.send_resp(&1, 404, ""))
+  end
+
   @point %{id: "00000000-0000-0000-0000-000000000001", vector: %{}, payload: %{}}
 
   describe "strict-mode refusal" do
@@ -203,6 +208,7 @@ defmodule Engram.Vector.QdrantBackpressureTest do
       end)
 
       stub_collection_bytes(bypass, 2_000_000_000)
+      stub_no_collection_info(bypass)
 
       # Disk reserve max(1 GiB, 0.35 * 2 GB) = 1 GiB of 10 GB -> 89%;
       # heap 2 GB - 256 MiB -> 86%.
@@ -216,6 +222,46 @@ defmodule Engram.Vector.QdrantBackpressureTest do
              }
     end
 
+    # Prod 2026-12-06 (0.107.1 rollout): disk 68%, strict limit 93 (1 GiB
+    # reserve from the segment cap). A cache miss read limits without the
+    # collection info, fell back to a 0.35x-collection reserve (73%, so the
+    # preflight refused at 68 = disk) and refused embeds at 68% disk.
+    test "a cache miss reads the same segment-capped limit as the poller",
+         %{bypass: bypass} do
+      Bypass.stub(bypass, "GET", "/sys_metrics", fn conn ->
+        Plug.Conn.send_resp(conn, 200, """
+        kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="qdrant-storage-qdrant-0"} 16729894912
+        kubelet_volume_stats_used_bytes{persistentvolumeclaim="qdrant-storage-qdrant-0"} 11422101504
+        """)
+      end)
+
+      Bypass.stub(bypass, "GET", "/metrics", &Plug.Conn.send_resp(&1, 404, ""))
+      stub_collection_bytes(bypass, 12_629_246_508)
+
+      # 128,000 KB of f16 1024 = 64,000 points a segment, of 1,000,000:
+      # 2 x 12.6 GB x 0.064 = 1.6 GB reserve -> 90%.
+      Bypass.stub(bypass, "GET", "/collections/engram_notes", fn conn ->
+        respond(
+          conn,
+          200,
+          Jason.encode!(%{
+            result: %{
+              points_count: 1_000_000,
+              config: %{
+                optimizer_config: %{max_segment_size: 128_000},
+                params: %{vectors: %{dense: %{size: 1024, datatype: "float16"}}}
+              }
+            }
+          })
+        )
+      end)
+
+      reading = Qdrant.pressure()
+      assert reading.disk == 68
+      assert reading.limits.disk == %{percent: 90, reserve: 1_616_543_553}
+      refute Qdrant.over_pressure?(reading)
+    end
+
     test "unknown when neither source answers (fail open)", %{bypass: bypass} do
       Bypass.stub(bypass, "GET", "/sys_metrics", &Plug.Conn.send_resp(&1, 404, ""))
 
@@ -227,6 +273,7 @@ defmodule Engram.Vector.QdrantBackpressureTest do
       )
 
       stub_collection_bytes(bypass, nil)
+      stub_no_collection_info(bypass)
 
       # No QDRANT_MEMORY_LIMIT_BYTES: heap is not computed.
       assert Qdrant.pressure() == %{disk: nil, heap: nil, limits: @static_limits}
@@ -247,6 +294,7 @@ defmodule Engram.Vector.QdrantBackpressureTest do
 
       Bypass.stub(bypass, "GET", "/metrics", &Plug.Conn.send_resp(&1, 404, ""))
       stub_collection_bytes(bypass, nil)
+      stub_no_collection_info(bypass)
 
       Qdrant.pressure()
       Qdrant.pressure()
