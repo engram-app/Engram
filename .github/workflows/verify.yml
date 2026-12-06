@@ -217,6 +217,7 @@ jobs:
       is-full: ${{ steps.skips.outputs.is-full }}
       skip-lint: ${{ steps.skips.outputs.skip-lint }}
       skip-unit-tests: ${{ steps.skips.outputs.skip-unit-tests }}
+      skip-native: ${{ steps.skips.outputs.skip-native }}
       skip-storage-database: ${{ steps.skips.outputs.skip-storage-database }}
       skip-e2e-clerk: ${{ steps.skips.outputs.skip-e2e-clerk }}
       skip-e2e-crdt: ${{ steps.skips.outputs.skip-e2e-crdt }}
@@ -233,6 +234,7 @@ jobs:
       # without running the rollforward; it is cheap and always runs).
       hash-lint: ${{ steps.skips.outputs.hash-lint }}
       hash-unit-tests: ${{ steps.skips.outputs.hash-unit-tests }}
+      hash-native: ${{ steps.skips.outputs.hash-native }}
       hash-storage-database: ${{ steps.skips.outputs.hash-storage-database }}
       hash-e2e-clerk: ${{ steps.skips.outputs.hash-e2e-clerk }}
       hash-e2e-crdt: ${{ steps.skips.outputs.hash-e2e-crdt }}
@@ -1106,7 +1108,13 @@ jobs:
     # suites per VM, the wait was dropped. If rotating-victim timing flakes
     # return, fix it at the pool level — e2e-dedicated runner capacity in the
     # homelab runner_vm role — do NOT re-add scheduling needs here.)
-    needs: [fingerprint, prebuild-ci-image]
+    # lint: a red lint stops all four e2e suites (e2e-clerk, e2e-crdt,
+    # e2e-browser, headless-protocol) before they spend heavy runner time on a
+    # PR that cannot merge anyway. This does delay e2e start until lint
+    # finishes (~3-5 min); a fingerprint-skipped or repository_dispatch-skipped
+    # lint still lets e2e run (`needs.lint.result != 'failure'`, not
+    # `== 'success'`).
+    needs: [fingerprint, prebuild-ci-image, lint]
     # e2e-clerk is the plugin↔backend contract test. Skip when:
     #   - the exact (backend, plugin) pair has already passed (cache hit), OR
     #   - this is a Dependabot PR (needs Clerk + App secrets that GitHub doesn't
@@ -1125,7 +1133,7 @@ jobs:
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
@@ -1757,15 +1765,16 @@ jobs:
     # runs-on comment), which replaced the per-ref concurrency group that used
     # to serialize this suite with e2e-clerk (#355). Image-only, like e2e-clerk:
     # consumes only prebuild-ci-image.outputs.image, so prebuild-mix is dropped
-    # from needs (see e2e-clerk's comment for the why).
-    needs: [fingerprint, prebuild-ci-image]
+    # from needs (see e2e-clerk's comment for the why). lint: same red-lint
+    # stop as e2e-clerk.
+    needs: [fingerprint, prebuild-ci-image, lint]
     # Per-job skip (skip-e2e-crdt): same group as e2e-clerk; forced false on full runs.
     # Accepts BOTH the `crdt` and `local` targeted-e2e suites — each targets one
     # of this job's two pytest steps; the non-targeted step skips.
     # !cancelled(): same repository_dispatch rationale as e2e-clerk —
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -2291,10 +2300,11 @@ jobs:
     # it never launches Obsidian, only imports the plugin's src (via
     # ENGRAM_PLUGIN_SRC) into a bun process. Same local-auth stack, so it rides
     # the skip-e2e-crdt fingerprint signal. Minutes-bounded (each scenario < 1s).
-    needs: [fingerprint, prebuild-ci-image]
+    # lint: same red-lint stop as e2e-clerk.
+    needs: [fingerprint, prebuild-ci-image, lint]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated]
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     timeout-minutes: 8
     env:
       CI_PROJECT: engram-ci-headless-${{ github.run_id }}
@@ -2432,6 +2442,153 @@ jobs:
           docker compose -f ci/compose.yml -f ci/compose.local.yml -p "$CI_PROJECT" down -v --remove-orphans --rmi local 2>/dev/null || true
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
+
+  native:
+    # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
+    # wasm_guard): rustfmt, both release clippy passes, the Rust-only tests and
+    # benches, and the wasm32 no-host-imports guard. Split out of unit-tests
+    # so an Elixir-only change does not re-run them (~0.5-2.5 min of a heavy
+    # runner per unit-tests run) and a Rust-only failure is named on its own.
+    # Independent of `mix test`: mix runs in the mix-builder container with
+    # `skip_compilation?: true` and loads priv/native from the prebuild-mix
+    # cache; it never sees this job's CARGO_TARGET_DIR (runner $HOME). Gated
+    # by `ci` (check-gates below), so it is required wherever `ci` is.
+    # Fingerprint group `native` = native/ + the test/support/fixtures goldens
+    # the Rust tests include_str!.
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
+    # `heavy`: two release-mode clippy builds plus release tests saturate CPU
+    # on a cold target dir (same rationale as unit-tests).
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 30
+    steps:
+      - name: Reset sparse-checkout leaked from cross-repo jobs
+        run: |
+          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
+          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
+            echo "::warning::Sparse-checkout leak detected: removing .git for fresh clone"
+            rm -rf .git
+          fi
+
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (native/ NIFs)
+        # rustup into the runner user's home, once per VM, at the version
+        # native/rust-toolchain.toml pins, with the wasm32 target for the
+        # engram_core guard below. Under flock: the runners on one VM share
+        # ~/.rustup, and rustup is not safe to run concurrently.
+        run: |
+          mkdir -p "$HOME/.cargo"
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
+          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
+            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --no-self-update
+          ' "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Rust lint + unit tests (native/ NIFs)
+        # rustfmt and clippy (-D warnings) gate first, then the Rust-only
+        # tests: the segmented-parse fuzz (segmented == whole-document, 20k
+        # cases; cron.yml native-deep runs 2M x 3 seeds), the pulldown-cmark
+        # panic guard, linear-time bounds, the envelope engine's KATs. mix
+        # test only loads the NIF, so without this step they ran nowhere,
+        # and Dependabot auto-merges grouped cargo bumps. One Cargo
+        # workspace (native/): engram_core and engram_native.
+        # Release for the timing asserts, without LTO (that is for the
+        # shipped .so). The target dir persists per VM; cargo locks it.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        working-directory: native
+        run: |
+          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+          cargo fmt --all --check
+          # Default features too: `test-hooks` is off in the prod build, so
+          # code that only breaks without it is invisible to --all-features.
+          cargo clippy --workspace --release --locked --all-targets -- -D warnings
+          cargo clippy --workspace --release --locked --all-targets --all-features -- -D warnings
+          cargo test --workspace --release --locked --all-features
+          # Keyword encode throughput and peak (ns/byte, bytes) in the log,
+          # for before/after reads on native perf PRs. Seconds; it asserts no
+          # timing, so it only fails on a real encode bug.
+          cargo test -p engram_native --release --locked --all-features keyword_encode_bench -- --ignored --nocapture
+          # Chunking with the title read off its own parse, against
+          # note_title then chunk (before/after per note shape).
+          cargo test -p engram_native --release --locked --all-features parse_once_bench -- --ignored --nocapture
+          # JSON string escape (MCP get_notes replies) throughput.
+          cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
+          # Language detection per call (built per call vs shared) and its
+          # agreement with the replaced hex lingua NIF, per sample size.
+          cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
+
+      - name: engram_core links for wasm32 with no host imports (native/)
+        # The plugin and web app will run native/engram_core as wasm32, so a
+        # dependency or an API that cannot target it must fail here, and so
+        # must one that makes the module import from its host (entropy, WASI,
+        # any `env` function). An rlib has no imports to read, so this links
+        # native/wasm_guard, a CI-only cdylib exporting the envelope seal and
+        # open, and wasm_guard/imports.py fails on any import (and on a
+        # missing export, so the check cannot pass on an empty module).
+        # ring and zstd compile C, which for wasm32 needs a clang with the
+        # wasm backend; the runner user has no sudo for a distro clang. So:
+        # the pinned wasi-sdk release (clang + llvm-ar), sha256-checked,
+        # unpacked once per VM into the runner home under flock (as rustup
+        # above), renamed into place only when complete, and any other
+        # version's copy removed (each is ~0.6 GB). The wasm32 target comes
+        # from the toolchain step.
+        env:
+          WASI_SDK_VERSION: "34.0"
+          WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+        working-directory: native
+        run: |
+          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
+          mkdir -p "$HOME/.cache"
+          LOCK="$HOME/.cache/.engram-wasi-sdk.lock"
+          # A fresh cargo fingerprint skips the compile, so check the target
+          # is really installed for the pinned toolchain.
+          grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)"
+          # Exclusive lock: install + prune. Shared lock: the build, so a job
+          # pinned to another version cannot prune this SDK mid-build. flock
+          # cannot downgrade, so there is a gap between the two; if the SDK
+          # vanished in it the build section exits 99 and we retry. Any other
+          # failure (rc != 99) fails the step.
+          for attempt in 1 2 3; do
+            flock "$LOCK" sh -ec '
+              if [ ! -x "$0/bin/clang" ]; then
+                f="$RUNNER_TEMP/wasi-sdk.tar.gz"
+                curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
+                  "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+                echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
+                rm -rf "$0.partial" && mkdir -p "$0.partial"
+                tar -xzf "$f" -C "$0.partial" --strip-components=1
+                rm -f "$f"
+                mv "$0.partial" "$0"
+              fi
+              for old in "$HOME"/.cache/engram-wasi-sdk-*; do
+                [ "$old" = "$0" ] || rm -rf "$old"
+              done
+            ' "$SDK"
+            rc=0
+            flock -s "$LOCK" sh -ec '
+              [ -x "$0/bin/clang" ] || exit 99
+              export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
+              "$CC_wasm32_unknown_unknown" --version | head -1
+              export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+              cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
+              python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
+            ' "$SDK" || rc=$?
+            [ "$rc" -eq 99 ] || exit "$rc"
+          done
+          # Three attempts all lost the SDK to a concurrent prune.
+          exit 99
+
+      # Seed this job's marker as soon as it is green (see e2e-clerk).
+      - name: Record pass marker
+        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
 
   unit-tests:
     needs: [fingerprint, prebuild-mix]
@@ -2590,117 +2747,6 @@ jobs:
           key: ${{ needs.prebuild-mix.outputs.build-test-key }}
           restore-keys: |
             ${{ needs.prebuild-mix.outputs.build-test-restore }}
-
-      - name: Rust toolchain (native/ NIFs)
-        # rustup into the runner user's home, once per VM, at the version
-        # native/rust-toolchain.toml pins, with the wasm32 target for the
-        # engram_core guard below. Under flock: the runners on one VM share
-        # ~/.rustup, and rustup is not safe to run concurrently.
-        run: |
-          mkdir -p "$HOME/.cargo"
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
-          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
-            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --no-self-update
-          ' "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Rust lint + unit tests (native/ NIFs)
-        # rustfmt and clippy (-D warnings) gate first, then the Rust-only
-        # tests: the segmented-parse fuzz (segmented == whole-document, 20k
-        # cases; cron.yml native-deep runs 2M x 3 seeds), the pulldown-cmark
-        # panic guard, linear-time bounds, the envelope engine's KATs. mix
-        # test only loads the NIF, so without this step they ran nowhere,
-        # and Dependabot auto-merges grouped cargo bumps. One Cargo
-        # workspace (native/): engram_core and engram_native.
-        # Release for the timing asserts, without LTO (that is for the
-        # shipped .so). The target dir persists per VM; cargo locks it.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        working-directory: native
-        run: |
-          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
-          cargo fmt --all --check
-          # Default features too: `test-hooks` is off in the prod build, so
-          # code that only breaks without it is invisible to --all-features.
-          cargo clippy --workspace --release --locked --all-targets -- -D warnings
-          cargo clippy --workspace --release --locked --all-targets --all-features -- -D warnings
-          cargo test --workspace --release --locked --all-features
-          # Keyword encode throughput and peak (ns/byte, bytes) in the log,
-          # for before/after reads on native perf PRs. Seconds; it asserts no
-          # timing, so it only fails on a real encode bug.
-          cargo test -p engram_native --release --locked --all-features keyword_encode_bench -- --ignored --nocapture
-          # Chunking with the title read off its own parse, against
-          # note_title then chunk (before/after per note shape).
-          cargo test -p engram_native --release --locked --all-features parse_once_bench -- --ignored --nocapture
-          # JSON string escape (MCP get_notes replies) throughput.
-          cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
-          # Language detection per call (built per call vs shared) and its
-          # agreement with the replaced hex lingua NIF, per sample size.
-          cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
-
-      - name: engram_core links for wasm32 with no host imports (native/)
-        # The plugin and web app will run native/engram_core as wasm32, so a
-        # dependency or an API that cannot target it must fail here, and so
-        # must one that makes the module import from its host (entropy, WASI,
-        # any `env` function). An rlib has no imports to read, so this links
-        # native/wasm_guard, a CI-only cdylib exporting the envelope seal and
-        # open, and wasm_guard/imports.py fails on any import (and on a
-        # missing export, so the check cannot pass on an empty module).
-        # ring and zstd compile C, which for wasm32 needs a clang with the
-        # wasm backend; the runner user has no sudo for a distro clang. So:
-        # the pinned wasi-sdk release (clang + llvm-ar), sha256-checked,
-        # unpacked once per VM into the runner home under flock (as rustup
-        # above), renamed into place only when complete, and any other
-        # version's copy removed (each is ~0.6 GB). The wasm32 target comes
-        # from the toolchain step.
-        env:
-          WASI_SDK_VERSION: "34.0"
-          WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
-        working-directory: native
-        run: |
-          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
-          mkdir -p "$HOME/.cache"
-          LOCK="$HOME/.cache/.engram-wasi-sdk.lock"
-          # A fresh cargo fingerprint skips the compile, so check the target
-          # is really installed for the pinned toolchain.
-          grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)"
-          # Exclusive lock: install + prune. Shared lock: the build, so a job
-          # pinned to another version cannot prune this SDK mid-build. flock
-          # cannot downgrade, so there is a gap between the two; if the SDK
-          # vanished in it the build section exits 99 and we retry. Any other
-          # failure (rc != 99) fails the step.
-          for attempt in 1 2 3; do
-            flock "$LOCK" sh -ec '
-              if [ ! -x "$0/bin/clang" ]; then
-                f="$RUNNER_TEMP/wasi-sdk.tar.gz"
-                curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
-                  "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
-                echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
-                rm -rf "$0.partial" && mkdir -p "$0.partial"
-                tar -xzf "$f" -C "$0.partial" --strip-components=1
-                rm -f "$f"
-                mv "$0.partial" "$0"
-              fi
-              for old in "$HOME"/.cache/engram-wasi-sdk-*; do
-                [ "$old" = "$0" ] || rm -rf "$old"
-              done
-            ' "$SDK"
-            rc=0
-            flock -s "$LOCK" sh -ec '
-              [ -x "$0/bin/clang" ] || exit 99
-              export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
-              "$CC_wasm32_unknown_unknown" --version | head -1
-              export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
-              cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
-              python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
-            ' "$SDK" || rc=$?
-            [ "$rc" -eq 99 ] || exit "$rc"
-          done
-          # Three attempts all lost the SDK to a concurrent prune.
-          exit 99
 
       - name: Containerized mix (reuse the prebuilt _build)
         # prebuild-mix compiles at /app inside engram-mix-builder:ci. Bare-metal
@@ -3166,7 +3212,7 @@ jobs:
     # fingerprint skip (skip-storage-database = elixir-src+migrations+docker-image;
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3600,7 +3646,7 @@ jobs:
     #     there; create-github-app-token ERRORS rather than skips, and
     #     Dependabot never touches legal docs)
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
@@ -4018,6 +4064,8 @@ jobs:
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
     if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    # Not `light`: on a migration PR the N-1 compat step compiles the app and
+    # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
     runs-on: [self-hosted, linux, x64, isolated]
     needs: [fingerprint, prebuild-mix]
     permissions:
@@ -4350,7 +4398,7 @@ jobs:
       # Both the previous release and this branch compile `Engram.Native`, a
       # rustler crate: without cargo the compile dies on `:enoent` and every
       # migration PR fails here. The toolchain step above only runs when the
-      # drop-reference check does. Same flock'd per-VM rustup as unit-tests.
+      # drop-reference check does. Same flock'd per-VM rustup as the native job.
       - name: Rust toolchain for N-1 compat (native/ NIFs)
         if: steps.n1-gate.outputs.proceed == 'true' && steps.prev.outputs.proceed == 'true'
         run: |
@@ -4708,15 +4756,18 @@ jobs:
     # run-graph cluster of the e2e family). This suite consumes prebuild-mix
     # (boots Phoenix from _build); prebuild-ci-image is unconsumed here, so it
     # is not in needs (waiting on it cost 1.5-5 min of wall-clock per PR).
-    # No !cancelled(): on repository_dispatch prebuild-mix skips and the
-    # resulting auto-skip is exactly what this suite wants there.
-    needs: [fingerprint, prebuild-mix]
+    # lint: same red-lint stop as e2e-clerk. lint SKIPS on a fingerprint
+    # marker hit, and a skipped need would auto-skip this job under the
+    # implicit success(), so the `if:` uses !cancelled() and restates the old
+    # implicit check for fingerprint + prebuild-mix explicitly (on
+    # repository_dispatch prebuild-mix skips and this suite must skip too).
+    needs: [fingerprint, prebuild-mix, lint]
     # Skip on cross-repo plugin dispatch — Playwright targets backend's React
     # frontend, which the plugin (separate repo) cannot affect.
     # Also skip via the per-job fingerprint (skip-e2e-browser =
     # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    if: ${{ !cancelled() && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -4984,8 +5035,8 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
-    runs-on: [self-hosted, linux, x64, isolated]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
       # cron.yml sparse checkout on this runner would otherwise hide ci/bin.
@@ -5055,6 +5106,7 @@ jobs:
           # prebuild-ci-image FAILURE skips it too, and that fails here.
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
+            "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
@@ -5255,7 +5307,7 @@ jobs:
   record-pass:
     if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Markers live in LOCAL_REGISTRY (FastRaid 10.0.20.214:5001) as tiny
       # `FROM scratch` images, NOT actions/cache — see fingerprint job for
@@ -5318,7 +5370,7 @@ jobs:
   report-e2e-to-plugin:
     if: always() && github.event_name == 'repository_dispatch'
     needs: [e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       - name: Generate App token
         id: app-token
@@ -6143,7 +6195,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     permissions:
       contents: write
     steps:
