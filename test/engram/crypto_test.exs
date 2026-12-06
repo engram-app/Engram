@@ -123,7 +123,7 @@ defmodule Engram.CryptoTest do
 
     test "raises on bigint (integer) row_id — legacy callers must drop coercion" do
       assert_raise ArgumentError, ~r/canonical UUID string/, fn ->
-        Crypto.aad_for_row(:notes, :content, 1234)
+        Crypto.aad_for_row(:notes, :content, Engram.Test.Opaque.opaque(1234))
       end
     end
   end

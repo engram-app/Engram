@@ -47,7 +47,10 @@ defmodule Engram.Workers.FinalizeRevisionRaceTest do
 
     rev_id =
       Repo.one!(
-        from(r in Revision, where: r.note_id == ^note.id and r.origin == "baseline", select: r.id),
+        from(r in Revision,
+          where: r.note_id == ^note.id and r.origin == "baseline",
+          select: r.id
+        ),
         skip_tenant_check: true
       )
 

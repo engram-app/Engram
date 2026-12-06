@@ -1,6 +1,8 @@
 defmodule Engram.Billing.LimitKeysTest do
   use ExUnit.Case, async: true
 
+  import Engram.Test.Opaque
+
   alias Engram.Billing.LimitKeys
 
   describe "all/0" do
@@ -53,7 +55,7 @@ defmodule Engram.Billing.LimitKeysTest do
     end
 
     test "raises FunctionClauseError on unknown key" do
-      assert_raise FunctionClauseError, fn -> LimitKeys.type(:bogus) end
+      assert_raise FunctionClauseError, fn -> LimitKeys.type(opaque(:bogus)) end
     end
   end
 
@@ -113,11 +115,13 @@ defmodule Engram.Billing.LimitKeysTest do
     end
 
     test "raises FunctionClauseError on unknown tier" do
-      assert_raise FunctionClauseError, fn -> LimitKeys.default_for(:notes_cap, :enterprise) end
+      assert_raise FunctionClauseError, fn ->
+        LimitKeys.default_for(:notes_cap, opaque(:enterprise))
+      end
     end
 
     test "raises FunctionClauseError on unknown key" do
-      assert_raise FunctionClauseError, fn -> LimitKeys.default_for(:bogus, :free) end
+      assert_raise FunctionClauseError, fn -> LimitKeys.default_for(opaque(:bogus), :free) end
     end
   end
 

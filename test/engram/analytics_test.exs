@@ -127,7 +127,12 @@ defmodule Engram.AnalyticsTest do
 
       assert :ok = Analytics.track_limit_hit(user, :vaults_cap, %{})
 
-      bodies = for _ <- 1..2, do: assert_receive({:captured, body}, 1_000) && body
+      bodies =
+        for _ <- 1..2 do
+          assert_receive {:captured, body}, 1_000
+          body
+        end
+
       refute_receive {:captured, _}, 300
 
       by_key = Map.new(bodies, &{&1["properties"]["limit_key"], &1})

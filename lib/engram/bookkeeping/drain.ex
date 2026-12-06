@@ -83,7 +83,7 @@ defmodule Engram.Bookkeeping.Drain do
   ]
 
   # The Unicode version is inlined as in `*_link_keys_stale_index`
-  # (20261018230001): "15.1.0" = 0x31352e312e30. `LinkKeysIndexTest` and the
+  # (20261018230001): "17.0.0" = 0x31372e302e30. `LinkKeysIndexTest` and the
   # plan test fail together when an Elixir upgrade moves it.
   # No notes probe since release O: a note's stamp is NULL by design
   # (`Engram.Links.note_keys/0`), so every note would read as stale.
@@ -92,14 +92,14 @@ defmodule Engram.Bookkeeping.Drain do
      """
      SELECT DISTINCT user_id FROM attachments
      WHERE basename_hmac IS NOT NULL
-       AND link_keys_stamp IS DISTINCT FROM (path_nonce || '\\x31352e312e30'::bytea)
+       AND link_keys_stamp IS DISTINCT FROM (path_nonce || '\\x31372e302e30'::bytea)
        AND ($1::uuid IS NULL OR user_id = $1)
        AND ($2::uuid IS NULL OR user_id > $2) ORDER BY user_id LIMIT 100
      """},
     {"note_links",
      """
      SELECT DISTINCT user_id FROM note_links
-     WHERE link_keys_stamp IS DISTINCT FROM (target_text_nonce || '\\x31352e312e30'::bytea)
+     WHERE link_keys_stamp IS DISTINCT FROM (target_text_nonce || '\\x31372e302e30'::bytea)
        AND ($1::uuid IS NULL OR user_id = $1)
        AND ($2::uuid IS NULL OR user_id > $2) ORDER BY user_id LIMIT 100
      """}

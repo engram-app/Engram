@@ -41,7 +41,11 @@ defmodule Engram.Notes.CrdtRegistryTest do
     test "observes once and returns the room when observe succeeds" do
       test_pid = self()
       start_fun = fn -> {:ok, :room1} end
-      observe_fun = fn room -> send(test_pid, {:observed, room}) && :ok end
+
+      observe_fun = fn room ->
+        send(test_pid, {:observed, room})
+        :ok
+      end
 
       assert {:ok, :room1} = CrdtRegistry.observe_with_retry(start_fun, observe_fun, 3)
       assert_received {:observed, :room1}

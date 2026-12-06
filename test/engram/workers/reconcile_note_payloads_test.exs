@@ -771,7 +771,11 @@ defmodule Engram.Workers.ReconcileNotePayloadsTest do
          ctx do
       no_n_index(ctx)
       test_pid = self()
-      ensure = fn -> send(test_pid, :ensured) && :ok end
+
+      ensure = fn ->
+        send(test_pid, :ensured)
+        :ok
+      end
 
       assert {:more, n_index_missing: 1} = NotePayloadStamps.run_pass(ensure_collection: ensure)
       assert_received :ensured

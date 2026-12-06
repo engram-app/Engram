@@ -284,8 +284,8 @@ defmodule Engram.Notes.FlatFields do
   # together, the one already written in lowercase wins.
   defp lower_keys(%{} = map) do
     map
-    |> Enum.sort_by(fn {k, _} -> k == String.downcase(k) end)
-    |> Map.new(fn {k, val} -> {String.downcase(k), lower_keys(val)} end)
+    |> Enum.sort_by(fn {k, _} -> k == Engram.Casefold.downcase(k) end)
+    |> Map.new(fn {k, val} -> {Engram.Casefold.downcase(k), lower_keys(val)} end)
   end
 
   defp lower_keys(list) when is_list(list), do: Enum.map(list, &lower_keys/1)

@@ -26,6 +26,23 @@ defmodule Engram.Insights.OperatorRoleTest do
       assert id == user.id
     end
 
+    test "finds a stored email whose letters Postgres folds differently" do
+      user = insert(:user, email: "\u0130nfo@Example.com")
+
+      assert :ok = Release.grant_operator("\u0130nfo@Example.com")
+      assert role(user) == "operator"
+    end
+
+    test "finds a password signup whose address Postgres folds differently" do
+      # The first password signup on a fresh instance claims admin; this
+      # signup must be an ordinary member for grant_operator to apply.
+      {:ok, _} = Engram.Instance.mark_bootstrap_complete()
+      {:ok, user} = Accounts.create_user_with_password("\u0130nfo@Example.com", "longpassword1")
+
+      assert :ok = Release.grant_operator("\u0130nfo@Example.com")
+      assert role(user) == "operator"
+    end
+
     test "an unknown or deleted email changes nothing" do
       insert(:user, email: "gone@example.com", deleted_at: DateTime.utc_now())
 

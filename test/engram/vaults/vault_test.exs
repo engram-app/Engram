@@ -117,5 +117,14 @@ defmodule Engram.Vaults.VaultTest do
       assert Vaults.slugify("Æther") == "aether"
       assert Vaults.slugify("ﬁle") == "file"
     end
+
+    test "letters Unicode 16/17 decompose to ASCII keep their Unicode 15 slug" do
+      # The slug is stored and `slugify_ref/1` compares against it. Under OTP
+      # 29 (Unicode 17) NFKD turns outlined letters and the superscript S into
+      # ASCII; OTP 27 (15.0) had them unassigned, so they were dropped.
+      assert Vaults.slugify_ref("Vault \u{1CCD6}\u{1CCF1}") == {:ok, "vault"}
+      assert Vaults.slugify_ref("\u{A7F1}tatus") == {:ok, "tatus"}
+      assert Vaults.slugify_ref("\u{1CCD6}") == :error
+    end
   end
 end
