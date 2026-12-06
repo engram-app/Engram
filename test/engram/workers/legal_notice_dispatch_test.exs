@@ -46,12 +46,33 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
   test "deploying the silent 2026-10-14 privacy version emails nobody" do
     assert :ok = Engram.Legal.Seeder.seed()
 
-    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version == "2026-10-12")
+    # Later announced versions (2026-12-05) are stamped too: this test is about
+    # 2026-10-14 only, and the 12-05 send has its own test below.
+    from(v in TermsVersion,
+      where: v.document == "privacy_policy" and v.version in ["2026-10-12", "2026-12-05"]
+    )
     |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
     assert :ok = Engram.Legal.Seeder.seed()
     assert :ok = perform_job(LegalNoticeDispatch, %{})
     assert email_jobs() == []
+    assert Engram.Legal.required_floor("privacy_policy") == nil
+  end
+
+  # The shipped 2026-12-05 entry: notice-only, so the first dispatch after
+  # deploy emails each user once and a second run sends nothing more.
+  test "the shipped privacy 2026-12-05 version emails once, notice-only", %{live: live} do
+    assert :ok = Engram.Legal.Seeder.seed()
+
+    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != "2026-12-05")
+    |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
+
+    assert :ok = perform_job(LegalNoticeDispatch, %{})
+    assert {live.id, "notice", "2026-12-05"} in email_jobs()
+    sent = length(email_jobs())
+
+    assert :ok = perform_job(LegalNoticeDispatch, %{})
+    assert length(email_jobs()) == sent
     assert Engram.Legal.required_floor("privacy_policy") == nil
   end
 
