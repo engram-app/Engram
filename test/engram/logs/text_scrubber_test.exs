@@ -109,6 +109,14 @@ defmodule Engram.Logs.TextScrubberTest do
     # runs ~7x (1.5ms -> 44ms, 2026-10-19). Reductions count the work done,
     # regex backtracking included, so load cannot move them. Quadratic growth
     # from n to 4n is ~16x; linear is ~4x (measured 3-4x).
+    #
+    # Each size is the least of 3 runs, each in a fresh process: work done for
+    # someone else is charged to whichever process it lands on (a GC forced by
+    # another test's code purge or persistent_term write, `re`'s yields, which
+    # bill what is left of the time slice, OTP 29: erl_bif_re.c), so one run
+    # can only read high. That noise read 14x once on OTP 29 (#2767) with the
+    # same code and image that passed before. A quadratic scrub is quadratic
+    # in every run, so the least of 3 still fails it.
     test "is linear on adversarial spaces, slashes and quotes" do
       generators = [
         spaces: &String.duplicate(" ", &1),
@@ -118,12 +126,19 @@ defmodule Engram.Logs.TextScrubberTest do
         quoted_slashes: &String.duplicate(~s("a/b ), div(&1, 5))
       ]
 
-      work = fn input ->
-        {:reductions, before} = Process.info(self(), :reductions)
-        TextScrubber.scrub(input)
-        {:reductions, after_scrub} = Process.info(self(), :reductions)
-        after_scrub - before
+      once = fn input ->
+        task =
+          Task.async(fn ->
+            {:reductions, before} = Process.info(self(), :reductions)
+            TextScrubber.scrub(input)
+            {:reductions, after_scrub} = Process.info(self(), :reductions)
+            after_scrub - before
+          end)
+
+        Task.await(task, 60_000)
       end
+
+      work = fn input -> Enum.min(for _ <- 1..3, do: once.(input)) end
 
       for {name, gen} <- generators do
         small = work.(gen.(10_000))
