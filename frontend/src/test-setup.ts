@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
 import { configure } from "@testing-library/react";
 import { afterEach } from "vitest";
+import { whenLoaded } from "./lib/when-loaded";
 
 // findBy*/waitFor give up after 1s by default, below vitest's 5s test
 // timeout. A first lazy-chunk import or a WebCrypto digest can take longer
@@ -83,5 +84,5 @@ if (typeof document !== "undefined") {
 // Paddle.js is a per-page singleton; tests must not inherit a stale instance.
 // Dynamic: a static import here would load the real module before a test file's vi.mock.
 afterEach(async () => {
-	(await import("./billing/paddle-checkout")).resetPaddleForTests();
+	(await whenLoaded(import("./billing/paddle-checkout"))).resetPaddleForTests();
 });

@@ -32,6 +32,8 @@ vi.mock("./oauth/oauth-authorize-page", () => ({
 vi.mock("./i18n/report-locale", () => ({
 	ReportLocale: () => <p data-testid="report-locale" />,
 }));
+// Paddle Retain mounts beside the reporter and needs ConfigProvider + react-query.
+vi.mock("./billing/paddle-retain", () => ({ default: () => null }));
 // The onboarding layout needs react-query; a pass-through keeps /onboard renderable.
 vi.mock("./onboarding/onboard-entry", async () => {
 	const { Outlet } = await import("react-router");
