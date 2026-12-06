@@ -1112,7 +1112,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Rust toolchain (native/ NIFs)
-        # Same install as verify.yml unit-tests: rustup in the runner home,
+        # Same install as verify.yml native: rustup in the runner home,
         # once per VM, at the pinned version, under flock.
         run: |
           mkdir -p "$HOME/.cargo"

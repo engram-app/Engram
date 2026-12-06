@@ -54,6 +54,7 @@ e2e matrix.
 |---|---|
 | `version-check` | mix.exs is valid semver (branches only; skipped on main / dependabot) |
 | `unit-tests` | `mix test` — includes the CRDT head-consistency property test (deterministic convergence proof) |
+| `native` | Rust checks for native/: rustfmt, two release clippy passes, cargo tests + benches, wasm32 no-import guard. Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
 | `lint` | format + credo + compile-warnings-as-errors |
 | `frontend-lint` | SPA build/lint + legal-manifest hash (skipped on cross-repo dispatch) |
 | `e2e-lint` | lint of the e2e harness |
@@ -88,6 +89,24 @@ e2e matrix.
 |---|---|
 | `ledger-append` | On the nightly `schedule`, appends one JSONL line per suite (`e2e-clerk/crdt/browser` **+ `headless-protocol`**) to the `ci-ledger` orphan branch and prints a trailing-14-night flake rate. Never gates. This is the evidence that decides when `headless-protocol` graduates to required. |
 
+### Lint stops e2e; runner placement (2026-12-06)
+
+`e2e-clerk`, `e2e-crdt`, `e2e-browser` and `headless-protocol` all need `lint`
+and skip when `needs.lint.result == 'failure'`. A lint that skipped (fingerprint
+marker, repository_dispatch) still lets them run. Cost: e2e now starts after
+prebuild-mix + lint instead of prebuild-ci-image (~5 min later on average, up
+to ~8; 12 runs measured 2026-12-06), so a green PR's run, and its god CI slot,
+lasts that much longer; win: a red-lint PR no longer burns ~25 heavy-runner
+min of e2e.
+
+Short jobs pinned to the `light` pool (FastRaid `fastraid-*` runners only;
+`minipc-2` has no `light` label): `fingerprint`, `version-check`, `e2e-lint`,
+`frontend-lint`, `static-checks`, `storage-database`, `headless-protocol`,
+`ci`, `record-pass`, `report-e2e-to-plugin`, `submit-dep-graph`, the alert and
+ledger jobs. Deliberately unpinned: `migration-gates` (its N-1 step compiles
+the app plus NIF twice, 13 min seen), `prebuild-ci-image` (image build of the
+release on a miss) and `deploy-frontend` (prod path, left alone).
+
 ## Why `ci` is the only required check
 
 Branch protection requires just `ci` (plus `unit-tests`, `lint`) — not the
@@ -96,8 +115,8 @@ not in branch protection. The ruleset says "`ci` must pass"; the `ci` job
 internally decides a flaky e2e is a `::warning::` while a red unit-test is
 `::error::`. So the de-gate was a workflow edit, never a ruleset edit.
 
-`ci`'s `needs` (verified 2026-11-11, verify.yml `ci:` ~line 4868): `[fingerprint,
-prebuild-ci-image, version-check, unit-tests, lint, frontend-lint, e2e-lint,
+`ci`'s `needs` (verified 2026-12-06): `[fingerprint, prebuild-ci-image,
+version-check, unit-tests, native, lint, frontend-lint, e2e-lint,
 storage-database, migration-gates, static-checks]`. It exits non-zero if a
 **deterministic** need failed, if `fingerprint` itself did not succeed (every
 gate skipped, nothing verified), or if `e2e-target-suite` is set (a targeted
