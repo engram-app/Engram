@@ -136,15 +136,6 @@ defmodule Engram.Indexing.ChunkRows do
   defp member_hexes(fps), do: for(<<fp::binary-8 <- fps>>, do: Base.encode16(fp, case: :lower))
 
   @doc """
-  Scopes a `chunk_points` query to `{:notes, ids}` or to every note of
-  `{:user, user_id}`. `chunk_points` has no `user_id` index, so a user's
-  rows are reached through their notes.
-  """
-  @spec scope(Ecto.Queryable.t(), {:notes, [Ecto.UUID.t()]} | {:user, Ecto.UUID.t()}) ::
-          Ecto.Query.t()
-  def scope(q, scope), do: q |> Ecto.Queryable.to_query() |> scoped(scope)
-
-  @doc """
   Clears the chunk-reuse fingerprints (`context_hmac`) of `{:notes, ids}` or
   of every note of `{:user, user_id}` on `chunk_points`, in the caller's
   transaction and tenant (or the maintenance pool via `repo`). The one
