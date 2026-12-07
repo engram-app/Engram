@@ -2648,7 +2648,7 @@ jobs:
             PG_IMAGE="postgres:18.4"
           fi
 
-          # `docker run -p 0:5432` races concurrent runners on the shared VM:
+          # `docker run -p 127.0.0.1:0:5432` races concurrent runners on the shared VM:
           # docker auto-allocates an ephemeral port, but between resolve and
           # bind another runner (or any process) can claim it. Retry the run
           # up to 5 times; each retry gets a fresh allocation.
@@ -2656,7 +2656,7 @@ jobs:
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test \
-            -p 0:5432 \
+            -p 127.0.0.1:0:5432 \
             --health-cmd "pg_isready -U engram" \
             --health-interval 3s \
             --health-timeout 3s \
@@ -3034,7 +3034,7 @@ jobs:
           fi
           # Same port-race retry as unit-tests.
           ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql "$PG_IMAGE" \
+            -e POSTGRES_DB=engram_test -p 127.0.0.1:0:5432 --tmpfs /var/lib/postgresql "$PG_IMAGE" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
           for i in $(seq 1 30); do
@@ -3129,7 +3129,7 @@ jobs:
           docker build -q -t engram-pg-repack-postgres:ci -f ci/pg-repack/postgres.Dockerfile . >/dev/null
           # fsync and full_page_writes stay ON: this job proves a rewrite.
           ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
+            -e POSTGRES_DB=engram_test -p 127.0.0.1:0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
             -c log_line_prefix='%m [%p] %u@%d %a ' -c log_error_verbosity=verbose \
             -c log_min_error_statement=error -c log_lock_waits=on
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
@@ -3771,6 +3771,11 @@ jobs:
         # Every workflow Postgres starts through ci/bin/ci-postgres-run, which
         # raises docker's 64MB /dev/shm cap (#2780).
         run: bash test/scripts/ci_postgres_run_test.sh
+
+      - name: Dev and CI database ports stay on loopback
+        # A bare `-p 0:5432` or "5433:5432" listens on every interface and
+        # docker skips the host firewall, so the LAN reaches engram/engram.
+        run: bash test/scripts/db_ports_loopback_test.sh
 
       - name: ci aggregate gate self-check
         # Guards ci/bin/check-gates: a gate skipped because an upstream job
@@ -4864,7 +4869,7 @@ jobs:
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_dev \
-            -p 0:5432 \
+            -p 127.0.0.1:0:5432 \
             --health-cmd "pg_isready -U engram" \
             --health-interval 3s \
             --health-timeout 3s \

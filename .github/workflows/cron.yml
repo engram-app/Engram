@@ -908,7 +908,7 @@ jobs:
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test \
-            -p 0:5432 \
+            -p 127.0.0.1:0:5432 \
             --health-cmd "pg_isready -U engram" \
             --health-interval 3s \
             --health-timeout 3s \

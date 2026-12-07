@@ -65,7 +65,7 @@ services:
     tmpfs:
       - /var/lib/postgresql
     ports:
-      - "${CI_PG_PORT:-5443}:5432"
+      - "127.0.0.1:${CI_PG_PORT:-5443}:5432"
     environment:
       POSTGRES_USER: engram
       POSTGRES_PASSWORD: engram
