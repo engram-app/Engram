@@ -99,7 +99,7 @@ defmodule Engram.MixProject do
       # Auth
       {:joken, "~> 2.6"},
       {:joken_jwks, "~> 1.7"},
-      {:bcrypt_elixir, "~> 3.0"},
+      {:bcrypt_elixir, "~> 4.0"},
 
       # Job queue
       {:oban, "~> 2.18"},
