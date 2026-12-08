@@ -104,10 +104,13 @@ defmodule Engram.Folders.NoteFolderHashSearchTest do
     assert hash_at(n.id) == nil
     assert found(u, v, "Proj") == ["Proj/a.md"]
 
+    # Release Q2: a reopened ledger no longer brings a note's hash back
+    # (`Engram.Notes.FolderHash` is gone); search still finds it by
+    # `folder_ref_id`.
     :ok = DataMigrations.reopen(Stamps.name(), Stamps.version())
     m = write!(u, v, "Proj/b.md", "beta body")
     index!(u, v, "Proj/b.md")
-    assert is_binary(hash_at(m.id))
+    assert hash_at(m.id) == nil
     assert found(u, v, "Proj") == ["Proj/a.md", "Proj/b.md"]
   end
 
