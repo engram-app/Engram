@@ -127,9 +127,10 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
   # Jason's escape of a note body builds a slice and two list cells per
   # escaped byte on the request process's heap. The body is escaped in
-  # Rust instead (`Engram.JsonStrings`), once for the text block and once
-  # for structuredContent, and nothing else of that size is escaped.
-  test "note bodies are escaped by the json_string NIF, once per copy in the reply", ctx do
+  # Rust instead (`Engram.JsonStrings`), ONCE: the text block and
+  # structuredContent share that escape (`Engram.JsonStrings.Text`), and
+  # nothing else of that size is escaped.
+  test "each note body is escaped by the json_string NIF once for the whole reply", ctx do
     vault = ctx.vault
     paths = put_notes(ctx.user, vault, 2, 20_000)
     ref = make_ref()
@@ -163,7 +164,61 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
     sizes = Stream.repeatedly(next) |> Enum.take_while(& &1) |> Enum.sort()
 
-    assert sizes == Enum.sort([byte_size(text) | Enum.map(contents, &byte_size/1)])
+    assert sizes == Enum.sort(Enum.map(contents, &byte_size/1))
+    assert Enum.all?(contents, &String.contains?(text, &1))
+  end
+
+  # The MCP reply is rendered with each body escaped once and shared by the
+  # text block and structuredContent (`Handlers.get_notes_wire/3`). Its JSON
+  # must be the bytes of the plain render (`handle/4`, a joined binary and
+  # plain strings) for every shape a call takes, including a note over 1 MB,
+  # a call past the content budget, the appended deprecation/legal lines and
+  # an empty note.
+  test "the wire render encodes to the plain render's bytes, call by call", ctx do
+    alias Engram.JsonStrings
+    alias Engram.JsonStrings.Text
+    alias Engram.MCP.Handlers
+
+    vault = ctx.vault
+    small = put_notes(ctx.user, vault, 3, 3_000, "Small")
+    big = put_notes(ctx.user, vault, 2, 2_500_000, "Big")
+
+    {:ok, _} =
+      Engram.Notes.upsert_note(
+        ctx.user,
+        vault,
+        %{"path" => "Small/Empty.md", "content" => "", "mtime" => 1_000.0},
+        actor: "api"
+      )
+
+    encode = fn text, structured ->
+      %{"content" => [%{"type" => "text", "text" => text}], "structuredContent" => structured}
+      |> JsonStrings.prepare()
+      |> Jason.encode!()
+    end
+
+    calls = [
+      %{"paths" => small ++ ["Small/Empty.md", "Small/Missing.md"]},
+      %{"paths" => small, "include_links" => true},
+      %{"paths" => big ++ small},
+      %{"paths" => big, "include_links" => true},
+      %{"paths" => [hd(small)], "section" => "Section 1"},
+      %{"paths" => [hd(big)], "section" => "Section 1", "include_links" => true},
+      %{"paths" => small ++ big, "outline" => true}
+    ]
+
+    for args <- calls do
+      {:ok, plain, plain_s} = Handlers.handle("get_notes", ctx.user, vault, args)
+      {:ok, %Text{} = wire, wire_s} = Handlers.get_notes_wire(ctx.user, vault, args)
+
+      assert wire.bytes == byte_size(plain)
+      assert encode.(wire, wire_s) == encode.(plain, plain_s), "args: #{inspect(args)}"
+
+      suffix = "\n\n(get_note is deprecated; use get_notes.) café"
+
+      assert encode.(Text.append(wire, suffix), wire_s) ==
+               encode.(Text.append(plain, suffix), plain_s)
+    end
   end
 
   @tag :bench

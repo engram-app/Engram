@@ -7747,9 +7747,18 @@ defmodule Engram.Notes do
 
   # Shown at the path that found it (`decrypt_at/3`), as `get_note/3` is:
   # a note found by its folder row and name under a folder moved without a
-  # cascade still stores its old path.
-  defp serve(user, {note, tail}, path),
-    do: fn -> note |> decrypt_at(user, path) |> then(&current_note(user, &1, tail)) end
+  # cascade still stores its old path. The served note drops its stored
+  # body (`content_ciphertext`) once it is decrypted: nothing on the render
+  # path reads it, and while the caller renders the note (escaping its body
+  # allocates about the body's size again) a collection can then free it.
+  defp serve(user, {note, tail}, path) do
+    fn ->
+      note
+      |> decrypt_at(user, path)
+      |> then(&%{&1 | content_ciphertext: nil})
+      |> then(&current_note(user, &1, tail))
+    end
+  end
 
   # `{held, named}`: each row by the path it is shown at (`path_key_of/4`):
   # held at its stored key, a name hit at a derived one, so a name hit never

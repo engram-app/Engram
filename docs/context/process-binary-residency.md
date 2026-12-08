@@ -1,6 +1,6 @@
 # Long-lived processes pin note bytes until they collect
 
-_Last verified: 2026-12-04_
+_Last verified: 2026-12-08_
 
 **TL;DR:** Any binary over 64 bytes (a note body, a ciphertext, an encoded Yjs state, a base64
 frame) lives off-heap and is freed only when every process that referenced it has garbage
@@ -16,7 +16,13 @@ Hibernation (a full collection) is the fix; copy-avoidance alone does not help h
 | Checkpoint timer (after one checkpoint) | 13.3 MB (~3.3x the note) | released at once (`:hibernate` after each tick) |
 | `CrdtChannel` (handshake, catch-up, doc_state) | 4-9 MB | unchanged: Phoenix already hibernates channels after 15 s idle |
 
-Bandit connection processes also hibernate after 15 s (Bandit default).
+Bandit connection processes also hibernate after 15 s (Bandit default), and
+collect on their 5th next keepalive request. A request runs inside that
+process, so a large reply's binaries stayed pinned up to 15 s after the send
+(one 4 MB `get_notes` reply: ~4x the note). `EngramWeb.LargeJson.send/2`
+collects right after a reply whose pre-encoded strings add up to 64 KB or
+more (a full sweep costs ~0.2 ms; a few-KB note is not worth one)
+(`test/engram_web/controllers/mcp_get_notes_memory_test.exs`).
 
 ## How to measure
 
@@ -36,3 +42,6 @@ a value that never drops while the process is idle is pinned garbage.
 - A process whose loop we do not own (`y_ex` rooms) gets `hibernate_after` at start:
   `Engram.Notes.CrdtRoom.start_opts/0`, used by note and index rooms alike.
 - Do not hibernate per keystroke: hibernation is a full collection plus a heap re-grow.
+- A controller that sends note text goes through `EngramWeb.LargeJson.send/2`,
+  not `json/2`. A string that appears twice in a reply (MCP text block and
+  `structuredContent`) is escaped once and shared (`Engram.JsonStrings.Text`).
