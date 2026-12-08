@@ -13,6 +13,10 @@ group_paths() {
     # (a loosened squawk rule / a stale spec rides in silently). Same class
     # as .credo.exs living in lint-config.
     unit-tests)  echo "test openapi.json .squawk.toml" ;;
+    # The verify.yml `native` job (cargo fmt/clippy/test, wasm32 guard). Its
+    # Rust tests include_str! goldens under test/support/fixtures, so those
+    # are inputs too.
+    native)      echo "native test/support/fixtures" ;;
     # Whole priv/, not just migrations: priv/legal (ToS manifests the legal
     # seeder loads at boot), priv/static (SPA assets), priv/gettext, seeds, and
     # structure.sql all affect unit-tests / the booted release. Legacy

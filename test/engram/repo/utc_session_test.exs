@@ -21,6 +21,7 @@ defmodule Engram.Repo.UtcSessionTest do
 
   alias Engram.Abuse.OriginStats
   alias Engram.Attachments.BulkUpdate
+  alias Engram.DataMigrations.NoteSizes
   alias Engram.Insights
   alias Engram.Logs.ClientLog
   alias Engram.Notes.BulkRename
@@ -40,7 +41,27 @@ defmodule Engram.Repo.UtcSessionTest do
     # The pool is linked to the test process and goes down with it.
     on_exit(fn -> Repo.put_dynamic_repo(Repo) end)
 
+    leak_note_sizes_done()
+    # This module skips DataCase, so it runs DataCase's reset itself.
+    Engram.DataCase.reset_node_globals()
+
     :ok
+  end
+
+  # What a sync DataCase test that marks NoteSizes done (the narrow sweep and
+  # snapshot tests) leaves behind: `done?` cached `true` in :persistent_term,
+  # the ledger row rolled back. Cached, `CrdtBloatSweep` reads written notes
+  # from the change feed, which starts a new vault at its current seq, so the
+  # window test's `inside` note is never listed (CI run 47628181471, when the
+  # suite seed ordered such a test first). Planted on every run so that
+  # ordering is the only one this module is ever tested under.
+  defp leak_note_sizes_done do
+    {:error, :rolled_back} =
+      Repo.transaction(fn ->
+        :ok = Engram.DataMigrations.mark_done(NoteSizes.name(), NoteSizes.version())
+        true = NoteSizes.done?()
+        Repo.rollback(:rolled_back)
+      end)
   end
 
   # `fun` runs in one transaction, session in LA, `cols` converted when

@@ -199,7 +199,8 @@ root, so `Engram.Native` adds `native/Cargo.toml`, `Cargo.lock` and
 `rust-toolchain.toml` itself; without that a lockfile bump would not rebuild
 the NIF locally.
 
-CI: verify.yml `unit-tests` runs `cargo fmt --all`, `clippy --workspace
+CI: verify.yml `native` job (its own fingerprint group `native`: native/ plus
+the test/support/fixtures goldens) runs `cargo fmt --all`, `clippy --workspace
 --all-features` and `cargo test --workspace --all-features` in native/, then a
 wasm guard. An rlib has no import section (imports exist only once something
 is linked), so the guard links `native/wasm_guard`, a CI-only cdylib that
@@ -759,7 +760,7 @@ following closes part of it:
 
 | Check | When | Blocks |
 |---|---|---|
-| `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k) | `unit-tests` job, every PR touching `native/` or Elixir source | merge (`unit-tests` is a required check) |
+| `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k), wasm32 guard | `native` job, every PR touching `native/`, `test/support/fixtures` or CI config | merge (gated by the required `ci` check) |
 | Elixir NIF tests: golden sets, peak, leak, telemetry | `unit-tests`, same | merge |
 | Fuzz at 2M cases x 3 seeds, `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
 | Dependabot cargo updates | Wednesdays; patch+minor grouped and auto-merged once green | via the above |

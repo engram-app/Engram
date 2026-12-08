@@ -62,7 +62,10 @@ read retries off (`read=0`), status retries only for idempotent methods
 The Clerk client widens it to POST/DELETE on 429 and 500/502/503/504
 (`e2e/helpers/clerk.py`); that is safe there because a repeated Clerk user
 create or delete is idempotent, unlike our own `DELETE /api/me`. Do not add a
-per-test `Retry`; use `RetryClient`. Pinned by `e2e/unit/test_http_retry.py`.
+per-test `Retry`; use `RetryClient`. `ResetRetryAdapter` additionally re-sends (3 attempts, 0.5s then 1s) when the
+server drops a reused connection (RemoteDisconnected); Clerk only, since its
+mutations are idempotent. Pinned by `e2e/unit/test_http_retry.py` and
+`test_clerk_connection_reset.py`.
 
 ## Gotchas
 

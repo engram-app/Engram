@@ -53,6 +53,8 @@ storage-database Dockerfile boots-the-release-image
 unit-tests native Run-Elixir-unit-tests-compiles-the-Rust-NIF
 lint native Compile-warnings-as-errors
 storage-database native boots-the-release-image
+native native Rust-lint-+-unit-tests
+native test/support/fixtures Rust-lint-+-unit-tests-include_str-goldens
 PAIRS
 [ "$fail" = 0 ] && echo "groups_test OK"
 exit $fail
