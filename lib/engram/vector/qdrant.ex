@@ -726,12 +726,9 @@ defmodule Engram.Vector.Qdrant do
   `/collections/{name}` result (points and segment cap,
   `QdrantLayout.segment_points/1`); nil keeps the 0.35x disk reserve.
   """
-  # ponytail: no fetch for `info`; the poller and the boot reconcile hold
-  # one. A pressure/0 cache miss reads 0.35x, and misses are routine (the
-  # :qdrant_pressure TTL equals the 60 s poll), so the app preflight can run
-  # off the 0.35x limit for up to a minute (v3: 88 vs 86). Qdrant's own
-  # guard still refuses at the real limit; fetch `collection_info` on a miss
-  # if the preflight must match it exactly.
+  # No fetch for `info` here; every caller holds one or passes nil
+  # (`read_pressure/2` fetches it on a cache miss, so the preflight never
+  # runs off the 0.35x fallback while Qdrant answers).
   def strict_limits(col, volume, memory \\ :fetch, info \\ nil) do
     collection_bytes =
       case if(memory == :fetch, do: collection_memory(col), else: memory) do
@@ -1107,23 +1104,36 @@ defmodule Engram.Vector.Qdrant do
   @doc """
   A fresh `pressure/0` reading (the poller), refreshing the cache. `memory`
   and `info`: a `collection_memory/1` / `collection_info/2` result to reuse,
-  or `:fetch` / nil (see `strict_limits/4`).
+  or `:fetch`; `info` nil = unknown (see `strict_limits/4`). A cache miss
+  fetches both, so the preflight measures against the same segment-capped
+  limit as the poller: without `info` the disk reserve is 0.35x the
+  collection, which on prod 2026-12-06 put the preflight at 68% disk.
   """
-  # ponytail: every node reads /sys_metrics, /metrics and /memory once a
-  # minute. Cheap at a handful of nodes; share the poller's reading over
-  # PubSub if the fleet grows.
-  def read_pressure(memory \\ :fetch, info \\ nil) do
+  # ponytail: every node reads /sys_metrics, /metrics, /memory and the
+  # collection once a minute. Cheap at a handful of nodes; share the
+  # poller's reading over PubSub if the fleet grows.
+  def read_pressure(memory \\ :fetch, info \\ :fetch) do
     volume = volume_stats()
+    col = collection()
 
     reading = %{
       disk: disk_percent(volume),
       heap: heap_percent(),
-      limits: strict_limits(collection(), volume, memory, info)
+      limits: strict_limits(col, volume, memory, pressure_info(col, info))
     }
 
     Engram.Cache.put(:qdrant_pressure, base_url(), reading)
     reading
   end
+
+  defp pressure_info(col, :fetch) do
+    case collection_info(col, :search) do
+      {:ok, info} -> info
+      _ -> nil
+    end
+  end
+
+  defp pressure_info(_col, info), do: info
 
   @static_limits %{disk: %{percent: 85, reserve: nil}, heap: %{percent: 85, reserve: nil}}
 

@@ -15,7 +15,6 @@ import re
 import time
 
 import requests
-from requests.adapters import HTTPAdapter
 
 from helpers import http_retry
 
@@ -121,7 +120,7 @@ class ClerkClient:
             respect_retry_after_header=True,
             raise_on_status=False,
         )
-        adapter = HTTPAdapter(max_retries=retry)
+        adapter = http_retry.ResetRetryAdapter(max_retries=retry)
         self.session.mount("https://", adapter)
 
     def find_user_by_email(self, email: str) -> str | None:

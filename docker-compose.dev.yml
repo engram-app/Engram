@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: engram
       POSTGRES_DB: engram_dev
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pg18_dev_data:/var/lib/postgresql
     healthcheck:
@@ -27,7 +27,7 @@ services:
     image: qdrant/qdrant:v1.18.3
     container_name: engram-dev-qdrant
     ports:
-      - "6334:6333"
+      - "127.0.0.1:6334:6333"
     volumes:
       - qdrant_dev_data:/qdrant/storage
     restart: unless-stopped
