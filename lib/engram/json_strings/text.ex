@@ -51,7 +51,9 @@ defmodule Engram.JsonStrings.Text do
   @doc "`text` with `suffix` (plain) after it; a binary stays a binary."
   @spec append(String.t() | t(), String.t()) :: String.t() | t()
   def append(text, suffix) when is_binary(text), do: text <> suffix
-  def append(%__MODULE__{} = text, suffix), do: new([text, suffix])
+
+  def append(%__MODULE__{body: body, bytes: n}, suffix) when is_binary(suffix),
+    do: %__MODULE__{body: [body, escaped(suffix)], bytes: n + byte_size(suffix)}
 
   @doc "The JSON string, quotes included, for `Jason` to embed as is."
   @spec fragment(t()) :: fragment()
@@ -69,14 +71,13 @@ defmodule Engram.JsonStrings.Text do
   defp walk(byte, {pending, out, bytes}) when is_integer(byte),
     do: {[pending, byte], out, bytes + 1}
 
-  defp flush(pending) do
-    case IO.iodata_to_binary(pending) do
-      "" ->
-        []
+  defp flush(pending), do: pending |> IO.iodata_to_binary() |> escaped()
 
-      plain ->
-        esc = JsonStrings.encode(plain)
-        binary_part(esc, 1, byte_size(esc) - 2)
-    end
+  # `plain`'s JSON escape without the quotes.
+  defp escaped(""), do: []
+
+  defp escaped(plain) do
+    esc = JsonStrings.encode(plain)
+    binary_part(esc, 1, byte_size(esc) - 2)
   end
 end
