@@ -12,6 +12,9 @@ const CLERK_VITE_PORT = Number(process.env.PW_CLERK_VITE_PORT ?? 5174);
 const clerkPublishableKey = process.env.VITE_CLERK_PUBLISHABLE_KEY ?? "";
 const hasClerkCreds = clerkPublishableKey.length > 0;
 
+// Vite 8.4 locks one dev server per project; we run two (local and clerk auth).
+const viteDev = (port: number) => `bun run dev -- --port ${port} --bypass-lock`;
+
 export default defineConfig({
 	testDir: "./e2e",
 	timeout: 30_000,
@@ -118,7 +121,7 @@ export default defineConfig({
 			},
 		},
 		{
-			command: `bun run dev -- --port ${LOCAL_VITE_PORT}`,
+			command: viteDev(LOCAL_VITE_PORT),
 			cwd: ".",
 			// A bare `port:` check only proves Vite accepted a TCP connection —
 			// not that its /api proxy can actually reach Phoenix (#964). Poll
@@ -164,7 +167,7 @@ export default defineConfig({
 						},
 					},
 					{
-						command: `bun run dev -- --port ${CLERK_VITE_PORT}`,
+						command: viteDev(CLERK_VITE_PORT),
 						cwd: ".",
 						// See the "local" project's Vite webServer entry above (#964).
 						url: `http://localhost:${CLERK_VITE_PORT}/api/health/deep`,
