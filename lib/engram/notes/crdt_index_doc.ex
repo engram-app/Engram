@@ -59,7 +59,7 @@ defmodule Engram.Notes.CrdtIndexDoc do
   to fall back to — the way back is a different number, not a switch.
   """
 
-  alias Engram.Notes.{CrdtCheckpointTimer, CrdtRoom}
+  alias Engram.Notes.{CrdtBridge, CrdtCheckpointTimer, CrdtRoom}
 
   @map_name "filemeta_v0"
 
@@ -103,9 +103,8 @@ defmodule Engram.Notes.CrdtIndexDoc do
       Yex.Sync.SharedDoc.start_link(
         [
           doc_name: vault_id,
-          # Must match CrdtBridge.new_doc/0 — UTF-16 offsets are wire-compatible
-          # with Yjs JS clients; the y_ex default (:bytes) is NOT.
-          doc_option: %Yex.Doc.Options{offset_kind: :utf16},
+          # UTF-16 offsets and a 32-bit client id, as `CrdtBridge.new_doc/0`.
+          doc_option: CrdtBridge.doc_options(),
           persistence:
             {Engram.Notes.CrdtIndexPersistence, %{user_id: user_id, vault_id: vault_id}},
           auto_exit: true

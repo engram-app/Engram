@@ -58,6 +58,23 @@ defmodule Engram.Notes.CrdtDocTest do
   # 5_000 ms can brutal-kill that flush on a deploy, when every room terminates
   # at once and contends for the DB pool. Lossless (the tail-log still has every
   # update) but wasteful. Pinned so the grace is not silently dropped.
+  # A room's own edits (REST writes into a live room, the CR heal) carry the
+  # room doc's client id. With no id set, y_ex 0.13+ (yrs 0.28) draws a 53-bit
+  # one; rooms stay 32-bit like `CrdtBridge.new_doc/0` and the Yjs peers.
+  test "a note room writes under a 32-bit client id", ctx do
+    %{user: user, vault: vault, note: note} = ctx
+    {:ok, room} = CrdtRegistry.ensure_started(user.id, vault.id, note.id)
+    test_pid = self()
+
+    :ok =
+      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+        send(test_pid, {:room_client_id, Yex.Doc.client_id(doc)})
+      end)
+
+    assert_receive {:room_client_id, id}, 2_000
+    assert id in 1..0xFFFF_FFFF
+  end
+
   test "child_spec grants terminate/2 enough shutdown grace to flush a checkpoint" do
     spec = Engram.Notes.CrdtDoc.child_spec(note_id: "n1", user_id: "u1", vault_id: "v1")
 
