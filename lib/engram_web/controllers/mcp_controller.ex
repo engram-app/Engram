@@ -10,6 +10,7 @@ defmodule EngramWeb.McpController do
   alias Engram.Abuse.OriginStats
   alias Engram.Analytics.McpClient
   alias Engram.Crypto
+  alias Engram.JsonStrings.Text
   alias Engram.Logger.Metadata
   alias Engram.MCP.Handlers
   alias Engram.MCP.Prompts
@@ -17,6 +18,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.ToolError
   alias Engram.MCP.Tools
   alias Engram.Vaults.SeqGate
+  alias EngramWeb.LargeJson
 
   require Logger
   require OpenTelemetry.Tracer
@@ -1361,7 +1363,7 @@ defmodule EngramWeb.McpController do
   # `deprecated_for` key falls through to the second clause unchanged.
   defp deprecation_note(%{deprecated_for: replacement, name: name}, text) do
     Logger.info("mcp deprecated tool called", tool: name, replacement: replacement)
-    text <> "\n\n(#{name} is deprecated; use #{replacement}.)"
+    Text.append(text, "\n\n(#{name} is deprecated; use #{replacement}.)")
   end
 
   defp deprecation_note(_tool, text), do: text
@@ -1373,7 +1375,7 @@ defmodule EngramWeb.McpController do
     with :miss <- Engram.Cache.get(:mcp_legal_note, user.id),
          [_ | _] = notices <- Engram.Onboarding.legal_notices(user) do
       :ok = Engram.Cache.put(:mcp_legal_note, user.id, true)
-      text <> "\n\n" <> Enum.map_join(notices, "\n", &legal_sentence/1)
+      Text.append(text, "\n\n" <> Enum.map_join(notices, "\n", &legal_sentence/1))
     else
       _ -> text
     end
@@ -1413,6 +1415,7 @@ defmodule EngramWeb.McpController do
   def safe_trapped_message(:throw, _reason, _stacktrace), do: "Unexpected throw"
 
   defp byte_size_safe(s) when is_binary(s), do: byte_size(s)
+  defp byte_size_safe(%Text{bytes: bytes}), do: bytes
   defp byte_size_safe(_), do: 0
 
   # -- Tool dispatch (vault context) --
@@ -1657,10 +1660,10 @@ defmodule EngramWeb.McpController do
 
   # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice).
   # Its large strings are encoded in Rust (`Engram.JsonStrings`); the bytes
-  # are the ones `json/2` alone would send.
-  defp send_result(conn, id, result) do
-    json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => Engram.JsonStrings.prepare(result)})
-  end
+  # are the ones `json/2` alone would send. A large reply's binaries are
+  # released once it is sent (`EngramWeb.LargeJson`).
+  defp send_result(conn, id, result),
+    do: LargeJson.send(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => result})
 
   defp send_jsonrpc_error(conn, id, code, message) do
     json(conn, %{

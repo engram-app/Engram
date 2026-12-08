@@ -1050,7 +1050,7 @@ defmodule Engram.MCP.Tools do
         },
         "required" => ["notes"]
       },
-      handler: &Handlers.handle("get_notes", &1, &2, &3)
+      handler: &Handlers.get_notes_wire(&1, &2, &3)
     }
   end
 

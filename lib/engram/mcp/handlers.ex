@@ -4,6 +4,7 @@ defmodule Engram.MCP.Handlers do
   Each function takes (user, vault, args) and returns a markdown-formatted string.
   """
 
+  alias Engram.JsonStrings
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
   alias Engram.Notes.Frontmatter
@@ -366,63 +367,7 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  def handle("get_notes", user, vault, args) do
-    paths = args["paths"] || []
-    section = args["section"]
-    outline? = args["outline"] == true
-
-    # `paths` being a list of strings is already enforced by the dispatch-level
-    # schema validator (mcp_controller.ex). The checks left are the ones the
-    # schema does NOT declare.
-    cond do
-      paths == [] ->
-        {:error, "paths must be a non-empty array"}
-
-      length(paths) > 20 ->
-        {:error, "Too many paths (max 20). Split into multiple calls."}
-
-      is_binary(section) and outline? ->
-        {:error, "Pass section or outline, not both"}
-
-      is_binary(section) and String.trim(section) == "" ->
-        {:error, "section must name a heading, e.g. \"Todo\""}
-
-      is_binary(section) and length(paths) > 1 ->
-        {:error, "section reads one note at a time; pass a single path"}
-
-      true ->
-        fetch = fn path ->
-          case Notes.get_note(user, vault, path) do
-            {:ok, note} -> note
-            {:error, :not_found} -> nil
-          end
-        end
-
-        # One parse deadline for the whole call, across every path.
-        gate = ParseGate.call_opts()
-        links? = args["include_links"] == true
-
-        # Where outgoing links come from (`link_source/2`): the returned text
-        # when it is the whole note, the stored rows when it is a section (its
-        # text is part of the note) or an outline (no text kept).
-        links = links? && if(outline? or is_binary(section), do: :stored, else: :text)
-
-        if is_binary(section) do
-          # Section reads take one path, so fetching it up front is fine.
-          with {:ok, [{path, note}]} <-
-                 narrow_to_section([{hd(paths), fetch.(hd(paths))}], section, gate),
-               do: render_notes(user, [{path, fn -> note end}], outline?, links, gate)
-        else
-          render_notes(
-            user,
-            get_notes_entries(user, vault, paths, outline?, fetch),
-            outline?,
-            links,
-            gate
-          )
-        end
-    end
-  end
+  def handle("get_notes", user, vault, args), do: get_notes(user, vault, args, :plain)
 
   # -- Write tools --
 
@@ -2276,7 +2221,9 @@ defmodule Engram.MCP.Handlers do
   """
   def format_get_note(note), do: note |> get_note_iodata() |> IO.iodata_to_binary()
 
-  defp get_note_iodata(note) do
+  # `piece` is what the text block carries for the content: the content
+  # itself, or its escaped piece on the wire (`render_note/4`).
+  defp get_note_iodata(note, piece \\ nil) do
     content = note.content || ""
 
     # One parse for both halves. `Frontmatter.split/1` returns {block | nil,
@@ -2299,7 +2246,7 @@ defmodule Engram.MCP.Handlers do
       title_lines ++
         tag_lines ++
         ["**Path:** #{note.path}", "**Folder:** #{note.folder || ""}"] ++
-        hash_lines(note) ++ ["", content],
+        hash_lines(note) ++ ["", piece || content],
       "\n"
     )
   end
@@ -2458,6 +2405,74 @@ defmodule Engram.MCP.Handlers do
   @doc false
   def get_notes_budget, do: @get_notes_budget
 
+  @doc """
+  `get_notes` as the MCP controller sends it: the same reply, with each note
+  body escaped for JSON once and shared by the text block and
+  `structuredContent` (`Engram.JsonStrings.Text`). The text is a `Text`, not
+  a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
+  what `handle/4`'s reply encodes to.
+  """
+  def get_notes_wire(user, vault, args), do: get_notes(user, vault, args, :wire)
+
+  defp get_notes(user, vault, args, mode) do
+    paths = args["paths"] || []
+    section = args["section"]
+    outline? = args["outline"] == true
+
+    # `paths` being a list of strings is already enforced by the dispatch-level
+    # schema validator (mcp_controller.ex). The checks left are the ones the
+    # schema does NOT declare.
+    cond do
+      paths == [] ->
+        {:error, "paths must be a non-empty array"}
+
+      length(paths) > 20 ->
+        {:error, "Too many paths (max 20). Split into multiple calls."}
+
+      is_binary(section) and outline? ->
+        {:error, "Pass section or outline, not both"}
+
+      is_binary(section) and String.trim(section) == "" ->
+        {:error, "section must name a heading, e.g. \"Todo\""}
+
+      is_binary(section) and length(paths) > 1 ->
+        {:error, "section reads one note at a time; pass a single path"}
+
+      true ->
+        fetch = fn path ->
+          case Notes.get_note(user, vault, path) do
+            {:ok, note} -> note
+            {:error, :not_found} -> nil
+          end
+        end
+
+        # One parse deadline for the whole call, across every path.
+        gate = ParseGate.call_opts()
+        links? = args["include_links"] == true
+
+        # Where outgoing links come from (`link_source/2`): the returned text
+        # when it is the whole note, the stored rows when it is a section (its
+        # text is part of the note) or an outline (no text kept).
+        links = links? && if(outline? or is_binary(section), do: :stored, else: :text)
+
+        if is_binary(section) do
+          # Section reads take one path, so fetching it up front is fine.
+          with {:ok, [{path, note}]} <-
+                 narrow_to_section([{hd(paths), fetch.(hd(paths))}], section, gate),
+               do: render_notes(user, [{path, fn -> note end}], outline?, links, gate, mode)
+        else
+          render_notes(
+            user,
+            get_notes_entries(user, vault, paths, outline?, fetch),
+            outline?,
+            links,
+            gate,
+            mode
+          )
+        end
+    end
+  end
+
   # Content reads: every path in ONE statement, cut at the content budget on
   # the stored sizes (`Notes.get_notes_within/4`; a note past it is not read,
   # so the call holds about the budget, not 20 x 10 MB). Outlines return no
@@ -2473,7 +2488,11 @@ defmodule Engram.MCP.Handlers do
   # rendered before the next, so at most the kept content plus one note is
   # alive (a whole-note read's link source holds the same content binary,
   # not a copy). Links are read afterwards for every rendered note in one batch.
-  defp render_notes(user, entries, outline?, links, gate) do
+  #
+  # `mode` :wire (the MCP reply, `get_notes_wire/3`) escapes each body once
+  # for both halves of the reply; once a note is rendered, its plain body
+  # stays referenced only as a link source.
+  defp render_notes(user, entries, outline?, links, gate, mode) do
     {rendered, _spent} =
       Enum.map_reduce(entries, 0, fn {path, fetch}, spent ->
         case fetch.() do
@@ -2488,7 +2507,7 @@ defmodule Engram.MCP.Handlers do
             size = if outline?, do: 0, else: byte_size(note.content || "")
 
             if spent == 0 or spent + size <= @get_notes_budget do
-              {text, payload} = render_note(note, outline?, gate)
+              {text, payload} = render_note(note, outline?, gate, mode)
               {{text, payload, link_source(note, links)}, spent + size}
             else
               {text, payload} = over_budget(path)
@@ -2499,11 +2518,13 @@ defmodule Engram.MCP.Handlers do
 
     rendered = if links, do: with_links(user, rendered), else: rendered
 
-    # Each entry's text is iodata until here: the one copy of every note's
-    # body into the text block is this join.
+    # Each entry's text is iodata until here. :plain joins it into the text
+    # block (the one copy of every body); :wire keeps the escaped bodies as
+    # pieces of one JSON string and escapes only the headers around them.
     text = rendered |> Enum.map(&elem(&1, 0)) |> Enum.intersperse("\n\n---\n\n")
+    text = if mode == :wire, do: JsonStrings.Text.new(text), else: IO.iodata_to_binary(text)
 
-    {:ok, IO.iodata_to_binary(text), %{"notes" => Enum.map(rendered, &elem(&1, 1))}}
+    {:ok, text, %{"notes" => Enum.map(rendered, &elem(&1, 1))}}
   end
 
   # What the links read gets for a rendered note. A whole-note read hands
@@ -2538,13 +2559,18 @@ defmodule Engram.MCP.Handlers do
     {"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}}
   end
 
-  defp render_note(note, outline?, gate) do
-    {text, payload} =
-      if outline?,
-        do: outline_entry(note, gate),
-        else: {get_note_iodata(note), note_payload(note)}
-
+  defp render_note(note, true, gate, _mode) do
+    {text, payload} = outline_entry(note, gate)
     {text, Map.put(payload, "found", true)}
+  end
+
+  defp render_note(note, false, _gate, :plain),
+    do: {get_note_iodata(note), Map.put(note_payload(note), "found", true)}
+
+  defp render_note(note, false, _gate, :wire) do
+    {piece, content} = JsonStrings.Text.shared(note.content || "")
+    payload = note |> note_payload() |> Map.merge(%{"content" => content, "found" => true})
+    {get_note_iodata(note, piece), payload}
   end
 
   # Both reads are user-scoped by the Links context; vault scoping holds

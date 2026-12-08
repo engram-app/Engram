@@ -6,12 +6,12 @@ defmodule EngramWeb.NotesController do
   alias Engram.Batch
   alias Engram.Crypto
   alias Engram.FileTime
-  alias Engram.JsonStrings
   alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Repo
   alias EngramWeb.BatchOps
+  alias EngramWeb.LargeJson
   alias EngramWeb.SyncRateLimit
 
   action_fallback EngramWeb.FallbackController
@@ -107,7 +107,7 @@ defmodule EngramWeb.NotesController do
 
       case result do
         {:ok, body} ->
-          json(conn, JsonStrings.prepare(%{note: body}))
+          LargeJson.send(conn, %{note: body})
 
         {:conflict, server_note} ->
           conn
@@ -276,7 +276,7 @@ defmodule EngramWeb.NotesController do
     do: append_response(conn, user, path, {:appended, {:error, {:authority, reason}}})
 
   defp append_response(conn, _user, path, {kind, {:ok, {:rendered, body}}}),
-    do: json(conn, JsonStrings.prepare(%{created: kind == :created, path: path, note: body}))
+    do: LargeJson.send(conn, %{created: kind == :created, path: path, note: body})
 
   # Refuse rather than fall back to the facade. Falling back is exactly the bug:
   # it is the path that silently truncates the note. A failed append is
@@ -381,7 +381,7 @@ defmodule EngramWeb.NotesController do
       end)
 
     case result do
-      {:ok, body} -> json(conn, JsonStrings.prepare(body))
+      {:ok, body} -> LargeJson.send(conn, body)
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
     end
   end
@@ -496,7 +496,7 @@ defmodule EngramWeb.NotesController do
 
     with {:ok, id} <- Ecto.UUID.cast(id_str),
          {:ok, note} <- Notes.get_note_by_id(user, vault, id) do
-      json(conn, JsonStrings.prepare(note_json(note, user)))
+      LargeJson.send(conn, note_json(note, user))
     else
       :error -> conn |> put_status(400) |> json(%{error: "invalid id"})
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})

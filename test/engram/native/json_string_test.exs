@@ -89,6 +89,71 @@ defmodule Engram.Native.JsonStringTest do
     end
   end
 
+  describe "JsonStrings.prepare_flagged/1" do
+    test "flags a term that carried a string of min_bytes or more" do
+      big = String.duplicate("b", JsonStrings.min_bytes())
+      small = String.duplicate("s", JsonStrings.min_bytes() - 1)
+
+      assert {_, false} = JsonStrings.prepare_flagged(%{"a" => small, "l" => [small, 1]})
+      assert {_, true} = JsonStrings.prepare_flagged(%{"a" => small, "l" => [small, big]})
+      assert {_, true} = JsonStrings.prepare_flagged([JsonStrings.Text.new(big)])
+      assert {_, false} = JsonStrings.prepare_flagged([JsonStrings.Text.new(small)])
+    end
+  end
+
+  describe "JsonStrings.Text" do
+    alias Engram.JsonStrings.Text
+
+    # A text built from plain pieces and shared (escaped once) pieces, and
+    # appended to, encodes to the bytes of the same text as one string, and
+    # the shared fragment to the bytes of its string.
+    property "pieces escaped once encode to the joined string's bytes" do
+      pool = Enum.to_list(0..127) ++ [0xE9, 0x65E5, 0x2028, 0xFFFD, 0x1F642]
+      piece = list_of(member_of(pool), max_length: 1_500) |> map(&List.to_string/1)
+
+      check all(
+              pieces <- list_of(tuple({boolean(), piece}), max_length: 6),
+              suffix <- piece,
+              max_runs: 300
+            ) do
+        {iodata, fragments} =
+          Enum.map_reduce(pieces, [], fn
+            {true, s}, acc ->
+              {text, fragment} = Text.shared(s)
+              {text, [{fragment, s} | acc]}
+
+            {false, s}, acc ->
+              {[s, ?\n], acc}
+          end)
+
+        plain = Enum.map(pieces, fn {shared?, s} -> if shared?, do: s, else: [s, ?\n] end)
+        plain = IO.iodata_to_binary(plain)
+        text = Text.new(iodata)
+
+        assert text.bytes == byte_size(plain)
+        assert Jason.encode!(JsonStrings.prepare([text])) == Jason.encode!([plain])
+
+        assert Jason.encode!(JsonStrings.prepare(%{"t" => Text.append(text, suffix)})) ==
+                 Jason.encode!(%{"t" => plain <> suffix})
+
+        for {fragment, s} <- fragments, do: assert(Jason.encode!(fragment) == Jason.encode!(s))
+      end
+    end
+
+    test "a shared piece is a sub-binary of the fragment's one escaped binary" do
+      s = String.duplicate("line \"x\"\n", 500)
+      {%Text{body: body}, fragment} = Text.shared(s)
+      esc = fragment.encode.(nil)
+
+      assert esc == Jason.encode!(s)
+      assert :binary.referenced_byte_size(body) == byte_size(esc)
+    end
+
+    test "append keeps a binary a binary" do
+      assert Text.append("a", "b") == "ab"
+    end
+  end
+
   describe "memory standard" do
     # The output is written straight into its BEAM binary; Rust holds nothing.
     test "native peak is zero" do
