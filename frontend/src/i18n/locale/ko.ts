@@ -232,6 +232,13 @@ export default {
 	"Please complete onboarding.": "온보딩을 완료해주세요.",
 	"Limit reached": "제한에 도달했습니다",
 	"Upgrade to continue.": "계속하려면 업그레이드하세요.",
+	"Your subscription is paused": "구독이 일시 중지되었습니다",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"구독 재개 시 저장된 카드로 결제가 진행되며, 새로운 결제 주기가 시작됩니다. 카드 정보가 변경된 경우 먼저 업데이트해주세요.",
+	"Could not resume. Please update your payment method and try again.":
+		"구독 재개에 실패했습니다. 결제 방법을 업데이트하신 후 다시 시도해주세요.",
+	"Resume subscription": "구독 재개",
+	"Update payment method": "결제 방법 업데이트",
 	"Go to Engram": "Engram으로 이동합니다",
 	"Opening secure checkout…": "안전 결제 진행 중…",
 	"This payment link is invalid or has expired": "이 결제 링크가 유효하지 않거나 만료되었습니다",
@@ -408,7 +415,6 @@ export default {
 	Payment: "결제",
 	"Next payment": "다음 결제 예정",
 	"No upcoming payment": "예정된 결제 없음",
-	"Update payment method": "결제 방법 업데이트",
 	Subscription: "구독",
 	"Cancels on {date}": "{date}에 해지",
 	"Pauses on {date}": "{date}에 일시 중지",

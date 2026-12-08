@@ -1,5 +1,6 @@
 import { AlertCircle, Info, TriangleAlert, X } from "lucide-react";
 import type * as React from "react";
+import { Link } from "react-router";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
@@ -22,6 +23,8 @@ const VARIANT_CONFIG: Record<AlertVariant, { icon: React.ElementType; className:
 		className: "border-info/40 bg-info/15 text-info-foreground [&>svg]:text-info-foreground",
 	},
 };
+
+const ACTION_CLASS = "font-medium underline underline-offset-2 hover:no-underline";
 
 /** Props for the `SubscriptionAlert` component. */
 export interface SubscriptionAlertProps {
@@ -50,14 +53,21 @@ export function SubscriptionAlert({ subscription, onDismiss, className }: Subscr
 					{Boolean(alert.actionUrl && alert.actionLabel) && (
 						<>
 							{" "}
-							<a
-								href={alert.actionUrl}
-								target="_blank"
-								rel="noopener noreferrer"
-								className="font-medium underline underline-offset-2 hover:no-underline"
-							>
-								{alert.actionLabel}
-							</a>
+							{alert.actionUrl?.startsWith("#") ? (
+								// An in-app overlay (`#settings/...`): same tab, via the router.
+								<Link to={{ hash: alert.actionUrl }} className={ACTION_CLASS}>
+									{alert.actionLabel}
+								</Link>
+							) : (
+								<a
+									href={alert.actionUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									className={ACTION_CLASS}
+								>
+									{alert.actionLabel}
+								</a>
+							)}
 						</>
 					)}
 				</span>

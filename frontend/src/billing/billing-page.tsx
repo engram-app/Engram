@@ -30,6 +30,7 @@ import CurrentPlanCard from "./current-plan-card";
 import { downloadInvoice } from "./download-invoice";
 import EmbedBucketRow from "./embed-bucket-row";
 import { checkoutSettings, INLINE_FRAME_TARGET, initPaddle } from "./paddle-checkout";
+import PausedSubscriptionCard from "./paused-subscription-card";
 import PaymentMethodCard from "./payment-method-card";
 import PendingChangeBanner from "./pending-change-banner";
 import {
@@ -904,7 +905,9 @@ export default function BillingPage({
 		return <BillingPageSkeleton hideHeading={hideHeading} />;
 	}
 
-	const needsSubscription = !billing.active;
+	// A paused subscription is still live at Paddle: a fresh checkout would add a
+	// second one beside it, so its way back is the resume card, not the picker.
+	const needsSubscription = !billing.active && billing.subscription?.status !== "paused";
 	// Keep the panel mounted across the activation flip: the push that raises the
 	// `finalizing` bridge also flips billing.active → needsSubscription false.
 	const showPlanSection = needsSubscription || finalizing;
@@ -923,7 +926,9 @@ export default function BillingPage({
 	}
 
 	async function handleUpdatePayment() {
-		if (!paddle) {
+		// Paddle's update-payment transaction covers active and past_due only; a
+		// paused subscription changes its card in the customer portal.
+		if (!paddle || billing?.subscription?.status === "paused") {
 			openPortal("update_payment");
 			return;
 		}
@@ -997,6 +1002,10 @@ export default function BillingPage({
 						/>
 					)}
 				</CurrentPlanCard>
+			)}
+
+			{billing.subscription?.status === "paused" && (
+				<PausedSubscriptionCard onUpdatePayment={handleUpdatePayment} />
 			)}
 
 			{!hideHeading && <UsagePanel />}

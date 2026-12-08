@@ -223,6 +223,7 @@ defmodule EngramWeb.BillingController do
   """
   def config(conn, _params) do
     user = conn.assigns.current_user
+    customer_id = Billing.paddle_customer_id(user)
 
     json(
       conn,
@@ -238,7 +239,8 @@ defmodule EngramWeb.BillingController do
           }
         },
         customer_email: user.email,
-        customer_id: Billing.paddle_customer_id(user),
+        customer_id: customer_id,
+        retain_customer_id: Billing.retain_customer_id(customer_id),
         custom_data: Engram.Billing.CheckoutBinding.custom_data(user.id),
         vaults_cap: cap_json(Billing.cap(user, :vaults_cap))
       })
@@ -369,6 +371,16 @@ defmodule EngramWeb.BillingController do
       conn.assigns.current_user
       |> Subscriptions.cancel()
       |> respond_paddle(conn, ok_status: 202)
+    end)
+  end
+
+  @doc "Resume a subscription Paddle paused after payment recovery ran out."
+  def resume_subscription(conn, _params) do
+    with_billing(conn, fn ->
+      case Subscriptions.resume(conn.assigns.current_user) do
+        {:error, :not_paused} -> conn |> put_status(422) |> json(%{error: "not_paused"})
+        result -> respond_paddle(result, conn, ok_status: 202)
+      end
     end)
   end
 

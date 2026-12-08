@@ -485,6 +485,7 @@ defmodule EngramWeb.Router do
       get "/billing/payment-update-transaction", BillingController, :payment_update_transaction
       post "/billing/cancel-subscription", BillingController, :cancel_subscription
       post "/billing/reverse-cancel", BillingController, :reverse_cancel
+      post "/billing/resume", BillingController, :resume_subscription
       post "/billing/plan-change/confirm", BillingController, :plan_change_confirm
 
       # Billing PII reads. Subscription detail, transaction history and invoices

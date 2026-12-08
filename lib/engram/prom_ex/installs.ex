@@ -18,10 +18,9 @@ defmodule Engram.PromEx.Installs do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Engram.PromEx.SafePoll
   alias Engram.Repo
   alias Engram.Telemetry.InstallPing
-
-  require Logger
 
   @event [:engram, :installs, :seen]
   @window_days 30
@@ -62,23 +61,8 @@ defmodule Engram.PromEx.Installs do
     end
   end
 
-  # Only the DB read is guarded, so a bug in `emit_counts/1` still surfaces.
-  #
-  # telemetry_poller PERMANENTLY removes a measurement that raises. The first
-  # poll runs at boot before Engram.Repo is up (prod: "could not lookup Ecto repo
-  # Engram.Repo"), and that one raise used to kill the gauge until the next
-  # restart. Skip this tick and let the next poll retry. Only the exception
-  # module is logged: connection errors can carry secrets.
-  #
-  # Known gap, unconfirmed: this catches raises, not `exit`s. If `Repo.all` can
-  # exit at boot (a dead pool supervisor), add a `catch :exit, _` clause.
-  defp safe_recent_counts do
-    {:ok, recent_counts()}
-  rescue
-    e ->
-      Logger.warning("installs gauge poll skipped: #{inspect(e.__struct__)}")
-      :skip
-  end
+  # Only the DB read is guarded (`SafePoll`), so a bug in `emit_counts/1` still surfaces.
+  defp safe_recent_counts, do: SafePoll.run("installs", &recent_counts/0)
 
   defp emit_counts(counts) do
     for os <- InstallPing.oses(),

@@ -75,11 +75,9 @@ defmodule Engram.Analytics.PersonProperties do
   # effect (its 30-day notice window has run).
   @spec policy_in_effect?() :: boolean()
   def policy_in_effect? do
-    case Engram.Legal.get("privacy_policy", @policy_version) do
-      %{effective_date: nil} -> true
-      %{effective_date: date} -> Date.compare(date, Date.utc_today()) != :gt
-      nil -> false
-    end
+    "privacy_policy"
+    |> Engram.Legal.get(@policy_version)
+    |> Engram.Legal.in_force?(Date.utc_today())
   end
 
   # Canonical person properties, each filled from the best source that has a

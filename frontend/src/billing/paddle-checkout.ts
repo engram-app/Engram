@@ -9,6 +9,30 @@ import {
 	type PaddleEventData,
 } from "@paddle/paddle-js";
 
+// ONE Paddle.js instance per page load. Paddle.Initialize may only run once;
+// every later caller (billing page, /pay, Retain) goes through Paddle.Update.
+let instance: Promise<Paddle | undefined> | null = null;
+// Paddle customer id (ctm_) for Retain, remembered so a checkout page that
+// boots Paddle first still carries it. Never an email or our own user id.
+let retainCustomerId: string | null = null;
+// True while Paddle holds a Retain id. `pwCustomer: {}` is Paddle's anonymous
+// Retain mode, so it is sent only to clear an id Paddle already has (logout),
+// never to a page that has not been given one: before the privacy version
+// disclosing in-app Retain is in force the backend sends no id at all.
+let retainIdSent = false;
+
+function retainFields(id: string | null): { pwCustomer?: { id?: string } } {
+	if (id) {
+		retainIdSent = true;
+		return { pwCustomer: { id } };
+	}
+	if (!retainIdSent) {
+		return {};
+	}
+	retainIdSent = false;
+	return { pwCustomer: {} };
+}
+
 /** What Paddle.js needs to boot: the public client-side token + environment. */
 export interface PaddleClientConfig {
 	client_token: string;
@@ -49,6 +73,12 @@ export function checkoutSettings(isInline: boolean): CheckoutSettings {
 		: { displayMode: "overlay", theme: "light", variant: "one-page", allowLogout: false };
 }
 
+export function resetPaddleForTests() {
+	instance = null;
+	retainCustomerId = null;
+	retainIdSent = false;
+}
+
 // `locale: "en"` is only the default; every Checkout.open passes the full
 // settings again with the rendered app locale (see checkoutSettings).
 export function initPaddle(
@@ -56,10 +86,55 @@ export function initPaddle(
 	isInline: boolean,
 	eventCallback?: (event: PaddleEventData) => void,
 ): Promise<Paddle | undefined> {
-	return initializePaddle({
+	const checkout = { settings: { ...checkoutSettings(isInline), locale: "en" } };
+	if (instance) {
+		return instance.then((paddle) => {
+			paddle?.Update({ eventCallback, checkout, ...retainFields(retainCustomerId) });
+			return paddle;
+		});
+	}
+	instance = initializePaddle({
 		token: config.client_token,
 		environment: config.environment,
 		eventCallback,
-		checkout: { settings: { ...checkoutSettings(isInline), locale: "en" } },
+		checkout,
+		...retainFields(retainCustomerId),
 	});
+	return instance;
+}
+
+/**
+ * Paddle Retain (in-app payment recovery) needs Paddle.js on logged-in pages
+ * with the Paddle customer id. Users without one (free, never checked out)
+ * load nothing. A changed id or logout (null) goes through Paddle.Update.
+ */
+export async function syncRetainCustomer(
+	config: PaddleClientConfig,
+	customerId: string | null,
+): Promise<void> {
+	retainCustomerId = customerId;
+	try {
+		if (instance) {
+			const paddle = await instance;
+			const fields = retainFields(customerId);
+			if (fields.pwCustomer) {
+				paddle?.Update(fields);
+			}
+			return;
+		}
+		if (!customerId) {
+			return;
+		}
+		instance = initializePaddle({
+			token: config.client_token,
+			environment: config.environment,
+			...retainFields(customerId),
+		});
+		await instance;
+	} catch {
+		// Retain is best-effort on every logged-in page: an ad blocker or CDN
+		// outage stopping Paddle.js is expected and not actionable, and must not
+		// surface as an unhandled rejection in Sentry once per page load. The
+		// billing page awaits the same promise and shows its own error.
+	}
 }

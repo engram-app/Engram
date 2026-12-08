@@ -250,6 +250,13 @@ export default {
 	"Please complete onboarding.": "Prosím, dokončete registraci.",
 	"Limit reached": "Limit byl dosažen",
 	"Upgrade to continue.": "Aktualizujte, abyste mohli pokračovat.",
+	"Your subscription is paused": "Vaše předplatná je pozastaveno",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"Obnovení platby strhne peníze z vaší uložené karty a zahájí nové období fakturace. Pokud se vaše karta změnila, aktualizujte ji nejprve.",
+	"Could not resume. Please update your payment method and try again.":
+		"Obnovení nebylo možné. Aktualizujte způsob platby a zkuste to znovu.",
+	"Resume subscription": "Obnovit předplatné",
+	"Update payment method": "Aktualizovat způsob platby",
 	"Go to Engram": "Přejít na Engram",
 	"Opening secure checkout…": "Otevírání zabezpečené platby…",
 	"This payment link is invalid or has expired": "Tento platební odkaz je neplatný nebo vypršel",
@@ -434,7 +441,6 @@ export default {
 	Payment: "Platba",
 	"Next payment": "Další platba",
 	"No upcoming payment": "Žádná plánovaná platba",
-	"Update payment method": "Aktualizovat způsob platby",
 	Subscription: "Předplatné",
 	"Cancels on {date}": "Zrušení platnosti {date}",
 	"Pauses on {date}": "Pozastavení platnosti {date}",

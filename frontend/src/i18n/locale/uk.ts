@@ -254,6 +254,13 @@ export default {
 	"Please complete onboarding.": "Будь ласка, завершіть процес налаштування.",
 	"Limit reached": "Ліміт досягнуто",
 	"Upgrade to continue.": "Оновіть, щоб продовжити.",
+	"Your subscription is paused": "Ваша підписка призупинена",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"Відновлення знімає кошти з вашої збереженої картки та починає новий період оплати. Якщо ваша картка змінилася, спочатку оновіть її.",
+	"Could not resume. Please update your payment method and try again.":
+		"Не вдалося відновити. Будь ласка, оновіть спосіб оплати та спробуйте ще раз.",
+	"Resume subscription": "Відновити підписку",
+	"Update payment method": "Оновити спосіб оплати",
 	"Go to Engram": "Перейти до Engram",
 	"Opening secure checkout…": "Відкриття захищеної сторінки оплати…",
 	"This payment link is invalid or has expired":
@@ -440,7 +447,6 @@ export default {
 	Payment: "Оплата",
 	"Next payment": "Наступний платіж",
 	"No upcoming payment": "Немає запланованих платежів",
-	"Update payment method": "Оновити спосіб оплати",
 	Subscription: "Підписка",
 	"Cancels on {date}": "Скасується {date}",
 	"Pauses on {date}": "Призупиняється {date}",

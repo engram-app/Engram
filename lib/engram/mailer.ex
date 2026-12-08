@@ -13,6 +13,7 @@ defmodule Engram.Mailer do
   - `send_vault_deletion_notice/4`
   - `send_legal_notice/3`
   - `send_connected/3`
+  - `send_plan_ended/2`
   """
 
   alias Engram.Accounts.User
@@ -245,6 +246,31 @@ defmodule Engram.Mailer do
       {:error, reason} -> {:error, {:render_failed, reason}}
     end
   end
+
+  @doc """
+  Tells a user their paid plan ended because payment recovery ran out (the
+  subscription went from past_due to paused or canceled). `tier` is the plan
+  they had ("starter" | "pro"). Voice per the workspace
+  `docs/context/customer-email-voice.md`: plain, "we", no dates or error names.
+  Paddle's own recovery emails came first; this one says what changed.
+  """
+  def send_plan_ended(%User{email: email} = user, tier) when tier in ["starter", "pro"] do
+    l = I18n.locale_for(user)
+    plan = String.capitalize(tier)
+
+    body = """
+    <mj-text>#{greeting(l, user)}</mj-text>
+    <mj-text>#{t(l, "Thank you for using Engram. We were not able to collect your last payment, so your {plan} plan has ended and your account is now on the Free plan.", plan: plan)}</mj-text>
+    <mj-text>#{t(l, "If you would like to pick up where you left off, you can restart your plan from your billing page.")}</mj-text>
+    #{button(billing_url(), t(l, "Go to billing"))}
+    <mj-text>#{t(l, "If this does not look right, or something else went wrong, reply to this email or write to {email} and we will help.", email: "support@engram.page")}</mj-text>
+    <mj-text>#{t(l, "The Engram team")}</mj-text>
+    """
+
+    render_and_deliver(email, I18n.t(l, "Your Engram {plan} plan has ended", plan: plan), body, l)
+  end
+
+  defp billing_url, do: EngramWeb.Endpoint.url() <> "/settings/billing"
 
   # Whole sentences per document, never "{document}" spliced into one: the
   # article, case and gender around the name differ per language and per

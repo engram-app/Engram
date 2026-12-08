@@ -147,6 +147,8 @@ export function deriveSubscriptionAlert(
 			reason: "paused",
 			variant: "info",
 			message: t("This subscription is paused."),
+			actionLabel: updatePaymentMethodUrl ? t("Resume subscription") : undefined,
+			actionUrl: updatePaymentMethodUrl,
 		};
 	}
 

@@ -239,6 +239,13 @@ export default {
 	"Please complete onboarding.": "セットアップを完了してください。",
 	"Limit reached": "制限に達しました",
 	"Upgrade to continue.": "続行するには、アップグレードしてください。",
+	"Your subscription is paused": "登録が一時停止中です",
+	"Resuming charges your saved card now and starts a new billing period. If your card has changed, update it first.":
+		"再開すると、登録済みのカードに料金が請求され、新しい課金期間が開始されます。カード情報が変更になった場合は、まず更新してください。",
+	"Could not resume. Please update your payment method and try again.":
+		"再開できませんでした。お支払い方法を更新して、再度お試しください。",
+	"Resume subscription": "登録を再開する",
+	"Update payment method": "支払い方法を更新",
 	"Go to Engram": "Engramへ移動",
 	"Opening secure checkout…": "安全な決済を開始しています…",
 	"This payment link is invalid or has expired": "この決済リンクは無効か、または期限切れです",
@@ -416,7 +423,6 @@ export default {
 	Payment: "支払い",
 	"Next payment": "次回の支払い",
 	"No upcoming payment": "予定されている支払いなし",
-	"Update payment method": "支払い方法を更新",
 	Subscription: "購読",
 	"Cancels on {date}": "{date} に解約",
 	"Pauses on {date}": "{date} に一時停止",

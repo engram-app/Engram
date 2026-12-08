@@ -9,6 +9,7 @@ defmodule Engram.Billing do
   import Ecto.Query
 
   alias Engram.Billing.CheckoutBinding
+  alias Engram.Billing.Dunning
   alias Engram.Billing.EntitlementCache
   alias Engram.Billing.LimitKeys
   alias Engram.Billing.PlanCache
@@ -599,6 +600,24 @@ defmodule Engram.Billing do
       _ ->
         nil
     end
+  end
+
+  # The privacy version that discloses in-app Paddle Retain (ctm_ id and app
+  # engagement shared with ProfitWell). Its seeded effective_date is the one
+  # source of truth for when the app may start sharing.
+  @retain_privacy_version "2026-12-05"
+
+  @doc """
+  The Paddle customer id for in-app Paddle Retain, or nil while the privacy
+  version disclosing Retain is not yet in force (or the user has no id).
+  """
+  @spec retain_customer_id(String.t() | nil, Date.t()) :: String.t() | nil
+  def retain_customer_id(customer_id, today \\ Date.utc_today())
+  def retain_customer_id(nil, _today), do: nil
+
+  def retain_customer_id(customer_id, today) do
+    if Engram.Legal.VersionCache.in_force?("privacy_policy", @retain_privacy_version, today),
+      do: customer_id
   end
 
   # ── Customer Portal ────────────────────────────────────────────
@@ -1458,7 +1477,7 @@ defmodule Engram.Billing do
     # acceptance timestamp. Same transaction as the subscription write.
     stamp_free = fn locked ->
       if user && is_nil(user.free_tier_accepted_at),
-        do: stamp_free_at_cancel(user, locked),
+        do: stamp_free_after_paid(locked),
         else: :ok
     end
 
@@ -1535,14 +1554,24 @@ defmodule Engram.Billing do
   # and land in the wrong order. Returns the updated row with `previous` set,
   # `{:error, :stale}`, or `{:error, changeset}`.
   defp update_existing(sub, attrs, occurred_at, in_transaction) do
+    result = locked_update(sub, attrs, occurred_at, in_transaction)
+
+    with {:ok, updated} <- result, do: Dunning.report(updated)
+    result
+  end
+
+  defp locked_update(sub, attrs, occurred_at, in_transaction) do
     Repo.with_tenant(sub.user_id, fn ->
       locked = Repo.one!(from(s in Subscription, where: s.id == ^sub.id, lock: "FOR UPDATE"))
 
       if stale_event?(locked, occurred_at), do: Repo.rollback(:stale)
 
+      attrs = hold_status(attrs, locked)
+
       case locked |> Subscription.changeset(attrs) |> Repo.update() do
         {:ok, updated} ->
           :ok = in_transaction.(locked)
+          :ok = Dunning.in_transaction(locked, updated)
           %{updated | previous: %{tier: locked.tier, status: locked.status}}
 
         {:error, changeset} ->
@@ -1550,6 +1579,10 @@ defmodule Engram.Billing do
       end
     end)
   end
+
+  # Every caller passes `event_attrs/3`, which always carries `:status`.
+  defp hold_status(%{status: incoming} = attrs, locked),
+    do: %{attrs | status: Dunning.stored_status(locked.status, incoming)}
 
   # The attrs every subscription event writes: status, period, the stamp (when
   # the event carries one) and the tier (unless the price_id is unknown).
@@ -1679,8 +1712,16 @@ defmodule Engram.Billing do
   # A Free stamp that finds no row must not roll back the cancel beside it:
   # Paddle's state is the truth, and a retry would find the same missing row.
   # Logged so the missing stamp is visible.
-  defp stamp_free_at_cancel(user, sub) do
-    case Engram.Onboarding.stamp_free_tier(user) do
+  @doc """
+  Stamps the Free acceptance on the owner of `sub` when a paid plan ends
+  (cancel, or a payment-recovery lapse in `Engram.Billing.Dunning`), so the
+  account drops to Free instead of back to the plan wizard. Runs inside the
+  subscription write's transaction. A missing user row is logged, not raised:
+  raising would roll back the status write and make Paddle retry forever.
+  """
+  @spec stamp_free_after_paid(Subscription.t()) :: :ok
+  def stamp_free_after_paid(%Subscription{user_id: user_id} = sub) do
+    case Engram.Onboarding.stamp_free_tier(%Engram.Accounts.User{id: user_id}) do
       {:ok, _user, _won_or_lost} ->
         :ok
 
@@ -1688,7 +1729,7 @@ defmodule Engram.Billing do
         Logger.warning(
           "free stamp at cancel found no user row",
           Metadata.with_category(:warning, :billing,
-            user_id: user.id,
+            user_id: user_id,
             paddle_subscription_id: sub.paddle_subscription_id
           )
         )

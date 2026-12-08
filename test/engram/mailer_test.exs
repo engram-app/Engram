@@ -385,4 +385,21 @@ defmodule Engram.MailerTest do
                )
     end
   end
+
+  describe "send_plan_ended/2" do
+    test "names the plan and links to the billing page, in plain words" do
+      user = insert(:user)
+
+      expect(Engram.Email.ProviderMock, :send, fn to, subject, html, _opts ->
+        assert to == user.email
+        assert subject == "Your Engram Pro plan has ended"
+        assert html =~ "/settings/billing"
+        assert html =~ "Free plan"
+        refute html =~ "\u2014"
+        :ok
+      end)
+
+      assert :ok = Mailer.send_plan_ended(user, "pro")
+    end
+  end
 end
