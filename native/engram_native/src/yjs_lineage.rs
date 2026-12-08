@@ -28,7 +28,7 @@ use yrs::block::{
 };
 use yrs::encoding::read::{Cursor, Error, Read};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
-use yrs::{DeleteSet, OffsetKind};
+use yrs::{ClientID, IdSet};
 
 /// A root struct plus the same-client structs that continue it clock by clock
 /// (origin = the previous clock, no right origin): the pieces yrs split it
@@ -56,13 +56,13 @@ pub fn root_inserts(update: &[u8], root: &str) -> Result<Vec<RootLineage>, Error
             extends = false;
             return;
         };
-        let len = it.content.len(OffsetKind::Utf16);
+        let len = it.content.len_utf16();
         let is_root = it.root.as_deref() == Some(root);
         let continues = extends
             && !it.has_right
             && it
                 .origin
-                .is_some_and(|o| o.client == it.client && o.clock + 1 == it.clock);
+                .is_some_and(|o| o.client.get() == it.client && o.clock + 1 == it.clock);
         if is_root {
             lineages.push(Lineage {
                 client: it.client,
@@ -82,8 +82,8 @@ pub fn root_inserts(update: &[u8], root: &str) -> Result<Vec<RootLineage>, Error
         .map(|l| {
             let total = l.clocks.end - l.clocks.start;
             let gone = deleted
-                .range(&l.client)
-                .map_or(0, |r| covered(r.iter(), &l.clocks));
+                .get(&ClientID::new(l.client))
+                .map_or(0, |r| covered(r.ranges(), &l.clocks));
             (l.client, total.saturating_sub(gone), total)
         })
         .collect())
@@ -123,12 +123,13 @@ struct Item {
 /// Calls `f` for every struct of `update` in order: `Some(item)` for an item,
 /// `None` for a skip or GC run (a break in a client's clock sequence). Returns
 /// the trailing delete set. Shared by every reader of a stored update here.
-fn walk_structs(update: &[u8], mut f: impl FnMut(Option<&Item>)) -> Result<DeleteSet, Error> {
+fn walk_structs(update: &[u8], mut f: impl FnMut(Option<&Item>)) -> Result<IdSet, Error> {
     let mut d = DecoderV1::new(Cursor::new(update));
     let clients: u32 = d.read_var()?;
     for _ in 0..clients {
         let structs: u32 = d.read_var()?;
-        let client = d.read_client()?;
+        // The Yjs client id, up to 53 bits (yrs 0.25 read only 32).
+        let client = d.read_client()?.get();
         let mut clock: u32 = d.read_var()?;
         for _ in 0..structs {
             match d.read_info()? {
@@ -165,7 +166,7 @@ fn walk_structs(update: &[u8], mut f: impl FnMut(Option<&Item>)) -> Result<Delet
                         }
                     }
                     let content = ItemContent::decode(&mut d, info)?;
-                    let len = content.len(OffsetKind::Utf16);
+                    let len = content.len_utf16();
                     f(Some(&Item {
                         client,
                         clock,
@@ -181,7 +182,7 @@ fn walk_structs(update: &[u8], mut f: impl FnMut(Option<&Item>)) -> Result<Delet
     }
     // The trailing delete set. A root GC'd to `ItemContent::Deleted` is in it
     // too, so this one check covers both.
-    DeleteSet::decode(&mut d)
+    IdSet::decode(&mut d)
 }
 
 fn covered<'a>(ranges: impl Iterator<Item = &'a Range<u32>>, span: &Range<u32>) -> u32 {
@@ -356,6 +357,60 @@ mod tests {
         let sv = doc.transact().state_vector();
         m.insert(&mut doc.transact_mut(), "k", "v\r");
         assert!(!inserts_cr(&doc.transact().encode_state_as_update_v1(&sv)).unwrap());
+    }
+
+    // Golden v1 updates written by Yjs 13.6.33 (the plugin and web peer), not
+    // by yrs, so they pin the wire bytes independent of the yrs version. Each
+    // is one client typing a body into `content` and deleting part of it.
+
+    /// Client 2^40 + 5 (a 53-bit id, as yrs 0.28 mints by default) typed
+    /// "big client body\n" and deleted "big ". yrs 0.25 read client ids as
+    /// 32 bits and could not attribute this lineage.
+    const YJS_53BIT_CLIENT: &[u8] = &[
+        0x01, 0x02, 0x85, 0x80, 0x80, 0x80, 0x80, 0x20, 0x00, 0x01, 0x01, 0x07, 0x63, 0x6f, 0x6e,
+        0x74, 0x65, 0x6e, 0x74, 0x04, 0x84, 0x85, 0x80, 0x80, 0x80, 0x80, 0x20, 0x03, 0x0c, 0x63,
+        0x6c, 0x69, 0x65, 0x6e, 0x74, 0x20, 0x62, 0x6f, 0x64, 0x79, 0x0a, 0x01, 0x85, 0x80, 0x80,
+        0x80, 0x80, 0x20, 0x01, 0x00, 0x04,
+    ];
+
+    /// Client 3_000_000_000 (32-bit, above i32) typed "rollback\n" and
+    /// deleted the newline. Every peer before this bump wrote ids like this,
+    /// and the same answer on yrs 0.25 and 0.28 is what makes a rollback safe.
+    const YJS_32BIT_CLIENT: &[u8] = &[
+        0x01, 0x02, 0x80, 0xbc, 0xc1, 0x96, 0x0b, 0x00, 0x04, 0x01, 0x07, 0x63, 0x6f, 0x6e, 0x74,
+        0x65, 0x6e, 0x74, 0x08, 0x72, 0x6f, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b, 0x81, 0x80, 0xbc,
+        0xc1, 0x96, 0x0b, 0x07, 0x01, 0x01, 0x80, 0xbc, 0xc1, 0x96, 0x0b, 0x01, 0x08, 0x01,
+    ];
+
+    #[test]
+    fn a_53_bit_client_keeps_its_full_id() {
+        assert_eq!(
+            root_inserts(YJS_53BIT_CLIENT, "content").unwrap(),
+            vec![((1 << 40) + 5, 12, 16)]
+        );
+        assert!(!inserts_cr(YJS_53BIT_CLIENT).unwrap());
+    }
+
+    #[test]
+    fn a_32_bit_client_reads_as_it_always_did() {
+        assert_eq!(
+            root_inserts(YJS_32BIT_CLIENT, "content").unwrap(),
+            vec![(3_000_000_000, 8, 9)]
+        );
+    }
+
+    #[test]
+    fn yjs_golden_updates_apply_in_yrs() {
+        // The fixtures are real Yjs output: yrs applies them to the bodies the
+        // JS peer saw, so the goldens above test the decoder, not the bytes.
+        for (update, want) in [
+            (YJS_53BIT_CLIENT, "client body\n"),
+            (YJS_32BIT_CLIENT, "rollback"),
+        ] {
+            let doc = Doc::new();
+            apply(&doc, update);
+            assert_eq!(body(&doc), want);
+        }
     }
 
     #[test]

@@ -42,8 +42,10 @@ rayon = "1"
 # Base64 for the CRDT channel frames (b64_decode / b64_encode).
 base64 = "0.22"
 # Rival-lineage audit (yjs_lineage.rs): walks a stored Yjs update with yrs's
-# public decoder. Same version as y_ex, so both read the same wire format.
-yrs = "0.28"
+# public decoder. Same yrs as y_ex (0.13 and 0.14 both require 0.28), so
+# both read the same wire format, 53-bit client ids included. 0.28.2 is the
+# floor: it fixes lost pending blocks and a use-after-free in merge.
+yrs = "0.28.2"
 # Language detection (lang_detect.rs), moved in from the hex `lingua` 0.3.6
 # NIF. Pinned exactly, with its `lingua-*-language-model` crates held at
 # 1.2.0 in Cargo.lock (what the hex NIF shipped): a new model moves
