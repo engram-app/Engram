@@ -61,8 +61,8 @@ defmodule Engram.Notes.CrdtIndexPersistence do
 
   The replay itself reads `replay_page_rows` rows per statement, each window in
   its own short tenant transaction, and applies each page in ONE doc
-  transaction. Its echoes are one message per page, but they sit in the room's
-  mailbox until `bind/3` returns, so a large legacy tail still costs about its
+  transaction. Its echoes are one event per page, but they sit in the room's
+  event buffer until `bind/3` returns, so a large legacy tail still costs about its
   plaintext size there (far below the per-row state-vector garbage it replaced).
 
   The live and post-bind folds encode in the room and do the DB work in the
@@ -404,16 +404,16 @@ defmodule Engram.Notes.CrdtIndexPersistence do
 
     # y_ex installs the doc update monitor BEFORE bind/3 runs
     # (`doc_server_worker.ex` monitor_update_v1 -> module.init -> bind), so every
-    # `Yex.apply_update/2` above posts an `{:update_v1, ...}` to this room's own
-    # mailbox and comes back through update_v1/4. Without this, binding would
+    # `Yex.apply_update/2` above queues an `{:update_v1, ...}` event in this
+    # room's event buffer and comes back through update_v1/4. Without this, binding would
     # APPEND the snapshot and the whole tail it just read back onto the tail:
     # n rows become 2n+1 every restart, each cycle also writing a row the size
     # of the entire index. On a vault whose room keeps dying — the exact case
     # the tail exists for — that is a spiral, not a leak.
     #
-    # The count is safe to use as a credit because those messages are already in
-    # the mailbox when init returns, and a mailbox is FIFO, so they are the next
-    # `update_v1/4` calls this process makes. No client update can overtake them
+    # The count is safe to use as a credit because y_ex (0.14) handles the
+    # events of init in order in handle_continue/2, before any message, so they
+    # are the next `update_v1/4` calls this process makes. No client update can overtake them
     # because start_link has not returned yet.
     #
     # It counts CHANGES, not applies. An apply that changed nothing emits

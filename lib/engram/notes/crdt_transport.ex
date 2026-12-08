@@ -441,9 +441,9 @@ defmodule Engram.Notes.CrdtTransport do
   Returns once `room` has appended every update it applied before this call to
   the tail log, so the caller may acknowledge them.
 
-  The room appends in `CrdtPersistence.update_v1/4`, which y_ex runs inline
-  after a sync-update cast but only as a follow-up message after an
-  `update_doc` call. Either way it is queued ahead of this call, so the call
+  The room appends in `CrdtPersistence.update_v1/4`, which y_ex (0.14) runs
+  at the end of the callback that made the change (after an `update_doc`
+  call's reply), before the room takes its next message. So this call
   returns after it. `{:error, :append_failed}` means an append of this room
   failed and no checkpoint has committed the doc since, so this update may not
   be durable; `{:error, :room_unavailable}` that the room died or did not
