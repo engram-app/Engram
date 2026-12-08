@@ -72,15 +72,27 @@ defmodule Engram.DataCase do
     # connection to an unrelated room anyway).
     unless tags[:async] do
       on_exit(&stop_crdt_rooms/0)
-      # `DataMigrations.done?/2` caches `true` in :persistent_term, which
-      # outlives the sandbox rollback that removes its ledger row. Without
-      # this, one test marking IndexVersions done (the runner's perform does,
-      # on an empty DB) turns off the version sweeps in every later test.
-      Engram.DataMigrations.reset_cache()
-      Engram.Cache.clear_local(:folder_hash_gate)
-      Engram.Cache.clear_local(:chunk_reads_gate)
-      reset_rebuild_gate()
+      reset_node_globals()
     end
+  end
+
+  @doc """
+  Clears the node-global state a sync test can leave behind that no sandbox
+  rollback undoes. Every sync DataCase test runs it; a sync test that skips
+  DataCase but reads these (its own repo, e.g. `Engram.Repo.UtcSessionTest`)
+  calls it in its setup.
+
+  `DataMigrations.done?/2` caches `true` in :persistent_term, which outlives
+  the sandbox rollback that removes its ledger row. Without this, one test
+  marking IndexVersions done (the runner's perform does, on an empty DB)
+  turns off the version sweeps in every later test, and one marking
+  NoteSizes done moves `CrdtBloatSweep` to its change-feed read.
+  """
+  def reset_node_globals do
+    Engram.DataMigrations.reset_cache()
+    Engram.Cache.clear_local(:folder_hash_gate)
+    Engram.Cache.clear_local(:chunk_reads_gate)
+    reset_rebuild_gate()
   end
 
   @doc """

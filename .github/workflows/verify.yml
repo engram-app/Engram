@@ -217,6 +217,7 @@ jobs:
       is-full: ${{ steps.skips.outputs.is-full }}
       skip-lint: ${{ steps.skips.outputs.skip-lint }}
       skip-unit-tests: ${{ steps.skips.outputs.skip-unit-tests }}
+      skip-native: ${{ steps.skips.outputs.skip-native }}
       skip-storage-database: ${{ steps.skips.outputs.skip-storage-database }}
       skip-e2e-clerk: ${{ steps.skips.outputs.skip-e2e-clerk }}
       skip-e2e-crdt: ${{ steps.skips.outputs.skip-e2e-crdt }}
@@ -233,6 +234,7 @@ jobs:
       # without running the rollforward; it is cheap and always runs).
       hash-lint: ${{ steps.skips.outputs.hash-lint }}
       hash-unit-tests: ${{ steps.skips.outputs.hash-unit-tests }}
+      hash-native: ${{ steps.skips.outputs.hash-native }}
       hash-storage-database: ${{ steps.skips.outputs.hash-storage-database }}
       hash-e2e-clerk: ${{ steps.skips.outputs.hash-e2e-clerk }}
       hash-e2e-crdt: ${{ steps.skips.outputs.hash-e2e-crdt }}
@@ -1106,7 +1108,15 @@ jobs:
     # suites per VM, the wait was dropped. If rotating-victim timing flakes
     # return, fix it at the pool level — e2e-dedicated runner capacity in the
     # homelab runner_vm role — do NOT re-add scheduling needs here.)
-    needs: [fingerprint, prebuild-ci-image]
+    # lint: a red lint stops all four e2e suites (e2e-clerk, e2e-crdt,
+    # e2e-browser, headless-protocol) before they spend heavy runner time on a
+    # PR that cannot merge anyway. This does delay e2e start until
+    # prebuild-mix + lint finish (~5 min on average, up to ~8, measured over
+    # 12 runs 2026-12-06), and the CI slot is held that much longer; a
+    # fingerprint-skipped or repository_dispatch-skipped
+    # lint still lets e2e run (`needs.lint.result != 'failure'`, not
+    # `== 'success'`).
+    needs: [fingerprint, prebuild-ci-image, lint]
     # e2e-clerk is the plugin↔backend contract test. Skip when:
     #   - the exact (backend, plugin) pair has already passed (cache hit), OR
     #   - this is a Dependabot PR (needs Clerk + App secrets that GitHub doesn't
@@ -1125,7 +1135,7 @@ jobs:
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
@@ -1757,15 +1767,16 @@ jobs:
     # runs-on comment), which replaced the per-ref concurrency group that used
     # to serialize this suite with e2e-clerk (#355). Image-only, like e2e-clerk:
     # consumes only prebuild-ci-image.outputs.image, so prebuild-mix is dropped
-    # from needs (see e2e-clerk's comment for the why).
-    needs: [fingerprint, prebuild-ci-image]
+    # from needs (see e2e-clerk's comment for the why). lint: same red-lint
+    # stop as e2e-clerk.
+    needs: [fingerprint, prebuild-ci-image, lint]
     # Per-job skip (skip-e2e-crdt): same group as e2e-clerk; forced false on full runs.
     # Accepts BOTH the `crdt` and `local` targeted-e2e suites — each targets one
     # of this job's two pytest steps; the non-targeted step skips.
     # !cancelled(): same repository_dispatch rationale as e2e-clerk —
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -2291,10 +2302,11 @@ jobs:
     # it never launches Obsidian, only imports the plugin's src (via
     # ENGRAM_PLUGIN_SRC) into a bun process. Same local-auth stack, so it rides
     # the skip-e2e-crdt fingerprint signal. Minutes-bounded (each scenario < 1s).
-    needs: [fingerprint, prebuild-ci-image]
+    # lint: same red-lint stop as e2e-clerk.
+    needs: [fingerprint, prebuild-ci-image, lint]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated]
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     timeout-minutes: 8
     env:
       CI_PROJECT: engram-ci-headless-${{ github.run_id }}
@@ -2433,163 +2445,36 @@ jobs:
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
 
-  unit-tests:
-    needs: [fingerprint, prebuild-mix]
-    # Skip on cross-repo plugin dispatch — plugin can't regress backend ExUnit.
-    # Per-job fingerprint skip (skip-unit-tests) is safe here even though a coarse
-    # cache-hit was historically NOT trusted (it once let a Repo-crashing test
-    # ride a green on main): a ci-unit-tests marker means the WHOLE suite passed
-    # for this exact elixir-src+test+priv+openapi+squawk-config content — every
-    # run is a full `mix test` (the PR-only `--stale` narrowing was removed for
-    # exactly this reason), and `record()` refuses to seed off a failed or
-    # skipped job. So a skip here is a replay of a full pass on identical
-    # content, on main as much as on a PR. Content that MISSED still runs.
-    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'
-    # `heavy` (2 runners per VM): this job saturates a VM's CPU for minutes.
-    # On a generic runner it can land NEXT TO two heavy e2e suites and starve
-    # their 30s delivery budgets (#355; observed again 2026-07-15: unit-tests
-    # 12.8min vs ~4, dialyzer BEAM crash, test_34/test_edit_after_discovery
-    # timeouts — all in one fully-parallel run). Pinning every CPU hog to the
-    # heavy slots caps co-tenancy at 2 hogs per VM in hardware; excess jobs
-    # queue for a free slot instead of degrading a busy VM.
+  native:
+    # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
+    # wasm_guard): rustfmt, both release clippy passes, the Rust-only tests and
+    # benches, and the wasm32 no-host-imports guard. Split out of unit-tests
+    # so an Elixir-only change does not re-run them (~0.5-2.5 min of a heavy
+    # runner per unit-tests run) and a Rust-only failure is named on its own.
+    # Independent of `mix test`: mix runs in the mix-builder container, which
+    # restores priv/native from the prebuild-mix cache and, on a stale NIF,
+    # rebuilds it with the image's own Rust (ci/mix-builder/Dockerfile; ci/bin/mix
+    # drops the host CARGO_HOME/RUSTUP_HOME). It never sees this job's
+    # toolchain or CARGO_TARGET_DIR (runner $HOME). Gated
+    # by `ci` (check-gates below), so it is required wherever `ci` is.
+    # Fingerprint group `native` = native/ + the test/support/fixtures goldens
+    # the Rust tests include_str!.
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
+    # `heavy`: two release-mode clippy builds plus release tests saturate CPU
+    # on a cold target dir (same rationale as unit-tests).
     runs-on: [self-hosted, linux, x64, isolated, heavy]
-
-    env:
-      PG_CONTAINER: engram-unit-test-${{ github.run_id }}
-      QDRANT_CONTAINER: engram-unit-test-qdrant-${{ github.run_id }}
-
+    timeout-minutes: 30
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
           # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
           if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
+            echo "::warning::Sparse-checkout leak detected: removing .git for fresh clone"
             rm -rf .git
           fi
 
       - uses: actions/checkout@v7
-        with:
-          clean: false  # Preserve _build/ and deps/ for incremental compilation
-
-      - name: Start ephemeral postgres
-        id: pg
-        run: |
-          # Clean up any leftover container from a previous cancelled run
-          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-
-          if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            PG_IMAGE="${LOCAL_REGISTRY}/postgres:18.4"
-            docker pull "$PG_IMAGE" 2>/dev/null || PG_IMAGE="postgres:18.4"
-          else
-            PG_IMAGE="postgres:18.4"
-          fi
-
-          # `docker run -p 0:5432` races concurrent runners on the shared VM:
-          # docker auto-allocates an ephemeral port, but between resolve and
-          # bind another runner (or any process) can claim it. Retry the run
-          # up to 5 times; each retry gets a fresh allocation.
-          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
-            -e POSTGRES_USER=engram \
-            -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test \
-            -p 0:5432 \
-            --health-cmd "pg_isready -U engram" \
-            --health-interval 3s \
-            --health-timeout 3s \
-            --health-retries 10 \
-            --tmpfs /var/lib/postgresql \
-            "$PG_IMAGE" \
-            -c max_connections=300 \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-
-          PG_PORT=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)
-          echo "pg_port=$PG_PORT" >> "$GITHUB_OUTPUT"
-          echo "Postgres on port $PG_PORT (container: $PG_CONTAINER)"
-
-      # Real Qdrant for the `:qdrant_integration` tests. Those tests existed
-      # but NO job ever set QDRANT_INTEGRATION=1, so they had never run in CI
-      # — and the bug class they catch (prod's Qdrant Cloud enforces strict
-      # mode, which 400s a filter on an un-indexed payload field; see #1609)
-      # is invisible to the Bypass suites, which answer 200 to anything.
-      # Ephemeral + random port, same pattern and port-race retry as postgres.
-      - name: Start ephemeral qdrant
-        id: qdrant
-        run: |
-          docker rm -f "$QDRANT_CONTAINER" 2>/dev/null || true
-
-          if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            QDRANT_IMAGE="${LOCAL_REGISTRY}/${CI_QDRANT_IMAGE}"
-            docker pull "$QDRANT_IMAGE" 2>/dev/null || QDRANT_IMAGE="$CI_QDRANT_IMAGE"
-          else
-            QDRANT_IMAGE="$CI_QDRANT_IMAGE"
-          fi
-
-          # Bind IPv4 explicitly. With a bare `-p 0:6333` docker publishes on
-          # 0.0.0.0 only, while the BEAM resolves `localhost` to ::1 first and
-          # gets ECONNREFUSED — curl falls back to IPv4 and hides it, so the
-          # readiness probe passed while every test failed to connect.
-          # Storage on tmpfs: the tests need no durability, and on the shared
-          # runner disk each fsync-bound payload-index build swung 0.1 to 15 s
-          # with host IO, which spent the 60 s test budget in setup (#2064).
-          ci/bin/ci-docker-run-retry -d --name "$QDRANT_CONTAINER" -p 127.0.0.1:0:6333 \
-            --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
-            "$QDRANT_IMAGE"
-
-          # `awk -F: '{print $NF}'`, not `cut -d: -f2`: an IPv6 mapping line
-          # ([::]:32768) has several colons and would yield an empty port.
-          QDRANT_PORT=$(docker port "$QDRANT_CONTAINER" 6333/tcp | head -1 | awk -F: '{print $NF}')
-          echo "qdrant_port=$QDRANT_PORT" >> "$GITHUB_OUTPUT"
-          echo "Qdrant on port $QDRANT_PORT (container: $QDRANT_CONTAINER)"
-
-          # Probe the SAME address the tests use, or it proves nothing.
-          for i in $(seq 1 30); do
-            if curl -sf --max-time 2 "http://127.0.0.1:${QDRANT_PORT}/healthz" > /dev/null 2>&1; then
-              echo "Qdrant ready"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::Qdrant did not become ready in 30s"
-          docker logs "$QDRANT_CONTAINER" 2>&1 | tail -20
-          exit 1
-
-      # The container answered healthz and was still present at teardown, yet
-      # every test got econnrefused minutes later, so it went away in between
-      # and `docker rm -fv` destroyed the evidence. Capture state + logs at the
-      # moment it matters instead of guessing again.
-      - name: Qdrant state before tests
-        run: |
-          docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$QDRANT_CONTAINER"
-          docker port "$QDRANT_CONTAINER" 6333/tcp
-          curl -sS -o /dev/null -w 'healthz=%{http_code}\n' --max-time 5 \
-            "http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}/healthz"
-          docker logs --tail 20 "$QDRANT_CONTAINER" 2>&1 || true
-
-      # Restore deps + _build/test compiled by `prebuild-mix`. Cache keys
-      # are pinned via the prebuild-mix job's outputs, so this restore
-      # matches exactly what was just compiled — `mix test` reuses the
-      # BEAM files instead of recompiling.
-      - name: Restore deps cache
-        id: cache-deps
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: deps
-          key: ${{ needs.prebuild-mix.outputs.deps-key }}
-          restore-keys: |
-            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
-
-      - name: Restore _build/test cache
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: |
-            _build/test
-            priv/native
-          key: ${{ needs.prebuild-mix.outputs.build-test-key }}
-          restore-keys: |
-            ${{ needs.prebuild-mix.outputs.build-test-restore }}
 
       - name: Rust toolchain (native/ NIFs)
         # rustup into the runner user's home, once per VM, at the version
@@ -2701,6 +2586,171 @@ jobs:
           done
           # Three attempts all lost the SDK to a concurrent prune.
           exit 99
+
+      # Seed this job's marker as soon as it is green (see e2e-clerk).
+      - name: Record pass marker
+        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
+
+  unit-tests:
+    needs: [fingerprint, prebuild-mix]
+    # Skip on cross-repo plugin dispatch — plugin can't regress backend ExUnit.
+    # Per-job fingerprint skip (skip-unit-tests) is safe here even though a coarse
+    # cache-hit was historically NOT trusted (it once let a Repo-crashing test
+    # ride a green on main): a ci-unit-tests marker means the WHOLE suite passed
+    # for this exact elixir-src+test+priv+openapi+squawk-config content — every
+    # run is a full `mix test` (the PR-only `--stale` narrowing was removed for
+    # exactly this reason), and `record()` refuses to seed off a failed or
+    # skipped job. So a skip here is a replay of a full pass on identical
+    # content, on main as much as on a PR. Content that MISSED still runs.
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'
+    # `heavy` (2 runners per VM): this job saturates a VM's CPU for minutes.
+    # On a generic runner it can land NEXT TO two heavy e2e suites and starve
+    # their 30s delivery budgets (#355; observed again 2026-07-15: unit-tests
+    # 12.8min vs ~4, dialyzer BEAM crash, test_34/test_edit_after_discovery
+    # timeouts — all in one fully-parallel run). Pinning every CPU hog to the
+    # heavy slots caps co-tenancy at 2 hogs per VM in hardware; excess jobs
+    # queue for a free slot instead of degrading a busy VM.
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+
+    env:
+      PG_CONTAINER: engram-unit-test-${{ github.run_id }}
+      QDRANT_CONTAINER: engram-unit-test-qdrant-${{ github.run_id }}
+
+    steps:
+      - name: Reset sparse-checkout leaked from cross-repo jobs
+        run: |
+          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
+          # `git sparse-checkout disable` does not clear stale skip-worktree
+          # bits on the index, so we nuke .git on detected leak to force a
+          # fresh clone via the next actions/checkout step.
+          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
+            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
+            rm -rf .git
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          clean: false  # Preserve _build/ and deps/ for incremental compilation
+
+      - name: Start ephemeral postgres
+        id: pg
+        run: |
+          # Clean up any leftover container from a previous cancelled run
+          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
+
+          if [ -n "${LOCAL_REGISTRY:-}" ]; then
+            PG_IMAGE="${LOCAL_REGISTRY}/postgres:18.4"
+            docker pull "$PG_IMAGE" 2>/dev/null || PG_IMAGE="postgres:18.4"
+          else
+            PG_IMAGE="postgres:18.4"
+          fi
+
+          # `docker run -p 127.0.0.1:0:5432` races concurrent runners on the shared VM:
+          # docker auto-allocates an ephemeral port, but between resolve and
+          # bind another runner (or any process) can claim it. Retry the run
+          # up to 5 times; each retry gets a fresh allocation.
+          ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" \
+            -e POSTGRES_USER=engram \
+            -e POSTGRES_PASSWORD=engram \
+            -e POSTGRES_DB=engram_test \
+            -p 127.0.0.1:0:5432 \
+            --health-cmd "pg_isready -U engram" \
+            --health-interval 3s \
+            --health-timeout 3s \
+            --health-retries 10 \
+            --tmpfs /var/lib/postgresql \
+            "$PG_IMAGE" \
+            -c max_connections=300 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+
+          PG_PORT=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)
+          echo "pg_port=$PG_PORT" >> "$GITHUB_OUTPUT"
+          echo "Postgres on port $PG_PORT (container: $PG_CONTAINER)"
+
+      # Real Qdrant for the `:qdrant_integration` tests. Those tests existed
+      # but NO job ever set QDRANT_INTEGRATION=1, so they had never run in CI
+      # — and the bug class they catch (prod's Qdrant Cloud enforces strict
+      # mode, which 400s a filter on an un-indexed payload field; see #1609)
+      # is invisible to the Bypass suites, which answer 200 to anything.
+      # Ephemeral + random port, same pattern and port-race retry as postgres.
+      - name: Start ephemeral qdrant
+        id: qdrant
+        run: |
+          docker rm -f "$QDRANT_CONTAINER" 2>/dev/null || true
+
+          if [ -n "${LOCAL_REGISTRY:-}" ]; then
+            QDRANT_IMAGE="${LOCAL_REGISTRY}/${CI_QDRANT_IMAGE}"
+            docker pull "$QDRANT_IMAGE" 2>/dev/null || QDRANT_IMAGE="$CI_QDRANT_IMAGE"
+          else
+            QDRANT_IMAGE="$CI_QDRANT_IMAGE"
+          fi
+
+          # Bind IPv4 explicitly. With a bare `-p 0:6333` docker publishes on
+          # 0.0.0.0 only, while the BEAM resolves `localhost` to ::1 first and
+          # gets ECONNREFUSED — curl falls back to IPv4 and hides it, so the
+          # readiness probe passed while every test failed to connect.
+          # Storage on tmpfs: the tests need no durability, and on the shared
+          # runner disk each fsync-bound payload-index build swung 0.1 to 15 s
+          # with host IO, which spent the 60 s test budget in setup (#2064).
+          ci/bin/ci-docker-run-retry -d --name "$QDRANT_CONTAINER" -p 127.0.0.1:0:6333 \
+            --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
+            "$QDRANT_IMAGE"
+
+          # `awk -F: '{print $NF}'`, not `cut -d: -f2`: an IPv6 mapping line
+          # ([::]:32768) has several colons and would yield an empty port.
+          QDRANT_PORT=$(docker port "$QDRANT_CONTAINER" 6333/tcp | head -1 | awk -F: '{print $NF}')
+          echo "qdrant_port=$QDRANT_PORT" >> "$GITHUB_OUTPUT"
+          echo "Qdrant on port $QDRANT_PORT (container: $QDRANT_CONTAINER)"
+
+          # Probe the SAME address the tests use, or it proves nothing.
+          for i in $(seq 1 30); do
+            if curl -sf --max-time 2 "http://127.0.0.1:${QDRANT_PORT}/healthz" > /dev/null 2>&1; then
+              echo "Qdrant ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Qdrant did not become ready in 30s"
+          docker logs "$QDRANT_CONTAINER" 2>&1 | tail -20
+          exit 1
+
+      # The container answered healthz and was still present at teardown, yet
+      # every test got econnrefused minutes later, so it went away in between
+      # and `docker rm -fv` destroyed the evidence. Capture state + logs at the
+      # moment it matters instead of guessing again.
+      - name: Qdrant state before tests
+        run: |
+          docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$QDRANT_CONTAINER"
+          docker port "$QDRANT_CONTAINER" 6333/tcp
+          curl -sS -o /dev/null -w 'healthz=%{http_code}\n' --max-time 5 \
+            "http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}/healthz"
+          docker logs --tail 20 "$QDRANT_CONTAINER" 2>&1 || true
+
+      # Restore deps + _build/test compiled by `prebuild-mix`. Cache keys
+      # are pinned via the prebuild-mix job's outputs, so this restore
+      # matches exactly what was just compiled — `mix test` reuses the
+      # BEAM files instead of recompiling.
+      - name: Restore deps cache
+        id: cache-deps
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: deps
+          key: ${{ needs.prebuild-mix.outputs.deps-key }}
+          restore-keys: |
+            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
+
+      - name: Restore _build/test cache
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            _build/test
+            priv/native
+          key: ${{ needs.prebuild-mix.outputs.build-test-key }}
+          restore-keys: |
+            ${{ needs.prebuild-mix.outputs.build-test-restore }}
 
       - name: Containerized mix (reuse the prebuilt _build)
         # prebuild-mix compiles at /app inside engram-mix-builder:ci. Bare-metal
@@ -2984,7 +3034,7 @@ jobs:
           fi
           # Same port-race retry as unit-tests.
           ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql "$PG_IMAGE" \
+            -e POSTGRES_DB=engram_test -p 127.0.0.1:0:5432 --tmpfs /var/lib/postgresql "$PG_IMAGE" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
           for i in $(seq 1 30); do
@@ -3079,7 +3129,7 @@ jobs:
           docker build -q -t engram-pg-repack-postgres:ci -f ci/pg-repack/postgres.Dockerfile . >/dev/null
           # fsync and full_page_writes stay ON: this job proves a rewrite.
           ci/bin/ci-postgres-run -d --name "$PG_CONTAINER" -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
-            -e POSTGRES_DB=engram_test -p 0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
+            -e POSTGRES_DB=engram_test -p 127.0.0.1:0:5432 --tmpfs /var/lib/postgresql engram-pg-repack-postgres:ci \
             -c log_line_prefix='%m [%p] %u@%d %a ' -c log_error_verbosity=verbose \
             -c log_min_error_statement=error -c log_lock_waits=on
           echo "pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)" >> "$GITHUB_OUTPUT"
@@ -3166,7 +3216,7 @@ jobs:
     # fingerprint skip (skip-storage-database = elixir-src+migrations+docker-image;
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3600,7 +3650,7 @@ jobs:
     #     there; create-github-app-token ERRORS rather than skips, and
     #     Dependabot never touches legal docs)
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
@@ -3721,6 +3771,11 @@ jobs:
         # Every workflow Postgres starts through ci/bin/ci-postgres-run, which
         # raises docker's 64MB /dev/shm cap (#2780).
         run: bash test/scripts/ci_postgres_run_test.sh
+
+      - name: Dev and CI database ports stay on loopback
+        # A bare `-p 0:5432` or "5433:5432" listens on every interface and
+        # docker skips the host firewall, so the LAN reaches engram/engram.
+        run: bash test/scripts/db_ports_loopback_test.sh
 
       - name: ci aggregate gate self-check
         # Guards ci/bin/check-gates: a gate skipped because an upstream job
@@ -4018,6 +4073,8 @@ jobs:
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
     if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    # Not `light`: on a migration PR the N-1 compat step compiles the app and
+    # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
     runs-on: [self-hosted, linux, x64, isolated]
     needs: [fingerprint, prebuild-mix]
     permissions:
@@ -4350,7 +4407,7 @@ jobs:
       # Both the previous release and this branch compile `Engram.Native`, a
       # rustler crate: without cargo the compile dies on `:enoent` and every
       # migration PR fails here. The toolchain step above only runs when the
-      # drop-reference check does. Same flock'd per-VM rustup as unit-tests.
+      # drop-reference check does. Same flock'd per-VM rustup as the native job.
       - name: Rust toolchain for N-1 compat (native/ NIFs)
         if: steps.n1-gate.outputs.proceed == 'true' && steps.prev.outputs.proceed == 'true'
         run: |
@@ -4708,15 +4765,18 @@ jobs:
     # run-graph cluster of the e2e family). This suite consumes prebuild-mix
     # (boots Phoenix from _build); prebuild-ci-image is unconsumed here, so it
     # is not in needs (waiting on it cost 1.5-5 min of wall-clock per PR).
-    # No !cancelled(): on repository_dispatch prebuild-mix skips and the
-    # resulting auto-skip is exactly what this suite wants there.
-    needs: [fingerprint, prebuild-mix]
+    # lint: same red-lint stop as e2e-clerk. lint SKIPS on a fingerprint
+    # marker hit, and a skipped need would auto-skip this job under the
+    # implicit success(), so the `if:` uses !cancelled() and restates the old
+    # implicit check for fingerprint + prebuild-mix explicitly (on
+    # repository_dispatch prebuild-mix skips and this suite must skip too).
+    needs: [fingerprint, prebuild-mix, lint]
     # Skip on cross-repo plugin dispatch — Playwright targets backend's React
     # frontend, which the plugin (separate repo) cannot affect.
     # Also skip via the per-job fingerprint (skip-e2e-browser =
     # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    if: ${{ !cancelled() && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -4809,7 +4869,7 @@ jobs:
             -e POSTGRES_USER=engram \
             -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_dev \
-            -p 0:5432 \
+            -p 127.0.0.1:0:5432 \
             --health-cmd "pg_isready -U engram" \
             --health-interval 3s \
             --health-timeout 3s \
@@ -4984,8 +5044,8 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
-    runs-on: [self-hosted, linux, x64, isolated]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
       # cron.yml sparse checkout on this runner would otherwise hide ci/bin.
@@ -5055,6 +5115,7 @@ jobs:
           # prebuild-ci-image FAILURE skips it too, and that fails here.
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
+            "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
@@ -5255,7 +5316,7 @@ jobs:
   record-pass:
     if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Markers live in LOCAL_REGISTRY (FastRaid 10.0.20.214:5001) as tiny
       # `FROM scratch` images, NOT actions/cache — see fingerprint job for
@@ -5318,7 +5379,7 @@ jobs:
   report-e2e-to-plugin:
     if: always() && github.event_name == 'repository_dispatch'
     needs: [e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       - name: Generate App token
         id: app-token
@@ -6143,7 +6204,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
-    runs-on: [self-hosted, linux, x64, isolated]
+    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     permissions:
       contents: write
     steps:

@@ -12,8 +12,11 @@ a read error.
 
 from __future__ import annotations
 
+import time
+
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import MaxRetryError
 from urllib3.util.retry import Retry
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "OPTIONS"})
@@ -33,6 +36,40 @@ def retry(**overrides) -> Retry:
     }
     opts.update(overrides)
     return Retry(read=0, **opts)
+
+
+RESET_BACKOFFS = (0.5, 1.0)  # 3 attempts total
+
+
+def _connect_already_retried(e: requests.ConnectionError) -> bool:
+    """urllib3's own connect retries are exhausted (MaxRetryError) or timed
+    out; looping again would multiply a 10 s connect timeout by 4 x 3 = 120 s
+    and blow the wall-clock budgets in clerk.py."""
+    return isinstance(e, requests.ConnectTimeout) or isinstance(
+        e.args[0] if e.args else None, MaxRetryError
+    )
+
+
+class ResetRetryAdapter(HTTPAdapter):
+    """HTTPAdapter that re-sends once the server dropped a reused connection.
+
+    urllib3 files RemoteDisconnected / connection reset under "read", which
+    `retry()` keeps off, so an idle keep-alive connection the server closed
+    fails the call. Only for clients whose mutations are idempotent (Clerk:
+    create_user reuses an existing user, delete_user accepts 404). A read
+    timeout is `requests.ReadTimeout`, not a `ConnectionError`, and is never
+    retried here.
+    """
+
+    def send(self, request, **kw):
+        for delay in RESET_BACKOFFS:
+            try:
+                return super().send(request, **kw)
+            except requests.ConnectionError as e:
+                if _connect_already_retried(e):
+                    raise
+                time.sleep(delay)
+        return super().send(request, **kw)
 
 
 class RetryClient:
