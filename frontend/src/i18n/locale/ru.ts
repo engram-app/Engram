@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "Заметка с таким именем уже существует.",
 	"A folder with that name already exists.": "Папка с таким именем уже существует.",
 	"A file with that name already exists.": "Файл с таким именем уже существует.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Сейчас эту папку нельзя переместить. Повторите попытку чуть позже.",
 	"Note no longer exists.": "Заметка больше не существует.",
 	"Folder no longer exists.": "Папка больше не существует.",
 	"File no longer exists.": "Файл больше не существует.",

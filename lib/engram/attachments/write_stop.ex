@@ -14,8 +14,8 @@ defmodule Engram.Attachments.WriteStop do
 
     * the `attachment_write_stop` service override is not false (a kill
       switch, default on, no deploy);
-    * the S5 note write stop is on (`Engram.Folders.WriteStop.on?/0`: names
-      read, the folder-op wire, its floor and fleet);
+    * the S5 note write stop can serve folder moves
+      (`Engram.Folders.WriteStop.on?/0`: names read, its floor and fleet);
     * the `attachment_name_key` ledger is done, so every keyable attachment
       can be found by name;
     * the rollback floor is at or above the release with the attachment

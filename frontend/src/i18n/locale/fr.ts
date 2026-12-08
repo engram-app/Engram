@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "Une note avec ce nom existe déjà.",
 	"A folder with that name already exists.": "Un dossier avec ce nom existe déjà.",
 	"A file with that name already exists.": "Un fichier avec ce nom existe déjà.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Ce dossier ne peut pas être déplacé pour le moment. Réessayez dans un instant.",
 	"Note no longer exists.": "La note n'existe plus.",
 	"Folder no longer exists.": "Le dossier n'existe plus.",
 	"File no longer exists.": "Le fichier n'existe plus.",

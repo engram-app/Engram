@@ -7,6 +7,7 @@ export default {
 	"A note with that name already exists.": "已經存在同名的筆記。",
 	"A folder with that name already exists.": "已經存在同名的資料夾。",
 	"A file with that name already exists.": "已經存在同名的檔案。",
+	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
 	"Note no longer exists.": "筆記已不存在。",
 	"Folder no longer exists.": "資料夾已不存在。",
 	"File no longer exists.": "檔案已不存在。",

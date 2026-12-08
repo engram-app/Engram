@@ -74,9 +74,18 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # A large vault, every note stamped (prod's shape): the one notes
   # statement is index-only on `notes_manifest_name` under the tenant (RLS,
   # engram_app), custom and generic, and no row needs its stored path.
+  # Another tenant's rows share the table, as in prod, where a vault is a
+  # sliver of `notes`. With this vault alone in it, a `notes_pkey` scan
+  # filtered on the tenant reads the same rows in the same id order (the
+  # merge join with `note_bodies`) and ties with the index-only scan on
+  # cost: release Q2's hashless notes (no `folder_hmac`) shrank the heap
+  # enough to tip that tie to `notes_pkey` (CI, 2026-12-08).
   test "the notes statement is index-only on notes_manifest_name under RLS", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     for i <- 1..400, do: put_note(u, v, "D#{rem(i, 20)}/d#{i}.md")
+    other = insert(:user)
+    other_vault = insert(:vault, user: other)
+    for _ <- 1..400, do: insert(:note, user: other, vault: other_vault)
 
     QueryPlan.vacuumed!(~w(notes note_bodies))
 
@@ -203,8 +212,10 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # latch, which `moved?/1` shares with the keyless probe, so the
   # attachment locations opened a second tenant transaction (12 round trips
   # against M's 9). Only a folder moved without a cascade moves an
-  # attachment: a keyless note's vault answers in one transaction, 7 calls.
-  test "a vault holding a keyless note answers in one transaction, 7 calls", ctx do
+  # attachment: a keyless note's vault answers in one transaction, 8 calls
+  # (7 before release Q2 made the folder-op wire's folder rows a read of
+  # every manifest; prod already read them, its `folder_ops` switch on).
+  test "a vault holding a keyless note answers in one transaction, 8 calls", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     {:ok, note} = put_note(u, v, "K/a.md")
     assert is_nil(Engram.Fixtures.raw_note!(note.id).path_hmac)
@@ -213,15 +224,17 @@ defmodule EngramWeb.ManifestLocationFoldTest do
     {_, queries} = record_manifest(conn)
 
     # The manifest's transactions (auth's are the request's own): only the
-    # snapshot one, which reads the notes, the attachments and the chains.
+    # snapshot one, which reads the notes, the attachments, the chains and
+    # the folder rows.
     manifest =
       for t <- QueryRecorder.transactions(queries),
           Enum.any?(t, &(&1 =~ ~s(FROM "attachments") or &1 =~ ~s(FROM "notes"))),
           do: t
 
     assert [one] = manifest, inspect(manifest, pretty: true)
-    # enter, change_seq, notes, attachments, chains, exit: with begin and
-    # commit, the budget's 7 calls plus the tenant exit (QueryBudgetTest).
-    assert length(one) == 6, Enum.join(one, "\n")
+    # enter, change_seq, notes, attachments, chains, folder rows, exit: with
+    # begin and commit, the budget's 8 calls plus the tenant exit
+    # (QueryBudgetTest).
+    assert length(one) == 7, Enum.join(one, "\n")
   end
 end

@@ -79,14 +79,12 @@ defmodule Engram.Folders.S5IndexSettleTest do
              Notes.get_note_by_id(ctx.user, ctx.vault, n.id)
   end
 
-  test "write stop OFF (release A): cascade, index at the new path", ctx do
-    ServiceConfig.put_override(:folder_ops, true)
-    ServiceConfig.put_override(:folder_write_stop, false)
-    refute WriteStop.on?()
+  # The cascade, as release A (a rollback target before Q2) wrote it.
+  test "a cascading writer (release A): index at the new path", ctx do
     {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
     n = note(ctx, "Docs/sub/n.md")
 
-    assert {:ok, _} = Folders.rename(ctx.user, ctx.vault, "Docs", "Archive")
+    assert {:ok, _} = Notes.rename_folder(ctx.user, ctx.vault, "Docs", "Archive")
     assert uncascaded_count(ctx) == 0
     assert live_path(room, n.id) == "Archive/sub/n.md"
   end

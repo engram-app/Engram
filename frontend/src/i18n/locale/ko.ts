@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "해당 이름의 노트가 이미 존재합니다.",
 	"A folder with that name already exists.": "해당 이름의 폴더가 이미 존재합니다.",
 	"A file with that name already exists.": "해당 이름의 파일이 이미 존재합니다.",
+	"This folder can't be moved right now. Try again shortly.":
+		"지금은 이 폴더를 이동할 수 없습니다. 잠시 후 다시 시도하세요.",
 	"Note no longer exists.": "해당 노트는 더 이상 존재하지 않습니다.",
 	"Folder no longer exists.": "해당 폴더는 더 이상 존재하지 않습니다.",
 	"File no longer exists.": "파일이 더 이상 존재하지 않습니다.",

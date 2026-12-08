@@ -8,6 +8,8 @@ export default {
 	"A note with that name already exists.": "同じ名前のノートが既に存在します。",
 	"A folder with that name already exists.": "同じ名前のフォルダが既に存在します。",
 	"A file with that name already exists.": "同じ名前のファイルが既に存在します。",
+	"This folder can't be moved right now. Try again shortly.":
+		"このフォルダーは現在移動できません。しばらくしてからもう一度お試しください。",
 	"Note no longer exists.": "そのノートは存在しません。",
 	"Folder no longer exists.": "そのフォルダは存在しません。",
 	"File no longer exists.": "ファイルはもう存在しません。",

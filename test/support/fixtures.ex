@@ -697,6 +697,30 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Names every live note of `vault` that a fixture wrote without one, as the
+  `note_name` backfill does (`Engram.Workers.BackfillNoteNames`): prod's
+  shape, so a folder move takes the write stop instead of refusing
+  `not_derivable`. Returns `:ok`.
+  """
+  def name_notes!(user, vault) do
+    ids =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(n in Note,
+            where: n.vault_id == ^vault.id and n.kind == "note" and is_nil(n.deleted_at),
+            select: n.id
+          )
+        )
+      end)
+
+    for chunk <- Enum.chunk_every(ids, 200) do
+      Engram.Workers.BackfillNoteNames.heal_window(:notes, chunk, %{repo: Repo, user_id: user.id})
+    end
+
+    :ok
+  end
+
+  @doc """
   Names off (`Engram.Notes.Location.on?/0`): the `note_name` ledger as the
   test DB holds it, not done. The only way off since release P retired the
   `name_reads` kill switch.

@@ -34,6 +34,10 @@ defmodule Engram.Notes.Note do
     # named by `folder_ref_id` had when the scan walked it, which the delete
     # fence re-checks.
     field :folder_row_path, :string, virtual: true, redact: true
+    # Set by `crdt_create` only (`Engram.Folders.Wire.put_create_reply/3`,
+    # inside the create's row transaction): the reply's `folder_id` and
+    # folder chain, so the reply reads no second tenant transaction.
+    field :wire_folders, :map, virtual: true, redact: true
 
     # OKF v0.1 fields (spec 2026-07-02). type/description/resource are
     # encrypted (virtuals below); the two dates are the ONLY plaintext

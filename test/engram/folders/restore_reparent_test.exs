@@ -18,9 +18,18 @@ defmodule Engram.Folders.RestoreReparentTest do
     note
   end
 
+  # Where each live note is shown: `list_tree_notes/2` rows carry the stored
+  # path, which a folder moved as one row (release Q2's only move) leaves
+  # behind; `get_note_by_id/3` derives it.
   defp live_paths(user, vault) do
     {:ok, notes} = Notes.list_tree_notes(user, vault)
-    notes |> Enum.map(& &1.path) |> Enum.sort()
+
+    notes
+    |> Enum.map(fn %{id: id} ->
+      {:ok, note} = Notes.get_note_by_id(user, vault, id)
+      note.path
+    end)
+    |> Enum.sort()
   end
 
   setup %{user: u, vault: v} do

@@ -24,9 +24,18 @@ defmodule Engram.Folders.ReviewFixesTest do
     note
   end
 
+  # Where each live note is shown: `list_tree_notes/2` rows carry the stored
+  # path, which a folder moved as one row (release Q2's only move) leaves
+  # behind; `get_note_by_id/3` derives it.
   defp live_paths(user, vault) do
     {:ok, notes} = Notes.list_tree_notes(user, vault)
-    notes |> Enum.map(& &1.path) |> Enum.sort()
+
+    notes
+    |> Enum.map(fn %{id: id} ->
+      {:ok, note} = Notes.get_note_by_id(user, vault, id)
+      note.path
+    end)
+    |> Enum.sort()
   end
 
   defp folder_rows(user, vault) do
@@ -127,6 +136,12 @@ defmodule Engram.Folders.ReviewFixesTest do
       assert %{folder: "Y", count: 1} in counts
       assert {:ok, [%{path: "Y/a.png"}]} = Attachments.list_in_folder(u, v, "Y")
 
+      # Release Q2: a rename never moves drift silently. It is refused
+      # until the heal places the note, then the folder row moves.
+      assert {:error, :folder_unavailable} = Folders.rename(u, v, "Y", "Z")
+      assert live_paths(u, v) == ["Y/n.md"]
+
+      FolderTable.run_pass(user_ids: [u.id])
       assert {:ok, %{notes: 1, attachments: 1}} = Folders.rename(u, v, "Y", "Z")
       assert live_paths(u, v) == ["Z/n.md"]
     end
