@@ -3,6 +3,7 @@ defmodule Engram.Notes.CrdtDocTest do
 
   alias Engram.{Crypto, Notes, Repo, Vaults}
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtUpdateLog}
+  alias Yex.Sync.SharedDoc
 
   setup do
     user = insert(:user)
@@ -37,7 +38,7 @@ defmodule Engram.Notes.CrdtDocTest do
     {:ok, room} = CrdtRegistry.ensure_started(user.id, vault.id, note.id)
 
     :ok =
-      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+      SharedDoc.update_doc(room, fn doc ->
         doc
         |> Yex.Doc.get_text(CrdtBridge.text_name())
         |> CrdtBridge.diff_into_text("before AND SHUTDOWN EDIT")
@@ -67,7 +68,7 @@ defmodule Engram.Notes.CrdtDocTest do
     test_pid = self()
 
     :ok =
-      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+      SharedDoc.update_doc(room, fn doc ->
         send(test_pid, {:room_client_id, Yex.Doc.client_id(doc)})
       end)
 
@@ -111,7 +112,7 @@ defmodule Engram.Notes.CrdtDocTest do
 
     # Goes through update_v1, which appends a tail row.
     :ok =
-      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+      SharedDoc.update_doc(room, fn doc ->
         doc
         |> Yex.Doc.get_text(CrdtBridge.text_name())
         |> CrdtBridge.diff_into_text("before AND TICKED")
