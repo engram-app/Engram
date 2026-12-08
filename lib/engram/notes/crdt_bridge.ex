@@ -73,20 +73,30 @@ defmodule Engram.Notes.CrdtBridge do
   ever holds note content agrees on the offset unit with JS clients.
   """
   @spec new_doc() :: Yex.Doc.t()
-  def new_doc do
-    # client_id 0 in Options is taken literally by the NIF (no auto-assign).
-    # Each doc must have a unique ID so CRDT conflict-resolution can distinguish
-    # concurrent edits when two divergent docs are merged via apply_update.
-    client_id = :rand.uniform(0xFFFF_FFFF)
+  def new_doc, do: Yex.Doc.with_options(doc_options())
 
-    Yex.Doc.with_options(%Yex.Doc.Options{
-      client_id: client_id,
+  @doc """
+  Options for every doc that holds note or index content: `new_doc/0` and
+  the `:doc_option` of the note and index rooms. Call it once per doc; each
+  call draws a fresh client id. UTF-16 offsets are wire-compatible with the
+  Yjs JS clients; the y_ex default (`:bytes`) is not.
+
+  The client id is random and 32-bit. Each doc needs its own so CRDT
+  conflict resolution can tell concurrent edits apart when two divergent docs
+  merge. y_ex's default (`nil`) draws a 53-bit id since yrs 0.28, a width
+  our Yjs 13.6 peers (plugin, web) never write themselves, and 0 is taken
+  literally (every doc would share it).
+  """
+  @spec doc_options() :: Yex.Doc.Options.t()
+  def doc_options do
+    %Yex.Doc.Options{
+      client_id: :rand.uniform(0xFFFF_FFFF),
       offset_kind: :utf16,
       # The Rust NIF success typing infers collection_id: binary() (not nil).
       # Pass "" so the struct literal matches the NIF's inferred argument type
       # and dialyzer doesn't cascade no_return through doc_from_state.
       collection_id: ""
-    })
+    }
   end
 
   @doc "A fresh Y.Doc, with `state` (a v1 update binary) applied when present."

@@ -20,7 +20,7 @@ defmodule Engram.Notes.CrdtDoc do
   once every 5 s idle / 60 s ceiling.
   """
 
-  alias Engram.Notes.{CrdtCheckpointTimer, CrdtRoom}
+  alias Engram.Notes.{CrdtBridge, CrdtCheckpointTimer, CrdtRoom}
 
   # Room ALLOCATION, the counterpart to `[:engram, :crdt, :room_drain]`. Until
   # #1409 this subsystem counted rooms leaving but never rooms arriving, so
@@ -51,9 +51,8 @@ defmodule Engram.Notes.CrdtDoc do
     case Yex.Sync.SharedDoc.start_link(
            [
              doc_name: note_id,
-             # Must match `CrdtBridge.new_doc/0` — UTF-16 offsets are wire-compatible
-             # with Yjs JS clients; the y_ex default (:bytes) is NOT.
-             doc_option: %Yex.Doc.Options{offset_kind: :utf16},
+             # UTF-16 offsets and a 32-bit client id, as `CrdtBridge.new_doc/0`.
+             doc_option: CrdtBridge.doc_options(),
              persistence:
                {Engram.Notes.CrdtPersistence,
                 %{user_id: user_id, vault_id: vault_id, note_id: note_id}},

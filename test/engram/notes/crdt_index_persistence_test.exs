@@ -1412,4 +1412,21 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
       assert {:error, _} = Crypto.decrypt_index_state(forged, ctx.user)
     end
   end
+
+  # The index room's own writes carry its doc's client id, so it must be
+  # 32-bit like the note rooms (see `CrdtBridge.doc_options/0`), not y_ex's
+  # 53-bit default.
+  test "the index room writes under a 32-bit client id", ctx do
+    room = start_index_room(ctx)
+    test_pid = self()
+
+    :ok =
+      SharedDoc.update_doc(room, fn doc ->
+        send(test_pid, {:room_client_id, Yex.Doc.client_id(doc)})
+      end)
+
+    assert_receive {:room_client_id, id}, 2_000
+    assert id in 1..0xFFFF_FFFF
+    :ok = stop_room_and_wait(room)
+  end
 end

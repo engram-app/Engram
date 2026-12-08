@@ -262,7 +262,7 @@ mod tests {
             );
         }
         let mut moved: Vec<_> = moved.into_iter().collect();
-        moved.sort_by(|a, b| b.1.cmp(&a.1));
+        moved.sort_by_key(|b| std::cmp::Reverse(b.1));
         println!("old -> new at SAMPLE_CHARS: {moved:?}");
     }
 

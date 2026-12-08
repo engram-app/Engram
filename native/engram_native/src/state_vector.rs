@@ -65,10 +65,10 @@ mod tests {
     use super::*;
     use yrs::updates::decoder::Decode;
     use yrs::updates::encoder::Encode;
-    use yrs::{Doc, Options, ReadTxn, StateVector, Text, Transact, Update};
+    use yrs::{Doc, ReadTxn, StateVector, Text, Transact, Update};
 
     fn edit(client: u64) -> Vec<u8> {
-        let doc = Doc::with_options(Options::with_client_id(client));
+        let doc = Doc::with_client_id(client);
         let text = doc.get_or_insert_text("t");
         text.insert(&mut doc.transact_mut(), 0, &format!("x{client}"));
         let txn = doc.transact();
@@ -135,6 +135,29 @@ mod tests {
         assert_eq!(head(&[2, 1, 2, 1, 3]), None); // client twice
                                                   // A count of 2^32 backed by 2 bytes: refused before any allocation.
         assert_eq!(head(&[0x80, 0x80, 0x80, 0x80, 0x10, 1, 2]), None);
+    }
+
+    // Golden heads, computed outside yrs (sha256 of the sorted lib0 varints,
+    // url-safe base64). `notes.crdt_head` stores these, so the same string
+    // on yrs 0.25 and 0.28 is what lets a release roll back without every
+    // stored head going stale.
+
+    #[test]
+    fn heads_match_the_golden_values() {
+        // {2^40 + 5: 16, 3_000_000_000: 9, 7: 3}, unsorted on the wire.
+        let mixed = [
+            3, 0x85, 0x80, 0x80, 0x80, 0x80, 0x20, 16, 0x80, 0xbc, 0xc1, 0x96, 0x0b, 9, 7, 3,
+        ];
+        assert_eq!(
+            head(&mixed).unwrap(),
+            "3yOD59Ni5XlwMS2M9euWmTOMfyRIQmtU4t-eUV7HMdg"
+        );
+        // Yjs 13.6.33's own vector for the 53-bit client's doc.
+        let yjs = [0x01, 0x85, 0x80, 0x80, 0x80, 0x80, 0x20, 0x10];
+        assert_eq!(
+            head(&yjs).unwrap(),
+            "xTQRAJI0_S82VQG3xqYxH_5mT2nzsKydDFzMi1eio7A"
+        );
     }
 
     #[test]

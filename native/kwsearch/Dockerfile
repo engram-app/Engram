@@ -2,7 +2,7 @@
 #   docker build -f kwsearch/Dockerfile -t kwsearch native/
 # Secrets (token keys, metrics token, feed password, TLS key) are mounted
 # files, never baked in. The index lives on a volume at /data/kw.
-FROM rust:1.94-bookworm AS build
+FROM rust:1.95-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p kwsearch
