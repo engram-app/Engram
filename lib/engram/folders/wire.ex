@@ -247,9 +247,12 @@ defmodule Engram.Folders.Wire do
 
   @doc """
   The `crdt_create` reply's extra fields: the note's `folder_id` (nil at
-  root) and its folder chain (`chain/3`).
+  root) and its folder chain (`chain/3`). A note `put_create_reply/3`
+  filled answers from it with no read.
   """
   @spec create_reply(map(), map(), map()) :: map()
+  def create_reply(_user, _vault, %{wire_folders: %{} = reply}), do: reply
+
   def create_reply(user, vault, note) do
     folder = if is_binary(note.path), do: Rows.parent_path(note.path), else: ""
 
@@ -258,6 +261,15 @@ defmodule Engram.Folders.Wire do
       folders: chain(user, vault, folder)
     }
   end
+
+  @doc """
+  `note` with its `create_reply/3` fields (`wire_folders`). Called inside
+  the create's row transaction (`Notes.genesis_crdt_note/5` `:in_txn`), so
+  the chain read joins it: one statement, no tenant transaction of its own.
+  """
+  @spec put_create_reply(map(), map(), Engram.Notes.Note.t()) :: Engram.Notes.Note.t()
+  def put_create_reply(user, vault, note),
+    do: %{note | wire_folders: create_reply(user, vault, note)}
 
   @doc "`POST /folders`'s extra fields: the created folder's chain (`chain/3`)."
   @spec created_reply(map(), map(), String.t()) :: map()

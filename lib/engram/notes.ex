@@ -1978,6 +1978,12 @@ defmodule Engram.Notes do
   `{:seeded, note, fun_result}`. Other legs return their usual shapes and leave
   the seeding to the caller. See `seed_in_txn/2`.
 
+  `in_txn: fun/1` maps the note of every leg that returns one, INSIDE the
+  row transaction (after the seed), so a reply read the caller needs joins
+  the create's transaction instead of opening one of its own
+  (`EngramWeb.CrdtChannel`'s folder chain, `Engram.Folders.Wire.put_create_reply/3`).
+  It must return the note.
+
   `lane: :live | :bulk` ranks a created row's jobs
   (`EngramWeb.SyncRateLimit.admit_vault_create/1`, `EmbedNote.priority_for/2`);
   absent, a never-embedded note ranks as backfill.
@@ -2021,7 +2027,8 @@ defmodule Engram.Notes do
            recording: recording,
            seed: Keyword.get(opts, :seed),
            body: Keyword.get(opts, :body),
-           lane: Keyword.get(opts, :lane)
+           lane: Keyword.get(opts, :lane),
+           in_txn: Keyword.get(opts, :in_txn)
          },
          {:ran, result, _claimed?} <- run_genesis(genesis, initial_claim(opts)) do
       {result, seed_outcome} = take_seed(result)
@@ -2107,7 +2114,11 @@ defmodule Engram.Notes do
   # the old claim-then-transaction order handled it.
   defp run_genesis(g, claim) do
     case Repo.with_tenant(g.user.id, fn ->
-           g |> genesis_txn(claim) |> probe_vault_populated(g) |> seed_in_txn(g)
+           g
+           |> genesis_txn(claim)
+           |> probe_vault_populated(g)
+           |> seed_in_txn(g)
+           |> map_in_txn(g)
          end) do
       {:ok, {:claim_first, live, shown}} ->
         case claim_crdt_relocate(g, live, shown) do
@@ -2171,6 +2182,20 @@ defmodule Engram.Notes do
   defp seed_in_txn({:ok, note, :announce_bodied}, _g), do: {:ok, note, :announce}
 
   defp seed_in_txn(result, _g), do: result
+
+  # `opts[:in_txn]` on the note of every leg that returns one, still inside
+  # the row transaction; a `:claim_first` or an error passes through (a
+  # claimed relocate re-runs `run_genesis/2`, which maps its own result).
+  defp map_in_txn(result, %{in_txn: fun}) when is_function(fun, 1) do
+    case result do
+      {:seeded, {:ok, %Note{} = note, tag}, outcome} -> {:seeded, {:ok, fun.(note), tag}, outcome}
+      {:ok, %Note{} = note, tag} -> {:ok, fun.(note), tag}
+      {:ok, %Note{} = note} -> {:ok, fun.(note)}
+      other -> other
+    end
+  end
+
+  defp map_in_txn(result, _g), do: result
 
   defp take_seed({:ok, {:seeded, inner, outcome}}), do: {{:ok, inner}, outcome}
   defp take_seed(result), do: {result, nil}

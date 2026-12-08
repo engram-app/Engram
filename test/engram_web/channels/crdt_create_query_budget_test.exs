@@ -46,7 +46,12 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
   # inserted without its hash, then one statement releases and sets it).
   # With the stop on, as in these tests, the new row has no hash: no
   # statement. Gone with the column.
-  @statements 20
+  # 20 -> 21: release Q2 retires the `folder_ops` switch, so the reply
+  # always carries the note's folder chain (`Wire.create_reply/3`; prod had
+  # the switch on). The chain walk runs inside the row transaction
+  # (`Notes.genesis_crdt_note/5` `:in_txn`): one statement. Read after the
+  # commit it was a tenant transaction of its own, 5 statements (25).
+  @statements 21
   @tenant_txns 1
   @subscription_reads 0
 

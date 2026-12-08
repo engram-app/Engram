@@ -397,7 +397,10 @@ defmodule EngramWeb.CrdtChannel do
              origin: socket.assigns[:client_type],
              seed: seed,
              body: body_doc(body),
-             lane: lane
+             lane: lane,
+             # The reply's folder chain (`Wire.create_reply/3`), read in the
+             # row transaction rather than a tenant transaction of its own.
+             in_txn: &Wire.put_create_reply(user, vault, &1)
            ) do
         # A bulk import creates notes without ever sending an edit frame, so
         # count the create itself or an import-only user never shows as active.
