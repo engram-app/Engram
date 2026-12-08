@@ -150,10 +150,9 @@ fn outline_segmented(input: &str, segment: usize) -> Result<ParsedOutline, Refus
     let labels = defined_labels(&masked, segment);
     let mut opts = options();
     opts.parse.broken_link_callback = Some(Arc::new(|r: comrak::options::BrokenLinkReference| {
-        labels.contains(r.normalized).then(|| ResolvedReference {
-            url: String::new(),
-            title: String::new(),
-        })
+        labels
+            .contains(r.normalized)
+            .then(|| ResolvedReference::new(String::new(), String::new()))
     }));
 
     let (mut headings, mut explained, mut safe) = (Vec::new(), Vec::new(), math);
@@ -344,10 +343,7 @@ fn defined_labels(text: &str, segment: usize) -> HashSet<String> {
 
     let mut opts = options();
     opts.parse.broken_link_callback = Some(Arc::new(|r: comrak::options::BrokenLinkReference| {
-        Some(ResolvedReference {
-            url: r.normalized.to_string(),
-            title: String::new(),
-        })
+        Some(ResolvedReference::new(r.normalized, String::new()))
     }));
     // In batches, one tree alive at a time: one parse of every label was a
     // whole note's worth of tree (9.7 MB of `[nN]: /u` peaked at 1.06 GB).
@@ -446,7 +442,7 @@ fn collect<'a>(doc: &'a AstNode<'a>, seg: &Seg, text: &str) -> Option<ParsedOutl
             NodeValue::Heading(_) => {
                 explained.extend(if l1 == l2 { vec![l1] } else { vec![l1, l2] })
             }
-            NodeValue::ThematicBreak => explained.push(l1),
+            NodeValue::ThematicBreak(_) => explained.push(l1),
             NodeValue::CodeBlock(cb) if cb.fenced && cb.closed => safe.push((l1, l2)),
             NodeValue::HtmlBlock(h) if h.block_type == 2 && h.literal.contains("-->") => {
                 safe.push((l1, l2))
