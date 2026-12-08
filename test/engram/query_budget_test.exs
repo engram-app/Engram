@@ -151,7 +151,7 @@ defmodule Engram.QueryBudgetTest do
     # notes' locations (+1) and the folder chains (+1, only when a listed
     # note is derivable): release M's read, which the suite gets with release
     # N's write gate closed. Gate open, the locations ride the notes read
-    # (7, EngramWeb.ManifestLocationFoldTest).
+    # (8, EngramWeb.ManifestLocationFoldTest).
     "GET sync/manifest" => 9,
     "GET notes/*path" => 7,
     # The plugin's push: rotation lock, begin, enter, note row, crdt tail, seq
