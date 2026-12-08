@@ -27,7 +27,7 @@ defmodule Engram.JsonStrings.Text do
   iodata; `fragment` is the whole JSON string (quotes included) for a map.
   Both hold the same binary.
   """
-  @spec shared(String.t()) :: {t(), Jason.Fragment.t()}
+  @spec shared(String.t()) :: {t(), %Jason.Fragment{}}
   def shared(s) when is_binary(s) do
     esc = JsonStrings.encode(s)
 
@@ -43,7 +43,7 @@ defmodule Engram.JsonStrings.Text do
   @spec new(iodata() | t()) :: t()
   def new(iodata) do
     {pending, out, bytes} = walk(iodata, {[], [], 0})
-    %__MODULE__{body: [out | flush(pending)], bytes: bytes}
+    %__MODULE__{body: [out, flush(pending)], bytes: bytes}
   end
 
   @doc "`text` with `suffix` (plain) after it; a binary stays a binary."
@@ -52,14 +52,14 @@ defmodule Engram.JsonStrings.Text do
   def append(%__MODULE__{} = text, suffix), do: new([text, suffix])
 
   @doc "The JSON string, quotes included, for `Jason` to embed as is."
-  @spec fragment(t()) :: Jason.Fragment.t()
+  @spec fragment(t()) :: %Jason.Fragment{}
   def fragment(%__MODULE__{body: body}), do: Jason.Fragment.new([?", body, ?"])
 
   defp walk(%__MODULE__{body: body, bytes: n}, {pending, out, bytes}),
-    do: {[], [out, flush(pending) | body], bytes + n}
+    do: {[], [out, flush(pending), body], bytes + n}
 
   defp walk(bin, {pending, out, bytes}) when is_binary(bin),
-    do: {[pending | bin], out, bytes + byte_size(bin)}
+    do: {[pending, bin], out, bytes + byte_size(bin)}
 
   defp walk([], acc), do: acc
   defp walk([head | tail], acc), do: walk(tail, walk(head, acc))
