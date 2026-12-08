@@ -21,13 +21,15 @@ defmodule Engram.JsonStrings.Text do
   defstruct [:body, :bytes]
 
   @type t :: %__MODULE__{body: iodata(), bytes: non_neg_integer()}
+  # A `Jason.Fragment` (it declares no type of its own).
+  @type fragment :: struct()
 
   @doc """
   `s` escaped once: `{piece, fragment}`. `piece` goes into `new/1`'s
   iodata; `fragment` is the whole JSON string (quotes included) for a map.
   Both hold the same binary.
   """
-  @spec shared(String.t()) :: {t(), %Jason.Fragment{}}
+  @spec shared(String.t()) :: {t(), fragment()}
   def shared(s) when is_binary(s) do
     esc = JsonStrings.encode(s)
 
@@ -52,7 +54,7 @@ defmodule Engram.JsonStrings.Text do
   def append(%__MODULE__{} = text, suffix), do: new([text, suffix])
 
   @doc "The JSON string, quotes included, for `Jason` to embed as is."
-  @spec fragment(t()) :: %Jason.Fragment{}
+  @spec fragment(t()) :: fragment()
   def fragment(%__MODULE__{body: body}), do: Jason.Fragment.new([?", body, ?"])
 
   defp walk(%__MODULE__{body: body, bytes: n}, {pending, out, bytes}),
