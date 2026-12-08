@@ -6385,29 +6385,43 @@ defmodule Engram.Notes do
   # `engram_prom_ex_crdt_delete_base_check_duration_milliseconds`.
   defp check_delete_base(_user, _vault, _id, nil), do: :ok
 
+  # A raise or exit mid-check (a DB error or checkout timeout during the
+  # rebuild) is still counted and timed, as `exception`, then re-raised
+  # unchanged: those are the slow tail the duration exists to show.
   defp check_delete_base(user, vault, id, base_sv) do
     t0 = System.monotonic_time()
-    result = check_delete_base_by_rebuild(user, vault, id, base_sv)
 
+    {result, outcome} =
+      try do
+        check_delete_base_by_rebuild(user, vault, id, base_sv)
+      catch
+        kind, reason ->
+          emit_delete_base_check(t0, :exception)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    emit_delete_base_check(t0, outcome)
+    result
+  end
+
+  defp emit_delete_base_check(t0, outcome) do
     :telemetry.execute(
       [:engram, :crdt, :delete_base_check],
       %{duration: System.monotonic_time() - t0},
-      %{}
+      %{outcome: outcome}
     )
-
-    result
   end
 
   defp check_delete_base_by_rebuild(user, vault, id, base_sv) do
     case CrdtTransport.unseen_by?(user, vault, id, base_sv) do
       {:ok, false} ->
-        :ok
+        {:ok, :ok}
 
       {:ok, true} ->
-        {:error, :stale_base}
+        {{:error, :stale_base}, :stale_base}
 
       {:error, :bad_since} ->
-        {:error, :bad_base}
+        {{:error, :bad_base}, :bad_base}
 
       {:error, kind} ->
         Logger.warning(
@@ -6415,7 +6429,7 @@ defmodule Engram.Notes do
           Metadata.with_category(:warning, :sync, doc_id: id, error_kind: kind)
         )
 
-        :ok
+        {:ok, :unreadable}
     end
   end
 
