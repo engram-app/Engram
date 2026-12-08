@@ -28,15 +28,15 @@ defmodule Engram.JsonStrings do
 
   @doc "`term` with every string of `min_bytes/0` or more pre-encoded."
   @spec prepare(term()) :: term()
-  def prepare(term), do: term |> prepare_flagged() |> elem(0)
+  def prepare(term), do: term |> prepare_sized() |> elem(0)
 
   @doc """
-  `prepare/1`, and whether it pre-encoded anything: a reply that carried a
-  string of `min_bytes/0` or more (`EngramWeb.LargeJson` collects after
-  sending one).
+  `prepare/1`, and the plain bytes it pre-encoded: the summed size of every
+  string of `min_bytes/0` or more and every `Text` in `term`
+  (`EngramWeb.LargeJson` collects after sending a reply that carried many).
   """
-  @spec prepare_flagged(term()) :: {term(), boolean()}
-  def prepare_flagged(term), do: walk(term, false)
+  @spec prepare_sized(term()) :: {term(), non_neg_integer()}
+  def prepare_sized(term), do: walk(term, 0)
 
   @doc """
   `Jason.encode!/1` of one string, quotes included: in Rust from
@@ -46,22 +46,22 @@ defmodule Engram.JsonStrings do
   def encode(s) when is_binary(s) and byte_size(s) >= @min_bytes, do: Engram.Native.json_string(s)
   def encode(s) when is_binary(s), do: Jason.encode!(s)
 
-  defp walk(s, _large?) when is_binary(s) and byte_size(s) >= @min_bytes,
-    do: {Jason.Fragment.new(encode(s)), true}
+  defp walk(s, sum) when is_binary(s) and byte_size(s) >= @min_bytes,
+    do: {Jason.Fragment.new(encode(s)), sum + byte_size(s)}
 
-  defp walk(%Text{bytes: n} = text, large?), do: {Text.fragment(text), large? or n >= @min_bytes}
+  defp walk(%Text{bytes: n} = text, sum), do: {Text.fragment(text), sum + n}
 
-  defp walk(list, large?) when is_list(list), do: Enum.map_reduce(list, large?, &walk/2)
+  defp walk(list, sum) when is_list(list), do: Enum.map_reduce(list, sum, &walk/2)
 
-  defp walk(map, large?) when is_map(map) and not is_struct(map) do
-    {pairs, large?} =
-      Enum.map_reduce(map, large?, fn {k, v}, acc ->
+  defp walk(map, sum) when is_map(map) and not is_struct(map) do
+    {pairs, sum} =
+      Enum.map_reduce(map, sum, fn {k, v}, acc ->
         {v, acc} = walk(v, acc)
         {{k, v}, acc}
       end)
 
-    {Map.new(pairs), large?}
+    {Map.new(pairs), sum}
   end
 
-  defp walk(other, large?), do: {other, large?}
+  defp walk(other, sum), do: {other, sum}
 end

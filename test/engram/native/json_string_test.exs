@@ -89,15 +89,16 @@ defmodule Engram.Native.JsonStringTest do
     end
   end
 
-  describe "JsonStrings.prepare_flagged/1" do
-    test "flags a term that carried a string of min_bytes or more" do
+  describe "JsonStrings.prepare_sized/1" do
+    test "sums the plain bytes of the strings it pre-encoded" do
       big = String.duplicate("b", JsonStrings.min_bytes())
       small = String.duplicate("s", JsonStrings.min_bytes() - 1)
 
-      assert {_, false} = JsonStrings.prepare_flagged(%{"a" => small, "l" => [small, 1]})
-      assert {_, true} = JsonStrings.prepare_flagged(%{"a" => small, "l" => [small, big]})
-      assert {_, true} = JsonStrings.prepare_flagged([JsonStrings.Text.new(big)])
-      assert {_, false} = JsonStrings.prepare_flagged([JsonStrings.Text.new(small)])
+      assert {_, 0} = JsonStrings.prepare_sized(%{"a" => small, "l" => [small, 1]})
+      assert {_, n} = JsonStrings.prepare_sized(%{"a" => big, "l" => [small, big]})
+      assert n == 2 * byte_size(big)
+      assert {_, n} = JsonStrings.prepare_sized([JsonStrings.Text.new(big)])
+      assert n == byte_size(big)
     end
   end
 

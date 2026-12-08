@@ -20,7 +20,8 @@ Bandit connection processes also hibernate after 15 s (Bandit default), and
 collect on their 5th next keepalive request. A request runs inside that
 process, so a large reply's binaries stayed pinned up to 15 s after the send
 (one 4 MB `get_notes` reply: ~4x the note). `EngramWeb.LargeJson.send/2`
-collects right after any reply that carried a string of 1 KB or more
+collects right after a reply whose pre-encoded strings add up to 64 KB or
+more (a full sweep costs ~0.2 ms; a few-KB note is not worth one)
 (`test/engram_web/controllers/mcp_get_notes_memory_test.exs`).
 
 ## How to measure
