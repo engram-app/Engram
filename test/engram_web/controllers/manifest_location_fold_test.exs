@@ -74,9 +74,18 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # A large vault, every note stamped (prod's shape): the one notes
   # statement is index-only on `notes_manifest_name` under the tenant (RLS,
   # engram_app), custom and generic, and no row needs its stored path.
+  # Another tenant's rows share the table, as in prod, where a vault is a
+  # sliver of `notes`. With this vault alone in it, a `notes_pkey` scan
+  # filtered on the tenant reads the same rows in the same id order (the
+  # merge join with `note_bodies`) and ties with the index-only scan on
+  # cost: release Q2's hashless notes (no `folder_hmac`) shrank the heap
+  # enough to tip that tie to `notes_pkey` (CI, 2026-12-08).
   test "the notes statement is index-only on notes_manifest_name under RLS", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     for i <- 1..400, do: put_note(u, v, "D#{rem(i, 20)}/d#{i}.md")
+    other = insert(:user)
+    other_vault = insert(:vault, user: other)
+    for _ <- 1..400, do: insert(:note, user: other, vault: other_vault)
 
     QueryPlan.vacuumed!(~w(notes note_bodies))
 
