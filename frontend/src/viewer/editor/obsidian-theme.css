@@ -352,10 +352,6 @@
 	transform: rotate(90deg);
 }
 
-/* Only the row under the pointer — the hover class is applied by
-   `foldHoverSync` in editor/heading-fold.ts, because the gutter is a sibling
-   of the line and CSS cannot pair them. */
-.cm-gutterElement.cm-fold-row-hover .cm-fold-chevron,
 .cm-fold-chevron:focus-visible {
 	opacity: 0.75;
 }
@@ -363,6 +359,13 @@
 .cm-fold-chevron:hover {
 	opacity: 1;
 	color: var(--atomic-editor-fg);
+}
+
+/* Only the row under the pointer — the hover class is applied by
+   `foldHoverSync` in editor/heading-fold.ts, because the gutter is a sibling
+   of the line and CSS cannot pair them. */
+.cm-gutterElement.cm-fold-row-hover .cm-fold-chevron {
+	opacity: 0.75;
 }
 
 /* Touch screens never fire the mousemove that reveals the chevron above, so
