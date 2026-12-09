@@ -288,6 +288,14 @@ defmodule Engram.Observability.PyroscopeTest do
       auth = Enum.find_value(headers, fn {k, v} -> if k == "authorization", do: v end)
       assert auth == "Basic dXNlci0xMjM0OnRvay1hYmM="
 
+      # Plain text, never gzip. Pyroscope's /ingest copies the raw body
+      # straight into the folded parser (pkg/ingester/pyroscope/
+      # ingest_handler.go, readInputRawDataFromRequest: io.Copy(buf, r.Body));
+      # the write path's gziphandler only compresses RESPONSES. A gzipped body
+      # is parsed as "stack count" text and rejected, losing every profile.
+      refute Enum.any?(headers, fn {k, _} -> k == "content-encoding" end)
+      refute match?(<<0x1F, 0x8B, _::binary>>, body)
+
       # Body is folded format: "stack count\n" lines.
       assert is_binary(body)
 

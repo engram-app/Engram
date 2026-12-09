@@ -665,22 +665,23 @@ defmodule EngramWeb.AttachmentsController do
     vault = conn.assigns.current_vault
     path = Path.join(path_parts)
 
-    case Attachments.get_attachment(user, vault, path) do
-      {:ok, nil} ->
-        conn |> put_status(404) |> json(%{error: "attachment not found"})
-
-      {:ok, att} ->
-        if params["raw"] == "1" do
-          conn
-          |> maybe_skip_compression(att.mime_type)
-          |> put_metadata_headers(att)
-          |> send_raw(user, att)
-        else
-          show_json(conn, att)
-        end
-
-      {:error, reason} ->
-        fetch_error(conn, reason)
+    # The row first, its bytes only once they are needed: a conditional GET
+    # answers 304 from row metadata, so a format-v1 file is not fetched from
+    # storage and decrypted in full (up to 11 MB) just to be thrown away.
+    with {:ok, %{} = meta} <- Attachments.get_attachment_meta(user, vault, path),
+         :send <- raw_conditional(conn, params, meta),
+         {:ok, att} <- Attachments.load_content(user, meta) do
+      if params["raw"] == "1" do
+        conn
+        |> raw_headers(att)
+        |> send_raw(user, att)
+      else
+        show_json(conn, att)
+      end
+    else
+      {:ok, nil} -> conn |> put_status(404) |> json(%{error: "attachment not found"})
+      {:not_modified, meta} -> conn |> raw_headers(meta) |> send_resp(304, "")
+      {:error, reason} -> fetch_error(conn, reason)
     end
   end
 
@@ -697,6 +698,52 @@ defmodule EngramWeb.AttachmentsController do
 
   defp fetch_error(conn, _reason),
     do: conn |> put_status(500) |> json(%{error: "internal error fetching attachment"})
+
+  # Conditional GET (data-transfer audit D2): the web app re-fetched every
+  # image and PDF on each page load. `content_hash` is a keyed HMAC of the
+  # plaintext under the owner's DEK, so it changes exactly when the bytes do.
+  # WEAK on purpose: Bandit skips gzip for a response with a strong ETag (see
+  # the no-transform note below), and weak is all If-None-Match needs. The
+  # response stays `private` (Plug's default cache-control): per-user bytes
+  # must never sit in a shared cache, and Cloudflare honours `private`.
+  #
+  # Decided BEFORE the bytes are loaded, and only for a row this caller's
+  # tenant-scoped lookup already returned. A load failure (missing blob,
+  # storage error) answers before any header is set, so that error body
+  # carries no validator a browser could revalidate against.
+  #
+  # The media type is part of the validator: a re-upload of the same bytes
+  # with a new `mime_type` keeps `content_hash`, and browsers keep the cached
+  # Content-Type across a 304 (Chromium never takes it from one), so a
+  # hash-only ETag would serve the old type until the cache is evicted.
+  defp raw_etag(%{content_hash: hash} = att) when is_binary(hash) and hash != "",
+    do: ~s(W/"#{hash}.#{mime_tag(att.mime_type)}")
+
+  defp raw_etag(_att), do: nil
+
+  defp mime_tag(mime) do
+    <<tag::binary-size(6), _::binary>> = :crypto.hash(:sha256, mime || "")
+    Base.url_encode64(tag, padding: false)
+  end
+
+  defp raw_conditional(conn, %{"raw" => "1"}, meta) do
+    etag = raw_etag(meta)
+    if etag && EngramWeb.ETag.matches?(conn, etag), do: {:not_modified, meta}, else: :send
+  end
+
+  defp raw_conditional(_conn, _params, _meta), do: :send
+
+  defp raw_headers(conn, att) do
+    conn =
+      conn
+      |> maybe_skip_compression(att.mime_type)
+      |> put_metadata_headers(att)
+
+    case raw_etag(att) do
+      nil -> conn
+      etag -> put_resp_header(conn, "etag", etag)
+    end
+  end
 
   defp send_raw(conn, _user, %{content: bytes} = att) when is_binary(bytes),
     do: AttachmentRawResponse.send(conn, att, inline_safe?(att.mime_type))

@@ -432,6 +432,9 @@ defmodule Engram.Observability.Pyroscope do
     case Req.post(url,
            params: query,
            body: IO.iodata_to_binary(body),
+           # No compress_body: Pyroscope's /ingest never decodes a gzip
+           # request body (it only gzips responses), so a compressed push is
+           # parsed as folded text and every profile is rejected.
            headers: [{"content-type", "text/plain"}],
            auth: {:basic, "#{state.username}:#{state.token}"},
            receive_timeout: 10_000,
