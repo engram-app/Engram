@@ -1615,6 +1615,8 @@ defmodule Engram.OAuth do
         :revoked
 
       %{vault_access: nil, vault_ids: ids} = grant ->
+        touch_grant(claims)
+
         {:ok,
          claims
          |> Map.drop(["vault_ids", "vault_id"])
@@ -1623,6 +1625,8 @@ defmodule Engram.OAuth do
          |> put_client_id(grant)}
 
       grant ->
+        touch_grant(claims)
+
         {:ok,
          claims
          |> Map.merge(%{
@@ -1631,6 +1635,41 @@ defmodule Engram.OAuth do
          })
          |> put_client_id(grant)}
     end
+  end
+
+  @grant_used_debounce_seconds 3600
+
+  # Stamps `last_used_at` on the grant's current row (the connections page's
+  # "last used"), at most once an hour per grant per node. Rotation was the
+  # only writer, so a client using one access token per refresh looked idle.
+  # The UPDATE repeats the hour test so nodes racing on one grant write once;
+  # the NOTIFY trigger ignores this column, so it evicts nothing.
+  defp touch_grant(%{"gid" => gid, "user_id" => user_id}) do
+    now = DateTime.utc_now()
+
+    stale? =
+      case Engram.Cache.get(:oauth_grant_used, gid) do
+        {:ok, ts} -> DateTime.diff(now, ts, :second) >= @grant_used_debounce_seconds
+        :miss -> true
+      end
+
+    if stale? do
+      cutoff = DateTime.add(now, -@grant_used_debounce_seconds, :second)
+
+      Repo.with_tenant!(user_id, fn ->
+        Repo.update_all(
+          from(t in RefreshToken,
+            where: t.family_id == ^gid and is_nil(t.revoked_at) and is_nil(t.consumed_at),
+            where: is_nil(t.last_used_at) or t.last_used_at < ^cutoff
+          ),
+          set: [last_used_at: now]
+        )
+      end)
+
+      Engram.Cache.put(:oauth_grant_used, gid, now)
+    end
+
+    :ok
   end
 
   # No `gid`. For an OAuth access token that means nothing names its grant,

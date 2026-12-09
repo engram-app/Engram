@@ -67,6 +67,14 @@ defmodule Engram.Cache.Registry do
     %{name: :activity, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Last api_keys.last_used stamp per key id (debounce, Accounts).
     %{name: :api_key_used, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Last oauth_refresh_tokens.last_used_at stamp per grant family (debounce, OAuth).
+    %{
+      name: :oauth_grant_used,
+      ttl: :infinity,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Plan limits maps by plan id; plan rows are static at runtime.
     %{name: :plan, ttl: :infinity, cache_nil: true, evict_match: :key, pg_channel: nil},
     # Per-request auth and tenancy lookups. Freshness comes from the
