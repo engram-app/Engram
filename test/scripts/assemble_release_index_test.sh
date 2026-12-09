@@ -129,6 +129,14 @@ check "rerun with a rebuilt arm64 succeeds" run "" "$D"
 check "rerun with a rebuilt arm64 keeps the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 check "rerun with a rebuilt arm64 does not rewrite the sha tag" not grep -q "$IMG:1111111" "$REG/create.log"
 
+# 3c. The sha tag is already a complete index but this attempt hands in an
+#     amd64 digest anyway (a rebuild after a misread, or a mirror-only rerun).
+#     The published index is the one prod resolved; never re-join over it.
+fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
+echo amd64 > "$ARCH/$C"; echo arm64 > "$ARCH/$D"
+check "existing index with a fresh amd64 digest succeeds" run "$C" "$D"
+check "existing index with a fresh amd64 digest is kept" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+
 # 4. An older commit's mirror finishing after a newer one's.
 fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$B:arm64"; export FAKE_COMPARE=behind
 check "older commit still publishes its sha tag" run "$A" "$B"

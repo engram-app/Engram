@@ -34,7 +34,9 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
   already existed". Recover with `gh run rerun <id>`: the build step skips
   (attempt 1 pushed amd64) but the mirror still runs, because
   `ci/bin/assemble-release-index` reads the amd64 digest back from the GHCR
-  sha tag. The mirror keys on `deployable`, not `image_exists`.
+  sha tag. The mirror keys on the `publish` output (decision `build` or
+  `reuse`), not `deployable` or `image_exists`. A rerun that cannot read
+  GHCR fails instead of rebuilding.
 - GHCR `latest` and `<version>` only move forward: an older commit whose arm64
   leg finishes after a newer one's gets its sha tag but leaves those two on the
   newer commit (compared via the image's baked `RELEASE_SHA`).

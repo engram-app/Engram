@@ -18,7 +18,8 @@
 # while deploy-prod reads the run as published.
 #
 # Already published: when the sha tag is a complete amd64+arm64 index (a
-# full rerun of a run that got that far), it is reused as-is. A rerun
+# full rerun of a run that got that far), it is reused as-is, whatever
+# digests this attempt passes in. A rerun
 # rebuilds the arm64 half, often to a new digest; re-joining would move the
 # sha tag to an unproven index and leave the one prod pinned by digest
 # untagged, which ECR expires after 7 days.
@@ -35,13 +36,18 @@ here="$(cd "$(dirname "$0")" && pwd)"
 sha_ref="${GHCR_IMAGE}:${SHA_SHORT}"
 digest_re='^sha256:[0-9a-f]{64}$'
 
+# One read of the sha tag drives both checks below, so a flaky second read
+# cannot turn "already published" into "re-join".
+raw=$(docker buildx imagetools inspect "$sha_ref" --raw 2>/dev/null) || raw=""
+
 published=false
-if [ -z "$AMD64_DIGEST" ] && bash "$here/require-multiarch" "$sha_ref" >/dev/null 2>&1; then
+if [ -n "$raw" ] && bash "$here/require-multiarch" - "$sha_ref" <<<"$raw" >/dev/null 2>&1; then
+  # Reused even when this attempt hands in an amd64 digest: the index under
+  # the sha tag is the one ECR and prod resolved.
   published=true
   echo "::notice::$sha_ref is already a multi-arch index; reusing it, not re-joining"
 elif [ -z "$AMD64_DIGEST" ]; then
-  raw=$(docker buildx imagetools inspect "$sha_ref" --raw) || {
-    echo "::error::no amd64 digest from the build and $sha_ref does not exist" >&2; exit 1; }
+  [ -n "$raw" ] || { echo "::error::no amd64 digest from the build and $sha_ref is unreadable or missing" >&2; exit 1; }
   if jq -e '.manifests' >/dev/null <<<"$raw"; then
     AMD64_DIGEST=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest] | if length==1 then .[0] else "" end' <<<"$raw")
   else

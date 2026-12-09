@@ -5533,10 +5533,14 @@ jobs:
       sha_tag: ${{ steps.version.outputs.sha_tag }}
       vtag: ${{ steps.version.outputs.vtag }}
       version: ${{ steps.version.outputs.version }}
-      # true when this commit changed shipped bytes. mirror-image-to-ecr keys
-      # on it (not image_exists) so a rerun that skipped the build still
-      # finishes the publish.
+      # true when this commit changed shipped bytes.
       deployable: ${{ steps.version.outputs.deployable }}
+      # true when ci/bin/image-build-decision said build or reuse: this
+      # commit has an amd64 sha tag that ECR still owes the index for.
+      # mirror-image-to-ecr keys on it, not on deployable (which can turn
+      # empty on a rerun once a parent got imaged) nor image_exists (true on
+      # a reuse that still has to finish the publish).
+      publish: ${{ steps.version.outputs.publish }}
       # The amd64 manifest this run pushed. mirror-image-to-ecr joins it with
       # publish-image-arm64's digest into the multi-arch index the tags end up on.
       amd64_digest: ${{ steps.build.outputs.digest }}
@@ -5593,7 +5597,8 @@ jobs:
           DEPLOYABLE=$(bash scripts/deployable_paths.sh "$GHCR_IMAGE")
           DECISION=$(GHCR_IMAGE="$GHCR_IMAGE" SHA_SHORT="$SHA_SHORT" RUN_ATTEMPT="${{ github.run_attempt }}" DEPLOYABLE="$DEPLOYABLE" \
             bash ci/bin/image-build-decision)
-          IMAGE_EXISTS=$([ "$DECISION" = skip ] && echo true || echo false)
+          IMAGE_EXISTS=$([ "$DECISION" = build ] && echo false || echo true)
+          PUBLISH=$([ "$DECISION" = skip ] && echo false || echo true)
 
           # Emit a newline-separated tag list spanning both registries for
           # docker/build-push-action's `tags:` input. Building the list
@@ -5609,6 +5614,7 @@ jobs:
             echo "sha_tag=$SHA_TAG"
             echo "vtag=$VTAG"
             echo "image_exists=$IMAGE_EXISTS"
+            echo "publish=$PUBLISH"
             # GHCR ONLY (#1290). The ECR tags used to live in this same list,
             # so buildx pushed every layer twice from a homelab runner whose
             # outbound link is ~1 MB/s: 259s to GHCR, then 333s re-uploading
@@ -6167,7 +6173,7 @@ jobs:
     if: |
       always()
       && needs.build-and-publish-image.result == 'success'
-      && needs.build-and-publish-image.outputs.deployable == 'true'
+      && needs.build-and-publish-image.outputs.publish == 'true'
       && needs.publish-image-arm64.result == 'success'
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest

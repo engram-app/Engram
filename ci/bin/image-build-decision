@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci/bin/image-build-decision: should build-and-publish-image build and push
-# this commit's amd64 image? Prints `build` or `skip`. Caller: verify.yml
+# this commit's amd64 image? Prints one word. Caller: verify.yml
 # build-and-publish-image ("Compute tags and decide build vs skip").
 #
 # Env: GHCR_IMAGE SHA_SHORT RUN_ATTEMPT,
@@ -8,18 +8,21 @@
 #      unchanged since the nearest imaged ancestor).
 # Needs a prior `docker login ghcr.io`.
 #
-#   rerun + sha tag exists       -> skip. Attempt 1 already pushed it, and
+#   rerun + sha tag exists       -> reuse. Attempt 1 already pushed it, and
 #                                   by now it may be the amd64+arm64 index
 #                                   ECR holds and prod pinned by digest. A
 #                                   rebuild overwrites that tag with a new
 #                                   amd64-only manifest, the mirror re-joins
 #                                   new digests, and the pinned index goes
 #                                   untagged (ECR expires it after 7 days).
-#                                   ci/bin/assemble-release-index reuses or
-#                                   finishes what attempt 1 left.
-#   nothing deployable changed   -> skip. No new bytes; mirror-image-to-ecr
-#                                   is gated on deployable, so an amd64-only
-#                                   push here would never reach ECR.
+#                                   No build, but mirror-image-to-ecr still
+#                                   runs: ci/bin/assemble-release-index reuses
+#                                   or finishes what attempt 1 left. Checked
+#                                   before DEPLOYABLE, which can turn empty
+#                                   on a rerun once a parent got imaged.
+#   rerun + GHCR unreadable      -> exit 1. Guessing "absent" would rebuild
+#                                   over a tag prod may have pinned.
+#   nothing deployable changed   -> skip. No new bytes, nothing to mirror.
 #   otherwise                    -> build.
 #
 # Not keyed on the VERSION tag: since build-and-publish-image stopped
@@ -29,10 +32,33 @@ set -euo pipefail
 
 : "${GHCR_IMAGE:?}" "${SHA_SHORT:?}" "${RUN_ATTEMPT:?}"
 DEPLOYABLE="${DEPLOYABLE:-}"
+ref="${GHCR_IMAGE}:${SHA_SHORT}"
 
-if [ "$RUN_ATTEMPT" != 1 ] && docker manifest inspect "${GHCR_IMAGE}:${SHA_SHORT}" >/dev/null 2>&1; then
-  echo "::notice::rerun (attempt ${RUN_ATTEMPT}) and ${GHCR_IMAGE}:${SHA_SHORT} already exists; not rebuilding it" >&2
-  echo skip
+# 0 = exists, 1 = absent (registry said so), 2 = unreadable after 3 tries.
+sha_tag_state() {
+  local err i
+  for i in 1 2 3; do
+    if err=$(docker manifest inspect "$ref" 2>&1 >/dev/null); then return 0; fi
+    if grep -qiE 'no such manifest|manifest unknown|not found' <<<"$err"; then return 1; fi
+    echo "::warning::reading $ref failed (try $i): $err" >&2
+    [ "$i" = 3 ] || sleep "${DECISION_RETRY_SLEEP:-5}"
+  done
+  return 2
+}
+
+# Attempt 1 cannot find its own sha tag already pushed; skip the read.
+state=1
+if [ "$RUN_ATTEMPT" != 1 ]; then
+  state=0
+  sha_tag_state || state=$?
+fi
+
+if [ "$state" = 2 ]; then
+  echo "::error::cannot read $ref from GHCR on rerun ${RUN_ATTEMPT}; refusing to guess and rebuild over it. Rerun when GHCR is healthy." >&2
+  exit 1
+elif [ "$state" = 0 ]; then
+  echo "::notice::rerun (attempt ${RUN_ATTEMPT}) and $ref already exists; reusing it, not rebuilding" >&2
+  echo reuse
 elif [ -z "$DEPLOYABLE" ]; then
   echo "::notice::CI/docs-only merge, image bytes unchanged; skipping build" >&2
   echo skip
