@@ -17,6 +17,10 @@ defmodule Engram.Cache.Registry do
   while it was down are lost.
   """
 
+  # The "last used" debounce caches (`Engram.LastUsed`) expire after twice
+  # the debounce window: an active id is restamped first, an idle one swept.
+  @last_used_ttl Engram.LastUsed.cache_ttl_ms()
+
   @base [
     # Hits AND misses of user_limit_overrides, keyed {user_id, limit_key};
     # evicted per user (Postgres NOTIFY payload is the user id).
@@ -64,9 +68,29 @@ defmodule Engram.Cache.Registry do
     # it cluster-wide; the TTL bounds a lost eviction.
     %{name: :terms, ttl: 300_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Last usage_meters.last_active_at stamp per user (debounce).
-    %{name: :activity, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
+    %{
+      name: :activity,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Last api_keys.last_used stamp per key id (debounce, Accounts).
-    %{name: :api_key_used, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
+    %{
+      name: :api_key_used,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
+    # Last oauth_refresh_tokens.last_used_at stamp per grant family (debounce, OAuth).
+    %{
+      name: :oauth_grant_used,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Plan limits maps by plan id; plan rows are static at runtime.
     %{name: :plan, ttl: :infinity, cache_nil: true, evict_match: :key, pg_channel: nil},
     # Per-request auth and tenancy lookups. Freshness comes from the

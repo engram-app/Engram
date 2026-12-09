@@ -256,6 +256,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # numbers only) and clamps page sizes. No Logger call, never touches
     # content, path, title or a query.
     "lib/engram/pager.ex",
+    # The "last used" / "last active" debounce (`Engram.LastUsed`): an id,
+    # timestamps and the caller's write function. No Logger call, never
+    # touches content, a path, a title or a query.
+    "lib/engram/last_used.ex",
     # Converts an epoch number to a DateTime. Its one Logger call carries a
     # field name only; never touches content, path, title or a query.
     "lib/engram/file_time.ex",

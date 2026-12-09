@@ -1615,6 +1615,8 @@ defmodule Engram.OAuth do
         :revoked
 
       %{vault_access: nil, vault_ids: ids} = grant ->
+        touch_grant(claims, grant)
+
         {:ok,
          claims
          |> Map.drop(["vault_ids", "vault_id"])
@@ -1623,6 +1625,8 @@ defmodule Engram.OAuth do
          |> put_client_id(grant)}
 
       grant ->
+        touch_grant(claims, grant)
+
         {:ok,
          claims
          |> Map.merge(%{
@@ -1642,6 +1646,26 @@ defmodule Engram.OAuth do
   # stored nowhere. Its refresh token, once revoked or narrowed, mints
   # nothing wider.
   def expand_claims(claims), do: {:ok, claims}
+
+  # Stamps `last_used_at` on the grant's current row (the connections page's
+  # "last used"), debounced by `Engram.LastUsed` (`:oauth_grant_used`). Rotation
+  # was the only writer, so a client using one access token per refresh looked
+  # idle. A cold node trusts the current row's stamp as `load_grant/1` read it
+  # (a floor: the NOTIFY trigger ignores this column, so the stamp evicts
+  # nothing from `:oauth_grant`).
+  defp touch_grant(%{"gid" => gid, "user_id" => user_id}, grant) do
+    Engram.LastUsed.touch(:oauth_grant_used, gid, Map.get(grant, :last_used_at), fn now, cutoff ->
+      Repo.with_tenant!(user_id, fn ->
+        Repo.update_all(
+          from(t in RefreshToken,
+            where: t.family_id == ^gid and is_nil(t.revoked_at) and is_nil(t.consumed_at),
+            where: is_nil(t.last_used_at) or t.last_used_at < ^cutoff
+          ),
+          set: [last_used_at: now]
+        )
+      end)
+    end)
+  end
 
   # The grant's OAuth client, for log lines (`EngramWeb.RequestMeta.log_surface/1`).
   # Never an authorization input. `:oauth_grant` is per-node ETS and every
@@ -1690,6 +1714,8 @@ defmodule Engram.OAuth do
         default_access: t.default_access,
         vault_ids: t.vault_ids,
         vault_id: t.vault_id,
+        # Seeds `touch_grant/2` on a node that has not stamped this grant yet.
+        last_used_at: t.last_used_at,
         # `inserted_at` is `timestamp` until its conversion, `granted_at`
         # `timestamptz`: both go through `Engram.Repo.Utc` so neither the
         # COALESCE nor Ecto's `::timestamp` cast reads the session TimeZone.
