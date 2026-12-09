@@ -793,7 +793,8 @@ defmodule EngramWeb.McpController do
     # its arguments turn out to be valid — a client that always sends malformed
     # args must not be invisible to abuse fingerprinting (#1491/#1492).
     #
-    # There is no usage metering here any more. `ai_searches_per_day` is charged
+    # The one usage meter here is `interactions_per_day` (`Interactions.charge/2`
+    # below, one unit per call, any tool). `ai_searches_per_day` is charged
     # inside `Engram.Search.search/4`, the funnel every retrieval passes through,
     # so this controller cannot forget to charge a new retrieval tool. Volume is
     # bounded per user by `mcp_tool_calls_per_min` (`tool_call_budget/2`, OAuth)

@@ -25,7 +25,12 @@ defmodule Engram.Interactions do
   def charge(user, surface) do
     case Billing.cap(user, :interactions_per_day) do
       limit when is_integer(limit) and limit > 0 ->
-        case EngramWeb.RateLimiter.hit("interactions:#{user.id}", LimitCopy.day_ms(), limit, :interaction) do
+        case EngramWeb.RateLimiter.hit(
+               "interactions:#{user.id}",
+               LimitCopy.day_ms(),
+               limit,
+               :interaction
+             ) do
           {:allow, _count} -> :ok
           {:deny, _retry_ms} -> refuse(user, limit, surface)
         end

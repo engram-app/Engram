@@ -1620,8 +1620,10 @@ defmodule Engram.Search do
   # default folder) rather than failing the create. Degrading is the caller's
   # job; not charging would make the write path an unmetered search channel.
   #
-  # One day, in milliseconds — the Hammer scale for the search budget.
-  @budget_scale_ms 86_400_000
+  # One day, in milliseconds — the Hammer scale for the search budget. Owned
+  # by `LimitCopy`, so the refusal's "resets at 00:00 UTC" text and every
+  # daily budget share one window.
+  @budget_scale_ms Engram.Billing.LimitCopy.day_ms()
 
   # Spends one unit of the user's `ai_searches_per_day` budget.
   #
