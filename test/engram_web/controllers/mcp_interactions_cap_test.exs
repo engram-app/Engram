@@ -72,4 +72,39 @@ defmodule EngramWeb.McpInteractionsCapTest do
 
     refute call(conn)["result"]["isError"]
   end
+
+  describe "REST, personal API key" do
+    test "spends the same bucket, then 402 names the limit and the upgrade URL", %{
+      conn: conn,
+      user: user
+    } do
+      set_cap(user, 2)
+
+      assert conn |> get("/api/tags") |> response(200)
+      # One MCP call and one REST call share the bucket.
+      refute call(conn)["result"]["isError"]
+
+      body = conn |> get("/api/tags") |> json_response(402)
+      assert body["error"] == "limit_exceeded"
+      assert body["limit_key"] == "interactions_per_day"
+      assert body["limit"] == 2
+      assert body["upgrade_url"] == Application.fetch_env!(:engram, :upgrade_url)
+    end
+
+    test "account routes stay reachable when capped", %{conn: conn, user: user} do
+      set_cap(user, 1)
+      get(conn, "/api/tags")
+      assert conn |> get("/api/me") |> response(200)
+    end
+
+    test "a Clerk/device-style credential is never metered here", %{user: user} do
+      set_cap(user, 1)
+      for _ <- 1..3 do
+        assert build_conn()
+               |> authenticate(user)
+               |> get("/api/tags")
+               |> response(200)
+      end
+    end
+  end
 end

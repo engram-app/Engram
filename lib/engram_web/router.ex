@@ -700,7 +700,9 @@ defmodule EngramWeb.Router do
     # auth gate. RequireOnboarding gates vault access on TOS + active
     # subscription (skipped entirely in self-host mode; see
     # lib/engram/onboarding.ex).
-    pipe_through [:api, :authed_api] ++ @vault_tail
+    # RequireInteractionsBudget: API-key requests only; the web app, plugin and
+    # MCP are not metered here (see the plug's moduledoc).
+    pipe_through [:api, :authed_api, EngramWeb.Plugs.RequireInteractionsBudget] ++ @vault_tail
 
     # Notes CRUD
     post "/notes/rename", NotesController, :rename
