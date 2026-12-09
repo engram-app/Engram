@@ -1327,6 +1327,37 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert stale.resp_body == "RAWBYTES"
     end
 
+    # The 304 is decided from the row alone: a single-blob (format v1) file
+    # used to be fetched from storage and decrypted in full (up to 11 MB)
+    # before the If-None-Match check threw the bytes away. A deleted blob
+    # makes that read observable: it 410s if the read still happens first.
+    test "answers If-None-Match without reading the stored bytes",
+         %{conn: conn, user: user, vault: vault} do
+      conn
+      |> post("/api/attachments", %{
+        path: "q.png",
+        content_base64: Base.encode64("RAWBYTES"),
+        mtime: 1.0
+      })
+      |> json_response(200)
+
+      [etag] = conn |> get("/api/attachments/q.png?raw=1") |> get_resp_header("etag")
+      {:ok, att} = Attachments.get_attachment(user, vault, "q.png")
+      :ok = Engram.Storage.adapter().delete(att.storage_key)
+
+      cached =
+        conn |> put_req_header("if-none-match", etag) |> get("/api/attachments/q.png?raw=1")
+
+      assert cached.status == 304
+      assert get_resp_header(cached, "etag") == [etag]
+
+      # No conditional header: the missing blob still reports 410, and an
+      # error body carries no validator a browser could revalidate against.
+      gone = get(conn, "/api/attachments/q.png?raw=1")
+      assert gone.status == 410
+      assert get_resp_header(gone, "etag") == []
+    end
+
     test "marks an already-compressed body no-transform so Bandit skips gzip",
          %{conn: conn} do
       # The pure predicate is covered in AttachmentCompressionTest; this is the

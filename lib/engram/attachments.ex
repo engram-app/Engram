@@ -804,17 +804,21 @@ defmodule Engram.Attachments do
   `segment_stream/4`; nothing is fetched until it is consumed.
   """
   def get_attachment(user, vault, path) do
-    path = PathSanitizer.sanitize(path)
-
-    # Served at the asked path: the row the lookup found is there, whatever
-    # its stored path still says (`Location`).
-    case read_attachment(fresh_user(user), vault, path) do
-      {:ok, %Attachment{} = att} -> {:ok, %{att | path: path}}
-      other -> other
+    with {:ok, %Attachment{} = att} <- get_attachment_meta(user, vault, path) do
+      load_content(user, att)
     end
   end
 
-  defp read_attachment(user, vault, path) do
+  @doc """
+  The live row a path names, its encrypted fields decrypted, WITHOUT its
+  bytes: no storage read. Same `{:ok, nil}` for missing or soft-deleted as
+  `get_attachment/3`. Lets a caller answer from row metadata alone (a
+  conditional GET's 304) before paying for `load_content/2`.
+  """
+  def get_attachment_meta(user, vault, path) do
+    path = PathSanitizer.sanitize(path)
+    user = fresh_user(user)
+
     result =
       with {:ok, filter_key} <- Crypto.dek_filter_key(user) do
         vault_id = vault_id(vault)
@@ -832,9 +836,28 @@ defmodule Engram.Attachments do
       {:error, :no_dek} ->
         {:ok, nil}
 
-      {:ok, nil} ->
-        {:ok, nil}
+      {:ok, %Attachment{} = att} ->
+        # Served at the asked path: the row the lookup found is there,
+        # whatever its stored path still says (`Location`).
+        with {:ok, att} <- Crypto.maybe_decrypt_attachment_fields(att, user),
+             do: {:ok, %{att | path: path}}
 
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  `att` (from `get_attachment_meta/3`) with its `content` loaded.
+
+  Format v1: `content` is the plaintext, fetched and decrypted here.
+  Format v2: `content` is `{:segments, stream}`, the whole file as a lazy
+  `segment_stream/4`; nothing is fetched until it is consumed.
+  """
+  def load_content(user, %Attachment{} = att) do
+    user = fresh_user(user)
+
+    case att do
       # A row with no storage_key is a broken row, not a legacy shape to be
       # recovered. This used to fall back to `Storage.key/3`, which rebuilt
       # "user/vault/<cleartext path>" at READ time — so a path ended up in the
@@ -843,7 +866,7 @@ defmodule Engram.Attachments do
       # are keyed by a UUID (`Storage.object_key/3`) and read only via the
       # row's storage_key; nothing reconstructs a key from a path any more, and the builder that
       # could is deleted.
-      {:ok, %Attachment{storage_key: nil} = att} ->
+      %Attachment{storage_key: nil} ->
         require Logger
 
         Logger.error(
@@ -853,14 +876,11 @@ defmodule Engram.Attachments do
 
         {:error, {:storage, :blob_missing}}
 
-      {:ok, %Attachment{encryption_version: 2} = att} ->
-        {:ok, att} = Crypto.maybe_decrypt_attachment_fields(att, user)
-
+      %Attachment{encryption_version: 2} ->
         with {:ok, stream} <- segment_stream(user, att, 0, att.size_bytes - 1),
              do: {:ok, %{att | content: {:segments, stream}}}
 
-      {:ok, %Attachment{} = att} ->
-        {:ok, att} = Crypto.maybe_decrypt_attachment_fields(att, user)
+      %Attachment{} ->
         key = att.storage_key
 
         case Storage.adapter().get(key) do
@@ -902,9 +922,6 @@ defmodule Engram.Attachments do
 
             {:error, {:storage, reason}}
         end
-
-      {:error, _} = err ->
-        err
     end
   end
 

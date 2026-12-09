@@ -665,23 +665,23 @@ defmodule EngramWeb.AttachmentsController do
     vault = conn.assigns.current_vault
     path = Path.join(path_parts)
 
-    case Attachments.get_attachment(user, vault, path) do
-      {:ok, nil} ->
-        conn |> put_status(404) |> json(%{error: "attachment not found"})
-
-      {:ok, att} ->
-        if params["raw"] == "1" do
-          conn
-          |> maybe_skip_compression(att.mime_type)
-          |> put_metadata_headers(att)
-          |> put_raw_etag(att)
-          |> send_raw_unless_cached(user, att)
-        else
-          show_json(conn, att)
-        end
-
-      {:error, reason} ->
-        fetch_error(conn, reason)
+    # The row first, its bytes only once they are needed: a conditional GET
+    # answers 304 from row metadata, so a format-v1 file is not fetched from
+    # storage and decrypted in full (up to 11 MB) just to be thrown away.
+    with {:ok, %{} = meta} <- Attachments.get_attachment_meta(user, vault, path),
+         :send <- raw_conditional(conn, params, meta),
+         {:ok, att} <- Attachments.load_content(user, meta) do
+      if params["raw"] == "1" do
+        conn
+        |> raw_headers(att)
+        |> send_raw(user, att)
+      else
+        show_json(conn, att)
+      end
+    else
+      {:ok, nil} -> conn |> put_status(404) |> json(%{error: "attachment not found"})
+      {:not_modified, meta} -> conn |> raw_headers(meta) |> send_resp(304, "")
+      {:error, reason} -> fetch_error(conn, reason)
     end
   end
 
@@ -706,17 +706,30 @@ defmodule EngramWeb.AttachmentsController do
   # the no-transform note below), and weak is all If-None-Match needs. The
   # response stays `private` (Plug's default cache-control): per-user bytes
   # must never sit in a shared cache, and Cloudflare honours `private`.
-  defp put_raw_etag(conn, %{content_hash: hash}) when is_binary(hash) and hash != "",
-    do: put_resp_header(conn, "etag", ~s(W/"#{hash}"))
+  #
+  # Decided BEFORE the bytes are loaded, and only for a row this caller's
+  # tenant-scoped lookup already returned. A load failure (missing blob,
+  # storage error) answers before any header is set, so that error body
+  # carries no validator a browser could revalidate against.
+  defp raw_etag(%{content_hash: hash}) when is_binary(hash) and hash != "", do: ~s(W/"#{hash}")
+  defp raw_etag(_att), do: nil
 
-  defp put_raw_etag(conn, _att), do: conn
+  defp raw_conditional(conn, %{"raw" => "1"}, meta) do
+    etag = raw_etag(meta)
+    if etag && EngramWeb.ETag.matches?(conn, etag), do: {:not_modified, meta}, else: :send
+  end
 
-  defp send_raw_unless_cached(conn, user, att) do
-    with [etag] <- get_resp_header(conn, "etag"),
-         true <- EngramWeb.ETag.matches?(conn, etag) do
-      send_resp(conn, 304, "")
-    else
-      _ -> send_raw(conn, user, att)
+  defp raw_conditional(_conn, _params, _meta), do: :send
+
+  defp raw_headers(conn, att) do
+    conn =
+      conn
+      |> maybe_skip_compression(att.mime_type)
+      |> put_metadata_headers(att)
+
+    case raw_etag(att) do
+      nil -> conn
+      etag -> put_resp_header(conn, "etag", etag)
     end
   end
 
