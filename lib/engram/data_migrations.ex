@@ -83,7 +83,10 @@ defmodule Engram.DataMigrations do
         conflict_target: :name
       )
 
-    :ok
+    # The readers cache "not done" for a minute (`Location.on?/0`). Left
+    # alone, a ledger that completed kept names off and refused every folder
+    # move `not_ready` (REST 503) until it expired (Engram#2863).
+    Engram.Notes.Location.done_everywhere(name)
   end
 
   @doc """

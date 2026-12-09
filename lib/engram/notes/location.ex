@@ -191,6 +191,14 @@ defmodule Engram.Notes.Location do
   @spec forget_done(String.t()) :: :ok
   def forget_done(name), do: Engram.Cache.evict_local(:note_name, {:done, name})
 
+  @doc """
+  Drops the cached ledger answer for `name` on every node, after the commit
+  that completed it (`Engram.DataMigrations.mark_done/2`), so a node that
+  cached "not done" reads the row again now instead of after the TTL.
+  """
+  @spec done_everywhere(String.t()) :: :ok
+  def done_everywhere(name), do: Engram.Cache.evict(:note_name, {:done, name})
+
   defp ledger_row_done?(name, version) do
     Engram.Cache.fetch(:note_name, {:done, name}, fn ->
       Repo.exists?(
