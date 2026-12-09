@@ -2,6 +2,7 @@
 //! and reopen, maintained per-user stats, user-scoped deletes, tombstones,
 //! marker expiry and the purge.
 
+use crate::budget::WriterBudget;
 use crate::row::Row;
 use crate::shard::{fnv, id, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S};
 use rand::rngs::StdRng;
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use uuid::Uuid;
 
-const MB: usize = 15;
+const MB: WriterBudget = WriterBudget::MIN;
 const TTL: u64 = 30 * 86_400;
 const NOW: u64 = 1_800_000_000;
 
