@@ -977,8 +977,10 @@ defmodule Engram.MCP.Tools do
             "default" => "both",
             "description" =>
               "How the reply carries the notes. both (today's default): the text block and " <>
-                "structuredContent each hold every note body. text: the text block only, " <>
-                "about half the bytes. json: structuredContent only, plus a one-line text note. " <>
+                "structuredContent each hold every note body. text: bodies in the text block only, " <>
+                "about half the bytes; structuredContent keeps each note's other fields " <>
+                "(no content or outline). " <>
+                "json: bodies in structuredContent only, plus a one-line text note. " <>
                 "From 2027-01-15 at the earliest the default becomes text; pass json to keep " <>
                 "reading structuredContent."
           }
@@ -1003,13 +1005,14 @@ defmodule Engram.MCP.Tools do
                 "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
                 "content" => %{
                   "type" => "string",
-                  "description" => "Absent when outline: true was requested"
+                  "description" => "Absent when outline: true or format: \"text\" was requested"
                 },
                 "content_hash" => @content_hash_prop,
                 "outline" => %{
                   "type" => "array",
                   "description" =>
-                    "Only with outline: true; replaces content. Absent when error is set",
+                    "Only with outline: true; replaces content. Absent when error is set " <>
+                      "or format: \"text\" was requested",
                   "items" => %{
                     "type" => "object",
                     "properties" => %{

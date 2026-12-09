@@ -47,7 +47,22 @@ defmodule EngramWeb.McpGetNotesFormatTest do
              result(conn, %{"paths" => ["Fmt/A.md"]})
   end
 
-  test "format text sends no structuredContent and the text holds the whole payload",
+  # get_notes advertises an outputSchema, and an MCP client (the official TS
+  # SDK's callTool) throws when such a tool succeeds without structuredContent.
+  # So `text` keeps structuredContent, minus the note bodies.
+  test "format text keeps a body-free structuredContent that matches outputSchema",
+       %{conn: conn} do
+    r = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "format" => "text"})
+    {:ok, tool_def} = Tools.get("get_notes")
+
+    assert %{"notes" => [found, missing]} = structured = r["structuredContent"]
+    assert {:ok, _} = JSV.validate(structured, JSV.build!(tool_def.outputSchema))
+    refute Map.has_key?(found, "content")
+    assert %{"path" => "Fmt/A.md", "found" => true, "content_hash" => "" <> _} = found
+    assert %{"path" => "Fmt/Missing.md", "found" => false} = missing
+  end
+
+  test "format text carries each body once and the text holds the whole payload",
        %{conn: conn, body: body} do
     both = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "include_links" => true})
 
@@ -58,7 +73,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
         "format" => "text"
       })
 
-    refute Map.has_key?(r, "structuredContent")
+    refute Enum.any?(r["structuredContent"]["notes"], &Map.has_key?(&1, "content"))
     assert r["isError"] == false
     assert [%{"text" => text}] = r["content"]
     assert text == hd(both["content"])["text"]
@@ -87,7 +102,8 @@ defmodule EngramWeb.McpGetNotesFormatTest do
 
   test "outline reads honour format text", %{conn: conn} do
     r = result(conn, %{"paths" => ["Fmt/A.md"], "outline" => true, "format" => "text"})
-    refute Map.has_key?(r, "structuredContent")
+    assert [%{"path" => "Fmt/A.md", "found" => true}] = r["structuredContent"]["notes"]
+    refute Map.has_key?(hd(r["structuredContent"]["notes"]), "outline")
     assert hd(r["content"])["text"] =~ "Heading"
   end
 

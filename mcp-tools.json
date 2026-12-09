@@ -772,7 +772,7 @@
         "properties": {
           "format": {
             "default": "both",
-            "description": "How the reply carries the notes. both (today's default): the text block and structuredContent each hold every note body. text: the text block only, about half the bytes. json: structuredContent only, plus a one-line text note. From 2027-01-15 at the earliest the default becomes text; pass json to keep reading structuredContent.",
+            "description": "How the reply carries the notes. both (today's default): the text block and structuredContent each hold every note body. text: bodies in the text block only, about half the bytes; structuredContent keeps each note's other fields (no content or outline). json: bodies in structuredContent only, plus a one-line text note. From 2027-01-15 at the earliest the default becomes text; pass json to keep reading structuredContent.",
             "enum": [
               "both",
               "text",
@@ -832,7 +832,7 @@
                   "type": "array"
                 },
                 "content": {
-                  "description": "Absent when outline: true was requested",
+                  "description": "Absent when outline: true or format: \"text\" was requested",
                   "type": "string"
                 },
                 "content_hash": {
@@ -864,7 +864,7 @@
                   "type": "array"
                 },
                 "outline": {
-                  "description": "Only with outline: true; replaces content. Absent when error is set",
+                  "description": "Only with outline: true; replaces content. Absent when error is set or format: \"text\" was requested",
                   "items": {
                     "properties": {
                       "heading": {
