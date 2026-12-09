@@ -46,7 +46,10 @@ defmodule Engram.LastUsedTest do
     id = Ecto.UUID.generate()
     me = self()
     recent = DateTime.add(DateTime.utc_now(), -5, :minute)
-    load = fn -> send(me, :loaded) && recent end
+    load = fn ->
+      send(me, :loaded)
+      recent
+    end
 
     assert :ok = LastUsed.touch(:activity, id, load, fn _, _ -> send(me, :write) end)
     assert_received :loaded
