@@ -34,9 +34,10 @@ defmodule Engram.Workers.ConnectionCreatedTest do
     %{user: user, client: client}
   end
 
-  defp job(user, client, connection_id \\ Ecto.UUID.generate(), attempt \\ 1) do
+  defp job(user, client, connection_id \\ Ecto.UUID.generate(), attempt \\ 1, meta \\ %{}) do
     %Oban.Job{
       attempt: attempt,
+      meta: meta,
       args: %{
         "user_id" => user.id,
         "client_id" => client.client_id,
@@ -127,6 +128,15 @@ defmodule Engram.Workers.ConnectionCreatedTest do
     connection = family(user, client)
     expect(Engram.Email.ProviderMock, :send, 1, fn _, _, _, _ -> {:error, {:rate_limited, 7}} end)
     assert {:snooze, 7} = ConnectionCreated.perform(job(user, client, connection))
+  end
+
+  # Oban 2.24 snooze decrements `attempt`, so the run after a 429 snooze is
+  # attempt 1 again; `meta["snoozed"]` is what marks it as a rerun.
+  test "a rerun after a 429 snooze does not tell the tabs twice", %{user: user, client: client} do
+    connection = family(user, client)
+    expect(Engram.Email.ProviderMock, :send, 1, fn _, _, _, _ -> :ok end)
+    assert :ok = ConnectionCreated.perform(job(user, client, connection, 1, %{"snoozed" => 1}))
+    refute_receive %Phoenix.Socket.Broadcast{event: "connection_created"}, 50
   end
 
   test "a suppressed address is not retried", %{user: user, client: client} do
