@@ -4,8 +4,9 @@
 # newest release before it, which is R3 once tagged, then 0.109.0, 0.108.0
 # and the floor 0.107.1). Those read chunk rows through ChunkRows.source/0
 # and table/0, which pick chunk_points once the copy ledger is done or the
-# chunks_write_stopped latch is set; prod has both. No migrations between
-# 0.107.1 and R4.
+# chunks_write_stopped latch is set; prod has both. R4's one migration since
+# 0.107.1 is R3's (Engram#2767) link-key stale index rebuild, which a target
+# older than R3 lacks (r3_migration below); #2824 adds none.
 #
 # prod shape only (SaaS, latch set). A self-host whose copy is still open
 # reads `chunks` after a rollback and misses the notes R4 re-indexed: the
@@ -15,8 +16,8 @@
 # Asserts:
 # - phase 1, OLD: FolderTable closed and seeded (seed_old_flag_era); the copy
 #   ledger done and the latch set (old-ledger.exs); OLD reads chunk_points.
-# - phase 2, R4: boot DDL is the GRANT baseline alone (ddl_log_expect, no
-#   lines); copied? is true; three notes written over R4's REST and indexed by
+# - phase 2, R4: boot DDL is the GRANT baseline plus, on a target older than
+#   R3, exactly R3's index rebuild (ddl_log_expect, r3_ddl); copied? is true; three notes written over R4's REST and indexed by
 #   R4's own commit (new-index.exs) each get chunk_points rows (1 to 127) and
 #   no chunks row; R4's hit reader serves every point of all three with its
 #   indexed text (the control, decoy included).
@@ -63,7 +64,23 @@ hook_seed_old() {
   [ "$(val POINTS_READ "$out")" = true ] || fail "$OLD_REF does not read chunk_points with the ledger done and the latch set"
 }
 
-hook_before_new() { ddl_log_arm; }
+# R3's boot migration (the Unicode 17.0 rebuild of the link-key stale
+# indexes), in R4's tree. On a target older than R3 R4's boot runs it: the two
+# notes indexes dropped, the attachments and note_links ones dropped and
+# rebuilt. On R3 it already ran. 0.107.1, 0.108.0 and 0.109.0 ship the same
+# 247 migrations; R4 ships 248.
+r3_migration=20261204120000
+r3_ddl=('CREATE INDEX public.attachments_link_keys_stale_index'
+  'CREATE INDEX public.note_links_link_keys_stale_index'
+  'DROP index public.attachments_link_keys_stale_index'
+  'DROP index public.note_links_link_keys_stale_index'
+  'DROP index public.notes_link_keys_stale'
+  'DROP index public.notes_link_keys_stale_index')
+
+hook_before_new() {
+  sql "SELECT count(*) FROM schema_migrations WHERE version = $r3_migration" > "$RUNNER_TEMP/old-ran-r3.txt"
+  ddl_log_arm
+}
 
 # Three multi-section root notes, each naming $term, through R4's REST.
 write_notes() {
@@ -111,7 +128,11 @@ decoy_unserved() {
 hook_after_new_boot() {
   local out p id pts c t n
   ddl_log_read
-  ddl_log_expect "the GRANT baseline alone (no migrations since release-v0.107.1)"
+  case $(cat "$RUNNER_TEMP/old-ran-r3.txt" 2>/dev/null) in
+    1) ddl_log_expect "the GRANT baseline alone (OLD already ran R3's $r3_migration)" ;;
+    0) ddl_log_expect "R3's link-key stale index rebuild ($r3_migration, which OLD lacks)" "${r3_ddl[@]}" ;;
+    *) fail "could not tell whether $OLD_REF ran R3's migration $r3_migration, so R4's boot DDL is unchecked" ;;
+  esac
   # Before seed-new, so its tree snapshot (verify-old's read-back) lists them.
   write_notes || fail "could not write the chunk notes on R4"
   python3 e2e/scripts/rollback_compat.py seed-new --api-url "$API" --state "$STATE" --fault none

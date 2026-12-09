@@ -86,6 +86,22 @@ run_new() {
   reset
   hook_after_new_boot >/dev/null
 }
+# Phase 1's end: whether OLD ran R3's link-key index rebuild (R4 carries it).
+ddl_log_arm() { :; }
+sql() { echo 0; }
+hook_before_new
+[ "$(cat "$RUNNER_TEMP/old-ran-r3.txt")" = 0 ] || die "hook_before_new did not record OLD's R3 migration count"
+R3_DDL=('CREATE INDEX public.attachments_link_keys_stale_index' 'CREATE INDEX public.note_links_link_keys_stale_index'
+  'DROP index public.attachments_link_keys_stale_index' 'DROP index public.note_links_link_keys_stale_index'
+  'DROP index public.notes_link_keys_stale' 'DROP index public.notes_link_keys_stale_index')
+# OLD before R3 (0.109.0 and older): R4's boot runs R3's rebuild.
+run_new 0 2; red "a pre-R3 OLD with R4 booting no DDL" "boot DDL is not exactly R3's link-key"
+DDL=("${R3_DDL[@]}"); run_new 0 2; clean "phase 2 over a pre-R3 OLD"; DDL=()
+rm "$RUNNER_TEMP/old-ran-r3.txt"
+run_new 0 2; red "an unknown R3 migration state" "could not tell whether"
+# OLD is R3: no DDL at all.
+echo 1 > "$RUNNER_TEMP/old-ran-r3.txt"
+DDL=("${R3_DDL[@]}"); run_new 0 2; red "R3's rebuild over R3" "boot DDL is not exactly the GRANT baseline"; DDL=()
 run_new 0 2; clean "phase 2"
 run_new 2 2; red "R4 writing the decoy's chunks rows" "rows in chunks, want none"
 run_new 0 0; red "a control that never served the decoy" "R4 (control) serves r4-decoy.md"

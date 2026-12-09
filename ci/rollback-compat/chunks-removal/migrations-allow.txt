@@ -4,8 +4,9 @@
 # reviewed here, per pair, because after a rollback in prod it never runs
 # on NEW's data either.
 #
-# What R4 changes that OLD's migrations could meet: no schema (no migrations
-# since 0.107.1); its index writes chunk_points only, and on SaaS (copy
+# What R4 changes that OLD's migrations could meet: no schema of its own (its
+# one migration since 0.107.1 is R3's link-key stale index rebuild, indexes
+# only, hooks.sh r3_ddl); its index writes chunk_points only, and on SaaS (copy
 # ledger done, latch set) it never deletes or writes a chunks row. The four
 # targets register the same 20 migrations as 0.106.0 and the same four
 # define reverify? (git grep at each tag), so this is the chunk-reads pair's
