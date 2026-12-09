@@ -79,6 +79,7 @@ export const FREE_TIER: FreeTierCopy = {
 	features: [
 		msg("2,000 notes, all searchable"),
 		msg("50 AI searches a day"),
+		msg("60 tool calls a day"),
 		msg("1 vault"),
 		msg("1 GB attachments"),
 		msg("2 devices"),

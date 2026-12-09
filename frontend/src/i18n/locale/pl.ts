@@ -307,6 +307,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2000 notatek · 50 zapytań AI dziennie · 1 sejf",
 	"2,000 notes, all searchable": "2000 notatek, wszystkie przeszukiwalne",
 	"50 AI searches a day": "50 zapytań AI dziennie",
+	"60 tool calls a day": "60 wywołań narzędzi dziennie",
 	"1 vault": "1 sejf",
 	"1 GB attachments": "1 GB załączników",
 	"2 devices": "2 urządzenia",

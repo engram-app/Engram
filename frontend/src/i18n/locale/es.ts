@@ -309,6 +309,7 @@ export default {
 		"2.000 notas · 50 búsquedas con IA al día · 1 bóveda",
 	"2,000 notes, all searchable": "2000 notas, todas buscables",
 	"50 AI searches a day": "50 búsquedas de IA al día",
+	"60 tool calls a day": "60 llamadas a herramientas al día",
 	"1 vault": "1 bóveda",
 	"1 GB attachments": "1 GB de adjuntos",
 	"2 devices": "2 dispositivos",

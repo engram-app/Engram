@@ -298,6 +298,7 @@ export default {
 		"2.000 catatan · 50 pencarian AI per hari · 1 vault",
 	"2,000 notes, all searchable": "2.000 catatan, semuanya dapat dicari",
 	"50 AI searches a day": "50 pencarian AI per hari",
+	"60 tool calls a day": "60 panggilan alat per hari",
 	"1 vault": "1 vault",
 	"1 GB attachments": "1 GB lampiran",
 	"2 devices": "2 perangkat",

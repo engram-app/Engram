@@ -295,6 +295,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000ノート · 1日50回AI検索 · 1つの保管庫",
 	"2,000 notes, all searchable": "2000ノート、すべて検索可能",
 	"50 AI searches a day": "1日50回のAI検索",
+	"60 tool calls a day": "1日60回のツール呼び出し",
 	"1 vault": "1つの保管庫",
 	"1 GB attachments": "1 GBの添付ファイル",
 	"2 devices": "2台のデバイス",

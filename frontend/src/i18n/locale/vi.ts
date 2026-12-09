@@ -294,6 +294,7 @@ export default {
 		"2.000 ghi chú · 50 lượt tìm kiếm AI mỗi ngày · 1 kho lưu trữ",
 	"2,000 notes, all searchable": "2.000 ghi chú, tất cả đều có thể tìm kiếm",
 	"50 AI searches a day": "50 lượt tìm kiếm AI mỗi ngày",
+	"60 tool calls a day": "60 lượt gọi công cụ mỗi ngày",
 	"1 vault": "1 kho lưu trữ",
 	"1 GB attachments": "1 GB tệp đính kèm",
 	"2 devices": "2 thiết bị",
