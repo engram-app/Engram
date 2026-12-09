@@ -6,9 +6,10 @@ defmodule Engram.Billing.LimitKeysTest do
   alias Engram.Billing.LimitKeys
 
   describe "all/0" do
-    test "returns the 30 catalog keys" do
+    test "returns the 31 catalog keys" do
       keys = LimitKeys.all()
-      assert length(keys) == 30
+      assert length(keys) == 31
+      assert :interactions_per_day in keys
       assert :notes_cap in keys
       assert :vaults_cap in keys
       assert :reranker_enabled in keys
