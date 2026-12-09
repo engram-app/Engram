@@ -13,6 +13,12 @@ defmodule Engram.TLSTest do
     assert Engram.TLS.pq_available?(kems: [:mlkem768])
   end
 
+  test "the boot status line carries a category that ships it to Loki" do
+    {message, metadata} = Engram.TLS.status_entry()
+    assert message =~ ~r/^tls_pq available=(true|false) first_group=/
+    assert Engram.Logger.Category.loki_ship?(:info, Keyword.fetch!(metadata, :category))
+  end
+
   test "x25519mlkem768 is the first default TLS 1.3 group" do
     assert [:x25519mlkem768 | _] = :ssl.groups(:default)
   end

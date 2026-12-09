@@ -12,6 +12,8 @@ defmodule Engram.TLS do
 
   require Logger
 
+  alias Engram.Logger.Metadata
+
   @doc """
   True when the linked OpenSSL can do ML-KEM-768, i.e. PQ key exchange is possible.
 
@@ -24,15 +26,22 @@ defmodule Engram.TLS do
 
   @doc "One boot line so prod logs prove (or disprove) PQ capability per deploy."
   def log_status do
+    {message, metadata} = status_entry()
+    Logger.info(message, metadata)
+  end
+
+  @doc false
+  # The `:boot` category is what ships an :info line to Loki
+  # (`Engram.Logger.Category.loki_ship?/2`); without it the line is dropped.
+  def status_entry do
     openssl =
       case :crypto.info_lib() do
         [{_name, _num, version} | _] -> version
         _ -> "unknown"
       end
 
-    Logger.info(
-      "tls_pq available=#{pq_available?()} first_group=#{hd(:ssl.groups(:default))} " <>
-        "otp=#{:erlang.system_info(:otp_release)} openssl=#{openssl}"
-    )
+    {"tls_pq available=#{pq_available?()} first_group=#{hd(:ssl.groups(:default))} " <>
+       "otp=#{:erlang.system_info(:otp_release)} openssl=#{openssl}",
+     Metadata.with_category(:info, :boot, [])}
   end
 end
