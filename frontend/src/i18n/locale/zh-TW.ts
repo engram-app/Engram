@@ -4,10 +4,10 @@ export default {
 	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
+	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
 	"A note with that name already exists.": "已經存在同名的筆記。",
 	"A folder with that name already exists.": "已經存在同名的資料夾。",
 	"A file with that name already exists.": "已經存在同名的檔案。",
-	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
 	"Note no longer exists.": "筆記已不存在。",
 	"Folder no longer exists.": "資料夾已不存在。",
 	"File no longer exists.": "檔案已不存在。",
