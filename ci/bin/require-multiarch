@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fail unless <image-ref> is an image index carrying exactly linux/amd64 and
+# linux/arm64. Prod Fargate runs arm64 and self-hosters run either, so a
+# single-arch manifest under a release tag is a broken publish, not a
+# degraded one. Needs registry read access (docker login) for <image-ref>.
+#
+# Usage: ci/bin/require-multiarch <image-ref>
+set -euo pipefail
+
+ref="$1"
+want="linux/amd64,linux/arm64"
+
+raw=$(docker buildx imagetools inspect "$ref" --raw)
+got=$(jq -r 'if .manifests then [.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",") else "single-manifest" end' <<<"$raw")
+
+if [ "$got" != "$want" ]; then
+  echo "::error::$ref has platforms '$got', want $want" >&2
+  exit 1
+fi
+echo "::notice::$ref is multi-arch ($got)"

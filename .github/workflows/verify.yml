@@ -2587,6 +2587,45 @@ jobs:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
 
+  # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
+  # (Graviton) and the self-host image is multi-arch. Same crates, same
+  # --all-features test set as `native`; lint, benches and the wasm guard stay
+  # x86-only (they do not depend on the host CPU).
+  #
+  # GitHub-hosted ON PURPOSE: our runner pools are all x86 VMs, emulating
+  # arm64 under QEMU would cost 5-10x the CPU on the shared boxes, and the
+  # standard `ubuntu-24.04-arm` runner is free for public repositories (this
+  # one is). Not gated on skip-native: that marker is recorded by the x86 job
+  # alone, so keying on it could skip this leg after an arm-only failure.
+  native-arm64:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (native/ rust-toolchain.toml pin)
+        working-directory: native
+        run: |
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          command -v rustup >/dev/null || {
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          }
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+
+      - name: Rust unit tests on arm64 (native/ NIFs)
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        working-directory: native
+        run: |
+          test "$(uname -m)" = aarch64
+          cargo test --workspace --release --locked --all-features
+
   unit-tests:
     needs: [fingerprint, prebuild-mix]
     # Skip on cross-repo plugin dispatch — plugin can't regress backend ExUnit.
@@ -3784,6 +3823,11 @@ jobs:
         # Guards ci/bin/build-cache-keys: prefix restores may only reuse main or
         # the PR's own branch (#2827).
         run: bash test/scripts/build_cache_keys_test.sh
+
+      - name: Release image publish verdict self-check
+        # Guards ci/bin/image-publish-verdict: deploy-prod.yml must not pin a
+        # release whose ECR mirror was skipped because the arm64 leg failed.
+        run: bash test/scripts/image_publish_verdict_test.sh
 
       - name: source mtimes self-check
         # Guards ci/bin/source-mtimes: lib/ must be newer than any cached
@@ -5050,7 +5094,7 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
@@ -5122,6 +5166,8 @@ jobs:
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
+            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' }}" \
+            "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
@@ -5474,6 +5520,10 @@ jobs:
       sha_short: ${{ steps.version.outputs.sha_short }}
       sha_tag: ${{ steps.version.outputs.sha_tag }}
       vtag: ${{ steps.version.outputs.vtag }}
+      version: ${{ steps.version.outputs.version }}
+      # The amd64 manifest this run pushed. mirror-image-to-ecr joins it with
+      # image-arm64's digest into the multi-arch index the tags end up on.
+      amd64_digest: ${{ steps.build.outputs.digest }}
     permissions:
       packages: write   # GHCR push
       contents: read
@@ -5729,6 +5779,7 @@ jobs:
       # the token is empty, so an unset secret is a graceful no-op (stack
       # traces ship un-symbolicated until the token lands).
       - name: Build and push image
+        id: build
         if: steps.version.outputs.image_exists != 'true'
         uses: docker/build-push-action@v7
         with:
@@ -6067,6 +6118,97 @@ jobs:
           gh pr merge --auto --squash --repo engram-app/engram-infra "$PR_NUMBER"
 
   # ---------------------------------------------------------------------------
+  # arm64 half of the release image.
+  #
+  # Prod Fargate runs arm64 (Graviton, 20% cheaper per vCPU and GB), and the
+  # self-host image on GHCR is a multi-arch index so arm hosts (Pi, Ampere,
+  # Apple silicon VMs) get a native image while x86 hosts keep theirs.
+  #
+  # GitHub-hosted ON PURPOSE, same reasons as native-arm64: our pools are x86
+  # only, QEMU would multiply the build's CPU on shared boxes, and the
+  # standard arm runner is free for this public repo. It is also off our
+  # ~1 MB/s uplink, so pushing from here is fast.
+  #
+  # Runs on every PR and merge-queue run (build + NIF smoke, no push) so an
+  # arm-only break is caught before merge, not on main. On a main push it also
+  # pushes the arm64 manifest BY DIGEST (untagged); mirror-image-to-ecr joins
+  # it with build-and-publish-image's amd64 digest into one index and moves
+  # the tags onto that index.
+  #
+  # HEX_MIRROR is deliberately not passed: it is a LAN address this runner
+  # cannot reach, and the Dockerfile falls back to repo.hex.pm when empty.
+  # The buildx layer cache lives in the GitHub cache (type=gha). Only main
+  # writes it, so PRs read main's warm cache without each one adding its own
+  # ~1 GB entry to the repo's 10 GB cache budget.
+  image-arm64:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write   # GHCR push by digest, main only
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      IS_MAIN_PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker-container
+
+      - name: Build arm64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          provenance: false
+          sbom: false
+          tags: engram:arm64-smoke
+          cache-from: type=gha,scope=image-arm64
+          cache-to: ${{ env.IS_MAIN_PUSH == 'true' && 'type=gha,scope=image-arm64,mode=max' || '' }}
+          build-args: |
+            VITE_GIT_SHA=${{ github.sha }}
+            RELEASE_SHA=${{ github.sha }}
+
+      - name: Every NIF loads on arm64
+        run: ci/bin/image-nif-smoke engram:arm64-smoke aarch64
+
+      - name: Image name
+        id: name
+        if: env.IS_MAIN_PUSH == 'true'
+        run: echo "ghcr_image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/engram" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        if: env.IS_MAIN_PUSH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same inputs as the build above, so every layer is a hit in this
+      # builder's local state: this step only exports and pushes.
+      - name: Push arm64 manifest by digest
+        id: push
+        if: env.IS_MAIN_PUSH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ steps.name.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=image-arm64
+          build-args: |
+            VITE_GIT_SHA=${{ github.sha }}
+            RELEASE_SHA=${{ github.sha }}
+
+  # ---------------------------------------------------------------------------
   # ECR half of the publish (#1290).
   #
   # Why this is a separate job on a GITHUB-HOSTED runner
@@ -6102,28 +6244,63 @@ jobs:
   # `imagetools create` pushes eagerly, so all three keep working unchanged.
   # It also ships preinstalled on GitHub runners, so this adds no action
   # dependency to pin or audit.
+  #
+  # It also assembles the multi-arch index first: the amd64 manifest from
+  # build-and-publish-image plus the arm64 one from image-arm64, under the
+  # same GHCR tags. ECR then receives the whole index (imagetools copies every
+  # child), so prod's `sha-` tag serves both architectures. ECR's lifecycle
+  # never expires an untagged child while a tagged index references it
+  # ("If an image is referenced by a manifest list, it cannot be expired",
+  # ECR user guide, lifecycle policies).
   mirror-image-to-ecr:
-    needs: [build-and-publish-image]
+    needs: [build-and-publish-image, image-arm64]
     # Skip in lockstep with the build. When build-and-publish-image decides
     # the image already exists, ECR's `sha-` tag is already serving the prod
-    # GitOps chain and there is nothing to mirror.
+    # GitOps chain and there is nothing to mirror. No arm64 digest, no
+    # mirror: prod must never get an amd64-only image once it runs arm64.
     if: |
       always()
       && needs.build-and-publish-image.result == 'success'
       && needs.build-and-publish-image.outputs.image_exists != 'true'
+      && needs.image-arm64.result == 'success'
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest
     permissions:
-      packages: read    # pull the just-pushed image from GHCR
+      packages: write   # retag the GHCR index, then read it for the ECR copy
       id-token: write   # OIDC for the ECR push role
       contents: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: ci/bin
+
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Joins the two single-arch manifests by DIGEST (not by tag), so a rerun
+      # rebuilds the same two-entry index instead of nesting an index in one.
+      - name: Assemble multi-arch index in GHCR
+        env:
+          GHCR_IMAGE: ${{ needs.build-and-publish-image.outputs.ghcr_image }}
+          SHA_SHORT: ${{ needs.build-and-publish-image.outputs.sha_short }}
+          VERSION: ${{ needs.build-and-publish-image.outputs.version }}
+          AMD64_DIGEST: ${{ needs.build-and-publish-image.outputs.amd64_digest }}
+          ARM64_DIGEST: ${{ needs.image-arm64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
+          done
+          docker buildx imagetools create \
+            --tag "${GHCR_IMAGE}:${SHA_SHORT}" \
+            --tag "${GHCR_IMAGE}:${VERSION}" \
+            --tag "${GHCR_IMAGE}:latest" \
+            "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
+          bash ci/bin/require-multiarch "${GHCR_IMAGE}:${SHA_SHORT}"
 
       - name: Configure AWS credentials (OIDC)
         # The ecr_push role trusts on the OIDC `sub` claim only
@@ -6187,6 +6364,11 @@ jobs:
             exit 1
           fi
           echo "::notice::ECR ${SHA_TAG} -> ${DIGEST}"
+
+      # Prod Fargate pulls linux/arm64 from this tag; the infra CI guard
+      # checks it again at plan time, this catches it at publish time.
+      - name: Verify the ECR tag is multi-arch
+        run: bash ci/bin/require-multiarch "${{ vars.AWS_ECR_REPOSITORY }}:${{ needs.build-and-publish-image.outputs.sha_tag }}"
 
   # Submit the Hex SBOM to GitHub's dependency-submission API after merge.
   # GitHub's static mix.lock parser silently fails on this repo (verified

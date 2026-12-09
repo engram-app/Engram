@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Boot the release image just far enough to load every native library it
+# ships, on the runner's own CPU, and fail if any of them does not load.
+#
+# Usage: ci/bin/image-nif-smoke <image-ref> <expected `uname -m`>
+#
+# `bin/engram eval` normally runs config/runtime.exs first, which needs the
+# full prod environment (S3, Clerk, the database). Pointing
+# RELEASE_SYS_CONFIG at an empty sys.config skips the config providers, so
+# this proves only what it is for: the .so files in the image match the
+# image's architecture and link against its libc. A wrong-arch or missing
+# NIF makes Code.ensure_loaded/1 return {:error, :on_load_failure}.
+set -euo pipefail
+
+image="$1"
+want_arch="$2"
+
+# Every module that loads a NIF in the release: our Rust crate, the two
+# rustler_precompiled deps (they download a per-target .so at compile time,
+# so a missing aarch64 build only shows up here) and bcrypt (C, built by
+# elixir_make). Add a module here when a new NIF dependency lands.
+modules='[Engram.Native, Mjml.Native, Yex.Nif, Bcrypt.Base]'
+
+docker run --rm --entrypoint sh "$image" -ec "
+  got=\$(uname -m)
+  [ \"\$got\" = '$want_arch' ] || { echo \"image runs as \$got, want $want_arch\" >&2; exit 1; }
+  echo '[].' > /tmp/smoke.config
+  RELEASE_SYS_CONFIG=/tmp/smoke exec /app/bin/engram eval '
+    for m <- $modules do
+      case Code.ensure_loaded(m) do
+        {:module, ^m} -> IO.puts(\"loaded #{inspect(m)}\")
+        other -> IO.puts(:stderr, \"FAIL #{inspect(m)}: #{inspect(other)}\"); System.halt(1)
+      end
+    end
+    # A real call into our NIF, not just a successful dlopen.
+    bytes = Engram.Native.live_bytes()
+    true = is_integer(bytes)
+    IO.puts(\"engram_native live_bytes=#{bytes} on #{:erlang.system_info(:system_architecture)}\")
+  '
+"

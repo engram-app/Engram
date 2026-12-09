@@ -1,0 +1,40 @@
+# Multi-arch release image (amd64 + arm64)
+
+The release image on GHCR (`latest`, `<version>`, `<sha7>`) and in ECR
+(`sha-<sha7>`) is an image index with linux/amd64 and linux/arm64. Prod
+Fargate can run arm64 (Graviton, 20% cheaper); self-hosters on either
+architecture pull the same tag.
+
+## How it is built (verify.yml)
+
+- `build-and-publish-image` (self-hosted x86, unchanged) pushes the amd64
+  manifest to GHCR under the tags and bumps staging (FastRaid is x86).
+- `image-arm64` runs on GitHub's free `ubuntu-24.04-arm` runner (free only
+  because this repo is public; a private repo would pay per minute). On every
+  PR and merge-queue run it builds the arm64 image and runs
+  `ci/bin/image-nif-smoke`, which loads every NIF (`Engram.Native`, mjml,
+  y_ex, bcrypt) inside the image. On a main push it also pushes the arm64
+  manifest by digest. Its layer cache is the GitHub cache (`type=gha`),
+  written by main only.
+- `mirror-image-to-ecr` joins the two digests into one index, re-points the
+  GHCR tags at it, copies it to ECR and checks both sides with
+  `ci/bin/require-multiarch`.
+- `native-arm64` runs the Rust NIF tests on arm64.
+
+No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
+
+## Gotchas
+
+- A failed `image-arm64` on main means `mirror-image-to-ecr` is skipped and
+  ECR gets nothing for that commit. `deploy-prod.yml` waits on
+  `ci/bin/image-publish-verdict`, which treats that as a failure, not as "image
+  already existed".
+- ECR lifecycle does not expire the untagged per-arch children while a tagged
+  index references them (ECR user guide, lifecycle policies). Never move or
+  delete a `sha-` tag that prod may roll back to.
+- Rolling prod back to an image built before multi-arch publishing needs the
+  infra `engram_cpu_architecture` set back to `X86_64` in the same change;
+  the infra CI guard fails the plan otherwise.
+- Adding a NIF dependency: add its module to `ci/bin/image-nif-smoke`, and
+  check it publishes an `aarch64-unknown-linux-gnu` build if it is
+  rustler_precompiled.

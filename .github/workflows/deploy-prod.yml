@@ -348,8 +348,13 @@ jobs:
       # failed the plan and the deploy stalled until a human re-ran it.
       # release-v0.10.0 died the same way.
       #
-      # So: never write the pin until the job that publishes the image has
-      # actually succeeded. Gating on the producer (rather than polling ECR)
+      # So: never write the pin until the jobs that publish the image have
+      # actually succeeded. Since #1290 the ECR copy is a second job,
+      # mirror-image-to-ecr, which also assembles the amd64+arm64 index (prod
+      # Fargate pulls arm64), so it is the one that really puts the pin in
+      # ECR; build-and-publish-image alone only proves GHCR has the amd64 half.
+      # mirror-image-to-ecr is `skipped` exactly when the build decided the
+      # image already exists, which is fine; any other non-success is not. Gating on the producer (rather than polling ECR)
       # needs no AWS creds here and fails loudly if the image was never built.
       # On the rollback recipe the tagged SHA's main run is long since
       # complete, so this returns on the first poll.
@@ -384,25 +389,28 @@ jobs:
               sleep 30
               continue
             fi
-            job=$(gh run view "$run_id" --repo "$GH_REPO" --json jobs \
-              -q '.jobs[] | select(.name=="build-and-publish-image") | "\(.status)/\(.conclusion)"' \
-              2>/dev/null || echo "")
-            case "$job" in
-              completed/success)
-                echo "${IMAGE_TAG} published by run ${run_id}."
+            jobs=$(gh run view "$run_id" --repo "$GH_REPO" --json jobs 2>/dev/null || echo '{"jobs":[]}')
+            state() { jq -r --arg n "$1" '[.jobs[] | select(.name==$n) | "\(.status)/\(.conclusion)"] | first // ""' <<<"$jobs"; }
+            build=$(state build-and-publish-image)
+            arm=$(state image-arm64)
+            mirror=$(state mirror-image-to-ecr)
+            verdict=$(bash ci/bin/image-publish-verdict "$build" "$arm" "$mirror")
+            case "$verdict" in
+              ok)
+                echo "${IMAGE_TAG} published by run ${run_id} (build=${build}, arm64=${arm:-none}, mirror=${mirror})."
                 exit 0
                 ;;
-              completed/*)
-                echo "::error::build-and-publish-image on run ${run_id} ended '${job}' — ${IMAGE_TAG} was never published. Refusing to pin a non-existent image (ECS would ImagePull-fail; see engram-workspace/docs/context/deploy-guardrails.md)."
+              fail)
+                echo "::error::run ${run_id}: build-and-publish-image='${build}', image-arm64='${arm}', mirror-image-to-ecr='${mirror}' — ${IMAGE_TAG} was never published to ECR. Refusing to pin a non-existent image (ECS would ImagePull-fail; see engram-workspace/docs/context/deploy-guardrails.md)."
                 exit 1
                 ;;
               *)
-                echo "  run ${run_id}: build-and-publish-image=${job:-pending} (poll $i)"
+                echo "  run ${run_id}: build-and-publish-image=${build:-pending}, image-arm64=${arm:-pending}, mirror-image-to-ecr=${mirror:-pending} (poll $i)"
                 ;;
             esac
             sleep 30
           done
-          echo "::error::Timed out after 30 min waiting for build-and-publish-image on ${HEAD_SHA}. Prod NOT moved."
+          echo "::error::Timed out after 30 min waiting for build-and-publish-image + mirror-image-to-ecr on ${HEAD_SHA}. Prod NOT moved."
           exit 1
 
       # Mint a short-lived installation token for the engram-infra-tf
