@@ -221,8 +221,8 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
 
   defp seed_rows!(_user, _vault, _ids, 0, _opts), do: :ok
 
-  # Batches of about 2,000 rows, one transaction each: the vaults FK check
-  # costs ~0.8 ms a row here, and one transaction must finish inside the
+  # Batches of about 2,000 rows, one transaction each: the FK checks (notes,
+  # users) cost per row, and one transaction must finish inside the
   # 15 s checkout.
   defp seed_rows!(user, _vault, ids, rows, opts) do
     for batch <- Enum.chunk_every(ids, max(div(2_000, rows), 1)) do

@@ -34,9 +34,9 @@ defmodule Engram.Indexing.ChunkRows do
   that still reads a `chunks` table nobody writes.
 
   One install-only path remains, for an install whose copy has not
-  finished (a self-host that ran the copy switch off; SaaS has it done):
-  `copied?/0` is false there, and `retire!/1` deletes a re-indexed or
-  de-indexed note's `chunks` rows, so the copy
+  finished (a self-host mid-copy, or one with the copy switched off; SaaS
+  has it done): `copied?/0` is false there, and `retire!/1` deletes a
+  re-indexed, de-indexed or stripped note's `chunks` rows, so the copy
   (`Engram.DataMigrations.ChunkPoints`) never brings back a row the note no
   longer has. The table itself is dropped by a later release, once the
   floor is at this one (`docs/superpowers/plans/2026-12-05-drop-chunks-table.md`).
