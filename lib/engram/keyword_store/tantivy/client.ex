@@ -5,6 +5,8 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   Config (`:engram, :kwsearch`, from env in `config/runtime.exs`):
 
     * `:url` - `https://host:port`
+    * `:cacerts` - DER CA certificates from `KWSEARCH_CA_PEM` (inline PEM);
+      win over `:ca_file`
     * `:ca_file` - CA bundle the listener's certificate must chain to
       (security F6: `verify: :verify_peer`, never plain HTTP in prod)
     * `:token_keys` - `[current, next]` HMAC keys; requests are signed with
@@ -224,22 +226,30 @@ defmodule Engram.KeywordStore.Tantivy.Client do
     |> Req.merge(ServiceConfig.get(:kwsearch_req_options, []))
   end
 
-  defp connect_options(cfg) do
-    case Keyword.get(cfg, :ca_file) do
-      nil ->
-        [protocols: [:http1]]
+  @doc false
+  # Public for its test. Inline `:cacerts` (from `KWSEARCH_CA_PEM`) win
+  # over `:ca_file`; with neither, the default trust store.
+  def connect_options(cfg) do
+    trust =
+      case {Keyword.get(cfg, :cacerts), Keyword.get(cfg, :ca_file)} do
+        {[_ | _] = ders, _} -> [cacerts: ders]
+        {_, nil} -> nil
+        {_, ca} -> [cacertfile: ca]
+      end
 
-      ca ->
-        [
-          protocols: [:http1],
-          transport_opts: [
+    if trust do
+      [
+        protocols: [:http1],
+        transport_opts:
+          [
             verify: :verify_peer,
-            cacertfile: ca,
             customize_hostname_check: [
               match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
             ]
-          ]
-        ]
+          ] ++ trust
+      ]
+    else
+      [protocols: [:http1]]
     end
   end
 end
