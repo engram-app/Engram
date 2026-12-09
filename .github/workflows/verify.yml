@@ -3836,6 +3836,11 @@ jobs:
         # still mirrors, and latest never moves back to an older commit.
         run: bash test/scripts/assemble_release_index_test.sh
 
+      - name: Release image build decision self-check
+        # Guards ci/bin/image-build-decision: a rerun never rebuilds a pushed
+        # sha tag (prod may have pinned its index), and docs-only merges skip.
+        run: bash test/scripts/image_build_decision_test.sh
+
       - name: source mtimes self-check
         # Guards ci/bin/source-mtimes: lib/ must be newer than any cached
         # compile, or Mix skips a same-size edit (#2827).
@@ -5557,14 +5562,6 @@ jobs:
 
       - name: Compute tags and decide build vs skip
         id: version
-        env:
-          # True when both fingerprints already proved green for this content
-          # — i.e. an identical backend tree + plugin SHA has already shipped.
-          # In that state an existing image at the current `mix.exs` version
-          # is expected, not a developer-forgot-to-bump error. This is the
-          # path TF-driven pushes to `.github/CODEOWNERS` (and any other
-          # admin file outside the BACKEND_HASH input set) take.
-          CACHE_HIT_BOTH: ${{ needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true' }}
         run: |
           VERSION=$(grep 'version:' mix.exs | head -1 | sed 's/.*"\(.*\)".*/\1/')
           if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$VERSION"; then
@@ -5583,100 +5580,20 @@ jobs:
             VTAG="$VRAW"
           fi
 
-          # Check whether this version already exists in GHCR.
-          #
-          # Policy (keyed on whether the DEPLOYABLE bytes changed, never on
-          # fingerprint cache state — see the NOTE at the branch below):
-          #   exists + nothing deployable changed    → SKIP build, jump to
-          #                                            deploy (TF-driven push
-          #                                            to .github/** or any
-          #                                            file outside the
-          #                                            deployable path set
-          #                                            — content unchanged, so
-          #                                            the existing image IS
-          #                                            the right one and no
-          #                                            version bump is needed)
-          #   rerun + sha image exists               → SKIP build, jump to
-          #                                            deploy (recovery path
-          #                                            when an earlier attempt
-          #                                            built+pushed but failed
-          #                                            at deploy time — e.g.
-          #                                            IP-allowlist NAT
-          #                                            issue, transient daemon
-          #                                            outage)
-          #   rerun + sha image missing
-          #     + deployable changed                 → BUILD (attempt 1 died
-          #                                            before the push)
-          #   first-attempt + exists
-          #     + deployable changed                 → BUILD + PUSH anyway,
-          #                                            keyed on sha-<7>.
-          #                                            Under release-please,
-          #                                            mix.exs is STICKY
-          #                                            between release cuts
-          #                                            (only release-please
-          #                                            bumps it), so a
-          #                                            deployable merge
-          #                                            landing on an
-          #                                            already-published
-          #                                            :VERSION is now
-          #                                            NORMAL, not a
-          #                                            forgotten-bump error.
-          #   first or rerun + missing               → BUILD + PUSH + DEPLOY
-          #                                            as normal
-          #
-          # When we SKIP, the ECR mirror skips too (mirror-image-to-ecr
-          # gates on this same image_exists output) — re-running on the same
-          # commit produces a byte-identical image, and ECR's existing
-          # `sha-` tag already serves the prod GitOps chain.
-          #
-          # github.run_attempt is 1 on the first push-triggered run, 2+ on
-          # any `gh run rerun` invocation. Cleanly distinguishes "operator is
-          # retrying a known-good build" from a fresh attempt.
-          # Path-aware guard, informational only. verify.yml / ci/ live INSIDE
-          # BACKEND_HASH, so a CI-only merge misses the coarse cache
-          # (cache_hit_both=false) while leaving the image byte-identical —
-          # the existing tag IS correct and rebuilding would be a no-op, so
-          # we still skip in that case. We only note (not error) when a
-          # DEPLOYABLE path actually changed in this merge (the workflow-level
-          # DEPLOYABLE_PATHS, the same set the CI image tag hashes; checkout
-          # is fetch-depth: 0).
-          # Base is the nearest ancestor WITH an image, not HEAD~1: a deployable
-          # merge whose CI died pre-build was otherwise stranded by the next
-          # CI-only merge (f5bb607 / #2020, 2026-10-18).
+          # Build vs skip: ci/bin/image-build-decision (rules there, test in
+          # test/scripts/image_build_decision_test.sh). Keyed on whether the
+          # DEPLOYABLE bytes changed and, on a rerun, whether attempt 1
+          # already pushed the sha tag; never on the VERSION tag (set only
+          # after the multi-arch join) or fingerprint cache state.
+          # mix.exs is sticky between release-please cuts, so a deployable
+          # merge on an already-published VERSION is normal and builds.
+          # Base for DEPLOYABLE is the nearest ancestor WITH an image, not
+          # HEAD~1 (f5bb607 / #2020).
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin > /dev/null
           DEPLOYABLE=$(bash scripts/deployable_paths.sh "$GHCR_IMAGE")
-          IMAGE_EXISTS=false
-          if docker manifest inspect "${GHCR_IMAGE}:${VERSION}" > /dev/null 2>&1; then
-            # NOTE: deliberately does NOT consult CACHE_HIT_BOTH. It used to,
-            # and that made this branch unreachable for every normal merge:
-            # the fingerprints are content hashes and a squash-merge preserves
-            # the tree, so main's hash is byte-identical to the PR head that
-            # just went green and seeded the marker. Every green PR therefore
-            # poisoned its own merge's deploy — staging only ever moved on
-            # release cuts. Proven on main@2ad28658: backend/e2e hashes matched
-            # PR fix/cimd-spec-validation@fa775bbe exactly, and that PR's own
-            # record-pass wrote the markers. (The marker store is the FastRaid
-            # registry, which is ref-agnostic BY DESIGN — actions/cache ref
-            # scoping does not apply and cannot save us here.)
-            #
-            # $DEPLOYABLE already answers the real question — "did the shipped
-            # bytes change" — as a git diff over exactly the deployable path
-            # set. CACHE_HIT_BOTH answered a different question ("did these
-            # tests pass before") and overrode the right answer. A CI/docs-only
-            # merge still skips, because DEPLOYABLE is empty for it.
-            # A rerun skips only when an earlier attempt really pushed this
-            # commit's image. A first attempt that failed before the push
-            # (a hex timeout) left none, and skipping then fails the
-            # publishable check on every rerun.
-            if [ -n "$DEPLOYABLE" ] && { [ "${{ github.run_attempt }}" = "1" ] || ! docker manifest inspect "${GHCR_IMAGE}:${SHA_SHORT}" > /dev/null 2>&1; }; then
-              echo "::notice::Version ${VERSION} already exists in GHCR and deployable paths changed in this merge. mix.exs versions are sticky between release-please cuts (only release-please bumps it), so this is expected — building anyway, keyed on sha-${SHA_SHORT}."
-              echo "::group::Deployable paths changed since last imaged ancestor"; echo "$DEPLOYABLE"; echo "::endgroup::"
-            else
-              DEP_NOTE=$([ -n "$DEPLOYABLE" ] && echo "deployable changed" || echo "CI/docs-only, image unchanged")
-              echo "::notice::Image ${GHCR_IMAGE}:${VERSION} already in GHCR (run_attempt=${{ github.run_attempt }}, cache_hit_both=${CACHE_HIT_BOTH}, ${DEP_NOTE}); skipping build, jumping to deploy."
-              IMAGE_EXISTS=true
-            fi
-          fi
+          DECISION=$(GHCR_IMAGE="$GHCR_IMAGE" SHA_SHORT="$SHA_SHORT" RUN_ATTEMPT="${{ github.run_attempt }}" DEPLOYABLE="$DEPLOYABLE" \
+            bash ci/bin/image-build-decision)
+          IMAGE_EXISTS=$([ "$DECISION" = skip ] && echo true || echo false)
 
           # Emit a newline-separated tag list spanning both registries for
           # docker/build-push-action's `tags:` input. Building the list
@@ -5702,17 +5619,16 @@ jobs:
             # ${VERSION} are set by ci/bin/assemble-release-index on the
             # amd64+arm64 index, forward-only. Tagging them here made them
             # single-arch until the mirror (forever if arm64 failed) and let
-            # a late older build move latest back. Until a mirror sets
-            # ${VERSION}, the exists check above just rebuilds (safe side).
+            # a late older build move latest back.
             echo "tags<<EOF"
             echo "${GHCR_IMAGE}:${SHA_SHORT}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
           if [ "$IMAGE_EXISTS" = "true" ]; then
-            echo "Version ${VERSION} already built; will skip build + push (both registries)."
+            echo "Skipping build + push (ci/bin/image-build-decision)."
           else
-            echo "Version ${VERSION} is new — proceeding with build + push to GHCR."
+            echo "Building ${VERSION} @ ${SHA_SHORT} and pushing to GHCR."
             echo "GHCR tag: ${SHA_SHORT} (latest + ${VERSION} move in mirror-image-to-ecr)"
             if [ -n "$VTAG" ]; then
               echo "ECR tags (mirrored later by mirror-image-to-ecr): ${SHA_TAG}, ${VTAG}"

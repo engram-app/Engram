@@ -42,7 +42,9 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
   are never single-arch.
 - A full rerun of a run whose sha tag is already a complete index reuses that
   index: the rebuilt arm64 digest is dropped, so the sha tag (and the digest
-  prod pinned) never moves.
+  prod pinned) never moves. That holds only because a rerun never rebuilds a
+  sha tag attempt 1 pushed (`ci/bin/image-build-decision`); the decision is not
+  keyed on the `<version>` tag, which now exists only after the join.
 - ECR lifecycle does not expire the untagged per-arch children while a tagged
   index references them (ECR user guide, lifecycle policies). Never move or
   delete a `sha-` tag that prod may roll back to.

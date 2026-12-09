@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# ci/bin/image-build-decision: should build-and-publish-image build and push
+# this commit's amd64 image? Prints `build` or `skip`. Caller: verify.yml
+# build-and-publish-image ("Compute tags and decide build vs skip").
+#
+# Env: GHCR_IMAGE SHA_SHORT RUN_ATTEMPT,
+#      DEPLOYABLE (scripts/deployable_paths.sh output; empty = image bytes
+#      unchanged since the nearest imaged ancestor).
+# Needs a prior `docker login ghcr.io`.
+#
+#   rerun + sha tag exists       -> skip. Attempt 1 already pushed it, and
+#                                   by now it may be the amd64+arm64 index
+#                                   ECR holds and prod pinned by digest. A
+#                                   rebuild overwrites that tag with a new
+#                                   amd64-only manifest, the mirror re-joins
+#                                   new digests, and the pinned index goes
+#                                   untagged (ECR expires it after 7 days).
+#                                   ci/bin/assemble-release-index reuses or
+#                                   finishes what attempt 1 left.
+#   nothing deployable changed   -> skip. No new bytes; mirror-image-to-ecr
+#                                   is gated on deployable, so an amd64-only
+#                                   push here would never reach ECR.
+#   otherwise                    -> build.
+#
+# Not keyed on the VERSION tag: since build-and-publish-image stopped
+# pushing it, VERSION appears only after assemble-release-index, so it no
+# longer says whether this commit or its bytes were pushed.
+set -euo pipefail
+
+: "${GHCR_IMAGE:?}" "${SHA_SHORT:?}" "${RUN_ATTEMPT:?}"
+DEPLOYABLE="${DEPLOYABLE:-}"
+
+if [ "$RUN_ATTEMPT" != 1 ] && docker manifest inspect "${GHCR_IMAGE}:${SHA_SHORT}" >/dev/null 2>&1; then
+  echo "::notice::rerun (attempt ${RUN_ATTEMPT}) and ${GHCR_IMAGE}:${SHA_SHORT} already exists; not rebuilding it" >&2
+  echo skip
+elif [ -z "$DEPLOYABLE" ]; then
+  echo "::notice::CI/docs-only merge, image bytes unchanged; skipping build" >&2
+  echo skip
+else
+  echo "::group::Deployable paths changed since last imaged ancestor" >&2
+  echo "$DEPLOYABLE" >&2
+  echo "::endgroup::" >&2
+  echo build
+fi
