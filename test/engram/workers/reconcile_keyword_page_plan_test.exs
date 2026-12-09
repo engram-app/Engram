@@ -31,4 +31,15 @@ defmodule Engram.Workers.ReconcileKeywordPagePlanTest do
              "the page aggregates or sorts\n" <> plan
     end
   end
+
+  test "notes (user_id, id) is indexed and valid" do
+    %{rows: [[def, valid]]} =
+      Repo.query!(
+        "SELECT pg_get_indexdef(i.indexrelid), i.indisvalid FROM pg_index i " <>
+          "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'notes_user_id_id_index'"
+      )
+
+    assert def =~ "(user_id, id)"
+    assert valid
+  end
 end
