@@ -163,7 +163,13 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
     end
 
     defp offsets_ms do
-      at = all_enqueued(worker: LegalNoticeEmail) |> Enum.map(& &1.scheduled_at) |> Enum.sort()
+      # `DateTime` sorter: a bare Enum.sort/min compares the struct's fields
+      # (microsecond before second), not the instant.
+      at =
+        all_enqueued(worker: LegalNoticeEmail)
+        |> Enum.map(& &1.scheduled_at)
+        |> Enum.sort(DateTime)
+
       first = hd(at)
       Enum.map(at, &DateTime.diff(&1, first, :millisecond))
     end
@@ -177,7 +183,12 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
 
       # 5 live users (one from the outer setup) at 2 per second.
       assert offsets_ms() == [0, 500, 1000, 1500, 2000]
-      first = all_enqueued(worker: LegalNoticeEmail) |> Enum.map(& &1.scheduled_at) |> Enum.min()
+
+      first =
+        all_enqueued(worker: LegalNoticeEmail)
+        |> Enum.map(& &1.scheduled_at)
+        |> Enum.min(DateTime)
+
       assert DateTime.diff(first, before, :second) in 0..2
     end
 

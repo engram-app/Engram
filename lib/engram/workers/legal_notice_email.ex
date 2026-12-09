@@ -27,8 +27,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
   # No `unique`: the dispatch inserts with `Oban.insert_all`, which Oban OSS
   # inserts without a uniqueness check. Once-per-user comes from the dispatch's
   # claim on `notified_at` / `reminded_at`; clearing one is how you resend.
-  @queue :events
-  use Oban.Worker, queue: @queue, max_attempts: 10
+  use Oban.Worker, queue: :events, max_attempts: 10
 
   import Ecto.Query
 
@@ -37,6 +36,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
   alias Engram.Jobs
   alias Engram.Legal
   alias Engram.Legal.TermsVersion
+  alias Engram.Logger.Metadata
   alias Engram.Mailer
   alias Engram.Onboarding
   alias Engram.Repo
@@ -105,8 +105,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
     worker = Oban.Worker.to_string(__MODULE__)
 
     from(j in Oban.Job,
-      where:
-        j.state == "discarded" and j.queue == ^Atom.to_string(@queue) and j.worker == ^worker,
+      where: j.state == "discarded" and j.queue == ^queue_name() and j.worker == ^worker,
       where: j.discarded_at >= ^from and j.discarded_at < ^to,
       group_by: [j.args["document"], j.args["version"], j.args["kind"]],
       select: {j.args["document"], j.args["version"], j.args["kind"], count(j.id)}
@@ -115,7 +114,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
     |> Enum.each(fn {document, version, kind, count} ->
       Logger.warning(
         "Legal notice emails dropped: document=#{document} version=#{version} kind=#{kind} count=#{count} discarded between #{DateTime.to_iso8601(from)} and #{DateTime.to_iso8601(to)}",
-        Engram.Logger.Metadata.with_category(:warning, :lifecycle,
+        Metadata.with_category(:warning, :lifecycle,
           reason_label: :legal_notice_dropped,
           document: document,
           version: version,
@@ -136,7 +135,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
     last =
       from(j in Oban.Job,
         # `queue` so the (state, queue, ...) btree serves it (`Engram.Jobs.unique/2`).
-        where: j.queue == ^Atom.to_string(@queue) and j.worker == ^worker,
+        where: j.queue == ^queue_name() and j.worker == ^worker,
         where: j.state in ["scheduled", "available"],
         where: is_nil(j.attempted_at),
         select: max(j.scheduled_at)
@@ -151,4 +150,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
         Enum.max([now, DateTime.add(last, div(1000, sends_per_second()), :millisecond)], DateTime)
     end
   end
+
+  # The queue from `use Oban.Worker` above, as oban_jobs stores it.
+  defp queue_name, do: __opts__() |> Keyword.fetch!(:queue) |> Atom.to_string()
 end

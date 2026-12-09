@@ -9,6 +9,8 @@ defmodule Engram.Email.Resend do
 
   @behaviour Engram.Email.Provider
 
+  alias Engram.Logger.Metadata
+
   require Logger
 
   @endpoint "https://api.resend.com/emails"
@@ -52,7 +54,7 @@ defmodule Engram.Email.Resend do
           {:error, reason} ->
             Logger.error(
               "Resend transport error",
-              Engram.Logger.Metadata.with_category(:error, :lifecycle, reason: inspect(reason))
+              Metadata.with_category(:error, :lifecycle, reason: inspect(reason))
             )
 
             {:error, reason}
@@ -100,11 +102,11 @@ defmodule Engram.Email.Resend do
   # snake_case identifier. Not under `:name`: RedactFilter scrubs that key.
   defp log_failure(status, body) do
     error_name = error_name(body)
-    error_message = Engram.Logger.Metadata.upstream_error(body)
+    error_message = Metadata.upstream_error(body)
 
     Logger.error(
       "Resend send failed: status=#{status} error_name=#{error_name} error=#{error_message}",
-      Engram.Logger.Metadata.with_category(:error, :lifecycle,
+      Metadata.with_category(:error, :lifecycle,
         status: status,
         error_name: error_name,
         error_message: error_message,
