@@ -1,15 +1,15 @@
 defmodule Engram.DataMigrations.ChunkPoints do
   @moduledoc """
   The `chunks` to `chunk_points` copy (workspace
-  prod-db-storage-audit-2026-11-29, Item 3), as release 0.108.0 runs it:
+  prod-db-storage-audit-2026-11-29, Item 3), as step 3 of retiring `chunks` runs it:
   every live note's `chunks` row with no `chunk_points` twin gets one, so
-  `chunk_points` (the only table any reader reads since 0.108.0) holds
+  `chunk_points` (the only table any reader reads since step 3) holds
   every point. SaaS closed this ledger in release 0.107.0; it is left for
   an install that ran the copy switch off (a self-host).
 
     * Inserted from the `chunks` row: `slice_sum` and `display_ct` NULL,
       `member_fps` from `member_hmacs`, and `context_hmac` NULL. The
-      fingerprint is NOT copied: 0.108.0 clears and re-keys fingerprints on
+      fingerprint is NOT copied: step 3 clears and re-keys fingerprints on
       `chunk_points` only, so a `chunks` value may be one a clear removed,
       and a stale fingerprint would let an index pass reuse a vector for
       changed text. A NULL reads as "changed": the next edit re-embeds.
@@ -43,7 +43,7 @@ defmodule Engram.DataMigrations.ChunkPoints do
 
   ## Switch
 
-  `chunk_points_backfill`, default ON from release 0.108.0 (it was OFF while
+  `chunk_points_backfill`, default ON from step 3 (it was OFF while
   a release that did not dual-write could still be running; the rollback
   floor is past it now). Off by itself once `ChunkRows.copied?/0` is true
   (SaaS, or 0.107.0's write-stop latch).

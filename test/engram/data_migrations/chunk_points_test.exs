@@ -1,5 +1,5 @@
 defmodule Engram.DataMigrations.ChunkPointsTest do
-  # The `chunks` to `chunk_points` copy, as release 0.108.0 runs it (missing
+  # The `chunks` to `chunk_points` copy, as step 3 of retiring `chunks` runs it (missing
   # twins of live notes only, no fingerprint). The per-user
   # path runs here; the fleet maintenance-pool path of the same pass runs in
   # `MaintenancePoolRegistryTest`, which takes every registered migration.

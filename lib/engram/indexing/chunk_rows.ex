@@ -22,14 +22,16 @@ defmodule Engram.Indexing.ChunkRows do
   cannot express) is the only raw SQL here, as `Notes.BulkRename` does for
   notes.
 
-  ## Retiring `chunks` (step 3, release 0.108.0)
+  ## Retiring `chunks` (step 3, the code removal)
 
   `chunks` is neither read nor written by any request path: `chunk_points`
   is the only table of chunk rows. Release 0.107.0 (step 2) switched the
-  readers once the `chunk_points_backfill` copy was done and stopped the
-  `chunks` writes behind the rollback floor; this release needs the floor
-  at `reads_release/0` (`floor_test.exs`), so no rollback lands on a
-  release that still reads a `chunks` table nobody writes.
+  readers once the `chunk_points_backfill` copy was done or the write-stop
+  latch was set, and coded the `chunks` write stop behind the rollback
+  floor; 0.108.0, built with the floor at 0.107.1, stopped the writes on
+  SaaS and set the latch. This release needs the floor at
+  `reads_release/0` (`floor_test.exs`), so no rollback lands on a release
+  that still reads a `chunks` table nobody writes.
 
   One install-only path remains, for an install whose copy has not
   finished (a self-host that ran the copy switch off; SaaS has it done):

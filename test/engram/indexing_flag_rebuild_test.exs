@@ -46,7 +46,7 @@ defmodule Engram.IndexingFlagRebuildTest do
   end
 
   # Every clear of the reuse marker hits `chunk_points` (the only chunk table
-  # since 0.108.0), scoped to the flagged note or user.
+  # since step 3 of retiring `chunks`), scoped to the flagged note or user.
   describe "chunk_points.context_hmac clears" do
     setup do
       {:ok, user} = Engram.Crypto.ensure_user_dek(insert(:user))

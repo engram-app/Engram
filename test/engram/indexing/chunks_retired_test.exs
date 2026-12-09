@@ -1,6 +1,6 @@
 defmodule Engram.Indexing.ChunksRetiredTest do
   @moduledoc """
-  Release 0.108.0 (step 3 of retiring `chunks`): every reader reads
+  Step 3 of retiring `chunks` (the code removal): every reader reads
   `chunk_points`, whatever the copy's ledger says, and nothing writes
   `chunks` except `ChunkRows.retire!/1`, which deletes a note's rows only
   while the copy is open (a self-host that has not finished it).

@@ -1,33 +1,41 @@
-# Retiring `chunks`, step 3: remove the code (0.108.0), drop the table (0.109.0)
+# Retiring `chunks`, step 3: remove the code (R4), drop the table (R5)
 
-_2026-12-05. Status: HOLD. Step 3a (0.108.0) is coded on `feat/drop-chunks-table`
-(draft PR). Step 3b (0.109.0, the drop) is planned here and not coded._
+_2026-12-05, renumbered 2026-12-08. Status: HOLD. Step 3a (release R4, 0.109.0
+or later) is coded on `feat/drop-chunks-table` (draft PR Engram#2824). Step 3b
+(release R5, the drop) is planned here and not coded._
 
 Earlier steps: step 1 (0.106.0) added `chunk_points.context_hmac` and the
 `chunk_points_backfill` copy (`Engram.DataMigrations.ChunkPoints`). Step 2
 (0.107.0, Engram#2806) moved every reader to `chunk_points` once the copy is
-done, and stopped `chunks` writes behind the rollback floor, a kill switch
-(`chunks_write_stop`) and a latch (`chunks_write_stopped`). As of today 0.107.0
-is merged on main but not tagged (latest tag: release-v0.106.0), and the floor is
-release-v0.101.1.
+done or the latch is set, and coded the `chunks` write stop behind the
+rollback floor, a kill switch (`chunks_write_stop`) and a latch
+(`chunks_write_stopped`).
+
+State on 2026-12-08: prod runs 0.108.0 (3e6a002a4). It was built with the
+floor at release-v0.107.1 (Engram#2821), so it never writes `chunks`; it
+deletes a note's `chunks` rows on re-index and set the latch on prod at
+2026-12-08 23:56:55Z. `priv/release_floor_contains` pins Engram#2806 and
+Engram#2826 (the LATERAL counts). R4 ships after R1 (0.108.0) has soaked 24 h
+and R2 (folder moves, Engram#2816 and others) has shipped.
 
 ## Why two releases, not one
 
-The drop cannot ship in 0.108.0:
+The drop cannot ship with the code removal:
 
-- **Rollback.** 0.107.0 still touches `chunks` unconditionally: the fingerprint
-  clears, the DEK re-key, the token-count write after a resparse, and the delete
-  of a note's rows when writes are stopped. A rollback from a dropped table to 0.107.0
-  would fail those paths. The drop therefore needs the floor at the first release
-  that touches `chunks` nowhere on SaaS, which is 0.108.0.
+- **Rollback.** 0.107.1 and 0.108.0 still touch `chunks` unconditionally:
+  0.107.1 diff-writes it (its build has the floor at 0.101.1), 0.108.0 deletes
+  a re-indexed note's rows, and both delete rows in CleanupVault, the trash
+  strip and HardDelete, and run the copy. A rollback from a dropped table to
+  either would fail those paths. The drop therefore needs the floor at the
+  first release that touches `chunks` nowhere on SaaS, which is R4.
 - **Repo rule.** The verify.yml `contract-references` gate fails a `*_drops`
-  migration while lib/ still references the dropped table. 0.108.0 keeps the copy
+  migration while lib/ still references the dropped table. R4 keeps the copy
   for self-hosts, so it still references `chunks`.
 
 This is release J then K (folder path hash) and release O then P (notes path
 keys): stop the reads and writes, raise the floor, then drop.
 
-## Step 3a: release 0.108.0 (this PR)
+## Step 3a: release R4 (this PR)
 
 Code (`feat/drop-chunks-table`):
 
@@ -36,56 +44,66 @@ Code (`feat/drop-chunks-table`):
   rotation's orphan check, OrphanSweep, ReconcileEmbeddings,
   ReconcileNotePayloads, and the `note_index_state` drift check. `ChunkRows` loses
   `source/0`, `table/0`, `points?/0`, `write_chunks?/1`, `floors?/1`,
-  `check_twins/2`, `write!/3`. The `chunks_write_stop` flag key goes.
+  `check_twins/2`, `write!/3`. The `chunks_write_stop` flag key goes. The
+  LATERAL per-note counts (`ChunkRows.note_count/1`, Engram#2826) stay, on
+  `chunk_points` only.
 - No request path writes `chunks`. The fingerprint clear, re-key, resparse length
   write and `recount!/2` work on `chunk_points` only. CleanupVault and the trash
   strip no longer delete `chunks` rows: the note's FK cascade does that, and a
   stripped note's leftover rows are ignored by the copy and removed by the drop.
 - One install-only write remains. `ChunkRows.retire!/1` deletes the notes'
   `chunks` rows while `ChunkRows.copied?/0` is false, which is when the copy ledger
-  is open and 0.107.0's latch is unset (a self-host). It runs on re-index,
+  is open and the latch is unset (a self-host). It runs on re-index,
   de-index and strip, so the copy never brings back rows a note no longer has. On
   SaaS `copied?/0` is true (cached per node), so it writes nothing and costs no query.
 - The copy (`chunk_points_backfill`) is **on by default** (decided by god for
   Todd). It inserts only missing twins of live notes, with `context_hmac` NULL.
-  It never touches an existing twin: 0.108.0 clears and re-keys fingerprints on
+  It never touches an existing twin: R4 clears and re-keys fingerprints on
   `chunk_points` only, so copying a `chunks` fingerprint could bring back one a
   clear removed and reuse a vector for changed text. A NULL means one re-embed on
   the next edit of that chunk. The copy turns itself off once `copied?/0` is true.
 - The `Chunk` schema and the `chunks` table stay, for the copy and `retire!/1`.
-- Floor: `floor_test.exs` asserts `Floor.at_least?(ChunkRows.reads_release())`
-  (release-v0.107.0), and `priv/release_floor_contains` pins Engram#2806's merge
-  commit. Both are red until 0.107.0 is tagged and the floor is raised. That red
-  is the HOLD.
+- Floor: no raise. R4 needs every rollback target to read `chunk_points`
+  and to need nothing from `chunks`; release-v0.107.1 (on main since
+  Engram#2821) is enough. `floor_test.exs` asserts it, and
+  `priv/release_floor_contains` pins Engram#2806 and Engram#2826.
 
 Self-host: an install that never ran the copy reads `chunk_points` only from
-0.108.0 on. Until the copy finishes (default on, about 50k rows an hour), search
+R4 on. Until the copy finishes (default on, about 50k rows an hour), search
 misses notes not re-indexed since 2026-10-21. Release notes must say so.
 
-Rollback of 0.108.0: deploy 0.107.0 (at or above the floor). With the latch set,
-0.107.0 reads `chunk_points` and finds every row 0.108.0 wrote. The
-`chunks_write_stop` flip-back is gone with 0.108.0. To write `chunks` again, roll
-back to 0.107.0 and flip it there.
+Rollback of R4 on SaaS: deploy 0.108.0 (or 0.107.1, the floor). With the latch
+set, both read `chunk_points` and find every row R4 wrote. Neither needs
+`chunks` whole: their reads go through `ChunkRows.source/0`, and 0.107.1's
+twin check only counts mismatches (telemetry and one Loki line, expected
+noise after a rollback). To write `chunks` again, roll back to 0.107.1 and
+flip `chunks_write_stop` there.
 
-## Step 3b: release 0.109.0, the drop (planned, not coded)
+Rollback of R4 on a self-host whose copy is still open: the latch is unset,
+so 0.107.1 and 0.108.0 read `chunks`, which lacks the rows `retire!/1`
+deleted for notes re-indexed under R4. Those notes miss search hits until
+their next re-index. No floor fixes this (every rollback target gates the
+same way); it is the accepted cost of not latching, since setting the latch
+would also stop the copy.
+
+## Step 3b: release R5, the drop (planned, not coded)
 
 ### Preconditions (all must hold before Todd's yes)
 
-1. 0.107.0 and 0.108.0 tagged and running on prod. The floor is raised to
-   release-v0.108.0 (a Todd PR), and `priv/release_floor_contains` lists
-   0.108.0's merge commit.
+1. R4 tagged and running on prod. The floor is raised to R4's release tag
+   (a Todd PR), and `priv/release_floor_contains` lists R4's merge commit.
 2. The latch is set and the copy ledger is done on prod (query V1).
 3. No `chunks` writes for 7 days on prod: `n_tup_ins + n_tup_upd + n_tup_del`
    unchanged across two V2 readings 7 days apart (stats reset noted). Any
    increase means a writer survived: stop.
-4. No reader left: on the 0.109.0 branch,
+4. No reader left: on the R5 branch,
    `git grep -nwE 'chunks|Chunk|Engram\.Notes\.Chunk' -- lib priv/repo/*.exs | grep -v migrations/`
    shows only comments, the boot step and its migration file. The CI
    `contract-references` gate passes.
 5. Staging ran the boot step on a copy of prod-sized data. Lock wait and
    duration were recorded in the PR.
 
-### Code (0.109.0)
+### Code (R5)
 
 - Delete `Engram.Notes.Chunk`, `Engram.DataMigrations.ChunkPoints` (and its
   registry entry), `ChunkRows.retire!/1` and `copied?/0` with their call sites,
@@ -95,7 +113,7 @@ back to 0.107.0 and flip it there.
   flag `chunks_contract` (default on), registered in
   `Engram.Release.boot_steps/0` after `NotesPathContract`. Before any DDL it
   defers (warning, ledger open, boot continues) unless:
-  - `Floor.at_least?("release-v0.108.0")` (`:contract_floors` `:hold` in test
+  - `Floor.at_least?(<R4's release tag>)` (`:contract_floors` `:hold` in test
     config, as P does);
   - `DataMigrations.done?("chunk_points_backfill", 1)` or
     `done?("chunks_write_stopped", 1)`;
@@ -125,7 +143,7 @@ back to 0.107.0 and flip it there.
 
 ### Snapshot (before the deploy, manual, Todd or his named operator)
 
-1. Before merging the 0.109.0 infra bump PR:
+1. Before merging the R5 infra bump PR:
    `aws rds create-db-snapshot --db-instance-identifier <prod instance> --db-snapshot-identifier engram-prod-pre-drop-chunks-<yyyymmdd>`
 2. Wait until it is `available`:
    `aws rds wait db-snapshot-available --db-snapshot-identifier engram-prod-pre-drop-chunks-<yyyymmdd>`.
@@ -141,7 +159,7 @@ Agents have no prod access. This step is a human's.
   or rewrite rows, and its WAL is a few records, so its cost does not grow with
   1.8M rows beyond unlinking the files. Expected milliseconds to a second.
   Measure on staging (precondition 5).
-- Locks: ACCESS EXCLUSIVE on `chunks`. Nothing in 0.108.0 or later reads or
+- Locks: ACCESS EXCLUSIVE on `chunks`. Nothing in R4 or later reads or
   writes it on SaaS, so it waits only for stray sessions (psql, an analytics
   query). The FK drops briefly lock `notes`, `vaults` and `users`; each is capped
   by the 5 s `lock_timeout` and retried inside the 15 s boot budget, otherwise
@@ -149,15 +167,15 @@ Agents have no prod access. This step is a human's.
 - Size freed: read it from V4 before the drop (heap plus indexes, likely a few
   hundred MB). RDS storage does not shrink; the space returns to the instance's
   free space.
-- Rolling deploy: tasks of 0.108.x still running while a 0.109.0 task boots
+- Rolling deploy: tasks of R4 still running while an R5 task boots
   never touch `chunks` on SaaS (`copied?/0` is true), so they are unaffected.
 
 ### Rollback
 
 - Before the boot step runs (deferred, or the flag off): an ordinary rollback to
-  0.108.x.
+  R4.
 - After it runs: **the drop cannot be undone in place.** The code can roll back
-  to 0.108.x, which never needs `chunks` on SaaS, so a rollback needs no data.
+  to R4, which never needs `chunks` on SaaS, so a rollback needs no data.
   Getting the old rows back means restoring the snapshot to a new instance and
   copying `chunks` across: a manual, Todd-approved incident step. Nothing reads
   those rows today, so we do not expect to need it.
@@ -176,10 +194,9 @@ Agents have no prod access. This step is a human's.
 
 ## What needs Todd
 
-1. Raise the floor to release-v0.107.0 (after 0.107.0 is tagged and live), which
-   unblocks 0.108.0.
-2. Ship 0.108.0, including the self-host release note about the copy window.
-3. Raise the floor to release-v0.108.0 (after 0.108.0 is live).
-4. Approve the 0.109.0 PR, the drop. This is irreversible on prod customer data.
-5. Take or delegate the RDS snapshot and confirm it is `available` before the
-   0.109.0 deploy.
+1. Ship R4 (after R1 has soaked 24 h and R2 has shipped), including the
+   self-host release note about the copy window. No floor raise first.
+2. Raise the floor to R4's release tag (after R4 is live).
+3. Approve the R5 PR, the drop. This is irreversible on prod customer data.
+4. Take or delegate the RDS snapshot and confirm it is `available` before the
+   R5 deploy.
