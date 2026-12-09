@@ -8,8 +8,8 @@ defmodule Engram.Workers.ConnectionCreated do
   last 30 days, see `Engram.OAuth.prior_connection?/3`) it:
 
     * broadcasts `connection_created` on `user:{id}`, which an open vault tab
-      shows as "{client} is connected" (first attempt only, so a retried
-      email does not repeat it);
+      shows as "{client} is connected" (first run only, so a retried or
+      snoozed email does not repeat it);
     * for an MCP client, sends the "you're connected" email with the vault
       link (`Engram.Mailer.send_connected/3`), its result mapped by
       `Engram.Mailer.job_result/2`: a failed send is retried, a 429 snoozes,
@@ -47,13 +47,13 @@ defmodule Engram.Workers.ConnectionCreated do
   end
 
   @impl Oban.Worker
-  def perform(%Oban.Job{attempt: attempt, args: args} = job) do
+  def perform(%Oban.Job{args: args} = job) do
     %{"user_id" => user_id, "client_id" => client_id, "connection_id" => connection_id} = args
 
     with %User{} = user <- Repo.get(User, user_id),
          %Client{} = client <- Repo.get(Client, client_id),
          false <- OAuth.prior_connection?(user_id, client_id, connection_id) do
-      if attempt == 1, do: broadcast(user_id, client)
+      if first_run?(job), do: broadcast(user_id, client)
       if client.kind == "mcp", do: email(user, client, job), else: :ok
     else
       _ -> :ok
@@ -69,6 +69,11 @@ defmodule Engram.Workers.ConnectionCreated do
 
     :ok
   end
+
+  # Oban 2.24 snooze decrements `attempt`, so the run after a 429 snooze is
+  # attempt 1 again; `meta["snoozed"]` marks it as a rerun.
+  defp first_run?(%Oban.Job{attempt: 1, meta: meta}), do: not is_map_key(meta || %{}, "snoozed")
+  defp first_run?(_job), do: false
 
   defp email(user, client, job),
     do: user |> Mailer.send_connected(client.client_name, app_url()) |> Mailer.job_result(job)
