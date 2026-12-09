@@ -118,7 +118,7 @@ defmodule Engram.Native.CacheDigestTest do
           ),
           do: <<cp::utf8>>
 
-    # OTP 27 (Unicode 15.0) has 996 of them.
+    # OTP 27 (Unicode 15.0) has 996 of them; later versions only add.
     assert length(letters) > 900
     others = letters |> Enum.take_every(div(length(letters), 64)) |> Enum.take(64)
 
@@ -287,9 +287,10 @@ defmodule Engram.Native.CacheDigestTest do
   end
 
   test "digests_many/2 equals digests/2, falling back to Elixir where the NIF answers nil" do
-    texts = ["plain", "cafe\u{301}", "new \u{1FAE9}", <<0xFF>>, ["io", "data"]]
+    # U+1FAFF: unassigned in OTP 29's Unicode 17.0.
+    texts = ["plain", "cafe\u{301}", "new \u{1FAFF}", <<0xFF>>, ["io", "data"]]
     assert VectorCache.digests_many(texts, @opts) == Enum.map(texts, &elixir/1)
-    assert Native.cache_digests(["new \u{1FAE9}"], @prefixes) == [nil]
+    assert Native.cache_digests(["new \u{1FAFF}"], @prefixes) == [nil]
   end
 
   test "digests_many/2 splits a large batch across calls, in order" do

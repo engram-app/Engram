@@ -10,7 +10,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends build-essent
     && rm -rf /var/lib/apt/lists/*
 # Rust for native/ (in-house NIFs): same digest-pinned image as the release
 # Dockerfile's builder stage.
-COPY --from=rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 /usr/local/rustup /usr/local/rustup
-COPY --from=rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 /usr/local/cargo /usr/local/cargo
+COPY --from=rust:1.95.0-slim-trixie@sha256:e14e87345b4d5964ddcc3491d27ee046a0f23820f340c3c1e24da6880141f7c0 /usr/local/rustup /usr/local/rustup
+COPY --from=rust:1.95.0-slim-trixie@sha256:e14e87345b4d5964ddcc3491d27ee046a0f23820f340c3c1e24da6880141f7c0 /usr/local/cargo /usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN mix local.hex --force && mix local.rebar --force

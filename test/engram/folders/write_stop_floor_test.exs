@@ -9,6 +9,8 @@ defmodule Engram.Folders.WriteStopFloorTest do
   # moved-folder feed (`Engram.Sync.moved_feed?/1`), so they keep syncing.
   use ExUnit.Case, async: true
 
+  import Engram.Test.Opaque
+
   alias Engram.Folders.WriteStop
   alias Engram.PluginVersion
   alias Engram.Release.Floor
@@ -38,7 +40,8 @@ defmodule Engram.Folders.WriteStopFloorTest do
   # Lowering s4_plugin turns the moved-folder feed off for real clients, so
   # it needs a plugin proven to apply such moves (moduledoc preconditions).
   test "s4_plugin stays the sentinel until a folder-move plugin is verified" do
-    case WriteStop.verified_folder_move_plugin() do
+    # Opaque: the constant is nil today; the arm below is for when it is set.
+    case opaque(WriteStop.verified_folder_move_plugin()) do
       nil -> assert WriteStop.s4_plugin() == "999.0.0"
       v -> assert Version.compare(WriteStop.s4_plugin(), v) != :lt
     end

@@ -362,7 +362,9 @@ defmodule Engram.Cache.RequestLookupsTest do
       Engram.Cache.clear_local(:api_key)
 
       {_, qs} =
-        queries(fn -> assert {_, [_]} = Accounts.cached_api_key(Engram.Crypto.sha256_hex(raw)) end)
+        queries(fn ->
+          assert {_, [_]} = Accounts.cached_api_key(Engram.Crypto.sha256_hex(raw))
+        end)
 
       reads = Enum.filter(qs, &(&1.sql =~ "api_key"))
       assert [read] = Enum.filter(reads, &(&1.sql =~ ~r/^SELECT/ and &1.sql =~ "key_hash"))

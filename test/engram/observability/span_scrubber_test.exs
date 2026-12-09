@@ -28,7 +28,10 @@ defmodule Engram.Observability.SpanScrubberTest do
       b = SpanScrubber.scrub(%{:"http.request.method" => :GET, :"url.path" => @canary_path})
 
       other =
-        SpanScrubber.scrub(%{:"http.request.method" => :GET, :"url.path" => "/api/notes/Other.md"})
+        SpanScrubber.scrub(%{
+          :"http.request.method" => :GET,
+          :"url.path" => "/api/notes/Other.md"
+        })
 
       assert a[:"engram.path.ref"] =~ ~r/\A[0-9a-f]{12}\z/
       assert a[:"engram.path.ref"] == b[:"engram.path.ref"]

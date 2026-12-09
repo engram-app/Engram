@@ -71,6 +71,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/folders/",
     "lib/engram/attachments.ex",
     "lib/engram/crypto/",
+    # Lowercases the names the stored keys hash: pure, no Logger call.
+    "lib/engram/casefold.ex",
     "lib/engram/logs.ex",
     # In scope rather than out, on this file's own stated rule: its three
     # Logger calls are static strings today and cannot reach content, but
@@ -79,6 +81,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # by nothing. It reports boot-time role and pool configuration, so a raw
     # term is a plausible future addition.
     "lib/engram/repo/tenancy_guard.ex",
+    # Boot-time TLS/OpenSSL capability line, no user data; in scope for the
+    # same reason as tenancy_guard: a raw term added later gets scanned.
+    "lib/engram/tls.ex",
     # Reads note and user ids to drive repairs and logs COUNTS only; in scope
     # so a future log of an id or a raw term is scanned.
     "lib/engram/bookkeeping/",

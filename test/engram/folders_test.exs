@@ -23,7 +23,7 @@ defmodule Engram.FoldersTest do
   defp corrupt_user_dek!(user) do
     blob = Engram.Repo.reload!(user).encrypted_dek
     last_index = byte_size(blob) - 1
-    <<head::binary-size(last_index), last>> = blob
+    <<head::binary-size(^last_index), last>> = blob
 
     Engram.Repo.update_all(
       from(u in Engram.Accounts.User, where: u.id == ^user.id),
@@ -42,7 +42,7 @@ defmodule Engram.FoldersTest do
     row = Engram.Repo.get!(Engram.Attachments.Attachment, att_id, skip_tenant_check: true)
     ct = row.path_ciphertext
     last_index = byte_size(ct) - 1
-    <<head::binary-size(last_index), last>> = ct
+    <<head::binary-size(^last_index), last>> = ct
 
     Engram.Repo.update_all(
       from(a in Engram.Attachments.Attachment, where: a.id == ^att_id),
@@ -380,7 +380,9 @@ defmodule Engram.FoldersTest do
       seed(user, vault)
 
       {{:ok, %{notes: 1, attachments: 3}}, queries} =
-        Engram.QueryRecorder.record(fn -> Folders.delete(user, vault, "Docs", recursive: true) end)
+        Engram.QueryRecorder.record(fn ->
+          Folders.delete(user, vault, "Docs", recursive: true)
+        end)
 
       txns = Engram.QueryRecorder.transactions(queries)
       seq_bumps = fn txn -> Enum.count(txn, &(&1 =~ "change_seq = change_seq +")) end

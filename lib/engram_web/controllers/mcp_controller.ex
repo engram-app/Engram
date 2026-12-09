@@ -21,7 +21,6 @@ defmodule EngramWeb.McpController do
   alias EngramWeb.LargeJson
 
   require Logger
-  require OpenTelemetry.Tracer
 
   @capabilities %{
     "tools" => %{"listChanged" => false},
@@ -1050,8 +1049,6 @@ defmodule EngramWeb.McpController do
       end
     end)
   end
-
-  defp normalize_args(_tool, args), do: args
 
   defp matches_schema_type?(value, %{"type" => "string"}), do: is_binary(value)
   defp matches_schema_type?(value, %{"type" => "boolean"}), do: is_boolean(value)

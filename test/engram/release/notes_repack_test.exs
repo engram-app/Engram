@@ -318,7 +318,9 @@ defmodule Engram.Release.NotesRepackTest do
 
   describe "the ledger" do
     test "a done run never runs again" do
-      unboxed(fn -> Engram.DataMigrations.mark_done(NotesRepack.name(), NotesRepack.version()) end)
+      unboxed(fn ->
+        Engram.DataMigrations.mark_done(NotesRepack.name(), NotesRepack.version())
+      end)
 
       assert run(@on ++ [free_bytes: free({:ok, 100 * @gib}), pg_repack: "/nonexistent"]) ==
                :skipped

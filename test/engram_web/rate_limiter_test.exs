@@ -1,5 +1,8 @@
 defmodule EngramWeb.RateLimiterTest do
   use ExUnit.Case, async: false
+
+  import Engram.Test.Opaque
+
   alias EngramWeb.RateLimiter
 
   setup do
@@ -133,7 +136,9 @@ defmodule EngramWeb.RateLimiterTest do
     end
 
     test "refuses a non-integer limit" do
-      assert_raise FunctionClauseError, fn -> RateLimiter.peek("peek:f", 60_000, 1000.0) end
+      assert_raise FunctionClauseError, fn ->
+        RateLimiter.peek("peek:f", 60_000, opaque(1000.0))
+      end
     end
   end
 end

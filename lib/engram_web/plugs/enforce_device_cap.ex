@@ -42,7 +42,7 @@ defmodule EngramWeb.Plugs.EnforceDeviceCap do
       is_nil(limit) ->
         conn
 
-      is_integer(limit) and current < limit ->
+      current < limit ->
         conn
 
       true ->

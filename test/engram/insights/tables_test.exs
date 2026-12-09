@@ -21,7 +21,11 @@ defmodule Engram.Insights.TablesTest do
       skip_tenant_check: true
     )
 
-    Repo.insert!(%RoleChange{target_user_id: user.id, action: "grant_operator", scope: "platform"})
+    Repo.insert!(%RoleChange{
+      target_user_id: user.id,
+      action: "grant_operator",
+      scope: "platform"
+    })
 
     Repo.delete!(user, skip_tenant_check: true)
 

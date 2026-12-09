@@ -169,7 +169,10 @@ defmodule Engram.Workers.EmbedNotePointsBudgetTest do
 
       assert {:ok, 1, 0, false} =
                Indexing.index_note_with_usage(note, vault, user,
-                 reserve_tokens: fn t -> send(parent, {:reserved, t}) && true end,
+                 reserve_tokens: fn t ->
+                   send(parent, {:reserved, t})
+                   true
+                 end,
                  release_tokens: fn t -> send(parent, {:released, t}) end
                )
 

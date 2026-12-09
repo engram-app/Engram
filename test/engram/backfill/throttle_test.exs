@@ -71,7 +71,7 @@ defmodule Engram.Backfill.ThrottleTest do
 
     test "the real probe reads a queue time and a transaction age" do
       assert %{queue_ms: q, xact_s: x} = Throttle.read(Engram.Repo)
-      assert is_integer(q) and q >= 0 and is_integer(x) and x >= 0
+      assert q >= 0 and is_integer(x) and x >= 0
     end
   end
 

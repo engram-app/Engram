@@ -13,15 +13,52 @@ defmodule Engram.Links.LinkKeysIndexTest do
     %{rows: rows} =
       Repo.query!("""
       SELECT indexname, indexdef FROM pg_indexes
-      WHERE indexname IN ('notes_link_keys_stale_index',
-                          'attachments_link_keys_stale_index',
+      WHERE indexname IN ('attachments_link_keys_stale_index',
                           'note_links_link_keys_stale_index')
       """)
 
-    assert length(rows) == 3
+    assert length(rows) == 2
 
     for [name, def] <- rows do
       assert def =~ literal, "#{name} predicate lacks #{literal}: #{def}"
+    end
+  end
+
+  # Since release O a note resolves by basename alone and its stamp is NULL
+  # (`Links.note_keys/0`): nothing reads these, and kept they would index
+  # every note.
+  test "notes carry no link-key stale index" do
+    %{rows: rows} =
+      Repo.query!("""
+      SELECT indexname FROM pg_indexes
+      WHERE indexname IN ('notes_link_keys_stale_index', 'notes_link_keys_stale')
+      """)
+
+    assert rows == []
+  end
+
+  # A rollback runs the previous release (Unicode 15.1 literal), whose stale
+  # reads and drain probes match only the 15.1 predicates: `down/0` must put
+  # every one back, or each probe scans attachments and note_links.
+  test "the rebuild migration's down restores all four 15.1 indexes" do
+    # Bound to a variable: the migration module is loaded at runtime.
+    migration = Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand
+
+    unless Code.ensure_loaded?(migration),
+      do:
+        Code.require_file(
+          "priv/repo/migrations/20261204120000_rebuild_link_keys_stale_indexes_expand.exs"
+        )
+
+    restored = migration.restored()
+
+    assert Enum.map(restored, &elem(&1, 0)) |> Enum.sort() ==
+             ~w(attachments_link_keys_stale_index note_links_link_keys_stale_index
+                notes_link_keys_stale notes_link_keys_stale_index)
+
+    for {index, ddl} <- restored do
+      assert ddl =~ "\\x31352e312e30" or ddl =~ "IS DISTINCT FROM 1501",
+             "#{index} is not the 15.1 predicate: #{ddl}"
     end
   end
 end

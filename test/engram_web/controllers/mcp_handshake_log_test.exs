@@ -15,8 +15,6 @@ defmodule EngramWeb.McpHandshakeLogTest do
 
   alias EngramWeb.McpController
 
-  require Logger
-
   setup %{conn: conn} do
     user = insert(:user)
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)

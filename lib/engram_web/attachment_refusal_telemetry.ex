@@ -18,8 +18,6 @@ defmodule EngramWeb.AttachmentRefusalTelemetry do
   alias Engram.Billing
   alias EngramWeb.RequestMeta
 
-  require OpenTelemetry.Tracer
-
   @impl true
   def init(opts), do: opts
 

@@ -19,8 +19,8 @@ Runs from the main checkout OR any worktree (it resolves its own repo dir).
 
 ## What it needs
 
-- **Elixir/OTP locally** — pinned by `.tool-versions` to `erlang 27.3.4.14` +
-  `elixir 1.17.3-otp-27`, the exact pair `Dockerfile` / `ci/compose*.yml` /
+- **Elixir/OTP locally** — pinned by `.tool-versions` to `erlang 29.1.3` +
+  `elixir 1.20.5-otp-29`, the exact pair `Dockerfile` / `ci/compose*.yml` /
   `verify.yml` build with. Install with `mise install` from the repo root; the
   Fedora system packages (elixir 1.19 / OTP 26) are NOT sufficient — some deps
   are OTP 27-only, so an OTP 26 compile fails on code CI builds fine
@@ -33,7 +33,7 @@ Runs from the main checkout OR any worktree (it resolves its own repo dir).
   mise install
   ```
 
-  **No local OTP 27 and don't want to build one?** Run any gate in the pinned
+  **No local OTP 29 and don't want to build one?** Run any gate in the pinned
   builder image instead — same toolchain, nothing installed on the host:
 
   ```bash
@@ -41,7 +41,7 @@ Runs from the main checkout OR any worktree (it resolves its own repo dir).
     -v /tmp/engram-bld:/bld -e MIX_BUILD_PATH=/bld/test -e MIX_ENV=test \
     -e HEX_HOME=/tmp/hex -e MIX_HOME=/tmp/mixhome \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    hexpm/elixir:1.17.3-erlang-27.3.4.14-debian-bookworm-20260623-slim \
+    hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim@sha256:dd2f7f6045aeb22b7645270a32c32d531671cec4371cec13eb897f064240a176 \
     bash -c 'apt-get update -qq && apt-get install -y -qq build-essential git &&
              mix local.hex --force && mix local.rebar --force &&
              mix deps.get && mix test

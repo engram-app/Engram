@@ -16,15 +16,9 @@ defmodule Engram.Instance.SetupTokenGrantsTest do
   alias Engram.Instance.SetupToken
   alias Engram.Repo
 
-  @migration_mod Engram.Repo.Migrations.GrantInstanceSetupTokenExpand
-  @migration_file "priv/repo/migrations/20261114000100_grant_instance_setup_token_expand.exs"
+  @migration_file "20261114000100_grant_instance_setup_token_expand.exs"
 
-  defp migration do
-    unless Code.ensure_loaded?(@migration_mod),
-      do: Code.require_file(Path.expand(@migration_file))
-
-    @migration_mod
-  end
+  defp migration, do: Engram.MigrationFile.load!(@migration_file)
 
   # Mint, read (valid?), and burn: the three operations the app performs, as the dropped role.
   defp mint_read_burn do

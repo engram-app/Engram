@@ -43,9 +43,8 @@ services:
         # see docs/context/runner-vm-setup.md Gotcha #6. Prefixing with
         # ${LOCAL_REGISTRY} treats the proxy as a registry mirror, which it is
         # not, and BuildKit fails with "unexpected media type / not found".
-        # No BUILDER_IMAGE here: the Dockerfile default is the single source,
+        # No BUILDER_IMAGE or RUNNER_IMAGE here: the Dockerfile defaults are the single source,
         # and it feeds the engram-deps hash (CI builds the deps stage directly).
-        RUNNER_IMAGE: debian:bookworm-20241202-slim
         # LAN Hex pull-through (set by CI env; empty for local dev = upstream).
         HEX_MIRROR: ${HEX_MIRROR:-}
         # Prebuilt toolchain + compiled-deps image (CI sets it; see the

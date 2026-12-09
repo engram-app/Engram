@@ -11,8 +11,6 @@ defmodule EngramWeb.McpParseErrorTest do
 
   import ExUnit.CaptureLog
 
-  require Logger
-
   @malformed ~s({"jsonrpc":"2.0","id":1,"method":)
   @parse_error %{
     "jsonrpc" => "2.0",

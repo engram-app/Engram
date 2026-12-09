@@ -67,7 +67,7 @@ defmodule EngramWeb.McpRestoreDeletedTxnTest do
   defp corrupt_content!(id) do
     row = Engram.Fixtures.raw_note!(id)
     last = byte_size(row.content_ciphertext) - 1
-    <<head::binary-size(last), byte>> = row.content_ciphertext
+    <<head::binary-size(^last), byte>> = row.content_ciphertext
 
     Engram.Fixtures.write_note_body!(id,
       content_ciphertext: <<head::binary, Bitwise.bxor(byte, 0xFF)>>

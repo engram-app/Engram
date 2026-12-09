@@ -12,7 +12,6 @@ defmodule EngramWeb.Plugs.TraceUserAttrs do
   """
   @behaviour Plug
   alias Engram.Crypto.HMAC
-  require OpenTelemetry.Tracer
 
   @impl true
   def init(opts), do: opts

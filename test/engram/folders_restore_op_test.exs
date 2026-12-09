@@ -44,7 +44,7 @@ defmodule Engram.FoldersRestoreOpTest do
 
     ct = Map.fetch!(row, field)
     last = byte_size(ct) - 1
-    <<head::binary-size(last), byte>> = ct
+    <<head::binary-size(^last), byte>> = ct
     flipped = <<head::binary, Bitwise.bxor(byte, 0xFF)>>
 
     if schema == Note do

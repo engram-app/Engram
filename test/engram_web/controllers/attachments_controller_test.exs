@@ -2043,7 +2043,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
     } do
       {:ok, blob} = InMemory.get(att.storage_key)
       at = @seg + SegmentedCipher.overhead() + 100
-      <<head::binary-size(at), b, rest::binary>> = blob
+      <<head::binary-size(^at), b, rest::binary>> = blob
       :ok = InMemory.put(att.storage_key, <<head::binary, Bitwise.bxor(b, 1), rest::binary>>)
 
       {:ok, pid} =

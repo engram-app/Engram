@@ -26,9 +26,9 @@ defmodule Engram.Logger.MetadataSafeReasonTest do
   # fails and emit "the call to binary_to_integer/1 will fail with a 'badarg'
   # exception" — which --warnings-as-errors turns into a CI failure. It compiled
   # clean locally only because _build was warm and these files were already
-  # built; CI compiles fresh. Routing through Enum.random/1 hides the value's
+  # built; CI compiles fresh. Routing through `Engram.Test.Opaque` hides the value's
   # type from the compiler while returning exactly it.
-  defp opaque_secret, do: Enum.random([@secret])
+  defp opaque_secret, do: Engram.Test.Opaque.opaque(@secret)
 
   # Every one of these renders inspect(term) in its message/1, and every one is
   # reachable from a rescue that has note content in scope.

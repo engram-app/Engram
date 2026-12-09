@@ -61,7 +61,6 @@ defmodule Engram.PromEx.RateLimiterTest do
 
     test "returns a Polling group with peers + distributed last_value gauges" do
       groups = polling()
-      assert groups != []
       assert Enum.all?(groups, &match?(%Polling{}, &1))
 
       metrics = Enum.flat_map(groups, & &1.metrics)

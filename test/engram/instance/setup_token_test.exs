@@ -6,8 +6,6 @@ defmodule Engram.Instance.SetupTokenTest do
 
   alias Engram.Instance.SetupToken
 
-  require Logger
-
   setup do
     prev_provider = Application.get_env(:engram, :auth_provider)
     prev_token = Application.get_env(:engram, :setup_token)

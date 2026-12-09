@@ -386,7 +386,9 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
           Repo.all(from(l in VaultIndexUpdateLog, where: l.vault_id == ^ctx.vault.id))
         end)
 
-      <<head::binary-size(byte_size(row.update_ciphertext) - 1), last>> = row.update_ciphertext
+      head_size = byte_size(row.update_ciphertext) - 1
+
+      <<head::binary-size(^head_size), last>> = row.update_ciphertext
 
       {:ok, {1, _}} =
         Repo.with_tenant(ctx.user.id, fn ->
@@ -1136,7 +1138,8 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
 
       # A transient decrypt failure on the chain's first row.
       {:ok, row} = Repo.with_tenant(ctx.user.id, fn -> Repo.get(VaultIndexUpdateLog, first) end)
-      <<head::binary-size(byte_size(row.update_ciphertext) - 1), last>> = row.update_ciphertext
+      head_size = byte_size(row.update_ciphertext) - 1
+      <<head::binary-size(^head_size), last>> = row.update_ciphertext
 
       set_ct = fn ct ->
         {:ok, {1, _}} =

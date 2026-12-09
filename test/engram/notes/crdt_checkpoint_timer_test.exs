@@ -224,7 +224,7 @@ defmodule Engram.Notes.CrdtCheckpointTimerTest do
              CrdtCheckpointTimer.handle_info({ref, {:ok, "s"}, [], 0, {nil, nil}}, :st)
 
     assert_raise FunctionClauseError, fn ->
-      CrdtCheckpointTimer.handle_info({ref, :unrelated}, :st)
+      CrdtCheckpointTimer.handle_info(Engram.Test.Opaque.opaque({ref, :unrelated}), :st)
     end
   end
 end

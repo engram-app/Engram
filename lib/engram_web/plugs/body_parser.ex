@@ -19,7 +19,6 @@ defmodule EngramWeb.Plugs.BodyParser do
   alias EngramWeb.RequestMeta
 
   require Logger
-  require OpenTelemetry.Tracer
 
   # Client-controlled; RedactFilter neither scrubs nor bounds it.
   @content_type_log_limit 100
