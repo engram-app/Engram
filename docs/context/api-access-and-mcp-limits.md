@@ -40,6 +40,27 @@ bundles, to remove in a later contract PR.
 override can lift it, or set it to `0` as a kill switch for one abusive key
 owner (REST and socket both refuse).
 
+## What counts against `ai_searches_per_day`
+
+One unit is spent per call to `Search.search/4` (the query embed is the cost).
+Charged after the call, refusals are free, busy results are free.
+
+| Action | Surface | Counts? |
+|---|---|---|
+| `search_notes` with `query` | MCP, REST, web, plugin | Yes, 1 per call (all vaults = still 1) |
+| `search_notes` with `similar_to` | MCP | No (`Search.similar/4`, no query embed) |
+| `search_notes` with no query (recent list, filters only) | MCP | No (`Search.filter_page/4`) |
+| `suggest_folder` | MCP | Yes |
+| `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
+| `get_notes`, `list_folder`, `list_tags`, `list_fields`, `list_vaults` | MCP | No |
+| All write, edit, rename, delete, restore tools | MCP | No |
+| Reads and writes over REST, sockets, plugin sync | all | No |
+
+Refusal copy: `Handlers.search_cap_error/1` (MCP, says the cap, the 00:00 UTC
+reset, what still works) and `LimitResponse.halt/5` (REST 402, `limit_key`).
+Free users send "search was rejected while reads still worked" feedback when
+the copy says less than this.
+
 ## Why
 
 - **A connection costs nothing.** An idle OAuth grant or key is a row. What

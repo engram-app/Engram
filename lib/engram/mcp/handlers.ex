@@ -1941,8 +1941,20 @@ defmodule Engram.MCP.Handlers do
 
   # The daily AI-search budget, the one rate limit a tool call can hit. Shared
   # by search_notes and suggest_folder so the copy and code cannot drift.
-  defp search_cap_error(cap),
-    do: ToolError.error(:rate_limited, "ai_searches_per_day: daily limit of #{cap} reached")
+  #
+  # Says the cap, when it resets, and that reads and writes still work, so a
+  # model does not tell the user the whole vault is locked or retry in a loop.
+  defp search_cap_error(cap) do
+    hours = Float.ceil(EngramWeb.RateLimiter.window_reset_ms(86_400_000) / 3_600_000, 0)
+
+    ToolError.error(
+      :rate_limited,
+      "ai_searches_per_day: daily limit of #{cap} searches reached on this plan. " <>
+        "Do not retry search until the counter resets at 00:00 UTC (in about #{trunc(hours)}h). " <>
+        "Still available now: get_notes, list_folder, list_tags, list_fields, and every " <>
+        "write tool. Tell the user they can upgrade for unlimited search."
+    )
+  end
 
   # Too many of this user's searches (or this node's) in flight at once
   # (`Engram.Search.Gate`). Retryable in seconds, unlike the daily cap.
