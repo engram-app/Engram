@@ -1128,7 +1128,7 @@ jobs:
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: false  # DIAG branch
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
@@ -1769,7 +1769,7 @@ jobs:
     # !cancelled(): same repository_dispatch rationale as e2e-clerk —
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -2298,7 +2298,7 @@ jobs:
     # lint: same red-lint stop as e2e-clerk.
     needs: [fingerprint, prebuild-ci-image, lint]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     timeout-minutes: 8
     env:
@@ -2598,7 +2598,7 @@ jobs:
     # exactly this reason), and `record()` refuses to seed off a failed or
     # skipped job. So a skip here is a replay of a full pass on identical
     # content, on main as much as on a PR. Content that MISSED still runs.
-    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'
+    if: github.event_name != 'repository_dispatch'
     # `heavy` (2 runners per VM): this job saturates a VM's CPU for minutes.
     # On a generic runner it can land NEXT TO two heavy e2e suites and starve
     # their 30s delivery budgets (#355; observed again 2026-07-15: unit-tests
@@ -2818,7 +2818,10 @@ jobs:
           # run N sync modules at once. Logs are printed per partition on exit.
           pids=()
           for p in $(seq 1 "$PARTITIONS"); do
-            MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
+            ( set +e; MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" \
+                --formatter ExUnit.CLIFormatter --formatter Engram.DiagMemFormatter 2>&1 \
+                | tee "partition-$p.log" | grep --line-buffered '^DIAGMEM'
+              exit "${PIPESTATUS[0]}" ) &
             pids+=($!)
           done
           rc=0
@@ -2999,10 +3002,7 @@ jobs:
   # not in the `ci` aggregate; any red shard turns this job red.
   huge-notes:
     needs: [fingerprint, prebuild-mix]
-    if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.huge) ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[huge]'))
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, heavy]
     strategy:
       fail-fast: false
@@ -3103,9 +3103,7 @@ jobs:
   # repack (docs/context/dropped-column-toast-residue.md).
   pg-repack:
     needs: [fingerprint, prebuild-mix]
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.pg_repack) ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[pg-repack]'))
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, heavy]
     timeout-minutes: 30
     env:
@@ -3208,7 +3206,7 @@ jobs:
     # cross-repo plugin dispatch (can't regress backend) and via the per-job
     # fingerprint skip (skip-storage-database = elixir-src+migrations+docker-image;
     # forced false on full runs).
-    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
 
     env:
@@ -4078,7 +4076,7 @@ jobs:
     # the queue commit always sits on top of main's tip, so a PR queued
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    if: false  # DIAG branch
     # Not `light`: on a migration PR the N-1 compat step compiles the app and
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
     runs-on: [self-hosted, linux, x64, isolated]
@@ -4782,7 +4780,7 @@ jobs:
     # Also skip via the per-job fingerprint (skip-e2e-browser =
     # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -5139,7 +5137,7 @@ jobs:
   # needs to survive to answer "how flaky is e2e-crdt this month". Also
   # renders a trailing-14-night flake rate per suite to the step summary.
   ledger-append:
-    if: always() && github.event_name == 'schedule'
+    if: false  # DIAG branch
     needs: [e2e-clerk, e2e-crdt, e2e-browser, headless-protocol]
     runs-on: [self-hosted, linux, x64, isolated, light]
     permissions:
@@ -5320,7 +5318,7 @@ jobs:
   # On plugin dispatch, ONLY e2e-clerk ran — skip backend marker save in
   # that case to avoid recording a green for jobs that didn't execute.
   record-pass:
-    if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
+    if: false  # DIAG branch
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
@@ -5383,7 +5381,7 @@ jobs:
 
 
   report-e2e-to-plugin:
-    if: always() && github.event_name == 'repository_dispatch'
+    if: false  # DIAG branch
     needs: [e2e-clerk, e2e-crdt, e2e-browser]
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
@@ -5451,11 +5449,7 @@ jobs:
     # plugin) integration to be known green. Branch protection should still
     # require the `ci` check on PRs; this only kicks in on the main push
     # whose tree has been validated upstream.
-    if: |
-      always()
-      && github.ref == 'refs/heads/main'
-      && github.event_name == 'push'
-      && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
+    if: false  # DIAG branch
     needs: [fingerprint, ci]
     runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
@@ -6107,10 +6101,7 @@ jobs:
     # Skip in lockstep with the build. When build-and-publish-image decides
     # the image already exists, ECR's `sha-` tag is already serving the prod
     # GitOps chain and there is nothing to mirror.
-    if: |
-      always()
-      && needs.build-and-publish-image.result == 'success'
-      && needs.build-and-publish-image.outputs.image_exists != 'true'
+    if: false  # DIAG branch
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest
     permissions:
@@ -6204,11 +6195,7 @@ jobs:
   #
   # Gate matches build-and-publish-image.
   submit-dep-graph:
-    if: |
-      always()
-      && github.ref == 'refs/heads/main'
-      && github.event_name == 'push'
-      && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
+    if: false  # DIAG branch
     needs: [fingerprint, ci]
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     permissions:
@@ -6280,12 +6267,7 @@ jobs:
     # `ci` is SKIPPED (not success) when the fingerprint cache shows this exact
     # content already passed — so accept that case too, matching the
     # build-and-publish-image / submit-dep-graph gate convention in this file.
-    if: >-
-      always() &&
-      (needs.ci.result == 'success' ||
-       (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true')) &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    if: false  # DIAG branch
     runs-on: [self-hosted, linux, x64, isolated]
     concurrency:
       group: deploy-frontend-prod
