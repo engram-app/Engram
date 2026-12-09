@@ -207,6 +207,33 @@ defmodule Engram.DailyBudgetTest do
       assert api |> get("/api/tags") |> json_response(402)["limit_key"] == "interactions_per_day"
     end
 
+    # The Obsidian plugin may sync with an API key. Every plugin request
+    # carries X-Plugin-Version, so a capped Free user's sync must stay 200 and
+    # spend nothing; the generic-script request after it still sees the cap.
+    test "REST from the plugin with an API key is never metered", %{api: api, user: user} do
+      set_cap(user, :interactions_per_day, 1)
+      plugin = put_req_header(api, "x-plugin-version", "9.9.9")
+
+      for _ <- 1..3, do: assert(plugin |> get("/api/tags") |> response(200))
+
+      assert api |> get("/api/tags") |> response(200)
+      assert api |> get("/api/tags") |> json_response(402)["limit_key"] == "interactions_per_day"
+    end
+
+    # A plugin older than the header names Obsidian in its user agent; the
+    # version floor refuses it (426) before the budget plug, so it is never
+    # mistaken for a script and handed a 402.
+    test "an Obsidian client without the header gets 426, never 402", %{api: api, user: user} do
+      set_cap(user, :interactions_per_day, 0)
+
+      conn =
+        api
+        |> put_req_header("user-agent", "Mozilla/5.0 obsidian/1.8.10 Electron/34")
+        |> get("/api/tags")
+
+      assert conn.status == 426
+    end
+
     test "MCP and REST spend the same bucket", %{api: api, user: user} do
       set_cap(user, :interactions_per_day, 2)
 
