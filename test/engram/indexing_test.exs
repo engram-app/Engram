@@ -92,9 +92,10 @@ defmodule Engram.IndexingTest do
     end
 
     # Privacy guard (audit 2026-09-26): chunk rows never hold the plaintext
-    # heading path ("Title > H1 > H2") or any plaintext of the note. Release
-    # 0.108.0 moved chunk rows to `chunk_points`; the guard moves with them.
-    # Any column, today's or a future one, holding the heading fails it.
+    # heading path ("Title > H1 > H2") or any plaintext of the note. Step 3
+    # of retiring `chunks` moved chunk rows to `chunk_points`; the guard
+    # moves with them. Any column, today's or a future one, holding the
+    # heading fails it.
     test "chunk rows carry no plaintext heading path", %{bypass: bypass, note: note, vault: vault} do
       Engram.MockEmbedder
       |> expect(:embed_texts, fn texts -> {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)} end)
@@ -123,18 +124,45 @@ defmodule Engram.IndexingTest do
       assert columns == []
 
       # Every column of every row, as text: the heading ("Iron Panel"), the
-      # note's folder ("Health") and its body never appear in plaintext.
-      %{rows: rows} =
+      # note's folder ("Health") and its body never appear in plaintext, as
+      # text or as a bytea column's hex.
+      plains = ["Iron Panel", "Health", "Ferritin"]
+
+      leaks = fn ->
+        %{rows: rows} =
+          Engram.Repo.query!(
+            "SELECT row_to_json(p)::text FROM chunk_points p WHERE p.note_id = $1",
+            [Ecto.UUID.dump!(note.id)],
+            skip_tenant_check: true
+          )
+
+        assert rows != []
+
+        for [json] <- rows,
+            plain <- plains,
+            json =~ plain or json =~ Base.encode16(plain, case: :lower),
+            do: plain
+      end
+
+      assert leaks.() == []
+
+      # Negative proof: the same read catches the heading once a row holds
+      # it, in a text column and in a bytea column (rolled back by the
+      # sandbox), so the pass above is not vacuous.
+      for {col, value} <- [{"context_hmac", "Iron Panel"}, {"member_fps", "Iron Panel"}] do
         Engram.Repo.query!(
-          "SELECT row_to_json(p)::text FROM chunk_points p WHERE p.note_id = $1",
-          [Ecto.UUID.dump!(note.id)],
+          "UPDATE chunk_points SET #{col} = $2 WHERE note_id = $1",
+          [Ecto.UUID.dump!(note.id), value],
           skip_tenant_check: true
         )
 
-      assert rows != []
+        assert "Iron Panel" in leaks.(), "the leak read missed a heading in #{col}"
 
-      for [json] <- rows, plain <- ["Iron Panel", "Health", "Ferritin"] do
-        refute json =~ plain, "a chunk_points row holds plaintext #{inspect(plain)}"
+        Engram.Repo.query!(
+          "UPDATE chunk_points SET #{col} = NULL WHERE note_id = $1",
+          [Ecto.UUID.dump!(note.id)],
+          skip_tenant_check: true
+        )
       end
     end
 
