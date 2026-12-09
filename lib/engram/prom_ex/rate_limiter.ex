@@ -20,6 +20,17 @@ defmodule Engram.PromEx.RateLimiter do
       from a new task's boot is how you confirm it is warming from peers (and
       `:dropped > 0` means PubSub increments are being lost).
 
+    * `[:engram, :daily_budget, :unmetered]` →
+      `..._rate_limiter_daily_budget_unmetered_total`, tags
+      `[:kind, :surface, :tier]`: calls by users with no daily cap (paid
+      tiers, `-1` overrides, self-host), which `Engram.DailyBudget` counts here
+      instead of in a limiter bucket (no ETS row, no PubSub broadcast per
+      call). `kind` is `:search | :interaction`; `surface` is
+      `:mcp | :api | :web | :obsidian_sync | :other`; `tier` is
+      `:free | :starter | :pro | :self_host | :other` (at most 2 x 5 x 5
+      series). Metered Free calls are the `:ai_search` / `:interaction`
+      purposes of `hit_total`.
+
   Cardinality contract: only the bounded tags above. NEVER the bucket key, which
   embeds user_id / ip / request_path.
   """
@@ -39,6 +50,12 @@ defmodule Engram.PromEx.RateLimiter do
           event_name: [:engram, :rate_limiter, :hit],
           description: "Rate-limiter decisions by purpose + allow/deny result.",
           tags: [:purpose, :result]
+        ),
+        counter(
+          metric_prefix ++ [:daily_budget, :unmetered, :total],
+          event_name: [:engram, :daily_budget, :unmetered],
+          description: "Daily-budget calls by uncapped users, by kind, surface and tier.",
+          tags: [:kind, :surface, :tier]
         ),
         counter(
           metric_prefix ++ [:remote_inc, :total],

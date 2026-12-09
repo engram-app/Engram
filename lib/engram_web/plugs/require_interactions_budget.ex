@@ -1,8 +1,11 @@
 defmodule EngramWeb.Plugs.RequireInteractionsBudget do
   @moduledoc """
   `interactions_per_day` for REST: every vault-scoped request made with a
-  personal API key spends one unit (`Engram.Interactions`), the same bucket
-  MCP `tools/call` spends from.
+  personal API key spends one unit (`Engram.DailyBudget`), the same bucket
+  MCP `tools/call` spends from. Checked here before the controller runs;
+  charged in a `before_send` hook only when the response is a success
+  (status below 400), so a not-found or rejected request spends nothing, the
+  same rule as an MCP tool error.
 
   Only API-key requests count, and not the Obsidian plugin's (it may sync with
   an API key; see the `plugin_version` clause). The web app (Clerk session),
@@ -18,6 +21,7 @@ defmodule EngramWeb.Plugs.RequireInteractionsBudget do
   self-host never touch the limiter.
   """
 
+  alias Engram.DailyBudget
   alias EngramWeb.LimitResponse
 
   def init(opts), do: opts
@@ -37,12 +41,20 @@ defmodule EngramWeb.Plugs.RequireInteractionsBudget do
     do: conn
 
   def call(%Plug.Conn{assigns: %{current_user: user}} = conn, _opts) do
-    case Engram.Interactions.charge(user, "api") do
+    case DailyBudget.check(user, :interactions_per_day, surface: "api") do
       :ok ->
-        conn
+        Plug.Conn.register_before_send(conn, &charge_on_success(&1, user))
 
       {:error, :interactions_exceeded, cap} ->
         LimitResponse.halt(conn, "interactions_per_day_exceeded", :interactions_per_day, cap, cap)
     end
   end
+
+  defp charge_on_success(%Plug.Conn{status: status} = conn, user)
+       when is_integer(status) and status < 400 do
+    DailyBudget.charge(user, :interactions_per_day, surface: "api")
+    conn
+  end
+
+  defp charge_on_success(conn, _user), do: conn
 end

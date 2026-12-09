@@ -1,8 +1,9 @@
 defmodule EngramWeb.McpInteractionsCapTest do
   @moduledoc """
-  `interactions_per_day`: every MCP `tools/call` spends one unit, whatever the
-  tool or credential. Driven through the real `POST /api/mcp` route (a path
-  plug never sees MCP: docs/context/mcp-bypasses-path-shaped-plugs.md).
+  `interactions_per_day`: every successful MCP `tools/call` but `list_vaults`
+  spends one unit, whatever the credential. Driven through the real
+  `POST /api/mcp` route (a path plug never sees MCP:
+  docs/context/mcp-bypasses-path-shaped-plugs.md).
   """
   use EngramWeb.ConnCase, async: true
 
@@ -20,13 +21,13 @@ defmodule EngramWeb.McpInteractionsCapTest do
     Engram.Billing.OverrideCache.evict(user.id)
   end
 
-  defp call(conn, name \\ "list_vaults") do
+  defp call(conn, name \\ "list_tags", args \\ %{}) do
     conn
     |> post("/api/mcp", %{
       "jsonrpc" => "2.0",
       "id" => 1,
       "method" => "tools/call",
-      "params" => %{"name" => name, "arguments" => %{}}
+      "params" => %{"name" => name, "arguments" => args}
     })
     |> json_response(200)
   end
@@ -44,16 +45,44 @@ defmodule EngramWeb.McpInteractionsCapTest do
     assert result["isError"] == true
     assert result["_meta"]["engram.page/error_code"] == "rate_limited"
     [%{"text" => text}] = result["content"]
-    assert text =~ "2 Engram tool calls a day"
-    assert text =~ "00:00 UTC"
-    assert text =~ "Do not retry"
-    assert text =~ Application.fetch_env!(:engram, :upgrade_url)
+    assert text =~ "interactions_per_day"
+    assert text =~ ~r/\b2\b/
+    assert text =~ Engram.Billing.LimitCopy.reset_phrase()
+    assert text =~ Engram.Billing.LimitCopy.upgrade_url(:mcp)
   end
 
   test "a read tool is refused too, not only search", %{conn: conn, user: user} do
     set_cap(user, 1)
     call(conn, "list_tags")
     assert call(conn, "list_tags")["result"]["isError"] == true
+  end
+
+  # Reviewer recommendation (PR 2875): clients call list_vaults at the start
+  # of every session and to recover a lost vault, so it neither spends a unit
+  # nor is refused.
+  test "list_vaults is free and still answers when capped", %{conn: conn, user: user} do
+    set_cap(user, 1)
+
+    for _ <- 1..3, do: refute(call(conn, "list_vaults")["result"]["isError"])
+
+    # The one unit is still there.
+    refute call(conn)["result"]["isError"]
+    assert call(conn)["result"]["isError"] == true
+    refute call(conn, "list_vaults")["result"]["isError"]
+  end
+
+  # A model retrying a wrong path must not burn the day on errors.
+  test "a call that ends in a tool error spends nothing", %{conn: conn, user: user} do
+    set_cap(user, 1)
+
+    for _ <- 1..3 do
+      result = call(conn, "rename_note", %{"old_path" => "nope.md", "new_path" => "x.md"})
+      assert result["result"]["isError"] == true
+      assert result["result"]["_meta"]["engram.page/error_code"] != "rate_limited"
+    end
+
+    refute call(conn)["result"]["isError"]
+    assert call(conn)["result"]["isError"] == true
   end
 
   test "an unlimited override never refuses", %{conn: conn, user: user} do
@@ -89,6 +118,15 @@ defmodule EngramWeb.McpInteractionsCapTest do
       assert body["limit_key"] == "interactions_per_day"
       assert body["limit"] == 2
       assert body["upgrade_url"] == Application.fetch_env!(:engram, :upgrade_url)
+    end
+
+    test "a failed request (404) spends nothing", %{conn: conn, user: user} do
+      set_cap(user, 1)
+
+      for _ <- 1..3, do: assert(conn |> get("/api/notes/nope.md") |> response(404))
+
+      assert conn |> get("/api/tags") |> response(200)
+      assert conn |> get("/api/tags") |> response(402)
     end
 
     test "account routes stay reachable when capped", %{conn: conn, user: user} do

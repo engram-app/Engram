@@ -1939,21 +1939,11 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # The daily AI-search budget, the one rate limit a tool call can hit. Shared
-  # by search_notes and suggest_folder so the copy and code cannot drift.
-  #
-  # Says the cap, when it resets, and that reads and writes still work, so a
-  # model does not tell the user the whole vault is locked or retry in a loop.
-  defp search_cap_error(cap) do
-    ToolError.error(
-      :rate_limited,
-      "ai_searches_per_day: daily limit of #{cap} searches reached on this plan. " <>
-        "Do not retry search until the counter resets at #{Engram.Billing.LimitCopy.reset_phrase()}. " <>
-        "Still available now: get_notes, list_folder, list_tags, list_fields, and every " <>
-        "write tool. Tell the user they can upgrade for unlimited search" <>
-        Engram.Billing.LimitCopy.upgrade_tail()
-    )
-  end
+  # The daily AI-search budget refusal, shared by search_notes and
+  # suggest_folder. The copy (cap, reset, what still works, upgrade link) is
+  # `Engram.DailyBudget.message/2`, the one owner of daily-budget wording.
+  defp search_cap_error(cap),
+    do: ToolError.error(:rate_limited, Engram.DailyBudget.message(:ai_searches_per_day, cap))
 
   # Too many of this user's searches (or this node's) in flight at once
   # (`Engram.Search.Gate`). Retryable in seconds, unlike the daily cap.

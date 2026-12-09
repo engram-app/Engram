@@ -8,7 +8,7 @@ defmodule Engram.Search do
   - `:reranker`  — Engram.Rerankers.Jina | .None | any Engram.Reranker impl
   """
 
-  alias Engram.Billing
+  alias Engram.DailyBudget
   alias Engram.EmbedCeiling
   alias Engram.KeywordIndex
   alias Engram.KeywordStore
@@ -22,7 +22,6 @@ defmodule Engram.Search do
   alias Engram.Search.PhraseCheck
   alias Engram.Search.SearchProfile
   alias Engram.Vector.Qdrant
-  alias EngramWeb.RateLimiter
 
   alias OpenTelemetry.Tracer
 
@@ -108,21 +107,31 @@ defmodule Engram.Search do
          :ok <- validate_input(query, opts),
          :ok <- cross_vault_entitlement(user, opts),
          {:ok, opts} <- resolve_field_filters(user, opts) do
+      # `ai_searches_per_day` is metered HERE, at the cost site every
+      # retrieval passes through (the Voyage embed happens inside), so a new
+      # caller inherits metering (#1527). `Engram.DailyBudget` owns the
+      # counter, the copy and the refusal analytics. There is no exemption:
+      # `MCP.Handlers.auto_place_folder/4` is charged like any search and
+      # degrades on a refusal (default folder) instead of failing the write.
+      #
       # The budget is checked before the search (an over-cap user is refused
       # before any embed) and charged after it, whatever it returned or
       # raised, unless it came back busy: admission, a Qdrant slot or our own
       # connection pool turned it away, so it served nothing and costs no token.
       Gate.admit(user.id, fn ->
-        with :ok <- check_search_budget(user, opts) do
+        with :ok <- DailyBudget.check(user, :ai_searches_per_day, opts) do
           try do
             do_search_instrumented(user, vault, query, opts)
           catch
             kind, reason ->
-              charge_search_budget(user)
+              DailyBudget.charge(user, :ai_searches_per_day, opts)
               :erlang.raise(kind, reason, __STACKTRACE__)
           else
-            {:error, :search_busy} = busy -> busy
-            result -> tap(result, fn _ -> charge_search_budget(user) end)
+            {:error, :search_busy} = busy ->
+              busy
+
+            result ->
+              tap(result, fn _ -> DailyBudget.charge(user, :ai_searches_per_day, opts) end)
           end
         end
       end)
@@ -319,7 +328,7 @@ defmodule Engram.Search do
       result,
       started_at,
       cross_vault,
-      Map.put(surface_prop(opts), :quoted, quoted_phrases(query) != [])
+      Map.put(DailyBudget.surface_prop(opts), :quoted, quoted_phrases(query) != [])
     )
 
     :telemetry.execute(
@@ -1604,112 +1613,6 @@ defmodule Engram.Search do
 
       vector ->
         vector
-    end
-  end
-
-  # THE metering point for `ai_searches_per_day`: at the cost site, not at each
-  # transport. `search/4` is the single funnel every retrieval passes through
-  # and the Voyage embed happens inside it, so a new caller inherits metering
-  # instead of needing to be added to a list. Charging per-transport against a
-  # hand-maintained list is exactly how the old cap went unenforced on all of
-  # MCP (#1527).
-  #
-  # There is NO exemption. `MCP.Handlers.auto_place_folder/4` runs a retrieval
-  # incidental to a write and is charged like any other — same Voyage embed,
-  # same Qdrant query — but it DEGRADES on a refusal (drops the note in the
-  # default folder) rather than failing the create. Degrading is the caller's
-  # job; not charging would make the write path an unmetered search channel.
-  #
-  # One day, in milliseconds — the Hammer scale for the search budget. Owned
-  # by `LimitCopy`, so the refusal's "resets at 00:00 UTC" text and every
-  # daily budget share one window.
-  @budget_scale_ms Engram.Billing.LimitCopy.day_ms()
-
-  # Spends one unit of the user's `ai_searches_per_day` budget.
-  #
-  # Counted in `EngramWeb.RateLimiter`, the SAME cluster-synced ETS counter the
-  # rate limiter uses — a daily budget is a rate limit with a 24-hour scale, so
-  # it needs no storage layer of its own. In SaaS prod that routes to the
-  # `:distributed_ets` backend (per-node ETS + `Phoenix.PubSub` broadcast);
-  # self-host falls back to plain per-node ETS. Either way the request path
-  # touches no database: this runs on every search, in front of a Voyage embed,
-  # and microseconds is the right budget for it.
-  #
-  # The previous design spent a Postgres token bucket (`Engram.Usage.DailyCap`
-  # + the `usage_buckets` table), which was exact across nodes and durable
-  # across deploys but cost a round trip on every allowed search. Traded away
-  # deliberately: the counter now resets when a node restarts, and a rolling
-  # deploy hands users a fresh budget because `DistributedETS` has no state
-  # handoff ("new nodes start empty" — see its moduledoc). At ~14 deploys a
-  # month that is the accepted charity case, and it matches the limiter's
-  # standing principle that every failure biases permissive.
-  #
-  # Fixed window, not a rolling bucket: Hammer keys buckets by
-  # `div(now, scale)`, so the 24-hour window is epoch-aligned and a user can
-  # spend the budget either side of a boundary. Same permissive bias.
-  #
-  # Checked with `peek` and charged with `hit` after the search, so a busy
-  # refusal is free (see `search/4`). Concurrent searches of one user can each
-  # pass the peek, overshooting the cap by at most its in-flight admissions
-  # (`:admission_per_user` per node): the same permissive bias.
-  defp check_search_budget(user, opts) do
-    case Billing.cap(user, :ai_searches_per_day) do
-      nil ->
-        :ok
-
-      limit when is_integer(limit) and limit > 0 ->
-        if RateLimiter.peek(budget_key(user), @budget_scale_ms, limit) > 0,
-          do: :ok,
-          else: refuse_search(user, limit, opts)
-
-      # `Billing.cap/2` answers `integer | nil` and maps every "no cap" spelling
-      # (including a malformed override) to nil, so what reaches here is an
-      # integer <= 0: a tier configured not to search at all.
-      limit ->
-        refuse_search(user, limit, opts)
-    end
-  end
-
-  # Charge one search after it ran. A deny here means concurrent searches
-  # overshot the cap (`check_search_budget/2`); the search already ran, so
-  # its result stands.
-  defp charge_search_budget(user) do
-    case Billing.cap(user, :ai_searches_per_day) do
-      limit when is_integer(limit) and limit > 0 ->
-        _ = RateLimiter.hit(budget_key(user), @budget_scale_ms, limit, :ai_search)
-        :ok
-
-      _no_cap ->
-        :ok
-    end
-  end
-
-  defp budget_key(user), do: "ai_search:#{user.id}"
-
-  # Reported here, at the one funnel, so MCP refusals count as well as REST.
-  # Throttled like `limit_hit` (one per user and surface per hour): a client
-  # retrying past its cap must not send one event per retry.
-  defp refuse_search(user, limit, opts) do
-    surface = surface_prop(opts)
-    Engram.Analytics.track_limit_hit(user, :ai_searches_per_day, surface)
-
-    Engram.Analytics.track_throttled(
-      user,
-      "search_performed",
-      "refused:#{Map.get(surface, :surface, "unknown")}",
-      :timer.hours(1),
-      Map.put(surface, :status, "refused")
-    )
-
-    {:error, :search_cap_exceeded, limit}
-  end
-
-  # The transport that searched (`web`, `api`, `obsidian_sync`, `mcp`), passed
-  # by the caller as `opts[:surface]`. Omitted when the caller did not say.
-  defp surface_prop(opts) do
-    case Keyword.get(opts, :surface) do
-      surface when is_binary(surface) -> %{surface: surface}
-      _ -> %{}
     end
   end
 end

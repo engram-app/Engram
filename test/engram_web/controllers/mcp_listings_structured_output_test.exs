@@ -172,12 +172,12 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
       assert {:error, {:rate_limited, msg}} =
                Handlers.render_search({:error, :search_cap_exceeded, 50}, %{})
 
-      assert msg =~ "50 searches"
-      assert msg =~ "UTC"
+      assert msg =~ ~r/\b50\b/
+      assert msg =~ Engram.Billing.LimitCopy.reset_phrase()
+      # What still works, so a model does not report the vault as locked.
       assert msg =~ "get_notes"
-      assert msg =~ "Do not retry"
 
-      url = Application.fetch_env!(:engram, :upgrade_url)
+      url = Engram.Billing.LimitCopy.upgrade_url(:mcp)
       assert msg =~ url
     end
   end

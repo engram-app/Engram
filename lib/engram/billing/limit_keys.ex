@@ -185,7 +185,7 @@ defmodule Engram.Billing.LimitKeys do
     # retrieval", which is how `external_ai_searches_per_day` went unenforced
     # on the entire MCP transport for months (#1527).
     #
-    # Fixed window, not rolling: `Engram.Search.charge_search_budget` hits a
+    # Fixed window, not rolling: `Engram.DailyBudget.charge/3` hits a
     # Hammer bucket keyed by `div(now, 24h)`, so the window is epoch-aligned,
     # the allowance resets at 00:00 UTC for everyone, and a user can spend it
     # on both sides of that boundary.
@@ -204,8 +204,9 @@ defmodule Engram.Billing.LimitKeys do
     # the shared pipeline), which is what the conversation meter was
     # approximating badly on a daily axis.
     ai_searches_per_day: %{type: :integer, defaults: %{free: 50, starter: nil, pro: nil}},
-    # Every MCP `tools/call` (any tool, any credential) spends one unit
-    # (`Engram.Interactions`). The Free wall for the "use the whole app over MCP
+    # Every successful MCP `tools/call` but `list_vaults` (any credential), and
+    # every vault-scoped REST request with a non-plugin API key, spends one unit
+    # (`Engram.DailyBudget`). The Free wall for the "use the whole app over MCP
     # and never search" path: 55% of active Free MCP users write notes, and
     # search is 13.6% of their calls (PostHog, 2026-12, 30 days). Same fixed
     # 00:00 UTC window as `ai_searches_per_day`. Set by owner decision
