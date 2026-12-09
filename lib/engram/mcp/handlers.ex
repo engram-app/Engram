@@ -2431,7 +2431,28 @@ defmodule Engram.MCP.Handlers do
   a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
   what `handle/4`'s reply encodes to.
   """
-  def get_notes_wire(user, vault, args), do: get_notes(user, vault, args, :wire)
+  def get_notes_wire(user, vault, args) do
+    case args["format"] do
+      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
+      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
+      _ -> {:error, ~s(format must be "both", "text" or "json")}
+    end
+  end
+
+  # `text` carries every body once, in the text block: structuredContent stays
+  # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
+  # throws when such a tool succeeds without it) but drops each `content` and
+  # `outline`, the parts the text block already carries.
+  # `json` keeps the payload and shrinks the text block to a stub. Errors pass
+  # through.
+  defp reply_format({:ok, text, %{"notes" => notes}}, :text),
+    do: {:ok, text, %{"notes" => Enum.map(notes, &Map.drop(&1, ["content", "outline"]))}}
+
+  defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
+    do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}
+
+  defp reply_format(other, _format), do: other
 
   defp get_notes(user, vault, args, mode) do
     paths = args["paths"] || []
