@@ -6,7 +6,7 @@ defmodule Engram.Workers.LegalNoticeEmail do
   Skips a deleted user and one who already accepted the version (someone who
   signed up after it was published). A suppressed address is a final skip, a
   provider 429 snoozes without spending an attempt, any other failure is
-  returned so Oban retries (`Engram.Mailer.job_result/1`). Legal notices are
+  returned so Oban retries (`Engram.Mailer.job_result/2`). Legal notices are
   transactional, so analytics opt-out does not apply.
 
   ## Pacing
@@ -47,14 +47,15 @@ defmodule Engram.Workers.LegalNoticeEmail do
   def timeout(_job), do: :timer.seconds(30)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{
-        args: %{"user_id" => id, "document" => doc, "version" => v, "kind" => kind}
-      }) do
+  def perform(
+        %Oban.Job{args: %{"user_id" => id, "document" => doc, "version" => v, "kind" => kind}} =
+          job
+      ) do
     with %User{deleted_at: nil, email: email} = user when is_binary(email) <-
            Accounts.get_user(id),
          false <- Onboarding.accepted?(user, doc, v),
          %TermsVersion{} = version <- Legal.get(doc, v) do
-      user |> Mailer.send_legal_notice(version, kind) |> Mailer.job_result()
+      user |> Mailer.send_legal_notice(version, kind) |> Mailer.job_result(job)
     else
       _ -> :ok
     end

@@ -354,7 +354,8 @@ defmodule Engram.Jobs do
   @doc """
   Releases every job `suspend_copy/2` (or an operator) parked under `tag`, as
   `scheduled` from `start` at `per_second` jobs a second (job n at
-  `start + n * 1000 / per_second` ms, by id), each with its attempts reset.
+  `start + n * 1000 / per_second` ms, by id), each with its attempts (and
+  `attempted_at`) reset.
   For held work that was failing on a provider limit rather than on itself,
   such as legal notices (`LegalNoticeEmail.release_held/1`). One statement.
   Returns the rows released.
@@ -377,6 +378,9 @@ defmodule Engram.Jobs do
           set: [
             state: "scheduled",
             attempt: 0,
+            # Unattempted again, so `LegalNoticeEmail.next_slot/0` counts
+            # these slots and a later fan-out queues behind them.
+            attempted_at: nil,
             scheduled_at:
               fragment(
                 "?::timestamp + ((? - 1) * 1000 / ?) * interval '1 millisecond'",
