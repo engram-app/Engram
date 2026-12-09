@@ -12,7 +12,11 @@ defmodule Engram.Native.MdOutlineTest do
   # the mdex_native 0.2.9 scan before the port (#1877). One fix applied to
   # that oracle first: two `$$` pairs sharing a line made it blank
   # overlapping ranges and shift every later line (see sections_test, "math
-  # pairs sharing a CRLF line"). A comrak bump must keep this green.
+  # pairs sharing a CRLF line"). Second fix, comrak 1.2 (#2743): it
+  # normalises CR line endings in block content (comrak #915), so a heading's
+  # `text` no longer keeps a stray "\r" (5 notes, e.g. a CRLF inside a code
+  # span rendered "a\r " and now "a "). line, span, raw, explained and safe
+  # did not move. A comrak bump must keep this green.
   @golden "test/support/fixtures/md_outline_golden.json.gz"
 
   defp shape({:ok, a}) do
@@ -26,7 +30,15 @@ defmodule Engram.Native.MdOutlineTest do
   test "matches the pre-port scan on the golden corpus" do
     cases = @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!()
     assert length(cases) == 2_508
-    wrong = for %{"in" => d, "out" => want} <- cases, shape(Sections.outline(d)) != want, do: d
+
+    wrong =
+      for {%{"in" => d, "out" => want}, i} <- Enum.with_index(cases),
+          got = shape(Sections.outline(d)),
+          got != want do
+        {i, for(k <- Map.keys(want), got[k] != want[k], do: {k, want[k], got[k]})}
+      end
+
+    # On failure: {index in the golden, [{field, want, got}]}.
     assert wrong == []
   end
 
