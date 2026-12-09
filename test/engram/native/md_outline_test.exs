@@ -26,7 +26,15 @@ defmodule Engram.Native.MdOutlineTest do
   test "matches the pre-port scan on the golden corpus" do
     cases = @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!()
     assert length(cases) == 2_508
-    wrong = for %{"in" => d, "out" => want} <- cases, shape(Sections.outline(d)) != want, do: d
+
+    wrong =
+      for {%{"in" => d, "out" => want}, i} <- Enum.with_index(cases),
+          got = shape(Sections.outline(d)),
+          got != want do
+        {i, for(k <- Map.keys(want), got[k] != want[k], do: {k, want[k], got[k]})}
+      end
+
+    # On failure: {index in the golden, [{field, want, got}]}.
     assert wrong == []
   end
 
