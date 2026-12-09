@@ -77,6 +77,27 @@ defmodule Engram.Abuse.OriginStatsTest do
                OriginStats.summary(user.id, 1)
     end
 
+    test "a flush upserts rows in key order, so two nodes' flushes cannot deadlock" do
+      # Every task flushes the same hot (user, day, class) rows every 30 s.
+      # Two statements locking overlapping rows in different orders deadlock
+      # (40P01) and drop a whole 5_000-row chunk. One global order (the
+      # primary key) prevents that. A fresh row's heap position (ctid) shows
+      # the order the statement processed it in.
+      ids = for _ <- 1..40, do: insert(:user).id
+
+      for id <- ids, do: OriginStats.record_bytes(id, "Engram-Obsidian/0.5.0", 1, 1)
+      OriginStats.flush(ids)
+
+      %{rows: processed} =
+        Engram.Repo.query!(
+          "SELECT user_id FROM client_origin_stats WHERE user_id = ANY($1) ORDER BY ctid",
+          [Enum.map(ids, &Ecto.UUID.dump!/1)]
+        )
+
+      assert length(processed) == 40
+      assert processed == Enum.sort(processed)
+    end
+
     test "a second flush adds to the stored bytes" do
       user = insert(:user)
 
