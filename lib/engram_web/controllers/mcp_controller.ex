@@ -804,9 +804,17 @@ defmodule EngramWeb.McpController do
          # §E — record origin fingerprint for daily-rollup aggregation.
          _ = OriginStats.record(user.id, List.first(get_req_header(conn, "user-agent"))),
          args = drop_exempt_vault_id(tool, args),
-         :ok <- validate_tool_args(tool, args) do
+         :ok <- validate_tool_args(tool, args),
+         # After validation: a malformed call never reaches a handler, so it is
+         # not an interaction. Refused as a tool result (`isError`), not a 429,
+         # so the model reads the cap, the reset and the upgrade link and tells
+         # the user instead of seeing a transport failure.
+         :ok <- Engram.Interactions.charge(user, "mcp") do
       dispatch_tool(tool, user, normalize_args(tool, args), conn)
     else
+      {:error, :interactions_exceeded, cap} ->
+        error_result({:rate_limited, Engram.Interactions.message(cap)})
+
       :error ->
         {:error, -32_602, "Unknown tool: #{tool_name_label(name)}"}
 

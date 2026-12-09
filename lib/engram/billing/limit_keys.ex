@@ -204,6 +204,13 @@ defmodule Engram.Billing.LimitKeys do
     # the shared pipeline), which is what the conversation meter was
     # approximating badly on a daily axis.
     ai_searches_per_day: %{type: :integer, defaults: %{free: 50, starter: nil, pro: nil}},
+    # Every MCP `tools/call` (any tool, any credential) spends one unit
+    # (`Engram.Interactions`). The Free wall for the "use the whole app over MCP
+    # and never search" path: 55% of active Free MCP users write notes, and
+    # search is 13.6% of their calls (PostHog, 2026-12, 30 days). Same fixed
+    # 00:00 UTC window as `ai_searches_per_day`. Set by owner decision
+    # 2026-12-08 (60); tune from `limit_hit` with `limit_key = interactions_per_day`.
+    interactions_per_day: %{type: :integer, defaults: %{free: 60, starter: nil, pro: nil}},
     # Grant-shaped, like every other boolean here: `true` == this user is
     # EXEMPT from the free-tier inactivity dunning. Was `inactivity_warn_60_days`
     # (free: true), which is the same inverted shape that broke attachments —

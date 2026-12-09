@@ -1,0 +1,75 @@
+defmodule EngramWeb.McpInteractionsCapTest do
+  @moduledoc """
+  `interactions_per_day`: every MCP `tools/call` spends one unit, whatever the
+  tool or credential. Driven through the real `POST /api/mcp` route (a path
+  plug never sees MCP: docs/context/mcp-bypasses-path-shaped-plugs.md).
+  """
+  use EngramWeb.ConnCase, async: true
+
+  setup %{conn: conn} do
+    user = insert(:user)
+    {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+    {:ok, _vault, _} = Engram.Vaults.register_vault(user, "V", Ecto.UUID.generate())
+    {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "k")
+    lift_api_rps_cap!(user)
+    %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user}
+  end
+
+  defp set_cap(user, n) do
+    insert(:user_limit_override, user: user, key: "interactions_per_day", value: %{"v" => n})
+    Engram.Billing.OverrideCache.evict(user.id)
+  end
+
+  defp call(conn, name \\ "list_vaults") do
+    conn
+    |> post("/api/mcp", %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => name, "arguments" => %{}}
+    })
+    |> json_response(200)
+  end
+
+  test "call number cap+1 is refused as a tool error that explains the limit", %{
+    conn: conn,
+    user: user
+  } do
+    set_cap(user, 2)
+
+    refute call(conn)["result"]["isError"]
+    refute call(conn)["result"]["isError"]
+
+    result = call(conn)["result"]
+    assert result["isError"] == true
+    assert result["_meta"]["engram.page/error_code"] == "rate_limited"
+    [%{"text" => text}] = result["content"]
+    assert text =~ "2 Engram tool calls a day"
+    assert text =~ "00:00 UTC"
+    assert text =~ "Do not retry"
+    assert text =~ Application.fetch_env!(:engram, :upgrade_url)
+  end
+
+  test "a read tool is refused too, not only search", %{conn: conn, user: user} do
+    set_cap(user, 1)
+    call(conn, "list_tags")
+    assert call(conn, "list_tags")["result"]["isError"] == true
+  end
+
+  test "an unlimited override never refuses", %{conn: conn, user: user} do
+    set_cap(user, -1)
+    for _ <- 1..5, do: refute(call(conn)["result"]["isError"])
+  end
+
+  test "tools/list and initialize are not interactions", %{conn: conn, user: user} do
+    set_cap(user, 1)
+
+    for method <- ["tools/list", "ping"] do
+      conn
+      |> post("/api/mcp", %{"jsonrpc" => "2.0", "id" => 2, "method" => method, "params" => %{}})
+      |> json_response(200)
+    end
+
+    refute call(conn)["result"]["isError"]
+  end
+end

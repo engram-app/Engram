@@ -33,6 +33,7 @@ defmodule EngramWeb.RateLimiter do
           | :ai_search
           | :mcp_complete
           | :mcp_tool_call
+          | :interaction
           | :analytics_activity
           | :feedback
           | :client_logs

@@ -15,6 +15,7 @@ credential called; cost is metered where it is incurred.
 | Limit | Free | Starter | Pro | Where it is enforced |
 |---|---|---|---|---|
 | `ai_searches_per_day` (THE cost meter) | 50 | unlimited | unlimited | `Engram.Search.search/4`, every transport |
+| `interactions_per_day` (every MCP `tools/call`, any tool, any credential) | 60 | unlimited | unlimited | `Engram.Interactions.charge/2` in `McpController` `tools/call` dispatch; refusal is an `isError` tool result with the reset time and upgrade link |
 | `notes_cap` | 2,000 | 20,000 | 40,000 | note creates and restores (`Notes.check_notes_cap/2`); edits, reads and deletes of an over-cap account are never refused |
 | `index_points_cap` (search points, chunk rows) | 12,000 | 120,000 | 240,000 | `Indexing` floor + daily budget sweep (10:02 re-verify, always on); points cap = `notes_cap` x 6 |
 | `note_points_cap` (points per note, merged past it) | 128 | 1,024 | 1,024 | `Indexing.cap_chunks/3` |
@@ -40,7 +41,16 @@ bundles, to remove in a later contract PR.
 override can lift it, or set it to `0` as a kill switch for one abusive key
 owner (REST and socket both refuse).
 
-## What counts against `ai_searches_per_day`
+## What counts against the daily limits
+
+Two meters, both 00:00 UTC fixed windows, both in the BEAM rate limiter.
+`interactions_per_day` (Free 60) counts EVERY MCP `tools/call` (after argument
+validation; `tools/list`, `initialize`, `ping` are free). REST API-key calls,
+the plugin's sync, and the web UI do not count (open decision: REST API-key
+scripts). `ai_searches_per_day` (Free 50) counts embed searches only, so a
+search spends from both.
+
+### `ai_searches_per_day` detail
 
 One unit is spent per call to `Search.search/4` (the query embed is the cost).
 Charged after the call, refusals are free, busy results are free.
@@ -48,11 +58,11 @@ Charged after the call, refusals are free, busy results are free.
 | Action | Surface | Counts? |
 |---|---|---|
 | `search_notes` with `query` | MCP, REST, web, plugin | Yes, 1 per call (all vaults = still 1) |
-| `search_notes` with `similar_to` | MCP | No (`Search.similar/4`, no query embed) |
+| `search_notes` with `similar_to` | MCP | No for `ai_searches_per_day` (`Search.similar/4`, no query embed); yes for `interactions_per_day` |
 | `search_notes` with no query (recent list, filters only) | MCP | No (`Search.filter_page/4`) |
 | `suggest_folder` | MCP | Yes |
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
-| `get_notes`, `list_folder`, `list_tags`, `list_fields`, `list_vaults` | MCP | No |
+| `get_notes`, `list_folder`, `list_tags`, `list_fields`, `list_vaults` | MCP | No for search; yes for `interactions_per_day` |
 | All write, edit, rename, delete, restore tools | MCP | No |
 | Reads and writes over REST, sockets, plugin sync | all | No |
 
