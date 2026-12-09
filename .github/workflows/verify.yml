@@ -2775,6 +2775,10 @@ jobs:
           QDRANT_URL: http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}
           QDRANT_EXPECT_VERSION: "1.19.2"
           PARTITIONS: "3"
+          # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition
+          # that outgrows it fails alone, named in its log, instead of the
+          # VM's OOM killer taking down whichever runner it picks (#2876).
+          PARTITION_MEMORY: 4g
         run: |
           for i in $(seq 1 30); do
             if docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1; then
@@ -2820,13 +2824,18 @@ jobs:
           # run N sync modules at once. Logs are printed per partition on exit.
           pids=()
           for p in $(seq 1 "$PARTITIONS"); do
-            MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
+            MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
             pids+=($!)
           done
           rc=0
           for i in "${!pids[@]}"; do
             p=$((i + 1))
-            wait "${pids[$i]}" || { rc=1; echo "::error::test partition $p failed"; }
+            prc=0; wait "${pids[$i]}" || prc=$?
+            if [ "$prc" -eq 137 ]; then
+              rc=1; echo "::error::test partition $p killed at its $PARTITION_MEMORY memory cap (exit 137); its last tests are at the end of its log"
+            elif [ "$prc" -ne 0 ]; then
+              rc=1; echo "::error::test partition $p failed"
+            fi
             echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
           done
           # Failures again, outside the collapsed groups.
