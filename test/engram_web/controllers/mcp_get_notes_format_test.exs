@@ -10,7 +10,9 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
 
-    body = "---\ntags: [alpha]\n---\n# Heading\n\nSome distinctive body text.\n"
+    # Stored frontmatter is normalised to block lists; write it in that form so
+    # the body read back is byte-identical to what was written.
+    body = "---\ntags:\n  - alpha\n---\n# Heading\n\nSome distinctive body text.\n"
 
     {:ok, _} =
       Engram.Notes.upsert_note(
