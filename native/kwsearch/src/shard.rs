@@ -5,7 +5,8 @@
 //! two shard commits replays each shard exactly from where IT stopped.
 //!
 //! Three kinds of doc live in a shard:
-//! * chunk docs (`t`, `point`, `note`, `vault`, `user`, `ph`/`pl`, `len`, `crc`);
+//! * chunk docs (`t`, `point`, `note`, `vault`, `user`, `unote`, `ph`/`pl`,
+//!   `len`, `crc`);
 //! * note markers (`mnote`, ...): a note's highest applied index stamp and
 //!   its full point set, needed only while ops for the note can still
 //!   arrive out of order (roadmap P2 task 4a, 4g) and for `MARKER_HOLD_S`
@@ -42,6 +43,12 @@ use tantivy::{
 use uuid::Uuid;
 
 pub const SHARDS: usize = 256;
+
+/// Version of `schema()`. Bump it on any schema change: `feed::Index::open`
+/// drops an index built under another version and starts a new epoch, which
+/// the reconcile reloads from Postgres. There is no migration path.
+/// 2: `unote` (review I2 on #2717).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Merge a segment once a tenth of its docs are deleted (Tantivy's default
 /// is 1.0: a deleted doc's bytes could stay on disk forever, security F1).
@@ -85,6 +92,16 @@ pub fn id(u: &Uuid) -> String {
     u.simple().to_string()
 }
 
+/// A chunk doc's `unote` term: user bytes then note bytes. Byte order is
+/// Uuid order, so one user's notes are one contiguous, note-sorted range of
+/// the term dictionary, and no other user's term falls inside it.
+pub fn unote(user: &Uuid, note: &Uuid) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k[..16].copy_from_slice(user.as_bytes());
+    k[16..].copy_from_slice(note.as_bytes());
+    k
+}
+
 #[derive(Clone, Copy)]
 pub struct F {
     pub t: Field,
@@ -92,12 +109,11 @@ pub struct F {
     pub note: Field,
     pub vault: Field,
     pub user: Field,
+    pub unote: Field,
     pub ph: Field,
     pub pl: Field,
     pub len: Field,
     pub crc: Field,
-    pub nh: Field,
-    pub nl: Field,
     pub vh: Field,
     pub vl: Field,
     pub mnote: Field,
@@ -126,12 +142,11 @@ pub fn schema() -> (Schema, F) {
         note: s.add_text_field("note", STRING),
         vault: s.add_text_field("vault", STRING),
         user: s.add_text_field("user", STRING),
+        unote: s.add_bytes_field("unote", INDEXED),
         ph: s.add_u64_field("ph", FAST),
         pl: s.add_u64_field("pl", FAST),
         len: s.add_u64_field("len", FAST),
         crc: s.add_u64_field("crc", FAST),
-        nh: s.add_u64_field("nh", FAST),
-        nl: s.add_u64_field("nl", FAST),
         vh: s.add_u64_field("vh", FAST),
         vl: s.add_u64_field("vl", FAST),
         mnote: s.add_text_field("mnote", STRING),
@@ -239,6 +254,9 @@ pub struct Shard {
     /// Test hook: the committed-marker lookup fails.
     #[cfg(test)]
     pub fail_marker_lookup: std::sync::atomic::AtomicBool,
+    /// Test counter: index entries (terms and postings) `notes` read.
+    #[cfg(test)]
+    pub notes_reads: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -316,6 +334,8 @@ impl Shard {
             after_commit: Mutex::new(None),
             #[cfg(test)]
             fail_marker_lookup: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            notes_reads: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -698,14 +718,12 @@ impl Shard {
         d.add_text(f.note, id(&r.note.unwrap()));
         d.add_text(f.vault, id(&vault));
         d.add_text(f.user, id(&r.user));
+        d.add_bytes(f.unote, &unote(&r.user, &r.note.unwrap()));
         let (hi, lo) = p.as_u64_pair();
         d.add_u64(f.ph, hi);
         d.add_u64(f.pl, lo);
         d.add_u64(f.len, len);
         d.add_u64(f.crc, fnv(raw));
-        let (nh, nl) = r.note.unwrap().as_u64_pair();
-        d.add_u64(f.nh, nh);
-        d.add_u64(f.nl, nl);
         let (vh, vl) = vault.as_u64_pair();
         d.add_u64(f.vh, vh);
         d.add_u64(f.vl, vl);
@@ -1042,7 +1060,14 @@ impl Shard {
     /// `user`'s committed chunk docs per note as (note, vault, count), notes
     /// after `after` and up to `until` (inclusive) in id order, at most
     /// `limit` (the reconcile's drift check and orphan pass, one page of the
-    /// app's notes at a time). One pass over the user's docs (fast fields).
+    /// app's notes at a time).
+    ///
+    /// Reads the `unote` term range from `user||after` per segment and stops
+    /// once the segment gave `limit` notes with a live doc, so a page costs
+    /// its own notes' entries per segment, not the user's whole doc set
+    /// (review I2: a walk was (notes / page) x docs). A note a segment did
+    /// not reach sorts after that segment's `limit` notes, so it is outside
+    /// the page and its partial count is never returned.
     pub fn notes(
         &self,
         user: &Uuid,
@@ -1050,35 +1075,54 @@ impl Shard {
         until: Option<Uuid>,
         limit: usize,
     ) -> tantivy::Result<Vec<(Uuid, Uuid, u64)>> {
+        use tantivy::{DocSet, TERMINATED};
+        let lo = unote(user, &after.unwrap_or(Uuid::nil()));
+        let hi = unote(user, &until.unwrap_or(Uuid::max()));
         let mut counts: BTreeMap<Uuid, (Uuid, u64)> = BTreeMap::new();
         let s = self.reader.searcher();
-        let mut err = None;
-        for_each_doc(
-            &s,
-            &Term::from_field_text(self.f.user, &id(user)),
-            |seg, doc| {
-                let ff = seg.fast_fields();
-                let col = |name: &str| ff.u64(name).map(|c| c.first(doc));
-                match (col("nh"), col("nl"), col("vh"), col("vl")) {
-                    (Ok(Some(nh)), Ok(Some(nl)), Ok(Some(vh)), Ok(Some(vl))) => {
-                        let e = counts
-                            .entry(Uuid::from_u64_pair(nh, nl))
-                            .or_insert((Uuid::from_u64_pair(vh, vl), 0));
-                        e.1 += 1;
+        for seg in s.segment_readers() {
+            let inv = seg.inverted_index(self.f.unote)?;
+            let range = inv.terms().range().le(hi);
+            let range = match after {
+                Some(_) => range.gt(lo),
+                None => range.ge(lo),
+            };
+            let mut terms = range.into_stream()?;
+            let ff = seg.fast_fields();
+            let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
+            let alive = seg.alive_bitset();
+            let mut found = 0;
+            while found < limit && terms.advance() {
+                #[cfg(test)]
+                self.notes_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let note = Uuid::from_slice(&terms.key()[16..])
+                    .map_err(|e| tantivy::TantivyError::InternalError(e.to_string()))?;
+                let mut p =
+                    inv.read_postings_from_terminfo(terms.value(), IndexRecordOption::Basic)?;
+                let (mut live, mut first) = (0, None);
+                let mut doc = p.doc();
+                while doc != TERMINATED {
+                    #[cfg(test)]
+                    self.notes_reads
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if alive.is_none_or(|a| a.is_alive(doc)) {
+                        live += 1;
+                        first.get_or_insert(doc);
                     }
-                    (Err(e), ..) | (_, Err(e), ..) | (.., Err(e), _) | (.., Err(e)) => {
-                        err = Some(e)
-                    }
-                    _ => {}
+                    doc = p.advance();
                 }
-            },
-        );
-        if let Some(e) = err {
-            return Err(e);
+                let Some(doc) = first else { continue };
+                let vault = match (vh.first(doc), vl.first(doc)) {
+                    (Some(h), Some(l)) => Uuid::from_u64_pair(h, l),
+                    _ => continue,
+                };
+                counts.entry(note).or_insert((vault, 0)).1 += live;
+                found += 1;
+            }
         }
         Ok(counts
             .into_iter()
-            .filter(|(n, _)| after.is_none_or(|a| *n > a) && until.is_none_or(|u| *n <= u))
             .take(limit)
             .map(|(n, (v, c))| (n, v, c))
             .collect())

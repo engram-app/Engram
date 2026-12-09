@@ -1671,6 +1671,70 @@ fn notes_lists_a_users_doc_counts_by_note_id_in_pages() {
     );
 }
 
+// Review I2 (#2717): each page of `notes` read every doc of the user, so a
+// reconcile walk cost (notes / page) x docs. A page now reads only the
+// index entries of its own notes, plus a constant per segment. The walk
+// still returns every live note of the user exactly once, in id order, with
+// no deleted note and nothing of the other user sharing the shard (their
+// note ids interleave with this user's, and their user id sorts on both
+// sides of it).
+#[test]
+fn a_notes_page_reads_only_its_own_notes() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let dir = tmp();
+    let s = Shard::open(dir.path()).unwrap();
+    let (user, below, above, vault) = (u(5), u(4), u(6), u(3));
+    let note = |i: u64| Uuid::from_u64_pair(7, i);
+    let pt = |owner: u64, i: u64, k: u64| Uuid::from_u64_pair(1_000 + owner, i * 4 + k);
+    // Three committed segments per user, notes interleaved across users.
+    for part in 0..3u64 {
+        for (owner, who) in [(0, user), (1, below), (2, above)] {
+            let notes: Vec<BulkNote> = (0..300)
+                .filter(|i| i % 3 == part && (owner == 0 || i % 2 == owner - 1))
+                .map(|i| bulk_note(vault, note(i), 1, &[pt(owner, i, 0), pt(owner, i, 1)]))
+                .collect();
+            push_bulk(&s, &who, &notes, NOW);
+        }
+    }
+    // Delete every 7th of the user's notes (a newer pass with no points).
+    let gone: Vec<BulkNote> = (0..300)
+        .filter(|i| i % 7 == 0)
+        .map(|i| bulk_note(vault, note(i), 2, &[]))
+        .collect();
+    push_bulk(&s, &user, &gone, NOW);
+    let want: Vec<(Uuid, Uuid, u64)> = (0..300)
+        .filter(|i| i % 7 != 0)
+        .map(|i| (note(i), vault, 2))
+        .collect();
+
+    let limit = 20;
+    let mut got = vec![];
+    let mut after = None;
+    let mut worst = 0;
+    loop {
+        s.notes_reads.store(0, Relaxed);
+        let page = s.notes(&user, after, None, limit).unwrap();
+        worst = worst.max(s.notes_reads.load(Relaxed));
+        let Some(last) = page.last() else { break };
+        after = Some(last.0);
+        got.extend(page);
+    }
+    assert_eq!(got, want, "skipped, repeated or foreign notes");
+    // 2 docs per note; deleted notes in range and segment edges are the slack.
+    let bound = (limit as u64) * 2 * 2 + 64;
+    assert!(
+        worst <= bound,
+        "a page read {worst} index entries, bound {bound} (the user has ~{} docs)",
+        want.len() * 2
+    );
+    // `until` closes the page inside the user's range.
+    let mid = want[100].0;
+    assert_eq!(
+        s.notes(&user, Some(want[90].0), Some(mid), 50).unwrap(),
+        want[91..=100]
+    );
+}
+
 // Security F5: a re-keyed upsert (same point, other terms: a DEK rotation's
 // resparse) leaves the old-key doc in its segment. Once the re-key
 // settles, the shard purges, and no segment holds an old-key term.
@@ -1904,4 +1968,31 @@ fn a_failed_marker_lookup_rejects_the_batch() {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     s.commit_here(NOW, TTL).unwrap();
     assert_eq!(points(&s), HashSet::from([b]));
+}
+
+// A schema change (SCHEMA_VERSION) drops an index built under the old schema
+// at open and starts a new, rebuilding epoch; it never fails the open or
+// serves the old epoch as loaded. A matching version keeps everything.
+#[test]
+fn an_index_from_another_schema_version_rebuilds() {
+    use crate::feed::Index;
+    let dir = tmp();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("g1/s000")).unwrap();
+    std::fs::write(d.join("g1/s000/stale"), b"old schema").unwrap();
+    std::fs::write(d.join("epoch"), r#"{"id":"old","rebuilding":false}"#).unwrap();
+    std::fs::write(d.join("round"), "[9,9]").unwrap();
+    std::fs::write(d.join("keep.me"), b"not ours").unwrap();
+    let a = Index::open(d, &[1]).unwrap();
+    let e = a.epoch();
+    assert!(e.rebuilding && e.id != "old");
+    assert!(!d.join("g1/s000/stale").exists());
+    assert!(d.join("keep.me").exists());
+    assert_eq!(a.resume(), (0, 0));
+    assert_eq!(
+        std::fs::read_to_string(d.join("schema")).unwrap(),
+        crate::shard::SCHEMA_VERSION.to_string()
+    );
+    drop(a);
+    assert_eq!(Index::open(d, &[1]).unwrap().epoch(), e);
 }
