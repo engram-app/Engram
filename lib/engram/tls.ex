@@ -10,9 +10,9 @@ defmodule Engram.TLS do
   back to classical X25519. This module makes that fallback visible.
   """
 
-  require Logger
-
   alias Engram.Logger.Metadata
+
+  require Logger
 
   @doc """
   True when the linked OpenSSL can do ML-KEM-768, i.e. PQ key exchange is possible.
