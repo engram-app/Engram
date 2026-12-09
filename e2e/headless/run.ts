@@ -132,6 +132,9 @@ const TEST_USER_OVERRIDES: Record<string, unknown> = {
 	api_rps_cap: 1000,
 	obsidian_connections_cap: -1,
 	concurrent_devices: -1,
+	// Every successful MCP call or unversioned API-key REST call spends one of
+	// Free's 60 daily interactions; the replicas must never be refused for it.
+	interactions_per_day: -1,
 };
 
 function grantTestPlan(email: string): void {
@@ -272,6 +275,7 @@ export class Replica {
 		opts: { indexRoom?: boolean } = {},
 	): Promise<Replica> {
 		const { EngramApi } = await imp("src/api");
+		const { setPluginVersion } = await imp("src/plugin-version");
 		const { IndexRoom } = await imp("src/crdt/index-room");
 		const { NoteChannel } = await imp("src/channel");
 		const { makeCrdtOpSend } = await imp("src/crdt-op-dispatch");
@@ -333,6 +337,11 @@ export class Replica {
 			debounceMs: 10,
 			clientId: `client-${id}`,
 		};
+
+		// main.ts onload: set before any transport so every request carries
+		// X-Plugin-Version, as the shipped plugin's do.
+		const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, "manifest.json"), "utf8"));
+		setPluginVersion(manifest.version);
 
 		// --- EngramApi (main.ts:359-365) ---
 		const api = new EngramApi(settings.apiUrl, settings.apiKey);
