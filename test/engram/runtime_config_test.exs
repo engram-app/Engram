@@ -82,6 +82,47 @@ defmodule Engram.RuntimeConfigTest do
     end
   end
 
+  describe "keyword_store/1 kwsearch TLS CA" do
+    @kw_on %{
+      "KEYWORD_FEED" => "on",
+      "KWSEARCH_URL" => "https://kw:7700",
+      "KWSEARCH_TOKEN_KEYS" => String.duplicate("c", 32)
+    }
+
+    defp ca_pem do
+      %{cert: der} = :public_key.pkix_test_root_cert(~c"kwsearch test CA", digest: :sha256)
+      {der, :public_key.pem_encode([{:Certificate, der, :not_encrypted}])}
+    end
+
+    defp kw(env), do: RuntimeConfig.keyword_store(getenv(Map.merge(@kw_on, env)))[:kwsearch]
+
+    test "KWSEARCH_CA_PEM: inline PEM becomes DER cacerts" do
+      {der, pem} = ca_pem()
+      cfg = kw(%{"KWSEARCH_CA_PEM" => pem})
+      assert cfg[:cacerts] == [der]
+      assert cfg[:ca_file] == nil
+    end
+
+    test "KWSEARCH_CA_PEM takes precedence over KWSEARCH_CA_FILE" do
+      {der, pem} = ca_pem()
+      cfg = kw(%{"KWSEARCH_CA_PEM" => pem, "KWSEARCH_CA_FILE" => "/etc/kw/ca.pem"})
+      assert cfg[:cacerts] == [der]
+      assert cfg[:ca_file] == nil, "the file is ignored when the inline PEM is set"
+    end
+
+    test "KWSEARCH_CA_FILE alone still works, blank inline PEM is unset" do
+      cfg = kw(%{"KWSEARCH_CA_FILE" => "/etc/kw/ca.pem", "KWSEARCH_CA_PEM" => "  "})
+      assert cfg[:ca_file] == "/etc/kw/ca.pem"
+      assert cfg[:cacerts] == nil
+    end
+
+    test "KWSEARCH_CA_PEM with no certificate refuses to boot" do
+      assert_raise RuntimeError, ~r/KWSEARCH_CA_PEM holds no certificate/, fn ->
+        kw(%{"KWSEARCH_CA_PEM" => "not a pem"})
+      end
+    end
+  end
+
   describe "service_flags/1" do
     @appconfig %{
       "SERVICE_FLAGS_APPCONFIG_APPLICATION" => "a1",

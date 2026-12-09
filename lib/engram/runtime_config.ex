@@ -208,7 +208,7 @@ defmodule Engram.RuntimeConfig do
     * `KEYWORD_FEED=on`: dual-write, also the kwsearch feed (`:keyword_feed`
       plus `:kwsearch`, which then needs `KWSEARCH_URL`, `KWSEARCH_TOKEN_KEYS`
       as `current` or `current,next` (security F14) and optionally
-      `KWSEARCH_CA_FILE`, `KWSEARCH_TIMEOUT_MS`, `KWSEARCH_FEED_MAX_AGE_H`
+      `KWSEARCH_CA_PEM` (inline PEM, wins) or `KWSEARCH_CA_FILE`, `KWSEARCH_TIMEOUT_MS`, `KWSEARCH_FEED_MAX_AGE_H`
       (default 48, the F2 horizon Todd confirmed 2026-11-26),
       `KWSEARCH_SNAPSHOT_RETENTION_DAYS` (30), and `KEYWORD_SHADOW_RATE`
       (0 to 1, default 0) for the shadow compare);
@@ -322,14 +322,29 @@ defmodule Engram.RuntimeConfig do
     if blank?(url), do: raise("KEYWORD_FEED=on needs KWSEARCH_URL")
     int = fn var, default -> String.to_integer(getenv.(var) || default) end
 
-    [
-      url: url,
-      ca_file: getenv.("KWSEARCH_CA_FILE"),
-      token_keys: keys,
-      timeout_ms: int.("KWSEARCH_TIMEOUT_MS", "1000"),
-      feed_max_age_h: int.("KWSEARCH_FEED_MAX_AGE_H", "48"),
-      snapshot_retention_days: int.("KWSEARCH_SNAPSHOT_RETENTION_DAYS", "30")
-    ]
+    kwsearch_ca(getenv.("KWSEARCH_CA_PEM"), getenv.("KWSEARCH_CA_FILE")) ++
+      [
+        url: url,
+        token_keys: keys,
+        timeout_ms: int.("KWSEARCH_TIMEOUT_MS", "1000"),
+        feed_max_age_h: int.("KWSEARCH_FEED_MAX_AGE_H", "48"),
+        snapshot_retention_days: int.("KWSEARCH_SNAPSHOT_RETENTION_DAYS", "30")
+      ]
+  end
+
+  # The CA the kwsearch listener must chain to: `KWSEARCH_CA_PEM` (inline
+  # PEM, for a secret injected as env) wins over `KWSEARCH_CA_FILE` (a path).
+  # An inline value with no certificate in it refuses to boot rather than
+  # fail every search later.
+  defp kwsearch_ca(pem, file) do
+    if blank?(pem) do
+      if blank?(file), do: [], else: [ca_file: file]
+    else
+      case for({:Certificate, der, _} <- :public_key.pem_decode(pem), do: der) do
+        [] -> raise "KWSEARCH_CA_PEM holds no certificate"
+        ders -> [cacerts: ders]
+      end
+    end
   end
 
   @doc """

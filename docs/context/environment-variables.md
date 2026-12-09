@@ -143,7 +143,8 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `KEYWORD_SHADOW_RATE` | `0` | Share (0 to 1) of searches whose keyword leg also runs on kwsearch and is compared with the sparse store's top 10 (`Engram.KeywordStore.Shadow`); metrics only, never served. Needs `KEYWORD_FEED=on`. |
 | `KEYWORD_STORE` |, (removed) | Refuses to boot if set: it switched writes and reads at once. Use `KEYWORD_FEED` and `KEYWORD_READ`. |
 | `KWSEARCH_URL` |, (required with `KEYWORD_FEED=on`) | `https://` URL of the kwsearch service; plain HTTP is refused. |
-| `KWSEARCH_CA_FILE` | unset | CA bundle the kwsearch listener certificate must chain to (`verify_peer`). |
+| `KWSEARCH_CA_FILE` | unset | CA bundle the kwsearch listener certificate must chain to (`verify_peer`). Ignored when `KWSEARCH_CA_PEM` is set. |
+| `KWSEARCH_CA_PEM` | unset | The same CA as inline PEM (for a secret injected as env, e.g. ECS `secrets`); wins over `KWSEARCH_CA_FILE`. A value holding no certificate refuses to boot. Public cert, not secret, but usually stored beside the token keys. |
 | `KWSEARCH_TOKEN_KEYS` |, (required with `KEYWORD_FEED=on`) | HMAC keys for the per-request kwsearch tokens: `current` or `current,next` during a rotation. Secret. |
 | `KWSEARCH_TIMEOUT_MS` | `1000` | kwsearch search receive timeout; past it hybrid search goes dense-only. |
 | `KWSEARCH_FEED_MAX_AGE_H` | `48` | Hard maximum age of a `keyword_feed` row (`TrimKeywordFeed`). The F2 horizon, confirmed by Todd 2026-11-26 (applied rows go after 10 minutes). |
