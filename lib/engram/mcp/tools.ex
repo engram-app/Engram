@@ -941,7 +941,9 @@ defmodule Engram.MCP.Tools do
           "true to also get, per note, the notes linking to it, the notes and attachments " <>
           "it links to, and its links that point at no existing note or attachment. " <>
           "Backlinks, and links on section or outline reads, trail an edit: typically " <>
-          "under 15 s after an MCP or API write, up to about a minute after a web or live edit.",
+          "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
+          "Notice: from 2027-01-15 at the earliest, the default reply will carry each note once, " <>
+          "as text. Scripts that read structuredContent should pass format: \"json\" now.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -968,6 +970,17 @@ defmodule Engram.MCP.Tools do
             "default" => false,
             "description" =>
               "true adds backlinks, outgoing, attachments and unresolved link lists to each found note"
+          },
+          "format" => %{
+            "type" => "string",
+            "enum" => ["both", "text", "json"],
+            "default" => "both",
+            "description" =>
+              "How the reply carries the notes. both (today's default): the text block and " <>
+                "structuredContent each hold every note body. text: the text block only, " <>
+                "about half the bytes. json: structuredContent only, plus a one-line text note. " <>
+                "From 2027-01-15 at the earliest the default becomes text; pass json to keep " <>
+                "reading structuredContent."
           }
         },
         "required" => ["paths"]
