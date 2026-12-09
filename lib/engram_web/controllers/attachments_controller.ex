@@ -711,8 +711,20 @@ defmodule EngramWeb.AttachmentsController do
   # tenant-scoped lookup already returned. A load failure (missing blob,
   # storage error) answers before any header is set, so that error body
   # carries no validator a browser could revalidate against.
-  defp raw_etag(%{content_hash: hash}) when is_binary(hash) and hash != "", do: ~s(W/"#{hash}")
+  #
+  # The media type is part of the validator: a re-upload of the same bytes
+  # with a new `mime_type` keeps `content_hash`, and browsers keep the cached
+  # Content-Type across a 304 (Chromium never takes it from one), so a
+  # hash-only ETag would serve the old type until the cache is evicted.
+  defp raw_etag(%{content_hash: hash} = att) when is_binary(hash) and hash != "",
+    do: ~s(W/"#{hash}.#{mime_tag(att.mime_type)}")
+
   defp raw_etag(_att), do: nil
+
+  defp mime_tag(mime) do
+    <<tag::binary-size(6), _::binary>> = :crypto.hash(:sha256, mime || "")
+    Base.url_encode64(tag, padding: false)
+  end
 
   defp raw_conditional(conn, %{"raw" => "1"}, meta) do
     etag = raw_etag(meta)

@@ -1359,6 +1359,83 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert get_resp_header(gone, "etag") == []
     end
 
+    # A deleted file must not revalidate: the browser would keep showing it.
+    test "a deleted attachment answers 404, not 304, to its old ETag", %{conn: conn} do
+      conn
+      |> post("/api/attachments", %{path: "d.png", content_base64: Base.encode64("X"), mtime: 1.0})
+      |> json_response(200)
+
+      [etag] = conn |> get("/api/attachments/d.png?raw=1") |> get_resp_header("etag")
+      assert delete(conn, "/api/attachments/d.png").status in [200, 204]
+
+      resp =
+        conn |> put_req_header("if-none-match", etag) |> get("/api/attachments/d.png?raw=1")
+
+      assert resp.status == 404
+      assert get_resp_header(resp, "etag") == []
+    end
+
+    # The validator is keyed per user: the same bytes at the same path give
+    # another user a different ETag, and A's ETag never 304s for B.
+    test "the ETag is no cross-user oracle", %{conn: conn} do
+      body = %{path: "same.png", content_base64: Base.encode64("SAMEBYTES"), mtime: 1.0}
+      conn |> post("/api/attachments", body) |> json_response(200)
+      [etag_a] = conn |> get("/api/attachments/same.png?raw=1") |> get_resp_header("etag")
+
+      user_b = insert(:user)
+      insert(:subscription, user: user_b, tier: "pro", status: "active")
+      insert(:vault, user: user_b, is_default: true)
+      {:ok, key_b, _} = Engram.Accounts.create_api_key(user_b, "b-key")
+      lift_api_rps_cap!(user_b)
+      conn_b = put_req_header(build_conn(), "authorization", "Bearer #{key_b}")
+      conn_b |> post("/api/attachments", body) |> json_response(200)
+
+      [etag_b] = conn_b |> get("/api/attachments/same.png?raw=1") |> get_resp_header("etag")
+      refute etag_a == etag_b
+
+      resp =
+        conn_b
+        |> put_req_header("if-none-match", etag_a)
+        |> get("/api/attachments/same.png?raw=1")
+
+      assert resp.status == 200
+      assert resp.resp_body == "SAMEBYTES"
+    end
+
+    # Same bytes, new media type: the hash is unchanged, but the cached
+    # response carries the old Content-Type (browsers do not take it from a
+    # 304), so the validator must change too.
+    test "a media-type change with the same bytes is not a 304", %{conn: conn} do
+      conn
+      |> post("/api/attachments", %{
+        path: "m.txt",
+        content_base64: Base.encode64("plain words"),
+        mtime: 1.0
+      })
+      |> json_response(200)
+
+      first = get(conn, "/api/attachments/m.txt?raw=1")
+      [etag] = get_resp_header(first, "etag")
+      assert [ct1] = get_resp_header(first, "content-type")
+      assert ct1 =~ "text/plain"
+
+      conn
+      |> post("/api/attachments", %{
+        path: "m.txt",
+        content_base64: Base.encode64("plain words"),
+        mime_type: "text/markdown",
+        mtime: 2.0
+      })
+      |> json_response(200)
+
+      resp =
+        conn |> put_req_header("if-none-match", etag) |> get("/api/attachments/m.txt?raw=1")
+
+      assert resp.status == 200
+      assert [ct2] = get_resp_header(resp, "content-type")
+      assert ct2 =~ "text/markdown"
+    end
+
     test "marks an already-compressed body no-transform so Bandit skips gzip",
          %{conn: conn} do
       # The pure predicate is covered in AttachmentCompressionTest; this is the
