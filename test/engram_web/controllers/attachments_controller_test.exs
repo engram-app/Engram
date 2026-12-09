@@ -8,6 +8,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
 
   alias Engram.Attachments
   alias Engram.Storage.InMemory
+  alias Plug.Conn.Utils
 
   @sample_content "Hello, binary world!"
   @sample_base64 Base.encode64("Hello, binary world!")
@@ -1316,7 +1317,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert cached.status == 304
       assert cached.resp_body == ""
       assert get_resp_header(cached, "etag") == [etag]
-      assert "private" in Plug.Conn.Utils.list(hd(get_resp_header(cached, "cache-control")))
+      assert "private" in Utils.list(hd(get_resp_header(cached, "cache-control")))
 
       stale =
         conn
@@ -1375,7 +1376,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       resp = get(conn, "/api/attachments/p.png?raw=1")
 
       [cache_control] = get_resp_header(resp, "cache-control")
-      directives = Plug.Conn.Utils.list(cache_control)
+      directives = Utils.list(cache_control)
 
       assert "no-transform" in directives
       # Phoenix's default directives must SURVIVE. Replacing the header instead
@@ -1400,7 +1401,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       resp = get(conn, "/api/attachments/notes.txt?raw=1")
 
       [cache_control] = get_resp_header(resp, "cache-control")
-      refute "no-transform" in Plug.Conn.Utils.list(cache_control)
+      refute "no-transform" in Utils.list(cache_control)
     end
 
     test "forces download for inline-script types (svg)", %{conn: conn} do
