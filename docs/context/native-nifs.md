@@ -136,7 +136,7 @@ canvas steps run in Elixir before the chunk call and need valid text.
 ### Reply gzip (`gzip`, 2026-12-08)
 
 `EngramWeb.Plugs.GzipLarge` gzips successful MCP and sync-manifest replies
-over 32 KB (its `@min_bytes`, the one threshold) when the request accepts
+over 4 KiB (its `@min_bytes`, the one threshold) when the request accepts
 gzip. SaaS runs Bandit with `compress: false` (#2020: `:zlib.gzip/1` was 9%
 of web CPU), and Cloudflare compresses only towards the client, so these left
 AWS uncompressed. Cloudflare asks the origin for `br, gzip`. The NIF is
@@ -146,11 +146,23 @@ flate2 on zlib-rs, level 4, always dirty, one call per reply.
 
 | Reply | `:zlib.gzip/1` | NIF |
 |---|---|---|
-| 32 KiB | 3.4 ms, 76.9% saved | 1.1 ms, 76.7% saved |
+| 1 KiB | 0.14 ms, 62% saved | 0.10 ms, 62% |
+| 4 KiB | 0.24 ms, 71% | 0.08 ms, 71% |
+| 8 KiB | 0.26 ms, 74% | 0.16 ms, 74% |
+| 16 KiB | 0.53 ms, 75% | 0.20 ms, 75% |
+| 32 KiB | 0.82 ms, 77% | 0.39 ms, 77% |
 | 172 KiB | 26.2 ms, 59.8% | 4.6 ms, 58.9% |
 | 376 KiB | 35.1 ms, 60.1% | 12.1 ms, 59.3% |
 | 2 MiB | 192 ms, 60.6% | 46.7 ms, 59.8% |
 
+Cutoff (2026-12-08): prod `mcp_tool_result_bytes`, 7 days, 146,613 replies,
+23.2 GB of text. Replies up to 1 KiB 35%, 4 KiB 46%, 16 KiB 60%, 64 KiB 76%,
+256 KiB 88%; over 64 KiB are 24% of replies and at least 87% of bytes.
+Upper bound on bytes below each size: 4 KiB 0.28 GB, 16 KiB 1.45 GB, 64 KiB
+2.9 GB. At Fargate vCPU prices a 4 KiB reply costs about 5e-10 dollars of
+CPU and saves 2.8 KB of egress (2.5e-7 dollars). Dropping the cutoff from
+32 to 4 KiB adds under 0.8 GB a week saved (about 30 cents a month); the
+NIF call rate above 4 KiB is 0.13 a second. The manifest has no size metric.
 `gzip_bench` (CI's Rust step) prints levels 1, 4 and 6.
 
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)

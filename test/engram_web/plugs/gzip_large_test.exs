@@ -8,6 +8,10 @@ defmodule EngramWeb.Plugs.GzipLargeTest do
 
   @min GzipLarge.min_bytes()
 
+  test "the cutoff is 4 KiB, set from prod reply sizes and the bench" do
+    assert @min == 4_096
+  end
+
   defp reply(accept, body, opts \\ []) do
     conn = conn(:post, "/api/mcp")
     conn = if accept, do: put_req_header(conn, "accept-encoding", accept), else: conn

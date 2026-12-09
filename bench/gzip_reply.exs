@@ -10,13 +10,13 @@
 # block would flatter every ratio.
 corpus = Path.wildcard("docs/**/*.md") |> Enum.sort() |> Enum.map_join(&File.read!/1)
 
-for kib <- [32, 170, 370, 2048] do
+for kib <- [1, 4, 8, 16, 32, 170, 370, 2048] do
   # get_notes sends the text twice: a text block and structuredContent.
   text = corpus |> binary_part(0, min(kib * 512, byte_size(corpus))) |> String.replace_invalid()
   body = Jason.encode!(%{content: [%{type: "text", text: text}], structuredContent: %{t: text}})
 
   for {name, fun} <- [{"otp", &:zlib.gzip/1}, {"nif", &Engram.Native.gzip/1}] do
-    runs = 30
+    runs = 200
     {us, out} = :timer.tc(fn -> Enum.reduce(1..runs, nil, fn _, _ -> fun.(body) end) end)
 
     IO.puts(

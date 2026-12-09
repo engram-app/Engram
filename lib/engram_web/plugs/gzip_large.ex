@@ -2,7 +2,7 @@ defmodule EngramWeb.Plugs.GzipLarge do
   @moduledoc """
   gzips a successful reply over `min_bytes/0` when the request accepts it.
 
-  For the large read replies only (MCP, sync manifest). SaaS runs Bandit with
+  For the large-ish read replies only (MCP, sync manifest). SaaS runs Bandit with
   `compress: false` (`Engram.RuntimeConfig.http_compression/1`) and
   Cloudflare compresses only the edge-to-client leg, so these left AWS
   uncompressed. Cloudflare asks the origin for `br, gzip` and decompresses
@@ -21,8 +21,11 @@ defmodule EngramWeb.Plugs.GzipLarge do
 
   import Plug.Conn
 
-  # Under this the saved bytes are not worth the CPU.
-  @min_bytes 32 * 1024
+  # Under this the saved bytes are not worth the CPU. From 7 days of prod MCP
+  # replies and the NIF bench (docs/context/native-nifs.md, "Reply gzip"): at
+  # 4 KiB gzip takes 0.08 ms and saves 71%, about 500 times its CPU cost in
+  # egress dollars, and the 4-32 KiB band adds under 1.2 GB a week.
+  @min_bytes 4 * 1024
 
   def min_bytes, do: @min_bytes
 
