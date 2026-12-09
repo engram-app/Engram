@@ -3921,6 +3921,11 @@ jobs:
         # compile, or Mix skips a same-size edit (#2827).
         run: bash test/scripts/source_mtimes_test.sh
 
+      - name: kwsearch arm64 toolchain cleanup self-check
+        # Guards ci/bin/kwsearch-arm64: dropping old Zig installs must keep
+        # the shared Zig global cache another job on the VM may be using.
+        run: bash test/scripts/kwsearch_arm64_cache_test.sh
+
       - name: merge queue (merge_group) self-check
         # The queue path only runs once the ruleset enables the queue, so a
         # drift that stalls or wrongly passes it would surface on a real

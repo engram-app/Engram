@@ -44,7 +44,9 @@ flock "$CACHE/.engram-zig.lock" sh -ec '
     rm -f "$f"
     mv "$0.partial" "$0"
   fi
-  for old in "$HOME"/.cache/engram-zig-*; do
+  # Versioned installs only: the Zig global cache (engram-zig-cache) sits
+  # beside them and another job on this VM may be linking with it.
+  for old in "$HOME"/.cache/engram-zig-[0-9]*; do
     [ "$old" = "$0" ] || rm -rf "$old"
   done
   if [ ! -x "$3/bin/cargo-zigbuild" ]; then
