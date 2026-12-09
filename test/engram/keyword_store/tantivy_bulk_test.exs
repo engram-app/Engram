@@ -198,15 +198,18 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert read.notes == %{} and read.rows == %{}
     end
 
-    test "CONTROL: engram_app with no tenant sees zero chunk and note rows", %{
+    test "CONTROL: engram_app with no tenant sees zero chunk_points and note rows", %{
       user: user,
       vault: vault
     } do
-      _note = indexed_note!(user, vault, "Iron.md", "# Iron\n\nFerritin levels are low.")
+      note = indexed_note!(user, vault, "Iron.md", "# Iron\n\nFerritin levels are low.")
+      assert chunk_points(note) != [], "precondition: the note has rows"
 
       assert {:returned, [[0, 0]]} =
                as_prod_role(fn ->
-                 Repo.query!("SELECT (SELECT count(*) FROM chunks), (SELECT count(*) FROM notes)").rows
+                 Repo.query!(
+                   "SELECT (SELECT count(*) FROM chunk_points), (SELECT count(*) FROM notes)"
+                 ).rows
                end)
     end
   end
