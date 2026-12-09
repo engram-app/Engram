@@ -62,6 +62,13 @@ defmodule Engram.PromEx.Indexing do
       `(reused + legacy) / (embedded + reused + legacy)`. `legacy`: reused
       only by its pre-R3c inputs (`Indexing.legacy_reuse/6`); the R3c
       contract deletes that candidate once it reads 0 for 30 days.
+    * `engram_prom_ex_indexing_rename_embed_{chunks,tokens}_total{deferred}`:
+      rename-attributed embed spend (Engram#2655): chunks (and their estimated
+      tokens) whose text is unchanged but whose title or heading prefix moved,
+      counted once per burst. `deferred="true"` is a typed edit's keyword
+      pass (its dense bill follows at settle), `"false"` an immediate pass.
+      An estimate: counts cache hits and undone renames, misses a rename
+      made after another edit in the same settle window. PromQL: `docs/context/embed-cost-metrics.md`.
     * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
       committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
       `deferred` (a typed edit's keyword-only pass, dense waits for the note
@@ -130,6 +137,7 @@ defmodule Engram.PromEx.Indexing do
   @points_written_event [:engram, :indexing, :points_written]
   @lang_detect_event [:engram, :indexing, :lang_detect]
   @chunks_event [:engram, :indexing, :chunks]
+  @rename_embed_event [:engram, :indexing, :rename_embed]
   @embed_pass_event [:engram, :embed, :pass]
   @keys_skipped_event [:engram, :frontmatter_keys, :skipped]
   @vector_cache_lookup_event [:engram, :vector_cache, :lookup]
@@ -350,6 +358,25 @@ defmodule Engram.PromEx.Indexing do
           description:
             "Chunks a committed indexing pass wrote, by outcome: embedded (new point), reused (kept in place), or legacy (kept, matched by its pre-R3c inputs). (reused + legacy) / all is the reuse ratio.",
           tags: [:outcome]
+        ),
+        sum(
+          metric_prefix ++ [:rename_embed, :chunks, :total],
+          event_name: @rename_embed_event,
+          measurement: :chunks,
+          description:
+            "Chunks re-embedded only because their title or heading prefix changed (text " <>
+              "unchanged), counted once per burst by the pass that first sees it. `deferred`: " <>
+              "a typed edit's keyword pass, the dense bill follows at settle.",
+          tags: [:deferred]
+        ),
+        sum(
+          metric_prefix ++ [:rename_embed, :tokens, :total],
+          event_name: @rename_embed_event,
+          measurement: :tokens,
+          description:
+            "Estimated tokens (bytes/4) of the title/heading-rename re-embeds above: an estimate " <>
+              "of paid Voyage tokens (counts cache hits, misses a rename after an earlier edit).",
+          tags: [:deferred]
         ),
         counter(
           metric_prefix ++ [:embed_passes, :total],
