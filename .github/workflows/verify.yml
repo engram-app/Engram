@@ -2832,7 +2832,7 @@ jobs:
             p=$((i + 1))
             prc=0; wait "${pids[$i]}" || prc=$?
             if [ "$prc" -eq 137 ]; then
-              rc=1; echo "::error::test partition $p killed at its $PARTITION_MEMORY memory cap (exit 137); its last tests are at the end of its log"
+              rc=1; echo "::error::test partition $p was SIGKILLed (exit 137): over its $PARTITION_MEMORY cap, the VM OOM killer, or a cancel; its last tests are at the end of its log"
             elif [ "$prc" -ne 0 ]; then
               rc=1; echo "::error::test partition $p failed"
             fi
