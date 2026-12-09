@@ -13,21 +13,13 @@ from helpers.latency import DELIVERY_TIMEOUT, MCP_TIMEOUT, SEARCH_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
-# Any version at or above the server floor.
-PLUGIN_VERSION = "9.9.9"
-
 
 class ApiClient:
     """Thin wrapper around the Engram REST API."""
 
-    def __init__(self, base_url: str, auth, as_plugin: bool = True):
+    def __init__(self, base_url: str, auth):
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
-        if as_plugin:
-            # The suite stands in for the Obsidian plugin, which always reports
-            # its version; without it an API key counts against the Free
-            # `interactions_per_day` cap (generic-script path) and 402s.
-            self.session.headers["X-Plugin-Version"] = PLUGIN_VERSION
         if isinstance(auth, str):
             self.session.headers["Authorization"] = f"Bearer {auth}"
         else:
