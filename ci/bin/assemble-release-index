@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# ci/bin/assemble-release-index: join this commit's amd64 and arm64 manifests
+# into one multi-arch index in GHCR. Caller: verify.yml mirror-image-to-ecr,
+# which then copies the sha tag to ECR.
+#
+# Env: GHCR_IMAGE SHA_SHORT VERSION ARM64_DIGEST GITHUB_SHA GITHUB_REPOSITORY,
+#      AMD64_DIGEST (empty when build-and-publish-image skipped its build),
+#      GH_TOKEN (for the compare API).
+#
+# Joins by DIGEST, never by tag, so a rerun rebuilds the same two-entry
+# index instead of nesting an index inside one.
+#
+# Empty AMD64_DIGEST: a rerun of a run whose earlier attempt already pushed
+# the amd64 half (the build skips when the sha tag exists). Its digest is
+# read back from the sha tag: the single amd64 manifest when the arm64 leg
+# failed last time, the amd64 child when the index exists but the ECR copy
+# failed. Skipping the mirror instead would leave ECR without the image
+# while deploy-prod reads the run as published.
+#
+# `latest` and VERSION move only forward. The arm64 leg runs in parallel
+# per commit, so an older commit's index can land after a newer one's; it
+# keeps its own sha tag but leaves the moving tags on the newer commit.
+set -euo pipefail
+
+: "${GHCR_IMAGE:?}" "${SHA_SHORT:?}" "${VERSION:?}" "${GITHUB_SHA:?}" "${GITHUB_REPOSITORY:?}"
+AMD64_DIGEST="${AMD64_DIGEST:-}"
+ARM64_DIGEST="${ARM64_DIGEST:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+sha_ref="${GHCR_IMAGE}:${SHA_SHORT}"
+digest_re='^sha256:[0-9a-f]{64}$'
+
+if [ -z "$AMD64_DIGEST" ]; then
+  raw=$(docker buildx imagetools inspect "$sha_ref" --raw) || {
+    echo "::error::no amd64 digest from the build and $sha_ref does not exist" >&2; exit 1; }
+  if jq -e '.manifests' >/dev/null <<<"$raw"; then
+    AMD64_DIGEST=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest] | if length==1 then .[0] else "" end' <<<"$raw")
+  else
+    AMD64_DIGEST=$(docker buildx imagetools inspect "$sha_ref" | awk '$1=="Digest:" {print $2; exit}')
+  fi
+  echo "::notice::build skipped this attempt; amd64 half from $sha_ref is ${AMD64_DIGEST:-missing}"
+fi
+
+for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+  [[ "$d" =~ $digest_re ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
+done
+
+# RELEASE_SHA baked into the image (Dockerfile) of the current `latest`.
+# `.Image` is the config for a single manifest, a platform->config map for
+# an index. Empty when unreadable: then the tags move, as before this guard.
+current=$(docker buildx imagetools inspect "${GHCR_IMAGE}:latest" --format '{{json .Image}}' 2>/dev/null \
+  | jq -r '(if has("config") then . else (to_entries | first | .value) end) | .config.Env[]? | select(startswith("RELEASE_SHA=")) | ltrimstr("RELEASE_SHA=")' 2>/dev/null \
+  | head -n1) || current=""
+
+move=true
+if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
+  status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${current}...${GITHUB_SHA}" --jq .status 2>/dev/null) || status=""
+  case "$status" in
+    ahead) ;;
+    behind|diverged)
+      move=false
+      echo "::notice::latest is ${current}, newer than ${GITHUB_SHA} (${status}): publishing ${SHA_SHORT} only" ;;
+    *) echo "::warning::could not compare latest (${current}) with ${GITHUB_SHA}; moving latest + ${VERSION} anyway" ;;
+  esac
+fi
+
+tags=(--tag "$sha_ref")
+if [ "$move" = true ]; then
+  tags+=(--tag "${GHCR_IMAGE}:${VERSION}" --tag "${GHCR_IMAGE}:latest")
+fi
+docker buildx imagetools create "${tags[@]}" \
+  "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
+bash "$here/require-multiarch" "$sha_ref"

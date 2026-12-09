@@ -353,8 +353,9 @@ jobs:
       # mirror-image-to-ecr, which also assembles the amd64+arm64 index (prod
       # Fargate pulls arm64), so it is the one that really puts the pin in
       # ECR; build-and-publish-image alone only proves GHCR has the amd64 half.
-      # mirror-image-to-ecr is `skipped` exactly when the build decided the
-      # image already exists, which is fine; any other non-success is not. Gating on the producer (rather than polling ECR)
+      # mirror-image-to-ecr is `skipped` for a CI/docs-only merge (no new
+      # image) or when the arm64 leg failed; ci/bin/image-publish-verdict
+      # tells the two apart. Gating on the producer (rather than polling ECR)
       # needs no AWS creds here and fails loudly if the image was never built.
       # On the rollback recipe the tagged SHA's main run is long since
       # complete, so this returns on the first poll.

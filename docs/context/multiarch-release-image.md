@@ -31,7 +31,13 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
 - A failed `publish-image-arm64` on main means `mirror-image-to-ecr` is skipped and
   ECR gets nothing for that commit. `deploy-prod.yml` waits on
   `ci/bin/image-publish-verdict`, which treats that as a failure, not as "image
-  already existed".
+  already existed". Recover with `gh run rerun <id>`: the build step skips
+  (attempt 1 pushed amd64) but the mirror still runs, because
+  `ci/bin/assemble-release-index` reads the amd64 digest back from the GHCR
+  sha tag. The mirror keys on `deployable`, not `image_exists`.
+- GHCR `latest` and `<version>` only move forward: an older commit whose arm64
+  leg finishes after a newer one's gets its sha tag but leaves those two on the
+  newer commit (compared via the image's baked `RELEASE_SHA`).
 - ECR lifecycle does not expire the untagged per-arch children while a tagged
   index references them (ECR user guide, lifecycle policies). Never move or
   delete a `sha-` tag that prod may roll back to.

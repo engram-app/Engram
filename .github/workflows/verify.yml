@@ -3831,6 +3831,11 @@ jobs:
         # release whose ECR mirror was skipped because the arm64 leg failed.
         run: bash test/scripts/image_publish_verdict_test.sh
 
+      - name: Release index assembly self-check
+        # Guards ci/bin/assemble-release-index: a rerun that skipped the build
+        # still mirrors, and latest never moves back to an older commit.
+        run: bash test/scripts/assemble_release_index_test.sh
+
       - name: source mtimes self-check
         # Guards ci/bin/source-mtimes: lib/ must be newer than any cached
         # compile, or Mix skips a same-size edit (#2827).
@@ -5523,6 +5528,10 @@ jobs:
       sha_tag: ${{ steps.version.outputs.sha_tag }}
       vtag: ${{ steps.version.outputs.vtag }}
       version: ${{ steps.version.outputs.version }}
+      # true when this commit changed shipped bytes. mirror-image-to-ecr keys
+      # on it (not image_exists) so a rerun that skipped the build still
+      # finishes the publish.
+      deployable: ${{ steps.version.outputs.deployable }}
       # The amd64 manifest this run pushed. mirror-image-to-ecr joins it with
       # publish-image-arm64's digest into the multi-arch index the tags end up on.
       amd64_digest: ${{ steps.build.outputs.digest }}
@@ -6227,14 +6236,18 @@ jobs:
   # ECR user guide, lifecycle policies).
   mirror-image-to-ecr:
     needs: [build-and-publish-image, publish-image-arm64]
-    # Skip in lockstep with the build. When build-and-publish-image decides
-    # the image already exists, ECR's `sha-` tag is already serving the prod
-    # GitOps chain and there is nothing to mirror. No arm64 digest, no
-    # mirror: prod must never get an amd64-only image once it runs arm64.
+    # Runs whenever this commit changed shipped bytes, including a rerun on
+    # which build-and-publish-image skipped because attempt 1 already pushed
+    # the amd64 half: if attempt 1's arm64 leg or ECR copy failed, ECR still
+    # lacks the image, and deploy-prod reads a skipped mirror as published.
+    # assemble-release-index reads the amd64 digest back from GHCR then. A
+    # CI/docs-only merge (deployable=false) has nothing to mirror. No arm64
+    # digest, no mirror: prod must never get an amd64-only image once it
+    # runs arm64.
     if: |
       always()
       && needs.build-and-publish-image.result == 'success'
-      && needs.build-and-publish-image.outputs.image_exists != 'true'
+      && needs.build-and-publish-image.outputs.deployable == 'true'
       && needs.publish-image-arm64.result == 'success'
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest
@@ -6254,8 +6267,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Joins the two single-arch manifests by DIGEST (not by tag), so a rerun
-      # rebuilds the same two-entry index instead of nesting an index in one.
+      # Joins the amd64 and arm64 manifests by digest and moves latest +
+      # VERSION only forward. Rules and rerun cases: the script header.
       - name: Assemble multi-arch index in GHCR
         env:
           GHCR_IMAGE: ${{ needs.build-and-publish-image.outputs.ghcr_image }}
@@ -6263,17 +6276,8 @@ jobs:
           VERSION: ${{ needs.build-and-publish-image.outputs.version }}
           AMD64_DIGEST: ${{ needs.build-and-publish-image.outputs.amd64_digest }}
           ARM64_DIGEST: ${{ needs.publish-image-arm64.outputs.digest }}
-        run: |
-          set -euo pipefail
-          for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
-            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
-          done
-          docker buildx imagetools create \
-            --tag "${GHCR_IMAGE}:${SHA_SHORT}" \
-            --tag "${GHCR_IMAGE}:${VERSION}" \
-            --tag "${GHCR_IMAGE}:latest" \
-            "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
-          bash ci/bin/require-multiarch "${GHCR_IMAGE}:${SHA_SHORT}"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/bin/assemble-release-index
 
       - name: Configure AWS credentials (OIDC)
         # The ecr_push role trusts on the OIDC `sub` claim only

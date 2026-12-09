@@ -9,9 +9,10 @@
 #   MIRROR  mirror-image-to-ecr      (amd64+arm64 index, GHCR -> ECR)
 # Prints one word: ok, fail or wait. Caller: deploy-prod.yml.
 #
-# The trap: mirror-image-to-ecr reports `skipped` both when the build found
-# the image already published (fine, ECR has it) and when
-# publish-image-arm64 failed (ECR does not). A skipped mirror therefore
+# The trap: mirror-image-to-ecr reports `skipped` both for a CI/docs-only
+# merge (deployable=false, no new image) and when publish-image-arm64
+# failed (ECR has nothing). A rerun whose build skipped still mirrors
+# (ci/bin/assemble-release-index). A skipped mirror therefore
 # counts only when the arm leg succeeded. Runs from before
 # publish-image-arm64 existed have no such job and keep the old rule (a
 # skipped mirror there meant the image already existed).
