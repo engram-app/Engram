@@ -25,6 +25,9 @@ defmodule Engram.Mailer do
 
   require Logger
 
+  # The longest a provider rate limit snoozes one email job.
+  @rate_limit_cap_s 3600
+
   @install_url "https://community.obsidian.md/plugins/engram-vault-sync"
 
   # Every email is written in the recipient's language (`Engram.I18n`, keyed
@@ -344,6 +347,69 @@ defmodule Engram.Mailer do
   defp button(href, label, attrs \\ ""),
     do:
       ~s(<mj-button href="#{href}" background-color="#{Tokens.brand_purple()}" color="#{Tokens.brand_purple_fg()}"#{attrs}>#{label}</mj-button>)
+
+  @doc """
+  The Oban result for a send from an email worker, given the running job.
+
+  A suppressed address is a final skip. A provider 429 is backpressure, not a
+  failure: the job snoozes, which spends no attempt (Oban 2.24 `snooze_job`
+  decrements `attempt`). A rate limit waits Retry-After, or 30-60 s with no
+  hint, growing with the job's `meta["snoozed"]` (oban-scheduling-model rule
+  5) and capped at an hour so a bogus Retry-After cannot park a job for
+  years; a quota waits until it resets (Resend: daily at 00:00 UTC, monthly
+  on the 1st), plus up to 15 min of jitter so the held jobs do not wake
+  together. Any other error is returned so Oban retries it.
+
+  2026-12-09: 2082 legal notices hit 429 and, returned as errors, burned their
+  10 attempts in about 20 minutes.
+  """
+  @spec job_result(term(), Oban.Job.t()) :: :ok | {:snooze, pos_integer()} | {:error, term()}
+  def job_result({:error, :suppressed}, _job), do: :ok
+
+  def job_result({:error, {:rate_limited, nil}}, job),
+    do: {:snooze, job |> snoozed() |> rate_limit_backoff()}
+
+  def job_result({:error, {:rate_limited, seconds}}, job) do
+    floor = Engram.Jobs.capped_backoff(1, snoozed(job), @rate_limit_cap_s)
+    {:snooze, seconds |> max(floor) |> min(@rate_limit_cap_s)}
+  end
+
+  def job_result({:error, {:quota_exceeded, period}}, _job) do
+    seconds = seconds_until_quota_reset(period, DateTime.utc_now())
+
+    Logger.error(
+      "Email held: Resend #{period} quota exceeded, snoozed #{seconds} s until it resets",
+      Engram.Logger.Metadata.with_category(:error, :lifecycle,
+        reason_label: :email_quota_exceeded,
+        quota: period,
+        snooze_seconds: seconds
+      )
+    )
+
+    {:snooze, seconds + :rand.uniform(900) - 1}
+  end
+
+  def job_result({:error, _reason} = error, _job), do: error
+  def job_result(_sent, _job), do: :ok
+
+  # 30 s doubling per snooze, plus up to as much again, never past the cap.
+  defp rate_limit_backoff(snoozed),
+    do: Engram.Jobs.capped_backoff(30, snoozed, div(@rate_limit_cap_s, 2), 1.0)
+
+  defp snoozed(%Oban.Job{meta: %{"snoozed" => n}}) when is_integer(n) and n > 0, do: n
+  defp snoozed(_job), do: 0
+
+  defp seconds_until_quota_reset(period, now) do
+    today = DateTime.to_date(now)
+
+    reset =
+      case period do
+        :daily -> Date.add(today, 1)
+        :monthly -> today |> Date.end_of_month() |> Date.add(1)
+      end
+
+    max(DateTime.diff(DateTime.new!(reset, ~T[00:00:00], "Etc/UTC"), now), 1)
+  end
 
   # Render an MJML body to HTML, then deliver. A render failure becomes a
   # {:error, {:render_failed, reason}} return rather than a raise.

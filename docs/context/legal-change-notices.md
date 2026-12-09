@@ -1,6 +1,6 @@
 # Context: Telling users about legal changes
 
-_Last verified: 2026-10-14_
+_Last verified: 2026-12-09_
 
 Nobody sends anything by hand. Publishing a Terms of Service or Privacy Policy
 version is the whole procedure; the app announces it everywhere.
@@ -66,7 +66,18 @@ tracked hold an older or no privacy acceptance.
   `terms_versions` are set by a conditional UPDATE in the same transaction as
   the Oban inserts, so two nodes or a retry never double-send and a crash never
   loses one. That claim is the only dedupe: `Oban.insert_all` ignores `unique`
-  on Oban OSS. To resend, null the column.
+  on Oban OSS. Nulling the column re-mails EVERYONE, including those already
+  sent: there is no per-user delivery record. To re-send only the undelivered,
+  park their jobs as `suspended` with `meta.held = <tag>` (never pruned) and
+  call `LegalNoticeEmail.release_held(tag)` (paced, attempts reset).
+- **Sends are paced.** Each job gets its own `scheduled_at` at
+  `sends_per_second` (`config :engram, Engram.Workers.LegalNoticeEmail`).
+  On 2026-12-09 an unpaced fan-out of 2282 got 200 through before Resend
+  returned 429. A 429 now snoozes (Retry-After, or until a quota resets)
+  without spending an attempt; Resend's error name is logged.
+- **Dropped notices are logged.** The hourly dispatch logs "Legal notice
+  emails dropped: ... count=N" per version and kind for the previous hour.
+  The discarded rows are pruned 24 h later (`Engram.Jobs`).
 - **Changing an announced version's `effective_date` or `material` emails
   everyone again.** The seeder's upsert clears both stamps when either
   changes, because the first email named the wrong date or said no action was

@@ -110,4 +110,86 @@ defmodule Engram.Workers.LegalNoticeEmailTest do
     expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, :rate_limited} end)
     assert {:error, :rate_limited} = perform_job(LegalNoticeEmail, args(user))
   end
+
+  # 2026-12-09: 2082 notices hit Resend 429 and burned their 10 attempts in
+  # about 20 minutes. A 429 is backpressure: snooze, which spends no attempt.
+  describe "Resend 429" do
+    test "a rate limit snoozes for Retry-After", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ ->
+        {:error, {:rate_limited, 7}}
+      end)
+
+      assert {:snooze, 7} = perform_job(LegalNoticeEmail, args(user))
+    end
+
+    test "a rate limit with no hint snoozes a short, jittered while", %{user: user} do
+      stub(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, nil}} end)
+
+      for _ <- 1..20 do
+        assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user))
+        assert s in 30..60
+      end
+    end
+
+    # oban-scheduling-model rule 5: a job that keeps meeting a shut gate backs
+    # off by its `meta["snoozed"]`, never a fixed interval.
+    test "a repeated rate limit with no hint backs off", %{user: user} do
+      stub(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, nil}} end)
+
+      assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 4})
+      assert s in 480..960
+      assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 40})
+      assert s in 1800..3600
+    end
+
+    test "a repeated short Retry-After backs off too", %{user: user} do
+      stub(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, 1}} end)
+      assert {:snooze, 32} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 5})
+    end
+
+    test "a huge Retry-After is capped at an hour", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ ->
+        {:error, {:rate_limited, 10_000_000_000}}
+      end)
+
+      assert {:snooze, 3600} = perform_job(LegalNoticeEmail, args(user))
+    end
+
+    test "a zero Retry-After still snoozes at least a second", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, 0}} end)
+      assert {:snooze, 1} = perform_job(LegalNoticeEmail, args(user))
+    end
+
+    test "a daily quota snoozes past the next UTC midnight and says so", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ ->
+        {:error, {:quota_exceeded, :daily}}
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user))
+          send(self(), {:snooze, s})
+        end)
+
+      assert_received {:snooze, s}
+      now = DateTime.utc_now()
+      midnight = DateTime.new!(Date.add(DateTime.to_date(now), 1), ~T[00:00:00], "Etc/UTC")
+      until = DateTime.diff(midnight, now)
+      assert s >= until and s <= until + 900
+      assert log =~ "Email held: Resend daily quota exceeded"
+      refute log =~ "u@example.com"
+    end
+
+    test "a monthly quota snoozes past the first of next month", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ ->
+        {:error, {:quota_exceeded, :monthly}}
+      end)
+
+      assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user))
+      now = DateTime.utc_now()
+      first = now |> DateTime.to_date() |> Date.end_of_month() |> Date.add(1)
+      until = DateTime.diff(DateTime.new!(first, ~T[00:00:00], "Etc/UTC"), now)
+      assert s >= until and s <= until + 900
+    end
+  end
 end
