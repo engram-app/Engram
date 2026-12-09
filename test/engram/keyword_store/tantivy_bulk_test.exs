@@ -117,7 +117,7 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   defp chunk_points(note) do
     %{rows: rows} =
       Repo.query!(
-        "SELECT qdrant_point_id::text FROM chunks WHERE note_id = $1 AND qdrant_point_id IS NOT NULL",
+        "SELECT point_id::text FROM chunk_points WHERE note_id = $1",
         [Ecto.UUID.dump!(note.id)]
       )
 

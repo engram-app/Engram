@@ -68,7 +68,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{Chunk, Note, NoteBody}
+  alias Engram.Notes.{ChunkPoint, Note, NoteBody}
   alias Engram.Repo
   alias Engram.ServiceConfig
 
@@ -432,10 +432,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     chunks =
-      from(c in Chunk,
-        where: c.note_id == parent_as(:note).id and not is_nil(c.qdrant_point_id),
-        select: count()
-      )
+      from(p in ChunkPoint, where: p.note_id == parent_as(:note).id, select: count())
 
     bytes =
       from(b in NoteBody, where: b.note_id == parent_as(:note).id, select: b.content_bytes)
