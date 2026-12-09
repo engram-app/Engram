@@ -19,8 +19,11 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Tools
   alias Engram.Vaults.SeqGate
   alias EngramWeb.LargeJson
+  alias EngramWeb.Plugs.GzipLarge
 
   require Logger
+
+  plug GzipLarge when action == :handle
 
   @capabilities %{
     "tools" => %{"listChanged" => false},

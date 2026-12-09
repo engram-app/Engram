@@ -2515,6 +2515,8 @@ jobs:
           cargo test -p engram_native --release --locked --all-features parse_once_bench -- --ignored --nocapture
           # JSON string escape (MCP get_notes replies) throughput.
           cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
+          # Reply gzip: time and size per level.
+          cargo test -p engram_native --release --locked --all-features gzip_bench -- --ignored --nocapture
           # Language detection per call (built per call vs shared) and its
           # agreement with the replaced hex lingua NIF, per sample size.
           cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture

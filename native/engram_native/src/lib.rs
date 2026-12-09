@@ -40,6 +40,7 @@ macro_rules! re {
 mod cache_key;
 mod chunker;
 mod frontmatter;
+mod gzip;
 mod json;
 mod lang_detect;
 mod links;
@@ -764,6 +765,19 @@ fn json_string<'a>(env: Env<'a>, text: Binary<'a>) -> NifResult<(Binary<'a>, usi
 }
 
 sized_nif!(json_string, json_string_nif, json_string_dirty_nif, <'a>(env, text: Binary<'a>) [text] -> NifResult<(Binary<'a>, usize)>);
+
+/// A gzip member of `bytes` and the call's native peak. Inline up to
+/// `@inline_max` (16 KiB: about 0.2 ms), dirty above it.
+fn gzip_reply<'a>(env: Env<'a>, bytes: Binary<'a>) -> (Binary<'a>, usize) {
+    memory::measured(|| {
+        let out = gzip::gzip(bytes.as_slice(), gzip::LEVEL);
+        let mut bin = NewBinary::new(env, out.len());
+        bin.as_mut_slice().copy_from_slice(&out);
+        bin.into()
+    })
+}
+
+sized_nif!(gzip_reply, gzip_nif, gzip_dirty_nif, <'a>(env, bytes: Binary<'a>) [bytes] -> (Binary<'a>, usize));
 
 /// `Base.decode64/1`'s contract: standard alphabet, padding required, no
 /// whitespace, unused trailing bits ignored (`"QR=="` is `"A"`, as in

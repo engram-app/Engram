@@ -39,6 +39,8 @@ comrak = { version = "=1.2.0", default-features = false }
 # Per-document keyword encode on a pool sized from the CPU quota (lib.rs
 # workers()); one worker, the sequential path, on prod's 0.5 vCPU task.
 rayon = "1"
+# gzip for large HTTP replies (gzip.rs). zlib-rs: pure Rust, zlib-ng speed.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Base64 for the CRDT channel frames (b64_decode / b64_encode).
 base64 = "0.22"
 # Rival-lineage audit (yjs_lineage.rs): walks a stored Yjs update with yrs's
