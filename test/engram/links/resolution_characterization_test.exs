@@ -194,17 +194,13 @@ defmodule Engram.Links.ResolutionCharacterizationTest do
     end
 
     test "editing a bare link to a folder link rebinds it", %{user: user, vault: vault} do
-      _decoy = note!(user, vault, "Plan.md")
+      decoy = note!(user, vault, "Plan.md")
       target = note!(user, vault, "Projects/Plan.md")
       source = note!(user, vault, "Source.md", "See [[Plan]].")
-      refute target_of(user, source).target_note_id == target.id
+      assert target_of(user, source).target_note_id == decoy.id
 
-      {:ok, _} =
-        Notes.upsert_note(user, vault, %{"path" => "Source.md", "content" => "See [[Projects/Plan]]."},
-          actor: "api"
-        )
+      _ = note!(user, vault, "Source.md", "See [[Projects/Plan]].")
 
-      settle!()
       assert target_of(user, source).target_note_id == target.id
     end
 
