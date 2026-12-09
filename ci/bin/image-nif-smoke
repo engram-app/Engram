@@ -21,7 +21,8 @@ want_arch="$2"
 # elixir_make). Add a module here when a new NIF dependency lands.
 modules='[Engram.Native, Mjml.Native, Yex.Nif, Bcrypt.Base]'
 
-docker run --rm --entrypoint sh "$image" -ec "
+# ci-docker adds the runner-ownership labels every CI container must carry.
+"$(dirname "$0")/ci-docker" run --rm --entrypoint sh "$image" -ec "
   got=\$(uname -m)
   [ \"\$got\" = '$want_arch' ] || { echo \"image runs as \$got, want $want_arch\" >&2; exit 1; }
   echo '[].' > /tmp/smoke.config
