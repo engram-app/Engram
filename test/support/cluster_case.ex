@@ -39,10 +39,7 @@ defmodule Engram.ClusterCase do
     on_exit_fun.(fn -> :peer.stop(peer_pid) end)
 
     true = :peer.call(peer_pid, :erlang, :set_cookie, [Node.get_cookie()])
-
-    for path <- :code.get_path() do
-      :peer.call(peer_pid, :code, :add_pathz, [path])
-    end
+    :ok = add_code_paths!(peer_pid)
 
     # ensure_all_started routes through the app controller, which is persistent,
     # so its children (the :pg scope used by Phoenix.PubSub.PG2) outlive this call.
@@ -80,6 +77,30 @@ defmodule Engram.ClusterCase do
 
     true = :peer.call(peer_pid, Node, :connect, [Node.self()])
     {peer_pid, peer_node}
+  end
+
+  @doc """
+  Start a nameless peer (no distribution, so no `:cluster` tag) with this
+  node's code paths and `:engram` loaded but NOT started: the state of a
+  release eval (`bin/engram eval "Engram.Release.migrate()"`), which has no
+  `Engram.PubSub`, no cache tables and no cluster. Returns the peer pid.
+  """
+  def start_loaded!(on_exit_fun) do
+    peer_pid =
+      case :peer.start(%{connection: :standard_io}) do
+        {:ok, pid} -> pid
+        {:ok, pid, _node} -> pid
+      end
+
+    on_exit_fun.(fn -> :peer.stop(peer_pid) end)
+    :ok = add_code_paths!(peer_pid)
+    :ok = :peer.call(peer_pid, Application, :load, [:engram])
+    peer_pid
+  end
+
+  defp add_code_paths!(peer_pid) do
+    for path <- :code.get_path(), do: :peer.call(peer_pid, :code, :add_pathz, [path])
+    :ok
   end
 
   # Fixed, compile-time node name (not an interpolated/dynamic atom — Credo's
