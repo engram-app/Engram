@@ -72,6 +72,14 @@ defmodule Engram.BillingDunningTest do
     assert %{success: 1} = Oban.drain_queue(queue: :events)
   end
 
+  test "a Resend 429 on the lapse email snoozes, spending no attempt" do
+    deliver("subscription.past_due", "past_due", "01")
+    deliver("subscription.updated", "paused", "02")
+
+    expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, 7}} end)
+    assert %{snoozed: 1, failure: 0} = Oban.drain_queue(queue: :events)
+  end
+
   test "past_due -> canceled emails once", %{user: _user} do
     deliver("subscription.past_due", "past_due", "01")
     deliver("subscription.canceled", "canceled", "02")

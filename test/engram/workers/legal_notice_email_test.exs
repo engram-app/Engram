@@ -131,6 +131,30 @@ defmodule Engram.Workers.LegalNoticeEmailTest do
       end
     end
 
+    # oban-scheduling-model rule 5: a job that keeps meeting a shut gate backs
+    # off by its `meta["snoozed"]`, never a fixed interval.
+    test "a repeated rate limit with no hint backs off", %{user: user} do
+      stub(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, nil}} end)
+
+      assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 4})
+      assert s in 480..960
+      assert {:snooze, s} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 40})
+      assert s in 1800..3600
+    end
+
+    test "a repeated short Retry-After backs off too", %{user: user} do
+      stub(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, 1}} end)
+      assert {:snooze, 32} = perform_job(LegalNoticeEmail, args(user), meta: %{"snoozed" => 5})
+    end
+
+    test "a huge Retry-After is capped at an hour", %{user: user} do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ ->
+        {:error, {:rate_limited, 10_000_000_000}}
+      end)
+
+      assert {:snooze, 3600} = perform_job(LegalNoticeEmail, args(user))
+    end
+
     test "a zero Retry-After still snoozes at least a second", %{user: user} do
       expect(Engram.Email.ProviderMock, :send, fn _, _, _, _ -> {:error, {:rate_limited, 0}} end)
       assert {:snooze, 1} = perform_job(LegalNoticeEmail, args(user))

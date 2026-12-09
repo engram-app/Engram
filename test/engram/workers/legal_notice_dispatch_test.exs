@@ -247,6 +247,30 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
       # Nothing left to release.
       assert LegalNoticeEmail.release_held(tag) == 0
     end
+
+    test "a fan-out after release_held queues behind the released jobs" do
+      # Held jobs were attempted (they spent attempts on 429s). Released, they
+      # hold send slots like fresh ones, or a fan-out runs beside them at 2x.
+      tag = "legal_notice_privacy_policy_2026-12-05"
+
+      for _ <- 1..3 do
+        LegalNoticeEmail.new(%{"user_id" => Ecto.UUID.generate(), "kind" => "held"},
+          state: "suspended",
+          meta: %{"held" => tag}
+        )
+        |> Oban.insert!()
+        |> Ecto.Changeset.change(attempt: 10, attempted_at: DateTime.utc_now())
+        |> Repo.update!()
+      end
+
+      assert LegalNoticeEmail.release_held(tag) == 3
+
+      version(version: "2026-10-12", material: false, effective_date: days(29))
+      assert :ok = perform_job(LegalNoticeDispatch, %{})
+
+      # 3 released + 1 live user's notice, one slot each at 2 per second.
+      assert offsets_ms() == [0, 500, 1000, 1500]
+    end
   end
 
   # A dropped notice must never be silent: once an hour, one line per version

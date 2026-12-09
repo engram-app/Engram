@@ -120,6 +120,15 @@ defmodule Engram.Workers.ConnectionCreatedTest do
     refute_receive %Phoenix.Socket.Broadcast{event: "connection_created"}, 50
   end
 
+  # Mailer.job_result/2 is the one mapping for every email worker: a Resend 429
+  # snoozes (Resend no longer retries it in-request) instead of spending one
+  # of this job's 3 attempts.
+  test "a Resend 429 snoozes instead of spending an attempt", %{user: user, client: client} do
+    connection = family(user, client)
+    expect(Engram.Email.ProviderMock, :send, 1, fn _, _, _, _ -> {:error, {:rate_limited, 7}} end)
+    assert {:snooze, 7} = ConnectionCreated.perform(job(user, client, connection))
+  end
+
   test "a suppressed address is not retried", %{user: user, client: client} do
     connection = family(user, client)
     expect(Engram.Email.ProviderMock, :send, 0, fn _, _, _, _ -> :ok end)
