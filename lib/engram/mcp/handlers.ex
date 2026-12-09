@@ -2211,13 +2211,17 @@ defmodule Engram.MCP.Handlers do
   # carries frontmatter is therefore stored as given, except that blank lines
   # or spaces ahead of the fence are dropped: Obsidian only reads the block as
   # properties from byte 0, so keeping them would break it just the same.
+  # A leading BOM goes with them: String.trim_leading/1 does not count U+FEFF
+  # as whitespace, so it would otherwise shield the blanks behind it.
   defp with_title_heading(content, title) do
-    {fm, _body} = content |> String.replace_prefix("\uFEFF", "") |> Frontmatter.split()
-    {lead_fm, _body} = content |> String.trim_leading() |> Frontmatter.split()
+    bare = String.replace_prefix(content, "\uFEFF", "")
+    {fm, _body} = Frontmatter.split(bare)
+    lead = String.trim_leading(bare)
+    {lead_fm, _body} = Frontmatter.split(lead)
 
     cond do
       fm != nil -> content
-      lead_fm != nil -> String.trim_leading(content)
+      lead_fm != nil -> lead
       String.starts_with?(String.trim(content), "# ") -> content
       true -> "# #{title}\n\n#{content}"
     end
