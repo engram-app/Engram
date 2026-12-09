@@ -100,11 +100,12 @@ defmodule Engram.Indexing.ChunkRows do
   def retire!([]), do: :ok
 
   def retire!(note_ids) when is_list(note_ids) do
-    if not copied?() do
+    if copied?() do
+      :ok
+    else
       {_, _} = Repo.delete_all(from(c in Chunk, where: c.note_id in ^note_ids))
+      :ok
     end
-
-    :ok
   end
 
   @doc """
