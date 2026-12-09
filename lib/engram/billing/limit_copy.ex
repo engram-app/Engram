@@ -8,7 +8,7 @@ defmodule Engram.Billing.LimitCopy do
   @day_ms 86_400_000
 
   @doc "The daily window length in ms (the Hammer scale for every daily budget)."
-  @spec day_ms() :: pos_integer()
+  @spec day_ms() :: 86_400_000
   def day_ms, do: @day_ms
 
   @doc ~s|"00:00 UTC (in about Nh)", hours rounded up.|

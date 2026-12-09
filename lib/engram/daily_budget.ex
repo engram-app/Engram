@@ -263,7 +263,7 @@ defmodule Engram.DailyBudget do
   `obsidian_sync`, `mcp`), passed as `opts[:surface]`. Empty when the caller
   did not say.
   """
-  @spec surface_prop(keyword()) :: map()
+  @spec surface_prop(keyword()) :: %{optional(:surface) => String.t()}
   def surface_prop(opts) do
     case Keyword.get(opts, :surface) do
       surface when is_binary(surface) -> %{surface: surface}
