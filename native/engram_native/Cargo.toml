@@ -55,7 +55,7 @@ yrs = "0.28.2"
 # test/engram/keyword_index/lang_detect_test.exs (the golden set) green.
 # Every Latin-script language (the detector's candidates, as with the hex
 # NIF); the other scripts' models are not compiled in.
-lingua = { version = "=1.7.2", default-features = false, features = [
+lingua = { version = "=1.8.0", default-features = false, features = [
   "afrikaans", "albanian", "azerbaijani", "basque", "bokmal", "bosnian",
   "catalan", "croatian", "czech", "danish", "dutch", "english", "esperanto",
   "estonian", "finnish", "french", "ganda", "german", "hungarian",
