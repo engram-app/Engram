@@ -16,6 +16,7 @@ defmodule Engram.Notes do
   alias Engram.Crypto.PathCrypto
   alias Engram.Crypto.RotationGate
   alias Engram.FileTime
+  alias Engram.Indexing.ChunkRows
   alias Engram.Jobs
   alias Engram.Links
   alias Engram.Logger.DecryptFailure

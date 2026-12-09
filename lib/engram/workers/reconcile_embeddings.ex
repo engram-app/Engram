@@ -66,7 +66,6 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Indexing
-  alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
