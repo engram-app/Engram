@@ -5,11 +5,11 @@ export default {
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Değişiklikler kaydedilemedi: hesabınız şu anda senkronize olamıyor.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Bu klasör şu anda taşınamıyor. Birazdan tekrar deneyin.",
 	"A note with that name already exists.": "Bu isimde bir not zaten var.",
 	"A folder with that name already exists.": "Bu isimde bir klasör zaten var.",
 	"A file with that name already exists.": "Aynı isimde bir dosya zaten var.",
-	"This folder can't be moved right now. Try again shortly.":
-		"Bu klasör şu anda taşınamıyor. Birazdan tekrar deneyin.",
 	"Note no longer exists.": "Not artık mevcut değil.",
 	"Folder no longer exists.": "Klasör artık mevcut değil.",
 	"File no longer exists.": "Dosya artık mevcut değil.",

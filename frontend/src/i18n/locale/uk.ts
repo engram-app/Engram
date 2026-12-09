@@ -5,11 +5,11 @@ export default {
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Зміни не вдалося зберегти: ваш обліковий запис не може синхронізуватися зараз.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Зараз цю папку не можна перемістити. Спробуйте ще раз трохи згодом.",
 	"A note with that name already exists.": "Замітка з таким іменем вже існує.",
 	"A folder with that name already exists.": "Папка з таким іменем вже існує.",
 	"A file with that name already exists.": "Файл з таким іменем вже існує.",
-	"This folder can't be moved right now. Try again shortly.":
-		"Зараз цю папку не можна перемістити. Спробуйте ще раз трохи згодом.",
 	"Note no longer exists.": "Замітка більше не існує.",
 	"Folder no longer exists.": "Папка більше не існує.",
 	"File no longer exists.": "Файл більше не існує.",
