@@ -56,7 +56,9 @@ defmodule EngramWeb.EgressMeterTest do
 
     assert_received {:egress, %{bytes: 2_000, body_bytes: 9_000}, %{surface: "mcp"}}
     OriginStats.flush(user.id)
-    assert [%{class: "unknown", bytes: 2_000, body_bytes: 9_000}] = OriginStats.summary(user.id, 1)
+
+    assert [%{class: "unknown", bytes: 2_000, body_bytes: 9_000}] =
+             OriginStats.summary(user.id, 1)
   end
 
   test "body bytes fall back to Bandit's own compression, then to the wire size" do

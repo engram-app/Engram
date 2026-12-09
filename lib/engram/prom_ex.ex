@@ -43,6 +43,7 @@ defmodule Engram.PromEx do
       Engram.PromEx.Profiling,
       Engram.PromEx.Native,
       Engram.PromEx.WebSocket,
+      Engram.PromEx.Egress,
       Engram.PromEx.OAuth
     ]
   end
