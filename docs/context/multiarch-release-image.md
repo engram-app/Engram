@@ -38,6 +38,11 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
 - GHCR `latest` and `<version>` only move forward: an older commit whose arm64
   leg finishes after a newer one's gets its sha tag but leaves those two on the
   newer commit (compared via the image's baked `RELEASE_SHA`).
+  `build-and-publish-image` pushes the sha tag only, so `latest` and `<version>`
+  are never single-arch.
+- A full rerun of a run whose sha tag is already a complete index reuses that
+  index: the rebuilt arm64 digest is dropped, so the sha tag (and the digest
+  prod pinned) never moves.
 - ECR lifecycle does not expire the untagged per-arch children while a tagged
   index references them (ECR user guide, lifecycle policies). Never move or
   delete a `sha-` tag that prod may roll back to.

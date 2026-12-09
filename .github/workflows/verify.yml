@@ -5698,9 +5698,13 @@ jobs:
             # the SAME bytes to ECR. The ECR copy now happens in
             # mirror-image-to-ecr, GHCR->ECR from a GitHub-hosted runner, so
             # those bytes never re-cross our uplink.
+            # sha tag ONLY. This push is the amd64 half; latest and
+            # ${VERSION} are set by ci/bin/assemble-release-index on the
+            # amd64+arm64 index, forward-only. Tagging them here made them
+            # single-arch until the mirror (forever if arm64 failed) and let
+            # a late older build move latest back. Until a mirror sets
+            # ${VERSION}, the exists check above just rebuilds (safe side).
             echo "tags<<EOF"
-            echo "${GHCR_IMAGE}:latest"
-            echo "${GHCR_IMAGE}:${VERSION}"
             echo "${GHCR_IMAGE}:${SHA_SHORT}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -5709,7 +5713,7 @@ jobs:
             echo "Version ${VERSION} already built; will skip build + push (both registries)."
           else
             echo "Version ${VERSION} is new — proceeding with build + push to GHCR."
-            echo "GHCR tags: latest, ${VERSION}, ${SHA_SHORT}"
+            echo "GHCR tag: ${SHA_SHORT} (latest + ${VERSION} move in mirror-image-to-ecr)"
             if [ -n "$VTAG" ]; then
               echo "ECR tags (mirrored later by mirror-image-to-ecr): ${SHA_TAG}, ${VTAG}"
             else

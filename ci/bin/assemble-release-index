@@ -17,6 +17,12 @@
 # failed. Skipping the mirror instead would leave ECR without the image
 # while deploy-prod reads the run as published.
 #
+# Already published: when the sha tag is a complete amd64+arm64 index (a
+# full rerun of a run that got that far), it is reused as-is. A rerun
+# rebuilds the arm64 half, often to a new digest; re-joining would move the
+# sha tag to an unproven index and leave the one prod pinned by digest
+# untagged, which ECR expires after 7 days.
+#
 # `latest` and VERSION move only forward. The arm64 leg runs in parallel
 # per commit, so an older commit's index can land after a newer one's; it
 # keeps its own sha tag but leaves the moving tags on the newer commit.
@@ -29,7 +35,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 sha_ref="${GHCR_IMAGE}:${SHA_SHORT}"
 digest_re='^sha256:[0-9a-f]{64}$'
 
-if [ -z "$AMD64_DIGEST" ]; then
+published=false
+if [ -z "$AMD64_DIGEST" ] && bash "$here/require-multiarch" "$sha_ref" >/dev/null 2>&1; then
+  published=true
+  echo "::notice::$sha_ref is already a multi-arch index; reusing it, not re-joining"
+elif [ -z "$AMD64_DIGEST" ]; then
   raw=$(docker buildx imagetools inspect "$sha_ref" --raw) || {
     echo "::error::no amd64 digest from the build and $sha_ref does not exist" >&2; exit 1; }
   if jq -e '.manifests' >/dev/null <<<"$raw"; then
@@ -40,9 +50,11 @@ if [ -z "$AMD64_DIGEST" ]; then
   echo "::notice::build skipped this attempt; amd64 half from $sha_ref is ${AMD64_DIGEST:-missing}"
 fi
 
-for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
-  [[ "$d" =~ $digest_re ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
-done
+if [ "$published" = false ]; then
+  for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+    [[ "$d" =~ $digest_re ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
+  done
+fi
 
 # RELEASE_SHA baked into the image (Dockerfile) of the current `latest`.
 # `.Image` is the config for a single manifest, a platform->config map for
@@ -63,10 +75,16 @@ if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
   esac
 fi
 
-tags=(--tag "$sha_ref")
-if [ "$move" = true ]; then
-  tags+=(--tag "${GHCR_IMAGE}:${VERSION}" --tag "${GHCR_IMAGE}:latest")
+moving=(--tag "${GHCR_IMAGE}:${VERSION}" --tag "${GHCR_IMAGE}:latest")
+if [ "$published" = true ]; then
+  # One source index: imagetools copies it byte-for-byte, same digest.
+  if [ "$move" = true ]; then
+    docker buildx imagetools create "${moving[@]}" "$sha_ref"
+  fi
+else
+  tags=(--tag "$sha_ref")
+  if [ "$move" = true ]; then tags+=("${moving[@]}"); fi
+  docker buildx imagetools create "${tags[@]}" \
+    "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
 fi
-docker buildx imagetools create "${tags[@]}" \
-  "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
 bash "$here/require-multiarch" "$sha_ref"

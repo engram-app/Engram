@@ -15,6 +15,7 @@ fail=0
 A=sha256:$(printf 'a%.0s' {1..64})   # amd64 manifest
 B=sha256:$(printf 'b%.0s' {1..64})   # arm64 manifest
 C=sha256:$(printf 'c%.0s' {1..64})   # an older amd64 manifest
+D=sha256:$(printf 'd%.0s' {1..64})   # a rebuilt, non-identical arm64 manifest
 IMG=ghcr.io/org/engram
 NEW=1111111111111111111111111111111111111111
 OLD=0000000000000000000000000000000000000000
@@ -45,10 +46,15 @@ case "$1" in
       case "$1" in --tag) tags+=("$2"); shift 2 ;; *) srcs+=("$1"); shift ;; esac
     done
     echo "create ${tags[*]}" >> "$REG/create.log"
-    ents=(); for s in "${srcs[@]}"; do
-      d="${s##*@}"; ents+=("{\"digest\":\"$d\",\"platform\":{\"os\":\"linux\",\"architecture\":\"$(cat "$ARCH/$d")\"}}")
-    done
-    raw="{\"manifests\":[$(IFS=,; echo "${ents[*]}")]}"
+    if [ "${#srcs[@]}" = 1 ] && [ -f "$REG/$(key "${srcs[0]}").raw" ]; then
+      # One existing index by tag: copied as-is, like the real imagetools.
+      raw=$(cat "$REG/$(key "${srcs[0]}").raw")
+    else
+      ents=(); for s in "${srcs[@]}"; do
+        d="${s##*@}"; ents+=("{\"digest\":\"$d\",\"platform\":{\"os\":\"linux\",\"architecture\":\"$(cat "$ARCH/$d")\"}}")
+      done
+      raw="{\"manifests\":[$(IFS=,; echo "${ents[*]}")]}"
+    fi
     for t in "${tags[@]}"; do
       printf '%s' "$raw" > "$REG/$(key "$t").raw"
       echo sha256:index > "$REG/$(key "$t").digest"
@@ -114,6 +120,15 @@ fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$
 check "rerun on an existing index succeeds" run "" "$B"
 check "rerun on an existing index: same two children" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 
+# 3b. Full rerun of a run that already published: the arm64 leg rebuilt and
+#     pushed a different digest. The sha tag (pinned by digest in prod's task
+#     def, mirrored to ECR) must not move to a new, unproven index: the old
+#     one would go untagged and ECR expires untagged images after 7 days.
+fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
+check "rerun with a rebuilt arm64 succeeds" run "" "$D"
+check "rerun with a rebuilt arm64 keeps the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+check "rerun with a rebuilt arm64 does not rewrite the sha tag" not grep -q "$IMG:1111111" "$REG/create.log"
+
 # 4. An older commit's mirror finishing after a newer one's.
 fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$B:arm64"; export FAKE_COMPARE=behind
 check "older commit still publishes its sha tag" run "$A" "$B"
@@ -130,6 +145,16 @@ fresh; check "malformed arm64 digest fails" not run "$A" "sha256:nope"
 fresh; check "no amd64 digest and no sha tag fails" not run "" "$B"
 fresh; index "$IMG:1111111" "$NEW" "$B:arm64"
 check "sha tag index without amd64 fails" not run "" "$B"
+
+# 7. The build job must not tag latest or the version itself: it pushes the
+#    amd64 half only, so those tags would be single-arch until (or, if the
+#    arm64 leg fails, forever after) the mirror runs, and an older commit
+#    whose build lands after a newer one's would move latest back before
+#    this script's forward-only check ever sees it.
+tags_block=$(awk '/echo "tags<<EOF"/{f=1;next} f&&/echo "EOF"/{exit} f' "$ROOT/.github/workflows/verify.yml")
+if [ -z "$tags_block" ] || grep -Eq ':latest|:\$\{VERSION\}' <<<"$tags_block"; then
+  echo "FAIL: build-and-publish-image tags latest/VERSION (or block not found):"; echo "$tags_block" | sed 's/^/    /'; fail=1
+fi
 
 [ "$fail" = 0 ] && echo "assemble_release_index_test: ok"
 exit "$fail"
