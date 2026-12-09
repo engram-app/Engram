@@ -52,6 +52,10 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
   also reports `is_latest=false`, so `bump-staging` skips: the bump PR is one
   bot branch, and the older commit bumping last would pin staging backwards
   (out-of-order arm64 legs, or a rerun of an old run).
+- `bump-staging` re-reads GHCR `latest` (`ci/bin/owns-latest`) right before
+  it opens the PR and bumps only if `latest` still carries this commit's
+  `RELEASE_SHA`. The join's `is_latest` is stale on "Re-run failed jobs" of
+  `bump-staging` alone, and an older join that won can bump after a newer one.
 - `scripts/deployable_paths.sh` finds the nearest ancestor with a sha tag,
   which now means "fully published", not "amd64 pushed".
 - ECR lifecycle does not expire the untagged per-arch children while a tagged

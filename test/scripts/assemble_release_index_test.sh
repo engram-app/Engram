@@ -175,5 +175,29 @@ check "unknown latest reports is_latest=true" is_latest true
 fresh; check "malformed arm64 digest fails" not run "$A" "sha256:nope"
 fresh; check "no amd64 digest and no sha tag fails" not run "" "$B"
 
+# 9. bump-staging re-reads `latest` right before it writes the bump PR
+#    (ci/bin/owns-latest). The join's is_latest can be stale: "Re-run failed
+#    jobs" on bump-staging reuses the join's old output after newer commits
+#    moved latest, and an older join that won can still bump after a newer
+#    one. Shares the RELEASE_SHA read with assemble-release-index.
+owns() { # -> exit status; owns=... in $REG/gh_output
+  : > "$REG/gh_output"
+  PATH="$T/bin:$PATH" TAG_STATE_RETRY_SLEEP=0 GITHUB_OUTPUT="$REG/gh_output" GHCR_IMAGE=$IMG GITHUB_SHA=$NEW \
+    bash "$ROOT/ci/bin/owns-latest" > "$REG/out" 2>&1
+}
+owns_is() { [ "$(grep '^owns=' "$REG/gh_output" | tail -n1)" = "owns=$1" ]; }
+fresh; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
+check "owns-latest: this commit on latest succeeds" owns
+check "owns-latest: this commit on latest reports owns=true" owns_is true
+fresh; index "$IMG:latest" "$NEWER" "$C:amd64" "$D:arm64"
+check "owns-latest: newer commit on latest succeeds" owns
+check "owns-latest: newer commit on latest reports owns=false" owns_is false
+fresh; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"; export GHCR_DOWN=1
+check "owns-latest: unreadable GHCR fails, never guesses" not owns
+check "owns-latest: unreadable GHCR writes no owns" not owns_is true
+unset GHCR_DOWN
+fresh; single "$IMG:latest" "$C" ""
+check "owns-latest: latest without RELEASE_SHA fails" not owns
+
 [ "$fail" = 0 ] && echo "assemble_release_index_test: ok"
 exit "$fail"

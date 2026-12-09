@@ -77,6 +77,20 @@ else
   echo "FAIL bump-staging must gate on mirror-image-to-ecr's is_latest output"; fail=1
 fi
 
+# is_latest is decided at join time; a rerun of only bump-staging reuses
+# it, and an older join's bump can land after a newer one's. bump-staging
+# re-reads latest (ci/bin/owns-latest) after the rewrite and before it opens
+# the PR, and opens it only when this commit still owns latest.
+owner_line=$(grep -n 'bash ci/bin/owns-latest' <<<"$bump_job" | head -n1 | cut -d: -f1 || true)
+openpr_line=$(grep -n 'id: open-pr' <<<"$bump_job" | head -n1 | cut -d: -f1 || true)
+if [ -n "$owner_line" ] && [ -n "$openpr_line" ] && [ "$owner_line" -lt "$openpr_line" ] \
+  && grep -q "id: owner" <<<"$bump_job" \
+  && grep -q "steps.owner.outputs.owns == 'true'" <<<"$bump_job"; then
+  echo "ok   bump-staging re-checks latest right before opening the PR"
+else
+  echo "FAIL bump-staging must re-check latest (ci/bin/owns-latest) before open-pr"; fail=1
+fi
+
 # mirror-image-to-ecr keys on the decision (build or reuse): a reuse with
 # an empty diff can still owe ECR the copy and staging the bump.
 gate=$(job mirror-image-to-ecr | awk '/^    if:/{g=1;next} g&&/^    [a-z-]+:/{exit} g')

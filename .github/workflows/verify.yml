@@ -6042,7 +6042,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read   # re-read GHCR `latest` before opening the bump PR
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: ci/bin
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Generate engram-infra App installation token
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -6140,9 +6152,21 @@ jobs:
             echo "::endgroup::"
           fi
 
+      # is_latest above was decided at join time. "Re-run failed jobs" on
+      # this job alone reuses it after newer commits moved latest, and an
+      # older join that won can reach this point after a newer commit's bump.
+      # Re-read latest as late as possible; the bump PR is one branch, so a
+      # stale writer here pins staging backwards.
+      - name: Re-check this commit still owns latest
+        id: owner
+        if: steps.rewrite.outputs.bumped == 'true'
+        env:
+          GHCR_IMAGE: ${{ needs.build-and-publish-image.outputs.ghcr_image }}
+        run: bash ci/bin/owns-latest
+
       - name: Open / update PR in engram-infra
         id: open-pr
-        if: steps.rewrite.outputs.bumped == 'true'
+        if: steps.rewrite.outputs.bumped == 'true' && steps.owner.outputs.owns == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
           path: engram-infra
