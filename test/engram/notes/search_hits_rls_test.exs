@@ -2,8 +2,8 @@ defmodule Engram.Notes.SearchHitsRlsTest do
   @moduledoc """
   `Notes.search_hits_by_qdrant_points/2` (Task 11.3) under enforced RLS, as
   `engram_app` (see `docs/context/rls-enforcement-testing-traps.md`). The
-  query reads `chunks` and `chunk_points` (both FORCE RLS) for each hit's
-  encrypted text. Unscoped it
+  query reads `chunk_points` (FORCE RLS) for each hit's encrypted text.
+  Unscoped it
   returns zero rows, every hit reads as stale and is dropped: a search that
   silently finds nothing. The control proves the role drop engages, so the
   other assertions are not vacuous.
@@ -13,7 +13,7 @@ defmodule Engram.Notes.SearchHitsRlsTest do
   import Engram.RlsCase
 
   alias Engram.{Crypto, Notes}
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes.ChunkPoint
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -23,30 +23,18 @@ defmodule Engram.Notes.SearchHitsRlsTest do
     other_vault = insert(:vault, user: other)
     other_note = Engram.Fixtures.insert_note!(other, other_vault, %{path: "Theirs.md"})
 
-    mine = seed_chunk!(user, vault, note, "my ferritin")
-    theirs = seed_chunk!(other, other_vault, other_note, "their ferritin")
+    mine = seed_chunk!(user, note, "my ferritin")
+    theirs = seed_chunk!(other, other_note, "their ferritin")
 
     {:ok, user: user, mine: mine, theirs: theirs}
   end
 
-  defp seed_chunk!(user, vault, note, text) do
+  defp seed_chunk!(user, note, text) do
     point_id = Ecto.UUID.generate()
     {:ok, dek} = Crypto.get_dek(user)
 
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        %Chunk{}
-        |> Chunk.changeset(%{
-          note_id: note.id,
-          user_id: user.id,
-          vault_id: vault.id,
-          position: 0,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: point_id
-        })
-        |> Repo.insert!()
-
         %ChunkPoint{point_id: point_id, note_id: note.id, user_id: user.id, position: 0}
         |> struct(Crypto.encrypt_chunk_text(text, "H", dek, point_id))
         |> Repo.insert!()
@@ -61,7 +49,7 @@ defmodule Engram.Notes.SearchHitsRlsTest do
     outcome =
       as_prod_role(fn ->
         Repo.one(
-          from(c in Chunk, where: c.qdrant_point_id == ^mine, select: count(c.id)),
+          from(c in ChunkPoint, where: c.point_id == ^mine, select: count(c.point_id)),
           skip_tenant_check: true
         )
       end)
