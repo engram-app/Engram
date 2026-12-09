@@ -21,6 +21,7 @@ pub fn run(cmd: &str, args: &[String]) {
         "gen" => gen(),
         "burst" => burst(),
         "load-eval" => load_eval(),
+        "synth" => synth(args),
         "verify" => verify(),
         "bench" => bench(args),
         "xidtest" => xidtest(),
@@ -413,13 +414,17 @@ fn one_op(c: &mut Client, rng: &mut StdRng, kind: usize, u: &Uuid, v: &Uuid, not
     true
 }
 
-/// Write burst: KW_TENANTS tenants x KW_CHUNKS chunk upserts, one
-/// transaction per tenant, on KW_THREADS connections. Feed rows only.
+/// Write burst: KW_TENANTS tenants x KW_CHUNKS chunk upserts (notes of 4
+/// chunks), one transaction per tenant, on KW_THREADS connections. Feed rows
+/// only. KW_TRUTH=1 writes each note as the app does (its keep-set row
+/// first, so one more feed row per note) plus truth rows, so `verify` can
+/// check the index afterwards.
 fn burst() {
     let tenants = env_n("KW_TENANTS", 20_000);
     let chunks = env_n("KW_CHUNKS", 20);
     let threads = env_n("KW_THREADS", 8);
     let seed = env_n("KW_SEED", 7) as u64;
+    let truth = env("KW_TRUTH", "0") == "1";
     let t0 = Instant::now();
     let hs: Vec<_> = (0..threads)
         .map(|th| {
@@ -429,19 +434,32 @@ fn burst() {
                 for i in (th..tenants).step_by(threads) {
                     let (u, vs) = tenant(i, seed << 8);
                     let mut t = c.transaction().unwrap();
-                    for k in 0..chunks {
-                        let note = Uuid::from_u64_pair(fnv(u.as_bytes()), (k / 4) as u64);
-                        let ts = terms(&mut rng, &u);
-                        insert_feed(
-                            &mut t,
-                            &u,
-                            kwfeed::UPSERT,
-                            Some(&vs[0]),
-                            Some(&note),
-                            Some(&Uuid::from_u128(rand::random())),
-                            1,
-                            Some(&ts),
-                        );
+                    if truth {
+                        t.execute("INSERT INTO truth_users VALUES ($1) ON CONFLICT DO NOTHING", &[&u])
+                            .unwrap();
+                    }
+                    for first in (0..chunks).step_by(4) {
+                        let note = Uuid::from_u64_pair(fnv(u.as_bytes()), (first / 4) as u64);
+                        let docs: Vec<(Uuid, Vec<u8>)> = (first..chunks.min(first + 4))
+                            .map(|_| {
+                                let ts = terms(&mut rng, &u);
+                                (point_id(&note, &ts), ts)
+                            })
+                            .collect();
+                        if truth {
+                            let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
+                            insert_except(&mut t, &u, &vs[0], &note, 1, &keep);
+                        }
+                        for (p, ts) in &docs {
+                            if truth {
+                                t.execute(
+                                    "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
+                                    &[p, &u, &vs[0], &note, ts],
+                                )
+                                .unwrap();
+                            }
+                            insert_feed(&mut t, &u, kwfeed::UPSERT, Some(&vs[0]), Some(&note), Some(p), 1, Some(ts));
+                        }
                     }
                     t.commit().unwrap();
                 }
@@ -449,9 +467,16 @@ fn burst() {
         })
         .collect();
     hs.into_iter().for_each(|h| h.join().unwrap());
+    let rows = tenants * chunks
+        + if truth {
+            tenants * chunks.div_ceil(4)
+        } else {
+            0
+        };
     println!(
         "{}",
-        json!({"tenants": tenants, "rows": tenants * chunks, "secs": t0.elapsed().as_secs_f64()})
+        json!({"tenants": tenants, "chunks": tenants * chunks, "rows": rows, "truth": truth,
+               "secs": t0.elapsed().as_secs_f64()})
     );
 }
 
@@ -469,28 +494,7 @@ fn load_eval() {
         .parse()
         .unwrap();
     let vault = Uuid::from_u64_pair(fnv(user.as_bytes()), 0);
-    let rows: Vec<(u64, u64, Vec<u8>)> = std::fs::read_to_string(&corpus)
-        .unwrap()
-        .lines()
-        .map(|l| {
-            let v: Value = serde_json::from_str(l).unwrap();
-            let terms = v["terms"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_u64().unwrap() as u32);
-            let tf = v["tf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_u64().unwrap() as u32);
-            (
-                v["id"].as_u64().unwrap(),
-                v["note"].as_u64().unwrap(),
-                kwfeed::pack(terms.zip(tf)),
-            )
-        })
-        .collect();
+    let rows = parse_corpus(&std::fs::read_to_string(&corpus).unwrap());
     let mut c = db();
     let t0 = Instant::now();
     let write = |c: &mut Client,
@@ -560,6 +564,184 @@ fn load_eval() {
         "{}",
         json!({"eval_user": user, "vault": vault, "shard": target, "chunks": rows.len() * reps,
                           "fillers": fillers, "secs": t0.elapsed().as_secs_f64()})
+    );
+}
+
+/// A corpus chunk: (chunk id, note number, packed terms).
+type CorpusRow = (u64, u64, Vec<u8>);
+/// A bench query: (qid, set, term ids).
+type Query = (String, String, Vec<u32>);
+
+/// `corpus.jsonl`: one chunk per line, {"id", "note", "terms", "tf"}
+/// (term ids and their counts, same order) -> (id, note, packed terms).
+fn parse_corpus(text: &str) -> Vec<CorpusRow> {
+    text.lines()
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            let terms = v["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_u64().unwrap() as u32);
+            let tf = v["tf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_u64().unwrap() as u32);
+            (
+                v["id"].as_u64().unwrap(),
+                v["note"].as_u64().unwrap(),
+                kwfeed::pack(terms.zip(tf)),
+            )
+        })
+        .collect()
+}
+
+/// queries.json = {"queries": [{"qid", "set", "terms"}]} -> (qid, set, terms).
+fn parse_queries(qs: &Value) -> Vec<Query> {
+    qs["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| {
+            (
+                q["qid"].as_str().unwrap().into(),
+                q["set"].as_str().unwrap_or("q").into(),
+                q["terms"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_u64().unwrap() as u32)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Synthetic stand-in for the keyword bench's corpus and queries (the POC
+/// machine's files are gone). Seeded, so every run gets the same bytes.
+struct Synth {
+    chunks: usize,
+    notes: u64,
+    vocab: u64,
+    queries: usize,
+    seed: u64,
+}
+
+impl Synth {
+    fn from_env() -> Self {
+        Synth {
+            chunks: env_n("KW_SYNTH_CHUNKS", 30_000),
+            // bench() picks filter note ids below KW_NOTES: same default.
+            notes: env_n("KW_NOTES", 2219) as u64,
+            vocab: env_n("KW_SYNTH_VOCAB", 200_000) as u64,
+            queries: env_n("KW_SYNTH_QUERIES", 1000),
+            seed: env_n("KW_SYNTH_SEED", 42) as u64,
+        }
+    }
+
+    /// A term id for a frequency rank: a bijection on u32 (odd multiplier),
+    /// so ids look hashed (like HMAC dims) and never collide.
+    fn term(rank: u64) -> u32 {
+        (rank as u32).wrapping_mul(0x9E37_79B1)
+    }
+
+    /// A Zipf (s = 1) rank in 0..vocab: P(rank < r) ~ ln(r) / ln(vocab).
+    fn zipf(&self, rng: &mut StdRng) -> u64 {
+        ((self.vocab as f64).powf(rng.random::<f64>()) as u64)
+            .saturating_sub(1)
+            .min(self.vocab - 1)
+    }
+
+    /// A rank drawn log-uniformly from lo..hi.
+    fn log_uniform(rng: &mut StdRng, lo: u64, hi: u64) -> u64 {
+        let (a, b) = ((lo as f64).ln(), (hi as f64).ln());
+        ((a + rng.random::<f64>() * (b - a)).exp() as u64).clamp(lo, hi - 1)
+    }
+
+    /// Distinct terms per chunk: log-normal, mean ~172, capped at 1,150.
+    fn chunk_len(rng: &mut StdRng) -> usize {
+        // Box-Muller; sigma 0.8, mu = ln(172) - sigma^2 / 2.
+        let (u1, u2): (f64, f64) = (rng.random::<f64>().max(1e-12), rng.random());
+        let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+        let mu = 172f64.ln() - 0.32;
+        ((mu + 0.8 * z).exp().round() as usize).clamp(1, 1150)
+    }
+
+    /// One JSON line per chunk; chunk i belongs to note i * notes / chunks,
+    /// so every note gets chunks when chunks >= notes.
+    fn corpus(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        let mut rng = StdRng::seed_from_u64(self.seed);
+        for id in 0..self.chunks as u64 {
+            let note = id * self.notes / self.chunks.max(1) as u64;
+            let n = Self::chunk_len(&mut rng).min(self.vocab as usize);
+            let mut ranks = HashSet::with_capacity(n);
+            while ranks.len() < n {
+                ranks.insert(self.zipf(&mut rng));
+            }
+            let mut ranks: Vec<u64> = ranks.into_iter().collect();
+            ranks.sort_unstable();
+            let terms: Vec<u32> = ranks.iter().map(|r| Self::term(*r)).collect();
+            // tf 1-4, mostly 1.
+            let tf: Vec<u32> = (0..n)
+                .map(|_| 1 + (rng.random::<f64>().powi(3) * 4.0) as u32)
+                .collect();
+            serde_json::to_writer(
+                &mut *out,
+                &json!({"id": id, "note": note, "terms": terms, "tf": tf}),
+            )?;
+            out.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    /// 1-6 distinct terms per query, mostly frequent-to-mid ranks (5 to
+    /// 20k), one term in seven rare (20k to vocab).
+    fn queries(&self) -> Value {
+        let mut rng = StdRng::seed_from_u64(self.seed ^ 0x5eed);
+        let mid = 20_000.min(self.vocab / 2).max(6);
+        let qs: Vec<Value> = (0..self.queries)
+            .map(|i| {
+                let len = match rng.random_range(0..100) {
+                    0..15 => 1,
+                    15..45 => 2,
+                    45..70 => 3,
+                    70..85 => 4,
+                    85..95 => 5,
+                    _ => 6,
+                };
+                let mut ranks = Vec::with_capacity(len);
+                while ranks.len() < len {
+                    let r = if rng.random_range(0..7) == 0 {
+                        Self::log_uniform(&mut rng, mid, self.vocab)
+                    } else {
+                        Self::log_uniform(&mut rng, 5, mid)
+                    };
+                    if !ranks.contains(&r) {
+                        ranks.push(r);
+                    }
+                }
+                let terms: Vec<u32> = ranks.into_iter().map(Self::term).collect();
+                json!({"qid": format!("s{i}"), "set": "synth", "terms": terms})
+            })
+            .collect();
+        json!({ "queries": qs })
+    }
+}
+
+/// `synth <corpus.jsonl> <queries.json>`: KW_SYNTH_CHUNKS (30k), KW_NOTES
+/// (2219), KW_SYNTH_VOCAB (200k), KW_SYNTH_QUERIES (1,000), KW_SYNTH_SEED.
+fn synth(args: &[String]) {
+    let s = Synth::from_env();
+    let t0 = Instant::now();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&args[0]).unwrap());
+    s.corpus(&mut f).unwrap();
+    std::io::Write::flush(&mut f).unwrap();
+    std::fs::write(&args[1], s.queries().to_string()).unwrap();
+    println!(
+        "{}",
+        json!({"chunks": s.chunks, "notes": s.notes, "vocab": s.vocab, "queries": s.queries,
+               "seed": s.seed, "secs": t0.elapsed().as_secs_f64()})
     );
 }
 
@@ -702,7 +884,7 @@ fn pct(xs: &mut [f64]) -> Value {
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let at = |q: f64| xs[((xs.len() as f64 * q) as usize).min(xs.len() - 1)];
     json!({"n": xs.len(), "p50": (at(0.5) * 100.0).round() / 100.0, "p95": (at(0.95) * 100.0).round() / 100.0,
-           "max": (xs[xs.len() - 1] * 100.0).round() / 100.0})
+           "p99": (at(0.99) * 100.0).round() / 100.0, "max": (xs[xs.len() - 1] * 100.0).round() / 100.0})
 }
 
 /// `bench <queries.json> <mode> <out.json>`; queries.json = {"queries":
@@ -746,23 +928,7 @@ fn bench(args: &[String]) {
     }
     let agent = agent();
     let tok = search_token(&user, &[vault]);
-    let all: Vec<(String, String, Vec<u32>)> = qs["queries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|q| {
-            (
-                q["qid"].as_str().unwrap().into(),
-                q["set"].as_str().unwrap_or("q").into(),
-                q["terms"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|t| t.as_u64().unwrap() as u32)
-                    .collect(),
-            )
-        })
-        .collect();
+    let all = parse_queries(&qs);
     let body = |terms: &[u32]| {
         let mut b = base.clone();
         b["terms"] = json!(terms);
@@ -1052,5 +1218,110 @@ fn xidtest() {
     println!("{}", Value::Object(report));
     if !(ok1 && ok2 && ok4) {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> Synth {
+        Synth {
+            chunks: 3000,
+            notes: 2219,
+            vocab: 200_000,
+            queries: 1000,
+            seed: 42,
+        }
+    }
+
+    /// Writes both files and reads them back exactly as load_eval and
+    /// bench do (read_to_string, then the shared parsers).
+    fn round_trip(s: &Synth) -> (String, Vec<CorpusRow>, Vec<Query>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, q) = (
+            dir.path().join("corpus.jsonl"),
+            dir.path().join("queries.json"),
+        );
+        let mut f = std::fs::File::create(&c).unwrap();
+        s.corpus(&mut f).unwrap();
+        std::fs::write(&q, s.queries().to_string()).unwrap();
+        let text = std::fs::read_to_string(&c).unwrap();
+        let rows = parse_corpus(&text);
+        let qs: Value = serde_json::from_str(&std::fs::read_to_string(&q).unwrap()).unwrap();
+        (text, rows, parse_queries(&qs))
+    }
+
+    #[test]
+    fn synth_corpus_round_trips_through_load_eval_parsing() {
+        let s = small();
+        let (text, rows, _) = round_trip(&s);
+        assert_eq!(rows.len(), s.chunks);
+        let mut lens = Vec::new();
+        let mut notes = HashSet::new();
+        for ((line, (id, note, packed)), want_id) in text.lines().zip(&rows).zip(0u64..) {
+            assert_eq!(*id, want_id);
+            assert!(*note < s.notes, "note {note} >= KW_NOTES");
+            notes.insert(*note);
+            let v: Value = serde_json::from_str(line).unwrap();
+            let pairs = kwfeed::unpack(packed).unwrap();
+            // Distinct ids: packing merged nothing, and the counts survived.
+            assert_eq!(pairs.len(), v["terms"].as_array().unwrap().len());
+            assert!(pairs.iter().all(|p| (1..=4).contains(&p.1)));
+            let want: u64 = v["tf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_u64().unwrap())
+                .sum();
+            assert_eq!(pairs.iter().map(|p| p.1 as u64).sum::<u64>(), want);
+            lens.push(pairs.len());
+        }
+        // chunks >= notes: every note has chunks.
+        assert_eq!(notes.len() as u64, s.notes);
+        let mean = lens.iter().sum::<usize>() as f64 / lens.len() as f64;
+        assert!(
+            (150.0..195.0).contains(&mean),
+            "mean terms per chunk {mean}"
+        );
+        assert!(lens.iter().all(|n| (1..=1150).contains(n)));
+        assert!(*lens.iter().max().unwrap() > 600, "no long chunks");
+    }
+
+    #[test]
+    fn synth_queries_round_trip_through_bench_parsing() {
+        let s = small();
+        let (_, rows, qs) = round_trip(&s);
+        assert_eq!(qs.len(), 1000);
+        let indexed: HashSet<u32> = rows
+            .iter()
+            .flat_map(|r| kwfeed::unpack(&r.2).unwrap().into_iter().map(|p| p.0))
+            .collect();
+        let mut hit = 0;
+        for (i, (qid, set, terms)) in qs.iter().enumerate() {
+            assert_eq!(qid, &format!("s{i}"));
+            assert_eq!(set, "synth");
+            assert!((1..=6).contains(&terms.len()));
+            assert_eq!(terms.iter().collect::<HashSet<_>>().len(), terms.len());
+            hit += terms.iter().any(|t| indexed.contains(t)) as usize;
+        }
+        // Mostly frequent-to-mid terms: nearly every query matches something.
+        assert!(
+            hit > 950,
+            "only {hit} of 1000 queries share a term with the corpus"
+        );
+    }
+
+    #[test]
+    fn synth_is_deterministic_and_seeded() {
+        let (a, _, qa) = round_trip(&small());
+        let (b, _, qb) = round_trip(&small());
+        assert_eq!(a, b);
+        assert_eq!(qa, qb);
+        let (c, _, _) = round_trip(&Synth {
+            seed: 43,
+            ..small()
+        });
+        assert_ne!(a, c);
     }
 }
