@@ -269,7 +269,9 @@ defmodule Engram.Fixtures do
 
   @doc """
   `insert_chunk!/4` for many `{note_id, point_id}` pairs of one vault, in one
-  transaction with bulk inserts. The options apply to every row.
+  transaction with bulk inserts. The options apply to every row. Then
+  recounts each note's `note_index_state.points` as a real chunk writer
+  does, so readers of that count (the bookkeeping drain) see the rows.
   """
   # The vault argument names the pairs' vault; `chunk_points` has no column for it.
   def insert_chunks!(user, _vault_id, pairs, opts \\ []) do
@@ -279,6 +281,8 @@ defmodule Engram.Fixtures do
     Repo.with_tenant!(user.id, fn ->
       for batch <- Enum.chunk_every(points, 1000),
           do: Repo.insert_all(Engram.Notes.ChunkPoint, batch)
+
+      pairs |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Engram.Indexing.ChunkRows.recount!()
     end)
 
     :ok
