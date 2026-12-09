@@ -59,6 +59,8 @@ defmodule Engram.OAuthGrantLastUsedTest do
     old = DateTime.add(DateTime.utc_now(), -hours, :hour)
     Repo.update_all(from(t in RefreshToken, where: t.family_id == ^gid), set: [last_used_at: old])
     Engram.Cache.clear_local(:oauth_grant_used)
+    # The cached grant carries the row's stamp a cold node seeds from.
+    Engram.Cache.clear_local(:oauth_grant)
     old
   end
 
@@ -66,6 +68,23 @@ defmodule Engram.OAuthGrantLastUsedTest do
     old = age(gid, 48)
     assert {:ok, _} = OAuth.expand_claims(claims)
     assert Enum.any?(stamps(gid), &(DateTime.compare(&1, old) == :gt))
+  end
+
+  # A node with an empty `:oauth_grant_used` cache (every node after a deploy)
+  # must trust the stamp already on the row, as `touch_api_key` does, or every
+  # active grant costs one write transaction per node per deploy.
+  test "a cold node trusts a fresh stamp on the row", %{claims: claims, gid: gid} do
+    recent = DateTime.add(DateTime.utc_now(), -5, :minute)
+
+    Repo.update_all(from(t in RefreshToken, where: t.family_id == ^gid),
+      set: [last_used_at: recent]
+    )
+
+    Engram.Cache.clear_local(:oauth_grant_used)
+    Engram.Cache.clear_local(:oauth_grant)
+
+    {_, qs} = QueryRecorder.record(fn -> {:ok, _} = OAuth.expand_claims(claims) end)
+    assert Enum.filter(qs, &(&1.sql =~ ~r/^UPDATE "oauth_refresh_tokens"/)) == []
   end
 
   test "a second call within the hour writes nothing", %{claims: claims, gid: gid} do
