@@ -96,7 +96,8 @@ defmodule Engram.Native do
     {:b64_decode, :b64_decode_nif, :b64_decode_dirty_nif, 1},
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
     {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
-    {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1}
+    {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1},
+    {:gzip, :gzip_nif, :gzip_dirty_nif, 1}
   ]
 
   # NIFs reached only through a wrapper below that fixes their schedule.
@@ -111,7 +112,6 @@ defmodule Engram.Native do
     lang_detect_nif: 1,
     yjs_root_inserts_nif: 2,
     envelope_counts_nif: 0,
-    gzip_nif: 1,
     name_index_build_nif: 4,
     name_index_search_nif: 3,
     name_index_put_nif: 4,
@@ -370,11 +370,12 @@ defmodule Engram.Native do
 
   @doc """
   A gzip member of `iodata`, for large HTTP replies
-  (`EngramWeb.Plugs.GzipLarge`). Always on a dirty scheduler.
+  (`EngramWeb.Plugs.GzipLarge`). Inline up to `@inline_max` bytes, dirty
+  above it, so a small reply does not queue behind long dirty work.
   """
   def gzip(iodata) do
     bytes = IO.iodata_to_binary(iodata)
-    call(:gzip, byte_size(bytes), %{dirty: true}, fn -> gzip_nif(bytes) end)
+    sized(:gzip, bytes, [bytes])
   end
 
   @doc "Live bytes held by this library's Rust heap, process-wide."

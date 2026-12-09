@@ -140,7 +140,9 @@ over 4 KiB (its `@min_bytes`, the one threshold) when the request accepts
 gzip. SaaS runs Bandit with `compress: false` (#2020: `:zlib.gzip/1` was 9%
 of web CPU), and Cloudflare compresses only towards the client, so these left
 AWS uncompressed. Cloudflare asks the origin for `br, gzip`. The NIF is
-flate2 on zlib-rs, level 4, always dirty, one call per reply.
+flate2 on zlib-rs, level 4, one call per reply, through `sized`: inline up
+to 16 KiB (about 0.2 ms), dirty above, so small replies never queue behind
+long work on prod's one dirty CPU scheduler.
 
 `bench/gzip_reply.exs` (MCP-shaped JSON of this repo's docs, shared dev box):
 

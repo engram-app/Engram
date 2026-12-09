@@ -1,6 +1,6 @@
 //! gzip for large HTTP replies (`EngramWeb.Plugs.GzipLarge`). OTP's
 //! `:zlib.gzip/1` was 9% of web CPU (#2020); zlib-rs at a low level does the
-//! same job for a fraction of it, off the normal schedulers.
+//! same job for a fraction of it; replies over 16 KiB go dirty (`sized`).
 
 use flate2::{write::GzEncoder, Compression};
 use std::io::Write;
