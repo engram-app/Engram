@@ -5,11 +5,11 @@ export default {
 		"Hai raggiunto il limite di note: aggiorna per aggiungerne altre.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Le modifiche non possono essere salvate: il tuo account non può sincronizzarsi al momento.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Al momento non è possibile spostare questa cartella. Riprova tra poco.",
 	"A note with that name already exists.": "Esiste già una nota con quel nome.",
 	"A folder with that name already exists.": "Esiste già una cartella con quel nome.",
 	"A file with that name already exists.": "Un file con quel nome esiste già.",
-	"This folder can't be moved right now. Try again shortly.":
-		"Al momento non è possibile spostare questa cartella. Riprova tra poco.",
 	"Note no longer exists.": "La nota non esiste più.",
 	"Folder no longer exists.": "La cartella non esiste più.",
 	"File no longer exists.": "Il file non esiste più.",

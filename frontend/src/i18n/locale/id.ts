@@ -5,11 +5,11 @@ export default {
 		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akun Anda tidak dapat disinkronkan saat ini.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Folder ini tidak dapat dipindahkan sekarang. Coba lagi sebentar lagi.",
 	"A note with that name already exists.": "Catatan dengan nama itu sudah ada.",
 	"A folder with that name already exists.": "Folder dengan nama itu sudah ada.",
 	"A file with that name already exists.": "File dengan nama tersebut sudah ada.",
-	"This folder can't be moved right now. Try again shortly.":
-		"Folder ini tidak dapat dipindahkan sekarang. Coba lagi sebentar lagi.",
 	"Note no longer exists.": "Catatan tersebut tidak ada lagi.",
 	"Folder no longer exists.": "Folder tersebut tidak ada lagi.",
 	"File no longer exists.": "File tidak ada lagi.",

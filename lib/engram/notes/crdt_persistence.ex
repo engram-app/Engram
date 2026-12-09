@@ -156,12 +156,13 @@ defmodule Engram.Notes.CrdtPersistence do
 
             # y_ex installs the doc's update monitor BEFORE bind/3 runs
             # (doc_server_worker.ex: monitor_update_v1, then module.init), so
-            # every apply above posted an `{:update_v1, ...}` to this room's own
-            # mailbox, which update_v1/4 would re-append to the tail and fan out
-            # to every device on each room start. Relay loads first and
+            # every apply above queued an `{:update_v1, ...}` event for this
+            # room (y_ex 0.14: in the worker's event buffer, handled right
+            # after init), which update_v1/4 would re-append to the tail and fan
+            # out to every device on each room start. Relay loads first and
             # observes after; y_ex gives no hook for that, so the loads run in
             # transactions tagged @load_origin and their echoes are taken out
-            # of the mailbox here, by that tag. Nothing else carries it, so no
+            # here, by that tag. Nothing else carries it, so no
             # real update can be dropped (the counter this replaced could
             # swallow one if it miscounted). The normalize below is not tagged:
             # it writes new ops, which must be appended.
@@ -676,11 +677,38 @@ defmodule Engram.Notes.CrdtPersistence do
   defp apply_loaded(doc, update),
     do: Yex.Doc.transaction(doc, @load_origin, fn -> Yex.apply_update(doc, update) end)
 
-  # The monitor's messages are in the mailbox once the apply returns (the
-  # observer runs in the NIF at commit), so a zero-timeout receive takes all.
+  # The room's update monitor writes to the worker's `Yex.EventBuffer` (y_ex
+  # 0.14), which the worker drains right after init, before any message. The
+  # key is y_ex's private one; the room-start test in crdt_persistence_test
+  # fails if it moves. Every event in it at this point comes from a load:
+  # bind/3 changes the doc only through apply_loaded/2 before this runs.
+  @worker_event_buffer {Yex.DocServer.Worker, :event_buffer}
+
   defp drop_load_echoes do
+    case Process.get(@worker_event_buffer) do
+      nil -> drop_load_echo_messages()
+      buffer -> buffer |> Yex.EventBuffer.take() |> Enum.each(&drop_load_echo/1)
+    end
+  end
+
+  defp drop_load_echo({:update_v1, _update, @load_origin, _meta}), do: :ok
+
+  # Not reachable today (see above). Logged, since the take cannot put it back.
+  defp drop_load_echo({:update_v1, _update, _origin, _meta}) do
+    Logger.error(
+      "crdt bind dropped a non-load update while dropping load echoes",
+      Metadata.with_category(:error, :sync)
+    )
+  end
+
+  # Awareness at bind: no observer has joined, so its broadcast reaches nobody.
+  defp drop_load_echo(_awareness_event), do: :ok
+
+  # Without a buffer (a monitor that reports by message), the echoes are in
+  # the mailbox once the apply returns, so a zero-timeout receive takes all.
+  defp drop_load_echo_messages do
     receive do
-      {:update_v1, _update, @load_origin, _meta} -> drop_load_echoes()
+      {:update_v1, _update, @load_origin, _meta} -> drop_load_echo_messages()
     after
       0 -> :ok
     end

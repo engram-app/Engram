@@ -5,11 +5,11 @@ export default {
 		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Změny nelze uložit: váš účet nemůže být synchronizován.",
+	"This folder can't be moved right now. Try again shortly.":
+		"Tuto složku teď nelze přesunout. Zkuste to za chvíli znovu.",
 	"A note with that name already exists.": "Poznámka s tímto názvem již existuje.",
 	"A folder with that name already exists.": "Složka s tímto názvem již existuje.",
 	"A file with that name already exists.": "Soubor s tímto názvem již existuje.",
-	"This folder can't be moved right now. Try again shortly.":
-		"Tuto složku teď nelze přesunout. Zkuste to za chvíli znovu.",
 	"Note no longer exists.": "Poznámka již neexistuje.",
 	"Folder no longer exists.": "Složka již neexistuje.",
 	"File no longer exists.": "Soubor již neexistuje.",

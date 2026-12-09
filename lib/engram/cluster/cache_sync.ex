@@ -27,9 +27,17 @@ defmodule Engram.Cluster.CacheSync do
   @spec subscribe() :: :ok | {:error, {:already_registered, pid()}}
   def subscribe, do: Phoenix.PubSub.subscribe(Engram.PubSub, @topic)
 
+  # A release eval (`Engram.Release.migrate/0`, the notes repack) loads the
+  # app without starting it: no PubSub, no cluster, no cache to tell. There a
+  # broadcast raised `unknown registry`, so a boot step that had just closed
+  # its ledger (`DataMigrations.mark_done/2` evicts cluster-wide) deferred
+  # and reopened it, every boot.
   @spec broadcast(term()) :: :ok
   def broadcast(payload) do
-    _ = Phoenix.PubSub.broadcast(Engram.PubSub, @topic, {:cache_sync, payload})
+    _ =
+      if running?(),
+        do: Phoenix.PubSub.broadcast(Engram.PubSub, @topic, {:cache_sync, payload})
+
     :ok
   end
 
@@ -41,9 +49,14 @@ defmodule Engram.Cluster.CacheSync do
   def broadcast_from(nil, payload), do: broadcast(payload)
 
   def broadcast_from(from, payload) do
-    _ = Phoenix.PubSub.broadcast_from(Engram.PubSub, from, @topic, {:cache_sync, payload})
+    _ =
+      if running?(),
+        do: Phoenix.PubSub.broadcast_from(Engram.PubSub, from, @topic, {:cache_sync, payload})
+
     :ok
   end
+
+  defp running?, do: Process.whereis(Engram.PubSub) != nil
 
   @spec topic() :: String.t()
   def topic, do: @topic

@@ -5,7 +5,7 @@ defmodule Engram.MixProject do
     [
       app: :engram,
       # x-release-please-start-version
-      version: "0.108.0",
+      version: "0.109.0",
       # x-release-please-end-version
       # 1.16+: Engram.Text uses String.replace_invalid/1.
       elixir: "~> 1.16",
@@ -111,7 +111,7 @@ defmodule Engram.MixProject do
       # Yjs CRDT engine (Rust `yrs` via Rustler NIF). Stock Hex release with
       # precompiled binaries — NO fork, NO DirtyCpu (Gate 0 spike proved
       # bounded docs stay under the 1ms NIF budget). v1 wire format only.
-      {:y_ex, "~> 0.13.0"},
+      {:y_ex, "~> 0.14.0"},
 
       # Email template rendering (MJML → responsive HTML, via mrml Rust NIF)
       {:mjml, "~> 6.0"},

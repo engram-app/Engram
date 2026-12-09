@@ -124,6 +124,24 @@ defmodule Engram.Notes.LocationTest do
     refute Location.on?()
   end
 
+  # Engram#2863: a fresh install read the open ledger (cached `false` for the
+  # 60 s TTL), the ledger completed, and folder moves kept refusing
+  # `not_ready` (REST 503) until the stale answer expired.
+  test "completing the note_name ledger turns names on at once, without waiting out the cache" do
+    ServiceConfig.put_override(:name_reads_ledger, :read)
+    Engram.Cache.clear_local(:note_name)
+    refute Location.on?()
+
+    :ok = Engram.DataMigrations.mark_done("note_name", 1)
+    assert Location.on?()
+  end
+
+  test "completing the ledger tells peers to drop their cached answer" do
+    :ok = Engram.Cluster.CacheSync.subscribe()
+    :ok = Engram.DataMigrations.mark_done("note_name", 1)
+    assert_receive {:cache_sync, {:engram_cache_evict, :note_name, {:done, "note_name"}}}
+  end
+
   describe "by-path lookup" do
     test "a vault with no moved folder reads stored paths only, as 0.83.0",
          %{user: u, vault: v, note: note} do

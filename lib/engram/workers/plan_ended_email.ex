@@ -21,16 +21,12 @@ defmodule Engram.Workers.PlanEndedEmail do
   def enqueue(user_id), do: %{user_id: user_id} |> new() |> Oban.insert()
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"user_id" => user_id}}) do
+  def perform(%Oban.Job{args: %{"user_id" => user_id}} = job) do
     with %{deleted_at: nil} = user <- Accounts.get_user(user_id),
          %Subscription{status: status, tier: tier}
          when status in ~w(paused canceled) and tier in ~w(starter pro) <-
            Billing.get_subscription(user) do
-      case Mailer.send_plan_ended(user, tier) do
-        {:error, :suppressed} -> :ok
-        {:error, reason} -> {:error, reason}
-        _sent -> :ok
-      end
+      user |> Mailer.send_plan_ended(tier) |> Mailer.job_result(job)
     else
       _gone_or_recovered -> :ok
     end
