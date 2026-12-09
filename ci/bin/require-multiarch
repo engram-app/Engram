@@ -5,19 +5,12 @@
 # degraded one. Needs registry read access (docker login) for <image-ref>.
 #
 # Usage: ci/bin/require-multiarch <image-ref>
-#        ci/bin/require-multiarch - <label>   (raw manifest JSON on stdin, for
-#        a caller that already read it and must not read the ref twice)
 set -euo pipefail
 
 ref="$1"
 want="linux/amd64,linux/arm64"
 
-if [ "$ref" = - ]; then
-  ref="${2:-stdin}"
-  raw=$(cat)
-else
-  raw=$(docker buildx imagetools inspect "$ref" --raw)
-fi
+raw=$(docker buildx imagetools inspect "$ref" --raw)
 got=$(jq -r 'if .manifests then [.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",") else "single-manifest" end' <<<"$raw")
 
 if [ "$got" != "$want" ]; then

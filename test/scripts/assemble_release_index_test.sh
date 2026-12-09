@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Guards ci/bin/assemble-release-index, the GHCR half of mirror-image-to-ecr:
-#   * a rerun whose build step skipped (amd64 digest empty) still assembles
-#     the index from the amd64 manifest already under the sha tag, so ECR is
-#     not left without the image while deploy-prod reads the run as published;
-#   * an older commit whose arm64 leg finished last never drags `latest` and
-#     the version tag back behind a newer commit.
+# Guards ci/bin/assemble-release-index, the single writer of the GHCR release
+# tags (Engram#2867):
+#   * the sha tag is written once, from the two digests, and never moved: a
+#     rerun with rebuilt digests reuses the published index;
+#   * it refuses to overwrite a sha tag that is not amd64+arm64, and refuses
+#     to guess when GHCR is unreadable (the two-writer design re-joined over
+#     both, orphaning the index prod pinned by digest);
+#   * an older commit finishing last never drags `latest` / VERSION back.
 # `docker` and `gh` are stubs; no registry is touched.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -14,8 +16,8 @@ fail=0
 
 A=sha256:$(printf 'a%.0s' {1..64})   # amd64 manifest
 B=sha256:$(printf 'b%.0s' {1..64})   # arm64 manifest
-C=sha256:$(printf 'c%.0s' {1..64})   # an older amd64 manifest
-D=sha256:$(printf 'd%.0s' {1..64})   # a rebuilt, non-identical arm64 manifest
+C=sha256:$(printf 'c%.0s' {1..64})   # a rebuilt amd64 manifest
+D=sha256:$(printf 'd%.0s' {1..64})   # a rebuilt arm64 manifest
 IMG=ghcr.io/org/engram
 NEW=1111111111111111111111111111111111111111
 OLD=0000000000000000000000000000000000000000
@@ -29,6 +31,14 @@ cat > "$T/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 key() { printf '%s' "$1" | tr '/:@' '___'; }
+# GHCR_DOWN fails reads only, so a writer that guesses "absent" still writes.
+case "$1 $2 ${3:-}" in "manifest inspect "*|"buildx imagetools inspect")
+  [ -z "${GHCR_DOWN:-}" ] || { echo "Get \"https://ghcr.io/v2/\": net/http: TLS handshake timeout" >&2; exit 1; } ;;
+esac
+if [ "$1 $2" = "manifest inspect" ]; then
+  [ -f "$REG/$(key "$3").raw" ] && { cat "$REG/$(key "$3").raw"; exit 0; }
+  echo "no such manifest: $3" >&2; exit 1
+fi
 [ "$1 $2" = "buildx imagetools" ] || { echo "stub: unexpected docker $*" >&2; exit 2; }
 shift 2
 case "$1" in
@@ -87,11 +97,11 @@ index() { # ref release-sha digest:arch...
 fresh() {
   export REG="$T/reg.$RANDOM$RANDOM" ARCH="$T/arch"
   mkdir -p "$REG" "$ARCH"
-  echo amd64 > "$ARCH/$A"; echo arm64 > "$ARCH/$B"; echo amd64 > "$ARCH/$C"
+  echo amd64 > "$ARCH/$A"; echo arm64 > "$ARCH/$B"; echo amd64 > "$ARCH/$C"; echo arm64 > "$ARCH/$D"
   : > "$REG/create.log"; : > "$REG/gh.log"
 }
 run() { # amd64-digest arm64-digest -> exit status
-  PATH="$T/bin:$PATH" GHCR_IMAGE=$IMG SHA_SHORT=1111111 VERSION=1.2.3 \
+  PATH="$T/bin:$PATH" TAG_STATE_RETRY_SLEEP=0 GHCR_IMAGE=$IMG SHA_SHORT=1111111 VERSION=1.2.3 \
     AMD64_DIGEST="$1" ARM64_DIGEST="$2" GITHUB_SHA=$NEW GITHUB_REPOSITORY=org/engram \
     bash "$ROOT/ci/bin/assemble-release-index" > "$REG/out" 2>&1
 }
@@ -103,66 +113,51 @@ check() { # name condition...
 platforms() { jq -r '[.manifests[] | "\(.platform.architecture)=\(.digest)"] | sort | join(",")' "$REG/$(key "$1").raw"; }
 moved() { grep -q "$IMG:latest" "$REG/create.log" && grep -q "$IMG:1.2.3" "$REG/create.log"; }
 
-# 1. Normal first attempt: index under all three tags, latest was the parent.
-fresh; single "$IMG:latest" "$C" "$OLD"; export FAKE_COMPARE=ahead
+# 1. Normal publish: the join writes the sha tag, then latest + version.
+fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$D:arm64"; export FAKE_COMPARE=ahead
 check "normal publish succeeds" run "$A" "$B"
 check "normal publish: sha tag is amd64+arm64" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 check "normal publish moves latest + version" moved
+check "normal publish: latest is the same index" [ "$(platforms "$IMG:latest")" = "amd64=$A,arm64=$B" ]
 
-# 2. Rerun after the arm64 leg failed: build skipped (no amd64 digest), the
-#    sha tag holds attempt 1's single amd64 manifest.
-fresh; single "$IMG:1111111" "$A" "$NEW"; single "$IMG:latest" "$A" "$NEW"; export FAKE_COMPARE=identical
-check "rerun with skipped build succeeds" run "" "$B"
-check "rerun with skipped build: index joins attempt 1's amd64" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
-
-# 3. Rerun after the ECR copy failed: the sha tag is already the index.
+# 2. Rerun after the ECR copy or staging bump failed: build reused (no
+#    amd64 digest), the sha tag is already the index.
 fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
-check "rerun on an existing index succeeds" run "" "$B"
-check "rerun on an existing index: same two children" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+check "reuse of a published index succeeds" run "" "$D"
+check "reuse keeps the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 
-# 3b. Full rerun of a run that already published: the arm64 leg rebuilt and
-#     pushed a different digest. The sha tag (pinned by digest in prod's task
-#     def, mirrored to ECR) must not move to a new, unproven index: the old
-#     one would go untagged and ECR expires untagged images after 7 days.
+# 3. Rerun that rebuilt both halves to new digests: the sha tag (pinned by
+#    digest in prod's task def, mirrored to ECR) must not move.
 fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
-check "rerun with a rebuilt arm64 succeeds" run "" "$D"
-check "rerun with a rebuilt arm64 keeps the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
-check "rerun with a rebuilt arm64 does not rewrite the sha tag" not grep -q "$IMG:1111111" "$REG/create.log"
+check "rebuilt digests succeed" run "$C" "$D"
+check "rebuilt digests keep the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+check "rebuilt digests never rewrite the sha tag" not grep -q "$IMG:1111111" "$REG/create.log"
 
-# 3c. The sha tag is already a complete index but this attempt hands in an
-#     amd64 digest anyway (a rebuild after a misread, or a mirror-only rerun).
-#     The published index is the one prod resolved; never re-join over it.
-fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
-echo amd64 > "$ARCH/$C"; echo arm64 > "$ARCH/$D"
-check "existing index with a fresh amd64 digest succeeds" run "$C" "$D"
-check "existing index with a fresh amd64 digest is kept" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+# 4. A sha tag that is not amd64+arm64 is refused, not overwritten.
+fresh; single "$IMG:1111111" "$A" "$NEW"
+check "single-arch sha tag fails" not run "$A" "$B"
+check "single-arch sha tag is not overwritten" [ ! -s "$REG/create.log" ]
 
-# 4. An older commit's mirror finishing after a newer one's.
-fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$B:arm64"; export FAKE_COMPARE=behind
+# 5. GHCR unreadable: fail, never guess "absent" and write.
+fresh; export GHCR_DOWN=1
+check "unreadable GHCR fails" not run "$A" "$B"
+check "unreadable GHCR writes nothing" [ ! -s "$REG/create.log" ]
+unset GHCR_DOWN
+
+# 6. An older commit's join finishing after a newer one's.
+fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$D:arm64"; export FAKE_COMPARE=behind
 check "older commit still publishes its sha tag" run "$A" "$B"
 check "older commit: sha tag is multi-arch" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 check "older commit leaves latest + version alone" not moved
 
-# 5. latest carries no RELEASE_SHA (first multi-arch publish): move it.
+# 7. latest carries no RELEASE_SHA (first multi-arch publish): move it.
 fresh; single "$IMG:latest" "$C" ""; unset FAKE_COMPARE
 check "unknown latest: publish succeeds" run "$A" "$B"
 check "unknown latest is moved" moved
 
-# 6. Input validation.
+# 8. Input validation.
 fresh; check "malformed arm64 digest fails" not run "$A" "sha256:nope"
 fresh; check "no amd64 digest and no sha tag fails" not run "" "$B"
-fresh; index "$IMG:1111111" "$NEW" "$B:arm64"
-check "sha tag index without amd64 fails" not run "" "$B"
-
-# 7. The build job must not tag latest or the version itself: it pushes the
-#    amd64 half only, so those tags would be single-arch until (or, if the
-#    arm64 leg fails, forever after) the mirror runs, and an older commit
-#    whose build lands after a newer one's would move latest back before
-#    this script's forward-only check ever sees it.
-tags_block=$(awk '/echo "tags<<EOF"/{f=1;next} f&&/echo "EOF"/{exit} f' "$ROOT/.github/workflows/verify.yml")
-if [ -z "$tags_block" ] || grep -Eq ':latest|:\$\{VERSION\}' <<<"$tags_block"; then
-  echo "FAIL: build-and-publish-image tags latest/VERSION (or block not found):"; echo "$tags_block" | sed 's/^/    /'; fail=1
-fi
 
 [ "$fail" = 0 ] && echo "assemble_release_index_test: ok"
 exit "$fail"

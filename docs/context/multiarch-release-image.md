@@ -7,8 +7,11 @@ architecture pull the same tag.
 
 ## How it is built (verify.yml)
 
-- `build-and-publish-image` (self-hosted x86, unchanged) pushes the amd64
-  manifest to GHCR under the tags and bumps staging (FastRaid is x86).
+- **One writer per tag.** `build-and-publish-image` (self-hosted x86) and
+  `publish-image-arm64` push their halves to GHCR BY DIGEST, untagged. Only
+  `ci/bin/assemble-release-index` (in `mirror-image-to-ecr`) writes the GHCR
+  tags `<sha7>`, `<version>` and `latest`. Two writers of the sha tag cost
+  three review rounds of rerun bugs on Engram#2867; do not add a second one.
 - `image-arm64` (PR, branch push, merge queue; a `ci` gate) and
   `publish-image-arm64` (main push, after `ci`, in parallel with the x86
   build) share `.github/actions/arm64-image`. They run on GitHub's free
@@ -18,9 +21,13 @@ architecture pull the same tag.
   y_ex, bcrypt) inside the image. The publish job also pushes the arm64
   manifest by digest. Layer cache: GitHub cache (`type=gha`), written by main
   only.
-- `mirror-image-to-ecr` joins the two digests into one index, re-points the
-  GHCR tags at it, copies it to ECR and checks both sides with
-  `ci/bin/require-multiarch`.
+- `mirror-image-to-ecr` joins the two digests into one index under `<sha7>`
+  (written once, never moved), moves `<version>` + `latest` forward only,
+  copies it to ECR and checks both sides with `ci/bin/require-multiarch`.
+- `bump-staging` then pins FastRaid to `<sha7>`. About 2 minutes later than
+  when the amd64 build tagged it directly; FastRaid is x86 and pulls the
+  amd64 child, the same bytes as before. Self-host pulls are unaffected:
+  `latest`/`<version>` already moved only at the join.
 - `native-arm64` runs the Rust NIF tests on arm64 (skipped on the main push,
   like `image-arm64`: the merge-queue run already proved that tree).
 
@@ -31,22 +38,19 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
 - A failed `publish-image-arm64` on main means `mirror-image-to-ecr` is skipped and
   ECR gets nothing for that commit. `deploy-prod.yml` waits on
   `ci/bin/image-publish-verdict`, which treats that as a failure, not as "image
-  already existed". Recover with `gh run rerun <id>`: the build step skips
-  (attempt 1 pushed amd64) but the mirror still runs, because
-  `ci/bin/assemble-release-index` reads the amd64 digest back from the GHCR
-  sha tag. The mirror keys on the `publish` output (decision `build` or
-  `reuse`), not `deployable` or `image_exists`. A rerun that cannot read
-  GHCR fails instead of rebuilding.
-- GHCR `latest` and `<version>` only move forward: an older commit whose arm64
-  leg finishes after a newer one's gets its sha tag but leaves those two on the
+  already existed". Recover with `gh run rerun <id>`: since no tag was
+  written, the rerun simply builds and joins again.
+- Rerun after the join (ECR copy or staging bump failed): the sha tag exists,
+  so `ci/bin/image-build-decision` says `reuse` (no build) and the join
+  reuses the published index. A rerun that did rebuild only pushes untagged
+  digests; the join never re-tags an existing sha tag (prod pins its index
+  by digest), refuses one that is not amd64+arm64, and fails rather than
+  guess when GHCR is unreadable.
+- GHCR `latest` and `<version>` only move forward: an older commit whose join
+  finishes after a newer one's gets its sha tag but leaves those two on the
   newer commit (compared via the image's baked `RELEASE_SHA`).
-  `build-and-publish-image` pushes the sha tag only, so `latest` and `<version>`
-  are never single-arch.
-- A full rerun of a run whose sha tag is already a complete index reuses that
-  index: the rebuilt arm64 digest is dropped, so the sha tag (and the digest
-  prod pinned) never moves. That holds only because a rerun never rebuilds a
-  sha tag attempt 1 pushed (`ci/bin/image-build-decision`); the decision is not
-  keyed on the `<version>` tag, which now exists only after the join.
+- `scripts/deployable_paths.sh` finds the nearest ancestor with a sha tag,
+  which now means "fully published", not "amd64 pushed".
 - ECR lifecycle does not expire the untagged per-arch children while a tagged
   index references them (ECR user guide, lifecycle policies). Never move or
   delete a `sha-` tag that prod may roll back to.

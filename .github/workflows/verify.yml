@@ -3832,13 +3832,13 @@ jobs:
         run: bash test/scripts/image_publish_verdict_test.sh
 
       - name: Release index assembly self-check
-        # Guards ci/bin/assemble-release-index: a rerun that skipped the build
-        # still mirrors, and latest never moves back to an older commit.
+        # Guards ci/bin/assemble-release-index, the single GHCR tag writer:
+        # a published sha tag never moves, and latest never moves back.
         run: bash test/scripts/assemble_release_index_test.sh
 
       - name: Release image build decision self-check
-        # Guards ci/bin/image-build-decision: a rerun never rebuilds a pushed
-        # sha tag (prod may have pinned its index), and docs-only merges skip.
+        # Guards ci/bin/image-build-decision and the single-writer shape: the
+        # amd64 build pushes by digest untagged, staging bumps after the join.
         run: bash test/scripts/image_build_decision_test.sh
 
       - name: source mtimes self-check
@@ -5482,26 +5482,21 @@ jobs:
             -d "$(jq -nc --arg state "$STATE" --arg context "backend/e2e" --arg description "$DESC" --arg target_url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
                   '{state:$state, context:$context, description:$description, target_url:$target_url}')"
 
-  # Build + push the release image to GHCR (staging-fastraid) AND ECR
-  # (prod ECS Fargate) in a single buildx invocation. Layers build once,
-  # push to both registries; multi-registry login is set up upfront.
-  #
-  # GHCR side feeds the FastRaid staging chain: trailing steps in this
-  # same job (folded from the former `bump-infra-tfvars` job 2026-06-05)
-  # open a PR in engram-app/engram-infra bumping `engram_saas_image_tag`;
-  # merge of that PR triggers `tf-apply.yml` which POSTs the daemon's
-  # `/tf-apply` endpoint → `terraform apply` recreates the container on
-  # the new tag. `tf-apply` is the SOLE image-mover for FastRaid; the
-  # legacy `/deploy` endpoint on engram-deployer is kept live as
-  # break-glass only (not called from CI).
-  #
-  # ECR side feeds the prod GitOps chain: image lives in ECR tagged
-  # `sha-<7chars>` (deterministic deploy handle) plus a `v<X.Y.Z>` tag
-  # when HEAD has an annotated `v*` git tag (marketing/audit milestone —
-  # NOT `release-v*`, that's the deploy trigger handled by
-  # deploy-prod.yml). Image lives in ECR until an operator pushes a
-  # `release-v*` tag, at which point deploy-prod.yml opens an infra PR
-  # rewriting the prod image tag.
+  # Release image publish, one writer per tag:
+  #   build-and-publish-image (here)  amd64 half, pushed to GHCR BY DIGEST,
+  #                                   untagged. Self-hosted x86.
+  #   publish-image-arm64             arm64 half, same, GitHub-hosted arm.
+  #   mirror-image-to-ecr             ci/bin/assemble-release-index joins
+  #                                   both into one index and is the ONLY
+  #                                   writer of the GHCR tags (<sha7>,
+  #                                   <VERSION>, latest); then copies it to
+  #                                   ECR as `sha-<7>` (+ `v<X.Y.Z>` when HEAD
+  #                                   has an annotated `v*` git tag; NOT
+  #                                   `release-v*`, the deploy-prod.yml
+  #                                   trigger).
+  #   bump-staging                    pins FastRaid staging to <sha7>.
+  # Prod moves only when an operator pushes a `release-v*` tag:
+  # deploy-prod.yml then opens an infra PR rewriting the prod image tag.
   build-and-publish-image:
     # Build when EITHER (a) full CI just succeeded OR (b) BOTH fingerprints
     # already proved green for this content. Both must be cached, because
@@ -5527,22 +5522,18 @@ jobs:
     # Consumed by mirror-image-to-ecr, which finishes the ECR half of the
     # publish from a GitHub-hosted runner (#1290).
     outputs:
-      image_exists: ${{ steps.version.outputs.image_exists }}
       ghcr_image: ${{ steps.version.outputs.ghcr_image }}
       sha_short: ${{ steps.version.outputs.sha_short }}
       sha_tag: ${{ steps.version.outputs.sha_tag }}
       vtag: ${{ steps.version.outputs.vtag }}
       version: ${{ steps.version.outputs.version }}
-      # true when this commit changed shipped bytes.
-      deployable: ${{ steps.version.outputs.deployable }}
-      # true when ci/bin/image-build-decision said build or reuse: this
-      # commit has an amd64 sha tag that ECR still owes the index for.
-      # mirror-image-to-ecr keys on it, not on deployable (which can turn
-      # empty on a rerun once a parent got imaged) nor image_exists (true on
-      # a reuse that still has to finish the publish).
+      # true unless ci/bin/image-build-decision said skip (no new bytes):
+      # mirror-image-to-ecr then joins, tags, copies to ECR and bump-staging
+      # pins it. True on a reuse too, which still has to finish the publish.
       publish: ${{ steps.version.outputs.publish }}
-      # The amd64 manifest this run pushed. mirror-image-to-ecr joins it with
-      # publish-image-arm64's digest into the multi-arch index the tags end up on.
+      # The amd64 manifest this run pushed BY DIGEST (untagged). Empty on a
+      # reuse. mirror-image-to-ecr joins it with publish-image-arm64's digest;
+      # ci/bin/assemble-release-index is the only writer of the GHCR tags.
       amd64_digest: ${{ steps.build.outputs.digest }}
     permissions:
       packages: write   # GHCR push
@@ -5584,77 +5575,48 @@ jobs:
             VTAG="$VRAW"
           fi
 
-          # Build vs skip: ci/bin/image-build-decision (rules there, test in
-          # test/scripts/image_build_decision_test.sh). Keyed on whether the
-          # DEPLOYABLE bytes changed and, on a rerun, whether attempt 1
-          # already pushed the sha tag; never on the VERSION tag (set only
-          # after the multi-arch join) or fingerprint cache state.
-          # mix.exs is sticky between release-please cuts, so a deployable
-          # merge on an already-published VERSION is normal and builds.
-          # Base for DEPLOYABLE is the nearest ancestor WITH an image, not
-          # HEAD~1 (f5bb607 / #2020).
+          # Build vs reuse vs skip: ci/bin/image-build-decision (rules there,
+          # test in test/scripts/image_build_decision_test.sh). Keyed on
+          # whether this commit's sha tag is already published and whether
+          # the DEPLOYABLE bytes changed; never on the VERSION tag or
+          # fingerprint cache state. mix.exs is sticky between release-please
+          # cuts, so a deployable merge on an already-published VERSION is
+          # normal and builds. Base for DEPLOYABLE is the nearest ancestor
+          # WITH a published sha tag, not HEAD~1 (f5bb607 / #2020).
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin > /dev/null
           DEPLOYABLE=$(bash scripts/deployable_paths.sh "$GHCR_IMAGE")
-          DECISION=$(GHCR_IMAGE="$GHCR_IMAGE" SHA_SHORT="$SHA_SHORT" RUN_ATTEMPT="${{ github.run_attempt }}" DEPLOYABLE="$DEPLOYABLE" \
+          DECISION=$(GHCR_IMAGE="$GHCR_IMAGE" SHA_SHORT="$SHA_SHORT" DEPLOYABLE="$DEPLOYABLE" \
             bash ci/bin/image-build-decision)
-          IMAGE_EXISTS=$([ "$DECISION" = build ] && echo false || echo true)
-          PUBLISH=$([ "$DECISION" = skip ] && echo false || echo true)
 
-          # Emit a newline-separated tag list spanning both registries for
-          # docker/build-push-action's `tags:` input. Building the list
-          # here (vs an inline ternary in the action) keeps the conditional
-          # vtag append out of YAML. Each echo writes its own line — do
-          # not collapse into a shell here-string with embedded newlines
-          # (YAML indentation would leak into the tag values).
+          # NO tags here. This build pushes the amd64 half by digest only.
+          # ci/bin/assemble-release-index (mirror-image-to-ecr) is the single
+          # writer of <sha7>, <VERSION> and latest, once both halves exist.
+          # Two writers of one tag produced three rounds of rerun bugs on
+          # Engram#2867. The ECR copy also happens there (#1290: GHCR->ECR
+          # from a GitHub-hosted runner, off our ~1 MB/s uplink).
           {
             echo "version=$VERSION"
             echo "ghcr_image=$GHCR_IMAGE"
             echo "sha_short=$SHA_SHORT"
-            echo "deployable=$([ -n "$DEPLOYABLE" ] && echo true || echo false)"
             echo "sha_tag=$SHA_TAG"
             echo "vtag=$VTAG"
-            echo "image_exists=$IMAGE_EXISTS"
-            echo "publish=$PUBLISH"
-            # GHCR ONLY (#1290). The ECR tags used to live in this same list,
-            # so buildx pushed every layer twice from a homelab runner whose
-            # outbound link is ~1 MB/s: 259s to GHCR, then 333s re-uploading
-            # the SAME bytes to ECR. The ECR copy now happens in
-            # mirror-image-to-ecr, GHCR->ECR from a GitHub-hosted runner, so
-            # those bytes never re-cross our uplink.
-            # sha tag ONLY. This push is the amd64 half; latest and
-            # ${VERSION} are set by ci/bin/assemble-release-index on the
-            # amd64+arm64 index, forward-only. Tagging them here made them
-            # single-arch until the mirror (forever if arm64 failed) and let
-            # a late older build move latest back.
-            echo "tags<<EOF"
-            echo "${GHCR_IMAGE}:${SHA_SHORT}"
-            echo "EOF"
+            echo "decision=$DECISION"
+            echo "publish=$([ "$DECISION" = skip ] && echo false || echo true)"
           } >> "$GITHUB_OUTPUT"
-
-          if [ "$IMAGE_EXISTS" = "true" ]; then
-            echo "Skipping build + push (ci/bin/image-build-decision)."
-          else
-            echo "Building ${VERSION} @ ${SHA_SHORT} and pushing to GHCR."
-            echo "GHCR tag: ${SHA_SHORT} (latest + ${VERSION} move in mirror-image-to-ecr)"
-            if [ -n "$VTAG" ]; then
-              echo "ECR tags (mirrored later by mirror-image-to-ecr): ${SHA_TAG}, ${VTAG}"
-            else
-              echo "ECR tags (mirrored later by mirror-image-to-ecr): ${SHA_TAG}"
-            fi
-          fi
+          echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
       # Host daemon on the runner has Docker 29's containerd-snapshotter enabled,
       # whose push client hits GHCR with `405 Not Allowed` on /blobs/uploads/.
       # docker-container driver runs buildkit in an isolated container with its
       # own push path, sidestepping the host daemon entirely.
       - name: Set up Docker Buildx
-        if: steps.version.outputs.image_exists != 'true'
+        if: steps.version.outputs.decision == 'build'
         uses: docker/setup-buildx-action@v4
         with:
           driver: docker-container
 
       - name: Login to GHCR
-        if: steps.version.outputs.image_exists != 'true'
+        if: steps.version.outputs.decision == 'build'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -5697,7 +5659,7 @@ jobs:
       # runners RUNNER_TEMP is <runner>/_work/_temp: per-runner, and on the
       # ext4 root with 34GB free.
       - name: Restore buildx cache
-        if: steps.version.outputs.image_exists != 'true'
+        if: steps.version.outputs.decision == 'build'
         uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: ${{ runner.temp }}/buildx-cache
@@ -5717,17 +5679,17 @@ jobs:
       # traces ship un-symbolicated until the token lands).
       - name: Build and push image
         id: build
-        if: steps.version.outputs.image_exists != 'true'
+        if: steps.version.outputs.decision == 'build'
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: true
           provenance: false
           sbom: false
           platforms: linux/amd64
           cache-from: type=local,src=${{ runner.temp }}/buildx-cache
           cache-to: type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
-          tags: ${{ steps.version.outputs.tags }}
+          # By digest, untagged: see "NO tags here" above.
+          outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             # VITE_SENTRY_DSN is deliberately NOT passed. This image runs
             # `bun run build:selfhost`, and the bundle it produces is what a
@@ -5759,7 +5721,7 @@ jobs:
       # Atomically swap new cache over old. actions/cache@v6 has no built-in
       # rotation; without this step the cache grows unbounded across runs.
       - name: Rotate buildx cache
-        if: steps.version.outputs.image_exists != 'true' && always()
+        if: steps.version.outputs.decision == 'build' && always()
         run: |
           if [ -d "${{ runner.temp }}/buildx-cache-new" ]; then
             rm -rf "${{ runner.temp }}/buildx-cache"
@@ -5772,7 +5734,7 @@ jobs:
       # documented workaround.
       - name: Detect Sentry auth token
         id: sentry-token
-        if: steps.version.outputs.image_exists != 'true'
+        if: steps.version.outputs.decision == 'build'
         env:
           TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
@@ -5803,7 +5765,7 @@ jobs:
       # deploy gate. Keep soft until the upstream regression has signal of
       # being stable; revisit per #444 close-out criteria.
       - name: Sentry releases (frontend + backend)
-        if: steps.version.outputs.image_exists != 'true' && steps.sentry-token.outputs.has_token == 'true'
+        if: steps.version.outputs.decision == 'build' && steps.sentry-token.outputs.has_token == 'true'
         continue-on-error: true
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -5827,232 +5789,6 @@ jobs:
           "$CLI" releases new -p "$FRONTEND_PROJECT" -p "$BACKEND_PROJECT" "$VERSION"
           "$CLI" releases finalize "$VERSION"
           "$CLI" releases deploys "$VERSION" new -e prod
-
-      # ── Infra bump (folded from former bump-infra-tfvars job) ─────────
-      #
-      # Second leg of the TF-via-daemon control plane: release → infra PR →
-      # TF apply via daemon recreates the container on the new tag.
-      #
-      # Folded into this job (2026-06-05) to eliminate the cross-job
-      # boundary — the prior split made bump re-clone the repo just to
-      # re-read `mix.exs` for VERSION, since GitHub Actions can't pass
-      # step outputs between jobs without explicit `outputs:` plumbing.
-      # Now both phases share `steps.version.outputs.version` directly.
-      #
-      # Gated on the sha tag being pullable (see "Check staging image tag is
-      # publishable"), NOT on `image_exists`. The rerun-recovery path must
-      # still fire an infra PR even though it skipped the build, because
-      # attempt 1 already pushed the tag — keying on the tag's existence
-      # rather than on whether THIS attempt built it covers that case and the
-      # docs-only case in one check.
-      #
-      # This used to write `steps.version.outputs.version`, which is why
-      # staging never moved between releases: release-please owns mix.exs and
-      # keeps it sticky, so every non-release merge rewrote the same string,
-      # TF saw no diff, and tf-apply had nothing to apply.
-      #
-      # `tf-apply` in engram-infra is the SOLE image-mover. The legacy
-      # `/deploy` endpoint stays live as break-glass only; CI no longer
-      # calls it. Health verification of the post-apply container lives
-      # in engram-infra's `tf-apply.yml` — a verification failure marks
-      # the infra PR's check red, not this job's.
-      #
-      # Future: once selfhost lands under TF (Path E.3b / Phase C of the
-      # cutover plan), the regex picks up `engram_selfhost_image_tag` too
-      # and the bump covers both containers in one PR.
-      #
-      # Required App permissions on engram-infra:
-      #   - contents: read & write  (push branch)
-      #   - pull-requests: read & write  (open PR)
-      # Adjust at https://github.com/organizations/engram-app/settings/apps/engram-infra-tf
-      # if a step below 403s.
-      # Staging pins a SHA, so that sha tag must actually be pullable from GHCR
-      # before TF points at it — otherwise the bump strands staging on a tag
-      # that does not exist. Three cases:
-      #   tag present                  → bump (normal deployable merge, and the
-      #                                  `gh run rerun` recovery path where
-      #                                  attempt 1 already pushed it)
-      #   absent + nothing deployable  → skip quietly. A docs/CI-only merge
-      #                                  publishes no image and has nothing to
-      #                                  deploy, so staging should not move.
-      #   absent + deployable changed  → HARD FAIL. The build/push was supposed
-      #                                  to run and did not; failing loudly
-      #                                  beats silently leaving staging behind,
-      #                                  which is the exact class of bug this
-      #                                  whole change exists to fix.
-      - name: Check staging image tag is publishable
-        id: staging-tag
-        env:
-          GHCR_IMAGE: ${{ steps.version.outputs.ghcr_image }}
-          SHA_SHORT: ${{ steps.version.outputs.sha_short }}
-          DEPLOYABLE: ${{ steps.version.outputs.deployable }}
-        run: |
-          if docker manifest inspect "${GHCR_IMAGE}:${SHA_SHORT}" >/dev/null 2>&1; then
-            echo "bump=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::staging will be pinned to ${SHA_SHORT}"
-          elif [ "$DEPLOYABLE" != "true" ]; then
-            echo "::notice::no deployable change and no ${SHA_SHORT} image; staging bump skipped"
-            echo "bump=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::deployable paths changed but ${GHCR_IMAGE}:${SHA_SHORT} is not in GHCR — the image publish did not happen"
-            exit 1
-          fi
-
-      - name: Generate engram-infra App installation token
-        if: steps.staging-tag.outputs.bump == 'true'
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: engram-app
-          repositories: engram-infra
-
-      - name: Checkout engram-infra
-        if: steps.staging-tag.outputs.bump == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: engram-app/engram-infra
-          token: ${{ steps.app-token.outputs.token }}
-          path: engram-infra
-          ref: main
-          # peter-evans/create-pull-request@v8 sets its own Authorization
-          # header on push; persist-credentials=true would leave the
-          # checkout's basic-auth extraheader in git config, and the
-          # second header triggers GitHub's "Duplicate header: Authorization"
-          # 400 (observed on first real bot run during the 2026-05-19
-          # cutover). The create-pull-request step still uses the same
-          # app-token via its `token:` input.
-          persist-credentials: false
-
-      - name: Rewrite image_tag defaults in variables.tf
-        if: steps.staging-tag.outputs.bump == 'true'
-        id: rewrite
-        env:
-          # The bare 7-char commit sha, NOT mix.exs's version. release-please
-          # owns mix.exs and it is deliberately sticky between release cuts, so
-          # bumping to $VERSION wrote the SAME string on every non-release
-          # merge — TF saw no diff, the infra PR was empty, tf-apply never
-          # fired, and staging could only ever move on a release. Prod already
-          # tracks a sha (`sha-*` in ECR); staging was the odd one out.
-          #
-          # Must be sha_short (bare) and not sha_tag (`sha-<7>`): the GHCR tag
-          # list this job pushes is latest/$VERSION/$SHA_SHORT, while `sha-<7>`
-          # is the ECR-side form. Staging pulls from GHCR.
-          IMAGE_TAG: ${{ steps.version.outputs.sha_short }}
-        run: |
-          # Python rewrite anchored on the variable block names — robust
-          # against other `default = ` lines being added later in the file.
-          # Matches engram_saas_image_tag today and engram_selfhost_image_tag
-          # once selfhost is imported into TF (Path E.3b). saas and selfhost
-          # share the same image so the bump always moves them together;
-          # accepting either 1 or 2 matches lets this work before AND after
-          # the selfhost import. Hard-fail on 0 or 3+ (variables.tf shape
-          # changed — investigate).
-          #
-          # If variables.tf is absent (e.g. after a Phase-A-style revert)
-          # emit `bumped=false` and exit clean. The bump step downstream is
-          # gated on `bumped=true` so this becomes a no-op until TF state
-          # catches up.
-          python3 - <<'PY'
-          import os
-          import re
-
-          path = "engram-infra/main/envs/staging-fastraid/variables.tf"
-          image_tag = os.environ["IMAGE_TAG"]
-          gh_output = os.environ["GITHUB_OUTPUT"]
-
-          if not os.path.exists(path):
-              print(f"::notice::{path} not present — Path E.3 not yet re-imported; bump skipped")
-              with open(gh_output, "a") as f:
-                  f.write("bumped=false\n")
-              raise SystemExit(0)
-
-          text = open(path).read()
-          pattern = re.compile(
-              r'(variable\s+"engram_(?:saas|selfhost)_image_tag"[^}]*?default\s*=\s*)"[^"]+"',
-              re.DOTALL,
-          )
-          new, count = pattern.subn(rf'\g<1>"{image_tag}"', text)
-          if count not in (1, 2):
-              raise SystemExit(
-                  f"expected 1 or 2 variable blocks to update, got {count}; "
-                  "variables.tf shape changed — adjust the regex"
-              )
-          if new == text:
-              # Same sha already pinned — a re-run on this commit, not a new
-              # merge. Emitting bumped=false keeps us from opening an empty PR.
-              print(f"::notice::staging already pinned to {image_tag}; no bump needed")
-              with open(gh_output, "a") as f:
-                  f.write("bumped=false\n")
-              raise SystemExit(0)
-          open(path, "w").write(new)
-          with open(gh_output, "a") as f:
-              f.write("bumped=true\n")
-          print(f"rewrote {count} block(s) to {image_tag}")
-          PY
-
-          if [ -f engram-infra/main/envs/staging-fastraid/variables.tf ]; then
-            echo "::group::variables.tf after rewrite"
-            cat engram-infra/main/envs/staging-fastraid/variables.tf
-            echo "::endgroup::"
-          fi
-
-      - name: Open / update PR in engram-infra
-        id: open-pr
-        if: steps.rewrite.outputs.bumped == 'true'
-        uses: peter-evans/create-pull-request@v8
-        with:
-          path: engram-infra
-          token: ${{ steps.app-token.outputs.token }}
-          branch: bot/bump-engram-staging-fastraid
-          delete-branch: true
-          # engram-infra's ruleset enforces required_signatures = true.
-          # sign-commits routes the commit through the GraphQL
-          # createCommitOnBranch mutation, which GitHub auto-signs on
-          # behalf of the engram-infra-tf App. Without this the bot's
-          # branch commit is unsigned and the PR blocks at merge time
-          # with "Commits must have verified signatures."
-          sign-commits: true
-          commit-message: |
-            chore(staging-fastraid): bump engram image to ${{ steps.version.outputs.sha_short }}
-
-            Automated bump from engram-app/Engram release.
-          title: "chore(staging-fastraid): bump engram image to ${{ steps.version.outputs.sha_short }}"
-          body: |
-            Automated bump from engram-app/Engram release.
-
-            Source commit: ${{ github.repository }}@${{ github.sha }}
-
-            Bumps `engram_saas_image_tag` (and `engram_selfhost_image_tag` once selfhost is imported into TF via Path E.3b) from current default to **${{ steps.version.outputs.sha_short }}**.
-
-            ## What this triggers
-
-            On merge, `.github/workflows/tf-apply.yml` POSTs the merge SHA to engram-deployer's `/tf-apply` endpoint on FastRaid. The daemon runs `terraform apply` against the local Docker socket, recreating the engram-saas container with the new image. `/tf-plan` upserts a plan comment as part of the PR review gate (live since 2026-05-18).
-
-            `tf-apply` is the SOLE image-mover (the legacy `/deploy` endpoint stays live as break-glass only; CI no longer calls it). Expect plan output to be a single `~ image` field change on `docker_container.engram_saas` plus the post-apply health-verify step on the new tag.
-
-            ## Review
-
-            Auto-generated; if `variables.tf` has any non-image diff, treat as a regex regression and investigate before merging.
-          labels: |
-            automated
-            tf-image-bump
-
-      - name: Enable auto-merge on bot PR
-        # Auto-merge queues the PR for merge once required checks pass.
-        # Without this the bot PR sits open waiting for a human click —
-        # that's how the 2026-05-22 cascade started (4-day-old bot PR
-        # carrying stale template env on engram-infra). Engram-infra has
-        # `allow_auto_merge=true` set in repos.tf so the GraphQL mutation
-        # succeeds. Reuses the existing engram-infra-tf App token;
-        # `pull_requests: write` is already granted for create-pull-request.
-        if: steps.open-pr.outputs.pull-request-number != ''
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_NUMBER: ${{ steps.open-pr.outputs.pull-request-number }}
-        run: |
-          gh pr merge --auto --squash --repo engram-app/engram-infra "$PR_NUMBER"
 
   # ---------------------------------------------------------------------------
   # arm64 half of the release image.
@@ -6162,14 +5898,11 @@ jobs:
   # ECR user guide, lifecycle policies).
   mirror-image-to-ecr:
     needs: [build-and-publish-image, publish-image-arm64]
-    # Runs whenever this commit changed shipped bytes, including a rerun on
-    # which build-and-publish-image skipped because attempt 1 already pushed
-    # the amd64 half: if attempt 1's arm64 leg or ECR copy failed, ECR still
-    # lacks the image, and deploy-prod reads a skipped mirror as published.
-    # assemble-release-index reads the amd64 digest back from GHCR then. A
-    # CI/docs-only merge (deployable=false) has nothing to mirror. No arm64
-    # digest, no mirror: prod must never get an amd64-only image once it
-    # runs arm64.
+    # Runs whenever this commit has something to publish: a fresh build, or a
+    # reuse (sha tag already published, typically a rerun whose ECR copy or
+    # staging bump failed). A CI/docs-only merge has nothing to publish. No
+    # arm64 digest, no mirror: prod must never get an amd64-only image once
+    # it runs arm64.
     if: |
       always()
       && needs.build-and-publish-image.result == 'success'
@@ -6272,6 +6005,188 @@ jobs:
       # checks it again at plan time, this catches it at publish time.
       - name: Verify the ECR tag is multi-arch
         run: bash ci/bin/require-multiarch "${{ vars.AWS_ECR_REPOSITORY }}:${{ needs.build-and-publish-image.outputs.sha_tag }}"
+
+  # ---------------------------------------------------------------------------
+  # Staging bump: second leg of the TF-via-daemon control plane. Opens an
+  # engram-infra PR pinning `engram_saas_image_tag` to this commit's sha tag;
+  # merging it triggers tf-apply.yml, which POSTs the deployer daemon's
+  # `/tf-apply` and recreates the FastRaid container on the new tag.
+  # `tf-apply` is the SOLE image-mover (`/deploy` is break-glass only).
+  # Health verification lives in engram-infra's tf-apply.yml.
+  #
+  # Its own job, after mirror-image-to-ecr, because the sha tag exists only
+  # once ci/bin/assemble-release-index (the single tag writer) has joined
+  # amd64 + arm64. Staging therefore moves about 2 minutes later than when
+  # the amd64 build tagged it directly; FastRaid is x86 and pulls the amd64
+  # child of the index, byte-identical to the old single-arch image. After
+  # the ECR copy on purpose: staging plumbing failing must never hold prod.
+  # A docs/CI-only merge publishes nothing, so this skips with the mirror.
+  #
+  # Pins the bare sha (not mix.exs's VERSION, which release-please keeps
+  # sticky between cuts, so staging never moved) and not `sha-<7>` (the
+  # ECR form). Required App permissions on engram-infra: contents and
+  # pull-requests read & write; adjust at
+  # https://github.com/organizations/engram-app/settings/apps/engram-infra-tf
+  # if a step 403s.
+  bump-staging:
+    needs: [build-and-publish-image, mirror-image-to-ecr]
+    if: always() && needs.mirror-image-to-ecr.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Generate engram-infra App installation token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          owner: engram-app
+          repositories: engram-infra
+
+      - name: Checkout engram-infra
+        uses: actions/checkout@v7
+        with:
+          repository: engram-app/engram-infra
+          token: ${{ steps.app-token.outputs.token }}
+          path: engram-infra
+          ref: main
+          # peter-evans/create-pull-request@v8 sets its own Authorization
+          # header on push; persist-credentials=true would leave the
+          # checkout's basic-auth extraheader in git config, and the
+          # second header triggers GitHub's "Duplicate header: Authorization"
+          # 400 (observed on first real bot run during the 2026-05-19
+          # cutover). The create-pull-request step still uses the same
+          # app-token via its `token:` input.
+          persist-credentials: false
+
+      - name: Rewrite image_tag defaults in variables.tf
+        id: rewrite
+        env:
+          # The bare 7-char commit sha, NOT mix.exs's version. release-please
+          # owns mix.exs and it is deliberately sticky between release cuts, so
+          # bumping to $VERSION wrote the SAME string on every non-release
+          # merge — TF saw no diff, the infra PR was empty, tf-apply never
+          # fired, and staging could only ever move on a release. Prod already
+          # tracks a sha (`sha-*` in ECR); staging was the odd one out.
+          #
+          # Must be sha_short (bare) and not sha_tag (`sha-<7>`): the GHCR tag
+          # list this job pushes is latest/$VERSION/$SHA_SHORT, while `sha-<7>`
+          # is the ECR-side form. Staging pulls from GHCR.
+          IMAGE_TAG: ${{ needs.build-and-publish-image.outputs.sha_short }}
+        run: |
+          # Python rewrite anchored on the variable block names — robust
+          # against other `default = ` lines being added later in the file.
+          # Matches engram_saas_image_tag today and engram_selfhost_image_tag
+          # once selfhost is imported into TF (Path E.3b). saas and selfhost
+          # share the same image so the bump always moves them together;
+          # accepting either 1 or 2 matches lets this work before AND after
+          # the selfhost import. Hard-fail on 0 or 3+ (variables.tf shape
+          # changed — investigate).
+          #
+          # If variables.tf is absent (e.g. after a Phase-A-style revert)
+          # emit `bumped=false` and exit clean. The bump step downstream is
+          # gated on `bumped=true` so this becomes a no-op until TF state
+          # catches up.
+          python3 - <<'PY'
+          import os
+          import re
+
+          path = "engram-infra/main/envs/staging-fastraid/variables.tf"
+          image_tag = os.environ["IMAGE_TAG"]
+          gh_output = os.environ["GITHUB_OUTPUT"]
+
+          if not os.path.exists(path):
+              print(f"::notice::{path} not present — Path E.3 not yet re-imported; bump skipped")
+              with open(gh_output, "a") as f:
+                  f.write("bumped=false\n")
+              raise SystemExit(0)
+
+          text = open(path).read()
+          pattern = re.compile(
+              r'(variable\s+"engram_(?:saas|selfhost)_image_tag"[^}]*?default\s*=\s*)"[^"]+"',
+              re.DOTALL,
+          )
+          new, count = pattern.subn(rf'\g<1>"{image_tag}"', text)
+          if count not in (1, 2):
+              raise SystemExit(
+                  f"expected 1 or 2 variable blocks to update, got {count}; "
+                  "variables.tf shape changed — adjust the regex"
+              )
+          if new == text:
+              # Same sha already pinned — a re-run on this commit, not a new
+              # merge. Emitting bumped=false keeps us from opening an empty PR.
+              print(f"::notice::staging already pinned to {image_tag}; no bump needed")
+              with open(gh_output, "a") as f:
+                  f.write("bumped=false\n")
+              raise SystemExit(0)
+          open(path, "w").write(new)
+          with open(gh_output, "a") as f:
+              f.write("bumped=true\n")
+          print(f"rewrote {count} block(s) to {image_tag}")
+          PY
+
+          if [ -f engram-infra/main/envs/staging-fastraid/variables.tf ]; then
+            echo "::group::variables.tf after rewrite"
+            cat engram-infra/main/envs/staging-fastraid/variables.tf
+            echo "::endgroup::"
+          fi
+
+      - name: Open / update PR in engram-infra
+        id: open-pr
+        if: steps.rewrite.outputs.bumped == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          path: engram-infra
+          token: ${{ steps.app-token.outputs.token }}
+          branch: bot/bump-engram-staging-fastraid
+          delete-branch: true
+          # engram-infra's ruleset enforces required_signatures = true.
+          # sign-commits routes the commit through the GraphQL
+          # createCommitOnBranch mutation, which GitHub auto-signs on
+          # behalf of the engram-infra-tf App. Without this the bot's
+          # branch commit is unsigned and the PR blocks at merge time
+          # with "Commits must have verified signatures."
+          sign-commits: true
+          commit-message: |
+            chore(staging-fastraid): bump engram image to ${{ needs.build-and-publish-image.outputs.sha_short }}
+
+            Automated bump from engram-app/Engram release.
+          title: "chore(staging-fastraid): bump engram image to ${{ needs.build-and-publish-image.outputs.sha_short }}"
+          body: |
+            Automated bump from engram-app/Engram release.
+
+            Source commit: ${{ github.repository }}@${{ github.sha }}
+
+            Bumps `engram_saas_image_tag` (and `engram_selfhost_image_tag` once selfhost is imported into TF via Path E.3b) from current default to **${{ needs.build-and-publish-image.outputs.sha_short }}**.
+
+            ## What this triggers
+
+            On merge, `.github/workflows/tf-apply.yml` POSTs the merge SHA to engram-deployer's `/tf-apply` endpoint on FastRaid. The daemon runs `terraform apply` against the local Docker socket, recreating the engram-saas container with the new image. `/tf-plan` upserts a plan comment as part of the PR review gate (live since 2026-05-18).
+
+            `tf-apply` is the SOLE image-mover (the legacy `/deploy` endpoint stays live as break-glass only; CI no longer calls it). Expect plan output to be a single `~ image` field change on `docker_container.engram_saas` plus the post-apply health-verify step on the new tag.
+
+            ## Review
+
+            Auto-generated; if `variables.tf` has any non-image diff, treat as a regex regression and investigate before merging.
+          labels: |
+            automated
+            tf-image-bump
+
+      - name: Enable auto-merge on bot PR
+        # Auto-merge queues the PR for merge once required checks pass.
+        # Without this the bot PR sits open waiting for a human click —
+        # that's how the 2026-05-22 cascade started (4-day-old bot PR
+        # carrying stale template env on engram-infra). Engram-infra has
+        # `allow_auto_merge=true` set in repos.tf so the GraphQL mutation
+        # succeeds. Reuses the existing engram-infra-tf App token;
+        # `pull_requests: write` is already granted for create-pull-request.
+        if: steps.open-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.open-pr.outputs.pull-request-number }}
+        run: |
+          gh pr merge --auto --squash --repo engram-app/engram-infra "$PR_NUMBER"
 
   # Submit the Hex SBOM to GitHub's dependency-submission API after merge.
   # GitHub's static mix.lock parser silently fails on this repo (verified
