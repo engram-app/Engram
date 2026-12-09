@@ -176,6 +176,9 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
       assert msg =~ "UTC"
       assert msg =~ "get_notes"
       assert msg =~ "Do not retry"
+
+      url = Application.fetch_env!(:engram, :upgrade_url)
+      assert msg =~ url
     end
   end
 end
