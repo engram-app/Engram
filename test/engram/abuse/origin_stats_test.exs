@@ -1,6 +1,8 @@
 defmodule Engram.Abuse.OriginStatsTest do
   use Engram.DataCase, async: true
 
+  import ExUnit.CaptureLog
+
   alias Engram.Abuse.OriginStats
 
   describe "record/2" do
@@ -48,6 +50,109 @@ defmodule Engram.Abuse.OriginStatsTest do
       OriginStats.flush(user.id)
 
       {1, %{"unknown" => 1}} = OriginStats.day_totals(user.id, Date.utc_today())
+    end
+  end
+
+  describe "record_bytes/4" do
+    test "adds reply bytes to the class row without counting a request" do
+      user = insert(:user)
+
+      :ok = OriginStats.record(user.id, "Engram-Obsidian/0.5.0")
+      :ok = OriginStats.record_bytes(user.id, "Engram-Obsidian/0.5.0", 1_000, 3_000)
+      :ok = OriginStats.record_bytes(user.id, "Engram-Obsidian/0.5.0", 500, 500)
+      OriginStats.flush(user.id)
+
+      assert [%{class: "plugin", count: 1, bytes: 1_500, body_bytes: 3_500}] =
+               OriginStats.summary(user.id, 1)
+    end
+
+    test "bytes before the first request count still land (row created by bytes)" do
+      user = insert(:user)
+
+      :ok = OriginStats.record_bytes(user.id, "Python-urllib/3.12", 10, 20)
+      :ok = OriginStats.record(user.id, "Python-urllib/3.12")
+      OriginStats.flush(user.id)
+
+      assert [%{class: "unknown", count: 1, bytes: 10, body_bytes: 20}] =
+               OriginStats.summary(user.id, 1)
+    end
+
+    test "a second flush adds to the stored bytes" do
+      user = insert(:user)
+
+      OriginStats.record_bytes(user.id, nil, 7, 9)
+      OriginStats.flush(user.id)
+      OriginStats.record_bytes(user.id, nil, 3, 1)
+      OriginStats.flush(user.id)
+
+      assert [%{bytes: 10, body_bytes: 10, count: 0}] = OriginStats.summary(user.id, 1)
+    end
+  end
+
+  describe "flush/2 heavy-account report" do
+    setup do
+      user = insert(:user)
+      hash = Engram.Crypto.HMAC.hash_user_id(user.id)
+      ref = make_ref()
+      me = self()
+      handler = "heavy-#{inspect(ref)}"
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:engram, :egress, :heavy_account],
+          fn _event, measurements, meta, _ ->
+            if meta.user_id_hmac == hash, do: send(me, {:heavy, measurements, meta})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      %{user: user, hash: hash}
+    end
+
+    test "fires once each time a class row passes a multiple of the threshold", %{
+      user: user,
+      hash: hash
+    } do
+      ua = "Python-urllib/3.12"
+
+      OriginStats.record_bytes(user.id, ua, 600, 1_200)
+      OriginStats.flush(user.id, 1_000)
+      refute_received {:heavy, _, _}
+
+      OriginStats.record_bytes(user.id, ua, 600, 1_200)
+
+      log = capture_log([level: :warning], fn -> OriginStats.flush(user.id, 1_000) end)
+
+      assert_received {:heavy, %{count: 1}, %{class: "unknown", user_id_hmac: ^hash}}
+      assert log =~ "egress_heavy_account"
+
+      # 1_300: still under the next multiple (2_000).
+      OriginStats.record_bytes(user.id, ua, 100, 100)
+      OriginStats.flush(user.id, 1_000)
+      refute_received {:heavy, _, _}
+
+      # 2_200: passes 2_000, reported again.
+      OriginStats.record_bytes(user.id, ua, 900, 900)
+      OriginStats.flush(user.id, 1_000)
+      assert_received {:heavy, %{count: 1}, %{class: "unknown"}}
+    end
+
+    test "the log line names the account by its HMAC only", %{user: user, hash: hash} do
+      OriginStats.record_bytes(user.id, nil, 5_000, 9_000)
+
+      log = capture_log([level: :warning], fn -> OriginStats.flush(user.id, 1_000) end)
+
+      assert log =~ "egress_heavy_account"
+      refute log =~ user.id
+      assert_received {:heavy, _, %{user_id_hmac: ^hash}}
+    end
+
+    test "a light account is never reported", %{user: user} do
+      OriginStats.record_bytes(user.id, nil, 10, 10)
+      OriginStats.flush(user.id, 1_000)
+      refute_received {:heavy, _, _}
     end
   end
 
