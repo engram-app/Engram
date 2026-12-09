@@ -10,7 +10,7 @@
 
 use crate::budget::WriterBudget;
 use crate::row::Row;
-use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SHARDS};
+use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS};
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::BTreeMap;
@@ -140,6 +140,7 @@ pub struct Index {
 
 impl Index {
     pub fn open(dir: &Path, gens: &[i16]) -> tantivy::Result<Index> {
+        check_schema(dir)?;
         let gens = gens
             .iter()
             .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")))?)))
@@ -208,6 +209,37 @@ impl Index {
     pub fn save_round(&self, cursor: (u64, i64)) -> std::io::Result<()> {
         save_file(&self.dir, "round", &serde_json::to_string(&cursor).unwrap())
     }
+}
+
+/// An index written under another `SCHEMA_VERSION` (or before the version
+/// file existed) is dropped: its shard dirs, epoch and round go, so the open
+/// starts a new, rebuilding epoch and the reconcile reloads it. Only those
+/// known entries are removed. The version file is written last, so a crash
+/// mid-reset resets again on the next start.
+fn check_schema(dir: &Path) -> std::io::Result<()> {
+    let want = SCHEMA_VERSION.to_string();
+    match std::fs::read_to_string(dir.join("schema")) {
+        Ok(v) if v.trim() == want => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let gen_dir = name
+            .strip_prefix('g')
+            .is_some_and(|g| g.parse::<i16>().is_ok());
+        if gen_dir && entry.file_type()?.is_dir() {
+            eprintln!("kwsearch: dropping {name}: index schema is not v{want}");
+            std::fs::remove_dir_all(entry.path())?;
+        } else if name == "epoch" || name == "round" {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    save_file(dir, "schema", &want)
 }
 
 fn new_epoch() -> Epoch {

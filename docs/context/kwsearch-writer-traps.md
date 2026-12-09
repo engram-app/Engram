@@ -31,6 +31,8 @@ Working. Built in PR #2713 (P2 part 1 of the search storage roadmap). Each trap 
 15. **No wall clock crosses hosts.** A bulk batch carries `age_ms` from the app's monotonic clock; kwsearch adds its own wait since receipt and re-checks the bound under the shard lock (review M3).
 16. **A split note's later parts are `cont`.** Only the first part carries the point set; a `cont` part applies only when its first part's stamp is the note's applied stamp, so a lost first part can never act as a fresh pass with an empty set.
 17. **A gap moves the cursor to the horizon.** Without it an idle feed (no row above the horizon) re-detected the same gap after every `/rebuilt` and looped through full reloads (review M5).
+18. **A `/notes` page is a term range, never a scan of the user.** Chunk docs carry `unote` (user bytes || note bytes, indexed), so a page reads the range after `user||after` per segment and stops at `limit` live notes. Scanning the user's docs and filtering afterwards made a reconcile walk cost (notes / 500) x docs, about 2.5B reads for a 500k-note user on a t4g.micro (review I2 on #2717). Test: `a_notes_page_reads_only_its_own_notes`.
+19. **A schema change bumps `shard::SCHEMA_VERSION`.** `feed::Index::open` drops shard dirs, epoch and round written under another version and starts a rebuilding epoch; `Index::open_or_create` would otherwise refuse the old schema and the node would not start. No migrations. Test: `an_index_from_another_schema_version_rebuilds`.
 
 ## How to check a change
 
