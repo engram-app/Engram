@@ -20,11 +20,9 @@ defmodule Engram.LastUsed do
   @debounce_seconds 3600
 
   @doc "The debounce window, in seconds."
-  @spec debounce_seconds() :: pos_integer()
   def debounce_seconds, do: @debounce_seconds
 
   @doc "TTL for a debounce cache (`Engram.Cache.Registry`): twice the window."
-  @spec cache_ttl_ms() :: pos_integer()
   def cache_ttl_ms, do: 2 * @debounce_seconds * 1000
 
   @spec touch(
