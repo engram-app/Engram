@@ -18,6 +18,7 @@ defmodule Engram.Native.CacheDigestTest do
   alias Engram.Indexing.VectorCache
   alias Engram.Native
   alias Engram.Parsers.Markdown
+  alias Engram.UnicodeScalars
 
   # Every code point through both paths: minutes on a loaded shared box.
   @moduletag timeout: 900_000
@@ -30,8 +31,12 @@ defmodule Engram.Native.CacheDigestTest do
   @golden "test/support/fixtures/chunker_golden.json.gz"
   @notes @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!() |> Enum.map(& &1["input"])
 
-  @max 0x10FFFF
-  @cps Enum.reject(0..@max, &(&1 in 0xD800..0xDFFF))
+  # Every code point but the surrogates, lazily at run time (never a module
+  # attribute: see Engram.UnicodeScalars, #2876).
+  defp cps, do: UnicodeScalars.stream()
+
+  defp cf?(cp), do: Regex.match?(~r/\p{Cf}/u, <<cp::utf8>>)
+  defp cf_chars, do: for(cp <- cps(), cf?(cp), do: <<cp::utf8>>)
 
   defp elixir(text), do: VectorCache.digests(text, @opts)
 
@@ -76,30 +81,40 @@ defmodule Engram.Native.CacheDigestTest do
   end
 
   test "every code point alone and around combining marks and format chars" do
-    texts =
-      Enum.flat_map(@cps, fn cp ->
-        c = <<cp::utf8>>
-
-        [
-          c,
-          "a" <> c <> "\u{301}",
-          c <> c,
-          "\u{200B}" <> c <> "\u{AD}",
-          c <> "\u{200D}",
-          c <> "\u{FE0F}",
-          c <> "\u{1F3FB}",
-          "\u{E9}" <> c <> "\u{FC}"
-        ]
+    # 8.9 M texts built at once held 3.7-4 GB on CI (#2876): build and check
+    # them 4,096 code points at a time instead, same texts, same total.
+    {nils, total} =
+      cps()
+      |> Stream.chunk_every(4_096)
+      |> Enum.reduce({0, 0}, fn cps, {nils, total} ->
+        texts = Enum.flat_map(cps, &around/1)
+        {nils + assert_same(texts), total + length(texts)}
       end)
 
+    assert total == 8 * UnicodeScalars.count()
     # Each code point OTP assigns and the quick check passes is answered in
     # Rust alone (the first variant).
-    assert assert_same(texts) < length(texts) - 250_000
+    assert nils < total - 250_000
+  end
+
+  defp around(cp) do
+    c = <<cp::utf8>>
+
+    [
+      c,
+      "a" <> c <> "\u{301}",
+      c <> c,
+      "\u{200B}" <> c <> "\u{AD}",
+      c <> "\u{200D}",
+      c <> "\u{FE0F}",
+      c <> "\u{1F3FB}",
+      "\u{E9}" <> c <> "\u{FC}"
+    ]
   end
 
   test "the canonical decomposition of every assigned code point composes back" do
     texts =
-      for cp <- @cps,
+      for cp <- cps(),
           assigned?(cp),
           nfd = :unicode.characters_to_nfd_binary(<<cp::utf8>>),
           nfd != <<cp::utf8>>,
@@ -111,7 +126,7 @@ defmodule Engram.Native.CacheDigestTest do
 
   test "every precomposed letter next to 64 others, both orders" do
     letters =
-      for cp <- @cps,
+      for cp <- cps(),
           match?(
             %{canon: [{0, _}, _ | _], category: {cat, _}} when cat != :mark,
             :unicode_util.lookup(cp)
@@ -150,7 +165,7 @@ defmodule Engram.Native.CacheDigestTest do
   end
 
   test "every Cf code point OTP knows, alone and inside words" do
-    cf = for cp <- @cps, Regex.match?(~r/\p{Cf}/u, <<cp::utf8>>), do: <<cp::utf8>>
+    cf = cf_chars()
     assert length(cf) >= 150
 
     assert assert_same(Enum.flat_map(cf, &[&1, "pass" <> &1 <> "word", &1 <> "e\u{301}"])) <
@@ -238,7 +253,7 @@ defmodule Engram.Native.CacheDigestTest do
   end
 
   property "digests_many/2 equals main's Elixir digest on any bytes" do
-    cf = for cp <- @cps, Regex.match?(~r/\p{Cf}/u, <<cp::utf8>>), do: <<cp::utf8>>
+    cf = cf_chars()
 
     piece =
       one_of([
@@ -300,8 +315,8 @@ defmodule Engram.Native.CacheDigestTest do
   end
 
   test "the pinned tables are the running OTP's (an OTP upgrade fails here)" do
-    assigned = Enum.filter(@cps, &assigned?/1)
-    cf = Enum.filter(@cps, &Regex.match?(~r/\p{Cf}/u, <<&1::utf8>>))
+    assigned = Enum.filter(cps(), &assigned?/1)
+    cf = Enum.filter(cps(), &cf?/1)
     source = File.read!("native/engram_native/src/otp_unicode.rs")
 
     [assigned_rs, cf_rs] =
