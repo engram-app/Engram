@@ -251,8 +251,9 @@ defmodule Engram.DailyBudget do
   defp tier(_user), do: :other
 
   defp resets_at do
-    DateTime.utc_now()
-    |> DateTime.add(RateLimiter.window_reset_ms(LimitCopy.day_ms()), :millisecond)
+    LimitCopy.day_ms()
+    |> RateLimiter.window_end_ms()
+    |> DateTime.from_unix!(:millisecond)
     |> DateTime.truncate(:second)
     |> DateTime.to_iso8601()
   end
