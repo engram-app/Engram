@@ -1,5 +1,5 @@
 defmodule Engram.Native.GzipTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   use ExUnitProperties
 
   alias Engram.Native
