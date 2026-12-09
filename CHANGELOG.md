@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.109.1](https://github.com/engram-app/Engram/compare/0.109.0...0.109.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **release:** ship OTP 29 / Elixir 1.20 ([#2866](https://github.com/engram-app/Engram/issues/2866)) ([e48275d](https://github.com/engram-app/Engram/commit/e48275d7c3971050aed8536ba83be3b39641ce54))
+
 ## [0.109.0](https://github.com/engram-app/Engram/compare/0.108.0...0.109.0) (2026-12-09)
 
 
