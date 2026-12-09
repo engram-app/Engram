@@ -37,7 +37,7 @@ defmodule Engram.OAuthGrantLastUsedTest do
       })
 
     {:ok, url} =
-      OAuth.mint_authorization_code(user, validated, %{"vault_ids" => [a.id]}, nil)
+      OAuth.mint_authorization_code(user, validated, [a.id], nil)
 
     {:ok, tokens} =
       OAuth.exchange_authorization_code(%{
