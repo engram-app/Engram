@@ -177,6 +177,37 @@ defmodule Engram.Links.ResolutionCharacterizationTest do
       assert link.target_path == nil
     end
 
+    test "a folder target beats a shorter same-named note elsewhere", %{user: user, vault: vault} do
+      _decoy = note!(user, vault, "Plan.md")
+      target = note!(user, vault, "Projects/Plan.md")
+      source = note!(user, vault, "Source.md", "See [[Projects/Plan]].")
+
+      assert target_of(user, source).target_note_id == target.id
+    end
+
+    test "a folder target suffix-matches past a shorter decoy", %{user: user, vault: vault} do
+      _decoy = note!(user, vault, "Other/Plan.md")
+      target = note!(user, vault, "Work/Projects/Plan.md")
+      source = note!(user, vault, "Source.md", "See [[Projects/Plan]].")
+
+      assert target_of(user, source).target_note_id == target.id
+    end
+
+    test "editing a bare link to a folder link rebinds it", %{user: user, vault: vault} do
+      _decoy = note!(user, vault, "Plan.md")
+      target = note!(user, vault, "Projects/Plan.md")
+      source = note!(user, vault, "Source.md", "See [[Plan]].")
+      refute target_of(user, source).target_note_id == target.id
+
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => "Source.md", "content" => "See [[Projects/Plan]]."},
+          actor: "api"
+        )
+
+      settle!()
+      assert target_of(user, source).target_note_id == target.id
+    end
+
     test "a folder target that matches no path is dangling", %{user: user, vault: vault} do
       _other = note!(user, vault, "a/Page.md")
       source = note!(user, vault, "Source.md", "See [[b/Page]].")
