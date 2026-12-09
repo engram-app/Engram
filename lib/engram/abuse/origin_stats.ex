@@ -156,7 +156,10 @@ defmodule Engram.Abuse.OriginStats do
     do: {Ecto.UUID.dump!(user_id), day, class, n, bytes, body_bytes}
 
   # ONE statement per chunk. The CTE returns only the rows at or past the
-  # heavy threshold, so a normal flush reads nothing back.
+  # heavy threshold, so a normal flush reads nothing back. ORDER BY the
+  # primary key: every task flushes the same hot rows every 30 s, and two
+  # statements locking overlapping rows in different orders (ETS hash order,
+  # join order) deadlock and drop a whole chunk. One global order cannot.
   @upsert """
   WITH up AS (
     INSERT INTO client_origin_stats
@@ -166,6 +169,7 @@ defmodule Engram.Abuse.OriginStats do
     FROM unnest($1::uuid[], $2::date[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[])
       AS v(user_id, day, class, n, bytes, body_bytes)
     JOIN users u ON u.id = v.user_id
+    ORDER BY v.user_id, v.day, v.class
     ON CONFLICT (user_id, day, fingerprint_class)
     DO UPDATE SET request_count = client_origin_stats.request_count + EXCLUDED.request_count,
                   resp_bytes = client_origin_stats.resp_bytes + EXCLUDED.resp_bytes,
