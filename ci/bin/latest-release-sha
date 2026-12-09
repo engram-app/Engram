@@ -4,19 +4,21 @@
 # Prints the RELEASE_SHA baked into the image (Dockerfile) under <image-ref>,
 # or nothing when the image carries none. `.Image` is the config for a single
 # manifest, a platform->config map for an index. Exits 1 when the registry
-# stays unreadable after 3 tries, so callers can tell "no RELEASE_SHA" from
-# an outage. Needs a prior `docker login`. Callers:
+# stays unreadable after 3 tries (ci/bin/ghcr-retry.sh), so callers can tell
+# "no RELEASE_SHA" from an outage. Needs a prior `docker login`. Callers:
 # ci/bin/assemble-release-index and ci/bin/owns-latest.
 set -euo pipefail
 
 ref="${1:?image ref required}"
+. "$(dirname "$0")/ghcr-retry.sh"
 
-for i in 1 2 3; do
-  if image=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>/dev/null); then
-    jq -r '(if has("config") then . else (to_entries | first | .value) end) | .config.Env[]? | select(startswith("RELEASE_SHA=")) | ltrimstr("RELEASE_SHA=")' <<<"$image" 2>/dev/null | head -n1
-    exit 0
-  fi
-  echo "::warning::reading $ref failed (try $i)" >&2
-  [ "$i" = 3 ] || sleep "${TAG_STATE_RETRY_SLEEP:-5}"
-done
-exit 1
+# Runs inside ghcr_retry, where set -e is off: every failure returns
+# non-zero by hand (pipefail covers jq), so a bad read is retried, never
+# printed as "no RELEASE_SHA".
+release_sha() {
+  local image
+  image=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>/dev/null) || return 1
+  jq -r '(if has("config") then . else (to_entries | first | .value) end) | .config.Env[]? | select(startswith("RELEASE_SHA=")) | ltrimstr("RELEASE_SHA=")' <<<"$image" | head -n1
+}
+
+ghcr_retry "$ref" release_sha

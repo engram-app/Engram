@@ -199,5 +199,29 @@ unset GHCR_DOWN
 fresh; single "$IMG:latest" "$C" ""
 check "owns-latest: latest without RELEASE_SHA fails" not owns
 
+# 10. One GHCR read-retry loop (ci/bin/ghcr-retry.sh), shared by every
+#     registry reader, so the try count, sleep knob and warning cannot drift.
+fresh
+flaky() { # fails until the 3rd call
+  local n; n=$(( $(cat "$REG/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$REG/calls"
+  [ "$n" -ge 3 ] && echo answer
+}
+down() { echo x >> "$REG/calls"; return 1; }
+retry_ok() {
+  ( TAG_STATE_RETRY_SLEEP=0; . "$ROOT/ci/bin/ghcr-retry.sh" && ghcr_retry ref flaky ) > "$REG/out" 2>&1 \
+    && [ "$(cat "$REG/calls")" = 3 ] && grep -qx answer "$REG/out"
+}
+retry_gives_up() {
+  rm -f "$REG/calls"
+  ! ( TAG_STATE_RETRY_SLEEP=0; . "$ROOT/ci/bin/ghcr-retry.sh" && ghcr_retry ref down ) > "$REG/out" 2>&1 \
+    && [ "$(wc -l < "$REG/calls")" = 3 ] && [ "$(grep -c '::warning::reading ref failed' "$REG/out")" = 3 ]
+}
+check "ghcr_retry succeeds on the 3rd try and prints the answer" retry_ok
+check "ghcr_retry gives up after 3 tries, warning each time" retry_gives_up
+for s in ghcr-tag-state latest-release-sha; do
+  check "$s uses the shared ghcr_retry loop" grep -q 'ghcr_retry ' "$ROOT/ci/bin/$s"
+  check "$s has no retry loop of its own" not grep -q 'for i in 1 2 3' "$ROOT/ci/bin/$s"
+done
+
 [ "$fail" = 0 ] && echo "assemble_release_index_test: ok"
 exit "$fail"
