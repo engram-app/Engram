@@ -3767,11 +3767,13 @@ jobs:
         # judged 1 of 20 and passed), skips need a closed ledger row.
         # Also ddl_log_expect: exact boot DDL, including a NEW with none;
         # old_refs: the OLD targets one dispatch runs (latest-release follows
-        # each new release tag).
+        # each new release tag); chunks-removal: R4's rollback asserts go red
+        # when OLD serves a point only `chunks` holds.
         run: |
           bash test/scripts/rollback_compat_judge_test.sh
           bash test/scripts/rollback_compat_ddl_expect_test.sh
           bash test/scripts/rollback_compat_old_refs_test.sh
+          bash test/scripts/rollback_compat_chunks_removal_test.sh
 
       - name: CI port-race retry self-check
         # Guards ci/bin/ci-docker-run-retry: retries only bind errors, cleans
