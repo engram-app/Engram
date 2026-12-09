@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.109.0](https://github.com/engram-app/Engram/compare/0.108.0...0.109.0) (2026-12-09)
+
+
+### Features
+
+* **billing:** dunning pattern for failed renewals ([#2830](https://github.com/engram-app/Engram/issues/2830)) ([8dde155](https://github.com/engram-app/Engram/commit/8dde155179451282a3f29848fd06340b705a4a27))
+* folder moves drop cascade fallbacks ([#2816](https://github.com/engram-app/Engram/issues/2816)) ([5675130](https://github.com/engram-app/Engram/commit/5675130bb11971a8d86ace6709dca789cfc54bb7))
+* **i18n:** translate new web-app and email strings ([#2862](https://github.com/engram-app/Engram/issues/2862)) ([f282f1c](https://github.com/engram-app/Engram/commit/f282f1c165976053479540dd7e0c56f7752ba28f))
+
+
+### Bug Fixes
+
+* **deps:** bump y_ex to 0.14.0 for yrs 0.28.2 ([#2860](https://github.com/engram-app/Engram/issues/2860)) ([100166b](https://github.com/engram-app/Engram/commit/100166bc43492e4bb152f63bb84c7baf459f97e0))
+* drop stale ledger answer on mark_done ([#2865](https://github.com/engram-app/Engram/issues/2865)) ([e81caaa](https://github.com/engram-app/Engram/commit/e81caaa2510e8f54a002ed066d0a266d97cac614))
+* pace legal notices, snooze on Resend 429 ([#2864](https://github.com/engram-app/Engram/issues/2864)) ([2a3f372](https://github.com/engram-app/Engram/commit/2a3f3721bc3c9feacc25ed895549b6923c5d90d4))
+
+
+### Performance Improvements
+
+* count rename-attributed embed spend ([#2820](https://github.com/engram-app/Engram/issues/2820)) ([ab6d48c](https://github.com/engram-app/Engram/commit/ab6d48c6b8cb1707f3d7f15c1c57a9cac68e0297))
+
 ## [0.108.0](https://github.com/engram-app/Engram/compare/0.107.1...0.108.0) (2026-12-08)
 
 
