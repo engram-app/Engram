@@ -224,7 +224,7 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
   # Batches of about 2,000 rows, one transaction each: the vaults FK check
   # costs ~0.8 ms a row here, and one transaction must finish inside the
   # 15 s checkout.
-  defp seed_rows!(user, vault, ids, rows, opts) do
+  defp seed_rows!(user, _vault, ids, rows, opts) do
     for batch <- Enum.chunk_every(ids, max(div(2_000, rows), 1)) do
       {:ok, _} =
         Repo.with_tenant(user.id, fn ->
