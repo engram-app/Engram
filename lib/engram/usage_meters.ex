@@ -12,11 +12,7 @@ defmodule Engram.UsageMeters do
 
   import Ecto.Query
 
-  alias Engram.Cache
   alias Engram.Repo
-
-  # Activity-stamp debounce window; the `:activity` cache holds the last stamp.
-  @debounce_seconds 3600
 
   defmodule Meter do
     use Ecto.Schema
@@ -513,33 +509,9 @@ defmodule Engram.UsageMeters do
   """
   @spec touch_active(Ecto.UUID.t()) :: :ok
   def touch_active(user_id) when is_binary(user_id) do
-    case Cache.get(:activity, user_id) do
-      {:ok, %DateTime{} = ts} ->
-        if stale?(ts), do: do_touch(user_id), else: :ok
-
-      :miss ->
-        last = last_active_at(user_id)
-
-        if stale?(last) do
-          do_touch(user_id)
-        else
-          Cache.put(:activity, user_id, last)
-          :ok
-        end
-    end
-  end
-
-  defp do_touch(user_id) do
-    now = DateTime.utc_now()
-    :ok = bump_last_active(user_id)
-    Cache.put(:activity, user_id, now)
-    :ok
-  end
-
-  defp stale?(nil), do: true
-
-  defp stale?(%DateTime{} = ts) do
-    DateTime.diff(DateTime.utc_now(), ts, :second) > @debounce_seconds
+    Engram.LastUsed.touch(:activity, user_id, fn -> last_active_at(user_id) end, fn _, _ ->
+      bump_last_active(user_id)
+    end)
   end
 
   @doc """
