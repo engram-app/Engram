@@ -40,7 +40,9 @@ defmodule EngramWeb.Plugs.GzipLarge do
       conn = put_resp_header(conn, "vary", vary(conn))
 
       if accepts_gzip?(conn) do
-        %{conn | resp_body: Engram.Native.gzip(body)}
+        conn
+        |> EngramWeb.EgressMeter.put_body_bytes(IO.iodata_length(body))
+        |> Map.put(:resp_body, Engram.Native.gzip(body))
         |> put_resp_header("content-encoding", "gzip")
       else
         conn
