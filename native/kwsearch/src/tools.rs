@@ -5,7 +5,7 @@
 use crate::shard::{fnv, shard_of, Shard, SHARDS};
 use crate::{env, env_n};
 use base64::Engine;
-use postgres::{Client, NoTls, Transaction};
+use postgres::{Client, GenericClient, NoTls, Transaction};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::{json, Value};
@@ -178,6 +178,57 @@ fn insert_except(
     .unwrap();
 }
 
+/// A live user in the truth tables (gen seeds every tenant, burst under
+/// KW_TRUTH=1).
+fn insert_truth_user(c: &mut impl GenericClient, user: &Uuid) {
+    c.execute(
+        "INSERT INTO truth_users VALUES ($1) ON CONFLICT DO NOTHING",
+        &[user],
+    )
+    .unwrap();
+}
+
+/// `n` fresh chunks of a note: (content-derived point id, packed terms).
+fn new_chunks(rng: &mut StdRng, user: &Uuid, note: &Uuid, n: usize) -> Vec<(Uuid, Vec<u8>)> {
+    (0..n)
+        .map(|_| {
+            let ts = terms(rng, user);
+            (point_id(note, &ts), ts)
+        })
+        .collect()
+}
+
+/// One new chunk as the app writes it: its UPSERT feed row, plus its truth
+/// row when `truth` (gen always, burst under KW_TRUTH=1).
+fn insert_chunk(
+    t: &mut Transaction,
+    user: &Uuid,
+    vault: &Uuid,
+    note: &Uuid,
+    chunk: &(Uuid, Vec<u8>),
+    stamp: i64,
+    truth: bool,
+) {
+    let (point, ts) = chunk;
+    if truth {
+        t.execute(
+            "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
+            &[point, user, vault, note, ts],
+        )
+        .unwrap();
+    }
+    insert_feed(
+        t,
+        user,
+        kwfeed::UPSERT,
+        Some(vault),
+        Some(note),
+        Some(point),
+        stamp,
+        Some(ts),
+    );
+}
+
 /// Content-derived point id (prod: UUIDv5 over note, fingerprint, ordinal).
 fn point_id(note: &Uuid, terms: &[u8]) -> Uuid {
     Uuid::from_u64_pair(
@@ -221,11 +272,7 @@ fn gen() {
     let mut c = db();
     for i in 0..tenants {
         let (u, vs) = tenant(i, seed);
-        c.execute(
-            "INSERT INTO truth_users VALUES ($1) ON CONFLICT DO NOTHING",
-            &[&u],
-        )
-        .unwrap();
+        insert_truth_user(&mut c, &u);
         for v in vs {
             c.execute(
                 "INSERT INTO truth_vaults VALUES ($1,$2) ON CONFLICT DO NOTHING",
@@ -380,31 +427,17 @@ fn one_op(c: &mut Client, rng: &mut StdRng, kind: usize, u: &Uuid, v: &Uuid, not
                     // unchanged chunk keeping its point id), drop some, add 1-4.
                     let (gone, mut keep): (Vec<Uuid>, Vec<Uuid>) =
                         have.iter().partition(|_| rng.random_bool(0.4));
-                    let new: Vec<(Uuid, Vec<u8>)> = (0..rng.random_range(1..5))
-                        .map(|_| {
-                            let ts = terms(rng, u);
-                            (point_id(note, &ts), ts)
-                        })
-                        .collect();
+                    // i32 draw, as before the helper: same stream per seed.
+                    let n: i32 = rng.random_range(1..5);
+                    let new = new_chunks(rng, u, note, n as usize);
                     keep.extend(new.iter().map(|n| n.0));
                     insert_except(&mut t, u, v, note, stamp, &keep);
                     for p in &gone {
                         t.execute("DELETE FROM truth_chunks WHERE point_id=$1", &[p])
                             .unwrap();
                     }
-                    for (p, ts) in &new {
-                        t.execute("INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING", &[p, u, v, note, ts])
-                            .unwrap();
-                        insert_feed(
-                            &mut t,
-                            u,
-                            kwfeed::UPSERT,
-                            Some(v),
-                            Some(note),
-                            Some(p),
-                            stamp,
-                            Some(ts),
-                        );
+                    for chunk in &new {
+                        insert_chunk(&mut t, u, v, note, chunk, stamp, true);
                     }
                 }
             }
@@ -435,30 +468,17 @@ fn burst() {
                     let (u, vs) = tenant(i, seed << 8);
                     let mut t = c.transaction().unwrap();
                     if truth {
-                        t.execute("INSERT INTO truth_users VALUES ($1) ON CONFLICT DO NOTHING", &[&u])
-                            .unwrap();
+                        insert_truth_user(&mut t, &u);
                     }
                     for first in (0..chunks).step_by(4) {
                         let note = Uuid::from_u64_pair(fnv(u.as_bytes()), (first / 4) as u64);
-                        let docs: Vec<(Uuid, Vec<u8>)> = (first..chunks.min(first + 4))
-                            .map(|_| {
-                                let ts = terms(&mut rng, &u);
-                                (point_id(&note, &ts), ts)
-                            })
-                            .collect();
+                        let docs = new_chunks(&mut rng, &u, &note, chunks.min(first + 4) - first);
                         if truth {
                             let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
                             insert_except(&mut t, &u, &vs[0], &note, 1, &keep);
                         }
-                        for (p, ts) in &docs {
-                            if truth {
-                                t.execute(
-                                    "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
-                                    &[p, &u, &vs[0], &note, ts],
-                                )
-                                .unwrap();
-                            }
-                            insert_feed(&mut t, &u, kwfeed::UPSERT, Some(&vs[0]), Some(&note), Some(p), 1, Some(ts));
+                        for chunk in &docs {
+                            insert_chunk(&mut t, &u, &vs[0], &note, chunk, 1, truth);
                         }
                     }
                     t.commit().unwrap();
