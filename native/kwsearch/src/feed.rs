@@ -8,6 +8,7 @@
 //! The connection is TLS only, verified against the configured CA bundle
 //! and the server's host name (security F6: `verify-full`).
 
+use crate::budget::WriterBudget;
 use crate::row::Row;
 use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SHARDS};
 use postgres::config::SslMode;
@@ -278,7 +279,7 @@ pub struct Cfg {
     pub window: usize,
     pub max_window: usize,
     pub round: Duration,
-    pub writer_mb: usize,
+    pub writer: WriterBudget,
     pub max_writers: usize,
     pub writer_idle: Duration,
     pub tomb_ttl_s: u64,
@@ -323,7 +324,7 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
         for shards in index.gens.values() {
             let s = shards.of(&user);
             if xid >= s.cursor().0
-                && s.apply_deletion(op, &user, vault, note, cfg.writer_mb, now)
+                && s.apply_deletion(op, &user, vault, note, cfg.writer, now)
                     .map_err(|e| e.to_string())?
             {
                 n += 1;
@@ -335,7 +336,7 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
         if s.commit(c, 0, now, cfg.tomb_ttl_s)
             .map_err(|e| e.to_string())?
         {
-            s.purge(cfg.writer_mb).map_err(|e| e.to_string())?;
+            s.purge(cfg.writer).map_err(|e| e.to_string())?;
             s.commit(c, 0, now, cfg.tomb_ttl_s)
                 .map_err(|e| e.to_string())?;
             s.close_writer();
@@ -465,7 +466,7 @@ fn apply_round(
         for (i, rs) in by.iter().enumerate() {
             let shard = &shards.shards[i];
             if !rs.is_empty() {
-                let a = shard.apply(rs, cfg.writer_mb, now).expect("apply");
+                let a = shard.apply(rs, cfg.writer, now).expect("apply");
                 stats.skipped_stale.fetch_add(a.skipped_stale, Relaxed);
                 stats.filled_stale.fetch_add(a.filled_stale, Relaxed);
                 stats.skipped_tomb.fetch_add(a.skipped_tomb, Relaxed);
@@ -492,7 +493,7 @@ fn apply_round(
             // Whatever `commit` returned: a bulk `commit_here` may already
             // have committed this round's rows, leaving nothing dirty here
             // (review L1).
-            if shard.state.lock().unwrap().purge_now && shard.purge(cfg.writer_mb).expect("purge") {
+            if shard.state.lock().unwrap().purge_now && shard.purge(cfg.writer).expect("purge") {
                 shard
                     .commit(cursor, watermark, now, cfg.tomb_ttl_s)
                     .expect("commit after purge");
@@ -517,7 +518,7 @@ pub fn purge_old(index: &Index, cfg: &Cfg, stats: &Stats) {
     for s in index.all() {
         let due = s.first_delete_at().is_some_and(|t| t <= cutoff)
             || s.rekey_at().is_some_and(|t| t <= rekeyed);
-        if due && s.purge(cfg.writer_mb).expect("purge") {
+        if due && s.purge(cfg.writer).expect("purge") {
             let c = s.cursor();
             s.commit(c, 0, now(), cfg.tomb_ttl_s)
                 .expect("commit after purge");

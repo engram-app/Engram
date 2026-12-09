@@ -6,6 +6,7 @@
 //! from a bulk token the same way. Error bodies are fixed strings, never
 //! internals (security F15).
 
+use crate::budget::WriterBudget;
 use crate::feed::{now, Index, Stats};
 use crate::shard::{BulkNote, BULK_MAX_AGE_S};
 use crate::token::{Claims, Keys};
@@ -41,7 +42,7 @@ pub struct App {
     pub stats: Arc<Stats>,
     pub keys: Arc<Keys>,
     pub metrics_token: Arc<String>,
-    pub writer_mb: usize,
+    pub writer: WriterBudget,
     pub tomb_ttl_s: u64,
     /// `KW_READ_ONLY`: no feed loop, so no writes either (review L6).
     pub read_only: bool,
@@ -274,7 +275,7 @@ async fn bulk(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -> 
     let ttl = app.tomb_ttl_s;
     let res = tokio::task::spawn_blocking(move || {
         let s = index.gens[&r.gen].of(&user);
-        let Some(a) = s.bulk(&user, r.gen, &notes, app.writer_mb, now, fresh)? else {
+        let Some(a) = s.bulk(&user, r.gen, &notes, app.writer, now, fresh)? else {
             return Ok(None);
         };
         s.commit_here(now, ttl)?;
@@ -436,7 +437,7 @@ mod tests {
             stats: Arc::new(Stats::default()),
             keys: Arc::new(Keys::parse(KEY).unwrap()),
             metrics_token: Arc::new(METRICS.into()),
-            writer_mb: 15,
+            writer: WriterBudget::MIN,
             tomb_ttl_s: 86_400,
             read_only: false,
         };
@@ -485,7 +486,7 @@ mod tests {
                 keep: None,
             };
             let s = a.index.gens[&1].of(&u);
-            s.apply(&[&r], 15, now()).unwrap();
+            s.apply(&[&r], WriterBudget::MIN, now()).unwrap();
             s.commit((1, r.seq), 0, now(), 86_400).unwrap();
         }
         (ua, ub, va, vb)

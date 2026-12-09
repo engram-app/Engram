@@ -16,6 +16,7 @@
 //!   (P2 task 4). The POC scanned them per search: ~166 ms at 193k chunks,
 //!   and the cache died on every commit of the shard.
 
+use crate::budget::WriterBudget;
 use crate::row::Row;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -337,9 +338,11 @@ impl Shard {
         self.state.lock().unwrap().meta.rekey_at
     }
 
-    fn ensure_writer(&self, st: &mut State, writer_mb: usize) -> tantivy::Result<()> {
+    fn ensure_writer(&self, st: &mut State, writer: WriterBudget) -> tantivy::Result<()> {
         if st.writer.is_none() {
-            let w: IndexWriter = self.index.writer_with_num_threads(1, writer_mb << 20)?;
+            let w: IndexWriter = self
+                .index
+                .writer_with_num_threads(writer.threads, writer.heap_bytes)?;
             // No background merges: `compact` runs them on a clean shard
             // right after a commit, on this thread. A background merge racing
             // the next round's deletes brought deleted docs back (property
@@ -360,7 +363,7 @@ impl Shard {
 
     /// Applies rows in (xid, seq) order. Rows at or below the shard's
     /// committed cursor were applied before a crash and are skipped.
-    pub fn apply(&self, rows: &[&Row], writer_mb: usize, now: u64) -> tantivy::Result<Applied> {
+    pub fn apply(&self, rows: &[&Row], writer: WriterBudget, now: u64) -> tantivy::Result<Applied> {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
         st.now = now;
@@ -382,7 +385,7 @@ impl Shard {
                 out.skipped_tomb += 1;
                 continue;
             }
-            self.ensure_writer(st, writer_mb)?;
+            self.ensure_writer(st, writer)?;
             let tomb = r
                 .vault
                 .is_some_and(|v| st.meta.tomb_vaults.contains_key(&v));
@@ -814,7 +817,7 @@ impl Shard {
     /// after a delete_user / delete_vault and on a schedule. Returns false
     /// when there was nothing to purge or a background merge holds one of
     /// the segments (try again next round). Only on a clean shard.
-    pub fn purge(&self, writer_mb: usize) -> tantivy::Result<bool> {
+    pub fn purge(&self, writer: WriterBudget) -> tantivy::Result<bool> {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
         if st.dirty {
@@ -835,7 +838,7 @@ impl Shard {
             .filter(|s| s.num_deleted_docs() > 0)
             .map(|s| s.segment_id())
             .collect();
-        self.ensure_writer(st, writer_mb)?;
+        self.ensure_writer(st, writer)?;
         st.meta.rekey_at = None;
         if ids.is_empty() {
             st.meta.first_delete_at = None;
@@ -897,7 +900,7 @@ impl Shard {
         user: &Uuid,
         vault: Option<Uuid>,
         note: Option<Uuid>,
-        writer_mb: usize,
+        writer: WriterBudget,
         now: u64,
     ) -> tantivy::Result<bool> {
         let mut guard = self.state.lock().unwrap();
@@ -905,7 +908,7 @@ impl Shard {
         if st.meta.tomb_users.contains_key(user) {
             return Ok(false);
         }
-        self.ensure_writer(st, writer_mb)?;
+        self.ensure_writer(st, writer)?;
         match (op, vault, note) {
             (kwfeed::DELETE_USER, _, _) => {
                 self.drop_user(st, user)?;
@@ -945,7 +948,7 @@ impl Shard {
         user: &Uuid,
         gen: i16,
         notes: &[BulkNote],
-        writer_mb: usize,
+        writer: WriterBudget,
         now: u64,
         fresh: impl Fn() -> bool,
     ) -> tantivy::Result<Option<Applied>> {
@@ -980,7 +983,7 @@ impl Shard {
                 out.skipped_stale += 1;
                 continue;
             }
-            self.ensure_writer(st, writer_mb)?;
+            self.ensure_writer(st, writer)?;
             let row = Row {
                 xmax: n.xmax,
                 user: *user,
