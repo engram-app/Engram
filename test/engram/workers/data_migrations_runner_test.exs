@@ -370,10 +370,11 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
 
   # Rule (2026-11-11): these ship OFF and are switched on by their override
   # after the deploy is validated on staging. Every other one ships on.
+  # ChunkPoints shipped off and is on by default since the chunks readers
+  # and writers retired (it must finish the copy before `chunks` drops).
   @ships_off [
     Engram.DataMigrations.NoteMeta,
-    Engram.DataMigrations.CanvasShape,
-    Engram.DataMigrations.ChunkPoints
+    Engram.DataMigrations.CanvasShape
   ]
 
   test "every data migration newer than the kill-switch rule has a working kill switch" do
