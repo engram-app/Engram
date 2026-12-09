@@ -2208,13 +2208,19 @@ defmodule Engram.MCP.Handlers do
   # its own H1 or with frontmatter. Frontmatter is only properties when it
   # starts at byte 0, so a heading above the `---` fence silently turned the
   # block into body text in Obsidian (user feedback 2026-10-24). Content that
-  # carries frontmatter is therefore stored exactly as given.
+  # carries frontmatter is therefore stored as given, except that blank lines
+  # or spaces ahead of the fence are dropped: Obsidian only reads the block as
+  # properties from byte 0, so keeping them would break it just the same.
   defp with_title_heading(content, title) do
     {fm, _body} = content |> String.replace_prefix("\uFEFF", "") |> Frontmatter.split()
+    {lead_fm, _body} = content |> String.trim_leading() |> Frontmatter.split()
 
-    if fm != nil or String.starts_with?(String.trim(content), "# "),
-      do: content,
-      else: "# #{title}\n\n#{content}"
+    cond do
+      fm != nil -> content
+      lead_fm != nil -> String.trim_leading(content)
+      String.starts_with?(String.trim(content), "# ") -> content
+      true -> "# #{title}\n\n#{content}"
+    end
   end
 
   defp now, do: :os.system_time(:second) |> Kernel./(1) |> Float.round(1)
