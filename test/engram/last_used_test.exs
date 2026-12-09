@@ -46,6 +46,7 @@ defmodule Engram.LastUsedTest do
     id = Ecto.UUID.generate()
     me = self()
     recent = DateTime.add(DateTime.utc_now(), -5, :minute)
+
     load = fn ->
       send(me, :loaded)
       recent
