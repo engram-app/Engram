@@ -7,13 +7,19 @@ defmodule Engram.Email.ResendTest do
   alias Engram.Email.Resend
 
   setup do
-    prev = for k <- [:resend_api_key, :resend_req_options], do: {k, Application.get_env(:engram, k)}
+    prev =
+      for k <- [:resend_api_key, :resend_req_options], do: {k, Application.get_env(:engram, k)}
+
     Application.put_env(:engram, :resend_api_key, "re_test_key")
     Application.put_env(:engram, :resend_req_options, plug: {Req.Test, Resend})
 
     on_exit(fn ->
       for {k, v} <- prev,
-          do: if(is_nil(v), do: Application.delete_env(:engram, k), else: Application.put_env(:engram, k, v))
+          do:
+            if(is_nil(v),
+              do: Application.delete_env(:engram, k),
+              else: Application.put_env(:engram, k, v)
+            )
     end)
 
     # Counts requests, so a test can prove Req did not retry inside one attempt.

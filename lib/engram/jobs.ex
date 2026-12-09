@@ -351,6 +351,48 @@ defmodule Engram.Jobs do
     count
   end
 
+  @doc """
+  Releases every job `suspend_copy/2` (or an operator) parked under `tag`, as
+  `scheduled` from `start` at `per_second` jobs a second (job n at
+  `start + n * 1000 / per_second` ms, by id), each with its attempts reset.
+  For held work that was failing on a provider limit rather than on itself,
+  such as legal notices (`LegalNoticeEmail.release_held/1`). One statement.
+  Returns the rows released.
+  """
+  @spec release_suspended_paced(String.t(), DateTime.t(), pos_integer()) :: non_neg_integer()
+  def release_suspended_paced(tag, %DateTime{} = start, per_second)
+      when is_integer(per_second) and per_second > 0 do
+    ranked =
+      from(j in suspended_query(tag),
+        select: %{id: j.id, slot: over(row_number(), order_by: j.id)}
+      )
+
+    # The outer `suspended` re-check: as `release_suspended/2`.
+    {count, _} =
+      from(j in Oban.Job,
+        join: r in subquery(ranked),
+        on: r.id == j.id,
+        where: j.state == "suspended",
+        update: [
+          set: [
+            state: "scheduled",
+            attempt: 0,
+            scheduled_at:
+              fragment(
+                "?::timestamp + ((? - 1) * 1000 / ?) * interval '1 millisecond'",
+                # oban_jobs timestamps are UTC `timestamp`, no zone.
+                ^DateTime.to_naive(start),
+                r.slot,
+                ^per_second
+              )
+          ]
+        ]
+      )
+      |> Repo.update_all([])
+
+    count
+  end
+
   defp suspended_query(tag),
     do:
       from(j in Oban.Job,

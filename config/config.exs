@@ -729,6 +729,13 @@ config :engram, :census_ping, config_env() == :prod
 config :engram, :history_recording, true
 config :engram, :history_session_gap_minutes, 10
 
+# Legal-notice emails per second, fleet-wide (`LegalNoticeEmail.paced/1`).
+# Resend's API limit is per team and shared with every other email we send
+# (resend.com/docs/api-reference/rate-limit; the default was 2/s), so the
+# bulk notice takes half of the old default and leaves the rest for signup
+# and billing mail. 2282 users take about 38 minutes. A 429 still snoozes.
+config :engram, Engram.Workers.LegalNoticeEmail, sends_per_second: 1
+
 # ENGRAM_SKIP_NIF=1 compiles the Elixir code without the Rust release build of
 # Engram.Native, for tools that only read code (the ElixirLS language server
 # on a small shared box). Engram.Native then has no NIF library: never run

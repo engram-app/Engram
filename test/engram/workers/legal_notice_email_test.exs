@@ -152,7 +152,7 @@ defmodule Engram.Workers.LegalNoticeEmailTest do
       midnight = DateTime.new!(Date.add(DateTime.to_date(now), 1), ~T[00:00:00], "Etc/UTC")
       until = DateTime.diff(midnight, now)
       assert s >= until and s <= until + 900
-      assert log =~ "Legal notice held: Resend daily quota exceeded"
+      assert log =~ "Email held: Resend daily quota exceeded"
       refute log =~ "u@example.com"
     end
 

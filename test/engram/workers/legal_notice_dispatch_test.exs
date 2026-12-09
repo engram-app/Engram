@@ -270,7 +270,8 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
       discarded!(Map.put(args, "user_id", "now"), DateTime.add(hour, 1, :second))
       discarded!(Map.put(args, "user_id", "old"), DateTime.add(hour, -90, :minute))
 
-      log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = perform_job(LegalNoticeDispatch, %{}) end)
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = perform_job(LegalNoticeDispatch, %{}) end)
 
       lines = log |> String.split("\n") |> Enum.filter(&(&1 =~ "Legal notice emails dropped"))
       assert length(lines) == 2
@@ -284,7 +285,9 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
     end
 
     test "logs nothing when nothing was dropped" do
-      log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = perform_job(LegalNoticeDispatch, %{}) end)
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = perform_job(LegalNoticeDispatch, %{}) end)
+
       refute log =~ "Legal notice emails dropped"
     end
   end

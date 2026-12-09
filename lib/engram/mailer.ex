@@ -347,6 +347,54 @@ defmodule Engram.Mailer do
 
   # Render an MJML body to HTML, then deliver. A render failure becomes a
   # {:error, {:render_failed, reason}} return rather than a raise.
+  @doc """
+  The Oban result for a send from an email worker.
+
+  A suppressed address is a final skip. A provider 429 is backpressure, not a
+  failure: the job snoozes, which spends no attempt (Oban 2.24 `snooze_job`
+  decrements `attempt`). A rate limit waits Retry-After (or 31-60 s with no
+  hint); a quota waits until it resets (Resend: daily at 00:00 UTC, monthly on
+  the 1st), plus up to 15 min of jitter so the held jobs do not wake together.
+  Any other error is returned so Oban retries it.
+
+  2026-12-09: 2082 legal notices hit 429 and, returned as errors, burned their
+  10 attempts in about 20 minutes.
+  """
+  @spec job_result(term()) :: :ok | {:snooze, pos_integer()} | {:error, term()}
+  def job_result({:error, :suppressed}), do: :ok
+  def job_result({:error, {:rate_limited, nil}}), do: {:snooze, 30 + :rand.uniform(30)}
+  def job_result({:error, {:rate_limited, seconds}}), do: {:snooze, max(seconds, 1)}
+
+  def job_result({:error, {:quota_exceeded, period}}) do
+    seconds = seconds_until_quota_reset(period, DateTime.utc_now())
+
+    Logger.error(
+      "Email held: Resend #{period} quota exceeded, snoozed #{seconds} s until it resets",
+      Engram.Logger.Metadata.with_category(:error, :lifecycle,
+        reason_label: :email_quota_exceeded,
+        quota: period,
+        snooze_seconds: seconds
+      )
+    )
+
+    {:snooze, seconds + :rand.uniform(900) - 1}
+  end
+
+  def job_result({:error, _reason} = error), do: error
+  def job_result(_sent), do: :ok
+
+  defp seconds_until_quota_reset(period, now) do
+    today = DateTime.to_date(now)
+
+    reset =
+      case period do
+        :daily -> Date.add(today, 1)
+        :monthly -> today |> Date.end_of_month() |> Date.add(1)
+      end
+
+    max(DateTime.diff(DateTime.new!(reset, ~T[00:00:00], "Etc/UTC"), now), 1)
+  end
+
   defp render_and_deliver(email, subject, body, locale) do
     case Template.render(body, locale) do
       {:ok, html} -> deliver(email, subject, html, [])

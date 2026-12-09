@@ -10,6 +10,9 @@ defmodule Engram.Workers.LegalNoticeDispatch do
       that window opened, not yet reminded: one `LegalNoticeEmail` per live
       user (the email job skips anyone who has accepted by then).
 
+  The email jobs are paced (`LegalNoticeEmail.paced/1`), and each run logs the
+  notices dropped in the previous hour (`LegalNoticeEmail.report_dropped/1`).
+
   Each kind is claimed by a conditional UPDATE in the same transaction that
   inserts the email jobs, so concurrent nodes or a retry never send twice and a
   crash never loses the send. Publishing a version is the whole procedure: add
@@ -44,6 +47,7 @@ defmodule Engram.Workers.LegalNoticeDispatch do
       due ++ Enum.map(Repo.all(reminder_due(today), skip_tenant_check: true), &{:reminded_at, &1})
 
     Enum.each(due, fn {stamp, version} -> {:ok, _} = fan_out(stamp, version) end)
+    LegalNoticeEmail.report_dropped(DateTime.utc_now())
   end
 
   defp notice_due(today),
@@ -77,13 +81,15 @@ defmodule Engram.Workers.LegalNoticeDispatch do
     from(u in User, where: is_nil(u.deleted_at) and not is_nil(u.email), select: u.id)
     |> Repo.all(skip_tenant_check: true)
     |> Enum.map(
-      &LegalNoticeEmail.new(%{
+      &%{
         "user_id" => &1,
         "document" => version.document,
         "version" => version.version,
         "kind" => kind
-      })
+      }
     )
+    # Each job its own send slot: inserted all at once they hit Resend's limit.
+    |> LegalNoticeEmail.paced()
     |> Enum.chunk_every(@insert_chunk)
     |> Enum.each(&oban().insert_all/1)
   end
