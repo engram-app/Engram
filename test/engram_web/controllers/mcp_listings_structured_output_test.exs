@@ -173,7 +173,7 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
                Handlers.render_search({:error, :search_cap_exceeded, 50}, %{})
 
       assert msg =~ ~r/\b50\b/
-      assert msg =~ Engram.Billing.LimitCopy.reset_phrase()
+      assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
       # What still works, so a model does not report the vault as locked.
       assert msg =~ "get_notes"
 

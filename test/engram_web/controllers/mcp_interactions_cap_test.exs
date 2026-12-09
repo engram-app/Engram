@@ -47,7 +47,7 @@ defmodule EngramWeb.McpInteractionsCapTest do
     [%{"text" => text}] = result["content"]
     assert text =~ "interactions_per_day"
     assert text =~ ~r/\b2\b/
-    assert text =~ Engram.Billing.LimitCopy.reset_phrase()
+    assert text =~ ~r/00:00 UTC \(in about \d+h\)/
     assert text =~ Engram.Billing.LimitCopy.upgrade_url(:mcp)
   end
 

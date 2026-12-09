@@ -113,12 +113,29 @@ defmodule Engram.DailyBudgetTest do
         end
       end
 
+      # resets_at used to add the OS clock's now (`DateTime.utc_now/0`) to the
+      # limiter clock's wait (`System.system_time/1`, read a moment later), so
+      # a millisecond tick between the two reads, or any drift between the
+      # clocks, landed it on 23:59:59 instead of 00:00:00.
+      test "#{meter}: resets_at is exactly the next 00:00:00 UTC, every time", %{user: user} do
+        set_cap(user, @meter, 3)
+
+        for _ <- 1..20_000 do
+          %{resets_at: resets_at} = DailyBudget.usage(user, @meter)
+
+          assert {:ok, %DateTime{hour: 0, minute: 0, second: 0}, 0} =
+                   DateTime.from_iso8601(resets_at)
+        end
+      end
+
       test "#{meter}: the refusal copy carries the cap, the reset and the upgrade link" do
         msg = DailyBudget.message(@meter, 7)
 
         assert msg =~ to_string(@meter)
         assert msg =~ ~r/\b7\b/
-        assert msg =~ LimitCopy.reset_phrase()
+        # A pattern, not `reset_phrase/0` again: the hour count can tick
+        # between the two reads at the top of an hour.
+        assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
         assert msg =~ LimitCopy.upgrade_url(:mcp)
       end
     end
