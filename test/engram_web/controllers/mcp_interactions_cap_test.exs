@@ -97,8 +97,31 @@ defmodule EngramWeb.McpInteractionsCapTest do
       assert conn |> get("/api/me") |> response(200)
     end
 
+    # The Obsidian plugin still offers "authenticate with a token" on every
+    # plan, so a Free user can sync with a personal API key. Its REST sync
+    # (manifest, changes, attachments, uploads) must not spend the MCP/API
+    # budget, or a first sync of a few hundred notes 402s after 60 requests.
+    test "the Obsidian plugin syncing with an API key is not metered", %{
+      conn: conn,
+      user: user
+    } do
+      set_cap(user, 1)
+
+      for _ <- 1..3 do
+        assert conn
+               |> put_req_header("x-plugin-version", "9.9.9")
+               |> get("/api/tags")
+               |> response(200)
+      end
+
+      # The plugin's requests left the bucket untouched.
+      assert conn |> get("/api/tags") |> response(200)
+      assert conn |> get("/api/tags") |> response(402)
+    end
+
     test "a Clerk/device-style credential is never metered here", %{user: user} do
       set_cap(user, 1)
+
       for _ <- 1..3 do
         assert build_conn()
                |> authenticate(user)
