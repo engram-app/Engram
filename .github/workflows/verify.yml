@@ -2475,7 +2475,7 @@ jobs:
     # `heavy`: two release-mode clippy builds plus release tests saturate CPU
     # on a cold target dir (same rationale as unit-tests).
     runs-on: [self-hosted, linux, x64, isolated, heavy]
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
@@ -2498,7 +2498,7 @@ jobs:
           flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
             [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --no-self-update
+            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --target aarch64-unknown-linux-gnu --no-self-update
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -2601,12 +2601,101 @@ jobs:
           # Three attempts all lost the SDK to a concurrent prune.
           exit 99
 
+      - name: kwsearch arm64 release binary (native/kwsearch)
+        # The prod keyword server runs this binary as a systemd service on an
+        # arm64 AL2023 host (no Docker). Built here, before the pass marker,
+        # so a native/ change that breaks the cross build cannot be skipped
+        # by a later run on the same content. Zig + cargo-zigbuild, glibc
+        # 2.34: see the script.
+        run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
+
+      - name: Upload kwsearch arm64 binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: kwsearch-aarch64-linux-gnu
+          path: |
+            ${{ runner.temp }}/kwsearch-arm64/kwsearch
+            ${{ runner.temp }}/kwsearch-arm64/kwsearch.sha256
+          if-no-files-found: error
+          retention-days: 14
+
       # Seed this job's marker as soon as it is green (see e2e-clerk).
       - name: Record pass marker
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
+
+  kwsearch-arm64-main:
+    # Every main commit's kwsearch arm64 binary, for the S3 publish below.
+    # Its own build: on main the `native` job is usually skipped (the PR's
+    # pass marker covers the same content), so it has no artifact to hand
+    # over. A release tag points at a main commit, so its binary is the one
+    # at kwsearch/<that sha>/. Off until infra sets KWSEARCH_S3_BUCKET.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.KWSEARCH_S3_BUCKET != ''
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (aarch64 target)
+        # Same install and lock as the `native` job's toolchain step.
+        run: |
+          mkdir -p "$HOME/.cargo"
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
+          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
+            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --target aarch64-unknown-linux-gnu --no-self-update
+          ' "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kwsearch-aarch64-linux-gnu
+          path: |
+            ${{ runner.temp }}/kwsearch-arm64/kwsearch
+            ${{ runner.temp }}/kwsearch-arm64/kwsearch.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  kwsearch-arm64-s3:
+    # Uploads it to s3://$KWSEARCH_S3_BUCKET/kwsearch/<sha>/ (binary plus
+    # .sha256, which the host's SSM deploy command checks before the
+    # restart). GitHub-hosted: the aws CLI and OIDC, as mirror-image-to-ecr.
+    # Repo variables KWSEARCH_S3_BUCKET and KWSEARCH_S3_PUSH_ROLE_ARN come
+    # with the infra PR; unset, this job never runs.
+    needs: kwsearch-arm64-main
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: kwsearch-aarch64-linux-gnu
+          path: out
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.KWSEARCH_S3_PUSH_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Upload to S3
+        env:
+          BUCKET: ${{ vars.KWSEARCH_S3_BUCKET }}
+        working-directory: out
+        run: |
+          set -euo pipefail
+          sha256sum -c kwsearch.sha256
+          for f in kwsearch kwsearch.sha256; do
+            aws s3 cp --only-show-errors "$f" "s3://$BUCKET/kwsearch/$GITHUB_SHA/$f"
+          done
+          echo "::notice::kwsearch $(cut -d' ' -f1 kwsearch.sha256) -> s3://$BUCKET/kwsearch/$GITHUB_SHA/"
 
   unit-tests:
     needs: [fingerprint, prebuild-mix]
