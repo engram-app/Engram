@@ -228,6 +228,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
   # has to be put in scope or written down here with a reason. That turns an
   # omission into a decision.
   @out_of_scope [
+    # Bandit request-stop handler: reads byte counts, the user id, the UA and
+    # the matched controller, then counts them. No Logger call, never reads a
+    # body, path, title or query.
+    "lib/engram_web/egress_meter.ex",
     # `/sync/manifest`'s refusal: an exception with a fixed message, raised
     # with no arguments (`SyncController`). No Logger call, carries no
     # content, path, title or query.

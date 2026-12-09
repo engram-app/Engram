@@ -76,4 +76,17 @@ defmodule EngramWeb.Plugs.GzipLargeTest do
     conn = reply("gzip", body, headers: [{"cache-control", "private, no-transform"}])
     assert encoding(conn) == []
   end
+
+  test "records the uncompressed size for the egress meter when it compresses" do
+    body = String.duplicate("a", @min + 1)
+    conn = reply("gzip", body)
+
+    assert conn.private[:engram_resp_body_bytes] == byte_size(body)
+  end
+
+  test "records no size when it leaves the reply alone" do
+    conn = reply("gzip", "small")
+
+    refute Map.has_key?(conn.private, :engram_resp_body_bytes)
+  end
 end

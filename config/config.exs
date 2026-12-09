@@ -525,6 +525,8 @@ config :logger, :default_formatter,
     :upstream,
     :user_agent,
     :user_id,
+    # Hashed account id (`Engram.Crypto.HMAC.hash_user_id/1`), e.g. egress_heavy_account.
+    :user_id_hmac,
     :vault_id,
     :vaults_left,
     :visibility,
