@@ -5910,6 +5910,10 @@ jobs:
       && needs.publish-image-arm64.result == 'success'
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest
+    outputs:
+      # false when a newer commit already owns `latest`: bump-staging skips,
+      # so an out-of-order join or an old run's rerun never pins staging back.
+      is_latest: ${{ steps.assemble.outputs.is_latest }}
     permissions:
       packages: write   # retag the GHCR index, then read it for the ECR copy
       id-token: write   # OIDC for the ECR push role
@@ -5929,6 +5933,7 @@ jobs:
       # Joins the amd64 and arm64 manifests by digest and moves latest +
       # VERSION only forward. Rules and rerun cases: the script header.
       - name: Assemble multi-arch index in GHCR
+        id: assemble
         env:
           GHCR_IMAGE: ${{ needs.build-and-publish-image.outputs.ghcr_image }}
           SHA_SHORT: ${{ needs.build-and-publish-image.outputs.sha_short }}
@@ -6021,6 +6026,9 @@ jobs:
   # child of the index, byte-identical to the old single-arch image. After
   # the ECR copy on purpose: staging plumbing failing must never hold prod.
   # A docs/CI-only merge publishes nothing, so this skips with the mirror.
+  # Skips too when the join found a newer commit already on `latest`
+  # (is_latest=false): arm64 legs finish out of order and old runs get
+  # rerun, and the bump PR is one branch, so the last writer would win.
   #
   # Pins the bare sha (not mix.exs's VERSION, which release-please keeps
   # sticky between cuts, so staging never moved) and not `sha-<7>` (the
@@ -6030,7 +6038,7 @@ jobs:
   # if a step 403s.
   bump-staging:
     needs: [build-and-publish-image, mirror-image-to-ecr]
-    if: always() && needs.mirror-image-to-ecr.result == 'success'
+    if: always() && needs.mirror-image-to-ecr.result == 'success' && needs.mirror-image-to-ecr.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

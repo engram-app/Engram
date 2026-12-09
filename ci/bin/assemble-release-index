@@ -22,7 +22,14 @@
 # `latest` and VERSION are copied from the sha tag and move only forward:
 # commits publish in parallel, so an older commit's join can finish after a
 # newer one's; it keeps its sha tag but leaves the moving tags alone.
+#
+# Output: is_latest=true|false to $GITHUB_OUTPUT (when set). false means a
+# newer commit already owns `latest`; bump-staging then must not pin staging
+# back to this one (arm64 legs finish out of order, and an old run can be
+# rerun). The staging bump PR is one branch, so the last writer wins.
 set -euo pipefail
+
+is_latest() { [ -z "${GITHUB_OUTPUT:-}" ] || echo "is_latest=$1" >> "$GITHUB_OUTPUT"; }
 
 : "${GHCR_IMAGE:?}" "${SHA_SHORT:?}" "${VERSION:?}" "${GITHUB_SHA:?}" "${GITHUB_REPOSITORY:?}"
 AMD64_DIGEST="${AMD64_DIGEST:-}"
@@ -66,6 +73,7 @@ if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
     ahead) ;;
     behind|diverged)
       echo "::notice::latest is ${current}, newer than ${GITHUB_SHA} (${status}): publishing ${SHA_SHORT} only"
+      is_latest false
       exit 0 ;;
     *) echo "::warning::could not compare latest (${current}) with ${GITHUB_SHA}; moving latest + ${VERSION} anyway" ;;
   esac
@@ -73,3 +81,4 @@ fi
 
 # One source index: imagetools copies it byte-for-byte, same digest.
 docker buildx imagetools create --tag "${GHCR_IMAGE}:${VERSION}" --tag "${GHCR_IMAGE}:latest" "$sha_ref"
+is_latest true

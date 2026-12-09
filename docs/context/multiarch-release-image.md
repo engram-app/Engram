@@ -48,7 +48,10 @@ No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
   guess when GHCR is unreadable.
 - GHCR `latest` and `<version>` only move forward: an older commit whose join
   finishes after a newer one's gets its sha tag but leaves those two on the
-  newer commit (compared via the image's baked `RELEASE_SHA`).
+  newer commit (compared via the image's baked `RELEASE_SHA`). That join
+  also reports `is_latest=false`, so `bump-staging` skips: the bump PR is one
+  bot branch, and the older commit bumping last would pin staging backwards
+  (out-of-order arm64 legs, or a rerun of an old run).
 - `scripts/deployable_paths.sh` finds the nearest ancestor with a sha tag,
   which now means "fully published", not "amd64 pushed".
 - ECR lifecycle does not expire the untagged per-arch children while a tagged

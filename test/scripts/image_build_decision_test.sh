@@ -66,6 +66,17 @@ else
   echo "FAIL bump-staging must need mirror-image-to-ecr"; fail=1
 fi
 
+# Joins finish out of order and old runs get rerun; the bump PR is one
+# branch, so an older commit bumping last would pin staging backwards.
+mirror_job=$(job mirror-image-to-ecr)
+if grep -q "is_latest: \${{ steps.assemble.outputs.is_latest }}" <<<"$mirror_job" \
+  && grep -q "id: assemble" <<<"$mirror_job" \
+  && grep -q "needs.mirror-image-to-ecr.outputs.is_latest == 'true'" <<<"$bump_job"; then
+  echo "ok   bump-staging only for the commit that owns latest"
+else
+  echo "FAIL bump-staging must gate on mirror-image-to-ecr's is_latest output"; fail=1
+fi
+
 # mirror-image-to-ecr keys on the decision (build or reuse): a reuse with
 # an empty diff can still owe ECR the copy and staging the bump.
 gate=$(job mirror-image-to-ecr | awk '/^    if:/{g=1;next} g&&/^    [a-z-]+:/{exit} g')

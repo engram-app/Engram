@@ -6,7 +6,9 @@
 #   * it refuses to overwrite a sha tag that is not amd64+arm64, and refuses
 #     to guess when GHCR is unreadable (the two-writer design re-joined over
 #     both, orphaning the index prod pinned by digest);
-#   * an older commit finishing last never drags `latest` / VERSION back.
+#   * an older commit finishing last never drags `latest` / VERSION back,
+#     and reports is_latest=false so bump-staging does not pin staging back
+#     to it (an old run's rerun, or arm64 legs finishing out of order).
 # `docker` and `gh` are stubs; no registry is touched.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,6 +23,7 @@ D=sha256:$(printf 'd%.0s' {1..64})   # a rebuilt arm64 manifest
 IMG=ghcr.io/org/engram
 NEW=1111111111111111111111111111111111111111
 OLD=0000000000000000000000000000000000000000
+NEWER=2222222222222222222222222222222222222222
 
 mkdir -p "$T/bin"
 # Registry state lives in files under $T/reg named after the ref:
@@ -101,7 +104,8 @@ fresh() {
   : > "$REG/create.log"; : > "$REG/gh.log"
 }
 run() { # amd64-digest arm64-digest -> exit status
-  PATH="$T/bin:$PATH" TAG_STATE_RETRY_SLEEP=0 GHCR_IMAGE=$IMG SHA_SHORT=1111111 VERSION=1.2.3 \
+  : > "$REG/gh_output"
+  PATH="$T/bin:$PATH" TAG_STATE_RETRY_SLEEP=0 GITHUB_OUTPUT="$REG/gh_output" GHCR_IMAGE=$IMG SHA_SHORT=1111111 VERSION=1.2.3 \
     AMD64_DIGEST="$1" ARM64_DIGEST="$2" GITHUB_SHA=$NEW GITHUB_REPOSITORY=org/engram \
     bash "$ROOT/ci/bin/assemble-release-index" > "$REG/out" 2>&1
 }
@@ -111,6 +115,7 @@ check() { # name condition...
   if ! "$@"; then echo "FAIL: $name"; sed 's/^/    /' "$REG/out" "$REG/create.log"; fail=1; fi
 }
 platforms() { jq -r '[.manifests[] | "\(.platform.architecture)=\(.digest)"] | sort | join(",")' "$REG/$(key "$1").raw"; }
+is_latest() { [ "$(grep '^is_latest=' "$REG/gh_output" | tail -n1)" = "is_latest=$1" ]; }
 moved() { grep -q "$IMG:latest" "$REG/create.log" && grep -q "$IMG:1.2.3" "$REG/create.log"; }
 
 # 1. Normal publish: the join writes the sha tag, then latest + version.
@@ -119,12 +124,14 @@ check "normal publish succeeds" run "$A" "$B"
 check "normal publish: sha tag is amd64+arm64" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 check "normal publish moves latest + version" moved
 check "normal publish: latest is the same index" [ "$(platforms "$IMG:latest")" = "amd64=$A,arm64=$B" ]
+check "normal publish reports is_latest=true" is_latest true
 
 # 2. Rerun after the ECR copy or staging bump failed: build reused (no
 #    amd64 digest), the sha tag is already the index.
 fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEW" "$A:amd64" "$B:arm64"
 check "reuse of a published index succeeds" run "" "$D"
 check "reuse keeps the published index" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
+check "reuse while still latest reports is_latest=true" is_latest true
 
 # 3. Rerun that rebuilt both halves to new digests: the sha tag (pinned by
 #    digest in prod's task def, mirrored to ECR) must not move.
@@ -149,11 +156,20 @@ fresh; index "$IMG:latest" "$OLD" "$C:amd64" "$D:arm64"; export FAKE_COMPARE=beh
 check "older commit still publishes its sha tag" run "$A" "$B"
 check "older commit: sha tag is multi-arch" [ "$(platforms "$IMG:1111111")" = "amd64=$A,arm64=$B" ]
 check "older commit leaves latest + version alone" not moved
+check "older commit reports is_latest=false (no staging bump)" is_latest false
+
+# 6b. Rerun of an old, fully published commit after newer ones moved latest:
+#     must not pin staging back to it.
+fresh; index "$IMG:1111111" "$NEW" "$A:amd64" "$B:arm64"; index "$IMG:latest" "$NEWER" "$C:amd64" "$D:arm64"
+export FAKE_COMPARE=behind
+check "old rerun succeeds" run "" "$D"
+check "old rerun reports is_latest=false" is_latest false
 
 # 7. latest carries no RELEASE_SHA (first multi-arch publish): move it.
 fresh; single "$IMG:latest" "$C" ""; unset FAKE_COMPARE
 check "unknown latest: publish succeeds" run "$A" "$B"
 check "unknown latest is moved" moved
+check "unknown latest reports is_latest=true" is_latest true
 
 # 8. Input validation.
 fresh; check "malformed arm64 digest fails" not run "$A" "sha256:nope"
