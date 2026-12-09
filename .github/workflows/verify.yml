@@ -2499,6 +2499,8 @@ jobs:
             [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
             "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --target aarch64-unknown-linux-gnu --no-self-update
+            # toolchain install skips targets on an already-installed toolchain.
+            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" wasm32-unknown-unknown aarch64-unknown-linux-gnu
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -2647,6 +2649,7 @@ jobs:
             [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
             "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --target aarch64-unknown-linux-gnu --no-self-update
+            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" aarch64-unknown-linux-gnu
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 

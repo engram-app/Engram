@@ -30,7 +30,9 @@ ZIG="$CACHE/engram-zig-$ZIG_VERSION"
 ZIGBUILD="$CACHE/engram-cargo-zigbuild-$ZIGBUILD_VERSION"
 mkdir -p "$CACHE" "$OUT"
 
-grep -qx "$TRIPLE" <<<"$(rustup target list --installed)" \
+# Ask from native/ so rustup resolves the toolchain rust-toolchain.toml pins,
+# not the runner default.
+grep -qx "$TRIPLE" <<<"$(cd "$ROOT/native" && rustup target list --installed)" \
   || { echo "::error::rust target $TRIPLE is not installed" >&2; exit 1; }
 
 flock "$CACHE/.engram-zig.lock" sh -ec '
