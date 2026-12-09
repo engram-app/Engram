@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Cross-builds the kwsearch service for its prod host (AWS t4g.micro,
+# Amazon Linux 2023, arm64, systemd, no Docker) on an x86 runner and writes
+# <out>/kwsearch plus <out>/kwsearch.sha256 (sha256sum format).
+#
+#   ci/bin/kwsearch-arm64 <out-dir>
+#
+# Needs the pinned toolchain on PATH with the aarch64-unknown-linux-gnu
+# target (the `native` job's toolchain step installs it). The only C in the
+# dependency tree is ring, so the cross linker and C compiler come from Zig
+# through cargo-zigbuild: no sudo, no Docker. Both are pinned, sha-checked
+# (Zig) or --locked (cargo-zigbuild), installed once per VM under flock as
+# the wasi-sdk is.
+#
+# Target glibc 2.34 (AL2023's), not musl: trim_heap needs glibc's
+# malloc_trim, and musl's allocator fragments under Tantivy's indexing. The
+# binary links only glibc (libc, libm, libgcc_s), which AL2023 minimal has.
+set -euo pipefail
+
+OUT=${1:?usage: kwsearch-arm64 <out-dir>}
+ZIG_VERSION=0.15.2
+ZIG_SHA256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+ZIGBUILD_VERSION=0.24.1
+TRIPLE=aarch64-unknown-linux-gnu
+GLIBC=2.34
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+CACHE="$HOME/.cache"
+ZIG="$CACHE/engram-zig-$ZIG_VERSION"
+ZIGBUILD="$CACHE/engram-cargo-zigbuild-$ZIGBUILD_VERSION"
+mkdir -p "$CACHE" "$OUT"
+
+grep -qx "$TRIPLE" <<<"$(rustup target list --installed)" \
+  || { echo "::error::rust target $TRIPLE is not installed" >&2; exit 1; }
+
+flock "$CACHE/.engram-zig.lock" sh -ec '
+  if [ ! -x "$0/zig" ]; then
+    f="${RUNNER_TEMP:-/tmp}/zig.tar.xz"
+    curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --retry 5 --retry-all-errors -o "$f" \
+      "https://ziglang.org/download/$1/zig-x86_64-linux-$1.tar.xz"
+    echo "$2  $f" | sha256sum -c -
+    rm -rf "$0.partial" && mkdir -p "$0.partial"
+    tar -xJf "$f" -C "$0.partial" --strip-components=1
+    rm -f "$f"
+    mv "$0.partial" "$0"
+  fi
+  for old in "$HOME"/.cache/engram-zig-*; do
+    [ "$old" = "$0" ] || rm -rf "$old"
+  done
+  if [ ! -x "$3/bin/cargo-zigbuild" ]; then
+    rm -rf "$3.partial"
+    cargo install --locked --quiet cargo-zigbuild --version "$4" --root "$3.partial"
+    mv "$3.partial" "$3"
+  fi
+' "$ZIG" "$ZIG_VERSION" "$ZIG_SHA256" "$ZIGBUILD" "$ZIGBUILD_VERSION"
+
+export PATH="$ZIG:$ZIGBUILD/bin:$PATH"
+export CARGO_TARGET_DIR="$CACHE/engram-kwsearch-arm64-target"
+# Zig's cache in the runner home, not the (read-only or shared) default.
+export ZIG_GLOBAL_CACHE_DIR="$CACHE/engram-zig-cache"
+zig version
+(cd "$ROOT/native" && cargo zigbuild --release --locked -p kwsearch --target "$TRIPLE.$GLIBC")
+
+BIN="$CARGO_TARGET_DIR/$TRIPLE/release/kwsearch"
+# An x86 runner cannot run it: check what it is instead.
+readelf -h "$BIN" | grep -q 'Machine:.*AArch64' \
+  || { echo "::error::kwsearch is not an AArch64 binary" >&2; exit 1; }
+NEWEST=$(readelf --dyn-syms -W "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+if [ "$(printf '%s\n%s\n' "$NEWEST" "$GLIBC" | sort -V | tail -1)" != "$GLIBC" ]; then
+  echo "::error::kwsearch needs glibc $NEWEST, AL2023 has $GLIBC" >&2
+  exit 1
+fi
+readelf -d "$BIN" | grep NEEDED
+
+cp "$BIN" "$OUT/kwsearch"
+(cd "$OUT" && sha256sum kwsearch > kwsearch.sha256)
+cat "$OUT/kwsearch.sha256"
+ls -l "$OUT/kwsearch"
