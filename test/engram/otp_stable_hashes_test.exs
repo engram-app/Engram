@@ -39,4 +39,18 @@ defmodule Engram.OtpStableHashesTest do
     assert :erlang.phash2({@u, :dek_rotation}, 2_147_483_647) == 1_073_091_569
     assert :erlang.phash2({:crdt_index_server, @v}, 4_294_967_296) == 1_395_097_899
   end
+
+  # Self-host password hashes (`users.password_hash`) were written by
+  # bcrypt_elixir 3.x on OTP 27 and must still verify on this NIF build.
+  # Both literals were checked with libxcrypt's crypt(3), not bcrypt_elixir:
+  # the OpenBSD test vector ($2a$, cost 5) and a $2b$ cost-12 hash, the
+  # prefix and cost Accounts stores in prod.
+  test "stored bcrypt hashes still verify" do
+    vector = "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW"
+    assert Bcrypt.verify_pass("U*U", vector)
+
+    h = "$2b$12$abcdefghijklmnopqrstuuSzeGHjqkyXMcwv7qs/m44RtKBidopDK"
+    assert Bcrypt.verify_pass("longpassword1", h)
+    refute Bcrypt.verify_pass("longpassword2", h)
+  end
 end
