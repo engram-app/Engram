@@ -6,6 +6,7 @@ Trigger → doc. Not auto-loaded: agents grep this file before non-trivial work 
 Grouped index into `docs/context/`. Each entry is a trigger → doc; read the doc itself for full detail.
 
 **Architecture & Decisions**
+- Lowercasing or normalizing a stored key (names, paths, links, emails, slugs, frontmatter), or bumping OTP/Elixir and the Unicode version → `docs/context/unicode-key-freeze.md`
 - Writing raw DML in a migration on a tenant table (FORCE RLS makes it a silent 0-row success; dev/CI superuser hides it; `migration_rls_lint_test`) → `docs/context/migrations-force-rls-data-dml.md`
 - Adding or changing a cap on what one note costs (10 MB size, chunks, links, tags, outline, `get_notes` bytes), or a huge/hostile note blowing memory or CPU → `docs/context/document-bounds.md`
 - Writing or reading the `folders` table or `folder_ref_id`: the root row, which writers keep stored paths, explicit folders vs markers, when a reference or `name_stamp` is trustworthy → `docs/context/folder-rows-writers-and-reads.md`
