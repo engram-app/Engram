@@ -111,6 +111,7 @@ defmodule Engram.Native do
     lang_detect_nif: 1,
     yjs_root_inserts_nif: 2,
     envelope_counts_nif: 0,
+    gzip_nif: 1,
     name_index_build_nif: 4,
     name_index_search_nif: 3,
     name_index_put_nif: 4,
@@ -365,6 +366,15 @@ defmodule Engram.Native do
     {inline_nif, dirty_nif} = nifs(name)
     nif = if dirty, do: dirty_nif, else: inline_nif
     call(name, bytes, %{dirty: dirty}, fn -> apply(__MODULE__, nif, args) end)
+  end
+
+  @doc """
+  A gzip member of `iodata`, for large HTTP replies
+  (`EngramWeb.Plugs.GzipLarge`). Always on a dirty scheduler.
+  """
+  def gzip(iodata) do
+    bytes = IO.iodata_to_binary(iodata)
+    call(:gzip, byte_size(bytes), %{dirty: true}, fn -> gzip_nif(bytes) end)
   end
 
   @doc "Live bytes held by this library's Rust heap, process-wide."

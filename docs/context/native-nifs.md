@@ -133,6 +133,26 @@ Elixir scrub it replaced (the output is stored and feeds `content_hash`).
 `Markdown.parse/3` still checks at its top: its frontmatter, alias and
 canvas steps run in Elixir before the chunk call and need valid text.
 
+### Reply gzip (`gzip`, 2026-12-08)
+
+`EngramWeb.Plugs.GzipLarge` gzips successful MCP and sync-manifest replies
+over 32 KB (its `@min_bytes`, the one threshold) when the request accepts
+gzip. SaaS runs Bandit with `compress: false` (#2020: `:zlib.gzip/1` was 9%
+of web CPU), and Cloudflare compresses only towards the client, so these left
+AWS uncompressed. Cloudflare asks the origin for `br, gzip`. The NIF is
+flate2 on zlib-rs, level 4, always dirty, one call per reply.
+
+`bench/gzip_reply.exs` (MCP-shaped JSON of this repo's docs, shared dev box):
+
+| Reply | `:zlib.gzip/1` | NIF |
+|---|---|---|
+| 32 KiB | 3.4 ms, 76.9% saved | 1.1 ms, 76.7% saved |
+| 172 KiB | 26.2 ms, 59.8% | 4.6 ms, 58.9% |
+| 376 KiB | 35.1 ms, 60.1% | 12.1 ms, 59.3% |
+| 2 MiB | 192 ms, 60.6% | 46.7 ms, 59.8% |
+
+`gzip_bench` (CI's Rust step) prints levels 1, 4 and 6.
+
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)
 
 `Engram.Crypto.Envelope` runs on `native/engram_core/src/envelope.rs`

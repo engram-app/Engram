@@ -70,6 +70,30 @@ defmodule EngramWeb.McpControllerTest do
 
   # `call_tool/3` and `tool_text/1` come from EngramWeb.ConnCase.
 
+  describe "large reply compression" do
+    test "gzips a large get_notes reply, not a small one",
+         %{conn: conn, user: user, vault: vault} do
+      content = String.duplicate("A line of note text.\n", 3_000)
+
+      {:ok, _} =
+        Engram.Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => "Big.md", "content" => content, "mtime" => 1_000.0},
+          actor: "api"
+        )
+
+      conn = put_req_header(conn, "accept-encoding", "br, gzip")
+
+      big = call_tool(conn, "get_notes", %{"paths" => ["Big.md"]})
+      assert get_resp_header(big, "content-encoding") == ["gzip"]
+      assert big.resp_body |> :zlib.gunzip() |> Jason.decode!() |> Map.has_key?("result")
+
+      small = jsonrpc(conn, "ping")
+      assert get_resp_header(small, "content-encoding") == []
+    end
+  end
+
   # Argument validation is a Tool Execution Error, not a Protocol Error: the
   # MCP spec reserves protocol errors for an unknown tool or a malformed
   # request, and routes anything the model could fix by retrying with

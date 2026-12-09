@@ -258,6 +258,25 @@ defmodule EngramWeb.SyncControllerTest do
       assert body["change_seq"] == 0
     end
 
+    test "gzips a large manifest when the client accepts it", %{conn: conn} do
+      # ~200 bytes a row: 300 rows is well over the threshold.
+      for i <- 1..300 do
+        post(conn, "/api/notes", %{
+          path: "Compress/a-reasonably-long-note-name-#{i}.md",
+          content: "# #{i}",
+          mtime: 1_000.0
+        })
+      end
+
+      plain = get(conn, "/api/sync/manifest")
+      assert get_resp_header(plain, "content-encoding") == []
+      assert byte_size(plain.resp_body) > EngramWeb.Plugs.GzipLarge.min_bytes()
+
+      zipped = conn |> put_req_header("accept-encoding", "gzip") |> get("/api/sync/manifest")
+      assert get_resp_header(zipped, "content-encoding") == ["gzip"]
+      assert :zlib.gunzip(zipped.resp_body) == plain.resp_body
+    end
+
     test "includes notes with path and content_hash", %{conn: conn} do
       post(conn, "/api/notes", %{path: "Test/A.md", content: "# Alpha", mtime: 1_000.0})
       post(conn, "/api/notes", %{path: "Test/B.md", content: "# Beta", mtime: 1_000.0})

@@ -10,3 +10,12 @@ resolver = "2"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Optimised in dev and test too (small crates, seconds to build), so
+# bench/gzip_reply.exs measures something close to the release NIF.
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3

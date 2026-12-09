@@ -17,6 +17,8 @@ defmodule EngramWeb.SyncController do
   alias Engram.Repo
   alias EngramWeb.Schemas
 
+  plug EngramWeb.Plugs.GzipLarge when action == :manifest
+
   require Logger
 
   operation(:manifest,
