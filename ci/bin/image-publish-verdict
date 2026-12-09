@@ -5,15 +5,16 @@
 # argument is a verify.yml job's "<status>/<conclusion>" (empty when the job
 # has not been created yet or does not exist in that run):
 #   BUILD   build-and-publish-image  (amd64 to GHCR, or decides it exists)
-#   ARM64   image-arm64              (arm64 manifest by digest)
+#   ARM64   publish-image-arm64      (arm64 manifest by digest)
 #   MIRROR  mirror-image-to-ecr      (amd64+arm64 index, GHCR -> ECR)
 # Prints one word: ok, fail or wait. Caller: deploy-prod.yml.
 #
 # The trap: mirror-image-to-ecr reports `skipped` both when the build found
-# the image already published (fine, ECR has it) and when image-arm64 failed
-# (ECR does not). A skipped mirror therefore counts only when the arm leg
-# succeeded. Runs from before image-arm64 existed have no such job and keep
-# the old rule (a skipped mirror there meant the image already existed).
+# the image already published (fine, ECR has it) and when
+# publish-image-arm64 failed (ECR does not). A skipped mirror therefore
+# counts only when the arm leg succeeded. Runs from before
+# publish-image-arm64 existed have no such job and keep the old rule (a
+# skipped mirror there meant the image already existed).
 set -euo pipefail
 
 build="${1:-}"

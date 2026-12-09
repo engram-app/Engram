@@ -392,7 +392,7 @@ jobs:
             jobs=$(gh run view "$run_id" --repo "$GH_REPO" --json jobs 2>/dev/null || echo '{"jobs":[]}')
             state() { jq -r --arg n "$1" '[.jobs[] | select(.name==$n) | "\(.status)/\(.conclusion)"] | first // ""' <<<"$jobs"; }
             build=$(state build-and-publish-image)
-            arm=$(state image-arm64)
+            arm=$(state publish-image-arm64)
             mirror=$(state mirror-image-to-ecr)
             verdict=$(bash ci/bin/image-publish-verdict "$build" "$arm" "$mirror")
             case "$verdict" in
@@ -401,11 +401,11 @@ jobs:
                 exit 0
                 ;;
               fail)
-                echo "::error::run ${run_id}: build-and-publish-image='${build}', image-arm64='${arm}', mirror-image-to-ecr='${mirror}' — ${IMAGE_TAG} was never published to ECR. Refusing to pin a non-existent image (ECS would ImagePull-fail; see engram-workspace/docs/context/deploy-guardrails.md)."
+                echo "::error::run ${run_id}: build-and-publish-image='${build}', publish-image-arm64='${arm}', mirror-image-to-ecr='${mirror}' — ${IMAGE_TAG} was never published to ECR. Refusing to pin a non-existent image (ECS would ImagePull-fail; see engram-workspace/docs/context/deploy-guardrails.md)."
                 exit 1
                 ;;
               *)
-                echo "  run ${run_id}: build-and-publish-image=${build:-pending}, image-arm64=${arm:-pending}, mirror-image-to-ecr=${mirror:-pending} (poll $i)"
+                echo "  run ${run_id}: build-and-publish-image=${build:-pending}, publish-image-arm64=${arm:-pending}, mirror-image-to-ecr=${mirror:-pending} (poll $i)"
                 ;;
             esac
             sleep 30

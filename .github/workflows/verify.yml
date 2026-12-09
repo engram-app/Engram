@@ -2597,9 +2597,11 @@ jobs:
   # standard `ubuntu-24.04-arm` runner is free for public repositories (this
   # one is). Not gated on skip-native: that marker is recorded by the x86 job
   # alone, so keying on it could skip this leg after an arm-only failure.
+  # Skipped on the main push like image-arm64: the merge-queue run already
+  # proved this exact tree, and on main `ci` should not wait on a cold build.
   native-arm64:
     needs: fingerprint
-    if: github.event_name != 'repository_dispatch'
+    if: github.event_name != 'repository_dispatch' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -5166,8 +5168,8 @@ jobs:
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
-            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' }}" \
-            "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' }}" \
+            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
@@ -5522,7 +5524,7 @@ jobs:
       vtag: ${{ steps.version.outputs.vtag }}
       version: ${{ steps.version.outputs.version }}
       # The amd64 manifest this run pushed. mirror-image-to-ecr joins it with
-      # image-arm64's digest into the multi-arch index the tags end up on.
+      # publish-image-arm64's digest into the multi-arch index the tags end up on.
       amd64_digest: ${{ steps.build.outputs.digest }}
     permissions:
       packages: write   # GHCR push
@@ -6129,84 +6131,55 @@ jobs:
   # standard arm runner is free for this public repo. It is also off our
   # ~1 MB/s uplink, so pushing from here is fast.
   #
-  # Runs on every PR and merge-queue run (build + NIF smoke, no push) so an
-  # arm-only break is caught before merge, not on main. On a main push it also
-  # pushes the arm64 manifest BY DIGEST (untagged); mirror-image-to-ecr joins
-  # it with build-and-publish-image's amd64 digest into one index and moves
-  # the tags onto that index.
+  # Two jobs, one definition (.github/actions/arm64-image):
+  #   image-arm64          PR, branch push and merge-queue runs: build + NIF
+  #                        smoke, no push. A `ci` gate, so an arm-only break
+  #                        is caught before merge, not on main.
+  #   publish-image-arm64  main push: the same build, pushed to GHCR by digest
+  #                        (untagged), in parallel with build-and-publish-image.
+  #                        On main `ci` is mostly fingerprint hits and takes
+  #                        about a minute; gating it on a 5-15 min arm build
+  #                        would delay every staging and prod publish.
+  # mirror-image-to-ecr joins the two digests into one index.
   #
-  # HEX_MIRROR is deliberately not passed: it is a LAN address this runner
-  # cannot reach, and the Dockerfile falls back to repo.hex.pm when empty.
-  # The buildx layer cache lives in the GitHub cache (type=gha). Only main
-  # writes it, so PRs read main's warm cache without each one adding its own
-  # ~1 GB entry to the repo's 10 GB cache budget.
+  # The buildx layer cache is the GitHub cache (type=gha). Only main writes
+  # it, so PRs read main's warm cache without each adding its own ~1 GB entry
+  # to the repo's 10 GB cache budget.
   image-arm64:
     needs: fingerprint
-    if: github.event_name != 'repository_dispatch' && github.event_name != 'schedule'
+    if: |
+      github.event_name != 'repository_dispatch'
+      && github.event_name != 'schedule'
+      && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/arm64-image
+
+  publish-image-arm64:
+    # Same gate as build-and-publish-image.
+    if: |
+      always()
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'push'
+      && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
+    needs: [fingerprint, ci]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write   # GHCR push by digest, main only
+      packages: write   # GHCR push by digest
     outputs:
-      digest: ${{ steps.push.outputs.digest }}
-    env:
-      IS_MAIN_PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      digest: ${{ steps.arm64.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - id: arm64
+        uses: ./.github/actions/arm64-image
         with:
-          driver: docker-container
-
-      - name: Build arm64 image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/arm64
-          load: true
-          provenance: false
-          sbom: false
-          tags: engram:arm64-smoke
-          cache-from: type=gha,scope=image-arm64
-          cache-to: ${{ env.IS_MAIN_PUSH == 'true' && 'type=gha,scope=image-arm64,mode=max' || '' }}
-          build-args: |
-            VITE_GIT_SHA=${{ github.sha }}
-            RELEASE_SHA=${{ github.sha }}
-
-      - name: Every NIF loads on arm64
-        run: ci/bin/image-nif-smoke engram:arm64-smoke aarch64
-
-      - name: Image name
-        id: name
-        if: env.IS_MAIN_PUSH == 'true'
-        run: echo "ghcr_image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/engram" >> "$GITHUB_OUTPUT"
-
-      - name: Login to GHCR
-        if: env.IS_MAIN_PUSH == 'true'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Same inputs as the build above, so every layer is a hit in this
-      # builder's local state: this step only exports and pushes.
-      - name: Push arm64 manifest by digest
-        id: push
-        if: env.IS_MAIN_PUSH == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/arm64
-          provenance: false
-          sbom: false
-          outputs: type=image,name=${{ steps.name.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=image-arm64
-          build-args: |
-            VITE_GIT_SHA=${{ github.sha }}
-            RELEASE_SHA=${{ github.sha }}
+          push: "true"
+          cache-to: type=gha,scope=image-arm64,mode=max
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # ---------------------------------------------------------------------------
   # ECR half of the publish (#1290).
@@ -6246,14 +6219,14 @@ jobs:
   # dependency to pin or audit.
   #
   # It also assembles the multi-arch index first: the amd64 manifest from
-  # build-and-publish-image plus the arm64 one from image-arm64, under the
+  # build-and-publish-image plus the arm64 one from publish-image-arm64, under the
   # same GHCR tags. ECR then receives the whole index (imagetools copies every
   # child), so prod's `sha-` tag serves both architectures. ECR's lifecycle
   # never expires an untagged child while a tagged index references it
   # ("If an image is referenced by a manifest list, it cannot be expired",
   # ECR user guide, lifecycle policies).
   mirror-image-to-ecr:
-    needs: [build-and-publish-image, image-arm64]
+    needs: [build-and-publish-image, publish-image-arm64]
     # Skip in lockstep with the build. When build-and-publish-image decides
     # the image already exists, ECR's `sha-` tag is already serving the prod
     # GitOps chain and there is nothing to mirror. No arm64 digest, no
@@ -6262,7 +6235,7 @@ jobs:
       always()
       && needs.build-and-publish-image.result == 'success'
       && needs.build-and-publish-image.outputs.image_exists != 'true'
-      && needs.image-arm64.result == 'success'
+      && needs.publish-image-arm64.result == 'success'
     # GitHub-hosted ON PURPOSE — see the trap note above.
     runs-on: ubuntu-latest
     permissions:
@@ -6289,7 +6262,7 @@ jobs:
           SHA_SHORT: ${{ needs.build-and-publish-image.outputs.sha_short }}
           VERSION: ${{ needs.build-and-publish-image.outputs.version }}
           AMD64_DIGEST: ${{ needs.build-and-publish-image.outputs.amd64_digest }}
-          ARM64_DIGEST: ${{ needs.image-arm64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.publish-image-arm64.outputs.digest }}
         run: |
           set -euo pipefail
           for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do

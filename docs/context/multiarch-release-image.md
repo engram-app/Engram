@@ -9,23 +9,26 @@ architecture pull the same tag.
 
 - `build-and-publish-image` (self-hosted x86, unchanged) pushes the amd64
   manifest to GHCR under the tags and bumps staging (FastRaid is x86).
-- `image-arm64` runs on GitHub's free `ubuntu-24.04-arm` runner (free only
-  because this repo is public; a private repo would pay per minute). On every
-  PR and merge-queue run it builds the arm64 image and runs
+- `image-arm64` (PR, branch push, merge queue; a `ci` gate) and
+  `publish-image-arm64` (main push, after `ci`, in parallel with the x86
+  build) share `.github/actions/arm64-image`. They run on GitHub's free
+  `ubuntu-24.04-arm` runner (free only because this repo is public; a private
+  repo would pay per minute), build the arm64 image and run
   `ci/bin/image-nif-smoke`, which loads every NIF (`Engram.Native`, mjml,
-  y_ex, bcrypt) inside the image. On a main push it also pushes the arm64
-  manifest by digest. Its layer cache is the GitHub cache (`type=gha`),
-  written by main only.
+  y_ex, bcrypt) inside the image. The publish job also pushes the arm64
+  manifest by digest. Layer cache: GitHub cache (`type=gha`), written by main
+  only.
 - `mirror-image-to-ecr` joins the two digests into one index, re-points the
   GHCR tags at it, copies it to ECR and checks both sides with
   `ci/bin/require-multiarch`.
-- `native-arm64` runs the Rust NIF tests on arm64.
+- `native-arm64` runs the Rust NIF tests on arm64 (skipped on the main push,
+  like `image-arm64`: the merge-queue run already proved that tree).
 
 No QEMU: emulating arm64 on the x86 pools costs 5-10x the CPU on shared boxes.
 
 ## Gotchas
 
-- A failed `image-arm64` on main means `mirror-image-to-ecr` is skipped and
+- A failed `publish-image-arm64` on main means `mirror-image-to-ecr` is skipped and
   ECR gets nothing for that commit. `deploy-prod.yml` waits on
   `ci/bin/image-publish-verdict`, which treats that as a failure, not as "image
   already existed".

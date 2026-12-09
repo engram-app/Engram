@@ -21,7 +21,7 @@ expect wait "$P" "" ""       # build running
 expect wait "" "" ""         # jobs not created yet
 expect fail "$K" "$S" "$K"   # build skipped: wrong run or upstream failure
 expect fail "$F" "$S" "$K"
-expect ok   "$S" "" "$S"     # run from before image-arm64 existed
+expect ok   "$S" "" "$S"     # run from before publish-image-arm64 existed
 expect ok   "$S" "" "$K"
 [ "$fail" = 0 ] && echo "image_publish_verdict_test: ok"
 exit "$fail"
