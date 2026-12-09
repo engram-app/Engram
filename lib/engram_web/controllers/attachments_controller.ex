@@ -674,7 +674,8 @@ defmodule EngramWeb.AttachmentsController do
           conn
           |> maybe_skip_compression(att.mime_type)
           |> put_metadata_headers(att)
-          |> send_raw(user, att)
+          |> put_raw_etag(att)
+          |> send_raw_unless_cached(user, att)
         else
           show_json(conn, att)
         end
@@ -697,6 +698,27 @@ defmodule EngramWeb.AttachmentsController do
 
   defp fetch_error(conn, _reason),
     do: conn |> put_status(500) |> json(%{error: "internal error fetching attachment"})
+
+  # Conditional GET (data-transfer audit D2): the web app re-fetched every
+  # image and PDF on each page load. `content_hash` is a keyed HMAC of the
+  # plaintext under the owner's DEK, so it changes exactly when the bytes do.
+  # WEAK on purpose: Bandit skips gzip for a response with a strong ETag (see
+  # the no-transform note below), and weak is all If-None-Match needs. The
+  # response stays `private` (Plug's default cache-control): per-user bytes
+  # must never sit in a shared cache, and Cloudflare honours `private`.
+  defp put_raw_etag(conn, %{content_hash: hash}) when is_binary(hash) and hash != "",
+    do: put_resp_header(conn, "etag", ~s(W/"#{hash}"))
+
+  defp put_raw_etag(conn, _att), do: conn
+
+  defp send_raw_unless_cached(conn, user, att) do
+    with [etag] <- get_resp_header(conn, "etag"),
+         true <- EngramWeb.ETag.matches?(conn, etag) do
+      send_resp(conn, 304, "")
+    else
+      _ -> send_raw(conn, user, att)
+    end
+  end
 
   defp send_raw(conn, _user, %{content: bytes} = att) when is_binary(bytes),
     do: AttachmentRawResponse.send(conn, att, inline_safe?(att.mime_type))

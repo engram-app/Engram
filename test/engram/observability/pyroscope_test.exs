@@ -288,6 +288,12 @@ defmodule Engram.Observability.PyroscopeTest do
       auth = Enum.find_value(headers, fn {k, v} -> if k == "authorization", do: v end)
       assert auth == "Basic dXNlci0xMjM0OnRvay1hYmM="
 
+      # Body is gzipped (data-transfer audit D1: pushed from 3 tasks every
+      # 10s over a billed public IP); Pyroscope ingest honours content-encoding.
+      encoding = Enum.find_value(headers, fn {k, v} -> if k == "content-encoding", do: v end)
+      assert encoding == "gzip"
+      body = :zlib.gunzip(body)
+
       # Body is folded format: "stack count\n" lines.
       assert is_binary(body)
 

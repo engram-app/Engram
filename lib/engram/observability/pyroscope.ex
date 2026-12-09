@@ -433,6 +433,7 @@ defmodule Engram.Observability.Pyroscope do
            params: query,
            body: IO.iodata_to_binary(body),
            headers: [{"content-type", "text/plain"}],
+           compress_body: true,
            auth: {:basic, "#{state.username}:#{state.token}"},
            receive_timeout: 10_000,
            retry: false

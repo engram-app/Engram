@@ -1295,6 +1295,38 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert [_] = get_resp_header(resp, "x-engram-updated-at")
     end
 
+    test "sends a weak ETag and answers If-None-Match with a private 304",
+         %{conn: conn} do
+      conn
+      |> post("/api/attachments", %{
+        path: "p.png",
+        content_base64: Base.encode64("RAWBYTES"),
+        mtime: 1.0
+      })
+      |> json_response(200)
+
+      first = get(conn, "/api/attachments/p.png?raw=1")
+      [etag] = get_resp_header(first, "etag")
+      assert String.starts_with?(etag, "W/\"")
+      assert first.status == 200
+
+      cached =
+        conn |> put_req_header("if-none-match", etag) |> get("/api/attachments/p.png?raw=1")
+
+      assert cached.status == 304
+      assert cached.resp_body == ""
+      assert get_resp_header(cached, "etag") == [etag]
+      assert "private" in Plug.Conn.Utils.list(hd(get_resp_header(cached, "cache-control")))
+
+      stale =
+        conn
+        |> put_req_header("if-none-match", ~s(W/"other"))
+        |> get("/api/attachments/p.png?raw=1")
+
+      assert stale.status == 200
+      assert stale.resp_body == "RAWBYTES"
+    end
+
     test "marks an already-compressed body no-transform so Bandit skips gzip",
          %{conn: conn} do
       # The pure predicate is covered in AttachmentCompressionTest; this is the
