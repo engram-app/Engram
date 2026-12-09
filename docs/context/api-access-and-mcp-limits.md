@@ -1,6 +1,6 @@
 # API access and MCP limits: one cost meter, every tier, every credential
 
-_Last verified: 2026-10-14 (#1974)_
+_Last verified: 2026-12-08 (#2875)_
 
 **Read this before** adding a plan gate on API keys or MCP, re-adding a
 connection cap, or answering "is the API Pro-only?" (it is not).
@@ -14,8 +14,8 @@ credential called; cost is metered where it is incurred.
 
 | Limit | Free | Starter | Pro | Where it is enforced |
 |---|---|---|---|---|
-| `ai_searches_per_day` (THE cost meter) | 50 | unlimited | unlimited | `Engram.Search.search/4`, every transport |
-| `interactions_per_day` (every MCP `tools/call`, any credential; REST with an API key, plugin excepted) | 60 | unlimited | unlimited | `Engram.Interactions.charge/2` in `McpController` `tools/call` dispatch (refusal is an `isError` tool result with the reset time and upgrade link) and `Plugs.RequireInteractionsBudget` (REST 402) |
+| `ai_searches_per_day` (the embed cost meter) | 50 | unlimited | unlimited | `Engram.Search.search/4` via `Engram.DailyBudget`, every transport |
+| `interactions_per_day` (every successful MCP `tools/call` but `list_vaults`, any credential; successful REST with an API key, plugin excepted) | 60 | unlimited | unlimited | `Engram.DailyBudget` from `McpController` `tools/call` dispatch (refusal is an `isError` tool result with the reset time and upgrade link) and `Plugs.RequireInteractionsBudget` (REST 402) |
 | `notes_cap` | 2,000 | 20,000 | 40,000 | note creates and restores (`Notes.check_notes_cap/2`); edits, reads and deletes of an over-cap account are never refused |
 | `index_points_cap` (search points, chunk rows) | 12,000 | 120,000 | 240,000 | `Indexing` floor + daily budget sweep (10:02 re-verify, always on); points cap = `notes_cap` x 6 |
 | `note_points_cap` (points per note, merged past it) | 128 | 1,024 | 1,024 | `Indexing.cap_chunks/3` |
@@ -43,19 +43,36 @@ owner (REST and socket both refuse).
 
 ## What counts against the daily limits
 
-Two meters, both 00:00 UTC fixed windows, both in the BEAM rate limiter.
-`interactions_per_day` (Free 60) counts EVERY MCP `tools/call` (after argument
-validation; `tools/list`, `initialize`, `ping`, `resources/*` and
-`completion/complete` are free) and every vault-scoped REST request made with a
-personal API key (`Plugs.RequireInteractionsBudget`, 402 `limit_exceeded`).
-Not counted: the web UI (Clerk), the plugin (device token, or an API key on a
-request carrying `X-Plugin-Version`), sockets, and account/billing routes.
-`ai_searches_per_day` (Free 50) counts embed searches only, so a search spends
-from both.
+Two meters, one owner: `Engram.DailyBudget` (bucket key, 00:00 UTC fixed
+window, cap lookup, check, charge, refusal analytics and copy, usage). Every
+caller checks first (a `peek`, spends nothing) and charges after the work, so
+concurrent calls can overshoot by what is in flight (permissive, like every
+limiter). Uncapped users (paid, `-1` override, self-host) never touch the
+limiter: they are counted in the PromEx counter
+`engram_prom_ex_rate_limiter_daily_budget_unmetered_total{kind,surface,tier}`.
+
+`interactions_per_day` (Free 60) counts every SUCCESSFUL MCP `tools/call`
+(after argument validation; a tool error (`isError`) spends nothing;
+`list_vaults` is neither charged nor refused; `tools/list`, `initialize`,
+`ping`, `resources/*` and `completion/complete` are free) and every
+vault-scoped REST request made with a personal API key that answers below 400
+(`Plugs.RequireInteractionsBudget`, 402 `limit_exceeded`). Not counted: the web
+UI (Clerk), the plugin (device token, or an API key on a request carrying
+`X-Plugin-Version`), sockets, and account/billing routes. From 75% of the cap
+(45 of 60) every successful MCP result carries one extra text block with the
+calls left and an upgrade link (`DailyBudget.near_cap_notice/1`), so the model
+warns the user before the wall. `/billing/usage` reports `interactions`
+(`used`, `limit`, `resets_at`). `ai_searches_per_day` (Free 50) counts embed
+searches only, so a search spends from both.
+
+Upgrade links in MCP text carry `?src=mcp` (refusals) or `?src=mcp_warn` (the
+near-cap block), before the `#settings/billing` fragment
+(`LimitCopy.upgrade_url/1`); the web app reads it as `checkout_opened.source`.
+The REST 402 `upgrade_url` stays untagged.
 
 ### `ai_searches_per_day` detail
 
-One unit is spent per call to `Search.search/4` (the query embed is the cost).
+One unit is spent per call to `Search.search/4` (the query embed is the cost; `Engram.DailyBudget` counts it).
 Charged after the call, refusals are free, busy results are free.
 
 | Action | Surface | Counts? |
@@ -65,11 +82,12 @@ Charged after the call, refusals are free, busy results are free.
 | `search_notes` with no query (recent list, filters only) | MCP | No (`Search.filter_page/4`) |
 | `suggest_folder` | MCP | Yes |
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
-| `get_notes`, `list_folder`, `list_tags`, `list_fields`, `list_vaults` | MCP | No for search; yes for `interactions_per_day` |
+| `get_notes`, `list_folder`, `list_tags`, `list_fields` | MCP | No for search; yes for `interactions_per_day` |
+| `list_vaults` | MCP | No for either (session opener, never refused) |
 | All write, edit, rename, delete, restore tools | MCP | No |
 | Reads and writes over REST, sockets, plugin sync | all | No for search; REST with a non-plugin API key spends `interactions_per_day` |
 
-Refusal copy: `Handlers.search_cap_error/1` (MCP, says the cap, the 00:00 UTC
+Refusal copy: `DailyBudget.message/2` (MCP, says the cap, the 00:00 UTC
 reset, what still works) and `LimitResponse.halt/5` (REST 402, `limit_key`).
 Free users send "search was rejected while reads still worked" feedback when
 the copy says less than this.
