@@ -54,10 +54,41 @@ defmodule EngramWeb.CSPPipelineTest do
     refute csp =~ "frame-ancestors 'self'"
   end
 
-  test "GET / sets referrer-policy to origin, matching the Cloudflare bundle",
+  test "GET / sets referrer-policy to strict-origin (never a path, nothing on downgrade)",
        %{conn: conn} do
     conn = get(conn, "/")
 
-    assert get_resp_header(conn, "referrer-policy") == ["origin"]
+    assert get_resp_header(conn, "referrer-policy") == ["strict-origin"]
+  end
+
+  # The enforced policy allows inline script only by nonce, so every inline
+  # <script> in the shell (theme bootstrap, runtime config) must carry this
+  # response's nonce, and the nonce must change per response.
+  test "GET / stamps the CSP nonce on every inline script", %{conn: conn} do
+    conn1 = get(conn, "/")
+    [csp] = get_resp_header(conn1, "content-security-policy")
+    [_, nonce] = Regex.run(~r/'nonce-([^']+)'/, csp)
+    refute csp =~ ~r/script-src[^;]*'unsafe-inline'/
+
+    body = html_response(conn1, 200)
+    inline = Regex.scan(~r/<script(?![^>]*\bsrc=)([^>]*)>/, body)
+    assert inline != []
+
+    for [_tag, attrs] <- inline do
+      assert attrs =~ ~s(nonce="#{nonce}"), "inline script without the nonce: #{attrs}"
+    end
+
+    assert body =~ ~s(<script nonce="#{nonce}">window.__ENGRAM_CONFIG__=)
+    refute body =~ "__ENGRAM_CSP_NONCE__"
+
+    [csp2] = get_resp_header(get(build_conn(), "/"), "content-security-policy")
+    refute csp2 =~ nonce
+  end
+
+  test "GET / sends the stricter report-only policy alongside", %{conn: conn} do
+    conn = get(conn, "/")
+
+    [report_only] = get_resp_header(conn, "content-security-policy-report-only")
+    refute report_only =~ ~r/style-src[^;]*'unsafe-inline'/
   end
 end

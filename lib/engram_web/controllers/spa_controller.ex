@@ -1,15 +1,24 @@
 defmodule EngramWeb.SpaController do
   use EngramWeb, :controller
 
+  # Inline <script> tags in index.html (the theme bootstrap) are rewritten
+  # once, at cache time, to carry this placeholder; each response swaps in its
+  # own CSP nonce (`conn.assigns.csp_nonce`, minted by the router's
+  # `put_csp_header`). Only attribute-less `<script>` tags are inline; module
+  # and src scripts load from 'self' and need no nonce.
+  @nonce_placeholder "__ENGRAM_CSP_NONCE__"
+
   def index(conn, _params) do
     conn
     |> put_resp_content_type("text/html")
-    |> send_resp(200, injected_html())
+    |> send_resp(200, injected_html(conn.assigns[:csp_nonce]))
   end
 
-  defp injected_html do
+  defp injected_html(nonce) do
     {pre, post} = cached_split()
-    pre <> config_script() <> post
+    attr = if nonce, do: ~s( nonce="#{nonce}"), else: ""
+
+    String.replace(pre <> config_script() <> post, ~s( nonce="#{@nonce_placeholder}"), attr)
   end
 
   # Cache the split around </head> so each request only interpolates
@@ -42,6 +51,8 @@ defmodule EngramWeb.SpaController do
   defp build_split do
     path = Application.app_dir(:engram, "priv/static/app/index.html")
     html = File.read!(path)
+
+    html = String.replace(html, "<script>", ~s(<script nonce="#{@nonce_placeholder}">))
 
     case String.split(html, "</head>", parts: 2) do
       [pre, rest] -> {pre, "</head>" <> rest}
@@ -90,6 +101,6 @@ defmodule EngramWeb.SpaController do
       |> String.replace("</", "<\\/")
       |> String.replace("<!--", "<\\!--")
 
-    ~s[<script>window.__ENGRAM_CONFIG__=#{json};</script>]
+    ~s[<script nonce="#{@nonce_placeholder}">window.__ENGRAM_CONFIG__=#{json};</script>]
   end
 end
