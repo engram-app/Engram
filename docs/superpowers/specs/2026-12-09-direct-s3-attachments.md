@@ -90,7 +90,9 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
   and it is the last; anything trailing is a failure. AAD alone does not
   enforce this.
 - **`content_hash` v2** = `HMAC(content-hash key, plaintext_digest)` where
-  `plaintext_digest = SHA-256(u32 chunk_count || SHA-256(chunk_1) || ... )`
+  `plaintext_digest = SHA-256(u32be chunk_count || SHA-256(chunk_1) || ... )`
+  (`chunk_count` is a 4-byte big-endian unsigned integer, the same byte
+  order as the AAD fields)
   over plaintext chunks of `HASH_CHUNK = 8 MiB`, a fixed constant in
   `engram_core` that is independent of the transfer part size: changing the
   part size later never rehashes a file. A 0-byte file has `chunk_count = 0`
@@ -105,37 +107,64 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     itself. It must never be used for cross-user dedup.
   - Integrity is not the same as trust. Dropping the read-back means a
     client sealing bug (wrong key, AAD or index) commits a row no reader can
-    open, and F14 makes it unrepairable: a re-upload of the same file hashes
-    equal, so complete adopts the broken row and the plugin's force push
-    skips the upload. So every direct complete enqueues an Oban
+    open, and F14 would make it unrepairable: a re-upload of the same file
+    hashes equal, so complete would adopt the broken row and the plugin's
+    force push would skip the upload. So every direct complete enqueues an Oban
     `VerifyAttachment` job that range-reads and opens every segment
     (S3 to the worker in-region, no transfer charge; about 1 ms of AES-GCM
     per MB; one GET per 8 MiB segment) and recomputes the v2 hash. On a
-    failed open or a hash mismatch it sets `verified = false` and replaces
-    `content_hash` with a value no upload can match, so the next upload of
-    that path is a changed write and the force push re-uploads.
-    `identical_or_changed/4` adopts only rows with `verified` not false.
-    Server-route rows are born verified.
+    failed open or a hash mismatch it sets `verified = false` and **keeps
+    the client's claimed `content_hash` (H)**. The hash is not poisoned:
+    H is the only value a device can match to prove its local bytes are the
+    row's bytes (see the heal rule below), and poisoning it would leave no
+    device able to heal the row. What makes the next upload a real write is
+    `verified = false` itself: `identical_or_changed/4` adopts only rows
+    with `verified` not false, so an identical-hash upload over an
+    unverified row writes new bytes instead of adopting the broken ones.
+    The plugin's force-push skip (`serverStillHasOurBytes`) likewise treats
+    an unverified row as "the server lacks our bytes". Server-route rows
+    are born verified.
   - The job is keyed to the row version it was enqueued for, not the row
     id alone. A changed write updates the same row id in place with a new
     `storage_key` (`Uploads.commit_attachment`), so a job that read the
-    row late, or poisoned by id, would brand a newer legit write broken.
+    row late, or matched by id alone, would brand a newer legit write broken.
     Job args: `attachment_id`, `storage_key`, `storage_version_id`,
     `content_hash` (no key material, no digest). It reads the object at
-    that version, and both the poison and the `verified = true` write are
-    one conditional update matching all four; zero rows updated means the
+    that version, and both the `verified = false` and the `verified = true`
+    write are one conditional update matching all four; zero rows updated means the
     row moved on and the job ends. The unwrapped key comes from the row at
     run time and is checked against the same `storage_key`.
-  - An unverified row is never served: `download-targets` answers it with
-    a per-item `unverified` (no URL, no key), and the listing flags it so a
-    device holding the file re-uploads it, like an absent server copy, and
-    no device pulls it. Until the job runs a row is `verified = nil` and is
-    served; a bad one then fails the reader rules on the client, loudly.
+  - An unverified row is never served, by any route: `download-targets`
+    answers it with a per-item `unverified` carrying H (no URL, no key), and
+    the server download route (`GET /api/attachments/*path?raw=1`, also
+    used by MCP reads and by every client while the flag is off) checks
+    `verified` before sending headers and answers `409 {error:
+    "unverified", content_hash: H}`, never a 200 that fails mid-stream or a
+    5xx. The listing flags the row with H, and no device pulls it. Until
+    the job runs a row is `verified = nil` and is served; a bad one then
+    fails the reader rules on the client, loudly.
+  - **Who heals, exactly.** The plugin handles `unverified` like its
+    existing absent-blob heal (`handleBlobMissing`, `plugin/src/sync.ts`,
+    410 `blob_missing`, #2159/#2160): it re-uploads only when it can prove
+    its local bytes are the row's bytes, meaning the synced state's
+    `serverHash` (the server hash recorded at this device's last converge,
+    for the uploader the H returned by its own complete) equals H **and**
+    the local file still hashes to the fnv hash recorded with it. Any other
+    device (an older copy, an edited copy, no copy) never uploads for this
+    row; it parks a visible issue and keeps its local file untouched. The
+    same per-row-hash attempt budget, per-pass cap and in-flight claim
+    apply. This is the guard against the data-loss case: plugin attachment
+    pushes carry no `base_hash` (last writer wins), so a device holding the
+    previous version must not "heal" over a newer edit. Once the heal write
+    lands the row is verified and the issue clears on the next listing.
   - **That re-upload goes through the server route, never direct.** The
     device holding the file is usually the uploader, on the same build with
     the same sealing bug, so a direct retry would loop (one full upload and
     one full verify read per cycle, forever). The client sends an
-    `unverified` path to the server route (server-sealed, born verified).
+    `unverified` path to the server route (server-sealed, born verified):
+    the single-request POST up to its 11 MB cap, the chunked
+    `/api/attachment-uploads` parts route above it (section 8 step 4), so
+    no file size is stranded.
     The server enforces it too: direct start refuses, per file, any path
     whose live row has `verified = false` (only a direct write can set
     that), with `{error: "direct_refused_unverified", via: "server"}`, until
@@ -265,15 +294,22 @@ repointed to it in the same change.
 ## 6. Download protocol
 
 - **Who may call the direct endpoints** (start, part-urls, complete,
-  download-targets): first-party clients only, meaning the web app's
-  session and the plugin's device token. API keys and third-party OAuth
-  grants (MCP) are refused with 403 and keep the server route, which never
-  hands out a file key. Reason: download-targets returns raw file keys in
-  bulk, and a long-lived API key or a third-party connector should not be
-  able to mint them. Mechanism: a new pipeline with
-  `RequireSession, allow_device_token: true` and no `allow_api_key` (the
-  existing `require_session_allow_plugin` also admits API keys, so it is
-  not reused).
+  download-targets): every credential that may write attachments through
+  the server route today, meaning the web session, the plugin device
+  token and API keys (the plugin still supports API-key sign-in,
+  `plugin/src/auth.ts:72-97`, `settings.apiKey`). Only third-party OAuth
+  grants (MCP agents) are refused, with 403: an agent cannot run the
+  client crypto, and it keeps the server route, which never hands out a
+  file key. An API key could already read every file's plaintext through
+  `?raw=1`, so handing it file keys grants nothing new. Mechanism: the
+  existing `require_session_allow_plugin` pipeline (`RequireSession,
+  allow_api_key: true, allow_device_token: true`, which rejects OAuth
+  grants), reused rather than adding a new one.
+  - The socket advertises `direct_attachments` only on connections whose
+    credential the direct routes accept, so a client is not told to use a
+    route that will refuse it. As a second guard, clients treat a 403 from
+    any direct route as a fallback trigger (section 8 step 4), not as a
+    sync failure.
 - **`POST /api/attachments/download-targets`** `{paths: [..]}` or `{ids:
   [..]}`, up to 100. Per v2 row: `{url, file_key, upload_id, segment_size,
   segment_count, size_bytes, content_hash, mime_type, mtime, updated_at}`.
@@ -297,6 +333,16 @@ repointed to it in the same change.
 - The client fetches, opens segments in `engram_core` + WebCrypto, and checks
   the reader rules. `Range` maps to whole segments
   (`i * (segment_size + 28)`).
+- **Resume and expiry.** A presigned GET lives 10 minutes, and S3 can also
+  403 it earlier (the `signatureAge` deny, or task-role credentials near
+  rotation). The client never reuses a link past its `expires_at`: a
+  resumed or Range download, or any GET that gets a 403, first re-asks
+  `download-targets` for that path. If the fresh answer has the same
+  `storage_version_id` and `upload_id`, it continues from the next whole
+  segment. If either differs (the file changed meanwhile), it discards the
+  partial download and restarts the file from segment 0 on purpose, rather
+  than splicing segments of two versions (which the AAD would reject
+  anyway, as a reader-rule error).
 - Web viewer: images and PDFs already go through `getBlob`, so they decrypt
   into a blob URL. Video/audio streaming via a Service Worker is out of scope.
 
@@ -312,7 +358,8 @@ repointed to it in the same change.
   `Referrer-Policy: no-referrer`. Clients use `fetch`, never navigation, for
   S3 URLs.
 - Bucket (engram-infra): CORS allowing only `https://app.engram.page`,
-  `capacitor://localhost` and `http://localhost`. The last two are the
+  `app://obsidian.md`, `capacitor://localhost` and `http://localhost`.
+  `app://obsidian.md` is desktop Obsidian (Electron). The last two are the
   Obsidian mobile app: the plugin runs inside it, and it is a Capacitor
   shell whose web view sends `Origin: capacitor://localhost` on iOS and
   `http://localhost` on Android. The plugin's `requestUrl` bypasses CORS,
@@ -375,10 +422,16 @@ repointed to it in the same change.
    instead of orphaning; whatever is not finished is aborted by the 24 h
    sweep as usual.
 3. Infra: CORS, bucket policy, task role scope (staging first).
-4. Web, then plugin (which also gains large-file sync, F2). Each falls back to
-   the server route when the flag is off, a direct call fails with a
-   transport error, or start refuses a path as `direct_refused_unverified`
-   (section 4).
+4. Web, then plugin. In the same step, before direct goes on for it, the
+   plugin implements the existing chunked `/api/attachment-uploads` parts
+   route (server-sealed), which also closes F2 with the flag off. Each
+   client falls back to the server route when the flag is off or not
+   advertised, a direct call fails with a transport error, a direct route
+   answers 403 (for example a credential it does not accept), or start
+   refuses a path as `direct_refused_unverified` (section 4). The fallback
+   for a file over 11 MB is always the chunked parts route, never the
+   single-request POST (`JSON_BODY_MAX_BYTES`, `plugin/src/api.ts`), so
+   no file size is left without a working route.
 5. Staging soak, then prod flag on.
 6. Later: an Oban job re-seals v1 rows to v2 (server reads each once) so every
    download goes direct; then the `{via: "server"}` branch goes. The re-seal
@@ -414,7 +467,8 @@ repointed to it in the same change.
 - Start: a retried `client_upload_id` with the same params returns the same
   session; one with other params is 409; an id whose session expired after
   completing never touches the live attachment's object.
-- Staging, per runtime (web, Capacitor, plugin `requestUrl`): a PUT whose
+- Staging, per runtime (web, desktop Obsidian `app://obsidian.md`, mobile
+  Obsidian on iOS and Android, plugin `requestUrl`): a PUT whose
   body is longer or shorter than the signed length is rejected by S3.
 - `VerifyAttachment`: a part sealed with the wrong key or index marks the
   row unverified, and the next upload of the same bytes is a changed write.
@@ -424,10 +478,24 @@ repointed to it in the same change.
 - Unverified loop break: a direct write fails verify; the next direct start
   for that path is refused `direct_refused_unverified`; the client uploads
   through the server route; the row ends `verified = true` and direct start
-  for that path is accepted again.
-- Token surfaces: an API key and an OAuth grant get 403 from start,
-  part-urls, complete and download-targets; the web session and the plugin
-  device token get through.
+  for that path is accepted again. Repeated for a 20 MB file from the
+  plugin: the fallback goes through the chunked parts route and verifies.
+- Failed verify keeps the claimed hash: the row keeps H with `verified =
+  false`, and an identical-hash upload over it is a write, not an adopt.
+- Heal predicate: two plugin devices, one holding the previous version and
+  one holding the uploaded bytes (recorded `serverHash` = H). Only the
+  second re-uploads; the row ends verified with the new bytes; the first
+  never uploads and keeps its file.
+- Server download route on an unverified row: `?raw=1` and MCP reads
+  answer `409 unverified` before any body byte.
+- Token surfaces: an OAuth grant gets 403 from start, part-urls, complete
+  and download-targets and is not advertised `direct_attachments`; the web
+  session, the plugin device token and an API key get through.
+- 403 fallback: a plugin whose direct call gets a 403 with the flag on
+  syncs the attachment through the server route.
+- Download resume: a Range resume after the link expired re-asks
+  download-targets; same version continues, a changed version restarts
+  from segment 0.
 - Kill switch: with the flag off, start refuses and download-targets says
   `via: server`, while an already-open session still gets part-urls and
   completes.
