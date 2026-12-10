@@ -398,6 +398,19 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   defp apply_entry(user, vault, vault_id, {path, %{"note_id" => note_id}}, notes)
        when is_binary(path) and is_binary(note_id) do
+    # An index key outside the vault (`file:/Users/a/n.md`, claimed by a plugin
+    # that enrolled a file Obsidian opened from outside the vault) is never
+    # projected: `rename_note/5` refuses it anyway, and as a :conflict it would
+    # re-log and re-try on every run. Counted as malformed instead.
+    if Notes.PathSanitizer.vault_path?(path),
+      do: apply_vault_entry(user, vault, vault_id, path, note_id, notes),
+      else: apply_entry(user, vault, vault_id, {path, :outside_vault}, notes)
+  end
+
+  defp apply_entry(user, _vault, vault_id, {_path, _other}, _notes),
+    do: malformed_entry(user, vault_id)
+
+  defp apply_vault_entry(user, vault, vault_id, path, note_id, notes) do
     case Map.fetch(notes, note_id) do
       {:ok, :foreign} ->
         # Another vault's note, published into THIS vault's index (prod
@@ -454,7 +467,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
     end
   end
 
-  defp apply_entry(user, _vault, vault_id, {_path, _other}, _notes) do
+  defp malformed_entry(user, vault_id) do
     # The path is NOT logged, in the message or the metadata. Interpolating it
     # into the message body would ship a plaintext note path to Loki and
     # CloudWatch in the clear — RedactFilter deliberately does not touch

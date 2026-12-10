@@ -28,8 +28,76 @@ defmodule Engram.Notes.PathSanitizer do
   # Legit paths settle in one or two passes; this only bounds a hostile nesting.
   @max_decode_passes 8
 
+  # The plugin's `isVaultPath` (Engram-obsidian `src/vault-path.ts`); keep the
+  # two in step. A URL scheme then a slash (`file:/`, `obsidian://`), one of the
+  # schemes Obsidian/Capacitor give files with anything but whitespace after
+  # (`App: ideas.md` is a title), or a Windows drive (`C:`, `C:\`, `C:/`).
+  @scheme_then_slash ~r/^[A-Za-z][A-Za-z0-9+.-]*:[\\\/]/
+  @file_schemes ~r/^(?:file|obsidian|app|capacitor|content):(?!\s)/i
+  @drive ~r/^[A-Za-z]:(?:[\\\/]|$)/
+
   @doc """
-  Sanitizes a note path. Returns the cleaned path string.
+  True when `path` names a place INSIDE a vault: vault-relative, no URL scheme,
+  no Windows drive, no leading `/` or `\\`, no `..` segment, not empty.
+
+  Newer Obsidian opens a .md from outside the vault in place and gives it a URL
+  path (`file:///Users/a/n.md`). `sanitize/1` alone strips the `:` and stores
+  `file/Users/a/n.md`, a valid vault path that syncs back into every vault, so
+  writes must refuse such a path rather than clean it. A `:` inside a name
+  (`notes/a:b.md`) is still a vault path; `sanitize/1` strips it as before.
+
+  Checked on the raw path and on every form `sanitize/1` would decode it
+  through (null bytes, percent-encoding, leading whitespace), so an encoded
+  `file%3A%2F...` cannot slip past.
+  """
+  @spec vault_path?(term()) :: boolean()
+  def vault_path?(path) when is_binary(path),
+    do: path |> decoded_forms() |> Enum.all?(&vault_form?/1)
+
+  def vault_path?(_), do: false
+
+  @doc """
+  The write-side gate: `{:ok, sanitize(path)}` for a vault path, else
+  `{:error, :invalid_path}` (also when it sanitizes to nothing). Every note
+  create, write and rename goes through this, never `sanitize/1` alone.
+  """
+  @spec validate(term()) :: {:ok, String.t()} | {:error, :invalid_path}
+  def validate(path) do
+    with true <- vault_path?(path),
+         clean when clean != "" <- sanitize(path) do
+      {:ok, clean}
+    else
+      _ -> {:error, :invalid_path}
+    end
+  end
+
+  @invalid_path_message "path must be relative to the vault root: no leading / or \\, " <>
+                          "drive letter (C:), URL scheme (file:) or .. segment"
+
+  @doc "The one human-readable refusal for a path `validate/1` rejects."
+  @spec invalid_path_message() :: String.t()
+  def invalid_path_message, do: @invalid_path_message
+
+  defp decoded_forms(path), do: decoded_forms(path, [path], @max_decode_passes)
+
+  defp decoded_forms(_path, acc, 0), do: acc
+
+  defp decoded_forms(path, acc, passes_left) do
+    next = path |> String.replace("\x00", "") |> URI.decode() |> String.trim_leading()
+    if next == path, do: acc, else: decoded_forms(next, [next | acc], passes_left - 1)
+  end
+
+  defp vault_form?(""), do: false
+  defp vault_form?(<<c, _::binary>>) when c in [?/, ?\\], do: false
+
+  defp vault_form?(path) do
+    not (Regex.match?(@scheme_then_slash, path) or Regex.match?(@file_schemes, path) or
+           Regex.match?(@drive, path)) and ".." not in String.split(path, ["/", "\\"])
+  end
+
+  @doc """
+  Sanitizes a note path. Returns the cleaned path string. Use `validate/1` on
+  a write: this cleans, it never refuses.
   """
   @spec sanitize(String.t()) :: String.t()
   def sanitize(""), do: ""
@@ -60,6 +128,9 @@ defmodule Engram.Notes.PathSanitizer do
   Sanitizes a rename/move TARGET folder. The vault root (`""` or `"/"`)
   passes through as `""`; a non-empty target that cleans to `""` (`..`,
   `%2e%2e`) is `{:error, :invalid_path}` rather than a silent move to root.
+
+  Folder targets keep this lenient cleaning (`../a` moves into `a`): a folder
+  cannot name a file outside the vault. Note paths use `validate/1`.
   """
   @spec sanitize_target(String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
   def sanitize_target(path) do

@@ -193,7 +193,104 @@ defmodule Engram.Notes.PathSanitizerTest do
     end
   end
 
+  # ---------------------------------------------------------------------------
+  # Vault-path rule: mirrors the plugin's `isVaultPath` (Engram-obsidian
+  # src/vault-path.ts). Newer Obsidian opens a .md OUTSIDE the vault with a
+  # URL path (`file:///Users/a/n.md`); sanitize/1 used to turn that into
+  # `file/Users/a/n.md`, which synced back into the vault and let the plugin
+  # move the user's real outside file into it.
+  # ---------------------------------------------------------------------------
+
+  # The entry-point vectors (Engram.Test.NonVaultPaths) plus the rule's edges.
+  @non_vault_paths Engram.Test.NonVaultPaths.rejected() ++
+                     [
+                       "FILE:///x.md",
+                       "file:x.md",
+                       "obsidian://open?path=x",
+                       "app://local/x.md",
+                       "capacitor://localhost/_capacitor_file_/x.md",
+                       "content://com.android/x.md",
+                       "https://example.com/x.md",
+                       "\\abs\\x.md",
+                       "C:/x.md",
+                       "c:",
+                       "a\\..\\b.md",
+                       "a/..",
+                       "",
+                       # Encoded and padded forms sanitize/1 would decode or trim into the same
+                       # outside path, so the rule sees them too.
+                       "file%3A%2F%2F%2FUsers%2Fa%2Fn.md",
+                       "file%253A%252FUsers%252Fa.md",
+                       "%2Fabs%2Fx.md",
+                       "a/%2e%2e/b.md",
+                       " /abs/x.md",
+                       "\0/abs/x.md"
+                     ]
+
+  @vault_paths Enum.map(Engram.Test.NonVaultPaths.allowed(), &elem(&1, 0)) ++
+                 [
+                   "n.md",
+                   "todo:list.md",
+                   "Notes/HH:MM.md",
+                   # A colon then a space is a title, not a scheme (plugin 8f46b473).
+                   "content: plan.md",
+                   "Obsidian: tips.md",
+                   "C: notes.md",
+                   "a..b.md",
+                   "notes/...md",
+                   "Notes/日本語.md",
+                   "Notes/🧠 Brain Dump.md",
+                   "file/Users/a/n.md"
+                 ]
+
+  describe "vault_path?/1" do
+    test "rejects outside-vault, absolute, drive and traversal paths" do
+      for path <- @non_vault_paths do
+        refute PathSanitizer.vault_path?(path), "expected #{inspect(path)} to be rejected"
+      end
+    end
+
+    test "accepts vault-relative names, including ':' mid-name and scheme-word titles" do
+      for path <- @vault_paths do
+        assert PathSanitizer.vault_path?(path), "expected #{inspect(path)} to be allowed"
+      end
+    end
+
+    test "non-binaries are not vault paths" do
+      refute PathSanitizer.vault_path?(nil)
+      refute PathSanitizer.vault_path?(42)
+    end
+  end
+
+  describe "validate/1" do
+    test "a non-vault path is {:error, :invalid_path}" do
+      for path <- @non_vault_paths do
+        assert PathSanitizer.validate(path) == {:error, :invalid_path}, inspect(path)
+      end
+    end
+
+    test "a vault path returns exactly what sanitize/1 stores (':' still stripped)" do
+      for path <- @vault_paths do
+        assert PathSanitizer.validate(path) == {:ok, PathSanitizer.sanitize(path)}, inspect(path)
+      end
+
+      assert PathSanitizer.validate("notes/a:b.md") == {:ok, "notes/ab.md"}
+      assert PathSanitizer.validate("App: ideas.md") == {:ok, "App ideas.md"}
+    end
+
+    test "a vault path that sanitizes to nothing is {:error, :invalid_path}" do
+      for path <- ["***", "\"?\"", " "] do
+        assert PathSanitizer.validate(path) == {:error, :invalid_path}, inspect(path)
+      end
+    end
+  end
+
   describe "sanitize_target/1" do
+    test "folder targets keep lenient cleaning (a folder cannot name an outside file)" do
+      assert PathSanitizer.sanitize_target("file:/Users/a") == {:ok, "file/Users/a"}
+      assert PathSanitizer.sanitize_target("App: ideas") == {:ok, "App ideas"}
+    end
+
     test "root passes through as empty" do
       assert PathSanitizer.sanitize_target("") == {:ok, ""}
       assert PathSanitizer.sanitize_target("/") == {:ok, ""}

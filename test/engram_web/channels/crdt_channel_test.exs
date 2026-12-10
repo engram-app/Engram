@@ -193,11 +193,40 @@ defmodule EngramWeb.CrdtChannelTest do
       refute {reply, body[:reason]} == {:error, "id_conflict"}
     end
 
-    test "nil path replies bad_path without crashing the channel", %{socket: socket} do
+    # Was `bad_path`, a reason no released plugin knows: it read as a server
+    # fault and paused every create in the vault. `bad_doc_id` is in every
+    # released plugin's terminal list (dropped, logged, no file touched).
+    test "nil path replies invalid_path without crashing the channel", %{socket: socket} do
       ref = push(socket, "crdt_create", %{"doc_id" => Ecto.UUID.generate(), "path" => nil})
-      assert_reply ref, :error, %{reason: "bad_path"}
+      assert_reply ref, :error, %{reason: "bad_doc_id", error: "invalid_path"}
       ref2 = push(socket, "crdt_catchup_since", %{})
       assert_reply ref2, :ok, %{changes: _}
+    end
+
+    # Obsidian 1.14+ opens a .md from outside the vault with a URL path. The
+    # server used to store `file:/Users/a/n.md` as `file/Users/a/n.md`, which
+    # synced back into the vault and let the plugin move the real outside file.
+    test "a path outside the vault is refused before any row or claim", ctx do
+      %{socket: socket, user: user, vault: vault} = ctx
+
+      for path <- Engram.Test.NonVaultPaths.rejected() do
+        id = UUIDv7.generate()
+        ref = push(socket, "crdt_create", %{"doc_id" => id, "path" => path})
+        assert_reply ref, :error, %{reason: "bad_doc_id", error: "invalid_path"}
+        assert {:error, :not_found} = Notes.get_note_by_id(user, vault, id), inspect(path)
+      end
+
+      assert {:error, :not_found} = Notes.get_note(user, vault, "file/Users/a/n.md")
+    end
+
+    test "a ':' mid-name or scheme-word title still creates", ctx do
+      %{socket: socket, user: user, vault: vault} = ctx
+
+      for {input, stored} <- Engram.Test.NonVaultPaths.allowed() do
+        ref = push(socket, "crdt_create", %{"doc_id" => UUIDv7.generate(), "path" => input})
+        assert_reply ref, :ok, %{doc_id: _}, 2_000
+        assert {:ok, _} = Notes.get_note(user, vault, stored), inspect(input)
+      end
     end
 
     test "non-UUID doc_id replies bad_doc_id without crashing the channel", %{socket: socket} do

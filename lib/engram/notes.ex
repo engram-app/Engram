@@ -5778,7 +5778,9 @@ defmodule Engram.Notes do
   defp keyless_ids_at(_user, _vault, _paths), do: %{}
 
   @doc """
-  Renames a note to a new path. Sanitizes the new path, updates folder and title.
+  Renames a note to a new path. The new path must pass
+  `PathSanitizer.validate/1` (`{:error, :invalid_path}` otherwise, nothing
+  claimed or moved); the sanitized form is stored, with folder and title.
   Returns {:ok, updated_note} or {:error, :not_found}.
 
   `note_id:` renames only if THAT note is at `old_path`, `{:error, :not_found}`
@@ -5786,9 +5788,15 @@ defmodule Engram.Notes do
   have moved and another note taken its old path since.
   """
   @spec rename_note(map(), map(), String.t(), String.t(), keyword()) ::
-          {:ok, Note.t()} | {:error, :not_found | :conflict | term()}
+          {:ok, Note.t()} | {:error, :not_found | :conflict | :invalid_path | term()}
   def rename_note(user, vault, old_path, new_path, opts \\ []) do
-    new_path = PathSanitizer.sanitize(new_path)
+    case PathSanitizer.validate(new_path) do
+      {:ok, new_path} -> do_rename_note(user, vault, old_path, new_path, opts)
+      {:error, :invalid_path} = error -> error
+    end
+  end
+
+  defp do_rename_note(user, vault, old_path, new_path, opts) do
     new_folder = Helpers.extract_folder(new_path)
     now = DateTime.utc_now()
 
@@ -11863,7 +11871,12 @@ defmodule Engram.Notes do
     do:
       {:error, Note.changeset(%Note{}, %{}) |> Ecto.Changeset.add_error(:path, "can't be blank")}
 
-  defp validate_path(path), do: {:ok, path}
+  # The one write gate for a note path (`PathSanitizer.validate/1`): a path
+  # outside the vault (`file:/Users/a/n.md`, `/abs`, a drive, `..`) is refused,
+  # never cleaned into a vault path that syncs back to every device.
+  defp validate_path(path) do
+    with {:ok, _clean} <- PathSanitizer.validate(path), do: {:ok, path}
+  end
 
   @doc """
   The `content_hash` of `content` for `user`: what reads return and what a

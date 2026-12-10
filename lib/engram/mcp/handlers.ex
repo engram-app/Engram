@@ -417,7 +417,11 @@ defmodule Engram.MCP.Handlers do
     path = args["path"] || ""
     text = args["text"] || ""
 
-    with {:ok, position} <- resolve_append_position(args["position"]) do
+    # Refused up front: append_or_create/6 looks the path up raw, then
+    # sanitized, and creates at the sanitized form, which would turn an
+    # outside path (`file:/x`) into a vault one (`file/x`).
+    with {:ok, position} <- resolve_append_position(args["position"]),
+         {:ok, _stored} <- note_path(path) do
       # The frontmatter-misparse guard runs INSIDE rebuild, so it checks the
       # content rmw_upsert actually rebuilds from (the locked row's).
       rebuild = fn content ->
@@ -497,6 +501,9 @@ defmodule Engram.MCP.Handlers do
 
       {:error, :conflict} ->
         ToolError.error(:path_conflict, "Note rename conflict: #{stored} is already taken")
+
+      {:error, :invalid_path} ->
+        ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
 
       # Same catch-all as rename_folder below, and now load-bearing for a second
       # reason: rename_note/5 claims the path in the CRDT authority before
@@ -804,6 +811,9 @@ defmodule Engram.MCP.Handlers do
           auto_place_folder(user, vault, title, content)
         end)
 
+    # The folder is cleaned like any folder target (`../x` lands in `x`); the
+    # joined note path then has to pass the note-path rule in upsert_note.
+    folder = Notes.PathSanitizer.sanitize(folder)
     filename = String.replace(title, "/", "-") <> ".md"
     path = if folder != "", do: "#{folder}/#{filename}", else: filename
 
@@ -1925,6 +1935,9 @@ defmodule Engram.MCP.Handlers do
       {:error, {:invalid_canvas, rule}} ->
         ToolError.error(:invalid_canvas, "Not a valid .canvas: #{rule}")
 
+      {:error, :invalid_path} ->
+        ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
+
       {:error, :crdt_state_drift} ->
         ToolError.error(
           :note_state_drift,
@@ -2176,6 +2189,13 @@ defmodule Engram.MCP.Handlers do
   defp replace_rebuild(_heading, _content, _level), do: :none
 
   defp title(args), do: args["title"] || "Untitled"
+
+  # `PathSanitizer.validate/1` as an MCP refusal, for the one tool that
+  # sanitizes a note path itself before writing.
+  defp note_path(path) do
+    with {:error, :invalid_path} <- Notes.PathSanitizer.validate(path),
+         do: ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
+  end
 
   defp explicit_folder(%{"suggested_folder" => f}) when is_binary(f) and f != "",
     do: String.trim_trailing(f, "/")
