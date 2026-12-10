@@ -1923,7 +1923,7 @@ defmodule EngramWeb.McpControllerTest do
         |> call_tool("suggest_folder", %{"description" => "vitamin d"})
         |> tool_text()
 
-      assert text =~ "ai_searches_per_day"
+      assert text =~ "Daily limit of 1 searches reached"
     end
   end
 

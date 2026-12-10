@@ -45,7 +45,7 @@ defmodule EngramWeb.McpInteractionsCapTest do
     assert result["isError"] == true
     assert result["_meta"]["engram.page/error_code"] == "rate_limited"
     [%{"text" => text}] = result["content"]
-    assert text =~ "interactions_per_day"
+    assert text =~ "Engram tool calls a day"
     assert text =~ ~r/\b2\b/
     assert text =~ ~r/00:00 UTC \(in about \d+h\)/
     assert text =~ Engram.Billing.LimitCopy.upgrade_url(:mcp)
