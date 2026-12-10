@@ -109,8 +109,8 @@ defmodule Engram.Storage.PresenceTest do
   # The test adapter answers like S3, so suites stubbed with it see the same.
   describe "on the InMemory test adapter" do
     test "present, a 0-byte object present, absent missing" do
-      :ok = Engram.Storage.InMemory.put("p/a", "x", [])
-      :ok = Engram.Storage.InMemory.put("p/empty", "", [])
+      {:ok, _} = Engram.Storage.InMemory.put("p/a", "x", [])
+      {:ok, _} = Engram.Storage.InMemory.put("p/empty", "", [])
       assert Engram.Storage.presence("p/a", Engram.Storage.InMemory) == :present
       assert Engram.Storage.presence("p/empty", Engram.Storage.InMemory) == :present
       assert Engram.Storage.presence("p/none", Engram.Storage.InMemory) == :missing

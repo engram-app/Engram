@@ -32,7 +32,7 @@ defmodule Engram.Workers.ExportExpirySweepMaintenanceTest do
 
     InMemory.ensure_table()
     key = "exports/maintenance-sweep-#{System.unique_integer([:positive])}.zip"
-    :ok = InMemory.put(key, "zip-bytes")
+    {:ok, _} = InMemory.put(key, "zip-bytes")
 
     user =
       Sandbox.unboxed_run(Repo, fn ->

@@ -124,7 +124,10 @@ defmodule Engram.Workers.FinalizeRevision do
       {ct, nonce} = Envelope.encrypt(text, dek, aad)
       key = Storage.revision_key(rev.user_id, rev.vault_id, rev.note_id, rev.id)
 
-      with :ok <- Storage.adapter().put(key, ct, content_type: "application/octet-stream") do
+      with {:ok, _version} <-
+             Storage.written_version(
+               Storage.adapter().put(key, ct, content_type: "application/octet-stream")
+             ) do
         Repo.update_all(from(r in Revision, where: r.id == ^rev.id),
           set: [
             storage_key: key,

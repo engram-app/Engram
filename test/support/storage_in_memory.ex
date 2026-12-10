@@ -46,8 +46,7 @@ defmodule Engram.Storage.InMemory do
   def put(key, binary, _opts \\ []) do
     ensure_table()
     :ets.insert(@table, {key, binary})
-    add_version(key, {:data, binary})
-    :ok
+    {:ok, add_version(key, {:data, binary})}
   end
 
   @impl true
@@ -62,13 +61,28 @@ defmodule Engram.Storage.InMemory do
 
   @impl true
   def get_range(key, offset, length) do
-    with {:ok, binary} <- get(key) do
-      cond do
-        offset + length <= byte_size(binary) -> {:ok, binary_part(binary, offset, length)}
-        # What S3 answers when not one byte of the range exists.
-        offset >= byte_size(binary) -> {:error, {:http_error, 416, %{body: "InvalidRange"}}}
-        true -> {:error, :invalid_range}
-      end
+    with {:ok, binary} <- get(key), do: slice(binary, offset, length)
+  end
+
+  defp slice(binary, offset, length) do
+    cond do
+      offset + length <= byte_size(binary) -> {:ok, binary_part(binary, offset, length)}
+      # What S3 answers when not one byte of the range exists.
+      offset >= byte_size(binary) -> {:error, {:http_error, 416, %{body: "InvalidRange"}}}
+      true -> {:error, :invalid_range}
+    end
+  end
+
+  # A data version by the id `put/3` returned; a delete marker or an unknown
+  # id is :not_found, as S3 answers a versionId GET it cannot serve.
+  @impl true
+  def get_range_version(key, version_id, offset, length) do
+    ensure_table()
+    seq = String.to_integer(version_id)
+
+    case Enum.find(:ets.lookup(@versions, key), &match?({_, {^seq, {:data, _}}}, &1)) do
+      {_, {_, {:data, binary}}} -> slice(binary, offset, length)
+      nil -> {:error, :not_found}
     end
   end
 
@@ -135,13 +149,17 @@ defmodule Engram.Storage.InMemory do
     seq = String.to_integer(version_id)
 
     case Enum.find(:ets.lookup(@versions, key), &match?({_, {^seq, {:data, _}}}, &1)) do
-      {_, {_, {:data, binary}}} -> put(key, binary)
+      {_, {_, {:data, binary}}} -> with {:ok, _} <- put(key, binary), do: :ok
       nil -> {:error, :not_found}
     end
   end
 
-  defp add_version(key, version),
-    do: :ets.insert(@versions, {key, {System.unique_integer([:monotonic, :positive]), version}})
+  # The new version's id (a data version's is what `put/3` returns).
+  defp add_version(key, version) do
+    seq = System.unique_integer([:monotonic, :positive])
+    :ets.insert(@versions, {key, {seq, version}})
+    Integer.to_string(seq)
+  end
 
   defp ensure_versions_table do
     case :ets.whereis(@versions) do
@@ -270,9 +288,9 @@ defmodule Engram.Storage.InMemory do
   end
 
   defp assemble(key, handle, stored, numbers) do
-    put(key, numbers |> Enum.map(&Map.fetch!(stored, &1)) |> IO.iodata_to_binary())
+    written = put(key, numbers |> Enum.map(&Map.fetch!(stored, &1)) |> IO.iodata_to_binary())
     :ets.delete(@multipart_table, handle)
-    :ok
+    written
   end
 
   @impl true

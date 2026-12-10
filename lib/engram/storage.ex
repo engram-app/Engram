@@ -10,8 +10,13 @@ defmodule Engram.Storage do
   @revisions_root "revisions/"
   @user_roots [@exports_root, @revisions_root]
 
+  @doc """
+  Stores `binary` at `key`. `{:ok, version_id}` names the object version a
+  versioned bucket wrote (nil when it reported none); `:ok` is the same
+  as `{:ok, nil}`. Read it through `written_version/1`.
+  """
   @callback put(key :: String.t(), binary :: binary(), opts :: keyword()) ::
-              :ok | {:error, term()}
+              :ok | {:ok, String.t() | nil} | {:error, term()}
 
   @callback get(key :: String.t()) ::
               {:ok, binary()} | {:error, :not_found | term()}
@@ -22,6 +27,18 @@ defmodule Engram.Storage do
   """
   @callback get_range(key :: String.t(), offset :: non_neg_integer(), length :: pos_integer()) ::
               {:ok, binary()} | {:error, :not_found | term()}
+
+  @doc """
+  `get_range/3` of one object version (`GetObject` with `versionId`), so a
+  reader pinned to the version a row recorded never reads a newer write.
+  An adapter without versions ignores `version_id`.
+  """
+  @callback get_range_version(
+              key :: String.t(),
+              version_id :: String.t(),
+              offset :: non_neg_integer(),
+              length :: pos_integer()
+            ) :: {:ok, binary()} | {:error, :not_found | term()}
 
   @callback delete(key :: String.t()) ::
               :ok | {:error, term()}
@@ -125,7 +142,7 @@ defmodule Engram.Storage do
               key :: String.t(),
               upload_id :: String.t(),
               parts :: [map()]
-            ) :: :ok | {:error, term()}
+            ) :: :ok | {:ok, version_id :: String.t() | nil} | {:error, term()}
 
   @callback abort_multipart_upload(key :: String.t(), upload_id :: String.t()) ::
               :ok | {:error, term()}
@@ -136,6 +153,30 @@ defmodule Engram.Storage do
   self-host on Postgres keeps single-request uploads.
   """
   @callback multipart?() :: boolean()
+
+  @doc """
+  The version a write (`put/3`, `complete_multipart_upload/3`) reported:
+  `{:ok, version_id | nil}`, or its error unchanged.
+  """
+  @spec written_version(:ok | {:ok, String.t() | nil} | {:error, term()}) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def written_version(:ok), do: {:ok, nil}
+
+  def written_version({:ok, version}) when is_binary(version) or is_nil(version),
+    do: {:ok, version}
+
+  def written_version({:error, _} = err), do: err
+
+  @doc """
+  `get_range/3` of `key`, pinned to `version_id` when the row recorded one.
+  """
+  @spec read_range(String.t(), String.t() | nil, non_neg_integer(), pos_integer(), module()) ::
+          {:ok, binary()} | {:error, term()}
+  def read_range(key, version_id, offset, length, adapter \\ adapter())
+  def read_range(key, nil, offset, length, adapter), do: adapter.get_range(key, offset, length)
+
+  def read_range(key, version_id, offset, length, adapter),
+    do: adapter.get_range_version(key, version_id, offset, length)
 
   @doc "Returns the configured storage adapter module."
   def adapter, do: Application.get_env(:engram, :storage, __MODULE__.S3)

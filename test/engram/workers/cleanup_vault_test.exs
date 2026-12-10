@@ -260,7 +260,7 @@ defmodule Engram.Workers.CleanupVaultTest do
         )
 
       key = Engram.Storage.revision_key(user.id, vault.id, note.id, rev.id)
-      :ok = Engram.Storage.adapter().put(key, "v1", [])
+      {:ok, _} = Engram.Storage.written_version(Engram.Storage.adapter().put(key, "v1", []))
 
       Repo.update_all(
         from(r in Engram.Notes.Revision, where: r.id == ^rev.id),
