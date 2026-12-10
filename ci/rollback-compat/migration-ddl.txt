@@ -19,3 +19,23 @@
 # ALTER TABLE ... ADD COLUMN statements, one log line each.
 20261208210000 ALTER TABLE public.client_origin_stats
 20261208210000 ALTER TABLE public.client_origin_stats
+
+# add_attachment_verify_columns_expand (Engram#2902, R4): ten ALTER TABLE
+# ... ADD COLUMN statements through LockTimeoutRetry, one log line each:
+# seven on attachments, two on attachment_uploads, one on users.
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachments
+20261209120000 ALTER TABLE public.attachment_uploads
+20261209120000 ALTER TABLE public.attachment_uploads
+20261209120000 ALTER TABLE public.users
+
+# index_attachments_verify_pending_expand (Engram#2902, R4): two partial
+# indexes built CONCURRENTLY (BoundedIndexBuild), nothing to drop on a
+# fresh build.
+20261209120100 CREATE INDEX public.attachments_verify_pending_requested
+20261209120100 CREATE INDEX public.attachments_verify_pending_user
