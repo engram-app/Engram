@@ -1,11 +1,6 @@
 defmodule EngramWeb.Router do
   use EngramWeb, :router
 
-  # JSON-only routes: nothing to load, frame or submit. `form-action` is not
-  # covered by `default-src`, so it is named: a served attachment must not be
-  # able to post a form even if a type check ever lets one render as HTML.
-  @api_csp "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-
   pipeline :api do
     plug :accepts, ["json"]
 
@@ -18,7 +13,10 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => @api_csp
+      # `form-action` is not covered by `default-src`, so it is named. Kept a
+      # literal (not a module attribute) so sobelow's Config.CSP check sees it.
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
@@ -38,7 +36,10 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => @api_csp
+      # `form-action` is not covered by `default-src`, so it is named. Kept a
+      # literal (not a module attribute) so sobelow's Config.CSP check sees it.
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
