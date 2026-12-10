@@ -76,6 +76,37 @@ function loadPele() {
 	return pelePromise;
 }
 
+// Pele escaping every label is a third-party promise, and its output goes
+// into innerHTML on the app origin. So it passes an SVG-only allowlist first:
+// no script, no foreignObject (HTML inside SVG), no <style> element, no event
+// attributes, no URLs. Everything Pele actually emits (g, path,
+// rect, circle, text, tspan; class, style, data-*, aria-*, transform, ...)
+// is inside DOMPurify's SVG profile, so a diagram draws unchanged.
+type Purify = typeof import("dompurify").default;
+
+let purifyPromise: Promise<Purify> | null = null;
+
+function loadPurify(): Promise<Purify> {
+	purifyPromise ??= whenLoaded(import("dompurify")).then(
+		(m) => m.default,
+		(err) => {
+			purifyPromise = null;
+			throw err;
+		},
+	);
+	return purifyPromise;
+}
+
+function sanitizeSvg(purify: Purify, svg: string): string {
+	return purify.sanitize(svg, {
+		USE_PROFILES: { svg: true },
+		// Links and images are off in Pele (see above), so no element may carry
+		// a URL at all: no <a>, <use> or <image>, no href of any kind.
+		FORBID_TAGS: ["style", "foreignObject", "a", "use", "image"],
+		FORBID_ATTR: ["href", "xlink:href"],
+	});
+}
+
 let idCounter = 0;
 
 /**
@@ -90,7 +121,7 @@ let idCounter = 0;
  * `icons`/`math` hooks, the two inputs Pele inserts unfiltered.
  */
 export async function renderMermaid(code: string, fontFamily?: string): Promise<string> {
-	const { renderAsync } = await loadPele();
+	const [{ renderAsync }, purify] = await Promise.all([loadPele(), loadPurify()]);
 	idCounter += 1;
 	const { svg } = await renderAsync(code, {
 		images: false,
@@ -98,7 +129,7 @@ export async function renderMermaid(code: string, fontFamily?: string): Promise<
 		idPrefix: `pele-${idCounter}-`,
 		...(fontFamily ? { fontFamily } : {}),
 	});
-	return svg;
+	return sanitizeSvg(purify, svg);
 }
 
 export function rememberedMermaidHeight(surface: Surface, code: string): number | undefined {
