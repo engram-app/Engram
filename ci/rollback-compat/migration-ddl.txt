@@ -1,0 +1,21 @@
+# The DDL each migration logs when NEW's boot runs it on a rollback-compat
+# database (ddl_log_expect_migrations in ddl-log.sh), as ddl_log_read prints
+# it: "<version> <tag> <object>", one line per logged command, duplicates
+# repeated; "<version> -" for a migration that runs no DDL. A pair whose NEW
+# carries a migration its OLD lacks fails until that migration is listed
+# here, so the match stays exact.
+
+# rebuild_link_keys_stale_indexes_expand (R3, Engram#2767, release 0.109.1)
+# over a pre-R3 database: the two notes indexes dropped, the attachments and
+# note_links ones dropped (15.1 literal) and rebuilt (17.0).
+20261204120000 CREATE INDEX public.attachments_link_keys_stale_index
+20261204120000 CREATE INDEX public.note_links_link_keys_stale_index
+20261204120000 DROP index public.attachments_link_keys_stale_index
+20261204120000 DROP index public.note_links_link_keys_stale_index
+20261204120000 DROP index public.notes_link_keys_stale
+20261204120000 DROP index public.notes_link_keys_stale_index
+
+# add_resp_bytes_to_client_origin_stats_expand (release 0.110.0): two
+# ALTER TABLE ... ADD COLUMN statements, one log line each.
+20261208210000 ALTER TABLE public.client_origin_stats
+20261208210000 ALTER TABLE public.client_origin_stats

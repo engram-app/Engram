@@ -114,14 +114,14 @@ defmodule Engram.Release.FloorTest do
     end
   end
 
-  # Chunks retirement step 3: `Engram.Indexing.ChunkRows.write_chunks?/1`
-  # stops writing (and deletes) `chunks` rows once the floor reaches
-  # `ChunkRows.reads_release/0`. 0.106.0 and older read `chunks` only, so a
-  # rollback below 0.107.0 after a stop would miss every stopped note's
-  # chunks. The floor is 0.107.1, not 0.107.0: 0.107.0's budget sweep plans
-  # quadratic on prod for big tenants (Engram#2826), so it is not a safe
-  # rollback target. The floor tag must contain 2806 and 2826
-  # (`priv/release_floor_contains`).
+  # Chunks retirement step 3: no release from this one on reads or writes
+  # `chunks` (`Engram.Indexing.ChunkRows`). 0.106.0 and older read `chunks`
+  # only, so a rollback below 0.107.0 would miss every note re-indexed
+  # since; 0.107.0 and later read `chunk_points` once the copy is done or
+  # the write-stop latch is set (both on SaaS). The floor is 0.107.1, not
+  # 0.107.0: 0.107.0's budget sweep plans quadratic on prod for big tenants
+  # (Engram#2826), so it is not a safe rollback target. The floor tag must
+  # contain 2806 and 2826 (`priv/release_floor_contains`).
   test "the floor covers 0.107.1, which reads chunk_points only and sweeps linearly" do
     assert Engram.Indexing.ChunkRows.reads_release() == "release-v0.107.0"
     assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())

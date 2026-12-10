@@ -215,7 +215,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     assert :kept = HardDelete.strip_trashed(selected, days_ago(30))
 
     assert untouched?(note.id)
-    assert count(Chunk, note.id) == 1, "the restored note lost its chunk rows"
+    assert count(ChunkPoint, note.id) == 1, "the restored note lost its chunk rows"
     assert count(Revision, note.id) == 1
     assert {:ok, "v1"} = Storage.adapter().get(key)
   end
@@ -260,7 +260,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     assert :ok = perform_job(TrashPurge, %{})
 
     assert untouched?(kept.id)
-    assert count(Chunk, kept.id) == 1, "a restorable note lost its chunk rows"
+    assert count(ChunkPoint, kept.id) == 1, "a restorable note lost its chunk rows"
     refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
   end
 

@@ -38,7 +38,7 @@ defmodule Engram.SingleSiteRlsTest do
 
   alias Engram.Auth.DeviceFlow
   alias Engram.KeywordIndex.Stats
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
   alias Engram.Vaults.Vault
   alias Engram.Workers.VaultDeletedEmail
@@ -127,18 +127,18 @@ defmodule Engram.SingleSiteRlsTest do
       note = Engram.Fixtures.insert_note!(user, vault, %{path: "Chunked.md"})
 
       for {position, tokens} <- [{0, 40}, {1, 60}] do
-        %Chunk{}
-        |> Chunk.changeset(%{
-          position: position,
-          char_start: position * 100,
-          char_end: position * 100 + 99,
-          token_count: tokens,
-          qdrant_point_id: Ecto.UUID.generate(),
-          note_id: note.id,
-          user_id: user.id,
-          vault_id: vault.id
-        })
-        |> Repo.insert!(skip_tenant_check: true)
+        Repo.insert!(
+          %ChunkPoint{
+            position: position,
+            char_start: position * 100,
+            char_end: position * 100 + 99,
+            token_count: tokens,
+            point_id: Ecto.UUID.generate(),
+            note_id: note.id,
+            user_id: user.id
+          },
+          skip_tenant_check: true
+        )
       end
 
       # Per-node ETS cache with a TTL: a value cached by an earlier test would

@@ -11,7 +11,7 @@ defmodule Engram.NotesResurrectReindexTest do
   import Mox
 
   alias Engram.Notes
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Repo
   alias Engram.Workers.{DeleteNoteIndex, EmbedNote, ReconcileEmbeddings}
 
@@ -112,7 +112,7 @@ defmodule Engram.NotesResurrectReindexTest do
   end
 
   defp chunk_count(note) do
-    Repo.aggregate(from(c in Chunk, where: c.note_id == ^note.id), :count,
+    Repo.aggregate(from(c in ChunkPoint, where: c.note_id == ^note.id), :count,
       skip_tenant_check: true
     )
   end

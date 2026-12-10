@@ -1208,7 +1208,7 @@ defmodule Engram.Crypto.UserDekRotation do
   #   `RefreshKeywordVectors` (resparse in place, no embedder). A point's
   #   payload holds no filter HMAC since R3a (`u`, `v`, `n` only), so no
   #   payload is rewritten.
-  # * Chunk reuse (here): `chunks.context_hmac` is keyed on the content-hash
+  # * Chunk reuse (here): `chunk_points.context_hmac` is keyed on the content-hash
   #   subkey (`Crypto.dek_content_hash_key/1`). Cleared (the old behaviour),
   #   the next index of any note re-embedded every chunk. It is remapped
   #   old-key -> new-key through the fingerprints the note's current text
@@ -1662,15 +1662,13 @@ defmodule Engram.Crypto.UserDekRotation do
   defp settle_undecryptable(user_id, skipped, status) do
     {:ok, named} =
       Repo.with_tenant(user_id, fn ->
-        {schema, point} = ChunkRows.source()
-
-        from(c in schema,
+        from(c in Engram.Notes.ChunkPoint,
           join: n in Engram.Notes.Note,
           on: n.id == c.note_id,
           where:
-            n.user_id == ^user_id and field(c, ^point) in ^skipped and n.kind == "note" and
+            n.user_id == ^user_id and c.point_id in ^skipped and n.kind == "note" and
               is_nil(n.deleted_at),
-          select: {field(c, ^point), c.note_id}
+          select: {c.point_id, c.note_id}
         )
         |> Repo.all()
       end)

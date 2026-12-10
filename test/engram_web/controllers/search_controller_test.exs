@@ -210,17 +210,14 @@ defmodule EngramWeb.SearchControllerTest do
 
       {:ok, _} =
         Engram.Repo.with_tenant(user.id, fn ->
-          %Engram.Notes.Chunk{}
-          |> Engram.Notes.Chunk.changeset(%{
+          Engram.Repo.insert!(%Engram.Notes.ChunkPoint{
             note_id: note.id,
             user_id: user.id,
-            vault_id: vault.id,
             position: 0,
             char_start: 0,
             char_end: 1,
-            qdrant_point_id: point_id
+            point_id: point_id
           })
-          |> Engram.Repo.insert!()
         end)
 
       {:ok, enc} =

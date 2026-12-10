@@ -48,7 +48,7 @@ defmodule Engram.SearchTenantIdfDbErrorTest do
       # The count ran before this request; put the table back for the
       # display-field rehydration after it.
       Ecto.Adapters.SQL.Sandbox.allow(Repo, test, self())
-      Repo.query!("ALTER TABLE chunks_unavailable RENAME TO chunks")
+      Repo.query!("ALTER TABLE chunk_points_unavailable RENAME TO chunk_points")
 
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
@@ -56,7 +56,7 @@ defmodule Engram.SearchTenantIdfDbErrorTest do
     end)
 
     # The count's query now fails with undefined_table (a Postgrex.Error).
-    Repo.query!("ALTER TABLE chunks RENAME TO chunks_unavailable")
+    Repo.query!("ALTER TABLE chunk_points RENAME TO chunk_points_unavailable")
 
     log =
       capture_log(fn ->

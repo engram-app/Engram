@@ -15,7 +15,7 @@ defmodule Engram.SearchFetchShapeTest do
   import Mox
 
   alias Engram.{Crypto, Notes, Search, ServiceConfig}
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes.ChunkPoint
 
   setup :verify_on_exit!
 
@@ -67,23 +67,16 @@ defmodule Engram.SearchFetchShapeTest do
 
         {:ok, _} =
           Repo.with_tenant(user.id, fn ->
-            %Chunk{}
-            |> Chunk.changeset(%{
+            %ChunkPoint{
+              point_id: id,
               note_id: note.id,
               user_id: user.id,
-              vault_id: vault.id,
               position: rem(i, 2),
               char_start: 0,
-              char_end: 1,
-              qdrant_point_id: id
-            })
+              char_end: 1
+            }
+            |> struct(enc)
             |> Repo.insert!()
-
-            if enc != %{} do
-              %ChunkPoint{point_id: id, note_id: note.id, user_id: user.id, position: rem(i, 2)}
-              |> struct(enc)
-              |> Repo.insert!()
-            end
           end)
 
         {:ok, p} =

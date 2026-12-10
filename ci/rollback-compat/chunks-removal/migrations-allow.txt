@@ -1,0 +1,39 @@
+# Phase-3 data migration results this pair (R4 rolled back to 0.107.1,
+# 0.108.0, 0.109.0 or R3) accepts other than `done`. Every other result
+# fails, including a done ledger that does not re-verify: each such skip is
+# reviewed here, per pair, because after a rollback in prod it never runs
+# on NEW's data either.
+#
+# What R4 changes that OLD's migrations could meet: no schema of its own (its
+# one migration since 0.107.1 is R3's link-key stale index rebuild, indexes
+# only, hooks.sh r3_ddl); its index writes chunk_points only, and on SaaS (copy
+# ledger done, latch set) it never deletes or writes a chunks row. The four
+# targets register the same 20 migrations as 0.106.0 and the same four
+# define reverify? (git grep at each tag), so this is the chunk-reads pair's
+# list (closed Engram#2823, 0.107.0 to 0.106.0, checked by its runs) with
+# reasons for R4. Not yet checked by a run against these targets; the
+# helpers the migrations call were NOT traced.
+#
+# Format: <shape|*> <name before any ':'> <class> <reason>
+* index_versions skipped-done-noreverify done; reads live notes only, writes no chunk row
+* crdt_state_seed skipped-done-noreverify done; seeds CRDT state from note content, no chunk table
+* envelope_format skipped-done-noreverify done; encryption envelopes of note content, no chunk table
+* link_resolution_keys_unicode_15.1.0 skipped-done-noreverify done; link key stamps on candidates and edges, no chunk table
+* note_split skipped-done-noreverify done; note row split, no chunk table
+* note_index_state skipped-done-noreverify done; fills note_index_state for rows older than its trigger; R4's commit recounts chunk_points in the same transaction
+* note_sizes skipped-done-noreverify done; size columns, no chunk table
+* folder_table skipped-done-noreverify closed in phase 1 (prod: since release D); folders only
+* note_name skipped-done-noreverify done; note name columns, no chunk table
+* key_aliases skipped-disabled runs only while the vector rebuild mode is on; note key aliases only
+* person_origin_backfill skipped-disabled needs the analytics keys (set in prod, not here); only enqueues PersonOriginSync jobs
+* note_meta skipped-disabled note_meta_backfill flag key defaults off; prod's value NOT verified; live notes only
+* canvas_shape skipped-disabled canvas_shape_heal is a :db_fallback flag key, default off; absent from prod's service_flags.json, a prod DB row NOT verified; canvas notes only
+# OLD's runner checks the flag before the ledger, so it reports the copy
+# disabled here (flag off, ledger closed in phase 1), as the chunk-reads pair
+# saw (run 47582608564). Prod has the flag ON and the ledger done, so a real
+# rollback skips it as done (the ledger is never reopened there).
+* chunk_points_backfill skipped-disabled chunk_points_backfill is a :db_fallback flag key, default off on OLD and unset here; ledger done in phase 1, as on prod
+# These two stay although most runs print them as unused: OLD's @reboot runner
+# closes them before the forced loop on some runs (timing).
+* note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns, no chunk table
+* name_terms skipped-done-noreverify closed by OLD's @reboot runner and its BackfillNameTerms chain before the loop (the workflow waits for it); names only

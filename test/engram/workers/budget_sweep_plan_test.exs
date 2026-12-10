@@ -51,9 +51,9 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
 
     DataMigrations.reset_cache()
     :ok = DataMigrations.mark_done(IndexVersions.name(), 1)
-    # Readers on `chunk_points` (`ChunkRows.source/0`), as prod 0.107.0.
+    # The copy done (`ChunkRows.copied?/0`), as on prod: no `chunks` work.
     :ok = DataMigrations.mark_done("chunk_points_backfill", 1)
-    :ok = ChunkRows.forget_points()
+    :ok = ChunkRows.forget_copied()
 
     on_exit(fn ->
       DataMigrations.forget("chunk_points_backfill", 1)

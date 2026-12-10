@@ -492,14 +492,13 @@ defmodule Engram.Workers.EmbedNoteTest do
       Engram.UsageMeters.bucket_take(note.user_id, 6_000_000, 6_000_000)
 
       Repo.insert!(
-        %Engram.Notes.Chunk{
+        %Engram.Notes.ChunkPoint{
           note_id: note.id,
           user_id: note.user_id,
-          vault_id: note.vault_id,
           position: 0,
           char_start: 0,
           char_end: 10,
-          qdrant_point_id: Ecto.UUID.generate()
+          point_id: Ecto.UUID.generate()
         },
         skip_tenant_check: true
       )
@@ -1315,7 +1314,7 @@ defmodule Engram.Workers.EmbedNoteTest do
           )
         end)
 
-      refute Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+      refute Repo.exists?(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
                skip_tenant_check: true
              )
     end
@@ -1336,7 +1335,7 @@ defmodule Engram.Workers.EmbedNoteTest do
 
       assert :ok = perform_job(EmbedNote, %{note_id: note.id})
 
-      assert Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+      assert Repo.exists?(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
                skip_tenant_check: true
              )
 
@@ -1364,7 +1363,7 @@ defmodule Engram.Workers.EmbedNoteTest do
       # with no index at all, since it never had one.
       assert :ok = perform_job(EmbedNote, %{note_id: note.id})
 
-      assert Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+      assert Repo.exists?(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
                skip_tenant_check: true
              )
     end
@@ -1437,7 +1436,7 @@ defmodule Engram.Workers.EmbedNoteTest do
 
       assert Engram.UsageMeters.lifetime_embed_tokens(user.id) == 6_000_000
 
-      assert Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+      assert Repo.exists?(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
                skip_tenant_check: true
              )
 
@@ -1804,7 +1803,7 @@ defmodule Engram.Workers.EmbedNoteTest do
       indexed = Engram.Fixtures.raw_note!(note.id)
       assert indexed.embed_hash == indexed.content_hash
 
-      assert Repo.exists?(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
+      assert Repo.exists?(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id),
                skip_tenant_check: true
              )
 
@@ -2414,7 +2413,7 @@ defmodule Engram.Workers.EmbedNoteTest do
     end
 
     defp point_ids(note) do
-      from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id, select: c.qdrant_point_id)
+      from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id, select: c.point_id)
       |> Repo.all(skip_tenant_check: true)
       |> Enum.sort()
     end

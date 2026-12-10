@@ -1,8 +1,8 @@
 defmodule Engram.Notes.ChunkPoint do
   @moduledoc """
   One row per Qdrant point: what search shows for a hit (Task 11, lean
-  table, notes-chunks-hyperopt 2.4/2.4b). Written next to `chunks`, in the
-  same transaction; read by search (`Notes.search_hits_by_qdrant_points/2`).
+  table, notes-chunks-hyperopt 2.4/2.4b): the only table of chunk rows
+  since step 3 of retiring `chunks`; read by search (`Notes.search_hits_by_qdrant_points/2`).
 
   `slice_sum` is the keyed checksum of the chunk's display text (`Indexing.text_sum/2`);
   search re-derives a small note's chunk from its content and checks it.
@@ -12,12 +12,9 @@ defmodule Engram.Notes.ChunkPoint do
   drops it. `member_fps`: a merged point's member
   fingerprints, 8-byte prefixes concatenated.
 
-  `context_hmac`: the chunk-reuse fingerprint, a copy of the twin
-  `chunks.context_hmac` (step 1 of retiring `chunks`). Every writer and
-  clear of the `chunks` column writes this one in the same transaction
-  (`Engram.Indexing.ChunkRows`), and `Engram.DataMigrations.ChunkPoints`
-  copies it onto older rows. Once that ledger is done every reader of chunk
-  rows reads this table instead of `chunks` (`ChunkRows.source/0`, step 2).
+  `context_hmac`: the chunk-reuse fingerprint (`Engram.Indexing.ChunkRows`
+  clears and re-keys it). A row `Engram.DataMigrations.ChunkPoints` copies
+  from `chunks` on an install whose copy was still open carries none.
   """
   use Ecto.Schema
 

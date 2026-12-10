@@ -14,7 +14,7 @@ defmodule Engram.NotePointsCapFlagTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.KeywordIndex
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.Rebuild
@@ -125,7 +125,7 @@ defmodule Engram.NotePointsCapFlagTest do
   defp rows(note),
     do:
       Repo.with_tenant!(note.user_id, fn ->
-        Repo.aggregate(from(c in Chunk, where: c.note_id == ^note.id), :count)
+        Repo.aggregate(from(c in ChunkPoint, where: c.note_id == ^note.id), :count)
       end)
 
   defp embedded(n \\ 0) do

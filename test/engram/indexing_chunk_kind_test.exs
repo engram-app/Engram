@@ -13,7 +13,7 @@ defmodule Engram.IndexingChunkKindTest do
   alias Engram.Indexing
   alias Engram.KeywordIndex.QdrantSparse
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Parsers.Markdown
   alias Engram.ServiceConfig
   alias Engram.UsageMeters
@@ -92,7 +92,7 @@ defmodule Engram.IndexingChunkKindTest do
   end
 
   defp chunk_rows(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position),
       skip_tenant_check: true
     )
   end
@@ -176,7 +176,7 @@ defmodule Engram.IndexingChunkKindTest do
   test "re-indexing unchanged content reuses every point", ctx do
     note = put_note(ctx, @content)
     assert {:ok, 3} = Indexing.index_note(note, ctx.vault, ctx.user)
-    first = note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id)
+    first = note |> chunk_rows() |> Enum.map(& &1.point_id)
     _ = drain(:embedded)
     _ = drain(:upserted)
 
@@ -184,7 +184,7 @@ defmodule Engram.IndexingChunkKindTest do
 
     assert drain(:embedded) == []
     assert drain(:upserted) == []
-    assert note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id) == first
+    assert note |> chunk_rows() |> Enum.map(& &1.point_id) == first
   end
 
   # A chunker v3 index stored the frontmatter chunk as a DENSE point. Under v4
@@ -206,7 +206,7 @@ defmodule Engram.IndexingChunkKindTest do
       )
 
     Repo.update_all(
-      from(c in Chunk, where: c.id == ^fm_row.id),
+      from(c in ChunkPoint, where: c.point_id == ^fm_row.point_id),
       [set: [context_hmac: dense_hmac]],
       skip_tenant_check: true
     )
@@ -221,11 +221,11 @@ defmodule Engram.IndexingChunkKindTest do
     refute Map.has_key?(point["vector"], "dense")
 
     assert [n1, n2, n3] = chunk_rows(note)
-    assert {n1.qdrant_point_id, n2.qdrant_point_id} == {r1.qdrant_point_id, r2.qdrant_point_id}
+    assert {n1.point_id, n2.point_id} == {r1.point_id, r2.point_id}
     # Rewritten under its sparse fingerprint. The v5 id is derived from that
     # fingerprint, so it may equal the old one: the row and the upsert agree.
     assert n3.context_hmac != dense_hmac
-    assert n3.qdrant_point_id == point["id"]
+    assert n3.point_id == point["id"]
   end
 
   @log_lines Enum.map_join(0..29, "\n", fn i ->

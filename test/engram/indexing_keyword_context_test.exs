@@ -14,7 +14,7 @@ defmodule Engram.IndexingKeywordContextTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
 
   defmodule RecordingKeywordIndex do
     @moduledoc false
@@ -149,7 +149,9 @@ defmodule Engram.IndexingKeywordContextTest do
     # A row written by the old text-only encoding.
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(from(c in Chunk, where: c.note_id == ^note.id), set: [token_count: 1])
+        Repo.update_all(from(c in ChunkPoint, where: c.note_id == ^note.id),
+          set: [token_count: 1]
+        )
       end)
 
     assert {:ok, _, 0} = Indexing.resparse_note(note, user)
@@ -160,7 +162,7 @@ defmodule Engram.IndexingKeywordContextTest do
     {:ok, counts} =
       Repo.with_tenant(note.user_id, fn ->
         Repo.all(
-          from(c in Chunk,
+          from(c in ChunkPoint,
             where: c.note_id == ^note.id,
             order_by: c.position,
             select: c.token_count

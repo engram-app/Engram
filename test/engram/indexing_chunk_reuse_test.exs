@@ -14,7 +14,7 @@ defmodule Engram.IndexingChunkReuseTest do
 
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Vector.FilterId
 
   setup :verify_on_exit!
@@ -121,7 +121,7 @@ defmodule Engram.IndexingChunkReuseTest do
   end
 
   defp chunk_rows(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position),
       skip_tenant_check: true
     )
   end
@@ -182,7 +182,7 @@ defmodule Engram.IndexingChunkReuseTest do
 
       assert {:ok, count} = Indexing.index_note(note, ctx.vault)
       assert count > 2, "fixture must produce several chunks (got #{count})"
-      first_ids = note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id)
+      first_ids = note |> chunk_rows() |> Enum.map(& &1.point_id)
       _ = embedded_texts()
       reset(ctx.recorder)
 
@@ -191,7 +191,7 @@ defmodule Engram.IndexingChunkReuseTest do
       assert embedded_texts() == [], "an unchanged note must not reach the embedder"
       assert upserts(ctx.recorder) == [], "an unchanged note must not re-upsert vectors"
       assert deleted_ids(ctx.recorder) == []
-      assert note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id) == first_ids
+      assert note |> chunk_rows() |> Enum.map(& &1.point_id) == first_ids
     end
   end
 
@@ -219,13 +219,13 @@ defmodule Engram.IndexingChunkReuseTest do
       stub_embedder(self())
 
       assert {:ok, _} = Indexing.index_note(note, ctx.vault)
-      before = note |> chunk_rows() |> Map.new(&{&1.position, &1.qdrant_point_id})
+      before = note |> chunk_rows() |> Map.new(&{&1.position, &1.point_id})
       _ = embedded_texts()
       reset(ctx.recorder)
 
       edited = put_note(ctx.user, ctx.vault, "Ferritin levels recovered to 90 ng/mL.")
       assert {:ok, _} = Indexing.index_note(edited, ctx.vault)
-      now = edited |> chunk_rows() |> Map.new(&{&1.position, &1.qdrant_point_id})
+      now = edited |> chunk_rows() |> Map.new(&{&1.position, &1.point_id})
 
       replaced = for {pos, id} <- before, Map.get(now, pos) != id, do: id
       assert length(replaced) == 1, "exactly one section changed"
@@ -441,7 +441,7 @@ defmodule Engram.IndexingChunkReuseTest do
 
       # The shape of every row written before this column existed.
       Repo.update_all(
-        from(c in Chunk, where: c.note_id == ^note.id),
+        from(c in ChunkPoint, where: c.note_id == ^note.id),
         [set: [context_hmac: nil]],
         skip_tenant_check: true
       )
@@ -480,7 +480,7 @@ defmodule Engram.IndexingChunkReuseTest do
 
       for {chunk, hmac} <- Enum.zip(chunks, old) do
         Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and c.position == ^chunk.position),
+          from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^chunk.position),
           [set: [context_hmac: hmac]],
           skip_tenant_check: true
         )
@@ -533,7 +533,7 @@ defmodule Engram.IndexingChunkReuseTest do
       stub_embedder(self())
 
       assert {:ok, count} = Indexing.index_note(note, ctx.vault)
-      ids = note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id)
+      ids = note |> chunk_rows() |> Enum.map(& &1.point_id)
       assert length(Enum.uniq(ids)) == count, "identical chunks must not share a point"
 
       _ = embedded_texts()
@@ -542,7 +542,7 @@ defmodule Engram.IndexingChunkReuseTest do
       assert {:ok, ^count} = Indexing.index_note(note, ctx.vault)
       assert embedded_texts() == []
 
-      assert note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id) |> Enum.sort() ==
+      assert note |> chunk_rows() |> Enum.map(& &1.point_id) |> Enum.sort() ==
                Enum.sort(ids)
     end
   end
@@ -556,7 +556,7 @@ defmodule Engram.IndexingChunkReuseTest do
       stub_embedder(self())
 
       assert {:ok, before_count} = Indexing.index_note(note, ctx.vault)
-      before_ids = note |> chunk_rows() |> Enum.map(& &1.qdrant_point_id)
+      before_ids = note |> chunk_rows() |> Enum.map(& &1.point_id)
       _ = embedded_texts()
       reset(ctx.recorder)
 
@@ -564,7 +564,7 @@ defmodule Engram.IndexingChunkReuseTest do
       assert {:ok, after_count} = Indexing.index_note(shrunk, ctx.vault)
       assert after_count < before_count
 
-      after_ids = shrunk |> chunk_rows() |> Enum.map(& &1.qdrant_point_id)
+      after_ids = shrunk |> chunk_rows() |> Enum.map(& &1.point_id)
 
       assert embedded_texts() == [], "the surviving sections are untouched text"
       assert Enum.all?(after_ids, &(&1 in before_ids))
@@ -581,17 +581,17 @@ defmodule Engram.IndexingChunkReuseTest do
       stub_embedder(self())
 
       assert {:ok, _} = Indexing.index_note(note, ctx.vault)
-      before = note |> chunk_rows() |> Map.new(&{&1.qdrant_point_id, &1.token_count})
+      before = note |> chunk_rows() |> Map.new(&{&1.point_id, &1.token_count})
       _ = embedded_texts()
 
       edited = put_note(ctx.user, ctx.vault, "Ferritin levels recovered to 90 ng/mL.")
       assert {:ok, _} = Indexing.index_note(edited, ctx.vault)
 
-      reused = edited |> chunk_rows() |> Enum.filter(&Map.has_key?(before, &1.qdrant_point_id))
+      reused = edited |> chunk_rows() |> Enum.filter(&Map.has_key?(before, &1.point_id))
       assert reused != []
 
       # A nil here would poison KeywordIndex.Stats.avgdl for the whole vault.
-      assert Enum.all?(reused, &(&1.token_count == before[&1.qdrant_point_id])),
+      assert Enum.all?(reused, &(&1.token_count == before[&1.point_id])),
              "a reused row must keep the token_count of the row it replaces"
 
       assert Enum.all?(reused, &(&1.token_count != nil))
@@ -670,7 +670,7 @@ defmodule Engram.IndexingChunkReuseTest do
       stub_embedder(self())
 
       assert {:ok, _} = Indexing.index_note(note, ctx.vault)
-      before = note |> chunk_rows() |> Enum.map(&{&1.position, &1.qdrant_point_id})
+      before = note |> chunk_rows() |> Enum.map(&{&1.position, &1.point_id})
       _ = embedded_texts()
       reset(ctx.recorder)
 
@@ -686,7 +686,7 @@ defmodule Engram.IndexingChunkReuseTest do
       assert {:error, {:embed_count_mismatch, _got, _want}} =
                Indexing.index_note(edited, ctx.vault)
 
-      assert edited |> chunk_rows() |> Enum.map(&{&1.position, &1.qdrant_point_id}) == before,
+      assert edited |> chunk_rows() |> Enum.map(&{&1.position, &1.point_id}) == before,
              "a failed embed must not disturb the rows already there"
 
       assert deleted_ids(ctx.recorder) == [], "nor delete any of their points"

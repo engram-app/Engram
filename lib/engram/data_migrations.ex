@@ -183,8 +183,8 @@ defmodule Engram.DataMigrations do
     # left alone, a reopened `note_name_key` kept names the only address
     # for its TTL, and the rows it reopened for were found at no path.
     :ok = Engram.Notes.Location.forget_done(name)
-    # And `ChunkRows.points?/0`'s cached answer.
-    :ok = Engram.Indexing.ChunkRows.forget_points()
+    # And `ChunkRows.copied?/0`'s cached answer.
+    :ok = Engram.Indexing.ChunkRows.forget_copied()
     Engram.Backfill.IdWindows.reset_walk(name)
   end
 
