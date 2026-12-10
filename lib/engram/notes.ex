@@ -1873,6 +1873,10 @@ defmodule Engram.Notes do
     )
   end
 
+  # Ecto 3.15 rejects `n.id != ^nil`, so the nil case is a constant true.
+  defp not_except(nil), do: dynamic(true)
+  defp not_except(id), do: dynamic([n], n.id != type(^id, Ecto.UUID))
+
   @doc false
   # S5 (O(1) folder rename plan, Engram#2523): a live note under a folder
   # moved without a cascade keeps its OLD stored path, so it still holds
@@ -1903,7 +1907,7 @@ defmodule Engram.Notes do
           # the vault (a one-time filter, so it never runs without its index).
           where: fragment("to_regclass('notes_path_live') IS NOT NULL"),
           # The note being written may hold its own old key: never a holder.
-          where: is_nil(type(^except, Ecto.UUID)) or n.id != type(^except, Ecto.UUID),
+          where: ^not_except(except),
           select: struct(n, ^@located_fields)
         )
       )
