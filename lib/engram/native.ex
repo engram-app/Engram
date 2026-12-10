@@ -693,10 +693,23 @@ defmodule Engram.Native do
 
   @doc "The v2 plaintext digest (32 bytes) of `pieces`, the file's bytes in order."
   def segment_digest(pieces) do
-    state = segment_digest_new_nif()
-    Enum.each(pieces, &(:ok = sized(:segment_digest_update, &1, [state, &1])))
-    segment_digest_finish_nif(state)
+    state = segment_digest_new()
+    Enum.each(pieces, &segment_digest_update(state, &1))
+    segment_digest_finish(state)
   end
+
+  @doc """
+  A v2 plaintext digest built piece by piece, for a caller that must stop
+  on a read error between pieces: `segment_digest_new/0`, then
+  `segment_digest_update/2` per piece in order, then
+  `segment_digest_finish/1`. A state is single-use and process-local.
+  """
+  def segment_digest_new, do: segment_digest_new_nif()
+
+  def segment_digest_update(state, piece) when is_binary(piece),
+    do: :ok = sized(:segment_digest_update, piece, [state, piece])
+
+  def segment_digest_finish(state), do: segment_digest_finish_nif(state)
 
   @doc """
   `Engram.Crypto.Envelope.encrypt/3`'s engine: `{ct_with_tag, nonce_field}`.

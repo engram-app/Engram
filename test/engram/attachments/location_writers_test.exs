@@ -64,15 +64,9 @@ defmodule Engram.Attachments.LocationWritersTest do
   end
 
   defp at(user, vault, path) do
-    {:ok, att} = Attachments.get_attachment(user, vault, path)
-    att && %{id: att.id, content: bytes(att.content)}
+    {:ok, att} = Engram.Fixtures.get_attachment(user, vault, path)
+    att && %{id: att.id, content: att.content}
   end
-
-  # Format v2 serves the file as a lazy segment stream.
-  defp bytes({:segments, stream}),
-    do: stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary()
-
-  defp bytes(content), do: content
 
   defp refute_stale_path(user, vault, cursor) do
     refute Enum.any?(feed(user, vault, cursor), &match?({"A/" <> _, _}, &1))

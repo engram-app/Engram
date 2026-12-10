@@ -247,7 +247,7 @@ defmodule EngramWeb.AttachmentUploadsControllerTest do
       |> post("/api/attachments", %{path: "photos/a.png", content_base64: Base.encode64("v1")})
       |> json_response(200)
 
-    {:ok, %{storage_key: v1_key}} = Attachments.get_attachment(user, vault, "photos/a.png")
+    {:ok, %{storage_key: v1_key}} = Engram.Fixtures.get_attachment(user, vault, "photos/a.png")
 
     assert %{"attachment" => att} = conn |> complete(id) |> json_response(200)
     assert att["id"] == v1["attachment"]["id"]

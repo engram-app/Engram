@@ -47,7 +47,7 @@ defmodule Engram.Attachments.TimeAtWritersTest do
   test "the plugin's 0 for an unknown time is the epoch, served as 0", ctx do
     {:ok, _} = put(ctx, "z.png", 0)
     assert rows(ctx) == [~U[1970-01-01 00:00:00.000000Z]]
-    {:ok, att} = Attachments.get_attachment(ctx.user, ctx.vault, "z.png")
+    {:ok, att} = Engram.Fixtures.get_attachment(ctx.user, ctx.vault, "z.png")
     assert FileTime.mtime(att) === 0.0
   end
 

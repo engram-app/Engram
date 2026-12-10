@@ -49,10 +49,10 @@ defmodule Engram.Attachments.FormatMatrixTest do
     %{conn: conn, user: user, vault: vault}
   end
 
-  defp put_row(user, vault, :v1, path, bytes) do
-    {:ok, att} = Attachments.upsert_attachment(user, vault, %{path: path, content: bytes})
-    att
-  end
+  # Every server-route write is v2 since #2896; v1 rows are the ones already
+  # stored, which the fixture reproduces.
+  defp put_row(user, vault, :v1, path, bytes),
+    do: Engram.Fixtures.v1_attachment!(user, vault, path, bytes)
 
   defp put_row(user, vault, :v2, path, bytes) do
     {:ok, up} = Uploads.start(user, vault, %{path: path, size_bytes: byte_size(bytes)})
@@ -62,15 +62,9 @@ defmodule Engram.Attachments.FormatMatrixTest do
   end
 
   defp download(user, vault, path) do
-    case Attachments.get_attachment(Crypto.fresh_user(user), vault, path) do
-      {:ok, nil} ->
-        nil
-
-      {:ok, %{content: {:segments, stream}}} ->
-        stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary()
-
-      {:ok, %{content: bytes}} ->
-        bytes
+    case Engram.Fixtures.get_attachment(Crypto.fresh_user(user), vault, path) do
+      {:ok, nil} -> nil
+      {:ok, %{content: bytes}} -> bytes
     end
   end
 

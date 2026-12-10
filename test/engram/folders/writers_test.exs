@@ -130,9 +130,9 @@ defmodule Engram.Folders.WritersTest do
       # ...and the stored paths changed exactly as before (rollback safety).
       assert stored_path(u, v, n1.id) == "Z/B/n1.md"
       assert stored_path(u, v, n2.id) == "Z/n2.md"
-      assert {:ok, %{id: id}} = Attachments.get_attachment(u, v, "Z/B/pic.png")
+      assert {:ok, %{id: id}} = Engram.Fixtures.get_attachment(u, v, "Z/B/pic.png")
       assert id == att.id
-      assert Attachments.get_attachment(u, v, "A/B/pic.png") == {:ok, nil}
+      assert Engram.Fixtures.get_attachment(u, v, "A/B/pic.png") == {:ok, nil}
     end
 
     test "a folder move under another parent re-parents the row", %{user: u, vault: v} do
