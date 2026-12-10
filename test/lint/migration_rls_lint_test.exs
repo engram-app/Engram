@@ -49,7 +49,13 @@ defmodule Engram.MigrationRlsLintTest do
     "20261110130000_note_bodies_pre_nonce_heal_migrate.exs",
     # Same per-user tenant context; it only fills NULL file-time twins on
     # the owner's own rows, run as `engram_app` in `FileTimesFillTest`.
-    "20261118100100_file_times_fill_migrate.exs"
+    "20261118100100_file_times_fill_migrate.exs",
+    # `up` is a no-op: its `@statements` (the self-host copy into
+    # `chunk_points`) are run by `Engram.Release.ChunksContract` through
+    # `BootStep.cross_tenant/2`, on the maintenance credential where one is
+    # configured, else on a self-host's superuser migrator.
+    # `ChunksContractTest` asserts the copied rows.
+    "20261210120000_drop_chunks_table_drops.exs"
   ]
 
   test "tenant-table DML in migrations handles FORCE ROW LEVEL SECURITY" do

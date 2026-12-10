@@ -239,7 +239,6 @@ defmodule Engram.DataMigrations.MaintenancePoolRegistryTest do
     # Ship off until staging validates them; their fleet paths are covered here.
     Engram.ServiceConfig.put_override(:note_meta_backfill, true)
     Engram.ServiceConfig.put_override(:canvas_shape_heal, true)
-    Engram.ServiceConfig.put_override(:chunk_points_backfill, true)
     rows = exercise(DataMigrationsRunner.migrations())
     report(rows)
     assert failures(rows) == []

@@ -38,6 +38,7 @@ defmodule Engram.Release.BootStep do
 
   alias Engram.DataMigrations
   alias Engram.Logger.Metadata
+  alias Engram.Repo.Maintenance
   alias Engram.ServiceConfig.Flags
 
   require Logger
@@ -286,6 +287,70 @@ defmodule Engram.Release.BootStep do
       after
         if concurrent, do: repo.query!("SET lock_timeout = '#{@lock_timeout}'")
       end
+    end
+  end
+
+  @doc """
+  Runs `fun.(repo)` over every tenant's rows, in one transaction bounded by
+  what is left of the boot budget: `{:ok, result}` or `{:error, e}` (a
+  raise included; under #{@min_statement_ms} ms left, `:boot_budget_spent`).
+  The migrator owns the tenant tables but is not a superuser, so FORCE RLS
+  filters every row it reads or writes: in prod a statement on its session
+  sees nothing. The maintenance credential's `maintenance_all` policies
+  see every tenant, so `fun` runs there when it is configured (SaaS), on a
+  one-connection pool opened for it (the eval starts no app). Without it
+  (self-host, whose migrator is a superuser) it runs on the migrator
+  session.
+  """
+  @spec cross_tenant(session(), (module() -> term())) :: {:ok, term()} | {:error, term()}
+  def cross_tenant(%{repo: repo} = session, fun) do
+    left = statement_ms(session)
+
+    cond do
+      left < @min_statement_ms ->
+        {:error, :boot_budget_spent}
+
+      Application.get_env(:engram, :maintenance_repo_enabled, false) ->
+        with_maintenance(fn ->
+          Maintenance.transaction(
+            fn ->
+              _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
+              fun.(Maintenance)
+            end,
+            timeout: left + 5_000
+          )
+        end)
+
+      true ->
+        repo.transaction(
+          fn ->
+            _ = repo.query!("SET LOCAL statement_timeout = #{left}")
+            fun.(repo)
+          end,
+          timeout: left + 5_000
+        )
+    end
+  rescue
+    e -> {:error, e}
+  end
+
+  # The running pool when there is one (a node, a test); else one connection
+  # from the pool's config, for this call only, stopped after it.
+  defp with_maintenance(fun) do
+    case Process.whereis(Maintenance) do
+      nil ->
+        {:ok, pid} = Maintenance.start_link(name: nil, pool_size: 1)
+
+        try do
+          _ = Maintenance.put_dynamic_repo(pid)
+          fun.()
+        after
+          _ = Maintenance.put_dynamic_repo(Maintenance)
+          Supervisor.stop(pid)
+        end
+
+      _pid ->
+        fun.()
     end
   end
 

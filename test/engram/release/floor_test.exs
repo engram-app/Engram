@@ -123,8 +123,7 @@ defmodule Engram.Release.FloorTest do
   # (Engram#2826), so it is not a safe rollback target. The floor tag must
   # contain 2806 and 2826 (`priv/release_floor_contains`).
   test "the floor covers 0.107.1, which reads chunk_points only and sweeps linearly" do
-    assert Engram.Indexing.ChunkRows.reads_release() == "release-v0.107.0"
-    assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())
+    assert Floor.at_least?("release-v0.107.0")
     assert Floor.at_least?("release-v0.107.1")
 
     pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
