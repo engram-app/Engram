@@ -1,0 +1,5 @@
+# Rollback targets of R5 (the chunks drop). Dispatch with old_ref=targets
+# and checks=chunks-drop. The floor R5 needs is R4 (release-v0.111.0), so it
+# is the only target: anything older deletes `chunks` rows and fails on the
+# dropped table, and the deploy floor gate refuses it.
+release-v0.111.0
