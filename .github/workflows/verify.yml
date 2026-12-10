@@ -2639,7 +2639,7 @@ jobs:
   #
   # Same setup as unit-tests (postgres 18.4 + Qdrant CI pin, 3 partitions,
   # --warnings-as-errors) except: no prebuild-mix caches (x86 BEAM files), no
-  # engram-mix-builder image (x86 only), no LAN registry or Hex mirror (a
+  # engram-mix-builder prebuild caches (x86), no LAN registry or Hex mirror (a
   # GitHub-hosted runner cannot reach the LAN), and no Qdrant 1.18.3
   # self-host pin pass (version-blind to the CPU; x86 covers it).
   #
@@ -2662,28 +2662,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Pinned Elixir/OTP (.tool-versions)
-        id: beam
+      # The SAME trixie/OpenSSL 3.5 builder image prebuild-mix pins (read from
+      # that job, one source), arm64 variant, with Rust inside. A bare setup-beam
+      # toolchain links Ubuntu's OpenSSL 3.0 and fails the ML-KEM TLS tests, which
+      # is a toolchain gap, not the arm CPU: prod runs the trixie image.
+      - name: Containerized mix (same builder image as prebuild-mix)
         run: |
-          echo "otp=$(awk '$1=="erlang"{print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
-          echo "elixir=$(awk '$1=="elixir"{sub(/-otp-.*/,"",$2); print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
-
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          otp-version: ${{ steps.beam.outputs.otp }}
-          elixir-version: ${{ steps.beam.outputs.elixir }}
-
-      - name: Rust toolchain (native/ rust-toolchain.toml pin)
-        working-directory: native
-        run: |
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          command -v rustup >/dev/null || {
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          IMG=$(sed -n 's/^ *MIX_BUILDER_IMAGE: "\(.*\)"$/\1/p' .github/workflows/verify.yml | head -1)
+          test -n "$IMG"
+          docker pull -q "$IMG" >/dev/null
+          bash ci/mix-builder/setup.sh "$IMG"
 
       - name: Start postgres and qdrant
         run: |
@@ -2709,17 +2697,15 @@ jobs:
           path: |
             deps
             _build/test
-          key: arm64-exunit-${{ runner.arch }}-${{ steps.beam.outputs.otp }}-${{ steps.beam.outputs.elixir }}-${{ hashFiles('mix.lock', 'native/Cargo.lock') }}
+          key: arm64-exunit-${{ runner.arch }}-${{ hashFiles('mix.lock', 'native/Cargo.lock', 'ci/mix-builder/Dockerfile') }}
           restore-keys: |
-            arm64-exunit-${{ runner.arch }}-${{ steps.beam.outputs.otp }}-${{ steps.beam.outputs.elixir }}-
+            arm64-exunit-${{ runner.arch }}-
 
       - name: Fetch and compile (incl. Rust NIF, native arm64)
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
-          mix local.hex --force
-          mix local.rebar --force
           mix deps.get --only test
           mix compile
 
