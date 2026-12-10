@@ -228,6 +228,15 @@ defmodule Engram.Attachments.UploadsTest do
                  mtime: 1.0
                })
     end
+
+    # The layout NIF takes a u64: a declared size past it must still be
+    # too_large, not an ArgumentError (a 500) from the NIF's argument decode.
+    test "a size past u64 is refused, not raised", %{user: user, vault: vault} do
+      for size <- [0x1_0000_0000_0000_0000, 0x1_0000_0000_0000_0000 * @part] do
+        assert {:error, {:too_large, _}} =
+                 Uploads.start(user, vault, %{path: "big.bin", size_bytes: size, mtime: 1.0})
+      end
+    end
   end
 
   # Refused at the request cast, before any storage round trip.

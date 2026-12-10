@@ -633,6 +633,9 @@ defmodule Engram.Native do
     [{:envelope_seal, seal_calls, seal_bytes}, {:envelope_open, open_calls, open_bytes}]
   end
 
+  # The largest size the segment NIFs' u64 arguments decode.
+  @u64_max 0xFFFF_FFFF_FFFF_FFFF
+
   # Attachment format v2 (native/engram_core/src/segment.rs): the one
   # definition of segment framing, AAD, layout and the plaintext digest.
   # `Engram.Attachments.SegmentedCipher` is the Elixir face; call it, not
@@ -659,7 +662,11 @@ defmodule Engram.Native do
   end
 
   @doc "`{part_size, count}` for a new upload of `size` bytes, or nil if too large."
-  def segment_layout(size) when is_integer(size) and size >= 0, do: segment_layout_nif(size)
+  def segment_layout(size) when is_integer(size) and size >= 0 and size <= @u64_max,
+    do: segment_layout_nif(size)
+
+  # Past u64 the NIF cannot decode it; far past max_size either way.
+  def segment_layout(size) when is_integer(size) and size > @u64_max, do: nil
 
   @doc """
   Segment `index` of a `size`-byte file written at `part_size`:
