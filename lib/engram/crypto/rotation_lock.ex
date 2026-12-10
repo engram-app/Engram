@@ -40,9 +40,29 @@ defmodule Engram.Crypto.RotationLock do
 
   @stale_after_seconds 10 * 60
 
+  # Direct-to-S3 attachments (#2896, spec section 4): a deferred rotation
+  # starts the drain after this long, and a request older than the cap is
+  # ignored (an abandoned rotation must not block direct uploads forever;
+  # 16 h is past the slow-failure bound of about 15.5 h).
+  @drain_after_seconds 10 * 60
+  @drain_cap_seconds 16 * 3600
+
+  @doc """
+  Takes the user's rotation lock: `{:ok, locked_at}`.
+
+  Waits for pending attachment verifies (#2896): a verify job compares a
+  hash made under the current DEK, so a rotation landing under it would
+  brand a correct file failed. While the user has any row with
+  `verified IS NULL AND storage_key IS NOT NULL` (live or tombstone), the
+  acquire returns `{:error, :verify_pending}` (the caller snoozes) after
+  committing `dek_rotation_requested_at`, the drain clock
+  (`draining?/1`). The user row is locked `FOR UPDATE` before that check,
+  so a direct complete holding it `FOR SHARE` either committed its pending
+  row first or is refused afterwards.
+  """
   @spec acquire(Ecto.UUID.t()) ::
           {:ok, DateTime.t()}
-          | {:error, :rotation_in_progress | :not_found | :half_state_pending}
+          | {:error, :rotation_in_progress | :not_found | :half_state_pending | :verify_pending}
   def acquire(user_id) when is_binary(user_id) do
     Repo.transaction(fn ->
       # Postgres advisory lock keyed on the user — serializes concurrent
@@ -51,31 +71,42 @@ defmodule Engram.Crypto.RotationLock do
       key = :erlang.phash2({user_id, :dek_rotation}, 2_147_483_647)
       _ = Repo.query!("SELECT pg_advisory_xact_lock($1)", [key])
 
-      case Repo.one(from(u in User, where: u.id == ^user_id), skip_tenant_check: true) do
+      case Repo.one(from(u in User, where: u.id == ^user_id, lock: "FOR UPDATE"),
+             skip_tenant_check: true
+           ) do
         nil ->
           Repo.rollback(:not_found)
 
         %User{dek_rotation_locked_at: nil} = u ->
-          set_locked(u)
+          lock_unless_verify_pending(u)
 
         %User{dek_rotation_locked_at: at} = u ->
           if stale?(at) do
             if half_state_pending?(user_id) do
               Repo.rollback(:half_state_pending)
             else
-              set_locked(u)
+              lock_unless_verify_pending(u)
             end
           else
             Repo.rollback(:rotation_in_progress)
           end
       end
     end)
-    |> tap(fn
+    |> case do
+      # Committed only the drain clock; the lock is not taken.
+      {:ok, :verify_pending} ->
+        Engram.Accounts.evict_user(user_id)
+        {:error, :verify_pending}
+
       # Post-commit: evict now so cached-user readers on this node do not wait
       # for the NOTIFY. Write gates read the lock fresh (RotationGate.check/1).
-      {:ok, _} -> Engram.Accounts.evict_user(user_id)
-      _ -> :ok
-    end)
+      {:ok, _} = ok ->
+        Engram.Accounts.evict_user(user_id)
+        ok
+
+      err ->
+        err
+    end
   end
 
   @spec release(Ecto.UUID.t()) :: :ok
@@ -110,13 +141,81 @@ defmodule Engram.Crypto.RotationLock do
     ) || false
   end
 
+  @doc """
+  Whether a deferred DEK rotation is draining `user`'s direct uploads: it
+  first waited on pending verifies more than 10 minutes ago, and less than
+  16 hours ago. Direct start, part-urls and complete then answer 503
+  `rotation_in_progress` (a fallback to the server route, which creates no
+  pending row), so the pending rows drain and the rotation can start.
+  Server-route writes are never refused by it. Read under the users row
+  `FOR SHARE` inside a transaction, ordered against `acquire/1`.
+  """
+  @spec draining?(Ecto.UUID.t(), DateTime.t()) :: boolean()
+  def draining?(user_id, now \\ DateTime.utc_now()) when is_binary(user_id) do
+    query = from(u in User, where: u.id == ^user_id, select: u.dek_rotation_requested_at)
+    query = if Repo.in_transaction?(), do: from(u in query, lock: "FOR SHARE"), else: query
+
+    case Repo.one(query, skip_tenant_check: true) do
+      %DateTime{} = at ->
+        age = DateTime.diff(now, at, :second)
+        age > @drain_after_seconds and age <= @drain_cap_seconds
+
+      nil ->
+        false
+    end
+  end
+
   # ── private ─────────────────────────────────────────────────────────────
+
+  # Pending verifies defer the rotation (see `acquire/1`): the drain clock is
+  # set once and kept, unless older than the cap (an abandoned request),
+  # then reset. Returned as a value, not a rollback, so it commits.
+  defp lock_unless_verify_pending(%User{} = user) do
+    if verify_pending?(user.id) do
+      now = DateTime.utc_now(:microsecond)
+
+      requested =
+        case user.dek_rotation_requested_at do
+          %DateTime{} = at ->
+            if DateTime.diff(now, at, :second) > @drain_cap_seconds, do: now, else: at
+
+          nil ->
+            now
+        end
+
+      {1, _} =
+        from(u in User, where: u.id == ^user.id)
+        |> Repo.update_all([set: [dek_rotation_requested_at: requested]],
+          skip_tenant_check: true
+        )
+
+      :verify_pending
+    else
+      set_locked(user)
+    end
+  end
+
+  # Tenant-scoped for the reason `half_state_pending?/1` gives: `attachments`
+  # is FORCE RLS, and an unscoped read would see no row and let the rotation
+  # brand correct files failed. Served by `attachments_verify_pending_user`.
+  defp verify_pending?(user_id) do
+    Repo.with_tenant!(user_id, fn ->
+      Repo.exists?(
+        from(a in Attachment,
+          where: a.user_id == ^user_id and is_nil(a.verified) and not is_nil(a.storage_key)
+        )
+      )
+    end)
+  end
 
   defp set_locked(%User{} = user) do
     now = DateTime.utc_now(:microsecond)
 
     case from(u in User, where: u.id == ^user.id)
-         |> Repo.update_all([set: [dek_rotation_locked_at: now]], skip_tenant_check: true) do
+         |> Repo.update_all(
+           [set: [dek_rotation_locked_at: now, dek_rotation_requested_at: nil]],
+           skip_tenant_check: true
+         ) do
       {1, _} ->
         now
 

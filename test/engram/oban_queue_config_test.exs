@@ -55,6 +55,13 @@ defmodule Engram.ObanQueueConfigTest do
   # review). On `maintenance` it would hold a slot most of every hour and push
   # the daily backstops behind it; on its own 1-slot queue a slow vendor delays
   # only the next JWKS sweep.
+  # #2896: direct-upload read-backs are I/O bound and burst after a sync of
+  # many files; their own lane keeps them off the attachment and sync work.
+  test "attachment verifies run on their own queue of 4" do
+    assert worker_queue(Engram.Workers.VerifyAttachment) == :attachment_verify
+    assert configured_queue_limit(:attachment_verify) == 4
+  end
+
   test "the JWKS sweep runs on its own queue" do
     assert worker_queue(Engram.Workers.CimdJwksRefresh) == :cimd_refresh
   end
