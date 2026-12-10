@@ -118,12 +118,24 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     H is the only value a device can match to prove its local bytes are the
     row's bytes (see the heal rule below), and poisoning it would leave no
     device able to heal the row. What makes the next upload a real write is
-    `verified = false` itself: `identical_or_changed/4` adopts only rows
-    with `verified` not false, so an identical-hash upload over an
-    unverified row writes new bytes instead of adopting the broken ones.
-    The plugin's force-push skip (`serverStillHasOurBytes`) likewise treats
-    an unverified row as "the server lacks our bytes". Server-route rows
-    are born verified.
+    `verified = false` itself, through **one predicate**: `blob_present?/1`
+    (`Engram.Attachments`) returns false for a row with `verified = false`,
+    before any HEAD. An unverified row is a row whose blob is missing, the
+    #2159 rule. Every gate that decides "keep the live row" already asks
+    that predicate: `identical_or_changed/4` before the lock, `own_write/2`
+    under the lock through `{:verify_blob, live}` in `commit_row/8` (so a
+    concurrent heal, or one that reaches the lock with no probed row,
+    rewrites instead of answering `{:unchanged, live}`), and the chunked
+    route's complete. No gate gets its own `verified` check. The plugin's
+    force-push skip (`serverStillHasOurBytes`) likewise treats an
+    unverified row as "the server lacks our bytes". Server-route rows are
+    born verified.
+  - Only a real verdict marks a row unverified: a segment that fails to
+    open under a correctly unwrapped key, a reader-rule failure, or a hash
+    mismatch. A transient S3 error retries the job. An unwrap failure or
+    `rotation_in_progress` (the job read the row around a DEK rotation's
+    rewrap) snoozes the job and never marks the row; it re-reads the
+    wrapped key from the row when it runs again.
   - The job is keyed to the row version it was enqueued for, not the row
     id alone. A changed write updates the same row id in place with a new
     `storage_key` (`Uploads.commit_attachment`), so a job that read the
@@ -134,18 +146,55 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     write are one conditional update matching all four; zero rows updated means the
     row moved on and the job ends. The unwrapped key comes from the row at
     run time and is checked against the same `storage_key`.
-  - An unverified row is never served, by any route: `download-targets`
-    answers it with a per-item `unverified` carrying H (no URL, no key), and
-    the server download route (`GET /api/attachments/*path?raw=1`, also
-    used by MCP reads and by every client while the flag is off) checks
-    `verified` before sending headers and answers `409 {error:
-    "unverified", content_hash: H}`, never a 200 that fails mid-stream or a
-    5xx. The listing flags the row with H, and no device pulls it. Until
-    the job runs a row is `verified = nil` and is served; a bad one then
-    fails the reader rules on the client, loudly.
-  - **Who heals, exactly.** The plugin handles `unverified` like its
-    existing absent-blob heal (`handleBlobMissing`, `plugin/src/sync.ts`,
-    410 `blob_missing`, #2159/#2160): it re-uploads only when it can prove
+  - An unverified row is never served, by any route, and it uses the
+    **existing** missing-blob contract, not a new one: the server download
+    route (`GET /api/attachments/*path?raw=1`, also MCP reads and every
+    client while the flag is off) answers `410 {error: "attachment content
+    missing", code: "blob_missing", reason: "unverified"}` before sending
+    any header (`fetch_error/2` in `AttachmentsController`), and
+    `download-targets` answers the same per item (`{code: "blob_missing",
+    reason: "unverified", content_hash: H}`, no URL, no key). `reason` is
+    for logs only; clients branch on `code`. So every plugin build already
+    in the field treats it as terminal (`issue-store.ts`) and runs its
+    existing heal through the single-request route, with no plugin
+    release.
+  - **A row whose verify is pending is not served either.** `verified` is
+    three-state: the column is added with default `true`, so every
+    existing and every server-route row is verified without a row rewrite;
+    only direct complete writes `nil` (pending). For a pending row,
+    `?raw=1` answers `503 {code: "verify_pending"}` with `Retry-After`, and
+    `download-targets` the same per item. Every shipped plugin treats a 5xx
+    as transient and retries (`categorizeError`, `issue-store.ts`), so
+    other devices simply get the file once it verifies (seconds for small
+    files). Why not serve it: a seal that opens cleanly but holds the wrong
+    plaintext only shows up as a hash mismatch. A device that pulled those
+    bytes during the pending window would record `serverHash = H` and pass
+    the heal predicate below, then "heal" the wrong bytes back as a
+    verified write that overwrites the uploader's correct file. With
+    pending rows unserved, the only device that can hold a copy matching
+    H is the one that uploaded it.
+  - The uploader's own web view of a pending row shows it as
+    "processing"; the plugin uploader already has the file locally.
+  - **The failed verify is announced.** The conditional update that sets
+    `verified = false` also bumps the vault's change seq and broadcasts an
+    attachment upsert for the path carrying H and `blob_missing: true`, in
+    the same transaction, the way any attachment write does. Without it
+    nothing reaches the uploader: it never downloads its own write (its
+    echo is suppressed and its `serverHash` already equals H), so the one
+    device that can heal would stay idle. New plugin builds route an
+    upsert flagged `blob_missing` straight into `handleBlobMissing(path, H,
+    ...)`, the same entry point a 410 on download uses, with no doomed
+    download first; on startup and catch-up the same flag in the changes
+    feed does the same. Shipped builds ignore the flag and download, get
+    the 410, and enter the same path. The uploader of a direct write is
+    always a new build (old builds have no direct code), so the uploader is
+    always covered. The web app: if the tab that uploaded still holds the
+    `File`, it re-uploads through the server route on its own; otherwise
+    the file shows as "upload failed, upload it again" in the web file
+    view, because no browser holds the bytes.
+  - **Who heals, exactly.** The plugin's existing absent-blob heal
+    (`handleBlobMissing`, `plugin/src/sync.ts`, 410 `blob_missing`,
+    #2159/#2160), unchanged: it re-uploads only when it can prove
     its local bytes are the row's bytes, meaning the synced state's
     `serverHash` (the server hash recorded at this device's last converge,
     for the uploader the H returned by its own complete) equals H **and**
@@ -155,16 +204,19 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     same per-row-hash attempt budget, per-pass cap and in-flight claim
     apply. This is the guard against the data-loss case: plugin attachment
     pushes carry no `base_hash` (last writer wins), so a device holding the
-    previous version must not "heal" over a newer edit. Once the heal write
-    lands the row is verified and the issue clears on the next listing.
+    previous version must not "heal" over a newer edit. Pending heals past
+    the per-pass cap are drained by `drainPendingBlobHeals`, which already
+    walks `blob_missing` issues, so no second category exists. Once the
+    heal write lands the row is verified and the issue clears on the next
+    listing.
   - **That re-upload goes through the server route, never direct.** The
     device holding the file is usually the uploader, on the same build with
     the same sealing bug, so a direct retry would loop (one full upload and
-    one full verify read per cycle, forever). The client sends an
-    `unverified` path to the server route (server-sealed, born verified):
-    the single-request POST up to its 11 MB cap, the chunked
-    `/api/attachment-uploads` parts route above it (section 8 step 4), so
-    no file size is stranded.
+    one full verify read per cycle, forever). Every heal push (from
+    `healMissingBlob`) goes to the server route (server-sealed, born
+    verified), never direct: the single-request POST up to its 11 MB cap,
+    the chunked `/api/attachment-uploads` parts route above it (section 8
+    step 4), so no file size is stranded.
     The server enforces it too: direct start refuses, per file, any path
     whose live row has `verified = false` (only a direct write can set
     that), with `{error: "direct_refused_unverified", via: "server"}`, until
@@ -214,8 +266,24 @@ working for the server route.
    - Open-session cap: today's 4 cannot hold one 50-file call. Direct
      sessions get their own count cap (default 200 per user, a product
      number), and their declared bytes count against the quota exactly as
-     open sessions do today, so pending bytes never exceed the plan. Start
-     and part-urls sit behind the existing per-user rate limiter.
+     open sessions do today, so pending bytes never exceed the plan. The
+     session row gets a `direct` boolean. The chunked route's count of 4
+     (`@max_open_sessions` in `Uploads.check_capacity/3`) counts only
+     server-route sessions (`direct = false`), and the direct cap only
+     direct ones, so an open 50-file direct batch never makes a chunked
+     fallback answer `too_many_uploads`. The pending-bytes sum stays over
+     both. Start and part-urls sit behind the existing per-user rate
+     limiter.
+   - **Abort before fallback.** A client that gives up on a direct session
+     first calls the existing `DELETE /api/attachment-uploads/:id`
+     (`Uploads.abort/3`), whose drop runs `AbortMultipartUpload` for a
+     direct session, so its declared bytes leave the quota before the
+     fallback start counts them. Without that, a 1 GB fallback with 1.5 GB
+     of headroom would see 2 GB pending and get a 402 the plugin shows as
+     the upgrade card. Abort on a completed session is already a no-op, so
+     an abort racing a complete that succeeded cannot touch the live row.
+     If the abort itself fails (offline, or a read-only vault, where
+     DELETE is a write), the 24 h sweep reclaims the session as before.
    - The batch is checked in one pass, not by looping today's `start/3`: one
      `fetch_existing` over all `path_hmac`s, one `settle`, one capacity sum,
      one advisory lock, one multi-row insert, and the S3 CreateMultipartUpload
@@ -270,7 +338,11 @@ working for the server route.
    on the row (`storage_version_id`); commit through the existing shared
    commit (quota re-check, rotation gate, `dek_version FOR SHARE`, idempotent
    `completed_at`); enqueue `VerifyAttachment` (section 4). No read-back on
-   the request path. Any mismatch runs `AbortMultipartUpload` before
+   the request path. A complete that fails with a transport error is
+   retried first (complete is idempotent, `committed/3`); the client aborts
+   and falls back only after that, so a complete that actually succeeded is
+   never followed by a second, server-route write of the same file. Any
+   mismatch runs `AbortMultipartUpload` before
    complete, so no object version is ever written. The S3
    calls of one batch run concurrently (bounded); each commit keeps its
    per-path lock.
@@ -309,7 +381,14 @@ repointed to it in the same change.
     credential the direct routes accept, so a client is not told to use a
     route that will refuse it. As a second guard, clients treat a 403 from
     any direct route as a fallback trigger (section 8 step 4), not as a
-    sync failure.
+    sync failure, **except** `403 read_only_vault`: the server route
+    refuses that too, so it stays the terminal refusal it is today, with
+    no fallback attempt.
+  - `download-targets` only reads, so it joins `@read_only_posts` in
+    `EngramWeb.ReadOnlyRoutes` (the one list `VaultPlug` consults).
+    Otherwise every POST counts as a write, and a read-level key or a
+    read-only vault would get a 403 on every download and always fall
+    back. Start, part-urls, complete and the abort DELETE stay writes.
 - **`POST /api/attachments/download-targets`** `{paths: [..]}` or `{ids:
   [..]}`, up to 100. Per v2 row: `{url, file_key, upload_id, segment_size,
   segment_count, size_bytes, content_hash, mime_type, mtime, updated_at}`.
@@ -343,6 +422,19 @@ repointed to it in the same change.
   partial download and restarts the file from segment 0 on purpose, rather
   than splicing segments of two versions (which the AAD would reject
   anyway, as a reader-rule error).
+- **Downloads never write the vault file until the whole file opened.**
+  Segments are written to a temp file outside the synced tree (the
+  plugin's own data folder, which its vault watcher ignores; in the web
+  app, memory or a blob). Only after the final segment opens and the
+  reader rules pass is the vault file replaced, through the same write the
+  current download path uses, so its own-write suppression still applies
+  and the watcher does not see the download as a local edit. A failure at
+  any segment deletes the temp file and leaves the old local file as it
+  was. The plugin's vault-switch fence (`vaultFence`) is checked again
+  right before placing, as the current download path does, so a download
+  that outlives a vault switch places nothing. This also covers a `verified = nil` row that later fails verify,
+  and an overwrite during a download (the pinned version finishes and is
+  placed, then the newer change is applied as its own download).
 - Web viewer: images and PDFs already go through `getBlob`, so they decrypt
   into a blob URL. Video/audio streaming via a Service Worker is out of scope.
 
@@ -427,8 +519,16 @@ repointed to it in the same change.
    route (server-sealed), which also closes F2 with the flag off. Each
    client falls back to the server route when the flag is off or not
    advertised, a direct call fails with a transport error, a direct route
-   answers 403 (for example a credential it does not accept), or start
-   refuses a path as `direct_refused_unverified` (section 4). The fallback
+   answers 403 other than `read_only_vault` (for example a credential it
+   does not accept), or start refuses a path as
+   `direct_refused_unverified` (section 4). Before falling back after a
+   successful start the client aborts the direct session (section 5,
+   "Abort before fallback"). `409 rotation_in_progress` on start or
+   complete is not a fallback trigger: the server route is gated the same
+   way, so the client keeps the session and retries after the backoff it
+   uses today (the session's wrapped key is rewrapped by the rotation's
+   `attachment_uploads` sweep, and the client's plaintext file key does
+   not change). The fallback
    for a file over 11 MB is always the chunked parts route, never the
    single-request POST (`JSON_BODY_MAX_BYTES`, `plugin/src/api.ts`), so
    no file size is left without a working route.
@@ -487,7 +587,34 @@ repointed to it in the same change.
   second re-uploads; the row ends verified with the new bytes; the first
   never uploads and keeps its file.
 - Server download route on an unverified row: `?raw=1` and MCP reads
-  answer `409 unverified` before any body byte.
+  answer `410 blob_missing` (`reason: unverified`) before any body byte,
+  and download-targets answers the same per item.
+- Shipped plugin heals: a plugin build from current `main`, flag off,
+  heals a `verified = false` row it uploaded (410 then the existing heal
+  through the single-request route).
+- Failed verify is announced: the uploader device makes no download; verify
+  fails; the upsert flagged `blob_missing` reaches it and the heal push
+  lands within one sync pass, with no restart.
+- One adoption rule: an identical-hash upload over a `verified = false`
+  row whose object exists rewrites the row and leaves it verified, both on
+  the pre-lock path (`identical_or_changed/4`) and on the concurrent locked
+  path (`own_write/2` via `verify_blob`), and no HEAD is made for it.
+- Verify job and rotation: a job that runs during a DEK rotation snoozes
+  and does not mark the row; a transient S3 error retries.
+- Abort before fallback: start direct for a 1 GB file with 1.5 GB of
+  headroom, fail a PUT, fall back: the chunked start is accepted. With a
+  50-file direct batch open, a chunked start is not `too_many_uploads`.
+- Complete transport error: the client retries complete, and a complete
+  that had succeeded produces no second write.
+- Read-only: a read-level API key gets download targets; a direct start
+  in a read-only vault is `403 read_only_vault` with no fallback attempt.
+- Temp-file download: segment 3 of 5 fails to open and the old local file
+  is unchanged; no temp file is synced as a vault file; a vault switch
+  during the download places nothing.
+- Pending rows: a direct row with `verified = nil` answers `503
+  verify_pending` on `?raw=1` and download-targets; a shipped plugin build
+  retries and lands the file after the job sets `verified = true`. Existing
+  rows read as verified after the migration.
 - Token surfaces: an OAuth grant gets 403 from start, part-urls, complete
   and download-targets and is not advertised `direct_attachments`; the web
   session, the plugin device token and an API key get through.
