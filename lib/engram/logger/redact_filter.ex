@@ -60,6 +60,10 @@ defmodule Engram.Logger.RedactFilter do
                     :authorization_header,
                     :client_secret,
                     :client_secret_hash,
+                    # Direct-to-S3 attachments (#2896): a raw per-file key,
+                    # and the unkeyed plaintext digest (a file fingerprint).
+                    :file_key,
+                    :plaintext_digest,
                     # Only reachable with a NON-atom value: a real struct is
                     # handled by `redact/1`'s first clause, which keeps the class
                     # as `meta_struct`. Anything else carrying this key is a term
@@ -135,10 +139,35 @@ defmodule Engram.Logger.RedactFilter do
   end
 
   defp do_filter(%{meta: meta} = event) when is_map(meta) do
-    %{event | meta: redact(meta)} |> redact_dependency_message()
+    %{event | meta: redact(meta)} |> redact_dependency_message() |> redact_signed_url()
   end
 
   defp do_filter(event), do: event
+
+  # A presigned S3 URL is a bearer credential until it expires (spec
+  # 2026-12-09 section 7): its SigV4 signature is cut from any message or
+  # metadata string that carries one, whoever logged it.
+  @signature ~r/(X-Amz-Signature=)[^&\s"'<>]*/i
+
+  defp redact_signed_url(%{msg: {:string, chardata}} = event) do
+    case :unicode.characters_to_binary(chardata) do
+      text when is_binary(text) -> %{event | msg: {:string, scrub_signature(text)}}
+      _ -> event
+    end
+  end
+
+  defp redact_signed_url(event), do: event
+
+  @doc """
+  `text` with any presigned URL's `X-Amz-Signature` value replaced. The one
+  rule for the logger filter and `Engram.Sentry.Scrubber`.
+  """
+  @spec scrub_signature(String.t()) :: String.t()
+  def scrub_signature(text) when is_binary(text) do
+    if :binary.match(text, ["X-Amz-Signature", "x-amz-signature"]) == :nomatch,
+      do: text,
+      else: Regex.replace(@signature, text, "\\1" <> @redacted)
+  end
 
   # Dependencies log URLs that contain the storage key, and no call-site control
   # in this codebase can reach them. This filter is the only layer between them
@@ -272,7 +301,13 @@ defmodule Engram.Logger.RedactFilter do
   defp redact(meta) do
     # `:maps.map/2` is (fun, map) — NOT pipeable with the map first.
     :maps.map(
-      fn k, v -> if MapSet.member?(@sensitive_keys, k), do: @redacted, else: v end,
+      fn k, v ->
+        cond do
+          MapSet.member?(@sensitive_keys, k) -> @redacted
+          is_binary(v) -> scrub_signature(v)
+          true -> v
+        end
+      end,
       meta
     )
   end

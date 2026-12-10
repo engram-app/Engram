@@ -92,6 +92,28 @@ defmodule Engram.Logger.RedactFilterTest do
       assert result.msg == {:string, "blob failed key=#{@sentinel}"}
     end
 
+    # Spec 2026-12-09 section 7 (#2896): a presigned URL is a bearer
+    # credential, and per-file key material never reaches a log.
+    test "cuts a presigned URL's signature from the message and metadata strings" do
+      url =
+        "https://b.s3.amazonaws.com/k?partNumber=1&X-Amz-Signature=#{@sentinel}&X-Amz-Expires=900"
+
+      event = build_event("upload part failed #{url}", reason: "GET #{url}")
+      result = RedactFilter.filter(event, [])
+
+      {:string, msg} = result.msg
+      refute IO.iodata_to_binary(msg) =~ @sentinel
+      assert IO.iodata_to_binary(msg) =~ "X-Amz-Signature=[REDACTED]&X-Amz-Expires=900"
+      refute result.meta.reason =~ @sentinel
+    end
+
+    test "redacts file_key and plaintext_digest metadata" do
+      event = build_event("verify", file_key: @sentinel, plaintext_digest: @sentinel)
+      result = RedactFilter.filter(event, [])
+      assert result.meta.file_key == "[REDACTED]"
+      assert result.meta.plaintext_digest == "[REDACTED]"
+    end
+
     test "tolerates missing metadata keys (only redacts what's present)" do
       event = build_event("safe message", user_id: 1)
       result = RedactFilter.filter(event, [])
