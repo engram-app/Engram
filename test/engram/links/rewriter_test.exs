@@ -720,15 +720,18 @@ defmodule Engram.Links.RewriterTest do
       body =
         ~s({"nodes":[{"id":"a","type":"text","text":"see [[Old]]","x":0,"y":0,"width":10,"height":10}],"edges":[]})
 
-      {:ok, canvas} =
-        Notes.upsert_note(user, vault, %{"path" => "V.canvas", "content" => body}, actor: "api")
-
+      # A fixture row has no CRDT state, so the rewrite takes the legacy
+      # upsert_note path (the only one `keep_opaque_canvas` reaches).
+      canvas = Engram.Fixtures.insert_note!(user, vault, %{path: "V.canvas", content: body})
       :ok = Links.replace_links(user, vault, canvas.id, Parser.extract(body))
 
       {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
-      _ = Rewriter.rewrite_source_note(user, vault, canvas.id, target)
+
+      assert {:error, {:invalid_canvas, _}} =
+               Rewriter.rewrite_source_note(user, vault, canvas.id, target)
 
       {:ok, note} = Notes.get_note(user, vault, "V.canvas")
+      assert note.content == body
       assert {:ok, _} = CanvasCodec.validate(note.content)
     end
   end
