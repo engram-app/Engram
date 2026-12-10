@@ -2676,11 +2676,11 @@ jobs:
       - name: Start postgres and qdrant
         run: |
           test "$(uname -m)" = aarch64
-          docker run -d --name pg -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+          ci/bin/ci-postgres-run -d --name pg-e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test -p 127.0.0.1:5432:5432 \
             --tmpfs /var/lib/postgresql \
             postgres:18.4 -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          docker run -d --name qdrant -p 127.0.0.1:6333:6333 \
+          ci/bin/ci-docker-run-retry -d --name qdrant-p 127.0.0.1:6333:6333 \
             --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
             "$CI_QDRANT_IMAGE"
           for i in $(seq 1 60); do
