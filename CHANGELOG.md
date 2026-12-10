@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.110.0](https://github.com/engram-app/Engram/compare/0.109.1...0.110.0) (2026-12-10)
+
+
+### Features
+
+* attachment format v2 segments in engram_core ([#2898](https://github.com/engram-app/Engram/issues/2898)) ([d615b8b](https://github.com/engram-app/Engram/commit/d615b8be628c7a1fcff03cdd86b197a617a55c6d))
+* daily limits clear message + interactions_per_day ([#2875](https://github.com/engram-app/Engram/issues/2875)) ([a6ee6a5](https://github.com/engram-app/Engram/commit/a6ee6a56d138687ce7ed73f355224b6e3b2a60fe))
+* gzip large MCP and manifest replies ([#2870](https://github.com/engram-app/Engram/issues/2870)) ([cf666e1](https://github.com/engram-app/Engram/commit/cf666e1ac63a0736315e3b3c3508a80280246be3))
+* gzip Pyroscope push, ETag on attachments ([#2881](https://github.com/engram-app/Engram/issues/2881)) ([7c5eedb](https://github.com/engram-app/Engram/commit/7c5eedb4eed5f559bcb67b7efd845c31b84b9a03))
+* **mcp:** get_notes format argument and notice ([#2880](https://github.com/engram-app/Engram/issues/2880)) ([ab06555](https://github.com/engram-app/Engram/commit/ab065554ca8b3a0a991fab225b2476508b06dd28))
+* meter reply bytes per account ([#2871](https://github.com/engram-app/Engram/issues/2871)) ([d8ee62e](https://github.com/engram-app/Engram/commit/d8ee62ed46c625434f8ee9d0481e20cfe8fda276))
+
+
+### Bug Fixes
+
+* create_note drops blanks before frontmatter ([#2886](https://github.com/engram-app/Engram/issues/2886)) ([bede2d7](https://github.com/engram-app/Engram/commit/bede2d7845544ebf17b016816a3403d119208426))
+* **logging:** ship the tls_pq boot line to Loki ([#2877](https://github.com/engram-app/Engram/issues/2877)) ([2406a3c](https://github.com/engram-app/Engram/commit/2406a3c5dbaa050509b29465732cbe5557c0be61))
+* refuse invalid .canvas writes, no heading ([#2894](https://github.com/engram-app/Engram/issues/2894)) ([96bbba3](https://github.com/engram-app/Engram/commit/96bbba34686fec1bd2e7932b3ede3542766bf767))
+* stamp OAuth grant last used on MCP calls ([#2887](https://github.com/engram-app/Engram/issues/2887)) ([a9e902a](https://github.com/engram-app/Engram/commit/a9e902ae630fb7f12736958d1ededd73ca8c268b))
+* **test:** bound code-point test memory, cap partitions ([#2885](https://github.com/engram-app/Engram/issues/2885)) ([c18d83c](https://github.com/engram-app/Engram/commit/c18d83c89973e17cdaade2e0b7488f30f5a1de2f))
+* treat OK as a loanword in i18n ([#2900](https://github.com/engram-app/Engram/issues/2900)) ([ca739af](https://github.com/engram-app/Engram/commit/ca739afac06b3544542788c9088c034ea93db291))
+
 ## [0.109.1](https://github.com/engram-app/Engram/compare/0.109.0...0.109.1) (2026-12-09)
 
 
