@@ -120,6 +120,23 @@ defmodule EngramWeb.McpInteractionsCapTest do
       assert body["upgrade_url"] == Application.fetch_env!(:engram, :upgrade_url)
     end
 
+    # The budget is per user, not per credential: minting a second key must
+    # not hand out a fresh 60.
+    test "a second API key of the same user shares the bucket", %{conn: conn, user: user} do
+      set_cap(user, 1)
+      {:ok, other_key, _} = Engram.Accounts.create_api_key(user, "k2")
+
+      assert conn |> get("/api/tags") |> response(200)
+
+      body =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{other_key}")
+        |> get("/api/tags")
+        |> json_response(402)
+
+      assert body["limit_key"] == "interactions_per_day"
+    end
+
     test "a failed request (404) spends nothing", %{conn: conn, user: user} do
       set_cap(user, 1)
 
