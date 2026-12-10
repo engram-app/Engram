@@ -1,7 +1,7 @@
 defmodule Engram.Auth.Clerk.HttpApi do
   @moduledoc """
-  Live Clerk Backend API client. Delete-user is the only operation we need
-  today (revoking dup signups caught by pricing v2 §A normalization).
+  Live Clerk Backend API client: delete a user, read their newest session
+  activity, and read their verified primary email.
 
   Requires `CLERK_SECRET_KEY` (sk_*) in runtime config. Tests inject
   `Engram.Auth.Clerk.ApiMock` via Mox.
@@ -9,6 +9,7 @@ defmodule Engram.Auth.Clerk.HttpApi do
 
   @behaviour Engram.Auth.Clerk.Api
 
+  alias Engram.Auth.Clerk.UserPayload
   alias Engram.Logger.Metadata
 
   require Logger
@@ -72,6 +73,27 @@ defmodule Engram.Auth.Clerk.HttpApi do
             )
 
             {:error, reason}
+        end
+    end
+  end
+
+  @impl true
+  def verified_primary_email(clerk_user_id) when is_binary(clerk_user_id) do
+    base_url = Application.get_env(:engram, :clerk_api_base_url, @default_base_url)
+
+    case Application.get_env(:engram, :clerk_secret_key) do
+      blank when blank in [nil, ""] ->
+        {:error, :missing_secret}
+
+      secret ->
+        case Req.get("#{base_url}/users/#{URI.encode_www_form(clerk_user_id)}",
+               auth: {:bearer, secret},
+               receive_timeout: 5_000,
+               retry: false
+             ) do
+          {:ok, %{status: 200, body: body}} -> UserPayload.verified_primary_email(body)
+          {:ok, %{status: status}} -> {:error, {:http_error, status}}
+          {:error, reason} -> {:error, reason}
         end
     end
   end

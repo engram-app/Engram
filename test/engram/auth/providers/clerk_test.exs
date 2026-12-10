@@ -1,7 +1,11 @@
 defmodule Engram.Auth.Providers.ClerkTest do
   use Engram.DataCase, async: false
 
+  import Mox
+
   alias Engram.Auth.Providers.Clerk
+
+  setup :verify_on_exit!
 
   setup do
     {_bypass, jwks_url} = Engram.ClerkHelpers.start_jwks_server()
@@ -70,8 +74,42 @@ defmodule Engram.Auth.Providers.ClerkTest do
       assert linked.id == user.id
     end
 
+    # The prod session template carries `email` only (docs/context/
+    # clerk-instance-swap-gaps.md), so an absent claim must not lock a legacy
+    # account out: Clerk's Backend API is asked instead, once, on this branch.
+    test "email_verified missing links when Clerk vouches for the same address" do
+      user = insert(:user, email: "legacy-link@example.com", external_id: nil)
+
+      expect(Engram.Auth.Clerk.ApiMock, :verified_primary_email, fn "clerk_ask" ->
+        {:ok, "Legacy-Link@example.com"}
+      end)
+
+      assert {:ok, linked} = Clerk.resolve_user(identity("clerk_ask", %{}))
+      assert linked.id == user.id
+      assert linked.external_id == "clerk_ask"
+    end
+
+    for {label, answer} <- [
+          {"has no verified primary email", {:error, :no_verified_primary_email}},
+          {"verified a different address", {:ok, "someone-else@example.com"}},
+          {"is unreachable", {:error, :timeout}}
+        ] do
+      test "email_verified missing does not link when Clerk #{label}" do
+        user = insert(:user, email: "legacy-link@example.com", external_id: nil)
+        answer = unquote(Macro.escape(answer))
+        expect(Engram.Auth.Clerk.ApiMock, :verified_primary_email, fn _ -> answer end)
+
+        assert {:error, :email_unverified} = Clerk.resolve_user(identity("clerk_no", %{}))
+        assert Engram.Repo.reload!(user, skip_tenant_check: true).external_id == nil
+      end
+    end
+
+    test "a new account never asks Clerk" do
+      assert {:ok, user} = Clerk.resolve_user(identity("clerk_new", %{}))
+      assert user.external_id == "clerk_new"
+    end
+
     for {label, extra} <- [
-          {"missing", %{}},
           {"false", %{"email_verified" => false}},
           {"a string", %{"email_verified" => "true"}}
         ] do

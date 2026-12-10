@@ -5,6 +5,13 @@ defmodule Engram.Auth.Clerk.Api do
   Real implementation in `Engram.Auth.Clerk.HttpApi`; tests use a Mox.
   """
 
+  @doc """
+  The user's primary email address when Clerk has verified it
+  (`GET /v1/users/{id}`, read by `Engram.Auth.Clerk.UserPayload`).
+  """
+  @callback verified_primary_email(clerk_user_id :: String.t()) ::
+              {:ok, String.t()} | {:error, term()}
+
   @callback delete_user(clerk_user_id :: String.t()) ::
               :ok | {:error, term()}
 
@@ -16,4 +23,8 @@ defmodule Engram.Auth.Clerk.Api do
   @callback latest_activity(clerk_user_id :: String.t()) ::
               {:ok, %{country: String.t() | nil, device_type: String.t() | nil} | nil}
               | {:error, term()}
+
+  @doc "The configured implementation (`Engram.Auth.Clerk.HttpApi`; a Mox in tests)."
+  @spec impl() :: module()
+  def impl, do: Application.get_env(:engram, :clerk_api, Engram.Auth.Clerk.HttpApi)
 end

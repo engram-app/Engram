@@ -24,9 +24,30 @@ defmodule Engram.Auth.Providers.Clerk do
 
   @impl true
   def resolve_user(%{external_id: external_id} = identity) do
-    Engram.Accounts.find_or_create_by_external_id(
-      external_id,
-      Map.take(identity, [:email, :email_verified])
-    )
+    attrs = Map.take(identity, [:email, :email_verified])
+
+    case Engram.Accounts.find_or_create_by_external_id(external_id, attrs) do
+      {:error, :email_unverified} = refused when is_nil(identity.email_verified) ->
+        # The session token says nothing about verification (the prod
+        # template carries `email` only), so ask Clerk. Only this branch pays
+        # the call: an unbound row with this email, once per account.
+        if clerk_vouches?(external_id, identity.email),
+          do:
+            Engram.Accounts.find_or_create_by_external_id(external_id, %{
+              attrs
+              | email_verified: true
+            }),
+          else: refused
+
+      result ->
+        result
+    end
+  end
+
+  defp clerk_vouches?(external_id, email) do
+    case Engram.Auth.Clerk.Api.impl().verified_primary_email(external_id) do
+      {:ok, verified} -> String.downcase(verified) == String.downcase(email)
+      {:error, _} -> false
+    end
   end
 end
