@@ -507,11 +507,28 @@ class ObsidianInstance:
             )
         logger.info("[%s] Xvfb started on %s", self.name, self.display)
 
+    @property
+    def runtime_dir(self) -> Path:
+        """This instance's own XDG_RUNTIME_DIR.
+
+        Obsidian 1.12+ hands a second launch's argv (an "Open with" file, a CLI
+        command) to the running app over a unix socket at
+        `$XDG_RUNTIME_DIR/.obsidian-cli.sock`, else `~/.obsidian-cli.sock`, and
+        every instance unlinks and re-binds that path at startup. All e2e
+        instances share HOME, so without a per-instance dir the last Obsidian
+        started owns the socket and a hand-off to any other one fails
+        ("Unable to connect to main process"). Kept outside `config_dir`,
+        which a restart wipes.
+        """
+        return Path(f"{self.config_dir}-xdg-run")
+
     def _launch_env(self) -> dict:
+        self.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         return {
             "DISPLAY": self.display,
             "HOME": str(Path.home()),
             "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "XDG_RUNTIME_DIR": str(self.runtime_dir),
         }
 
     def _launch_cmd(self, *, debug_port: bool = True) -> list[str]:

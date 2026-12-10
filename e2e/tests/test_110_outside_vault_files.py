@@ -92,8 +92,9 @@ async def _wait_for_leaf(cdp, token: str, timeout: float = 30) -> tuple[dict, st
         await asyncio.sleep(0.5)
     raise AssertionError(
         "Obsidian never opened the outside file through a second-instance launch "
-        f"(ua={probe.get('ua')!r}, leaves={probe.get('leaves')!r}). Obsidian before "
-        "1.14 cannot open files outside a vault; CI's AppImage should be newer."
+        f"(ua={probe.get('ua')!r}, leaves={probe.get('leaves')!r}). See the "
+        "second-instance log line in pytest-e2e.log; Obsidian before 1.14 cannot "
+        "open files outside a vault."
     )
 
 

@@ -47,3 +47,24 @@ def test_second_instance_shares_the_profile_without_a_debug_port(tmp_path, monke
     assert not any(a.startswith("--remote-") for a in second)
     assert f"--user-data-dir={tmp_path / 'cfg'}" in second
     assert inst._launch_cmd()[0] == second[0]
+
+
+def test_each_instance_hands_off_over_its_own_cli_socket(tmp_path):
+    """Obsidian binds its CLI socket under XDG_RUNTIME_DIR (else HOME, shared
+    by every e2e instance), so the dir must be per instance and survive a
+    restart's config wipe."""
+    a = _inst(tmp_path)
+    b = ObsidianInstance(
+        name="V",
+        vault_path=tmp_path / "vault-v",
+        display=":251",
+        api_url="http://127.0.0.1:1",
+        api_key="k",
+        plugin_src=tmp_path,
+        config_dir=tmp_path / "cfg-v",
+    )
+    env_a, env_b = a._launch_env(), b._launch_env()
+    assert env_a["XDG_RUNTIME_DIR"] != env_b["XDG_RUNTIME_DIR"]
+    run = Path(env_a["XDG_RUNTIME_DIR"])
+    assert run.is_dir() and (run.stat().st_mode & 0o777) == 0o700
+    assert not run.is_relative_to(a.config_dir)
