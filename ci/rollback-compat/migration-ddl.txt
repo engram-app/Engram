@@ -4,6 +4,15 @@
 # repeated; "<version> -" for a migration that runs no DDL. A pair whose NEW
 # carries a migration its OLD lacks fails until that migration is listed
 # here, so the match stays exact.
+#
+# Every migration from the version below on must be listed, and every
+# listed version must be a migration file: check-migration-ddl.sh, run by
+# verify.yml on each PR, so a new migration is listed in its own PR rather
+# than at the first rollback-compat run that includes it. Write the lines
+# from the migration's statements (one per command: "ALTER TABLE
+# public.<table>", "CREATE INDEX public.<index>", ...); that run proves them.
+# Raise the version only when pruning entries below the rollback floor.
+# from: 20261204120000
 
 # rebuild_link_keys_stale_indexes_expand (R3, Engram#2767, release 0.109.1)
 # over a pre-R3 database: the two notes indexes dropped, the attachments and
