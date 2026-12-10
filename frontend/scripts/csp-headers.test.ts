@@ -86,6 +86,14 @@ describe("prod (app.engram.page) policy", () => {
 		expect(directive(enforced, "script-src")).toContain("https://challenges.cloudflare.com");
 	});
 
+	// Attachment previews hand the browser an object URL: the PDF viewer
+	// fetches it (connect-src) and <audio>/<video> play it (media-src, which
+	// otherwise falls back to default-src 'self'). 'self' never matches blob:.
+	it("lets attachment previews load their blob: object URLs", () => {
+		expect(directive(enforced, "connect-src")).toContain("blob:");
+		expect(directive(enforced, "media-src")).toEqual(["'self'", "blob:"]);
+	});
+
 	it("reports violations to Sentry's security endpoint", () => {
 		const url =
 			"https://o42.ingest.us.sentry.io/api/77/security/?sentry_key=abc123&sentry_environment=production";

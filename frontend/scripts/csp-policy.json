@@ -1,12 +1,13 @@
 {
-	"_doc": "One Content-Security-Policy for every place the web app is served. Read by frontend/src/security/csp.ts (the saas build writes it into dist/_headers for app.engram.page) and by lib/engram_web/csp.ex (Phoenix: staging and self-host). Per-environment hosts are NOT listed here: the Clerk Frontend API host, the API origin and the report endpoint come from each environment's own config. Never add 'unsafe-inline' or 'unsafe-eval' to script-src: inline scripts get a hash (saas) or a per-request nonce (Phoenix).",
+	"_doc": "One Content-Security-Policy for every place the web app is served. Read by frontend/scripts/csp-headers.ts (the saas build writes it into dist/_headers for app.engram.page) and by lib/engram_web/csp.ex (Phoenix: staging and self-host). Per-environment hosts are NOT listed here: the Clerk Frontend API host, the API origin and the report endpoint come from each environment's own config. Attachment previews use object URLs: the PDF viewer fetches one (connect-src blob:) and audio/video play one (media-src blob:). Never add 'unsafe-inline' or 'unsafe-eval' to script-src: inline scripts get a hash (saas) or a per-request nonce (Phoenix).",
 	"base": {
 		"default-src": ["'self'"],
 		"script-src": ["'self'"],
 		"style-src": ["'self'", "'unsafe-inline'"],
 		"img-src": ["'self'", "data:", "blob:", "https:"],
 		"font-src": ["'self'", "data:"],
-		"connect-src": ["'self'"],
+		"connect-src": ["'self'", "blob:"],
+		"media-src": ["'self'", "blob:"],
 		"frame-src": [],
 		"worker-src": ["'self'", "blob:"],
 		"object-src": ["'none'"],
@@ -66,6 +67,7 @@
 		"img-src",
 		"font-src",
 		"connect-src",
+		"media-src",
 		"frame-src",
 		"worker-src",
 		"object-src",

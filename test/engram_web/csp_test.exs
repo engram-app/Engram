@@ -265,6 +265,17 @@ defmodule EngramWeb.CSPTest do
     end
   end
 
+  describe "attachment previews" do
+    # The PDF viewer fetches an object URL and <audio>/<video> play one.
+    # 'self' never matches blob:, and media-src would fall back to default-src.
+    test "blob: object URLs can be fetched and played" do
+      header = CSP.header("abc")
+
+      assert directive(header, "connect-src") =~ " blob:"
+      assert directive(header, "media-src") == "media-src 'self' blob:"
+    end
+  end
+
   describe "report-only policy" do
     test "is stricter on style: no 'unsafe-inline', same hosts and nonce" do
       Application.put_env(:engram, :clerk_issuer, "https://clerk.engram.page")
