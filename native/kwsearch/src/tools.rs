@@ -990,8 +990,15 @@ fn bench(args: &[String]) {
                 all.len()
             };
             let mut ms_all: Vec<f64> = Vec::new();
+            // Search tokens live 120 s; a filtered warm run takes longer
+            // (FastRaid: 401 on the third filter set). Re-sign every 60 s,
+            // outside the timed call.
+            let (mut tok, mut signed) = (tok, Instant::now());
             for _ in 0..passes {
                 for (_, _, terms) in all.iter().skip(env_n("KW_SKIP", 0)).take(n) {
+                    if signed.elapsed() > Duration::from_secs(60) {
+                        (tok, signed) = (search_token(&user, &[vault]), Instant::now());
+                    }
                     let b = body(terms);
                     let t = Instant::now();
                     post(&agent, &url, &tok, &b);
