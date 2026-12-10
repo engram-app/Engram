@@ -7,7 +7,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.JsonStrings
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
-  alias Engram.Notes.{CrdtBridge, Frontmatter}
+  alias Engram.Notes.{Frontmatter, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -397,7 +397,7 @@ defmodule Engram.MCP.Handlers do
     filename = String.replace(title, "/", "-") <> ".md"
     path = if folder != "", do: "#{folder}/#{filename}", else: filename
 
-    content = with_title_heading(content, title)
+    content = TitleHeading.put(content, title)
 
     # create_note is advertised non-destructive, so it must never replace a note
     # at its derived path. Upsert sanitizes the path, so check the same form.
@@ -1322,7 +1322,7 @@ defmodule Engram.MCP.Handlers do
 
     case found do
       {:error, :not_found} ->
-        content = maybe_title_heading(path, text)
+        content = TitleHeading.for_new_path(path, text)
 
         Notes.upsert_note(
           user,
@@ -2217,36 +2217,6 @@ defmodule Engram.MCP.Handlers do
         _ ->
           ""
       end
-    end
-  end
-
-  # A new note gets `# title` on top unless the content already opens with
-  # its own H1 or with frontmatter. Frontmatter is only properties when it
-  # starts at byte 0, so a heading above the `---` fence silently turned the
-  # block into body text in Obsidian (user feedback 2026-10-24). Content that
-  # carries frontmatter is therefore stored as given, except that blank lines
-  # or spaces ahead of the fence are dropped: Obsidian only reads the block as
-  # properties from byte 0, so keeping them would break it just the same.
-  # A leading BOM goes with them: String.trim_leading/1 does not count U+FEFF
-  # as whitespace, so it would otherwise shield the blanks behind it.
-  # A heading only belongs in markdown: ahead of a .canvas body it breaks the JSON.
-  defp maybe_title_heading(path, text) do
-    if CrdtBridge.markdown_path?(path),
-      do: with_title_heading(text, Path.basename(path, ".md")),
-      else: text
-  end
-
-  defp with_title_heading(content, title) do
-    bare = String.replace_prefix(content, "\uFEFF", "")
-    {fm, _body} = Frontmatter.split(bare)
-    lead = String.trim_leading(bare)
-    {lead_fm, _body} = Frontmatter.split(lead)
-
-    cond do
-      fm != nil -> content
-      lead_fm != nil -> lead
-      String.starts_with?(String.trim(content), "# ") -> content
-      true -> "# #{title}\n\n#{content}"
     end
   end
 

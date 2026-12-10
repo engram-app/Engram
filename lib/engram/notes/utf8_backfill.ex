@@ -166,6 +166,8 @@ defmodule Engram.Notes.Utf8Backfill do
                "mtime" => Engram.FileTime.mtime(decrypted)
              },
              force: true,
+             # Scrubs stored bytes; an opaque canvas row must not be refused.
+             keep_opaque_canvas: true,
              actor: "maintenance"
            ) do
       bump(acc, :fixed)
