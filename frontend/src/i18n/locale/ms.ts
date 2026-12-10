@@ -532,6 +532,16 @@ export default {
 		"Menyinkronkan memberikan peranti ini akses kepada nota anda. Teruskan hanya jika anda yang memulakan pautan ini. Jika orang lain menghantar anda ke sini, tutup halaman ini.",
 	"Syncing…": "Menyinkronkan…",
 	Sync: "Segerakkan",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Peranti yang anda mulakan baru sahaja meminta untuk disegerakkan dengan akaun Engram anda.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		"Permintaan ini datang dari rangkaian yang berbeza daripada penyemak imbas ini. Jika anda tidak baru sahaja mengklik Sambung dalam Obsidian sendiri, batalkan: seseorang mungkin cuba mengakses nota anda.",
+	"It was started just now from the same network as this browser.":
+		"Ia dimulakan baru sahaja dari rangkaian yang sama dengan penyemak imbas ini.",
+	"Check that Obsidian shows this code:": "Pastikan Obsidian menunjukkan kod ini:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram tidak pernah menghantar pautan yang meminta anda untuk menghubungkan peti nota. Jika seseorang menghantar anda ke sini, batalkan.",
+	"Yes, I started this. Continue": "Ya, saya yang memulakan ini. Teruskan",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Peti nota anda telah dipaut. Obsidian sedang menunggu anda untuk memulakan penyegerakan pertama.",
 	"Waiting for your first sync…": "Menunggu penyegerakan pertama…",
@@ -564,6 +574,7 @@ export default {
 	"(last active {since})": "(terakhir aktif {since})",
 	"your previous device": "peranti anda yang sebelumnya",
 	"just now": "sebentar tadi",
+	"Did you start this link?": "Adakah anda yang memulakan pautan ini?",
 	"Choose a vault to sync": "Pilih peti nota untuk disegerakkan",
 	"Finish in Obsidian": "Selesaikan di Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "Kod mesti 8 aksara (contoh, ENGR-7X4K)",
@@ -574,6 +585,8 @@ export default {
 		"Anda baru sahaja menukar peranti. Pelan percuma anda membenarkan 1 pertukaran setiap 24 jam — anda boleh menukar lagi dalam {hours}j. {upgrade} untuk menyambungkan sebanyak peranti yang anda suka.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Perhatian: anda telah mencapai had peranti pelan percuma anda ({count}). Menyambungkan peranti ini akan memutuskan sambungan {device}, yang akan berhenti menerima perubahan penyegerakan. {upgrade} untuk memastikan kedua-duanya tetap disambungkan.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} meminta untuk disegerakkan dengan akaun Engram anda.",
 	"{count} minutes ago": { other: "{count} minit yang lalu" },
 	"{count} hours ago": { other: "{count} jam yang lalu" },
 	"{count} days ago": { other: "{count} hari lalu" },
@@ -907,13 +920,13 @@ export default {
 		"Pelayan memberikan akses lebih daripada yang anda pilih, jadi tiada apa yang disambungkan. Cuba lagi, atau hubungi sokongan jika ini berterusan.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Telah memutuskan sambungan '{name}' tetapi pengesahan sambungan baharu gagal. Jalankan semula permintaan daripada {client} — tiada sambungan seumpama ini yang aktif pada masa ini.",
+	"You will return to {host}.": "Anda akan kembali ke {host}.",
 	"Signed in as {email}.": "Log masuk sebagai {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Ini akan membawa anda ke aplikasi di komputer ini. Sahkan sahaja jika anda baru sahaja mula berhubung dari aplikasi tersebut.",
 	"your existing connection": "sambungan anda yang sedia ada",
 	"Which vaults can {client} access?": "Peti Nota mana yang boleh diakses oleh {client}?",
 	"App details from {host}.": "Butiran aplikasi daripada {host}.",
-	"You will return to {host}.": "Anda akan kembali ke {host}.",
 	"Disconnect {name}?": "Putuskan sambungan {name}?",
 	"Connecting…": "Menyambung…",
 	"Disconnect & connect {client}": "Putuskan sambungan & sambung {client}",
@@ -921,6 +934,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Mengarahkan anda ke tetapan supaya anda dapat menyelesaikan penyambungan {app}.",
 	"Authorize {client}": "Luluskan {client}",
+	"Authorize {client} (unverified app)": "Benarkan {client} (aplikasi yang belum disahkan)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Perhatian: had peranti pelan percuma anda ialah {count}. Mengesahkan akan memutuskan sambungan {name}, yang akan berhenti mengakses. {upgrade} untuk memastikan kedua-duanya tetap disambungkan.",
 	"Name this connection {optional}": "Namakan sambungan ini {optional}",

@@ -518,6 +518,16 @@ export default {
 		"동기화는 이 기기가 노트에 접근할 수 있도록 합니다. 직접 이 링크를 시작했다면 계속 진행하세요. 다른 사람이 이 페이지로 연결했다면, 이 페이지를 닫으세요.",
 	"Syncing…": "동기화 중…",
 	Sync: "동기화",
+	"A device you started just now is asking to sync with your Engram account.":
+		"방금 시작하신 장치가 Engram 계정과 동기화하려고 합니다.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'이 요청은 현재 브라우저와 다른 네트워크에서 왔습니다. Obsidian에서 직접 "연결"을 클릭하지 않으셨다면 취소하세요. 누군가 여러분의 노트에 접근하려 할 수 있습니다.',
+	"It was started just now from the same network as this browser.":
+		"이 장치는 현재 브라우저와 동일한 네트워크에서 시작되었습니다.",
+	"Check that Obsidian shows this code:": "Obsidian에 다음 코드가 표시되는지 확인하세요:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram은 절대로 보관함을 연결하도록 요청하는 링크를 보내지 않습니다. 누군가 이 페이지로 보내셨다면 취소하세요.",
+	"Yes, I started this. Continue": "네, 제가 시작했습니다. 계속하기",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"보관함이 연결되었습니다. Obsidian에서 첫 번째 동기화를 시작할 수 있습니다.",
 	"Waiting for your first sync…": "첫 번째 동기화를 기다리는 중입니다…",
@@ -547,6 +557,7 @@ export default {
 	"(last active {since})": "(최근 활동: {since})",
 	"your previous device": "이전 기기",
 	"just now": "지금",
+	"Did you start this link?": "이 링크를 시작하셨나요?",
 	"Choose a vault to sync": "동기화할 보관함 선택",
 	"Finish in Obsidian": "Obsidian에서 완료",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "코드는 8자여야 합니다 (예: ENGR-7X4K)",
@@ -557,6 +568,8 @@ export default {
 		"최근에 기기를 변경하셨습니다. 무료 플랜은 24시간마다 1회 기기 변경을 허용합니다. {hours}시간 후에 다시 변경할 수 있습니다. 더 많은 기기를 연결하려면 {upgrade}을 이용하세요.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"알림: 무료 플랜의 기기 연결 제한({count})에 도달했습니다. 이 기기를 연결하면 {device}이 연결 해제되어 동기화 변경 사항을 받지 못하게 됩니다. {upgrade}를 사용하여 두 기기를 모두 연결 상태로 유지하세요.",
+	"{device} is asking to sync with your Engram account.":
+		"{device}이 Engram 계정과 동기화하려고 합니다.",
 	"{count} minutes ago": { other: "{count}분 전" },
 	"{count} hours ago": { other: "{count}시간 전" },
 	"{count} days ago": { other: "{count}일 전" },
@@ -889,13 +902,13 @@ export default {
 		"서버가 귀하가 선택한 것보다 더 많은 접근 권한을 부여하여 연결되지 않았습니다. 다시 시도하거나, 문제가 계속 발생하면 지원팀에 문의하세요.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"'{name}' 연결이 끊어졌지만, 새로운 연결을 설정하는 데 실패했습니다. {client}에서 요청을 다시 실행하세요. 현재 이 종류의 연결은 활성화되어 있지 않습니다.",
+	"You will return to {host}.": "{host}으로 돌아갑니다.",
 	"Signed in as {email}.": "{email}으로 로그인되었습니다.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"이 버튼은 해당 컴퓨터의 앱으로 연결합니다. 해당 앱에서 연결을 시작한 경우에만 승인하세요.",
 	"your existing connection": "기존 연결",
 	"Which vaults can {client} access?": "{client}은 어떤 보관함에 접근할 수 있나요?",
 	"App details from {host}.": "{host}에서 가져온 앱 정보.",
-	"You will return to {host}.": "{host}으로 돌아갑니다.",
 	"Disconnect {name}?": "{name} 연결 해제?",
 	"Connecting…": "연결 중입니다…",
 	"Disconnect & connect {client}": "연결 해제 및 {client} 연결",
@@ -903,6 +916,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"{app} 연결을 완료할 수 있도록 설정 화면으로 이동합니다.",
 	"Authorize {client}": "{client} 승인",
+	"Authorize {client} (unverified app)": "{client} (검증되지 않은 앱)을 승인합니다",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"알림: 무료 플랜의 기기 연결 제한은 {count}입니다. 승인하면 {name}이 연결 해제되어 접근 권한을 잃게 됩니다. {upgrade}를 사용하여 두 기기를 모두 연결 상태로 유지하세요.",
 	"Name this connection {optional}": "이 연결을 {optional}이라고 명명하세요",

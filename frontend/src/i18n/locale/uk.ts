@@ -563,6 +563,16 @@ export default {
 		"Синхронізація надає цьому пристрою доступ до ваших заміток. Продовжуйте лише якщо ви самі ініціювали цей процес. Якщо вас сюди перенаправила інша особа, закрийте цю сторінку.",
 	"Syncing…": "Синхронізація…",
 	Sync: "Синхронізація",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Пристрій, який ви щойно запустили, запитує синхронізацію з вашим обліковим записом Engram.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Цей запит надійшов з іншої мережі, ніж цей браузер. Якщо ви не натискали кнопку "Підключитися" в Obsidian самі, скасуйте: хтось може намагатися отримати доступ до ваших заміток.',
+	"It was started just now from the same network as this browser.":
+		"Він був запущений щойно з тієї ж мережі, що й цей браузер.",
+	"Check that Obsidian shows this code:": "Перевірте, чи Obsidian відображає цей код:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram ніколи не надсилає посилання, які просять вас пов'язати сховище. Якщо хтось перенаправив вас сюди, скасуйте.",
+	"Yes, I started this. Continue": "Так, я це запустив. Продовжити",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Ваше сховище підключено. Obsidian чекає, поки ви розпочнете першу синхронізацію.",
 	"Waiting for your first sync…": "Очікування першої синхронізації…",
@@ -594,6 +604,7 @@ export default {
 	"(last active {since})": "(останній активний {since})",
 	"your previous device": "ваш попередній пристрій",
 	"just now": "щойно",
+	"Did you start this link?": "Ви ініціювали це посилання?",
 	"Choose a vault to sync": "Оберіть сховище для синхронізації",
 	"Finish in Obsidian": "Залишилось Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)":
@@ -606,6 +617,8 @@ export default {
 		"Ви нещодавно змінили пристрій. Ваш безкоштовний план дозволяє 1 зміну кожні 24 години — ви можете змінити знову через {hours} год. {upgrade}, щоб підключити стільки пристроїв, скільки вам потрібно.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Увага: ви досягли ліміту пристроїв для вашого безкоштовного плану ({count}). Підключення цього пристрою від'єднає {device}, який перестане отримувати зміни синхронізації. {upgrade}, щоб залишити обидва підключеними.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} запитує синхронізацію з вашим обліковим записом Engram.",
 	"{count} minutes ago": {
 		one: "{count} хвилина тому",
 		few: "{count} хвилини тому",
@@ -995,13 +1008,13 @@ export default {
 		"Сервер надав більше прав, ніж ви обрали, тому жодне з'єднання не було встановлено. Спробуйте ще раз або зверніться до служби підтримки, якщо це повторюється.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Відключено '{name}', але авторизація нового з'єднання не вдалася. Повторіть запит з {client} — наразі немає активних з'єднань такого типу.",
+	"You will return to {host}.": "Ви повернетесь до {host}.",
 	"Signed in as {email}.": "Увійшли як {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Це перенаправить вас до програми на цьому комп'ютері. Підтверджуйте лише якщо ви щойно почали підключення з цієї програми.",
 	"your existing connection": "ваше поточне з'єднання",
 	"Which vaults can {client} access?": "До яких сховищ {client} має доступ?",
 	"App details from {host}.": "Інформація про додаток від {host}.",
-	"You will return to {host}.": "Ви повернетесь до {host}.",
 	"Disconnect {name}?": "Від'єднати {name}?",
 	"Connecting…": "Підключення…",
 	"Disconnect & connect {client}": "Від'єднати та підключити {client}",
@@ -1009,6 +1022,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Перехід до налаштування, щоб ви могли завершити підключення {app}.",
 	"Authorize {client}": "Авторизувати {client}",
+	"Authorize {client} (unverified app)": "Авторизувати {client} (неперевірена програма)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Увага: ліміт пристроїв для вашого безкоштовного плану – {count}. Підтвердження призведе до відключення {name}, який втратить доступ. {upgrade}, щоб підтримувати з'єднання обох пристроїв.",
 	"Name this connection {optional}": "Назвіть це з'єднання {optional}",

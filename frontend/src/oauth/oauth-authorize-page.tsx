@@ -622,11 +622,28 @@ export default function OAuthAuthorizePage() {
 			<AuthPanel scroll={false} className="gap-4 overflow-y-auto">
 				<header className="flex flex-col gap-1">
 					<h1 ref={titleRef} tabIndex={-1} className={cn(heading, "outline-none")}>
-						<Trans
-							text="Authorize {client}"
-							slots={{ client: <span className="text-primary-ink">{clientName}</span> }}
-						/>
+						{/* The name is whatever the client registered (open DCR), so it is
+						    never presented as vouched for. First-party Obsidian clients
+						    are the exception: their rows are ours. */}
+						{clientQuery.data?.kind === "obsidian" ? (
+							<Trans
+								text="Authorize {client}"
+								slots={{ client: <span className="text-primary-ink">{clientName}</span> }}
+							/>
+						) : (
+							<Trans
+								text="Authorize {client} (unverified app)"
+								slots={{ client: <span className="text-primary-ink">{clientName}</span> }}
+							/>
+						)}
 					</h1>
+					{/* The return host is the anti-phishing fact: the app name is
+					    self-asserted, the host is not. Read with the title. */}
+					{clientQuery.data?.redirect_host ? (
+						<p className="text-foreground text-sm">
+							{t("You will return to {host}.", { host: clientQuery.data.redirect_host })}
+						</p>
+					) : null}
 					{/* The account is what stops an approval for the wrong one, so it
 					    is read with the title, before the decision. */}
 					{meQuery.data ? (
@@ -748,17 +765,13 @@ export default function OAuthAuthorizePage() {
 					</>
 				)}
 
-				{/* Where this goes: checkable, not the decision, so it sits small
-				    under the buttons. The return host is the anti-phishing fact
-				    (the app name is self-asserted, hosts are not); the metadata
-				    host only shows when it differs. */}
+				{/* Where the app's details come from: checkable, not the decision,
+				    so it sits small under the buttons. Only when it differs from
+				    the return host, which the header shows. */}
 				<footer className="flex flex-col gap-0.5 text-muted-foreground text-xs">
 					{clientQuery.data?.client_host &&
 					clientQuery.data.client_host !== clientQuery.data.redirect_host ? (
 						<p>{t("App details from {host}.", { host: clientQuery.data.client_host })}</p>
-					) : null}
-					{clientQuery.data?.redirect_host ? (
-						<p>{t("You will return to {host}.", { host: clientQuery.data.redirect_host })}</p>
 					) : null}
 				</footer>
 
