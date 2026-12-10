@@ -1,6 +1,8 @@
 defmodule EngramWeb.ConnectionsControllerTest do
   use EngramWeb.ConnCase, async: false
 
+  alias Engram.Auth.DeviceFlow
+
   setup %{conn: conn} do
     {:ok, conn: put_req_header(conn, "accept", "application/json")}
   end
@@ -386,9 +388,9 @@ defmodule EngramWeb.ConnectionsControllerTest do
       user = insert(:user)
       lift_api_rps_cap!(user)
       vault = insert(:vault, user: user)
-      {:ok, auth} = Engram.Auth.DeviceFlow.start_device_flow("plugin")
-      {:ok, _} = Engram.Auth.DeviceFlow.authorize_device(auth.user_code, user, vault.id)
-      {:ok, tokens} = Engram.Auth.DeviceFlow.exchange_device_code(auth.device_code)
+      {:ok, auth} = DeviceFlow.start_device_flow("plugin")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
       {:ok, %{"dfid" => family_id}} = Engram.Token.verify(tokens.access_token)
 
       device = fn ->

@@ -17,8 +17,8 @@ defmodule EngramWeb.DeviceRevocationTest do
 
   import Ecto.Query
 
-  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
   alias Engram.{Accounts, Connections, Repo}
+  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
 
   setup do
     user = insert(:user)
