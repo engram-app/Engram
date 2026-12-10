@@ -100,7 +100,13 @@ defmodule Engram.Notes.NonVaultPathWritesTest do
 
       before = paths(user, vault)
 
-      for path <- NonVaultPaths.rejected() do
+      # A leading `/` is the vault root on MCP (see the test below); with it
+      # stripped, what is left must still be refused.
+      mcp_rejected =
+        Enum.reject(NonVaultPaths.rejected(), &String.starts_with?(&1, "/")) ++
+          ["/file:/x.md", "//../x.md", "\\abs\\x.md"]
+
+      for path <- mcp_rejected do
         assert {:error, {:invalid_path, _}} =
                  Handlers.handle("write_note", user, vault, %{"path" => path, "content" => "x"}),
                "write_note #{inspect(path)}"
@@ -120,19 +126,57 @@ defmodule Engram.Notes.NonVaultPathWritesTest do
       assert paths(user, vault) == before
     end
 
-    test "create_note refuses a title that makes a URL path", %{user: user, vault: vault} do
-      before = paths(user, vault)
+    # A title is prose, never a file path: the server builds the path from it,
+    # so `file:x` cannot name a file outside the vault. It is stored as before
+    # (`filex.md`, `:` stripped), not refused.
+    test "create_note stores a scheme-like title in the vault", %{user: user, vault: vault} do
+      # "/" names the vault root (no auto-placement search).
+      for title <- ["file:x", "App:Store review"] do
+        assert {:ok, _text, _payload} =
+                 Handlers.handle("create_note", user, vault, %{
+                   "title" => title,
+                   "suggested_folder" => "/",
+                   "content" => "x"
+                 }),
+               inspect(title)
+      end
 
-      # "/" names the vault root (no auto-placement search); the note path is
-      # then `file:x.md`, a URL.
-      assert {:error, {:invalid_path, _}} =
-               Handlers.handle("create_note", user, vault, %{
-                 "title" => "file:x",
-                 "suggested_folder" => "/",
-                 "content" => "x"
+      assert {:ok, _} = Notes.get_note(user, vault, "filex.md")
+      assert {:ok, _} = Notes.get_note(user, vault, "AppStore review.md")
+    end
+
+    # Agents root paths with `/`, and every MCP read already takes that form
+    # (`get_notes` sanitizes it). An MCP path is never an Obsidian file path,
+    # so the leading `/` means the vault root on writes too, as it did before.
+    test "a leading / is the vault root on MCP writes", %{user: user, vault: vault} do
+      assert {:ok, _text, %{"path" => "Inbox/w.md"}} =
+               Handlers.handle("write_note", user, vault, %{
+                 "path" => "/Inbox/w.md",
+                 "content" => "one"
                })
 
-      assert paths(user, vault) == before
+      assert {:ok, _text, %{"path" => "Inbox/w.md"}} =
+               Handlers.handle("append_to_note", user, vault, %{
+                 "path" => "/Inbox/w.md",
+                 "text" => "two"
+               })
+
+      assert {:ok, _text, _} =
+               Handlers.handle("edit_note", user, vault, %{
+                 "mode" => "replace_text",
+                 "path" => "/Inbox/w.md",
+                 "find" => "two",
+                 "replace" => "three"
+               })
+
+      assert {:ok, _text, %{"new_path" => "Moved/w.md"}} =
+               Handlers.handle("rename_note", user, vault, %{
+                 "old_path" => "Inbox/w.md",
+                 "new_path" => "/Moved/w.md"
+               })
+
+      assert {:ok, note} = Notes.get_note(user, vault, "Moved/w.md")
+      assert note.content =~ "three"
     end
 
     test "write_note keeps ':' names", %{user: user, vault: vault} do

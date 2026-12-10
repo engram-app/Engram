@@ -386,7 +386,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("write_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     content = args["content"] || ""
 
     # Same ceiling the REST upsert enforces with a 413, declared once in
@@ -414,7 +414,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("append_to_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     text = args["text"] || ""
 
     # Refused up front: append_or_create/6 looks the path up raw, then
@@ -440,7 +440,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("patch_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     find = args["find"] || ""
     replace = args["replace"] || ""
     occurrence = args["occurrence"] || 0
@@ -457,7 +457,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("update_section", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     heading = args["heading"] || ""
     new_content = args["content"] || ""
     level = args["level"] || 2
@@ -478,7 +478,7 @@ defmodule Engram.MCP.Handlers do
   @section_params ~w(heading content level)
 
   def handle("edit_note", user, vault, %{"mode" => mode} = args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
 
     with :ok <- reject_other_mode(args, mode) do
       run_edit(user, vault, path, mode, args)
@@ -487,7 +487,7 @@ defmodule Engram.MCP.Handlers do
 
   def handle("rename_note", user, vault, args) do
     old_path = args["old_path"] || ""
-    new_path = args["new_path"] || ""
+    new_path = mcp_path(args["new_path"])
     # Replies name the path rename_note stores and checks for conflicts.
     stored = Notes.PathSanitizer.sanitize(new_path)
 
@@ -814,7 +814,9 @@ defmodule Engram.MCP.Handlers do
     # The folder is cleaned like any folder target (`../x` lands in `x`); the
     # joined note path then has to pass the note-path rule in upsert_note.
     folder = Notes.PathSanitizer.sanitize(folder)
-    filename = String.replace(title, "/", "-") <> ".md"
+    # A title is prose, not a path: cleaned on its own (the `:` and `\` the
+    # full-path sanitize dropped anyway) so `file:x` stays a vault name.
+    filename = Notes.PathSanitizer.sanitize(String.replace(title, "/", "-") <> ".md")
     path = if folder != "", do: "#{folder}/#{filename}", else: filename
 
     content = TitleHeading.put(content, title)
@@ -2189,6 +2191,14 @@ defmodule Engram.MCP.Handlers do
   defp replace_rebuild(_heading, _content, _level), do: :none
 
   defp title(args), do: args["title"] || "Untitled"
+
+  # A leading `/` on an MCP note path is the vault root, as every MCP read
+  # already treats it (`get_notes` sanitizes). An MCP path is never an
+  # Obsidian file path, so it cannot name a file outside the vault; what is
+  # left after the strip still goes through `PathSanitizer.validate/1`.
+  defp mcp_path(nil), do: ""
+  defp mcp_path(path) when is_binary(path), do: String.trim_leading(path, "/")
+  defp mcp_path(path), do: path
 
   # `PathSanitizer.validate/1` as an MCP refusal, for the one tool that
   # sanitizes a note path itself before writing.
