@@ -227,8 +227,11 @@ t_bench() {
   $BIN synth $D/corpus.jsonl $Q | tee $O/synth.json || { fail bench "synth failed"; return; }
   export KW_DATA=/work/kw-bench KW_CORPUS=$D/corpus.jsonl KW_REPS=${REPS:-6}; rm -rf $KW_DATA
   KW_FILLERS=200 KW_FILLER_CHUNKS=800 $BIN load-eval | tee $O/load.json || { fail bench "load-eval failed"; return; }
-  start || return; up 600 || { fail bench "never up"; return; }
+  # /health stays down until the whole feed is applied (about 340k rows
+  # here), so wait on the cursor first; up() then only marks it rebuilt.
+  start || return
   wait_drained 1800 || { fail bench "never drained"; return; }
+  up 300 || { fail bench "never up after drain"; return; }
   stop || return
   start KW_READ_ONLY=1 || return; up || { fail bench "read-only node never up"; return; }
   for cfg in "0 0" "10240 0" "0 10240" "10240 10240"; do
