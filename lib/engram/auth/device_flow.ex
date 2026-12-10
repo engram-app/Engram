@@ -251,8 +251,10 @@ defmodule Engram.Auth.DeviceFlow do
         {:error, :invalid_refresh_token}
 
       user_id ->
+        # Owns the after-commit queue: a breach kill evicts and disconnects
+        # only once the family's delete has committed.
         {:ok, result} =
-          Repo.transaction(fn ->
+          Repo.transaction_after_commit(fn ->
             RefreshLeeway.lock_user!(user_id)
             classify_refresh(token_hash, DateTime.utc_now())
           end)
@@ -316,6 +318,74 @@ defmodule Engram.Auth.DeviceFlow do
     end
   end
 
+  @family_claim "dfid"
+
+  @doc """
+  Checks a device access token's family (`dfid`) against its refresh-token
+  rows, the way `Engram.OAuth.expand_claims/1` checks an OAuth grant's `gid`.
+
+    * no `dfid`: the claims as they are. Every device token minted before
+      the claim existed, valid until its own `exp` (15 minutes); its next
+      refresh mints one that names the family. Nothing is logged out.
+    * a live family OF THE TOKEN'S USER: the claims.
+    * a dead (every row revoked, or deleted) or foreign family, or a
+      malformed id: `:revoked`. Callers refuse the request.
+
+  Cached per family (`:device_family`); every revoke path evicts the families
+  it killed (`families_revoked/1`).
+  """
+  @spec family_claims(map()) :: {:ok, map()} | :revoked
+  def family_claims(%{@family_claim => fid} = claims) do
+    with {:ok, family_id} <- Ecto.UUID.cast(fid),
+         {:live, owner} <-
+           Engram.Cache.fetch(:device_family, family_id, fn -> load_family(family_id) end),
+         true <- is_binary(owner) and owner == claims["user_id"] do
+      {:ok, claims}
+    else
+      _ -> :revoked
+    end
+  end
+
+  def family_claims(claims), do: {:ok, claims}
+
+  # A family is live while one of its rows is unrevoked: rotation always
+  # leaves a live successor, and Disconnect, vault delete, logout-everywhere
+  # and a breach kill revoke or delete every row (`RefreshLeeway.benign?/2`).
+  defp load_family(family_id) do
+    from(rt in DeviceRefreshToken,
+      where: rt.family_id == ^family_id and is_nil(rt.revoked_at),
+      limit: 1,
+      select: rt.user_id
+    )
+    # Not a tenant table: no RLS (see `cleanup_expired/0`).
+    |> Repo.one(skip_tenant_check: true)
+    |> case do
+      nil -> :revoked
+      user_id -> {:live, user_id}
+    end
+  end
+
+  @doc """
+  After device families were revoked or deleted (`{family_id, user_id}`
+  pairs): once the caller's transaction commits, evicts each family's cached
+  state here and on every peer, so its access tokens are refused at once, and
+  disconnects each owner's live sockets, so a socket riding one reconnects
+  through the check. The same contract as `Engram.OAuth.grants_changed/1`.
+  Nothing revoked, nothing happens.
+  """
+  @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t()}]) :: :ok
+  def families_revoked([]), do: :ok
+
+  def families_revoked(pairs) do
+    {families, users} = Enum.unzip(pairs)
+    families = Enum.uniq(families)
+
+    Repo.after_commit(fn ->
+      Engram.Cache.evict_many(:device_family, families)
+      users |> Enum.uniq() |> Enum.each(&Engram.Auth.SessionInvalidator.disconnect_user/1)
+    end)
+  end
+
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
 
@@ -348,17 +418,22 @@ defmodule Engram.Auth.DeviceFlow do
 
   # ── Private ─────────────────────────────────────────────────────
 
-  # Marks the access token as a plugin (delegated) credential, so
-  # `EngramWeb.Plugs.RequireSession` keeps it off session-only routes.
-  @device_claims %{"cred" => "device"}
+  # `cred` marks the access token as a plugin (delegated) credential, so
+  # `EngramWeb.Plugs.RequireSession` keeps it off session-only routes. `dfid`
+  # names its refresh-token family, so a revoke ends the access token at once
+  # (`family_claims/1`), not at `exp`.
+  defp device_claims(family_id), do: %{"cred" => "device", @family_claim => family_id}
 
   defp consume_and_issue_tokens(auth) do
     auth
     |> Ecto.Changeset.change(%{status: "consumed"})
     |> Repo.update!(skip_tenant_check: true)
 
-    access_token = Accounts.generate_jwt(auth.user, @device_claims)
-    {raw_refresh, _hash} = create_refresh_token(auth.user_id, auth.vault_id, nil, auth.label)
+    family_id = Ecto.UUID.generate()
+    access_token = Accounts.generate_jwt(auth.user, device_claims(family_id))
+
+    {raw_refresh, _hash} =
+      create_refresh_token(auth.user_id, auth.vault_id, family_id, auth.label)
 
     {:ok,
      %{
@@ -375,7 +450,7 @@ defmodule Engram.Auth.DeviceFlow do
   # new access token. Inherits the old token's owner, so a token can only ever
   # mint tokens for its own user/vault.
   defp issue_child(old_token) do
-    access_token = Accounts.generate_jwt(old_token.user, @device_claims)
+    access_token = Accounts.generate_jwt(old_token.user, device_claims(old_token.family_id))
 
     {raw_refresh, _hash} =
       create_refresh_token(
@@ -414,6 +489,8 @@ defmodule Engram.Auth.DeviceFlow do
 
     from(rt in DeviceRefreshToken, where: rt.family_id == ^old_token.family_id)
     |> Repo.delete_all(skip_tenant_check: true)
+
+    families_revoked([{old_token.family_id, old_token.user_id}])
   end
 
   # A nil family_id starts a new family (fresh login); rotation passes the old

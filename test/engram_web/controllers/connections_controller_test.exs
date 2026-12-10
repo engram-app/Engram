@@ -380,6 +380,31 @@ defmodule EngramWeb.ConnectionsControllerTest do
       assert conn2.status == 204
     end
 
+    # The access token used to keep working for up to 15 minutes after a
+    # Disconnect; it must be refused on the very next request.
+    test "the disconnected device's access token gets 401 at once", %{conn: conn} do
+      user = insert(:user)
+      lift_api_rps_cap!(user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = Engram.Auth.DeviceFlow.start_device_flow("plugin")
+      {:ok, _} = Engram.Auth.DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = Engram.Auth.DeviceFlow.exchange_device_code(auth.device_code)
+      {:ok, %{"dfid" => family_id}} = Engram.Token.verify(tokens.access_token)
+
+      device = fn ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{tokens.access_token}")
+        |> get("/api/me")
+      end
+
+      assert device.().status == 200
+
+      revoke = conn |> jwt_authed(user) |> delete("/api/connections/device/#{family_id}")
+      assert revoke.status == 204
+
+      assert device.().status == 401
+    end
+
     test "404 for unknown family_id", %{conn: conn} do
       user = insert(:user)
 

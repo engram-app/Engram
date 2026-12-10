@@ -127,6 +127,17 @@ defmodule Engram.Cache.Registry do
       evict_match: :key,
       pg_channel: "oauth_refresh_tokens_changed"
     },
+    # device_refresh_tokens.family_id (a device access token's `dfid` claim)
+    # => `{:live, user_id}` | `:revoked` (Engram.Auth.DeviceFlow.family_claims/1).
+    # Every revoke path evicts the families it killed, here and on peers
+    # (`DeviceFlow.families_revoked/1`); the TTL is only a backstop.
+    %{
+      name: :device_family,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # users.id => %Subscription{} | nil (nil cached: most users have none).
     %{
       name: :subscription,

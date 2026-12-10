@@ -21,7 +21,7 @@ defmodule Engram.Connections do
 
   import Ecto.Query
   alias Engram.Accounts.{ApiKey, User}
-  alias Engram.Auth.{DeviceRefreshToken, RefreshLeeway}
+  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Connections.LogoAllowlist
   alias Engram.OAuth
   alias Engram.OAuth.{Client, RefreshToken}
@@ -352,17 +352,22 @@ defmodule Engram.Connections do
   @spec revoke_by_vault(Ecto.UUID.t(), Ecto.UUID.t()) :: :ok
   def revoke_by_vault(user_id, vault_id) do
     {:ok, {devices, _}} =
-      Repo.transaction(fn ->
+      Repo.transaction_after_commit(fn ->
         RefreshLeeway.lock_user!(user_id)
 
-        Repo.update_all(
-          from(rt in DeviceRefreshToken,
-            where: rt.user_id == ^user_id,
-            where: rt.vault_id == ^vault_id,
-            where: is_nil(rt.revoked_at)
-          ),
-          set: [revoked_at: DateTime.utc_now(:second)]
-        )
+        {n, families} =
+          Repo.update_all(
+            from(rt in DeviceRefreshToken,
+              where: rt.user_id == ^user_id,
+              where: rt.vault_id == ^vault_id,
+              where: is_nil(rt.revoked_at),
+              select: {rt.family_id, rt.user_id}
+            ),
+            set: [revoked_at: DateTime.utc_now(:second)]
+          )
+
+        DeviceFlow.families_revoked(families)
+        {n, nil}
       end)
 
     _ = drop_vault_from_grants(user_id, vault_id, kick_owner: devices > 0, cause: :vault_deleted)
@@ -502,12 +507,16 @@ defmodule Engram.Connections do
         where: is_nil(rt.revoked_at)
       )
 
+    # Owns the after-commit queue: the family's access tokens are refused and
+    # its sockets kicked only once the revoke has committed.
     {:ok, revoked} =
-      Repo.transaction(fn ->
+      Repo.transaction_after_commit(fn ->
         # Serialize with an in-flight refresh, which would otherwise mint a
         # child this UPDATE never saw (#2231).
         RefreshLeeway.lock_user!(user_id)
-        Repo.update_all(query, set: [revoked_at: now])
+        {n, _} = Repo.update_all(query, set: [revoked_at: now])
+        if n > 0, do: DeviceFlow.families_revoked([{family_id, user_id}])
+        {n, nil}
       end)
 
     case revoked do

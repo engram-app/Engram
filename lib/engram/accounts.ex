@@ -8,6 +8,7 @@ defmodule Engram.Accounts do
   alias Engram.Accounts.{ApiKey, Lifecycle, User}
 
   alias Engram.Auth.{
+    DeviceFlow,
     DeviceRefreshToken,
     EmailNormalizer,
     RefreshLeeway,
@@ -498,8 +499,10 @@ defmodule Engram.Accounts do
   and starts no device-swap cooldown (`Connections.most_recent_device_revoke/1`).
   """
   def revoke_all_user_tokens(%User{id: user_id}) do
+    # Owns the after-commit queue so `families_revoked/1` evicts only once the
+    # revoke has committed.
     {:ok, result} =
-      Repo.transaction(fn ->
+      Repo.transaction_after_commit(fn ->
         RefreshLeeway.lock_user!(user_id)
 
         result =
@@ -510,9 +513,13 @@ defmodule Engram.Accounts do
           )
 
         # Not a tenant table: no RLS (see `DeviceFlow.cleanup_expired/0`).
-        DeviceRefreshToken
-        |> where([rt], rt.user_id == ^user_id and is_nil(rt.revoked_at))
-        |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
+        {_, families} =
+          DeviceRefreshToken
+          |> where([rt], rt.user_id == ^user_id and is_nil(rt.revoked_at))
+          |> select([rt], {rt.family_id, rt.user_id})
+          |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
+
+        DeviceFlow.families_revoked(families)
 
         result
       end)
@@ -848,12 +855,17 @@ defmodule Engram.Accounts do
   # An OAuth access token's `gid` (its grant) is resolved here too
   # (`Engram.OAuth.expand_claims/1`), so both readers get the grant's levels
   # and both see a revoke at once. `:revoked` is OUR token whose grant is gone:
-  # every caller refuses it, whatever path authenticated it.
+  # every caller refuses it, whatever path authenticated it. A device-flow
+  # access token's family (`dfid`) is checked the same way
+  # (`Engram.Auth.DeviceFlow.family_claims/1`), so a Disconnect ends it at once.
   @spec grant_claims(term()) :: {:ok, %{String.t() => term()}} | :error | :revoked
   def grant_claims(token) when is_binary(token) do
-    case Engram.Token.verify(token) do
-      {:ok, claims} -> Engram.OAuth.expand_claims(claims)
+    with {:ok, claims} <- Engram.Token.verify(token),
+         {:ok, claims} <- Engram.Auth.DeviceFlow.family_claims(claims) do
+      Engram.OAuth.expand_claims(claims)
+    else
       {:error, _} -> :error
+      :revoked -> :revoked
     end
   end
 

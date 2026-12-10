@@ -172,6 +172,7 @@ defmodule Engram.DataCase do
           :user,
           :api_key,
           :oauth_grant,
+          :device_family,
           :subscription,
           :vaults,
           :onboarding_actions,
