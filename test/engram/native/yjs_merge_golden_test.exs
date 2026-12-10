@@ -25,6 +25,7 @@ defmodule Engram.Native.YjsMergeGoldenTest do
   end
 
   test "golden covers every scenario" do
-    assert Map.keys(@golden) |> Enum.sort() == Map.keys(Engram.YjsMergeGolden.build()) |> Enum.sort()
+    assert Map.keys(@golden) |> Enum.sort() ==
+             Map.keys(Engram.YjsMergeGolden.build()) |> Enum.sort()
   end
 end

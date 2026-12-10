@@ -13,7 +13,9 @@ defmodule Engram.YjsMergeGolden do
 
   @root "content"
 
-  defp doc(client_id), do: Doc.with_options(%Doc.Options{client_id: client_id, offset_kind: :utf16})
+  defp doc(client_id),
+    do: Doc.with_options(%Doc.Options{client_id: client_id, offset_kind: :utf16})
+
   defp text(doc), do: Doc.get_text(doc, @root)
 
   defp state(doc) do
@@ -84,7 +86,8 @@ defmodule Engram.YjsMergeGolden do
        %{
          "update_b64" => Base.encode64(update),
          "text" => Text.to_string(text(a)),
-         "order_independent" => update == state(b2) and Text.to_string(text(a)) == Text.to_string(text(b2))
+         "order_independent" =>
+           update == state(b2) and Text.to_string(text(a)) == Text.to_string(text(b2))
        }}
     end
   end
