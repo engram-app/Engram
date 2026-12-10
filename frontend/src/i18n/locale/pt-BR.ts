@@ -1423,6 +1423,7 @@ export default {
 	"Upload limit by plan": "Limite de upload por plano",
 	"Storage by plan": "Armazenamento por plano",
 	"No limit": "Sem limite",
+	OK: "OK",
 	"No backlinks yet": "Ainda não há links inversos",
 	"Failed to load notes.": "Falha ao carregar as notas.",
 	"No notes in this folder.": "Não há notas nesta pasta.",

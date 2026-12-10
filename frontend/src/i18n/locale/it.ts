@@ -1427,6 +1427,7 @@ export default {
 	"Upload limit by plan": "Limite di caricamento per piano",
 	"Storage by plan": "Spazio di archiviazione per piano",
 	"No limit": "Nessun limite",
+	OK: "OK",
 	"No backlinks yet": "Nessun riferimento ancora",
 	"Failed to load notes.": "Impossibile caricare le note.",
 	"No notes in this folder.": "Nessuna nota in questa cartella.",

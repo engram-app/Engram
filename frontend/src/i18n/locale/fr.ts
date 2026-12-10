@@ -1428,6 +1428,7 @@ export default {
 	"Upload limit by plan": "Limite de téléchargement par offre",
 	"Storage by plan": "Stockage par offre",
 	"No limit": "Pas de limite",
+	OK: "OK",
 	"No backlinks yet": "Pas de rétroliens pour le moment",
 	"Failed to load notes.": "Échec du chargement des notes.",
 	"No notes in this folder.": "Aucune note dans ce dossier.",
