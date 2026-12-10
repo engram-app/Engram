@@ -652,9 +652,12 @@ defmodule EngramWeb.AttachmentsController do
         {"The range starts at or past the end of the file.", "application/json",
          Schemas.MessageError},
       gone:
-        {"The row is live but its stored bytes are missing (`code: \"blob_missing\"`). " <>
-           "Permanent until the server restores them; do not retry as a transient error.",
-         "application/json", Schemas.MessageError},
+        {"The row is live but its stored bytes are missing or failed verification " <>
+           "(`code: \"blob_missing\"`). Permanent until a new upload replaces them; do not " <>
+           "retry as a transient error.", "application/json", Schemas.MessageError},
+      service_unavailable:
+        {"`code: \"verify_pending\"`: the upload is still being verified; retry after " <>
+           "`retry-after` seconds.", "application/json", Schemas.MessageError},
       bad_gateway: {"Storage fetch failed", "application/json", Schemas.MessageError},
       internal_server_error: {"Fetch error", "application/json", Schemas.MessageError}
     ]
@@ -669,8 +672,11 @@ defmodule EngramWeb.AttachmentsController do
     # answers 304 from row metadata, so a format-v1 file is not fetched from
     # storage and decrypted in full (up to 11 MB) just to be thrown away.
     with {:ok, %{} = meta} <- Attachments.get_attachment_meta(user, vault, path),
+         # Before the conditional GET: a pending or failed row answers its
+         # error, never a 304 a cache could revalidate it with.
+         :ok <- Attachments.servable(meta),
          :send <- raw_conditional(conn, params, meta),
-         {:ok, att} <- Attachments.load_content(user, meta) do
+         {:ok, att} <- Attachments.load_content(user, meta, lazy: partial_raw?(conn, params)) do
       if params["raw"] == "1" do
         conn
         |> raw_headers(att)
@@ -685,6 +691,13 @@ defmodule EngramWeb.AttachmentsController do
     end
   end
 
+  # A raw HEAD or Range request reads none or only some segments
+  # (`send_raw/3`), so the whole-file first-segment read is skipped.
+  defp partial_raw?(conn, params),
+    do:
+      params["raw"] == "1" and
+        (EngramWeb.Endpoint.head_request?(conn) or get_req_header(conn, "range") != [])
+
   # A live row with no blob (#2159): permanent, not a storage outage, so not
   # a 5xx a client retries. A segment read reports the same as `:not_found`.
   defp fetch_error(conn, {:storage, reason}) when reason in [:blob_missing, :not_found],
@@ -692,6 +705,23 @@ defmodule EngramWeb.AttachmentsController do
       conn
       |> put_status(410)
       |> json(%{error: "attachment content missing", code: "blob_missing"})
+
+  # A direct write whose read-back failed (spec 2026-12-09 section 4): the
+  # existing missing-blob contract, so every shipped client runs its heal.
+  # `reason` is for logs; clients branch on `code`.
+  defp fetch_error(conn, :unverified),
+    do:
+      conn
+      |> put_status(410)
+      |> json(%{error: "attachment content missing", code: "blob_missing", reason: "unverified"})
+
+  # Its read-back is still running: never served before the verdict.
+  defp fetch_error(conn, :verify_pending),
+    do:
+      conn
+      |> put_resp_header("retry-after", "30")
+      |> put_status(503)
+      |> json(%{error: "attachment is being verified", code: "verify_pending"})
 
   defp fetch_error(conn, {:storage, _reason}),
     do: conn |> put_status(502) |> json(%{error: "failed to fetch attachment from storage"})

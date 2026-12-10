@@ -106,11 +106,41 @@ defmodule Engram.Storage.PresenceTest do
     assert probe(@key) == :unknown
   end
 
+  # The verify give-up (`Engram.Attachments.Verify`) probes the object version
+  # its row recorded, through this one check rather than a copy of it.
+  describe "pinned to a version" do
+    test "reads that version, with the same classification", %{bypass: bypass} do
+      for {status, expected} <- [{206, :present}, {404, :missing}, {403, :unknown}] do
+        Bypass.expect_once(bypass, "GET", "/#{@bucket}/#{@key}", fn conn ->
+          assert Plug.Conn.fetch_query_params(conn).query_params["versionId"] == "v1"
+          Plug.Conn.resp(conn, status, "x")
+        end)
+
+        result =
+          case Engram.Storage.presence(@key, Engram.Storage.S3, "v1") do
+            {:error, _} -> :unknown
+            other -> other
+          end
+
+        assert result == expected
+      end
+    end
+
+    test "a nil version reads the current object", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "GET", "/#{@bucket}/#{@key}", fn conn ->
+        refute Map.has_key?(Plug.Conn.fetch_query_params(conn).query_params, "versionId")
+        Plug.Conn.resp(conn, 206, "x")
+      end)
+
+      assert Engram.Storage.presence(@key, Engram.Storage.S3, nil) == :present
+    end
+  end
+
   # The test adapter answers like S3, so suites stubbed with it see the same.
   describe "on the InMemory test adapter" do
     test "present, a 0-byte object present, absent missing" do
-      :ok = Engram.Storage.InMemory.put("p/a", "x", [])
-      :ok = Engram.Storage.InMemory.put("p/empty", "", [])
+      {:ok, _} = Engram.Storage.InMemory.put("p/a", "x", [])
+      {:ok, _} = Engram.Storage.InMemory.put("p/empty", "", [])
       assert Engram.Storage.presence("p/a", Engram.Storage.InMemory) == :present
       assert Engram.Storage.presence("p/empty", Engram.Storage.InMemory) == :present
       assert Engram.Storage.presence("p/none", Engram.Storage.InMemory) == :missing

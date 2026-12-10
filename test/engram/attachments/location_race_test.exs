@@ -101,8 +101,11 @@ defmodule Engram.Attachments.LocationRaceTest do
     assert {:ok, fresh} = Task.await(write, 15_000)
 
     assert fresh.id != att.id
-    assert {:ok, %{id: ^id, content: "old bytes"}} = Attachments.get_attachment(u, v, "B/y.png")
-    assert {:ok, %{content: "new bytes"}} = Attachments.get_attachment(u, v, "B/x.png")
+
+    assert {:ok, %{id: ^id, content: "old bytes"}} =
+             Engram.Fixtures.get_attachment(u, v, "B/y.png")
+
+    assert {:ok, %{content: "new bytes"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
 
     {:ok, listed} = Attachments.list_attachments(u, v)
     assert listed |> Enum.map(& &1.path) |> Enum.sort() == ["B/x.png", "B/y.png"]

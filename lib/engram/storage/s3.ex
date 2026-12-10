@@ -17,7 +17,8 @@ defmodule Engram.Storage.S3 do
 
     case ExAws.S3.put_object(bucket(), key, binary, content_type: content_type)
          |> ExAws.request() do
-      {:ok, _} -> :ok
+      {:ok, %{headers: headers}} -> {:ok, header(headers, "x-amz-version-id")}
+      {:ok, _} -> {:ok, nil}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -37,6 +38,19 @@ defmodule Engram.Storage.S3 do
     range = "bytes=#{offset}-#{offset + length - 1}"
 
     case ExAws.S3.get_object(bucket(), key, range: range) |> ExAws.request() do
+      {:ok, %{body: body}} -> {:ok, body}
+      {:error, {:http_error, 404, _}} -> {:error, :not_found}
+      {:error, {:http_error, 404}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def get_range_version(key, version_id, offset, length) when is_binary(version_id) do
+    range = "bytes=#{offset}-#{offset + length - 1}"
+
+    case ExAws.S3.get_object(bucket(), key, range: range, version_id: version_id)
+         |> ExAws.request() do
       {:ok, %{body: body}} -> {:ok, body}
       {:error, {:http_error, 404, _}} -> {:error, :not_found}
       {:error, {:http_error, 404}} -> {:error, :not_found}
@@ -292,7 +306,8 @@ defmodule Engram.Storage.S3 do
 
     case ExAws.S3.complete_multipart_upload(bucket(), key, upload_id, tuple_parts)
          |> ExAws.request() do
-      {:ok, _} -> :ok
+      {:ok, %{headers: headers}} -> {:ok, header(headers, "x-amz-version-id")}
+      {:ok, _} -> {:ok, nil}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -305,11 +320,14 @@ defmodule Engram.Storage.S3 do
     end
   end
 
-  defp fetch_etag(headers) when is_list(headers) do
+  defp fetch_etag(headers), do: header(headers, "etag")
+
+  # A response header by lowercase name, or nil.
+  defp header(headers, name) when is_list(headers) do
     Enum.find_value(headers, fn {k, v} ->
-      if String.downcase(to_string(k)) == "etag", do: v
+      if String.downcase(to_string(k)) == name, do: v
     end)
   end
 
-  defp fetch_etag(_), do: nil
+  defp header(_headers, _name), do: nil
 end

@@ -260,7 +260,7 @@ defmodule Engram.Workers.CleanupVaultTest do
         )
 
       key = Engram.Storage.revision_key(user.id, vault.id, note.id, rev.id)
-      :ok = Engram.Storage.adapter().put(key, "v1", [])
+      {:ok, _} = Engram.Storage.written_version(Engram.Storage.adapter().put(key, "v1", []))
 
       Repo.update_all(
         from(r in Engram.Notes.Revision, where: r.id == ^rev.id),
@@ -722,7 +722,7 @@ defmodule Engram.Workers.CleanupVaultTest do
       built = Repo.get!(Upload, built.id, skip_tenant_check: true)
       [{"1", etag}] = Map.to_list(built.parts)
 
-      :ok =
+      {:ok, _} =
         InMemory.complete_multipart_upload(built.storage_key, built.s3_upload_id, [
           %{part_number: 1, etag: etag}
         ])

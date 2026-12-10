@@ -122,7 +122,7 @@ defmodule Engram.Workers.TrashPurgeTest do
       )
 
     key = Storage.revision_key(user.id, vault.id, note.id, rev.id)
-    :ok = Storage.adapter().put(key, "v1", [])
+    {:ok, _} = Storage.adapter().put(key, "v1", [])
     Repo.update_all(from(r in Revision, where: r.id == ^rev.id), [set: [storage_key: key]], @skip)
 
     %{note: note, point: point, blob_key: key}

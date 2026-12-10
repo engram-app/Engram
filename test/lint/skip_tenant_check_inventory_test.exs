@@ -78,7 +78,7 @@ defmodule Engram.SkipTenantCheckInventoryTest do
     "engram/crypto/master_rotation.ex" => 2,
     "engram/crypto/provider_migration.ex" => 4,
     "engram/crypto/rotation_gate.ex" => 2,
-    "engram/crypto/rotation_lock.ex" => 4,
+    "engram/crypto/rotation_lock.ex" => 6,
     "engram/crypto/user_dek_rotation.ex" => 25,
     "engram/feedback.ex" => 2,
     "engram/idempotency.ex" => 1,

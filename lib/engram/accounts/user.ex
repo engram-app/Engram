@@ -28,6 +28,9 @@ defmodule Engram.Accounts.User do
     field :dek_version, :integer, default: 1, redact: true
     field :key_provider, :string, default: "local", redact: true
     field :dek_rotation_locked_at, :utc_datetime_usec
+    # When a DEK rotation was first deferred on pending attachment verifies
+    # (`Engram.Crypto.RotationLock.acquire/1`): the drain clock.
+    field :dek_rotation_requested_at, :utc_datetime_usec
     field :phone_verified_at, :utc_datetime_usec
     field :deleted_at, :utc_datetime_usec
     field :suspended_at, :utc_datetime_usec

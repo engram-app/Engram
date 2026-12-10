@@ -422,6 +422,83 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  An attachment as the server route wrote it before #2896: format v1 (the
+  whole object under the DEK, content AAD bound to the row id) with a v1
+  `content_hash` (HMAC over the plaintext). Writes the row through
+  `Engram.Attachments.upsert_attachment/3`, then rewrites its blob and
+  content columns in place, so every other column (path keys, folder ref,
+  seq) is what the live write path produces. Returns the reloaded row with
+  `path` set.
+  """
+  def v1_attachment!(user, vault, path, bytes) do
+    import Ecto.Query, only: [from: 2]
+
+    user = with_dek(user)
+    {:ok, att} = Engram.Attachments.upsert_attachment(user, vault, %{path: path, content: bytes})
+    row = Repo.get!(Engram.Attachments.Attachment, att.id, skip_tenant_check: true)
+
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    {:ok, content_key} = Engram.Crypto.dek_content_hash_key(user)
+    # The reader's rule: content AAD from DEK version 2 on, empty before.
+    aad =
+      if is_integer(row.dek_version) and row.dek_version >= 2,
+        do: Engram.Crypto.aad_for_row(:attachments, :content, row.id),
+        else: <<>>
+
+    {ct, nonce} = Envelope.encrypt(bytes, dek, aad)
+
+    {:ok, version} =
+      Engram.Storage.written_version(Engram.Storage.adapter().put(row.storage_key, ct, []))
+
+    {1, _} =
+      Repo.update_all(
+        from(a in Engram.Attachments.Attachment, where: a.id == ^row.id),
+        [
+          set: [
+            encryption_version: 1,
+            content_nonce: nonce,
+            wrapped_file_key: nil,
+            file_key_nonce: nil,
+            upload_id: nil,
+            segment_size: nil,
+            segment_count: nil,
+            content_hash: Engram.Crypto.hmac_content_hash(content_key, bytes),
+            content_hash_version: 1,
+            content_hash_key_version: nil,
+            storage_version_id: version
+          ]
+        ],
+        skip_tenant_check: true
+      )
+
+    %{Repo.get!(Engram.Attachments.Attachment, row.id, skip_tenant_check: true) | path: path}
+  end
+
+  @doc """
+  `Engram.Attachments.get_attachment/3` with a format-v2 row's content read
+  into a binary, as format v1 returns it. Every server-route write is v2
+  since #2896, so a test that compares bytes reads them through here. The
+  first segment error comes back as the call's own `{:error, reason}`.
+  """
+  def get_attachment(user, vault, path) do
+    case Engram.Attachments.get_attachment(user, vault, path) do
+      {:ok, %{content: {:segments, stream}} = att} ->
+        stream
+        |> Enum.reduce_while({:ok, []}, fn
+          {:ok, bytes}, {:ok, acc} -> {:cont, {:ok, [acc | bytes]}}
+          {:error, _} = err, _acc -> {:halt, err}
+        end)
+        |> case do
+          {:ok, iodata} -> {:ok, %{att | content: IO.iodata_to_binary(iodata)}}
+          err -> err
+        end
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
   `insert_attachment!/3` for many attachments of one vault in two
   statements (one seq block, one INSERT) instead of two per attachment.
   Each entry is the attrs `insert_attachment!/3` takes; the rows and blobs
@@ -485,7 +562,10 @@ defmodule Engram.Fixtures do
     {path_ct, path_nonce} = Envelope.encrypt(path, dek, <<>>)
 
     # Write ciphertext blob to storage
-    :ok = Engram.Storage.adapter().put(storage_key, content_ct, content_type: mime_type)
+    {:ok, _} =
+      Engram.Storage.written_version(
+        Engram.Storage.adapter().put(storage_key, content_ct, content_type: mime_type)
+      )
 
     row = %{
       id: att_id,

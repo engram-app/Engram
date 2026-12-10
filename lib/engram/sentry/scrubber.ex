@@ -29,7 +29,10 @@ defmodule Engram.Sentry.Scrubber do
 
   alias Engram.Logger.Metadata
 
-  @pii_substrings ~w(email phone address card iban pan ssn)
+  # `file_key` / `plaintext_digest`: direct-to-S3 attachment key material and
+  # a file fingerprint (#2896), never sent to Sentry.
+  @pii_substrings ~w(email phone address card iban pan ssn file_key plaintext_digest)
+
   @redacted "[redacted]"
 
   @spec scrub(Sentry.Event.t()) :: Sentry.Event.t()
@@ -71,6 +74,7 @@ defmodule Engram.Sentry.Scrubber do
         pii_key?(k) -> {k, @redacted}
         is_map(v) and not is_struct(v) -> {k, redact_map(v)}
         is_list(v) -> {k, redact_list(v)}
+        is_binary(v) -> {k, scrub_signature(v)}
         true -> {k, v}
       end
     end)
@@ -82,9 +86,13 @@ defmodule Engram.Sentry.Scrubber do
     Enum.map(list, fn
       v when is_map(v) and not is_struct(v) -> redact_map(v)
       v when is_list(v) -> redact_list(v)
+      v when is_binary(v) -> scrub_signature(v)
       v -> v
     end)
   end
+
+  # A presigned S3 URL's SigV4 signature (a bearer credential) in any string.
+  defp scrub_signature(text), do: Engram.Logger.RedactFilter.scrub_signature(text)
 
   defp redact_breadcrumbs(nil), do: nil
   defp redact_breadcrumbs([]), do: []
@@ -94,7 +102,8 @@ defmodule Engram.Sentry.Scrubber do
   end
 
   defp redact_breadcrumb(%Sentry.Interfaces.Breadcrumb{} = crumb) do
-    %{crumb | data: redact_map(crumb.data)}
+    message = if is_binary(crumb.message), do: scrub_signature(crumb.message), else: crumb.message
+    %{crumb | data: redact_map(crumb.data), message: message}
   end
 
   defp redact_breadcrumb(%{data: data} = crumb) when is_map(crumb) do

@@ -76,6 +76,39 @@ defmodule Engram.Attachments.Attachment do
     field :upload_id, Ecto.UUID
     field :segment_size, :integer
     field :segment_count, :integer
+    # Direct-to-S3 uploads (Engram #2896, spec section 4). Three-state:
+    # `true` served; `nil` a direct write whose `VerifyAttachment` read-back
+    # is pending (503 `verify_pending`); `false` a failed read-back (410
+    # `blob_missing`, `Attachments.blob_present?/1` false). Every write sets
+    # it by key presence in `Attachments` (`write_row/5`); only a direct
+    # complete writes `nil`.
+    field :verified, :boolean, default: true
+    # Why a row is `false`: operators and the re-verify path only, never a
+    # predicate. `open_failed` and `hash_mismatch` are real verdicts; the
+    # give-up names `s3_forbidden`, `s3_missing` or `retries_exhausted`;
+    # `needs_reupload` is a hash whose key version moved on (a rotation).
+    field :verify_failure, Ecto.Enum,
+      values: [
+        :open_failed,
+        :hash_mismatch,
+        :s3_forbidden,
+        :s3_missing,
+        :retries_exhausted,
+        :needs_reupload
+      ]
+
+    # When the row went pending (the sweep orders by it).
+    field :verify_requested_at, :utc_datetime_usec
+    # Re-enqueues the sweep counted for this row version.
+    field :verify_reenqueues, :integer, default: 0
+    # 1: HMAC over the plaintext. 2: HMAC over the v2 plaintext digest
+    # (`Attachments.content_hash/2`), what every write stores now.
+    field :content_hash_version, :integer, default: 1
+    # The DEK version `content_hash` was made under (nil: unknown).
+    field :content_hash_key_version, :integer
+    # The S3 object version holding the row's bytes (nil: unknown, or a
+    # store without versions).
+    field :storage_version_id, :string
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
@@ -118,7 +151,14 @@ defmodule Engram.Attachments.Attachment do
       :file_key_nonce,
       :upload_id,
       :segment_size,
-      :segment_count
+      :segment_count,
+      :verified,
+      :verify_failure,
+      :verify_requested_at,
+      :verify_reenqueues,
+      :content_hash_version,
+      :content_hash_key_version,
+      :storage_version_id
     ])
     |> FileTime.put_at(:mtime, :mtime_at)
     |> validate_required([

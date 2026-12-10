@@ -141,7 +141,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
   end
 
   defp attachment?(ctx, vault, path \\ "f.txt"),
-    do: match?({:ok, %{}}, Engram.Attachments.get_attachment(ctx.user, vault, path))
+    do: match?({:ok, %{}}, Engram.Fixtures.get_attachment(ctx.user, vault, path))
 
   defp refused_tool?(body),
     do: body["error"] != nil or get_in(body, ["result", "isError"]) == true

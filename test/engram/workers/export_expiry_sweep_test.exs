@@ -59,7 +59,7 @@ defmodule Engram.Workers.ExportExpirySweepTest do
   end
 
   defp put_blob!(key) do
-    :ok = InMemory.put(key, "zip-bytes")
+    {:ok, _} = InMemory.put(key, "zip-bytes")
     key
   end
 

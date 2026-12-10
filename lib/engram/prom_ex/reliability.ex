@@ -39,6 +39,13 @@ defmodule Engram.PromEx.Reliability do
       a reconcile job that found bucket versions unavailable (#2159). A
       configuration state on self-host and staging, not an error; on prod it
       means the IAM grant is missing.
+    * `[:engram, :attachments, :verify_failed]` →
+      `..._attachment_verify_failed_total`, tags `[:reason]` — a direct
+      upload's read-back ended the row unverified (#2896).
+    * `[:engram, :attachments, :verify_pending]` →
+      `..._attachment_verify_oldest_pending_age_seconds` — the oldest live
+      row still waiting on its read-back, set by each verify sweep. Past
+      4500 s (75 min) the verify chain is stuck.
     * `[:engram, :abuse, :inactivity_sweep_failed]` →
       `..._inactivity_sweep_failed_total`, tags `[:step, :kind]` — one user's
       step in the daily inactivity sweep raised, exited, threw or returned an
@@ -200,6 +207,20 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :attachments, :reconcile_unavailable],
           description: "Attachment reconcile runs that found bucket versions unavailable.",
           tags: [:reason]
+        ),
+        # Direct-to-S3 read-back (#2896, `Engram.Attachments.Verify`). A
+        # rising failure rate or a pending age past 75 min (4500 s) pages.
+        counter(
+          metric_prefix ++ [:attachment_verify_failed, :total],
+          event_name: [:engram, :attachments, :verify_failed],
+          description: "Attachment read-backs that ended the row unverified, by reason.",
+          tags: [:reason]
+        ),
+        last_value(
+          metric_prefix ++ [:attachment_verify_oldest_pending_age_seconds],
+          event_name: [:engram, :attachments, :verify_pending],
+          measurement: :oldest_age_s,
+          description: "Age of the oldest live attachment waiting on its read-back, seconds."
         ),
         # POST /api/attachments, from `Attachments.timed_upsert_attachment/3`.
         # No labels on the first four; `status` (ok | error) on the S3 PUT.

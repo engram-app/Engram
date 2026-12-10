@@ -189,6 +189,18 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
+    # One job per attachment row version (`Engram.Attachments.Verify`), with
+    # no time window and `executing` included: a verify that runs or
+    # retries for over a minute must not be duplicated and counted by the
+    # sweep, or a transient S3 outage could give up on correct bytes.
+    Engram.Workers.VerifyAttachment => [
+      keys: [:attachment_id, :storage_key],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ],
+    # One sweep chain: each run schedules the next 5 min out, the hourly
+    # cron restarts a lost one.
+    Engram.Workers.VerifyAttachmentSweep => [period: 240, states: [:available, :scheduled]],
     Engram.Workers.WarmCrdtHeads => [period: 3000, states: :incomplete],
     # Unique among held copies only: the running original is `executing` and
     # must not block its own hold, but a re-run of it (Lifeline rescue, a

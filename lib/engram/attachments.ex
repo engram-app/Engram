@@ -93,7 +93,7 @@ defmodule Engram.Attachments do
          # `existing` and repairs the rare race.
          existing0 = fetch_existing(user, vault.id, path_hmac),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user),
-         content_hash = Crypto.hmac_content_hash(content_key, plaintext),
+         content_hash = content_hash(content_key, SegmentedCipher.plaintext_digest([plaintext])),
          # Re-offering bytes the server already holds is a no-op. Returning the
          # live row here skips the encrypt, the S3 PUT, the locked row write
          # AND the "upsert" broadcast every peer would otherwise chase. See
@@ -114,33 +114,48 @@ defmodule Engram.Attachments do
       # commit the row moves to the new key and commit_row/8 releases the
       # old blob; on any refusal the new blob is deleted.
       key = Storage.object_key(user.id, vault.id, Ecto.UUID.generate())
+      mime = explicit_mime || MimeWhitelist.detect_mime(path)
 
-      prepare = fn id ->
+      # Format v2 (spec 2026-12-09 section 8 step 1): segments under a fresh
+      # per-file key, bound to a fresh upload id, exactly what a chunked or
+      # client-sealed upload stores. Sealed once: the row id is bound only
+      # into the 32-byte key wrap, never into the segments.
+      file_key = SegmentedCipher.new_file_key()
+      upload_id = Ecto.UUID.generate()
+
+      prepare = fn id, sealing ->
         prepare_upload(
           user,
           vault,
-          {id, key},
+          id,
           path,
           {path_hmac, basename_hmac},
-          plaintext,
-          mtime,
-          explicit_mime
+          Map.merge(sealing, %{
+            content_hash: content_hash,
+            mime_type: mime,
+            size_bytes: byte_size(plaintext),
+            mtime: mtime,
+            storage_key: key
+          }),
+          file_key
         )
       end
 
       with :ok <- precheck_storage_cap(user, existing0, byte_size(plaintext)),
-           {:ok, attrs0, ciphertext} <- prepare.(att_id0),
-           :ok <- store_external(key, ciphertext, attrs0.mime_type) do
-        # T3-audit H1 — the content AAD binds the row id, so if the locked
-        # re-read finds a different row holding the path, re-encrypt for its
-        # id and re-PUT, to the same fresh key (rare race path only). The
-        # locked transaction refuses with `{:reprepare, id}` and this runs
-        # after it rolled back: no S3 PUT under the vault lock.
-        reprepare = fn id ->
-          with {:ok, attrs1, ciphertext1} <- prepare.(id),
-               :ok <- store_external(key, ciphertext1, attrs1.mime_type),
-               do: {:ok, attrs1}
-        end
+           {:ok, part_size, count, sealed} <- seal(plaintext, file_key, upload_id),
+           sealing = %{upload_id: upload_id, segment_size: part_size, segment_count: count},
+           {:ok, attrs0} <- prepare.(att_id0, sealing),
+           {:ok, version} <- store_external(key, sealed, mime) do
+        # The object version this PUT wrote: what a pinned download reads.
+        sealing = Map.put(sealing, :storage_version_id, version)
+        attrs0 = Map.put(attrs0, :storage_version_id, version)
+
+        # T3-audit H1 — the file key's wrap binds the row id, so if the locked
+        # re-read finds a different row holding the path, rewrap for its id
+        # (32 bytes; the stored segments bind the upload id, not the row).
+        # The locked transaction refuses with `{:reprepare, id}` and this
+        # runs after it rolled back.
+        reprepare = fn id -> prepare.(id, sealing) end
 
         commit = fn id, prepared_attrs ->
           commit_row(
@@ -373,7 +388,7 @@ defmodule Engram.Attachments do
            # retiring key.
            :ok <- rotation_gate(user, dek_version),
            {:ok, insert_id, attrs} <- build.(existing),
-           {:ok, att} <- write_row(user, existing, insert_id, attrs, path) do
+           {:ok, att} <- write_row(user, existing, insert_id, {attrs, dek_version}, path) do
         # Phase B.3: path is virtual — splice the plaintext we already have
         # onto the returned struct so callers can read att.path without a
         # second decrypt round-trip.
@@ -549,6 +564,11 @@ defmodule Engram.Attachments do
   end
 
   def identical_or_changed(_existing, _content_hash, _path, _explicit_mime), do: :changed
+
+  # A failed read-back (spec 2026-12-09 section 4) is a row whose blob is
+  # missing, the #2159 rule, before any HEAD: every gate that keeps a live
+  # row asks this one predicate, so an identical upload rewrites it.
+  defp blob_present?(%Attachment{verified: false}), do: false
 
   defp blob_present?(%Attachment{storage_key: key} = att) when is_binary(key) do
     case Storage.presence(key) do
@@ -744,7 +764,12 @@ defmodule Engram.Attachments do
     end
   end
 
-  defp write_row(user, existing, fallback_id, changeset_attrs, path) do
+  # `dek_version` is the version `commit_row/8` was called with, which the
+  # rotation gate has just confirmed is current under the users row lock:
+  # the key `content_hash` was made under.
+  defp write_row(user, existing, fallback_id, {changeset_attrs, dek_version}, path) do
+    changeset_attrs = verify_attrs(changeset_attrs, dek_version)
+
     Repo.with_tenant(user.id, fn ->
       # Sync backbone: stamp a monotonic seq inside the same tenant txn so the
       # bump and the row write commit atomically. Applies to insert + update.
@@ -783,6 +808,23 @@ defmodule Engram.Attachments do
       end
     end)
     |> unwrap_tenant()
+  end
+
+  # Every write states its verify verdict by KEY PRESENCE (spec 2026-12-09
+  # section 4): `verified` is `true` unless the build put the key (only a
+  # direct complete, with `nil`). Not `attrs[:verified] || true`, which would
+  # turn that `nil` into `true` and skip the read-back. An in-place update
+  # keeps the row id, so a column default would never reach it: a server
+  # write over a pending or failed row must clear the old verdict itself.
+  # Every write path hashes v2 (`content_hash/2`) under `dek_version`.
+  defp verify_attrs(attrs, dek_version) do
+    attrs
+    |> Map.put_new(:verified, true)
+    |> Map.put_new(:verify_requested_at, nil)
+    |> Map.put_new(:verify_reenqueues, 0)
+    |> Map.put(:verify_failure, nil)
+    |> Map.put(:content_hash_version, 2)
+    |> Map.put(:content_hash_key_version, dek_version)
   end
 
   # T3-audit H1 — txn-scoped advisory lock keyed on (user_id, path_hmac).
@@ -851,12 +893,32 @@ defmodule Engram.Attachments do
   `att` (from `get_attachment_meta/3`) with its `content` loaded.
 
   Format v1: `content` is the plaintext, fetched and decrypted here.
-  Format v2: `content` is `{:segments, stream}`, the whole file as a lazy
-  `segment_stream/4`; nothing is fetched until it is consumed.
+  Format v2: `content` is `{:segments, stream}`, the whole file. Its first
+  segment is read here, so a missing object or a storage fault is an error
+  before any header goes out, as for v1; the rest is read as the stream is
+  consumed. `lazy: true` reads nothing here, for a caller that will not
+  consume the whole stream (a HEAD, a Range request).
   """
-  def load_content(user, %Attachment{} = att) do
+  def load_content(user, %Attachment{} = att, opts \\ []) do
     user = fresh_user(user)
 
+    with :ok <- servable(att) do
+      load_servable(user, att, opts)
+    end
+  end
+
+  @doc """
+  Whether `att`'s bytes may be served (spec 2026-12-09 section 4): `:ok`,
+  `{:error, :verify_pending}` while a direct write's read-back is pending,
+  or `{:error, :unverified}` once it failed. Every read route asks this
+  before any header or byte goes out.
+  """
+  @spec servable(Attachment.t()) :: :ok | {:error, :verify_pending | :unverified}
+  def servable(%Attachment{verified: nil}), do: {:error, :verify_pending}
+  def servable(%Attachment{verified: false}), do: {:error, :unverified}
+  def servable(%Attachment{}), do: :ok
+
+  defp load_servable(user, att, opts) do
     case att do
       # A row with no storage_key is a broken row, not a legacy shape to be
       # recovered. This used to fall back to `Storage.key/3`, which rebuilt
@@ -877,8 +939,10 @@ defmodule Engram.Attachments do
         {:error, {:storage, :blob_missing}}
 
       %Attachment{encryption_version: 2} ->
-        with {:ok, stream} <- segment_stream(user, att, 0, att.size_bytes - 1),
-             do: {:ok, %{att | content: {:segments, stream}}}
+        with {:ok, key} <- unwrap_file_key(user, att),
+             {:ok, stream} <- whole_stream(att, key, opts[:lazy] == true) do
+          {:ok, %{att | content: {:segments, stream}}}
+        end
 
       %Attachment{} ->
         key = att.storage_key
@@ -888,19 +952,8 @@ defmodule Engram.Attachments do
             decrypt(att, ciphertext, user)
 
           {:error, :not_found} ->
-            # Live row with missing blob = storage corruption, not a normal 404
-            require Logger
-
-            Logger.error(
-              "Attachment blob missing for live row",
-              Metadata.with_category(:error, :sync,
-                attachment_id: att.id,
-                storage_key: key
-              )
-            )
-
             :ok = reconcile_blobs(att)
-            {:error, {:storage, :blob_missing}}
+            blob_missing(att)
 
           {:error, reason} ->
             require Logger
@@ -925,6 +978,45 @@ defmodule Engram.Attachments do
     end
   end
 
+  # Live row with missing blob = storage corruption, not a normal 404.
+  # engram-infra alert rules match this literal line.
+  defp blob_missing(att) do
+    require Logger
+
+    Logger.error(
+      "Attachment blob missing for live row",
+      Metadata.with_category(:error, :sync,
+        attachment_id: att.id,
+        storage_key: att.storage_key
+      )
+    )
+
+    {:error, {:storage, :blob_missing}}
+  end
+
+  # The whole of a v2 file. Unless `lazy`, its first segment is already
+  # read (the stream's own first item, never a second GET), so a missing
+  # object or a storage fault is an error before any header goes out (410 /
+  # 502). A 0-byte file is one empty final segment, opened like any other,
+  # so a sealing fault still fails.
+  defp whole_stream(%Attachment{size_bytes: size} = att, key, lazy?) do
+    slices =
+      if size == 0,
+        do: [{0, 0, -1}],
+        else: SegmentedCipher.slices(size, att.segment_size, 0, size - 1)
+
+    if lazy?, do: {:ok, slice_stream(att, key, slices)}, else: opened_stream(att, key, slices)
+  end
+
+  defp opened_stream(att, key, [first | rest]) do
+    case Enum.to_list(slice_stream(att, key, [first])) do
+      [{:ok, _} = head] -> {:ok, Stream.concat([head], slice_stream(att, key, rest))}
+      [{:error, {:storage, :not_found}}] -> blob_missing(att)
+      [{:error, {:storage, _}} = err] -> err
+      [{:error, _}] -> {:error, :decrypt_failed}
+    end
+  end
+
   @doc """
   Plaintext bytes `first..last` (inclusive) of a format-v2 attachment: a lazy
   stream of `{:ok, bytes} | {:error, reason}`, one item per segment touched,
@@ -946,36 +1038,161 @@ defmodule Engram.Attachments do
       )
       when is_integer(first) and is_integer(last) and 0 <= first and first <= last and
              last < size do
+    with {:ok, key} <- unwrap_file_key(user, att) do
+      {:ok, slice_stream(att, key, SegmentedCipher.slices(size, att.segment_size, first, last))}
+    end
+  end
+
+  defp unwrap_file_key(user, att) do
     with {:ok, dek} <- Crypto.get_dek(fresh_user(user)),
          {:ok, key} <-
            SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do
-      slices = SegmentedCipher.slices(size, att.segment_size, first, last)
-
-      {:ok,
-       Stream.map(slices, fn {i, lo, hi} ->
-         with {:ok, plain} <- read_segment(att, key, i),
-              do: {:ok, binary_part(plain, lo, hi - lo + 1)}
-       end)}
+      {:ok, key}
     else
       _ -> {:error, :decrypt_failed}
     end
   end
 
-  defp read_segment(%Attachment{segment_size: seg, segment_count: count} = att, key, i) do
-    {offset, len, _plain} = SegmentedCipher.segment_range(att.size_bytes, seg, i)
+  defp slice_stream(att, key, slices) do
+    Stream.map(slices, fn {i, lo, hi} ->
+      with {:ok, plain} <- read_segment(att, key, i),
+           do: {:ok, binary_part(plain, lo, hi - lo + 1)}
+    end)
+  end
 
+  @doc """
+  Reads a format-v2 object back from storage, opens every segment in order
+  under `file_key`, and returns its v2 plaintext digest (32 bytes): the one
+  read-back the chunked route's complete and `VerifyAttachment` share.
+
+  `object` names the stored bytes: `:storage_key`, `:version_id` (nil reads
+  the current object), `:size_bytes`, `:segment_size`, `:segment_count` and
+  `:upload_id`. The count comes from the caller's row, never from the
+  object, so a truncated object fails on its final segment.
+
+  Options: `:concurrency` (segment GETs in flight, default 1; results stay
+  in order) and `:exact` (also fail on any byte past the last segment, the
+  reader rule that AAD alone does not enforce).
+
+  `{:error, :segment_corrupt}` when a segment does not open or bytes trail
+  it; `{:error, {:storage, reason}}` when storage could not answer.
+  """
+  @spec read_back_digest(map(), <<_::256>>, keyword()) ::
+          {:ok, <<_::256>>} | {:error, :segment_corrupt | {:storage, term()}}
+  def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
+    state = SegmentedCipher.digest_new()
+
+    read = &open_stored_segment(object, file_key, &1)
+    indexes = 0..(object.segment_count - 1)
+
+    results =
+      case Keyword.get(opts, :concurrency, 1) do
+        1 ->
+          Stream.map(indexes, read)
+
+        # One window of `n` segments at a time. An ordered `async_stream`
+        # over all of them frees a slot when a task finishes, even while its
+        # result waits behind a slower earlier segment, so one stalled GET
+        # would let the rest of the file be read into memory.
+        n ->
+          indexes
+          |> Stream.chunk_every(n)
+          |> Stream.flat_map(fn window ->
+            window
+            |> Task.async_stream(read, max_concurrency: n, ordered: true, timeout: :infinity)
+            |> Enum.map(fn {:ok, result} -> result end)
+          end)
+      end
+
+    with :ok <-
+           Enum.reduce_while(results, :ok, fn
+             {:ok, plain}, :ok -> {:cont, SegmentedCipher.digest_update(state, plain)}
+             {:error, _} = err, :ok -> {:halt, err}
+           end),
+         :ok <- if(opts[:exact], do: nothing_trailing(object), else: :ok) do
+      {:ok, SegmentedCipher.digest_final(state)}
+    end
+  end
+
+  @doc """
+  The stored-object description `read_back_digest/3` takes, for row `att`:
+  pinned to the object version the row recorded (nil reads the current one).
+  """
+  @spec stored_object(Attachment.t()) :: map()
+  def stored_object(%Attachment{} = att) do
+    %{
+      storage_key: att.storage_key,
+      version_id: att.storage_version_id,
+      size_bytes: att.size_bytes,
+      segment_size: att.segment_size,
+      segment_count: att.segment_count,
+      upload_id: att.upload_id
+    }
+  end
+
+  # Segment `i` of `object`: one ranged GET, opened under `file_key`. The one
+  # segment read every v2 reader shares (downloads, the chunked complete's
+  # hash, `VerifyAttachment`). The count comes from the caller, never from
+  # the object, so a truncated object fails on its final segment.
+  defp open_stored_segment(object, file_key, i) do
+    {offset, len, _plain} =
+      SegmentedCipher.segment_range(object.size_bytes, object.segment_size, i)
+
+    with {:ok, sealed} <- read_range(object, offset, len) do
+      case SegmentedCipher.open_segment(
+             sealed,
+             file_key,
+             object.upload_id,
+             i,
+             object.segment_count
+           ) do
+        {:ok, plain} -> {:ok, plain}
+        :error -> {:error, :segment_corrupt}
+      end
+    end
+  end
+
+  defp read_range(object, offset, len) do
+    case Storage.read_range(object.storage_key, object.version_id, offset, len) do
+      {:ok, bytes} when byte_size(bytes) == len -> {:ok, bytes}
+      # Short: the object ends inside this segment.
+      {:ok, _short} -> {:error, :segment_corrupt}
+      {:error, :invalid_range} -> {:error, :segment_corrupt}
+      {:error, {:http_error, 416, _}} -> {:error, :segment_corrupt}
+      {:error, reason} -> {:error, {:storage, reason}}
+    end
+  end
+
+  # One byte at the end of the last segment: S3 answers 416 (and a store
+  # without range errors an empty body) when nothing trails it.
+  defp nothing_trailing(object) do
+    {offset, len, _plain} =
+      SegmentedCipher.segment_range(
+        object.size_bytes,
+        object.segment_size,
+        object.segment_count - 1
+      )
+
+    case Storage.read_range(object.storage_key, object.version_id, offset + len, 1) do
+      {:ok, ""} -> :ok
+      {:ok, _trailing} -> {:error, :segment_corrupt}
+      {:error, {:http_error, 416, _}} -> :ok
+      {:error, :invalid_range} -> :ok
+      {:error, reason} -> {:error, {:storage, reason}}
+    end
+  end
+
+  # A download's segment read: the current object (unpinned, as before
+  # direct uploads), and a missing one starts the blob reconcile.
+  defp read_segment(%Attachment{} = att, key, i) do
     result =
-      case Storage.adapter().get_range(att.storage_key, offset, len) do
-        {:ok, sealed} ->
-          with :error <- SegmentedCipher.open_segment(sealed, key, att.upload_id, i, count),
-               do: {:error, :segment_corrupt}
-
-        {:error, :not_found} ->
+      case open_stored_segment(%{stored_object(att) | version_id: nil}, key, i) do
+        {:error, {:storage, :not_found}} = err ->
           :ok = reconcile_blobs(att)
-          {:error, {:storage, :not_found}}
+          err
 
-        {:error, reason} ->
-          {:error, {:storage, reason}}
+        other ->
+          other
       end
 
     case result do
@@ -1361,6 +1578,8 @@ defmodule Engram.Attachments do
       path_attrs(dek, tomb_id, old_path, {old_hmac, old_basename_hmac})
       |> Map.merge(%{
         content_hash: live.content_hash,
+        content_hash_version: live.content_hash_version,
+        content_hash_key_version: live.content_hash_key_version,
         mime_type: live.mime_type,
         size_bytes: live.size_bytes,
         mtime: Engram.FileTime.mtime(live),
@@ -2119,10 +2338,37 @@ defmodule Engram.Attachments do
     |> unwrap_tenant()
   end
 
+  @doc """
+  Announces a committed verify verdict on a live row (`Engram.Attachments.Verify`),
+  after its transaction: the upsert any write sends, at the row's current
+  path, so peers fetch a verified row. A failed one carries
+  `blob_missing: true`, which a new plugin build routes into its heal before
+  any echo or hash skip (its own `serverHash` already equals the row's).
+  """
+  @spec announce_verdict(Engram.Accounts.User.t(), Attachment.t()) :: :ok
+  def announce_verdict(user, %Attachment{} = att) do
+    case Crypto.maybe_decrypt_attachment_fields(att, fresh_user(user)) do
+      {:ok, %Attachment{path: path} = att} when is_binary(path) ->
+        extra = if att.verified == false, do: %{"blob_missing" => true}, else: %{}
+        broadcast_attachment(user.id, att.vault_id, "upsert", path, att, extra)
+
+      # The verdict stands; the next seq replay delivers it.
+      _ ->
+        :ok
+    end
+  end
+
   # Real-time parity: reuse the existing `note_changed` socket event the plugin
   # already dispatches by `kind`. A move fires delete(old) + upsert(new), like
   # Notes.rename. Receive-only on the plugin — it still pushes over HTTP.
-  defp broadcast_attachment(user_id, vault_id, event_type, path, %Attachment{} = att) do
+  defp broadcast_attachment(
+         user_id,
+         vault_id,
+         event_type,
+         path,
+         %Attachment{} = att,
+         extra \\ %{}
+       ) do
     payload = %{
       "event_type" => event_type,
       "kind" => "attachment",
@@ -2142,7 +2388,8 @@ defmodule Engram.Attachments do
       "content_hash" => att.content_hash
     }
 
-    _ = Broadcast.emit("sync:#{user_id}:#{vault_id}", "note_changed", with_row_id(payload, att))
+    payload = payload |> with_row_id(att) |> Map.merge(extra)
+    _ = Broadcast.emit("sync:#{user_id}:#{vault_id}", "note_changed", payload)
     :ok
   end
 
@@ -3012,47 +3259,65 @@ defmodule Engram.Attachments do
     end
   end
 
-  defp prepare_upload(
-         user,
-         vault,
-         {att_id, key},
-         path,
-         hmacs,
-         plaintext,
-         mtime,
-         explicit_mime
-       ) do
-    mime = explicit_mime || MimeWhitelist.detect_mime(path)
-
-    with {:ok, dek} <- Crypto.get_dek(user),
-         {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
-      hash = Crypto.hmac_content_hash(content_key, plaintext)
-      content_aad = Crypto.aad_for_row(:attachments, :content, att_id)
-      {ciphertext, nonce} = Envelope.encrypt(plaintext, dek, content_aad)
+  # The format-v2 row a server-route write commits, for row `att_id`: the
+  # file key wrapped for that id (a reprepare rewraps), its path columns,
+  # and `content` (hash, mime, size, mtime, storage key) plus `sealing`
+  # (upload id, segment layout, storage version).
+  defp prepare_upload(user, vault, att_id, path, hmacs, content, file_key) do
+    with {:ok, dek} <- Crypto.get_dek(user) do
+      {wrapped, key_nonce} = SegmentedCipher.wrap_key(file_key, dek, att_id)
 
       attrs =
-        %{
-          content_hash: hash,
-          mime_type: mime,
-          size_bytes: byte_size(plaintext),
-          mtime: mtime,
-          user_id: user.id,
-          vault_id: vault.id,
-          storage_key: key,
-          deleted_at: nil,
-          encryption_version: 1,
-          dek_version: Crypto.row_version_aad_bound(),
-          content_nonce: nonce,
-          # Clears a segmented (v2) row's fields when this replaces one.
-          wrapped_file_key: nil,
-          file_key_nonce: nil,
-          upload_id: nil,
-          segment_size: nil,
-          segment_count: nil
-        }
+        content
+        |> Map.merge(%{wrapped_file_key: wrapped, file_key_nonce: key_nonce})
+        |> v2_row_attrs(user, vault)
         |> Map.merge(path_attrs(dek, att_id, path, hmacs))
 
-      {:ok, attrs, ciphertext}
+      {:ok, attrs}
+    end
+  end
+
+  @doc false
+  # The columns every format-v2 row write sets the same way, merged under
+  # `fields` (content, sealing and key columns). Shared by the server route
+  # (`upsert_attachment/3`) and the chunked route
+  # (`Engram.Attachments.Uploads`), so a v2 row is built in one place.
+  @spec v2_row_attrs(map(), map(), map()) :: map()
+  def v2_row_attrs(fields, user, vault) do
+    Map.merge(
+      %{
+        user_id: user.id,
+        vault_id: vault.id,
+        deleted_at: nil,
+        encryption_version: 2,
+        dek_version: Crypto.row_version_aad_bound(),
+        # Clears a whole-file (v1) row's nonce when this replaces one.
+        content_nonce: nil
+      },
+      fields
+    )
+  end
+
+  @doc """
+  `content_hash` v2 (spec 2026-12-09 section 4): `HMAC(content-hash key,
+  plaintext_digest)`, the digest being `SegmentedCipher.plaintext_digest/1`
+  of the file. The one definition every write path uses (server route,
+  chunked, client-sealed), so a file hashes the same whichever route wrote
+  it. Hex, as `Crypto.hmac_content_hash/2`. Compared only within one
+  user's vault, never across users.
+  """
+  @spec content_hash(<<_::256>>, <<_::256>>) :: String.t()
+  def content_hash(content_key, <<_::256>> = plaintext_digest),
+    do: Crypto.hmac_content_hash(content_key, plaintext_digest)
+
+  defp seal(plaintext, file_key, upload_id) do
+    case SegmentedCipher.seal_object(plaintext, file_key, upload_id) do
+      {:ok, part_size, count, sealed} ->
+        {:ok, part_size, count, sealed}
+
+      # Unreachable under any plan's max_file_bytes (11 MB requests).
+      :error ->
+        {:error, {:too_large, SegmentedCipher.max_size()}}
     end
   end
 
@@ -3101,19 +3366,19 @@ defmodule Engram.Attachments do
 
   defp store_external(key, binary, mime) do
     start = System.monotonic_time()
-    result = Storage.adapter().put(key, binary, content_type: mime)
+    result = Storage.written_version(Storage.adapter().put(key, binary, content_type: mime))
     duration = System.monotonic_time() - start
 
     if Process.get(@s3_time_key),
       do: Process.put(@s3_time_key, Process.get(@s3_time_key) + duration)
 
     :telemetry.execute([:engram, :attachments, :s3_put], %{duration: duration}, %{
-      status: if(result == :ok, do: :ok, else: :error)
+      status: if(match?({:ok, _}, result), do: :ok, else: :error)
     })
 
     case result do
-      :ok ->
-        :ok
+      {:ok, version} ->
+        {:ok, version}
 
       {:error, reason} ->
         require Logger

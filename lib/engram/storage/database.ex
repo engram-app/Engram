@@ -55,9 +55,9 @@ defmodule Engram.Storage.Database do
     e -> {:error, e}
   end
 
-  # Segmented (v2) attachments need multipart, which this adapter lacks
-  # (`multipart?/0`); the range read still serves `Storage.presence/1`.
-  # substring/3 is 1-based; a range past the end answers the bytes there are.
+  # Segmented (v2) attachments are read one segment at a time (the server
+  # route writes them here with one `put/3`) and `Storage.presence/1` reads
+  # one byte. substring/3 is 1-based; a range past the end answers the bytes there are.
   @impl true
   def get_range(key, offset, length) when is_binary(key) do
     case Repo.query!(
@@ -70,6 +70,10 @@ defmodule Engram.Storage.Database do
   rescue
     e -> {:error, e}
   end
+
+  # One row per key, no history: the version is the current row.
+  @impl true
+  def get_range_version(key, _version_id, offset, length), do: get_range(key, offset, length)
 
   @impl true
   def delete(key) when is_binary(key) do

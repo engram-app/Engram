@@ -243,7 +243,12 @@ config :engram, Oban,
     # engram-infra (main/envs/prod/ecs.tf) and nothing there points back here,
     # so a copy in this repo would silently go stale — the same cross-file rot
     # that made the original 10 a leftover rather than a decision.
-    crdt_checkpoint: 3
+    crdt_checkpoint: 3,
+    # Direct-to-S3 attachment read-backs (Engram.Workers.VerifyAttachment).
+    # Per node. Each job holds at most 8 concurrent 8 MiB segment reads
+    # (about 64 MiB), so 4 is about 256 MiB of the 2 GiB worker task, and a
+    # large file cannot stall small ones. ObanQueueConfigTest pins it.
+    attachment_verify: 4
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by
@@ -334,6 +339,10 @@ config :engram, Oban,
         # Blobs of attachments soft-deleted over 24h ago (#2159): a soft
         # delete never touches storage, this reaps the bytes later.
         {"3 * * * *", Engram.Workers.AttachmentBlobGC},
+        # Pending attachment verifies (#2896): the oldest-pending alert and
+        # the stuck-row re-enqueue. Each run chains the next 5 min out; this
+        # hourly entry restarts a lost chain.
+        {"32 * * * *", Engram.Workers.VerifyAttachmentSweep},
         # keyword_feed trim (security F2): a no-op unless the Tantivy keyword
         # store is configured; there each run chains the next 5 min out and
         # this hourly entry restarts a lost chain.
@@ -573,7 +582,11 @@ config :phoenix, :filter_parameters, [
   "token",
   "secret",
   "code",
-  "authorization"
+  "authorization",
+  # Direct-to-S3 attachments (#2896): a client-generated file key (start)
+  # and the unkeyed plaintext digest (complete, a fingerprint of the file).
+  "file_key",
+  "plaintext_digest"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

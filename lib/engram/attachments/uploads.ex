@@ -173,14 +173,18 @@ defmodule Engram.Attachments.Uploads do
 
   # The quota with the user's open sessions counted at their declared sizes,
   # and the open-session cap. `existing` is the live row at the path, whose
-  # size the write replaces (as for any upload).
+  # size the write replaces (as for any upload). The cap counts server-route
+  # sessions only: client-sealed (`direct`) sessions have their own cap, so
+  # an open direct batch never makes this route answer `too_many_uploads`
+  # (spec 2026-12-09 section 5). The pending bytes span both.
   defp check_capacity(user, existing, size) do
     {:ok, {count, pending}} =
       Repo.with_tenant(user.id, fn ->
         Repo.one(
           from(u in Upload,
             where: u.user_id == ^user.id and is_nil(u.completed_at),
-            select: {count(u.id), type(coalesce(sum(u.size_bytes), 0), :integer)}
+            select:
+              {filter(count(u.id), not u.direct), type(coalesce(sum(u.size_bytes), 0), :integer)}
           )
         )
       end)
@@ -465,33 +469,28 @@ defmodule Engram.Attachments.Uploads do
     Attachments.validate_storage_cap(user, existing, up.size_bytes)
   end
 
-  # The content HMAC over the whole plaintext, read back one segment at a
-  # time (parts arrive out of order and can repeat, so no running MAC at PUT
-  # time). Opening each segment also proves storage holds exactly what was
-  # sealed, in order, untruncated.
+  # `content_hash` v2 (`Attachments.content_hash/2`) of the whole plaintext,
+  # read back one segment at a time (parts arrive out of order and can
+  # repeat, so no running digest at PUT time). Opening each segment also
+  # proves storage holds exactly what was sealed, in order, untruncated.
   defp content_hash(user, %Upload{} = up, file_key) do
     {:ok, content_key} = Crypto.dek_content_hash_key(user)
 
-    Enum.reduce_while(
-      0..(up.part_count - 1),
-      {:ok, :crypto.mac_init(:hmac, :sha256, content_key)},
-      fn
-        i, {:ok, mac} ->
-          {offset, len, _plain} = range(up, i)
+    # Unpinned: the key is this session's own (`Storage.object_key/3` on the
+    # upload id), so no other write can have put a newer version there.
+    object = %{
+      storage_key: up.storage_key,
+      version_id: nil,
+      size_bytes: up.size_bytes,
+      segment_size: up.part_size,
+      segment_count: up.part_count,
+      upload_id: up.id
+    }
 
-          with {:ok, segment} <- Storage.adapter().get_range(up.storage_key, offset, len),
-               {:ok, plain} <-
-                 SegmentedCipher.open_segment(segment, file_key, up.id, i, up.part_count) do
-            {:cont, {:ok, :crypto.mac_update(mac, plain)}}
-          else
-            :error -> {:halt, {:error, {:storage, :segment_corrupt}}}
-            {:error, reason} -> {:halt, {:error, {:storage, reason}}}
-          end
-      end
-    )
-    |> case do
-      {:ok, mac} -> {:ok, mac |> :crypto.mac_final() |> Base.encode16(case: :lower)}
-      err -> err
+    case Attachments.read_back_digest(object, file_key) do
+      {:ok, digest} -> {:ok, Attachments.content_hash(content_key, digest)}
+      {:error, :segment_corrupt} -> {:error, {:storage, :segment_corrupt}}
+      {:error, _} = err -> err
     end
   end
 
@@ -560,27 +559,21 @@ defmodule Engram.Attachments.Uploads do
                 else: SegmentedCipher.wrap_key(file_key, dek, id)
 
             {:ok, id,
-             Map.merge(
-               %{
-                 content_hash: hash,
-                 mime_type: up.mime_type,
-                 size_bytes: up.size_bytes,
-                 mtime: Engram.FileTime.mtime(up),
-                 user_id: user.id,
-                 vault_id: vault.id,
-                 storage_key: up.storage_key,
-                 deleted_at: nil,
-                 encryption_version: 2,
-                 dek_version: Crypto.row_version_aad_bound(),
-                 content_nonce: nil,
-                 wrapped_file_key: wrapped,
-                 file_key_nonce: key_nonce,
-                 upload_id: up.id,
-                 segment_size: up.part_size,
-                 segment_count: up.part_count
-               },
-               Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac})
-             )}
+             %{
+               content_hash: hash,
+               mime_type: up.mime_type,
+               size_bytes: up.size_bytes,
+               mtime: Engram.FileTime.mtime(up),
+               storage_key: up.storage_key,
+               storage_version_id: up.storage_version_id,
+               wrapped_file_key: wrapped,
+               file_key_nonce: key_nonce,
+               upload_id: up.id,
+               segment_size: up.part_size,
+               segment_count: up.part_count
+             }
+             |> Attachments.v2_row_attrs(user, vault)
+             |> Map.merge(Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac}))}
           end
       end,
       opts
@@ -714,21 +707,22 @@ defmodule Engram.Attachments.Uploads do
   defp assemble(user, vault, %Upload{} = up) do
     now = DateTime.utc_now(:second)
 
-    with :ok <- complete_storage(up) do
+    with {:ok, version} <- complete_storage(up) do
       # Ungated: the multipart upload is gone once storage assembled it, so
       # a rotation lock refusing this bookkeeping (no key material) would
-      # leave a session no retry can complete.
+      # leave a session no retry can complete. The version is the object
+      # the row will point at (a pinned download reads it).
       {:ok, _} =
         RotationGate.ungated(fn ->
           Repo.with_tenant(user.id, fn ->
             Repo.update_all(from(u in scoped(user, vault), where: u.id == ^up.id),
-              set: [assembled_at: now, updated_at: now]
+              set: [assembled_at: now, storage_version_id: version, updated_at: now]
             )
           end)
         end)
         |> unwrap()
 
-      {:ok, %{up | assembled_at: now}}
+      {:ok, %{up | assembled_at: now, storage_version_id: version}}
     end
   end
 
@@ -752,8 +746,10 @@ defmodule Engram.Attachments.Uploads do
       |> Enum.map(fn {n, etag} -> %{part_number: String.to_integer(n), etag: etag} end)
       |> Enum.sort_by(& &1.part_number)
 
-    case Storage.adapter().complete_multipart_upload(up.storage_key, up.s3_upload_id, parts) do
-      :ok -> :ok
+    case up.storage_key
+         |> Storage.adapter().complete_multipart_upload(up.s3_upload_id, parts)
+         |> Storage.written_version() do
+      {:ok, version} -> {:ok, version}
       {:error, reason} -> storage_error("complete", up.storage_key, reason)
     end
   end

@@ -816,8 +816,9 @@ defmodule Engram.Crypto.UserDekRotation do
 
         case Engram.Storage.adapter().put(attachment.storage_key, new_ct,
                content_type: attachment.mime_type
-             ) do
-          :ok -> {:ok, attachment, {:rotated, new_nonce}}
+             )
+             |> Engram.Storage.written_version() do
+          {:ok, _version} -> {:ok, attachment, {:rotated, new_nonce}}
           {:error, _} = err -> err
         end
 

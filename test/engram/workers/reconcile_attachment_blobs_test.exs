@@ -33,7 +33,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
         "content_base64" => Base.encode64(bytes)
       })
 
-    {:ok, att} = Attachments.get_attachment(user, vault, path)
+    {:ok, att} = Engram.Fixtures.get_attachment(user, vault, path)
     Repo.get!(Attachment, att.id, skip_tenant_check: true)
   end
 
@@ -47,12 +47,13 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     att = put_att(user, vault, "a.png", "original bytes")
     :ok = Storage.adapter().delete(att.storage_key)
 
-    assert {:error, {:storage, :blob_missing}} = Attachments.get_attachment(user, vault, "a.png")
+    assert {:error, {:storage, :blob_missing}} =
+             Engram.Fixtures.get_attachment(user, vault, "a.png")
 
     assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
 
     assert {:ok, %{content: "original bytes"}} =
-             Attachments.get_attachment(user, vault, "a.png")
+             Engram.Fixtures.get_attachment(user, vault, "a.png")
 
     assert reload(att).seq > att.seq
   end
@@ -68,7 +69,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
 
     assert {:ok, %{content: "original bytes"}} =
-             Attachments.get_attachment(user, vault, "a.png")
+             Engram.Fixtures.get_attachment(user, vault, "a.png")
   end
 
   test "a tombstoned row with a markered key stays deleted, its blob stays gone", %{
@@ -143,7 +144,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     refute log =~ "attachment blob unrecoverable"
 
     for p <- ["a.png", "b.png"] do
-      assert {:ok, %{content: content}} = Attachments.get_attachment(user, vault, p)
+      assert {:ok, %{content: content}} = Engram.Fixtures.get_attachment(user, vault, p)
       assert content == "bytes of " <> p
     end
   end
@@ -227,7 +228,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     Mox.stub(Engram.MockStorage, :get_range, fn
       ^old_key, _, _ ->
         healed = "#{user.id}/#{vault.id}/objects/#{Ecto.UUID.generate()}"
-        :ok = InMemory.put(healed, "sealed")
+        {:ok, _} = InMemory.put(healed, "sealed")
 
         {1, _} =
           Repo.update_all(
@@ -479,7 +480,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
       assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, other))
 
       assert {:ok, %{content: "original bytes"}} =
-               Attachments.get_attachment(user, other, "b.png")
+               Engram.Fixtures.get_attachment(user, other, "b.png")
     end
 
     test "a bucket with versioning off (only null version ids) is a no-op, not unrecoverable",
@@ -554,7 +555,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
       assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
 
       assert {:ok, %{content: "original bytes"}} =
-               Attachments.get_attachment(user, vault, "a.png")
+               Engram.Fixtures.get_attachment(user, vault, "a.png")
 
       assert :ok = perform_job(ReconcileAttachmentBlobs, %{})
       assert_enqueued(worker: ReconcileAttachmentBlobs, args: args(user, vault))
@@ -568,7 +569,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     att = put_att(user, vault, "a.png", "bytes")
     :ok = Storage.adapter().delete(att.storage_key)
 
-    {:error, {:storage, :blob_missing}} = Attachments.get_attachment(user, vault, "a.png")
+    {:error, {:storage, :blob_missing}} = Engram.Fixtures.get_attachment(user, vault, "a.png")
 
     assert_enqueued(worker: ReconcileAttachmentBlobs, args: args(user, vault))
   end

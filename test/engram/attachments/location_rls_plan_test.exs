@@ -100,7 +100,7 @@ defmodule Engram.Attachments.LocationRlsPlanTest do
   test "the by-path lookup under a moved folder", %{user: u, vault: v} do
     plans =
       plans(u, fn ->
-        assert {:ok, %{path: "N/x.png"}} = Attachments.get_attachment(u, v, "N/x.png")
+        assert {:ok, %{path: "N/x.png"}} = Engram.Fixtures.get_attachment(u, v, "N/x.png")
       end)
 
     refute_vault_scan!(plans)
