@@ -52,8 +52,7 @@ defmodule EngramWeb.Router do
   # new security control can't be added to one and silently missed on the other.
   # Each scope appends its own tail (VaultPlug for REST; OAuthScopeEnforce for
   # MCP) after this pipeline.
-  @authed_parser_opts EngramWeb.BodyLimits.parser_opts(EngramWeb.BodyLimits.max_bytes()) ++
-                        [after_auth: true]
+  @authed_parser_opts EngramWeb.BodyLimits.authed_parser_opts()
 
   pipeline :authed_api do
     # Vault and MCP requests: every tenant transaction gets the write bound.

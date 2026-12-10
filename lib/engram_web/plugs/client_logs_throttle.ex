@@ -92,10 +92,7 @@ defmodule EngramWeb.Plugs.ClientLogsThrottle do
     halt(throttled(conn))
   end
 
-  @parser EngramWeb.Plugs.BodyParser.init(
-            EngramWeb.BodyLimits.parser_opts(EngramWeb.BodyLimits.max_bytes()) ++
-              [after_auth: true]
-          )
+  @parser EngramWeb.Plugs.BodyParser.init(EngramWeb.BodyLimits.authed_parser_opts())
 
   # A body that does not parse or is over the ceiling counts as no lines: the
   # answer is the same throttled 200 either way.
