@@ -289,6 +289,41 @@ defmodule Engram.Release.BootStep do
     end
   end
 
+  @exclusive_attempts 3
+  @exclusive_backoff_ms 250
+
+  @doc """
+  One statement that takes ACCESS EXCLUSIVE on a table other sessions use
+  (a column drop, a table drop): `query/4` under the session's 5 s
+  `lock_timeout`, a lock timeout retried up to #{@exclusive_attempts}
+  attempts with a growing pause, inside the boot budget (`query/4` refuses
+  a statement once it is spent). Each failed wait is a warning
+  `<step> <what> lock timeout attempt=<n>; retrying`. Any other error, or
+  the last timeout, is `{:defer, error}`: the ledger stays open and the next
+  boot retries.
+  """
+  @spec exclusive(session(), String.t(), String.t(), String.t(), pos_integer()) ::
+          :ok | {:defer, term()}
+  def exclusive(session, sql, step, what, attempt \\ 1) do
+    case query(session, sql) do
+      {:ok, _} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}}
+      when attempt < @exclusive_attempts ->
+        Logger.warning(
+          "#{step} #{what} lock timeout attempt=#{attempt}; retrying",
+          Metadata.with_category(:warning, :boot, migration: step)
+        )
+
+        Process.sleep(@exclusive_backoff_ms * attempt)
+        exclusive(session, sql, step, what, attempt + 1)
+
+      {:error, e} ->
+        {:defer, e}
+    end
+  end
+
   @doc """
   The `statement_timeout` a statement of `session` gets: what is left of the
   boot budget, at most #{@max_statement_ms} ms.
