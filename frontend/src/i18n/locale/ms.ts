@@ -1370,6 +1370,7 @@ export default {
 	"Upload limit by plan": "Had muat naik mengikut pelan",
 	"Storage by plan": "Ruang simpanan mengikut pelan",
 	"No limit": "Tiada had",
+	OK: "OK",
 	"No backlinks yet": "Tiada pautan balik setakat ini",
 	"Failed to load notes.": "Gagal memuat nota.",
 	"No notes in this folder.": "Tiada nota dalam folder ini.",

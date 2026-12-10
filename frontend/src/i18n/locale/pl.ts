@@ -1465,6 +1465,7 @@ export default {
 	"Upload limit by plan": "Limit przesyłania plików w zależności od planu",
 	"Storage by plan": "Przestrzeń dyskowa w zależności od planu",
 	"No limit": "Brak limitu",
+	OK: "OK",
 	"No backlinks yet": "Brak linków zwrotnych",
 	"Failed to load notes.": "Nie udało się załadować notatek.",
 	"No notes in this folder.": "Brak notatek w tym folderze.",

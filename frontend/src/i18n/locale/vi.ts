@@ -1365,6 +1365,7 @@ export default {
 	"Upload limit by plan": "Giới hạn tải lên theo gói",
 	"Storage by plan": "Dung lượng lưu trữ theo gói",
 	"No limit": "Không giới hạn",
+	OK: "OK",
 	"No backlinks yet": "Chưa có liên kết đến",
 	"Failed to load notes.": "Không thể tải ghi chú.",
 	"No notes in this folder.": "Không có ghi chú nào trong thư mục này.",

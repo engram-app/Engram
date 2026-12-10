@@ -1410,6 +1410,7 @@ export default {
 	"Upload limit by plan": "Upload-Limit pro Plan",
 	"Storage by plan": "Speicherplatz pro Plan",
 	"No limit": "Keine Begrenzung",
+	OK: "OK",
 	"No backlinks yet": "Noch keine Rückverweise",
 	"Failed to load notes.": "Fehler beim Laden der Notizen.",
 	"No notes in this folder.": "Keine Notizen in diesem Ordner.",
