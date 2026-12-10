@@ -35,11 +35,17 @@ defmodule Engram.LastUsedTest do
     assert_received {:write, now, cutoff}
     assert DateTime.diff(now, cutoff, :second) == LastUsed.debounce_seconds()
 
-    [{^id, _, expiry}] = :ets.lookup(Registry.table(:oauth_grant_used), id)
+    # Pin a sentinel expiry so a re-put is caught even inside the same
+    # millisecond (a real expiry could be rewritten to the same value).
+    table = Registry.table(:oauth_grant_used)
+    [{^id, value, _}] = :ets.lookup(table, id)
+    sentinel = System.monotonic_time(:millisecond) + 999_999_999
+    true = :ets.insert(table, {id, value, sentinel})
+
     assert :ok = LastUsed.touch(:oauth_grant_used, id, nil, write)
     refute_received {:write, _, _}
     # A hit inside the window leaves the row alone (no ETS write per call).
-    assert [{^id, _, ^expiry}] = :ets.lookup(Registry.table(:oauth_grant_used), id)
+    assert [{^id, _, ^sentinel}] = :ets.lookup(table, id)
   end
 
   test "a cold node trusts a fresh stored stamp, loaded lazily" do
