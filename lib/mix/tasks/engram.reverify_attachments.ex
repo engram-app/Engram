@@ -36,19 +36,21 @@ defmodule Mix.Tasks.Engram.ReverifyAttachments do
 
   @switches [attachment: :string, user: :string, force: :boolean]
 
+  @doc false
+  def target(opts) do
+    case Keyword.fetch(opts, :attachment) do
+      {:ok, id} -> {:attachment, id}
+      :error -> {:user, Keyword.fetch!(opts, :user)}
+    end
+  end
+
   @impl Mix.Task
   def run(args) do
     Mix.Task.run("app.start")
 
     {opts, _, _} = OptionParser.parse(args, switches: @switches)
 
-    target =
-      case opts do
-        [{:attachment, id} | _] -> {:attachment, id}
-        _ -> {:user, Keyword.fetch!(opts, :user)}
-      end
-
-    case Verify.reverify(target, force: Keyword.get(opts, :force, false)) do
+    case Verify.reverify(target(opts), force: Keyword.get(opts, :force, false)) do
       {:ok, %{requeued: requeued, needs_reupload: stale}} ->
         IO.puts("re-verify queued: #{length(requeued)}")
         Enum.each(stale, &IO.puts("needs re-upload: #{&1}"))
