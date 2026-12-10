@@ -3305,7 +3305,7 @@ defmodule EngramWeb.CrdtChannelTest do
       # cold-start reconcile. The error reply lets the plugin trigger its live
       # id-map reconcile (ensureNoteIdMapped, v1.11.22) immediately.
       random_note_id = Ecto.UUID.generate()
-      tiny_b64 = Base.encode64(<<0>>)
+      tiny_b64 = Base.encode64(sync_frame(2, <<0, 0>>))
 
       capture_log(fn ->
         ref = push(socket, "crdt_msg", %{"doc_id" => random_note_id, "b64" => tiny_b64})
@@ -3714,7 +3714,7 @@ defmodule EngramWeb.CrdtChannelTest do
       # check_rate runs before ensure_room, so this exercises the limiter
       # without the allowed frames binding a room — a room-bind on the first two
       # frames can delay the third's reply past the assert window under load.
-      tiny_b64 = Base.encode64(<<0>>)
+      tiny_b64 = Base.encode64(sync_frame(2, <<0, 0>>))
       absent = Ecto.UUID.generate()
 
       # Await each reply rather than firing three and asserting only the last
@@ -3739,7 +3739,7 @@ defmodule EngramWeb.CrdtChannelTest do
     @tag capture_log: true
     test "the limit is per-device: one device hitting the cap does not throttle another device of the same user",
          %{user: user, vault: vault} do
-      tiny_b64 = Base.encode64(<<0>>)
+      tiny_b64 = Base.encode64(sync_frame(2, <<0, 0>>))
       absent = Ecto.UUID.generate()
       topic = "crdt:#{user.id}:#{vault.id}"
 
@@ -3781,7 +3781,7 @@ defmodule EngramWeb.CrdtChannelTest do
     @tag capture_log: true
     test "buckets are user-scoped: a forged device_id cannot drain another user's budget",
          %{socket: socket, user: user, other_user: other_user} do
-      tiny_b64 = Base.encode64(<<0>>)
+      tiny_b64 = Base.encode64(sync_frame(2, <<0, 0>>))
       absent = Ecto.UUID.generate()
 
       # Attacker (other_user) forges device_id to the VICTIM's user id, trying to
