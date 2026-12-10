@@ -175,6 +175,24 @@ defmodule Engram.Release do
     "GRANT engram_key_lookup TO engram_app WITH INHERIT FALSE, SET TRUE;"
   ]
 
+  # The role `Billing.get_subscription_by_paddle_id/1` switches to for its
+  # tenant-less Paddle-id lookup: the `engram_key_lookup` shape above, for
+  # `subscriptions_discovery`. Its SELECT grant lives in migration
+  # 20261210120000 (subscriptions may not exist yet on a fresh database).
+  @engram_sub_lookup_sql [
+    """
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'engram_sub_lookup') THEN
+        CREATE ROLE engram_sub_lookup NOLOGIN;
+      END IF;
+    END
+    $$;
+    """,
+    "GRANT USAGE ON SCHEMA public TO engram_sub_lookup;",
+    "GRANT engram_sub_lookup TO engram_app WITH INHERIT FALSE, SET TRUE;"
+  ]
+
   # The read-only login the kwsearch service (Tantivy keyword index) reads
   # `keyword_feed` with (search storage roadmap R3, security F13/F16). Only
   # where the Tantivy backend is configured: a self-host or a default-config
@@ -643,6 +661,7 @@ defmodule Engram.Release do
     Enum.each(@engram_maintenance_grants_sql, &repo.query!(&1, []))
 
     Enum.each(@engram_key_lookup_sql, &repo.query!(&1, []))
+    Enum.each(@engram_sub_lookup_sql, &repo.query!(&1, []))
     :ok
   end
 

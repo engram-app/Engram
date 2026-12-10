@@ -1018,46 +1018,29 @@ defmodule Engram.Accounts do
     do: Engram.Cache.fetch(:api_key, key_hash, fn -> lookup_key(key_hash) end)
 
   defp lookup_key(key_hash) do
-    {:ok, key} =
-      Repo.transaction(fn ->
-        _ =
-          Repo.query!("SELECT set_config('role', 'engram_key_lookup', true)", [],
-            source: "api_key_lookup_enter"
+    # Key and scope in ONE statement (one snapshot): read apart, a
+    # CleanupVault committing between them (key and mapping rows deleted
+    # together) returned the key with `:all` scope. No mapping rows means
+    # unrestricted.
+    row =
+      Repo.as_discovery_role("engram_key_lookup", fn ->
+        Repo.one(
+          from(k in ApiKey,
+            where: k.key_hash == ^key_hash,
+            select:
+              {k,
+               fragment(
+                 "(SELECT jsonb_object_agg(v.vault_id, v.level) FROM public.api_key_vaults AS v WHERE v.api_key_id = ?)",
+                 k.id
+               )}
           )
-
-        # Key and scope in ONE statement (one snapshot): read apart, a
-        # CleanupVault committing between them (key and mapping rows deleted
-        # together) returned the key with `:all` scope. No mapping rows means
-        # unrestricted.
-        row =
-          Repo.cross_tenant(fn ->
-            Repo.one(
-              from(k in ApiKey,
-                where: k.key_hash == ^key_hash,
-                select:
-                  {k,
-                   fragment(
-                     "(SELECT jsonb_object_agg(v.vault_id, v.level) FROM public.api_key_vaults AS v WHERE v.api_key_id = ?)",
-                     k.id
-                   )}
-              )
-            )
-          end)
-
-        # SET LOCAL survives a savepoint release, so reset inside (see
-        # `Repo.run_with_tenant/2`).
-        _ =
-          Repo.query!("SELECT set_config('role', 'none', true)", [],
-            source: "api_key_lookup_exit"
-          )
-
-        case row do
-          nil -> nil
-          {key, rows} -> {key, key_scope(key, Map.to_list(rows || %{}))}
-        end
+        )
       end)
 
-    key
+    case row do
+      nil -> nil
+      {key, rows} -> {key, key_scope(key, Map.to_list(rows || %{}))}
+    end
   end
 
   # A pre-#332 key keeps its historical cached shape (`:all | [vault_id]`,
