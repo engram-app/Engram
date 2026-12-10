@@ -3075,11 +3075,12 @@ defmodule EngramWeb.CrdtChannelTest do
       doc_id: doc_id
     } do
       _ = heal_and_release(socket, doc_id)
-      # STEP2 prefix, then a buffer length (5) the frame cannot honour.
+      # STEP2 prefix, then a buffer length (5) the frame cannot honour. The
+      # frame guard refuses it before the released-doc path decodes it.
       frame = <<0, 1, 5, 1, 2>>
 
       ref = push(socket, "crdt_msg", %{"doc_id" => doc_id, "b64" => Base.encode64(frame)})
-      assert_reply ref, :error, %{reason: "doc_update_failed", doc_id: ^doc_id}, 3000
+      assert_reply ref, :error, %{reason: "implausible_state_vector"}, 3000
     end
 
     test "every room-free failure maps to a reply reason" do
@@ -3353,6 +3354,29 @@ defmodule EngramWeb.CrdtChannelTest do
       assert CrdtRegistry.lookup(note.id) == nil
     end
 
+    test "crafted step2 and update frames are rejected before y_ex and the channel lives",
+         %{socket: socket, doc_id: doc_id, note: note} do
+      # Deterministic bytes, walked in Rust and never handed to a yrs
+      # decoder: a delete set claiming ~4e9 ranges in 5 bytes, and an Any
+      # value nested 5,000 arrays deep.
+      counts = <<0, 1, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>
+      nested = :binary.copy(<<117, 1>>, 5_000) <> <<126>>
+      deep = <<1, 1, 1, 0, 0x28, 1, 1, ?m, 1, ?k, 1>> <> nested <> <<0>>
+
+      for update <- [counts, deep], kind <- [1, 2] do
+        frame = <<0, kind>> <> leb128(byte_size(update)) <> update
+        ref = push(socket, "crdt_msg", %{"doc_id" => doc_id, "b64" => Base.encode64(frame)})
+        assert_reply ref, :error, %{reason: "implausible_state_vector"}, 3000
+      end
+
+      assert Process.alive?(socket.channel_pid)
+      assert CrdtRegistry.lookup(note.id) == nil
+
+      # The same channel still syncs: a real handshake gets the server's step2.
+      push(socket, "crdt_msg", %{"doc_id" => doc_id, "b64" => step1_b64(CrdtBridge.new_doc())})
+      assert_push "crdt_msg", %{"doc_id" => ^doc_id}, 3000
+    end
+
     # -------------------------------------------------------------------------
     # Log hygiene: doc_id (note_id) must appear in metadata, not the message body
     # -------------------------------------------------------------------------
@@ -3588,8 +3612,10 @@ defmodule EngramWeb.CrdtChannelTest do
       # Yjs v1 layout (Yex.Sync doctest): <<0, 0, ..>> step1, <<0, 1, ..>> step2,
       # <<0, 2, ..>> update.
       step1_b64 = Base.encode64(<<0, 0, 0>>)
-      step2_b64 = Base.encode64(<<0, 1, 0>>)
-      update_b64 = Base.encode64(<<0, 2, 0>>)
+      # Step2 and update carry the empty update <<0, 0>>: an empty payload is
+      # not an update, and safe_wire_frame?/1 refuses it.
+      step2_b64 = Base.encode64(<<0, 1, 2, 0, 0>>)
+      update_b64 = Base.encode64(<<0, 2, 2, 0, 0>>)
       absent = Ecto.UUID.generate()
 
       # 4 handshake frames — double the edit override of 2 — all must pass the
@@ -3599,7 +3625,7 @@ defmodule EngramWeb.CrdtChannelTest do
       # not tell "not rate limited" from "not run". The two reasons differ
       # because only step1 carries a state vector: <<0, 0, 0>> unwraps to an
       # EMPTY vector, which safe_wire_frame?/1 fails closed on, while step2
-      # takes the always-allowed non-step1 path and reaches the absent doc_id.
+      # holds a well-formed update and reaches the absent doc_id.
       for {b64, reason} <- [
             {step1_b64, "implausible_state_vector"},
             {step1_b64, "implausible_state_vector"},
@@ -4773,4 +4799,7 @@ defmodule EngramWeb.CrdtChannelTest do
     Sandbox.allow(Repo, self(), joined.channel_pid)
     joined
   end
+
+  defp leb128(n) when n < 0x80, do: <<n>>
+  defp leb128(n), do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
 end
