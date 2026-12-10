@@ -33,7 +33,7 @@ the door open.
 | F3 | Format v2: random 256-bit file key per write, wrapped by the user DEK with AAD bound to the attachment id; one AES-256-GCM segment per part, `nonce(12) || ct || tag(16)`, segment AAD = upload id + index + count + final flag. | `Engram.Attachments.SegmentedCipher` |
 | F4 | `content_hash` is `HMAC(user content-hash key, plaintext)`, computed at complete by reading every part back from S3. Both clients treat it as opaque and compare it only with other server values. | `uploads.ex:472`, `plugin/src/sync.ts` (`serverHash`) |
 | F5 | Part size is fixed at 8 MiB, at most 10,000 parts. S3 allows 5 MiB to 5 GiB per part (last part smaller), 10,000 parts. | `uploads.ex:37`, AWS S3 quotas |
-| F6 | Prod attachment bucket: versioned, SSE-S3 (AES256), noncurrent versions expire after 30 days, abort-incomplete-multipart after 7 days. No CORS rule, no `aws:SecureTransport` deny. | `engram-infra/main/envs/prod/s3.tf` |
+| F6 | Prod attachment bucket: versioned, SSE-S3 (AES256), noncurrent versions expire after **90 days** (rule `expire-noncurrent-versions`, raised from 30 for Engram #2159; 1 day under `exports/`), abort-incomplete-multipart 7 days after initiation. No `expired_object_delete_marker` rule, so a delete marker written over a key that holds no version stays forever. No CORS rule, no `aws:SecureTransport` deny. | `engram-infra/main/envs/prod/s3.tf` (lifecycle at :62-121) |
 | F7 | A presigned SigV4 URL can sign `x-amz-checksum-sha256`; S3 then rejects a body whose SHA-256 differs. A checksum pins the bytes but not their size relative to what was declared: the server cannot tie a client-supplied hash to a length. Browsers forbid *setting* `Content-Length` but send it from the body, so signing `content-length` into the URL makes S3 reject any other size (verify per runtime on staging). Multipart SHA-256 checksums are composite (hash of part hashes), not a whole-object hash, and need `ChecksumAlgorithm=SHA256` at CreateMultipartUpload plus each part's `ChecksumSHA256` at complete. | AWS "Checking object integrity", CompleteMultipartUpload API |
 | F10 | ExAws S3 2.6.1 cannot do the multipart checksum flow: `list_parts` parses only number, ETag and size; `complete_multipart_upload` sends only number and ETag. `sign_url/2` (used by export) is the one presign helper today and signs GET only. | `deps/ex_aws_s3/lib/ex_aws/s3.ex:1903`, `parsers.ex:122`, `storage/s3.ex:245` |
 | F11 | The prod task role allows `GetObject, PutObject, DeleteObject, AbortMultipartUpload` only: no `s3:GetObjectVersion` (needed for a `versionId` GET), no `s3:ListMultipartUploadParts` (needed for ListParts). | `engram-infra/main/envs/prod/ecs_iam.tf:137`, `s3.tf:112` |
@@ -128,8 +128,27 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     rewrites instead of answering `{:unchanged, live}`), and the chunked
     route's complete. No gate gets its own `verified` check. The plugin's
     force-push skip (`serverStillHasOurBytes`) likewise treats an
-    unverified row as "the server lacks our bytes". Server-route rows are
-    born verified.
+    unverified row as "the server lacks our bytes".
+  - **Every write sets `verified` explicitly, in one place.** The shared
+    `write_row/5` (`Engram.Attachments`, reached through `commit_row/8` by
+    every write path) puts `verified: true` into the attrs of every insert
+    *and* every in-place update unless the build passed a value; only the
+    direct complete's build (`Uploads.commit_attachment` for a session with
+    `direct = true`) passes `verified: nil` and `verify_requested_at: now`.
+    Every other write leaves `verify_requested_at` null. So the
+    single-request route, the chunked parts route, MCP writes and the heal
+    re-upload all end `verified = true`, also when they replace a pending
+    or failed row. Why not the column default: a changed write updates the
+    same row id in place (`Attachment.changeset |> Repo.update()` in
+    `write_row/5`), a default applies only on INSERT, and the server-route
+    attrs carry no `verified` key, so the old `nil` or `false` would
+    survive the write: a server-route edit of a pending row would answer
+    503 forever (the old job's compare-and-set misses the new
+    `storage_key`, and a server write enqueues no job), and a heal over a
+    failed row would still answer 410. Writes that keep the row's bytes
+    (an adopt `{:unchanged, live}`, a move, a restore, a DEK rewrap) do not
+    touch `verified`: the bytes did not change, so the verdict still
+    belongs to them.
   - Only a real verdict marks a row unverified: a segment that fails to
     open under a correctly unwrapped key, a reader-rule failure, or a hash
     mismatch. A transient S3 error retries the job. An unwrap failure or
@@ -141,11 +160,41 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     `storage_key` (`Uploads.commit_attachment`), so a job that read the
     row late, or matched by id alone, would brand a newer legit write broken.
     Job args: `attachment_id`, `storage_key`, `storage_version_id`,
-    `content_hash` (no key material, no digest). It reads the object at
-    that version, and both the `verified = false` and the `verified = true`
-    write are one conditional update matching all four; zero rows updated means the
-    row moved on and the job ends. The unwrapped key comes from the row at
-    run time and is checked against the same `storage_key`.
+    `content_hash` (no key material, no digest, no path). It reads the
+    object at that version. The verdict (`true` or `false`) is one
+    conditional update matching all four **plus `verified IS NULL` and
+    `deleted_at IS NULL`**; zero rows updated means the row moved on, was
+    already decided, or was deleted, and the job takes the tombstone
+    branch below or ends. The unwrapped key comes from the row at run time
+    and is checked against the same `storage_key`. The path for the
+    announce is read from the row in the same transaction (a move keeps
+    `storage_key`, so a verdict after a move announces the current path).
+  - **The verdict commits first, then announces.** The seq bump and the
+    `verified` update run in one transaction, through the same
+    `SeqGate.with_vault` and `Repo.shed_on_bound` wrapper `commit_row/8`
+    uses, and the broadcast runs only after that transaction returns, as
+    `commit_row/8` calls `broadcast_attachment` after its gated
+    transaction. Emitting inside the transaction would let a peer GET the
+    row while `verified` is still `nil` in committed state, get 503 and
+    drop the event. A 429 shed retries the job. A crash between the commit
+    and the emit loses only the live event: the row already holds the
+    higher seq, so the next seq-replay delivers it, the same window every
+    attachment write has today; the job's retry matches zero rows
+    (`verified` is no longer null) and ends without a second announce.
+  - **Tombstone branch.** A user can delete the path during the verify
+    window (soft delete keeps `storage_key`, `delete_settled/4`). The live
+    match above then misses, and a second conditional update matching the
+    four fields plus `verified IS NULL AND deleted_at IS NOT NULL` sets
+    `verified` and clears `verify_requested_at` with **no seq bump and no
+    broadcast**. Without `deleted_at IS NULL` on the live match, a `true`
+    verdict would announce an upsert for a deleted path (every online
+    device fails "Apply failed"), and a `false` verdict would announce
+    `blob_missing`, whose heal on an uploader that has not applied the
+    delete yet would bring the deleted file back. A later restore
+    (`restore_attachments/3`) then serves the right state: verified, or
+    `410 blob_missing` and the normal heal. The job reads the pinned
+    version, so a blob GC'd after the tombstone's window
+    (`AttachmentBlobGC`) is still readable as a noncurrent version.
   - An unverified row is never served, by any route, and it uses the
     **existing** missing-blob contract, not a new one: the server download
     route (`GET /api/attachments/*path?raw=1`, also MCP reads and every
@@ -159,9 +208,9 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     existing heal through the single-request route, with no plugin
     release.
   - **A row whose verify is pending is not served either.** `verified` is
-    three-state: the column is added with default `true`, so every
-    existing and every server-route row is verified without a row rewrite;
-    only direct complete writes `nil` (pending). For a pending row,
+    three-state: the column is added with default `true` so every existing
+    row is verified without a row rewrite, and every later write sets it
+    explicitly (above); only direct complete writes `nil` (pending). For a pending row,
     `?raw=1` answers `503 {code: "verify_pending"}` with `Retry-After`, and
     `download-targets` the same per item. Why not serve it: a seal that opens cleanly but holds the wrong
     plaintext only shows up as a hash mismatch. A device that pulled those
@@ -174,8 +223,9 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     direct complete that writes `verified = nil` sends no broadcast (it
     commits the row with a seq as any write does, so the feed stays
     complete). The verify job's `verified = true` compare-and-set takes a
-    new, higher seq and broadcasts the attachment upsert, in the same
-    transaction, exactly as the `verified = false` update does below: one
+    new, higher seq in its transaction and broadcasts the attachment
+    upsert after that transaction commits, exactly as the `verified =
+    false` update does below: one
     broadcast per write, as today, moved from complete to the verdict, and
     one extra seq per direct write. Why this is required for shipped plugins: no plugin build
     retries a failed pull. A live upsert whose apply throws is logged
@@ -198,13 +248,34 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     with 8 concurrent segment GETs in-region, plus about 1 s of AES-GCM per
     GB, plus Oban queue wait. A 10 GB file is about 1,280 GETs and one to
     two minutes; MCP reads and other devices get 503 or nothing for that
-    long. The `VerifyAttachment` queue has its own concurrency limit so a
-    large file does not stall small ones. **Alert:** a periodic metric of
-    the age of the oldest row with `verified IS NULL` (a partial index on
-    that predicate keeps it one index read), alerting above 15 minutes,
-    so a stuck Oban queue pages instead of showing up as files that never
-    arrive. The flag kill switch does not stop verify jobs; pending rows
-    still resolve.
+    long.
+  - **Verify queue.** Its own Oban queue, `attachment_verify: 4` (per
+    node, Oban OSS limits are per node), so a large file does not stall
+    small ones and memory stays bounded: each job holds at most 8
+    concurrent 8 MiB segment reads, about 64 MiB, so 4 jobs are about
+    256 MiB of the 2 GiB worker task. `ObanQueueConfigTest` gets the
+    ceiling as a tripwire. The job is inserted **in the commit
+    transaction** of the direct complete (Oban's repo is `Engram.Repo`), so
+    a crash after the commit cannot leave a pending row with no job.
+  - **Alert.** A cron metric reports the age of the oldest live pending
+    row, `min(verify_requested_at) WHERE verified IS NULL AND deleted_at
+    IS NULL`, alerting above **75 minutes**, so a stuck queue or a job
+    that exhausted its attempts pages instead of showing up as files that
+    never arrive. Why not 15: a deploy stops the worker node after the 45 s
+    Oban grace, and a verify cut there stays `executing` until
+    `Oban.Plugins.Lifeline` rescues it (60 minutes, its default, per the
+    `shutdown_grace_period` note in `config/config.exs`); a 15-minute alert
+    would page on every deploy that interrupts a large verify. Cost: a file
+    whose verify a deploy interrupted is unservable for up to about an hour. `verify_requested_at` is the ordering column because a move
+    bumps `updated_at` and `inserted_at` is the first write, not the
+    pending one. Index: `attachments (verify_requested_at) WHERE verified
+    IS NULL AND deleted_at IS NULL`, so "oldest" is one index read. The
+    query spans tenants, so it runs in an Oban worker on
+    `Engram.Repo.Maintenance` as the `engram_maintenance` role (admitted
+    by the table's `maintenance_all` policy), never on the app pool: under
+    `engram_app` with no tenant set, RLS returns zero rows and the alert
+    would never fire. The flag kill switch does not stop verify jobs;
+    pending rows still resolve.
   - The uploader's own web view of a pending row shows it as
     "processing"; the plugin uploader already has the file locally. The
     plugin uploader records `serverHash = H` and the file's fnv hash from
@@ -217,9 +288,10 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     or 503), so `isBlobMissing`, the `applyAttachmentChange` catch and the
     replay's skip path behave exactly as they do for `?raw=1`.
   - **The failed verify is announced.** The conditional update that sets
-    `verified = false` also bumps the vault's change seq and broadcasts an
-    attachment upsert for the path carrying H and `blob_missing: true`, in
-    the same transaction, the way any attachment write does. Without it
+    `verified = false` also bumps the vault's change seq in its
+    transaction, and after commit broadcasts an attachment upsert for the
+    path carrying H and `blob_missing: true`, the way any attachment write
+    does. Without it
     nothing reaches the uploader: it never downloads its own write (its
     echo is suppressed and its `serverHash` already equals H), so the one
     device that can heal would stay idle. New plugin builds check the
@@ -271,7 +343,16 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     The server enforces it too: direct start refuses, per file, any path
     whose live row has `verified = false` (only a direct write can set
     that), with `{error: "direct_refused_unverified", via: "server"}`, until
-    a server-route write replaces the row and it is verified again. A
+    a server-route write replaces the row and it is verified again. Direct
+    complete re-checks it before `CompleteMultipartUpload` (section 5 step
+    3), so a session started before the verdict cannot commit another
+    direct write over the failed row.
+  - New plugin builds send the heal push with `base_hash = H` through the
+    server route's existing `base_hash` gate (`base_hash_gate/4` in
+    `commit_row/8`). If another device wrote the path after the failed
+    verify, the heal is a `409 version_conflict` and stops instead of
+    overwriting that newer write (plugin pushes are otherwise last writer
+    wins). Shipped builds heal without it, as today (#2159). A
     verify-failure counter tagged with the client version lets us catch a
     bad build.
   - The client sends the unkeyed `plaintext_digest`, a fingerprint of the
@@ -304,13 +385,20 @@ working for the server route.
      of an upload may be under 5 MiB, so a one-part upload of a 1 KB file is
      valid. Why: a presigned `PutObject` URL can be replayed until it
      expires, and in a versioned bucket (F6) each replay parks a new
-     version for 30 days that no delete can remove without
+     version for 90 days that no delete can remove without
      `s3:DeleteObjectVersion`. A replayed `UploadPart` only replaces the
      same part number, so nothing piles up; after complete or abort it
      returns `NoSuchUpload`. No object version exists until
      `CompleteMultipartUpload` succeeds, so an abandoned or rejected session
-     is cleared by `AbortMultipartUpload` alone (sweep, mismatch, and the
-     7-day rule) and leaves no bytes behind. Cost: two extra S3 requests per
+     is cleared by `AbortMultipartUpload` alone (sweep, terminal refusal,
+     and the 7-day rule) and leaves no bytes behind. `Uploads.drop/3`'s
+     unassembled branch also calls `delete_object` on the key after the
+     abort (kept: it removes an object a crash left between
+     `CompleteMultipartUpload` and the `assembled_at` write, section 5 step
+     3); on a key with no version that writes only a delete marker, which
+     the `expired_object_delete_marker` lifecycle rule removes (section 8
+     step 3). Without that rule every abandoned or refused direct session
+     would leave a permanent marker. Cost: two extra S3 requests per
      small file (section 11).
    - A 0-byte file is one part holding one 28-byte sealed segment (empty
      plaintext, index 0, count 1, final), not zero parts.
@@ -351,7 +439,11 @@ working for the server route.
      path, size and key (compared after unwrapping, constant time) returns
      the same *open* session with fresh URLs. Any other reuse is 409. Without
      this a lost start response leaks a session that holds quota and a cap
-     slot for 24 h. A retry that finds the session already completed gets
+     slot for 24 h. A retry that finds the session **assembled** (S3 done,
+     not committed) gets `{upload_id, assembled: true}` and no URL: the
+     multipart upload no longer exists, so a part PUT would get
+     `NoSuchUpload`; the client goes straight to complete, which commits
+     from the marker (step 3). A retry that finds the session already completed gets
      the committed row, as a retried complete does (`committed/3`), and
      **never a URL**: its storage key is now the live row's object, and a
      new multipart upload completed on that key would write a new current
@@ -369,7 +461,11 @@ working for the server route.
      the sweep cannot see (F12), so this is what keeps a long upload alive;
      a 10-minute TTL forces at least one call per 10 minutes of upload.
      `part-urls` has the same 64 MiB-per-call bound and refuses a session
-     that is not open.
+     that is not open (open = `assembled_at` and `completed_at` both null),
+     and one older than 6 days: the bucket's abort-incomplete-multipart
+     rule (F6) kills any multipart upload 7 days after initiation, however
+     active, so a session cannot outlive it. A refused upload that old
+     restarts as a new session.
    - The sweep's drop of a direct session is `AbortMultipartUpload` on its
      multipart id, or for a session already assembled at complete, the
      assembled branch of `Uploads.drop/3` (step 3 below).
@@ -388,35 +484,82 @@ working for the server route.
       `part_bytes(n) + 28`; the sum equals the expected sealed size.
    2. **Every commit gate, before S3 completes:** the quota re-check, the
       rotation gate against the session's `dek_version`, the vault's write
-      level (read-only), and the `dek_version` match. A refusal here aborts
-      the multipart upload (no object version is written) and answers the
-      gate's error as today.
-   3. `CompleteMultipartUpload` with each part's ETag and `ChecksumSHA256`.
-      In the same step record `assembled_at` and the returned
-      `x-amz-version-id` on the session row: the chunked route's existing
-      marker (`Uploads.assemble/3`), not a new one.
-   4. The existing shared commit (quota re-check, rotation gate,
-      `dek_version FOR SHARE`, idempotent `completed_at`), storing
-      `storage_version_id` on the row; then enqueue `VerifyAttachment`
-      (section 4). No broadcast here (section 4).
+      level (read-only), the `dek_version` match, and the unverified-path
+      refusal (live row `verified = false`, section 4). Then the
+      **identical check**: the server already has the digest, so it computes
+      H here; if the live row holds H with the same mime type and
+      `blob_present?/1` holds (a pending or verified row), the session is
+      completed onto the live row (`adopt/4`'s session update) and only
+      then is the multipart upload aborted, best effort (the 24 h expiry
+      of that completed session repeats the abort for a direct session
+      that never assembled; `NoSuchUpload` counts as done). No object version
+      is written, no seq, no event, no new job: the live row's own job (if
+      pending) decides for both. The response is the live row, so the
+      uploader records `serverHash = H`. Without this check the duplicate
+      would be assembled first and `adopt/4`'s `delete_object` would park
+      its bytes as a noncurrent version for 90 days, outside the quota.
+      Refusals split by whether a retry can succeed:
+      - **Retryable, session and multipart upload kept:** `409
+        rotation_in_progress`, a `dek_version` mismatch (the rotation's
+        `attachment_uploads` sweep rewraps the session and the retry
+        re-reads it), a `429` from `shed_on_bound`, a transient database
+        or S3 error, and missing parts (`{missing_parts: [..]}`, the
+        chunked route's answer; the client PUTs them and completes again).
+        The client retries complete; only its abort (DELETE), the 24 h
+        sweep or the 7-day lifecycle rule ever run `AbortMultipartUpload`
+        for these. Aborting here would make every complete that lands
+        during a DEK rotation re-upload every part (up to 10,000 parts,
+        80 GB).
+      - **Terminal, session dropped (`Uploads.drop/3`, which aborts the
+        multipart upload, so no version is written):** quota
+        `storage_cap_reached` (402, as the chunked route's `refuse/4` does
+        today: the bytes do not fit, and a retry of the same file cannot
+        change that), `403 read_only_vault`, `direct_refused_unverified`,
+        and any part whose size is not `part_bytes(n) + 28` or a sum that
+        is not the expected sealed size (a client bug; S3's signed length
+        makes it unreachable for an honest client).
+   3. `CompleteMultipartUpload` with each part's ETag and `ChecksumSHA256`,
+      then record `assembled_at` and the returned `x-amz-version-id` on the
+      session row: the chunked route's existing marker
+      (`Uploads.assemble/3`, ungated by the rotation lock), not a new one.
+      These are two steps, so a crash can fall between them: a retry that
+      finds no `assembled_at` and gets `NoSuchUpload` from `ListParts`
+      sends `HeadObject` on the session's storage key (unique per session,
+      section 5 step 1, so no other writer can have put it there). A 200
+      whose `Content-Length` equals the expected sealed size means S3
+      finished: record `assembled_at` and the HEAD's version id, then go to
+      step 4. A 404 means the upload was aborted (sweep or the 7-day rule):
+      drop the session as terminal; the client restarts the file.
+   4. The existing shared commit (`commit_row/8`: quota re-check, rotation
+      gate, `dek_version FOR SHARE`, idempotent `completed_at`), storing
+      `storage_version_id`, `verified: nil` and `verify_requested_at` on the
+      row, and inserting the `VerifyAttachment` job in the same transaction
+      (section 4). No broadcast here (section 4). A `{:unchanged, live}`
+      from `own_write/2` (a concurrent identical write that landed after
+      step 2) takes `adopt/4` and enqueues nothing.
    A retried complete on a session with `assembled_at` set skips steps 1-3
    and goes straight to step 4, so a refusal or crash between S3 and the
-   commit (a rotation starting in between, a concurrent commit taking the
-   quota, a 429 from `shed_on_bound`) is retryable instead of meeting
-   `NoSuchUpload`. A drop of an assembled session (abort or sweep) takes
-   the existing assembled branch of `Uploads.drop/3`: it deletes the
-   object unless a row references the key. In the versioned bucket that
-   delete leaves the bytes as a noncurrent version for 30 days. That case
-   is bounded: only refusals that can still arise after step 2 reach it,
-   and its size is at most the declared size, already counted against the
-   quota while the session was open. No read-back on the request path. A complete that fails with a transport error is
-   retried first (complete is idempotent, `committed/3`); the client aborts
-   and falls back only after that, so a complete that actually succeeded is
-   never followed by a second, server-route write of the same file. Any
-   mismatch runs `AbortMultipartUpload` before
-   complete, so no object version is ever written. The S3
-   calls of one batch run concurrently (bounded); each commit keeps its
-   per-path lock.
+   commit is retryable instead of meeting `NoSuchUpload`. Step 4's
+   refusals split as in step 2: retryable ones keep the assembled session;
+   terminal ones drop it through the existing assembled branch of
+   `Uploads.drop/3`, which deletes the object unless a row references the
+   key. In the versioned bucket that delete leaves the bytes as a
+   noncurrent version for 90 days (F6). That case is bounded: only a
+   terminal refusal that arises between step 2 and step 4 (a concurrent
+   write filling the quota, the vault turning read-only) or an abandoned
+   assembled session reaches it, and its size is at most the declared
+   size, already counted against the quota while the session was open.
+   No read-back on the request path. A complete that fails with a
+   transport error is retried first (complete is idempotent,
+   `committed/3`); the client aborts and falls back only after that, so a
+   complete that actually succeeded is never followed by a second,
+   server-route write of the same file. A complete retry answered `404`
+   (the session completed and its row was since overwritten or deleted,
+   so `committed/3` finds no row at that key, or the session row expired)
+   is **not** a fallback trigger: the client treats the upload as done and
+   lets the next sync pass compare the path, so it never writes its file
+   over a newer write. The S3 calls of one batch run concurrently
+   (bounded); each commit keeps its per-path lock.
    - F10: the S3 adapter builds CreateMultipartUpload, ListParts and
      CompleteMultipartUpload with checksums itself (raw `ExAws.Operation.S3`
      plus its own parsers), and presigning extends the existing
@@ -466,7 +609,7 @@ repointed to it in the same change.
   - `url` is a presigned GET pinned to the row's `storage_version_id`, TTL 10
     minutes. Pinning fixes the known gap where an overwrite kills an
     in-progress download: the old version stays readable until it expires
-    (30-day noncurrent rule, F6), so a download that started keeps working.
+    (90-day noncurrent rule, F6), so a download that started keeps working.
     Tradeoff: a deleted file stays fetchable for at most the URL TTL by
     whoever already holds that URL and key.
   - The version id is stored by **every write path**, never looked up per
@@ -553,10 +696,14 @@ repointed to it in the same change.
   sizes; the 24 h sweep and 7-day lifecycle rule abort the rest. Without a
   URL there is no write. Because every direct upload is multipart (section
   5), a replayed part URL overwrites the same part, and an abandoned or
-  rejected session is aborted with no object version, so no direct-upload
-  bytes park as noncurrent versions. The only versions a direct client can
-  create are completed writes, which pass every complete check and count
-  as normal changed writes. A CloudWatch alarm on the bucket's noncurrent
+  rejected session is aborted with no object version, and a duplicate of
+  the live row's bytes is adopted before S3 assembles it (section 5 step
+  3), so direct-upload bytes park as noncurrent versions only when a
+  terminal refusal lands between the pre-S3 gates and the commit, or an
+  assembled session is abandoned: at most the declared size, counted
+  against the quota while open, for 90 days. Every other version a direct
+  client can create is a completed write, which passes every complete
+  check and counts as a normal changed write. A CloudWatch alarm on the bucket's noncurrent
   bytes stays as a backstop.
 - Server route stays for MCP agents, API keys and self-host database storage
   (cannot presign, F1 in the chunked doc). Self-host MinIO gets direct mode.
@@ -584,7 +731,12 @@ repointed to it in the same change.
    stay open for sessions already started, so in-flight uploads finish
    instead of orphaning; whatever is not finished is aborted by the 24 h
    sweep as usual.
-3. Infra: CORS, bucket policy, task role scope (staging first).
+3. Infra: CORS, bucket policy, task role scope (staging first), and an
+   `expiration { expired_object_delete_marker = true }` block in the
+   attachments bucket's `expire-noncurrent-versions` rule (no tag filter,
+   which that setting does not allow), so the delete markers that
+   `Uploads.drop/3` writes over never-assembled keys are removed once no
+   version sits under them.
 4. Web, then plugin. In the same step, before direct goes on for it, the
    plugin implements the existing chunked `/api/attachment-uploads` parts
    route (server-sealed), which also closes F2 with the flag off. Each
@@ -631,11 +783,39 @@ repointed to it in the same change.
 - 0-byte file through both routes: one part, one 28-byte segment, opens to
   empty, same `content_hash`.
 - Multipart only: a replayed part URL after complete gets `NoSuchUpload`;
-  an abandoned session after the sweep leaves no object version
-  (`ListObjectVersions` on the key is empty).
-- Complete refuses: wrong part size, missing part, checksum mismatch, sum
-  mismatch, foreign upload id, rotation mid-flight, more than 10,000 parts
-  in one call. A refused upload leaves no object version.
+  an abandoned session after the sweep leaves no object *Version* on the
+  key (`ListObjectVersions` returns no `Version` entry; a lone
+  `DeleteMarker` is expected, and on staging the lifecycle rule removes
+  it within its run).
+- Complete refuses terminally, dropping the session and leaving no object
+  version: wrong part size, sum mismatch, foreign upload id, over quota,
+  read-only vault, a live row with `verified = false`, more than 10,000
+  parts in one call (413 before any S3 call).
+- Complete refuses retryably, keeping the session and the multipart
+  upload: a missing part, then the part is PUT and the retry completes
+  without re-uploading the other parts; a rotation mid-flight (`409`),
+  then the retry after the rotation completes, and `ListParts` still
+  works.
+- Identical direct upload: a direct complete whose H equals the live
+  (pending or verified) row's is adopted with no `CompleteMultipartUpload`,
+  no new object version, no seq, no job.
+- Every write sets `verified`: a single-request write, a chunked write, an
+  MCP write and a heal over a `nil` row and over a `false` row all end
+  `verified = true` with `verify_requested_at` null and serve; the old
+  job then changes nothing.
+- Verdict after delete: delete the path while pending; a `true` and a
+  `false` verdict each set `verified` on the tombstone, bump no seq and
+  send no event; a restore then serves (true) or answers 410 (false).
+- Verdict announce order: a peer that receives the verdict's upsert and
+  GETs immediately gets 200, never 503 (the broadcast runs after commit).
+- Crash after `CompleteMultipartUpload`: kill the complete between S3 and
+  the `assembled_at` write; the retry gets `NoSuchUpload`, HEADs the key,
+  records the marker and commits. With the object absent, the session is
+  dropped and the client restarts.
+- Transactional enqueue: a direct complete whose transaction rolls back
+  leaves no `VerifyAttachment` job; one that commits always has one.
+- Start retry on an assembled session returns `assembled: true` and no
+  URL; `part-urls` on it is refused.
 - Start: a retried `client_upload_id` with the same params returns the same
   session; one with other params is 409; an id whose session expired after
   completing never touches the live attachment's object.
@@ -676,7 +856,9 @@ repointed to it in the same change.
   the commit; the retried complete commits. If the client aborts instead,
   `ListObjectVersions` shows no current version on the key. A gate refusal
   before S3 complete leaves no version at all.
-- Oldest-pending alert fires on a stalled verify queue.
+- Oldest-pending alert fires on a stalled verify queue (over 75 minutes), run as
+  `engram_maintenance` against rows of two tenants (it reads both), and
+  ignores tombstones.
 - One adoption rule: an identical-hash upload over a `verified = false`
   row whose object exists rewrites the row and leaves it verified, both on
   the pre-lock path (`identical_or_changed/4`) and on the concurrent locked
@@ -695,7 +877,9 @@ repointed to it in the same change.
   during the download places nothing.
 - Pending rows: a direct row with `verified = nil` answers `503
   verify_pending` on `?raw=1` and download-targets; a shipped plugin build
-  retries and lands the file after the job sets `verified = true`. Existing
+  that met it drops that event (no build retries a failed pull) and lands
+  the file through the verdict's broadcast or, if it was offline, the
+  next seq-replay, which meets the verdict's higher seq. Existing
   rows read as verified after the migration.
 - Token surfaces: an OAuth grant gets 403 from start, part-urls, complete
   and download-targets and is not advertised `direct_attachments`; the web
@@ -743,3 +927,117 @@ the gateway endpoint (`network.tf`), so it has no transfer charge.
   the request path.
 - The later v1 re-seal (section 8 step 6) reads and rewrites each v1 row
   once: count the rows and batch it behind a rate limit before scheduling.
+
+## 12. Upload state machine
+
+States, per path (rows) and per direct session (sessions). V = live row,
+`verified = true`; P = live row, `verified = nil` (pending); F = live row,
+`verified = false`; D = tombstone (`deleted_at` set; keeps its
+`storage_key` and its `verified`). SO = direct session open (neither
+`assembled_at` nor `completed_at`); SA = assembled, not committed; SC =
+completed. Each cell: resulting state; event emitted (always after the
+transaction commits); what the client sees. "None" = no broadcast. A dash
+means the event cannot reach that state, with the reason. "Same H" means
+the incoming `content_hash` and mime type equal the live row's.
+
+| Start | Direct start | Part PUT | Complete | Server-route write | Heal re-upload | Delete | Key rotation | Verify pass | Verify fail | Sweep |
+|---|---|---|---|---|---|---|---|---|---|---|
+| No row | SO, declared size held in quota; none; URLs | dash: no URL without a session | dash: unknown id, 404 | V; upsert; peers download | dash: a heal needs a 410 row | no seq; none; `absent` | nothing | dash: no job without a row | dash | nothing |
+| V | SO; none; URLs | dash: rows take no PUT | same H: adopt before S3, V unchanged, no seq; none; live row. Else P (new key, job in the txn); none; uploader gets `pending`, peers nothing yet | same H with blob: unchanged; none. Else V (new key); upsert; peers download | only for a missing blob (#2159): V; upsert | D (`true`); delete; peers delete | rewrap, stays V; none | stale job: compare-and-set misses; none | same as pass | dash |
+| P | SO (only F refuses); none; URLs | dash | same H: adopt onto P, no job (P's job decides); none; uploader records H. Else P' (new key, new job; old job misses); none | same H: HEAD, unchanged, stays P; none; client records H. Else V (explicit `true`); upsert; peers download; old job misses | dash: P answers 503, never 410 | D (`nil`); delete; peers no-op (never had it); job takes the tombstone branch | job snoozes; rewrap; stays P; GET 503 | V, new seq; upsert after commit; peers download, uploader skips (hash) | F, new seq; upsert `blob_missing` after commit; uploader heals, others park an issue | dash. Job out of attempts: stays P, alert at 75 min |
+| F | refused `direct_refused_unverified`; none; client uses the server route | dash | terminal refusal before S3, session dropped; none; client uses the server route | V, also for same H (`blob_present?` is false); upsert; issue clears | V; upsert; issue clears. New builds send `base_hash = H`: 409 if the path moved on | D (`false`); delete; peers delete | rewrap, stays F; 410 | dash: compare-and-set needs `verified IS NULL` | dash: same | dash |
+| D | as no live row: SO; commit takes a new id (`commit_id`); URLs | dash | new live row P, tombstone untouched; none | new row V; upsert | dash | no seq; none; `absent` | rewrap as today | tombstone `verified = true`, no seq; none; a restore serves | tombstone `verified = false`, no seq; none; a restore answers 410 and the heal runs | blob GC after the window; the job still reads the pinned noncurrent version |
+| SO | same id and params: same SO, fresh URLs; other params 409 | S3 replaces part n; DB untouched (`part-urls` bumps `updated_at`) | missing part or retryable gate: SO kept, error. Terminal: dropped (abort, delete marker). Same H: SC onto the live row, then abort. Else S3 complete, SA, commit, SC with row P | session unchanged; its complete later writes over it (last writer wins) or adopts | dash: heals never use direct | session unchanged; its complete later inserts a new row, as the server route does today | session rewrapped; start and complete 409 meanwhile, session kept; PUTs unaffected | dash | dash | 24 h idle: dropped, abort plus a delete marker the lifecycle rule removes; quota freed |
+| SA | `{assembled: true}`, no URL | `NoSuchUpload`; client completes | straight to step 4. Retryable: SA kept. Terminal: assembled drop (object becomes a 90-day noncurrent version). Success: SC, row P | as SO | dash | as SO | complete 409, SA kept, session rewrapped | dash | dash | assembled drop, as terminal |
+| SC | committed row, no URL | `NoSuchUpload` | `committed/3`: the row; 404 if it was overwritten or deleted, which the client treats as done | no session effect | dash | no session effect | nothing | dash | dash | session row deleted after 24 h; blob untouched (a direct session adopted before S3 also runs `AbortMultipartUpload`, `NoSuchUpload` counts as done) |
+
+### Crash points and recovery
+
+A crash is any stop between two steps: process death, a deploy, an OOM.
+
+1. **Start, after `CreateMultipartUpload`, before the session insert
+   commits.** No URL was handed out, so nothing can be PUT. The multipart
+   upload is orphaned and the 7-day lifecycle rule aborts it. The client's
+   retry with the same `client_upload_id` creates the session (no row
+   holds the id). Quota is untouched.
+2. **Start, after the session insert, before the response.** The retry
+   returns the same session with fresh URLs (idempotent start).
+3. **Part PUT, after S3 stored the part, before the client recorded it.**
+   The client PUTs it again (same bytes and checksum, same part number
+   replaced) or finds it at complete; `ListParts` is the truth.
+4. **Complete, after `ListParts`.** Read only; the retry repeats it.
+5. **Complete, identical-check adopt.** The session update (completed onto
+   the live row) commits before `AbortMultipartUpload`. A crash between
+   them leaves a completed session with a live multipart upload: the retry
+   answers through `committed/3`, and the 24 h expiry of the completed
+   session, or the 7-day rule, aborts the upload.
+6. **Complete, after `CompleteMultipartUpload`, before `assembled_at`.**
+   The retry's `ListParts` gets `NoSuchUpload`; it HEADs the storage key,
+   and a matching size records the marker and the version id and goes to
+   the commit (section 5 step 3). A 404 means the upload was aborted: the
+   session is dropped and the client restarts the file.
+7. **Complete, after `assembled_at`, before the commit transaction
+   commits.** The transaction rolls back whole (row, `completed_at`, the
+   job insert). The retry goes straight to the commit.
+8. **Complete, after the commit, before the response.** Row P, session
+   SC and the `VerifyAttachment` job committed together. The retry answers
+   through `committed/3`; the job runs.
+9. **Verify job, mid-read.** Nothing was written. `Oban.Plugins.Lifeline`
+   rescues the job (up to 60 minutes) and it reruns from the first
+   segment.
+10. **Verify job, after the verdict transaction, before the broadcast.**
+    The row holds the verdict and the higher seq; online peers miss the
+    live event and receive it on their next seq-replay, the same window
+    every attachment write has today. The job's retry matches zero rows
+    and ends.
+11. **Abort or sweep of SO, after the session delete, before
+    `AbortMultipartUpload`.** The quota is already freed; the parts stay
+    billed until the 7-day rule aborts them. Bounded by the declared size.
+12. **Abort or sweep of SO, after the abort, before `delete_object`.** No
+    object and no marker; nothing to clean.
+13. **Abort or sweep of SA, after the session delete, before
+    `delete_object`.** The assembled object stays current with no row and
+    no session pointing at it, and nothing reaps it: `AttachmentBlobGC`
+    only reaps tombstones' keys. **Accepted risk**, shared with the
+    chunked route today: one declared size per such crash, not counted in
+    the quota. Reversing the order would be worse (a crash after the
+    delete would leave an assembled session whose retry commits a row with
+    no bytes).
+14. **Server-route write or heal, after `PutObject`, before the row
+    commit.** Unchanged from today: the row was never written, the client
+    retries, the orphaned object is the existing behaviour of that route.
+15. **Delete.** One transaction (`delete_settled/4`), broadcast after it;
+    a crash before the broadcast is the same window as item 10.
+
+### What this pass changed in the spec
+
+Holes found while filling the table, each fixed above:
+
+- A start retry on an assembled session returned URLs that could only
+  hit `NoSuchUpload`. It now answers `assembled: true` (section 5 step 1).
+- The verify job was enqueued after the commit, so a crash between them
+  left a pending row with no job. It is now inserted in the commit
+  transaction (section 4, verify queue).
+- A duplicate direct upload of the live row's bytes was assembled, then
+  adopted, and `adopt/4`'s `delete_object` parked a 90-day noncurrent
+  version outside the quota. The identical check now runs before S3
+  completes (section 5 step 3, step 2).
+- A session started before a failed verdict could commit another direct
+  write over the F row. Complete now refuses it (section 5 step 3, step 2).
+- A heal push could overwrite a newer write from another device. New
+  builds send `base_hash = H` (section 4).
+- A complete retry answered 404 (row since overwritten) would have made
+  the client fall back and write over the newer file. A 404 on a retry is
+  now "done" (section 5 step 3).
+- The 7-day abort-incomplete rule kills a multipart upload however active
+  it is. `part-urls` refuses a session older than 6 days (section 5 step
+  1).
+- The alert counted tombstones, whose job may legitimately miss after
+  `AttachmentBlobGC` clears `storage_key`, and 15 minutes would page on
+  every deploy that interrupts a large verify (Lifeline's 60 minutes). It
+  now counts live rows only, orders by `verify_requested_at`, and alerts
+  at 75 minutes (section 4, alert).
+- The verdict's announce reads the path from the row in its transaction,
+  so a move during the verify window announces the current path.
+- Missing parts and rotation were listed as refusals that leave no
+  version; they are now retryable and keep the session (section 10).
