@@ -31,7 +31,7 @@ defmodule Engram.Notes.TitleHeading do
   """
   @spec put(String.t(), String.t()) :: String.t()
   def put(content, title) do
-    bare = String.replace_prefix(content, "﻿", "")
+    bare = String.replace_prefix(content, "\uFEFF", "")
     {fm, _body} = Frontmatter.split(bare)
     lead = String.trim_leading(bare)
     {lead_fm, _body} = Frontmatter.split(lead)
