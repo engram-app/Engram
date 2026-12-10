@@ -76,7 +76,9 @@ impl Layout {
         Self::new(size, part_size_for(size))
     }
 
-    /// A stored file's layout at the part size it was written with.
+    /// A stored file's layout at the part size it was written with. `Error`:
+    /// a zero part size, more than `MAX_PARTS` parts, or a sealed size past
+    /// u64 (hostile input; never a real file).
     pub fn new(size: u64, part_size: u64) -> Result<Self, Error> {
         if part_size == 0 {
             return Err(Error);
@@ -86,6 +88,11 @@ impl Layout {
         if count > MAX_PARTS {
             return Err(Error);
         }
+        // Every sealed offset and length is at most `sealed_size`, and the
+        // stride is `part_size + OVERHEAD`: if both fit u64, all of them do.
+        let overhead = OVERHEAD as u64;
+        part_size.checked_add(overhead).ok_or(Error)?;
+        size.checked_add(u64::from(count) * overhead).ok_or(Error)?;
         Ok(Self {
             size,
             part_size,
@@ -565,6 +572,23 @@ mod tests {
         }
         assert_eq!(Layout::max_size(), 10_000 * PART_SIZE);
         assert!(Layout::new(1, 0).is_err());
+    }
+
+    #[test]
+    fn layout_refuses_sizes_whose_sealed_math_overflows() {
+        // A hostile stored row (or server reply, for a wasm client): every
+        // sealed offset and length must fit u64, or Layout must refuse it.
+        // Without the check these panic in debug and wrap in release.
+        assert!(Layout::new(u64::MAX, u64::MAX).is_err());
+        assert!(Layout::new(1, u64::MAX - 1).is_err());
+        assert!(Layout::new(u64::MAX, u64::MAX / 2).is_err());
+        let ok = Layout::new(u64::MAX - 2 * OVERHEAD as u64, 1 << 63).unwrap();
+        assert_eq!(ok.sealed_size(), u64::MAX);
+        let last = ok.count() - 1;
+        assert_eq!(
+            ok.sealed_offset(last).unwrap() + ok.sealed_len(last).unwrap(),
+            ok.sealed_size()
+        );
     }
 
     #[test]
