@@ -123,6 +123,15 @@ async def test_open_outside_file_is_never_imported_or_moved(
         record_property("outside_tfile_path", leaf["path"])
         record_property("outside_tfile_real_path", leaf["real"])
         record_property("outside_tfile_in_vault_index", leaf["inVault"])
+        # Pinned, so a pass MEASURES the form both vault-path rules are built
+        # around (plugin isVaultPath, server PathSanitizer.validate/1). Obsidian
+        # 1.15 resolves an opened outside file with
+        # `vault.getFileByPath("file:" + absolutePath)`. If this changes,
+        # re-check both rules before relaxing the assertion.
+        assert leaf["path"] == f"file:{outside}", (
+            f"Obsidian ({ua}) named the outside file {leaf['path']!r}, "
+            f"not 'file:{outside}': re-check the vault-path rules"
+        )
 
         # Long enough for the active-leaf enroll, a push and the server's echo
         # to come back and be materialized (the old failure), then settle.
