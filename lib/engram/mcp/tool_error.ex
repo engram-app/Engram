@@ -14,6 +14,11 @@ defmodule Engram.MCP.ToolError do
   Not `structuredContent`: a client validates that against the tool's
   `outputSchema` even on an error result, and an error object would fail it.
 
+  A plan-limit refusal (`limit_refusal/2`) also carries the limit's key under
+  `_meta["engram.page/limit_key"]`, the MCP twin of the REST 402's
+  `limit_key`, so a client tells "upgrade" from "try again later" without
+  parsing text the model relays to the user.
+
   Codes are a public contract. Add one here; never rename one.
   """
 
@@ -26,6 +31,7 @@ defmodule Engram.MCP.ToolError do
   )a
 
   @meta_key "engram.page/error_code"
+  @limit_key_meta "engram.page/limit_key"
 
   @type code ::
           :vault_not_found
@@ -47,9 +53,10 @@ defmodule Engram.MCP.ToolError do
           | :note_state_drift
           | :folder_unavailable
           | :invalid_canvas
-  @type t :: String.t() | {code(), String.t()}
+  @type meta :: %{String.t() => String.t()}
+  @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()}
   @type result :: %{
-          required(String.t()) => boolean() | [map(), ...] | %{String.t() => String.t()}
+          required(String.t()) => boolean() | [map(), ...] | meta()
         }
 
   @spec codes() :: [code(), ...]
@@ -59,25 +66,40 @@ defmodule Engram.MCP.ToolError do
   def error(code, message) when code in @codes and is_binary(message),
     do: {:error, {code, message}}
 
+  @doc """
+  A plan-limit refusal: `rate_limited`, plus the limit's key in `_meta` so a
+  program can route on it. `limit_key` names the meter, the same string the
+  REST 402 puts in its `limit_key`.
+  """
+  @spec limit_refusal(atom(), String.t()) :: {:error, {:rate_limited, String.t(), meta()}}
+  def limit_refusal(limit_key, message) when is_atom(limit_key) and is_binary(message),
+    do: {:error, {:rate_limited, message, %{@limit_key_meta => Atom.to_string(limit_key)}}}
+
   @doc "The `CallToolResult` map for an error."
   @spec result(t()) :: result()
-  def result({code, message}) when code in @codes and is_binary(message) do
+  def result({code, message}) when is_binary(message), do: result({code, message, %{}})
+
+  # The code key is set last, so extra meta can never relabel the error.
+  def result({code, message, meta}) when code in @codes and is_binary(message) and is_map(meta) do
     %{
       "content" => [
         %{"type" => "text", "text" => "Error: #{message}\n(Engram error code: #{code})"}
       ],
       "isError" => true,
-      "_meta" => %{@meta_key => Atom.to_string(code)}
+      "_meta" => Map.put(meta, @meta_key, Atom.to_string(code))
     }
   end
 
   # An unknown code (a typo past `error/2`) must not turn a refusal into a
   # crash that loses the message: it degrades to the catch-all code.
-  def result({_unknown, message}) when is_binary(message), do: result({:tool_error, message})
+  def result({_unknown, message, meta}) when is_binary(message) and is_map(meta),
+    do: result({:tool_error, message, meta})
+
   def result(message) when is_binary(message), do: result({:tool_error, message})
 
   @doc "The human-readable message, without the code."
   @spec message(t()) :: String.t()
   def message({_code, message}), do: message
+  def message({_code, message, _meta}), do: message
   def message(message) when is_binary(message), do: message
 end
