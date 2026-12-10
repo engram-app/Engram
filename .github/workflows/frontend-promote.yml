@@ -35,6 +35,7 @@ env:
 
 jobs:
   promote:
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

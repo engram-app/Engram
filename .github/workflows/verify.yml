@@ -5472,6 +5472,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
     # job-level here): don't cancel an in-flight push — every main commit
@@ -6142,7 +6143,7 @@ jobs:
 
       - name: Configure AWS credentials (OIDC)
         # The ecr_push role trusts on the OIDC `sub` claim only
-        # (repo:engram-app/Engram:ref:refs/heads/main | refs/tags/v*) with no
+        # (repo:engram-app/Engram:ref:refs/heads/main | environment:release) with no
         # aws:SourceIp condition, so a GitHub-hosted runner satisfies it
         # exactly as the self-hosted one did. Verified against
         # engram-infra main/envs/prod/ecr.tf before moving this leg.
@@ -6283,14 +6284,15 @@ jobs:
   # Pre-cutover this targets the *.workers.dev URL only (no custom domain in
   # frontend/wrangler.jsonc yet), so it can't affect the live app.engram.page.
   #
-  # Repo config: secrets.CLOUDFLARE_API_TOKEN (Workers Scripts:Edit) +
-  # secrets.CLOUDFLARE_ACCOUNT_ID + secrets.VITE_CLERK_PUBLISHABLE_KEY.
+  # Config: `release` env secrets CLOUDFLARE_API_TOKEN (Workers Scripts:Edit) +
+  # CLOUDFLARE_ACCOUNT_ID, plus repo secret VITE_CLERK_PUBLISHABLE_KEY.
   deploy-frontend:
     name: Deploy frontend (Cloudflare Workers)
     needs: [ci, fingerprint]
     # Auto-deploy on every main push (unconditional — see comment above the
     # job); also manually triggerable via the "CI" workflow's "Run workflow"
-    # button (workflow_dispatch) for on-demand smoke / the Phase M cutover.
+    # button (workflow_dispatch) on main. Other refs skip: the `release`
+    # environment holding the Cloudflare/Sentry tokens only admits main.
     #
     # `ci` is SKIPPED (not success) when the fingerprint cache shows this exact
     # content already passed — so accept that case too, matching the
@@ -6299,8 +6301,9 @@ jobs:
       always() &&
       (needs.ci.result == 'success' ||
        (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true')) &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     concurrency:
       group: deploy-frontend-prod

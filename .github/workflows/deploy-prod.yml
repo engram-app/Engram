@@ -312,6 +312,7 @@ jobs:
     # moves. On the override path the gate SUCCEEDS (with a ::warning::) so the
     # happy path below is byte-for-byte what it was before the gate existed.
     needs: release-e2e-gate
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     permissions:
       contents: read
@@ -624,6 +625,7 @@ jobs:
     # release-please's own bare X.Y.Z Release is deleted immediately by the
     # release-please workflow, so this job never gates on either block being
     # non-empty — notes are best-effort, the Release itself always ships.
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     permissions:
       contents: write

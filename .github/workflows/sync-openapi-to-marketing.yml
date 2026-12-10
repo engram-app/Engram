@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   sync:
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     steps:
       - name: Checkout backend (for openapi.json)

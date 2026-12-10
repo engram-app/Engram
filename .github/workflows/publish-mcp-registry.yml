@@ -77,6 +77,7 @@ jobs:
   # run `npx @lobehub/market-cli@0.0.41 login` locally and
   # `gh secret set LOBEHUB_CREDENTIALS < ~/.lobehub-market/user-credentials.json`.
   lobehub:
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     timeout-minutes: 10
     env:
@@ -133,7 +134,10 @@ jobs:
           creds="$RUNNER_TEMP/home/.lobehub-market/user-credentials.json"
           [ -f "$creds" ] || exit 0
           if [ "$(sha256sum "$creds" | cut -d' ' -f1)" != "$(cat "$RUNNER_TEMP/creds.sha")" ]; then
-            gh secret set LOBEHUB_CREDENTIALS -R "$GITHUB_REPOSITORY" < "$creds"
+            # Written to the `release` environment, where the job reads it
+            # from (an environment secret shadows a repo secret of the same
+            # name). Needs Environments: write on the App installation.
+            gh secret set LOBEHUB_CREDENTIALS --env release -R "$GITHUB_REPOSITORY" < "$creds"
             echo "saved rotated session"
           fi
           rm -rf "$RUNNER_TEMP/home"

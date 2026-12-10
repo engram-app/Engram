@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   release-please:
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     # Our runner VMs rewrite github.com/engram-app/ remotes to the LAN git
     # cache (insteadOf), so `gh` cannot infer the repo from `git remote -v`
