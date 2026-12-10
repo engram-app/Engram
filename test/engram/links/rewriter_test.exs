@@ -687,6 +687,51 @@ defmodule Engram.Links.RewriterTest do
       {:ok, note} = Notes.get_note(user, vault, "L.md")
       assert note.content == "see [[Fresh]]"
     end
+
+    # A pre-CRDT canvas CanvasCodec cannot parse (a node with no id) is the
+    # user's stored bytes: a rename's link rewrite must still land in it, as
+    # it did before canvas writes were validated, not fail as invalid_canvas.
+    test "legacy opaque canvas row still gets its links rewritten", %{user: user, vault: vault} do
+      {:ok, renamed} =
+        Notes.upsert_note(user, vault, %{"path" => "Fresh.md", "content" => "# t"}, actor: "api")
+
+      body = ~s({"nodes":[{"type":"text","text":"see [[Old]]"}],"edges":[]})
+      legacy = Engram.Fixtures.insert_note!(user, vault, %{path: "C.canvas", content: body})
+      :ok = Links.replace_links(user, vault, legacy.id, Parser.extract(body))
+
+      {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
+      assert {:ok, :rewritten} = Rewriter.rewrite_source_note(user, vault, legacy.id, target)
+
+      {:ok, note} = Notes.get_note(user, vault, "C.canvas")
+      assert note.content =~ "see [[Fresh]]"
+    end
+
+    # A canvas that is valid JSON must stay valid: a rename to a name with a tab
+    # would splice a raw tab into a JSON string, so the rewrite is refused and the
+    # stored bytes are untouched. (`keep_opaque_canvas: true` stored the bad JSON.)
+    test "valid canvas is refused, not stored as invalid JSON, on a tab rename", %{
+      user: user,
+      vault: vault
+    } do
+      {:ok, renamed} =
+        Notes.upsert_note(user, vault, %{"path" => "Tab\tName.md", "content" => "# t"},
+          actor: "api"
+        )
+
+      body =
+        ~s({"nodes":[{"id":"a","type":"text","text":"see [[Old]]","x":0,"y":0,"width":10,"height":10}],"edges":[]})
+
+      canvas = Engram.Fixtures.insert_note!(user, vault, %{path: "V.canvas", content: body})
+      :ok = Links.replace_links(user, vault, canvas.id, Parser.extract(body))
+
+      {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
+
+      assert {:error, {:invalid_canvas, _}} =
+               Rewriter.rewrite_source_note(user, vault, canvas.id, target)
+
+      {:ok, note} = Notes.get_note(user, vault, "V.canvas")
+      assert note.content == body
+    end
   end
 
   describe "build_target/5" do

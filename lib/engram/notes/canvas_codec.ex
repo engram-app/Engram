@@ -62,27 +62,47 @@ defmodule Engram.Notes.CanvasCodec do
   """
   @spec parse(String.t()) :: {:ok, parsed()} | :error
   def parse(json) when is_binary(json) do
-    with {:ok, %{} = obj} <- Jason.decode(json),
-         {:ok, nodes} <- elements(Map.get(obj, @nodes)),
-         {:ok, edges} <- elements(Map.get(obj, @edges)) do
+    case validate(json) do
+      {:ok, parsed} -> {:ok, parsed}
+      {:error, _rule} -> :error
+    end
+  end
+
+  @doc """
+  `parse/1` with the failing rule named, for a caller that refuses the write
+  and must tell the author why.
+  """
+  @spec validate(String.t()) :: {:ok, parsed()} | {:error, String.t()}
+  def validate(json) when is_binary(json) do
+    with {:ok, obj} <- decode(json),
+         {:ok, nodes} <- elements(Map.get(obj, @nodes), @nodes),
+         {:ok, edges} <- elements(Map.get(obj, @edges), @edges) do
       {:ok,
        %{
          nodes: Enum.map(nodes, &js_numbers/1),
          edges: Enum.map(edges, &js_numbers/1),
          meta: obj |> Map.drop([@nodes, @edges]) |> js_numbers()
        }}
-    else
-      _ -> :error
     end
   end
 
-  defp elements(nil), do: {:ok, []}
-
-  defp elements(list) when is_list(list) do
-    if Enum.all?(list, &(is_map(&1) and is_binary(&1["id"]))), do: {:ok, list}, else: :error
+  defp decode(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = obj} -> {:ok, obj}
+      {:ok, _} -> {:error, "canvas body must be a JSON object"}
+      {:error, _} -> {:error, "canvas body is not valid JSON"}
+    end
   end
 
-  defp elements(_), do: :error
+  defp elements(nil, _key), do: {:ok, []}
+
+  defp elements(list, key) when is_list(list) do
+    if Enum.all?(list, &(is_map(&1) and is_binary(&1["id"]))),
+      do: {:ok, list},
+      else: {:error, "every #{key} entry must be an object with a string id"}
+  end
+
+  defp elements(_, key), do: {:error, "#{key} must be an array"}
 
   @doc """
   Save -> reconcile (port of `seedCanvasInto`): upsert changed elements by id,

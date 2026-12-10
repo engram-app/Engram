@@ -7,7 +7,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.JsonStrings
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
-  alias Engram.Notes.Frontmatter
+  alias Engram.Notes.{Frontmatter, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -373,52 +373,15 @@ defmodule Engram.MCP.Handlers do
 
   def handle("create_note", user, vault, args) do
     title = title(args)
-    content = args["content"] || ""
 
-    folder =
-      explicit_folder(args) ||
-        Map.get_lazy(args, :placed_folder, fn ->
-          auto_place_folder(user, vault, title, content)
-        end)
-
-    filename = String.replace(title, "/", "-") <> ".md"
-    path = if folder != "", do: "#{folder}/#{filename}", else: filename
-
-    content = with_title_heading(content, title)
-
-    # create_note is advertised non-destructive, so it must never replace a note
-    # at its derived path. Upsert sanitizes the path, so check the same form.
-    # The check answers the common case with a clear message; `require_base`
-    # closes the race where a concurrent create lands between check and write
-    # (#2480): the loser gets the same answer instead of overwriting.
-    # Replies name where the note lands, not the raw argument.
-    stored = Notes.PathSanitizer.sanitize(path)
-
-    if Notes.note_exists?(user, vault, stored) do
-      path_conflict_error(stored)
-    else
-      result =
-        Notes.upsert_note(
-          user,
-          vault,
-          %{"path" => path, "content" => content, "mtime" => now()},
-          [require_base: true] ++ @write_opts
-        )
-        |> case do
-          {:error, :version_conflict, _note} -> path_conflict_error(stored)
-          result -> result
-        end
-
-      upsert_reply(
-        result,
-        [
-          ok: "Note created: #{stored}",
-          conflict: "Note changed on the server, retry: #{stored}",
-          deleted: "Note was deleted: #{stored}",
-          error: "Failed to create note: #{stored}"
-        ],
-        with_served_hash(result, %{"path" => stored})
+    if String.ends_with?(title, ".canvas") do
+      ToolError.error(
+        :invalid_arguments,
+        "create_note makes markdown notes only (it appends .md). " <>
+          "Use write_note with path \"#{title}\" and a JSON canvas body."
       )
+    else
+      create_markdown_note(user, vault, args, title)
     end
   end
 
@@ -830,6 +793,56 @@ defmodule Engram.MCP.Handlers do
      |> then(
        &if(multipart?, do: Map.put(&1, "uploads_url", "#{base}/api/attachment-uploads"), else: &1)
      )}
+  end
+
+  defp create_markdown_note(user, vault, args, title) do
+    content = args["content"] || ""
+
+    folder =
+      explicit_folder(args) ||
+        Map.get_lazy(args, :placed_folder, fn ->
+          auto_place_folder(user, vault, title, content)
+        end)
+
+    filename = String.replace(title, "/", "-") <> ".md"
+    path = if folder != "", do: "#{folder}/#{filename}", else: filename
+
+    content = TitleHeading.put(content, title)
+
+    # create_note is advertised non-destructive, so it must never replace a note
+    # at its derived path. Upsert sanitizes the path, so check the same form.
+    # The check answers the common case with a clear message; `require_base`
+    # closes the race where a concurrent create lands between check and write
+    # (#2480): the loser gets the same answer instead of overwriting.
+    # Replies name where the note lands, not the raw argument.
+    stored = Notes.PathSanitizer.sanitize(path)
+
+    if Notes.note_exists?(user, vault, stored) do
+      path_conflict_error(stored)
+    else
+      result =
+        Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => path, "content" => content, "mtime" => now()},
+          [require_base: true] ++ @write_opts
+        )
+        |> case do
+          {:error, :version_conflict, _note} -> path_conflict_error(stored)
+          result -> result
+        end
+
+      upsert_reply(
+        result,
+        [
+          ok: "Note created: #{stored}",
+          conflict: "Note changed on the server, retry: #{stored}",
+          deleted: "Note was deleted: #{stored}",
+          error: "Failed to create note: #{stored}"
+        ],
+        with_served_hash(result, %{"path" => stored})
+      )
+    end
   end
 
   # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
@@ -1309,7 +1322,7 @@ defmodule Engram.MCP.Handlers do
 
     case found do
       {:error, :not_found} ->
-        content = with_title_heading(text, Path.basename(path, ".md"))
+        content = TitleHeading.for_new_path(path, text)
 
         Notes.upsert_note(
           user,
@@ -1909,6 +1922,9 @@ defmodule Engram.MCP.Handlers do
       {:error, :too_large} ->
         ToolError.error(:note_too_large, @too_large)
 
+      {:error, {:invalid_canvas, rule}} ->
+        ToolError.error(:invalid_canvas, "Not a valid .canvas: #{rule}")
+
       {:error, :crdt_state_drift} ->
         ToolError.error(
           :note_state_drift,
@@ -2201,29 +2217,6 @@ defmodule Engram.MCP.Handlers do
         _ ->
           ""
       end
-    end
-  end
-
-  # A new note gets `# title` on top unless the content already opens with
-  # its own H1 or with frontmatter. Frontmatter is only properties when it
-  # starts at byte 0, so a heading above the `---` fence silently turned the
-  # block into body text in Obsidian (user feedback 2026-10-24). Content that
-  # carries frontmatter is therefore stored as given, except that blank lines
-  # or spaces ahead of the fence are dropped: Obsidian only reads the block as
-  # properties from byte 0, so keeping them would break it just the same.
-  # A leading BOM goes with them: String.trim_leading/1 does not count U+FEFF
-  # as whitespace, so it would otherwise shield the blanks behind it.
-  defp with_title_heading(content, title) do
-    bare = String.replace_prefix(content, "\uFEFF", "")
-    {fm, _body} = Frontmatter.split(bare)
-    lead = String.trim_leading(bare)
-    {lead_fm, _body} = Frontmatter.split(lead)
-
-    cond do
-      fm != nil -> content
-      lead_fm != nil -> lead
-      String.starts_with?(String.trim(content), "# ") -> content
-      true -> "# #{title}\n\n#{content}"
     end
   end
 

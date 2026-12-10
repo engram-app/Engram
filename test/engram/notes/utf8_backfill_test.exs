@@ -75,6 +75,36 @@ defmodule Engram.Notes.Utf8BackfillTest do
     assert String.valid?(raw_content(user, note.id))
   end
 
+  # A canvas the plugin pushed that CanvasCodec cannot parse (a node with no
+  # id) is kept as opaque bytes. Repairing its UTF-8 must not be refused as an
+  # invalid canvas, or the row stays corrupt and the scan never reaches 0.
+  test "fix: true repairs a corrupt opaque canvas row", %{user: user, vault: vault} do
+    opaque = ~s({"nodes":[{"type":"text","text":"clean"}],"edges":[]})
+
+    {:ok, note} =
+      Notes.upsert_note(
+        user,
+        vault,
+        %{"path" => "Test/B.canvas", "content" => opaque, "mtime" => 1.0},
+        actor: "api",
+        keep_opaque_canvas: true
+      )
+
+    bad = ~s({"nodes":[{"type":"text","text":"a) <> <<0xE2>> <> ~s(b"}],"edges":[]})
+    {:ok, enc} = Crypto.encrypt_note_fields(%{content: bad, title: "B"}, user, note.id)
+
+    {:ok, :ok} =
+      Repo.with_tenant(user.id, fn ->
+        Engram.Fixtures.write_note_body!(note.id,
+          content_ciphertext: enc.content_ciphertext,
+          content_nonce: enc.content_nonce
+        )
+      end)
+
+    assert %{corrupt: 1, fixed: 1} = Utf8Backfill.scan(fix: true)
+    assert String.valid?(raw_content(user, note.id))
+  end
+
   test "fix repairs on the :backfill boundary, never :write (won't trip the write alert)",
        %{user: user, vault: vault} do
     corrupt_note!(user, vault, "Test/Corrupt.md")

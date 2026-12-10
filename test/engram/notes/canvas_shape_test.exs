@@ -159,13 +159,31 @@ defmodule Engram.Notes.CanvasShapeTest do
       note = write(u, v, "board.canvas", @json)
 
       for bad <- ["{broken", ~s({"nodes":[{"type":"text"}],"edges":[]})] do
-        write(u, v, "board.canvas", bad)
+        {:ok, _} =
+          Notes.upsert_note(u, v, %{"path" => "board.canvas", "content" => bad},
+            actor: "api",
+            keep_opaque_canvas: true
+          )
+
         assert get!(u, v, "board.canvas").content == bad
         doc = room_doc(u, note.id)
         assert CrdtBridge.body_of(doc) == ""
         assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
       end
     end
+  end
+
+  test "by default an invalid canvas body is refused and the stored board is kept",
+       %{user: u, vault: v} do
+    write(u, v, "board.canvas", @json)
+    before = get!(u, v, "board.canvas").content
+
+    assert {:error, {:invalid_canvas, _}} =
+             Notes.upsert_note(u, v, %{"path" => "board.canvas", "content" => "{broken"},
+               actor: "api"
+             )
+
+    assert get!(u, v, "board.canvas").content == before
   end
 
   describe "blind overwrite (#2480)" do

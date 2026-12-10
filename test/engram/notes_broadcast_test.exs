@@ -104,7 +104,7 @@ defmodule Engram.NotesBroadcastTest do
           vault,
           %{
             "path" => "canvas.canvas",
-            "content" => "base",
+            "content" => ~s({"nodes":[],"edges":[]}),
             "mtime" => 1.0
           },
           actor: "api"
@@ -120,7 +120,7 @@ defmodule Engram.NotesBroadcastTest do
           vault,
           %{
             "path" => "canvas.canvas",
-            "content" => "modified",
+            "content" => ~s({"nodes":[{"id":"a"}],"edges":[]}),
             "mtime" => 1.001
           },
           actor: "api"

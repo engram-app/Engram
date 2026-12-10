@@ -24,6 +24,7 @@ defmodule Engram.Notes do
 
   alias Engram.Notes.{
     BulkRename,
+    CanvasCodec,
     Chunk,
     ChunkPoint,
     ContentCommit,
@@ -160,6 +161,22 @@ defmodule Engram.Notes do
 
   defp check_size(content) when byte_size(content) > @max_note_bytes, do: {:error, :too_large}
   defp check_size(_content), do: :ok
+
+  # A canvas body CanvasCodec rejects is stored with empty structural maps, so
+  # a device would show a blank board while the write answered "saved" (#2295).
+  # Empty is allowed: the plugin's structural canvas keeps its Y.Text empty.
+  # `keep_opaque_canvas: true` (the user's own sync clients, maintenance) keeps
+  # the bytes instead: the row holds them and the doc is left alone (`:opaque`).
+  defp check_canvas(path, content, opts) do
+    with false <- Keyword.get(opts, :keep_opaque_canvas, false),
+         :canvas <- CrdtBridge.shape(path),
+         true <- String.trim(content) != "",
+         {:error, rule} <- CanvasCodec.validate(content) do
+      {:error, {:invalid_canvas, rule}}
+    else
+      _ -> :ok
+    end
+  end
 
   @doc """
   Composable query scope that restricts a `Note` query to kind='note' rows.
@@ -1071,6 +1088,10 @@ defmodule Engram.Notes do
       the pushed one, no `force:`) returns `{:ok, {:unchanged, note}}`: the
       undecrypted row with `path`, `folder` and `served_hash` set, no field
       decrypt. Only the REST controller passes it; it renders ids and hashes.
+    * `keep_opaque_canvas: true` — store a non-empty `.canvas` body that
+      `CanvasCodec` cannot parse as given (the row keeps the bytes, the doc is
+      untouched) instead of `{:error, {:invalid_canvas, rule}}`. For the
+      user's own sync clients and maintenance rewrites of stored bytes.
     * `broadcast_from: pid` — emit the `note_changed` broadcast via
       `Endpoint.broadcast_from/4` so the given subscriber (the pushing
       channel process) is excluded. Channel pushes pass `self()`; HTTP
@@ -1101,6 +1122,7 @@ defmodule Engram.Notes do
     with :ok <- check_size(content),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, path} <- validate_path(path),
+         :ok <- check_canvas(path, content, opts),
          {:ok, hash} <- content_hash(user, content),
          # The doc (and so the stored content_hash) holds LF for a markdown note
          # (`maybe_merge_crdt`), so a CRLF body is also named by its LF hash:

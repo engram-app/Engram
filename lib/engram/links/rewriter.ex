@@ -56,6 +56,7 @@ defmodule Engram.Links.Rewriter do
   alias Engram.Notes
 
   alias Engram.Notes.{
+    CanvasCodec,
     CrdtBridge,
     CrdtDeliver,
     CrdtPersistence,
@@ -781,7 +782,10 @@ defmodule Engram.Links.Rewriter do
         with path when is_binary(path) <- Location.shown_path(user, note),
              {:ok, _updated} <-
                Notes.upsert_note(user, vault, %{"path" => path, "content" => new_text},
-                 actor: "link_rewrite"
+                 actor: "link_rewrite",
+                 # Splices links into the user's stored bytes: an opaque
+                 # (unparseable) canvas keeps them, never refused (#2295).
+                 keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
           :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_text))
           {:ok, :rewritten}

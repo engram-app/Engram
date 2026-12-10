@@ -162,9 +162,12 @@ defmodule Engram.Links.RewriterRoundtripTest do
   # a/Guide<ext> and b/Guide<ext>, `Src.md` with `content`, then a/Guide ->
   # a/Manual and the rewrite. Returns Src.md's content afterwards.
   defp collide_and_rename!(%{user: user, vault: vault}, ext, content) do
+    # A canvas body must be a valid canvas; markdown takes any text.
+    body = if ext == ".canvas", do: ~s({"nodes":[],"edges":[]}), else: "# t"
+
     for dir <- ["a", "b"] do
       {:ok, _} =
-        Notes.upsert_note(user, vault, %{"path" => "#{dir}/Guide#{ext}", "content" => "# t"},
+        Notes.upsert_note(user, vault, %{"path" => "#{dir}/Guide#{ext}", "content" => body},
           actor: "api"
         )
     end
