@@ -2728,6 +2728,7 @@ jobs:
             test/engram/native/frontmatter_parse_test.exs \
             test/engram/native/keyword_encode_test.exs \
             test/engram/native/yjs_root_inserts_test.exs \
+            test/engram/native/yjs_merge_golden_test.exs \
             test/engram/crypto/envelope_golden_test.exs \
             test/engram/keyword_index/lang_detect_test.exs
 
