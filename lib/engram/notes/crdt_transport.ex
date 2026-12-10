@@ -226,7 +226,11 @@ defmodule Engram.Notes.CrdtTransport do
     # here. With an observer, when this process exits (end of request, or
     # here in tests, the spawned caller), the room checkpoints and exits
     # unless a live channel is also observing it.
-    with {:ok, room} <- CrdtRegistry.ensure_observed(user.id, vault.id, note_id, source),
+    #
+    # `_as_owner`: a running room of another tenant is refused before this
+    # process observes it, not only inside the apply.
+    with {:ok, room} <-
+           CrdtRegistry.ensure_observed_as_owner(user.id, vault.id, note_id, source),
          {:ok, head} <- apply_in_room(room, {user.id, vault.id}, note_id, update, times) do
       {:ok, %{head: head}}
     else

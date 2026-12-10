@@ -477,6 +477,61 @@ defmodule Engram.Notes.CrdtTransportTest do
       assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "own"
     end
 
+    # Ownership is checked at the door, before the caller becomes an observer
+    # of the room: a foreign caller must never be registered on another
+    # tenant's live room, even though the write inside it would be refused.
+    test "a foreign caller is refused before it observes another tenant's room", ctx do
+      %{user: user, vault: vault} = ctx
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{path: "T/Theirs.md", content: "theirs"}, actor: "api")
+
+      {:ok, room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      upd = edit(user, vault, note.id, "foreign edit")
+
+      intruder = insert(:user)
+      intruder_vault = insert(:vault, user: intruder)
+
+      # The intruder stays alive after its call, so an observer registration
+      # it left behind would still show as a monitor held by the room.
+      test_pid = self()
+
+      intruder_pid =
+        spawn(fn ->
+          send(
+            test_pid,
+            {:applied, CrdtTransport.apply_update(intruder, intruder_vault, note.id, upd)}
+          )
+
+          receive do: (:done -> :ok)
+        end)
+
+      on_exit(fn -> send(intruder_pid, :done) end)
+      assert_receive {:applied, {:error, :not_found}}, 5_000
+
+      {:monitors, monitors} = Process.info(room, :monitors)
+
+      refute {:process, intruder_pid} in monitors,
+             "the foreign caller was registered as an observer"
+
+      assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "theirs"
+    end
+
+    test "the owner still observes and applies through a resident room", ctx do
+      %{user: user, vault: vault} = ctx
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{path: "T/Mine.md", content: "mine"}, actor: "api")
+
+      {:ok, room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      upd = edit(user, vault, note.id, "mine edited")
+
+      assert {:ok, %{head: _}} = CrdtTransport.apply_update(user, vault, note.id, upd)
+      assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "mine edited"
+    end
+
     test "apply_update observes so the room reaps when the caller exits (no immortal-room leak)",
          %{user: user, vault: vault} do
       {:ok, note} =
