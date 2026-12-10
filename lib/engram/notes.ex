@@ -1090,7 +1090,7 @@ defmodule Engram.Notes do
 
     with :ok <- check_size(content),
          {:ok, user} <- Crypto.ensure_user_dek(user),
-         {:ok, path} <- validate_path(path),
+         {:ok, sanitized_path} <- validate_path(path),
          :ok <- check_canvas(path, content, opts),
          {:ok, hash} <- content_hash(user, content),
          # The doc (and so the stored content_hash) holds LF for a markdown note
@@ -1098,7 +1098,6 @@ defmodule Engram.Notes do
          # without it an identical CRLF re-push never matched and rewrote the row.
          {:ok, pushed} <- pushed_hashes(user, content, LineEndings.for_path(content, path), hash) do
       opts = Keyword.put(opts, :pushed_hashes, pushed)
-      sanitized_path = PathSanitizer.sanitize(path)
       folder = Helpers.extract_folder(sanitized_path)
       now = DateTime.utc_now()
       # #1710: decided once, before the transaction (see Revisions moduledoc).
@@ -2003,8 +2002,7 @@ defmodule Engram.Notes do
          # One subscription read for the whole create, not one per limit check
          # (history gate + notes cap resolved the tier three times, #1877).
          user = Billing.with_subscription(user),
-         {:ok, path} <- validate_path(path),
-         sanitized_path = PathSanitizer.sanitize(path),
+         {:ok, sanitized_path} <- validate_path(path),
          folder = Helpers.extract_folder(sanitized_path),
          # #1710: decided once, before the transaction (see Revisions moduledoc).
          recording = Revisions.recording?(user),
@@ -11873,10 +11871,9 @@ defmodule Engram.Notes do
 
   # The one write gate for a note path (`PathSanitizer.validate/1`): a path
   # outside the vault (`file:/Users/a/n.md`, `/abs`, a drive, `..`) is refused,
-  # never cleaned into a vault path that syncs back to every device.
-  defp validate_path(path) do
-    with {:ok, _clean} <- PathSanitizer.validate(path), do: {:ok, path}
-  end
+  # never cleaned into a vault path that syncs back to every device. Returns
+  # the sanitized path, so callers never run the fixed-point sanitize twice.
+  defp validate_path(path), do: PathSanitizer.validate(path)
 
   @doc """
   The `content_hash` of `content` for `user`: what reads return and what a
