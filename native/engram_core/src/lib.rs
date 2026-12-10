@@ -5,6 +5,7 @@
 
 pub mod envelope;
 pub mod frontmatter;
+pub mod segment;
 
 #[cfg(test)]
 mod peak;
