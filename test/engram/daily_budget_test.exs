@@ -204,7 +204,9 @@ defmodule Engram.DailyBudgetTest do
       set_cap(user, :interactions_per_day, 1)
 
       assert api |> get("/api/tags") |> response(200)
-      assert (api |> get("/api/tags") |> json_response(402))["limit_key"] == "interactions_per_day"
+
+      assert (api |> get("/api/tags") |> json_response(402))["limit_key"] ==
+               "interactions_per_day"
     end
 
     # The Obsidian plugin may sync with an API key. Every plugin request
@@ -217,7 +219,9 @@ defmodule Engram.DailyBudgetTest do
       for _ <- 1..3, do: assert(plugin |> get("/api/tags") |> response(200))
 
       assert api |> get("/api/tags") |> response(200)
-      assert (api |> get("/api/tags") |> json_response(402))["limit_key"] == "interactions_per_day"
+
+      assert (api |> get("/api/tags") |> json_response(402))["limit_key"] ==
+               "interactions_per_day"
     end
 
     # A plugin older than the header names Obsidian in its user agent; the
