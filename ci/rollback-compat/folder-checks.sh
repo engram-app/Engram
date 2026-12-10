@@ -2,17 +2,20 @@
 # (folder-hash-drop, notes-path-expand, trash-purge). Sourced after rbc-lib.sh
 # (sql, rpc, val, fail, API, STATE).
 
-# Phase 1, OLD running: close FolderTable (folder-table-ledgers.exs), so
-# OLD's writers take the marker stop path as in prod, then seed explicit
-# folders and notes (root, nested, deep) through them. $1 names OLD in the
-# messages.
+# Phase 1, OLD running: close FolderTable and NoteName
+# (folder-table-ledgers.exs), so OLD's writers take the marker stop path and
+# names are on as in prod (NEW's folder moves need names on, else REST 503),
+# then seed explicit folders and notes (root, nested, deep) through them. $1
+# names OLD in the messages.
 seed_old_flag_era() {
   local who=$1 out markers
   out=$(rpc ../folder-table-ledgers.exs)
   echo "$out"
   [ "$(val LEDGERS_DONE "$out")" = true ] || fail "$who's folder_table ledger did not close in phase 1"
+  [ "$(val NOTE_NAME_DONE "$out")" = true ] || fail "$who's note_name ledger did not close in phase 1"
   [ "$(val EXPLICIT_READS "$out")" = true ] || fail "$who does not read explicit folders from the flag after phase 1"
   [ "$(val MARKER_STOP "$out")" = true ] || fail "$who's writers are not on the marker stop path"
+  [ "$(val NAMES_ON "$out")" = true ] || fail "$who does not read names after phase 1 (Location.on?/0), so folder moves with notes are refused"
   python3 e2e/scripts/rollback_compat.py seed-old --api-url "$API" --state "$STATE" --with-notes
   markers=$(sql "SELECT count(*) FROM notes WHERE kind = 'folder' AND deleted_at IS NULL")
   echo "live folder markers after $who's seed: $markers"
