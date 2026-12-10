@@ -687,6 +687,24 @@ defmodule Engram.Links.RewriterTest do
       {:ok, note} = Notes.get_note(user, vault, "L.md")
       assert note.content == "see [[Fresh]]"
     end
+
+    # A pre-CRDT canvas CanvasCodec cannot parse (a node with no id) is the
+    # user's stored bytes: a rename's link rewrite must still land in it, as
+    # it did before canvas writes were validated, not fail as invalid_canvas.
+    test "legacy opaque canvas row still gets its links rewritten", %{user: user, vault: vault} do
+      {:ok, renamed} =
+        Notes.upsert_note(user, vault, %{"path" => "Fresh.md", "content" => "# t"}, actor: "api")
+
+      body = ~s({"nodes":[{"type":"text","text":"see [[Old]]"}],"edges":[]})
+      legacy = Engram.Fixtures.insert_note!(user, vault, %{path: "C.canvas", content: body})
+      :ok = Links.replace_links(user, vault, legacy.id, Parser.extract(body))
+
+      {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
+      assert {:ok, :rewritten} = Rewriter.rewrite_source_note(user, vault, legacy.id, target)
+
+      {:ok, note} = Notes.get_note(user, vault, "C.canvas")
+      assert note.content =~ "see [[Fresh]]"
+    end
   end
 
   describe "build_target/5" do
