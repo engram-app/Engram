@@ -163,32 +163,83 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     existing and every server-route row is verified without a row rewrite;
     only direct complete writes `nil` (pending). For a pending row,
     `?raw=1` answers `503 {code: "verify_pending"}` with `Retry-After`, and
-    `download-targets` the same per item. Every shipped plugin treats a 5xx
-    as transient and retries (`categorizeError`, `issue-store.ts`), so
-    other devices simply get the file once it verifies (seconds for small
-    files). Why not serve it: a seal that opens cleanly but holds the wrong
+    `download-targets` the same per item. Why not serve it: a seal that opens cleanly but holds the wrong
     plaintext only shows up as a hash mismatch. A device that pulled those
     bytes during the pending window would record `serverHash = H` and pass
     the heal predicate below, then "heal" the wrong bytes back as a
     verified write that overwrites the uploader's correct file. With
     pending rows unserved, the only device that can hold a copy matching
     H is the one that uploaded it.
+  - **No device hears of a direct write before it can be served.** A
+    direct complete that writes `verified = nil` sends no broadcast (it
+    commits the row with a seq as any write does, so the feed stays
+    complete). The verify job's `verified = true` compare-and-set takes a
+    new, higher seq and broadcasts the attachment upsert, in the same
+    transaction, exactly as the `verified = false` update does below: one
+    broadcast per write, as today, moved from complete to the verdict, and
+    one extra seq per direct write. Why this is required for shipped plugins: no plugin build
+    retries a failed pull. A live upsert whose apply throws is logged
+    ("Apply failed") and dropped (`plugin/src/sync.ts`, the WebSocket
+    upsert handler's catch), and seq-replay logs "skipped", counts it
+    failed and still advances the cursor (`catchupViaSeqReplay` ->
+    `walkOpLog` `onRow`/`onPage`). Shipped builds have no hash-based
+    attachment re-pull either. So a broadcast at complete would make every
+    online device GET a pending row, get 503, drop it, and never fetch the
+    file. Why the cursor is now safe: a device can still meet a pending
+    row only through seq-replay (a catch-up that runs between complete and
+    the verdict). That GET fails
+    and the cursor moves past it, but the verdict (true or false) always
+    gives the row a new, higher seq, so the next catch-up or the live
+    upsert meets it again, servable or as `blob_missing`. The changes feed
+    must **not** filter pending rows out: pull-all-delete and
+    replace-remote read a path missing from the feed as a server delete,
+    and would trash the device's older copy.
+  - Expected verify time (estimate, not measured): about 5 to 10 s per GB
+    with 8 concurrent segment GETs in-region, plus about 1 s of AES-GCM per
+    GB, plus Oban queue wait. A 10 GB file is about 1,280 GETs and one to
+    two minutes; MCP reads and other devices get 503 or nothing for that
+    long. The `VerifyAttachment` queue has its own concurrency limit so a
+    large file does not stall small ones. **Alert:** a periodic metric of
+    the age of the oldest row with `verified IS NULL` (a partial index on
+    that predicate keeps it one index read), alerting above 15 minutes,
+    so a stuck Oban queue pages instead of showing up as files that never
+    arrive. The flag kill switch does not stop verify jobs; pending rows
+    still resolve.
   - The uploader's own web view of a pending row shows it as
-    "processing"; the plugin uploader already has the file locally.
+    "processing"; the plugin uploader already has the file locally. The
+    plugin uploader records `serverHash = H` and the file's fnv hash from
+    the complete response, exactly as `pushAttachment` records them today;
+    without that record the heal proof below can never pass on the one
+    device that holds the bytes.
+  - New-build downloads through `download-targets` turn a per-item
+    `blob_missing` or `verify_pending` into the same error objects
+    `getAttachment` throws today (status 410 with `code: "blob_missing"`,
+    or 503), so `isBlobMissing`, the `applyAttachmentChange` catch and the
+    replay's skip path behave exactly as they do for `?raw=1`.
   - **The failed verify is announced.** The conditional update that sets
     `verified = false` also bumps the vault's change seq and broadcasts an
     attachment upsert for the path carrying H and `blob_missing: true`, in
     the same transaction, the way any attachment write does. Without it
     nothing reaches the uploader: it never downloads its own write (its
     echo is suppressed and its `serverHash` already equals H), so the one
-    device that can heal would stay idle. New plugin builds route an
-    upsert flagged `blob_missing` straight into `handleBlobMissing(path, H,
-    ...)`, the same entry point a 410 on download uses, with no doomed
-    download first; on startup and catch-up the same flag in the changes
-    feed does the same. Shipped builds ignore the flag and download, get
-    the 410, and enter the same path. The uploader of a direct write is
-    always a new build (old builds have no direct code), so the uploader is
-    always covered. The web app: if the tab that uploaded still holds the
+    device that can heal would stay idle. New plugin builds check the
+    `blob_missing` flag **first** in the WebSocket upsert handler, before
+    the `pushing` echo skip, the recently-pushed skip (`files.has(path,
+    "pushed")`, `ECHO_COOLDOWN_MS` = 5 s) and the hash skip
+    (`serverHash === content_hash`), and route it into
+    `handleBlobMissing(path, H, ...)`, the same entry point a 410 on
+    download uses, with no doomed download. Otherwise the hash skip alone
+    drops it on the uploader every time, since its `serverHash` is H.
+    Seq-replay needs no change: its attachment rows go straight to
+    `applyAttachmentChange`, which fetches, gets the 410 and enters
+    `handleBlobMissing`; that covers an uploader that was offline when
+    verify failed. **Shipped builds need no release:** they have no direct
+    upload code, so they are never the uploader of a direct write. On
+    other devices they hold no copy matching H (pending rows are never
+    announced), so the hash skip does not fire: they download, get the
+    410, fail the heal proof and park a visible issue, keeping any older
+    local copy. When the uploader's heal lands, its server-route write
+    broadcasts and they download it, which clears the issue. The web app: if the tab that uploaded still holds the
     `File`, it re-uploads through the server route on its own; otherwise
     the file shows as "upload failed, upload it again" in the web file
     view, because no browser holds the bytes.
@@ -277,7 +328,7 @@ working for the server route.
    - **Abort before fallback.** A client that gives up on a direct session
      first calls the existing `DELETE /api/attachment-uploads/:id`
      (`Uploads.abort/3`), whose drop runs `AbortMultipartUpload` for a
-     direct session, so its declared bytes leave the quota before the
+     direct session (or the assembled branch, step 3), so its declared bytes leave the quota before the
      fallback start counts them. Without that, a 1 GB fallback with 1.5 GB
      of headroom would see 2 GB pending and get a 402 the plugin shows as
      the upgrade card. Abort on a completed session is already a no-op, so
@@ -320,7 +371,8 @@ working for the server route.
      `part-urls` has the same 64 MiB-per-call bound and refuses a session
      that is not open.
    - The sweep's drop of a direct session is `AbortMultipartUpload` on its
-     multipart id. There is never a finished object to delete.
+     multipart id, or for a session already assembled at complete, the
+     assembled branch of `Uploads.drop/3` (step 3 below).
 2. **PUT** each sealed part (`UploadPart`) to its URL with `x-amz-checksum-sha256`. URL TTL
    10 minutes. A failed PUT re-asks `part-urls` for that part. The signed
    length is what bounds abuse: without it a client could declare 1 KB and
@@ -331,14 +383,33 @@ working for the server route.
    total** per call (so at most 10 `ListParts` pages per request; a client
    splits a batch that is over either cap, and an over-cap call is a 413
    before any S3 call). No client ETags: the server takes them from
-   `ListParts`. Per upload: `ListParts` (paged, 1,000 parts per page) and
-   check every part's size equals `part_bytes(n) + 28`; sum
-   equals the expected sealed size; `CompleteMultipartUpload` with each
-   part's ETag and `ChecksumSHA256`; store the returned `x-amz-version-id`
-   on the row (`storage_version_id`); commit through the existing shared
-   commit (quota re-check, rotation gate, `dek_version FOR SHARE`, idempotent
-   `completed_at`); enqueue `VerifyAttachment` (section 4). No read-back on
-   the request path. A complete that fails with a transport error is
+   `ListParts`. Per upload, in this order:
+   1. `ListParts` (paged, 1,000 parts per page); every part's size equals
+      `part_bytes(n) + 28`; the sum equals the expected sealed size.
+   2. **Every commit gate, before S3 completes:** the quota re-check, the
+      rotation gate against the session's `dek_version`, the vault's write
+      level (read-only), and the `dek_version` match. A refusal here aborts
+      the multipart upload (no object version is written) and answers the
+      gate's error as today.
+   3. `CompleteMultipartUpload` with each part's ETag and `ChecksumSHA256`.
+      In the same step record `assembled_at` and the returned
+      `x-amz-version-id` on the session row: the chunked route's existing
+      marker (`Uploads.assemble/3`), not a new one.
+   4. The existing shared commit (quota re-check, rotation gate,
+      `dek_version FOR SHARE`, idempotent `completed_at`), storing
+      `storage_version_id` on the row; then enqueue `VerifyAttachment`
+      (section 4). No broadcast here (section 4).
+   A retried complete on a session with `assembled_at` set skips steps 1-3
+   and goes straight to step 4, so a refusal or crash between S3 and the
+   commit (a rotation starting in between, a concurrent commit taking the
+   quota, a 429 from `shed_on_bound`) is retryable instead of meeting
+   `NoSuchUpload`. A drop of an assembled session (abort or sweep) takes
+   the existing assembled branch of `Uploads.drop/3`: it deletes the
+   object unless a row references the key. In the versioned bucket that
+   delete leaves the bytes as a noncurrent version for 30 days. That case
+   is bounded: only refusals that can still arise after step 2 reach it,
+   and its size is at most the declared size, already counted against the
+   quota while the session was open. No read-back on the request path. A complete that fails with a transport error is
    retried first (complete is idempotent, `committed/3`); the client aborts
    and falls back only after that, so a complete that actually succeeded is
    never followed by a second, server-route write of the same file. Any
@@ -528,7 +599,8 @@ repointed to it in the same change.
    way, so the client keeps the session and retries after the backoff it
    uses today (the session's wrapped key is rewrapped by the rotation's
    `attachment_uploads` sweep, and the client's plaintext file key does
-   not change). The fallback
+   not change). A retried complete after S3 already assembled goes
+   straight to the commit (`assembled_at`, section 5 step 3). The fallback
    for a file over 11 MB is always the chunked parts route, never the
    single-request POST (`JSON_BODY_MAX_BYTES`, `plugin/src/api.ts`), so
    no file size is left without a working route.
@@ -593,8 +665,18 @@ repointed to it in the same change.
   heals a `verified = false` row it uploaded (410 then the existing heal
   through the single-request route).
 - Failed verify is announced: the uploader device makes no download; verify
-  fails; the upsert flagged `blob_missing` reaches it and the heal push
-  lands within one sync pass, with no restart.
+  fails inside the 5 s echo window with the uploader's `serverHash` equal
+  to H; the upsert flagged `blob_missing` still reaches `handleBlobMissing`
+  and the heal push lands within one sync pass, with no restart.
+- Verified write is announced: a second device on a build from current
+  `main`, online at complete, receives nothing at complete and lands the
+  file once verify passes, with no restart. A seq-replay that met the row
+  while pending fetches it on the next catch-up.
+- Assembled retry: a rotation starts between `CompleteMultipartUpload` and
+  the commit; the retried complete commits. If the client aborts instead,
+  `ListObjectVersions` shows no current version on the key. A gate refusal
+  before S3 complete leaves no version at all.
+- Oldest-pending alert fires on a stalled verify queue.
 - One adoption rule: an identical-hash upload over a `verified = false`
   row whose object exists rewrites the row and leaves it verified, both on
   the pre-lock path (`identical_or_changed/4`) and on the concurrent locked
