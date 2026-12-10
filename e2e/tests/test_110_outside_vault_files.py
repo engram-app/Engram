@@ -139,7 +139,9 @@ async def test_open_outside_file_is_never_imported_or_moved(
         await await_quiescent(cdp_a, api_sync)
         await await_quiescent(cdp_b, api_sync)
 
-        assert outside.exists(), f"outside file moved away (TFile path {leaf['path']!r})"
+        assert outside.exists(), (
+            f"outside file moved away (TFile path {leaf['path']!r})"
+        )
         assert _sha(outside) == before, "outside file bytes changed"
         assert sorted(p.name for p in outside_dir.iterdir()) == [outside.name]
         assert _vault_hits(vault_a, token) == [], "outside file was copied into vault A"
@@ -154,12 +156,15 @@ async def test_inbound_non_vault_paths_never_land(
     vault_a, cdp_a, api_sync, record_property
 ):
     """MCP and REST writes naming a path outside the vault are refused, and no
-    file appears in, beside or above the vault."""
+    file appears in, beside or above the vault. A bare absolute path is the one
+    MCP exception: MCP paths are vault-relative by contract, so MCP strips the
+    leading `/` and stores it inside the vault (REST still refuses it)."""
     token = f"escape-{secrets.token_hex(4)}"
+    absolute = f"{vault_a.parent}/{token}.md"
     bad = [
         f"../{token}.md",
         f"a/../../{token}.md",
-        f"{vault_a.parent}/{token}.md",
+        absolute,
         f"file://{vault_a.parent}/{token}.md",
         f"C:\\{token}.md",
     ]
@@ -168,8 +173,19 @@ async def test_inbound_non_vault_paths_never_land(
     for path in bad:
         resp, status = api_sync.mcp_call("write_note", {"path": path, "content": "x"})
         result = resp.get("result") or {}
-        assert status == 200 and result.get("isError"), f"MCP write_note {path!r}: {resp}"
-        refusals.append(result.get("structuredContent") or result.get("content"))
+        if path == absolute:
+            stored = (result.get("structuredContent") or {}).get("path")
+            assert status == 200 and not result.get("isError"), (
+                f"MCP write_note {path!r}: {resp}"
+            )
+            assert stored == absolute.lstrip("/"), f"MCP stored {path!r} as {stored!r}"
+            resp, status = api_sync.mcp_call("delete_note", {"path": stored})
+            assert status == 200 and not (resp.get("result") or {}).get("isError"), resp
+        else:
+            assert status == 200 and result.get("isError"), (
+                f"MCP write_note {path!r}: {resp}"
+            )
+            refusals.append(result.get("structuredContent") or result.get("content"))
 
         rest = api_sync.session.post(
             f"{api_sync.base_url}/notes",
