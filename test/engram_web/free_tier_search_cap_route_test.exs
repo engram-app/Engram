@@ -81,7 +81,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
     # "Search unavailable." is the outage rendering. A plan limit must be
     # distinguishable from one, or the client retries forever instead of
     # surfacing an upgrade.
-    assert text =~ "ai_searches_per_day"
+    assert text =~ "Daily limit of 1 searches reached"
     refute text =~ "unavailable"
   end
 
@@ -91,7 +91,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
     _spent_over_rest = rest_search(conn)
     text = json_response(mcp_search(conn), 200)["result"]["content"] |> hd() |> Map.get("text")
 
-    assert text =~ "ai_searches_per_day"
+    assert text =~ "Daily limit of 1 searches reached"
   end
 
   # The allowance as shipped: no override, so a wrong `LimitKeys` number or a
@@ -135,7 +135,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
       end
 
       text = mcp_text(conn)
-      assert text =~ "ai_searches_per_day"
+      assert text =~ "Daily limit of 50 searches reached"
       refute text =~ "unavailable"
     end
 

@@ -165,7 +165,7 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
       assert {:error, {:rate_limited, msg}} =
                Handlers.render_search({:error, :search_cap_exceeded, 50}, %{})
 
-      assert msg =~ "ai_searches_per_day"
+      assert msg =~ "Daily limit of 50 searches reached"
     end
 
     test "the spent-budget message says the cap, the reset, and what still works" do
