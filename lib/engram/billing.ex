@@ -118,7 +118,9 @@ defmodule Engram.Billing do
     end
   end
 
-  defp enforced?, do: Application.get_env(:engram, :limits_enforced, true)
+  @doc "Are plan limits enforced here? false on self-host."
+  @spec enforced?() :: boolean()
+  def enforced?, do: Application.get_env(:engram, :limits_enforced, true)
 
   defp do_effective_limit(user, key) do
     user_tier = tier(user)

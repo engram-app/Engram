@@ -310,6 +310,7 @@ export default {
 		"2 000 notes · 50 recherches IA par jour · 1 coffre",
 	"2,000 notes, all searchable": "2 000 notes, toutes consultables",
 	"50 AI searches a day": "50 recherches IA par jour",
+	"60 tool calls a day": "60 appels d'outils par jour",
 	"1 vault": "1 coffre",
 	"1 GB attachments": "1 Go de pièces jointes",
 	"2 devices": "2 appareils",

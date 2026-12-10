@@ -271,6 +271,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2000 笔记 · 每天 50 次 AI 搜索 · 1 个仓库",
 	"2,000 notes, all searchable": "2000 笔记，全部可搜索",
 	"50 AI searches a day": "每天 50 次 AI 搜索",
+	"60 tool calls a day": "每天 60 次工具调用",
 	"1 vault": "1 个仓库",
 	"1 GB attachments": "1 GB 附件",
 	"2 devices": "2 个设备",

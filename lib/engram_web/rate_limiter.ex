@@ -33,6 +33,7 @@ defmodule EngramWeb.RateLimiter do
           | :ai_search
           | :mcp_complete
           | :mcp_tool_call
+          | :interaction
           | :analytics_activity
           | :feedback
           | :client_logs
@@ -100,6 +101,18 @@ defmodule EngramWeb.RateLimiter do
   """
   @spec window_reset_ms(pos_integer()) :: pos_integer()
   def window_reset_ms(scale_ms), do: scale_ms - rem(System.system_time(:millisecond), scale_ms)
+
+  @doc """
+  When the current `scale_ms` window ends, as Unix ms, from ONE read of the
+  limiter's clock. Adding `window_reset_ms/1` to another clock's "now"
+  (`DateTime.utc_now/0` is OS time) lands a millisecond or more off the
+  boundary whenever the reads straddle a tick or the clocks drift.
+  """
+  @spec window_end_ms(pos_integer()) :: pos_integer()
+  def window_end_ms(scale_ms) do
+    now = System.system_time(:millisecond)
+    now - rem(now, scale_ms) + scale_ms
+  end
 
   @spec backend() :: :ets | :distributed_ets
   def backend do

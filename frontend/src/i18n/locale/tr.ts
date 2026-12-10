@@ -303,6 +303,7 @@ export default {
 		"2.000 not · Günde 50 yapay zeka sorgusu · 1 kasa",
 	"2,000 notes, all searchable": "2.000 not, hepsi aranabilir",
 	"50 AI searches a day": "Günde 50 AI araması",
+	"60 tool calls a day": "Günde 60 araç çağrısı",
 	"1 vault": "1 kasa",
 	"1 GB attachments": "1 GB ek",
 	"2 devices": "2 cihaz",

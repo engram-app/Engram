@@ -288,6 +288,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000개 노트 · 하루 50회 AI 검색 · 1개 보관함",
 	"2,000 notes, all searchable": "2,000개의 노트, 모두 검색 가능",
 	"50 AI searches a day": "하루 50회 AI 검색",
+	"60 tool calls a day": "하루 60회 도구 호출",
 	"1 vault": "1개의 보관함",
 	"1 GB attachments": "1GB 첨부 파일",
 	"2 devices": "2개의 기기",

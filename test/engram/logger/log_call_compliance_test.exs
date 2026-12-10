@@ -298,6 +298,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
 
     # Billing and payments — Paddle, plans, meters.
     "lib/engram/billing.ex",
+    # Daily search and tool-call meter: counters and refusal copy, no note data.
+    "lib/engram/daily_budget.ex",
     "lib/engram/billing/",
     "lib/engram/billing/workers/",
     "lib/engram/legal.ex",

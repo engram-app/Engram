@@ -10,6 +10,7 @@ defmodule EngramWeb.McpController do
   alias Engram.Abuse.OriginStats
   alias Engram.Analytics.McpClient
   alias Engram.Crypto
+  alias Engram.DailyBudget
   alias Engram.JsonStrings.Text
   alias Engram.Logger.Metadata
   alias Engram.MCP.Handlers
@@ -793,7 +794,9 @@ defmodule EngramWeb.McpController do
     # its arguments turn out to be valid — a client that always sends malformed
     # args must not be invisible to abuse fingerprinting (#1491/#1492).
     #
-    # There is no usage metering here any more. `ai_searches_per_day` is charged
+    # The one usage meter here is `interactions_per_day` (`Engram.DailyBudget`:
+    # checked below, charged by `run_metered/4` only when the tool succeeded).
+    # `ai_searches_per_day` is charged
     # inside `Engram.Search.search/4`, the funnel every retrieval passes through,
     # so this controller cannot forget to charge a new retrieval tool. Volume is
     # bounded per user by `mcp_tool_calls_per_min` (`tool_call_budget/2`, OAuth)
@@ -804,9 +807,17 @@ defmodule EngramWeb.McpController do
          # §E — record origin fingerprint for daily-rollup aggregation.
          _ = OriginStats.record(user.id, List.first(get_req_header(conn, "user-agent"))),
          args = drop_exempt_vault_id(tool, args),
-         :ok <- validate_tool_args(tool, args) do
-      dispatch_tool(tool, user, normalize_args(tool, args), conn)
+         :ok <- validate_tool_args(tool, args),
+         # After validation: a malformed call never reaches a handler, so it is
+         # not an interaction. Refused as a tool result (`isError`), not a 429,
+         # so the model reads the cap, the reset and the upgrade link and tells
+         # the user instead of seeing a transport failure.
+         :ok <- check_interactions(tool, user) do
+      run_metered(tool, user, normalize_args(tool, args), conn)
     else
+      {:error, :interactions_exceeded, cap} ->
+        error_result({:rate_limited, DailyBudget.message(:interactions_per_day, cap)})
+
       :error ->
         {:error, -32_602, "Unknown tool: #{tool_name_label(name)}"}
 
@@ -1417,6 +1428,49 @@ defmodule EngramWeb.McpController do
   defp byte_size_safe(s) when is_binary(s), do: byte_size(s)
   defp byte_size_safe(%Text{bytes: bytes}), do: bytes
   defp byte_size_safe(_), do: 0
+
+  # -- interactions_per_day --
+
+  # `list_vaults` is every client's session opener and the recovery call when
+  # no vault resolves; it is neither checked nor charged, so a capped user can
+  # still discover their vaults and a session start costs nothing.
+  @unmetered_tools ["list_vaults"]
+
+  defp check_interactions(%{name: name}, _user) when name in @unmetered_tools, do: :ok
+
+  defp check_interactions(_tool, user),
+    do: DailyBudget.check(user, :interactions_per_day, surface: "mcp")
+
+  # Charged after the tool ran, and only when it succeeded: a tool error
+  # (`isError`, e.g. a not-found path the model retries) spends nothing. A
+  # raise propagates uncharged.
+  defp run_metered(%{name: name} = tool, user, args, conn) when name in @unmetered_tools,
+    do: dispatch_tool(tool, user, args, conn)
+
+  defp run_metered(tool, user, args, conn) do
+    result = dispatch_tool(tool, user, args, conn)
+
+    if tool_succeeded?(result) do
+      DailyBudget.charge(user, :interactions_per_day, surface: "mcp")
+      with_near_cap_notice(result, DailyBudget.near_cap_notice(user))
+    else
+      result
+    end
+  end
+
+  # Near the daily cap (`DailyBudget.near_cap_notice/1`), one extra text
+  # block. A separate `content` block, not appended to the text, so
+  # `structuredContent` and the text that mirrors it stay exactly as the
+  # tool's outputSchema describes.
+  defp with_near_cap_notice(result, nil), do: result
+
+  defp with_near_cap_notice({:ok, %{"content" => content} = body}, notice),
+    do: {:ok, %{body | "content" => content ++ [%{"type" => "text", "text" => notice}]}}
+
+  defp with_near_cap_notice(result, _notice), do: result
+
+  defp tool_succeeded?({:ok, %{"isError" => true}}), do: false
+  defp tool_succeeded?({:ok, _result}), do: true
 
   # -- Tool dispatch (vault context) --
 

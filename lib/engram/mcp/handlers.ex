@@ -1955,10 +1955,11 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # The daily AI-search budget, the one rate limit a tool call can hit. Shared
-  # by search_notes and suggest_folder so the copy and code cannot drift.
+  # The daily AI-search budget refusal, shared by search_notes and
+  # suggest_folder. The copy (cap, reset, what still works, upgrade link) is
+  # `Engram.DailyBudget.message/2`, the one owner of daily-budget wording.
   defp search_cap_error(cap),
-    do: ToolError.error(:rate_limited, "ai_searches_per_day: daily limit of #{cap} reached")
+    do: ToolError.error(:rate_limited, Engram.DailyBudget.message(:ai_searches_per_day, cap))
 
   # Too many of this user's searches (or this node's) in flight at once
   # (`Engram.Search.Gate`). Retryable in seconds, unlike the daily cap.

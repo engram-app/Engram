@@ -299,6 +299,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000 nota · 50 carian AI sehari · 1 peti nota",
 	"2,000 notes, all searchable": "2,000 nota, semua boleh dicari",
 	"50 AI searches a day": "50 carian AI sehari",
+	"60 tool calls a day": "60 panggilan alat sehari",
 	"1 vault": "1 peti nota",
 	"1 GB attachments": "1 GB lampiran",
 	"2 devices": "2 peranti",

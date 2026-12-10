@@ -71,7 +71,9 @@ are not counted; they are tiny (a few dozen tokens per edit).
 ## Limits the sim needs
 
 `grant.sql` lifts, for these accounts only: `notes_cap` (whale), 
-`ai_searches_per_day` (Free: 50), `concurrent_devices` and
+`ai_searches_per_day` (Free: 50), `interactions_per_day` (Free: 60 MCP tool
+calls a day; the sim's REST sends `X-Plugin-Version` and is never metered),
+`concurrent_devices` and
 `obsidian_connections_cap` (Free: 2). `/auth/device` is 300/min per IP, shared
 by the whole sim. Device polling and token refresh are 30/min per credential,
 and the sim paces OAuth refresh at 0.12/s.

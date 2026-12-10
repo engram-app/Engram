@@ -27,7 +27,9 @@ defmodule EngramWeb.LimitResponse do
   def halt(conn, reason, limit_key, limit, current)
       when is_binary(reason) do
     tier = tier_string(conn.assigns[:current_user])
-    upgrade_url = Application.get_env(:engram, :upgrade_url)
+    # One reader of the config (`LimitCopy`), so an empty URL is nil on the
+    # 402 the same as in the MCP refusal copy.
+    upgrade_url = Engram.Billing.LimitCopy.upgrade_url()
 
     body = %{
       "error" => "limit_exceeded",

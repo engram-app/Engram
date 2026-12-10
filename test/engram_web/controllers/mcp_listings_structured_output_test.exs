@@ -167,5 +167,18 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
 
       assert msg =~ "ai_searches_per_day"
     end
+
+    test "the spent-budget message says the cap, the reset, and what still works" do
+      assert {:error, {:rate_limited, msg}} =
+               Handlers.render_search({:error, :search_cap_exceeded, 50}, %{})
+
+      assert msg =~ ~r/\b50\b/
+      assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
+      # What still works, so a model does not report the vault as locked.
+      assert msg =~ "get_notes"
+
+      url = Engram.Billing.LimitCopy.upgrade_url(:mcp)
+      assert msg =~ url
+    end
   end
 end

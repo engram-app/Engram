@@ -114,7 +114,9 @@ defmodule Engram.QueryBudgetTest do
     # +1 (19): the `account_paused` quarantine read (`ClientGate.paused/1`,
     # 2026-11-19), one cached indexed query per user per 60 s (the
     # `:billing_override` entry); warm it is an ETS hit.
-    "mcp get_notes oauth cold" => 19,
+    # +1 (20): the `interactions_per_day` override lookup (2026-12-08), the
+    # same cached read as `mcp_tool_calls_per_min`; warm it is an ETS hit.
+    "mcp get_notes oauth cold" => 20,
     # Each kept query required:
     #  1 rotation lock: a write reads it fresh from the DB (RotationGate).
     #  2, 3, 11 begin / tenant_enter / commit: the one tenant txn (RLS).

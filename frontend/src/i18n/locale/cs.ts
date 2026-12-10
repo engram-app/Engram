@@ -307,6 +307,7 @@ export default {
 		"2 000 poznámek · 50 AI vyhledávání denně · 1 trezor",
 	"2,000 notes, all searchable": "2 000 poznámek, všechny vyhledávatelné",
 	"50 AI searches a day": "50 AI vyhledávání denně",
+	"60 tool calls a day": "60 volání nástrojů denně",
 	"1 vault": "1 trezor",
 	"1 GB attachments": "1 GB příloh",
 	"2 devices": "2 zařízení",

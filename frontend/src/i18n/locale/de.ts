@@ -308,6 +308,7 @@ export default {
 	"2,000 notes · 50 AI searches a day · 1 vault": "2.000 Notizen · 50 KI-Suchen pro Tag · 1 Vault",
 	"2,000 notes, all searchable": "2.000 Notizen, alle durchsuchbar",
 	"50 AI searches a day": "50 KI-Suchen pro Tag",
+	"60 tool calls a day": "60 Tool-Aufrufe pro Tag",
 	"1 vault": "1 Vault",
 	"1 GB attachments": "1 GB Anhänge",
 	"2 devices": "2 Geräte",
