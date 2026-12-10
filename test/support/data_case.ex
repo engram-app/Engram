@@ -91,6 +91,7 @@ defmodule Engram.DataCase do
   def reset_node_globals do
     Engram.DataMigrations.reset_cache()
     Engram.Cache.clear_local(:chunk_reads_gate)
+    Engram.Cache.clear_local(:clerk_primary_email)
     reset_rebuild_gate()
   end
 

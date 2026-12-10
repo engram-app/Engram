@@ -195,6 +195,17 @@ defmodule Engram.Cache.Registry do
     # Whether listings read `folders.explicit` (Engram.Folders.Rows.explicit_reads?/0):
     # its ledgers, read at most once a minute per node.
     %{name: :explicit_folders, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Clerk Backend API answer (`verified_primary_email/1`) per Clerk user id,
+    # errors included (Engram.Auth.Providers.Clerk). Only a refused legacy link
+    # asks, and a refused client retries every request: this caps it at one
+    # Clerk call per id per node per minute. TTL-only.
+    %{
+      name: :clerk_primary_email,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Legal floor / current version / hash per document; evicted on publish.
     %{
       name: :legal_version,

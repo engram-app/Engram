@@ -104,6 +104,21 @@ defmodule Engram.Auth.Providers.ClerkTest do
       end
     end
 
+    # A refused identity retries on every request (each sync call, each
+    # socket connect). Without a cache each one is a Clerk Backend API call,
+    # so one such account could spend the app's Clerk rate limit.
+    test "a refused identity asks Clerk once, not once per request" do
+      _user = insert(:user, email: "legacy-link@example.com", external_id: nil)
+
+      expect(Engram.Auth.Clerk.ApiMock, :verified_primary_email, 1, fn _ ->
+        {:error, {:http_error, 503}}
+      end)
+
+      for _ <- 1..5 do
+        assert {:error, :email_unverified} = Clerk.resolve_user(identity("clerk_rpt", %{}))
+      end
+    end
+
     test "a new account never asks Clerk" do
       assert {:ok, user} = Clerk.resolve_user(identity("clerk_new", %{}))
       assert user.external_id == "clerk_new"

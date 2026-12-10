@@ -6,6 +6,8 @@ defmodule Engram.Auth.Providers.Clerk do
 
   @behaviour Engram.Auth.Provider
 
+  alias Engram.Casefold
+
   @impl true
   def verify_token(token) do
     token
@@ -44,9 +46,16 @@ defmodule Engram.Auth.Providers.Clerk do
     end
   end
 
+  # Cached per Clerk id, errors too: a refused client retries every request,
+  # and each uncached retry would be a Clerk Backend API call.
   defp clerk_vouches?(external_id, email) do
-    case Engram.Auth.Clerk.Api.impl().verified_primary_email(external_id) do
-      {:ok, verified} -> String.downcase(verified) == String.downcase(email)
+    answer =
+      Engram.Cache.fetch(:clerk_primary_email, external_id, fn ->
+        Engram.Auth.Clerk.Api.impl().verified_primary_email(external_id)
+      end)
+
+    case answer do
+      {:ok, verified} -> Casefold.downcase(verified) == Casefold.downcase(email)
       {:error, _} -> false
     end
   end
