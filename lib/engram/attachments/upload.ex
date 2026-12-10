@@ -26,7 +26,8 @@ defmodule Engram.Attachments.Upload do
     :s3_upload_id,
     :wrapped_file_key,
     :file_key_nonce,
-    :dek_version
+    :dek_version,
+    :direct
   ]
 
   schema "attachment_uploads" do
@@ -51,6 +52,11 @@ defmodule Engram.Attachments.Upload do
     # Part number as a string key (jsonb) => storage ETag.
     field :parts, :map, default: %{}
     field :assembled_at, :utc_datetime
+    # The object version storage returned when it assembled the parts.
+    field :storage_version_id, :string
+    # A client-sealed session (direct-to-S3, Engram #2896). Server-route
+    # sessions are false; the two kinds have separate open-session caps.
+    field :direct, :boolean, default: false
     # Set when complete committed; `attachment_id` is then the committed row.
     field :completed_at, :utc_datetime
 
@@ -63,7 +69,7 @@ defmodule Engram.Attachments.Upload do
   def changeset(upload, attrs) do
     upload
     |> cast(attrs, @fields)
-    |> validate_required(@fields -- [:mtime])
+    |> validate_required(@fields -- [:mtime, :direct])
     |> FileTime.put_at(:mtime, :mtime_at)
     |> validate_number(:size_bytes, greater_than: 0)
   end
