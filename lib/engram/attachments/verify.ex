@@ -173,14 +173,16 @@ defmodule Engram.Attachments.Verify do
   end
 
   # One best-effort probe of the pinned version names the reason; a failed
-  # probe is `retries_exhausted`, so a give-up never waits on S3. A one-byte
-  # ranged GET, the repo's presence check (`Storage.presence/2`).
+  # probe is `retries_exhausted`, so a give-up never waits on S3. The repo's
+  # one presence check (`Storage.presence/3`), pinned to the row's version.
   defp give_up_reason(att) do
     task =
-      Task.async(fn -> Storage.read_range(att.storage_key, att.storage_version_id, 0, 1) end)
+      Task.async(fn ->
+        Storage.presence(att.storage_key, Storage.adapter(), att.storage_version_id)
+      end)
 
     case Task.yield(task, @probe_timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:error, :not_found}} -> :s3_missing
+      {:ok, :missing} -> :s3_missing
       {:ok, {:error, {:http_error, 403, _}}} -> :s3_forbidden
       _ -> :retries_exhausted
     end

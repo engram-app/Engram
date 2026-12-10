@@ -190,10 +190,14 @@ defmodule Engram.Storage do
   A one-byte ranged GET, on any adapter. A 0-byte object cannot serve byte 0:
   S3 answers 416 InvalidRange. It exists, so it is present. Sealed objects are
   never empty; this keeps the edge from reading as a failure.
+
+  `version_id` pins the probe to one object version (`read_range/5`), as a
+  reader that recorded it does; nil probes the current object.
   """
-  @spec presence(String.t(), module()) :: :present | :missing | {:error, term()}
-  def presence(key, adapter \\ adapter()) when is_binary(key) do
-    case adapter.get_range(key, 0, 1) do
+  @spec presence(String.t(), module(), String.t() | nil) ::
+          :present | :missing | {:error, term()}
+  def presence(key, adapter \\ adapter(), version_id \\ nil) when is_binary(key) do
+    case read_range(key, version_id, 0, 1, adapter) do
       {:ok, _} -> :present
       {:error, :not_found} -> :missing
       {:error, {:http_error, 416, _}} -> :present
