@@ -46,9 +46,9 @@ defmodule Engram.Repo.Migrations.AddAttachmentVerifyColumnsExpand do
       "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS verified boolean DEFAULT true",
       "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS verify_failure text",
       "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS verify_requested_at timestamptz",
-      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS verify_reenqueues integer NOT NULL DEFAULT 0",
-      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS content_hash_version smallint NOT NULL DEFAULT 1",
-      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS content_hash_key_version integer",
+      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS verify_reenqueues bigint NOT NULL DEFAULT 0",
+      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS content_hash_version bigint NOT NULL DEFAULT 1",
+      "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS content_hash_key_version bigint",
       "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS storage_version_id text",
       "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS direct boolean NOT NULL DEFAULT false",
       "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS storage_version_id text",
@@ -68,9 +68,9 @@ defmodule Engram.Repo.Migrations.AddAttachmentVerifyColumnsExpand do
 
     alter table(:attachments) do
       remove_if_exists :storage_version_id, :text
-      remove_if_exists :content_hash_key_version, :integer
-      remove_if_exists :content_hash_version, :smallint
-      remove_if_exists :verify_reenqueues, :integer
+      remove_if_exists :content_hash_key_version, :bigint
+      remove_if_exists :content_hash_version, :bigint
+      remove_if_exists :verify_reenqueues, :bigint
       remove_if_exists :verify_requested_at, :utc_datetime_usec
       remove_if_exists :verify_failure, :text
       remove_if_exists :verified, :boolean
