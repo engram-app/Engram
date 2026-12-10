@@ -129,7 +129,7 @@ fn decompress(frame: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-fn cipher(key: &[u8]) -> Result<LessSafeKey, Error> {
+pub(crate) fn cipher(key: &[u8]) -> Result<LessSafeKey, Error> {
     UnboundKey::new(&AES_256_GCM, key)
         .map(LessSafeKey::new)
         .map_err(|_| Error)
@@ -142,25 +142,31 @@ fn f1_aad(aad: &[u8]) -> Vec<u8> {
     a
 }
 
-/// `head ++ body` sealed into ONE buffer from `alloc` (the NIF passes a BEAM
-/// binary): the input is copied once, encrypted in place, the tag appended.
-fn seal_parts<B: DerefMut<Target = [u8]>>(
+/// `lead ++ seal(head ++ body)` in ONE buffer from `alloc` (the NIF passes a
+/// BEAM binary): the input is copied once, encrypted in place, the tag
+/// appended. `lead` is written in the clear ahead of the ciphertext (a
+/// segment's nonce, `segment::seal`); envelope rows pass none.
+pub(crate) fn seal_parts<B: DerefMut<Target = [u8]>>(
     c: &LessSafeKey,
     nonce: [u8; NONCE],
     aad: &[u8],
+    lead: &[u8],
     head: &[u8],
     body: &[u8],
     alloc: impl FnOnce(usize) -> Option<B>,
 ) -> Result<B, Error> {
-    let n = head.len() + body.len();
+    let l = lead.len();
+    let h = l + head.len();
+    let n = h + body.len();
     let mut buf = alloc(n + TAG).ok_or(Error)?;
-    buf[..head.len()].copy_from_slice(head);
-    buf[head.len()..n].copy_from_slice(body);
+    buf[..l].copy_from_slice(lead);
+    buf[l..h].copy_from_slice(head);
+    buf[h..n].copy_from_slice(body);
     let tag = c
         .seal_in_place_separate_tag(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(aad),
-            &mut buf[..n],
+            &mut buf[l..n],
         )
         .map_err(|_| Error)?;
     buf[n..].copy_from_slice(tag.as_ref());
@@ -182,7 +188,7 @@ pub fn seal<B: DerefMut<Target = [u8]>>(
     let c = cipher(key)?;
     // Empty input stays format 0: revisions' has_content? reads "ct is only a tag".
     if mode == Mode::None || plain.is_empty() {
-        let ct = seal_parts(&c, nonce, aad, &[], plain, alloc)?;
+        let ct = seal_parts(&c, nonce, aad, &[], &[], plain, alloc)?;
         return Ok((ct, nonce.to_vec()));
     }
     let zipped = if plain.len() < MIN_ZSTD {
@@ -203,7 +209,7 @@ pub fn seal<B: DerefMut<Target = [u8]>>(
         Some(z) if z.len() < plain.len() => (CODEC_ZSTD, z.as_slice()),
         _ => (CODEC_RAW, plain),
     };
-    let ct = seal_parts(&c, nonce, &f1_aad(aad), &[codec], payload, alloc)?;
+    let ct = seal_parts(&c, nonce, &f1_aad(aad), &[], &[codec], payload, alloc)?;
 
     let mut field = Vec::with_capacity(1 + NONCE);
     field.push(FORMAT_1);
@@ -441,7 +447,16 @@ mod tests {
     /// cipher and AAD, so `open` gets past authentication.
     fn seal_f1_body(body: &[u8], aad: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let nonce = [9u8; NONCE];
-        let buf = seal_parts(&cipher(&K).unwrap(), nonce, &f1_aad(aad), &[], body, vec).unwrap();
+        let buf = seal_parts(
+            &cipher(&K).unwrap(),
+            nonce,
+            &f1_aad(aad),
+            &[],
+            &[],
+            body,
+            vec,
+        )
+        .unwrap();
         let mut field = vec![FORMAT_1];
         field.extend_from_slice(&nonce);
         (buf, field)

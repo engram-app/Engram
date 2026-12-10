@@ -33,19 +33,17 @@ defmodule Engram.Attachments.Uploads do
 
   require Logger
 
-  # 8 MiB: above S3's 5 MiB non-final-part minimum, small enough to retry cheaply.
-  @part_size 8_388_608
-
-  # S3's part-number ceiling. Bounds part_count when max_file_bytes is
-  # unlimited (the self-host default), where nothing else would.
-  @max_parts 10_000
+  # Part size and the part-count ceiling (S3's 10,000, which bounds files when
+  # max_file_bytes is unlimited, the self-host default) are the part-size rule
+  # in native/engram_core/src/segment.rs, through SegmentedCipher.
 
   # Open (not completed) sessions one user may hold. Each holds its parts in
   # storage before complete counts them, and a re-PUT keeps it from expiring.
   @max_open_sessions 4
 
-  # No @spec: literal body (dialyzer contract_supertype; same as Envelope.tag_bytes/0).
-  def part_size, do: @part_size
+  @doc "The part size new uploads use, advertised to clients."
+  @spec part_size() :: pos_integer()
+  def part_size, do: SegmentedCipher.part_size()
 
   @doc "Composable tenant scope for upload sessions (see `Attachments.scoped/2`)."
   @spec scoped(map(), map() | term()) :: Ecto.Query.t()
@@ -63,7 +61,7 @@ defmodule Engram.Attachments.Uploads do
   The user's other open sessions count against the quota at their declared
   sizes, and at most #{@max_open_sessions} may be open at once
   (`:too_many_uploads`), checked again under the per-user quota lock at the
-  insert. A file over #{@max_parts} parts is `{:too_large, max}` on every plan.
+  insert. A file over 10,000 parts is `{:too_large, max}` on every plan.
   """
   @spec start(map(), map(), map()) ::
           {:ok, Upload.t()}
@@ -84,7 +82,7 @@ defmodule Engram.Attachments.Uploads do
          mime = req[:mime_type] || MimeWhitelist.detect_mime(path),
          :ok <- MimeWhitelist.check(mime, path),
          :ok <- Attachments.validate_size(req.size_bytes, user),
-         :ok <- validate_part_count(req.size_bytes),
+         {:ok, part_size, part_count} <- layout(req.size_bytes),
          true <- Storage.adapter().multipart?() || {:error, :multipart_unsupported},
          {:ok, user} <- Crypto.ensure_user_dek(user),
          # Before any key is derived; re-checked at the insert.
@@ -116,8 +114,8 @@ defmodule Engram.Attachments.Uploads do
             mime_type: mime,
             size_bytes: req.size_bytes,
             mtime: req[:mtime],
-            part_size: @part_size,
-            part_count: div(req.size_bytes + @part_size - 1, @part_size),
+            part_size: part_size,
+            part_count: part_count,
             storage_key: storage_key,
             s3_upload_id: s3_upload_id,
             wrapped_file_key: wrapped,
@@ -168,10 +166,10 @@ defmodule Engram.Attachments.Uploads do
       reraise e, __STACKTRACE__
   end
 
-  defp validate_part_count(size) when size > @max_parts * @part_size,
-    do: {:error, {:too_large, @max_parts * @part_size}}
-
-  defp validate_part_count(_size), do: :ok
+  defp layout(size) do
+    with :error <- SegmentedCipher.layout(size),
+         do: {:error, {:too_large, SegmentedCipher.max_size()}}
+  end
 
   # The quota with the user's open sessions counted at their declared sizes,
   # and the open-session cap. `existing` is the live row at the path, whose
@@ -441,9 +439,11 @@ defmodule Engram.Attachments.Uploads do
   defp check_part(%Upload{} = up, n, size),
     do: if(size == part_bytes(up, n - 1), do: :ok, else: {:error, :bad_part_size})
 
-  # Plaintext length of segment `index` (0-based).
-  defp part_bytes(%Upload{part_count: count, part_size: ps, size_bytes: total}, index),
-    do: if(index == count - 1, do: total - (count - 1) * ps, else: ps)
+  # Segment `index` (0-based): `{sealed_offset, sealed_len, plain_len}`.
+  defp range(%Upload{part_size: ps, size_bytes: total}, index),
+    do: SegmentedCipher.segment_range(total, ps, index)
+
+  defp part_bytes(%Upload{} = up, index), do: up |> range(index) |> elem(2)
 
   defp done(%Upload{parts: parts}),
     do: parts |> Map.keys() |> Enum.map(&String.to_integer/1) |> Enum.sort()
@@ -471,16 +471,15 @@ defmodule Engram.Attachments.Uploads do
   # sealed, in order, untruncated.
   defp content_hash(user, %Upload{} = up, file_key) do
     {:ok, content_key} = Crypto.dek_content_hash_key(user)
-    sealed = up.part_size + SegmentedCipher.overhead()
 
     Enum.reduce_while(
       0..(up.part_count - 1),
       {:ok, :crypto.mac_init(:hmac, :sha256, content_key)},
       fn
         i, {:ok, mac} ->
-          len = part_bytes(up, i) + SegmentedCipher.overhead()
+          {offset, len, _plain} = range(up, i)
 
-          with {:ok, segment} <- Storage.adapter().get_range(up.storage_key, i * sealed, len),
+          with {:ok, segment} <- Storage.adapter().get_range(up.storage_key, offset, len),
                {:ok, plain} <-
                  SegmentedCipher.open_segment(segment, file_key, up.id, i, up.part_count) do
             {:cont, {:ok, :crypto.mac_update(mac, plain)}}

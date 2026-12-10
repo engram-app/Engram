@@ -1,6 +1,6 @@
 """Fail if a wasm module imports anything outside ALLOWED, or does not
-export EXPORT (without it, the linker could drop the code under test and the
-import check would pass vacuously).
+export every name in EXPORTS (without them, the linker could drop the code
+under test and the import check would pass vacuously).
 
 Usage: python3 imports.py module.wasm
 
@@ -13,7 +13,8 @@ and no WASI. Reads the import section by hand; no wasm toolchain needed.
 import sys
 
 ALLOWED = set()  # (module, name) pairs; none today.
-EXPORT = "guard_roundtrip"
+# One per engram_core module a client links: envelope, then segment.
+EXPORTS = ("guard_roundtrip", "guard_segment_roundtrip")
 
 
 def leb(b, i):
@@ -85,10 +86,11 @@ def imports(b):
 
 if __name__ == "__main__":
     wasm = open(sys.argv[1], "rb").read()
-    if EXPORT not in exports(wasm):
-        sys.exit(f"::error::{sys.argv[1]} does not export {EXPORT}")
+    missing = [e for e in EXPORTS if e not in set(exports(wasm))]
+    if missing:
+        sys.exit(f"::error::{sys.argv[1]} does not export {missing}")
     found = list(imports(wasm))
     bad = [imp for imp in found if imp not in ALLOWED]
-    print(f"exports {EXPORT}; {len(found)} import(s): {found}")
+    print(f"exports {list(EXPORTS)}; {len(found)} import(s): {found}")
     if bad:
         sys.exit(f"::error::{sys.argv[1]} imports from its host: {bad}")

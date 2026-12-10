@@ -2526,9 +2526,10 @@ jobs:
         # dependency or an API that cannot target it must fail here, and so
         # must one that makes the module import from its host (entropy, WASI,
         # any `env` function). An rlib has no imports to read, so this links
-        # native/wasm_guard, a CI-only cdylib exporting the envelope seal and
-        # open, and wasm_guard/imports.py fails on any import (and on a
-        # missing export, so the check cannot pass on an empty module).
+        # native/wasm_guard, a CI-only cdylib exporting the envelope and
+        # segment (format v2) seal and open, and wasm_guard/imports.py fails
+        # on any import (and on a missing export, so the check cannot pass on
+        # an empty module).
         # ring and zstd compile C, which for wasm32 needs a clang with the
         # wasm backend; the runner user has no sudo for a distro clang. So:
         # the pinned wasi-sdk release (clang + llvm-ar), sha256-checked,
