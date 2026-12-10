@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.111.0](https://github.com/engram-app/Engram/compare/0.110.0...0.111.0) (2026-12-10)
+
+
+### Features
+
+* **db:** remove chunks code, self-host copy on (R4) ([#2824](https://github.com/engram-app/Engram/issues/2824)) ([64a477f](https://github.com/engram-app/Engram/commit/64a477f2c9fa6088b709fe9e34dad448ff3a3fda))
+* **i18n:** translate new web-app and email strings ([#2901](https://github.com/engram-app/Engram/issues/2901)) ([8493801](https://github.com/engram-app/Engram/commit/849380139d173a5e60aef78f5785a0214d5063bb))
+* server-side attachment verify and v2 writes ([#2902](https://github.com/engram-app/Engram/issues/2902)) ([3eaf94f](https://github.com/engram-app/Engram/commit/3eaf94f9a09289366e437fc0ebec0018ecc765e0))
+
+
+### Bug Fixes
+
+* bound CRDT update decoding ([#2906](https://github.com/engram-app/Engram/issues/2906)) ([e4dcb2b](https://github.com/engram-app/Engram/commit/e4dcb2b577adbaacb4a1d8e17d962fbcb0e7c2f4))
+* limit_key in MCP refusal _meta ([#2919](https://github.com/engram-app/Engram/issues/2919)) ([7fbb505](https://github.com/engram-app/Engram/commit/7fbb505d185e980e454716cb630bb72bde28b965))
+* plain wording in daily limit refusals ([#2905](https://github.com/engram-app/Engram/issues/2905)) ([e9770d9](https://github.com/engram-app/Engram/commit/e9770d9789c707e9c8b8cbe2852afdce66f92592))
+
 ## [0.110.0](https://github.com/engram-app/Engram/compare/0.109.1...0.110.0) (2026-12-10)
 
 
