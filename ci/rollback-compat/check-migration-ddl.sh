@@ -18,11 +18,19 @@ if [ "$(wc -w <<<"$from")" -ne 1 ]; then
   exit 1
 fi
 
-files=$(find "$dir" -maxdepth 1 -name '[0-9]*_*.exs' -printf '%f\n' | { grep -oE '^[0-9]{14}' || true; } | sort -u)
-listed=$({ grep -oE '^[0-9]{14}( |$)' "$map" || true; } | tr -d ' ' | sort -u)
+# Same version rules as the release run (ddl_new_migrations, the map lookup).
+. "$root/ci/rollback-compat/ddl-log.sh"
+files=$(find "$dir" -maxdepth 1 -name '*.exs' -printf '%f\n' | ddl_migration_versions)
+listed=$(ddl_map_versions "$map")
 bad=0
 
 for v in $files; do
+  # Ecto runs any digit count; only 14 compare in order with the cutoff.
+  if [ "${#v}" -ne 14 ]; then
+    echo "::error::migration version $v is not 14 digits (YYYYMMDDHHMMSS); Ecto still runs it at boot" >&2
+    bad=1
+    continue
+  fi
   [[ "$v" < "$from" ]] && continue
   if ! grep -qx "$v" <<<"$listed"; then
     echo "::error::migration $v has no line in $map; add its boot DDL ('$v <tag> <object>' per command, '$v -' for none)" >&2

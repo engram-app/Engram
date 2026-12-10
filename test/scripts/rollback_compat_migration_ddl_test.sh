@@ -26,6 +26,13 @@ pass "every migration from the cutoff listed, an older one not"
 files 20260101000000 20261204120000 20261209120000 20261210000000
 reject "a new migration with no line"
 
+# Ecto runs any "<digits>_*.exs" at boot, not just 14-digit versions, so
+# a mistyped version must not slip past the check (the release run would
+# then find a migration it never expected).
+files 20261204120000 2026121012000
+map "# from: 20261204120000" "20261204120000 -"
+reject "a migration whose version is not 14 digits, with no line"
+
 files 20261204120000
 map "# from: 20261204120000" "20261204120000 ALTER TABLE public.a" "20261209999999 -"
 reject "a listed version with no migration file"
