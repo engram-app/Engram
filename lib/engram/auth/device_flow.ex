@@ -391,17 +391,8 @@ defmodule Engram.Auth.DeviceFlow do
   Nothing revoked, nothing happens.
   """
   @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t()}]) :: :ok
-  def families_revoked([]), do: :ok
-
-  def families_revoked(pairs) do
-    {families, users} = Enum.unzip(pairs)
-    families = Enum.uniq(families)
-
-    Repo.after_commit(fn ->
-      Engram.Cache.evict_many(:device_family, families)
-      users |> Enum.uniq() |> Enum.each(&Engram.Auth.SessionInvalidator.disconnect_user/1)
-    end)
-  end
+  def families_revoked(pairs),
+    do: Engram.Auth.SessionInvalidator.credentials_revoked(:device_family, pairs)
 
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
