@@ -1,4 +1,4 @@
-// i18n-core 3aeef01b
+// i18n-core 67cc4d4f
 // The translategemma pipeline shared by the web app, the Obsidian plugin and the
 // marketing site: prompts, the checks an answer must pass, and catalog state.
 // Canonical copy: engram-app/Engram frontend/src/i18n/core/. The other repos
@@ -130,6 +130,9 @@ function numbers(s: string, source = false): string[] {
 // echo of one is a translation and not a miss. Each comes from Obsidian's or VS
 // Code's translations for that language (or Clerk's, for its own UI terms); add
 // one only with such a source.
+// "ok" (the dialog button) is kept as "OK" by Obsidian's translations (obsidianmd/
+// obsidian-translations, translations/<code>.txt: original=OK, translation=OK) for de,
+// fr, it, ms, pl, pt-BR, ru, uk and vi.
 // Lowercase, letters only, brands already removed ("💬 Feedback" is "feedback").
 const LOANWORDS: Record<string, readonly string[]> = {
 	// Names every language keeps, for profiles that do not list them as brands.
@@ -155,6 +158,7 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"markdown",
 		"name",
 		"offline",
+		"ok",
 		"optional",
 		"self host",
 		"status",
@@ -191,6 +195,7 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"mobile",
 		"note",
 		"notes",
+		"ok",
 		"source",
 		"structure",
 		"support",
@@ -245,6 +250,7 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"markdown",
 		"mobile",
 		"offline",
+		"ok",
 		"password",
 		"privacy",
 		"self host",
@@ -258,7 +264,18 @@ const LOANWORDS: Record<string, readonly string[]> = {
 	],
 	ja: ["linux pc", "markdown", "web", "windows pc"],
 	ko: ["linux pc", "url", "windows pc"],
-	ms: ["edit", "folder", "frontmatter", "idea", "label", "markdown", "popular", "status", "token"],
+	ms: [
+		"edit",
+		"folder",
+		"frontmatter",
+		"idea",
+		"label",
+		"markdown",
+		"ok",
+		"popular",
+		"status",
+		"token",
+	],
 	pl: [
 		"alias",
 		"folder",
@@ -266,6 +283,7 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"link",
 		"markdown",
 		"offline",
+		"ok",
 		"status",
 		"system",
 		"tag",
@@ -284,6 +302,7 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"links",
 		"markdown",
 		"offline",
+		"ok",
 		"popular",
 		"status",
 		"subtotal",
@@ -294,11 +313,11 @@ const LOANWORDS: Record<string, readonly string[]> = {
 		"uploads",
 		"web",
 	],
-	ru: ["markdown"],
+	ru: ["markdown", "ok"],
 	tr: ["markdown"],
-	// Obsidian's Ukrainian keeps both in English.
-	uk: ["frontmatter", "markdown"],
-	vi: ["backend", "cloud", "email", "frontmatter", "markdown", "token"],
+	// Obsidian's Ukrainian keeps the first two in English.
+	uk: ["frontmatter", "markdown", "ok"],
+	vi: ["backend", "cloud", "email", "frontmatter", "markdown", "ok", "token"],
 	zh: ["bug", "markdown"],
 };
 
