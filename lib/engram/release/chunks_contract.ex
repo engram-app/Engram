@@ -61,6 +61,16 @@ defmodule Engram.Release.ChunksContract do
   # Notes a `ChunkRows.recount!/2` call takes at once.
   @recount_batch 5_000
 
+  @table_exists "SELECT to_regclass('public.chunks') IS NOT NULL"
+
+  # Without a maintenance credential the copy runs as the migrator, which
+  # FORCE RLS filters to nothing unless it is a superuser (a self-host's
+  # usual setup) or BYPASSRLS: then the copy and its work-left probe would
+  # both see zero rows and the drop would lose every uncopied row. Defer
+  # instead (an error line) until the operator sets a maintenance credential
+  # or migrates as a superuser.
+  @migrator_sees_all "SELECT NOT row_security_active('public.chunks'::regclass)"
+
   @doc "The first release that neither reads nor writes `chunks` on SaaS (see the moduledoc)."
   @spec reads_release() :: String.t()
   def reads_release, do: @reads_release
@@ -129,9 +139,22 @@ defmodule Engram.Release.ChunksContract do
   defp copied(session, copy, left, notes) do
     {ledger, version} = @copy_ledger
 
-    if DataMigrations.done?(ledger, version),
-      do: :ok,
-      else: copy_rest(session, copy, left, notes, 0)
+    cond do
+      DataMigrations.done?(ledger, version) -> :ok
+      # A rerun after the table drop (the function drop deferred): nothing to copy.
+      not table?(session) -> :ok
+      not sees_every_tenant?(session) -> waiting("copy_blind", :rls_filters_migrator)
+      true -> copy_rest(session, copy, left, notes, 0)
+    end
+  end
+
+  defp table?(session) do
+    match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @table_exists))
+  end
+
+  defp sees_every_tenant?(session) do
+    Application.get_env(:engram, :maintenance_repo_enabled, false) or
+      match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @migrator_sees_all))
   end
 
   # Copy batches until one inserts nothing, then check for rows left (a
