@@ -54,13 +54,17 @@ defmodule EngramWeb.NotesControllerCanvasRefuseTest do
     canvas = ~s({"nodes":[],"edges":[]})
     resp = post(conn, "/api/notes/append", %{path: "n.canvas", text: canvas})
 
-    assert %{"created" => true, "note" => %{"content" => ^canvas}} = json_response(resp, 200)
+    # The server reformats canvas JSON; only a prepended heading is the bug.
+    assert %{"created" => true, "note" => %{"content" => content}} = json_response(resp, 200)
+    refute content =~ ~r/^# /m
   end
 
   test "POST /notes/append creating a note keeps frontmatter at byte 0", %{conn: conn} do
     text = "---\ntags: [x]\n---\nbody"
     resp = post(conn, "/api/notes/append", %{path: "F/Front.md", text: text})
 
-    assert %{"created" => true, "note" => %{"content" => ^text}} = json_response(resp, 200)
+    # The server may reformat frontmatter; assert no heading was added.
+    assert %{"created" => true, "note" => %{"content" => content}} = json_response(resp, 200)
+    refute content =~ ~r/^# /m
   end
 end

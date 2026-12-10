@@ -795,10 +795,6 @@ defmodule Engram.MCP.Handlers do
      )}
   end
 
-  # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
-  # which answers -32602 for a name that has no definition, so nothing can reach
-  # this module with a name it doesn't implement.
-
   defp create_markdown_note(user, vault, args, title) do
     content = args["content"] || ""
 
@@ -848,6 +844,10 @@ defmodule Engram.MCP.Handlers do
       )
     end
   end
+
+  # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
+  # which answers -32602 for a name that has no definition, so nothing can reach
+  # this module with a name it doesn't implement.
 
   # -- list_fields --
 
