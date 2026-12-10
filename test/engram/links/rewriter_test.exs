@@ -10,7 +10,7 @@ defmodule Engram.Links.RewriterTest do
   alias Engram.Links
   alias Engram.Links.{Parser, Rewriter}
   alias Engram.Notes
-  alias Engram.Notes.{CrdtBridge, CrdtRegistry}
+  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtRegistry}
   alias Yex.Sync.SharedDoc
 
   setup do
@@ -704,6 +704,32 @@ defmodule Engram.Links.RewriterTest do
 
       {:ok, note} = Notes.get_note(user, vault, "C.canvas")
       assert note.content =~ "see [[Fresh]]"
+    end
+
+    # A valid canvas must stay valid: a rename to a name with a tab would splice
+    # a raw tab into a JSON string, so the rewrite is refused, never stored.
+    test "valid canvas is not stored as invalid JSON by a link rewrite", %{
+      user: user,
+      vault: vault
+    } do
+      {:ok, renamed} =
+        Notes.upsert_note(user, vault, %{"path" => "Tab\tName.md", "content" => "# t"},
+          actor: "api"
+        )
+
+      body =
+        ~s({"nodes":[{"id":"a","type":"text","text":"see [[Old]]","x":0,"y":0,"width":10,"height":10}],"edges":[]})
+
+      {:ok, canvas} =
+        Notes.upsert_note(user, vault, %{"path" => "V.canvas", "content" => body}, actor: "api")
+
+      :ok = Links.replace_links(user, vault, canvas.id, Parser.extract(body))
+
+      {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
+      _ = Rewriter.rewrite_source_note(user, vault, canvas.id, target)
+
+      {:ok, note} = Notes.get_note(user, vault, "V.canvas")
+      assert {:ok, _} = CanvasCodec.validate(note.content)
     end
   end
 

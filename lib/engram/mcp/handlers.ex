@@ -385,56 +385,6 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  defp create_markdown_note(user, vault, args, title) do
-    content = args["content"] || ""
-
-    folder =
-      explicit_folder(args) ||
-        Map.get_lazy(args, :placed_folder, fn ->
-          auto_place_folder(user, vault, title, content)
-        end)
-
-    filename = String.replace(title, "/", "-") <> ".md"
-    path = if folder != "", do: "#{folder}/#{filename}", else: filename
-
-    content = TitleHeading.put(content, title)
-
-    # create_note is advertised non-destructive, so it must never replace a note
-    # at its derived path. Upsert sanitizes the path, so check the same form.
-    # The check answers the common case with a clear message; `require_base`
-    # closes the race where a concurrent create lands between check and write
-    # (#2480): the loser gets the same answer instead of overwriting.
-    # Replies name where the note lands, not the raw argument.
-    stored = Notes.PathSanitizer.sanitize(path)
-
-    if Notes.note_exists?(user, vault, stored) do
-      path_conflict_error(stored)
-    else
-      result =
-        Notes.upsert_note(
-          user,
-          vault,
-          %{"path" => path, "content" => content, "mtime" => now()},
-          [require_base: true] ++ @write_opts
-        )
-        |> case do
-          {:error, :version_conflict, _note} -> path_conflict_error(stored)
-          result -> result
-        end
-
-      upsert_reply(
-        result,
-        [
-          ok: "Note created: #{stored}",
-          conflict: "Note changed on the server, retry: #{stored}",
-          deleted: "Note was deleted: #{stored}",
-          error: "Failed to create note: #{stored}"
-        ],
-        with_served_hash(result, %{"path" => stored})
-      )
-    end
-  end
-
   def handle("write_note", user, vault, args) do
     path = args["path"] || ""
     content = args["content"] || ""
@@ -852,6 +802,56 @@ defmodule Engram.MCP.Handlers do
   # -- list_fields --
 
   @text_values 10
+
+  defp create_markdown_note(user, vault, args, title) do
+    content = args["content"] || ""
+
+    folder =
+      explicit_folder(args) ||
+        Map.get_lazy(args, :placed_folder, fn ->
+          auto_place_folder(user, vault, title, content)
+        end)
+
+    filename = String.replace(title, "/", "-") <> ".md"
+    path = if folder != "", do: "#{folder}/#{filename}", else: filename
+
+    content = TitleHeading.put(content, title)
+
+    # create_note is advertised non-destructive, so it must never replace a note
+    # at its derived path. Upsert sanitizes the path, so check the same form.
+    # The check answers the common case with a clear message; `require_base`
+    # closes the race where a concurrent create lands between check and write
+    # (#2480): the loser gets the same answer instead of overwriting.
+    # Replies name where the note lands, not the raw argument.
+    stored = Notes.PathSanitizer.sanitize(path)
+
+    if Notes.note_exists?(user, vault, stored) do
+      path_conflict_error(stored)
+    else
+      result =
+        Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => path, "content" => content, "mtime" => now()},
+          [require_base: true] ++ @write_opts
+        )
+        |> case do
+          {:error, :version_conflict, _note} -> path_conflict_error(stored)
+          result -> result
+        end
+
+      upsert_reply(
+        result,
+        [
+          ok: "Note created: #{stored}",
+          conflict: "Note changed on the server, retry: #{stored}",
+          deleted: "Note was deleted: #{stored}",
+          error: "Failed to create note: #{stored}"
+        ],
+        with_served_hash(result, %{"path" => stored})
+      )
+    end
+  end
 
   defp field_row(f) do
     range =

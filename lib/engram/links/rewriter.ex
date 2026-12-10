@@ -56,6 +56,7 @@ defmodule Engram.Links.Rewriter do
   alias Engram.Notes
 
   alias Engram.Notes.{
+    CanvasCodec,
     CrdtBridge,
     CrdtDeliver,
     CrdtPersistence,
@@ -784,7 +785,7 @@ defmodule Engram.Links.Rewriter do
                  actor: "link_rewrite",
                  # Splices links into the user's stored bytes: an opaque
                  # (unparseable) canvas keeps them, never refused (#2295).
-                 keep_opaque_canvas: true
+                 keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
           :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_text))
           {:ok, :rewritten}
