@@ -125,6 +125,7 @@ defmodule Engram.Native do
     chunk_step_nif: 1,
     segment_layout_nif: 1,
     segment_range_nif: 3,
+    segment_slices_nif: 4,
     segment_limits_nif: 0,
     segment_digest_new_nif: 0,
     segment_digest_finish_nif: 1
@@ -676,6 +677,16 @@ defmodule Engram.Native do
       when is_integer(size) and size >= 0 and is_integer(part_size) and part_size > 0 and
              is_integer(index) and index >= 0,
       do: segment_range_nif(size, part_size, index)
+
+  @doc """
+  The segments plaintext bytes `first..last` of a stored `size`-byte file
+  written at `part_size` touch: `[{index, lo, hi}]`, bytes `lo..hi` of each
+  segment's plaintext. nil unless `first <= last < size`.
+  """
+  def segment_slices(size, part_size, first, last)
+      when is_integer(size) and size >= 0 and is_integer(part_size) and part_size > 0 and
+             is_integer(first) and first >= 0 and is_integer(last) and last >= 0,
+      do: segment_slices_nif(size, part_size, first, last)
 
   @doc "`{overhead, part_size, max_size}` of format v2."
   def segment_limits, do: segment_limits_nif()

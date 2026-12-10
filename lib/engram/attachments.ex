@@ -949,15 +949,12 @@ defmodule Engram.Attachments do
     with {:ok, dek} <- Crypto.get_dek(fresh_user(user)),
          {:ok, key} <-
            SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do
-      seg = att.segment_size
+      slices = SegmentedCipher.slices(size, att.segment_size, first, last)
 
       {:ok,
-       Stream.map(div(first, seg)..div(last, seg)//1, fn i ->
-         with {:ok, plain} <- read_segment(att, key, i) do
-           lo = max(first - i * seg, 0)
-           hi = min(last - i * seg, byte_size(plain) - 1)
-           {:ok, binary_part(plain, lo, hi - lo + 1)}
-         end
+       Stream.map(slices, fn {i, lo, hi} ->
+         with {:ok, plain} <- read_segment(att, key, i),
+              do: {:ok, binary_part(plain, lo, hi - lo + 1)}
        end)}
     else
       _ -> {:error, :decrypt_failed}

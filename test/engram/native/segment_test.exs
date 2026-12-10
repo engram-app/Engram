@@ -40,5 +40,13 @@ defmodule Engram.Native.SegmentTest do
     assert_raise ArgumentError, fn -> Native.segment_open("x", @key, "not16", 0, 1) end
     assert Native.segment_layout(10_000 * 8_388_608 + 1) == nil
     assert Native.segment_range(40, 16, 3) == nil
+    assert Native.segment_slices(40, 16, 0, 40) == nil
+    assert Native.segment_slices(40, 16, 6, 5) == nil
+  end
+
+  test "slices map a plaintext byte range onto segments" do
+    assert Native.segment_slices(40, 16, 0, 39) == [{0, 0, 15}, {1, 0, 15}, {2, 0, 7}]
+    assert Native.segment_slices(40, 16, 15, 16) == [{0, 15, 15}, {1, 0, 0}]
+    assert Native.segment_slices(40, 16, 39, 39) == [{2, 7, 7}]
   end
 end

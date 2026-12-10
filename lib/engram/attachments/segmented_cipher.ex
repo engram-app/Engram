@@ -63,6 +63,16 @@ defmodule Engram.Attachments.SegmentedCipher do
   def segment_range(size, part_size, index), do: Native.segment_range(size, part_size, index)
 
   @doc """
+  The segments a plaintext byte range `first..last` (inclusive, an HTTP
+  Range) of a stored file touches: `[{index, lo, hi}]`, bytes `lo..hi` of
+  each segment's plaintext, or nil unless `first <= last < size`.
+  """
+  @spec slices(non_neg_integer(), pos_integer(), non_neg_integer(), non_neg_integer()) ::
+          [{non_neg_integer(), non_neg_integer(), non_neg_integer()}] | nil
+  def slices(size, part_size, first, last),
+    do: Native.segment_slices(size, part_size, first, last)
+
+  @doc """
   The v2 plaintext digest (32 raw bytes) of a file given as its bytes in
   order, in pieces of any size: `SHA-256(u32 chunk_count || SHA-256(chunk_1)
   || ...)` over fixed 8 MiB chunks, independent of the part size.

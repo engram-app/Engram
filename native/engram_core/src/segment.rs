@@ -146,6 +146,28 @@ impl Layout {
         (offset < self.size).then(|| (offset / self.part_size) as u32)
     }
 
+    /// The segments a plaintext byte range `first..=last` (an HTTP Range)
+    /// touches, as `(index, lo, hi)`: bytes `lo..=hi` of segment `index`'s
+    /// plaintext. `Error` unless `first <= last < size`.
+    pub fn slices(
+        &self,
+        first: u64,
+        last: u64,
+    ) -> Result<impl Iterator<Item = (u32, u64, u64)>, Error> {
+        let (Some(a), Some(b)) = (self.index_of(first), self.index_of(last)) else {
+            return Err(Error);
+        };
+        if first > last {
+            return Err(Error);
+        }
+        let layout = *self;
+        Ok((a..=b).map(move |i| {
+            let start = u64::from(i) * layout.part_size;
+            let end = layout.plain_len(i).unwrap_or(0).saturating_sub(1);
+            (i, first.saturating_sub(start), (last - start).min(end))
+        }))
+    }
+
     /// The object's segments in order, `(index, sealed)`. `Error` if the
     /// object is not exactly `sealed_size` long (truncated, or trailing
     /// bytes).
@@ -589,6 +611,20 @@ mod tests {
             ok.sealed_offset(last).unwrap() + ok.sealed_len(last).unwrap(),
             ok.sealed_size()
         );
+    }
+
+    #[test]
+    fn slices_map_a_byte_range_onto_segments() {
+        let l = Layout::new(40, 16).unwrap();
+        let all = |a, b| l.slices(a, b).unwrap().collect::<Vec<_>>();
+        assert_eq!(all(0, 39), [(0, 0, 15), (1, 0, 15), (2, 0, 7)]);
+        assert_eq!(all(5, 5), [(0, 5, 5)]);
+        assert_eq!(all(15, 16), [(0, 15, 15), (1, 0, 0)]);
+        assert_eq!(all(20, 35), [(1, 4, 15), (2, 0, 3)]);
+        assert_eq!(all(39, 39), [(2, 7, 7)]);
+        assert!(l.slices(0, 40).is_err());
+        assert!(l.slices(6, 5).is_err());
+        assert!(Layout::new(0, 16).unwrap().slices(0, 0).is_err());
     }
 
     #[test]

@@ -1479,6 +1479,20 @@ fn segment_range_nif(size: u64, part_size: u64, index: u32) -> Option<(u64, u64,
     ))
 }
 
+/// The segments plaintext bytes `first..=last` of a stored file touch, as
+/// `[{index, lo, hi}]` (bytes `lo..=hi` of each segment's plaintext), or nil
+/// unless `first <= last < size`. At most `MAX_PARTS` entries.
+#[rustler::nif]
+fn segment_slices_nif(
+    size: u64,
+    part_size: u64,
+    first: u64,
+    last: u64,
+) -> Option<Vec<(u32, u64, u64)>> {
+    let l = segment::Layout::new(size, part_size).ok()?;
+    Some(l.slices(first, last).ok()?.collect())
+}
+
 /// `{overhead, part_size, max_size}`: the format's per-segment overhead,
 /// the part size new uploads use (advertised to clients) and the largest
 /// file the part-size rule accepts.
