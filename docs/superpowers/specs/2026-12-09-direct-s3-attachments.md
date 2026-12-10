@@ -14,6 +14,12 @@ themselves.** S3 only ever holds our ciphertext. The rejected alternative,
 plaintext to S3 under SSE-KMS, would drop app-layer encryption for
 attachments.
 
+Decisions (orchestrating session, 2026-12-09, under Todd's "security is a
+must" direction): full `VerifyAttachment` read-back of every direct upload,
+not last-segment only, because a mid-file sealing bug would otherwise ship
+an unopenable file; it runs in Oban off the request path, S3 to worker
+in-region. Direct open-session cap: 200 per user.
+
 What this is not: end-to-end encryption. The server can still unwrap every
 file key (the user DEK wraps it). Never market this as E2E. Section 9 keeps
 the door open.
