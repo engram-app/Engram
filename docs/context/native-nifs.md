@@ -720,6 +720,24 @@ The input must only ever be yrs's own fresh re-encode of stored state
   failure, and that aborts the whole BEAM (rule 5 below).
 - A raise would carry the input, a plaintext note body, into error reports.
 
+### Client Yjs bytes (`yjs_frame_ok` / `yjs_sv_ok`, 2026-12-10)
+
+Every Yjs frame a client sends passes `CrdtTransport.safe_wire_frame?/1`
+(`Engram.Native.yjs_frame_ok?/1`) before y_ex sees it; client state vectors
+pass `plausible_state_vector?/1` (`yjs_sv_ok?/1`). `yjs_bounds.rs` walks the
+v1 grammar yrs 0.28 decodes, without allocating, and refuses a count the
+remaining bytes cannot back, `Any` nesting past 64 arrays or maps, and
+varints past 10 bytes or their field width. yrs 0.28 reserves fallibly, but
+it still sizes from wire counts and recurses per `Any` level with no limit;
+an allocation failure or a stack overflow ends the BEAM, and `catch_unwind`
+stops neither. A new entry point that takes client Yjs bytes calls the guard
+first. The walk must match yrs: after a yrs bump, check `Update::decode`,
+`ItemContent::decode`, `Any::decode` and `TypeRef::decode` against it. Tests:
+golden JS-written updates (`testdata/yjs_updates_golden.txt`, regenerate with
+the `.cjs` beside it), and a differential check that every truncation or
+single-byte mutation the walk accepts, yrs decodes. Sized (inline up to 16
+KB, dirty above).
+
 ### Attachment segments (`segment_*`, 2026-12-09, #2896)
 
 Format v2 (framing `nonce || ct || tag`, the 45-byte fixed-width segment AAD,
