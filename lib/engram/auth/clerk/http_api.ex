@@ -79,22 +79,8 @@ defmodule Engram.Auth.Clerk.HttpApi do
 
   @impl true
   def verified_primary_email(clerk_user_id) when is_binary(clerk_user_id) do
-    base_url = Application.get_env(:engram, :clerk_api_base_url, @default_base_url)
-
-    case Application.get_env(:engram, :clerk_secret_key) do
-      blank when blank in [nil, ""] ->
-        {:error, :missing_secret}
-
-      secret ->
-        case Req.get("#{base_url}/users/#{URI.encode_www_form(clerk_user_id)}",
-               auth: {:bearer, secret},
-               receive_timeout: 5_000,
-               retry: false
-             ) do
-          {:ok, %{status: 200, body: body}} -> UserPayload.verified_primary_email(body)
-          {:ok, %{status: status}} -> {:error, {:http_error, status}}
-          {:error, reason} -> {:error, reason}
-        end
+    with {:ok, body} <- get("/users/#{URI.encode_www_form(clerk_user_id)}", [], 5_000) do
+      UserPayload.verified_primary_email(body)
     end
   end
 
@@ -106,6 +92,14 @@ defmodule Engram.Auth.Clerk.HttpApi do
   # dropped here: country granularity is all the privacy policy allows.
   @impl true
   def latest_activity(clerk_user_id) when is_binary(clerk_user_id) do
+    with {:ok, body} <- get("/sessions", [user_id: clerk_user_id, limit: 10], 10_000) do
+      {:ok, parse_activity(body)}
+    end
+  end
+
+  # One authenticated GET against the Backend API: the 200 body, or an error
+  # that never carries the secret.
+  defp get(path, params, receive_timeout) do
     base_url = Application.get_env(:engram, :clerk_api_base_url, @default_base_url)
 
     case Application.get_env(:engram, :clerk_secret_key) do
@@ -113,13 +107,13 @@ defmodule Engram.Auth.Clerk.HttpApi do
         {:error, :missing_secret}
 
       secret ->
-        case Req.get("#{base_url}/sessions",
-               params: [user_id: clerk_user_id, limit: 10],
+        case Req.get(base_url <> path,
+               params: params,
                auth: {:bearer, secret},
-               receive_timeout: 10_000,
+               receive_timeout: receive_timeout,
                retry: false
              ) do
-          {:ok, %{status: 200, body: body}} -> {:ok, parse_activity(body)}
+          {:ok, %{status: 200, body: body}} -> {:ok, body}
           {:ok, %{status: status}} -> {:error, {:http_error, status}}
           {:error, reason} -> {:error, reason}
         end
