@@ -1,9 +1,12 @@
 # Rollback targets of R4 (Engram#2824). Dispatch with old_ref=targets and
 # checks=chunks-removal: one rollback-compat job per line, each commit once
-# (ci/rollback-compat/old-refs.sh). latest-release is the newest release-v*
-# tag in NEW's history: the R3 release (Engram#2767, the OTP 29 upgrade)
-# once it is tagged and merged under R4, until then release-v0.109.0.
+# (ci/rollback-compat/old-refs.sh), run one at a time (about 3 to 11 minutes
+# each). latest-release is the newest release-v* tag in NEW's history,
+# release-v0.110.0 (prod) until the next release: the main rollback target.
+# release-v0.109.1 is R3 (Engram#2767, OTP 29); the older ones lack R3's
+# migration too, so they also check R4's boot running both.
 latest-release
+release-v0.109.1
 release-v0.109.0
 release-v0.108.0
 # The rollback floor (priv/release_floor).
