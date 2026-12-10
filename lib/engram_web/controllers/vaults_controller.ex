@@ -77,16 +77,20 @@ defmodule EngramWeb.VaultsController do
           # `user_code_valid` is the ONLY reliable validity signal here — a
           # real code may legitimately have no `suggested_vault_name`, so a
           # nil name says nothing about the code. /link rejects on this field.
-          {valid, suggested, device_name} =
+          hints =
             case DeviceFlow.view_pending_hints(code, user.id) do
-              {:ok, hints} -> {true, hints.vault_name, hints.device_name}
-              :error -> {false, nil, nil}
+              {:ok, hints} -> Map.put(hints, :valid, true)
+              :error -> %{valid: false, vault_name: nil, device_name: nil, requested_at: nil}
             end
 
           payload
-          |> Map.put(:suggested_vault_name, suggested)
-          |> Map.put(:user_code_valid, valid)
-          |> Map.put(:suggested_device_name, device_name)
+          |> Map.put(:suggested_vault_name, hints.vault_name)
+          |> Map.put(:user_code_valid, hints.valid)
+          |> Map.put(:suggested_device_name, hints.device_name)
+          # /link's confirm step: a link started from another network is the
+          # shape of a phishing link (RFC 8628 §5.4). The address is not sent.
+          |> Map.put(:requested_from_this_network, same_network(hints, conn))
+          |> Map.put(:requested_at, hints.requested_at)
 
         _ ->
           payload
@@ -94,6 +98,11 @@ defmodule EngramWeb.VaultsController do
 
     json(conn, payload)
   end
+
+  defp same_network(%{requester_ip: ip}, conn) when is_binary(ip),
+    do: ip == EngramWeb.KeyedRateLimit.client_ip(conn)
+
+  defp same_network(_hints, _conn), do: nil
 
   @doc """
   Builds the base `GET /api/vaults` JSON map (`%{vaults: [...]}`) for a user.

@@ -35,7 +35,14 @@ defmodule EngramWeb.DeviceAuthController do
     client_id = Map.get(params, "client_id", "unknown")
     vault_name = params |> Map.get("vault_name") |> normalize_vault_name()
 
-    case DeviceFlow.start_device_flow(client_id, vault_name, Map.get(params, "device_name")) do
+    # The requester's IP lets /link tell the approving user whether this link
+    # was started from their own network (RFC 8628 §5.4 remote phishing).
+    case DeviceFlow.start_device_flow(
+           client_id,
+           vault_name,
+           Map.get(params, "device_name"),
+           EngramWeb.KeyedRateLimit.client_ip(conn)
+         ) do
       {:ok, auth} ->
         base_url = EngramWeb.Endpoint.url()
 

@@ -24,7 +24,7 @@ defmodule Engram.Auth.DeviceFlow do
   # Characters excluding ambiguous: 0, O, 1, I, L
   @user_code_chars ~c"ABCDEFGHJKMNPQRSTUVWXYZ2345679"
 
-  def start_device_flow(client_id, vault_name \\ nil, device_name \\ nil) do
+  def start_device_flow(client_id, vault_name \\ nil, device_name \\ nil, requester_ip \\ nil) do
     device_code = Base.encode16(:crypto.strong_rand_bytes(@device_code_bytes), case: :lower)
     user_code = generate_user_code()
 
@@ -41,7 +41,8 @@ defmodule Engram.Auth.DeviceFlow do
       status: "pending",
       expires_at: expires_at,
       vault_name: vault_name,
-      device_name: normalize_device_name(device_name)
+      device_name: normalize_device_name(device_name),
+      requester_ip: requester_ip
     })
     |> Repo.insert(skip_tenant_check: true)
   end
@@ -76,10 +77,18 @@ defmodule Engram.Auth.DeviceFlow do
 
   @doc """
   Like `view_pending_code/2`, but returns every hint the plugin sent at start
-  (`vault_name` and `device_name`) from the one read that claims the code.
+  (`vault_name` and `device_name`), plus where and when the flow was started
+  (`requester_ip`, `requested_at`), from the one read that claims the code.
   """
   @spec view_pending_hints(String.t(), String.t()) ::
-          {:ok, %{vault_name: String.t() | nil, device_name: String.t() | nil}} | :error
+          {:ok,
+           %{
+             vault_name: String.t() | nil,
+             device_name: String.t() | nil,
+             requester_ip: String.t() | nil,
+             requested_at: DateTime.t()
+           }}
+          | :error
   def view_pending_hints(user_code, user_id) when is_binary(user_id) do
     now = DateTime.utc_now()
 
@@ -95,7 +104,15 @@ defmodule Engram.Auth.DeviceFlow do
     # One statement claims the code and returns its hints, so a row that
     # expires or is cleaned up between a claim and a separate read cannot turn
     # into `{:ok, nil}`.
-    claim = from(da in query, select: %{vault_name: da.vault_name, device_name: da.device_name})
+    claim =
+      from(da in query,
+        select: %{
+          vault_name: da.vault_name,
+          device_name: da.device_name,
+          requester_ip: da.requester_ip,
+          requested_at: da.inserted_at
+        }
+      )
 
     case Repo.update_all(claim, [set: [viewer_user_id: user_id]], skip_tenant_check: true) do
       {1, [hints]} -> {:ok, hints}
