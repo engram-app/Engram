@@ -112,7 +112,7 @@
 		"@playwright/test": "^1.65.2",
 		"@resvg/resvg-js": "^2.6.2",
 		"@tailwindcss/vite": "^4.3.5",
-		"@testing-library/jest-dom": "^7.0.1",
+		"@testing-library/jest-dom": "^8.0.0",
 		"@testing-library/react": "^16.3.3",
 		"@types/phoenix": "^1.6.8",
 		"@types/react": "^19.3.3",
