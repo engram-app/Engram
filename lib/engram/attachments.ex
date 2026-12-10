@@ -965,13 +965,10 @@ defmodule Engram.Attachments do
   end
 
   defp read_segment(%Attachment{segment_size: seg, segment_count: count} = att, key, i) do
-    overhead = SegmentedCipher.overhead()
-    plain_len = if i == count - 1, do: att.size_bytes - (count - 1) * seg, else: seg
-
-    offset = i * (seg + overhead)
+    {offset, len, _plain} = SegmentedCipher.segment_range(att.size_bytes, seg, i)
 
     result =
-      case Storage.adapter().get_range(att.storage_key, offset, plain_len + overhead) do
+      case Storage.adapter().get_range(att.storage_key, offset, len) do
         {:ok, sealed} ->
           with :error <- SegmentedCipher.open_segment(sealed, key, att.upload_id, i, count),
                do: {:error, :segment_corrupt}
