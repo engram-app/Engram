@@ -62,7 +62,7 @@ mod yjs_lineage;
 #[global_allocator]
 static ALLOCATOR: memory::Counting = memory::Counting;
 
-use engram_core::envelope;
+use engram_core::{envelope, segment};
 use hmac::{Hmac, KeyInit, Mac};
 use rustler::{
     Atom, Binary, Decoder, Encoder, Env, Error, ListIterator, NewBinary, NifResult, OwnedBinary,
@@ -1380,6 +1380,155 @@ fn name_index_patch_nif(
 #[rustler::nif(schedule = "DirtyCpu")]
 fn name_index_bytes_nif(index: ResourceArc<names::NameIndex>) -> usize {
     index.bytes()
+}
+
+// ---- Attachment format v2 segments (native/engram_core/src/segment.rs) ----
+
+fn upload_id(raw: &Binary) -> NifResult<[u8; segment::UPLOAD_ID]> {
+    raw.as_slice().try_into().map_err(|_| Error::BadArg)
+}
+
+/// `Engram.Attachments.SegmentedCipher.seal_segment/5`'s engine:
+/// `nonce || ct || tag` sealed straight into its BEAM binary, or `:error`
+/// (bad key, index not below count, no entropy).
+fn segment_seal<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+) -> NifResult<(Term<'a>, usize)> {
+    let upload = upload_id(&upload)?;
+    count_envelope(0, plain.len());
+    // The nonce comes from the OS here, at the edge: the core has no RNG.
+    let (out, peak) = memory::measured(|| {
+        let mut nonce = [0u8; envelope::NONCE];
+        getrandom::fill(&mut nonce).map_err(|_| envelope::Error)?;
+        segment::seal(&plain, &key, &upload, index, count, nonce, OwnedBinary::new)
+    });
+    Ok((released(env, out), peak))
+}
+
+sized_nif!(segment_seal, segment_seal_nif, segment_seal_dirty_nif, <'a>(env, plain: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32) [plain, key, upload, index, count] -> NifResult<(Term<'a>, usize)>);
+
+/// Test hook: `segment_seal` with a caller-chosen nonce, for byte parity
+/// with the golden vectors. `test-hooks` only, like the envelope one.
+#[cfg(feature = "test-hooks")]
+#[rustler::nif]
+fn segment_seal_with_nonce_nif<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+    nonce: Binary<'a>,
+) -> NifResult<Term<'a>> {
+    let upload = upload_id(&upload)?;
+    let nonce: [u8; envelope::NONCE] = nonce.as_slice().try_into().map_err(|_| Error::BadArg)?;
+    let out = segment::seal(&plain, &key, &upload, index, count, nonce, OwnedBinary::new);
+    Ok(released(env, out))
+}
+
+/// `SegmentedCipher.open_segment/5`'s engine: the plaintext, or `:error` on
+/// anything that does not authenticate as segment `index` of `count` of
+/// this upload. Never raises on input bytes.
+fn segment_open<'a>(
+    env: Env<'a>,
+    sealed: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+) -> NifResult<(Term<'a>, usize)> {
+    let upload = upload_id(&upload)?;
+    count_envelope(2, sealed.len());
+    let (out, peak) =
+        memory::measured(|| segment::open(&sealed, &key, &upload, index, count, OwnedBinary::new));
+    Ok((released(env, out), peak))
+}
+
+sized_nif!(segment_open, segment_open_nif, segment_open_dirty_nif, <'a>(env, sealed: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32) [sealed, key, upload, index, count] -> NifResult<(Term<'a>, usize)>);
+
+fn released<'a>(env: Env<'a>, out: Result<OwnedBinary, envelope::Error>) -> Term<'a> {
+    match out {
+        Ok(bin) => bin.release(env).encode(env),
+        Err(envelope::Error) => rustler::types::atom::error().encode(env),
+    }
+}
+
+/// `{part_size, count}` for a new upload of `size` bytes under the
+/// part-size rule, or `:error` past `segment::Layout::max_size`.
+#[rustler::nif]
+fn segment_layout_nif(size: u64) -> Option<(u64, u32)> {
+    segment::Layout::for_size(size)
+        .ok()
+        .map(|l| (l.part_size(), l.count()))
+}
+
+/// Segment `index` of a stored `size`-byte file written at `part_size`:
+/// `{sealed_offset, sealed_len, plain_len}`, or nil past the last segment.
+#[rustler::nif]
+fn segment_range_nif(size: u64, part_size: u64, index: u32) -> Option<(u64, u64, u64)> {
+    let l = segment::Layout::new(size, part_size).ok()?;
+    Some((
+        l.sealed_offset(index)?,
+        l.sealed_len(index)?,
+        l.plain_len(index)?,
+    ))
+}
+
+/// `{overhead, part_size, max_size}`: the format's per-segment overhead,
+/// the part size new uploads use (advertised to clients) and the largest
+/// file the part-size rule accepts.
+#[rustler::nif]
+fn segment_limits_nif() -> (usize, u64, u64) {
+    (
+        segment::OVERHEAD,
+        segment::PART_SIZE,
+        segment::Layout::max_size(),
+    )
+}
+
+/// The v2 plaintext digest, fed a file's bytes in order across calls.
+pub struct DigestState(std::sync::Mutex<Option<segment::Digest>>);
+
+#[rustler::resource_impl]
+impl rustler::Resource for DigestState {}
+
+#[rustler::nif]
+fn segment_digest_new_nif() -> ResourceArc<DigestState> {
+    ResourceArc::new(DigestState(std::sync::Mutex::new(Some(
+        segment::Digest::new(),
+    ))))
+}
+
+/// `:ok`, or `:error` once finished, and the peak. SHA-256 runs at
+/// hundreds of MB/s, so `Engram.Native` sends big pieces dirty.
+fn segment_digest_update(state: ResourceArc<DigestState>, bytes: Binary) -> (Atom, usize) {
+    memory::measured(
+        || match state.0.lock().ok().as_deref_mut().and_then(Option::as_mut) {
+            Some(d) => {
+                d.update(&bytes);
+                rustler::types::atom::ok()
+            }
+            None => rustler::types::atom::error(),
+        },
+    )
+}
+
+sized_nif!(segment_digest_update, segment_digest_update_nif, segment_digest_update_dirty_nif, (state: ResourceArc<DigestState>, bytes: Binary) [state, bytes] -> (Atom, usize));
+
+/// The 32-byte digest; nil if already finished.
+#[rustler::nif]
+fn segment_digest_finish_nif<'a>(
+    env: Env<'a>,
+    state: ResourceArc<DigestState>,
+) -> Option<Binary<'a>> {
+    let d = state.0.lock().ok()?.take()?;
+    let out = d.finish().ok()?;
+    Some(to_binary(env, &out))
 }
 
 rustler::init!("Elixir.Engram.Native");

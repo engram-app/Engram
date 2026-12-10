@@ -97,7 +97,10 @@ defmodule Engram.Native do
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
     {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
     {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1},
-    {:gzip, :gzip_nif, :gzip_dirty_nif, 1}
+    {:gzip, :gzip_nif, :gzip_dirty_nif, 1},
+    {:segment_seal, :segment_seal_nif, :segment_seal_dirty_nif, 5},
+    {:segment_open, :segment_open_nif, :segment_open_dirty_nif, 5},
+    {:segment_digest_update, :segment_digest_update_nif, :segment_digest_update_dirty_nif, 2}
   ]
 
   # NIFs reached only through a wrapper below that fixes their schedule.
@@ -119,7 +122,12 @@ defmodule Engram.Native do
     name_index_bytes_nif: 1,
     name_index_patch_nif: 2,
     chunk_job_nif: 6,
-    chunk_step_nif: 1
+    chunk_step_nif: 1,
+    segment_layout_nif: 1,
+    segment_range_nif: 3,
+    segment_limits_nif: 0,
+    segment_digest_new_nif: 0,
+    segment_digest_finish_nif: 1
   ]
 
   # Test hooks, built only with the crate's `test-hooks` feature, which
@@ -128,7 +136,7 @@ defmodule Engram.Native do
   # fixed-nonce seal exists for byte parity with :crypto; a repeated nonce
   # under one key breaks AES-GCM.
   @test_hooks (if "test-hooks" in Application.compile_env(:engram, [__MODULE__, :features], []) do
-                 [envelope_seal_with_nonce_nif: 5]
+                 [envelope_seal_with_nonce_nif: 5, segment_seal_with_nonce_nif: 6]
                else
                  []
                end)
@@ -623,6 +631,53 @@ defmodule Engram.Native do
   def envelope_counts do
     {seal_calls, seal_bytes, open_calls, open_bytes} = envelope_counts_nif()
     [{:envelope_seal, seal_calls, seal_bytes}, {:envelope_open, open_calls, open_bytes}]
+  end
+
+  # Attachment format v2 (native/engram_core/src/segment.rs): the one
+  # definition of segment framing, AAD, layout and the plaintext digest.
+  # `Engram.Attachments.SegmentedCipher` is the Elixir face; call it, not
+  # these.
+
+  @doc """
+  Segment `index` of `count` sealed as `nonce || ct || tag` under `key`
+  (32 bytes) for the upload whose raw 16-byte id is `upload_id`. `:error` on
+  a bad key, `index >= count` or an RNG failure.
+  """
+  def segment_seal(plain, key, upload_id, index, count)
+      when is_binary(plain) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             is_integer(count),
+      do: sized(:segment_seal, plain, [plain, key, upload_id, index, count])
+
+  @doc "A sealed segment's plaintext: `{:ok, plain}`, or `:error` if it does not authenticate."
+  def segment_open(sealed, key, upload_id, index, count)
+      when is_binary(sealed) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             is_integer(count) do
+    case sized(:segment_open, sealed, [sealed, key, upload_id, index, count]) do
+      :error -> :error
+      plain -> {:ok, plain}
+    end
+  end
+
+  @doc "`{part_size, count}` for a new upload of `size` bytes, or nil if too large."
+  def segment_layout(size) when is_integer(size) and size >= 0, do: segment_layout_nif(size)
+
+  @doc """
+  Segment `index` of a `size`-byte file written at `part_size`:
+  `{sealed_offset, sealed_len, plain_len}`, or nil past the last segment.
+  """
+  def segment_range(size, part_size, index)
+      when is_integer(size) and size >= 0 and is_integer(part_size) and part_size > 0 and
+             is_integer(index) and index >= 0,
+      do: segment_range_nif(size, part_size, index)
+
+  @doc "`{overhead, part_size, max_size}` of format v2."
+  def segment_limits, do: segment_limits_nif()
+
+  @doc "The v2 plaintext digest (32 bytes) of `pieces`, the file's bytes in order."
+  def segment_digest(pieces) do
+    state = segment_digest_new_nif()
+    Enum.each(pieces, &(:ok = sized(:segment_digest_update, &1, [state, &1])))
+    segment_digest_finish_nif(state)
   end
 
   @doc """
