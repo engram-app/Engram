@@ -104,6 +104,9 @@ function sanitizeSvg(purify: Purify, svg: string): string {
 		// a URL at all: no <a>, <use> or <image>, no href of any kind.
 		FORBID_TAGS: ["style", "foreignObject", "a", "use", "image"],
 		FORBID_ATTR: ["href", "xlink:href"],
+		// The SVG profile drops `role`; Pele's root carries
+		// role="graphics-document document", which screen readers need.
+		ADD_ATTR: ["role"],
 	});
 }
 

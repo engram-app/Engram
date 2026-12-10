@@ -69,6 +69,17 @@ describe("renderMermaid", () => {
 		expect(svg).toContain("var(--pele-node)");
 	});
 
+	// Pele marks the root as an ARIA graphics document; screen readers announce
+	// "flowchart", "sequence", ... from it. The sanitizer must keep that.
+	it("keeps the diagram's ARIA role and role description", async () => {
+		renderAsync.mockResolvedValueOnce({
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" class="pele" role="graphics-document document" aria-roledescription="flowchart" viewBox="0 0 10 10">${KEEP}</svg>`,
+		});
+		const svg = await renderMermaid("graph TD; A-->B");
+		expect(svg).toContain('role="graphics-document document"');
+		expect(svg).toContain('aria-roledescription="flowchart"');
+	});
+
 	it("gives every render its own id prefix, so two diagrams on a page never share ids", async () => {
 		await renderMermaid("graph TD");
 		await renderMermaid("graph TD");
