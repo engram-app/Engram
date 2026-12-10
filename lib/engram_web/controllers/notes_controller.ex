@@ -160,6 +160,9 @@ defmodule EngramWeb.NotesController do
         {:error, :too_large} ->
           too_large(conn)
 
+        {:error, {:invalid_canvas, rule}} ->
+          conn |> put_status(422) |> json(%{error: "invalid_canvas", reason: rule})
+
         {:error, reason} ->
           require Logger
 

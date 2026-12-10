@@ -7,7 +7,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.JsonStrings
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
-  alias Engram.Notes.Frontmatter
+  alias Engram.Notes.{CrdtBridge, Frontmatter}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -373,6 +373,19 @@ defmodule Engram.MCP.Handlers do
 
   def handle("create_note", user, vault, args) do
     title = title(args)
+
+    if String.ends_with?(title, ".canvas") do
+      ToolError.error(
+        :invalid_arguments,
+        "create_note makes markdown notes only (it appends .md). " <>
+          "Use write_note with path \"#{title}\" and a JSON canvas body."
+      )
+    else
+      create_markdown_note(user, vault, args, title)
+    end
+  end
+
+  defp create_markdown_note(user, vault, args, title) do
     content = args["content"] || ""
 
     folder =
@@ -1309,7 +1322,7 @@ defmodule Engram.MCP.Handlers do
 
     case found do
       {:error, :not_found} ->
-        content = with_title_heading(text, Path.basename(path, ".md"))
+        content = maybe_title_heading(path, text)
 
         Notes.upsert_note(
           user,
@@ -1909,6 +1922,9 @@ defmodule Engram.MCP.Handlers do
       {:error, :too_large} ->
         ToolError.error(:note_too_large, @too_large)
 
+      {:error, {:invalid_canvas, rule}} ->
+        ToolError.error(:invalid_canvas, "Not a valid .canvas: #{rule}")
+
       {:error, :crdt_state_drift} ->
         ToolError.error(
           :note_state_drift,
@@ -2213,6 +2229,13 @@ defmodule Engram.MCP.Handlers do
   # properties from byte 0, so keeping them would break it just the same.
   # A leading BOM goes with them: String.trim_leading/1 does not count U+FEFF
   # as whitespace, so it would otherwise shield the blanks behind it.
+  # A heading only belongs in markdown: ahead of a .canvas body it breaks the JSON.
+  defp maybe_title_heading(path, text) do
+    if CrdtBridge.markdown_path?(path),
+      do: with_title_heading(text, Path.basename(path, ".md")),
+      else: text
+  end
+
   defp with_title_heading(content, title) do
     bare = String.replace_prefix(content, "\uFEFF", "")
     {fm, _body} = Frontmatter.split(bare)

@@ -24,6 +24,7 @@ defmodule Engram.Notes do
 
   alias Engram.Notes.{
     BulkRename,
+    CanvasCodec,
     Chunk,
     ChunkPoint,
     ContentCommit,
@@ -160,6 +161,19 @@ defmodule Engram.Notes do
 
   defp check_size(content) when byte_size(content) > @max_note_bytes, do: {:error, :too_large}
   defp check_size(_content), do: :ok
+
+  # A canvas body CanvasCodec rejects is stored with empty structural maps, so
+  # a device would show a blank board while the write answered "saved" (#2295).
+  # Empty is allowed: the plugin's structural canvas keeps its Y.Text empty.
+  defp check_canvas(path, content) do
+    with :canvas <- CrdtBridge.shape(path),
+         true <- String.trim(content) != "",
+         {:error, rule} <- CanvasCodec.validate(content) do
+      {:error, {:invalid_canvas, rule}}
+    else
+      _ -> :ok
+    end
+  end
 
   @doc """
   Composable query scope that restricts a `Note` query to kind='note' rows.
@@ -1101,6 +1115,7 @@ defmodule Engram.Notes do
     with :ok <- check_size(content),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, path} <- validate_path(path),
+         :ok <- check_canvas(path, content),
          {:ok, hash} <- content_hash(user, content),
          # The doc (and so the stored content_hash) holds LF for a markdown note
          # (`maybe_merge_crdt`), so a CRLF body is also named by its LF hash:
