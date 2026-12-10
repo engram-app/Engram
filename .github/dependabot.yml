@@ -59,6 +59,12 @@ updates:
       cargo-minor:
         applies-to: version-updates
         update-types: [patch, minor]
+    ignore:
+      # lingua 1.8.0 low-accuracy mode misdetects long English markdown
+      # docs, which picks the wrong keyword stemmer. Pinned =1.7.2 in
+      # native/engram_native/Cargo.toml; revisit when upstream fixes it.
+      - dependency-name: "lingua"
+        versions: ["1.8.x"]
 
   - package-ecosystem: github-actions
     directory: /
