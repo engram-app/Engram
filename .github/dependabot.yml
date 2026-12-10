@@ -50,6 +50,13 @@ updates:
       interval: weekly
       day: wednesday
     open-pull-requests-limit: 10
+    # lingua 1.8.0 low-accuracy-mode ngram boosting misdetects long English
+    # markdown docs (de/et/fi/...), fails
+    # test/engram/keyword_index/lang_detect_test.exs:62. Revisit on the next
+    # lingua release or after dropping low-accuracy mode with RSS+bench.
+    ignore:
+      - dependency-name: lingua
+        versions: ["1.8.x"]
     cooldown:
       default-days: 3
       semver-major-days: 14
