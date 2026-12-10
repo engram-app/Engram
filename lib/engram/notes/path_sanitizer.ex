@@ -28,6 +28,25 @@ defmodule Engram.Notes.PathSanitizer do
   # Legit paths settle in one or two passes; this only bounds a hostile nesting.
   @max_decode_passes 8
 
+  # The one source of truth for how big a stored path may be (notes, folders,
+  # attachments). 4 KB is Linux's PATH_MAX, so no device can hold a longer
+  # relative path anyway; 64 levels is far past any real vault and keeps the
+  # per-ancestor work (folder derivation, `Materialization.ancestors/1`) small.
+  @max_path_bytes 4_096
+  @max_segments 64
+
+  # Directory names a client must never be handed by sync: the vault's own
+  # config, a git repo inside the vault, and Obsidian's trash. Compared after
+  # `canonical_segment/1`, so case, Unicode compatibility forms and
+  # filesystem-ignored characters cannot disguise them. "git~1" is the NTFS
+  # 8.3 short name of ".git". "" is a segment of only dots or spaces (`...`,
+  # two fullwidth full stops, U+FF0E), which Windows resolves as a dot-segment.
+  @reserved_segments [".obsidian", ".git", ".trash", "git~1", ""]
+
+  # Code points HFS+ ignores in names (as git's `is_hfs_dotgit` lists them),
+  # plus the zero-width space: `.git` with U+200C inside IS `.git` on macOS.
+  @ignorable ~r/[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{206A}-\x{206F}\x{FEFF}]/u
+
   @doc """
   Sanitizes a note path. Returns the cleaned path string.
   """
@@ -66,9 +85,61 @@ defmodule Engram.Notes.PathSanitizer do
     case {sanitize(path), String.trim(path)} do
       {"", root} when root in ["", "/"] -> {:ok, ""}
       {"", _} -> {:error, :invalid_path}
-      {clean, _} -> {:ok, clean}
+      {clean, _} -> with :ok <- check(clean), do: {:ok, clean}
     end
   end
+
+  @doc "Largest stored path, in bytes."
+  @spec max_path_bytes() :: pos_integer()
+  def max_path_bytes, do: @max_path_bytes
+
+  @doc "Most segments a stored path may have."
+  @spec max_segments() :: pos_integer()
+  def max_segments, do: @max_segments
+
+  @doc """
+  Whether a SANITIZED path may be written: at most `max_path_bytes/0` bytes and
+  `max_segments/0` segments, and no segment that names a reserved directory
+  (`.obsidian`, `.git`, `.trash`) or a dot-segment once case-folded,
+  NFKC-normalized and stripped of filesystem-ignored characters.
+
+  `sanitize/1` stays a pure rewrite (reads and deletes must still reach any
+  stored path); every write path calls this on the sanitized result, so a
+  client can never create a path another device would write into its vault
+  config or a git directory.
+  """
+  @spec check(String.t()) :: :ok | {:error, :invalid_path}
+  def check(path) when byte_size(path) > @max_path_bytes, do: {:error, :invalid_path}
+
+  def check(path) when is_binary(path) do
+    segments = :binary.split(path, "/", [:global])
+
+    if length(segments) > @max_segments or Enum.any?(segments, &reserved_segment?/1),
+      do: {:error, :invalid_path},
+      else: :ok
+  end
+
+  # NFKC can turn a fullwidth solidus into a separator, so the canonical form
+  # is split again and every part judged on its own.
+  defp reserved_segment?(segment) do
+    segment
+    |> canonical_segment()
+    |> String.split(["/", "\\"])
+    |> Enum.any?(fn part -> part != "" and trim_windows(part) in @reserved_segments end)
+  end
+
+  defp canonical_segment(segment) do
+    normalized =
+      case :unicode.characters_to_nfkc_binary(segment) do
+        bin when is_binary(bin) -> bin
+        _invalid_utf8 -> segment
+      end
+
+    normalized |> String.replace(@ignorable, "") |> String.downcase()
+  end
+
+  # Windows drops trailing dots and spaces when it resolves a name.
+  defp trim_windows(part), do: String.replace(part, ~r/[. ]+\z/, "")
 
   defp clean_segment(segment) do
     segment
