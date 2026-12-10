@@ -84,7 +84,7 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # cleanup_clerk_users imports `helpers.clerk_constants` (the shared
           # e2e-email predicate, #558), so the helpers package must be checked
@@ -150,7 +150,7 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             e2e/scripts/cleanup_clerk_users.py
@@ -201,7 +201,7 @@ jobs:
       # only update-obsidian.sh, but that left `core.sparseCheckout=true` and
       # skip-worktree bits on the shared self-hosted runner workspace, poisoning
       # subsequent CI jobs (mix.exs absent → "Could not find a Mix.Project").
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Update Obsidian to latest release
         run: |
@@ -235,11 +235,11 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # full history for first/last commit lookups
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -276,7 +276,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Resolve latest ourselves like the verify.yml jobs: a literal `latest`
       # is unkeyable, so setup-bun re-downloads ~35 MB every run instead of
@@ -287,7 +287,7 @@ jobs:
 
       # Private HOME: never rewrite the shared ~/.bun (see the first setup-bun
       # step in verify.yml for the Text-file-busy race this prevents).
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         env:
           HOME: ${{ runner.temp }}
         with:
@@ -331,7 +331,7 @@ jobs:
 
       - name: Find or update tracking issue
         if: steps.scan.outputs.drift == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           DRIFT_TABLE: ${{ steps.scan.outputs.table }}
         with:
@@ -397,7 +397,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: Dockerfile
           sparse-checkout-cone-mode: false
@@ -432,7 +432,7 @@ jobs:
 
       - name: Find or update tracking issue
         if: steps.scan.outputs.drift == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PINNED_OTP: ${{ steps.scan.outputs.pinned_otp }}
           PINNED_EX: ${{ steps.scan.outputs.pinned_ex }}
@@ -499,7 +499,7 @@ jobs:
     steps:
       # Only the redactor: process command lines below can carry OTHER
       # runners' `--jitconfig` credential, and these logs are public.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             scripts/redact_cmdline.sh
@@ -657,7 +657,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch deps
         # Separate from the action's own `install-deps: true` so transient
@@ -665,7 +665,7 @@ jobs:
         run: mix deps.get
 
       - name: Submit Hex SBOM to GitHub
-        uses: erlef/mix-dependency-submission@v1
+        uses: erlef/mix-dependency-submission@c5bd30a0e18822272a914adb7fb153866d491baf # v1.3.5
         with:
           install-deps: true
 
@@ -730,14 +730,14 @@ jobs:
             target: https://mcp.engram.page
             stages: spec
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the drift calculation below needs the deployed sha to
           # exist locally and needs origin/main's ancestry. The default shallow
           # clone silently yields "?" for every run.
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
 
@@ -790,7 +790,7 @@ jobs:
 
       - name: Upload conformance results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Per-target name: upload-artifact@v4+ ERRORS on a duplicate name
           # rather than merging, so a bare `mcp-conformance-results` would make
@@ -806,7 +806,7 @@ jobs:
       # and send someone reading OAuth code over a DNS blip.
       - name: Open or update the regression issue
         if: failure() && steps.conformance.outputs.rc == '1'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TARGET: ${{ github.event.inputs.target-url || matrix.target }}
           DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
@@ -980,7 +980,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ and deps/ for incremental compilation
 
@@ -1095,7 +1095,7 @@ jobs:
       # those; an issue claiming "a vendor changed" would be a lie.
       - name: Open or update the vendor regression issue
         if: failure() && steps.vendors.outputs.rc != '' && steps.vendors.outputs.rc != '0'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('fs')
@@ -1169,7 +1169,7 @@ jobs:
       # run is proof it is not.
       - name: Resolve the vendor issue on a green run
         if: success()
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const titles = [
@@ -1212,7 +1212,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (native/ NIFs)
         # Same install as verify.yml native: rustup in the runner home,

@@ -37,7 +37,7 @@ jobs:
   promote:
     runs-on: [self-hosted, linux, x64, isolated]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SHA }}
       # Kept in lockstep with deploy-frontend in verify.yml — this workflow's
@@ -45,7 +45,7 @@ jobs:
       # meant to be byte-identical. Bump both together or they are not.
       # Private HOME: never rewrite the shared ~/.bun (see the first setup-bun
       # step in verify.yml for the Text-file-busy race this prevents).
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         env:
           HOME: ${{ runner.temp }}
         with: { bun-version: 1.4.0 }
