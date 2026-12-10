@@ -127,7 +127,7 @@ defmodule Engram.Attachments.Verify do
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, file_key} <- unwrap(att, dek),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
-      case Attachments.read_back_digest(object(att), file_key,
+      case Attachments.read_back_digest(Attachments.stored_object(att), file_key,
              concurrency: @read_concurrency,
              exact: true
            ) do
@@ -159,17 +159,6 @@ defmodule Engram.Attachments.Verify do
       {:ok, key} -> {:ok, key}
       :error -> {:error, :unwrap_failed}
     end
-  end
-
-  defp object(att) do
-    %{
-      storage_key: att.storage_key,
-      version_id: att.storage_version_id,
-      size_bytes: att.size_bytes,
-      segment_size: att.segment_size,
-      segment_count: att.segment_count,
-      upload_id: att.upload_id
-    }
   end
 
   # One best-effort probe of the pinned version names the reason; a failed

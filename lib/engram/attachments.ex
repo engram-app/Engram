@@ -1082,24 +1082,7 @@ defmodule Engram.Attachments do
   def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
     state = SegmentedCipher.digest_new()
 
-    read = fn i ->
-      {offset, len, _plain} =
-        SegmentedCipher.segment_range(object.size_bytes, object.segment_size, i)
-
-      with {:ok, sealed} <- read_range(object, offset, len) do
-        case SegmentedCipher.open_segment(
-               sealed,
-               file_key,
-               object.upload_id,
-               i,
-               object.segment_count
-             ) do
-          {:ok, plain} -> {:ok, plain}
-          :error -> {:error, :segment_corrupt}
-        end
-      end
-    end
-
+    read = &open_stored_segment(object, file_key, &1)
     indexes = 0..(object.segment_count - 1)
 
     results =
@@ -1120,6 +1103,44 @@ defmodule Engram.Attachments do
            end),
          :ok <- if(opts[:exact], do: nothing_trailing(object), else: :ok) do
       {:ok, SegmentedCipher.digest_final(state)}
+    end
+  end
+
+  @doc """
+  The stored-object description `read_back_digest/3` takes, for row `att`:
+  pinned to the object version the row recorded (nil reads the current one).
+  """
+  @spec stored_object(Attachment.t()) :: map()
+  def stored_object(%Attachment{} = att) do
+    %{
+      storage_key: att.storage_key,
+      version_id: att.storage_version_id,
+      size_bytes: att.size_bytes,
+      segment_size: att.segment_size,
+      segment_count: att.segment_count,
+      upload_id: att.upload_id
+    }
+  end
+
+  # Segment `i` of `object`: one ranged GET, opened under `file_key`. The one
+  # segment read every v2 reader shares (downloads, the chunked complete's
+  # hash, `VerifyAttachment`). The count comes from the caller, never from
+  # the object, so a truncated object fails on its final segment.
+  defp open_stored_segment(object, file_key, i) do
+    {offset, len, _plain} =
+      SegmentedCipher.segment_range(object.size_bytes, object.segment_size, i)
+
+    with {:ok, sealed} <- read_range(object, offset, len) do
+      case SegmentedCipher.open_segment(
+             sealed,
+             file_key,
+             object.upload_id,
+             i,
+             object.segment_count
+           ) do
+        {:ok, plain} -> {:ok, plain}
+        :error -> {:error, :segment_corrupt}
+      end
     end
   end
 
@@ -1153,21 +1174,17 @@ defmodule Engram.Attachments do
     end
   end
 
-  defp read_segment(%Attachment{segment_size: seg, segment_count: count} = att, key, i) do
-    {offset, len, _plain} = SegmentedCipher.segment_range(att.size_bytes, seg, i)
-
+  # A download's segment read: the current object (unpinned, as before
+  # direct uploads), and a missing one starts the blob reconcile.
+  defp read_segment(%Attachment{} = att, key, i) do
     result =
-      case Storage.adapter().get_range(att.storage_key, offset, len) do
-        {:ok, sealed} ->
-          with :error <- SegmentedCipher.open_segment(sealed, key, att.upload_id, i, count),
-               do: {:error, :segment_corrupt}
-
-        {:error, :not_found} ->
+      case open_stored_segment(%{stored_object(att) | version_id: nil}, key, i) do
+        {:error, {:storage, :not_found}} = err ->
           :ok = reconcile_blobs(att)
-          {:error, {:storage, :not_found}}
+          err
 
-        {:error, reason} ->
-          {:error, {:storage, reason}}
+        other ->
+          other
       end
 
     case result do
