@@ -1,4 +1,4 @@
-// i18n-core 3aeef01b
+// i18n-core 67cc4d4f
 // The translategemma pipeline shared by the web app, the Obsidian plugin and the
 // marketing site: prompts, the checks an answer must pass, and catalog state.
 // Canonical copy: engram-app/Engram frontend/src/i18n/core/. The other repos
