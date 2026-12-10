@@ -1,0 +1,26 @@
+# Phase-3 data migration results this pair (R5 rolled back to R4, 0.111.0)
+# accepts other than `done`. Every other result fails. Seeded from the
+# chunks-removal pair's list (R4 as NEW there), with R4 as OLD here; NOT yet
+# checked by a run. What R5 changes that R4's migrations could meet: the
+# `chunks` table is gone; R4's only reader of it is the chunk_points_backfill
+# copy, which is off once copied? is true (phase 1 sets both ledgers).
+#
+# Format: <shape|*> <name before any ':'> <class> <reason>
+* index_versions skipped-done-noreverify done; reads live notes only, writes no chunk row
+* crdt_state_seed skipped-done-noreverify done; seeds CRDT state from note content, no chunk table
+* envelope_format skipped-done-noreverify done; encryption envelopes of note content, no chunk table
+* link_resolution_keys_unicode_17.0.0 skipped-done-noreverify done; link key stamps on candidates and edges, no chunk table
+* note_split skipped-done-noreverify done; note row split, no chunk table
+* note_index_state skipped-done-noreverify done; fills note_index_state for rows older than its trigger; R4 counts chunk_points
+* note_sizes skipped-done-noreverify done; size columns, no chunk table
+* folder_table skipped-done-noreverify closed in phase 1; folders only
+* note_name skipped-done-noreverify done; note name columns, no chunk table
+* key_aliases skipped-disabled runs only while the vector rebuild mode is on; note key aliases only
+* person_origin_backfill skipped-disabled needs the analytics keys (set in prod, not here); only enqueues PersonOriginSync jobs
+* note_meta skipped-disabled note_meta_backfill flag key defaults off; live notes only
+* canvas_shape skipped-disabled canvas_shape_heal is a :db_fallback flag key, default off; canvas notes only
+# R4 turns the copy off once copied? is true (both ledgers done in phase 1),
+# so it never reads the dropped table.
+* chunk_points_backfill skipped-disabled off by copied?; the ledger is done in phase 1, as on prod
+* note_effective_dates skipped-done-noreverify done (by OLD's @reboot runner or earlier); date columns, no chunk table
+* name_terms skipped-done-noreverify closed by OLD's @reboot runner and its BackfillNameTerms chain before the loop; names only
