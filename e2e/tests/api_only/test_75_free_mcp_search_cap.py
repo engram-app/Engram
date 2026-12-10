@@ -124,9 +124,9 @@ def test_free_mcp_search_cap_binds_and_is_shared_with_rest():
         f"second MCP search must be refused — the Free budget does not bind "
         f"the MCP transport; got {second}"
     )
-    assert "ai_searches_per_day" in text, (
-        f"the refusal must name the limit key so clients can route the upgrade "
-        f"prompt, and must be distinguishable from an outage; got {text}"
+    assert f"Daily limit of {SEARCH_BUDGET} searches reached" in text, (
+        f"the refusal must state the plain-words limit so clients can route the "
+        f"upgrade prompt, and must be distinguishable from an outage; got {text}"
     )
 
     # 3. Same bucket over REST. Switching transport must not buy more searches.
