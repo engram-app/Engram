@@ -14,3 +14,4 @@ ab025c59460ddb713e05eba8a917d54391e56b37 S6 step 3 full_path_hmac retirement (En
 ab327e9759c2a70816de72e5648e4557a6d8b85a keyless batch reads (Engram#2745): on a rollback target without it, MCP get_notes misses every keyless note
 6ab9415c7009a402d62625ba53179c7f2801900f chunks retirement step 2, chunk_points reads (Engram#2806): the chunks write stop (ChunkRows.write_chunks?/1) leaves chunks without rows only it and later can do without
 a9573a4c06bb40b7cfb687cb71bc08ab79c05be4 per-note LATERAL chunk_points counts (Engram#2826): the 0.107.0 budget sweep plans quadratic on prod for big tenants (about 10^9 comparisons on a 39,544-note tenant), so a rollback target without it is not safe
+64a477f2c9fa6088b709fe9e34dad448ff3a3fda chunks retirement R4, no SaaS chunks reads or writes (Engram#2824): R5 drops the chunks table (Engram.Release.ChunksContract), and 0.107.1 to 0.110.0 still delete chunks rows on re-index, trash strip and hard delete
