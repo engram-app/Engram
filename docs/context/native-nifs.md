@@ -720,6 +720,33 @@ The input must only ever be yrs's own fresh re-encode of stored state
   failure, and that aborts the whole BEAM (rule 5 below).
 - A raise would carry the input, a plaintext note body, into error reports.
 
+### Attachment segments (`segment_*`, 2026-12-09, #2896)
+
+Format v2 (framing `nonce || ct || tag`, the 45-byte fixed-width segment AAD,
+layout and offset math, the part-size rule, reader rules, and the v2
+plaintext digest over fixed 8 MiB chunks) lives in
+`native/engram_core/src/segment.rs`, shared with the wasm clients that seal
+parts for direct-to-S3 uploads. `SegmentedCipher` and the upload/read paths
+call it through the NIF; nothing in Elixir rebuilds the AAD or offsets.
+Golden vectors (`native/engram_core/fixtures/segment_v2.json`) were sealed by
+the old Elixir `SegmentedCipher` and checked with Python `cryptography`; the
+Rust tests and `test/engram/attachments/segment_golden_test.exs` both assert
+them.
+
+`bench/segment_cipher.exs` (shared dev box, three runs, noisy; old = Elixir AAD
+and `nonce <> ct` framing around `Envelope`):
+
+| Segment | Seal old | Seal new | Open old | Open new |
+|---|---|---|---|---|
+| 1 KiB | 11-14 us | 8-13 us | 7-11 us | 8-14 us |
+| 64 KiB | 142-294 us | 84-103 us | 84-107 us | 85-92 us |
+| 8 MiB | 16.5-28.4 ms | 13.3-24.7 ms | 12.8-14.6 ms | 12.6-14.5 ms |
+
+Seal saves the Elixir-side copy of the whole segment; open is the same AES
+work either way. Small opens pay `sized/3`'s telemetry event (the envelope
+pair skips it inline); a segment is at most one per 8 MiB of file, so that
+stays.
+
 ## The memory standard
 
 BEAM tooling (`:erlang.memory/0`, `max_heap_size`, recon_alloc) cannot see a

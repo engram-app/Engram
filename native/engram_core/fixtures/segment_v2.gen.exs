@@ -96,7 +96,9 @@ objects =
 
 {short, [s0, s1, s2]} = Enum.find(good, fn {o, _} -> o.name == "short_final" end)
 
-bad = fn name, segs -> Map.merge(short, %{name: name, object: hex.(Enum.join(segs)), ok: false}) end
+bad = fn name, segs ->
+  Map.merge(short, %{name: name, object: hex.(Enum.join(segs)), ok: false})
+end
 
 objects =
   objects ++
@@ -119,11 +121,19 @@ layout = fn size ->
   else
     n = max(div(size + ps - 1, ps), 1)
     last = size - (n - 1) * ps
-    %{size: size, part_size: ps, count: n, last_plain: last, sealed_size: size + n * SegmentedCipher.overhead()}
+
+    %{
+      size: size,
+      part_size: ps,
+      count: n,
+      last_plain: last,
+      sealed_size: size + n * SegmentedCipher.overhead()
+    }
   end
 end
 
-layouts = Enum.map([0, 1, ps - 1, ps, ps + 1, 3 * ps + 7, max_parts * ps, max_parts * ps + 1], layout)
+layouts =
+  Enum.map([0, 1, ps - 1, ps, ps + 1, 3 * ps + 7, max_parts * ps, max_parts * ps + 1], layout)
 
 chunk = 8_388_608
 
