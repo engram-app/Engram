@@ -1,6 +1,11 @@
 defmodule EngramWeb.Router do
   use EngramWeb, :router
 
+  # JSON-only routes: nothing to load, frame or submit. `form-action` is not
+  # covered by `default-src`, so it is named: a served attachment must not be
+  # able to post a form even if a type check ever lets one render as HTML.
+  @api_csp "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
   pipeline :api do
     plug :accepts, ["json"]
 
@@ -13,7 +18,7 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      "content-security-policy" => @api_csp
     }
   end
 
@@ -33,7 +38,7 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      "content-security-policy" => @api_csp
     }
   end
 
@@ -46,11 +51,20 @@ defmodule EngramWeb.Router do
   # new security control can't be added to one and silently missed on the other.
   # Each scope appends its own tail (VaultPlug for REST; OAuthScopeEnforce for
   # MCP) after this pipeline.
+  @authed_parser_opts EngramWeb.BodyLimits.parser_opts(EngramWeb.BodyLimits.max_bytes()) ++
+                        [after_auth: true]
+
   pipeline :authed_api do
     # Vault and MCP requests: every tenant transaction gets the write bound.
     plug EngramWeb.Plugs.StatementTimeout, :write
     plug EngramWeb.Plugs.PreAuthRateLimit
     plug EngramWeb.Plugs.Auth
+    plug EngramWeb.Plugs.PreAuthRateLimit, phase: :verified
+    # The body, up to `BodyLimits.max_bytes/0`, only now that the caller is
+    # verified and within its rate limit (`EngramWeb.Plugs.DeferAuthedBody`
+    # kept the endpoint from parsing it).
+    plug EngramWeb.Plugs.McpBodyParser, @authed_parser_opts
+    plug EngramWeb.Plugs.BodyParser, @authed_parser_opts
     plug EngramWeb.Plugs.AccountDeleted
     plug EngramWeb.Plugs.DeviceFingerprint
     plug EngramWeb.Plugs.RotationLockCheck
@@ -350,7 +364,10 @@ defmodule EngramWeb.Router do
     get "/billing/paddle-client", BillingController, :paddle_client
   end
 
-  # OpenAPI spec — public, no auth. Drives the docs site + CI drift gate.
+  # OpenAPI spec: public, no auth, on purpose. It drives the docs site and AI
+  # clients, and the same document is committed to this public repo
+  # (`openapi.json`), so gating the route would hide nothing. Every route it
+  # lists enforces its own auth.
   # No EngramWeb alias on this scope: RenderSpec is an open_api_spex plug,
   # not an Engram controller.
   scope "/api" do
@@ -380,8 +397,14 @@ defmodule EngramWeb.Router do
 
     # Self-host install census collector (SaaS only; self-host answers 404).
     post "/telemetry/ping", InstallPingController, :create
+  end
 
-    # Public: Clear-Site-Data for a Clerk sign-out (the local logout sets it itself).
+  # Clear-Site-Data for a Clerk sign-out (the local logout sets it itself).
+  # Bearer-only, so a cross-site form cannot make a browser drop its cache; the
+  # SPA calls it before Clerk ends the session. Rate limited before Auth.
+  scope "/api", EngramWeb do
+    pipe_through [:api, :rate_limit_auth, EngramWeb.Plugs.Auth]
+
     post "/auth/clear-cache", ClearCacheController, :create
   end
 

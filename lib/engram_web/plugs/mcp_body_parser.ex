@@ -25,18 +25,29 @@ defmodule EngramWeb.Plugs.McpBodyParser do
 
   require Logger
 
-  def init(parser_opts), do: Plug.Parsers.init(parser_opts)
+  # `after_auth: true` marks the `:authed_api` mount, which parses the body
+  # the endpoint mount left for it (`EngramWeb.Plugs.DeferAuthedBody`).
+  def init(opts) do
+    {after_auth?, parser_opts} = Keyword.pop(opts, :after_auth, false)
+    {Plug.Parsers.init(parser_opts), after_auth?}
+  end
 
   # `path_info`, not `request_path`: the mcp-host root rewrites to
   # `/api/mcp/`, and the router treats the trailing slash as the same route.
-  def call(%Plug.Conn{method: "POST", path_info: ["api", "mcp"]} = conn, parsers) do
+  def call(%Plug.Conn{method: "POST", path_info: ["api", "mcp"]} = conn, {parsers, after_auth?}) do
+    if after_auth? or not EngramWeb.Plugs.DeferAuthedBody.deferred?(conn),
+      do: parse(conn, parsers),
+      else: conn
+  end
+
+  def call(conn, _opts), do: conn
+
+  defp parse(conn, parsers) do
     Plug.Parsers.call(conn, parsers)
   rescue
     e in Plug.Parsers.ParseError -> refuse(conn, 400, -32_700, "Parse error", e)
     e in Plug.Parsers.RequestTooLargeError -> refuse(conn, 413, -32_600, "Request too large", e)
   end
-
-  def call(conn, _parsers), do: conn
 
   defp refuse(conn, status, code, message, exception) do
     Logger.info(
