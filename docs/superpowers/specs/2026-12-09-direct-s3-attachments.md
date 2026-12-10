@@ -112,6 +112,21 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     that path is a changed write and the force push re-uploads.
     `identical_or_changed/4` adopts only rows with `verified` not false.
     Server-route rows are born verified.
+  - The job is keyed to the row version it was enqueued for, not the row
+    id alone. A changed write updates the same row id in place with a new
+    `storage_key` (`Uploads.commit_attachment`), so a job that read the
+    row late, or poisoned by id, would brand a newer legit write broken.
+    Job args: `attachment_id`, `storage_key`, `storage_version_id`,
+    `content_hash` (no key material, no digest). It reads the object at
+    that version, and both the poison and the `verified = true` write are
+    one conditional update matching all four; zero rows updated means the
+    row moved on and the job ends. The unwrapped key comes from the row at
+    run time and is checked against the same `storage_key`.
+  - An unverified row is never served: `download-targets` answers it with
+    a per-item `unverified` (no URL, no key), and the listing flags it so a
+    device holding the file re-uploads it, like an absent server copy, and
+    no device pulls it. Until the job runs a row is `verified = nil` and is
+    served; a bad one then fails the reader rules on the client, loudly.
   - The client sends the unkeyed `plaintext_digest`, a fingerprint of the
     file: it is redacted like the key (section 7) and never stored.
   - Rows get `content_hash_version` (1 = old, 2 = new). A byte-identical
@@ -156,9 +171,14 @@ working for the server route.
      object and, on abort, delete it.
    - Start is idempotent per `client_upload_id`: a retry with the same id,
      path, size and key (compared after unwrapping, constant time) returns
-     the same session with fresh URLs. Any other reuse is 409. Without this a
-     lost start response leaks a session that holds quota and a cap slot for
-     24 h.
+     the same *open* session with fresh URLs. Any other reuse is 409. Without
+     this a lost start response leaks a session that holds quota and a cap
+     slot for 24 h. A retry that finds the session already completed gets
+     the committed row, as a retried complete does (`committed/3`), and
+     **never a URL**: its storage key is now the live row's object, and a
+     fresh single-part `PutObject` URL would write a new current version
+     over it. The lookup is scoped to user and vault (`Uploads.fetch/3`); an
+     id held by another tenant's session is a plain 409.
    - The client seals, hashes and keeps the sealed bytes until they are PUT
      (a re-seal draws a new random nonce, so it would not match the signed
      checksum). That is why a call is bounded by sealed bytes (64 MiB), not
@@ -170,6 +190,8 @@ working for the server route.
    - `part-urls` bumps the session's `updated_at`. Part PUTs go to S3, which
      the sweep cannot see (F12), so this is what keeps a long upload alive;
      a 10-minute TTL forces at least one call per 10 minutes of upload.
+     `part-urls` has the same 64 MiB-per-call bound and refuses a session
+     that is not open.
    - Single-part files (most attachments): `PutObject` presigned, no multipart.
      The 7-day abort-incomplete rule does not cover a finished `PutObject`,
      so the sweep's drop must delete the object when there is no multipart id.
@@ -259,6 +281,17 @@ repointed to it in the same change.
   not matching the signed checksum and signed length; complete re-verifies
   sizes; the 24 h sweep and 7-day lifecycle rule abort the rest. Without a
   URL there is no write.
+  - Residual, versioned bucket (F6): a delete only adds a delete marker, so
+    bytes from a dropped or mismatched session stay as a noncurrent version
+    for 30 days. And a single-part `PutObject` URL can be replayed until it
+    expires, each replay a new version of at most 8 MiB (multipart parts are
+    replaced, not versioned). Bound: one 10-minute URL per part, issued only
+    to an open session, behind the rate limiter. Not closed by granting the
+    task role `s3:DeleteObjectVersion`: that would let a compromised task
+    erase the version history that is our delete recovery. Instead: a
+    CloudWatch alarm on the bucket's noncurrent bytes and a per-user metric
+    of URLs issued; server reads of direct rows pin `storage_version_id`
+    too, so a replayed version is never read.
 - Server route stays for MCP agents, API keys and self-host database storage
   (cannot presign, F1 in the chunked doc). Self-host MinIO gets direct mode.
 
@@ -307,6 +340,9 @@ repointed to it in the same change.
   body is longer or shorter than the signed length is rejected by S3.
 - `VerifyAttachment`: a part sealed with the wrong key or index marks the
   row unverified, and the next upload of the same bytes is a changed write.
+  A job for a broken write whose row was overwritten by a good write before
+  it ran changes nothing on the new row. An unverified row gets no URL.
+- Start retry on a completed session returns the committed row and no URL.
 - Download target for a foreign or deleted path is 404 and leaks no URL.
 - Log and Sentry capture tests: no `file_key`, no `plaintext_digest`, no
   `X-Amz-Signature`.
