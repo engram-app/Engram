@@ -168,6 +168,21 @@
             "x-struct": null,
             "x-validate": null
           },
+          "requested_at": {
+            "description": "Present only when a `user_code` query param is supplied. When the device started this link. Null when the code is invalid.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "requested_from_this_network": {
+            "description": "Present only when a `user_code` query param is supplied. Whether the device that started this link did so from the same IP address as this request. Null when the code is invalid or predates the field. Never the address itself.",
+            "nullable": true,
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
           "suggested_device_name": {
             "description": "Present only when a `user_code` query param is supplied. The name the plugin suggested for its device (hostname or platform), for a default connection label. Null when the code is invalid or the plugin sent none.",
             "nullable": true,
