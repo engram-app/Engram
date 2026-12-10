@@ -49,17 +49,19 @@ const WEAK_PARENT_ROOT: u8 = 0b0010_0000;
 /// Whether a y-protocols v1 message is safe to hand to y_ex. A sync step 1
 /// must hold a plausible state vector, a step 2 or update a whole update,
 /// an awareness message a bounded entry list. Other message types carry
-/// nothing yrs sizes from, so they pass.
+/// nothing yrs sizes from, so they pass. A frame without a one-byte tag
+/// fails (see [`Reader::tag`]).
 pub fn frame_ok(frame: &[u8]) -> bool {
     let mut r = Reader::new(frame);
-    match r.var(8) {
-        Some(MSG_SYNC) => match (r.var(8), r.bytes()) {
+    match r.tag() {
+        Some(MSG_SYNC) => match (r.tag(), r.bytes()) {
             (Some(SYNC_STEP1), Some(sv)) => sv_ok(sv),
             (Some(SYNC_STEP2 | SYNC_UPDATE), Some(update)) => update_ok(update),
             _ => false,
         },
         Some(MSG_AWARENESS) => r.bytes().is_some_and(awareness_ok),
-        _ => true,
+        Some(_) => true,
+        None => false,
     }
 }
 
@@ -290,6 +292,15 @@ impl<'a> Reader<'a> {
         None
     }
 
+    /// A y-protocols message or sync step tag. yrs reads a tag as a varint
+    /// that wraps at 32 bits, while y_ex and the channel match it as one raw
+    /// byte, so a longer form could mean a different message to each. Every
+    /// Yjs client writes one byte below 0x80; anything else is refused.
+    fn tag(&mut self) -> Option<u64> {
+        let b = self.u8()?;
+        (b < 0x80).then_some(b as u64)
+    }
+
     /// A signed varint (6 bits and a sign in the first byte), 10 bytes at most.
     fn signed(&mut self) -> Option<()> {
         for _ in 0..10 {
@@ -353,12 +364,9 @@ mod tests {
             .collect()
     }
 
-    fn varuint(mut n: u64, out: &mut Vec<u8>) {
-        while n >= 0x80 {
-            out.push((n as u8) | 0x80);
-            n >>= 7;
-        }
-        out.push(n as u8);
+    /// lib0's own varint writer, so the tests never restate the encoding.
+    fn varuint(n: u64, out: &mut Vec<u8>) {
+        yrs::encoding::write::Write::write_var(out, n);
     }
 
     /// `<<0, kind, varUint8Array(payload)>>`.
@@ -570,7 +578,41 @@ mod tests {
     fn other_message_types_pass_through() {
         assert!(frame_ok(&[3])); // query awareness
         assert!(frame_ok(&[7, 7, 7]));
-        assert!(frame_ok(&[]));
+    }
+
+    #[test]
+    fn message_tags_must_be_one_byte() {
+        use yrs::encoding::read::{Cursor, Read};
+
+        // A payload that must never reach yrs (see the delete set test).
+        let mut bomb = vec![0, 1, 5];
+        varuint(u32::MAX as u64, &mut bomb);
+
+        // A five-byte tag yrs reads as sync (its u32 varint wraps), followed
+        // by a step2 frame body.
+        let wide = [0x80, 0x80, 0x80, 0x80, 0x10];
+        assert_eq!(Cursor::new(&wide).read_var::<u8>().ok(), Some(0));
+        let mut f = wide.to_vec();
+        f.extend_from_slice(&sync_frame(1, &bomb)[1..]);
+        assert!(!frame_ok(&f));
+
+        // Same for an awareness tag.
+        let mut f = vec![0x81, 0x80, 0x80, 0x80, 0x10];
+        varuint(3, &mut f);
+        f.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x10]);
+        assert!(!frame_ok(&f));
+
+        // A two-byte sync step tag (y_ex reads it, the channel's raw byte
+        // match does not), around a real update.
+        let (_, real) = golden().remove(0);
+        let mut f = vec![0, 0x81, 0x00];
+        varuint(real.len() as u64, &mut f);
+        f.extend_from_slice(&real);
+        assert!(!frame_ok(&f));
+        assert!(frame_ok(&sync_frame(1, &real)));
+
+        // No tag at all.
+        assert!(!frame_ok(&[]));
     }
 
     #[test]

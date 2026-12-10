@@ -3,6 +3,7 @@ defmodule EngramWeb.CrdtChannelTest do
   import Ecto.Query, only: [from: 2]
 
   import ExUnit.CaptureLog
+  import Engram.YjsWire, only: [sync_frame: 2]
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, CheckpointInterleave, Crypto, Fixtures, Notes, Vaults}
@@ -3364,7 +3365,7 @@ defmodule EngramWeb.CrdtChannelTest do
       deep = <<1, 1, 1, 0, 0x28, 1, 1, ?m, 1, ?k, 1>> <> nested <> <<0>>
 
       for update <- [counts, deep], kind <- [1, 2] do
-        frame = <<0, kind>> <> leb128(byte_size(update)) <> update
+        frame = sync_frame(kind, update)
         ref = push(socket, "crdt_msg", %{"doc_id" => doc_id, "b64" => Base.encode64(frame)})
         assert_reply ref, :error, %{reason: "implausible_state_vector"}, 3000
       end
@@ -4799,7 +4800,4 @@ defmodule EngramWeb.CrdtChannelTest do
     Sandbox.allow(Repo, self(), joined.channel_pid)
     joined
   end
-
-  defp leb128(n) when n < 0x80, do: <<n>>
-  defp leb128(n), do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
 end

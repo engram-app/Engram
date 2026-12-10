@@ -2,6 +2,8 @@ defmodule Engram.Native.YjsFrameOkTest do
   # async: false: the telemetry handler sees every NIF call in the VM.
   use ExUnit.Case, async: false
 
+  import Engram.YjsWire, only: [sync_frame: 2]
+
   alias Engram.Native
 
   # Real v1 updates written by the JS Yjs library the clients use, shared
@@ -16,17 +18,12 @@ defmodule Engram.Native.YjsFrameOkTest do
             {name, Base.decode16!(hex, case: :lower)}
           end)
 
-  defp frame(kind, payload), do: <<0, kind>> <> leb128(byte_size(payload)) <> payload
-
-  defp leb128(n) when n < 0x80, do: <<n>>
-  defp leb128(n), do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
-
   test "every golden JS update passes and y_ex applies it" do
     assert length(@golden) > 15
 
     for {name, update} <- @golden do
-      assert Native.yjs_frame_ok?(frame(1, update)), "#{name} as step2"
-      assert Native.yjs_frame_ok?(frame(2, update)), "#{name} as update"
+      assert Native.yjs_frame_ok?(sync_frame(1, update)), "#{name} as step2"
+      assert Native.yjs_frame_ok?(sync_frame(2, update)), "#{name} as update"
       assert :ok = Yex.apply_update(Yex.Doc.new(), update), name
     end
   end
@@ -50,7 +47,7 @@ defmodule Engram.Native.YjsFrameOkTest do
     )
 
     try do
-      assert Native.yjs_frame_ok?(frame(2, update))
+      assert Native.yjs_frame_ok?(sync_frame(2, update))
       assert_received {:dirty, true}
       assert Native.yjs_frame_ok?(<<0, 2, 2, 0, 0>>)
       assert_received {:dirty, false}

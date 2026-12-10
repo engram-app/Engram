@@ -3,6 +3,8 @@ defmodule Engram.Notes.CrdtTransportTest do
   # module on the shared-mode sandbox so room-spawning and read tests coexist.
   use Engram.DataCase, async: false
 
+  import Engram.YjsWire, only: [leb128: 1]
+
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtTransport, CrdtUpdateLog, Note}
 
@@ -741,6 +743,20 @@ defmodule Engram.Notes.CrdtTransportTest do
       end
     end
 
+    test "a message or sync tag longer than one byte is rejected" do
+      update = <<0, 1, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>
+      body = <<1, byte_size(update)>> <> update
+      # yrs reads this five-byte tag as sync (its u32 varint wraps).
+      refute CrdtTransport.safe_wire_frame?(<<0x80, 0x80, 0x80, 0x80, 0x10>> <> body)
+      # A two-byte step tag around a real update.
+      doc = CrdtBridge.new_doc()
+      Yex.Text.insert(Yex.Doc.get_text(doc, "content"), 0, "hello")
+      {:ok, real} = Yex.encode_state_as_update(doc)
+      refute CrdtTransport.safe_wire_frame?(<<0, 0x81, 0x00>> <> leb128(byte_size(real)) <> real)
+      assert CrdtTransport.safe_wire_frame?(<<0, 1>> <> leb128(byte_size(real)) <> real)
+      refute CrdtTransport.safe_wire_frame?(<<>>)
+    end
+
     test "an update nesting Any values thousands deep is rejected" do
       # One item at root "m" holding ContentAny: 5,000 arrays of one, a null.
       nested = :binary.copy(<<117, 1>>, 5_000) <> <<126>>
@@ -781,7 +797,4 @@ defmodule Engram.Notes.CrdtTransportTest do
       refute CrdtTransport.safe_wire_frame?(<<0, 0, 0>>)
     end
   end
-
-  defp leb128(n) when n < 0x80, do: <<n>>
-  defp leb128(n), do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
 end
