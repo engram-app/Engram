@@ -1062,22 +1062,11 @@ defmodule Engram.Workers.ReconcileEmbeddingsTest do
     insert(:note, Keyword.merge(defaults, attrs))
   end
 
+  # The note's one chunk row, on `chunk_points` (the shared fixture; the
+  # legacy `chunks` table is gone from release R5).
   defp insert_chunk!(note) do
-    {:ok, _} =
-      Engram.Repo.with_tenant(note.user_id, fn ->
-        %Engram.Notes.Chunk{}
-        |> Engram.Notes.Chunk.changeset(%{
-          note_id: note.id,
-          user_id: note.user_id,
-          vault_id: note.vault_id,
-          position: 0,
-          char_start: 0,
-          char_end: 10,
-          qdrant_point_id: Ecto.UUID.generate()
-        })
-        |> Engram.Repo.insert!()
-      end)
-
+    user = Engram.Repo.get!(Engram.Accounts.User, note.user_id, skip_tenant_check: true)
+    _ = Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate())
     :ok
   end
 

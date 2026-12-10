@@ -57,7 +57,6 @@ defmodule Engram.Release.NotesPathExpand do
 
   alias Engram.Logger.Metadata
   alias Engram.Release.BootStep
-  alias Engram.Repo.Maintenance
 
   require Logger
 
@@ -198,55 +197,16 @@ defmodule Engram.Release.NotesPathExpand do
 
   @doc """
   `{:ok, n}` for a `SELECT count(*) ...` over every tenant's `notes`, or
-  `{:error, e}` (L's duplicate probe; release P's unkeyed probe). The
-  migrator owns `notes` but is not a superuser, so FORCE RLS filters every
-  row it reads: in prod a probe on its session counts nothing. The
-  maintenance credential's `maintenance_all` policy sees every tenant, so
-  the probe runs there when it is configured (SaaS), on a one-connection
-  pool opened for it (the eval starts no app). Without it (self-host, whose
-  migrator is a superuser) it runs on the migrator session.
+  `{:error, e}` (L's duplicate probe; release P's unkeyed probe), through
+  the maintenance credential where one is configured
+  (`BootStep.cross_tenant/2`: FORCE RLS hides every row from the migrator).
   """
   @spec count(BootStep.session(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def count(session, sql) do
-    left = BootStep.statement_ms(session)
-
-    result =
-      if Application.get_env(:engram, :maintenance_repo_enabled, false) and left >= 1_000 do
-        with_maintenance(fn ->
-          Maintenance.transaction(fn ->
-            _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
-            Maintenance.query!(sql, [], timeout: left + 5_000)
-          end)
-        end)
-      else
-        BootStep.query(session, sql)
-      end
-
-    case result do
-      {:ok, %{rows: [[n]]}} -> {:ok, n}
+    case BootStep.cross_tenant(session, fn repo -> repo.query!(sql).rows end) do
+      {:ok, [[n]]} -> {:ok, n}
+      {:ok, rows} -> {:error, {:unexpected_rows, length(rows)}}
       {:error, e} -> {:error, e}
-    end
-  rescue
-    e -> {:error, e}
-  end
-
-  # The running pool when there is one (a node, a test); else one connection
-  # from the pool's config, for this probe only, stopped after it.
-  defp with_maintenance(fun) do
-    case Process.whereis(Maintenance) do
-      nil ->
-        {:ok, pid} = Maintenance.start_link(name: nil, pool_size: 1)
-
-        try do
-          _ = Maintenance.put_dynamic_repo(pid)
-          fun.()
-        after
-          _ = Maintenance.put_dynamic_repo(Maintenance)
-          Supervisor.stop(pid)
-        end
-
-      _pid ->
-        fun.()
     end
   end
 end

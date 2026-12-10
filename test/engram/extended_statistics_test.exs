@@ -7,7 +7,8 @@ defmodule Engram.ExtendedStatisticsTest do
   # (dependencies, ndistinct) teaches it the dependency.
   use Engram.DataCase, async: false
 
-  @tables ~w(notes attachments note_links chunks)
+  # `chunks` and its statistics are dropped in release R5.
+  @tables ~w(notes attachments note_links)
 
   test "every vault-scoped table carries (user_id, vault_id) statistics" do
     for t <- @tables do

@@ -165,7 +165,6 @@ defmodule Engram.Notes.HardDelete do
       |> Repo.delete_all()
     end
 
-    :ok = ChunkRows.retire!(ids)
     _ = ChunkRows.recount!(ids)
     for id <- ids, do: :ok = NameTerms.on_note_deleted(user_id, id)
 

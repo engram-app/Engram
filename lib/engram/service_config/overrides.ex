@@ -118,10 +118,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
-    # Step 1 of retiring `chunks`: the `chunk_points` backfill
-    # (`DataMigrations.ChunkPoints`), default off until the previous release
-    # is gone.
-    chunk_points_backfill: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -161,6 +157,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # and link-key columns (`Engram.Release.NotesPathContract`), default on.
     # Flag-owned: the step reads the flags source once at boot.
     notes_path_contract: :boolean,
+    # Release R5's owner-run boot drop of the `chunks` table
+    # (`Engram.Release.ChunksContract`), default on. Flag-owned the same way.
+    chunks_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
@@ -202,7 +201,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
-    chunk_points_backfill: :db_fallback,
     note_name_key: :db_fallback,
     folder_table_backfill: :db_fallback,
     name_terms_backfill: :db_fallback,
@@ -215,6 +213,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_name_unique_build: :flags_only,
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
+    chunks_contract: :flags_only,
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,

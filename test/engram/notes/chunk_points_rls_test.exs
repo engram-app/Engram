@@ -11,7 +11,7 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
   import Engram.RlsCase
 
   alias Engram.{Crypto, Notes}
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes.ChunkPoint
 
   setup do
     {:ok, a} = insert(:user) |> Crypto.ensure_user_dek()
@@ -34,22 +34,6 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
 
     {:ok, dek} = Crypto.get_dek(user)
     id = Ecto.UUID.generate()
-
-    Repo.insert_all(
-      Chunk,
-      [
-        %{
-          note_id: note.id,
-          user_id: user.id,
-          vault_id: vault.id,
-          position: 0,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: id
-        }
-      ],
-      skip_tenant_check: true
-    )
 
     Repo.insert!(
       struct(
@@ -132,22 +116,6 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
     {:ok, dek} = Crypto.get_dek(ctx.a.user)
     ck = Crypto.dek_content_hash_key_from_bytes(dek)
     id = Ecto.UUID.generate()
-
-    Repo.insert_all(
-      Chunk,
-      [
-        %{
-          note_id: note.id,
-          user_id: ctx.a.user.id,
-          vault_id: note.vault_id,
-          position: 0,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: id
-        }
-      ],
-      skip_tenant_check: true
-    )
 
     Repo.insert!(
       %ChunkPoint{
