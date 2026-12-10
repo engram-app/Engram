@@ -10,7 +10,7 @@ defmodule Engram.Links.RewriterTest do
   alias Engram.Links
   alias Engram.Links.{Parser, Rewriter}
   alias Engram.Notes
-  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtRegistry}
+  alias Engram.Notes.{CrdtBridge, CrdtRegistry}
   alias Yex.Sync.SharedDoc
 
   setup do
@@ -706,9 +706,10 @@ defmodule Engram.Links.RewriterTest do
       assert note.content =~ "see [[Fresh]]"
     end
 
-    # A valid canvas must stay valid: a rename to a name with a tab would splice
-    # a raw tab into a JSON string, so the rewrite is refused, never stored.
-    test "valid canvas is not stored as invalid JSON by a link rewrite", %{
+    # A canvas that is valid JSON must stay valid: a rename to a name with a tab
+    # would splice a raw tab into a JSON string, so the rewrite is refused and the
+    # stored bytes are untouched. (`keep_opaque_canvas: true` stored the bad JSON.)
+    test "valid canvas is refused, not stored as invalid JSON, on a tab rename", %{
       user: user,
       vault: vault
     } do
@@ -720,8 +721,6 @@ defmodule Engram.Links.RewriterTest do
       body =
         ~s({"nodes":[{"id":"a","type":"text","text":"see [[Old]]","x":0,"y":0,"width":10,"height":10}],"edges":[]})
 
-      # A fixture row has no CRDT state, so the rewrite takes the legacy
-      # upsert_note path (the only one `keep_opaque_canvas` reaches).
       canvas = Engram.Fixtures.insert_note!(user, vault, %{path: "V.canvas", content: body})
       :ok = Links.replace_links(user, vault, canvas.id, Parser.extract(body))
 
@@ -732,7 +731,6 @@ defmodule Engram.Links.RewriterTest do
 
       {:ok, note} = Notes.get_note(user, vault, "V.canvas")
       assert note.content == body
-      assert {:ok, _} = CanvasCodec.validate(note.content)
     end
   end
 

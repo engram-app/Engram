@@ -799,10 +799,6 @@ defmodule Engram.MCP.Handlers do
   # which answers -32602 for a name that has no definition, so nothing can reach
   # this module with a name it doesn't implement.
 
-  # -- list_fields --
-
-  @text_values 10
-
   defp create_markdown_note(user, vault, args, title) do
     content = args["content"] || ""
 
@@ -852,6 +848,10 @@ defmodule Engram.MCP.Handlers do
       )
     end
   end
+
+  # -- list_fields --
+
+  @text_values 10
 
   defp field_row(f) do
     range =

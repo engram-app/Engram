@@ -18,7 +18,10 @@ defmodule Engram.MCP.HandlersCanvasRefuseTest do
       body = ~s({"nodes":[{"type":"text","text":"x"}],"edges":[]})
 
       assert {:error, {:invalid_canvas, msg}} =
-               Handlers.handle("write_note", user, vault, %{"path" => "b.canvas", "content" => body})
+               Handlers.handle("write_note", user, vault, %{
+                 "path" => "b.canvas",
+                 "content" => body
+               })
 
       assert msg =~ "id"
       assert {:error, _} = Notes.get_note(user, vault, "b.canvas")
@@ -38,7 +41,10 @@ defmodule Engram.MCP.HandlersCanvasRefuseTest do
       body = ~s({"nodes":[{"id":"a","type":"text","text":"x"}],"edges":[]})
 
       assert {:ok, _, _} =
-               Handlers.handle("write_note", user, vault, %{"path" => "ok.canvas", "content" => body})
+               Handlers.handle("write_note", user, vault, %{
+                 "path" => "ok.canvas",
+                 "content" => body
+               })
     end
   end
 
@@ -53,7 +59,10 @@ defmodule Engram.MCP.HandlersCanvasRefuseTest do
                )
     end
 
-    test "still accepts an empty canvas body (plugin structural canvas)", %{user: user, vault: vault} do
+    test "still accepts an empty canvas body (plugin structural canvas)", %{
+      user: user,
+      vault: vault
+    } do
       assert {:ok, _} =
                Notes.upsert_note(
                  user,
@@ -76,7 +85,10 @@ defmodule Engram.MCP.HandlersCanvasRefuseTest do
 
   test "create_note with a .canvas title errors", %{user: user, vault: vault} do
     assert {:error, {:invalid_arguments, msg}} =
-             Handlers.handle("create_note", user, vault, %{"title" => "x.canvas", "content" => "{}"})
+             Handlers.handle("create_note", user, vault, %{
+               "title" => "x.canvas",
+               "content" => "{}"
+             })
 
     assert msg =~ "write_note"
   end
