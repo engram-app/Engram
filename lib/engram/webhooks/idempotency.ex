@@ -1,7 +1,7 @@
 defmodule Engram.Webhooks.Idempotency do
   @moduledoc """
   Replay/idempotency guard for inbound webhooks, keyed on the provider's event
-  id (Paddle `event_id`, Clerk/svix `svix-id`).
+  id (Paddle `event_id`, Clerk and Resend `svix-id`).
 
   Signature verification + the timestamp window stop *forged* and *stale*
   requests, but a validly-signed request captured within the window (leaked
@@ -23,7 +23,7 @@ defmodule Engram.Webhooks.Idempotency do
 
   alias Engram.Repo
 
-  @type source :: :paddle | :clerk
+  @type source :: :paddle | :clerk | :resend
 
   @retention_days 7
   # Claims on a Paddle object (not a delivery) outlive the replay window: an
