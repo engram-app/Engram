@@ -9,19 +9,24 @@ defmodule Engram.Auth.Providers.Claims do
   """
 
   @typedoc "Provider identity extracted from verified JWT claims."
-  @type identity :: %{external_id: String.t(), email: String.t()}
+  @type identity :: %{external_id: String.t(), email: String.t(), email_verified: boolean()}
 
   @doc """
   Maps a verify-call result into the provider identity.
 
   `sub` must be a binary and `email` a non-empty binary; anything else is
   `{:error, :missing_claims}`. Verify errors pass through unchanged.
+
+  `email_verified` is true only for a boolean `true` claim. It gates linking
+  an existing account by email (`Engram.Accounts.find_or_create_by_external_id/3`),
+  never sign-in itself.
   """
   @spec to_identity({:ok, map()} | {:error, term()}) :: {:ok, identity()} | {:error, term()}
   def to_identity({:ok, claims}) do
     case {claims["sub"], claims["email"]} do
       {ext_id, email} when is_binary(ext_id) and is_binary(email) and email != "" ->
-        {:ok, %{external_id: ext_id, email: email}}
+        {:ok,
+         %{external_id: ext_id, email: email, email_verified: claims["email_verified"] == true}}
 
       _ ->
         {:error, :missing_claims}

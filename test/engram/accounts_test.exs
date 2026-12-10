@@ -82,7 +82,8 @@ defmodule Engram.AccountsTest do
 
       assert {:ok, linked} =
                Accounts.find_or_create_by_external_id("clerk_user_link", %{
-                 email: "link@test.com"
+                 email: "link@test.com",
+                 email_verified: true
                })
 
       assert linked.id == user.id
@@ -99,11 +100,45 @@ defmodule Engram.AccountsTest do
 
       assert {:ok, linked} =
                Accounts.find_or_create_by_external_id("clerk_user_dotted", %{
-                 email: "İnfo@test.com"
+                 email: "İnfo@test.com",
+                 email_verified: true
                })
 
       assert linked.id == folded.id
       assert linked.external_id == "clerk_user_dotted"
+    end
+
+    # An unbound row is linked only when the provider vouches for the email
+    # (`email_verified`). Otherwise whoever presents a token carrying that
+    # address would take over the row and its vaults.
+    for {label, attrs} <- [
+          {"unverified", %{email_verified: false}},
+          {"unstated", %{}},
+          {"a non-boolean", %{email_verified: "true"}}
+        ] do
+      test "refuses to link an unbound row when the email is #{label}" do
+        user = insert(:user, email: "legacy@test.com", external_id: nil)
+
+        assert {:error, :email_unverified} =
+                 Accounts.find_or_create_by_external_id(
+                   "clerk_claimant",
+                   Map.put(unquote(Macro.escape(attrs)), :email, "legacy@test.com")
+                 )
+
+        assert Engram.Repo.reload!(user, skip_tenant_check: true).external_id == nil
+      end
+    end
+
+    test "an unverified email still signs in its own bound row and creates new ones" do
+      user = insert(:user, email: "bound@test.com", external_id: "clerk_bound")
+
+      assert {:ok, %{id: id}} =
+               Accounts.find_or_create_by_external_id("clerk_bound", %{email: "bound@test.com"})
+
+      assert id == user.id
+
+      assert {:ok, %{external_id: "clerk_fresh"}} =
+               Accounts.find_or_create_by_external_id("clerk_fresh", %{email: "fresh@test.com"})
     end
 
     test "refuses to relink a user that already has a different external_id" do
@@ -149,7 +184,8 @@ defmodule Engram.AccountsTest do
 
       assert {:ok, linked} =
                Accounts.find_or_create_by_external_id("clerk_case_only", %{
-                 email: "case.only@test.com"
+                 email: "case.only@test.com",
+                 email_verified: true
                })
 
       assert linked.id == user.id
@@ -164,7 +200,8 @@ defmodule Engram.AccountsTest do
 
       assert {:ok, linked} =
                Accounts.find_or_create_by_external_id("clerk_dotted_i", %{
-                 email: "İNCI@test.com"
+                 email: "İNCI@test.com",
+                 email_verified: true
                })
 
       assert linked.id == user.id

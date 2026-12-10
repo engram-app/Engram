@@ -50,6 +50,42 @@ defmodule Engram.Auth.Providers.ClerkTest do
     end
   end
 
+  # tenancy L3 / auth L2: a Clerk token links a pre-existing account with no
+  # Clerk id only when the token says the email is verified.
+  describe "resolve_user/1 email linking" do
+    defp identity(sub, claims_extra) do
+      claims =
+        sub
+        |> Engram.ClerkHelpers.clerk_claims(email: "legacy-link@example.com")
+        |> Map.merge(claims_extra)
+
+      {:ok, identity} = claims |> Engram.ClerkHelpers.sign_clerk_jwt() |> Clerk.verify_token()
+      identity
+    end
+
+    test "a verified email links the unbound row" do
+      user = insert(:user, email: "legacy-link@example.com", external_id: nil)
+
+      assert {:ok, linked} = Clerk.resolve_user(identity("clerk_ok", %{"email_verified" => true}))
+      assert linked.id == user.id
+    end
+
+    for {label, extra} <- [
+          {"missing", %{}},
+          {"false", %{"email_verified" => false}},
+          {"a string", %{"email_verified" => "true"}}
+        ] do
+      test "email_verified #{label} does not link the unbound row" do
+        user = insert(:user, email: "legacy-link@example.com", external_id: nil)
+
+        assert {:error, :email_unverified} =
+                 Clerk.resolve_user(identity("clerk_no", unquote(Macro.escape(extra))))
+
+        assert Engram.Repo.reload!(user, skip_tenant_check: true).external_id == nil
+      end
+    end
+  end
+
   describe "supports_credentials?/0" do
     test "returns false" do
       assert Clerk.supports_credentials?() == false

@@ -119,7 +119,8 @@ defmodule Engram.Auth.Clerk.Webhook do
   # call already logs it.
   defp handle_user_created(%{"id" => clerk_id} = data) do
     with {:ok, email} <- primary_email(data) do
-      _ = Accounts.find_or_create_by_external_id(clerk_id, %{email: email})
+      # `primary_email/1` returns only a verified primary address.
+      _ = Accounts.find_or_create_by_external_id(clerk_id, %{email: email, email_verified: true})
     end
 
     :ok

@@ -23,7 +23,10 @@ defmodule Engram.Auth.Providers.Clerk do
   def supports_credentials?, do: false
 
   @impl true
-  def resolve_user(external_id, email) do
-    Engram.Accounts.find_or_create_by_external_id(external_id, %{email: email})
+  def resolve_user(%{external_id: external_id} = identity) do
+    Engram.Accounts.find_or_create_by_external_id(
+      external_id,
+      Map.take(identity, [:email, :email_verified])
+    )
   end
 end

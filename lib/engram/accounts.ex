@@ -114,7 +114,10 @@ defmodule Engram.Accounts do
   Priority: external_id match > email match (link external_id) > create new user.
 
   The email match only claims a row with no `external_id` yet (a local/legacy
-  account). A row already bound to a DIFFERENT Clerk id is never relinked:
+  account), and only when `attrs.email_verified` is `true`: the provider must
+  vouch for the address, or whoever presents a token carrying it would take
+  the row over. Otherwise `{:error, :email_unverified}`, answered 403 like a
+  conflict. A row already bound to a DIFFERENT Clerk id is never relinked:
   that would hand the account to whoever presents a token with the same
   email (#1868). Returns `{:error, :external_id_conflict}` instead. The email
   match is case-insensitive, like `users_email_lower_index`.
@@ -128,13 +131,21 @@ defmodule Engram.Accounts do
   """
   def find_or_create_by_external_id(external_id, attrs, retries \\ 1)
 
-  def find_or_create_by_external_id(external_id, %{email: email}, retries) do
+  def find_or_create_by_external_id(external_id, %{email: email} = attrs, retries) do
     case Repo.one(from(u in User, where: u.external_id == ^external_id), skip_tenant_check: true) do
       %User{} = user ->
         {:ok, user}
 
       nil ->
+        verified? = Map.get(attrs, :email_verified) == true
+
         case Repo.one(where_email(User, email), skip_tenant_check: true) do
+          # Linking hands the row, and its vaults, to this identity, so the
+          # provider must vouch for the address: `email_verified: true` (the
+          # Clerk JWT claim, or the webhook's verified primary email).
+          %User{external_id: nil} when not verified? ->
+            {:error, :email_unverified}
+
           %User{external_id: nil} = user ->
             user
             |> Ecto.Changeset.change(%{external_id: external_id})

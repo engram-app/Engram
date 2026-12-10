@@ -22,6 +22,6 @@ defmodule Engram.Auth.Provider do
   Clerk: JIT provisioning — creates or links user on first token presentation.
   Local: lookup only — user must already exist (created via /register).
   """
-  @callback resolve_user(external_id :: String.t(), email :: String.t()) ::
+  @callback resolve_user(identity :: Engram.Auth.Providers.Claims.identity()) ::
               {:ok, Engram.Accounts.User.t()} | {:error, atom()}
 end
