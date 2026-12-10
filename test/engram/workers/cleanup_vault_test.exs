@@ -722,7 +722,7 @@ defmodule Engram.Workers.CleanupVaultTest do
       built = Repo.get!(Upload, built.id, skip_tenant_check: true)
       [{"1", etag}] = Map.to_list(built.parts)
 
-      :ok =
+      {:ok, _} =
         InMemory.complete_multipart_upload(built.storage_key, built.s3_upload_id, [
           %{part_number: 1, etag: etag}
         ])

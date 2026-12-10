@@ -59,7 +59,18 @@ defmodule Engram.Storage.S3Test do
         Plug.Conn.resp(conn, 200, "")
       end)
 
-      assert :ok = S3.put(@key, @binary)
+      assert {:ok, nil} = S3.put(@key, @binary)
+    end
+
+    # #2896: the object version the PUT wrote, what a pinned read uses.
+    test "returns the version id a versioned bucket assigns", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "PUT", "/#{@bucket}/#{@key}", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("x-amz-version-id", "v-123")
+        |> Plug.Conn.resp(200, "")
+      end)
+
+      assert {:ok, "v-123"} = S3.put(@key, @binary)
     end
 
     test "passes content_type option", %{bypass: bypass} do
@@ -74,7 +85,7 @@ defmodule Engram.Storage.S3Test do
         Plug.Conn.resp(conn, 200, "")
       end)
 
-      assert :ok = S3.put(@key, @binary, content_type: "image/png")
+      assert {:ok, nil} = S3.put(@key, @binary, content_type: "image/png")
     end
 
     test "returns error on failure", %{bypass: bypass} do
@@ -378,7 +389,7 @@ defmodule Engram.Storage.S3Test do
   end
 
   describe "complete_multipart_upload/3" do
-    test "returns :ok on success", %{bypass: bypass} do
+    test "returns {:ok, version} on success", %{bypass: bypass} do
       Bypass.expect_once(bypass, "POST", "/#{@bucket}/#{@key}", fn conn ->
         assert conn.query_string =~ "uploadId=UP123"
 
@@ -392,7 +403,7 @@ defmodule Engram.Storage.S3Test do
         |> Plug.Conn.resp(200, xml)
       end)
 
-      assert :ok =
+      assert {:ok, nil} =
                S3.complete_multipart_upload(@key, "UP123", [
                  %{part_number: 1, etag: ~s("etag-1")}
                ])

@@ -54,6 +54,15 @@ defmodule Engram.RawSqlTenantTableLintTest do
     # the trim compares and returns the `xid8` column, which Ecto has no type
     # for, and needs `DELETE ... RETURNING` of the trimmed `(xid, seq)`.
     "engram/workers/trim_keyword_feed.ex",
+    # Attachments.Verify sweep (#2896): the oldest-pending age and the
+    # keyset page of stuck pending rows across every tenant, and one counter
+    # UPDATE per page. Cross-tenant by design and NOT on the app pool: it runs
+    # on `Repo.maintenance()` inside `Repo.maintenance_only/3`
+    # (VerifyAttachmentSweep), which every row reaches through the
+    # `maintenance_all` policy (VerifySweepMaintenanceTest runs it as
+    # engram_maintenance). Raw SQL for the `unnest` multi-row counter update
+    # and the row-value keyset cursor.
+    "engram/attachments/verify.ex",
     # Attachments.BulkUpdate: the multi-row `UPDATE ... FROM (VALUES ...)`
     # statements where every row gets its OWN values (a distinct seq for a
     # batch soft delete or a seq bump after a blob restore; re-encrypted path

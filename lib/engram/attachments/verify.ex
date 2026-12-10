@@ -58,11 +58,9 @@ defmodule Engram.Attachments.Verify do
   @verdict_reasons [:open_failed, :hash_mismatch]
 
   @doc "Counted re-enqueues after which the sweep gives a row up."
-  @spec give_up_after() :: pos_integer()
   def give_up_after, do: @give_up_after
 
   @doc "Seconds after which a pending row counts as stuck."
-  @spec stuck_after_seconds() :: pos_integer()
   def stuck_after_seconds, do: @stuck_after_s
 
   @doc """
@@ -91,7 +89,10 @@ defmodule Engram.Attachments.Verify do
   `{:snooze, reason}` when the key does not unwrap or a rotation holds the
   user, `{:error, reason}` on a storage error (the job retries).
   """
-  @spec run(map()) :: :ok | {:snooze, term()} | {:error, term()}
+  @spec run(map()) ::
+          :ok
+          | {:snooze, :rotation_in_progress | :unwrap_failed}
+          | {:error, {:storage, String.t()}}
   def run(%{"user_id" => user_id, "attachment_id" => _} = args) do
     with %Attachment{} = att <- pending_row(user_id, args),
          %{} = user <- Accounts.get_user(user_id) do

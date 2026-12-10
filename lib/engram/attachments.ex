@@ -2320,7 +2320,7 @@ defmodule Engram.Attachments do
   `blob_missing: true`, which a new plugin build routes into its heal before
   any echo or hash skip (its own `serverHash` already equals the row's).
   """
-  @spec announce_verdict(map(), Attachment.t()) :: :ok
+  @spec announce_verdict(Engram.Accounts.User.t(), Attachment.t()) :: :ok
   def announce_verdict(user, %Attachment{} = att) do
     case Crypto.maybe_decrypt_attachment_fields(att, fresh_user(user)) do
       {:ok, %Attachment{path: path} = att} when is_binary(path) ->

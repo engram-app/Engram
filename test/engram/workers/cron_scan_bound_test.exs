@@ -49,6 +49,8 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.CleanupDeviceAuthWorker => "expired codes by expiry",
     Engram.Workers.AttachmentUploadExpiry => "idle upload sessions by age (tiny table)",
     Engram.Workers.AttachmentBlobGC => "soft-deleted attachments by deleted_at, batched",
+    Engram.Workers.VerifyAttachmentSweep =>
+      "pending attachment verifies, attachments_verify_pending_requested (partial on verified IS NULL), 100-row keyset pages, 50 s budget per run",
     Engram.Workers.ExportExpirySweep => "export rows by expiry (tiny table)",
     Engram.Workers.FinalizeRevisionSweep => "stranded outbox rows by age",
     Engram.Workers.DrainStrandedTails => "crdt_update_log tails (91 rows)"
