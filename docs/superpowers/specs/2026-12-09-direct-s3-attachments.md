@@ -159,7 +159,8 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     "Verify queue") and never marks the row. Every `false` stores why, in a new `verify_failure` enum column:
     `open_failed` (a segment or reader rule failed), `hash_mismatch`, and
     from the give-up path `s3_forbidden`, `s3_missing` or
-    `retries_exhausted`. The reason is for operators and the re-verify
+    `retries_exhausted`, and `needs_reupload` (the stale-key rule below).
+    The reason is for operators and the re-verify
     path; it is not part of any predicate (`blob_present?/1` treats every
     `false` alike) and is cleared by every write.
   - **A verify never runs across a DEK rotation.** The attachment
@@ -194,9 +195,15 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
       start and direct complete refuse that user with `503 {code:
       "rotation_in_progress"}` and `Retry-After` (complete reads it under
       the same users-row `FOR SHARE` as `rotation_gate/3`, so it is
-      ordered against the acquire's `FOR UPDATE`). Clients treat it as the
-      rotation 409 (section 8 step 4): keep the session, back off, no
-      fallback. Verify jobs are **not** refused by it (only by
+      ordered against the acquire's `FOR UPDATE`); `part-urls` refuses
+      the same way. **This 503 is a fallback trigger** (section 8 step
+      4), unlike the rotation 409: the server route is not refused by the
+      drain and creates no pending row, so the user's uploads keep working
+      and stop extending the deferral. On start or `part-urls`, and on
+      complete for a session S3 has not assembled, the client aborts the
+      direct session and falls back. A session S3 already assembled
+      (`assembled_at`) is not abandoned: its bytes are in S3, so the client
+      retries complete after `Retry-After`. Verify jobs are **not** refused by it (only by
       `dek_rotation_locked_at`), so the pending rows drain; the next
       acquire finds none, sets the lock and clears
       `dek_rotation_requested_at`. A value older than **16 hours** (past
@@ -234,18 +241,30 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     - **Row's key version equals the user's current `dek_version`:**
       compare as described above; a mismatch is `false` /
       `hash_mismatch`.
-    - **It differs or is `NULL`** (a rotation landed after the write: the
-      drain flag lapsed, or an operator re-verifies an old F row): **no
-      comparison and no failure for the hash.** The job opens every
-      segment, checks the reader rules, recomputes the hash under the
-      current key and, in the verdict transaction, stores it as
-      `content_hash` with `content_hash_key_version` = current and sets
-      `verified = true`. A segment that fails to open is still `false` /
-      `open_failed`. Cost: on this branch the wrong-plaintext guarantee
-      (a seal that opens but holds other bytes) is not checked, because
-      no old-key hash of the real bytes can be made any more. The hash
-      changes, so the verdict's upsert carries the new value and each
-      device that held the old one downloads the file once.
+    - **It differs or is `NULL`** (a rotation landed after the write:
+      the drain flag lapsed, or an operator re-verifies an old F row):
+      the hash was never confirmed under its own key version and can no
+      longer be. Such a row (pending, given up, or `hash_mismatch`) is
+      **never marked verified**. The job, and `reverify` with or without
+      `force`, set `verified = false` with `verify_failure =
+      needs_reupload`, read no S3 bytes, and send **no servable upsert**:
+      - A row that was already F only changes its reason: no seq, no
+        event. Its earlier `blob_missing` announce already reached the
+        uploader, and the 410 heal path is unchanged.
+      - A pending row becoming F takes the normal failed-verdict
+        transaction, whose only event is the existing `blob_missing`
+        announce (it carries H and serves nothing). It is kept because a
+        pending row was never announced: without it no device would ever
+        download the row, hit the 410 and heal it.
+      The uploader then re-uploads through the server route (heal proof:
+      its `serverHash` is H, unchanged). A web upload with no open tab
+      shows "upload failed, retry" and the user re-adds the file.
+      **No re-key path exists.** An earlier draft re-keyed such rows
+      (opened every segment, recomputed the hash under the new key, marked
+      them verified). It was removed because it trusts unconfirmed bytes:
+      a seal that opens cleanly but holds the wrong plaintext would be
+      marked verified and broadcast with a new hash, and every device,
+      the uploader included, would download it over its correct copy.
   - The job is keyed to the row version it was enqueued for, not the row
     id alone. A changed write updates the same row id in place with a new
     `storage_key` (`Uploads.commit_attachment`), so a job that read the
@@ -456,8 +475,9 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     (which reset the counter to 0) from inheriting the old version's
     count, and `verified IS NULL` keeps a just-decided row from being
     marked pending again. Crash point 16 covers the gap between the two.
-    A row already at `verify_reenqueues = 3` gets a job with `give_up:
-    true` instead (same unique keys, so it conflicts with any live job).
+    A row with `verify_reenqueues >= 3` gets a job with `give_up: true`
+    instead (`>=`, because the bulk update also counts a give-up insert,
+    so a give-up whose verdict missed leaves the row at 4) (same unique keys, so it conflicts with any live job).
     The give-up job sends one best-effort `HeadObject` (5 s timeout) on
     the pinned version to name the reason (`s3_forbidden` on 403,
     `s3_missing` on 404, `retries_exhausted` on anything else, including a
@@ -502,10 +522,12 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     `rotation_gate(user, nil)` with the users row `FOR SHARE` and refuses
     with `{:error, :rotation_in_progress}` while a rotation holds the
     lock; otherwise a row set pending mid-rotation would be rewrapped
-    under it. Rows whose `content_hash_key_version` differs from the
-    current version are re-verified by the key-version rule above (open,
-    recompute, no hash comparison), so a rotation since the give-up does
-    not turn correct bytes into `hash_mismatch`. Per matching live F row,
+    under it. A matching row whose `content_hash_key_version` differs from
+    the current version (or is `NULL`) is not set pending: in the verdict
+    lock order it gets `verify_failure = needs_reupload`, no seq, no
+    event, and the task lists it as "needs re-upload" (the stale-key rule
+    above). Only rows whose key version is current are re-verified. Per
+    matching live F row with a current key version,
     in the verdict's lock order (vault `lock_seq!`, users `FOR SHARE`, row
     `FOR UPDATE`, re-checking `verified = false` and the reason): set
     `verified = NULL`, `verify_failure = NULL`, `verify_reenqueues = 0`,
@@ -998,13 +1020,14 @@ repointed to it in the same change.
    advertised, a direct call fails with a transport error, a direct route
    answers 403 other than `read_only_vault` (for example a credential it
    does not accept), or start refuses a path as
-   `direct_refused_unverified` (section 4). `503 rotation_in_progress`
-   (the rotation drain, section 4) is handled like the rotation 409
-   below. Before falling back after a
+   `direct_refused_unverified` (section 4), or start, `part-urls` or the
+   complete of an unassembled session answers `503 rotation_in_progress`
+   (the rotation drain, section 4; a session S3 already assembled retries
+   complete instead). Before falling back after a
    successful start the client aborts the direct session (section 5,
    "Abort before fallback"). `409 rotation_in_progress` on start or
-   complete is not a fallback trigger: the server route is gated the same
-   way, so the client keeps the session and retries after the backoff it
+   complete (a rotation holds the lock) is not a fallback trigger: the
+   server route is refused by the same lock, so the client keeps the session and retries after the backoff it
    uses today (the session's wrapped key is rewrapped by the rotation's
    `attachment_uploads` sweep, and the client's plaintext file key does
    not change). A retried complete after S3 already assembled goes
@@ -1164,11 +1187,21 @@ repointed to it in the same change.
 - Alert query plan: with `SET LOCAL enable_seqscan = off`, `EXPLAIN` of
   the alert and re-enqueue queries shows an index scan on the
   `verify_requested_at` partial index.
-- Re-verify across a rotation: give up a row (`s3_forbidden`), rotate the
-  DEK, run `reverify`: every segment opens, the row ends `true` with a
-  hash under the new key and the new `content_hash_key_version`, never
-  `hash_mismatch`. `reverify` during a rotation returns
-  `rotation_in_progress` and changes nothing.
+- Stale key, never verified: rotate the DEK, then run `reverify(force:
+  true)` on a `hash_mismatch` row: it stays F with `verify_failure =
+  needs_reupload`, no seq, no event, listed as "needs re-upload", and no
+  S3 read is made. The same for a given-up row (`s3_forbidden`). For a
+  pending row whose rotation ran after the drain cap lapsed, the job sets
+  F `needs_reupload` with only the `blob_missing` announce (no servable
+  upsert), and the uploader's heal lands through the server route. In no
+  case does a stale-key row end `true`. `reverify` during a rotation
+  returns `rotation_in_progress` and changes nothing.
+- Drain fallback: with the drain on, direct start, `part-urls` and the
+  complete of an unassembled session answer 503 and the client aborts and
+  writes through the server route; an assembled session retries complete
+  and commits once the rotation is done.
+- Give-up selector: a row at `verify_reenqueues = 4` whose give-up missed
+  gets another give-up job, not a normal verify.
 - Key version on write: every write path stores the `dek_version` it
   hashed under; a job whose row's version equals the current one and
   whose hash differs still sets `hash_mismatch`.
@@ -1257,11 +1290,11 @@ the incoming `content_hash` and mime type equal the live row's.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | No row | SO, declared size held in quota; none; URLs | dash: no URL without a session | dash: unknown id, 404 | V; upsert; peers download | dash: a heal needs a 410 row | dash: nothing to move | no seq; none; `absent` | dash: no tombstone | starts; nothing here | dash: no job without a row | dash | nothing |
 | V | SO; none; URLs | dash: rows take no PUT | same H: adopt before S3, V unchanged, no seq; none; live row. Else P (new key, `verify_reenqueues = 0`, job in the txn); none; uploader gets `pending`, peers nothing yet | same H with blob: unchanged; none. Else V (new key); upsert; peers download | only for a missing blob (#2159): V; upsert | V at the new path; move; peers rename | D (`true`); delete; peers delete | dash: restore targets tombstones | starts; rewrap, stays V; none (`content_hash` stays on the old key, Known gaps) | stale job: the locked read finds no `verified IS NULL` row, ends | same as pass | dash |
-| P | SO (only F refuses); none; URLs | dash | same H: adopt onto P, no job (P's job decides); none; uploader records H. Else P' (new key, new job; old job's locked read misses); none | same H: HEAD, unchanged, stays P; none; client records H. Else V (`put_new` true); upsert; peers download; old job misses | dash: P answers 503, never 410 | P at the new path, job still matches (`storage_key` kept); move; peers without a copy GET 503 and drop it; the verdict announces the new path | D (`nil`); delete; peers no-op (never had it); the job's locked read takes the tombstone branch | dash | **deferred**: acquire returns `:verify_pending`, rotation snoozes 60 s until the verdict; after 10 min of deferral the user's direct start and complete answer 503 `rotation_in_progress` so the pending rows drain; stays P | V, new seq; upsert after commit; peers download, uploader skips (hash) | F, new seq; upsert `blob_missing` after commit; uploader heals, others park an issue | after 75 min the cron re-enqueues (unique per row version, up to 3 counted); then `give_up`: one HEAD names the reason, F as verify fail with `verify_failure` set |
-| F | refused `direct_refused_unverified`; none; client uses the server route | dash | terminal refusal (step 2, and after `lock_seq!` in the commit), session dropped; none; client uses the server route | V, also for same H (`blob_present?` is false); upsert; issue clears | V; upsert; issue clears. New builds send `base_hash = H`: 409 if the path moved on | F at the new path; move; peers rename or get 410 and park an issue | D (`false`); delete; peers delete | dash | starts; rewrap, stays F; 410; H and `content_hash_key_version` stay old, so a later re-verify recomputes instead of comparing | dash: no `verified IS NULL` row | dash: same | cron: not selected. Operator re-verify (give-up reasons only, or `force`; refused while a rotation holds the lock): P with a new job, no seq, no event |
+| P | SO (only F refuses); none; URLs | dash | same H: adopt onto P, no job (P's job decides); none; uploader records H. Else P' (new key, new job; old job's locked read misses); none | same H: HEAD, unchanged, stays P; none; client records H. Else V (`put_new` true); upsert; peers download; old job misses | dash: P answers 503, never 410 | P at the new path, job still matches (`storage_key` kept); move; peers without a copy GET 503 and drop it; the verdict announces the new path | D (`nil`); delete; peers no-op (never had it); the job's locked read takes the tombstone branch | dash | **deferred**: acquire returns `:verify_pending`, rotation snoozes 60 s until the verdict; after 10 min of deferral the user's direct start, `part-urls` and unassembled complete answer 503 and the client falls back to the server route, so the pending rows drain; stays P. If the rotation ran anyway (drain lapsed), the job finds a stale key version: F `needs_reupload`, `blob_missing` announce only | V, new seq; upsert after commit; peers download, uploader skips (hash) | F, new seq; upsert `blob_missing` after commit; uploader heals, others park an issue | after 75 min the cron re-enqueues (unique per row version, up to 3 counted); then `give_up`: one HEAD names the reason, F as verify fail with `verify_failure` set |
+| F | refused `direct_refused_unverified`; none; client uses the server route | dash | terminal refusal (step 2, and after `lock_seq!` in the commit), session dropped; none; client uses the server route | V, also for same H (`blob_present?` is false); upsert; issue clears | V; upsert; issue clears. New builds send `base_hash = H`: 409 if the path moved on | F at the new path; move; peers rename or get 410 and park an issue | D (`false`); delete; peers delete | dash | starts; rewrap, stays F; 410; H and `content_hash_key_version` stay old, so a later re-verify recomputes instead of comparing | dash: no `verified IS NULL` row | dash: same | cron: not selected. Operator re-verify (give-up reasons only, or `force`; refused while a rotation holds the lock): current key version: P with a new job, no seq, no event. Stale key version: stays F, reason `needs_reupload`, no seq, no event, listed for re-upload |
 | D | as no live row: SO; commit takes a new id (`commit_id`); URLs | dash | new live row P, tombstone untouched; none | new row V; upsert | dash | dash: tombstones do not move | no seq; none; `absent` | back to its state: V, P or F at its path; upsert. P: peers GET 503 and drop, the job's locked read now takes the live branch and announces. F: peers get 410; the uploader usually deleted its copy too, so the heal proof fails and the issue stays | pending tombstone with `storage_key`: **deferred** as P. Decided or GC'd: starts, rewrap as today | pending: tombstone `verified = true`, no seq; none; a restore serves | pending: tombstone `verified = false`, no seq; none; a restore answers 410 | `AttachmentBlobGC` after the window clears `storage_key`: a job that arrives later finds no row and ends, the tombstone keeps `nil`, out of the alert and the rotation check; a pending one before that is re-enqueued like P |
-| SO | same id and params: same SO, fresh URLs; other params 409 | S3 replaces part n; DB untouched (`part-urls` bumps `updated_at`) | missing part or retryable gate: SO kept, error. Terminal: dropped (abort, delete marker). Same H: SC onto the live row, then abort. Else S3 complete, SA, commit, SC with row P | session unchanged; its complete later writes over it (last writer wins) or adopts | dash: heals never use direct | session unchanged; its complete writes at the session's own path, as the chunked route does today | session unchanged; its complete later inserts a new row, as the server route does today | session unchanged | starts (no row is pending yet); session rewrapped; start and complete 409 meanwhile, session kept; PUTs unaffected. If the rotation is deferred by other pending rows for over 10 min: start and complete 503 `rotation_in_progress`, session kept | dash | dash | 24 h idle: dropped, abort plus a delete marker the lifecycle rule removes; quota freed |
-| SA | `{assembled: true}`, no URL | `NoSuchUpload`; client completes | straight to step 4, including the F refusal after `lock_seq!`. Retryable: SA kept. Terminal: assembled drop (object becomes a 90-day noncurrent version). Success: SC, row P | as SO | dash | as SO | as SO | as SO | as SO; complete 409, SA kept | dash | dash | assembled drop, as terminal |
+| SO | same id and params: same SO, fresh URLs; other params 409 | S3 replaces part n; DB untouched (`part-urls` bumps `updated_at`) | missing part or retryable gate: SO kept, error. Terminal: dropped (abort, delete marker). Same H: SC onto the live row, then abort. Else S3 complete, SA, commit, SC with row P | session unchanged; its complete later writes over it (last writer wins) or adopts | dash: heals never use direct | session unchanged; its complete writes at the session's own path, as the chunked route does today | session unchanged; its complete later inserts a new row, as the server route does today | session unchanged | starts (no row is pending yet); session rewrapped; start and complete 409 meanwhile, session kept; PUTs unaffected. If the rotation is deferred by other pending rows for over 10 min: start, `part-urls` and complete answer 503; the client aborts the session and falls back to the server route | dash | dash | 24 h idle: dropped, abort plus a delete marker the lifecycle rule removes; quota freed |
+| SA | `{assembled: true}`, no URL | `NoSuchUpload`; client completes | straight to step 4, including the F refusal after `lock_seq!`. Retryable: SA kept. Terminal: assembled drop (object becomes a 90-day noncurrent version). Success: SC, row P | as SO | dash | as SO | as SO | as SO | complete 409 (lock held) or 503 (drain): SA kept, the client retries complete, no fallback (the bytes are assembled) | dash | dash | assembled drop, as terminal |
 | SC | committed row, no URL | `NoSuchUpload` | `committed/3`: the row; 404 if it was overwritten or deleted, which the client treats as done | no session effect | dash | no session effect (`committed/3` matches by id and key, a move keeps both) | no session effect | no session effect | nothing | dash | dash | session row deleted after 24 h; blob untouched (a direct session adopted before S3 also runs `AbortMultipartUpload`, `NoSuchUpload` counts as done) |
 
 ### Crash points and recovery
@@ -1361,10 +1394,11 @@ A crash is any stop between two steps: process death, a deploy, an OOM.
   step 3, step 2) inherits the same behaviour. The verify job is
   protected by recording `content_hash_key_version` on every write: when
   it differs from the user's current version (a rotation since the write,
-  for example before an operator re-verify), the job recomputes and
-  stores the hash under the current key instead of comparing (section 4).
-  The same column would let a later change re-key the server route's
-  identical check; out of scope here.
+  for example before an operator re-verify), the job never compares and
+  never marks the row verified: it ends F `needs_reupload` and the
+  uploader re-uploads through the server route (section 4, stale-key
+  rule). The same column would let a later change fix the server route's
+  identical check across a rotation; out of scope here.
 - Crash point 13 above (orphan assembled object, shared with the chunked
   route).
 
@@ -1452,7 +1486,8 @@ Round 9 (review 7576244848), re-walked after the edits:
 - Re-verify across a rotation compared a new-key hash with an old-key H
   and branded correct bytes `hash_mismatch`. Every write now records
   `content_hash_key_version`; on a mismatch of versions the job opens
-  every segment and re-keys the hash instead of comparing. Re-verify
+  every segment and re-keys the hash instead of comparing (replaced in
+  round 10 by the stale-key rule: no re-key, F `needs_reupload`). Re-verify
   refuses while a rotation holds the lock. The Known-gaps line is fixed.
 - The cron had no stated period and a 100-row cap. It now runs every 5
   minutes and pages through every eligible row (50-second budget), with
@@ -1465,3 +1500,16 @@ Round 9 (review 7576244848), re-walked after the edits:
 - The `EXPLAIN` test sets `enable_seqscan = off`.
 - Re-walk: F x Key rotation now says H keeps its old key version; crash
   point 20 added (cron page between inserts and the bulk update).
+
+Round 10 (review 7576442797), re-walked after the edits:
+
+- One stale-key rule replaces the re-key path: a row whose hash was never
+  confirmed under its own key version is never marked verified; it ends F
+  `needs_reupload` with no servable upsert, and the 410 heal takes over.
+  The re-key path is removed because it trusted unconfirmed bytes.
+- The drain 503 is a fallback trigger (start, `part-urls`, unassembled
+  complete); assembled sessions retry complete. The "gated the same way"
+  sentence now applies only to the rotation 409.
+- The give-up selector is `verify_reenqueues >= 3`.
+- Cells re-walked: P x Key rotation, F x cron/operator, SO x Key rotation,
+  SA x Key rotation.
