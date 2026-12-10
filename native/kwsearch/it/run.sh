@@ -68,7 +68,26 @@ stop() {
   fail stop "a kwsearch server outlived stop (see above)"
   return 1
 }
-up() { for _ in $(seq 1 ${1:-100}); do $H | grep -q '"up":true' && return 0; sleep 0.2; done; return 1; }
+# A new index starts a rebuilding epoch and serves only after the app's
+# reconcile posts /rebuilt for it (feed.rs new_epoch). Here the feed holds
+# every row, so the harness plays the app: up() marks a rebuilding epoch
+# rebuilt, then waits for /health. Tests that check "down until rebuild"
+# (restore) read $H directly and never call up().
+OPS_CURL() { curl -s --max-time 5 --cacert $S/ca.crt -H "authorization: Bearer $($BIN token ops)" "$@"; }
+mark_rebuilt() {
+  local c e
+  c=$(OPS_CURL $KW_URL/cursor) || return 1
+  echo "$c" | grep -q '"rebuilding":true' || return 0
+  e=$(echo "$c" | sed -E 's/.*"epoch":"([^"]*)".*/\1/')
+  OPS_CURL -H 'content-type: application/json' -d "{\"epoch\":\"$e\"}" $KW_URL/rebuilt > /dev/null
+}
+up() {
+  for _ in $(seq 1 ${1:-100}); do
+    $H | grep -q '"up":true' && return 0
+    mark_rebuilt; sleep 0.2
+  done
+  return 1
+}
 psql_() { PGPASSWORD=$(cat $S/pgpw) psql -h kwit-pg -U postgres -qAt -c "$1"; }
 command -v psql >/dev/null || (apt-get update -qq && apt-get install -y -qq postgresql-client >/dev/null)
 $BIN schema >/dev/null
@@ -81,7 +100,7 @@ drained() {
   local want got
   want=$(psql_ "SELECT xid::text || ' ' || seq FROM keyword_feed ORDER BY xid DESC, seq DESC LIMIT 1")
   [ -n "$want" ] || return 0
-  got=$(curl -s --max-time 5 --cacert $S/ca.crt -H "authorization: Bearer $($BIN token ops)" $KW_URL/cursor \
+  got=$(OPS_CURL $KW_URL/cursor \
         | sed -E 's/.*"seq":([0-9]+).*"xid":"([0-9]+)".*/\2 \1/')
   [ "$(printf '%s\n%s\n' "$want" "$got" | sort -n -k1,1 -k2,2 | tail -1)" = "$got" ]
 }
