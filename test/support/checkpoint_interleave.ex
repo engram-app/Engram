@@ -210,7 +210,7 @@ defmodule Engram.CheckpointInterleave do
   end
 
   # `attachments`, `notes` and `vaults` reference `users` with NO ACTION, not
-  # CASCADE — deleting the user first raises a FK violation and leaves the
+  # CASCADE: deleting the user first raises a FK violation and leaves the
   # whole tree behind. (`chunks`, dropped in release R5, no longer gets rows.)
   @children ~w(attachments notes vaults)
 
