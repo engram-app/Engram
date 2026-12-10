@@ -6,7 +6,8 @@
 # must go red on the failure it names: OLD serving the decoy whose points
 # live only in `chunks` (it read chunks), a probe that raises or a revoke
 # that does not bind, a hit with other text or flagged stale, R4 writing
-# chunks rows, a control that never served the decoy, and boot DDL.
+# chunks rows, a control that never served the decoy, and boot DDL other
+# than that of the migrations R4 has and the target lacks.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -86,23 +87,69 @@ run_new() {
   reset
   hook_after_new_boot >/dev/null
 }
-# Phase 1's end: whether OLD ran R3's link-key index rebuild (R4 carries it).
-ddl_log_arm() { :; }
-sql() { echo 0; }
-hook_before_new
-[ "$(cat "$RUNNER_TEMP/old-ran-r3.txt")" = 0 ] || die "hook_before_new did not record OLD's R3 migration count"
+# R4's boot DDL is derived from the migrations R4 has and OLD lacks: R4's own
+# tree (NEW_REF) against OLD's schema_migrations, read at phase 1's end (DB
+# below). Each migration's DDL is spelled out here, independent of
+# ci/rollback-compat/migration-ddl.txt, so a wrong line there goes red too.
+cd "$ROOT"
+export NEW_REF=HEAD
+ALL=$(ddl_new_migrations)
+want=$(git ls-tree --name-only HEAD priv/repo/migrations/ | grep -cE '/[0-9]{14}_[^/]*\.exs$')
+[ "$(wc -l <<<"$ALL")" -eq "$want" ] && [ "$want" -gt 200 ] || die "ddl_new_migrations listed $(wc -l <<<"$ALL") of HEAD's $want migrations"
+R3=20261204120000
+BYTES=20261208210000
+grep -qx "$R3" <<<"$ALL" && grep -qx "$BYTES" <<<"$ALL" || die "HEAD lacks R3's or 0.110.0's migration"
 R3_DDL=('CREATE INDEX public.attachments_link_keys_stale_index' 'CREATE INDEX public.note_links_link_keys_stale_index'
   'DROP index public.attachments_link_keys_stale_index' 'DROP index public.note_links_link_keys_stale_index'
   'DROP index public.notes_link_keys_stale' 'DROP index public.notes_link_keys_stale_index')
-# OLD before R3 (0.109.0 and older): R4's boot runs R3's rebuild.
-run_new 0 2; red "a pre-R3 OLD with R4 booting no DDL" "boot DDL is not exactly R3's link-key"
-DDL=("${R3_DDL[@]}"); run_new 0 2; clean "phase 2 over a pre-R3 OLD"; DDL=()
-rm "$RUNNER_TEMP/old-ran-r3.txt"
-run_new 0 2; red "an unknown R3 migration state" "could not tell whether"
-# OLD is R3: no DDL at all.
-echo 1 > "$RUNNER_TEMP/old-ran-r3.txt"
-DDL=("${R3_DDL[@]}"); run_new 0 2; red "R3's rebuild over R3" "boot DDL is not exactly the GRANT baseline"; DDL=()
-run_new 0 2; clean "phase 2"
+BYTES_DDL=('ALTER TABLE public.client_origin_stats' 'ALTER TABLE public.client_origin_stats')
+# Every version migration-ddl.txt names is a migration in the tree.
+for v in $(awk '$1 ~ /^[0-9]+$/ {print $1}' ci/rollback-compat/migration-ddl.txt | sort -u); do
+  grep -qx "$v" <<<"$ALL" || die "migration-ddl.txt names $v, which is no migration in priv/repo/migrations"
+done
+DB="$TMP/schema-migrations"
+ddl_log_arm() { :; }
+sql() { case $1 in *schema_migrations*) cat "$DB" ;; *) echo 0 ;; esac; }
+# Phase 1's end on an OLD lacking the given migrations; R4's boot then ran
+# every one of them (RAN overrides what it ran).
+boot_over() {
+  local v
+  printf '%s\n' "$ALL" > "$DB"
+  for v in "$@"; do grep -vx "$v" "$DB" > "$DB.tmp" || true; mv "$DB.tmp" "$DB"; done
+  hook_before_new
+  printf '%s\n' "$ALL" ${RAN:-} | sort -u > "$DB"
+  if [ -n "${DROP:-}" ]; then grep -vx "$DROP" "$DB" > "$DB.tmp"; mv "$DB.tmp" "$DB"; fi
+}
+# OLD older than R3 (0.109.0, 0.108.0, 0.107.1): R4's boot runs R3's
+# rebuild and 0.110.0's resp_bytes columns.
+boot_over $R3 $BYTES
+DDL=("${R3_DDL[@]}" "${BYTES_DDL[@]}"); run_new 0 2; clean "phase 2 over a pre-R3 OLD"
+DDL=("${R3_DDL[@]}"); run_new 0 2; red "a pre-R3 OLD with R4 booting R3's DDL alone" "boot DDL is not exactly"
+DDL=(); run_new 0 2; red "a pre-R3 OLD with R4 booting no DDL" "boot DDL is not exactly"
+DDL=("${R3_DDL[@]}" "${BYTES_DDL[@]}" 'CREATE INDEX public.x'); run_new 0 2; red "a pre-R3 OLD with extra DDL" "boot DDL is not exactly"
+# OLD is R3 (0.109.1): only the resp_bytes columns.
+boot_over $BYTES
+DDL=("${BYTES_DDL[@]}"); run_new 0 2; clean "phase 2 over R3"
+DDL=("${R3_DDL[@]}" "${BYTES_DDL[@]}"); run_new 0 2; red "R3's rebuild over R3" "boot DDL is not exactly"
+DDL=("${BYTES_DDL[@]:1}"); run_new 0 2; red "one resp_bytes ALTER missing" "boot DDL is not exactly"
+# OLD is 0.110.0: no DDL at all.
+boot_over
+DDL=(); run_new 0 2; clean "phase 2"
+DDL=("${BYTES_DDL[@]}"); run_new 0 2; red "the resp_bytes DDL over 0.110.0" "boot DDL is not exactly the DDL of the migrations OLD lacks (none"
+# A migration OLD lacks that migration-ddl.txt does not list.
+boot_over "$(head -1 <<<"$ALL")" $BYTES
+DDL=("${BYTES_DDL[@]}"); run_new 0 2; red "an unlisted migration OLD lacks" "has no line in"
+# R4's boot ran other migrations than the ones OLD lacks.
+DROP=$BYTES boot_over $BYTES
+DDL=(); run_new 0 2; red "R4's boot skipping a migration OLD lacks" "want exactly the ones NEW has and OLD lacks"
+RAN=20991231000000 boot_over $BYTES
+DDL=("${BYTES_DDL[@]}"); run_new 0 2; red "R4's boot running a migration not in its tree" "want exactly the ones NEW has and OLD lacks"
+# OLD's schema_migrations never read.
+boot_over
+rm "$RUNNER_TEMP/migrations-old.txt"
+DDL=(); run_new 0 2; red "OLD's migrations unread" "was not read before NEW's boot"
+boot_over
+DDL=()
 run_new 2 2; red "R4 writing the decoy's chunks rows" "rows in chunks, want none"
 run_new 0 0; red "a control that never served the decoy" "R4 (control) serves r4-decoy.md"
 DDL=('CREATE INDEX public.x'); run_new 0 2; red "boot DDL" "boot DDL is not exactly"; DDL=()
