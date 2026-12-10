@@ -28,7 +28,12 @@ the door open.
 | F4 | `content_hash` is `HMAC(user content-hash key, plaintext)`, computed at complete by reading every part back from S3. Both clients treat it as opaque and compare it only with other server values. | `uploads.ex:472`, `plugin/src/sync.ts` (`serverHash`) |
 | F5 | Part size is fixed at 8 MiB, at most 10,000 parts. S3 allows 5 MiB to 5 GiB per part (last part smaller), 10,000 parts. | `uploads.ex:37`, AWS S3 quotas |
 | F6 | Prod attachment bucket: versioned, SSE-S3 (AES256), noncurrent versions expire after 30 days, abort-incomplete-multipart after 7 days. No CORS rule, no `aws:SecureTransport` deny. | `engram-infra/main/envs/prod/s3.tf` |
-| F7 | A presigned SigV4 URL can sign `x-amz-checksum-sha256`; S3 then rejects a body whose SHA-256 differs. Browsers forbid setting `Content-Length`, so a signed length is not a usable control. Multipart SHA-256 checksums are composite (hash of part hashes), not a whole-object hash. | AWS "Checking object integrity", CompleteMultipartUpload API |
+| F7 | A presigned SigV4 URL can sign `x-amz-checksum-sha256`; S3 then rejects a body whose SHA-256 differs. A checksum pins the bytes but not their size relative to what was declared: the server cannot tie a client-supplied hash to a length. Browsers forbid *setting* `Content-Length` but send it from the body, so signing `content-length` into the URL makes S3 reject any other size (verify per runtime on staging). Multipart SHA-256 checksums are composite (hash of part hashes), not a whole-object hash, and need `ChecksumAlgorithm=SHA256` at CreateMultipartUpload plus each part's `ChecksumSHA256` at complete. | AWS "Checking object integrity", CompleteMultipartUpload API |
+| F10 | ExAws S3 2.6.1 cannot do the multipart checksum flow: `list_parts` parses only number, ETag and size; `complete_multipart_upload` sends only number and ETag. `sign_url/2` (used by export) is the one presign helper today and signs GET only. | `deps/ex_aws_s3/lib/ex_aws/s3.ex:1903`, `parsers.ex:122`, `storage/s3.ex:245` |
+| F11 | The prod task role allows `GetObject, PutObject, DeleteObject, AbortMultipartUpload` only: no `s3:GetObjectVersion` (needed for a `versionId` GET), no `s3:ListMultipartUploadParts` (needed for ListParts). | `engram-infra/main/envs/prod/ecs_iam.tf:137`, `s3.tf:112` |
+| F12 | Storage keys are `<user>/<vault>/objects/<upload_id>`. A completed session row is deleted 24 h later, and the sweep drops any open session idle 24 h by `updated_at`, which only `put_part` bumps today. | `storage.ex:181`, `workers/attachment_upload_expiry.ex:22` |
+| F13 | Phoenix logs request params minus `filter_parameters` = `password, token, secret, code, authorization` (substring match). `file_key` and `plaintext_digest` match none. | `config/config.exs:571` |
+| F14 | The single-request route (`POST /api/attachments`, the plugin's only upload today and the fallback) still writes format v1 rows with the v1 hash. `identical_or_changed/4` adopts the live row when hashes match, and the plugin's force push skips the upload when the server hash equals the one it recorded (`serverStillHasOurBytes`). | `attachments.ex:95,527,3049`, `plugin/src/sync.ts:3200` |
 | F8 | NIST SP 800-38D caps random-IV GCM at 2^32 invocations per key. A per-file key with at most 10,000 segments is far inside it. | NIST SP 800-38D §8.3 |
 | F9 | Presigned URLs are bearer credentials and leak through logs, `Referer`, browser history and Sentry breadcrumbs. | AWS presigned URL prescriptive guidance, Sentry data-scrubbing docs |
 
@@ -36,11 +41,11 @@ the door open.
 
 ```
 Client                         Phoenix                          S3
+  | seal parts locally (key, client upload id)
   | start(sizes, digests) ---->  checks, wrap key, CreateMPU
-  | <---- upload_id, part URLs (signed with each part's SHA-256)
-  | seal parts locally
+  | <---- upload_id, part URLs (signed SHA-256 + length per part)
   | PUT ciphertext part ----------------------------------------> verifies checksum
-  | complete(etags) ---------->  ListParts verify, CompleteMPU, commit row
+  | complete(digest) --------->  ListParts verify, CompleteMPU, commit row
   |
   | download(path) ----------->  unwrap file key, presign GET (versionId pinned)
   | <---- url, file_key, segment meta
@@ -63,7 +68,11 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
   (AAD = claimed attachment id), stores only the wrapped form, and drops the
   plaintext. Why client-generated: the upload response never carries a key,
   and it is the same shape a future E2E mode needs (section 9). A client
-  could pick a weak key; that only weakens its own user's file.
+  could pick a weak key; that only weakens its own user's file. The server
+  rejects anything but exactly 32 bytes. The wrap AAD is the attachment id
+  start picks (the live row's id, else a new one), not a client value; if
+  another row wins the path before complete, complete rewraps to the winner's
+  id as today (`Uploads.commit_attachment`).
 - **AES-GCM runs in WebCrypto** (hardware AES on every target). **Segment
   framing, AAD encoding, part-size math and the plaintext digest live in
   `native/engram_core`** (Rust, shared by the NIF and the plugin/web WASM
@@ -84,8 +93,28 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     reading the bytes. It is only ever compared within one user's vault
     (change detection, the `base_hash` gate), so a lying client only confuses
     itself. It must never be used for cross-user dedup.
+  - Integrity is not the same as trust. Dropping the read-back means a
+    client sealing bug (wrong key, AAD or index) commits a row no reader can
+    open, and F14 makes it unrepairable: a re-upload of the same file hashes
+    equal, so complete adopts the broken row and the plugin's force push
+    skips the upload. So every direct complete enqueues an Oban
+    `VerifyAttachment` job that range-reads and opens every segment
+    (S3 to the worker in-region, no transfer charge; about 1 ms of AES-GCM
+    per MB; one GET per 8 MiB segment) and recomputes the v2 hash. On a
+    failed open or a hash mismatch it sets `verified = false` and replaces
+    `content_hash` with a value no upload can match, so the next upload of
+    that path is a changed write and the force push re-uploads.
+    `identical_or_changed/4` adopts only rows with `verified` not false.
+    Server-route rows are born verified.
+  - The client sends the unkeyed `plaintext_digest`, a fingerprint of the
+    file: it is redacted like the key (section 7) and never stored.
   - Rows get `content_hash_version` (1 = old, 2 = new). A byte-identical
     re-upload over a v1-hash row counts as one changed write. No backfill.
+  - The v2 hash ships in every server write path (single-request, chunked,
+    MCP) unconditionally and before the direct flag, through one shared
+    function on the NIF. Otherwise each fallback from direct to the server
+    route (section 8 step 4) flips the hash version and turns an unchanged
+    file into a changed write and a broadcast to every device.
 
 ## 5. Upload protocol
 
@@ -94,51 +123,100 @@ working for the server route.
 
 1. **`POST /api/attachment-uploads/direct`** `{uploads: [{client_upload_id,
    path, size_bytes, mime_type?, mtime, file_key, part_sha256: [..]}]}`, up to
-   50 files per call. Per file: the existing start checks (plan, size, quota
-   with open sessions, 4-open-sessions cap raised for direct sessions to a
-   byte budget, executable blocklist, rotation gate), wrap the key,
-   `CreateMultipartUpload` (or nothing for a single-part file), presign one URL
-   per part with that part's ciphertext SHA-256 signed in. Response per file:
+   50 files and 64 MiB of sealed parts per call. Per file: the existing start
+   checks (plan, size, quota with open sessions at declared sizes, executable
+   blocklist, rotation gate), wrap the key, `CreateMultipartUpload` with
+   `ChecksumAlgorithm=SHA256` (or nothing for a single-part file), presign one
+   URL per part with that part's ciphertext SHA-256 **and its exact sealed
+   length** (`part_bytes(n) + 28`) signed in. Response per file:
    `{upload_id, part_size, urls: [..], expires_at}` or a per-file refusal with
    the same status codes as today.
+   - Open-session cap: today's 4 cannot hold one 50-file call. Direct
+     sessions get their own count cap (default 200 per user, a product
+     number), and their declared bytes count against the quota exactly as
+     open sessions do today, so pending bytes never exceed the plan. Start
+     and part-urls sit behind the existing per-user rate limiter.
+   - The batch is checked in one pass, not by looping today's `start/3`: one
+     `fetch_existing` over all `path_hmac`s, one `settle`, one capacity sum,
+     one advisory lock, one multi-row insert, and the S3 CreateMultipartUpload
+     calls run concurrently (bounded). Looping would cost about 150 queries
+     and 50 sequential S3 round trips (about 1.5 s) per 50-file call.
    - `client_upload_id` is a client UUIDv4 and becomes `upload_id`, because
      segment AAD binds the upload id and the client seals before it can PUT.
-     The server rejects a reused id (unique index, 409).
-   - The client seals all parts first, then calls start with their ciphertext
-     digests. For a large file that means sealing in batches: `part_sha256`
-     may cover the first N parts, and
-     **`POST /api/attachment-uploads/:id/part-urls`** `{parts: [{n, sha256}]}`
-     presigns the rest. The client holds one sealed batch in memory at a time.
+     **It is never the storage key.** The storage key comes from a server
+     UUID (`Storage.object_key(user, vault, server_id)`). Reason (F12): a
+     completed session row is deleted after 24 h, so a client that retries
+     an old id would pass the unique index, PUT over the live attachment's
+     object and, on abort, delete it.
+   - Start is idempotent per `client_upload_id`: a retry with the same id,
+     path, size and key (compared after unwrapping, constant time) returns
+     the same session with fresh URLs. Any other reuse is 409. Without this a
+     lost start response leaks a session that holds quota and a cap slot for
+     24 h.
+   - The client seals, hashes and keeps the sealed bytes until they are PUT
+     (a re-seal draws a new random nonce, so it would not match the signed
+     checksum). That is why a call is bounded by sealed bytes (64 MiB), not
+     only by file count: 50 files of 8 MiB would be 400 MiB in memory on a
+     phone. A large file is sealed in batches: `part_sha256` covers the first
+     N parts, and **`POST /api/attachment-uploads/:id/part-urls`**
+     `{parts: [{n, sha256}]}` presigns the rest. A client that lost its
+     sealed bytes re-seals and asks `part-urls` with the new digest.
+   - `part-urls` bumps the session's `updated_at`. Part PUTs go to S3, which
+     the sweep cannot see (F12), so this is what keeps a long upload alive;
+     a 10-minute TTL forces at least one call per 10 minutes of upload.
    - Single-part files (most attachments): `PutObject` presigned, no multipart.
+     The 7-day abort-incomplete rule does not cover a finished `PutObject`,
+     so the sweep's drop must delete the object when there is no multipart id.
 2. **PUT** each sealed part to its URL with `x-amz-checksum-sha256`. URL TTL
-   10 minutes. A failed PUT re-asks `part-urls` for that part.
-3. **`POST /api/attachment-uploads/complete`** `{uploads: [{upload_id, etags:
-   [..], plaintext_digest}]}`, up to 50 per call. Per upload: `ListParts`
-   (or `HeadObject` for single-part) and check every part's size equals
-   `part_bytes(n) + 28` and its checksum equals what was signed; sum equals
-   the expected sealed size; `CompleteMultipartUpload`; commit through the
-   existing shared commit (quota re-check, rotation gate, `dek_version FOR
-   SHARE`, idempotent `completed_at`). No read-back. Any mismatch aborts and
-   deletes the object.
+   10 minutes. A failed PUT re-asks `part-urls` for that part. The signed
+   length is what bounds abuse: without it a client could declare 1 KB and
+   store 5 GiB per part, 10,000 parts per upload, uncounted until the sweep
+   or the 7-day rule.
+3. **`POST /api/attachment-uploads/complete`** `{uploads: [{upload_id,
+   plaintext_digest}]}`, up to 50 per call. No client ETags: the server takes
+   them from `ListParts`. Per upload: `ListParts` (paged, 1,000 parts per
+   page; or `HeadObject` with `x-amz-checksum-mode: ENABLED` for
+   single-part) and check every part's size equals `part_bytes(n) + 28`; sum
+   equals the expected sealed size; `CompleteMultipartUpload` with each
+   part's ETag and `ChecksumSHA256`; store the returned `x-amz-version-id`
+   on the row (`storage_version_id`); commit through the existing shared
+   commit (quota re-check, rotation gate, `dek_version FOR SHARE`, idempotent
+   `completed_at`); enqueue `VerifyAttachment` (section 4). No read-back on
+   the request path. Any mismatch aborts and deletes the object. The S3
+   calls of one batch run concurrently (bounded); each commit keeps its
+   per-path lock.
+   - F10: the S3 adapter builds CreateMultipartUpload, ListParts and
+     CompleteMultipartUpload with checksums itself (raw `ExAws.Operation.S3`
+     plus its own parsers), and presigning extends the existing
+     `Storage.sign_url/2` with method, signed headers and `version_id`,
+     rather than adding a second presign helper.
 
 First sync of 1,000 small images: 20 start calls, 1,000 S3 PUTs, 20 complete
 calls, zero attachment bytes through Phoenix.
 
 Part size stays 8 MiB (fits mobile memory, 80 GB file ceiling). The rule
 lives in `engram_core` as a function of `size_bytes` so a later change is one
-edit.
+edit. `Uploads.part_bytes/2`, `check_part/3`, the `part_count` division in
+`start/3` and the segment range math in `Attachments.segment_stream` are
+repointed to it in the same change.
 
 ## 6. Download protocol
 
 - **`POST /api/attachments/download-targets`** `{paths: [..]}` or `{ids:
   [..]}`, up to 100. Per v2 row: `{url, file_key, upload_id, segment_size,
   segment_count, size_bytes, content_hash, mime_type, mtime, updated_at}`.
-  - `url` is a presigned GET pinned to the object's `versionId`, TTL 10
+  - `url` is a presigned GET pinned to the row's `storage_version_id`, TTL 10
     minutes. Pinning fixes the known gap where an overwrite kills an
     in-progress download: the old version stays readable until it expires
     (30-day noncurrent rule, F6), so a download that started keeps working.
     Tradeoff: a deleted file stays fetchable for at most the URL TTL by
     whoever already holds that URL and key.
+  - The version id is stored at complete, never looked up per request: a
+    HEAD per row would be 100 S3 calls per 100-path request. A v2 row
+    written before this column gets one HEAD the first time it is served and
+    the id is saved.
+  - Rows come from `Attachments.scoped_live`: a deleted or foreign row is a
+    per-item 404 with no URL and no key.
   - v1 rows (whole-file seal) answer `{via: "server"}`, and the client uses
     `GET ?raw=1` as today. Section 8 retires them.
 - The client fetches, opens segments in `engram_core` + WebCrypto, and checks
@@ -150,23 +228,31 @@ edit.
 ## 7. Boundary hardening (all required before the flag goes on)
 
 - Responses carrying `file_key` or presigned URLs: `Cache-Control: no-store`,
-  never logged (`redact: true`, Logger filter on `file_key` and
-  `X-Amz-Signature`), never in error bodies, never in telemetry metadata.
+  never logged, never in error bodies, never in telemetry metadata. Concretely
+  (F13): add `file_key` and `plaintext_digest` to Phoenix `filter_parameters`
+  (the start request carries the raw file key in its params), a Logger filter
+  on `X-Amz-Signature`, and the same keys in the backend Sentry scrubber.
 - Sentry: scrub `X-Amz-*` query strings and `file_key` in `beforeSend` and
   breadcrumbs (web) and the plugin's error reporter. Web sets
   `Referrer-Policy: no-referrer`. Clients use `fetch`, never navigation, for
   S3 URLs.
-- Bucket (engram-infra): CORS allowing only `https://app.engram.page`,
-  `app://obsidian.md`, `capacitor://localhost` and `http://localhost` (verify
-  each runtime's real `Origin`), methods `GET, PUT, HEAD`, `AllowedHeaders`
-  `x-amz-checksum-sha256, content-type, range`, `ExposeHeaders` `ETag`. Bucket
+- Bucket (engram-infra): CORS allowing only `https://app.engram.page` and
+  `capacitor://localhost` (verify each runtime's real `Origin`). The plugin
+  uses Obsidian `requestUrl`, which bypasses CORS, so it needs no origin;
+  `http://localhost` belongs in staging and dev buckets only. Methods
+  `GET, PUT, HEAD`, `AllowedHeaders` `x-amz-checksum-sha256, content-type,
+  range`. No `ExposeHeaders` (the server reads ETags from ListParts). Bucket
   policy: deny `aws:SecureTransport = false`, deny `s3:signatureAge > 600000`.
   Keep Block Public Access and SSE-S3 under our layer.
-- The ECS task role that signs URLs is scoped to the attachments prefix only;
-  URLs inherit its rights.
+- The ECS task role that signs URLs gains `s3:GetObjectVersion` and
+  `s3:ListMultipartUploadParts` (F11); without them every pinned GET and
+  every ListParts is a 403. A presigned URL is already pinned to one key and
+  method by its signature. The role cannot narrow to one prefix: keys are
+  `<user>/...` and the same bucket holds `revisions/`.
 - Quota abuse: declared sizes count at start (as today); S3 rejects any body
-  not matching the signed checksum; complete re-verifies sizes; the 24 h sweep
-  and 7-day lifecycle rule abort the rest. Without a URL there is no write.
+  not matching the signed checksum and signed length; complete re-verifies
+  sizes; the 24 h sweep and 7-day lifecycle rule abort the rest. Without a
+  URL there is no write.
 - Server route stays for MCP agents, API keys and self-host database storage
   (cannot presign, F1 in the chunked doc). Self-host MinIO gets direct mode.
 
@@ -175,6 +261,9 @@ edit.
 1. `engram_core`: framing, AAD, reader rules, part-size rule, plaintext
    digest; golden vectors generated from today's `SegmentedCipher` so client
    and server output are byte-identical. `SegmentedCipher` repointed to it.
+   The v2 hash goes live in every server write path here, before any flag,
+   and the single-request route starts writing one-segment v2 rows, so no
+   new v1 rows appear (F14).
 2. Backend: direct start/part-urls/complete, download-targets,
    `content_hash_version`, socket feature flag `direct_attachments`, kill
    switch. Pre-built rollback PR per the flag rule.
@@ -184,7 +273,10 @@ edit.
    transport error.
 5. Staging soak, then prod flag on.
 6. Later: an Oban job re-seals v1 rows to v2 (server reads each once) so every
-   download goes direct; then the `{via: "server"}` branch goes.
+   download goes direct; then the `{via: "server"}` branch goes. The re-seal
+   keeps `content_hash` and its version and sends no broadcast: a changed
+   hash makes every device re-download that file, which across a vault is
+   one download per attachment per device.
 
 ## 9. Not in scope
 
@@ -201,8 +293,16 @@ edit.
 - Golden vectors: a part sealed in WASM opens in the NIF and vice versa; a
   swapped, duplicated, truncated or trailing segment fails in both.
 - Complete refuses: wrong part size, missing part, checksum mismatch, sum
-  mismatch, reused `client_upload_id`, foreign upload id, rotation mid-flight.
-- Download target for a foreign path is 404 and leaks no URL.
-- Log and Sentry capture tests: no `file_key`, no `X-Amz-Signature`.
+  mismatch, foreign upload id, rotation mid-flight.
+- Start: a retried `client_upload_id` with the same params returns the same
+  session; one with other params is 409; an id whose session expired after
+  completing never touches the live attachment's object.
+- Staging, per runtime (web, Capacitor, plugin `requestUrl`): a PUT whose
+  body is longer or shorter than the signed length is rejected by S3.
+- `VerifyAttachment`: a part sealed with the wrong key or index marks the
+  row unverified, and the next upload of the same bytes is a changed write.
+- Download target for a foreign or deleted path is 404 and leaks no URL.
+- Log and Sentry capture tests: no `file_key`, no `plaintext_digest`, no
+  `X-Amz-Signature`.
 - Same file through the server route and the direct route yields the same
   `content_hash`.
