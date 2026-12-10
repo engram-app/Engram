@@ -2628,6 +2628,139 @@ jobs:
           test "$(uname -m)" = aarch64
           cargo test --workspace --release --locked --all-features
 
+  # The whole ExUnit suite again, natively on arm64, because prod Fargate runs
+  # arm64 (Graviton). Proves the BEAM and the Rust NIFs behave the same off
+  # x86. That includes the byte-for-byte goldens (chunker, cache digest,
+  # envelope, frontmatter, keyword tokens, lang detect): they were generated on
+  # x86 and are committed under test/support/fixtures, so arm-only drift in
+  # chunking, hashing or encoding fails here as a diff. They run FIRST under
+  # their own step name so the check names the drift instead of burying it in
+  # a partition log.
+  #
+  # Same setup as unit-tests (postgres 18.4 + Qdrant CI pin, 3 partitions,
+  # --warnings-as-errors) except: no prebuild-mix caches (x86 BEAM files), no
+  # engram-mix-builder image (x86 only), no LAN registry or Hex mirror (a
+  # GitHub-hosted runner cannot reach the LAN), and no Qdrant 1.18.3
+  # self-host pin pass (version-blind to the CPU; x86 covers it).
+  #
+  # NOT in `ci` needs: report-only until it has a track record on cold and
+  # warm caches. Visible as its own PR check. To promote: add it to `ci` needs
+  # and check-gates, mirroring native-arm64's skip rule.
+  arm64-exunit:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && github.event_name != 'schedule' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      MIX_ENV: test
+      PARTITIONS: "3"
+      HEX_MIRROR: https://repo.hex.pm
+      QDRANT_INTEGRATION: "1"
+      QDRANT_EXPECT_VERSION: "1.19.2"
+      QDRANT_URL: http://127.0.0.1:6333
+      DATABASE_URL: postgresql://engram:engram@127.0.0.1:5432/engram_test
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pinned Elixir/OTP (.tool-versions)
+        id: beam
+        run: |
+          echo "otp=$(awk '$1=="erlang"{print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
+          echo "elixir=$(awk '$1=="elixir"{sub(/-otp-.*/,"",$2); print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ steps.beam.outputs.otp }}
+          elixir-version: ${{ steps.beam.outputs.elixir }}
+
+      - name: Rust toolchain (native/ rust-toolchain.toml pin)
+        working-directory: native
+        run: |
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          command -v rustup >/dev/null || {
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          }
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+
+      - name: Start postgres and qdrant
+        run: |
+          test "$(uname -m)" = aarch64
+          docker run -d --name pg -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+            -e POSTGRES_DB=engram_test -p 127.0.0.1:5432:5432 \
+            --tmpfs /var/lib/postgresql \
+            postgres:18.4 -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          docker run -d --name qdrant -p 127.0.0.1:6333:6333 \
+            --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
+            "$CI_QDRANT_IMAGE"
+          for i in $(seq 1 60); do
+            docker exec pg pg_isready -U engram >/dev/null 2>&1 \
+              && curl -sf --max-time 2 http://127.0.0.1:6333/healthz >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          echo "::error::postgres or qdrant not ready in 60s"
+          docker logs pg | tail -20; docker logs qdrant | tail -20
+          exit 1
+
+      - uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            deps
+            _build/test
+          key: arm64-exunit-${{ runner.arch }}-${{ steps.beam.outputs.otp }}-${{ steps.beam.outputs.elixir }}-${{ hashFiles('mix.lock', 'native/Cargo.lock') }}
+          restore-keys: |
+            arm64-exunit-${{ runner.arch }}-${{ steps.beam.outputs.otp }}-${{ steps.beam.outputs.elixir }}-
+
+      - name: Fetch and compile (incl. Rust NIF, native arm64)
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get --only test
+          mix compile
+
+      - name: Migrate one DB per partition
+        run: |
+          for p in $(seq 1 "$PARTITIONS"); do
+            MIX_TEST_PARTITION=$p mix do ecto.create + engram.prepare_database + ecto.migrate
+          done
+
+      # Byte-for-byte goldens committed from x86: chunking, hashing (cache
+      # digest), envelope crypto, frontmatter, keyword tokens, lang detect.
+      - name: Determinism goldens (x86-generated, compared on arm64)
+        env:
+          MIX_TEST_PARTITION: "1"
+        run: |
+          mix test --warnings-as-errors \
+            test/engram/native/chunker_test.exs \
+            test/engram/native/cache_digest_test.exs \
+            test/engram/native/frontmatter_split_test.exs \
+            test/engram/native/frontmatter_parse_test.exs \
+            test/engram/native/keyword_encode_test.exs \
+            test/engram/native/yjs_root_inserts_test.exs \
+            test/engram/crypto/envelope_golden_test.exs \
+            test/engram/keyword_index/lang_detect_test.exs
+
+      - name: Run Elixir unit tests on arm64
+        run: |
+          pids=()
+          for p in $(seq 1 "$PARTITIONS"); do
+            MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
+            pids+=($!)
+          done
+          rc=0
+          for i in "${!pids[@]}"; do
+            p=$((i + 1))
+            wait "${pids[$i]}" || { rc=1; echo "::error::test partition $p failed"; }
+            echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
+          done
+          [ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
+          exit "$rc"
+
   unit-tests:
     needs: [fingerprint, prebuild-mix]
     # Skip on cross-repo plugin dispatch — plugin can't regress backend ExUnit.
