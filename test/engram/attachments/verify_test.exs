@@ -217,6 +217,58 @@ defmodule Engram.Attachments.VerifyTest do
     end
   end
 
+  describe "read_back_digest memory bound" do
+    # An ordered `Task.async_stream` frees a slot as soon as a task finishes,
+    # even while its result waits behind a slower earlier segment, so one
+    # stalled GET let every later segment be read and held in memory (8 MiB
+    # each: an 80 GB file is 10,000 of them). At most `concurrency` segments
+    # may be read while the first is still outstanding.
+    test "a stalled segment holds back the reads behind it" do
+      file_key = SegmentedCipher.new_file_key()
+      upload_id = Ecto.UUID.generate()
+      {seg, count} = {16, 40}
+      plain = :crypto.strong_rand_bytes(seg * count)
+
+      sealed =
+        for i <- 0..(count - 1), into: <<>> do
+          plain
+          |> binary_part(i * seg, seg)
+          |> SegmentedCipher.seal_segment(file_key, upload_id, i, count)
+        end
+
+      key = "verify-bound/" <> Ecto.UUID.generate()
+      {:ok, _} = InMemory.put(key, sealed)
+
+      started = :counters.new(1, [:atomics])
+      test_pid = self()
+
+      stub(Engram.MockStorage, :get_range, fn k, offset, len ->
+        :counters.add(started, 1, 1)
+
+        if offset == 0 do
+          Process.sleep(300)
+          send(test_pid, {:head_done, :counters.get(started, 1)})
+        end
+
+        InMemory.get_range(k, offset, len)
+      end)
+
+      object = %{
+        storage_key: key,
+        version_id: nil,
+        size_bytes: seg * count,
+        segment_size: seg,
+        segment_count: count,
+        upload_id: upload_id
+      }
+
+      assert {:ok, digest} = Attachments.read_back_digest(object, file_key, concurrency: 8)
+      assert digest == SegmentedCipher.plaintext_digest([plain])
+      assert_received {:head_done, reads_while_stalled}
+      assert reads_while_stalled <= 8
+    end
+  end
+
   describe "tombstones" do
     for {verdict, hash} <- [{true, nil}, {false, String.duplicate("ef", 32)}] do
       test "a #{verdict} verdict on a deleted path: no seq, no event", %{user: user, vault: vault} do

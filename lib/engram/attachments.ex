@@ -1090,10 +1090,18 @@ defmodule Engram.Attachments do
         1 ->
           Stream.map(indexes, read)
 
+        # One window of `n` segments at a time. An ordered `async_stream`
+        # over all of them frees a slot when a task finishes, even while its
+        # result waits behind a slower earlier segment, so one stalled GET
+        # would let the rest of the file be read into memory.
         n ->
           indexes
-          |> Task.async_stream(read, max_concurrency: n, ordered: true, timeout: :infinity)
-          |> Stream.map(fn {:ok, result} -> result end)
+          |> Stream.chunk_every(n)
+          |> Stream.flat_map(fn window ->
+            window
+            |> Task.async_stream(read, max_concurrency: n, ordered: true, timeout: :infinity)
+            |> Enum.map(fn {:ok, result} -> result end)
+          end)
       end
 
     with :ok <-
