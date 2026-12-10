@@ -155,8 +155,8 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
   - Only a real verdict marks a row unverified: a segment that fails to
     open under a correctly unwrapped key, a reader-rule failure, or a hash
     mismatch. A transient S3 error retries the job (Oban parameters under
-    "Verify queue"). An unwrap failure snoozes the job and never marks the
-    row. Every `false` stores why, in a new `verify_failure` enum column:
+    "Verify queue"). An unwrap failure snoozes the job (60 s, capped, see
+    "Verify queue") and never marks the row. Every `false` stores why, in a new `verify_failure` enum column:
     `open_failed` (a segment or reader rule failed), `hash_mismatch`, and
     from the give-up path `s3_forbidden`, `s3_missing` or
     `retries_exhausted`. The reason is for operators and the re-verify
@@ -199,23 +199,53 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
       fallback. Verify jobs are **not** refused by it (only by
       `dek_rotation_locked_at`), so the pending rows drain; the next
       acquire finds none, sets the lock and clears
-      `dek_rotation_requested_at`. A value older than 6 hours (past the
-      worst case below) is ignored and reset by the next acquire, so an
-      abandoned rotation cannot block direct uploads forever. Server-route
+      `dek_rotation_requested_at`. A value older than **16 hours** (past
+      the worst case below; it was 6 hours, raised because the
+      slow-failure bound is about 15.5 hours) is ignored and reset by the
+      next acquire, so an abandoned rotation cannot block direct uploads
+      forever. Server-route
       writes are never refused by it: they create no pending row.
       **Worst-case delay** from the first deferral to the rotation start:
       10 minutes, plus the time for the last pending row to resolve. That
       is normally the verify itself (about 5 to 10 s per GB, behind that
       user's already-committed rows at 4 jobs per node). Under a
-      persistent S3 failure it is the give-up path: the row's job
-      discards, then 3 counted re-enqueues at 75-minute spacing and the
-      give-up, about 5 hours 15 minutes after `verify_requested_at` (4 x
-      75 minutes plus one cron period). So about 5.5 hours at worst.
+      persistent failure it is the give-up bound from "Re-enqueue, then
+      give up": about 5 hours 20 minutes for files up to 1 GB, about 15
+      hours 20 minutes for an 80 GB file whose attempts all time out. So
+      the rotation starts at most about 5.5 hours (small files) or 15.5
+      hours (the largest files) after it was first deferred.
     - **The job checks under the same gate.** Its verdict transaction
       (below) runs `rotation_gate(user, dek_version)` with the user row
-      `FOR SHARE`, `dek_version` being the row's at the time the job read
-      it. A refusal snoozes the job with no write. With the first gate
-      this cannot fire; it is the belt.
+      `FOR SHARE`, `dek_version` being the user's current version that the
+      job read when it started and hashed under. A refusal snoozes the job
+      (60 s, capped) with no write.
+  - **Hash key version: compare only like with like.** Every write
+    records `content_hash_key_version`, the DEK version its
+    `content_hash` was made under: `write_row/5` sets it from the
+    `dek_version` that `commit_row/8` was called with, which
+    `rotation_gate(user, dek_version)` (`attachments.ex:374`) has just
+    confirmed is still current under the users-row `FOR SHARE`, so it is
+    the version the caller hashed under. The direct complete hashes H
+    under the current key at step 2 and records the same. The rotation's
+    `finalize_attachment` does not touch either column, so they stay
+    consistent (H and its version stay old together). Existing rows get
+    `NULL` (unknown). The verify job (and the give-up and re-verify paths,
+    which run through it) branches on it:
+    - **Row's key version equals the user's current `dek_version`:**
+      compare as described above; a mismatch is `false` /
+      `hash_mismatch`.
+    - **It differs or is `NULL`** (a rotation landed after the write: the
+      drain flag lapsed, or an operator re-verifies an old F row): **no
+      comparison and no failure for the hash.** The job opens every
+      segment, checks the reader rules, recomputes the hash under the
+      current key and, in the verdict transaction, stores it as
+      `content_hash` with `content_hash_key_version` = current and sets
+      `verified = true`. A segment that fails to open is still `false` /
+      `open_failed`. Cost: on this branch the wrong-plaintext guarantee
+      (a seal that opens but holds other bytes) is not checked, because
+      no old-key hash of the real bytes can be made any more. The hash
+      changes, so the verdict's upsert carries the new value and each
+      device that held the old one downloads the file once.
   - The job is keyed to the row version it was enqueued for, not the row
     id alone. A changed write updates the same row id in place with a new
     `storage_key` (`Uploads.commit_attachment`), so a job that read the
@@ -338,13 +368,27 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     - `max_attempts: 8`; `backoff/1` = `Engram.Jobs.capped_backoff(30,
       attempt - 1, 600, 0.1)` (30 s doubling to a 10-minute cap, up to 10%
       jitter): the 7 waits sum to 2,130 s, at most about 39 minutes with
-      jitter. `timeout/1` = 20 minutes (an 80 GB file at about 15 s per
-      GB). A persistent fast failure (an S3 403 or 404 on the first GET)
-      therefore reaches `discarded` in under 40 minutes, inside the
-      75-minute cron threshold. A slow failure (repeated timeouts on a huge
-      file) can take longer; while it does, the cron's insert is a unique
-      conflict and nothing is counted, so it delays the give-up but never
-      causes a wrong one. Without these pins Oban's defaults (20 attempts)
+      jitter. `timeout/1` scales with the file: 2 minutes + 15 s per GB of
+      `size_bytes` (a job arg), so 2.25 minutes for 1 GB and 22 minutes
+      for the 80 GB maximum; a small file cannot hold a 20-minute attempt.
+    - Snoozes are capped. In Oban 2.24 a snooze does not spend an attempt
+      (`snooze_job/3` sets `scheduled` and increments `meta.snoozed`,
+      `deps/oban/lib/oban/engines/basic.ex:274-288`), so an unbounded
+      snooze would stay `scheduled` (a unique state) forever: every cron
+      insert would conflict and the give-up would never run. Each snooze
+      is 60 s; once `meta["snoozed"]` reaches 10, the job returns
+      `{:error, :snooze_cap}` instead of snoozing, which spends attempts
+      and ends in `discarded`, and the cron takes it from there (the
+      give-up path).
+    - **Job lifetime**, worst case: 10 minutes of snoozes + 8 attempts x
+      `timeout` + about 39 minutes of backoff. Up to 1 GB: at most 10 + 18
+      + 39 = 67 minutes, inside the 75-minute cron threshold. 80 GB with
+      every attempt timing out: 10 + 176 + 39 = 225 minutes. Each attempt
+      a deploy kills adds up to 60 minutes in `executing` until Lifeline
+      rescues it; the bounds below assume no such kill. While a job
+      lives, the cron's insert is a unique conflict and nothing is
+      counted, so a long life delays the give-up but never causes a wrong
+      one. Without these pins Oban's defaults (20 attempts)
       keep a persistent failure `retryable` for about 12 days, every cron
       insert conflicts, the give-up never runs, and the row answers 503
       for that long.
@@ -352,7 +396,8 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
       every policy; `JobsOptionsSourceTest` rejects an inline `unique:`):
       `Engram.Workers.VerifyAttachment => [keys: [:attachment_id,
       :storage_key], period: :infinity, states: [:available, :scheduled,
-      :executing, :retryable]]`, the same shape as `BackfillLinkKeys`. Per
+      :executing, :retryable]]`, the `BackfillLinkKeys` shape plus
+      `:executing` (that policy leaves it out; this one must not). Per
       row version, no time window: Oban's default 60 s period would let a
       job `executing` or `retryable` for longer than a minute (a 10 GB
       verify is 1 to 2 minutes) be duplicated and counted, and three such
@@ -360,14 +405,20 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     - The job is inserted **in the commit transaction** of the direct
       complete (Oban's repo is `Engram.Repo`), so a crash after the commit
       cannot leave a pending row with no job.
-  - **Alert.** A cron worker (on the `maintenance` queue) reports the age
+  - **Alert.** A cron worker (`Oban.Plugins.Cron`, every 5 minutes, on
+    the `maintenance` queue) reports the age
     of the oldest live pending row, `min(verify_requested_at) WHERE
     verified IS NULL AND storage_key IS NOT NULL AND deleted_at IS NULL`,
     alerting above **75 minutes**. The `storage_key IS NOT NULL` term is
     required: Postgres uses a partial index only when the query's WHERE
     implies the index predicate, and without it every run would scan the
-    whole `attachments` table across tenants. The alert test asserts an
-    index scan on the partial index through `EXPLAIN`. Why 75, not 15: a
+    whole `attachments` table across tenants. The alert test runs `SET
+    LOCAL enable_seqscan = off` in its transaction and then asserts an
+    index scan on the partial index through `EXPLAIN`. Without that
+    setting the planner picks a sequential scan on a small test table even
+    when the index applies, so the test would flake or be weakened; with
+    it, the test fails only when the predicate stops implying the index,
+    the regression it exists to catch. Do not remove the setting. Why 75, not 15: a
     deploy stops the worker node after the 45 s Oban grace, and a verify
     cut there stays `executing` until `Oban.Plugins.Lifeline` rescues it
     (60 minutes, its default); a 15-minute alert would page on every
@@ -382,31 +433,57 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     policy), never on the app pool: under `engram_app` with no tenant set,
     RLS returns zero rows and the alert would never fire. The flag kill
     switch does not stop verify jobs; pending rows still resolve.
-  - **Re-enqueue, then give up.** The same cron run reads, from the same
-    index on the maintenance pool, up to 100 rows with `verified IS NULL
-    AND storage_key IS NOT NULL` (live or tombstone; tombstones block a
-    rotation) whose `verify_requested_at` is older than 75 minutes. For
-    each it inserts a `VerifyAttachment` through Oban, which runs on
-    `Engram.Repo` (the app pool; `oban_jobs` has no RLS), never on the
-    maintenance pool. Only an insert that was not a unique conflict is
-    followed by the counter update, a separate maintenance-pool statement
-    `UPDATE attachments SET verify_reenqueues = verify_reenqueues + 1,
-    verify_requested_at = now() WHERE id = $1 AND storage_key = $2 AND
-    verified IS NULL`: matching `storage_key` keeps a newer direct write
+  - **Re-enqueue, then give up.** The same cron run pages, on the
+    maintenance pool and from the same index, through every row with
+    `verified IS NULL AND storage_key IS NOT NULL` (live or tombstone;
+    tombstones block a rotation) whose `verify_requested_at` is older than
+    75 minutes: keyset on `(verify_requested_at, id)`, pages of 100, until
+    none are left or a 50-second time budget is spent (the next run, 5
+    minutes later, continues). For each row it inserts a
+    `VerifyAttachment` through Oban, **one `Oban.insert` per row**, which
+    runs on `Engram.Repo` (the app pool; `oban_jobs` has no RLS), never on
+    the maintenance pool. Not `insert_all`: the Basic engine's
+    `insert_all_jobs/3` is a plain `insert_all` with `on_conflict:
+    :nothing` and no unique check (`deps/oban/lib/oban/engines/basic.ex:91-96`,
+    Oban 2.24.2), so it would duplicate live jobs and count them; each
+    single insert's unique check is one probe on Oban's GIN index on
+    `args`. Per page, the rows whose insert was not a unique conflict get
+    **one bulk counter update**, a separate maintenance-pool statement
+    `UPDATE attachments a SET verify_reenqueues = a.verify_reenqueues + 1,
+    verify_requested_at = now() FROM unnest($ids, $keys) AS v(id, key)
+    WHERE a.id = v.id AND a.storage_key = v.key AND a.verified IS NULL`:
+    matching `storage_key` keeps a newer direct write
     (which reset the counter to 0) from inheriting the old version's
     count, and `verified IS NULL` keeps a just-decided row from being
     marked pending again. Crash point 16 covers the gap between the two.
     A row already at `verify_reenqueues = 3` gets a job with `give_up:
     true` instead (same unique keys, so it conflicts with any live job).
-    The give-up job sends one `HeadObject` on the pinned version to name
-    the reason (`s3_forbidden` on 403, `s3_missing` on 404, otherwise
-    `retries_exhausted`), then runs the verdict transaction above with
+    The give-up job sends one best-effort `HeadObject` (5 s timeout) on
+    the pinned version to name the reason (`s3_forbidden` on 403,
+    `s3_missing` on 404, `retries_exhausted` on anything else, including a
+    failed HEAD, so the give-up never depends on S3 answering), then runs the verdict transaction above with
     `false` and that reason (a tombstone still takes the silent branch).
     The row then answers `410 blob_missing`, and a direct start for the
     path is refused until a server-route write replaces it. Why give up
     rather than retry forever: a pending row answers 503, which no client
-    heals, and it blocks the user's DEK rotation. Bounded: one index read
-    and at most 100 inserts per run.
+    heals, and it blocks the user's DEK rotation.
+    - **Throughput** (estimate, not measured): about 5 ms per row (one
+      unique probe and insert), so a 50-second run handles about 10,000
+      rows, and the 5-minute period about 120,000 rows an hour. Cost per
+      run: one index read per page, one insert per eligible row, one bulk
+      update per page.
+    - **Stuck-row bound.** A cycle is the time from one counted
+      re-enqueue to the next: `max(75 minutes, job lifetime)` plus up to
+      one cron period (5 minutes). A row is given up after 4 cycles (the
+      original job, then 3 counted re-enqueues). Up to 1 GB: 4 x 80 = 320
+      minutes, about 5 hours 20 minutes. 80 GB with every attempt timing
+      out: 4 x (225 + 5) = 920 minutes, about 15 hours 20 minutes. A
+      backlog of N eligible rows adds `ceil(N / 10,000) - 1` cron periods
+      per cycle: an outage that strands 10,000 rows is handled in one run
+      per cycle; 100,000 rows add about 45 minutes per cycle. The 16-hour
+      drain cap (section 4) covers the 80 GB bound with a backlog of up to
+      about 10,000 rows; a larger outage can outlast it, after which the
+      drain flag lapses and is set again by the next deferred acquire.
   - **What the user sees after a give-up, plainly.** A plugin uploader
     still holds the file: its heal re-uploads it through the server route,
     verified, at the cost of one re-upload. A web upload: the file shows
@@ -421,7 +498,14 @@ gate, tenancy, path encryption, the row commit). S3 carries only bytes.
     real verdicts `open_failed` and `hash_mismatch` only with `force:
     true`). Callable from a remote console (`bin/engram rpc`) and wrapped
     by `mix engram.reverify_attachments --attachment ID | --user ID`, the
-    same shape as `mix engram.rotate_user_dek`. Per matching live F row,
+    same shape as `mix engram.rotate_user_dek`. It first runs
+    `rotation_gate(user, nil)` with the users row `FOR SHARE` and refuses
+    with `{:error, :rotation_in_progress}` while a rotation holds the
+    lock; otherwise a row set pending mid-rotation would be rewrapped
+    under it. Rows whose `content_hash_key_version` differs from the
+    current version are re-verified by the key-version rule above (open,
+    recompute, no hash comparison), so a rotation since the give-up does
+    not turn correct bytes into `hash_mismatch`. Per matching live F row,
     in the verdict's lock order (vault `lock_seq!`, users `FOR SHARE`, row
     `FOR UPDATE`, re-checking `verified = false` and the reason): set
     `verified = NULL`, `verify_failure = NULL`, `verify_reenqueues = 0`,
@@ -1059,8 +1143,8 @@ repointed to it in the same change.
   (between the `existing` read and `lock_seq!`): still refused.
 - Move and restore of a pending row emit their events; a peer's 503 is
   dropped and the file lands at the verdict.
-- Verify retry bound: a job that raises on every attempt (S3 403)
-  reaches `discarded` within 75 minutes of its insert.
+- Verify retry bound: for a file up to 1 GB, a job that raises on every
+  attempt (S3 403) reaches `discarded` within 75 minutes of its insert.
 - Unique per row version: a cron run while the original job is
   `retryable` and older than 60 s is a unique conflict and counts
   nothing; `Engram.Jobs.unique/2` returns the registered policy for
@@ -1075,10 +1159,25 @@ repointed to it in the same change.
 - Rotation drain: keep one direct upload pending per minute for 15
   minutes while a rotation is requested; after 10 minutes direct start
   and complete answer 503 `rotation_in_progress`, the pending rows drain,
-  and the rotation starts. A `dek_rotation_requested_at` older than 6
+  and the rotation starts. A `dek_rotation_requested_at` older than 16
   hours does not refuse anything.
-- Alert query plan: `EXPLAIN` of the alert and re-enqueue queries shows
-  an index scan on the `verify_requested_at` partial index.
+- Alert query plan: with `SET LOCAL enable_seqscan = off`, `EXPLAIN` of
+  the alert and re-enqueue queries shows an index scan on the
+  `verify_requested_at` partial index.
+- Re-verify across a rotation: give up a row (`s3_forbidden`), rotate the
+  DEK, run `reverify`: every segment opens, the row ends `true` with a
+  hash under the new key and the new `content_hash_key_version`, never
+  `hash_mismatch`. `reverify` during a rotation returns
+  `rotation_in_progress` and changes nothing.
+- Key version on write: every write path stores the `dek_version` it
+  hashed under; a job whose row's version equals the current one and
+  whose hash differs still sets `hash_mismatch`.
+- Cron paging: 250 eligible rows, one run: all 250 get a job, each page
+  issues one counter update, and a second run while the jobs are live
+  counts nothing.
+- Snooze cap: a job whose unwrap fails every time snoozes 10 times, then
+  spends its attempts and is `discarded`; the cron then counts it.
+- Timeout: `timeout/1` is 2 minutes + 15 s per GB of `size_bytes`.
 - Abort before fallback: start direct for a 1 GB file with 1.5 GB of
   headroom, fail a PUT, fall back: the chunked start is accepted. With a
   50-file direct batch open, a chunked start is not `too_many_uploads`.
@@ -1159,7 +1258,7 @@ the incoming `content_hash` and mime type equal the live row's.
 | No row | SO, declared size held in quota; none; URLs | dash: no URL without a session | dash: unknown id, 404 | V; upsert; peers download | dash: a heal needs a 410 row | dash: nothing to move | no seq; none; `absent` | dash: no tombstone | starts; nothing here | dash: no job without a row | dash | nothing |
 | V | SO; none; URLs | dash: rows take no PUT | same H: adopt before S3, V unchanged, no seq; none; live row. Else P (new key, `verify_reenqueues = 0`, job in the txn); none; uploader gets `pending`, peers nothing yet | same H with blob: unchanged; none. Else V (new key); upsert; peers download | only for a missing blob (#2159): V; upsert | V at the new path; move; peers rename | D (`true`); delete; peers delete | dash: restore targets tombstones | starts; rewrap, stays V; none (`content_hash` stays on the old key, Known gaps) | stale job: the locked read finds no `verified IS NULL` row, ends | same as pass | dash |
 | P | SO (only F refuses); none; URLs | dash | same H: adopt onto P, no job (P's job decides); none; uploader records H. Else P' (new key, new job; old job's locked read misses); none | same H: HEAD, unchanged, stays P; none; client records H. Else V (`put_new` true); upsert; peers download; old job misses | dash: P answers 503, never 410 | P at the new path, job still matches (`storage_key` kept); move; peers without a copy GET 503 and drop it; the verdict announces the new path | D (`nil`); delete; peers no-op (never had it); the job's locked read takes the tombstone branch | dash | **deferred**: acquire returns `:verify_pending`, rotation snoozes 60 s until the verdict; after 10 min of deferral the user's direct start and complete answer 503 `rotation_in_progress` so the pending rows drain; stays P | V, new seq; upsert after commit; peers download, uploader skips (hash) | F, new seq; upsert `blob_missing` after commit; uploader heals, others park an issue | after 75 min the cron re-enqueues (unique per row version, up to 3 counted); then `give_up`: one HEAD names the reason, F as verify fail with `verify_failure` set |
-| F | refused `direct_refused_unverified`; none; client uses the server route | dash | terminal refusal (step 2, and after `lock_seq!` in the commit), session dropped; none; client uses the server route | V, also for same H (`blob_present?` is false); upsert; issue clears | V; upsert; issue clears. New builds send `base_hash = H`: 409 if the path moved on | F at the new path; move; peers rename or get 410 and park an issue | D (`false`); delete; peers delete | dash | starts; rewrap, stays F; 410 | dash: no `verified IS NULL` row | dash: same | cron: not selected. Operator re-verify (give-up reasons only, or `force`): P with a new job, no seq, no event |
+| F | refused `direct_refused_unverified`; none; client uses the server route | dash | terminal refusal (step 2, and after `lock_seq!` in the commit), session dropped; none; client uses the server route | V, also for same H (`blob_present?` is false); upsert; issue clears | V; upsert; issue clears. New builds send `base_hash = H`: 409 if the path moved on | F at the new path; move; peers rename or get 410 and park an issue | D (`false`); delete; peers delete | dash | starts; rewrap, stays F; 410; H and `content_hash_key_version` stay old, so a later re-verify recomputes instead of comparing | dash: no `verified IS NULL` row | dash: same | cron: not selected. Operator re-verify (give-up reasons only, or `force`; refused while a rotation holds the lock): P with a new job, no seq, no event |
 | D | as no live row: SO; commit takes a new id (`commit_id`); URLs | dash | new live row P, tombstone untouched; none | new row V; upsert | dash | dash: tombstones do not move | no seq; none; `absent` | back to its state: V, P or F at its path; upsert. P: peers GET 503 and drop, the job's locked read now takes the live branch and announces. F: peers get 410; the uploader usually deleted its copy too, so the heal proof fails and the issue stays | pending tombstone with `storage_key`: **deferred** as P. Decided or GC'd: starts, rewrap as today | pending: tombstone `verified = true`, no seq; none; a restore serves | pending: tombstone `verified = false`, no seq; none; a restore answers 410 | `AttachmentBlobGC` after the window clears `storage_key`: a job that arrives later finds no row and ends, the tombstone keeps `nil`, out of the alert and the rotation check; a pending one before that is re-enqueued like P |
 | SO | same id and params: same SO, fresh URLs; other params 409 | S3 replaces part n; DB untouched (`part-urls` bumps `updated_at`) | missing part or retryable gate: SO kept, error. Terminal: dropped (abort, delete marker). Same H: SC onto the live row, then abort. Else S3 complete, SA, commit, SC with row P | session unchanged; its complete later writes over it (last writer wins) or adopts | dash: heals never use direct | session unchanged; its complete writes at the session's own path, as the chunked route does today | session unchanged; its complete later inserts a new row, as the server route does today | session unchanged | starts (no row is pending yet); session rewrapped; start and complete 409 meanwhile, session kept; PUTs unaffected. If the rotation is deferred by other pending rows for over 10 min: start and complete 503 `rotation_in_progress`, session kept | dash | dash | 24 h idle: dropped, abort plus a delete marker the lifecycle rule removes; quota freed |
 | SA | `{assembled: true}`, no URL | `NoSuchUpload`; client completes | straight to step 4, including the F refusal after `lock_seq!`. Retryable: SA kept. Terminal: assembled drop (object becomes a 90-day noncurrent version). Success: SC, row P | as SO | dash | as SO | as SO | as SO | as SO; complete 409, SA kept | dash | dash | assembled drop, as terminal |
@@ -1238,7 +1337,12 @@ A crash is any stop between two steps: process death, a deploy, an OOM.
     `verified = false`).
 19. **Give-up job, after its HEAD, before the verdict commits.** Nothing
     written; the job retries (it is unique per row version, so no second
-    give-up runs alongside it).
+    give-up runs alongside it), and its HEAD is best effort, so only a
+    database failure can keep it from finishing.
+20. **Cron run, after a page's inserts, before its bulk counter update.**
+    Same as 16 for the whole page: the rows keep their old
+    `verify_requested_at`, the next run's inserts conflict while the jobs
+    live, and at most one cycle per row goes uncounted.
 
 ### Known gaps
 
@@ -1254,8 +1358,13 @@ A crash is any stop between two steps: process death, a deploy, an OOM.
   `base_hash` comparisons are against stored values on the same old key,
   so they still agree. Notes keep their old-key hash on purpose
   (`user_dek_rotation.ex` ~:1216). The direct identical check (section 5
-  step 3, step 2) inherits the same behaviour. The verify job is not
-  affected because a rotation cannot run across it (section 4).
+  step 3, step 2) inherits the same behaviour. The verify job is
+  protected by recording `content_hash_key_version` on every write: when
+  it differs from the user's current version (a rotation since the write,
+  for example before an operator re-verify), the job recomputes and
+  stores the hash under the current key instead of comparing (section 4).
+  The same column would let a later change re-key the server route's
+  identical check; out of scope here.
 - Crash point 13 above (orphan assembled object, shared with the chunked
   route).
 
@@ -1319,7 +1428,8 @@ Round 8 (review 7576037038), re-walked after the edits:
 
 - The re-enqueue bound rested on unstated Oban parameters. The worker now
   pins `max_attempts: 8`, a capped backoff (about 39 minutes at most) and
-  a 20-minute timeout, and registers per-row-version uniqueness with no
+  a timeout (20 minutes then; round 9 makes it scale with size), and
+  registers per-row-version uniqueness with no
   time window in `Engram.Jobs`.
 - A give-up was indistinguishable from a real verdict and unrecoverable
   for web uploads. It now stores a reason, and an operator re-verify path
@@ -1336,3 +1446,22 @@ Round 8 (review 7576037038), re-walked after the edits:
 - Re-walk: the F row gained a cron/operator cell (re-verify), SO and SA
   gained the 503 drain refusal, and three crash points were added (18,
   19, and the deferred acquire's commit in 17).
+
+Round 9 (review 7576244848), re-walked after the edits:
+
+- Re-verify across a rotation compared a new-key hash with an old-key H
+  and branded correct bytes `hash_mismatch`. Every write now records
+  `content_hash_key_version`; on a mismatch of versions the job opens
+  every segment and re-keys the hash instead of comparing. Re-verify
+  refuses while a rotation holds the lock. The Known-gaps line is fixed.
+- The cron had no stated period and a 100-row cap. It now runs every 5
+  minutes and pages through every eligible row (50-second budget), with
+  one Oban insert per row (`insert_all` skips uniqueness) and one bulk
+  counter update per page.
+- `timeout/1` scales with size (2 minutes + 15 s per GB), snoozes are
+  capped at 10, and the stuck-row bound is restated: about 5 hours 20
+  minutes up to 1 GB, about 15 hours 20 minutes for 80 GB. The rotation
+  drain cap is raised from 6 to 16 hours to cover it.
+- The `EXPLAIN` test sets `enable_seqscan = off`.
+- Re-walk: F x Key rotation now says H keeps its old key version; crash
+  point 20 added (cron page between inserts and the bulk update).
