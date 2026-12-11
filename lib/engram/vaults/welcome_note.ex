@@ -160,9 +160,10 @@ defmodule Engram.Vaults.WelcomeNote do
   end
 
   @doc """
-  True for a chunk whose keyword input is one of a seed template's sections
-  (security F3: the text is public, so its keyword fingerprints would line
-  up per user with known words). Such a chunk is fed to the keyword index
+  True for a chunk whose keyword input is one of a seed template's sections.
+  Security F3: seed (Welcome template) sections never carry keyword terms
+  (the text is public, so its keyword fingerprints would line up per user
+  with known words). Such a chunk is fed to the keyword index
   with no terms, at any path and whatever the rest of its note holds
   (`Engram.Indexing`); every other chunk gets its terms. The rule reads only
   the chunk's own text, so a point reused for the same text (an edit
