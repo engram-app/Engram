@@ -174,6 +174,17 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     for [op, terms] <- rows, do: %{op: op, terms: terms}
   end
 
+  # Each point's terms in its latest upsert row (the feed's last word).
+  defp latest_upserts(note_id) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT point_id, terms FROM keyword_feed WHERE note_id = $1 AND op = $2 ORDER BY xid, seq",
+        [Ecto.UUID.dump!(note_id), @ops.upsert]
+      )
+
+    Map.new(rows, fn [id, terms] -> {Ecto.UUID.cast!(id), terms} end)
+  end
+
   defp feed_count, do: hd(hd(Repo.query!("SELECT count(*) FROM keyword_feed").rows))
 
   defp feed_rows(note_id) do
@@ -585,6 +596,35 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
       [n] = pushed_notes()
       assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(edited)
+    end
+
+    test "the edit that flips it re-feeds the points it reuses, and so does the edit back",
+         %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      before = chunk_points(note)
+
+      # The note's own first suggestion: tick a box. Only that section's
+      # chunk changes; the rest keep their points (reused, not re-fed).
+      ticked =
+        String.replace(seed, "- [ ] Click this line.", "- [x] Click this line.", global: false)
+
+      assert ticked != seed
+      edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+      reused = MapSet.intersection(MapSet.new(before), MapSet.new(chunk_points(edited)))
+      assert MapSet.size(reused) > 0, "precondition: the edit reuses some points"
+
+      # Every point now holds real terms: the digest cannot see a reused
+      # point whose kwsearch doc kept the seed's empty terms.
+      now = Map.take(latest_upserts(note.id), chunk_points(edited))
+      assert Enum.sort(Map.keys(now)) == chunk_points(edited)
+      assert Enum.all?(Map.values(now), &(&1 != <<>>)), "a reused point kept empty terms"
+
+      # Edited back to the seed: no point keeps known words' terms (F3).
+      back = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      now = Map.take(latest_upserts(note.id), chunk_points(back))
+      assert Enum.sort(Map.keys(now)) == chunk_points(back)
+      assert Enum.all?(Map.values(now), &(&1 == <<>>)), "a reused point kept the seed's terms"
     end
 
     test "a user holding only the unedited Welcome note matches kwsearch: skipped, no repair",

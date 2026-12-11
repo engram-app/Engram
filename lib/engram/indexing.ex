@@ -4062,7 +4062,7 @@ defmodule Engram.Indexing do
       )
 
     with {:ok, built, pending} <-
-           keyword_index(note, built, key),
+           keyword_index(note, built, key, welcome_refeed(note, plan)),
          {:ok, prepared} <- prepared_map(note, plan, built, dek, note_payload, rebuild?, flat),
          do: {:ok, Map.put(prepared, :keyword_pending, pending)}
   end
@@ -4073,14 +4073,28 @@ defmodule Engram.Indexing do
   #
   # `keyed` = {filter_key, language}: a store that keeps raw term counts
   # re-tokenizes the text under the same key. In memory only, never logged.
-  defp keyword_index(note, built, key) do
+  defp keyword_index(note, built, key, refeed) do
     entries =
       for %{point: %{id: id}, sparse: s, chunk: c} = b <- built,
           do: feed_entry(%{id: id, sparse: s}, c, key, Map.get(b, :terms))
 
-    with {:ok, vectors, pending} <- KeywordStore.index(keyword_scope(note), entries, key) do
+    with {:ok, vectors, pending} <-
+           KeywordStore.index(keyword_scope(note), entries, key, refeed) do
       {:ok, Enum.map(built, &merge_keyword_vectors(&1, vectors)), pending}
     end
+  end
+
+  # The Welcome note's feed terms turn on with its first edit and off again
+  # if it is edited back to the seed (security F3, `FeedKey.for_note/3`).
+  # An edit reuses the points of its unchanged chunks, whose kwsearch docs
+  # keep the other state's terms, and the reconcile's digest cannot see it
+  # (same point set). So at its path every reused point is re-fed under the
+  # current key: one note per user, a handful of chunks.
+  defp welcome_refeed(%{path: path}, plan) do
+    if path == Engram.Vaults.WelcomeNote.path(),
+      do:
+        for({:reuse, chunk, id, _tokens} <- plan.entries, do: %{id: id, text: chunk.context_text}),
+      else: []
   end
 
   defp keyword_scope(note),
