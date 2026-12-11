@@ -37,7 +37,8 @@ defmodule Engram.Release.ChunksContract do
       migrator.
 
   Then, in order, each statement once per boot: the three foreign keys
-  (each a short lock on one hot parent under the 5 s `lock_timeout`), the
+  (each ACCESS EXCLUSIVE on one hot parent, held for milliseconds; its
+  wait, which queues the parent's reads and writes, is bounded at 1 s), the
   table (ACCESS EXCLUSIVE on `chunks`, which nothing reads), then the
   function. The table and key drops retry a lock timeout
   (`BootStep.exclusive/5`). All are idempotent, so a deferred step resumes
@@ -107,15 +108,25 @@ defmodule Engram.Release.ChunksContract do
   end
 
   # Every DDL statement but the function drop takes ACCESS EXCLUSIVE on
-  # `chunks` (and a short lock on the key's parent): retried on a lock
-  # timeout. The function drop locks only the function.
+  # `chunks`: retried on a lock timeout. A key drop also takes ACCESS
+  # EXCLUSIVE on its parent (`notes`, `vaults`, `users`), so its wait, which
+  # queues that table's reads and writes, is bounded at 1 s, not 5 s
+  # (`BootStep.short_lock_wait/2`). The function drop locks only the function.
   defp drop(session, drops) do
     Enum.reduce_while(drops, :ok, fn sql, :ok ->
-      case BootStep.exclusive(session, sql, name(), "drop") do
+      case drop_one(session, sql) do
         :ok -> {:cont, :ok}
         defer -> {:halt, defer}
       end
     end)
+  end
+
+  defp drop_one(session, sql) do
+    exclusive = fn -> BootStep.exclusive(session, sql, name(), "drop") end
+
+    if sql =~ "DROP CONSTRAINT",
+      do: BootStep.short_lock_wait(session, exclusive),
+      else: exclusive.()
   end
 
   # `:contract_floors` (test config only): `:hold` keeps the drop waiting
