@@ -122,6 +122,12 @@ defmodule EngramWeb.NotesController do
         {:error, %Ecto.Changeset{}} = error ->
           error
 
+        # Not a vault path (`PathSanitizer.validate/1`): FallbackController's
+        # 422 `invalid_path`. Released plugins retry a 422 a few times, then
+        # drop it; no branch of theirs touches the local file.
+        {:error, :invalid_path} = error ->
+          error
+
         {:error, {:notes_cap_reached, limit, current}} ->
           # Pricing v2 §G — Free notes_cap (and Starter at higher ceiling)
           # enforced server-side. 402 Payment Required signals plan limit
@@ -341,6 +347,10 @@ defmodule EngramWeb.NotesController do
   defp append_response(conn, _user, _path, {_, {:error, %Ecto.Changeset{} = changeset}}),
     do: conn |> put_status(422) |> json(%{errors: format_errors(changeset)})
 
+  # Append-as-create at a path outside the vault: upsert/2's 422.
+  defp append_response(conn, _user, _path, {_, {:error, :invalid_path}}),
+    do: EngramWeb.FallbackController.call(conn, {:error, :invalid_path})
+
   # format_errors/1 raises on anything but a changeset; upsert/2's catch-all.
   defp append_response(conn, user, _path, {_, {:error, reason}}) do
     Logger.error(
@@ -426,15 +436,12 @@ defmodule EngramWeb.NotesController do
           note: note_json(note, user, :stored_links)
         })
 
-      {:error, :conflict} = error ->
+      # :invalid_path is a target outside the vault, or reserved/oversized: 422.
+      {:error, reason} = error when reason in [:conflict, :invalid_path] ->
         error
 
       {:error, :not_found} ->
         conn |> put_status(404) |> json(%{error: "not found"})
-
-      # A reserved or oversized target (`PathSanitizer.check/1`): 422.
-      {:error, :invalid_path} = error ->
-        error
 
       # rename_note/5 claims the path in the CRDT authority before moving the
       # row, which widened this function's error space from 3 shapes to 12.

@@ -539,6 +539,21 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
              "an unambiguous entry alongside them still applies"
     end
 
+    # A plugin that enrolled a file Obsidian opened from OUTSIDE the vault
+    # claimed its URL path in the index. Projecting it renamed the note to the
+    # cleaned `file/Users/a/n.md`, which synced into every vault.
+    test "an index key outside the vault is never projected", ctx do
+      attach_projection_telemetry()
+
+      n = note(ctx, "Old/out.md")
+      seed_index(ctx, [{"file:/Users/a/n.md", n.id}])
+
+      assert :ok = run(ctx)
+
+      assert path_of(ctx, n.id) == "Old/out.md"
+      assert_receive {:projection, %{malformed: 1, applied: 0}, _meta}, 2_000
+    end
+
     test "a converged run reports converged", ctx do
       attach_projection_telemetry()
 

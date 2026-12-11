@@ -1090,7 +1090,7 @@ defmodule Engram.Notes do
 
     with :ok <- check_size(content),
          {:ok, user} <- Crypto.ensure_user_dek(user),
-         {:ok, path} <- validate_path(path),
+         {:ok, sanitized_path} <- validate_path(path),
          :ok <- check_canvas(path, content, opts),
          {:ok, hash} <- content_hash(user, content),
          # The doc (and so the stored content_hash) holds LF for a markdown note
@@ -1098,7 +1098,6 @@ defmodule Engram.Notes do
          # without it an identical CRLF re-push never matched and rewrote the row.
          {:ok, pushed} <- pushed_hashes(user, content, LineEndings.for_path(content, path), hash) do
       opts = Keyword.put(opts, :pushed_hashes, pushed)
-      sanitized_path = PathSanitizer.sanitize(path)
       folder = Helpers.extract_folder(sanitized_path)
       now = DateTime.utc_now()
       # #1710: decided once, before the transaction (see Revisions moduledoc).
@@ -2007,8 +2006,7 @@ defmodule Engram.Notes do
          # One subscription read for the whole create, not one per limit check
          # (history gate + notes cap resolved the tier three times, #1877).
          user = Billing.with_subscription(user),
-         {:ok, path} <- validate_path(path),
-         sanitized_path = PathSanitizer.sanitize(path),
+         {:ok, sanitized_path} <- validate_path(path),
          folder = Helpers.extract_folder(sanitized_path),
          # #1710: decided once, before the transaction (see Revisions moduledoc).
          recording = Revisions.recording?(user),
@@ -5782,7 +5780,9 @@ defmodule Engram.Notes do
   defp keyless_ids_at(_user, _vault, _paths), do: %{}
 
   @doc """
-  Renames a note to a new path. Sanitizes the new path, updates folder and title.
+  Renames a note to a new path. The new path must pass
+  `PathSanitizer.validate/1` (`{:error, :invalid_path}` otherwise, nothing
+  claimed or moved); the sanitized form is stored, with folder and title.
   Returns {:ok, updated_note} or {:error, :not_found}.
 
   `note_id:` renames only if THAT note is at `old_path`, `{:error, :not_found}`
@@ -5790,9 +5790,15 @@ defmodule Engram.Notes do
   have moved and another note taken its old path since.
   """
   @spec rename_note(map(), map(), String.t(), String.t(), keyword()) ::
-          {:ok, Note.t()} | {:error, :not_found | :conflict | term()}
+          {:ok, Note.t()} | {:error, :not_found | :conflict | :invalid_path | term()}
   def rename_note(user, vault, old_path, new_path, opts \\ []) do
-    new_path = PathSanitizer.sanitize(new_path)
+    case PathSanitizer.validate(new_path) do
+      {:ok, new_path} -> do_rename_note(user, vault, old_path, new_path, opts)
+      {:error, :invalid_path} = error -> error
+    end
+  end
+
+  defp do_rename_note(user, vault, old_path, new_path, opts) do
     new_folder = Helpers.extract_folder(new_path)
     now = DateTime.utc_now()
 
@@ -11868,17 +11874,23 @@ defmodule Engram.Notes do
     do:
       {:error, Note.changeset(%Note{}, %{}) |> Ecto.Changeset.add_error(:path, "can't be blank")}
 
-  # Reserved names and the size caps (`PathSanitizer.check/1`): a 422 on the
-  # path, like a blank one.
+  # The one write gate for a note path. Outside the vault (`file:/Users/a/n.md`,
+  # `/abs`, a drive, `..`: `PathSanitizer.validate/1`) is `:invalid_path`, never
+  # cleaned into a vault path that syncs back to every device. Reserved names
+  # and the size caps (`PathSanitizer.check/1`) are a 422 changeset on the path,
+  # like a blank one. Returns the sanitized path, so callers never run the
+  # fixed-point sanitize twice.
   defp validate_path(path) do
-    case path |> PathSanitizer.sanitize() |> PathSanitizer.check() do
-      :ok ->
-        {:ok, path}
+    with {:ok, clean} <- PathSanitizer.validate(path) do
+      case PathSanitizer.check(clean) do
+        :ok ->
+          {:ok, clean}
 
-      {:error, :invalid_path} ->
-        {:error,
-         Note.changeset(%Note{}, %{})
-         |> Ecto.Changeset.add_error(:path, "is not allowed (reserved name or too long)")}
+        {:error, :invalid_path} ->
+          {:error,
+           Note.changeset(%Note{}, %{})
+           |> Ecto.Changeset.add_error(:path, "is not allowed (reserved name or too long)")}
+      end
     end
   end
 
