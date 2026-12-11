@@ -841,11 +841,11 @@ impl Shard {
         if guard.dirty {
             return Ok(());
         }
-        let w = &mut guard
-            .writer
-            .as_mut()
-            .expect("committed shard without writer")
-            .w;
+        // The pool may have evicted the writer since the commit let go of
+        // the lock: the next commit compacts.
+        let Some(w) = guard.writer.as_mut().map(|w| &mut w.w) else {
+            return Ok(());
+        };
         for c in candidates {
             w.merge(&c.0).wait()?;
         }
@@ -917,6 +917,33 @@ impl Shard {
             }
             None => false,
         }
+    }
+
+    /// When the open writer was last used, if this shard has one and its
+    /// lock is free right now (the pool's eviction order).
+    pub fn writer_used(&self) -> Option<Instant> {
+        let st = self.state.try_lock().ok()?;
+        st.writer.as_ref().map(|w| w.used)
+    }
+
+    /// Pool eviction: closes this shard's writer if its lock is free right
+    /// now, never waiting for it. Uncommitted ops (another call's apply or
+    /// bulk, before its own commit) are committed first at the shard's own
+    /// cursor, as a bulk `commit_here` may (review L1): a replay above it is
+    /// idempotent. No marker or tombstone expiry here (watermark 0, no TTL):
+    /// that waits for the next regular commit.
+    pub fn try_evict(&self) -> tantivy::Result<bool> {
+        let Ok(mut st) = self.state.try_lock() else {
+            return Ok(false);
+        };
+        if st.writer.is_none() {
+            return Ok(false);
+        }
+        self.commit_held(&mut st, 0, crate::feed::now(), u64::MAX)?;
+        if let Some(w) = st.writer.take() {
+            w.w.wait_merging_threads()?;
+        }
+        Ok(true)
     }
 
     /// Test stand-in for kill -9: drops every uncommitted op and lets any

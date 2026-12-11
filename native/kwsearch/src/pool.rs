@@ -15,6 +15,7 @@
 
 use crate::shard::Shard;
 use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 pub struct WriterPool {
     max: usize,
@@ -61,10 +62,57 @@ impl WriterPool {
         *self.open.lock().unwrap()
     }
 
-    /// A slot for `me`. Counts only: the cap is not enforced yet.
-    pub fn acquire(self: &Arc<Self>, _me: &Shard) -> tantivy::Result<Slot> {
-        *self.open.lock().unwrap() += 1;
-        Ok(Slot(self.clone()))
+    /// A slot for `me`, whose state lock the caller holds. At the cap it
+    /// evicts the least recently used writer of another shard; when every
+    /// open writer's shard is busy it waits for one to come free (its owner
+    /// is mid-call and lets go of the lock when the call returns).
+    pub fn acquire(self: &Arc<Self>, me: &Shard) -> tantivy::Result<Slot> {
+        loop {
+            {
+                let mut n = self.open.lock().unwrap();
+                if *n < self.max {
+                    *n += 1;
+                    return Ok(Slot(self.clone()));
+                }
+            }
+            if self.evict_lru(me)? {
+                crate::trim_heap();
+                continue;
+            }
+            let n = self.open.lock().unwrap();
+            if *n >= self.max {
+                drop(
+                    self.freed
+                        .wait_timeout(n, Duration::from_millis(5))
+                        .unwrap(),
+                );
+            }
+        }
+    }
+
+    /// Evicts the least recently used writer whose shard is not `me` and
+    /// whose lock is free. False when there is none.
+    fn evict_lru(&self, me: &Shard) -> tantivy::Result<bool> {
+        let shards: Vec<Arc<Shard>> = self
+            .shards
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let mut by_age: Vec<(Instant, usize)> = shards
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !std::ptr::eq(s.as_ref(), me))
+            .filter_map(|(i, s)| s.writer_used().map(|t| (t, i)))
+            .collect();
+        by_age.sort();
+        for (_, i) in by_age {
+            if shards[i].try_evict()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -183,8 +231,16 @@ mod tests {
                 let s = feed_apply(&index, u, 10 + i as u64, 3);
                 s.commit((10 + i as u64, 99), 0, NOW, TTL).unwrap();
             }
-            assert!(index.pool.open() <= 2, "after user {i}: {} open", index.pool.open());
-            assert!(open_writers(&index) <= 2, "after user {i}: {} writers", open_writers(&index));
+            assert!(
+                index.pool.open() <= 2,
+                "after user {i}: {} open",
+                index.pool.open()
+            );
+            assert!(
+                open_writers(&index) <= 2,
+                "after user {i}: {} writers",
+                open_writers(&index)
+            );
         }
         assert_eq!(points(&index).len(), 6 * 3);
     }
@@ -206,7 +262,10 @@ mod tests {
         }
         let index = Index::open(dir.path(), &[1], 2).unwrap();
         let first: HashSet<Uuid> = (0..2).map(|k| feed_point(&us[0], 10, k)).collect();
-        assert!(first.is_subset(&points(&index)), "the evicted shard's ops were lost");
+        assert!(
+            first.is_subset(&points(&index)),
+            "the evicted shard's ops were lost"
+        );
     }
 
     // Bulk and feed writers on several threads under a cap smaller than the
