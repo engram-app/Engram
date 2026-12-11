@@ -220,8 +220,12 @@ defmodule Engram.Vaults.WelcomeNote do
   # The seed plus copies with its boxes ticked: each box alone, and the
   # first 1..n together. A tick changes a section's bytes and so can flip
   # its content-defined merge boundary (1 text in 4), which joins or
-  # splits chunks; these copies reach every layout a tick can, and
-  # `untick/1` makes their texts equal. 2n + 1 parses, once per node.
+  # splits chunks; `untick/1` makes the copies' texts equal. A section's
+  # boundary reads only its own text, so with every box in one section
+  # (today's template) reaching both of its states covers every layout.
+  # Boxes in two or more sections can need joint states these copies miss;
+  # the welcome_note_test that ticks every subset of boxes is the guard.
+  # 2n + 1 parses (about 13 ms), once per node.
   defp tick_variants(seeded) do
     lines = String.split(seeded, "\n")
     boxes = for {l, i} <- Enum.with_index(lines), Regex.match?(box(), l), do: i
