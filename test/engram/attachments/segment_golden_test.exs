@@ -12,7 +12,11 @@ defmodule Engram.Attachments.SegmentGoldenTest do
      |> Jason.decode!(keys: :atoms)
 
   defp unhex(h), do: Base.decode16!(h, case: :lower)
-  defp pattern(size), do: for(i <- 0..(size - 1)//1, into: <<>>, do: <<rem(i, 251)>>)
+
+  # Byte i is i mod 251 (segment.rs builds the same): one 251-byte cycle
+  # copied whole, never byte by byte (see the heap test below).
+  @cycle for i <- 0..250, into: <<>>, do: <<i>>
+  defp pattern(size), do: binary_part(:binary.copy(@cycle, div(size, 251) + 1), 0, size)
 
   test "constants" do
     assert SegmentedCipher.overhead() == @f.overhead
@@ -104,7 +108,12 @@ defmodule Engram.Attachments.SegmentGoldenTest do
   test "the 16 MiB pattern builds in under 64 MB of process heap" do
     {_pid, ref} =
       spawn_monitor(fn ->
-        Process.flag(:max_heap_size, %{size: div(64 * 1_048_576, 8), kill: true, error_logger: false})
+        Process.flag(:max_heap_size, %{
+          size: div(64 * 1_048_576, 8),
+          kill: true,
+          error_logger: false
+        })
+
         exit({:size, byte_size(pattern(16_777_221))})
       end)
 
