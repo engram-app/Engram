@@ -13,8 +13,8 @@ defmodule Engram.Repo.Migrations.AddNotesCrdtGenerationExpand do
   (`docs/superpowers/specs/2026-12-10-crdt-compaction-epoch.md`).
 
   `notes.crdt_generation`: which Yjs lineage the row's `crdt_state` is. 0
-  for every existing note; only `Engram.Notes.CrdtCompaction` bumps it, by
-  one, in the transaction that writes the rebuilt state. A constant default,
+  for every existing note; only `Engram.Notes.CrdtCompaction` raises it
+  (`CrdtGeneration.next/2`), in the transaction that writes the rebuilt state. A constant default,
   so the ADD COLUMN is catalog-only on Postgres 11+ (no rewrite); the brief
   ACCESS EXCLUSIVE lock goes through `LockTimeoutRetry`. The previous
   release never reads it, and every note it writes keeps generation 0, which

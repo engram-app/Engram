@@ -15,13 +15,20 @@ defmodule Engram.Notes.CrdtCompactionTest do
     CrdtBridge,
     CrdtCheckpoint,
     CrdtCompaction,
+    CrdtGeneration,
     CrdtLineageArchive,
-    CrdtTransport
+    CrdtPersistence,
+    CrdtTransport,
+    CrdtUpdateLog,
+    Note
   }
 
   @path "bloated.md"
   @body Enum.map_join(1..12, "", &"Line #{&1} of a note that people edit a lot.\n")
-  @opts [min_state_bytes: 1, min_ratio: 1.5]
+  # `generation_floor: 0` pins the generation to `crdt_generation + 1` so
+  # these read as 0 -> 1; production floors it with the clock
+  # (`CrdtGeneration.next/2`, the restore tests below).
+  @opts [min_state_bytes: 1, min_ratio: 1.5, generation_floor: 0]
 
   setup do
     user = insert(:user)
@@ -91,6 +98,41 @@ defmodule Engram.Notes.CrdtCompactionTest do
 
   defp archives(note_id) do
     Repo.all(from(a in CrdtLineageArchive, where: a.note_id == ^note_id),
+      skip_tenant_check: true
+    )
+  end
+
+  defp fence_events do
+    me = self()
+    handler = "compaction-fence-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:engram, :crdt, :generation_fence],
+        fn _, _, meta, _ -> send(me, {:fence, meta.at}) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  defp tail_rows(note_id) do
+    Repo.aggregate(from(l in CrdtUpdateLog, where: l.note_id == ^note_id), :count,
+      skip_tenant_check: true
+    )
+  end
+
+  # A database restored from a backup taken before the compaction: the row's
+  # state and generation, and the archive table, as they were.
+  defp restore!(user, note, state) do
+    put_state!(user, note.id, state)
+
+    Repo.update_all(from(n in Note, where: n.id == ^note.id), [set: [crdt_generation: 0]],
+      skip_tenant_check: true
+    )
+
+    Repo.delete_all(from(a in CrdtLineageArchive, where: a.note_id == ^note.id),
       skip_tenant_check: true
     )
   end
@@ -302,7 +344,104 @@ defmodule Engram.Notes.CrdtCompactionTest do
     end
   end
 
+  describe "a database restore (the generation goes down)" do
+    test "a compaction after the restore never reissues a generation", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      bloated = bloat!(user, note)
+      opts = Keyword.delete(@opts, :generation_floor)
+
+      assert {:ok, %{generation: first}} =
+               CrdtCompaction.compact(user, note.id, [generation_floor: 1_000] ++ opts)
+
+      # A device adopted `first`, then went offline and edited.
+      lost = device_doc(stored_state(user, note.id), "LOST\n" <> @body)
+
+      restore!(user, note, bloated)
+      assert raw(note.id).crdt_generation == 0
+
+      # Compacted again later: a NEW lineage, so a new number. `+ 1` alone
+      # would hand out `first` again, and the device's doc would pass the fence
+      # and union into a lineage it never was (#958).
+      assert {:ok, %{generation: second}} =
+               CrdtCompaction.compact(user, note.id, [generation_floor: 2_000] ++ opts)
+
+      assert second > first
+      assert {:error, {:lineage_stale, ^second}} = CrdtGeneration.check(first, second)
+
+      # The restore lost `first`'s archive: the device keeps its text as a
+      # conflict copy and adopts; nothing of its lineage is merged.
+      assert {:error, {:lineage_expired, ^second}} =
+               CrdtCompaction.rebase(user, vault, note.id, first, lost)
+
+      assert served_text(user, vault) == @body
+      assert occurrences(stored_text(user, note.id), "Line 1 ") == 1
+    end
+
+    test "the default floor is the clock, not the old generation + 1", %{user: user, note: note} do
+      _ = bloat!(user, note)
+      before = System.os_time(:millisecond)
+      opts = Keyword.delete(@opts, :generation_floor)
+      assert {:ok, %{generation: gen}} = CrdtCompaction.compact(user, note.id, opts)
+      assert gen >= before
+      assert raw(note.id).crdt_generation == gen
+    end
+
+    test "a doc of the current sparse generation is current, not merged", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      _ = bloat!(user, note)
+      opts = Keyword.delete(@opts, :generation_floor)
+
+      assert {:ok, %{generation: gen}} =
+               CrdtCompaction.compact(user, note.id, [generation_floor: 5_000_000] ++ opts)
+
+      adopted = device_doc(stored_state(user, note.id), "NEW-LINEAGE\n" <> @body)
+
+      assert {:error, {:lineage_current, ^gen}} =
+               CrdtCompaction.rebase(user, vault, note.id, 0, adopted)
+
+      assert served_text(user, vault) == @body
+    end
+  end
+
   describe "writers after a compaction" do
+    test "a room's tail append of the old lineage is refused, nothing durable", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      bloated = bloat!(user, note)
+      assert {:ok, %{generation: 1}} = CrdtCompaction.compact(user, note.id, @opts)
+      fence_events()
+
+      {:ok, old_doc} = CrdtBridge.doc_from_state(bloated)
+      update = device_doc(bloated, "STALE\n" <> @body)
+      state = %{user_id: user.id, vault_id: vault.id, note_id: note.id, user: user}
+      failures = CrdtPersistence.append_failures()
+
+      # A room bound at generation 0 that outlived the compaction.
+      :ok = CrdtGeneration.put_room_generation(0)
+      _ = CrdtPersistence.update_v1(state, update, note.id, old_doc)
+
+      assert_received {:fence, :tail_append}
+      assert CrdtPersistence.append_failures() == failures + 1
+      assert tail_rows(note.id) == 0
+      assert served_text(user, vault) == @body
+
+      # The same append from a room of the current generation lands.
+      {:ok, new_doc} = CrdtBridge.doc_from_state(stored_state(user, note.id))
+      current = device_doc(stored_state(user, note.id), "FRESH\n" <> @body)
+      :ok = CrdtGeneration.put_room_generation(1)
+      _ = CrdtPersistence.update_v1(state, current, note.id, new_doc)
+      refute_received {:fence, :tail_append}
+      assert tail_rows(note.id) == 1
+    end
+
     test "a REST save lands on the new lineage once", %{user: user, vault: vault, note: note} do
       _ = bloat!(user, note)
       assert {:ok, _} = CrdtCompaction.compact(user, note.id, @opts)

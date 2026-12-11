@@ -66,6 +66,35 @@ defmodule Engram.Notes.CrdtGeneration do
   def check(client, current) when client < current, do: {:error, {:lineage_stale, current}}
   def check(_client, _current), do: {:error, :room_unavailable}
 
+  @doc """
+  The generation a compaction assigns after `current`: above it and never
+  below `floor`, the wall clock in milliseconds unless a caller pins it.
+
+  Never `current + 1` alone: a database restored from a backup taken before
+  a compaction rolls `crdt_generation` back, and the next compaction would
+  reissue a number a device already holds for a DIFFERENT lineage. The
+  device would pass the fence and union the two (#958). A clock-floored
+  generation is above every generation issued before the restore.
+  """
+  @spec next(t(), non_neg_integer()) :: t()
+  def next(current, floor) when is_integer(current) and is_integer(floor),
+    do: max(current + 1, floor)
+
+  @doc "The wall-clock floor `next/2` uses by default."
+  @spec clock_floor() :: non_neg_integer()
+  def clock_floor, do: System.os_time(:millisecond)
+
+  @doc """
+  The reply to a client AHEAD of the doc its bytes would meet: the existing
+  `room_unavailable` retry, plus `gen`. A room bound just before a compaction
+  is transient (the retry meets a fresh room); a restored database is not,
+  and only a client told the server's generation can tell (it asks the row,
+  then adopts). Only a client that sends `gen` is ever ahead.
+  """
+  @spec ahead_reply(String.t(), t()) :: map()
+  def ahead_reply(doc_id, current),
+    do: %{reason: "room_unavailable", gen: current, doc_id: doc_id}
+
   @doc "The reply body a stale client gets on every entry point."
   @spec stale_reply(String.t(), t()) :: map()
   def stale_reply(doc_id, current), do: %{reason: "lineage_stale", gen: current, doc_id: doc_id}

@@ -92,7 +92,7 @@ the generation from the same row.
    no archive row exists for the current generation (see retention).
 2. Load stored state + tail (`authoritative_doc`'s recipe). `T` = its
    projection.
-3. Build the new doc: `server_doc(note_id, g + 1)`, ingest `T` through
+3. Pick `g' = CrdtGeneration.next(g, now_ms) = max(g + 1, now_ms)` (never `g + 1` alone: a DB restore rolls `g` back, and `g + 1` would reissue a number a device holds for a different lineage). Build the new doc: `server_doc(note_id, g')`, ingest `T` through
    `CrdtBridge.merge_plaintext_into_doc` (the one ingest every write uses).
    Abort unless its projection is byte-identical to `T` (frontmatter that does
    not round-trip, CR handling): telemetry `outcome: :projection_mismatch`.
@@ -100,7 +100,7 @@ the generation from the same row.
    tail folded in, expires_at: now + 90 d)`, encrypted under the user's DEK
    with AAD bound to `(note_id, g)`.
 5. Update the row: new state (fresh nonce, so every pre-image fence on the old
-   state misses), `crdt_generation = g + 1`, `crdt_head = NULL`. Content,
+   state misses), `crdt_generation = g'`, `crdt_head = NULL`. Content,
    `content_hash`, `seq` and `version` do not change: the text did not.
 6. Delete the note's tail rows.
 7. Commit. Then `CrdtRegistry.terminate_rooms([note_id])` (kill without
@@ -208,7 +208,7 @@ fence treats an absent `gen` as 0 instead of trusting the floor.
 | Crash after commit, before the room kill | The old room keeps running until it dies or appends. Every append fails the generation check (the room exits), every checkpoint aborts, every frame from a client of the new generation mismatches the room. Nothing old reaches the row. |
 | A broadcast from the dying old room arrives after the client adopted N | Carries `gen: g`; the client drops it. |
 | Compaction run twice | Second run finds the note under threshold, or a live archive row for the note (one compaction per retention window), and skips. |
-| DB restored to before a compaction | Clients ahead get `room_unavailable` on `crdt_msg` and `lineage_stale` with the lower generation on `crdt_doc_state`. Client handling of a LOWER server generation is not built (a restore is an operator event with its own runbook); not proven. |
+| DB restored to before a compaction | Generations are clock-floored (`CrdtGeneration.next/2`), so a compaction after the restore never reissues a number a device holds. A client ahead gets `room_unavailable` naming the row's `gen` on `crdt_msg` (`lineage_stale` with the lower gen on `crdt_doc_state`); a pushed frame of a lower gen is reported too. Recovery asks the row (plugin: adopt read; SPA: `crdt_rebase` answers `lineage_current`): equal is a late frame, no-op; lower keeps the local text as a conflict copy and adopts the server's lineage into an empty doc, never merging. Tests: `crdt_compaction_test.exs` "a database restore", plugin and SPA `lineage-generation.test.ts`. |
 | Device lost its generation record but kept an adopted doc | It sends generation 0; the rebase finds the newer generation's server client id in its doc and answers `lineage_current`; the client records it and syncs. Never merged into the archive. |
 
 ## Tests (TDD, written before the code)

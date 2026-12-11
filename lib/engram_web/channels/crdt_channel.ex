@@ -267,10 +267,12 @@ defmodule EngramWeb.CrdtChannel do
         {:reply, {:error, CrdtGeneration.stale_reply(doc_id, current)}, socket}
 
       # A client AHEAD of the room: a room bound just before a compaction
-      # committed, killed after it. The retry meets a fresh room.
-      {:error, {:fenced, :room_unavailable, socket}} ->
+      # committed, killed after it (the retry meets a fresh room), or a
+      # database restored from before a compaction (it never will). The reply
+      # names the room's generation so the client can ask the row which.
+      {:error, {:fenced, {:lineage_ahead, room_gen}, socket}} ->
         log_dropped(socket, doc_id, :room_unavailable)
-        {:reply, {:error, %{reason: "room_unavailable", doc_id: doc_id}}, socket}
+        {:reply, {:error, CrdtGeneration.ahead_reply(doc_id, room_gen)}, socket}
 
       # The released STEP2 path (room-free): no room was observed.
       {:error, {:lineage_stale, current}} ->
@@ -1257,7 +1259,8 @@ defmodule EngramWeb.CrdtChannel do
       :ok ->
         {:ok, put_room_entry(socket, doc_id, Map.delete(entry, :fenced))}
 
-      {:error, reason} ->
+      {:error, refusal} ->
+        reason = if refusal == :room_unavailable, do: {:lineage_ahead, room_gen}, else: refusal
         {:noreply, socket} = handle_note_room_drain(room, socket)
 
         socket =

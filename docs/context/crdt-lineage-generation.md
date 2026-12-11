@@ -61,3 +61,14 @@ device drops its doc (no tombstone) and adopts (`crdt_doc_state` with
   report no version, which is why the fence, not the floor, is the guarantee.
 - **One compaction per retention window.** A note with a live archive is
   skipped, so a device is never more than one lineage behind.
+
+## Database restore (generation goes down)
+
+- Never `gen + 1`: `CrdtGeneration.next/2` floors the new generation with the
+  clock in ms, so a compaction after a restore never reissues a number a
+  device already holds for another lineage. Generations are sparse: never
+  loop over a generation range (`of_lineage` checks only `current`).
+- A client ahead of a room gets `room_unavailable` with the room's `gen`.
+  Clients treat any generation mismatch as a hint and ask the server's row:
+  equal means a late frame; lower means a restore, so they keep the local
+  text as a conflict copy and adopt the server lineage without merging.

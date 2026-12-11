@@ -10,6 +10,8 @@ defmodule EngramWeb.CrdtChannelGenerationTest do
   """
   use EngramWeb.ChannelCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Notes, Repo, Vaults}
   alias Engram.Notes.{CrdtBridge, CrdtCompaction, CrdtGeneration}
@@ -32,7 +34,11 @@ defmodule EngramWeb.CrdtChannelGenerationTest do
     old_state = bloat!(user, note)
 
     assert {:ok, %{generation: 1}} =
-             CrdtCompaction.compact(user, note.id, min_state_bytes: 1, min_ratio: 1.0)
+             CrdtCompaction.compact(user, note.id,
+               min_state_bytes: 1,
+               min_ratio: 1.0,
+               generation_floor: 0
+             )
 
     {:ok, _, socket} =
       subscribe_and_join(
@@ -194,6 +200,39 @@ defmodule EngramWeb.CrdtChannelGenerationTest do
       })
 
     assert_reply ref, :error, %{reason: "lineage_current", gen: 1}, 5000
+  end
+
+  # A database restored from before the compaction: the row is back at
+  # generation 0 while this device's doc is generation 1. Its frame is never
+  # applied, and the reply names the row's generation so the client can
+  # adopt instead of retrying forever.
+  test "crdt_msg: a client ahead of a restored row is told the row's gen", ctx do
+    {:ok, gen1_state} =
+      Crypto.decrypt_crdt_state(Engram.Fixtures.raw_note!(ctx.note.id), ctx.user)
+
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(ctx.old_state, ctx.user, ctx.note.id)
+
+    Engram.Fixtures.write_note_body!(ctx.note.id,
+      crdt_state_ciphertext: ct,
+      crdt_state_nonce: nonce
+    )
+
+    Repo.update_all(
+      from(n in Engram.Notes.Note, where: n.id == ^ctx.note.id),
+      [set: [crdt_generation: 0]],
+      skip_tenant_check: true
+    )
+
+    ref =
+      push(ctx.socket, "crdt_msg", %{
+        "doc_id" => ctx.note.id,
+        "b64" => step1(gen1_state),
+        "gen" => 1
+      })
+
+    note_id = ctx.note.id
+    assert_reply ref, :error, %{reason: "room_unavailable", gen: 0, doc_id: ^note_id}, 3000
+    refute_push "crdt_msg", %{"doc_id" => ^note_id}, 200
   end
 
   test "(f) a compacted note's fan-out is an event old plugins do not handle" do

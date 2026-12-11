@@ -16,7 +16,8 @@ defmodule Engram.Notes.CrdtCompaction do
   its own projection under the next generation's server client id, refuse
   unless the rebuilt doc projects byte-identically, archive the old state
   (`Engram.Notes.CrdtLineageArchive`), write the new state with a fresh
-  nonce and `crdt_generation + 1`. One statement writes the state and the
+  nonce and the next generation (`CrdtGeneration.next/2`: above the old one
+  and clock-floored, never reissued after a restore). One statement writes the state and the
   generation, so a crash leaves either the old row or the new one. After the
   commit every room of the note is killed without a checkpoint.
 
@@ -102,7 +103,9 @@ defmodule Engram.Notes.CrdtCompaction do
   `{:skip, outcome}` (nothing written), or `{:error, reason}`.
 
   Options: `:min_state_bytes` (default `CrdtBloat.alert_min_state_bytes/0`)
-  and `:min_ratio` (default #{@min_ratio}), for tests and hand runs.
+  and `:min_ratio` (default #{@min_ratio}), for tests and hand runs;
+  `:generation_floor` (default `CrdtGeneration.clock_floor/0`, see
+  `CrdtGeneration.next/2`), for tests.
   """
   @spec compact(map(), String.t(), keyword()) ::
           {:ok, map()} | {:skip, outcome()} | {:error, term()}
@@ -150,12 +153,15 @@ defmodule Engram.Notes.CrdtCompaction do
          text = CrdtBridge.project(old_doc, path),
          :ok <- over_threshold(state, text, opts),
          :ok <- checkpointed(note, user, text),
-         generation = note.crdt_generation + 1,
+         generation = CrdtGeneration.next(note.crdt_generation, generation_floor(opts)),
          {:ok, new_state} <- rebuild(note.id, generation, text, path),
          :ok <- smaller(new_state, state) do
       write(user, note, state, new_state, generation)
     end
   end
+
+  defp generation_floor(opts),
+    do: Keyword.get_lazy(opts, :generation_floor, &CrdtGeneration.clock_floor/0)
 
   # The row, locked for the rest of the transaction, body fields included.
   # Two statements, as the DEK rotation does: a joined body read in the
@@ -404,19 +410,20 @@ defmodule Engram.Notes.CrdtCompaction do
     end
   end
 
-  # A doc that holds ops of a NEWER generation's server client id is not of
-  # `client_gen` at all: a device that lost its generation record while
-  # keeping its doc. Merged into the archive it would double the text, so it
-  # is answered `lineage_current` (adopt the current generation, write
-  # nothing). Every rebuilt lineage starts with exactly that one client id.
+  # A doc that holds ops of the CURRENT generation's server client id is not
+  # of `client_gen` at all: a device that lost its generation record while
+  # keeping its adopted doc. Merged into the archive it would double the
+  # text, so it is answered `lineage_current` (adopt the current generation,
+  # write nothing). Every rebuilt lineage starts with exactly that one client
+  # id. Only `current` is checked, never a range: generations are sparse
+  # (`CrdtGeneration.next/2`), and while `client_gen`'s archive lives no
+  # other compaction can have run (`no_live_archive/1`), so `current` is the
+  # only newer lineage there is.
   defp of_lineage(update, note_id, client_gen, current) do
     with true <-
            CrdtTransport.safe_wire_frame?(sync_update_frame(update)) || {:error, :bad_update},
          {:ok, doc} <- CrdtBridge.doc_from_state(update) do
-      newer? =
-        Enum.any?((client_gen + 1)..current//1, fn g ->
-          CrdtBridge.server_clock(doc, {note_id, g}) > 0
-        end)
+      newer? = current > client_gen and CrdtBridge.server_clock(doc, {note_id, current}) > 0
 
       if newer?, do: {:error, {:lineage_current, current}}, else: :ok
     else
