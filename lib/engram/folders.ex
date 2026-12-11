@@ -434,8 +434,16 @@ defmodule Engram.Folders do
   # Their embeds are rewritten to the new path all the same (the cascade
   # queued that per attachment, `Attachments.move_pairs/5`): one chain, the
   # old paths recovered from the folder's (`RewriteNoteLinks.folder_move_args/3`).
+  #
+  # The folder id is read in the tenant's scope: the move's transaction sets
+  # none, and unscoped `folders` (FORCE RLS) shows the app role no row, so
+  # the chain would carry a nil folder and recover no old path.
+  defp attachments_leg(_user, _vault, _folders, [], :uncascaded, true), do: {:ok, 0}
+
   defp attachments_leg(user, vault, {old, new}, pairs, :uncascaded, true) do
-    folder_id = Rows.ids_by_path(user, vault.id, [new])[new]
+    folder_id =
+      Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [new])[new] end)
+
     folder_move = RewriteNoteLinks.folder_move_args(user, folder_id, old)
 
     :ok =
