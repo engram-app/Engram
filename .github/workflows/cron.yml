@@ -1222,7 +1222,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Rust toolchain (native/ NIFs)
+      - &rust-toolchain
+        name: Rust toolchain (native/ NIFs)
         # Same install as verify.yml native: rustup in the runner home,
         # once per VM, at the pinned version, under flock.
         run: |
@@ -1257,11 +1258,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - *rust-toolchain
+
       - name: cargo audit (RustSec)
         # The pinned release binary, checksummed: building cargo-audit from
         # source takes 10+ minutes. One lockfile for the native/ workspace.
         working-directory: native
         run: |
+          # Fills the crates.io index cache for the yanked check (see below).
+          cargo fetch --locked
           v=0.22.2
           f="cargo-audit-x86_64-unknown-linux-musl-v$v.tgz"
           curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$f" \
@@ -1279,8 +1284,8 @@ jobs:
           "$RUNNER_TEMP/cargo-audit-x86_64-unknown-linux-musl-v$v/cargo-audit" audit \
             --db "$RUNNER_TEMP/advisory-db" --no-fetch --deny warnings
         # --no-fetch also skips the crates.io index update, so the yanked-crate
-        # check reads the local sparse-index cache. With no cargo test run first to warm
-        # that cache, the index is fetched on demand.
+        # check reads the local sparse-index cache, filled by the cargo fetch
+        # above. On a cold cache every lookup errors and the run still passes.
 
   # Scheduled work fails silently by construction: nobody opens a cron run
   # that nobody triggered. These jobs reap orphaned Clerk users and Qdrant

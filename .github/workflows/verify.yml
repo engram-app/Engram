@@ -3738,6 +3738,8 @@ jobs:
           bash test/scripts/tag_message_test.sh
           bash test/scripts/check_floor_tag_on_main_test.sh
           bash test/scripts/deploy_prod_floor_wiring_test.sh
+          # cron.yml's cargo audit needs a warm index or skips yanked crates.
+          bash test/scripts/cargo_audit_index_test.sh
 
       - name: Rollback floor names a real tag on main
         # A typo or a not-yet-cut tag in priv/release_floor would merge green,
