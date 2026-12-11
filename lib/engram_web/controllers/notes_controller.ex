@@ -432,6 +432,10 @@ defmodule EngramWeb.NotesController do
       {:error, :not_found} ->
         conn |> put_status(404) |> json(%{error: "not found"})
 
+      # A reserved or oversized target (`PathSanitizer.check/1`): 422.
+      {:error, :invalid_path} = error ->
+        error
+
       # rename_note/5 claims the path in the CRDT authority before moving the
       # row, which widened this function's error space from 3 shapes to 12.
       # Everything below was previously a CaseClauseError — and note that

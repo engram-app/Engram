@@ -288,6 +288,34 @@ defmodule Engram.Http.SsrfGuardTest do
       assert SsrfGuard.public_address?({0, 0, 0, 0, 0, 0xFFFF, 0x5DB8, 0xD822})
     end
 
+    # Ranges a stack may still route to an internal host, or that are not
+    # globally reachable: IPv4-compatible (::a.b.c.d), IPv4-translated
+    # (SIIT), local-use NAT64, ORCHID v1/v2, the 3fff::/20 documentation
+    # block and SRv6 SIDs.
+    test "rejects the IPv6 edge ranges" do
+      # ::169.254.169.254
+      refute SsrfGuard.public_address?({0, 0, 0, 0, 0, 0, 0xA9FE, 0xA9FE})
+      # ::10.0.0.1
+      refute SsrfGuard.public_address?({0, 0, 0, 0, 0, 0, 0x0A00, 0x0001})
+      # ::ffff:0:a9fe:a9fe
+      refute SsrfGuard.public_address?({0, 0, 0, 0, 0xFFFF, 0, 0xA9FE, 0xA9FE})
+      # 64:ff9b:1::a9fe:a9fe
+      refute SsrfGuard.public_address?({0x64, 0xFF9B, 1, 0, 0, 0, 0xA9FE, 0xA9FE})
+      refute SsrfGuard.public_address?({0x2001, 0x10, 0, 0, 0, 0, 0, 1})
+      refute SsrfGuard.public_address?({0x2001, 0x20, 0, 0, 0, 0, 0, 1})
+      refute SsrfGuard.public_address?({0x3FFF, 0, 0, 0, 0, 0, 0, 1})
+      refute SsrfGuard.public_address?({0x5F00, 0, 0, 0, 0, 0, 0, 1})
+    end
+
+    test "keeps ordinary global unicast next to the edge ranges" do
+      # 2001:4860::8888 (outside 2001::/32, 2001:10::/28, 2001:20::/28)
+      assert SsrfGuard.public_address?({0x2001, 0x4860, 0, 0, 0, 0, 0, 0x8888})
+      # 2001:30::1, just past ORCHIDv2
+      assert SsrfGuard.public_address?({0x2001, 0x30, 0, 0, 0, 0, 0, 1})
+      # 64:ff9b:2::1, just past local-use NAT64
+      assert SsrfGuard.public_address?({0x64, 0xFF9B, 2, 0, 0, 0, 0, 1})
+    end
+
     test "rejects anything that is not an IP tuple" do
       refute SsrfGuard.public_address?("127.0.0.1")
       refute SsrfGuard.public_address?(nil)

@@ -76,6 +76,7 @@ defmodule Engram.Attachments do
     with {:ok, plaintext} <- attachment_bytes(attrs),
          # Security boundary: enforced HERE, not (only) in the controller —
          # MCP tools, Oban jobs, and console callers must hit the same gate.
+         :ok <- PathSanitizer.check(path),
          :ok <- MimeWhitelist.check(explicit_mime || MimeWhitelist.detect_mime(path), path),
          :ok <- validate_size(byte_size(plaintext), user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
@@ -1423,8 +1424,11 @@ defmodule Engram.Attachments do
   # path, so notes.txt -> evil.exe must meet the same gate as an upload.
   # Folder renames (`rename_folder/4`) keep every basename and so cannot
   # change an extension; they stay ungated, like the plan gate above.
-  defp check_move_target(new_path),
-    do: MimeWhitelist.check(nil, PathSanitizer.sanitize(new_path))
+  # The path rules (`PathSanitizer.check/1`) too: a move writes a path.
+  defp check_move_target(new_path) do
+    clean = PathSanitizer.sanitize(new_path)
+    with :ok <- PathSanitizer.check(clean), do: MimeWhitelist.check(nil, clean)
+  end
 
   defp do_move_attachment(user, vault, old_path, new_path) do
     old_path = PathSanitizer.sanitize(old_path)

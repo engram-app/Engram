@@ -95,6 +95,70 @@ defmodule Engram.RuntimeConfig do
     auth_provider == :clerk and key != nil
   end
 
+  # Any of these set means a SaaS deploy, never a self-host install.
+  @saas_vars ~w(CLERK_JWKS_URL CLERK_ISSUER CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY PADDLE_API_KEY)
+
+  @doc """
+  The auth provider from `AUTH_PROVIDER` (`local` or `clerk`).
+
+  Unset means `:local`, so a self-host image boots with zero third-party
+  config. In prod that default fails closed: if the environment looks like
+  SaaS (`ENGRAM_SAAS_ONLY=true`, or any Clerk or Paddle variable), an unset
+  provider raises instead of silently opening password registration and the
+  admin plane over customer data. `ENGRAM_SAAS_ONLY=true` with `local` raises
+  too.
+  """
+  @spec auth_provider((String.t() -> String.t() | nil), atom()) :: :local | :clerk
+  def auth_provider(getenv, config_env) do
+    saas_only? = getenv.("ENGRAM_SAAS_ONLY") == "true"
+
+    case getenv.("AUTH_PROVIDER") do
+      "clerk" ->
+        :clerk
+
+      "local" when saas_only? ->
+        raise "AUTH_PROVIDER=local with ENGRAM_SAAS_ONLY=true; SaaS runs AUTH_PROVIDER=clerk."
+
+      "local" ->
+        :local
+
+      nil ->
+        if config_env == :prod and
+             (saas_only? or Enum.any?(@saas_vars, &(not blank?(getenv.(&1))))) do
+          raise "AUTH_PROVIDER is unset but this looks like a SaaS deploy (ENGRAM_SAAS_ONLY or " <>
+                  "Clerk/Paddle variables are set); set AUTH_PROVIDER explicitly. Refusing to " <>
+                  "boot in local password mode."
+        end
+
+        :local
+
+      other ->
+        raise "Invalid AUTH_PROVIDER=#{other}. Valid values: local, clerk"
+    end
+  end
+
+  @doc """
+  The Clerk `azp` (authorized party) allowlist from `CLERK_AUTHORIZED_PARTIES`
+  (comma-separated origins). Empty means any origin of the Clerk instance is
+  accepted (`Engram.Auth.ClerkToken`), which self-host Clerk users may rely
+  on; SaaS prod (`ENGRAM_SAAS_ONLY=true`) refuses to boot with it empty.
+  """
+  @spec clerk_authorized_parties((String.t() -> String.t() | nil)) :: [String.t()]
+  def clerk_authorized_parties(getenv) do
+    parties =
+      (getenv.("CLERK_AUTHORIZED_PARTIES") || "")
+      |> String.split(",", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    if parties == [] and getenv.("ENGRAM_SAAS_ONLY") == "true" do
+      raise "ENGRAM_SAAS_ONLY=true requires CLERK_AUTHORIZED_PARTIES (the app origins); an " <>
+              "empty allowlist accepts Clerk tokens minted for any origin."
+    end
+
+    parties
+  end
+
   defp blank?(nil), do: true
   defp blank?(v), do: String.trim(v) == ""
 
