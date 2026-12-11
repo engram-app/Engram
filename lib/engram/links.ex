@@ -629,7 +629,7 @@ defmodule Engram.Links do
       where:
         a.user_id == ^user.id and a.vault_id == ^vault.id and
           a.basename_hmac in ^hmacs and is_nil(a.deleted_at),
-      select: map(a, ^[:id, :basename_hmac, :path_ciphertext, :dek_version | AttLocation.fields()])
+      select: map(a, ^[:basename_hmac | AttLocation.row_fields()])
     )
     |> Repo.all(skip_tenant_check: true)
     |> then(&decrypt_and_group(&1, dek, :attachments, AttLocation.shown_paths(user, &1)))
@@ -1746,8 +1746,7 @@ defmodule Engram.Links do
           where:
             a.user_id == ^user.id and a.id in ^ids and is_nil(a.deleted_at) and
               not is_nil(a.basename_hmac),
-          select:
-            map(a, [:id, :basename_hmac, :path_ciphertext, :dek_version | AttLocation.fields()])
+          select: map(a, ^[:basename_hmac | AttLocation.row_fields()])
         ),
         skip_tenant_check: true
       )
