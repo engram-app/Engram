@@ -104,10 +104,9 @@ defmodule Engram.Vaults.WelcomeNote do
 
   # Every template a vault was seeded with before `@template`, newest
   # first, each verbatim. Changing the prose? Move the old `@template` here
-  # and never drop one: notes seeded from it must stay `unedited?/1`
-  # (security F3) and keep their chunks `seed_chunk?/1`, or once such a note
-  # is edited or moved, `Engram.Indexing` leaves its untouched sections with
-  # no keyword terms for good. `WelcomeNoteTest` pins each one's hash.
+  # and never drop one: a forgotten template's sections stop being
+  # `seed_chunk?/1`, so their known words get keyword terms in every vault
+  # seeded from it (security F3). `WelcomeNoteTest` pins each one's hash.
   @retired_templates []
 
   @doc false
@@ -161,48 +160,43 @@ defmodule Engram.Vaults.WelcomeNote do
   end
 
   @doc """
-  True for the seeded note while its body is the seed's: its path, and the
-  text after its frontmatter (the store rewrites the frontmatter block, and
-  a ticked property is not the user's own words). The body is public (this
-  file), so its keyword fingerprints in every vault would line up per user
-  with known words (security F3); the keyword index holds its points with
-  no terms (0 keyword terms) until the user edits it.
-  """
-  @spec unedited?(%{path: String.t() | nil, content: String.t() | nil}) :: boolean()
-  def unedited?(%{path: @path, content: content}) when is_binary(content),
-    do: body(content) in Enum.map(templates(), &body/1)
+  True for a chunk whose keyword input is one of a seed template's sections
+  (security F3: the text is public, so its keyword fingerprints would line
+  up per user with known words). Such a chunk is fed to the keyword index
+  with no terms, at any path and whatever the rest of its note holds
+  (`Engram.Indexing`); every other chunk gets its terms. The rule reads only
+  the chunk's own text, so a point reused for the same text (an edit
+  elsewhere, a rename, a move) never needs a re-feed.
 
-  def unedited?(_note), do: false
-
-  @doc """
-  True for a chunk whose keyword input is one of the seed's body chunks, at
-  any path (a rename or a move keeps every chunk, `Engram.Parsers.Markdown`)
-  and any seed date (the body holds none). Only such a chunk, and the
-  note's frontmatter chunk, can carry a point written while the note was
-  `unedited?/1` (no feed terms), so `Engram.Indexing` re-feeds just those
-  when it reuses them: at most the seed's chunk count per pass. The seed's
-  inputs are parsed once per node.
+  A frontmatter chunk matches with its `created` date, its `done` checkbox
+  and the store's block form of `tags` normalised (none is the user's own
+  words); any other property makes it the user's. The seed's inputs are
+  parsed once per node, and a chunk is compared only against seed texts
+  of its own byte size.
   """
   @spec seed_chunk?(%{context_text: iodata()}) :: boolean()
-  def seed_chunk?(%{context_text: text}) do
+  def seed_chunk?(%{kind: "frontmatter", context_text: text}),
+    do: seed_text?(normalise_frontmatter(IO.iodata_to_binary(text)))
+
+  def seed_chunk?(%{context_text: text}), do: seed_text?(text)
+
+  defp seed_text?(text) do
     case Map.get(seed_texts(), IO.iodata_length(text)) do
       nil -> false
       texts -> MapSet.member?(texts, IO.iodata_to_binary(text))
     end
   end
 
-  # Keyed by byte size, so a chunk of another size (almost every chunk of
-  # every note) is never copied into one binary to compare.
   defp seed_texts do
     with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
       by_size =
         for(
           template <- templates(),
-          seeded = String.replace(template, "{{created}}", Date.to_iso8601(Date.utc_today())),
-          %{kind: kind, context_text: text} <- Engram.Parsers.Markdown.parse(seeded, @path),
-          kind != "frontmatter",
-          do: IO.iodata_to_binary(text)
+          seeded = String.replace(template, "{{created}}", "2000-01-01"),
+          %{context_text: text} = chunk <- Engram.Parsers.Markdown.parse(seeded, @path),
+          do: if(chunk.kind == "frontmatter", do: normalise_frontmatter(text), else: text)
         )
+        |> Enum.map(&IO.iodata_to_binary/1)
         |> Enum.group_by(&byte_size/1)
         |> Map.new(fn {size, texts} -> {size, MapSet.new(texts)} end)
 
@@ -211,14 +205,12 @@ defmodule Engram.Vaults.WelcomeNote do
     end
   end
 
-  defp body("---\n" <> rest) do
-    case String.split(rest, "\n---\n", parts: 2) do
-      [_frontmatter, body] -> body
-      _ -> nil
-    end
+  defp normalise_frontmatter(text) do
+    text
+    |> String.replace(~r/^created: \d{4}-\d{2}-\d{2}$/m, "created: D")
+    |> String.replace(~r/^done: (?:true|false)$/m, "done: B")
+    |> String.replace(~r/^tags:\n  - example$/m, "tags: [example]")
   end
-
-  defp body(_content), do: nil
 
   @doc """
   Writes the welcome note into `vault`.
