@@ -99,6 +99,24 @@ defmodule Engram.Attachments.SegmentGoldenTest do
     end
   end
 
+  # A byte-at-a-time build of the 16 MiB digest input held 896 MB of heap
+  # in one test process and spiked its CI partition (MEMWATCH, #2938).
+  test "the 16 MiB pattern builds in under 64 MB of process heap" do
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        Process.flag(:max_heap_size, %{size: div(64 * 1_048_576, 8), kill: true, error_logger: false})
+        exit({:size, byte_size(pattern(16_777_221))})
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, _, {:size, 16_777_221}}, 30_000
+  end
+
+  test "the pattern is i mod 251, across cycle edges" do
+    for size <- [0, 1, 250, 251, 252, 503, 1_000] do
+      assert pattern(size) == for(i <- 0..(size - 1)//1, into: <<>>, do: <<rem(i, 251)>>)
+    end
+  end
+
   test "an empty file's digest is SHA-256 of a zero chunk count" do
     assert SegmentedCipher.plaintext_digest([]) == :crypto.hash(:sha256, <<0::32>>)
   end
