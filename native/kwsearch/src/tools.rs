@@ -1293,14 +1293,11 @@ fn xtenant(step: &str) {
             .count()
     };
     for (i, (a, va, na)) in users.iter().enumerate() {
-        let j = (1..n as usize)
+        let mate = (1..n as usize)
             .map(|d| (i + d) % n as usize)
-            .find(|j| shard_of(&users[*j].0) == shard_of(a))
-            .map(|j| {
-                mates += 1;
-                j
-            })
-            .unwrap_or((i + 1) % n as usize);
+            .find(|j| shard_of(&users[*j].0) == shard_of(a));
+        mates += mate.is_some() as u64;
+        let j = mate.unwrap_or((i + 1) % n as usize);
         let (b, vb, nb) = &users[j];
         let mine = own.get(a).cloned().unwrap_or_default();
         let probes: [(&str, Vec<Uuid>, Value); 4] = [
