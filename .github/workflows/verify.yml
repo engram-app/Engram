@@ -2839,6 +2839,11 @@ jobs:
             fi
             echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
           done
+          # Per-partition memory (Engram.Test.MemoryWatch): the peak line, plus
+          # one line per 256 MB step above 1 GB naming what was running.
+          { echo "### Test partition memory (cap $PARTITION_MEMORY each)"; echo '```'
+            grep -h '^MEMWATCH' partition-*.log || echo "no MEMWATCH lines"
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # Failures again, outside the collapsed groups.
           [ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
           exit "$rc"

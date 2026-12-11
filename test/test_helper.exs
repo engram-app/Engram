@@ -29,6 +29,10 @@ Engram.Test.LogCapture.install()
 # preserving full diagnostic output for real failures.
 ExUnit.configure(capture_log: true)
 
+# Peak memory per BEAM, printed as MEMWATCH lines (CI copies them into the job
+# summary). A partition runs under a container memory cap; see MemoryWatch.
+ExUnit.configure(formatters: [ExUnit.CLIFormatter, Engram.Test.MemoryWatch])
+
 # Preload every module, as prod's embedded-mode release does. Tests run in
 # interactive mode, so a module's first use goes through the single code
 # server. Under a loaded parallel suite that queue stalled >15 s, while the
