@@ -105,6 +105,40 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     refute note.content =~ "F/img.png"
   end
 
+  test "embeds follow a second move of an already moved folder", ctx do
+    %{user: u, vault: v} = ctx
+    _att = att!(u, v, "F/img.png")
+    src = note!(u, v, "a.md", "![[F/img.png]]")
+    embed!(u, v, src, "F/img.png")
+
+    {:ok, _} = Folders.rename(u, v, "F", "G")
+    for job <- all_enqueued(worker: RewriteNoteLinks), do: perform_job(RewriteNoteLinks, job.args)
+    Repo.delete_all(Oban.Job)
+
+    {:ok, _} = Folders.rename(u, v, "G", "H")
+    for job <- all_enqueued(worker: RewriteNoteLinks), do: perform_job(RewriteNoteLinks, job.args)
+
+    {:ok, note} = Notes.get_note(u, v, "a.md")
+    assert note.content =~ "H/img.png"
+    refute note.content =~ "G/img.png"
+  end
+
+  test "an edit under a moved folder answers at the new path", ctx do
+    %{user: u, vault: v} = ctx
+    note!(u, v, "F/n.md", "one")
+    {:ok, _} = Folders.rename(u, v, "F", "G")
+    {:ok, got} = Notes.get_note(u, v, "G/n.md")
+
+    assert {:ok, written} =
+             Notes.upsert_note(u, v, %{"path" => "G/n.md", "content" => "two"},
+               actor: "api",
+               base_hash: got.content_hash
+             )
+
+    assert {written.path, written.folder} == {"G/n.md", "G"}
+    assert Notes.list_folders_implied_by_notes(u, v) == {:ok, ["G"]}
+  end
+
   test "a version conflict hands back the note at its new folder", ctx do
     %{user: u, vault: v} = ctx
     note!(u, v, "F/n.md", "one")
