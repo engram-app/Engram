@@ -76,8 +76,9 @@ read before any chunk is emitted. Rules:
   Unicode tables are not Rust's), before the chunk call.
 - `prepare_index/4` hands `FlatFields.frontmatter/1` to `Markdown.parse/3`
   (`frontmatter:`), used only when normalising left the note unchanged.
-- Pinned by `assert_derived_title` in the segmented-parse fuzz (every case,
-  behind 0-2 BOMs and an Excalidraw block, at segment 1, 8 and whole) and
+- Pinned by `assert_derived_title` in the segmented-parse fuzz (each case
+  behind one of 0-2 BOMs or an Excalidraw block, at segment 1, 8 or whole,
+  every pair across any 12 consecutive cases) and
   `test/engram/parsers/parse_once_test.exs` (the old composition against
   the new over the 809 golden notes and generated ones).
 - `parse_once_bench` (CI's Rust step) and `bench/parse_once.exs` (end to
@@ -841,12 +842,25 @@ following closes part of it:
 |---|---|---|
 | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k), wasm32 guard | `native` job, every PR touching `native/`, `test/support/fixtures` or CI config | merge (gated by the required `ci` check) |
 | Elixir NIF tests: golden sets, peak, leak, telemetry | `unit-tests`, same | merge |
-| Fuzz at 2M cases x 3 seeds, `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
+| Fuzz at 1M cases on a new seed per run (the run id), `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
 | Dependabot cargo updates | Wednesdays; patch+minor grouped and auto-merged once green | via the above |
 
 `cargo audit` is nightly, not per-PR, so a newly published advisory does not
 red unrelated PRs. Run the deep fuzz locally after touching the cut rules or
-bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test --release segmented`.
+bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=1000000 ENGRAM_FUZZ_SEED=7 cargo test --release segmented`.
+
+How the segmented-parse fuzz finds bugs (`src/fuzz.rs`, redesigned in
+#2925): the checks cut at every safe line (segment = 1), so a cut lands next
+to every construct in the document without volume. Bugs come from which
+pieces meet across a cut, so every one- and two-piece document is checked
+exhaustively, then random 3-40 piece ones. A failure is shrunk to the fewest
+pieces that still fail and printed with its seed and case. Mutation check
+(#2925): each cut rule, the open-block retry, the lone-CR and label rules,
+and off-by-one cuts, removed one at a time, all fail within PR CI's run.
+Gap (same before the redesign): forced cuts (no safe cut for 64 KB,
+`FORCE`) need 64 KB+ documents, so the fuzz never makes one; unit tests
+cover them (`a_forced_cut_never_splits_an_open_fence`,
+`one_huge_line_segments_in_linear_time`).
 
 ## Scheduling
 
@@ -1021,7 +1035,7 @@ alone).
   Text with no safe cut at all (a million `-` lines, setext runs, one long
   paragraph of `#tags`) is cut at a line anyway once 128 KB have no safe cut:
   pulldown-cmark's tree reached 72x such a note when parsed whole. A fuzz test asserts
-  segmented == whole-document on generated markdown; run it at 2M cases
+  segmented == whole-document on generated markdown; run it deep (1M cases)
   after touching the cut rules.
 - **Dense vector JSON prints the shortest f32, not the widened f64.** Qdrant
   stores f32, so `0.1` lands on the same f32 as `0.10000000149011612` did;

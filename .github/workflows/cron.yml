@@ -1197,12 +1197,14 @@ jobs:
 
   # ── Deep checks on the in-house Rust NIFs (native/engram_native) that are
   # too slow or too noisy for every PR. Two jobs, so one slow check cannot
-  # starve the other and each seed gets its own clock (the old single
-  # native-deep job timed out daily):
-  #   * native-fuzz: the segmented-parse fuzz at 2M cases, one matrix job per
-  #     seed on 3 seeds (PR CI runs 20k). It asserts the segmented
-  #     pulldown-cmark parse == a whole-document parse; at depth it found the
-  #     table-row and lone-CR cut bugs.
+  # starve the other:
+  #   * native-fuzz: the segmented-parse fuzz (segmented pulldown-cmark and
+  #     comrak parses == a whole-document parse). Every one- and two-piece
+  #     document, then ENGRAM_FUZZ_CASES random ones on a new seed per run
+  #     (the run id), so each night tests documents no earlier night did; a
+  #     failure prints its seed, case and the document shrunk to the fewest
+  #     pieces. It once found the table-row and lone-CR cut bugs; both, and
+  #     the other cut rules, are caught within PR CI's 20k cases (#2925).
   #   * native-audit: `cargo audit` against the RustSec advisory DB. Nightly,
   #     not per-PR: a newly published advisory would otherwise red every
   #     unrelated PR.
@@ -1211,12 +1213,10 @@ jobs:
     if: |
       github.event_name == 'schedule'
       || github.event.inputs.task == 'native-deep'
-    runs-on: [self-hosted, linux, x64, isolated]
+    # verify.yml native's pool, flags and per-VM target dir, so the build is
+    # warm: a cold release build was 1-6 of the old jobs' 3-10 minutes.
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        seed: [1, 2, 3]
     permissions:
       contents: read
     steps:
@@ -1236,16 +1236,17 @@ jobs:
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Segmented-parse fuzz, 2M cases, seed ${{ matrix.seed }}
-        timeout-minutes: 15
+      - name: Segmented-parse fuzz, seed ${{ github.run_id }}
+        timeout-minutes: 12
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/engram-native-deep
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          ENGRAM_FUZZ_CASES: "2000000"
-          ENGRAM_FUZZ_SEED: ${{ matrix.seed }}
-        working-directory: native/engram_native
-        run: cargo test --release --locked segmented
+          ENGRAM_FUZZ_CASES: "1000000"
+          ENGRAM_FUZZ_SEED: ${{ github.run_id }}
+        working-directory: native
+        run: |
+          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+          cargo test --workspace --release --locked --all-features segmented
 
   native-audit:
     if: |
