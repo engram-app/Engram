@@ -566,95 +566,96 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     end
   end
 
-  describe "the Welcome note (security F3)" do
-    test "unedited it has no keyword terms anywhere; once edited it does", %{
+  describe "seed sections (security F3)" do
+    # The rule is per section: a chunk whose text is one of the Welcome
+    # template's seed sections (`WelcomeNote.seed_chunk?/1`, any template,
+    # frontmatter date and checkbox normalised) is fed with EMPTY terms, at
+    # any path and whatever the rest of the note holds; every other chunk
+    # gets real terms. kwsearch's point set still equals the chunk rows.
+
+    test "unedited: every point is a doc with empty terms, in the feed and the full load", %{
       kw: kw,
       user: user,
       vault: vault
     } do
-      seed = WelcomeNote.content()
-      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
       assert chunk_points(note) != [], "precondition: the note has chunk rows"
 
-      # Its points are docs with EMPTY terms: kwsearch's point set equals
-      # the chunk rows (the reconcile's digest), and no known word is indexed.
       rows = feed_terms(note.id)
       assert @ops.delete_note_except in Enum.map(rows, & &1.op)
       upserts = for %{op: op, terms: t} <- rows, op == @ops.upsert, do: t
       assert length(upserts) == length(chunk_points(note))
-      assert Enum.all?(upserts, &(&1 == <<>>)), "the seeded Welcome note wrote keyword terms"
+      assert Enum.all?(upserts, &(&1 == <<>>)), "a seed section wrote keyword terms"
 
       kwsearch(kw)
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
       assert [%{"docs" => docs}] = pushed_notes()
       assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
       assert Enum.all?(docs, &(&1["terms_b64"] == ""))
-
-      edited = indexed_note!(user, vault, WelcomeNote.path(), seed <> "\n\nMy own line.")
-      assert @ops.upsert in Enum.map(feed_rows(edited.id), & &1.op)
-
-      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
-      [n] = pushed_notes()
-      assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(edited)
     end
 
-    test "the edit that flips it re-feeds the points it reuses, and so does the edit back",
-         %{user: user, vault: vault} do
+    test "edited: only the changed section gets terms; the untouched ones are not re-fed",
+         %{kw: kw, user: user, vault: vault} do
       seed = WelcomeNote.content()
       note = indexed_note!(user, vault, WelcomeNote.path(), seed)
       before = chunk_points(note)
+      upserts_before = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
 
-      # The note's own first suggestion: tick a box. Only that section's
-      # chunk changes; the rest keep their points (reused, not re-fed).
+      # The note's own first suggestion: tick a box (one section changes).
       ticked =
         String.replace(seed, "- [ ] Click this line.", "- [x] Click this line.", global: false)
 
-      assert ticked != seed
       edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
-      reused = MapSet.intersection(MapSet.new(before), MapSet.new(chunk_points(edited)))
-      assert MapSet.size(reused) > 0, "precondition: the edit reuses some points"
+      fresh = chunk_points(edited) -- before
+      kept = chunk_points(edited) -- fresh
+      assert fresh != [] and kept != [], "precondition: one section changed, others reused"
 
-      # Every point now holds real terms: the digest cannot see a reused
-      # point whose kwsearch doc kept the seed's empty terms.
-      now = Map.take(latest_upserts(note.id), chunk_points(edited))
-      assert Enum.sort(Map.keys(now)) == chunk_points(edited)
-      assert Enum.all?(Map.values(now), &(&1 != <<>>)), "a reused point kept empty terms"
+      latest = latest_upserts(note.id)
+      assert Enum.all?(fresh, &(latest[&1] != <<>>)), "the changed section has no terms"
+      assert Enum.all?(kept, &(latest[&1] == <<>>)), "an untouched seed section got terms"
+      upserts = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
+      assert upserts - upserts_before == length(fresh), "a reused point was re-fed"
 
-      # Edited back to the seed: no point keeps known words' terms (F3).
-      back = indexed_note!(user, vault, WelcomeNote.path(), seed)
-      now = Map.take(latest_upserts(note.id), chunk_points(back))
-      assert Enum.sort(Map.keys(now)) == chunk_points(back)
-      assert Enum.all?(Map.values(now), &(&1 == <<>>)), "a reused point kept the seed's terms"
+      # The full load agrees with the feed, point by point.
+      kwsearch(kw)
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      [n] = pushed_notes()
+      empty = for d <- n["docs"], d["terms_b64"] == "", do: d["point"]
+      assert Enum.sort(empty) == Enum.sort(kept)
     end
 
-    test "moved away unedited it re-feeds every point it reuses, and moved back it empties them",
+    test "moved (renamed into a folder) unedited: still empty, nothing re-fed",
          %{user: user, vault: vault} do
-      seed = WelcomeNote.content()
-      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
       before = chunk_points(note)
+      rows_before = length(feed_rows(note.id))
 
-      # A move keeps every chunk (no path in the inputs), so the pass reuses
-      # every point and embeds none: only a re-feed can give them terms.
       moved_path = "Inbox/Start here.md"
       assert {:ok, _} = Notes.rename_note(user, vault, WelcomeNote.path(), moved_path)
       {:ok, moved} = Notes.get_note(user, vault, moved_path)
       {:ok, _} = Indexing.index_note(moved, vault)
       assert chunk_points(moved) == before, "precondition: the move reuses every point"
 
-      now = Map.take(latest_upserts(note.id), before)
-      assert Enum.sort(Map.keys(now)) == before
-      assert Enum.all?(Map.values(now), &(&1 != <<>>)), "a moved point kept empty terms"
+      new_upserts =
+        for %{op: op} <- Enum.drop(feed_rows(note.id), rows_before), op == @ops.upsert, do: op
 
-      # Back at its path, still the seed's body: no known words' terms (F3).
-      assert {:ok, _} = Notes.rename_note(user, vault, moved_path, WelcomeNote.path())
-      {:ok, back} = Notes.get_note(user, vault, WelcomeNote.path())
-      {:ok, _} = Indexing.index_note(back, vault)
-      now = Map.take(latest_upserts(note.id), chunk_points(back))
-      assert Enum.sort(Map.keys(now)) == chunk_points(back)
-      assert Enum.all?(Map.values(now), &(&1 == <<>>)), "a point back at the seed path kept terms"
+      assert new_upserts == [], "a moved seed section was re-fed"
+      assert Enum.all?(Map.values(Map.take(latest_upserts(note.id), before)), &(&1 == <<>>))
     end
 
-    test "a note that is not the seed feeds only the points it embeds",
+    test "edited back to the seed: empty again", %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      ticked = String.replace(seed, "- [ ] Click this line.", "- [x] Own words.", global: false)
+      _ = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+
+      back = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      latest = Map.take(latest_upserts(note.id), chunk_points(back))
+      assert Enum.sort(Map.keys(latest)) == chunk_points(back)
+      assert Enum.all?(Map.values(latest), &(&1 == <<>>)), "a seed section kept terms"
+    end
+
+    test "a note with no seed section: every point gets terms, only embedded points are fed",
          %{user: user, vault: vault} do
       section = fn name, word ->
         "## #{name}\n\n" <> String.duplicate("#{word} ", 700) <> "\n\n"
@@ -671,6 +672,9 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       rows = for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op
       assert length(rows) - upserts == length(fresh), "a reused point was re-fed"
+
+      assert Enum.all?(Map.values(latest_upserts(note.id)), &(&1 != <<>>)),
+             "a plain note's point got empty terms"
     end
 
     test "a user holding only the unedited Welcome note matches kwsearch: skipped, no repair",
@@ -698,17 +702,26 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       refute log =~ "keyword reconcile repaired notes"
     end
 
-    test "unedited?/1: the seed's body under any frontmatter, nothing else" do
-      seed = WelcomeNote.content(~D[2026-01-02])
-      assert WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: seed})
-      # The store rewrites the frontmatter block (flow list to block list).
-      stored = String.replace(seed, "tags: [example]", "tags:\n  - example", global: false)
+    test "a floor point feeds only its non-seed members' text", %{user: user, vault: vault} do
+      own = "## Mine\n\nZymurgy is the study of fermentation."
+      content = WelcomeNote.content() <> "\n" <> own <> "\n"
+      note = indexed_note!(user, vault, WelcomeNote.path(), content)
+      chunks = Engram.Parsers.Markdown.parse(content, note.path)
+      mine = Enum.reject(chunks, &WelcomeNote.seed_chunk?/1)
+      assert length(mine) == 1 and length(chunks) > 1, "precondition: one non-seed section"
 
-      assert stored != seed and
-               WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: stored})
+      %{entries: [{:embed, floor}]} = Indexing.floor_plan(note, chunks)
+      assert floor.keyword_text == IO.iodata_to_binary(hd(mine).context_text)
 
-      refute WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: seed <> "x"})
-      refute WelcomeNote.unedited?(%{path: "Other.md", content: seed})
+      seed_only = Engram.Parsers.Markdown.parse(WelcomeNote.content(), note.path)
+      %{entries: [{:embed, seed_floor}]} = Indexing.floor_plan(note, seed_only)
+      assert seed_floor.keyword_text == ""
+
+      # And the pass feeds it so: an all-seed floor point (a copy, any path)
+      # has empty terms.
+      seeded = indexed_note!(user, vault, "Copy.md", WelcomeNote.content())
+      {:ok, _n, _, _} = Indexing.index_note_with_usage(seeded, vault, user, index_tier: "floor")
+      assert [<<>>] = Map.values(Map.take(latest_upserts(seeded.id), chunk_points(seeded)))
     end
   end
 

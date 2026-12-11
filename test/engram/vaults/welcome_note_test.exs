@@ -85,11 +85,9 @@ defmodule Engram.Vaults.WelcomeNoteTest do
   describe "templates/0" do
     # The sha256 of every template a vault was ever seeded with. Changing
     # the prose? Move the old `@template` into `@retired_templates` verbatim
-    # and add the new hash here; never drop one. A note seeded from a
-    # forgotten template is no longer `unedited?/1` (its known words get
-    # keyword terms, security F3), and once edited or moved its untouched
-    # sections keep no keyword terms for good (`Engram.Indexing` re-feeds
-    # only `seed_chunk?/1` chunks).
+    # and add the new hash here; never drop one. A forgotten template's
+    # sections stop being `seed_chunk?/1`, so their known words get keyword
+    # terms in every vault seeded from it (security F3).
     @seeded ["60190ba4d7cd4cf94e9d4d816ce9d10a2f69e6a4574929420c19ea4e887be2a1"]
 
     test "every template ever seeded is still recognised" do
@@ -99,18 +97,39 @@ defmodule Engram.Vaults.WelcomeNoteTest do
       assert Enum.sort(hashes) == Enum.sort(@seeded)
     end
 
-    test "a note seeded from any of them is unedited, and moved its body chunks are seed chunks" do
+    test "every section of a note seeded from any of them is a seed chunk, at any path" do
       for template <- WelcomeNote.templates() do
         content = String.replace(template, "{{created}}", "2025-01-02")
-        assert WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: content})
-
-        body =
-          for %{kind: k} = c <- Markdown.parse(content, "Moved/Renamed.md"),
-              k != "frontmatter",
-              do: c
-
-        assert body != [] and Enum.all?(body, &WelcomeNote.seed_chunk?/1)
+        chunks = Markdown.parse(content, "Moved/Renamed.md")
+        assert chunks != [] and Enum.all?(chunks, &WelcomeNote.seed_chunk?/1)
       end
+    end
+
+    test "the frontmatter is a seed chunk under any date, either checkbox and either tags form" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+
+      for content <- [
+            seed,
+            String.replace(seed, "done: false", "done: true"),
+            String.replace(seed, "tags: [example]", "tags:\n  - example"),
+            String.replace(WelcomeNote.content(~D[2031-12-31]), "done: false", "done: true")
+          ] do
+        [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(content, "A.md"), do: c
+        assert WelcomeNote.seed_chunk?(fm), content
+      end
+
+      for other <- [
+            String.replace(seed, "done: false", "done: false\nmood: happy"),
+            String.replace(seed, "tags: [example]", "tags: [mine]")
+          ] do
+        [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(other, "A.md"), do: c
+        refute WelcomeNote.seed_chunk?(fm), other
+      end
+    end
+
+    test "a section of the user's own is not a seed chunk" do
+      [c | _] = Markdown.parse("## Mine\n\nZymurgy is the study of fermentation.", "A.md")
+      refute WelcomeNote.seed_chunk?(c)
     end
   end
 
