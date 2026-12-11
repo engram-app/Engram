@@ -178,7 +178,7 @@ defmodule Engram.Release do
   # The role `Billing.get_subscription_by_paddle_id/1` switches to for its
   # tenant-less Paddle-id lookup: the `engram_key_lookup` shape above, for
   # `subscriptions_discovery`. Its SELECT grant lives in migration
-  # 20261210120000 (subscriptions may not exist yet on a fresh database).
+  # 20261210120200 (subscriptions may not exist yet on a fresh database).
   @engram_sub_lookup_sql [
     """
     DO $$
