@@ -90,11 +90,13 @@ defmodule Engram.Notes.PathSanitizer do
   end
 
   @doc "Largest stored path, in bytes."
-  @spec max_path_bytes() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def max_path_bytes, do: @max_path_bytes
 
   @doc "Most segments a stored path may have."
-  @spec max_segments() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def max_segments, do: @max_segments
 
   @doc """

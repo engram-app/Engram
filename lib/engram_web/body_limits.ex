@@ -30,15 +30,18 @@ defmodule EngramWeb.BodyLimits do
   @read_length 65_536
 
   @doc "Largest body parsed before auth, on any route."
-  @spec public_bytes() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def public_bytes, do: @public_bytes
 
   @doc "Largest request body any route will read, parsed or raw (authenticated only)."
-  @spec max_bytes() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def max_bytes, do: @max_bytes
 
   @doc "Bytes per socket read of a request body."
-  @spec read_length() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def read_length, do: @read_length
 
   @doc """

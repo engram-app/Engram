@@ -74,7 +74,7 @@ defmodule EngramWeb.Plugs.PreAuthRateLimit do
       deny(conn, limit, RateLimiter.window_reset_ms(period))
     else
       register_before_send(conn, fn sent ->
-        if sent.status == 401, do: RateLimiter.hit(key, period, limit, :preauth)
+        _ = if sent.status == 401, do: RateLimiter.hit(key, period, limit, :preauth)
         sent
       end)
     end
