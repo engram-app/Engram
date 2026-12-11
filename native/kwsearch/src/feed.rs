@@ -9,6 +9,7 @@
 //! and the server's host name (security F6: `verify-full`).
 
 use crate::budget::WriterBudget;
+use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS};
 use postgres::config::SslMode;
@@ -104,13 +105,17 @@ pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Clie
 /// One generation's 256 shards (generation = index set: the 1x chunk set
 /// now, the 2x one beside it in P3).
 pub struct Shards {
-    pub shards: Vec<Shard>,
+    pub shards: Vec<Arc<Shard>>,
 }
 
 impl Shards {
-    pub fn open(dir: &Path) -> tantivy::Result<Shards> {
+    pub fn open(dir: &Path, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
         let shards = (0..SHARDS)
-            .map(|i| Shard::open(&dir.join(format!("s{i:03}"))))
+            .map(|i| {
+                let s = Arc::new(Shard::open(&dir.join(format!("s{i:03}")), pool.clone())?);
+                pool.register(&s);
+                Ok::<_, tantivy::TantivyError>(s)
+            })
             .collect::<tantivy::Result<_>>()?;
         Ok(Shards { shards })
     }
@@ -136,14 +141,18 @@ pub struct Index {
     pub dir: PathBuf,
     pub gens: BTreeMap<i16, Shards>,
     pub epoch: Mutex<Epoch>,
+    /// At most `max_writers` (`KW_MAX_WRITERS`) shard writers open at once,
+    /// over every generation and every path that writes.
+    pub pool: Arc<WriterPool>,
 }
 
 impl Index {
-    pub fn open(dir: &Path, gens: &[i16]) -> tantivy::Result<Index> {
+    pub fn open(dir: &Path, gens: &[i16], max_writers: usize) -> tantivy::Result<Index> {
         check_schema(dir)?;
+        let pool = WriterPool::new(max_writers);
         let gens = gens
             .iter()
-            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")))?)))
+            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")), &pool)?)))
             .collect::<tantivy::Result<_>>()?;
         let epoch = match std::fs::read_to_string(dir.join("epoch")) {
             Ok(s) => serde_json::from_str(&s).map_err(|e| {
@@ -160,6 +169,7 @@ impl Index {
             dir: dir.to_path_buf(),
             gens,
             epoch: Mutex::new(epoch),
+            pool,
         })
     }
 
@@ -193,7 +203,7 @@ impl Index {
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Shard> {
-        self.gens.values().flat_map(|s| s.shards.iter())
+        self.gens.values().flat_map(|s| s.shards.iter().map(|s| &**s))
     }
 
     /// Where a restart resumes: the lowest committed shard cursor, or the
@@ -312,7 +322,6 @@ pub struct Cfg {
     pub max_window: usize,
     pub round: Duration,
     pub writer: WriterBudget,
-    pub max_writers: usize,
     pub writer_idle: Duration,
     pub tomb_ttl_s: u64,
     /// Force-merge a shard whose oldest unpurged delete is older than this.
@@ -384,8 +393,8 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
 ///
 /// One round: read up to `window` rows or until the feed is drained or
 /// `round` elapses, then walk the shards in order: apply that shard's rows,
-/// commit it with the round's end cursor, and close the least recently used
-/// writers once more than `max_writers` are open. A crash at any point
+/// commit it with the round's end cursor (the writer pool caps how many
+/// stay open, `pool`). A crash at any point
 /// leaves each shard at its last commit; the next start replays from
 /// `resume()` and each shard skips what it already has.
 pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
@@ -517,9 +526,6 @@ fn apply_round(
                     );
                     std::process::abort();
                 }
-                if open_writers(index) > cfg.max_writers {
-                    close_lru(index, cfg.max_writers);
-                }
             }
             // delete_user / delete_vault: their docs leave the disk now (F1).
             // Whatever `commit` returned: a bulk `commit_here` may already
@@ -608,38 +614,6 @@ fn check_horizon(
     Some(h)
 }
 
-fn open_writers(index: &Index) -> usize {
-    index
-        .all()
-        .filter(|s| s.state.lock().unwrap().writer.is_some())
-        .count()
-}
-
-/// Closes the least recently used clean writers down to `keep`.
-fn close_lru(index: &Index, keep: usize) {
-    let shards: Vec<&Shard> = index.all().collect();
-    let mut by_age: Vec<(Instant, usize)> = shards
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| {
-            let st = s.state.lock().unwrap();
-            st.writer
-                .as_ref()
-                .filter(|_| !st.dirty)
-                .map(|w| (w.used, i))
-        })
-        .collect();
-    by_age.sort();
-    let open = open_writers(index);
-    let mut closed = false;
-    for (_, i) in by_age.iter().take(open.saturating_sub(keep)) {
-        closed |= shards[*i].close_writer();
-    }
-    if closed {
-        crate::trim_heap();
-    }
-}
-
 fn close_idle(index: &Index, cfg: &Cfg, stats: &Stats) {
     let mut closed = false;
     for s in index.all() {
@@ -657,7 +631,5 @@ fn close_idle(index: &Index, cfg: &Cfg, stats: &Stats) {
     if closed {
         crate::trim_heap();
     }
-    stats
-        .writers_open
-        .store(open_writers(index) as u64, Relaxed);
+    stats.writers_open.store(index.pool.open() as u64, Relaxed);
 }

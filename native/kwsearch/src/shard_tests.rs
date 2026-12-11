@@ -3,6 +3,7 @@
 //! marker expiry and the purge.
 
 use crate::budget::WriterBudget;
+use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{fnv, id, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S};
 use rand::rngs::StdRng;
@@ -115,7 +116,7 @@ fn hits(s: &Shard, user: &Uuid, vault: &Uuid, terms: &[u32]) -> Vec<(Uuid, f32)>
 #[test]
 fn stale_pass_fills_a_point_the_newer_pass_kept() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note) = (u(1), u(2), u(3));
     let (k, x, y) = (u(10), u(11), u(12));
     let mut r = Rows::new();
@@ -188,7 +189,7 @@ fn stale_pass_fills_a_point_the_newer_pass_kept() {
 #[test]
 fn a_vault_delete_between_passes_keeps_the_newer_marker() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, other_vault) = (u(1), u(2), u(3), u(4));
     let (old, a, b) = (u(10), u(11), u(12));
     let mut r = Rows::new();
@@ -285,7 +286,7 @@ fn a_vault_delete_between_passes_keeps_the_newer_marker() {
 #[test]
 fn an_upsert_outside_its_passs_keep_set_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, kept, stray) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     r.push(
@@ -349,7 +350,7 @@ fn an_upsert_outside_its_passs_keep_set_is_dropped() {
 fn an_unreadable_payload_fails_the_open() {
     let dir = tmp();
     {
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         r.push(1, 2, u(1), kwfeed::DELETE_USER, None, None, None, 0, None);
         apply_all(&s, &r.out);
@@ -359,7 +360,7 @@ fn an_unreadable_payload_fails_the_open() {
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["payload"] = serde_json::json!("{not json");
     std::fs::write(&meta, v.to_string()).unwrap();
-    assert!(Shard::open(dir.path()).is_err());
+    assert!(Shard::open(dir.path(), WriterPool::unbounded()).is_err());
 }
 
 // Review N2: a malformed row (ragged terms, a note op without its note) is
@@ -367,7 +368,7 @@ fn an_unreadable_payload_fails_the_open() {
 #[test]
 fn a_malformed_row_is_skipped_not_fatal() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault) = (u(1), u(2));
     let mut r = Rows::new();
     r.push(
@@ -432,7 +433,7 @@ fn colliding_dims_of_two_users_do_not_mix() {
         .find(|b| shard_of(b) == shard_of(&a))
         .unwrap();
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (va, vb) = (u(200), u(201));
     let mut r = Rows::new();
     for i in 0..5u64 {
@@ -494,7 +495,7 @@ fn colliding_dims_of_two_users_do_not_mix() {
 #[test]
 fn deletes_are_scoped_by_user() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (a, b, va, na, pa) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -571,7 +572,7 @@ fn tombstones_drop_late_upserts_and_expire() {
     let dir = tmp();
     let (a, va, vb) = (u(1), u(2), u(3));
     {
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         r.push(
             1,
@@ -599,7 +600,7 @@ fn tombstones_drop_late_upserts_and_expire() {
         r.push(4, 5, a, kwfeed::DELETE_USER, None, None, None, 0, None);
         apply_all(&s, &r.out);
     }
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let mut r = Rows {
         seq: 10,
         out: vec![],
@@ -646,7 +647,7 @@ fn tombstones_drop_late_upserts_and_expire() {
 #[test]
 fn markers_expire_once_the_watermark_passes() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let mut r = Rows::new();
     r.push(
         10,
@@ -735,7 +736,7 @@ fn markers_expire_once_the_watermark_passes() {
 /// Every term of every field in every live segment, as strings/bytes, and
 /// whether every segment file on disk belongs to a live segment.
 fn segment_terms_and_orphans(dir: &Path) -> (Vec<Vec<u8>>, Vec<String>) {
-    let s = Shard::open(dir).unwrap();
+    let s = Shard::open(dir, WriterPool::unbounded()).unwrap();
     let searcher = s.reader.searcher();
     let mut terms = Vec::new();
     let mut live = HashSet::new();
@@ -764,7 +765,7 @@ fn segment_terms_and_orphans(dir: &Path) -> (Vec<Vec<u8>>, Vec<String>) {
 #[test]
 fn purge_removes_a_deleted_users_terms_from_disk() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (gone, kept) = (u(1), u(2));
     for round in 0..3u64 {
         let mut r = Rows {
@@ -831,7 +832,7 @@ fn purge_removes_a_deleted_users_terms_from_disk() {
 #[test]
 fn deletion_log_applies_on_a_restored_shard() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (a, b, va, vb, n) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -902,7 +903,7 @@ fn deletion_log_applies_on_a_restored_shard() {
 fn per_user_stats_make_shared_and_alone_scores_equal() {
     let mk = |fillers: u64| {
         let dir = tmp();
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         for i in 0..30u64 {
             r.push(
@@ -1228,7 +1229,7 @@ fn run_property(seed: u64) {
         }
     };
     let dir = tmp();
-    let mut s = Shard::open(dir.path()).unwrap();
+    let mut s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     // KW_BIG: one batch per round, the way a catch-up applies thousands of rows.
     let big = std::env::var("KW_BIG").is_ok();
     let mut at = 0;
@@ -1255,7 +1256,7 @@ fn run_property(seed: u64) {
             // Crash before this batch commits: reopen, resume from disk.
             s.crash();
             drop(s);
-            s = Shard::open(dir.path()).unwrap();
+            s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
             if trace {
                 let segs: Vec<String> = s
                     .reader
@@ -1442,7 +1443,7 @@ fn pass(
 #[test]
 fn a_bulk_batch_older_than_an_applied_edit_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 5, user, vault, note, 2, &[b], &[b]);
@@ -1458,7 +1459,7 @@ fn a_bulk_batch_older_than_an_applied_edit_is_dropped() {
 #[test]
 fn a_bulk_batch_older_than_a_note_delete_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a) = (u(1), u(2), u(3), u(10));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 1, &[a], &[a]);
@@ -1492,7 +1493,7 @@ fn a_bulk_batch_older_than_a_note_delete_is_dropped() {
 #[test]
 fn note_markers_outlive_the_watermark_for_the_bulk_window() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 1, &[a, b], &[a, b]);
@@ -1546,7 +1547,7 @@ fn note_markers_outlive_the_watermark_for_the_bulk_window() {
 #[test]
 fn a_bulk_batch_for_a_tombstoned_user_or_vault_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (gone_user, v1, kept_user, v2, v3) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -1593,7 +1594,7 @@ fn a_bulk_batch_for_a_tombstoned_user_or_vault_is_dropped() {
 #[test]
 fn late_feed_rows_older_than_a_bulk_batch_change_nothing() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b, c) = (u(1), u(2), u(3), u(10), u(11), u(12));
     push_bulk(&s, &user, &[bulk_note(vault, note, 2, &[b, c])], NOW);
     let mut r = Rows::new();
@@ -1618,7 +1619,7 @@ fn late_feed_rows_older_than_a_bulk_batch_change_nothing() {
 #[test]
 fn a_bulk_note_split_across_requests_lands_whole() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b, x) = (u(1), u(2), u(3), u(10), u(11), u(19));
     let mut first = bulk_note(vault, note, 4, &[a, b]);
     first.docs.truncate(1);
@@ -1643,7 +1644,7 @@ fn a_bulk_note_split_across_requests_lands_whole() {
 #[test]
 fn notes_lists_a_users_doc_counts_by_note_id_in_pages() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, other, vault) = (u(1), u(2), u(3));
     let (n1, n2) = (Uuid::from_u64_pair(1, 1), Uuid::from_u64_pair(1, 2));
     push_bulk(
@@ -1682,7 +1683,7 @@ fn notes_lists_a_users_doc_counts_by_note_id_in_pages() {
 fn a_notes_page_reads_only_its_own_notes() {
     use std::sync::atomic::Ordering::Relaxed;
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, below, above, vault) = (u(5), u(4), u(6), u(3));
     let note = |i: u64| Uuid::from_u64_pair(7, i);
     let pt = |owner: u64, i: u64, k: u64| Uuid::from_u64_pair(1_000 + owner, i * 4 + k);
@@ -1741,7 +1742,7 @@ fn a_notes_page_reads_only_its_own_notes() {
 #[test]
 fn a_rekey_purges_old_key_terms_from_disk() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, p) = (u(1), u(2), u(3), u(10));
     let row = |xid: u64, stamp: i64, terms: Vec<u8>| Row {
         seq: xid as i64,
@@ -1808,7 +1809,7 @@ fn a_bulk_call_in_the_commit_to_reload_gap_sees_the_new_marker() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
     let dir = tmp();
-    let s = Arc::new(Shard::open(dir.path()).unwrap());
+    let s = Arc::new(Shard::open(dir.path(), WriterPool::unbounded()).unwrap());
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 5, &[a, b], &[a, b]);
@@ -1858,7 +1859,7 @@ fn a_bulk_call_in_the_commit_to_reload_gap_sees_the_new_marker() {
 #[test]
 fn a_bulk_body_naming_another_users_note_touches_nothing_of_theirs() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (ua, ub, vault, note, a, c) = (u(1), u(2), u(3), u(4), u(10), u(12));
     let mut r = Rows::new();
     pass(&mut r, 4, ua, vault, note, 1, &[a], &[a]);
@@ -1883,7 +1884,7 @@ fn a_bulk_body_naming_another_users_note_touches_nothing_of_theirs() {
 #[test]
 fn a_batch_that_aged_out_before_the_lock_applies_nothing() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a) = (u(1), u(2), u(3), u(10));
     let got = s
         .bulk(
@@ -1906,7 +1907,7 @@ fn a_batch_that_aged_out_before_the_lock_applies_nothing() {
 #[test]
 fn a_bulk_body_naming_another_users_point_does_not_block_their_fill() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (ua, ub, vault, note, k, x) = (u(1), u(2), u(3), u(4), u(10), u(11));
     // A's newer pass (stamp 2) keeps K and X but upserts only X; K arrives
     // later from A's older pass (stamp 1), a stale fill.
@@ -1947,7 +1948,7 @@ fn a_bulk_body_naming_another_users_point_does_not_block_their_fill() {
 #[test]
 fn a_failed_marker_lookup_rejects_the_batch() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 5, &[b], &[b]);
@@ -1983,7 +1984,7 @@ fn an_index_from_another_schema_version_rebuilds() {
     std::fs::write(d.join("epoch"), r#"{"id":"old","rebuilding":false}"#).unwrap();
     std::fs::write(d.join("round"), "[9,9]").unwrap();
     std::fs::write(d.join("keep.me"), b"not ours").unwrap();
-    let a = Index::open(d, &[1]).unwrap();
+    let a = Index::open(d, &[1], 32).unwrap();
     let e = a.epoch();
     assert!(e.rebuilding && e.id != "old");
     assert!(!d.join("g1/s000/stale").exists());
@@ -1994,5 +1995,5 @@ fn an_index_from_another_schema_version_rebuilds() {
         crate::shard::SCHEMA_VERSION.to_string()
     );
     drop(a);
-    assert_eq!(Index::open(d, &[1]).unwrap().epoch(), e);
+    assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(), e);
 }

@@ -18,12 +18,13 @@
 //!   and the cache died on every commit of the shard.
 
 use crate::budget::WriterBudget;
+use crate::pool::{Slot, WriterPool};
 use crate::row::Row;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
@@ -186,6 +187,8 @@ pub struct Meta {
 pub struct Writer {
     pub w: IndexWriter,
     pub used: Instant,
+    /// After `w`: the slot goes back to the pool once the writer has dropped.
+    _slot: Slot,
 }
 
 /// A chunk doc added since the last commit (not visible to the searcher).
@@ -247,6 +250,8 @@ pub struct Shard {
     pub reader: IndexReader,
     pub f: F,
     pub state: Mutex<State>,
+    /// The writer cap this shard shares with every other shard of the node.
+    pool: Arc<WriterPool>,
     /// Test hook: runs inside `commit`, after the commit and before the
     /// reader reload (the window review H1 found).
     #[cfg(test)]
@@ -296,7 +301,7 @@ fn must(f: Field, v: &Uuid) -> (Occur, Box<dyn Query>) {
 }
 
 impl Shard {
-    pub fn open(dir: &Path) -> tantivy::Result<Shard> {
+    pub fn open(dir: &Path, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();
         let index = Index::open_or_create(MmapDirectory::open(dir)?, schema)?;
@@ -330,6 +335,7 @@ impl Shard {
                 purge_now: false,
                 now: 0,
             }),
+            pool,
             #[cfg(test)]
             after_commit: Mutex::new(None),
             #[cfg(test)]
@@ -360,6 +366,8 @@ impl Shard {
 
     fn ensure_writer(&self, st: &mut State, writer: WriterBudget) -> tantivy::Result<()> {
         if st.writer.is_none() {
+            // The slot first: at the cap this evicts another shard's writer.
+            let slot = self.pool.acquire(self)?;
             let w: IndexWriter = self
                 .index
                 .writer_with_num_threads(writer.threads, writer.heap_bytes)?;
@@ -376,6 +384,7 @@ impl Shard {
             st.writer = Some(Writer {
                 w,
                 used: Instant::now(),
+                _slot: slot,
             });
         }
         Ok(())
@@ -743,8 +752,25 @@ impl Shard {
         tomb_ttl_s: u64,
     ) -> tantivy::Result<bool> {
         let mut guard = self.state.lock().unwrap();
-        let st = &mut *guard;
-        st.meta.cursor = cursor;
+        guard.meta.cursor = cursor;
+        if !self.commit_held(&mut guard, watermark, now, tomb_ttl_s)? {
+            return Ok(false);
+        }
+        drop(guard);
+        self.compact()?;
+        Ok(true)
+    }
+
+    /// `commit` on a held lock, at `st.meta.cursor`, without the compaction.
+    /// False when there was nothing to commit.
+    fn commit_held(
+        &self,
+        st: &mut MutexGuard<State>,
+        watermark: u64,
+        now: u64,
+        tomb_ttl_s: u64,
+    ) -> tantivy::Result<bool> {
+        let st = &mut **st;
         if !st.dirty {
             return Ok(false);
         }
@@ -799,8 +825,6 @@ impl Shard {
         st.markers.clear();
         st.pending.clear();
         st.gone.clear();
-        drop(guard);
-        self.compact()?;
         Ok(true)
     }
 

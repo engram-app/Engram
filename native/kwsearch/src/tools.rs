@@ -2,6 +2,7 @@
 //! generators, verify, bench, the xid test, the restore test. Run against a
 //! THROWAWAY Postgres only (`native/kwsearch/it/`).
 
+use crate::pool::WriterPool;
 use crate::shard::{fnv, shard_of, Shard, SHARDS};
 use crate::{env, env_n};
 use base64::Engine;
@@ -32,7 +33,7 @@ pub fn run(cmd: &str, args: &[String]) {
         "reconcile" => reconcile(),
         "stats" => {
             let u: Uuid = args[0].parse().unwrap();
-            let (n, t) = Shard::open(&shard_dir(shard_of(&u)))
+            let (n, t) = Shard::open(&shard_dir(shard_of(&u)), WriterPool::unbounded())
                 .unwrap()
                 .user_stats(&u);
             println!("{n} {t}");
@@ -843,7 +844,7 @@ fn verify() {
             m
         });
     for i in 0..SHARDS {
-        let s = Shard::open(&shard_dir(i)).unwrap();
+        let s = Shard::open(&shard_dir(i), WriterPool::unbounded()).unwrap();
         for (p, _len, crc) in s.dump() {
             if seen.insert(p, crc).is_some() {
                 dups += 1;
@@ -902,7 +903,7 @@ fn du() {
         let ext = name.rsplit('.').next().unwrap_or("").to_string();
         *by.entry(ext).or_default() += e.metadata().unwrap().len();
     }
-    let s = Shard::open(&p).unwrap();
+    let s = Shard::open(&p, WriterPool::unbounded()).unwrap();
     let searcher = s.reader.searcher();
     let docs: u64 = searcher
         .segment_readers()
