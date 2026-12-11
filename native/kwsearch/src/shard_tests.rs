@@ -4,7 +4,9 @@
 
 use crate::budget::WriterBudget;
 use crate::row::Row;
-use crate::shard::{fnv, id, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S};
+use crate::shard::{
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S,
+};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1995,4 +1997,44 @@ fn an_index_from_another_schema_version_rebuilds() {
     );
     drop(a);
     assert_eq!(Index::open(d, &[1]).unwrap().epoch(), e);
+}
+
+// The reconcile's checksum (Engram#2873 follow-up): per note the wrapping
+// sum of `point_digest` over its live docs, per user the same over every
+// note plus the doc count. Point ids are content-derived (v5 of the chunk
+// fingerprint), so a changed chunk changes the digest at an equal count.
+#[test]
+fn digests_sum_each_live_point_per_note_and_per_user() {
+    let dir = tmp();
+    let s = Shard::open(dir.path()).unwrap();
+    let (user, other, vault) = (u(1), u(2), u(3));
+    let (n1, n2) = (Uuid::from_u64_pair(1, 1), Uuid::from_u64_pair(1, 2));
+    let (a, b, c) = (u(10), u(11), u(12));
+    push_bulk(
+        &s,
+        &user,
+        &[
+            bulk_note(vault, n2, 1, &[a, b]),
+            bulk_note(vault, n1, 1, &[c]),
+        ],
+        NOW,
+    );
+    push_bulk(&s, &other, &[bulk_note(u(4), u(5), 1, &[u(13)])], NOW);
+    let d2 = point_digest(&a).wrapping_add(point_digest(&b));
+    assert_eq!(
+        s.note_digests(&user, None, None, 10).unwrap(),
+        vec![(n1, vault, 1, point_digest(&c)), (n2, vault, 2, d2)]
+    );
+    assert_eq!(
+        s.user_digest(&user).unwrap(),
+        (3, d2.wrapping_add(point_digest(&c)))
+    );
+    assert_eq!(s.user_digest(&u(9)).unwrap(), (0, 0), "no docs: zero");
+    // Same count, another point (the chunk's text changed): another digest.
+    push_bulk(&s, &user, &[bulk_note(vault, n1, 2, &[u(14)])], NOW);
+    assert_eq!(
+        s.note_digests(&user, None, None, 1).unwrap(),
+        vec![(n1, vault, 1, point_digest(&u(14)))]
+    );
+    assert_eq!(point_digest(&Uuid::from_u64_pair(6, 3)), 5, "hi XOR lo");
 }
