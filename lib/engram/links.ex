@@ -1318,7 +1318,8 @@ defmodule Engram.Links do
 
     raw = %{
       notes: decrypt_and_group(notes, dek, :notes, shown_paths(user, notes)),
-      attachments: with_moved_bare(user, vault_id, keys.bare_hmacs, attachments, dek)
+      attachments:
+        with_moved_bare(user, vault_id, keys.bare_hmacs, attachments, dek, moved?(notes ++ rows))
     }
 
     indexed = index_groups(raw)
@@ -1352,17 +1353,18 @@ defmodule Engram.Links do
   # The `shortest` part ranks attachments by their STORED `path_length`,
   # stale under a folder moved without a cascade. A vault holding one reads
   # every attachment of the bare targets' basenames instead (as notes always
-  # do), ranked by their shown paths.
-  defp with_moved_bare(_user, _vault_id, [], attachments, _dek), do: attachments
+  # do), ranked by their shown paths. `moved?` is the candidate read's own
+  # vault probe (`moved__`, `WalkSql.named_probe/1`), so this costs no query
+  # of its own; no candidate row means no attachment of these basenames.
+  defp with_moved_bare(_user, _vault_id, [], attachments, _dek, _moved?), do: attachments
+  defp with_moved_bare(_user, _vault_id, _bare, attachments, _dek, false), do: attachments
 
-  defp with_moved_bare(user, vault_id, bare, attachments, dek) do
-    if AttLocation.named?(user.id, vault_id) do
-      all = fetch_candidates_by_hmac(user, %{id: vault_id}, bare, :attachments, dek)
-      Map.merge(attachments, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
-    else
-      attachments
-    end
+  defp with_moved_bare(user, vault_id, bare, attachments, dek, true) do
+    all = fetch_candidates_by_hmac(user, %{id: vault_id}, bare, :attachments, dek)
+    Map.merge(attachments, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
   end
+
+  defp moved?(rows), do: Enum.any?(rows, &(&1.moved__ == true))
 
   # Settled only when the row the read-time rules pick IS an exact path
   # match in the table route_resolution/3 tries FIRST. An exact hit in the
