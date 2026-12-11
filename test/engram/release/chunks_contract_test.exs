@@ -31,7 +31,7 @@ defmodule Engram.Release.ChunksContractTest do
     name = "Elixir.Engram.Repo.Migrations.DropChunksTableDrops"
 
     unless loaded?(name),
-      do: Code.require_file("priv/repo/migrations/20261210120000_drop_chunks_table_drops.exs")
+      do: Code.require_file("priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs")
 
     %{restore: String.to_existing_atom(name).restore_statements()}
   end
@@ -92,9 +92,8 @@ defmodule Engram.Release.ChunksContractTest do
 
   defp ledger_done?,
     do:
-      one(
-        "SELECT completed_at IS NOT NULL FROM data_migrations WHERE name = 'chunks_contract'"
-      ) == [[true]]
+      one("SELECT completed_at IS NOT NULL FROM data_migrations WHERE name = 'chunks_contract'") ==
+        [[true]]
 
   defp committed_note!(path) do
     {:ok, user} = unboxed(fn -> Engram.Crypto.ensure_user_dek(insert(:user)) end)
@@ -131,9 +130,18 @@ defmodule Engram.Release.ChunksContractTest do
     point
   end
 
+  # `table?/0` runs before, not inside, the unboxed block: a nested
+  # `unboxed_run` checks the outer connection in on its way out, so the
+  # deletes after it ran on the shared sandbox transaction, which held their
+  # row locks on notes, vaults and users until the test's owner stopped
+  # (after this on_exit). The restore's `REFERENCES notes` then waited on
+  # them until the 15 s checkout timeout, and the rolled-back deletes left
+  # committed rows behind for later suites.
   defp delete_owners!(ids) do
+    table = table?()
+
     unboxed(fn ->
-      if table?(), do: Repo.query!("DELETE FROM chunks WHERE user_id = ANY($1)", [ids])
+      if table, do: Repo.query!("DELETE FROM chunks WHERE user_id = ANY($1)", [ids])
 
       for t <- ~w(notes folders vaults),
           do: Repo.query!("DELETE FROM #{t} WHERE user_id = ANY($1)", [ids])
@@ -239,6 +247,7 @@ defmodule Engram.Release.ChunksContractTest do
   # batch's last id, copies the rest and counts them all.
   test "an open copy larger than a batch walks on past the cursor" do
     note = committed_note!("big.md")
+
     [note_id, user_id, vault_id] =
       Enum.map([note.id, note.user_id, note.vault_id], &Ecto.UUID.dump!/1)
 
