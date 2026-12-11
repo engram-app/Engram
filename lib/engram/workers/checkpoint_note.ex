@@ -143,25 +143,27 @@ defmodule Engram.Workers.CheckpointNote do
         # tail, and record the ids of the rows folded in.
         {:ok, doc} = CrdtBridge.doc_from_state(nil)
 
-        {:ok, {has_state?, applied_ids}} =
+        # `generation`: the lineage the rebuilt doc is, read with its state,
+        # so the checkpoint refuses a row a compaction moved in between.
+        {:ok, {has_state?, applied_ids, generation}} =
           Repo.with_tenant(user_id, fn ->
             case NoteBody.get(note_id) do
               nil ->
-                {false, []}
+                {false, [], 0}
 
               %Note{} = note ->
                 case Crypto.decrypt_crdt_state(note, user) do
                   {:ok, snapshot} when is_binary(snapshot) ->
                     :ok = Yex.apply_update(doc, snapshot)
                     applied_ids = CrdtPersistence.replay_tail(doc, user, note_id, vault_id)
-                    {true, applied_ids}
+                    {true, applied_ids, note.crdt_generation}
 
                   # No snapshot at all — legitimate for a note that has never
                   # been checkpointed. bind/3 documents the same case: the tail
                   # IS the doc's whole history, so replaying it is complete.
                   {:ok, nil} ->
                     applied_ids = CrdtPersistence.replay_tail(doc, user, note_id, vault_id)
-                    {applied_ids != [], applied_ids}
+                    {applied_ids != [], applied_ids, note.crdt_generation}
 
                   # A snapshot that will not decrypt is NOT the same as no
                   # snapshot, and treating it as one is how a note loses its
@@ -182,7 +184,7 @@ defmodule Engram.Workers.CheckpointNote do
                       )
                     )
 
-                    {:unreadable, []}
+                    {:unreadable, [], 0}
                 end
             end
           end)
@@ -200,7 +202,8 @@ defmodule Engram.Workers.CheckpointNote do
                vault_id: vault_id,
                note_id: note_id,
                doc: doc,
-               prune_ids: applied_ids
+               prune_ids: applied_ids,
+               generation: generation
              }}
 
           _ ->
@@ -223,7 +226,10 @@ defmodule Engram.Workers.CheckpointNote do
   a supertype of the success typing (contract_supertype) — same reason
   `CrdtTransport.load_doc/3` omits its spec.
   """
-  def finalize(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids}) do
-    CrdtCheckpoint.checkpoint(u, v, n, doc, prune_ids: ids)
+  def finalize(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids} = token) do
+    CrdtCheckpoint.checkpoint(u, v, n, doc,
+      prune_ids: ids,
+      generation: Map.get(token, :generation, 0)
+    )
   end
 end

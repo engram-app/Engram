@@ -119,7 +119,11 @@ defmodule Engram.Notes do
     :created_at,
     :updated_at,
     :parse_status,
-    :parse_reason
+    :parse_reason,
+    # The lineage the row's state is (`CrdtGeneration`): a narrow read that
+    # rebuilds or writes the doc must know it, or the struct default (0)
+    # would stand in for it.
+    :crdt_generation
   ]
   # Where the note is (`Location.select_fields/1`).
   @note_meta_fields Location.select_fields(@note_meta_fields)
@@ -3475,7 +3479,7 @@ defmodule Engram.Notes do
   # the move's text; ingesting its own projection back changes nothing.
   defp unedited_canvas(prior, content, user) do
     with {:ok, state} when is_binary(state) <- Crypto.decrypt_crdt_state(prior, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(state, prior.id) do
+         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)) do
       rows = CrdtPersistence.tail_rows(prior.id, prior.vault_id)
       _applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows)
       {doc_text(doc, prior.path, content), doc}
@@ -3488,7 +3492,7 @@ defmodule Engram.Notes do
     with true <- CrdtBridge.markdown_path?(prior.path),
          [_ | _] = rows <- CrdtPersistence.tail_rows(prior.id, prior.vault_id),
          {:ok, state} <- Crypto.decrypt_crdt_state(prior, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(state, prior.id),
+         {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)),
          applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows),
          text = CrdtBridge.project_doc(doc),
          true <- trust_projection?("move", prior.id, user, {text, applied, rows}, content) do
@@ -4272,10 +4276,12 @@ defmodule Engram.Notes do
          path,
          %Yex.Doc{} = doc
        ) do
-    with {:ok, stored_clock} <- stored_server_clock(existing, user, note_id),
+    lineage = CrdtBridge.lineage(existing)
+
+    with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
          {:ok, merged} <-
            CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, CrdtBridge.merge_opts(path)),
-         do: crdt_merge_result(merged, user, note_id, path, stored_clock)
+         do: crdt_merge_result(merged, user, note_id, path, {lineage, stored_clock})
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4371,7 +4377,14 @@ defmodule Engram.Notes do
            ), 0}
 
         true ->
-          merge_against_snapshot(prior_state, incoming_content, user, note_id, vault_id, path)
+          merge_against_snapshot(
+            prior_state,
+            incoming_content,
+            user,
+            {note_id, CrdtBridge.lineage(existing)},
+            vault_id,
+            path
+          )
       end
 
     with {:ok, merged} <- merge_result,
@@ -4382,10 +4395,17 @@ defmodule Engram.Notes do
 
   # The merge against a stored snapshot, minted under the note's server id,
   # and the clock that snapshot holds for it (the persist guard's floor).
-  defp merge_against_snapshot(prior_state, incoming_content, user, note_id, vault_id, path) do
-    case CrdtBridge.doc_from_state(prior_state, note_id) do
+  defp merge_against_snapshot(
+         prior_state,
+         incoming_content,
+         user,
+         {note_id, lineage},
+         vault_id,
+         path
+       ) do
+    case CrdtBridge.doc_from_state(prior_state, lineage) do
       {:ok, snapshot_doc} ->
-        stored_clock = CrdtBridge.server_clock(snapshot_doc, note_id)
+        stored_clock = {lineage, CrdtBridge.server_clock(snapshot_doc, lineage)}
 
         {merge_snapshot_doc(
            snapshot_doc,
@@ -4454,14 +4474,14 @@ defmodule Engram.Notes do
   # The server clock the row's stored snapshot holds: the persist guard's
   # floor for a write whose doc the caller built. One extra decode of the
   # snapshot, paid only on the read-modify-write leg.
-  defp stored_server_clock(%Note{} = existing, user, note_id) do
+  defp stored_server_clock(%Note{} = existing, user, lineage) do
     case Crypto.decrypt_crdt_state(existing, user) do
       {:ok, nil} ->
         {:ok, 0}
 
       {:ok, state} ->
         with {:ok, doc} <- CrdtBridge.doc_from_state(state),
-             do: {:ok, CrdtBridge.server_clock(doc, note_id)}
+             do: {:ok, CrdtBridge.server_clock(doc, lineage)}
 
       {:error, _} = err ->
         err
@@ -4469,15 +4489,20 @@ defmodule Engram.Notes do
   end
 
   # Every server write's state is stored through here, after the guard
-  # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`.
+  # (`CrdtBridge.guard_server_clock/3`) checks it against `stored_clock`:
+  # 0 for a leg that starts a lineage, else `{lineage, clock}` of the row
+  # the write loaded (its generation picks the server id, `CrdtBridge.lineage/1`).
+  defp crdt_merge_result(merged, user, note_id, path, 0),
+    do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
+
   defp crdt_merge_result(
          %{state: new_state, text: merged_text, doc: doc},
          user,
          note_id,
          path,
-         stored_clock
+         {lineage, stored_clock}
        ) do
-    with :ok <- CrdtBridge.guard_server_clock(note_id, stored_clock, doc),
+    with :ok <- CrdtBridge.guard_server_clock(lineage, stored_clock, doc),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(new_state, user, note_id),
          {:ok, key} <- Crypto.dek_content_hash_key(user) do
       {title, tags} = Helpers.extract_title_and_tags(merged_text, path)
@@ -5110,7 +5135,7 @@ defmodule Engram.Notes do
         legacy_authority(user, note, tail)
 
       {:ok, state} ->
-        with {:ok, doc} <- CrdtBridge.doc_from_state(state, note.id) do
+        with {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
           _replayed = CrdtPersistence.apply_tail_rows(doc, user, note.id, tail)
           {:ok, doc_text(doc, note.path, note.content), doc}
         end

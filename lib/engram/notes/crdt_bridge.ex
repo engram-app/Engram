@@ -120,13 +120,38 @@ defmodule Engram.Notes.CrdtBridge do
   before it mints, and `guard_server_clock/3` refuses a persist that moves
   the clock back.
   """
-  @spec server_client_id(String.t()) :: non_neg_integer()
+  @spec server_client_id(lineage()) :: non_neg_integer()
   def server_client_id(note_id) when is_binary(note_id),
     do: :erlang.phash2({:crdt_note_server, note_id}, 4_294_967_296)
 
-  @doc "A fresh Y.Doc that mints under `server_client_id(note_id)`."
-  @spec server_doc(String.t()) :: Yex.Doc.t()
-  def server_doc(note_id), do: Yex.Doc.with_options(doc_options(server_client_id(note_id)))
+  # Generation 0 is the id above, so every lineage written before
+  # generations existed keeps its id. A compacted lineage (generation g > 0,
+  # `Engram.Notes.CrdtCompaction`) gets its own: reusing the generation-0 id
+  # at clock 0 would mint ops with the same (client, clock) as ops devices
+  # on the old lineage hold, so a fence failure would drop new ops as
+  # duplicates in silence. A distinct id makes it a visible doubling.
+  def server_client_id({note_id, 0}) when is_binary(note_id), do: server_client_id(note_id)
+
+  def server_client_id({note_id, gen}) when is_binary(note_id) and is_integer(gen) and gen > 0,
+    do: :erlang.phash2({:crdt_note_server, note_id, gen}, 4_294_967_296)
+
+  @typedoc """
+  Which server id a write mints under: a note id (generation 0), or
+  `{note_id, generation}` (`lineage/1` of the row the write loaded).
+  """
+  @type lineage :: String.t() | {String.t(), non_neg_integer()}
+
+  @doc "The lineage key of a loaded note row: its id and `crdt_generation`."
+  @spec lineage(%{id: String.t(), crdt_generation: non_neg_integer() | nil}) :: lineage()
+  def lineage(%{id: id, crdt_generation: gen}) when is_integer(gen), do: {id, gen}
+  def lineage(%{id: id}), do: {id, 0}
+
+  defp lineage_note_id({note_id, _gen}), do: note_id
+  defp lineage_note_id(note_id), do: note_id
+
+  @doc "A fresh Y.Doc that mints under `server_client_id(lineage)`."
+  @spec server_doc(lineage()) :: Yex.Doc.t()
+  def server_doc(lineage), do: Yex.Doc.with_options(doc_options(server_client_id(lineage)))
 
   @doc """
   A fresh Y.Doc, with `state` (a v1 update binary) applied when present. Its
@@ -149,11 +174,11 @@ defmodule Engram.Notes.CrdtBridge do
   those devices take for ones they already have and drop. One random id per
   lineage costs one client, once.
   """
-  @spec doc_from_state(binary() | nil, String.t()) :: {:ok, Yex.Doc.t()} | {:error, term()}
-  def doc_from_state(nil, _note_id), do: {:ok, new_doc()}
+  @spec doc_from_state(binary() | nil, lineage()) :: {:ok, Yex.Doc.t()} | {:error, term()}
+  def doc_from_state(nil, _lineage), do: {:ok, new_doc()}
 
-  def doc_from_state(state, note_id) when is_binary(state) and is_binary(note_id),
-    do: apply_state(server_doc(note_id), state)
+  def doc_from_state(state, lineage) when is_binary(state),
+    do: apply_state(server_doc(lineage), state)
 
   defp apply_state(doc, state) do
     case Yex.apply_update(doc, state) do
@@ -188,7 +213,7 @@ defmodule Engram.Notes.CrdtBridge do
   end
 
   @doc "The clock `doc` holds for note `note_id`'s server id (0 for `nil`)."
-  @spec server_clock(Yex.Doc.t() | nil, String.t()) :: non_neg_integer()
+  @spec server_clock(Yex.Doc.t() | nil, lineage()) :: non_neg_integer()
   def server_clock(nil, _note_id), do: 0
   def server_clock(%Yex.Doc{} = doc, note_id), do: clock_of(doc, server_client_id(note_id))
 
@@ -201,7 +226,7 @@ defmodule Engram.Notes.CrdtBridge do
   `{:error, {:server_clock_regressed, stored, new}}`, logged at error and
   counted on `[:engram, :crdt, :server_clock]` (`outcome: :regressed`).
   """
-  @spec guard_server_clock(String.t(), non_neg_integer(), Yex.Doc.t()) ::
+  @spec guard_server_clock(lineage(), non_neg_integer(), Yex.Doc.t()) ::
           :ok | {:error, {:server_clock_regressed, non_neg_integer(), non_neg_integer()}}
   def guard_server_clock(_note_id, 0, %Yex.Doc{}), do: :ok
 
@@ -216,7 +241,7 @@ defmodule Engram.Notes.CrdtBridge do
         Logger.error(
           "crdt server write refused: server client clock would go back " <>
             "stored=#{stored_clock} new=#{new}",
-          Metadata.with_category(:error, :sync, note_id: note_id)
+          Metadata.with_category(:error, :sync, note_id: lineage_note_id(note_id))
         )
 
         {:error, {:server_clock_regressed, stored_clock, new}}

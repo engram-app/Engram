@@ -214,6 +214,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     # the billing lookup never runs under the vault row lock next_seq! takes.
     recording = Revisions.recording?(user)
     opts = Keyword.put(opts, :recording, recording)
+    generation = Keyword.get(opts, :generation, 0)
 
     # Phase 0 monotonicity (identity-as-CRDT): never materialize the live doc's
     # state directly. Encode it ONCE (read-only — the room's doc is never
@@ -247,6 +248,18 @@ defmodule Engram.Notes.CrdtCheckpoint do
               # Deleted note (vault force-purge race): quiet skip, see checkpoint/5.
               nil ->
                 {:skip, :note_deleted}
+
+              # The row is another lineage than the doc (`:generation`, the
+              # room's, default 0): a compaction rebuilt it after this doc was
+              # bound. Folding the two would union two lineages, which is the
+              # #958 doubling. Never write; the room is being killed and its
+              # clients rebase (`CrdtGeneration`).
+              %Note{crdt_generation: row_gen} when row_gen != generation ->
+                :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{
+                  at: :checkpoint
+                })
+
+                {:skip, :lineage_moved}
 
               raw_note ->
                 # Every field but the body: nothing here reads the old text
@@ -449,7 +462,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   defp carry_out({prev_hash, new_hash, path, title, pruned}, note, shown),
     do: carry_out({prev_hash, new_hash, path, title, pruned, nil}, note, shown)
 
-  # `fanout` is `{state, head, seq}` of a content-changing write, else nil.
+  # `fanout` is `{state, head, seq, generation}` of a content-changing write, else nil.
   defp carry_out(
          {prev_hash, new_hash, path, title, pruned, fanout},
          note,
@@ -818,7 +831,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # The re-derived title rides out for the post-commit name-index
             # announce (a checkpoint broadcasts nothing else that carries it).
             {prev, content_hash, note.path, title, pruned,
-             {fanout_state, fanout_head, changeset.changes.seq}}
+             {fanout_state, fanout_head, changeset.changes.seq, note.crdt_generation}}
 
           {0, _} ->
             # The row advanced since our snapshot — a newer write is already
