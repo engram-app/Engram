@@ -2779,7 +2779,9 @@ jobs:
           # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition
           # that outgrows it fails alone, named in its log, instead of the
           # VM's OOM killer taking down whichever runner it picks (#2876).
-          PARTITION_MEMORY: 4g
+          # Measured peak after #2938: 1.32 GB (p3, cgroup 1.24 GB); 2g keeps
+          # ~50% headroom and frees ~6 GB per job for more heavy slots.
+          PARTITION_MEMORY: 2g
         run: |
           for i in $(seq 1 30); do
             if docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1; then
