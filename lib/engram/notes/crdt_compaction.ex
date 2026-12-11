@@ -552,10 +552,9 @@ defmodule Engram.Notes.CrdtCompaction do
   @spec purge_expired(DateTime.t()) :: non_neg_integer()
   def purge_expired(now \\ DateTime.utc_now()) do
     {count, _} =
-      Repo.maintenance().delete_all(
-        from(a in CrdtLineageArchive, where: a.expires_at <= ^now),
-        skip_tenant_check: true
-      )
+      Repo.cross_tenant(fn ->
+        Repo.maintenance().delete_all(from(a in CrdtLineageArchive, where: a.expires_at <= ^now))
+      end)
 
     count
   end
