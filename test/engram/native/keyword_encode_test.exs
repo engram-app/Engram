@@ -3,6 +3,7 @@ defmodule Engram.Native.KeywordEncodeTest do
   use ExUnit.Case, async: false
 
   alias Engram.KeywordIndex.Tokenizer
+  alias Engram.Test.GoldenFixture
 
   @key :crypto.strong_rand_bytes(32)
 
@@ -12,11 +13,12 @@ defmodule Engram.Native.KeywordEncodeTest do
   # NOT match on rare/new codepoints, which the Elixir side classified with
   # OTP's PCRE 8.45 (2021) Unicode tables.
   @golden "test/support/fixtures/keyword_tokens_golden.json"
-          |> File.read!()
-          |> Jason.decode!()
+
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
+  defp golden, do: GoldenFixture.read!(@golden)
 
   test "reproduces the Elixir tokenizer on the golden set" do
-    for %{"text" => text, "lang" => lang, "tokens" => tokens, "raw_len" => raw} <- @golden do
+    for %{"text" => text, "lang" => lang, "tokens" => tokens, "raw_len" => raw} <- golden() do
       assert Engram.Native.tokens_with_len(text, lang) == {tokens, raw},
              "#{inspect(text)} (#{inspect(lang)})"
     end
@@ -33,7 +35,7 @@ defmodule Engram.Native.KeywordEncodeTest do
   end
 
   test "every stemmer language is covered by the golden set" do
-    covered = @golden |> Enum.map(& &1["lang"]) |> MapSet.new()
+    covered = golden() |> Enum.map(& &1["lang"]) |> MapSet.new()
     assert MapSet.subset?(MapSet.new(Engram.Native.stem_languages()), covered)
   end
 

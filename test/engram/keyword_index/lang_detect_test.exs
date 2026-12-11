@@ -3,12 +3,14 @@ defmodule Engram.KeywordIndex.LangDetectTest do
 
   alias Engram.KeywordIndex.LangDetect
   alias Engram.Native
+  alias Engram.Test.GoldenFixture
 
   # 907 texts with what the hex `lingua` NIF answered (`code`, `top`; see
   # lang_detect_golden.gen.exs) and what this detector answers (`new`).
   @golden "test/support/fixtures/lang_detect_golden.json"
-          |> File.read!()
-          |> Jason.decode!()
+
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
+  defp golden, do: GoldenFixture.read!(@golden)
 
   test "detects German on a real sentence" do
     assert LangDetect.detect("die Bereitstellung wurde getestet") == :de
@@ -42,16 +44,16 @@ defmodule Engram.KeywordIndex.LangDetectTest do
 
   describe "golden set" do
     test "covers every stemmer route, the floor and no-signal text" do
-      codes = @golden |> Enum.map(& &1["code"]) |> MapSet.new()
+      codes = golden() |> Enum.map(& &1["code"]) |> MapSet.new()
       assert MapSet.size(codes) >= 24
-      confs = for %{"top" => [_, c]} <- @golden, do: c
+      confs = for %{"top" => [_, c]} <- golden(), do: c
       assert Enum.count(confs, &(&1 >= 0.38 and &1 < 0.42)) >= 5
       assert Enum.any?(confs, &(&1 == 0.0))
     end
 
     test "every text gets the recorded answer" do
       mismatches =
-        for %{"text" => text, "new" => want} <- @golden,
+        for %{"text" => text, "new" => want} <- golden(),
             got = LangDetect.detect(text),
             (got && Atom.to_string(got)) != want,
             do: {text, want, got}
@@ -63,14 +65,14 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       # The old answers read 2,000 graphemes, these 500 characters, over
       # the same candidates (every Latin-script language).
       flips =
-        for %{"text" => text, "code" => old} <- @golden,
+        for %{"text" => text, "code" => old} <- golden(),
             old != nil,
             got = LangDetect.detect(text),
             (got && Atom.to_string(got)) != old,
             do: {text, old, got}
 
       assert flips == []
-      assert Enum.count(@golden, &(&1["code"] == "en")) >= 500
+      assert Enum.count(golden(), &(&1["code"] == "en")) >= 500
     end
 
     test "within the sample, the top confidence matches the hex NIF" do
@@ -83,7 +85,7 @@ defmodule Engram.KeywordIndex.LangDetectTest do
       # code by the tests above. Text with no Latin letter never reaches
       # lingua now, so it has no confidence to compare.
       mismatches =
-        for %{"text" => text, "top" => [_lang, conf]} <- @golden,
+        for %{"text" => text, "top" => [_lang, conf]} <- golden(),
             String.length(text) <= 500,
             Regex.match?(~r/\p{Latin}/u, text),
             {_code, got} = Native.lang_detect(text),
@@ -94,7 +96,7 @@ defmodule Engram.KeywordIndex.LangDetectTest do
     end
 
     test "no old raw text gets a stemmer" do
-      assert Enum.filter(@golden, &(&1["code"] == nil and &1["new"] != nil)) == []
+      assert Enum.filter(golden(), &(&1["code"] == nil and &1["new"] != nil)) == []
     end
   end
 
