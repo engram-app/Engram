@@ -366,7 +366,8 @@ defmodule Engram.Connections do
             set: [revoked_at: DateTime.utc_now(:second)]
           )
 
-        DeviceFlow.families_revoked(families)
+        # Evict only: `drop_vault_from_grants/3` kicks the owner once below.
+        DeviceFlow.families_revoked(families, disconnect: false)
         {n, nil}
       end)
 

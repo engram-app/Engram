@@ -31,18 +31,29 @@ defmodule Engram.Auth.SessionInvalidator do
   live sockets, so a socket riding it reconnects through that check.
   Nothing revoked, nothing happens. Shared by OAuth grants
   (`Engram.OAuth.grants_changed/1`) and device families
-  (`Engram.Auth.DeviceFlow.families_revoked/1`).
-  """
-  @spec credentials_revoked(atom(), [{term(), Ecto.UUID.t()}]) :: :ok
-  def credentials_revoked(_cache, []), do: :ok
+  (`Engram.Auth.DeviceFlow.families_revoked/2`).
 
-  def credentials_revoked(cache, pairs) do
+  `disconnect: false` evicts only, for a caller that kicks the owner itself
+  once after revoking several kinds of credential, so a socket is not torn
+  down twice for one revoke.
+  """
+  @spec credentials_revoked(atom(), [{term(), Ecto.UUID.t()}], keyword()) :: :ok
+  def credentials_revoked(cache, pairs, opts \\ [])
+
+  def credentials_revoked(_cache, [], _opts), do: :ok
+
+  def credentials_revoked(cache, pairs, opts) do
     {keys, users} = Enum.unzip(pairs)
     :ok = Engram.Cache.evict_many(cache, Enum.uniq(keys))
-    users = Enum.uniq(users)
 
-    # Sockets carry no credential id, so this is per user (`UserSocket.id/1`):
-    # the user's other sockets reconnect too, and every join re-checks.
-    Engram.Repo.after_commit(fn -> Enum.each(users, &disconnect_user/1) end)
+    if Keyword.get(opts, :disconnect, true) do
+      users = Enum.uniq(users)
+
+      # Sockets carry no credential id, so this is per user (`UserSocket.id/1`):
+      # the user's other sockets reconnect too, and every join re-checks.
+      Engram.Repo.after_commit(fn -> Enum.each(users, &disconnect_user/1) end)
+    end
+
+    :ok
   end
 end

@@ -510,7 +510,7 @@ defmodule Engram.Accounts do
   and starts no device-swap cooldown (`Connections.most_recent_device_revoke/1`).
   """
   def revoke_all_user_tokens(%User{id: user_id}) do
-    # Owns the after-commit queue so `families_revoked/1` evicts only once the
+    # Owns the after-commit queue so `families_revoked/2` evicts only once the
     # revoke has committed.
     {:ok, result} =
       Repo.transaction_after_commit(fn ->
@@ -530,7 +530,8 @@ defmodule Engram.Accounts do
           |> select([rt], {rt.family_id, rt.user_id})
           |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
 
-        DeviceFlow.families_revoked(families)
+        # Evict only: the owner is kicked once below, after commit.
+        DeviceFlow.families_revoked(families, disconnect: false)
 
         result
       end)

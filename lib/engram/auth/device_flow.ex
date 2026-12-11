@@ -349,7 +349,7 @@ defmodule Engram.Auth.DeviceFlow do
       malformed id: `:revoked`. Callers refuse the request.
 
   Cached per family (`:device_family`); every revoke path evicts the families
-  it killed (`families_revoked/1`).
+  it killed (`families_revoked/2`).
   """
   @spec family_claims(map()) :: {:ok, map()} | :revoked
   def family_claims(%{@family_claim => fid} = claims) do
@@ -388,11 +388,13 @@ defmodule Engram.Auth.DeviceFlow do
   state here and on every peer, so its access tokens are refused at once, and
   disconnects each owner's live sockets, so a socket riding one reconnects
   through the check. The same contract as `Engram.OAuth.grants_changed/1`.
-  Nothing revoked, nothing happens.
+  Nothing revoked, nothing happens. `disconnect: false` skips the kick for a
+  caller that kicks the owner once itself
+  (`Engram.Auth.SessionInvalidator.credentials_revoked/3`).
   """
-  @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t()}]) :: :ok
-  def families_revoked(pairs),
-    do: Engram.Auth.SessionInvalidator.credentials_revoked(:device_family, pairs)
+  @spec families_revoked([{Ecto.UUID.t(), Ecto.UUID.t()}], keyword()) :: :ok
+  def families_revoked(pairs, opts \\ []),
+    do: Engram.Auth.SessionInvalidator.credentials_revoked(:device_family, pairs, opts)
 
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
