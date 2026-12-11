@@ -13,7 +13,7 @@
 //!   after they were applied, so a bulk batch read before the op is
 //!   recognised as older (`bulk`);
 //! * user stats (`suser`, `sdocs`, `stokens`): the user's live chunk count
-//!   and token total, maintained on apply and read in O(1) at search time
+//!   (docs with at least one term) and token total, maintained on apply and read in O(1) at search time
 //!   (P2 task 4). The POC scanned them per search: ~166 ms at 193k chunks,
 //!   and the cache died on every commit of the shard.
 
@@ -614,8 +614,11 @@ impl Shard {
                 len,
             },
         );
+        // A doc with no terms (the unedited Welcome note, security F3) is
+        // not in the user's BM25 N: it holds no term and must not lower
+        // avgdl. `remove` reads the doc's own len, so both sides agree.
         let d = st.delta.entry(r.user).or_default();
-        d.0 += 1;
+        d.0 += (len > 0) as i64;
         d.1 += len as i64;
         Ok(())
     }
@@ -651,8 +654,9 @@ impl Shard {
             let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
             let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
             if st.gone.insert((*user, Uuid::from_u64_pair(hi, lo))) {
-                freed.0 += 1;
-                freed.1 += ff.u64("len")?.first(a.doc_id).unwrap_or(0) as i64;
+                let len = ff.u64("len")?.first(a.doc_id).unwrap_or(0);
+                freed.0 += (len > 0) as i64;
+                freed.1 += len as i64;
             }
         }
         st.pending.retain(|(_, p), d| {
@@ -663,7 +667,7 @@ impl Shard {
                     Scope::Vault(v) => d.vault == *v,
                 };
             if hit {
-                freed.0 += 1;
+                freed.0 += (d.len > 0) as i64;
                 freed.1 += d.len as i64;
             }
             !hit

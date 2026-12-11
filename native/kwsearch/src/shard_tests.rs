@@ -1317,7 +1317,11 @@ fn run_property(seed: u64) {
                     .into_iter()
                     .filter(|d| owner.get(&d.0) == Some(user))
                     .collect();
-                let scan = (mine.len() as u64, mine.iter().map(|d| d.1).sum::<u64>());
+                // A doc with no terms is not in the stats (empty_docs_...).
+                let scan = (
+                    mine.iter().filter(|d| d.1 > 0).count() as u64,
+                    mine.iter().map(|d| d.1).sum::<u64>(),
+                );
                 if scan != s.user_stats(user) {
                     eprintln!(
                         "STATS DRIFT user {} after row {}: doc={:?} scan={scan:?}",
@@ -1369,7 +1373,10 @@ fn run_property(seed: u64) {
     assert_eq!(got, want, "seed {seed}: index differs from truth");
     for user in &users {
         let mine: Vec<&(Uuid, Uuid, Vec<u8>)> = truth.values().filter(|t| t.0 == *user).collect();
-        let want = (mine.len() as u64, mine.iter().map(|t| len_of(&t.2)).sum());
+        let want = (
+            mine.iter().filter(|t| len_of(&t.2) > 0).count() as u64,
+            mine.iter().map(|t| len_of(&t.2)).sum(),
+        );
         assert_eq!(s.user_stats(user), want, "seed {seed}: stats of {user}");
     }
 }
@@ -2038,4 +2045,27 @@ fn digests_sum_each_live_point_per_note_and_per_user() {
         vec![(n1, vault, 1, point_digest(&u(14)))]
     );
     assert_eq!(point_digest(&Uuid::from_u64_pair(6, 3)), 5, "hi XOR lo");
+}
+
+// The unedited Welcome note's points are docs with no terms (security F3;
+// the reconcile's digest needs the point set). They hold no term, so they
+// must not count toward the user's BM25 stats either: N and total length
+// equal a user holding only the real doc, on add and on delete.
+#[test]
+fn empty_docs_do_not_count_toward_user_stats() {
+    let dir = tmp();
+    let s = Shard::open(dir.path()).unwrap();
+    let (user, vault, welcome, note, real) = (u(1), u(2), u(3), u(4), u(10));
+    let empty = [u(20), u(21), u(22)];
+    let mut seed = bulk_note(vault, welcome, 1, &empty);
+    seed.docs = empty.iter().map(|p| (*p, Vec::new())).collect();
+    push_bulk(&s, &user, &[seed, bulk_note(vault, note, 1, &[real])], NOW);
+    let one = (1, len_of(&terms_of(&real)));
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on add");
+    assert_eq!(s.note_digests(&user, None, None, 10).unwrap()[0].2, 3);
+    // The Welcome note's empty docs go (gone note: empty keep set).
+    let mut gone = bulk_note(vault, welcome, 2, &[]);
+    gone.docs = Vec::new();
+    push_bulk(&s, &user, &[gone], NOW);
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on delete");
 }
