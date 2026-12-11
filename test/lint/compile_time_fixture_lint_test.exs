@@ -8,22 +8,23 @@ defmodule Engram.Lint.CompileTimeFixtureLintTest do
   # (MEMWATCH, #2938). Read big fixtures at run time instead
   # (`Engram.Test.GoldenFixture`, in `setup_all` or a test body).
   #
-  # Textual: an attribute whose value calls `File.read!` on a string literal
-  # on that line, or on another attribute holding one (`@golden_path`).
+  # On the parsed source, so a `mix format`-split pipeline counts: an
+  # attribute whose value calls `File.read!`/`File.read`/`File.stream!` on a
+  # string literal or on another attribute holding one (`@golden_path`), or
+  # calls `GoldenFixture` at all.
   use ExUnit.Case, async: true
 
   # Bytes on disk, compressed or not: a .gz fixture decodes larger still.
   @max_bytes 64 * 1024
 
-  @read ~r/^\s*@(\w+)\s+(.*File\.read!.*)$/m
-  @path_attr ~r/^\s*@(\w+)\s+"([^"]+)"\s*$/m
+  @file_reads [:read!, :read, :stream!]
 
   test "no test reads a fixture over 64 KB into a module attribute" do
     offenders =
       for path <- Path.wildcard("test/**/*.{exs,ex}"),
           path != __ENV__.file |> Path.relative_to_cwd(),
           {attr, file} <- compile_time_reads(File.read!(path)),
-          big?(file),
+          big?(file, Path.dirname(path)),
           do: "#{path}: @#{attr} reads #{file}"
 
     assert offenders == [],
@@ -50,27 +51,99 @@ defmodule Engram.Lint.CompileTimeFixtureLintTest do
     refute big?("native/engram_core/fixtures/segment_v2.json")
   end
 
-  # {attribute, file} for each attribute evaluated from File.read!.
-  defp compile_time_reads(src) do
-    paths = Map.new(Regex.scan(@path_attr, src, capture: :all_but_first), &List.to_tuple/1)
+  # `mix format` splits a pipeline over 98 columns, so the natural way to
+  # write the chunker read puts `File.read!` on its own line.
+  test "the lint sees a formatted multi-line read and a GoldenFixture call" do
+    src = """
+    defmodule M do
+      @golden "test/support/fixtures/chunker_golden.json.gz"
+              |> File.read!()
+              |> :zlib.gunzip()
+              |> Jason.decode!(keys: :atoms)
 
-    for [attr, expr] <- Regex.scan(@read, src, capture: :all_but_first),
-        file <- file_of(expr, paths),
-        do: {attr, file}
-  end
+      @chunks Engram.Test.GoldenFixture.chunker()
+      @path_free GoldenFixture.read!("test/support/fixtures/chunker_golden_path_free.json.gz")
 
-  # Every string literal and path attribute on the line: `big?/1` keeps the
-  # ones that are files (`& &1["input"]` is a string, not a file).
-  defp file_of(expr, paths) do
-    literals = for [s] <- Regex.scan(~r/"([^"]+)"/, expr, capture: :all_but_first), do: s
-    attrs = for [a] <- Regex.scan(~r/@(\w+)/, expr, capture: :all_but_first), p = paths[a], do: p
-    literals ++ attrs
-  end
-
-  defp big?(file) do
-    case File.stat(file) do
-      {:ok, %{size: size}} -> size > @max_bytes
-      _ -> false
+      def ok, do: GoldenFixture.chunker()
     end
+    """
+
+    reads = compile_time_reads(src)
+    assert {"golden", "test/support/fixtures/chunker_golden.json.gz"} in reads
+    assert Enum.any?(reads, &match?({"chunks", _}, &1))
+    assert Enum.any?(reads, &match?({"path_free", _}, &1))
+    assert Enum.all?(reads, fn {_, file} -> big?(file) end)
+  end
+
+  # {attribute, file} for each attribute evaluated from a file read, in
+  # source order; a GoldenFixture call yields its "GoldenFixture.<fun>".
+  defp compile_time_reads(src) do
+    defs = src |> Code.string_to_quoted!() |> attribute_defs()
+    paths = Map.new(defs, fn {name, value} -> {name, literals(value)} end)
+
+    for {name, value} <- defs,
+        file <- reads(value, paths),
+        do: {Atom.to_string(name), file}
+  end
+
+  defp attribute_defs(ast) do
+    {_, defs} =
+      Macro.prewalk(ast, [], fn
+        {:@, _, [{name, _, [value]}]} = node, acc when is_atom(name) ->
+          {node, [{name, value} | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    Enum.reverse(defs)
+  end
+
+  defp reads(value, paths) do
+    {_, {file_read?, fixtures, attrs}} =
+      Macro.prewalk(value, {false, [], []}, fn
+        {{:., _, [{:__aliases__, _, [:File]}, fun]}, _, _} = node, {_, f, a}
+        when fun in @file_reads ->
+          {node, {true, f, a}}
+
+        {{:., _, [{:__aliases__, _, mod}, fun]}, _, _} = node, {r, f, a} when is_atom(fun) ->
+          if List.last(mod) == :GoldenFixture,
+            do: {node, {r, ["GoldenFixture.#{fun}" | f], a}},
+            else: {node, {r, f, a}}
+
+        {:@, _, [{attr, _, ctx}]} = node, {r, f, a} when is_atom(attr) and is_atom(ctx) ->
+          {node, {r, f, [attr | a]}}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    from_files =
+      if file_read?,
+        do: literals(value) ++ Enum.flat_map(Enum.reverse(attrs), &Map.get(paths, &1, [])),
+        else: []
+
+    from_files ++ Enum.reverse(fixtures)
+  end
+
+  # Every string literal in `ast`: `big?/2` keeps the ones that are files
+  # (`& &1["input"]` is a string, not a file).
+  defp literals(ast) do
+    {_, acc} =
+      Macro.prewalk(ast, [], fn
+        s, acc when is_binary(s) -> {s, [s | acc]}
+        node, acc -> {node, acc}
+      end)
+
+    Enum.reverse(acc)
+  end
+
+  defp big?(file, dir \\ ".")
+  defp big?("GoldenFixture." <> _, _dir), do: true
+
+  defp big?(file, dir) do
+    Enum.any?([file, Path.expand(file, dir)], fn f ->
+      match?({:ok, %{size: size}} when size > @max_bytes, File.stat(f))
+    end)
   end
 end
