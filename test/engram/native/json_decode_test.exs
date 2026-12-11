@@ -62,6 +62,31 @@ defmodule Engram.Native.JsonDecodeTest do
     assert Native.json_decode(deep) == {:error, :invalid_json}
   end
 
+  # A stack overflow in a NIF kills the whole node, so the depth limit must
+  # hold for any input, not just plain nesting.
+  test "100k open brackets are refused, not a crash" do
+    assert Native.json_decode(String.duplicate("[", 100_000)) == {:error, :invalid_json}
+  end
+
+  # RUSTSEC-2026-0650: serde_json's own `Value` re-parsed the string under a
+  # "$serde_json::private::RawValue" key with a fresh depth counter. This
+  # decoder has its own visitor, so that key is ordinary data, as in Jason.
+  test "the RUSTSEC-2026-0650 payload is plain data, decoded as Jason does" do
+    payload =
+      Enum.reduce(1..50, "1", fn _, nested ->
+        text =
+          (String.duplicate("[", 120) <> nested <> String.duplicate("]", 120))
+          |> String.replace("\\", "\\u005c")
+          |> String.replace(~s("), "\\u0022")
+
+        ~s({"$serde_json::private::RawValue":"#{text}"})
+      end)
+
+    assert {:ok, %{"$serde_json::private::RawValue" => inner}} = Native.json_decode(payload)
+    assert is_binary(inner)
+    assert Native.json_decode(payload) == Jason.decode(payload)
+  end
+
   describe "memory standard" do
     # The serde Value tree is the transient: bounded by a multiple of the text.
     test "native peak stays within a small multiple of the input" do
