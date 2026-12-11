@@ -222,6 +222,12 @@ defmodule EngramWeb.Router do
   # flow into script-src / connect-src / frame-src without code edits.
   # Adding a new external integration = one builder function in
   # `EngramWeb.CSP`, not a router diff.
+  #
+  # Sobelow's Config.CSP check only reads a literal map, so it flags this
+  # pipeline. Skipped by name here, not by line in `.sobelow-skips`: a line
+  # pin broke on every edit above this point. `csp_pipeline_test.exs` is the
+  # guard that the CSP plug stays wired.
+  # sobelow_skip ["Config.CSP"]
   pipeline :spa do
     plug :accepts, ["html"]
 
