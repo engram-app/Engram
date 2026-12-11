@@ -235,6 +235,28 @@ defmodule Engram.Release.ChunksContractTest do
     assert copy_ledger_done?()
   end
 
+  # More rows than one batch (5,000): the walk resumes past the first
+  # batch's last id, copies the rest and counts them all.
+  test "an open copy larger than a batch walks on past the cursor" do
+    note = committed_note!("big.md")
+    [note_id, user_id, vault_id] =
+      Enum.map([note.id, note.user_id, note.vault_id], &Ecto.UUID.dump!/1)
+
+    unboxed(fn ->
+      Repo.query!(
+        "INSERT INTO chunks (note_id, user_id, vault_id, position, char_start, char_end, " <>
+          "token_count, qdrant_point_id) " <>
+          "SELECT $1, $2, $3, g, 0, 5, 7, gen_random_uuid() FROM generate_series(0, 5001) g",
+        [note_id, user_id, vault_id]
+      )
+    end)
+
+    assert [{"chunks_contract", :done}] = run()
+    assert points(note) == [[5002]]
+    assert one("SELECT points FROM note_index_state WHERE note_id = $1", [note_id]) == [[5002]]
+    refute table?()
+  end
+
   # R4 (the rollback floor) reads the copy ledger (`ChunkRows.copied?/0`):
   # open, a rollback to R4 deletes from the dropped table on every re-index
   # and hard delete, and its hourly copy walks it. So the step closes it.
@@ -261,10 +283,12 @@ defmodule Engram.Release.ChunksContractTest do
   end
 
   test "the DDL is the migration's: three key drops, the table, the function" do
-    {copy, left, notes, drops} = ChunksContract.split(ChunksContract.statements())
-    assert copy =~ ~r/\A\s*INSERT INTO chunk_points/
+    {copy, left, drops} = ChunksContract.split(ChunksContract.statements())
+    assert copy =~ ~r/INSERT INTO chunk_points/
+    # A keyset walk: a batch starts past the last one, so a boot reads the
+    # table once instead of rescanning every copied row per batch.
+    assert copy =~ ~r/WHERE c\.id > \$1\b/
     assert left =~ ~r/\A\s*SELECT EXISTS/
-    assert notes =~ ~r/\A\s*SELECT DISTINCT c\.note_id/
     assert length(drops) == 5
     assert Enum.at(drops, 3) == "DROP TABLE IF EXISTS chunks"
   end
