@@ -377,4 +377,35 @@ mod tests {
             r#"{"seq":7,"xid":"42"}"#
         );
     }
+
+    // RUSTSEC-2026-0650: with serde_json's `raw_value` feature (on in this
+    // binary through axum's `json`), an object keyed
+    // "$serde_json::private::RawValue" made `Value` re-parse its string with
+    // a fresh depth counter, so nesting them bypassed the 128-level limit and
+    // overflowed the stack. Before 1.0.157 this aborts the test binary; from
+    // 1.0.157 both payloads are a plain error. The payload is the advisory's.
+    #[test]
+    fn nested_raw_value_cannot_overflow_the_stack() {
+        fn payload(layers: usize) -> String {
+            let mut nested = "1".to_string();
+            for _ in 0..layers {
+                let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                    .replace('\\', "\\u005c")
+                    .replace('"', "\\u0022");
+                nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+            }
+            nested
+        }
+        // A small stack so 400 layers (48k levels, 1.7 MB) overflow it for
+        // sure on the old parser; the fixed one never recurses that deep.
+        let errs = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                [2, 400].map(|n| serde_json::from_str::<serde_json::Value>(&payload(n)).is_err())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(errs, [true, true]);
+    }
 }

@@ -21,6 +21,13 @@ merge gate is now the **deterministic** layer:
 Flaky is no longer blocking, but flaky is still **visible** (warnings on every
 ref, the nightly flake ledger) and still blocks every release.
 
+The three e2e suites (`e2e-clerk`, `e2e-crdt`, `e2e-browser`) do not run on
+a push to main at all (2026-12-10): they gate nothing there.
+`test/scripts/main_push_e2e_test.sh` (static checks) pins that they still run on
+branch pushes, the nightly, plugin dispatches and the release gate's dispatch.
+The release gate never reads the main-push run: it only reuses or starts a
+`workflow_dispatch` run. `headless-protocol` is unchanged.
+
 main does not re-execute suites from scratch. It replays the branch's proof via
 the content-addressed marker store when the tree hash matches and executes only
 what **missed**. The genuine re-execution before ship is the release gate, which
@@ -33,7 +40,7 @@ makes replaying safe.
 | Trigger | Meaning | `is-full`? |
 |---|---|---|
 | push to a branch (PR) | Normal PR validation | ❌ fingerprint decides what to skip |
-| push to `main` (post-merge) | Replays branch markers, runs only what missed | ❌ (marker store decides) |
+| push to `main` (post-merge) | Replays branch markers, runs only what missed; never e2e | ❌ (marker store decides) |
 | `schedule` (06:00 UTC) | Nightly full run + flake measurement | ✅ forced |
 | `workflow_dispatch` `force_full=true` | Manual "run everything" | ✅ forced |
 | `repository_dispatch` | Backend runs e2e for a **plugin** PR, posts a `backend/e2e` status back | — |
@@ -107,6 +114,18 @@ ledger jobs. Deliberately unpinned: `migration-gates` (its N-1 step compiles
 the app plus NIF twice, 13 min seen), `prebuild-ci-image` (image build of the
 release on a miss) and `deploy-frontend` (prod path, left alone).
 
+`prebuild-mix` and `lint` follow fingerprint's `mix-pool` output (2026-12-10),
+decided by `ci/bin/mix-pool`: `light` only when `skip-native == 'true'` and
+`mix.lock` plus `ci/mix-builder` match main (on a main push, the previous tip),
+else `heavy`. The `_build` cache key holds the lock hash with no fallback, so a
+lock bump compiles deps and the Rust NIF cold even with `native/` untouched.
+Measured over 113 runs on 2026-12-10: both took under 3 min in 96% of runs,
+yet waited a median 4.4 and 4.3 min for a heavy slot, in series, ahead of
+unit-tests and every e2e suite. Only 4 heavy slots are always on
+(`runner-1..3`, `minipc-1`; `gamingpc-*` is off while the PC is in use).
+`test/scripts/runner_pool_test.sh` (static checks) pins this and keeps
+unit-tests, the e2e suites and `native` on `heavy`.
+
 ## Why `ci` is the only required check
 
 Branch protection requires just `ci` (plus `unit-tests`, `lint`) — not the
@@ -134,9 +153,10 @@ not just `ci`.
 
 A squash-merge has the same tree as the PR head, and the fingerprint store is
 content-addressed, so main's `verify` run after a merge **skips every test
-job** whose tree already passed on the PR: `frontend lint+types+unit`
+job** whose tree already passed on the PR (the e2e suites skip on main whatever
+the store says): `frontend lint+types+unit`
 (`skip-frontend-lint`, the `if:` at verify.yml ~line 4444), `unit-tests`,
-`lint`, migration gates and the e2e suites. Only fingerprint, a few cheap
+`lint` and migration gates. Only fingerprint, a few cheap
 checks and the deploy/publish jobs run (rationale: the `IS_MAIN` comment near
 verify.yml lines 480-490). Verified on main runs for f5da04262, 92cfaa6be,
 c0874308c, 5d4881b63 and 1c496267a (run 43135948547: fingerprint, static
@@ -190,7 +210,7 @@ fine — that control comparison is what isolates it.
 | Check | PR | merge queue (`merge_group`) | main (post-merge) | nightly | release (`release-v*`) |
 |---|---|---|---|---|---|
 | Deterministic (unit/lint/migration/…) | 🔒 gate | 🔒 gate ♻️ | 🔒 gate ♻️ | runs | 🔒 gate |
-| Real-Obsidian e2e | 👁 report | skip | 👁 report ♻️ | 👁 logged | 🔒 **blocks deploy** |
+| Real-Obsidian e2e | 👁 report | skip | skip | 👁 logged | 🔒 **blocks deploy** |
 | `headless-protocol` | 👁 report | skip | 👁 report | 👁 logged | — |
 | Flake ledger | — | skip | — | ✍️ writes | — |
 
