@@ -259,10 +259,15 @@ defmodule EngramWeb.SyncControllerTest do
     end
 
     test "gzips a large manifest when the client accepts it", %{conn: conn} do
-      # ~200 bytes a row: 300 rows is well over the threshold.
-      for i <- 1..300 do
+      # Rows carry a ~150-byte name, ~300 bytes each: 40 rows is about three
+      # times the threshold (the byte_size assert below keeps that honest).
+      # Each row is a full note write, so the count is kept low: 300 of them
+      # ran past the 60 s test timeout on a loaded runner (#2935).
+      name = String.duplicate("a-reasonably-long-note-name-", 5)
+
+      for i <- 1..40 do
         post(conn, "/api/notes", %{
-          path: "Compress/a-reasonably-long-note-name-#{i}.md",
+          path: "Compress/#{name}#{i}.md",
           content: "# #{i}",
           mtime: 1_000.0
         })

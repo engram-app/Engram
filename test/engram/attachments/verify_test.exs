@@ -545,9 +545,31 @@ defmodule Engram.Attachments.VerifyTest do
     # What is asserted is that the reads are bounded by pending rows, never
     # a scan of all attachments. On a near-empty test table the planner may
     # pick either pending index for the aggregate (both carry the predicate).
-    test "the alert and the page read use a pending partial index" do
+    #
+    # The table holds prod's shape: many verified live rows, one pending.
+    # On an EMPTY table every index whose predicate the query implies costs
+    # the same (attachments_folder_ref_live, WHERE deleted_at IS NULL, tied
+    # at 8.14 on CI run 48715798502), so the pick fell to physical leftovers
+    # of earlier tests in the partition (#2934). `fresh: true` drops those.
+    test "the alert and the page read use a pending partial index",
+         %{user: user, vault: vault} do
+      verified = for i <- 1..40, do: upload!(user, vault, "ok-#{i}.png", "v#{i}").id
+
+      Repo.update_all(
+        from(a in Attachment, where: a.id in ^verified),
+        [set: [verified: true]],
+        skip_tenant_check: true
+      )
+
+      _ = pending!(user, vault, "pending.png", "bytes")
+
       for sql <- [Verify.oldest_pending_sql(), Verify.stuck_page_sql()] do
-        plan = Engram.QueryPlan.generic_plan(sql, analyze: ["attachments"], bitmapscan: false)
+        plan =
+          Engram.QueryPlan.generic_plan(sql,
+            analyze: ["attachments"],
+            bitmapscan: false,
+            fresh: true
+          )
         assert plan =~ ~r/attachments_verify_pending_(requested|user)/, plan
       end
     end
