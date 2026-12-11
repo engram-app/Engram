@@ -8,6 +8,7 @@ defmodule Engram.Vaults.WelcomeNoteTest do
   use Engram.DataCase, async: true
 
   alias Engram.Notes
+  alias Engram.Parsers.Markdown
   alias Engram.Vaults.WelcomeNote
 
   setup do
@@ -78,6 +79,38 @@ defmodule Engram.Vaults.WelcomeNoteTest do
 
       assert :ok = WelcomeNote.seed(user, vault)
       assert {:error, :not_found} = Notes.get_note(user, vault, WelcomeNote.path())
+    end
+  end
+
+  describe "templates/0" do
+    # The sha256 of every template a vault was ever seeded with. Changing
+    # the prose? Move the old `@template` into `@retired_templates` verbatim
+    # and add the new hash here; never drop one. A note seeded from a
+    # forgotten template is no longer `unedited?/1` (its known words get
+    # keyword terms, security F3), and once edited or moved its untouched
+    # sections keep no keyword terms for good (`Engram.Indexing` re-feeds
+    # only `seed_chunk?/1` chunks).
+    @seeded ["60190ba4d7cd4cf94e9d4d816ce9d10a2f69e6a4574929420c19ea4e887be2a1"]
+
+    test "every template ever seeded is still recognised" do
+      hashes =
+        Enum.map(WelcomeNote.templates(), &Base.encode16(:crypto.hash(:sha256, &1), case: :lower))
+
+      assert Enum.sort(hashes) == Enum.sort(@seeded)
+    end
+
+    test "a note seeded from any of them is unedited, and moved its body chunks are seed chunks" do
+      for template <- WelcomeNote.templates() do
+        content = String.replace(template, "{{created}}", "2025-01-02")
+        assert WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: content})
+
+        body =
+          for %{kind: k} = c <- Markdown.parse(content, "Moved/Renamed.md"),
+              k != "frontmatter",
+              do: c
+
+        assert body != [] and Enum.all?(body, &WelcomeNote.seed_chunk?/1)
+      end
     end
   end
 

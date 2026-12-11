@@ -11,7 +11,9 @@ defmodule Engram.Vaults.WelcomeNote do
   `usage_meters.notes_count` start at 1 for a "fresh" vault, which several tests
   correctly assert is 0.
 
-  The prose is not load-bearing — edit it freely. What IS pinned by
+  The prose is not load-bearing — edit it freely, but move the old
+  `@template` into `@retired_templates` (the keyword index still has to
+  recognise notes seeded from it). What IS pinned by
   `Engram.Vaults.WelcomeNoteTest`: the frontmatter block (the properties widget
   parses it), the absence of an H1 (the SPA's inline title already renders the
   filename as one), and the absence of markdown the web viewer does not render.
@@ -100,6 +102,18 @@ defmodule Engram.Vaults.WelcomeNote do
   Delete this note whenever — it's only markdown.
   """
 
+  # Every template a vault was seeded with before `@template`, newest
+  # first, each verbatim. Changing the prose? Move the old `@template` here
+  # and never drop one: notes seeded from it must stay `unedited?/1`
+  # (security F3) and keep their chunks `seed_chunk?/1`, or once such a note
+  # is edited or moved, `Engram.Indexing` leaves its untouched sections with
+  # no keyword terms for good. `WelcomeNoteTest` pins each one's hash.
+  @retired_templates []
+
+  @doc false
+  @spec templates() :: [String.t(), ...]
+  def templates, do: [@template | @retired_templates]
+
   @doc "Path of the seeded note, relative to the vault root."
   @spec path() :: String.t()
   def path, do: @path
@@ -156,7 +170,7 @@ defmodule Engram.Vaults.WelcomeNote do
   """
   @spec unedited?(%{path: String.t() | nil, content: String.t() | nil}) :: boolean()
   def unedited?(%{path: @path, content: content}) when is_binary(content),
-    do: body(content) == body(@template)
+    do: body(content) in Enum.map(templates(), &body/1)
 
   def unedited?(_note), do: false
 
@@ -183,7 +197,9 @@ defmodule Engram.Vaults.WelcomeNote do
     with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
       by_size =
         for(
-          %{kind: kind, context_text: text} <- Engram.Parsers.Markdown.parse(content(), @path),
+          template <- templates(),
+          seeded = String.replace(template, "{{created}}", Date.to_iso8601(Date.utc_today())),
+          %{kind: kind, context_text: text} <- Engram.Parsers.Markdown.parse(seeded, @path),
           kind != "frontmatter",
           do: IO.iodata_to_binary(text)
         )
