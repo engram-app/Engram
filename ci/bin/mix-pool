@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Picks the runner pool for prebuild-mix and lint: `light` only when they will
+# restore a warm _build, else `heavy`.
+#
+#   - SKIP_NATIVE=true: native/ has a passing marker.
+#   - mix.lock and ci/mix-builder match BASE_REF: the _build and PLT cache keys
+#     hold the lock hash with no fallback (ci/bin/build-cache-keys), so a lock
+#     bump compiles deps and the Rust NIF cold even with native/ untouched.
+#
+# Any doubt (unfetchable base) means `heavy`: slower to queue, never slow to run.
+#
+# Inputs (env): SKIP_NATIVE BASE_REF
+# Output: mix-pool=<light|heavy> appended to $GITHUB_OUTPUT.
+set -euo pipefail
+
+pool=heavy
+if [ "${SKIP_NATIVE:-}" = true ] &&
+  git fetch -q --depth=1 origin "${BASE_REF:?}" &&
+  git diff --quiet FETCH_HEAD HEAD -- mix.lock ci/mix-builder; then
+  pool=light
+fi
+echo "mix-pool=$pool" | tee -a "${GITHUB_OUTPUT:-/dev/null}"

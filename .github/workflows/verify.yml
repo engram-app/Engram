@@ -263,6 +263,8 @@ jobs:
       # A workflow-level `env:` var would NOT work: job-level `if:` cannot see
       # the `env` context, which is why this has to route through an output.
       bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
+      # Runner pool for prebuild-mix and lint: see the `mix-pool` step below.
+      mix-pool: ${{ steps.mix-pool.outputs.mix-pool }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -567,6 +569,19 @@ jobs:
           grep -E '^skip-' "$GITHUB_OUTPUT" | sed 's/^/  /' || true
           echo "::endgroup::"
 
+      # Both jobs are cache-restore jobs: 96% of 103 prebuild-mix and 68 lint
+      # runs (2026-12-10) took under 3 min. On `heavy` they waited a median 4.4
+      # and 4.3 min for one of the 4 always-on heavy slots, in series, ahead of
+      # unit-tests and every e2e suite. The `light` pool (fastraid-*) waited ~0.
+      # It is ~3x slower per core, so only a warm _build may go there.
+      - name: Pick the pool for prebuild-mix and lint
+        id: mix-pool
+        env:
+          SKIP_NATIVE: ${{ steps.skips.outputs.skip-native }}
+          # A main push has no main to differ from: compare with the old tip.
+          BASE_REF: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || 'main' }}
+        run: ci/bin/mix-pool
+
       - name: Report decision
         run: |
           echo "Backend cache-hit: ${{ steps.backend-lookup.outputs.cache-hit }} (hash ${{ steps.compute.outputs.backend-hash }})"
@@ -781,7 +796,8 @@ jobs:
     # (they're fast + cheap to recompile), and they hard-`needs` this job, so
     # a skipped prebuild would drag them into skip. e2e-browser stays gated.
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU-heavy: prefer SlowRaid (bringup #15)
+    # `light` only with a warm _build: see ci/bin/mix-pool.
+    runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
     env:
       # Same builder image the release Dockerfile pins (ELIXIR_VERSION/OTP_VERSION
       # ARGs). `mix deps.get`/`mix compile` run INSIDE this image, bind-mounted
@@ -1128,7 +1144,8 @@ jobs:
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
@@ -1769,7 +1786,8 @@ jobs:
     # !cancelled(): same repository_dispatch rationale as e2e-clerk —
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -3371,9 +3389,11 @@ jobs:
     # verdict), which no content hash can model — the 06:00 nightly is a
     # genuine full run and bounds that exposure at 24h.
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-lint != 'true'
-    # `heavy`: dialyzer is CPU+memory hungry (it crashed the BEAM outright in
-    # the 2026-07-15 fully-parallel run). Same rationale as unit-tests.
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    # Same pool as prebuild-mix (fingerprint's mix-pool). Dialyzer is CPU and
+    # memory hungry only on a cold PLT; it crashed the BEAM in the 2026-07-15
+    # run as a co-tenant of unit-tests and e2e, which the `light` pool never
+    # hosts. A warm-cache lint (median 1.4 min) is not worth a heavy slot.
+    runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
 
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
@@ -3818,6 +3838,14 @@ jobs:
         # merge. This evaluates the workflow's own expressions against a
         # merge_group context on every push instead.
         run: bash test/scripts/merge_group_test.sh
+
+      - name: runner pool self-check
+        # Short jobs off `heavy`, CPU hogs on it (fingerprint's mix-pool).
+        run: bash test/scripts/runner_pool_test.sh
+
+      - name: main push e2e self-check
+        # e2e skips after a merge, but not on nightly or the release gate.
+        run: bash test/scripts/main_push_e2e_test.sh
 
       - name: BEAM scheduler clamp self-check
         # Guards rel/env.sh's scheduler sizing. It ran in prod for an unknown
@@ -4804,7 +4832,8 @@ jobs:
     # Also skip via the per-job fingerprint (skip-e2e-browser =
     # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
