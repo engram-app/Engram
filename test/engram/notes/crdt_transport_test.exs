@@ -5,6 +5,7 @@ defmodule Engram.Notes.CrdtTransportTest do
 
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtTransport, CrdtUpdateLog, Note}
+  alias Yex.Sync.SharedDoc
 
   # Heads are the url-safe base64 of a 32-byte digest (43 chars): readers
   # take them from `note_bodies`, which stores the digest, so a test head
@@ -431,7 +432,7 @@ defmodule Engram.Notes.CrdtTransportTest do
         Task.async(fn -> CrdtTransport.apply_update(user, vault, note.id, upd) end)
         |> Task.await(5_000)
 
-      if Process.alive?(room), do: Yex.Sync.SharedDoc.unobserve(room)
+      if Process.alive?(room), do: SharedDoc.unobserve(room)
       ref = Process.monitor(room)
       assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
 
@@ -474,7 +475,7 @@ defmodule Engram.Notes.CrdtTransportTest do
       upd = edit(user, vault, note.id, "own edit")
 
       assert {:error, :not_found} = CrdtTransport.apply_update(user, other, note.id, upd)
-      assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "own"
+      assert CrdtBridge.text_of(SharedDoc.get_doc(room)) == "own"
     end
 
     # Ownership is checked at the door, before the caller becomes an observer
@@ -515,7 +516,7 @@ defmodule Engram.Notes.CrdtTransportTest do
       refute {:process, intruder_pid} in monitors,
              "the foreign caller was registered as an observer"
 
-      assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "theirs"
+      assert CrdtBridge.text_of(SharedDoc.get_doc(room)) == "theirs"
     end
 
     test "the owner still observes and applies through a resident room", ctx do
@@ -529,7 +530,7 @@ defmodule Engram.Notes.CrdtTransportTest do
       upd = edit(user, vault, note.id, "mine edited")
 
       assert {:ok, %{head: _}} = CrdtTransport.apply_update(user, vault, note.id, upd)
-      assert CrdtBridge.text_of(Yex.Sync.SharedDoc.get_doc(room)) == "mine edited"
+      assert CrdtBridge.text_of(SharedDoc.get_doc(room)) == "mine edited"
     end
 
     test "apply_update observes so the room reaps when the caller exits (no immortal-room leak)",
