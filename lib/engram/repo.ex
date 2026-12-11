@@ -264,12 +264,14 @@ defmodule Engram.Repo do
   connection would leave the rest of that block unenforced.
 
   Only for a read whose owner is the thing being looked up, so there is no
-  tenant to scope by. Returns `fun`'s result.
+  tenant to scope by. Returns `fun`'s result. Owns the `after_commit/1`
+  queue like `transaction_after_commit/1`: anything queued during the read
+  runs once its transaction has ended and the connection is released.
   """
   @spec as_discovery_role(String.t(), (-> result)) :: result when result: term()
   def as_discovery_role(role, fun) when role in @discovery_roles and is_function(fun, 0) do
     {:ok, result} =
-      transaction(fn ->
+      transaction_after_commit(fn ->
         # MATERIALIZED: the previous role is read before the switch.
         %{rows: [[previous, _]]} =
           query!(
