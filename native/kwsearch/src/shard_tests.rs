@@ -1997,3 +1997,95 @@ fn an_index_from_another_schema_version_rebuilds() {
     drop(a);
     assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(), e);
 }
+
+/// 300 tokens: 150 dims at frequency 2, about 30 KiB once built into a doc.
+fn big_terms() -> Vec<u8> {
+    kwfeed::pack((0..150).map(|i| (i, 2)))
+}
+
+/// Docs the heap budget lets wait in Tantivy's queue (~104 B per token).
+fn budget_docs(b: WriterBudget) -> usize {
+    b.heap_bytes / 104 / 300
+}
+
+// FastRaid bigtenant (#2927): one feed round of ~14k big chunks queued
+// ~270 MiB of built docs in Tantivy's 10,000-doc indexing queue (anon 238
+// to 513 MiB). A shard commits once the docs queued since its last commit
+// reach the writer's heap budget; a crash after such a commit replays the
+// round on top of it with stats still exact.
+#[test]
+fn a_big_feed_round_commits_before_its_queue_passes_the_heap_budget() {
+    let dir = tmp();
+    let (user, vault) = (u(1), u(2));
+    let pts: Vec<Uuid> = (0..2000).map(|i| u(10_000 + i)).collect();
+    let mut r = Rows::new();
+    for (k, chunk) in pts.chunks(20).enumerate() {
+        let xid = 10 + k as u64;
+        let note = u(500 + k as u64);
+        r.push(
+            xid,
+            xid + 1,
+            user,
+            kwfeed::DELETE_NOTE_EXCEPT,
+            Some(vault),
+            Some(note),
+            None,
+            1,
+            Some(chunk.to_vec()),
+        );
+        for p in chunk {
+            r.push(
+                xid,
+                xid + 1,
+                user,
+                kwfeed::UPSERT,
+                Some(vault),
+                Some(note),
+                Some(*p),
+                1,
+                None,
+            );
+            r.out.last_mut().unwrap().terms = Some(big_terms());
+        }
+    }
+    let refs: Vec<&Row> = r.out.iter().collect();
+    let last = r.out.iter().map(|x| (x.xid, x.seq)).max().unwrap();
+    {
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+        s.apply(&refs, MB, NOW).unwrap();
+        let committed = s.dump().len();
+        assert!(
+            committed >= pts.len() - budget_docs(MB),
+            "{committed} of {} docs committed: the rest waited in the queue",
+            pts.len()
+        );
+        s.crash();
+    }
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    s.apply(&refs, MB, NOW).unwrap();
+    s.commit(last, 0, NOW, TTL).unwrap();
+    assert_eq!(points(&s), pts.iter().copied().collect());
+    assert_eq!(s.user_stats(&user), (2000, 2000 * 300));
+}
+
+#[test]
+fn a_big_bulk_note_commits_before_its_queue_passes_the_heap_budget() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let pts: Vec<Uuid> = (0..2000).map(|i| u(10_000 + i)).collect();
+    let mut n = bulk_note(vault, u(3), 5, &pts);
+    for d in &mut n.docs {
+        d.1 = big_terms();
+    }
+    s.bulk(&user, 1, &[n], MB, NOW, || true).unwrap().unwrap();
+    let committed = s.dump().len();
+    assert!(
+        committed >= pts.len() - budget_docs(MB),
+        "{committed} of {} docs committed: the rest waited in the queue",
+        pts.len()
+    );
+    s.commit_here(NOW, TTL).unwrap();
+    assert_eq!(points(&s), pts.iter().copied().collect());
+    assert_eq!(s.user_stats(&user), (2000, 2000 * 300));
+}
