@@ -1,4 +1,4 @@
-Config.CSP: Missing Content-Security-Policy,lib/engram_web/router.ex:213,2BFAFD4
+Config.CSP: Missing Content-Security-Policy,lib/engram_web/router.ex:208,4918D54
 Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:9,68D560D
 Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:37,37ADEDB
 Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:58,2B0639A
@@ -14,8 +14,8 @@ Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/legal/manif
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/boot_step.ex:398,ED5CE3
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/folder_hash_drop.ex:70,63EAC17
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/preflight.ex:117,4094D02
-Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram_web/controllers/spa_controller.ex:44,6BED2D7
+Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram_web/controllers/spa_controller.ex:53,5B97622
 Traversal.FileModule: Directory Traversal in `File.read`,lib/engram/spa_integrity.ex:43,5D1BE94
 XSS.ContentType: XSS in `put_resp_content_type`,lib/engram_web/attachment_raw_response.ex:43,1F87970
 XSS.SendResp: XSS in `send_resp`,lib/engram_web/attachment_raw_response.ex:48,40D8E32
-XSS.SendResp: XSS in `send_resp`,lib/engram_web/controllers/spa_controller.ex:7,589845D
+XSS.SendResp: XSS in `send_resp`,lib/engram_web/controllers/spa_controller.ex:14,39B3ED2
