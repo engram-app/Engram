@@ -28,7 +28,8 @@ defmodule Engram.Storage.MimeWhitelist do
   Validates an upload's claimed MIME and filename. Returns:
 
     * `:ok` - upload may proceed.
-    * `{:error, :invalid_mime}` - MIME contains header-illegal bytes.
+    * `{:error, :invalid_mime}` - MIME contains header-illegal bytes, or is
+      not a single `type/subtype`. `nil` and `""` are "no claim" and pass.
     * `{:error, {:extension_not_allowed, ext}}` - extension is blocklisted.
   """
   @spec check(String.t() | nil, String.t() | nil) ::
@@ -80,10 +81,33 @@ defmodule Engram.Storage.MimeWhitelist do
     |> String.downcase()
   end
 
+  @doc """
+  The `Content-Type` to serve for a stored `mime_type`: the stored string
+  verbatim when it is one well-formed media type, else
+  `application/octet-stream`. Rows written before the single-type gate can
+  still hold a list.
+  """
+  @spec servable(String.t() | nil) :: String.t()
+  def servable(mime) when is_binary(mime) and mime != "" do
+    if invalid_mime?(mime), do: "application/octet-stream", else: mime
+  end
+
+  def servable(_), do: "application/octet-stream"
+
+  # RFC 9110 token characters, for the type and the subtype.
+  @media_type ~r/\A[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+\z/
+
   # Checked BEFORE normalizing: `String.trim/1` strips `\n`/`\r`, so normalizing
   # first would let `"application/pdf\n"` through. Mirrors Plug's
-  # `validate_header_key_value!` byte set.
-  defp invalid_mime?(mime) when is_binary(mime), do: String.contains?(mime, ["\n", "\r", "\0"])
+  # `validate_header_key_value!` byte set. A comma anywhere (even inside a
+  # quoted parameter) is refused: Fetch's MIME extraction splits on it.
+  defp invalid_mime?(""), do: false
+
+  defp invalid_mime?(mime) when is_binary(mime) do
+    String.contains?(mime, ["\n", "\r", "\0", ","]) or
+      not Regex.match?(@media_type, normalize(mime))
+  end
+
   defp invalid_mime?(_), do: false
 
   defp blocked_extension(nil), do: nil

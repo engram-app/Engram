@@ -68,6 +68,7 @@ defmodule Engram.Attachments.Uploads do
           | {:error,
              {:extension_not_allowed, String.t()}
              | :invalid_mime
+             | :invalid_path
              | {:too_large, integer()}
              | {:storage_cap_reached, integer(), integer()}
              | :too_many_uploads
@@ -79,6 +80,7 @@ defmodule Engram.Attachments.Uploads do
     with :ok <- Attachments.rotation_gate(user),
          {:ok, req} <- cast_request(attrs),
          path = PathSanitizer.sanitize(req.path),
+         :ok <- PathSanitizer.check(path),
          mime = req[:mime_type] || MimeWhitelist.detect_mime(path),
          :ok <- MimeWhitelist.check(mime, path),
          :ok <- Attachments.validate_size(req.size_bytes, user),

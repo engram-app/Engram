@@ -436,6 +436,7 @@ defmodule EngramWeb.NotesController do
           note: note_json(note, user, :stored_links)
         })
 
+      # :invalid_path is a target outside the vault, or reserved/oversized: 422.
       {:error, reason} = error when reason in [:conflict, :invalid_path] ->
         error
 

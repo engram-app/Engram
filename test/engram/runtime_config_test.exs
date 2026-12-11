@@ -290,6 +290,82 @@ defmodule Engram.RuntimeConfigTest do
     end
   end
 
+  describe "auth_provider/2" do
+    test "an explicit provider is honoured" do
+      assert RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "clerk"}), :prod) == :clerk
+      assert RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "local"}), :prod) == :local
+    end
+
+    test "an unknown provider refuses to boot" do
+      assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+        RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "none"}), :prod)
+      end
+    end
+
+    # A SaaS task definition that lost AUTH_PROVIDER would boot with password
+    # registration and the admin plane open over customer data.
+    test "unset in prod with any SaaS variable refuses to boot" do
+      for {var, value} <- [
+            {"ENGRAM_SAAS_ONLY", "true"},
+            {"CLERK_JWKS_URL", "https://x.clerk.accounts.dev/.well-known/jwks.json"},
+            {"CLERK_ISSUER", "https://x.clerk.accounts.dev"},
+            {"CLERK_PUBLISHABLE_KEY", "pk_live_x"},
+            {"CLERK_SECRET_KEY", "sk_live_x"},
+            {"PADDLE_API_KEY", "pdl_x"}
+          ] do
+        assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+          RuntimeConfig.auth_provider(getenv(%{var => value}), :prod)
+        end
+      end
+    end
+
+    test "SaaS-only with local auth refuses to boot" do
+      assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+        RuntimeConfig.auth_provider(
+          getenv(%{"AUTH_PROVIDER" => "local", "ENGRAM_SAAS_ONLY" => "true"}),
+          :prod
+        )
+      end
+    end
+
+    # Self-host images ship without AUTH_PROVIDER; they must keep booting.
+    test "unset in prod with no SaaS variable is self-host: local" do
+      assert RuntimeConfig.auth_provider(getenv(%{}), :prod) == :local
+      assert RuntimeConfig.auth_provider(getenv(%{"CLERK_JWKS_URL" => ""}), :prod) == :local
+
+      assert RuntimeConfig.auth_provider(getenv(%{"ENGRAM_SAAS_ONLY" => "false"}), :prod) ==
+               :local
+    end
+
+    test "dev and test default to local whatever else is set" do
+      assert RuntimeConfig.auth_provider(getenv(%{"PADDLE_API_KEY" => "pdl_x"}), :dev) == :local
+      assert RuntimeConfig.auth_provider(getenv(%{"CLERK_ISSUER" => "x"}), :test) == :local
+    end
+  end
+
+  describe "clerk_authorized_parties/1" do
+    test "parses a comma-separated list" do
+      env = getenv(%{"CLERK_AUTHORIZED_PARTIES" => " https://a.test, ,https://b.test "})
+      assert RuntimeConfig.clerk_authorized_parties(env) == ["https://a.test", "https://b.test"]
+    end
+
+    # An empty allowlist accepts tokens minted for any origin of the Clerk
+    # instance. SaaS prod must never run that way.
+    test "SaaS-only with an empty or missing allowlist refuses to boot" do
+      for value <- [nil, "", " , "] do
+        env = getenv(%{"ENGRAM_SAAS_ONLY" => "true", "CLERK_AUTHORIZED_PARTIES" => value})
+
+        assert_raise RuntimeError, ~r/CLERK_AUTHORIZED_PARTIES/, fn ->
+          RuntimeConfig.clerk_authorized_parties(env)
+        end
+      end
+    end
+
+    test "outside SaaS-only an empty allowlist is still allowed (self-host, staging)" do
+      assert RuntimeConfig.clerk_authorized_parties(getenv(%{})) == []
+    end
+  end
+
   describe "validate_saas_origins!/3" do
     test "raises when a Clerk (saas) deploy has no PHX_HOST and is not CI" do
       assert_raise RuntimeError, ~r/PHX_HOST/, fn ->

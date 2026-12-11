@@ -656,7 +656,7 @@ defmodule Engram.Notes do
       inputs
       |> Enum.uniq()
       |> Enum.map(&{&1, PathSanitizer.sanitize(&1)})
-      |> Enum.split_with(fn {_input, name} -> name == "" end)
+      |> Enum.split_with(fn {_input, name} -> name == "" or PathSanitizer.check(name) != :ok end)
 
     {:ok, kept, Enum.map(rejected, &elem(&1, 0))}
   end
@@ -1872,6 +1872,10 @@ defmodule Engram.Notes do
     )
   end
 
+  # Ecto 3.15 rejects `n.id != ^nil`, so the nil case is a constant true.
+  defp not_except(nil), do: dynamic(true)
+  defp not_except(id), do: dynamic([n], n.id != type(^id, Ecto.UUID))
+
   @doc false
   # S5 (O(1) folder rename plan, Engram#2523): a live note under a folder
   # moved without a cascade keeps its OLD stored path, so it still holds
@@ -1902,7 +1906,7 @@ defmodule Engram.Notes do
           # the vault (a one-time filter, so it never runs without its index).
           where: fragment("to_regclass('notes_path_live') IS NOT NULL"),
           # The note being written may hold its own old key: never a holder.
-          where: is_nil(type(^except, Ecto.UUID)) or n.id != type(^except, Ecto.UUID),
+          where: ^not_except(except),
           select: struct(n, ^@located_fields)
         )
       )
@@ -5798,7 +5802,8 @@ defmodule Engram.Notes do
     new_folder = Helpers.extract_folder(new_path)
     now = DateTime.utc_now()
 
-    with {:ok, user} <- Crypto.ensure_user_dek(user),
+    with :ok <- PathSanitizer.check(new_path),
+         {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, claimed, named?} <- claim_rename(user, vault, old_path, new_path, opts) do
       # Settled onto the committed row after the transaction, success, failure
       # or a SeqGate shed alike (`with_settle/4`).
@@ -11869,11 +11874,25 @@ defmodule Engram.Notes do
     do:
       {:error, Note.changeset(%Note{}, %{}) |> Ecto.Changeset.add_error(:path, "can't be blank")}
 
-  # The one write gate for a note path (`PathSanitizer.validate/1`): a path
-  # outside the vault (`file:/Users/a/n.md`, `/abs`, a drive, `..`) is refused,
-  # never cleaned into a vault path that syncs back to every device. Returns
-  # the sanitized path, so callers never run the fixed-point sanitize twice.
-  defp validate_path(path), do: PathSanitizer.validate(path)
+  # The one write gate for a note path. Outside the vault (`file:/Users/a/n.md`,
+  # `/abs`, a drive, `..`: `PathSanitizer.validate/1`) is `:invalid_path`, never
+  # cleaned into a vault path that syncs back to every device. Reserved names
+  # and the size caps (`PathSanitizer.check/1`) are a 422 changeset on the path,
+  # like a blank one. Returns the sanitized path, so callers never run the
+  # fixed-point sanitize twice.
+  defp validate_path(path) do
+    with {:ok, clean} <- PathSanitizer.validate(path) do
+      case PathSanitizer.check(clean) do
+        :ok ->
+          {:ok, clean}
+
+        {:error, :invalid_path} ->
+          {:error,
+           Note.changeset(%Note{}, %{})
+           |> Ecto.Changeset.add_error(:path, "is not allowed (reserved name or too long)")}
+      end
+    end
+  end
 
   @doc """
   The `content_hash` of `content` for `user`: what reads return and what a

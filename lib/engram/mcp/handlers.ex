@@ -502,8 +502,14 @@ defmodule Engram.MCP.Handlers do
       {:error, :conflict} ->
         ToolError.error(:path_conflict, "Note rename conflict: #{stored} is already taken")
 
+      # Outside the vault, else a reserved or oversized name (`check/1`).
       {:error, :invalid_path} ->
-        ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
+        message =
+          if Notes.PathSanitizer.vault_path?(new_path),
+            do: "Path not allowed (reserved name or too long): #{stored}",
+            else: Notes.PathSanitizer.invalid_path_message()
+
+        ToolError.error(:invalid_path, message)
 
       # Same catch-all as rename_folder below, and now load-bearing for a second
       # reason: rename_note/5 claims the path in the CRDT authority before
@@ -644,6 +650,12 @@ defmodule Engram.MCP.Handlers do
 
       {:error, {:extension_not_allowed, ext}} ->
         {:error, "Executable file type not allowed: #{ext}"}
+
+      {:error, :invalid_path} ->
+        ToolError.error(
+          :invalid_path,
+          "Path not allowed (reserved name or too long): #{new_path}"
+        )
 
       # Catch-all (Bug 2): move_attachment's crypto `with` head can return an
       # arbitrary {:error, reason}; without this clause it CaseClauseError'd → 500.

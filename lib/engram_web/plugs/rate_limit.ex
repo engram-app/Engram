@@ -41,6 +41,6 @@ defmodule EngramWeb.Plugs.RateLimit do
   end
 
   defp rate_limit_key(conn) do
-    "#{conn.request_path}:#{KeyedRateLimit.client_ip(conn)}"
+    "#{conn.request_path}:#{EngramWeb.RemoteIp.rate_limit_key(conn)}"
   end
 end
