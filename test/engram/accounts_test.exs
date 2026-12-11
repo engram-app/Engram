@@ -422,6 +422,21 @@ defmodule Engram.AccountsTest do
       assert_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: "disconnect"}
     end
 
+    test "revoke_all_user_tokens kicks no socket when the caller rolls back",
+         %{user: user} do
+      {:ok, _raw, _record} = Accounts.create_refresh_token(user)
+      topic = "user_socket:#{user.id}"
+      EngramWeb.Endpoint.subscribe(topic)
+
+      assert {:error, :undone} =
+               Engram.Repo.transaction_after_commit(fn ->
+                 Accounts.revoke_all_user_tokens(user)
+                 Engram.Repo.rollback(:undone)
+               end)
+
+      refute_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: "disconnect"}, 100
+    end
+
     test "revoke_token_family force-disconnects live sockets for affected users",
          %{user: user} do
       {:ok, _raw, record} = Accounts.create_refresh_token(user)
