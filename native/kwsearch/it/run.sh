@@ -519,7 +519,9 @@ t_soak() {
   fi
 }
 
-# pgchaos: while gen writes (4 connections, a new seed per 10 s run) and a
+# pgchaos: while gen writes (one connection, 10 s runs 5 s apart, a new
+# seed each: well under what the feed applies, so any lag is the outage's;
+# 4 unthrottled connections outran the apply on FastRaid) and a
 # probe searches twice a second, the feed's Postgres is restarted, then cut
 # off the network for PGCHAOS_S (60) s, then frozen (docker pause) as long;
 # host.sh (chaosd) does the Docker side. Per outage, pass: the feed
@@ -540,8 +542,9 @@ t_pgchaos() {
   start || return; up || { fail pgchaos "never up"; return; }
   health_log $LOG/pgchaos-health.log /work/pgchaos.stop & HL=$!
   ( k=0; while [ ! -e /work/pgchaos.stop ]; do k=$((k+1))
-      KW_SEED=$k KW_TENANTS=${TENANTS:-100} KW_THREADS=4 KW_SECS=10 \
+      KW_SEED=$k KW_TENANTS=${TENANTS:-100} KW_THREADS=1 KW_SECS=10 \
         timeout -s KILL 40 $BIN gen >> $LOG/pgchaos-gen.json 2>> $LOG/pgchaos-gen.err
+      sleep 5
     done ) & G=$!
   KW_LOAD=gen KW_SEED=1 KW_TENANTS=${TENANTS:-100} KW_QPS=2 KW_STOP=/work/pgchaos.stop $BIN load > $LOG/pgchaos-load.json & L=$!
   sleep 20
