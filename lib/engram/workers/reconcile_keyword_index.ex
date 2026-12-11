@@ -21,11 +21,18 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   finished (a snapshot restored from before the load ended, or a lost
   `rebuilt` call) gets a new full walk, never a bare `rebuilt` (review M4).
 
-  After that, a DIFF walk runs daily: per page of a user's notes, kwsearch's
-  doc counts (`Client.notes/4`, the same id range) against the chunk rows.
-  Only notes that differ are pushed; a note kwsearch holds that Postgres no
-  longer has (gone or trashed) is pushed with an empty point set, the Tantivy
-  orphan pass (index docs vs chunk rows).
+  After that, a DIFF walk runs daily. Per user first: kwsearch's doc count
+  and point digest (`Client.digest/1`, `Engram.KeywordStore.Tantivy.Digest`)
+  against the user's chunk rows on live notes; an equal user is skipped
+  whole. A user that differs is walked per page of notes: kwsearch's doc
+  count and digest per note (`Client.notes/4`, the same id range) against
+  the chunk rows. Point ids are content-derived, so an edit at an equal
+  chunk count still differs. Only notes that differ are pushed; a note
+  kwsearch holds that Postgres no longer has (gone or trashed) is pushed
+  with an empty point set, the Tantivy orphan pass (index docs vs chunk
+  rows). Every note a diff pushes is a repair the feed should have made:
+  `[:engram, :keyword_reconcile, :repair]` (`notes`) and a warning with
+  the user and note ids.
 
   ## Bounded per job (review H2)
 
@@ -60,12 +67,14 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   import Bitwise
   import Ecto.Query
+  import Engram.KeywordStore.Tantivy.Digest, only: [point_sql: 1]
 
   alias Engram.Accounts.User
   alias Engram.Crypto.RotationGate
   alias Engram.KeywordStore
   alias Engram.KeywordStore.Tantivy.Bulk
   alias Engram.KeywordStore.Tantivy.Client
+  alias Engram.KeywordStore.Tantivy.Digest
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, Note, NoteBody}
@@ -86,6 +95,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @job_ms :timer.minutes(4)
   @every_s 60
   @diff_every_s 86_400
+  # A note that kwsearch's listing does not hold: no vault, no docs, no
+  # digest.
+  @unlisted {nil, 0, nil}
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(10)
@@ -309,7 +321,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
           | {:error, term()}
   def sync_page(user_id, mode, after_note, budget) do
     with %User{} = user <- Repo.get(User, user_id) || :gone,
-         :ok <- RotationGate.check(to_string(user_id)) do
+         :ok <- RotationGate.check(to_string(user_id)),
+         false <- mode == "diff" and is_nil(after_note) and same_digest?(user_id) do
       size = Map.get(budget, :page, @page)
       pg = page(user_id, after_note, size)
       until = if length(pg) == size, do: pg |> List.last() |> elem(0)
@@ -317,6 +330,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       with {:ok, index} <- listing(to_string(user_id), after_note, until, %{}) do
         user
         |> push_groups(
+          mode,
           groups(candidates(mode, pg, index), pg, Map.get(budget, :read_bytes, @read_bytes)),
           index,
           budget
@@ -325,6 +339,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       end
     else
       :gone -> {:ok, :end, budget, %{pushed: 0, skipped: 0}}
+      # The diff found the user equal to kwsearch: nothing to page.
+      true -> {:ok, :end, budget, %{pushed: 0, skipped: 0}}
       {:error, _} = error -> error
     end
   end
@@ -336,16 +352,18 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   # Read groups in note-id order; stops between groups once the job budget
   # is spent, resuming after the last pushed note.
-  defp push_groups(user, groups, index, budget) do
+  defp push_groups(user, mode, groups, index, budget) do
     Enum.reduce_while(groups, {:ok, :all, budget, %{pushed: 0, skipped: 0}}, fn
       {ids, bytes}, {:ok, _, budget, got} ->
         if spent?(budget) and got.pushed + got.skipped > 0 do
           {:halt, {:ok, {:at, last_done(got)}, budget, got}}
         else
-          vaults = Map.new(ids, &{&1, index |> Map.get(&1, {nil, 0}) |> elem(0)})
+          vaults = Map.new(ids, &{&1, index |> Map.get(&1, @unlisted) |> elem(0)})
 
           case Bulk.push(user, ids, vaults) do
             {:ok, counts} ->
+              repaired(mode, user, ids, length(ids) - counts.skipped)
+
               got = %{
                 pushed: got.pushed + length(ids) - counts.skipped,
                 skipped: got.skipped + counts.skipped,
@@ -363,26 +381,80 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   defp last_done(%{last: last}), do: last
 
-  defp candidates("full", pg, index),
-    do: Enum.sort(Enum.uniq(for({id, n, _b} <- pg, n > 0, do: id) ++ Map.keys(index)))
+  # Outside a full (rebuild) walk every note the feed wrote is already in
+  # kwsearch, so any note a diff pushes means a feed row went missing (or a
+  # race with a write still in the feed): a bug to see, not routine. Ids
+  # only, never content.
+  defp repaired("diff", user, ids, pushed) when pushed > 0 do
+    :telemetry.execute([:engram, :keyword_reconcile, :repair], %{notes: pushed}, %{mode: "diff"})
 
-  # ponytail: counts only, so an equal-count drift (same chunk count, other
-  # terms) waits for a version bump or the note's next edit; compare point
-  # ids if one shows up.
+    Logger.warning(
+      "keyword reconcile repaired notes",
+      # One string: every formatter prints it (the text one drops lists).
+      Metadata.with_category(:warning, :search,
+        user_id: user.id,
+        note_ids: Enum.join(ids, " ")
+      )
+    )
+  end
+
+  defp repaired(_mode, _user, _ids, _pushed), do: :ok
+
+  # The diff's first look at a user: kwsearch's doc count and point digest
+  # against the chunk rows of the user's live notes. Equal: the user is
+  # skipped whole. A kwsearch that predates `/digest` (404) or any error:
+  # not equal, so the page walk runs (and halts on a real error).
+  defp same_digest?(user_id) do
+    case Client.digest(to_string(user_id)) do
+      {:ok, kw} ->
+        {:ok, {docs, sum}} =
+          Repo.with_tenant(user_id, fn -> Repo.one(user_digest_query(user_id)) end)
+
+        {docs, Digest.from_db(sum)} == kw
+
+      _ ->
+        false
+    end
+  end
+
+  @doc """
+  The user's chunk rows on live notes: `{count, sum of point_sql}` (the
+  app side of `Client.digest/1`). One read of the user's rows, once per
+  user per daily diff.
+  """
+  @spec user_digest_query(String.t()) :: Ecto.Query.t()
+  def user_digest_query(user_id) do
+    from(p in ChunkPoint,
+      join: n in Note,
+      on: n.id == p.note_id,
+      where: p.user_id == ^user_id and n.kind == "note" and is_nil(n.deleted_at),
+      select: {count(), sum(point_sql(p.point_id))}
+    )
+  end
+
+  defp candidates("full", pg, index),
+    do: Enum.sort(Enum.uniq(for({id, n, _b, _d} <- pg, n > 0, do: id) ++ Map.keys(index)))
+
+  # A note differs when its doc count or its point digest does (point ids
+  # are content-derived, so an equal-count edit still differs). A kwsearch
+  # with no digest (nil) is compared by count alone.
   defp candidates("diff", pg, index) do
     in_pg = MapSet.new(pg, &elem(&1, 0))
 
     from_pg =
-      for {id, n, _b} <- pg, n != index |> Map.get(id, {nil, 0}) |> elem(1), do: id
+      for {id, n, _b, d} <- pg, differs?(n, d, Map.get(index, id, @unlisted)), do: id
 
     from_index = for {id, _} <- index, not MapSet.member?(in_pg, id), do: id
     Enum.sort(from_pg ++ from_index)
   end
 
+  defp differs?(n, _d, {_v, c, nil}), do: n != c
+  defp differs?(n, d, {_v, c, kd}), do: n != c or d != kd
+
   # Contiguous groups of at most @read_notes notes and @read_bytes content
   # bytes; a note over the byte bound goes alone.
   defp groups(ids, pg, read_bytes) do
-    bytes = Map.new(pg, fn {id, _n, b} -> {id, b} end)
+    bytes = Map.new(pg, fn {id, _n, b, _d} -> {id, b} end)
 
     ids
     |> Enum.chunk_while(
@@ -403,10 +475,10 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   end
 
   # kwsearch's notes of the user in (after_note, until]:
-  # %{note_id => {vault_id, doc_count}}.
+  # %{note_id => {vault_id, doc_count, digest | nil}}.
   defp listing(user_id, after_note, until, acc) do
     with {:ok, got} <- Client.notes(user_id, after_note, until, 10_000) do
-      acc = Enum.reduce(got, acc, fn {n, v, c}, acc -> Map.put(acc, n, {v, c}) end)
+      acc = Enum.reduce(got, acc, fn {n, v, c, d}, acc -> Map.put(acc, n, {v, c, d}) end)
 
       if length(got) == 10_000,
         do: listing(user_id, got |> List.last() |> elem(0), until, acc),
@@ -415,7 +487,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   end
 
   # One page of live notes after `after_note`: [{note_id, chunk rows with a
-  # point, content bytes}], by id, under the user's tenant, sorts off
+  # point, content bytes, their point digest}], by id, under the user's tenant, sorts off
   # (`page_query/3`).
   defp page(user_id, after_note, size) do
     {:ok, rows} =
@@ -425,12 +497,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         end)
       end)
 
-    rows
+    for {id, n, bytes, d} <- rows, do: {id, n, bytes, Digest.from_db(d)}
   end
 
   @doc """
   The page read: `size` live notes after `after_note` by id, each with its
-  chunk count (a correlated lookup) and content bytes. No GROUP BY, so the
+  chunk count and point digest (one correlated aggregate) and content
+  bytes. No GROUP BY, so the
   plan streams an index and stops at the LIMIT instead of aggregating the
   whole user first (review L4).
 
@@ -450,8 +523,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   """
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
+    # The note's chunk rows: count and point digest (`Digest`), one
+    # aggregate over `chunk_points_note_id_position_index` per note.
     chunks =
-      from(p in ChunkPoint, where: p.note_id == parent_as(:body).note_id, select: count())
+      from(p in ChunkPoint,
+        where: p.note_id == parent_as(:body).note_id,
+        select: %{n: count(), d: sum(point_sql(p.point_id))}
+      )
 
     # A LIMIT 1 lateral (as `NameTerms.live_ref/1`): liveness stays one
     # `notes_pkey` probe per body row. A plain join let the planner hash
@@ -478,10 +556,12 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       as: :body,
       inner_lateral_join: _n in subquery(live),
       on: true,
+      inner_lateral_join: c in subquery(chunks),
+      on: true,
       where: b.user_id == ^user_id and b.note_id <= subquery(last),
       order_by: b.note_id,
       limit: ^size,
-      select: {b.note_id, subquery(chunks), coalesce(b.content_bytes, 0)}
+      select: {b.note_id, c.n, coalesce(b.content_bytes, 0), c.d}
     )
     |> then(fn q -> if after_note, do: where(q, [b], b.note_id > ^after_note), else: q end)
   end

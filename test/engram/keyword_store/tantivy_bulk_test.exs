@@ -18,6 +18,7 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   alias Engram.Indexing
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy.Bulk
+  alias Engram.KeywordStore.Tantivy.Digest
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Maintenance.Cursor
   alias Engram.Notes
@@ -66,8 +67,11 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
 
-  # kwsearch stub: `/notes` answers `listing` (`[[note, vault, count]]`),
-  # `/bulk` records each request body, `/cursor` reports `epoch`.
+  # kwsearch stub: `/notes` answers `listing` (`[[note, vault, count]]`, or
+  # `[[note, vault, count, digest]]` as kwsearch with digests answers) and
+  # reports each read, `/digest` answers the listing's totals (404, as an
+  # older kwsearch, when an entry has no digest), `/bulk` records each
+  # request body, `/cursor` reports `epoch`.
   defp kwsearch(
          kw,
          listing \\ [],
@@ -92,7 +96,17 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
           json(conn, 200, %{"applied" => notes, "stale" => 0, "tomb" => 0, "malformed" => 0})
 
         "/notes" ->
+          send(test_pid, :notes_read)
           json(conn, 200, %{"notes" => listing})
+
+        "/digest" ->
+          if Enum.all?(listing, &(length(&1) == 4)),
+            do:
+              json(conn, 200, %{
+                "docs" => listing |> Enum.map(&Enum.at(&1, 2)) |> Enum.sum(),
+                "sum" => listing |> Enum.map(&Enum.at(&1, 3)) |> Enum.sum() |> rem(1 <<< 64)
+              }),
+            else: json(conn, 404, %{"error" => "not_found"})
 
         "/cursor" ->
           json(conn, 200, Map.merge(%{"xid" => "1", "seq" => 1}, epoch))
@@ -122,6 +136,12 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       )
 
     rows |> List.flatten() |> Enum.sort()
+  end
+
+  # How kwsearch lists a note it holds exactly: its points' count and digest.
+  defp listed(note, vault) do
+    points = chunk_points(note)
+    [note.id, vault.id, length(points), Digest.sum(points)]
   end
 
   defp feed_count, do: hd(hd(Repo.query!("SELECT count(*) FROM keyword_feed").rows))
@@ -277,6 +297,60 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       # The trashed note and the vanished one: their docs go (orphan pass).
       for id <- [c.id, gone],
           do: assert(pushed[id]["keep_b64"] == "" and pushed[id]["docs"] == [])
+    end
+
+    test "diff: an equal count with other points is pushed (the digest), an equal digest is not",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin levels are low.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      n = length(chunk_points(a))
+      stale = for _ <- 1..n, do: Ecto.UUID.generate()
+
+      kwsearch(kw, [
+        [a.id, vault.id, n, Digest.sum(stale)],
+        listed(b, vault)
+      ])
+
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+      assert Enum.map(pushed_notes(), & &1["note"]) == [a.id]
+    end
+
+    test "diff: a user whose digest equals kwsearch's is skipped without a page read",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault), listed(b, vault)])
+
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+      assert pushed_notes() == []
+      refute_received :notes_read
+    end
+
+    test "a repair outside a full walk is a bug: counted and logged with ids only",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin levels are low.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault)])
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert_received {[:engram, :keyword_reconcile, :repair], ^ref, %{notes: 1}, %{mode: "diff"}}
+
+      assert log =~ "keyword reconcile repaired notes"
+      assert log =~ b.id and log =~ to_string(user.id)
+      refute log =~ "Magnesium"
+
+      # A full (rebuild) walk loads every note: not a repair.
+      _ = pushed_notes()
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      assert [_ | _] = pushed_notes()
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
     end
 
     test "a full walk over every user tells a rebuilding kwsearch, then idles", %{
