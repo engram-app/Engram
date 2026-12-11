@@ -48,3 +48,20 @@
 # fresh build.
 20261209120100 CREATE INDEX public.attachments_verify_pending_requested
 20261209120100 CREATE INDEX public.attachments_verify_pending_user
+
+# add_notes_crdt_generation_expand (CRDT lineage generation): one ADD COLUMN
+# through LockTimeoutRetry.
+20261210120000 ALTER TABLE public.notes
+
+# create_crdt_lineage_archive_expand: the table (its primary key index and
+# the foreign key, which Postgres runs as an ALTER TABLE), the expiry index,
+# ENABLE and FORCE RLS, two policies, the grant.
+20261210120100 CREATE TABLE public.crdt_lineage_archive
+20261210120100 CREATE INDEX public.crdt_lineage_archive_pkey
+20261210120100 ALTER TABLE public.crdt_lineage_archive
+20261210120100 CREATE INDEX public.crdt_lineage_archive_expires_at
+20261210120100 ALTER TABLE public.crdt_lineage_archive
+20261210120100 ALTER TABLE public.crdt_lineage_archive
+20261210120100 CREATE POLICY tenant_isolation_crdt_lineage_archive on public.crdt_lineage_archive
+20261210120100 CREATE POLICY maintenance_all on public.crdt_lineage_archive
+20261210120100 GRANT -
