@@ -499,8 +499,8 @@ defmodule Engram.Notes.CrdtPersistence do
   # The note's path, which picks the room-open heal: markdown's, a canvas's,
   # none for other types. A path that cannot be read is `:unknown` and treated
   # as markdown: the heal is what bind has always run. Public for
-  # `CrdtCompaction`, which needs the same answer for the same row.
-  @spec doc_path(Note.t(), map()) :: String.t() | :unknown
+  # `CrdtCompaction`, which needs the same answer for the same row. No
+  # @spec: a hand-written one is a contract_supertype of the inferred typing.
   def doc_path(note, user) do
     with {:ok, %Note{} = note} <- Crypto.maybe_decrypt_note_fields(note, user),
          %Note{path: path} when is_binary(path) <- Location.with_path(user, note) do

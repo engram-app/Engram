@@ -88,8 +88,8 @@ defmodule Engram.Notes.CrdtCompaction do
           | :projection_mismatch
           | :no_gain
 
+  # No @spec: a constant body makes any wider spec a contract_supertype.
   @doc "Days an archived lineage is kept (`expires_at`)."
-  @spec retention_days() :: pos_integer()
   def retention_days, do: @retention_days
 
   @doc "Ratio over which a note is a candidate (state bytes / content bytes)."
