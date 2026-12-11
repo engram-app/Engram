@@ -234,7 +234,13 @@ fn insert_chunk(
 }
 
 /// A chunk's truth row only (what the index must hold at the end).
-fn insert_truth_chunk(t: &mut Transaction, user: &Uuid, vault: &Uuid, note: &Uuid, chunk: &(Uuid, Vec<u8>)) {
+fn insert_truth_chunk(
+    t: &mut Transaction,
+    user: &Uuid,
+    vault: &Uuid,
+    note: &Uuid,
+    chunk: &(Uuid, Vec<u8>),
+) {
     t.execute(
         "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
         &[&chunk.0, user, vault, note, &chunk.1],
@@ -1142,7 +1148,11 @@ fn load() {
         }
         *codes.entry(code).or_default() += 1;
     }
-    let lat = if ms.is_empty() { Value::Null } else { pct(&mut ms) };
+    let lat = if ms.is_empty() {
+        Value::Null
+    } else {
+        pct(&mut ms)
+    };
     println!(
         "{}",
         json!({"qps": qps, "secs": t0.elapsed().as_secs(), "codes": codes, "lat_ms": lat})
@@ -1153,7 +1163,9 @@ fn load() {
 fn xt_user(i: u64) -> (Uuid, Uuid, Vec<Uuid>) {
     let u = Uuid::from_u64_pair(0x7e57_0000, i);
     let v = Uuid::from_u64_pair(0x7e58_0000, i);
-    let notes = (0..3).map(|n| Uuid::from_u64_pair(0x7e59_0000 ^ i, n)).collect();
+    let notes = (0..3)
+        .map(|n| Uuid::from_u64_pair(0x7e59_0000 ^ i, n))
+        .collect();
     (u, v, notes)
 }
 
@@ -1212,9 +1224,7 @@ fn xtenant(step: &str) {
             )
             .unwrap();
             for (k, note) in notes.iter().enumerate() {
-                let docs: Vec<_> = (0..4)
-                    .map(|j| chunk(note, (k * 4 + j) as u32))
-                    .collect();
+                let docs: Vec<_> = (0..4).map(|j| chunk(note, (k * 4 + j) as u32)).collect();
                 let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
                 insert_except(&mut t, u, v, note, 1, &keep);
                 for d in &docs {
@@ -1305,14 +1315,19 @@ fn xtenant(step: &str) {
             let hits = hit_ids(&v);
             let bad = foreign(a, &hits, &own);
             if code != 200 || bad > 0 {
-                leaks.push(format!("{name} user {i} mate {j}: status {code}, {bad} foreign hits"));
+                leaks.push(format!(
+                    "{name} user {i} mate {j}: status {code}, {bad} foreign hits"
+                ));
             }
             let want = matches!(name, "own" | "both");
             if want && hits.iter().collect::<HashSet<_>>() != mine.iter().collect::<HashSet<_>>() {
                 short += 1;
             }
             if !want && !hits.is_empty() && bad == 0 {
-                leaks.push(format!("{name} user {i}: {} hits on a filter naming only B", hits.len()));
+                leaks.push(format!(
+                    "{name} user {i}: {} hits on a filter naming only B",
+                    hits.len()
+                ));
             }
         }
         checks += 1;
@@ -1327,19 +1342,23 @@ fn xtenant(step: &str) {
             let p = Uuid::from_u64_pair(0x7e5a_0000, i as u64);
             let ts = kwfeed::pack(XT_TERMS.iter().map(|t| (*t, 1)));
             let xmax: String = c
-                .query_one(
-                    "SELECT pg_snapshot_xmax(pg_current_snapshot())::text",
-                    &[],
-                )
+                .query_one("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", &[])
                 .unwrap()
                 .get(0);
             let body = json!({"age_ms": 0, "notes": [{
                 "vault": vb, "note": nb[0], "stamp": 1_000_000, "xmax": xmax.parse::<u64>().unwrap(),
                 "keep_b64": b64_ids(&[p]),
                 "docs": [{"point": p, "terms_b64": base64::engine::general_purpose::STANDARD.encode(&ts)}]}]});
-            let (code, v) = req(&agent, &format!("{url}/bulk"), &bulk_tok(a), &body.to_string());
+            let (code, v) = req(
+                &agent,
+                &format!("{url}/bulk"),
+                &bulk_tok(a),
+                &body.to_string(),
+            );
             if code != 200 {
-                leaks.push(format!("bulk user {i}: forged write refused with {code} {v}"));
+                leaks.push(format!(
+                    "bulk user {i}: forged write refused with {code} {v}"
+                ));
             }
             let after_b = hit_ids(&search(b, &[*vb], json!({})).1);
             let (_, notes_b2) = notes_of(b);
@@ -1356,7 +1375,9 @@ fn xtenant(step: &str) {
             }
             let seen_a = hit_ids(&search(a, &[*vb], json!({})).1);
             if seen_a != vec![p] {
-                leaks.push(format!("bulk user {i}: A's doc under A's token naming B's vault: {seen_a:?}"));
+                leaks.push(format!(
+                    "bulk user {i}: A's doc under A's token naming B's vault: {seen_a:?}"
+                ));
             }
             // B re-sends its own note at stamp 2: A's stamp 1,000,000 on the
             // same note id must not mark it stale (markers are per tenant).
@@ -1367,9 +1388,16 @@ fn xtenant(step: &str) {
                 "keep_b64": b64_ids(&keep),
                 "docs": docs.iter().map(|(p, ts)| json!({"point": p,
                         "terms_b64": base64::engine::general_purpose::STANDARD.encode(ts)})).collect::<Vec<_>>()}]});
-            let (code, v) = req(&agent, &format!("{url}/bulk"), &bulk_tok(b), &body.to_string());
+            let (code, v) = req(
+                &agent,
+                &format!("{url}/bulk"),
+                &bulk_tok(b),
+                &body.to_string(),
+            );
             if code != 200 || v["applied"].as_u64() != Some(1) {
-                leaks.push(format!("bulk user {i}: B's own pass after A's forged one: {code} {v}"));
+                leaks.push(format!(
+                    "bulk user {i}: B's own pass after A's forged one: {code} {v}"
+                ));
             }
         }
     }
@@ -1411,10 +1439,7 @@ fn reconcile() {
             .unwrap();
         let read_at = Instant::now();
         let xmax: String = t
-            .query_one(
-                "SELECT pg_snapshot_xmax(pg_current_snapshot())::text",
-                &[],
-            )
+            .query_one("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", &[])
             .unwrap()
             .get(0);
         let rows = t
@@ -1436,7 +1461,10 @@ fn reconcile() {
                 .map_or(rows.len(), |k| at + k);
             let part = &rows[at..end];
             docs += part.len() as u64;
-            bytes += part.iter().map(|r| r.get::<_, &[u8]>(4).len() as u64).sum::<u64>();
+            bytes += part
+                .iter()
+                .map(|r| r.get::<_, &[u8]>(4).len() as u64)
+                .sum::<u64>();
             let keep: Vec<Uuid> = part.iter().map(|r| r.get(3)).collect();
             notes.push(json!({
                 "vault": part[0].get::<_, Uuid>(1), "note": note, "stamp": part[0].get::<_, i64>(2),
