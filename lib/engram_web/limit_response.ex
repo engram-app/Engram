@@ -26,31 +26,51 @@ defmodule EngramWeb.LimitResponse do
         ) :: Plug.Conn.t()
   def halt(conn, reason, limit_key, limit, current)
       when is_binary(reason) do
-    tier = tier_string(conn.assigns[:current_user])
-    # One reader of the config (`LimitCopy`), so an empty URL is nil on the
-    # 402 the same as in the MCP refusal copy.
-    upgrade_url = Engram.Billing.LimitCopy.upgrade_url()
-
-    body = %{
-      "error" => "limit_exceeded",
-      "reason" => reason,
-      "tier" => tier,
-      "limit_key" => limit_key && Atom.to_string(limit_key),
-      "limit" => limit,
-      "current" => current,
-      "upgrade_url" => upgrade_url
-    }
-
-    if user = conn.assigns[:current_user] do
-      Engram.Analytics.track_limit_hit(user, limit_key || reason, %{
-        surface: EngramWeb.RequestMeta.surface(conn.assigns)
-      })
-    end
+    user = conn.assigns[:current_user]
+    body = body(user, reason, limit_key, limit, current)
+    track(conn, user, limit_key || reason)
 
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(402, Jason.encode!(body))
     |> Plug.Conn.halt()
+  end
+
+  @doc """
+  The 402 body `halt/5` sends, for a response that carries it per item (the
+  direct-upload batch routes answer one refusal per file in a 200).
+  """
+  @spec body(
+          map() | nil,
+          reason :: String.t(),
+          limit_key :: atom() | nil,
+          limit :: integer() | boolean() | nil,
+          current :: integer() | nil
+        ) :: map()
+  def body(user, reason, limit_key, limit, current) when is_binary(reason) do
+    %{
+      "error" => "limit_exceeded",
+      "reason" => reason,
+      "tier" => tier_string(user),
+      "limit_key" => limit_key && Atom.to_string(limit_key),
+      "limit" => limit,
+      "current" => current,
+      # One reader of the config (`LimitCopy`), so an empty URL is nil on the
+      # 402 the same as in the MCP refusal copy.
+      "upgrade_url" => Engram.Billing.LimitCopy.upgrade_url()
+    }
+  end
+
+  @doc "Records the limit hit `halt/5` records, for a per-item 402."
+  @spec track(Plug.Conn.t(), map() | nil, atom() | String.t()) :: :ok
+  def track(_conn, nil, _key), do: :ok
+
+  def track(conn, user, key) do
+    Engram.Analytics.track_limit_hit(user, key, %{
+      surface: EngramWeb.RequestMeta.surface(conn.assigns)
+    })
+
+    :ok
   end
 
   defp tier_string(nil), do: nil

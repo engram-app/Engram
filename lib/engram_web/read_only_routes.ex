@@ -41,7 +41,9 @@ defmodule EngramWeb.ReadOnlyRoutes do
     ["api", "attachments", "hash-match"],
     # Write no vault data (above).
     ["api", "feedback"],
-    ["api", "telemetry", "spans"]
+    ["api", "telemetry", "spans"],
+    # Presigns GETs only (`AttachmentDirectController.download_targets/2`).
+    ["api", "attachments", "download-targets"]
   ]
 
   # Only the POST on these paths is exempt; any other method there writes.

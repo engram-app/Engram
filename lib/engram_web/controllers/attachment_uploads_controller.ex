@@ -8,9 +8,9 @@ defmodule EngramWeb.AttachmentUploadsController do
   use OpenApiSpex.ControllerSpecs
 
   alias Engram.Attachments.Uploads
-  alias Engram.Billing
   alias Engram.Notes
   alias Engram.Storage.MimeWhitelist
+  alias EngramWeb.AttachmentRefusal
   alias EngramWeb.AttachmentRefusalTelemetry
   alias EngramWeb.AttachmentsController
   alias EngramWeb.Plugs.SettleUnreadBody
@@ -61,7 +61,7 @@ defmodule EngramWeb.AttachmentUploadsController do
   def start(conn, params) do
     user = conn.assigns.current_user
 
-    with :ok <- feature(user),
+    with :ok <- AttachmentsController.attachments_feature(user),
          :ok <- text_gate(user, params),
          :ok <- mtime_in_range(params),
          {:ok, up} <- Uploads.start(user, conn.assigns.current_vault, params) do
@@ -221,13 +221,6 @@ defmodule EngramWeb.AttachmentUploadsController do
     send_resp(conn, 204, "")
   end
 
-  defp feature(user) do
-    case Billing.check_feature(user, :attachments_enabled) do
-      :ok -> :ok
-      {:error, :feature_not_available} -> {:error, :attachments_disabled}
-    end
-  end
-
   # Same text-only gate as the single-request path, ahead of the context so
   # it answers the upgrade 402 rather than a generic refusal.
   defp text_gate(user, %{"path" => path} = params) when is_binary(path) do
@@ -286,74 +279,8 @@ defmodule EngramWeb.AttachmentUploadsController do
     end
   end
 
-  defp refuse(conn, :attachments_disabled), do: AttachmentsController.attachments_disabled(conn)
-
-  defp refuse(conn, :attachment_must_be_text),
-    do:
-      EngramWeb.LimitResponse.halt(
-        conn,
-        "attachment_must_be_text",
-        :attachments_text_only,
-        true,
-        nil
-      )
-
-  defp refuse(conn, {:extension_not_allowed, ext}),
-    do: conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
-
-  defp refuse(conn, :invalid_path), do: AttachmentsController.invalid_path(conn)
-
-  defp refuse(conn, :invalid_mime),
-    do: conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
-
-  defp refuse(conn, :mtime_out_of_range),
-    do: conn |> put_status(422) |> json(%{error: "mtime is out of range"})
-
-  defp refuse(conn, {:too_large, limit}),
-    do: EngramWeb.LimitResponse.halt(conn, "file_too_large", :max_file_bytes, limit, nil)
-
-  defp refuse(conn, {:storage_cap_reached, used, cap}),
-    do:
-      EngramWeb.LimitResponse.halt(
-        conn,
-        "attachments_quota_exceeded",
-        :attachment_bytes_cap,
-        cap,
-        used
-      )
-
-  # Retryable: another session completing or being aborted frees a slot.
-  defp refuse(conn, :too_many_uploads),
-    do:
-      conn
-      |> put_resp_header("retry-after", "10")
-      |> put_status(429)
-      |> json(%{error: "too_many_uploads"})
-
-  defp refuse(conn, :multipart_unsupported),
-    do: conn |> put_status(501) |> json(%{error: "multipart_unsupported"})
-
-  defp refuse(conn, :not_found),
-    do: conn |> put_status(404) |> json(%{error: "not_found"})
-
-  defp refuse(conn, reason) when reason in [:bad_part_number, :bad_part_size],
-    do: conn |> put_status(422) |> json(%{error: Atom.to_string(reason)})
-
-  defp refuse(conn, :upload_completed),
-    do: conn |> put_status(409) |> json(%{error: "upload_completed"})
-
   defp refuse(conn, {:stale_base, att}), do: AttachmentsController.version_conflict(conn, att)
 
-  defp refuse(conn, {:missing_parts, missing}),
-    do: conn |> put_status(409) |> json(%{error: "missing_parts", missing: missing})
-
-  defp refuse(conn, {:storage, _reason}),
-    do: conn |> put_status(502) |> json(%{error: "failed to upload to storage backend"})
-
-  # A rotation that started after RotationLockCheck let the request in.
-  defp refuse(conn, :rotation_in_progress),
-    do: EngramWeb.Plugs.RotationLockCheck.halt_rotating(conn)
-
   # Changesets (422) and anything unforeseen go through the fallback.
-  defp refuse(_conn, reason), do: {:error, reason}
+  defp refuse(conn, reason), do: AttachmentRefusal.send_refusal(conn, reason)
 end

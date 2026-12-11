@@ -824,18 +824,16 @@ defmodule Engram.Attachments.Direct do
          :ok <- Attachments.settle(user, vault, [path]) do
       existing = Attachments.fetch_existing(user, vault.id, up.path_hmac)
 
-      cond do
-        existing && Attachments.verified_state(existing) == false ->
-          terminal(user, vault, up, {:error, :direct_refused_unverified})
-
-        true ->
-          # The live row (pending or verified) already holds H: the session
-          # completes onto it before S3 assembles a duplicate, so no version
-          # is written and no job enqueued (its own job decides for both).
-          case Attachments.identical_or_changed(existing, hash, path, up.mime_type) do
-            {:ok, att} -> Uploads.adopt(user, vault, up, att)
-            :changed -> :changed
-          end
+      if existing && Attachments.verified_state(existing) == false do
+        terminal(user, vault, up, {:error, :direct_refused_unverified})
+      else
+        # The live row (pending or verified) already holds H: the session
+        # completes onto it before S3 assembles a duplicate, so no version
+        # is written and no job enqueued (its own job decides for both).
+        case Attachments.identical_or_changed(existing, hash, path, up.mime_type) do
+          {:ok, att} -> Uploads.adopt(user, vault, up, att)
+          :changed -> :changed
+        end
       end
     end
   end
@@ -937,9 +935,10 @@ defmodule Engram.Attachments.Direct do
   def download_targets(_user, _vault, _request), do: {:error, {:invalid, :paths}}
 
   defp targets(user, vault, kind, list) do
-    with {:ok, dek} <- Crypto.get_dek(user) do
-      rows = live_rows(user, vault, kind, list)
+    rows = live_rows(user, vault, kind, list)
 
+    # A user with no DEK has no rows: every item is a 404, not a 500.
+    with {:ok, dek} <- if(rows == %{}, do: {:ok, nil}, else: Crypto.get_dek(user)) do
       results =
         list
         |> Task.async_stream(&target(user, dek, rows[key(kind, &1)]),
@@ -967,20 +966,23 @@ defmodule Engram.Attachments.Direct do
   defp live_rows(user, vault, :paths, paths) do
     paths = paths |> Enum.map(&PathSanitizer.sanitize/1) |> Enum.uniq()
 
-    with {:ok, filter_key} <- Crypto.dek_filter_key(user) do
-      named? = Location.named?(user.id, vault.id)
-      where = Location.at_any(filter_key, vault.id, paths, named?)
-      rows = fetch_rows(user, vault, where)
-      Map.new(rows, &{&1.path, &1})
-    else
-      _ -> %{}
+    # No filter key: a user with no DEK, so no rows.
+    case Crypto.dek_filter_key(user) do
+      {:ok, filter_key} ->
+        named? = Location.named?(user.id, vault.id)
+        where = Location.at_any(filter_key, vault.id, paths, named?)
+        user |> fetch_rows(vault, where) |> Map.new(&{&1.path, &1})
+
+      _ ->
+        %{}
     end
   end
 
   defp live_rows(user, vault, :ids, ids) do
-    ids = for id <- ids, {:ok, id} <- [Ecto.UUID.cast(id)], uniq: true, do: id
-    where = dynamic([a], a.id in ^ids)
-    user |> fetch_rows(vault, where) |> Map.new(&{&1.id, &1})
+    case for id <- ids, {:ok, id} <- [Ecto.UUID.cast(id)], uniq: true, do: id do
+      [] -> %{}
+      ids -> user |> fetch_rows(vault, dynamic([a], a.id in ^ids)) |> Map.new(&{&1.id, &1})
+    end
   end
 
   defp fetch_rows(user, vault, where) do

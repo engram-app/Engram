@@ -1136,6 +1136,19 @@ defmodule EngramWeb.AttachmentsController do
   # one thing: whether the bytes they hold are the bytes we hold. Exposing it
   # is what lets a client stop re-sending attachments the server already has
   # (see Engram.Attachments.identical_or_changed/4).
+  @doc """
+  Whether `user`'s plan has attachments at all: `{:error,
+  :attachments_disabled}` (the 402 `attachments_disabled`) when not. The
+  chunked and direct upload routes' first gate.
+  """
+  @spec attachments_feature(map()) :: :ok | {:error, :attachments_disabled}
+  def attachments_feature(user) do
+    case Billing.check_feature(user, :attachments_enabled) do
+      :ok -> :ok
+      {:error, :feature_not_available} -> {:error, :attachments_disabled}
+    end
+  end
+
   # One 402 body for `attachments_enabled`, shared by upload/rename/batch_move.
   # Written out three times before, which is three chances for the reason string
   # or the limit key to drift between endpoints that mean the same thing.

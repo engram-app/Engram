@@ -21,6 +21,15 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
 
   def init(opts), do: opts
 
+  # Direct complete answers a rotation per file, with whether S3 already
+  # assembled it (#2896 M-1: an assembled file must retry complete, never
+  # fall back to the server route), so it takes no whole-request 503. Safe:
+  # it reads only session rows before each file's own gate
+  # (`Engram.Attachments.Direct.complete/3`), and the commit re-reads the
+  # lock under the users row share lock.
+  def call(%Plug.Conn{path_info: ["api", "attachment-uploads", "complete"]} = conn, _opts),
+    do: conn
+
   def call(%Plug.Conn{} = conn, _opts) do
     case conn.assigns[:current_user] do
       %User{dek_rotation_locked_at: %DateTime{}} ->

@@ -304,6 +304,14 @@ defmodule Engram.Attachments.DirectTest do
                Direct.start(user, vault, [item(sealed("x"), "b.txt")])
     end
 
+    test "a reserved path is refused per file, like every write", %{user: user, vault: vault} do
+      assert {:ok, [{:error, :invalid_path}, {:ok, _}]} =
+               Direct.start(user, vault, [
+                 item(sealed("x"), ".obsidian/plugins/x.js"),
+                 item(sealed("y"), "ok.txt")
+               ])
+    end
+
     test "batch bounds: 50 files and 64 MiB of sealed parts", %{user: user, vault: vault} do
       files = for i <- 1..51, do: item(sealed("f#{i}"), "f#{i}.txt")
       assert {:error, :too_many_files} = Direct.start(user, vault, files)
@@ -656,7 +664,9 @@ defmodule Engram.Attachments.DirectTest do
           {1, _} =
             Repo.update_all(
               from(u in Upload, where: u.id == ^file.id),
-              [set: [part_count: 6_000]], skip_tenant_check: true)
+              [set: [part_count: 6_000]],
+              skip_tenant_check: true
+            )
 
           %{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)}
         end
