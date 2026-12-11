@@ -19,6 +19,14 @@ defmodule Engram.KeywordStore.Tantivy.ClientTest do
   end
 
   test "no CA: the default trust store" do
-    assert Client.connect_options([]) == [protocols: [:http1]]
+    assert Client.connect_options([]) == [protocols: [:http1], timeout: 1_000]
+  end
+
+  # A stopped or blackholed kwsearch host answers no SYN: without a connect
+  # timeout Req waits its default 30 s, and a keyword-mode search holds its
+  # search-pool slot that long (the hybrid leg is cut at :timeout_ms + 100).
+  test "the TCP connect is bounded by :timeout_ms, like the receive" do
+    assert Client.connect_options(timeout_ms: 250)[:timeout] == 250
+    assert Client.connect_options(ca_file: "/etc/kw/ca.pem")[:timeout] == 1_000
   end
 end

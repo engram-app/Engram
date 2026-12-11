@@ -27,6 +27,9 @@ pub fn run(cmd: &str, args: &[String]) {
         "xidtest" => xidtest(),
         "du" => du(),
         "token" => println!("{}", token(&args.join(" "))),
+        "load" => load(),
+        "xtenant" => xtenant(&args[0]),
+        "reconcile" => reconcile(),
         "stats" => {
             let u: Uuid = args[0].parse().unwrap();
             let (n, t) = Shard::open(&shard_dir(shard_of(&u)))
@@ -44,6 +47,8 @@ fn db() -> Client {
 
 /// Signs a token with the first key of KW_TOKEN_KEYS_FILE. `args` is the
 /// payload JSON without `exp` ("ops" alone means `{"s":"ops"}`).
+/// KW_TOKEN_EXP_IN: seconds from now to `exp` (default 120; negative for an
+/// expired token, `none` for no `exp` at all; the fuzz test).
 fn token(payload: &str) -> String {
     let keys = std::fs::read_to_string(env("KW_TOKEN_KEYS_FILE", "/secrets/tokenkeys")).unwrap();
     let key = keys.lines().next().unwrap().trim();
@@ -52,7 +57,10 @@ fn token(payload: &str) -> String {
     } else {
         serde_json::from_str(payload).unwrap()
     };
-    p["exp"] = json!(crate::feed::now() + 120);
+    match env("KW_TOKEN_EXP_IN", "120").as_str() {
+        "none" => {}
+        d => p["exp"] = json!((crate::feed::now() as i64 + d.parse::<i64>().unwrap()).max(0)),
+    }
     crate::token::sign(key.as_bytes(), &p.to_string())
 }
 
@@ -211,11 +219,7 @@ fn insert_chunk(
 ) {
     let (point, ts) = chunk;
     if truth {
-        t.execute(
-            "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
-            &[point, user, vault, note, ts],
-        )
-        .unwrap();
+        insert_truth_chunk(t, user, vault, note, chunk);
     }
     insert_feed(
         t,
@@ -227,6 +231,21 @@ fn insert_chunk(
         stamp,
         Some(ts),
     );
+}
+
+/// A chunk's truth row only (what the index must hold at the end).
+fn insert_truth_chunk(
+    t: &mut Transaction,
+    user: &Uuid,
+    vault: &Uuid,
+    note: &Uuid,
+    chunk: &(Uuid, Vec<u8>),
+) {
+    t.execute(
+        "INSERT INTO truth_chunks VALUES ($1,$2,$3,$4,$5) ON CONFLICT (point_id) DO NOTHING",
+        &[&chunk.0, user, vault, note, &chunk.1],
+    )
+    .unwrap();
 }
 
 /// Content-derived point id (prod: UUIDv5 over note, fingerprint, ordinal).
@@ -241,11 +260,13 @@ fn point_id(note: &Uuid, terms: &[u8]) -> Uuid {
 /// dim space, Zipf-ish ranks, counts 1-3.
 fn terms(rng: &mut StdRng, user: &Uuid) -> Vec<u8> {
     let n = rng.random_range(20..120);
-    kwfeed::pack((0..n).map(|_| {
-        let rank = (rng.random::<f64>().powi(3) * 50_000.0) as u64;
-        let dim = fnv(&[user.as_bytes().as_slice(), &rank.to_le_bytes()].concat()) as u32;
-        (dim, rng.random_range(1..4))
-    }))
+    kwfeed::pack((0..n).map(|_| (gen_dim(rng, user), rng.random_range(1..4))))
+}
+
+/// One term id of the gen workload's per-user dim space (Zipf-ish rank).
+fn gen_dim(rng: &mut StdRng, user: &Uuid) -> u32 {
+    let rank = (rng.random::<f64>().powi(3) * 50_000.0) as u64;
+    fnv(&[user.as_bytes().as_slice(), &rank.to_le_bytes()].concat()) as u32
 }
 
 fn tenant(i: usize, seed: u64) -> (Uuid, [Uuid; 2]) {
@@ -451,13 +472,15 @@ fn one_op(c: &mut Client, rng: &mut StdRng, kind: usize, u: &Uuid, v: &Uuid, not
 /// chunks), one transaction per tenant, on KW_THREADS connections. Feed rows
 /// only. KW_TRUTH=1 writes each note as the app does (its keep-set row
 /// first, so one more feed row per note) plus truth rows, so `verify` can
-/// check the index afterwards.
+/// check the index afterwards. KW_FEED=0 (with KW_TRUTH=1) writes the truth
+/// rows only: data for a rebuild through /bulk (rebuildrate).
 fn burst() {
     let tenants = env_n("KW_TENANTS", 20_000);
     let chunks = env_n("KW_CHUNKS", 20);
     let threads = env_n("KW_THREADS", 8);
     let seed = env_n("KW_SEED", 7) as u64;
     let truth = env("KW_TRUTH", "0") == "1";
+    let feed = env("KW_FEED", "1") == "1";
     let t0 = Instant::now();
     let hs: Vec<_> = (0..threads)
         .map(|th| {
@@ -473,6 +496,12 @@ fn burst() {
                     for first in (0..chunks).step_by(4) {
                         let note = Uuid::from_u64_pair(fnv(u.as_bytes()), (first / 4) as u64);
                         let docs = new_chunks(&mut rng, &u, &note, chunks.min(first + 4) - first);
+                        if !feed {
+                            for chunk in &docs {
+                                insert_truth_chunk(&mut t, &u, &vs[0], &note, chunk);
+                            }
+                            continue;
+                        }
                         if truth {
                             let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
                             insert_except(&mut t, &u, &vs[0], &note, 1, &keep);
@@ -487,8 +516,8 @@ fn burst() {
         })
         .collect();
     hs.into_iter().for_each(|h| h.join().unwrap());
-    let rows = tenants * chunks
-        + if truth {
+    let rows = tenants * chunks * feed as usize
+        + if truth && feed {
             tenants * chunks.div_ceil(4)
         } else {
             0
@@ -504,12 +533,14 @@ fn burst() {
 /// eval tenant, KW_REPS copies, plus KW_FILLERS filler tenants placed in the
 /// SAME shard, each a KW_FILLER_CHUNKS sample of the corpus re-keyed per
 /// tenant (term ids remapped by a per-tenant hash, as a different HMAC key
-/// would).
+/// would). KW_TRUTH=1 also writes truth rows, so `verify` can check the
+/// index afterwards (mixed, bigtenant).
 fn load_eval() {
     let corpus = env("KW_CORPUS", "/secrets/corpus.jsonl");
     let reps = env_n("KW_REPS", 1);
     let fillers = env_n("KW_FILLERS", 0);
     let filler_chunks = env_n("KW_FILLER_CHUNKS", 800);
+    let truth = env("KW_TRUTH", "0") == "1";
     let user: Uuid = env("KW_EVAL_USER", "00000000-0000-4000-8000-00000000e7a1")
         .parse()
         .unwrap();
@@ -522,8 +553,19 @@ fn load_eval() {
                  v: &Uuid,
                  docs: &mut dyn Iterator<Item = (Uuid, Uuid, Vec<u8>)>| {
         let mut t = c.transaction().unwrap();
+        if truth {
+            insert_truth_user(&mut t, u);
+            t.execute(
+                "INSERT INTO truth_vaults VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                &[v, u],
+            )
+            .unwrap();
+        }
         let mut n = 0;
         for (note, point, terms) in docs {
+            if truth {
+                insert_truth_chunk(&mut t, u, v, &note, &(point, terms.clone()));
+            }
             insert_feed(
                 &mut t,
                 u,
@@ -891,13 +933,33 @@ fn search_token(user: &Uuid, vaults: &[Uuid]) -> String {
 }
 
 fn post(agent: &ureq::Agent, url: &str, tok: &str, body: &str) -> Value {
-    agent
-        .post(&format!("{url}/search"))
+    match req(agent, &format!("{url}/search"), tok, body) {
+        (200, v) => v,
+        (code, v) => panic!("search failed: {code} {v}"),
+    }
+}
+
+/// POST `body` to `url` with a bearer token: (status, JSON body or Null).
+/// Never panics: a transport error (server down, reset) is status 0.
+fn req(agent: &ureq::Agent, url: &str, tok: &str, body: &str) -> (u16, Value) {
+    let r = agent
+        .post(url)
         .set("authorization", &format!("Bearer {tok}"))
         .set("content-type", "application/json")
-        .send_string(body)
-        .map(|r| serde_json::from_reader::<_, Value>(r.into_reader()).unwrap())
-        .unwrap_or_else(|e| panic!("search failed: {e}"))
+        .timeout(Duration::from_secs(30))
+        .send_string(body);
+    let resp = match r {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(_) => return (0, Value::Null),
+    };
+    let code = resp.status();
+    let v = resp
+        .into_string()
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    (code, v)
 }
 
 fn pct(xs: &mut [f64]) -> Value {
@@ -1014,6 +1076,428 @@ fn bench(args: &[String]) {
         let mut o = out.clone();
         o.as_object_mut().unwrap().remove("samples");
         println!("{o}");
+    }
+}
+
+/// A search target: (user, the token's vaults, query term ids).
+type Target = (Uuid, Vec<Uuid>, Vec<u32>);
+
+/// Search load at a steady rate (mixed, soak): KW_QPS searches a second
+/// (open loop: a slow answer does not lower the rate) until the file KW_STOP
+/// exists or KW_SECS pass. KW_LOAD=eval asks the eval tenant the synth
+/// queries (KW_QUERIES); KW_LOAD=gen asks random gen tenants (KW_TENANTS,
+/// KW_SEED) for 1-3 of their own dims. Prints the count per HTTP status
+/// (0 = no answer: server down or reset) and the latency of the 200s,
+/// client side over keep-alive HTTPS, body read included.
+fn load() {
+    let url = env("KW_URL", "https://kwsearch:7700");
+    let qps = env_n("KW_QPS", 20).max(1);
+    let secs = env_n("KW_SECS", 0) as u64;
+    let stop = env("KW_STOP", "");
+    let mut rng = StdRng::seed_from_u64(0x10ad);
+    let mut next: Box<dyn FnMut(&mut StdRng) -> Target> = match env("KW_LOAD", "eval").as_str() {
+        "eval" => {
+            let qs: Value = serde_json::from_str(
+                &std::fs::read_to_string(env("KW_QUERIES", "/work/synth/queries.json")).unwrap(),
+            )
+            .unwrap();
+            let all = parse_queries(&qs);
+            let user: Uuid = env("KW_EVAL_USER", "00000000-0000-4000-8000-00000000e7a1")
+                .parse()
+                .unwrap();
+            let vault = Uuid::from_u64_pair(fnv(user.as_bytes()), 0);
+            let mut i = 0;
+            Box::new(move |_: &mut StdRng| {
+                i += 1;
+                (user, vec![vault], all[i % all.len()].2.clone())
+            })
+        }
+        "gen" => {
+            let tenants = env_n("KW_TENANTS", 200);
+            let seed = env_n("KW_SEED", 1) as u64;
+            Box::new(move |rng: &mut StdRng| {
+                let (u, vs) = tenant(rng.random_range(0..tenants), seed);
+                let n = rng.random_range(1..4);
+                let terms = (0..n).map(|_| gen_dim(rng, &u)).collect();
+                (u, vs.to_vec(), terms)
+            })
+        }
+        other => panic!("KW_LOAD {other}: eval or gen"),
+    };
+    let agent = agent();
+    let gap = Duration::from_secs_f64(1.0 / qps as f64);
+    let t0 = Instant::now();
+    let mut codes: std::collections::BTreeMap<u16, u64> = Default::default();
+    let mut ms: Vec<f64> = Vec::new();
+    for k in 0u32.. {
+        if (secs > 0 && t0.elapsed().as_secs() >= secs)
+            || (!stop.is_empty() && Path::new(&stop).exists())
+        {
+            break;
+        }
+        if let Some(w) = (t0 + gap * k).checked_duration_since(Instant::now()) {
+            std::thread::sleep(w);
+        }
+        let (u, vs, terms) = next(&mut rng);
+        let tok = search_token(&u, &vs);
+        let body = json!({"terms": terms, "limit": 40}).to_string();
+        let t = Instant::now();
+        let (code, _) = req(&agent, &format!("{url}/search"), &tok, &body);
+        if code == 200 {
+            ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        *codes.entry(code).or_default() += 1;
+    }
+    let lat = if ms.is_empty() {
+        Value::Null
+    } else {
+        pct(&mut ms)
+    };
+    println!(
+        "{}",
+        json!({"qps": qps, "secs": t0.elapsed().as_secs(), "codes": codes, "lat_ms": lat})
+    );
+}
+
+/// The cross-tenant users: (user, vault, note ids).
+fn xt_user(i: u64) -> (Uuid, Uuid, Vec<Uuid>) {
+    let u = Uuid::from_u64_pair(0x7e57_0000, i);
+    let v = Uuid::from_u64_pair(0x7e58_0000, i);
+    let notes = (0..3)
+        .map(|n| Uuid::from_u64_pair(0x7e59_0000 ^ i, n))
+        .collect();
+    (u, v, notes)
+}
+
+/// Term ids EVERY cross-tenant chunk holds (two users of one shard sharing
+/// HMAC dims, as task 4c says they do).
+const XT_TERMS: [u32; 3] = [1, 2, 3];
+
+fn b64_ids(ids: &[Uuid]) -> String {
+    base64::engine::general_purpose::STANDARD
+        .encode(ids.iter().flat_map(|u| *u.as_bytes()).collect::<Vec<u8>>())
+}
+
+/// Point ids in a search answer.
+fn hit_ids(v: &Value) -> Vec<Uuid> {
+    v["hits"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|h| h[0].as_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Cross-tenant probe (fuzz). `xtenant seed`: KW_XT_USERS users (600, so
+/// many share a shard), each with one vault and 3 notes of 4 chunks; every
+/// chunk holds XT_TERMS plus a term of its own. Feed and truth rows, one
+/// transaction per user. `xtenant probe`, once the feed is drained: per user
+/// A and a shard-mate B (another user when A has none), every way to reach
+/// B's data with A's tokens must return only A's own points:
+///   own      A's token, A's vault: exactly A's 12 points
+///   vault    A's token naming B's vault: nothing
+///   both     A's token naming both vaults: only A's points
+///   include  A's token, B's note ids as the include filter: nothing
+///   notes    A's bulk token, /notes: exactly A's 3 notes
+///   bulk     (first 20 users) A's bulk token writes a doc under B's vault
+///            AND note id at a high stamp: B's search and /notes are
+///            unchanged, A sees the doc only under A's own token, and B's
+///            own later pass of that note (lower stamp) still applies
+/// Prints the counts; exits 1 on any leak or short answer.
+fn xtenant(step: &str) {
+    let n = env_n("KW_XT_USERS", 600) as u64;
+    let users: Vec<_> = (0..n).map(xt_user).collect();
+    let chunk = |note: &Uuid, c: u32| {
+        let ts = kwfeed::pack(XT_TERMS.iter().map(|t| (*t, 1)).chain([(1000 + c, 1)]));
+        (point_id(note, &ts), ts)
+    };
+    if step == "seed" {
+        let mut c = db();
+        for (u, v, notes) in &users {
+            let mut t = c.transaction().unwrap();
+            insert_truth_user(&mut t, u);
+            t.execute(
+                "INSERT INTO truth_vaults VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                &[v, u],
+            )
+            .unwrap();
+            for (k, note) in notes.iter().enumerate() {
+                let docs: Vec<_> = (0..4).map(|j| chunk(note, (k * 4 + j) as u32)).collect();
+                let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
+                insert_except(&mut t, u, v, note, 1, &keep);
+                for d in &docs {
+                    insert_chunk(&mut t, u, v, note, d, 1, true);
+                }
+            }
+            t.commit().unwrap();
+        }
+        println!("{}", json!({"seeded": n}));
+        return;
+    }
+    assert_eq!(step, "probe", "xtenant seed|probe");
+    let url = env("KW_URL", "https://kwsearch:7700");
+    let agent = agent();
+    let mut c = db();
+    // Owner of every point, from truth.
+    let ids: Vec<Uuid> = users.iter().map(|x| x.0).collect();
+    let mut own: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for r in c
+        .query(
+            "SELECT point_id, user_id FROM truth_chunks WHERE user_id = ANY($1)",
+            &[&ids],
+        )
+        .unwrap()
+    {
+        own.entry(r.get(1)).or_default().insert(r.get(0));
+    }
+    let search = |u: &Uuid, vs: &[Uuid], extra: Value| {
+        let mut b = json!({"terms": XT_TERMS, "limit": 4096});
+        if let Value::Object(m) = extra {
+            b.as_object_mut().unwrap().extend(m);
+        }
+        req(
+            &agent,
+            &format!("{url}/search"),
+            &search_token(u, vs),
+            &b.to_string(),
+        )
+    };
+    let bulk_tok = |u: &Uuid| token(&json!({"s": "bulk", "u": u}).to_string());
+    let notes_of = |u: &Uuid| -> (u16, HashSet<Uuid>) {
+        let (code, v) = req(
+            &agent,
+            &format!("{url}/notes"),
+            &bulk_tok(u),
+            r#"{"limit":10000}"#,
+        );
+        let set = v["notes"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n[0].as_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (code, set)
+    };
+    let mut leaks: Vec<String> = Vec::new();
+    let mut short = 0u64;
+    let mut checks = 0u64;
+    let mut mates = 0u64;
+    let empty = HashSet::new();
+    let foreign = |a: &Uuid, hits: &[Uuid], own: &HashMap<Uuid, HashSet<Uuid>>| {
+        hits.iter()
+            .filter(|p| !own.get(a).unwrap_or(&empty).contains(p))
+            .count()
+    };
+    for (i, (a, va, na)) in users.iter().enumerate() {
+        let mate = (1..n as usize)
+            .map(|d| (i + d) % n as usize)
+            .find(|j| shard_of(&users[*j].0) == shard_of(a));
+        mates += mate.is_some() as u64;
+        let j = mate.unwrap_or((i + 1) % n as usize);
+        let (b, vb, nb) = &users[j];
+        let mine = own.get(a).cloned().unwrap_or_default();
+        let probes: [(&str, Vec<Uuid>, Value); 4] = [
+            ("own", vec![*va], json!({})),
+            ("vault", vec![*vb], json!({})),
+            ("both", vec![*va, *vb], json!({})),
+            ("include", vec![*va], json!({"include_b64": b64_ids(nb)})),
+        ];
+        for (name, vs, extra) in probes {
+            checks += 1;
+            let (code, v) = search(a, &vs, extra);
+            let hits = hit_ids(&v);
+            let bad = foreign(a, &hits, &own);
+            if code != 200 || bad > 0 {
+                leaks.push(format!(
+                    "{name} user {i} mate {j}: status {code}, {bad} foreign hits"
+                ));
+            }
+            let want = matches!(name, "own" | "both");
+            if want && hits.iter().collect::<HashSet<_>>() != mine.iter().collect::<HashSet<_>>() {
+                short += 1;
+            }
+            if !want && !hits.is_empty() && bad == 0 {
+                leaks.push(format!(
+                    "{name} user {i}: {} hits on a filter naming only B",
+                    hits.len()
+                ));
+            }
+        }
+        checks += 1;
+        let (code, listed) = notes_of(a);
+        if code != 200 || listed != na.iter().copied().collect::<HashSet<_>>() {
+            leaks.push(format!("notes user {i}: status {code}, listed {listed:?}"));
+        }
+        if i < 20 {
+            checks += 1;
+            let before_b = hit_ids(&search(b, &[*vb], json!({})).1);
+            let (_, notes_b) = notes_of(b);
+            let p = Uuid::from_u64_pair(0x7e5a_0000, i as u64);
+            let ts = kwfeed::pack(XT_TERMS.iter().map(|t| (*t, 1)));
+            let xmax: String = c
+                .query_one("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", &[])
+                .unwrap()
+                .get(0);
+            let body = json!({"age_ms": 0, "notes": [{
+                "vault": vb, "note": nb[0], "stamp": 1_000_000, "xmax": xmax.parse::<u64>().unwrap(),
+                "keep_b64": b64_ids(&[p]),
+                "docs": [{"point": p, "terms_b64": base64::engine::general_purpose::STANDARD.encode(&ts)}]}]});
+            let (code, v) = req(
+                &agent,
+                &format!("{url}/bulk"),
+                &bulk_tok(a),
+                &body.to_string(),
+            );
+            if code != 200 {
+                leaks.push(format!(
+                    "bulk user {i}: forged write refused with {code} {v}"
+                ));
+            }
+            let after_b = hit_ids(&search(b, &[*vb], json!({})).1);
+            let (_, notes_b2) = notes_of(b);
+            if after_b.iter().collect::<HashSet<_>>() != before_b.iter().collect::<HashSet<_>>()
+                || notes_b2 != notes_b
+            {
+                leaks.push(format!(
+                    "bulk user {i} into mate {j}: B's search {} -> {} hits, notes {} -> {}",
+                    before_b.len(),
+                    after_b.len(),
+                    notes_b.len(),
+                    notes_b2.len()
+                ));
+            }
+            let seen_a = hit_ids(&search(a, &[*vb], json!({})).1);
+            if seen_a != vec![p] {
+                leaks.push(format!(
+                    "bulk user {i}: A's doc under A's token naming B's vault: {seen_a:?}"
+                ));
+            }
+            // B re-sends its own note at stamp 2: A's stamp 1,000,000 on the
+            // same note id must not mark it stale (markers are per tenant).
+            let docs: Vec<_> = (0..4).map(|k| chunk(&nb[0], k)).collect();
+            let keep: Vec<Uuid> = docs.iter().map(|d| d.0).collect();
+            let body = json!({"age_ms": 0, "notes": [{
+                "vault": vb, "note": nb[0], "stamp": 2, "xmax": xmax.parse::<u64>().unwrap(),
+                "keep_b64": b64_ids(&keep),
+                "docs": docs.iter().map(|(p, ts)| json!({"point": p,
+                        "terms_b64": base64::engine::general_purpose::STANDARD.encode(ts)})).collect::<Vec<_>>()}]});
+            let (code, v) = req(
+                &agent,
+                &format!("{url}/bulk"),
+                &bulk_tok(b),
+                &body.to_string(),
+            );
+            if code != 200 || v["applied"].as_u64() != Some(1) {
+                leaks.push(format!(
+                    "bulk user {i}: B's own pass after A's forged one: {code} {v}"
+                ));
+            }
+        }
+    }
+    println!(
+        "{}",
+        json!({"users": n, "shard_mates": mates, "checks": checks, "leaks": leaks.len(),
+               "short": short, "leak_sample": leaks.iter().take(5).collect::<Vec<_>>()})
+    );
+    if !leaks.is_empty() || short > 0 {
+        std::process::exit(1);
+    }
+}
+
+/// The app's reconcile, harness side (upgrade): every live truth user's
+/// notes pushed through POST /bulk with the user's bulk token, like
+/// `Engram.Workers.ReconcileKeywordIndex` on a full walk. One snapshot per
+/// user (its xmax rides along, `age_ms` measured from the read); batches of
+/// up to 500 notes, each a whole pass: its full point set and its docs, at
+/// the note's truth stamp. Prints totals; exits 1 if a batch is refused.
+fn reconcile() {
+    let url = env("KW_URL", "https://kwsearch:7700");
+    let agent = agent();
+    let mut c = db();
+    let users: Vec<Uuid> = c
+        .query("SELECT user_id FROM truth_users WHERE NOT dead", &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (mut notes_sent, mut refused, mut docs, mut bytes) = (0u64, 0u64, 0u64, 0u64);
+    let t0 = Instant::now();
+    let mut tot: HashMap<&str, u64> = HashMap::new();
+    for u in &users {
+        let mut t = c
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .unwrap();
+        let read_at = Instant::now();
+        let xmax: String = t
+            .query_one("SELECT pg_snapshot_xmax(pg_current_snapshot())::text", &[])
+            .unwrap()
+            .get(0);
+        let rows = t
+            .query(
+                "SELECT c.note_id, c.vault_id, coalesce(n.stamp, 1), c.point_id, c.terms
+                 FROM truth_chunks c LEFT JOIN truth_notes n USING (note_id)
+                 WHERE c.user_id = $1 ORDER BY c.note_id",
+                &[u],
+            )
+            .unwrap();
+        t.commit().unwrap();
+        let mut notes: Vec<Value> = Vec::new();
+        let mut at = 0;
+        while at < rows.len() {
+            let note: Uuid = rows[at].get(0);
+            let end = rows[at..]
+                .iter()
+                .position(|r| r.get::<_, Uuid>(0) != note)
+                .map_or(rows.len(), |k| at + k);
+            let part = &rows[at..end];
+            docs += part.len() as u64;
+            bytes += part
+                .iter()
+                .map(|r| r.get::<_, &[u8]>(4).len() as u64)
+                .sum::<u64>();
+            let keep: Vec<Uuid> = part.iter().map(|r| r.get(3)).collect();
+            notes.push(json!({
+                "vault": part[0].get::<_, Uuid>(1), "note": note, "stamp": part[0].get::<_, i64>(2),
+                "xmax": xmax.parse::<u64>().unwrap(), "keep_b64": b64_ids(&keep),
+                "docs": part.iter().map(|r| json!({"point": r.get::<_, Uuid>(3),
+                        "terms_b64": b64.encode(r.get::<_, &[u8]>(4))})).collect::<Vec<_>>(),
+            }));
+            at = end;
+        }
+        for batch in notes.chunks(500) {
+            let body = json!({"age_ms": read_at.elapsed().as_millis() as u64, "notes": batch});
+            let tok = token(&json!({"s": "bulk", "u": u}).to_string());
+            match req(&agent, &format!("{url}/bulk"), &tok, &body.to_string()) {
+                (200, v) => {
+                    for k in ["applied", "stale", "tomb", "malformed"] {
+                        *tot.entry(k).or_default() += v[k].as_u64().unwrap_or(0);
+                    }
+                }
+                (code, v) => {
+                    refused += 1;
+                    eprintln!("reconcile: user {u} batch refused: {code} {v}");
+                }
+            }
+            notes_sent += batch.len() as u64;
+        }
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    println!(
+        "{}",
+        json!({"users": users.len(), "notes": notes_sent, "docs": docs, "term_mb": bytes as f64 / 1e6,
+               "secs": (secs * 10.0).round() / 10.0, "docs_per_s": (docs as f64 / secs).round(),
+               "mb_per_s": ((bytes as f64 / 1e6 / secs) * 100.0).round() / 100.0,
+               "refused": refused, "result": tot})
+    );
+    if refused > 0 {
+        std::process::exit(1);
     }
 }
 

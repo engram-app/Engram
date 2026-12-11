@@ -6,13 +6,19 @@
 #
 #   B=<dir holding src/native, target> bash host.sh [tests...]
 #       tests: tls replay catchup crash panic xid restore (the default set),
-#       or bench (warm search latency on a synthetic corpus, never default)
-#   B=<dir> MEM=700m bash host.sh
-#       memory under a prod-like cap: kwsearch serve in its own container
+#       or, only when named: bench, soak, pgchaos, fuzz, upgrade (run.sh)
+#   B=<dir> MEM=700m [WRITER_THREADS=1 WRITER_HEAP_MB=50] bash host.sh [mem|mixed|bigtenant|rebuildrate]
+#       under a prod-like cap: kwsearch serve in its own container
 #       (--memory MEM, no swap, MALLOC_ARENA_MAX=2, KW_WRITER_THREADS=1,
-#       KW_WRITER_HEAP_MB=50), a ~400k-row write burst, memory sampled every
-#       second, then verify. Pass: no OOM kill, no restart, anon peak under
-#       ANON_MAX_MIB (500), verify PASS.
+#       KW_WRITER_HEAP_MB=50), memory sampled every second, then verify.
+#       mem (default): a ~400k-row write burst; mixed: searches during that
+#       burst; bigtenant: one 2M-chunk tenant; rebuildrate: a full
+#       rebuild through /bulk. Pass: no OOM kill, no restart,
+#       anon peak under ANON_MAX_MIB (500), verify PASS, and the test's own.
+#
+# Postgres keeps its data in $W/pgdata (removed with $W), never in the
+# Docker image store. pgchaos asks for Postgres restarts and outages
+# through $W/chaos (chaosd below): run.sh has no Docker access.
 #
 # Needs `target/release/kwsearch` built with the harness subcommands
 # (`--features harness` on the release build of `-p kwsearch`).
@@ -22,10 +28,14 @@ NET=kwit-net PG=kwit-pg RUN=kwit-run MEMC=kwmem-serve
 IMG=rust:1.95-bookworm
 W=$B/it-work
 RUNSH=/src/native/kwsearch/it/run.sh
-cleanup() { docker rm -f $PG $RUN $MEMC >/dev/null 2>&1 || true; docker network rm $NET >/dev/null 2>&1 || true; }
+cleanup() {
+  docker unpause $PG >/dev/null 2>&1 || true
+  docker rm -f $PG $RUN $MEMC >/dev/null 2>&1 || true; docker network rm $NET >/dev/null 2>&1 || true
+  jobs -p | xargs -r kill 2>/dev/null || true
+}
 trap cleanup EXIT
 cleanup
-rm -rf "$W"; mkdir -p "$W/secrets" "$W/pgcerts" "$W/logs"
+rm -rf "$W"; mkdir -p "$W/secrets" "$W/pgcerts" "$W/logs" "$W/pgdata" "$W/chaos"
 cd "$W/secrets"
 # Test CA + server certs for Postgres (kwit-pg) and kwsearch (localhost in
 # the run container, kwmem-serve in MEM mode), and a second CA the feed
@@ -45,6 +55,7 @@ head -c 24 /dev/urandom | base64 | tr -d '/+=' > feedpw
 head -c 48 /dev/urandom | base64 | tr -d '/+=' > metricstoken
 docker network create $NET >/dev/null
 docker run -d --name $PG --network $NET -e POSTGRES_PASSWORD="$(cat pgpw)" -v "$W/pgcerts:/certs:ro" \
+  -v "$W/pgdata:/var/lib/postgresql" \
   postgres:18 -c ssl=on -c ssl_cert_file=/certs/kwit-pg.crt -c ssl_key_file=/certs/kwit-pg.key >/dev/null
 until docker exec $PG pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
 sleep 1
@@ -53,10 +64,34 @@ docker run -d --init --name $RUN --network $NET --cpus=8 --memory=12g \
   -v "$B/target:/target" -v "$B/src:/src" -v "$W:/work" -e BIN=/target/release/kwsearch \
   -e KILLS -e SECS -e COLD -e COLD_N -e TENANTS -e THREADS -e OPS -e REPS -e KW_PASSES -e P95_MS \
   -e KW_SYNTH_CHUNKS -e KW_SYNTH_QUERIES -e KW_SYNTH_SEED -e BURST_TENANTS -e BURST_CHUNKS \
+  -e MIXED_QPS -e SOAK_H -e SOAK_TENANTS -e SOAK_KILL_MIN -e SOAK_KILL_MAX -e PGCHAOS_S -e RECOVER_S \
+  -e BIG_NOTES -e BIG_REPS -e BIG_CHUNKS -e KW_XT_USERS -e BIN_V1 -e REBUILD_TENANTS -e REBUILD_CHUNKS -e WRITER_THREADS -e WRITER_HEAP_MB \
   $( [ -d "$B/cold" ] && mountpoint -q "$B/cold" && echo "-v $B/cold:/cold" ) \
   $IMG sleep infinity >/dev/null
 
+# Host side of pgchaos: run.sh writes "<what> [secs]" to $W/chaos/req and
+# waits for $W/chaos/done. Only kwit-pg is ever touched.
+chaosd() {
+  set +e
+  local what secs
+  while docker inspect $RUN >/dev/null 2>&1; do
+    if [ -s "$W/chaos/req" ]; then
+      read -r what secs < "$W/chaos/req"; rm -f "$W/chaos/req"
+      case $what in
+        restart) docker restart -t 5 $PG >/dev/null
+                 until docker exec $PG pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done ;;
+        netdrop) docker network disconnect $NET $PG; sleep "$secs"; docker network connect $NET $PG ;;
+        pause)   docker pause $PG >/dev/null; sleep "$secs"; docker unpause $PG >/dev/null ;;
+        *)       echo "chaosd: unknown request $what" >&2 ;;
+      esac
+      echo "$what $(date +%s)" > "$W/chaos/done"
+    fi
+    sleep 0.5
+  done
+}
+
 if [ -z "${MEM:-}" ]; then
+  chaosd &
   docker exec $RUN bash $RUNSH "$@"
   exit
 fi
@@ -65,7 +100,7 @@ fi
 fails=0
 docker exec $RUN bash $RUNSH memprep || fails=$((fails+1))
 docker run -d --name $MEMC --network $NET --memory "$MEM" --memory-swap "$MEM" --restart on-failure \
-  -e MALLOC_ARENA_MAX=2 -e KW_WRITER_THREADS=1 -e KW_WRITER_HEAP_MB=50 -e RUST_BACKTRACE=1 \
+  -e MALLOC_ARENA_MAX=2 -e KW_WRITER_THREADS=${WRITER_THREADS:-1} -e KW_WRITER_HEAP_MB=${WRITER_HEAP_MB:-50} -e RUST_BACKTRACE=1 \
   -e KW_DATA=/work/kw-mem -e KW_LISTEN=0.0.0.0:7700 \
   -e KW_FEED_URL=postgres://kwsearch_feed@kwit-pg:5432/postgres -e KW_FEED_PASSWORD_FILE=/work/secrets/feedpw \
   -e KW_FEED_CA_FILE=/work/secrets/ca.crt -e KW_TOKEN_KEYS_FILE=/work/secrets/tokenkeys \
@@ -99,7 +134,9 @@ rm -f "$W/mem.stop"
 ) > "$W/logs/mem.log" &
 SAMPLER=$!
 
-docker exec -e KW_URL=https://$MEMC:7700 $RUN bash $RUNSH mem || fails=$((fails+1))
+for t in ${@:-mem}; do
+  docker exec -e KW_URL=https://$MEMC:7700 $RUN bash $RUNSH "$t" || fails=$((fails+1))
+done
 touch "$W/mem.stop"; wait $SAMPLER || true
 kill $EVENTS 2>/dev/null || true
 read -r oomk restarts < <(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' $MEMC)
