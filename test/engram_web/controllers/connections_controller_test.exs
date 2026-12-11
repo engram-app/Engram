@@ -385,7 +385,7 @@ defmodule EngramWeb.ConnectionsControllerTest do
     # The access token used to keep working for up to 15 minutes after a
     # Disconnect; it must be refused on the very next request.
     test "the disconnected device's access token gets 401 at once", %{conn: conn} do
-      user = insert(:user)
+      user = :user |> insert() |> ensure_external_id()
       lift_api_rps_cap!(user)
       vault = insert(:vault, user: user)
       {:ok, auth} = DeviceFlow.start_device_flow("plugin")

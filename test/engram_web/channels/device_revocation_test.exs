@@ -21,7 +21,8 @@ defmodule EngramWeb.DeviceRevocationTest do
   alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
 
   setup do
-    user = insert(:user)
+    # A token's `sub` is the user's external_id (`Accounts.generate_jwt/2`).
+    user = :user |> insert() |> EngramWeb.ConnCase.ensure_external_id()
     vault = insert(:vault, user: user)
     topic = "user_socket:#{user.id}"
     EngramWeb.Endpoint.subscribe(topic)
