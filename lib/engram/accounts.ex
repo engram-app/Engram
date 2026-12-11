@@ -530,13 +530,17 @@ defmodule Engram.Accounts do
           |> select([rt], {rt.family_id, rt.user_id})
           |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
 
-        # Evict only: the owner is kicked once below, after commit.
+        # Evict only: the owner is kicked once, queued after the eviction so
+        # a reconnect re-checks against the evicted cache. Queued, not called
+        # after this block: inside a caller's queue-owning transaction
+        # (`PasswordReset.redeem/2`) a kick here would land before that
+        # transaction commits, and a reconnect would still see the old rows.
         DeviceFlow.families_revoked(families, disconnect: false)
+        Repo.after_commit(fn -> SessionInvalidator.disconnect_user(user_id) end)
 
         result
       end)
 
-    SessionInvalidator.disconnect_user(user_id)
     result
   end
 
