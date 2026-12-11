@@ -113,7 +113,10 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 	}
 	const doc = await s.manager.getDoc(noteId);
 	const localGen = s.manager.getGen(noteId);
-	if (serverGen <= localGen || session !== s) {
+	// Equal: a late reply about the generation this doc already holds. An
+	// OLDER one is a late frame or a restored server: the rebase asks the
+	// row, and `lineage_current` below tells them apart.
+	if (serverGen === localGen || session !== s) {
 		return;
 	}
 	const update = await s.manager.encodeStateAsUpdate(noteId);
@@ -139,26 +142,50 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 	}
 	switch (reply.reason) {
 		case "lineage_current":
-			// The doc already IS the current lineage (its generation record was
-			// lost): record it and sync normally. Nothing is dropped.
-			if (typeof reply.gen === "number") {
-				await s.manager.setGen(noteId, reply.gen);
-				s.enrollment.reset(noteId);
-				s.enrollment.enroll(noteId);
+			if (typeof reply.gen !== "number") {
+				return;
 			}
+			if (reply.gen < localGen) {
+				// The row is BEHIND this doc: a database restored from before a
+				// compaction. This doc is not its lineage and never merges into
+				// it: keep the text, then adopt the server's generation.
+				rlog().warn(
+					"crdt",
+					`lineage: server is at gen ${reply.gen}, behind note=${noteId} gen ${localGen}; adopting`,
+				);
+				await keepTextThenAdopt(s, noteId, text, reply.gen);
+				return;
+			}
+			// The doc already IS the current lineage (its generation record was
+			// lost, or the hint was a late frame): record it and sync normally.
+			// Nothing is dropped.
+			await s.manager.setGen(noteId, reply.gen);
+			s.enrollment.reset(noteId);
+			s.enrollment.enroll(noteId);
 			return;
 		case "lineage_expired":
 		case "frame_too_large":
-			if (text.trim() !== "" && conflictCopy) {
-				await conflictCopy(noteId, text);
-			}
-			await adopt(s, noteId, reply.gen ?? serverGen);
+			await keepTextThenAdopt(s, noteId, text, reply.gen ?? serverGen);
 			return;
 		default:
 			// busy past the budget, not found, or an unknown reply: keep the doc.
 			// The next stale reply retries.
 			return;
 	}
+}
+
+/** The local doc cannot carry over: keep its text as a conflict copy, then
+ *  adopt the server's lineage of generation `gen`. */
+async function keepTextThenAdopt(
+	s: Session,
+	noteId: string,
+	text: string,
+	gen: number,
+): Promise<void> {
+	if (text.trim() !== "" && conflictCopy) {
+		await conflictCopy(noteId, text);
+	}
+	await adopt(s, noteId, gen);
 }
 
 async function adopt(s: Session, noteId: string, gen: number): Promise<void> {
@@ -318,7 +345,7 @@ export function startCrdtSession(opts: StartSessionOpts): void {
 	channel = new CrdtChannel({
 		manager,
 		send: opts.push,
-		onNewerGeneration: (docId, gen) => handleLineageStale(docId, gen),
+		onGenerationMismatch: (docId, gen) => handleLineageStale(docId, gen),
 	});
 	rebaseTransport = opts.rebase ?? null;
 	conflictCopy = opts.keepConflictCopy ?? null;
@@ -523,7 +550,8 @@ export function subscribeToDocReset(cb: (noteId: string) => void): () => void {
 	return () => resetListeners.delete(cb);
 }
 
-/** `lineage_stale` from the server, or a pushed frame of a newer generation. */
+/** `lineage_stale` from the server, a `room_unavailable` naming a gen, or a
+ *  pushed frame of another generation. */
 export function handleLineageStale(noteId: string, gen: number): void {
 	if (!session || recovering.has(noteId)) {
 		return;

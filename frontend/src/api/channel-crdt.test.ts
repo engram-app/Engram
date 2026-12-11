@@ -57,6 +57,7 @@ const sessionMock = vi.hoisted(() => ({
 	notifyCrdtChannelError: vi.fn(),
 	resyncOpenDocs: vi.fn(),
 	scheduleRehandshake: vi.fn(),
+	handleLineageStale: vi.fn(),
 	getCrdtSyncStatus: vi.fn(() => "connecting"),
 	subscribeToCrdtSyncStatus: vi.fn(() => () => {}),
 }));
@@ -160,6 +161,30 @@ describe("crdt channel wiring", () => {
 		it("error {} (unknown reason) → rehandshake after 1000ms", async () => {
 			const ch = await connectAndPush();
 			ch.__firePush("error", {});
+			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
+		});
+
+		it("error {reason:'lineage_stale', gen} → recovery, NO rehandshake", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "lineage_stale", gen: 3, doc_id: DOC });
+			expect(sessionMock.handleLineageStale).toHaveBeenCalledWith(DOC, 3);
+			expect(sessionMock.scheduleRehandshake).not.toHaveBeenCalled();
+		});
+
+		// The doc is AHEAD of the room: a room bound just before a compaction,
+		// or a database restored from before one. Recovery asks the server's
+		// row which; the ordinary retry still runs.
+		it("error {reason:'room_unavailable', gen} → recovery AND rehandshake", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "room_unavailable", gen: 0, doc_id: DOC });
+			expect(sessionMock.handleLineageStale).toHaveBeenCalledWith(DOC, 0);
+			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
+		});
+
+		it("error {reason:'room_unavailable'} with no gen → rehandshake only", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "room_unavailable" });
+			expect(sessionMock.handleLineageStale).not.toHaveBeenCalled();
 			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
 		});
 

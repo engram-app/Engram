@@ -23,15 +23,16 @@ export interface CrdtChannelOptions {
 	/** Transport: send a base64-encoded y-protocols frame for `docId`, with the
 	 *  lineage generation of the local doc it came from. */
 	send: CrdtSend;
-	/** A pushed frame of a NEWER generation than the local doc: the note was
-	 *  compacted. The frame is dropped; this starts the rebase. */
-	onNewerGeneration?: (docId: string, gen: number) => void;
+	/** A pushed frame of ANOTHER generation than the local doc (dropped).
+	 *  Newer: the note was compacted. Older: a late frame, or a server restored
+	 *  from before a compaction. Recovery asks the server which. */
+	onGenerationMismatch?: (docId: string, gen: number) => void;
 }
 
 export class CrdtChannel {
 	private readonly mgr: CrdtManager;
 	private readonly send: CrdtSend;
-	private readonly onNewerGeneration: (docId: string, gen: number) => void;
+	private readonly onGenerationMismatch: (docId: string, gen: number) => void;
 	private readonly initiated = new Set<string>();
 	/** docIds whose STEP1 reply has already been timed. `handleFrame` runs for
 	 *  EVERY inbound sync frame, so stamping `step1:reply` there unguarded
@@ -43,7 +44,7 @@ export class CrdtChannel {
 	constructor(opts: CrdtChannelOptions) {
 		this.mgr = opts.manager;
 		this.send = opts.send;
-		this.onNewerGeneration = opts.onNewerGeneration ?? (() => undefined);
+		this.onGenerationMismatch = opts.onGenerationMismatch ?? (() => undefined);
 	}
 
 	/** Every frame goes out tagged with the generation of the doc it came from. */
@@ -111,9 +112,7 @@ export class CrdtChannel {
 				"crdt",
 				`handleFrame: gen ${gen} frame dropped, doc is gen ${local} note=${path}`,
 			);
-			if (gen > local) {
-				this.onNewerGeneration(this.mgr.docId(path), gen);
-			}
+			this.onGenerationMismatch(this.mgr.docId(path), gen);
 			return;
 		}
 		try {

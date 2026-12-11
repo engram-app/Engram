@@ -668,6 +668,12 @@ export async function connectChannel({
 						crdtHandleLineageStale(docId, resp.gen);
 						return;
 					}
+					if (resp?.reason === "room_unavailable" && typeof resp.gen === "number") {
+						// This doc is AHEAD of the room: a room bound just before a
+						// compaction (the retry below heals it) or a database restored
+						// from before one (it never will). Recovery asks the row which.
+						crdtHandleLineageStale(docId, resp.gen);
+					}
 					if (resp?.reason === "frame_too_large") {
 						// Retrying would re-send the same oversized diff and loop.
 						console.error(`CRDT frame rejected (frame_too_large) for ${docId} — edit not synced`);

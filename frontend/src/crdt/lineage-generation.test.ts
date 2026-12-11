@@ -51,16 +51,34 @@ describe("CrdtChannel generation tags", () => {
 	it("drops a frame of another generation; a newer one starts recovery", async () => {
 		const id = nextId();
 		const mgr = mkManager();
-		const onNewer = vi.fn();
-		const ch = new CrdtChannel({ manager: mgr, send: () => {}, onNewerGeneration: onNewer });
+		const onMismatchNewer = vi.fn();
+		const ch = new CrdtChannel({
+			manager: mgr,
+			send: () => {},
+			onGenerationMismatch: onMismatchNewer,
+		});
 		await mgr.getDoc(id);
 
 		await ch.handleFrame(id, updateFrame("from-gen-1"), 1);
 		expect((await mgr.getSharedText(id)).toString()).toBe("");
-		expect(onNewer).toHaveBeenCalledWith(id, 1);
+		expect(onMismatchNewer).toHaveBeenCalledWith(id, 1);
 
 		await ch.handleFrame(id, updateFrame("same-gen"), 0);
 		expect((await mgr.getSharedText(id)).toString()).toBe("same-gen");
+	});
+});
+
+describe("CrdtChannel: an OLDER generation", () => {
+	it("is dropped and still reported: a late frame or a restored server", async () => {
+		const id = nextId();
+		const mgr = mkManager();
+		const onMismatch = vi.fn();
+		const ch = new CrdtChannel({ manager: mgr, send: () => {}, onGenerationMismatch: onMismatch });
+		await mgr.setGen(id, 2);
+
+		await ch.handleFrame(id, updateFrame("restored-gen-0"), 0);
+		expect((await mgr.getSharedText(id)).toString()).toBe("");
+		expect(onMismatch).toHaveBeenCalledWith(id, 0);
 	});
 });
 
@@ -155,5 +173,60 @@ describe("lineage recovery", () => {
 		expect(resets).toEqual([]);
 		const h = await openDoc(id);
 		expect(h!.ytext.toString()).toBe("offline edit");
+	});
+});
+
+// A database restored from a backup taken before a compaction: the server's
+// row is at an OLDER generation than this tab's doc. Its doc is not this
+// doc's lineage; nothing may merge across.
+describe("server generation goes down (database restore)", () => {
+	afterEach(() => stopCrdtSession());
+
+	async function restoredSession(reply: RebaseReply) {
+		const id = nextId();
+		const seed = mkManager();
+		await seed.setGen(id, 2);
+		seed.closeDoc(id);
+		const rebase = vi.fn(async () => reply);
+		const keepConflictCopy = vi.fn(async () => {});
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase, keepConflictCopy });
+		const h = await openDoc(id);
+		h!.ytext.insert(0, "local text");
+		const resets: string[] = [];
+		const unsub = subscribeToDocReset((r) => resets.push(r));
+		// A gen-0 frame, or a room_unavailable naming gen 0.
+		handleLineageStale(id, 0);
+		await __lineageRecovery(id);
+		unsub();
+		return { id, rebase, keepConflictCopy, resets };
+	}
+
+	it("the row is behind: copy the local text, adopt the server's generation", async () => {
+		const { id, rebase, keepConflictCopy, resets } = await restoredSession({
+			ok: false,
+			reason: "lineage_current",
+			gen: 0,
+		});
+		expect(rebase).toHaveBeenCalledTimes(1);
+		expect(keepConflictCopy).toHaveBeenCalledWith(id, "local text");
+		expect(resets).toEqual([id]);
+		const h = await openDoc(id);
+		expect(h!.ytext.toString()).toBe("");
+		stopCrdtSession();
+		const after = mkManager();
+		await after.getDoc(id);
+		expect(after.getGen(id)).toBe(0);
+	});
+
+	it("the row is at the doc's generation (a late frame): nothing dropped", async () => {
+		const { id, keepConflictCopy, resets } = await restoredSession({
+			ok: false,
+			reason: "lineage_current",
+			gen: 2,
+		});
+		expect(keepConflictCopy).not.toHaveBeenCalled();
+		expect(resets).toEqual([]);
+		const h = await openDoc(id);
+		expect(h!.ytext.toString()).toBe("local text");
 	});
 });
