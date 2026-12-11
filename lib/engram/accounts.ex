@@ -1024,7 +1024,7 @@ defmodule Engram.Accounts do
     # together) returned the key with `:all` scope. No mapping rows means
     # unrestricted.
     row =
-      Repo.as_discovery_role("engram_key_lookup", fn ->
+      Repo.as_discovery_role(:engram_key_lookup, fn ->
         Repo.one(
           from(k in ApiKey,
             where: k.key_hash == ^key_hash,

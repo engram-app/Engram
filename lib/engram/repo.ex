@@ -252,7 +252,8 @@ defmodule Engram.Repo do
   # with no tenant set never gets the discovery read. Created by
   # `Engram.Release.prepare_database/0`; engram_app holds each one
   # `WITH INHERIT FALSE, SET TRUE`.
-  @discovery_roles ~w(engram_key_lookup engram_sub_lookup)
+  @discovery_roles [:engram_key_lookup, :engram_sub_lookup]
+  @type discovery_role :: :engram_key_lookup | :engram_sub_lookup
 
   @doc """
   Runs `fun` as a discovery role (`engram_key_lookup` for API keys,
@@ -268,7 +269,7 @@ defmodule Engram.Repo do
   queue like `transaction_after_commit/1`: anything queued during the read
   runs once its transaction has ended and the connection is released.
   """
-  @spec as_discovery_role(String.t(), (-> result)) :: result when result: term()
+  @spec as_discovery_role(discovery_role(), (-> result)) :: result when result: term()
   def as_discovery_role(role, fun) when role in @discovery_roles and is_function(fun, 0) do
     {:ok, result} =
       transaction_after_commit(fn ->
@@ -277,7 +278,7 @@ defmodule Engram.Repo do
           query!(
             "WITH prev AS MATERIALIZED (SELECT current_setting('role') AS r) " <>
               "SELECT r, set_config('role', $1, true) FROM prev",
-            [role],
+            [Atom.to_string(role)],
             source: "discovery_role_enter"
           )
 

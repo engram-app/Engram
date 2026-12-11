@@ -1707,7 +1707,7 @@ defmodule Engram.Billing do
   """
   @spec get_subscription_by_paddle_id(String.t()) :: Subscription.t() | nil
   def get_subscription_by_paddle_id(subscription_id) do
-    Repo.as_discovery_role("engram_sub_lookup", fn ->
+    Repo.as_discovery_role(:engram_sub_lookup, fn ->
       Repo.one(from(s in Subscription, where: s.paddle_subscription_id == ^subscription_id))
     end)
   end
