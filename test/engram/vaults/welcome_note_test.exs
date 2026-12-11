@@ -131,6 +131,34 @@ defmodule Engram.Vaults.WelcomeNoteTest do
       [c | _] = Markdown.parse("## Mine\n\nZymurgy is the study of fermentation.", "A.md")
       refute WelcomeNote.seed_chunk?(c)
     end
+
+    # The note asks the user to tick its boxes. A ticked box is not the
+    # user's own words (as `done: true` is not), so the section's known
+    # words must still carry no keyword terms (security F3).
+    test "a seed section with its boxes ticked is still a seed chunk; one with a word changed is not" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+
+      ticked =
+        seed
+        |> String.replace("- [ ] Click this line.", "- [x] Click this line.")
+        |> String.replace("- [ ] Tick one", "- [X] Tick one")
+
+      [try] =
+        for %{kind: "prose"} = c <- Markdown.parse(ticked, "A.md"),
+            c.context_text =~ "Tick one",
+            do: c
+
+      assert WelcomeNote.seed_chunk?(try)
+
+      worded = String.replace(seed, "- [ ] Click this line.", "- [x] Clack this line.")
+
+      [own] =
+        for %{kind: "prose"} = c <- Markdown.parse(worded, "A.md"),
+            c.context_text =~ "Clack",
+            do: c
+
+      refute WelcomeNote.seed_chunk?(own)
+    end
   end
 
   describe "content/1" do

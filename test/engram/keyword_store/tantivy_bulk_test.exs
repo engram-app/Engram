@@ -601,11 +601,12 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       before = chunk_points(note)
       upserts_before = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
 
-      # The note's own first suggestion: tick a box (one section changes).
-      ticked =
-        String.replace(seed, "- [ ] Click this line.", "- [x] Click this line.", global: false)
+      # The user's own words in one section (a tick alone is not: see
+      # "ticked" below).
+      worded =
+        String.replace(seed, "- [ ] Click this line.", "- [x] Own words.", global: false)
 
-      edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+      edited = indexed_note!(user, vault, WelcomeNote.path(), worded)
       fresh = chunk_points(edited) -- before
       kept = chunk_points(edited) -- fresh
       assert fresh != [] and kept != [], "precondition: one section changed, others reused"
@@ -622,6 +623,23 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       [n] = pushed_notes()
       empty = for d <- n["docs"], d["terms_b64"] == "", do: d["point"]
       assert Enum.sort(empty) == Enum.sort(kept)
+    end
+
+    test "ticked: the note's own first suggestion leaves every section without terms",
+         %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      before = chunk_points(note)
+
+      ticked =
+        String.replace(seed, "- [ ] Tick one", "- [x] Tick one", global: false)
+
+      edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+      assert chunk_points(edited) -- before != [], "precondition: the tick wrote a new point"
+
+      latest = Map.take(latest_upserts(note.id), chunk_points(edited))
+      assert Enum.sort(Map.keys(latest)) == chunk_points(edited)
+      assert Enum.all?(Map.values(latest), &(&1 == <<>>)), "a ticked seed section got terms"
     end
 
     test "moved (renamed into a folder) unedited: still empty, nothing re-fed",

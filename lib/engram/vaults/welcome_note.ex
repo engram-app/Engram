@@ -171,9 +171,12 @@ defmodule Engram.Vaults.WelcomeNote do
 
   A frontmatter chunk matches with its `created` date, its `done` checkbox
   and the store's block form of `tags` normalised (none is the user's own
-  words); any other property makes it the user's. The seed's inputs are
+  words); any other property makes it the user's. A body chunk matches
+  with its task boxes ticked (`- [x]`): the note asks the user to tick
+  one, and a tick is not the user's words either. The seed's inputs are
   parsed once per node, and a chunk is compared only against seed texts
-  of its own byte size.
+  of its own byte size (a tick keeps the size), so only a chunk of a seed
+  text's size is ever unticked.
   """
   @spec seed_chunk?(%{context_text: iodata()}) :: boolean()
   def seed_chunk?(%{kind: "frontmatter", context_text: text}),
@@ -184,9 +187,13 @@ defmodule Engram.Vaults.WelcomeNote do
   defp seed_text?(text) do
     case Map.get(seed_texts(), IO.iodata_length(text)) do
       nil -> false
-      texts -> MapSet.member?(texts, IO.iodata_to_binary(text))
+      texts -> MapSet.member?(texts, untick(IO.iodata_to_binary(text)))
     end
   end
+
+  # Every task box back to `[ ]`. One byte for one byte (no `u` flag), so a
+  # chunk keeps its byte size and its `seed_texts/0` bucket.
+  defp untick(text), do: String.replace(text, ~r/^(\s*[-*+] )\[[^\]\s]\]/m, "\\1[ ]")
 
   defp seed_texts do
     with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
@@ -197,7 +204,7 @@ defmodule Engram.Vaults.WelcomeNote do
           %{context_text: text} = chunk <- Engram.Parsers.Markdown.parse(seeded, @path),
           do: if(chunk.kind == "frontmatter", do: normalise_frontmatter(text), else: text)
         )
-        |> Enum.map(&IO.iodata_to_binary/1)
+        |> Enum.map(&untick(IO.iodata_to_binary(&1)))
         |> Enum.group_by(&byte_size/1)
         |> Map.new(fn {size, texts} -> {size, MapSet.new(texts)} end)
 

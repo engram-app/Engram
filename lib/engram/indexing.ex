@@ -4109,7 +4109,7 @@ defmodule Engram.Indexing do
 
   # While the feed is written (`key` non-nil) an entry carries the chunk's
   # feed terms, from the sparse encode's own pass; the sparse store never
-  # sees them. Plaintext only where no pass made terms (the Welcome guard).
+  # sees them. Text only where no pass made its terms (`keyword_entry/3`).
   defp feed_entry(entry, _chunk, nil, _terms), do: entry
   defp feed_entry(entry, chunk, _key, terms), do: keyword_entry(entry, chunk, terms)
 
