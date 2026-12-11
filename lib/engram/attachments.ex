@@ -330,7 +330,11 @@ defmodule Engram.Attachments do
         # only ever saw a new/changed attachment via the next manual pull.
         # The plugin's WebSocket handler already fetches + materializes any
         # attachment "upsert" event, so no plugin change is needed.
-        broadcast_attachment(user.id, vault.id, "upsert", path, att)
+        #
+        # Not for a client-sealed write: it is pending, and every peer that
+        # GETs it would get 503 and drop the event. Its verdict announces it
+        # (spec 2026-12-09 section 4).
+        unless opts[:direct], do: broadcast_attachment(user.id, vault.id, "upsert", path, att)
         {:ok, att}
 
       {:error, {:stale_base, live}} = err ->
@@ -378,6 +382,7 @@ defmodule Engram.Attachments do
            # here was a 40P01 cycle with it (#2339). write_row's next_seq!
            # re-enters this lock.
            :ok <- Repo.with_tenant!(user.id, fn -> Engram.Vaults.lock_seq!(vault.id) end),
+           :ok <- direct_refusal(user, existing, opts),
            # Under the vault lock no folder moves (`settle_count/3`): heal the
            # path here, in the write's transaction. A row it repointed onto
            # the path is not the `existing` the gates above judged: a
@@ -389,7 +394,8 @@ defmodule Engram.Attachments do
            # retiring key.
            :ok <- rotation_gate(user, dek_version),
            {:ok, insert_id, attrs} <- build.(existing),
-           {:ok, att} <- write_row(user, existing, insert_id, {attrs, dek_version}, path) do
+           {:ok, att} <- write_row(user, existing, insert_id, {attrs, dek_version}, path),
+           :ok <- enqueue_verify(att, opts) do
         # Phase B.3: path is virtual — splice the plaintext we already have
         # onto the returned struct so callers can read att.path without a
         # second decrypt round-trip.
@@ -399,6 +405,49 @@ defmodule Engram.Attachments do
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
+  end
+
+  # A client-sealed write (`opts[:direct]`) never lands on a row whose
+  # read-back failed (spec 2026-12-09 section 4): that path heals through the
+  # server route only, or a client with a sealing bug would loop. Re-read
+  # right after `lock_seq!`, the lock the verify verdict takes, so a verdict
+  # committed while this write waited (on the quota lock, or between the
+  # caller's pre-S3 check and here) is seen. Terminal for the session.
+  defp direct_refusal(user, %Attachment{id: id}, opts) do
+    if opts[:direct] do
+      state =
+        Repo.with_tenant!(user.id, fn ->
+          Repo.one(
+            from(a in Attachment,
+              where: a.id == ^id,
+              select: %Attachment{
+                verified: a.verified,
+                storage_key: a.storage_key,
+                storage_key_fp: a.storage_key_fp
+              }
+            )
+          )
+        end)
+
+      if state && verified_state(state) == false,
+        do: {:error, :direct_refused_unverified},
+        else: :ok
+    else
+      :ok
+    end
+  end
+
+  defp direct_refusal(_user, nil, _opts), do: :ok
+
+  # A client-sealed write's read-back job, inserted in the commit's own
+  # transaction (Oban's repo is `Engram.Repo`): a pending row always has a
+  # job, and a rolled-back commit leaves none (spec section 4).
+  defp enqueue_verify(%Attachment{} = att, opts) do
+    if opts[:direct] do
+      {:ok, _job} = Oban.insert(Engram.Attachments.Verify.job(att))
+    end
+
+    :ok
   end
 
   # The notes stale-base check (`Notes.stale_base?/3`): a live row that already
@@ -765,6 +814,24 @@ defmodule Engram.Attachments do
       {:ok, att} -> att
       {:error, _} -> nil
     end
+  end
+
+  @doc """
+  `fetch_existing/3` for many path HMACs in one query: `%{path_hmac =>
+  live row}`, paths with no live row absent.
+  """
+  @spec fetch_existing_many(map(), Ecto.UUID.t(), [binary()]) :: %{binary() => Attachment.t()}
+  def fetch_existing_many(_user, _vault_id, []), do: %{}
+
+  def fetch_existing_many(user, vault_id, path_hmacs) do
+    {:ok, rows} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.all(
+          from(a in scoped_live(user, vault_id), where: a.path_hmac in ^Enum.uniq(path_hmacs))
+        )
+      end)
+
+    Map.new(rows, &{&1.path_hmac, &1})
   end
 
   # `dek_version` is the version `commit_row/8` was called with, which the
