@@ -1878,12 +1878,57 @@ defmodule Engram.Attachments do
     # attachments is written once, not N times.
     moved
     |> Enum.map(fn {item, _seq, _cols, att} ->
-      {:attachment, att.id, Base.encode64(item.old_hmac), Base.encode64(item.old_basename_hmac)}
+      {att.id, item.old_hmac, item.old_basename_hmac}
     end)
-    |> then(&Engram.Workers.RewriteNoteLinks.new_for_folder(user.id, vault.id, &1))
-    |> Engram.Jobs.insert_chunked()
+    |> queue_link_rewrites(user, vault, [])
 
     Enum.map(moved, fn {item, _seq, _cols, att} -> {item, att} end)
+  end
+
+  @doc """
+  Queues the embed rewrites of a folder moved WITHOUT a cascade
+  (`Engram.Folders`, the attachment write stop): the attachments at
+  `old_paths` stay put, so their stored path hashes are still the old ones,
+  and one chain recovers each old path from `folder_move`
+  (`RewriteNoteLinks.folder_move_args/3`). One read on the live path index
+  for the whole folder. Call it in the move's transaction, so the jobs roll
+  back with it.
+  """
+  @spec queue_uncascaded_rewrites(map(), map(), [String.t()], map()) :: :ok
+  def queue_uncascaded_rewrites(_user, _vault, [], _folder_move), do: :ok
+
+  def queue_uncascaded_rewrites(user, vault, old_paths, folder_move) do
+    {:ok, fk} = Crypto.dek_filter_key(user)
+    by_hmac = Map.new(old_paths, &{Crypto.hmac_field(fk, &1), &1})
+
+    Repo.with_tenant!(user.id, fn ->
+      from(a in Attachment,
+        where:
+          a.user_id == ^user.id and a.vault_id == ^vault.id and is_nil(a.deleted_at) and
+            a.path_hmac in ^Map.keys(by_hmac),
+        select: {a.id, a.path_hmac}
+      )
+      |> Repo.all()
+      |> Enum.map(fn {id, hmac} ->
+        {id, hmac, Crypto.hmac_field(fk, Links.basename_key(by_hmac[hmac]))}
+      end)
+      |> queue_link_rewrites(user, vault, folder_move: folder_move)
+    end)
+  end
+
+  # #648/#1231: one rewrite chain (`RewriteNoteLinks.new_for_folder/4`) for
+  # moved attachments `[{id, old_path_hmac, old_basename_hmac}]`.
+  defp queue_link_rewrites([], _user, _vault, _opts), do: :ok
+
+  defp queue_link_rewrites(entries, user, vault, opts) do
+    entries
+    |> Enum.map(fn {id, path_hmac, basename_hmac} ->
+      {:attachment, id, Base.encode64(path_hmac), Base.encode64(basename_hmac)}
+    end)
+    |> then(&Engram.Workers.RewriteNoteLinks.new_for_folder(user.id, vault.id, &1, opts))
+    |> Engram.Jobs.insert_chunked()
+
+    :ok
   end
 
   # `tombstone_changeset/8` as an insert_all row.

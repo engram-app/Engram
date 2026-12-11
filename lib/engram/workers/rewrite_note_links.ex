@@ -359,7 +359,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
     targets
   end
 
-  # S5: `%{old_path_hmac => old path}` for the notes of `group` that no
+  # S5: `%{old_path_hmac => old path}` for the notes or attachments of `group` that no
   # tombstone covers, from the moved folder's old path (the chain's
   # `folder_move`) plus where each note sits under that folder now. A note no
   # longer under the folder, or whose rebuilt old path does not hash to its
@@ -367,23 +367,13 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # One folder path read and one note read per page.
   defp moved_old_paths(_user, _vault, _kind, _group, _paths, nil), do: %{}
 
-  defp moved_old_paths(user, vault, :note, group, paths, %{"folder_id" => fid} = move) do
+  defp moved_old_paths(user, vault, kind, group, paths, %{"folder_id" => fid} = move)
+       when kind in [:note, :attachment] do
     open = Enum.reject(group, &Map.has_key?(paths, &1.path_hmac))
 
     with [_ | _] <- open,
          {:ok, old_folder} <- old_folder(user, move) do
-      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open)
-    else
-      _ -> %{}
-    end
-  end
-
-  defp moved_old_paths(user, vault, :attachment, group, paths, %{"folder_id" => fid} = move) do
-    open = Enum.reject(group, &Map.has_key?(paths, &1.path_hmac))
-
-    with [_ | _] <- open,
-         {:ok, old_folder} <- old_folder(user, move) do
-      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open, :attachment)
+      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open, kind)
     else
       _ -> %{}
     end
