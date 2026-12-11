@@ -195,6 +195,12 @@ defmodule Engram.Notes.Note do
     # no note content.
     field :crdt_head, :string
 
+    # Which Yjs lineage `crdt_state` is (`Engram.Notes.CrdtGeneration`). 0
+    # until `Engram.Notes.CrdtCompaction` rebuilds the doc, which bumps it by
+    # one in the same transaction. Never cast by a changeset: only the
+    # compaction writes it.
+    field :crdt_generation, :integer, default: 0
+
     field :type_ciphertext, :binary
     field :type_nonce, :binary
     field :type_hmac, :binary
