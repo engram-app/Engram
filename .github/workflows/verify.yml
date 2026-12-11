@@ -1138,7 +1138,8 @@ jobs:
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
@@ -1779,7 +1780,8 @@ jobs:
     # !cancelled(): same repository_dispatch rationale as e2e-clerk —
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:
@@ -3835,6 +3837,10 @@ jobs:
         # Short jobs off `heavy`, CPU hogs on it (fingerprint's mix-pool).
         run: bash test/scripts/runner_pool_test.sh
 
+      - name: main push e2e self-check
+        # e2e skips after a merge, but not on nightly or the release gate.
+        run: bash test/scripts/main_push_e2e_test.sh
+
       - name: BEAM scheduler clamp self-check
         # Guards rel/env.sh's scheduler sizing. It ran in prod for an unknown
         # period doing NOTHING: written for cgroup quotas, but Fargate enforces
@@ -4820,7 +4826,8 @@ jobs:
     # Also skip via the per-job fingerprint (skip-e2e-browser =
     # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    # Not on a main push: gates nothing there (main_push_e2e_test.sh).
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
 
     env:

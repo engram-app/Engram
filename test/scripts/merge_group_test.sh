@@ -19,7 +19,7 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
 PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
 import re, sys, yaml
-from verify_wf import gate_args, ev, render, truthy
+from verify_wf import context, gate_args, ev, job_runs, render
 
 wf_path = sys.argv[1]
 wf = yaml.safe_load(open(wf_path))
@@ -27,57 +27,10 @@ on = wf.get("on", wf.get(True))  # PyYAML reads a bare `on:` key as True
 jobs = wf["jobs"]
 errs = []
 
-STATUS_FN = re.compile(r"\b(always|cancelled|success|failure)\s*\(")
-
-def needs_of(d):
-    n = d.get("needs", [])
-    return [n] if isinstance(n, str) else n
-
-def job_result(d, ctx):
-    # GitHub prefixes an `if:` that calls no status function with an
-    # implicit success(): every job in `needs` must have succeeded, so a
-    # skipped dependency skips this job too, whatever its own `if:` says.
-    deps_ok = all(ctx["needs"][n]["result"] == "success" for n in needs_of(d))
-    cond = d.get("if")
-    if cond is None:
-        return "success" if deps_ok else "skipped"
-    if not STATUS_FN.search(str(cond)) and not deps_ok:
-        return "skipped"
-    fns = {"fn_success": lambda: deps_ok,
-           "fn_failure": lambda: any(ctx["needs"][n]["result"] == "failure" for n in needs_of(d))}
-    return "success" if truthy(ev(cond, ctx, fns)) else "skipped"
-
-def context(event, ref, actor="Rasbandit", J=None):
-    J = jobs if J is None else J
-    ctx = {"github": {
-        "event_name": event, "ref": ref, "ref_name": ref.removeprefix("refs/heads/"),
-        "actor": actor, "run_id": "4242", "repository": "engram-app/Engram",
-        "event": {"inputs": {}, "client_payload": {}},
-    }, "inputs": {}}
-    fp_outputs = {k: "false" for k in J["fingerprint"]["outputs"]}
-    fp_outputs.update({"e2e-target-suite": "", "e2e-target-pattern": ""})
-    fp_outputs["bot-pr"] = str(ev(J["fingerprint"]["outputs"]["bot-pr"], ctx)).lower()
-    ctx["needs"] = {name: {"result": "success", "outputs": {}} for name in J}
-    ctx["needs"]["fingerprint"]["outputs"] = fp_outputs
-    # A job that does not run reports `skipped` to its dependents. Settle
-    # that to a fixed point so chained `needs.X.result` reads are honest.
-    for _ in range(len(J) + 1):
-        changed = False
-        for name, d in J.items():
-            res = job_result(d, ctx)
-            if ctx["needs"][name]["result"] != res:
-                ctx["needs"][name]["result"], changed = res, True
-        if not changed:
-            break
-    return ctx
-
 QUEUE_REF = "refs/heads/gh-readonly-queue/main/pr-2800-0123456789abcdef0123456789abcdef01234567"
-QUEUE = context("merge_group", QUEUE_REF)
-BRANCH = context("push", "refs/heads/feat/example")
-MAIN = context("push", "refs/heads/main")
-
-def job_runs(name, ctx):
-    return ctx["needs"][name]["result"] == "success"
+QUEUE = context(jobs, "merge_group", QUEUE_REF)
+BRANCH = context(jobs, "push", "refs/heads/feat/example")
+MAIN = context(jobs, "push", "refs/heads/main")
 
 def expect(ok, msg):
     if not ok:
@@ -115,8 +68,8 @@ for gate, expr in gate_args(jobs):
     expect(ev(expr, QUEUE) is False, f"ci does not count a merge_group skip of '{gate}' as intended")
 
 # 5. Report-only e2e and every publish/deploy/alert job stay out of the queue.
-#    e2e uses the heavy runners and gates nothing; the main push that follows
-#    the merge runs it exactly as before.
+#    e2e uses the heavy runners and gates nothing (main_push_e2e_test.sh
+#    covers the main push that follows).
 for name in ["e2e-clerk", "e2e-crdt", "headless-protocol", "e2e-browser", "version-check",
              "huge-notes", "pg-repack", "build-and-publish-image", "mirror-image-to-ecr",
              "submit-dep-graph", "deploy-frontend", "alert-ci-failure", "ledger-append",
@@ -166,7 +119,7 @@ expect(open_prs_guarded(vstep["run"]),
 import copy
 mutant = copy.deepcopy(jobs)
 mutant["prebuild-mix"]["if"] = "github.event_name != 'merge_group'"
-mq = context("merge_group", QUEUE_REF, J=mutant)
+mq = context(mutant, "merge_group", QUEUE_REF)
 for name in ["lint", "unit-tests", "migration-gates"]:
     expect(mq["needs"][name]["result"] == "skipped",
            f"self-test: '{name}' skips when the prebuild-mix it needs skips (implicit success())")

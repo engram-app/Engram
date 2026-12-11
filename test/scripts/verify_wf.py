@@ -1,5 +1,6 @@
 """Shared parsing of .github/workflows/verify.yml for the CI self-check scripts
-(check_gates_test.sh, merge_group_test.sh, runner_pool_test.sh). One source of
+(check_gates_test.sh, merge_group_test.sh, runner_pool_test.sh,
+main_push_e2e_test.sh). One source of
 truth for how the `ci` job's check-gates call is read and how GitHub
 expressions are evaluated, so the checks cannot drift apart.
 """
@@ -83,3 +84,50 @@ def render(template, ctx):
 
 def truthy(v):
     return bool(v) and v != "false"
+
+STATUS_FN = re.compile(r"\b(always|cancelled|success|failure)\s*\(")
+
+def needs_of(d):
+    n = d.get("needs", [])
+    return [n] if isinstance(n, str) else n
+
+def job_result(d, ctx):
+    # GitHub prefixes an `if:` that calls no status function with an
+    # implicit success(): every job in `needs` must have succeeded, so a
+    # skipped dependency skips this job too, whatever its own `if:` says.
+    deps_ok = all(ctx["needs"][n]["result"] == "success" for n in needs_of(d))
+    cond = d.get("if")
+    if cond is None:
+        return "success" if deps_ok else "skipped"
+    if not STATUS_FN.search(str(cond)) and not deps_ok:
+        return "skipped"
+    fns = {"fn_success": lambda: deps_ok,
+           "fn_failure": lambda: any(ctx["needs"][n]["result"] == "failure" for n in needs_of(d))}
+    return "success" if truthy(ev(cond, ctx, fns)) else "skipped"
+
+def context(J, event, ref, actor="Rasbandit"):
+    """Evaluate every job's `if:` for one trigger; ctx["needs"] holds results."""
+    ctx = {"github": {
+        "event_name": event, "ref": ref, "ref_name": ref.removeprefix("refs/heads/"),
+        "actor": actor, "run_id": "4242", "repository": "engram-app/Engram",
+        "event": {"inputs": {}, "client_payload": {}},
+    }, "inputs": {}}
+    fp_outputs = {k: "false" for k in J["fingerprint"]["outputs"]}
+    fp_outputs.update({"e2e-target-suite": "", "e2e-target-pattern": ""})
+    fp_outputs["bot-pr"] = str(ev(J["fingerprint"]["outputs"]["bot-pr"], ctx)).lower()
+    ctx["needs"] = {name: {"result": "success", "outputs": {}} for name in J}
+    ctx["needs"]["fingerprint"]["outputs"] = fp_outputs
+    # A job that does not run reports `skipped` to its dependents. Settle
+    # that to a fixed point so chained `needs.X.result` reads are honest.
+    for _ in range(len(J) + 1):
+        changed = False
+        for name, d in J.items():
+            res = job_result(d, ctx)
+            if ctx["needs"][name]["result"] != res:
+                ctx["needs"][name]["result"], changed = res, True
+        if not changed:
+            break
+    return ctx
+
+def job_runs(name, ctx):
+    return ctx["needs"][name]["result"] == "success"
