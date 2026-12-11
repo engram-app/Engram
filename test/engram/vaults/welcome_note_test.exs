@@ -159,6 +159,43 @@ defmodule Engram.Vaults.WelcomeNoteTest do
 
       refute WelcomeNote.seed_chunk?(own)
     end
+
+    # A tick changes a section's bytes, so its content-defined merge
+    # boundary (1 in 4 texts) can flip: ticking only "Click this line"
+    # splits the merged "Try these" chunk in two. Every layout a tick can
+    # reach must still be all seed chunks.
+    test "every combination of ticked boxes, in any layout, is all seed chunks" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+      boxes = for l <- String.split(seed, "\n"), String.starts_with?(l, "- [ ] "), do: l
+      assert length(boxes) >= 2, "precondition: the template has task boxes"
+
+      layouts =
+        for mark <- ~w(x X / - > ?),
+            mask <- 1..(Bitwise.bsl(1, length(boxes)) - 1)//1,
+            reduce: MapSet.new() do
+          seen ->
+            ticked =
+              boxes
+              |> Enum.with_index()
+              |> Enum.filter(fn {_, i} -> Bitwise.band(mask, Bitwise.bsl(1, i)) != 0 end)
+              |> Enum.reduce(seed, fn {l, _}, acc ->
+                String.replace(acc, l, String.replace_prefix(l, "- [ ]", "- [#{mark}]"))
+              end)
+
+            chunks = Markdown.parse(ticked, "A.md")
+
+            for c <- chunks,
+                do:
+                  assert(
+                    WelcomeNote.seed_chunk?(c),
+                    "mark #{mark}, mask #{mask}: not a seed chunk"
+                  )
+
+            MapSet.put(seen, Enum.map(chunks, &IO.iodata_length(&1.context_text)))
+        end
+
+      assert MapSet.size(layouts) > 1, "precondition: some tick changes the chunk layout"
+    end
   end
 
   describe "content/1" do

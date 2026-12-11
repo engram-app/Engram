@@ -631,8 +631,10 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       note = indexed_note!(user, vault, WelcomeNote.path(), seed)
       before = chunk_points(note)
 
+      # This tick also flips the first section's merge boundary: its merged
+      # chunk splits in two, and both halves are still seed text.
       ticked =
-        String.replace(seed, "- [ ] Tick one", "- [x] Tick one", global: false)
+        String.replace(seed, "- [ ] Click this line.", "- [x] Click this line.", global: false)
 
       edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
       assert chunk_points(edited) -- before != [], "precondition: the tick wrote a new point"

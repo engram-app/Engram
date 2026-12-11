@@ -195,13 +195,17 @@ defmodule Engram.Vaults.WelcomeNote do
   # chunk keeps its byte size and its `seed_texts/0` bucket.
   defp untick(text), do: String.replace(text, ~r/^(\s*[-*+] )\[[^\]\s]\]/m, "\\1[ ]")
 
+  # An open task box at the start of a line (`tick_variants/1`).
+  defp box, do: ~r/^(\s*[-*+] )\[ \]/
+
   defp seed_texts do
     with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
       by_size =
         for(
           template <- templates(),
           seeded = String.replace(template, "{{created}}", "2000-01-01"),
-          %{context_text: text} = chunk <- Engram.Parsers.Markdown.parse(seeded, @path),
+          variant <- tick_variants(seeded),
+          %{context_text: text} = chunk <- Engram.Parsers.Markdown.parse(variant, @path),
           do: if(chunk.kind == "frontmatter", do: normalise_frontmatter(text), else: text)
         )
         |> Enum.map(&untick(IO.iodata_to_binary(&1)))
@@ -212,6 +216,24 @@ defmodule Engram.Vaults.WelcomeNote do
       by_size
     end
   end
+
+  # The seed plus copies with its boxes ticked: each box alone, and the
+  # first 1..n together. A tick changes a section's bytes and so can flip
+  # its content-defined merge boundary (1 text in 4), which joins or
+  # splits chunks; these copies reach every layout a tick can, and
+  # `untick/1` makes their texts equal. 2n + 1 parses, once per node.
+  defp tick_variants(seeded) do
+    lines = String.split(seeded, "\n")
+    boxes = for {l, i} <- Enum.with_index(lines), Regex.match?(box(), l), do: i
+    tick = fn ids -> Enum.map_join(Enum.with_index(lines), "\n", &tick_line(&1, ids)) end
+
+    singles = for i <- boxes, do: tick.([i])
+    prefixes = for n <- 2..length(boxes)//1, do: tick.(Enum.take(boxes, n))
+    Enum.uniq([seeded | singles ++ prefixes])
+  end
+
+  defp tick_line({line, i}, ids),
+    do: if(i in ids, do: String.replace(line, box(), "\\1[x]"), else: line)
 
   defp normalise_frontmatter(text) do
     text
