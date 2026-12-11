@@ -139,8 +139,12 @@ defmodule EngramWeb.McpGetNotesPathTest do
     :telemetry.attach(
       "json-string-#{inspect(ref)}",
       [:engram, :nif, :call, :stop],
+      # The handler is global and this module is async: count only this
+      # test's request (its process or a task it started), not a json_string
+      # call of a test running alongside.
       fn _, m, %{nif: nif}, _ ->
-        if nif == :json_string, do: send(test_pid, {ref, m.input_bytes})
+        mine = self() == test_pid or test_pid in Process.get(:"$callers", [])
+        if nif == :json_string and mine, do: send(test_pid, {ref, m.input_bytes})
       end,
       nil
     )
