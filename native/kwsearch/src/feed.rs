@@ -34,10 +34,13 @@ fn row_bytes(r: &Row) -> usize {
 }
 
 /// The next round's row window: doubled (up to `max`) after a full round,
-/// back to `base` once the backlog is gone.
-fn next_window(window: usize, rows: usize, _bytes: usize, base: usize, max: usize) -> usize {
+/// kept after one cut by `MAX_ROUND_BYTES` (still a backlog), back to
+/// `base` once the backlog is gone.
+fn next_window(window: usize, rows: usize, bytes: usize, base: usize, max: usize) -> usize {
     if rows >= window {
         (window * 2).min(max)
+    } else if bytes >= MAX_ROUND_BYTES {
+        window
     } else {
         base
     }
