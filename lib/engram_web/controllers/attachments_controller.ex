@@ -11,6 +11,7 @@ defmodule EngramWeb.AttachmentsController do
   alias Engram.Billing
   alias Engram.FileTime
   alias Engram.Links
+  alias Engram.Notes.PathSanitizer
   alias Engram.Storage.MimeWhitelist
 
   action_fallback EngramWeb.FallbackController
@@ -143,7 +144,10 @@ defmodule EngramWeb.AttachmentsController do
         nil
       )
     else
-      case MimeWhitelist.check(effective_mime, path) do
+      case upload_gate(effective_mime, path) do
+        {:error, :invalid_path} ->
+          invalid_path(conn)
+
         {:error, :invalid_mime} ->
           conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -364,6 +368,9 @@ defmodule EngramWeb.AttachmentsController do
       # Defense in depth: the context enforces the gate too. The pre-check
       # above answers first on the HTTP path; these keep a context rejection
       # from falling into the changeset clause below.
+      {:error, :invalid_path} ->
+        invalid_path(conn)
+
       {:error, :invalid_mime} ->
         conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -422,7 +429,7 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
 
-      {:error, reason} = error when reason in [:conflict, :not_found] ->
+      {:error, reason} = error when reason in [:conflict, :not_found, :invalid_path] ->
         error
     end
   end
@@ -942,6 +949,16 @@ defmodule EngramWeb.AttachmentsController do
     })
   end
 
+  # The upload's path rules, then its type gate: the order the context
+  # (`Attachments.upsert_attachment/3`) applies them in.
+  defp upload_gate(mime, path) do
+    with :ok <- path |> PathSanitizer.sanitize() |> PathSanitizer.check(),
+         do: MimeWhitelist.check(mime, path)
+  end
+
+  @doc false
+  def invalid_path(conn), do: conn |> put_status(422) |> json(%{error: "invalid_path"})
+
   # Types safe to render inline in the browser on the API origin. Raster images
   # and PDFs are inert; SVG (script via <script>) and HTML/XML (script via
   # markup or XSLT) are NOT — they force-download. Everything not on this list
@@ -960,7 +977,9 @@ defmodule EngramWeb.AttachmentsController do
     # serve gate must agree on what a value MEANS, or the same media type gets
     # opposite answers depending on whitespace. Normalizing here only, as an
     # earlier version of this fix did, was how that split appeared.
-    case MimeWhitelist.normalize(mime) do
+    # `servable/1` first: a stored list (`image/png, text/html`, from before
+    # the upload gate refused one) is served as octet-stream, so never inline.
+    case mime |> MimeWhitelist.servable() |> MimeWhitelist.normalize() do
       "image/svg+xml" -> false
       "application/pdf" -> true
       "text/plain" -> true

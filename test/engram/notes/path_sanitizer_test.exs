@@ -264,4 +264,139 @@ defmodule Engram.Notes.PathSanitizerTest do
       end
     end
   end
+
+  # ---------------------------------------------------------------------------
+  # check/1: what a client may WRITE (run on the sanitized path)
+  # ---------------------------------------------------------------------------
+
+  describe "check/1 reserved segments" do
+    # A synced file under the vault's config, git or trash dir lands in the
+    # real one on a case-insensitive filesystem (macOS, Windows).
+    test "refuses config, git and trash dirs in any case, at any depth" do
+      for path <- [
+            ".obsidian/plugins/x/main.js",
+            ".Obsidian/plugins/engram-vault-sync/main.js",
+            ".OBSIDIAN/app.json",
+            ".git/config",
+            ".GIT/config",
+            ".Git/hooks/pre-commit",
+            ".trash/old.md",
+            ".Trash/old.md",
+            ".TRASH/x.md",
+            "notes/.git/config",
+            "a/b/.obsidian",
+            ".obsidian"
+          ] do
+        assert PathSanitizer.check(path) == {:error, :invalid_path}, "#{path} was allowed"
+      end
+    end
+
+    test "refuses Unicode and filesystem lookalikes of a reserved name" do
+      for path <- [
+            # fullwidth full stop: NFKC folds it to "."
+            "\uFF0Eobsidian/app.json",
+            # fullwidth letters
+            ".\uFF47\uFF49\uFF54/config",
+            # zero-width and bidi code points, ignored by HFS+
+            ".g\u200Cit/config",
+            ".obs\u200Didian/app.json",
+            ".\uFEFFgit/config",
+            ".gi\u202Et/config",
+            # Windows drops trailing dots and spaces
+            ".git./config",
+            ".git . /config",
+            # NTFS 8.3 short name of .git
+            "git~1/config",
+            "GIT~1/config",
+            # dot-segments that only exist after NFKC
+            "\uFF0E\uFF0E/x.md",
+            "a/\uFF0E/x.md",
+            # a fullwidth solidus hides a separator until NFKC
+            "notes\uFF0F.git/config"
+          ] do
+        assert PathSanitizer.check(path) == {:error, :invalid_path},
+               "#{inspect(path)} was allowed"
+      end
+    end
+
+    test "allows ordinary names that merely contain or resemble a reserved one" do
+      for path <- [
+            "notes/obsidian/tips.md",
+            "notes/git/config.md",
+            ".github/workflows/ci.md",
+            ".gitignore.md",
+            ".obsidian-backup/a.md",
+            "trash/x.md",
+            "my.git/x.md",
+            "a.obsidian/b.md",
+            ".hidden/notes.md",
+            "...md",
+            "\u65E5\u672C\u8A9E/\u30CE\u30FC\u30C8.md"
+          ] do
+        assert PathSanitizer.check(path) == :ok, "#{inspect(path)} was refused"
+      end
+    end
+
+    test "never refuses what sanitize/1 already made safe" do
+      assert PathSanitizer.check(PathSanitizer.sanitize("../../etc/passwd")) == :ok
+      assert PathSanitizer.check(PathSanitizer.sanitize("a/./b/../c.md")) == :ok
+    end
+
+    test "refuses the reserved names after sanitize/1 too" do
+      assert PathSanitizer.check(PathSanitizer.sanitize("%2EGIT/config")) ==
+               {:error, :invalid_path}
+
+      assert PathSanitizer.check(PathSanitizer.sanitize("/.obsidian//app.json")) ==
+               {:error, :invalid_path}
+    end
+  end
+
+  describe "check/1 size caps" do
+    test "accepts a path at exactly the byte cap and refuses one byte over" do
+      max = PathSanitizer.max_path_bytes()
+      segment = String.duplicate("b", 200)
+      full = Enum.map_join(1..div(max, 201), "/", fn _ -> segment end)
+      at_cap = full <> "/" <> String.duplicate("c", max - byte_size(full) - 1)
+      assert byte_size(at_cap) == max
+      assert PathSanitizer.check(at_cap) == :ok
+      assert PathSanitizer.check(at_cap <> "c") == {:error, :invalid_path}
+    end
+
+    test "counts bytes, not characters" do
+      max = PathSanitizer.max_path_bytes()
+      # 3 bytes per character, 60 bytes per segment
+      segment = String.duplicate("\u65E5", 20)
+      over = Enum.map_join(1..(div(max, 61) + 1), "/", fn _ -> segment end)
+      assert String.length(over) < max
+      assert byte_size(over) > max
+      assert PathSanitizer.check(over) == {:error, :invalid_path}
+    end
+
+    test "accepts the segment cap and refuses one more segment" do
+      n = PathSanitizer.max_segments()
+      at_cap = Enum.map_join(1..n, "/", fn i -> "s#{i}" end)
+      assert PathSanitizer.check(at_cap) == :ok
+      assert PathSanitizer.check(at_cap <> "/x.md") == {:error, :invalid_path}
+    end
+
+    test "refuses a megabyte path" do
+      assert PathSanitizer.check(String.duplicate("a/", 500_000)) == {:error, :invalid_path}
+    end
+  end
+
+  describe "sanitize_target/1 applies check/1" do
+    test "a reserved or oversized move target is invalid" do
+      assert PathSanitizer.sanitize_target(".Obsidian/plugins") == {:error, :invalid_path}
+      assert PathSanitizer.sanitize_target("x/.GIT") == {:error, :invalid_path}
+
+      deep = String.duplicate("a/", PathSanitizer.max_segments() + 1)
+      assert PathSanitizer.sanitize_target(deep) == {:error, :invalid_path}
+    end
+
+    test "the root and ordinary targets still pass" do
+      assert PathSanitizer.sanitize_target("") == {:ok, ""}
+      assert PathSanitizer.sanitize_target("/") == {:ok, ""}
+      assert PathSanitizer.sanitize_target("Projects/2026") == {:ok, "Projects/2026"}
+    end
+  end
 end

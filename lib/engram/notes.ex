@@ -656,7 +656,7 @@ defmodule Engram.Notes do
       inputs
       |> Enum.uniq()
       |> Enum.map(&{&1, PathSanitizer.sanitize(&1)})
-      |> Enum.split_with(fn {_input, name} -> name == "" end)
+      |> Enum.split_with(fn {_input, name} -> name == "" or PathSanitizer.check(name) != :ok end)
 
     {:ok, kept, Enum.map(rejected, &elem(&1, 0))}
   end
@@ -5796,7 +5796,8 @@ defmodule Engram.Notes do
     new_folder = Helpers.extract_folder(new_path)
     now = DateTime.utc_now()
 
-    with {:ok, user} <- Crypto.ensure_user_dek(user),
+    with :ok <- PathSanitizer.check(new_path),
+         {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, claimed, named?} <- claim_rename(user, vault, old_path, new_path, opts) do
       # Settled onto the committed row after the transaction, success, failure
       # or a SeqGate shed alike (`with_settle/4`).
@@ -11867,7 +11868,19 @@ defmodule Engram.Notes do
     do:
       {:error, Note.changeset(%Note{}, %{}) |> Ecto.Changeset.add_error(:path, "can't be blank")}
 
-  defp validate_path(path), do: {:ok, path}
+  # Reserved names and the size caps (`PathSanitizer.check/1`): a 422 on the
+  # path, like a blank one.
+  defp validate_path(path) do
+    case path |> PathSanitizer.sanitize() |> PathSanitizer.check() do
+      :ok ->
+        {:ok, path}
+
+      {:error, :invalid_path} ->
+        {:error,
+         Note.changeset(%Note{}, %{})
+         |> Ecto.Changeset.add_error(:path, "is not allowed (reserved name or too long)")}
+    end
+  end
 
   @doc """
   The `content_hash` of `content` for `user`: what reads return and what a
