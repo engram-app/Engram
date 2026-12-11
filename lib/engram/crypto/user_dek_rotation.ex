@@ -43,6 +43,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.CrdtLineageArchive
   alias Engram.Notes.CrdtUpdateLog
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
@@ -260,6 +261,7 @@ defmodule Engram.Crypto.UserDekRotation do
           notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
 
           rewrap_crdt_tail(batch_ids, old_dek, new_dek)
+          rewrap_crdt_archive(batch_ids, old_dek, new_dek)
 
           written =
             Enum.map(notes, fn note ->
@@ -2501,6 +2503,43 @@ defmodule Engram.Crypto.UserDekRotation do
         # Already under the new DEK (a prior crashed run), or unreadable. Either
         # way there is nothing safe to write. Nothing stamps a version here --
         # the log has no dek_version column; it inherits the note's.
+        _ ->
+          :ok
+      end
+    end)
+  end
+
+  # The compaction's archived lineages (`CrdtLineageArchive`), sealed like
+  # the note's own state (note-id AAD, `Crypto.encrypt_crdt_state/3`). Same
+  # shape as `rewrap_crdt_tail/3`: one left under the old DEK would read as
+  # expired, and a device still on that lineage would lose its exact rebase.
+  defp rewrap_crdt_archive(batch_ids, old_dek, new_dek) do
+    from(a in CrdtLineageArchive, where: a.note_id in ^batch_ids, lock: "FOR UPDATE")
+    |> Repo.all(skip_tenant_check: true)
+    |> Enum.each(fn row ->
+      aad = Crypto.aad_for_row(:notes, :crdt_state, row.note_id)
+
+      case try_rewrap(row.state_ciphertext, row.state_nonce, old_dek, new_dek, aad, aad,
+             table: :crdt_lineage_archive,
+             phase: :sweep_notes,
+             log: "sweep_notes: crdt lineage archive decrypt failed under both old and new DEK",
+             log_meta: [note_id: row.note_id],
+             on_both_failed: {:error, :both_deks_failed}
+           ) do
+        {:ok, plaintext} ->
+          {ct, nonce} = Envelope.encrypt(plaintext, new_dek, aad)
+
+          {1, _} =
+            from(a in CrdtLineageArchive,
+              where: a.note_id == ^row.note_id and a.generation == ^row.generation
+            )
+            |> Repo.update_all(
+              [set: [state_ciphertext: ct, state_nonce: nonce]],
+              skip_tenant_check: true
+            )
+
+          :ok
+
         _ ->
           :ok
       end

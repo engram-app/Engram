@@ -44,6 +44,8 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.AnalyticsEventsPrune => "batched deletes by age",
     Engram.Workers.TrashPurge =>
       "trashed notes past 30 days, notes_trashed_deleted_at (partial, oldest first), 500-row LIMIT, 50 purged per run, 10 per tenant; off unless the trash_purge flag is on",
+    Engram.Workers.CrdtCompact =>
+      "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",
     Engram.Billing.Workers.OverrideExpirySweep => "expired overrides only, by expiry",
     Engram.Workers.CleanupDeviceAuthWorker => "expired codes by expiry",

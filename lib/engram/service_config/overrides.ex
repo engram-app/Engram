@@ -176,6 +176,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # `Engram.Workers.TrashPurge`, the hard delete of notes trashed more than
     # 30 days ago, flags-only, default OFF: `true` lets the hourly run purge.
     trash_purge: :boolean,
+    # `Engram.Workers.CrdtCompact`, the rebuild of bloated CRDT docs as a new
+    # lineage generation, flags-only, default OFF. Also refuses to run until
+    # the plugin floor admits only plugins that speak `gen`
+    # (`Engram.Notes.CrdtGeneration.compaction_allowed?/1`).
+    crdt_compaction: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -218,7 +223,8 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
-    trash_purge: :flags_only
+    trash_purge: :flags_only,
+    crdt_compaction: :flags_only
   }
   @flag_keys Map.keys(@flags)
   @flags_only for {key, :flags_only} <- @flags, do: key
