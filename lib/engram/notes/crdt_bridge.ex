@@ -142,7 +142,7 @@ defmodule Engram.Notes.CrdtBridge do
   @type lineage :: String.t() | {String.t(), non_neg_integer()}
 
   @doc "The lineage key of a loaded note row: its id and `crdt_generation`."
-  @spec lineage(%{id: String.t(), crdt_generation: non_neg_integer() | nil}) :: lineage()
+  @spec lineage(map()) :: lineage()
   def lineage(%{id: id, crdt_generation: gen}) when is_integer(gen), do: {id, gen}
   def lineage(%{id: id}), do: {id, 0}
 

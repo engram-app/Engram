@@ -473,6 +473,7 @@ defmodule Engram.Notes.CrdtPersistence do
   # without the unbind checkpoint (which would refuse anyway, on generation):
   # the channel sees the room go, the client's ack is refused, and its retry
   # meets a room of the new generation and is told `lineage_stale`.
+  @spec lineage_moved!(String.t(), map()) :: no_return()
   defp lineage_moved!(note_id, state) do
     :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{at: :tail_append})
 
