@@ -9,10 +9,7 @@ defmodule Engram.Parsers.ParseOnceTest do
 
   alias Engram.Notes.{FlatFields, Frontmatter, Helpers, KeyAliases, LineEndings, OkfFields}
   alias Engram.Parsers.Markdown
-
-  @golden "test/support/fixtures/chunker_golden.json.gz"
-  @external_resource @golden
-  @notes @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!() |> Enum.map(& &1["input"])
+  alias Engram.Test.GoldenFixture
 
   # The composition before parse once, verbatim (`.md` paths: no canvas
   # cards, no data kind): the title in its own `note_title` call.
@@ -70,12 +67,12 @@ defmodule Engram.Parsers.ParseOnceTest do
 
   # The reference is the old code: on main it gives the golden output.
   test "the reference is the golden output" do
-    for raw <- Enum.take(@notes, 200),
+    for raw <- Enum.take(GoldenFixture.chunker_inputs(), 200),
         do: assert(before(raw, "x.md", false) == Markdown.parse(raw, "x.md"))
   end
 
   test "the golden notes chunk as before" do
-    Enum.each(@notes, &assert_same/1)
+    Enum.each(GoldenFixture.chunker_inputs(), &assert_same/1)
   end
 
   test "notes whose title needs the old order: aliases, BOMs, CRLF, bad bytes" do

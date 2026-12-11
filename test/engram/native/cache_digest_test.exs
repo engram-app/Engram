@@ -18,6 +18,7 @@ defmodule Engram.Native.CacheDigestTest do
   alias Engram.Indexing.VectorCache
   alias Engram.Native
   alias Engram.Parsers.Markdown
+  alias Engram.Test.GoldenFixture
   alias Engram.UnicodeScalars
 
   # Every code point through both paths: minutes on a loaded shared box.
@@ -27,9 +28,6 @@ defmodule Engram.Native.CacheDigestTest do
   @lite [model: "voyage-4-lite", dims: 1024, dtype: "float", input_type: "query"]
   @opts [@large, @lite]
   @prefixes ["v1|voyage-4-large|1024|float|document|", "v1|voyage-4-lite|1024|float|query|"]
-
-  @golden "test/support/fixtures/chunker_golden.json.gz"
-  @notes @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!() |> Enum.map(& &1["input"])
 
   # Every code point but the surrogates, lazily at run time (never a module
   # attribute: see Engram.UnicodeScalars, #2876).
@@ -71,7 +69,7 @@ defmodule Engram.Native.CacheDigestTest do
 
   test "the 809 golden notes and every chunk text they parse to: identical, most in Rust" do
     texts =
-      Enum.flat_map(@notes, fn note ->
+      Enum.flat_map(GoldenFixture.chunker_inputs(), fn note ->
         chunks = Markdown.parse(note, "Folder/Note.md")
         [note | Enum.flat_map(chunks, &[&1.embed_text, &1.context_text, &1.text])]
       end)
