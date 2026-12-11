@@ -203,6 +203,8 @@ defmodule Engram.Attachments.Direct do
            |> Ecto.Changeset.validate_number(:size_bytes, greater_than_or_equal_to: 0)
            |> Engram.FileTime.validate(:mtime)
            |> Ecto.Changeset.apply_action(:insert),
+         path = PathSanitizer.sanitize(req.path),
+         :ok <- PathSanitizer.check(path),
          :ok <- uuid_v4(req.client_upload_id),
          {:ok, key} <- decode32(req.file_key, :file_key),
          {:ok, sums} <- decode_sums(req[:part_sha256] || []),
@@ -211,7 +213,7 @@ defmodule Engram.Attachments.Direct do
       {:ok,
        %{
          id: req.client_upload_id,
-         path: PathSanitizer.sanitize(req.path),
+         path: path,
          size_bytes: req.size_bytes,
          mime_type: req[:mime_type],
          mtime: req[:mtime],
