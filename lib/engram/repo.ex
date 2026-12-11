@@ -292,6 +292,42 @@ defmodule Engram.Repo do
   end
 
   @doc """
+  Runs `fun` with both sort methods off (`enable_sort`,
+  `enable_incremental_sort`, transaction-local) on `repo`, and returns its
+  result. A keyset page whose ORDER BY one index yields then has one plan
+  shape: Postgres 18 ranks plans by their count of disabled nodes before
+  cost, so no statistics can swap the ordered walk for a scan plus a Sort
+  (which reads every row after the cursor). Run the query unnamed
+  (`prepare: :unnamed`) so it is planned under these settings.
+
+  Joins the caller's transaction (a `with_tenant/2` block) or opens one,
+  and puts the previous values back after `fun`, so no later statement of
+  an enclosing transaction plans with sorts off. (Not a rollback: Ecto
+  flattens nested transactions, so an inner rollback aborts the caller's.)
+  If `fun` raises, the transaction is aborted and the settings go with it.
+  """
+  @spec index_order_only(module(), (-> result)) :: result when result: term()
+  def index_order_only(repo \\ __MODULE__, fun) when is_function(fun, 0) do
+    set =
+      "SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true)"
+
+    {:ok, result} =
+      repo.transaction(fn ->
+        %{rows: [[sort, incremental]]} =
+          repo.query!(
+            "SELECT current_setting('enable_sort'), current_setting('enable_incremental_sort')"
+          )
+
+        repo.query!(set, ["off", "off"])
+        result = fun.()
+        repo.query!(set, [sort, incremental])
+        result
+      end)
+
+    result
+  end
+
+  @doc """
   Runs `fun` once the outermost `with_tenant/2` transaction commits.
 
   Outside a tenant transaction it runs `fun` now. Inside one it queues `fun`;
