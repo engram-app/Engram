@@ -97,6 +97,8 @@ defmodule Engram.Native do
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
     {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
     {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1},
+    {:yjs_frame_ok, :yjs_frame_ok_nif, :yjs_frame_ok_dirty_nif, 1},
+    {:yjs_sv_ok, :yjs_sv_ok_nif, :yjs_sv_ok_dirty_nif, 1},
     {:gzip, :gzip_nif, :gzip_dirty_nif, 1},
     {:segment_seal, :segment_seal_nif, :segment_seal_dirty_nif, 5},
     {:segment_open, :segment_open_nif, :segment_open_dirty_nif, 5},
@@ -309,10 +311,10 @@ defmodule Engram.Native do
   `Engram.Notes.LineageAudit`. Always dirty.
 
   `update` must be yrs's own fresh re-encode of stored state
-  (`Yex.encode_state_as_update/1`), never client bytes: yrs's `IdRange` and
-  `Any` decoders allocate from varint lengths, and an allocation failure
-  aborts the whole BEAM; and a raise would carry the plaintext binary into
-  error reports.
+  (`Yex.encode_state_as_update/1`), never client bytes: those must pass
+  `yjs_frame_ok?/1` first (yrs sizes buffers from wire counts and recurses
+  without a depth limit, and either can end the whole BEAM); and a raise
+  would carry the plaintext binary into error reports.
   """
   def yjs_root_inserts(update, root) when is_binary(update) and is_binary(root) do
     case call(:yjs_root_inserts, update, %{dirty: true}, fn ->
@@ -350,6 +352,25 @@ defmodule Engram.Native do
       head -> {:ok, head}
     end
   end
+
+  @doc """
+  Whether a client's y-protocols v1 frame is safe to hand to y_ex
+  (`CrdtTransport.safe_wire_frame?/1`, rules in
+  native/engram_native/src/yjs_bounds.rs). yrs sizes buffers from counts on
+  the wire and recurses once per `Any` nesting level, so crafted bytes can
+  end the whole BEAM before any decode error. False for a sync or awareness
+  frame whose payload does not walk cleanly; true for other message types.
+  Inline up to `@inline_max` bytes, dirty above.
+  """
+  @spec yjs_frame_ok?(binary()) :: boolean()
+  def yjs_frame_ok?(frame) when is_binary(frame), do: sized(:yjs_frame_ok, frame, [frame])
+
+  @doc """
+  Whether a client's v1 state vector claims no more clients than its bytes
+  can hold (2 bytes each) (`CrdtTransport.plausible_state_vector?/1`).
+  """
+  @spec yjs_sv_ok?(binary()) :: boolean()
+  def yjs_sv_ok?(sv) when is_binary(sv), do: sized(:yjs_sv_ok, sv, [sv])
 
   @doc """
   The UTF-16 offset (the unit of every `Yex.Text` offset) of each byte

@@ -56,6 +56,7 @@ mod tokenizer;
 mod utf8;
 mod vectors;
 mod yaml;
+mod yjs_bounds;
 mod yjs_lineage;
 
 // Under `cargo test` it counts over the system allocator (see memory.rs).
@@ -1087,6 +1088,22 @@ fn yjs_sv_head(sv: Binary) -> (Option<String>, usize) {
 }
 
 sized_nif!(yjs_sv_head, yjs_sv_head_nif, yjs_sv_head_dirty_nif, (sv: Binary) [sv] -> (Option<String>, usize));
+
+/// `CrdtTransport.safe_wire_frame?/1`: whether a client's y-protocols frame
+/// is safe to hand to y_ex (see yjs_bounds.rs). O(frame), no allocation.
+fn yjs_frame_ok(frame: Binary) -> (bool, usize) {
+    memory::measured(|| yjs_bounds::frame_ok(frame.as_slice()))
+}
+
+sized_nif!(yjs_frame_ok, yjs_frame_ok_nif, yjs_frame_ok_dirty_nif, (frame: Binary) [frame] -> (bool, usize));
+
+/// `CrdtTransport.plausible_state_vector?/1`: whether a client's state
+/// vector claims no more clients than its bytes can hold.
+fn yjs_sv_ok(sv: Binary) -> (bool, usize) {
+    memory::measured(|| yjs_bounds::sv_ok(sv.as_slice()))
+}
+
+sized_nif!(yjs_sv_ok, yjs_sv_ok_nif, yjs_sv_ok_dirty_nif, (sv: Binary) [sv] -> (bool, usize));
 
 rustler::atoms! { none, zstd, auto, reschedule, derive }
 

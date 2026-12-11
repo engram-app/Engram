@@ -3768,12 +3768,17 @@ jobs:
         # Also ddl_log_expect: exact boot DDL, including a NEW with none;
         # old_refs: the OLD targets one dispatch runs (latest-release follows
         # each new release tag); chunks-removal: R4's rollback asserts go red
-        # when OLD serves a point only `chunks` holds.
+        # when OLD serves a point only `chunks` holds; seed_old_flag_era:
+        # phase 1 leaves names on, else NEW's folder moves are refused (503);
+        # migration-ddl.txt lists every new migration's boot DDL, so a PR
+        # adding one lists it instead of the first release run going red.
         run: |
           bash test/scripts/rollback_compat_judge_test.sh
           bash test/scripts/rollback_compat_ddl_expect_test.sh
           bash test/scripts/rollback_compat_old_refs_test.sh
           bash test/scripts/rollback_compat_chunks_removal_test.sh
+          bash test/scripts/rollback_compat_seed_old_test.sh
+          bash test/scripts/rollback_compat_migration_ddl_test.sh
 
       - name: CI port-race retry self-check
         # Guards ci/bin/ci-docker-run-retry: retries only bind errors, cleans

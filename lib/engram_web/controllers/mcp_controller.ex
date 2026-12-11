@@ -816,7 +816,8 @@ defmodule EngramWeb.McpController do
       run_metered(tool, user, normalize_args(tool, args), conn)
     else
       {:error, :interactions_exceeded, cap} ->
-        error_result({:rate_limited, DailyBudget.message(:interactions_per_day, cap)})
+        {:error, refusal} = Handlers.budget_refusal(:interactions_per_day, cap)
+        error_result(refusal)
 
       :error ->
         {:error, -32_602, "Unknown tool: #{tool_name_label(name)}"}

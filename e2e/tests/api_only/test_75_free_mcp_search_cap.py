@@ -116,18 +116,22 @@ def test_free_mcp_search_cap_binds_and_is_shared_with_rest():
     assert "result" in first, f"first MCP search should succeed; got {first}"
     assert "error" not in first, f"first MCP search should not error; got {first}"
 
-    # 2. Budget spent → JSON-RPC error naming the limit key. Before the fix this
-    #    returned a normal result forever: the plug never saw /api/mcp.
+    # 2. Budget spent → MCP tool error naming the limit key. Before the fix this
+    #    returned a normal result forever: the plug never saw /api/mcp. The key
+    #    rides in `_meta` (the MCP twin of the REST 402's `limit_key`), not in
+    #    the text: the model relays the text to the user in plain words.
     second, _ = api.mcp_call("search_notes", {"query": "supplements"})
-    text = second.get("result", {}).get("content", [{}])[0].get("text", "")
-    assert second.get("result", {}).get("isError"), (
+    result = second.get("result", {})
+    assert result.get("isError"), (
         f"second MCP search must be refused — the Free budget does not bind "
         f"the MCP transport; got {second}"
     )
-    assert "ai_searches_per_day" in text, (
-        f"the refusal must name the limit key so clients can route the upgrade "
-        f"prompt, and must be distinguishable from an outage; got {text}"
+    meta = result.get("_meta", {})
+    assert meta.get("engram.page/limit_key") == "ai_searches_per_day", (
+        f"the refusal must carry the limit key so clients can route the upgrade "
+        f"prompt, and must be distinguishable from an outage; got {result}"
     )
+    assert meta.get("engram.page/error_code") == "rate_limited", result
 
     # 3. Same bucket over REST. Switching transport must not buy more searches.
     rest = api.search_response("supplements")

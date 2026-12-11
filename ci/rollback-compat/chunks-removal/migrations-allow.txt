@@ -19,6 +19,7 @@
 * crdt_state_seed skipped-done-noreverify done; seeds CRDT state from note content, no chunk table
 * envelope_format skipped-done-noreverify done; encryption envelopes of note content, no chunk table
 * link_resolution_keys_unicode_15.1.0 skipped-done-noreverify done; link key stamps on candidates and edges, no chunk table
+* link_resolution_keys_unicode_17.0.0 skipped-done-noreverify done; same migration, named by the runtime's Unicode version (OTP 29 targets); link keys only, no chunk table
 * note_split skipped-done-noreverify done; note row split, no chunk table
 * note_index_state skipped-done-noreverify done; fills note_index_state for rows older than its trigger; R4's commit recounts chunk_points in the same transaction
 * note_sizes skipped-done-noreverify done; size columns, no chunk table
