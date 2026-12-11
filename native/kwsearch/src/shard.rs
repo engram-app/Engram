@@ -309,6 +309,19 @@ fn must(f: Field, v: &Uuid) -> (Occur, Box<dyn Query>) {
     )
 }
 
+/// Closes the open writer once its merge threads are done; its pool slot
+/// goes back with it. False when none was open. The one close path for
+/// `close_writer`, `purge` and pool eviction.
+fn drop_writer(st: &mut State) -> tantivy::Result<bool> {
+    match st.writer.take() {
+        Some(w) => {
+            w.w.wait_merging_threads()?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 impl Shard {
     pub fn open(dir: &Path, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
         std::fs::create_dir_all(dir)?;
@@ -896,8 +909,7 @@ impl Shard {
         st.purge_now = false;
         // Let any merge the policy already started finish first: merging a
         // segment that is in a merge fails. Then merge what still holds deletes.
-        if let Some(w) = st.writer.take() {
-            w.w.wait_merging_threads()?;
+        if drop_writer(st)? {
             self.reader.reload()?;
         }
         let ids: Vec<_> = self
@@ -938,13 +950,8 @@ impl Shard {
         if st.dirty {
             return false;
         }
-        match st.writer.take() {
-            Some(w) => {
-                let _ = w.w.wait_merging_threads();
-                true
-            }
-            None => false,
-        }
+        // A merge-thread error still closed it.
+        drop_writer(&mut st).unwrap_or(true)
     }
 
     /// When the open writer was last used, if this shard has one and its
@@ -968,9 +975,7 @@ impl Shard {
             return Ok(false);
         }
         self.commit_held(&mut st, 0, crate::feed::now(), u64::MAX)?;
-        if let Some(w) = st.writer.take() {
-            w.w.wait_merging_threads()?;
-        }
+        drop_writer(&mut st)?;
         Ok(true)
     }
 
