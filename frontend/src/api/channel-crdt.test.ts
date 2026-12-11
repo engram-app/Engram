@@ -97,10 +97,11 @@ describe("crdt channel wiring", () => {
 			t: englishT,
 		});
 		const ch = channels.get("crdt:u1:v1");
-		ch.__emit("crdt_msg", { doc_id: "note-uuid-1", b64: "Zm9v" });
+		ch.__emit("crdt_msg", { doc_id: "note-uuid-1", b64: "Zm9v", gen: 2 });
 		ch.__emit("crdt_doc_ready", { doc_id: "note-uuid-1" });
-		// doc_id IS the note_id now — no path splitting.
-		expect(sessionMock.handleFrame).toHaveBeenCalledWith("note-uuid-1", "Zm9v");
+		// doc_id IS the note_id now — no path splitting. The frame's lineage
+		// generation rides along (backend CrdtGeneration).
+		expect(sessionMock.handleFrame).toHaveBeenCalledWith("note-uuid-1", "Zm9v", 2);
 		expect(sessionMock.enrollIfLive).toHaveBeenCalledWith("note-uuid-1");
 	});
 

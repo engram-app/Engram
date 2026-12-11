@@ -8,23 +8,30 @@ import { crdtMark } from "./perf";
 /** Outer y-protocols message-type tag — we only speak `messageSync`. */
 const MESSAGE_SYNC = 0;
 
-function toB64(bytes: Uint8Array): string {
-	return btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
-}
-
 function fromB64(b64: string): Uint8Array {
 	return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
+export function toB64(bytes: Uint8Array): string {
+	return btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+}
+
+export type CrdtSend = (docId: string, frame: string, gen: number) => void;
+
 export interface CrdtChannelOptions {
 	manager: CrdtManager;
-	/** Transport: send a base64-encoded y-protocols frame for `docId`. */
-	send: (docId: string, frame: string) => void;
+	/** Transport: send a base64-encoded y-protocols frame for `docId`, with the
+	 *  lineage generation of the local doc it came from. */
+	send: CrdtSend;
+	/** A pushed frame of a NEWER generation than the local doc: the note was
+	 *  compacted. The frame is dropped; this starts the rebase. */
+	onNewerGeneration?: (docId: string, gen: number) => void;
 }
 
 export class CrdtChannel {
 	private readonly mgr: CrdtManager;
-	private readonly transport: (docId: string, frame: string) => void;
+	private readonly send: CrdtSend;
+	private readonly onNewerGeneration: (docId: string, gen: number) => void;
 	private readonly initiated = new Set<string>();
 	/** docIds whose STEP1 reply has already been timed. `handleFrame` runs for
 	 *  EVERY inbound sync frame, so stamping `step1:reply` there unguarded
@@ -35,7 +42,13 @@ export class CrdtChannel {
 
 	constructor(opts: CrdtChannelOptions) {
 		this.mgr = opts.manager;
-		this.transport = opts.send;
+		this.send = opts.send;
+		this.onNewerGeneration = opts.onNewerGeneration ?? (() => undefined);
+	}
+
+	/** Every frame goes out tagged with the generation of the doc it came from. */
+	private transport(docId: string, frame: string): void {
+		this.send(docId, frame, this.mgr.getGen(docId));
 	}
 
 	async startSync(path: string): Promise<void> {
@@ -76,7 +89,10 @@ export class CrdtChannel {
 		this.transport(docId, toB64(encoding.toUint8Array(encoder)));
 	}
 
-	async handleFrame(path: string, b64: string): Promise<void> {
+	/** `gen` is the generation the server tagged the frame with (absent from a
+	 *  server that predates generations: 0). Bytes of one lineage are never
+	 *  applied to a doc of another (backend `CrdtGeneration`, #958). */
+	async handleFrame(path: string, b64: string, gen = 0): Promise<void> {
 		let bytes: Uint8Array;
 		try {
 			bytes = fromB64(b64);
@@ -88,6 +104,17 @@ export class CrdtChannel {
 		const doc = await this.mgr.getDoc(path);
 		if (!this.mgr.hasDoc(path)) {
 			return; // closed mid-load: never apply updates to a destroyed doc
+		}
+		const local = this.mgr.getGen(path);
+		if (gen !== local) {
+			rlog().warn(
+				"crdt",
+				`handleFrame: gen ${gen} frame dropped, doc is gen ${local} note=${path}`,
+			);
+			if (gen > local) {
+				this.onNewerGeneration(this.mgr.docId(path), gen);
+			}
+			return;
 		}
 		try {
 			const decoder = decoding.createDecoder(bytes);

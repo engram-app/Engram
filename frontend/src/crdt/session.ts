@@ -1,7 +1,7 @@
 import { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel } from "./channel";
+import { CrdtChannel, toB64 } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
 import { CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
@@ -19,6 +19,10 @@ interface Session {
 }
 
 let session: Session | null = null;
+
+/** Lineage recovery transports (see `handleLineageStale`), set per session. */
+let rebaseTransport: StartSessionOpts["rebase"] | null = null;
+let conflictCopy: StartSessionOpts["keepConflictCopy"] | null = null;
 
 /** Monotonically-increasing counter bumped on every stopCrdtSession call.
  *  openDoc captures it at entry and bails if it changes across any await,
@@ -87,6 +91,190 @@ function setCrdtSyncStatus(s: CrdtSyncStatus): void {
 }
 
 // ── Sync status ────────────────────────────────────────────────────────────
+// ── Lineage generation recovery ────────────────────────────────────────────
+// The server compacted a note to a new lineage generation (backend
+// `CrdtCompaction`). This tab's doc, live or in IndexedDB, is the old lineage:
+// it must never merge into the new one (that doubles the text, #958). So it
+// sends its whole doc once (`crdt_rebase`; the server carries over exactly the
+// edits it lacks), then drops the doc and its stored data and re-syncs an empty
+// doc of the new generation. Single-flight per note.
+
+const recovering = new Map<string, Promise<void>>();
+const resetListeners = new Set<(noteId: string) => void>();
+const REBASE_MAX_ATTEMPTS = 6;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function recoverLineage(noteId: string, serverGen: number): Promise<void> {
+	const s = session;
+	const rebase = rebaseTransport;
+	if (!(s && rebase)) {
+		return;
+	}
+	const doc = await s.manager.getDoc(noteId);
+	const localGen = s.manager.getGen(noteId);
+	if (serverGen <= localGen || session !== s) {
+		return;
+	}
+	const update = await s.manager.encodeStateAsUpdate(noteId);
+	const text = doc.getText("content").toString();
+	let reply: RebaseReply = { ok: false, reason: "busy" };
+	for (let attempt = 0; attempt < REBASE_MAX_ATTEMPTS; attempt++) {
+		reply = await rebase(noteId, localGen, toB64(update));
+		if (reply.ok || !["busy", "rate_limited", "timeout"].includes(reply.reason)) {
+			break;
+		}
+		await sleep(Math.min(1000 * 2 ** attempt, 30_000));
+	}
+	if (session !== s) {
+		return;
+	}
+	rlog().info(
+		"crdt",
+		`lineage recovery note=${noteId} gen ${localGen}->${serverGen} result=${reply.ok ? reply.outcome : reply.reason}`,
+	);
+	if (reply.ok) {
+		await adopt(s, noteId, reply.gen);
+		return;
+	}
+	switch (reply.reason) {
+		case "lineage_current":
+			// The doc already IS the current lineage (its generation record was
+			// lost): record it and sync normally. Nothing is dropped.
+			if (typeof reply.gen === "number") {
+				await s.manager.setGen(noteId, reply.gen);
+				s.enrollment.reset(noteId);
+				s.enrollment.enroll(noteId);
+			}
+			return;
+		case "lineage_expired":
+		case "frame_too_large":
+			if (text.trim() !== "" && conflictCopy) {
+				await conflictCopy(noteId, text);
+			}
+			await adopt(s, noteId, reply.gen ?? serverGen);
+			return;
+		default:
+			// busy past the budget, not found, or an unknown reply: keep the doc.
+			// The next stale reply retries.
+			return;
+	}
+}
+
+async function adopt(s: Session, noteId: string, gen: number): Promise<void> {
+	const a = s.awareness.get(noteId);
+	if (a) {
+		a.destroy();
+		s.awareness.delete(noteId);
+	}
+	s.enrollment.reset(noteId);
+	await s.manager.resetDoc(noteId, gen);
+	if (session !== s) {
+		return;
+	}
+	for (const cb of resetListeners) {
+		cb(noteId);
+	}
+	if (s.openNoteIds.has(noteId)) {
+		s.enrollment.enroll(noteId);
+	} else {
+		// Recovery materialized it; a background note keeps no live doc.
+		s.manager.closeDoc(noteId);
+	}
+}
+
+/** What woke the resync. Both paths do identical work, but they are very
+ *  different incidents: `reconnect` means the socket actually dropped, while
+ *  `refocus` is a tab regaining visibility with a healthy socket. This line is
+ *  the only trace either leaves in `client_logs`, so one shared wording makes a
+ *  benign tab switch read as a disconnect during prod triage. */
+export type ResyncTrigger = "reconnect" | "refocus";
+
+/** On socket reconnect: clear each open doc's handshake guard and re-enroll it
+ *  so a fresh STEP1 is sent. Removes the dependency on the server re-firing
+ *  crdt_doc_ready. Open docs are those with a live Awareness entry (created by
+ *  openDoc, removed by closeDoc). */
+export function resyncOpenDocs(trigger: ResyncTrigger = "reconnect"): void {
+	if (!session) {
+		return;
+	}
+	// Throttle: a reconnect storm fires this many times per second; one full
+	// re-enroll per window recovers, the rest just amplifies the storm.
+	const now = Date.now();
+	// A reconnect always beats a window claimed by a refocus — the two are not
+	// interchangeable, and only the reconnect knows the socket underneath it
+	// changed. Reconnect-after-reconnect stays throttled: that is the storm this
+	// exists to bound.
+	const upgrades = trigger === "reconnect" && lastResyncTrigger === "refocus";
+	if (!upgrades && now - lastResyncAt < RESYNC_MIN_INTERVAL_MS) {
+		return;
+	}
+	lastResyncAt = now;
+	lastResyncTrigger = trigger;
+	// A reconnect (or a tab refocus) is a new connectivity epoch: attempts racked
+	// up against the OLD socket say nothing about this one. Clear the whole map so
+	// every open doc re-handshakes with a full budget — mirrors the plugin's
+	// `clearStrandHealAttempts()` on `onCrdtTopicJoined`. The throttle above is
+	// what keeps this from becoming its own storm.
+	rehandshakeAttempts.clear();
+	const ids = [...session.awareness.keys()];
+	if (ids.length > 0) {
+		// Fixed "resync (" prefix: the backend's client_logs allowlist
+		// (Engram.Logs.PersistPolicy) matches on it.
+		rlog().info("crdt", `resync (${trigger}): re-enrolling ${ids.length} open doc(s)`);
+	}
+	for (const id of ids) {
+		session.enrollment.reset(id); // clears enrolled set + CrdtChannel.initiated guard
+		session.enrollment.enroll(id); // re-sends STEP1 (idempotent; reset re-armed it)
+	}
+}
+
+/**
+ * Wire tab focus + visibility triggers to re-handshake open CRDT docs.
+ *
+ * A backgrounded/throttled tab can miss live `crdt_msg` pushes -- the browser
+ * may idle-drop frames or keep the socket half-connected so the reconnect path
+ * (`resyncOpenDocs` on socket `onOpen`) never fires, leaving the editor diverged
+ * with no catch-up signal. On the tab becoming visible/focused we re-run STEP1
+ * for every open doc; the server answers STEP2 with only the diff, so it is
+ * cheap and idempotent (a no-op when already in sync). Returns a cleanup that
+ * removes the listeners.
+ */
+export function installCrdtResyncTriggers(): () => void {
+	const onVisible = () => {
+		if (document.visibilityState === "visible") {
+			resyncOpenDocs("refocus");
+		}
+	};
+	// Named, and NOT `resyncOpenDocs` passed directly: a listener is called with
+	// the Event, which would arrive as the trigger argument and log a FocusEvent.
+	// It also has to be the same reference for removeEventListener to detach it —
+	// an inline arrow here would leak the listener on every cleanup.
+	const onFocus = () => resyncOpenDocs("refocus");
+	// visibilitychange targets document, not window (does not bubble).
+	document.addEventListener("visibilitychange", onVisible);
+	window.addEventListener("focus", onFocus);
+	return () => {
+		document.removeEventListener("visibilitychange", onVisible);
+		window.removeEventListener("focus", onFocus);
+	};
+}
+
+/** Called by the transport layer when the CRDT Phoenix channel joins OK. */
+export function notifyCrdtChannelJoined(): void {
+	setCrdtSyncStatus("synced");
+}
+
+/** Called by the transport layer when the CRDT Phoenix channel join fails. */
+export function notifyCrdtChannelError(): void {
+	setCrdtSyncStatus("error");
+}
+
+/** Test seam: is `noteId` currently tracked as open in the session? */
+export function __isNoteOpen(noteId: string): boolean {
+	return session?.openNoteIds.has(noteId) ?? false;
+}
+
 export type CrdtSyncStatus = "connecting" | "synced" | "error";
 
 export function getCrdtSyncStatus(): CrdtSyncStatus {
@@ -98,11 +286,22 @@ export function subscribeToCrdtSyncStatus(cb: (s: CrdtSyncStatus) => void): () =
 	return () => syncStatusListeners.delete(cb);
 }
 
+/** The `crdt_rebase` reply (backend `CrdtCompaction.rebase/6`). */
+export type RebaseReply =
+	| { ok: true; gen: number; outcome: "unchanged" | "rebased" }
+	| { ok: false; reason: string; gen?: number };
+
 export interface StartSessionOpts {
 	vaultId: string;
 	/** Transport out: push a base64 y-protocols frame for docId (a note_id) to
-	 *  the server. */
-	push: (docId: string, b64: string) => void;
+	 *  the server, with the lineage generation of the local doc. */
+	push: (docId: string, b64: string, gen: number) => void;
+	/** `crdt_rebase`: carry a stale doc's unsynced edits onto the note's
+	 *  current generation. `b64` is the whole doc as a v1 update. */
+	rebase?: (docId: string, gen: number, b64: string) => Promise<RebaseReply>;
+	/** The server no longer holds the old lineage: keep the local text as a
+	 *  separate note before the doc is dropped. */
+	keepConflictCopy?: (noteId: string, text: string) => Promise<void>;
 	onPersistError?: (noteId: string, err: unknown) => void;
 }
 
@@ -116,7 +315,13 @@ export function startCrdtSession(opts: StartSessionOpts): void {
 		onUpdate: (docId, update) => channel.sendUpdateRaw(docId, update),
 		onPersistError: opts.onPersistError,
 	});
-	channel = new CrdtChannel({ manager, send: opts.push });
+	channel = new CrdtChannel({
+		manager,
+		send: opts.push,
+		onNewerGeneration: (docId, gen) => handleLineageStale(docId, gen),
+	});
+	rebaseTransport = opts.rebase ?? null;
+	conflictCopy = opts.keepConflictCopy ?? null;
 	const openNoteIds = new Set<string>();
 	const enrollment = new CrdtEnrollment({
 		startSync: (id) => channel.startSync(id),
@@ -290,7 +495,7 @@ export function clearRehandshakeBackoff(docId: string): void {
 	rehandshakeAttempts.delete(docId);
 }
 
-export async function handleFrame(noteId: string, b64: string): Promise<void> {
+export async function handleFrame(noteId: string, b64: string, gen?: number): Promise<void> {
 	if (!session) {
 		return;
 	}
@@ -308,97 +513,29 @@ export async function handleFrame(noteId: string, b64: string): Promise<void> {
 	// A tripped breaker is NOT a deaf note: this path is independent of it, so
 	// live edits keep applying. Only the re-handshake retry stops, and reconnect,
 	// tab refocus (both -> resyncOpenDocs) and reopen (closeDoc) all re-arm it.
-	await session.channel.handleFrame(noteId, b64);
+	await session.channel.handleFrame(noteId, b64, gen ?? 0);
 }
 
-/** What woke the resync. Both paths do identical work, but they are very
- *  different incidents: `reconnect` means the socket actually dropped, while
- *  `refocus` is a tab regaining visibility with a healthy socket. This line is
- *  the only trace either leaves in `client_logs`, so one shared wording makes a
- *  benign tab switch read as a disconnect during prod triage. */
-export type ResyncTrigger = "reconnect" | "refocus";
+/** Fires once a note's doc was replaced by an empty doc of a new generation:
+ *  an editor bound to the old doc must re-open it. */
+export function subscribeToDocReset(cb: (noteId: string) => void): () => void {
+	resetListeners.add(cb);
+	return () => resetListeners.delete(cb);
+}
 
-/** On socket reconnect: clear each open doc's handshake guard and re-enroll it
- *  so a fresh STEP1 is sent. Removes the dependency on the server re-firing
- *  crdt_doc_ready. Open docs are those with a live Awareness entry (created by
- *  openDoc, removed by closeDoc). */
-export function resyncOpenDocs(trigger: ResyncTrigger = "reconnect"): void {
-	if (!session) {
+/** `lineage_stale` from the server, or a pushed frame of a newer generation. */
+export function handleLineageStale(noteId: string, gen: number): void {
+	if (!session || recovering.has(noteId)) {
 		return;
 	}
-	// Throttle: a reconnect storm fires this many times per second; one full
-	// re-enroll per window recovers, the rest just amplifies the storm.
-	const now = Date.now();
-	// A reconnect always beats a window claimed by a refocus — the two are not
-	// interchangeable, and only the reconnect knows the socket underneath it
-	// changed. Reconnect-after-reconnect stays throttled: that is the storm this
-	// exists to bound.
-	const upgrades = trigger === "reconnect" && lastResyncTrigger === "refocus";
-	if (!upgrades && now - lastResyncAt < RESYNC_MIN_INTERVAL_MS) {
-		return;
-	}
-	lastResyncAt = now;
-	lastResyncTrigger = trigger;
-	// A reconnect (or a tab refocus) is a new connectivity epoch: attempts racked
-	// up against the OLD socket say nothing about this one. Clear the whole map so
-	// every open doc re-handshakes with a full budget — mirrors the plugin's
-	// `clearStrandHealAttempts()` on `onCrdtTopicJoined`. The throttle above is
-	// what keeps this from becoming its own storm.
-	rehandshakeAttempts.clear();
-	const ids = [...session.awareness.keys()];
-	if (ids.length > 0) {
-		// Fixed "resync (" prefix: the backend's client_logs allowlist
-		// (Engram.Logs.PersistPolicy) matches on it.
-		rlog().info("crdt", `resync (${trigger}): re-enrolling ${ids.length} open doc(s)`);
-	}
-	for (const id of ids) {
-		session.enrollment.reset(id); // clears enrolled set + CrdtChannel.initiated guard
-		session.enrollment.enroll(id); // re-sends STEP1 (idempotent; reset re-armed it)
-	}
+	const run = recoverLineage(noteId, gen).finally(() => recovering.delete(noteId));
+	recovering.set(noteId, run);
+	run.catch((err) =>
+		rlog().error("crdt", `lineage recovery failed note=${noteId}: ${String(err)}`),
+	);
 }
 
-/**
- * Wire tab focus + visibility triggers to re-handshake open CRDT docs.
- *
- * A backgrounded/throttled tab can miss live `crdt_msg` pushes -- the browser
- * may idle-drop frames or keep the socket half-connected so the reconnect path
- * (`resyncOpenDocs` on socket `onOpen`) never fires, leaving the editor diverged
- * with no catch-up signal. On the tab becoming visible/focused we re-run STEP1
- * for every open doc; the server answers STEP2 with only the diff, so it is
- * cheap and idempotent (a no-op when already in sync). Returns a cleanup that
- * removes the listeners.
- */
-export function installCrdtResyncTriggers(): () => void {
-	const onVisible = () => {
-		if (document.visibilityState === "visible") {
-			resyncOpenDocs("refocus");
-		}
-	};
-	// Named, and NOT `resyncOpenDocs` passed directly: a listener is called with
-	// the Event, which would arrive as the trigger argument and log a FocusEvent.
-	// It also has to be the same reference for removeEventListener to detach it —
-	// an inline arrow here would leak the listener on every cleanup.
-	const onFocus = () => resyncOpenDocs("refocus");
-	// visibilitychange targets document, not window (does not bubble).
-	document.addEventListener("visibilitychange", onVisible);
-	window.addEventListener("focus", onFocus);
-	return () => {
-		document.removeEventListener("visibilitychange", onVisible);
-		window.removeEventListener("focus", onFocus);
-	};
-}
-
-/** Called by the transport layer when the CRDT Phoenix channel joins OK. */
-export function notifyCrdtChannelJoined(): void {
-	setCrdtSyncStatus("synced");
-}
-
-/** Called by the transport layer when the CRDT Phoenix channel join fails. */
-export function notifyCrdtChannelError(): void {
-	setCrdtSyncStatus("error");
-}
-
-/** Test seam: is `noteId` currently tracked as open in the session? */
-export function __isNoteOpen(noteId: string): boolean {
-	return session?.openNoteIds.has(noteId) ?? false;
+/** Test seam: the in-flight recovery for a note, if any. */
+export function __lineageRecovery(noteId: string): Promise<void> | undefined {
+	return recovering.get(noteId);
 }
