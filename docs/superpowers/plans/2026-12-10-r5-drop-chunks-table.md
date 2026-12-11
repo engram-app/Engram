@@ -111,7 +111,7 @@ Not measured: copy rows per boot on a real install.
 
 Expand/contract, release P's pattern (`Engram.Release.NotesPathContract`).
 
-- `priv/repo/migrations/20261210120000_drop_chunks_table_drops.exs`: `up` a
+- `priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs`: `up` a
   no-op; `@statements` read by the boot step
   (`BootStep.migration_statements/1`): the self-host copy, the work-left
   probe, then
@@ -176,7 +176,7 @@ release's infra PR merges.
 
 **Rollback-compat.** New pair `ci/rollback-compat/chunks-drop` (R5 rolled
 back to R4, the only target at the new floor): R5's boot DDL is exactly the
-migration map's lines (`ci/rollback-compat/migration-ddl.txt`, 20261210120000,
+migration map's lines (`ci/rollback-compat/migration-ddl.txt`, 20261210130000,
 object identities not yet confirmed by a run), `chunks`, its function and
 every dependent are gone, the ledger is done; then R4 on that schema reads
 `copied?` true, runs `retire!/1` with no error, keeps the copy off, reads

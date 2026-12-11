@@ -14,7 +14,7 @@
 #   true; two notes written over R4's REST.
 # - phase 2, R5: its boot ran exactly the migrations it has and OLD lacks,
 #   and its DDL is exactly theirs (migration-ddl.txt lists the drop under
-#   20261210120000); `chunks` and its function are gone; no index, policy,
+#   20261210130000); `chunks` and its function are gone; no index, policy,
 #   trigger or statistics object of `chunks` is left; the chunks_contract
 #   ledger is done; R5's writers work (seed-new).
 # - phase 3, OLD (R4) on R5's schema (old-probe.exs): copied? still true;

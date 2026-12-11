@@ -55,11 +55,11 @@
 # dropped constraint each), the table, the function. Dependents (indexes,
 # policies, triggers, statistics) are not "original" drops, so not logged.
 # Object identities NOT yet confirmed by a run.
-20261210120000 ALTER TABLE public.chunks
-20261210120000 ALTER TABLE public.chunks
-20261210120000 ALTER TABLE public.chunks
-20261210120000 DROP table constraint chunks_note_id_fkey on public.chunks
-20261210120000 DROP table constraint chunks_vault_id_fkey on public.chunks
-20261210120000 DROP table constraint chunks_user_id_fkey on public.chunks
-20261210120000 DROP table public.chunks
-20261210120000 DROP function public.chunks_sync_note_counts()
+20261210130000 ALTER TABLE public.chunks
+20261210130000 ALTER TABLE public.chunks
+20261210130000 ALTER TABLE public.chunks
+20261210130000 DROP table constraint chunks_note_id_fkey on public.chunks
+20261210130000 DROP table constraint chunks_vault_id_fkey on public.chunks
+20261210130000 DROP table constraint chunks_user_id_fkey on public.chunks
+20261210130000 DROP table public.chunks
+20261210130000 DROP function public.chunks_sync_note_counts()

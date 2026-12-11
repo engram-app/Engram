@@ -55,7 +55,7 @@ defmodule Engram.MigrationRlsLintTest do
     # `BootStep.cross_tenant/2`, on the maintenance credential where one is
     # configured, else on a self-host's superuser migrator.
     # `ChunksContractTest` asserts the copied rows.
-    "20261210120000_drop_chunks_table_drops.exs"
+    "20261210130000_drop_chunks_table_drops.exs"
   ]
 
   test "tenant-table DML in migrations handles FORCE ROW LEVEL SECURITY" do

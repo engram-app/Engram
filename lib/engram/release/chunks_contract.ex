@@ -3,7 +3,7 @@ defmodule Engram.Release.ChunksContract do
   Release R5's owner-run boot step, the contract of retiring `chunks`:
   finishes the `chunks` to `chunk_points` copy where it is still open, then
   drops the `chunks` table and its counter trigger function, with the
-  statements of migration 20261210120000 (kept there so the migration-gates
+  statements of migration 20261210130000 (kept there so the migration-gates
   reference check sees the drop; this module parses the file, it never
   loads it, `BootStep.migration_statements/1`).
 
@@ -51,7 +51,7 @@ defmodule Engram.Release.ChunksContract do
   alias Engram.Release.{BootStep, Floor}
   require Logger
 
-  @migration_file "priv/repo/migrations/20261210120000_drop_chunks_table_drops.exs"
+  @migration_file "priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs"
 
   # R4: no SaaS read or write of `chunks` (Engram#2824, merge commit
   # 64a477f2c, released as 0.111.0).
