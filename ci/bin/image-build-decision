@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# ci/bin/image-build-decision: does build-and-publish-image build this
+# commit's amd64 half? Prints build, reuse or skip. Caller: verify.yml
+# build-and-publish-image ("Compute tags and decide build vs skip").
+#
+# Env: GHCR_IMAGE SHA_SHORT,
+#      DEPLOYABLE (scripts/deployable_paths.sh output; empty = image bytes
+#      unchanged since the nearest published ancestor).
+# Needs a prior `docker login ghcr.io`.
+#
+# Single writer: the build pushes by digest only and never tags. The sha,
+# VERSION and latest tags are written only by ci/bin/assemble-release-index,
+# after both halves exist, so the sha tag existing means "this commit is
+# fully published to GHCR". That makes the decision simple and safe:
+#
+#   sha tag exists     -> reuse. Nothing to build; mirror-image-to-ecr still
+#                         runs and finishes whatever is left (ECR copy,
+#                         staging bump). Typically a rerun.
+#   nothing deployable -> skip. No new bytes, nothing to publish.
+#   otherwise          -> build.
+#
+# A wrong guess here can no longer overwrite a published tag: a needless
+# build only pushes an untagged digest, and the join refuses to re-tag a sha
+# tag that exists. So an unreadable GHCR only matters when it would turn a
+# needed publish into a skip.
+set -euo pipefail
+
+: "${GHCR_IMAGE:?}" "${SHA_SHORT:?}"
+DEPLOYABLE="${DEPLOYABLE:-}"
+ref="${GHCR_IMAGE}:${SHA_SHORT}"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+state=$(bash "$here/ghcr-tag-state" "$ref")
+
+if [ "$state" = exists ]; then
+  echo "::notice::$ref is already published; reusing it, not rebuilding" >&2
+  echo reuse
+elif [ -n "$DEPLOYABLE" ]; then
+  echo "::group::Deployable paths changed since last published ancestor" >&2
+  echo "$DEPLOYABLE" >&2
+  echo "::endgroup::" >&2
+  echo build
+elif [ "$state" = unreadable ]; then
+  echo "::error::cannot read $ref from GHCR and nothing deployable changed: refusing to guess between skip and finishing an earlier publish. Rerun when GHCR is healthy." >&2
+  exit 1
+else
+  echo "::notice::CI/docs-only merge, image bytes unchanged; skipping build" >&2
+  echo skip
+fi

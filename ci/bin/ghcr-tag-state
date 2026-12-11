@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# ci/bin/ghcr-tag-state <image-ref>
+#
+# Prints exists, absent or unreadable for one registry tag. "absent" only
+# when the registry itself said so; a network or auth error after 3 tries is
+# "unreadable", so callers never mistake an outage for a missing tag.
+# Retries via ci/bin/ghcr-retry.sh. Needs a prior `docker login`. Callers:
+# ci/bin/image-build-decision and ci/bin/assemble-release-index.
+set -euo pipefail
+
+ref="${1:?image ref required}"
+. "$(dirname "$0")/ghcr-retry.sh"
+
+# 0 with exists/absent on a definite answer; 1 (error on stderr) otherwise.
+state() {
+  local err
+  if err=$(docker manifest inspect "$ref" 2>&1 >/dev/null); then
+    echo exists
+    return 0
+  fi
+  if grep -qiE 'no such manifest|manifest unknown|not found' <<<"$err"; then
+    echo absent
+    return 0
+  fi
+  echo "$err" >&2
+  return 1
+}
+
+ghcr_retry "$ref" state || echo unreadable

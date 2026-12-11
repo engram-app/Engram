@@ -188,6 +188,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Touching sobelow or `.sobelow-skips`, or regenerating skips after a line shift (fingerprints defend locations not provenance; `rm` before `--mark-skip-all`) → `docs/context/sobelow-silent-no-op-and-fingerprint-skips.md`
 
 **Deploy & Infra**
+- Release image is amd64+arm64: how `image-arm64` / `mirror-image-to-ecr` build the index, an arm-only CI failure, a NIF that will not load on arm64, rolling prod back to a pre-multi-arch image → `docs/context/multiarch-release-image.md`
 - Looking for client logs on SaaS (Loki vs the `client_logs` table, `client_logs_stop_writes`, LogQL replacements) → `docs/context/client-logs-loki-only-on-saas.md`
 - `oban_jobs` index bloat, the daily `Oban.Reindexer`, a manual `REINDEX CONCURRENTLY`, or leftover invalid `_ccnew` indexes → `docs/context/oban-jobs-reindex.md`
 - Every boot crash-loops on `checked out the connection for longer than 15000ms` with no slow query, writing a data migration that loops over users (checkout timeout, RLS pre-check, never log-and-continue, real boot budget), a group on one shared network gets 429s, testing a per-minute limiter, or a planned patch release shipped as a minor (any `feat:` commit) → `docs/context/boot-migration-and-shared-ip-limits.md`

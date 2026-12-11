@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# ci/bin/assemble-release-index: the ONLY writer of the release tags in GHCR
+# (<sha7>, <VERSION>, latest). Joins this commit's amd64 and arm64
+# manifests, both pushed by digest and untagged, into one multi-arch index.
+# Caller: verify.yml mirror-image-to-ecr, which then copies the sha tag to
+# ECR; bump-staging pins the same sha tag.
+#
+# Env: GHCR_IMAGE SHA_SHORT VERSION GITHUB_SHA GITHUB_REPOSITORY,
+#      AMD64_DIGEST ARM64_DIGEST (empty when the build was a reuse),
+#      GH_TOKEN (for the compare API).
+#
+# The sha tag is written once and never moved:
+#   absent      -> join AMD64_DIGEST + ARM64_DIGEST under it.
+#   exists      -> must already be amd64+arm64; reused as-is, whatever
+#                  digests this attempt hands in. A rerun rebuilds both halves
+#                  to new digests; re-joining would move the tag off the index
+#                  prod pinned by digest, and ECR expires the orphan after 7
+#                  days. Anything else under the tag is refused, not
+#                  overwritten.
+#   unreadable  -> fail. Guessing "absent" would overwrite.
+#
+# `latest` and VERSION are copied from the sha tag and move only forward:
+# commits publish in parallel, so an older commit's join can finish after a
+# newer one's; it keeps its sha tag but leaves the moving tags alone.
+#
+# Output: is_latest=true|false to $GITHUB_OUTPUT (when set). false means a
+# newer commit already owns `latest`; bump-staging then must not pin staging
+# back to this one (arm64 legs finish out of order, and an old run can be
+# rerun). The staging bump PR is one branch, so the last writer wins.
+# bump-staging re-checks with ci/bin/owns-latest before it writes, since
+# this answer is stale by then on a rerun of that job alone.
+set -euo pipefail
+
+is_latest() { [ -z "${GITHUB_OUTPUT:-}" ] || echo "is_latest=$1" >> "$GITHUB_OUTPUT"; }
+
+: "${GHCR_IMAGE:?}" "${SHA_SHORT:?}" "${VERSION:?}" "${GITHUB_SHA:?}" "${GITHUB_REPOSITORY:?}"
+AMD64_DIGEST="${AMD64_DIGEST:-}"
+ARM64_DIGEST="${ARM64_DIGEST:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+sha_ref="${GHCR_IMAGE}:${SHA_SHORT}"
+digest_re='^sha256:[0-9a-f]{64}$'
+
+case "$(bash "$here/ghcr-tag-state" "$sha_ref")" in
+  exists)
+    if ! bash "$here/require-multiarch" "$sha_ref"; then
+      echo "::error::$sha_ref exists but is not an amd64+arm64 index; refusing to overwrite a published tag" >&2
+      exit 1
+    fi
+    echo "::notice::$sha_ref is already published; reusing it, not re-joining"
+    ;;
+  absent)
+    for d in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+      [[ "$d" =~ $digest_re ]] || { echo "::error::bad digest '$d'" >&2; exit 1; }
+    done
+    docker buildx imagetools create --tag "$sha_ref" \
+      "${GHCR_IMAGE}@${AMD64_DIGEST}" "${GHCR_IMAGE}@${ARM64_DIGEST}"
+    bash "$here/require-multiarch" "$sha_ref"
+    ;;
+  *)
+    echo "::error::cannot read $sha_ref from GHCR; refusing to guess and overwrite. Rerun when GHCR is healthy." >&2
+    exit 1
+    ;;
+esac
+
+# RELEASE_SHA of the current `latest`. Empty when unreadable or absent:
+# then the tags move.
+current=$(bash "$here/latest-release-sha" "${GHCR_IMAGE}:latest" 2>/dev/null) || current=""
+
+if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
+  status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${current}...${GITHUB_SHA}" --jq .status 2>/dev/null) || status=""
+  case "$status" in
+    ahead) ;;
+    behind|diverged)
+      echo "::notice::latest is ${current}, newer than ${GITHUB_SHA} (${status}): publishing ${SHA_SHORT} only"
+      is_latest false
+      exit 0 ;;
+    *) echo "::warning::could not compare latest (${current}) with ${GITHUB_SHA}; moving latest + ${VERSION} anyway" ;;
+  esac
+fi
+
+# One source index: imagetools copies it byte-for-byte, same digest.
+docker buildx imagetools create --tag "${GHCR_IMAGE}:${VERSION}" --tag "${GHCR_IMAGE}:latest" "$sha_ref"
+is_latest true

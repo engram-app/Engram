@@ -1,0 +1,17 @@
+{
+  "cleared_and_retyped": {
+    "order_independent": true,
+    "text": "new text tail",
+    "update_b64": "AwFkAAEBB2NvbnRlbnQIAQYAhGQHBSB0YWlsAQUAhGQHCG5ldyB0ZXh0AWQBAAg="
+  },
+  "concurrent_insert_same_index": {
+    "order_independent": true,
+    "text": "elloXY world",
+    "update_b64": "AwNkAAEBB2NvbnRlbnQBhGQABGVsbG+EZAQGIHdvcmxkAQIAxGQEZAUBWQEBAMRkBGQFAVgBZAEAAQ=="
+  },
+  "multibyte_utf16": {
+    "order_independent": true,
+    "text": "日本語 🚀😀 note\n",
+    "update_b64": "AwNkAAEBB2NvbnRlbnQEhGQDASCEZAQK8J+YgCBub3RlCgEEAMRkA2QECeaXpeacrOiqngEDAMRkBGQFBPCfmoABZAEABA=="
+  }
+}
