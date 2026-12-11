@@ -33,6 +33,16 @@ fn row_bytes(r: &Row) -> usize {
         + r.keep.as_ref().map_or(0, |k| k.len() * 16)
 }
 
+/// The next round's row window: doubled (up to `max`) after a full round,
+/// back to `base` once the backlog is gone.
+fn next_window(window: usize, rows: usize, _bytes: usize, base: usize, max: usize) -> usize {
+    if rows >= window {
+        (window * 2).min(max)
+    } else {
+        base
+    }
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -470,11 +480,7 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         }
         // Grow rounds under backlog: shard commits (~70 ms each) bound
         // catch-up, so fewer, bigger rounds drain a burst about twice as fast.
-        window = if rows.len() >= window {
-            (window * 2).min(cfg.max_window)
-        } else {
-            cfg.window
-        };
+        window = next_window(window, rows.len(), bytes, cfg.window, cfg.max_window);
         stats.window.store(window as u64, Relaxed);
         apply_round(&index, &cfg, &stats, &rows, cursor, watermark, crash_at);
         index.save_round(cursor).expect("save round cursor");
@@ -648,4 +654,23 @@ fn close_idle(index: &Index, cfg: &Cfg, stats: &Stats) {
         crate::trim_heap();
     }
     stats.writers_open.store(index.pool.open() as u64, Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A catch-up of big chunks (~1.7 KiB each) stops at MAX_ROUND_BYTES at
+    // ~37k rows, under a 40k window. Resetting to the 20k base there made
+    // rounds alternate 20k, 37k, 20k: ~30% more rounds, each committing
+    // every shard it touched (~70 ms a shard).
+    #[test]
+    fn a_round_cut_by_the_byte_cap_keeps_its_window() {
+        assert_eq!(
+            next_window(40_000, 37_000, MAX_ROUND_BYTES, 20_000, 200_000),
+            40_000
+        );
+        assert_eq!(next_window(40_000, 40_000, 0, 20_000, 200_000), 80_000);
+        assert_eq!(next_window(40_000, 5, 1_000, 20_000, 200_000), 20_000);
+    }
 }
