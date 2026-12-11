@@ -274,6 +274,42 @@ defmodule Engram.Release.ChunksContractTest do
         [@copy_ledger]
       ) == [[true]]
 
+  # Dropping chunks_note_id_fkey takes ACCESS EXCLUSIVE on `notes`: while it
+  # waits, every notes read queues behind it. With a reader holding `notes`,
+  # the step gives up after about 1 s an attempt (3 attempts), not 5 s.
+  test "a key drop waits at most 1 s an attempt on its hot parent" do
+    copy_done!()
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        unboxed(fn ->
+          Repo.transaction(fn ->
+            Repo.query!("LOCK TABLE notes IN ACCESS SHARE MODE")
+            send(parent, :held)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+      end)
+
+    assert_receive :held, 5_000
+
+    {us, log} =
+      :timer.tc(fn ->
+        capture_log(fn -> assert [{"chunks_contract", :deferred}] = run() end)
+      end)
+
+    send(holder.pid, :release)
+    Task.await(holder)
+
+    assert log =~ "chunks_contract drop lock timeout attempt=1"
+    assert table?()
+    assert div(us, 1_000) < 8_000
+  end
+
   test "rerun from a half-applied state finishes (every statement is idempotent)" do
     copy_done!()
     unboxed(fn -> Repo.query!("ALTER TABLE chunks DROP CONSTRAINT chunks_note_id_fkey") end)

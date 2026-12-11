@@ -511,6 +511,28 @@ defmodule Engram.Release.BootStep do
   @spec bad(Path.t()) :: no_return()
   defp bad(path), do: raise("#{path}: expected one @statements list of string literals")
 
+  # A hot table's stall bound (see `short_lock_wait/2`).
+  @short_lock_timeout "1s"
+
+  @doc """
+  Runs `fun` with the session's `lock_timeout` at #{@short_lock_timeout}
+  instead of #{@lock_timeout}, then back. For a statement whose lock WAIT
+  stalls a hot table: an FK drop takes ACCESS EXCLUSIVE on the referenced
+  table (Postgres removes its RI triggers), and while it waits every read
+  and write of that table queues behind it. `exclusive/5` inside still
+  retries a timeout, so a busy table costs a deferral, not an outage.
+  """
+  @spec short_lock_wait(session(), (-> result)) :: result when result: var
+  def short_lock_wait(%{repo: repo}, fun) do
+    repo.query!("SET lock_timeout = '#{@short_lock_timeout}'")
+
+    try do
+      fun.()
+    after
+      repo.query!("SET lock_timeout = '#{@lock_timeout}'")
+    end
+  end
+
   defp now, do: System.monotonic_time(:millisecond)
 
   defp safe(%{__exception__: true} = e), do: Metadata.safe_reason(e)

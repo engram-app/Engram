@@ -84,11 +84,14 @@ notes not re-indexed since 2026-10-21 have no `chunk_points` row.
   missing twins of live notes per statement (`FOR UPDATE OF n SKIP
   LOCKED`, the lock order `ChunkRows` documents; `context_hmac` NULL so the
   next edit re-embeds rather than reusing a vector for changed text), as
-  many batches as the boot budget allows. Statement 2 checks nothing is
-  left; while something is, the drop defers with
-  `chunks_contract copy_left copied=<n>` and the next boot continues.
-  Then `ChunkRows.recount!/2` fixes the copied notes' counters, then the
-  drop.
+  many batches as the boot budget allows. Batches walk `chunks` by primary
+  key from a cursor (one pass over the table per boot), and each recounts
+  its copied notes (`ChunkRows.recount!/2`) in its own transaction, under
+  its note locks. Statement 2 checks nothing is left; while something is,
+  the drop defers with `chunks_contract copy_left copied=<n>` and the next
+  boot continues. Then the step closes the `chunk_points_backfill` ledger
+  (R4 reads it in `ChunkRows.copied?/0`; open, a rollback to R4 would
+  delete from the dropped table), then the drop.
 - Guard: with no maintenance credential, a migrator that FORCE RLS filters
   (not superuser, not BYPASSRLS) would see zero rows in both the copy and
   the check and drop uncopied rows. The step checks
@@ -111,7 +114,7 @@ Expand/contract, release P's pattern (`Engram.Release.NotesPathContract`).
 - `priv/repo/migrations/20261210120000_drop_chunks_table_drops.exs`: `up` a
   no-op; `@statements` read by the boot step
   (`BootStep.migration_statements/1`): the self-host copy, the work-left
-  probe, the copied notes' ids, then
+  probe, then
   `ALTER TABLE IF EXISTS chunks DROP CONSTRAINT IF EXISTS` for
   `chunks_note_id_fkey`, `chunks_vault_id_fkey`, `chunks_user_id_fkey`,
   `DROP TABLE IF EXISTS chunks`, `DROP FUNCTION IF EXISTS
@@ -147,14 +150,17 @@ Expand/contract, release P's pattern (`Engram.Release.NotesPathContract`).
 commit: no scan, a few WAL records, expected milliseconds. It needs ACCESS
 EXCLUSIVE on `chunks`, which nothing in R4 or later reads, so it waits only
 for stray sessions. Each FK drop also locks its parent (`notes`, `vaults`,
-`users`); Postgres takes SHARE ROW EXCLUSIVE there for FK DDL (writes wait,
-reads do not; level for DROP CONSTRAINT on PG 18 not verified, measure on
-staging). That is why the FKs go first, one statement each: one hot table
-per wait. Bounds: the boot step session runs under `lock_timeout = 5s`;
-`BootStep.exclusive/5` retries a lock timeout up to 3 attempts with 250 ms
-and 500 ms pauses; everything shares the 15 s boot budget, then defers to
-the next boot. Worst case per boot: writers to one parent queue behind a
-waiting FK drop for up to 5 s per attempt (bounded by the budget overall).
+`users`) in ACCESS EXCLUSIVE: removing the parent's RI triggers takes that
+lock (tablecmds.c, "Must match lock taken by RemoveTriggerById"; a patch to
+lower it to SHARE ROW EXCLUSIVE is development-only), so while a drop waits,
+reads AND writes of that parent queue behind it. That is why the FKs go
+first, one statement each: one hot table per wait. Bounds: the FK drops run
+under `lock_timeout = 1s` (`BootStep.short_lock_wait/2`), the table drop
+under the session's 5 s; `BootStep.exclusive/5` retries a lock timeout up
+to 3 attempts with 250 ms and 500 ms pauses; everything shares the 15 s
+boot budget, then defers to the next boot. Worst case per boot: every query
+on one parent queues behind a waiting FK drop for up to 1 s per attempt,
+3 attempts (`ChunksContractTest` holds `notes` and checks the bound).
 
 **Before the window, read-only (V7):** no transaction older than 1 minute and
 no lock on `chunks`. If one exists, wait or postpone; do not kill sessions
