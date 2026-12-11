@@ -101,6 +101,13 @@ defmodule Engram.Attachments.Verify do
       current = RotationGate.dek_version(user_id)
 
       cond do
+        # An older release rewrote the row after this write (a rollback): its
+        # bytes are that release's own server-sealed write, which needs no
+        # read-back. Settled as verified, so the row stops answering 503 and
+        # stops holding off a rotation (#2902 review, carry-in (b)).
+        Attachments.rewritten_by_older_release?(att) ->
+          verdict(user, att, current, true, nil)
+
         # Defensive (spec M-4): RotationLock.acquire/1 waits for pending
         # rows, so this needs a rotation that ran past the drain cap, or an
         # operator re-verify of an old row. The hash was never confirmed
