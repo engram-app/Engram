@@ -8594,26 +8594,36 @@ defmodule Engram.Notes do
         # One snapshot (`Repo.with_tenant_snapshot!/2`); the drift first all
         # the same, so a heal between the two reads is seen at READ COMMITTED
         # too (a caller already in a transaction).
-        {rows, {drift, _undecryptable}} =
+        {{rows, current}, {drift, _undecryptable}} =
           Repo.with_tenant_snapshot!(user.id, fn ->
             drift = drift_note_folders(user, vault, dek)
 
-            {Repo.all(
-               from(n in scoped_live(user, vault),
-                 # Not the root row's notes (`Rows.root_id/1`): the root is
-                 # no implied folder.
-                 where:
-                   n.kind == "note" and not is_nil(n.folder_ref_id) and
-                     n.folder_ref_id != ^Rows.root_id(vault.id),
-                 distinct: n.folder_ref_id,
-                 select: {n.id, n.dek_version, n.folder_ciphertext, n.folder_nonce}
-               )
-             ), drift}
+            rows =
+              Repo.all(
+                from(n in scoped_live(user, vault),
+                  # Not the root row's notes (`Rows.root_id/1`): the root is
+                  # no implied folder.
+                  where:
+                    n.kind == "note" and not is_nil(n.folder_ref_id) and
+                      n.folder_ref_id != ^Rows.root_id(vault.id),
+                  distinct: n.folder_ref_id,
+                  select:
+                    {n.id, n.dek_version, n.folder_ciphertext, n.folder_nonce, n.folder_ref_id}
+                )
+              )
+
+            # A folder moved without a cascade leaves its notes' envelope
+            # stale: the folder row's chain is the truth, the envelope only
+            # the fallback for a chain that does not open.
+            current = Rows.paths_by_ids(dek, vault.id, Enum.map(rows, &elem(&1, 4)))
+            {{rows, current}, drift}
           end)
 
         folders =
-          Enum.map(rows, fn {id, dv, ct, nonce} ->
-            decrypt_envelope!(ct, nonce, dek, row_aad(:notes, :folder, id, dv))
+          Enum.map(rows, fn {id, dv, ct, nonce, ref} ->
+            Map.get_lazy(current, ref, fn ->
+              decrypt_envelope!(ct, nonce, dek, row_aad(:notes, :folder, id, dv))
+            end)
           end)
 
         {:ok, Enum.uniq(folders ++ Enum.map(drift, &elem(&1, 1)))}

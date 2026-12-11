@@ -1515,20 +1515,15 @@ defmodule Engram.Links do
   # row falls back to per-row decrypts, which log it and yield nil for it
   # alone. ponytail: one bad row costs that read the per-row path; split the
   # batch around it if it ever shows in the decrypt metrics.
-  # Each row's decrypted path; a note with no stored path (release N's
-  # shape, M is N's rollback target) gets its derived one
-  # (`Location.paths_with/4`, one chain read, only when such a row is here).
+  # Each row's path, in row order: where the note IS. `Location.paths_with/4`
+  # derives it from the folder chain (a folder move does not rewrite its
+  # notes' stored paths) and falls back to the stored path. One chain read
+  # for the batch.
+  defp note_paths(_user, [], _dek), do: []
+
   defp note_paths(user, rows, dek) do
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
-
-    case for({row, nil} <- Enum.zip(rows, paths), is_nil(row.path_ciphertext), do: row) do
-      [] ->
-        paths
-
-      keyless ->
-        derived = Location.paths_with(user, dek, keyless)
-        Enum.zip_with(rows, paths, &(&2 || derived[&1.id]))
-    end
+    paths = Location.paths_with(user, dek, rows)
+    Enum.map(rows, &paths[&1.id])
   end
 
   defp decrypt_column([], _dek, _table, _column, _field), do: []

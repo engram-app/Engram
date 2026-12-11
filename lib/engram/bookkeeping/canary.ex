@@ -128,6 +128,8 @@ defmodule Engram.Bookkeeping.Canary do
   # another path. A NULL reference (no row yet) is the drain's. The path is
   # the note's decrypted folder envelope, never `notes.folder_hmac`, which a
   # note may not carry (R9): one decrypt per sampled note with a reference.
+  # A folder moved without a cascade leaves its notes' envelope stale, so
+  # under a moved chain only "live, same vault" is asserted (the join).
   defp wrong_note_refs(repo, ids) do
     from(n in "notes",
       as: :a,
@@ -215,40 +217,67 @@ defmodule Engram.Bookkeeping.Canary do
   defp count_wrong(repo, user_id, rows, folder_of) do
     with %User{} = user <- repo.get(User, user_id),
          {:ok, dek} <- Crypto.get_dek(user) do
-      paths = ref_paths(repo, dek, rows)
+      info = ref_info(repo, dek, rows)
 
-      Enum.count(rows, fn row ->
-        case folder_of.(row, dek) do
-          {:ok, folder} -> wrong_ref?(row, folder, paths)
-          :error -> false
-        end
-      end)
+      {deleted, mismatch} =
+        Enum.reduce(rows, {0, 0}, fn row, {d, m} ->
+          case folder_of.(row, dek) do
+            {:ok, folder} ->
+              case wrong_ref(row, folder, info) do
+                :deleted_folder_ref -> {d + 1, m}
+                :path_mismatch -> {d, m + 1}
+                nil -> {d, m}
+              end
+
+            :error ->
+              {d, m}
+          end
+        end)
+
+      # A real folder-delete race stays visible apart from a path mismatch.
+      if deleted + mismatch > 0 do
+        Logger.warning(
+          "bookkeeping canary folder_ref split (counts only)",
+          Metadata.with_category(:warning, :oban,
+            deleted_folder_ref: deleted,
+            path_mismatch: mismatch
+          )
+        )
+      end
+
+      deleted + mismatch
     else
       _ -> 0
     end
   end
 
-  # The current path of each live folder row the rows name, from its chain
-  # (`Rows.paths_by_ids/4`, one read per vault), never a stored path hash.
-  defp ref_paths(repo, dek, rows) do
+  # The current `{path, moved?}` of each live folder row the rows name, from
+  # its chain (`Rows.chain_info/3`, one read per vault), never a stored hash.
+  defp ref_info(repo, dek, rows) do
     rows
     |> Enum.filter(&(&1.ref != nil and &1.folder_live?))
     |> Enum.group_by(& &1.vault_id, & &1.ref)
     |> Enum.reduce(%{}, fn {vault_id, refs}, acc ->
-      Map.merge(acc, Rows.paths_by_ids(dek, vault_id, refs, repo: repo))
+      chain = Rows.chain_rows(vault_id, refs, repo: repo)
+      Map.merge(acc, Rows.chain_info(dek, chain, refs))
     end)
   end
 
   # The root: no reference, or the vault's root row (`Rows.root_id/1`).
-  defp wrong_ref?(row, "", _paths), do: row.ref not in [nil, Rows.root_id(row.vault_id)]
-  defp wrong_ref?(%{folder_live?: false}, _folder, _paths), do: true
+  defp wrong_ref(row, "", _info),
+    do: if(row.ref not in [nil, Rows.root_id(row.vault_id)], do: :path_mismatch)
+
+  defp wrong_ref(%{folder_live?: false}, _folder, _info), do: :deleted_folder_ref
 
   # A live row whose chain does not open (an undecryptable name, a dead
   # ancestor) is not judged here, as a folder that does not decrypt is not.
-  defp wrong_ref?(row, folder, paths) do
-    case Map.fetch(paths, row.ref) do
-      {:ok, path} -> path != folder
-      :error -> false
+  # A moved chain: the stored folder is stale by design, the join already
+  # proved the row live and in the same vault.
+  defp wrong_ref(row, folder, info) do
+    case Map.fetch(info, row.ref) do
+      {:ok, {_path, true}} -> nil
+      {:ok, {path, false}} -> if(path != folder, do: :path_mismatch)
+      :error -> nil
     end
   end
 
