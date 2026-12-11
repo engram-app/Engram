@@ -658,6 +658,9 @@ defmodule Engram.Links do
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
         name_stamp: n.name_stamp,
+        # The attachments arm's `folder_ref_stamp` column (a UNION needs the
+        # same columns); notes have none.
+        folder_ref_stamp: fragment("NULL::bytea"),
         moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
       }
     )
