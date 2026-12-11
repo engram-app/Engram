@@ -2,6 +2,7 @@
 //! `kwsearch serve` runs it; the other subcommands are the integration
 //! harness (`tools`).
 
+mod budget;
 mod feed;
 mod http;
 mod metrics;
@@ -81,7 +82,11 @@ fn serve() {
         window: env_n("KW_WINDOW", 20_000),
         max_window: env_n("KW_MAX_WINDOW", 200_000),
         round: Duration::from_millis(env_n("KW_ROUND_MS", 1000) as u64),
-        writer_mb: env_n("KW_WRITER_MB", 15),
+        writer: budget::WriterBudget::parse(
+            std::env::var("KW_WRITER_THREADS").ok().as_deref(),
+            std::env::var("KW_WRITER_HEAP_MB").ok().as_deref(),
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
         max_writers: env_n("KW_MAX_WRITERS", 32),
         writer_idle: Duration::from_secs(env_n("KW_WRITER_IDLE_S", 30) as u64),
         tomb_ttl_s: tomb_days * DAY,
@@ -109,6 +114,9 @@ fn serve() {
         stats: stats.clone(),
         keys: Arc::new(keys),
         metrics_token: Arc::new(metrics_token),
+        writer: cfg.writer,
+        tomb_ttl_s: cfg.tomb_ttl_s,
+        read_only,
     };
     if read_only {
         stats
