@@ -202,6 +202,7 @@ defmodule EngramWeb.Router do
   # has no 'unsafe-inline': `put_csp_header` mints a nonce, and SpaController
   # stamps it on the runtime-config <script> and index.html's inline script.
   # A stricter Report-Only policy rides along as the next tightening step.
+  # sobelow_skip ["Config.CSP"]
   pipeline :spa do
     plug :accepts, ["html"]
 

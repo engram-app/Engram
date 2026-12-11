@@ -8,6 +8,7 @@ defmodule EngramWeb.SpaController do
   # and src scripts load from 'self' and need no nonce.
   @nonce_placeholder "__ENGRAM_CSP_NONCE__"
 
+  # sobelow_skip ["XSS.SendResp"]
   def index(conn, _params) do
     conn
     |> put_resp_content_type("text/html")
@@ -48,6 +49,7 @@ defmodule EngramWeb.SpaController do
     Application.get_env(:engram, :spa_cache_enabled?, true)
   end
 
+  # sobelow_skip ["Traversal.FileModule"]
   defp build_split do
     path = Application.app_dir(:engram, "priv/static/app/index.html")
     html = File.read!(path)
