@@ -111,18 +111,39 @@ defmodule Engram.Storage do
   @callback selfhost?() :: boolean()
 
   @doc """
-  Mint a short-lived signed download URL for `key`. Required `:ttl` option
-  (seconds) bounds the URL's lifetime. Only callable on adapters where
-  `selfhost?/0` returns `false`; selfhost adapters raise.
+  Mint a short-lived signed URL for `key`. Required `:ttl` option (seconds)
+  bounds the URL's lifetime. Optional: `:method` (default `:get`),
+  `:query` (extra signed query parameters), `:headers` (headers signed into
+  the URL, which the request must then send with exactly those values) and
+  `:version_id` (a GET pinned to one object version). Only callable where
+  `presign?/0` is true; other adapters raise.
   """
   @callback sign_url(key :: String.t(), opts :: keyword()) :: String.t()
+
+  @doc """
+  Whether `sign_url/2` mints URLs a client can transfer bytes with (direct
+  attachment transfer, Engram #2896). False for a store the application
+  must stream itself (Postgres `bytea`).
+  """
+  @callback presign?() :: boolean()
+
+  @doc """
+  The size and current version of `key` (S3 `HeadObject`), or
+  `{:error, :not_found}`.
+  """
+  @callback head(key :: String.t()) ::
+              {:ok, %{size_bytes: non_neg_integer() | nil, version_id: String.t() | nil}}
+              | {:error, :not_found | term()}
 
   # ── Multipart upload ────────────────────────────────────────────────
   #
   # Used by `Engram.Accounts.Export.Streamer` to stream account-export
   # archives into S3 without ever buffering a whole part in memory. The
   # part list returned by `complete_multipart_upload/3` is a list of
-  # `%{part_number: integer, etag: binary}` maps in ascending part order.
+  # `%{part_number: integer, etag: binary}` maps in ascending part order,
+  # plus `checksum_sha256` (base64) for an upload started with
+  # `checksum: :sha256`. A completed or aborted upload is
+  # `{:error, :no_such_upload}`.
   #
   # Selfhost adapters (`Database`) raise on the multipart calls —
   # account export on selfhost streams bytes through the controller
@@ -130,6 +151,24 @@ defmodule Engram.Storage do
 
   @callback start_multipart(key :: String.t()) ::
               {:ok, upload_id :: String.t()} | {:error, term()}
+
+  @doc """
+  `start_multipart/1` with options: `checksum: :sha256` opens the upload
+  with `ChecksumAlgorithm=SHA256`, so every part carries its SHA-256 and
+  the complete names each part's checksum.
+  """
+  @callback start_multipart(key :: String.t(), opts :: keyword()) ::
+              {:ok, upload_id :: String.t()} | {:error, term()}
+
+  @doc """
+  One page (at most 1,000) of the parts a multipart upload holds, in part
+  order: `%{part_number, etag, size, checksum_sha256}` each, and the
+  `next` marker to pass back as `opts[:marker]`, or nil on the last page.
+  `{:error, :no_such_upload}` once it was completed or aborted.
+  """
+  @callback list_parts(key :: String.t(), upload_id :: String.t(), opts :: keyword()) ::
+              {:ok, [map()], next :: pos_integer() | nil}
+              | {:error, :no_such_upload | term()}
 
   @callback upload_part(
               key :: String.t(),

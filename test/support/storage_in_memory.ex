@@ -203,9 +203,87 @@ defmodule Engram.Storage.InMemory do
   @impl true
   def multipart?, do: true
 
+  # A URL that carries what S3 would sign: the method, key, signed query
+  # parameters and signed headers, plus a fake `X-Amz-Signature`. Tests
+  # transfer through it with `put_presigned/2` and `get_presigned/1`, which
+  # enforce the signed headers as S3 does.
   @impl true
-  def sign_url(_key, _opts) do
-    raise "Engram.Storage.InMemory.sign_url/2 — test stub does not presign"
+  def sign_url(key, opts) do
+    params =
+      [
+        {"method", opts |> Keyword.get(:method, :get) |> Atom.to_string()},
+        {"key", key},
+        {"X-Amz-Expires", Integer.to_string(Keyword.fetch!(opts, :ttl))}
+      ] ++
+        Keyword.get(opts, :query, []) ++
+        if(v = opts[:version_id], do: [{"versionId", v}], else: []) ++
+        Enum.map(Keyword.get(opts, :headers, []), fn {k, v} -> {"h:" <> k, to_string(v)} end) ++
+        [{"X-Amz-Signature", Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)}]
+
+    "memory://bucket/" <> key <> "?" <> URI.encode_query(params)
+  end
+
+  @impl true
+  def presign?, do: true
+
+  @doc """
+  PUT `body` to a presigned UploadPart URL from `sign_url/2`, as a client
+  would: refused like S3 when the body's length or SHA-256 differs from the
+  signed `content-length` / `x-amz-checksum-sha256`.
+  """
+  def put_presigned(url, body) do
+    q = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+    cond do
+      q["method"] != "put" ->
+        {:error, :signature_does_not_match}
+
+      (len = q["h:content-length"]) && String.to_integer(len) != byte_size(body) ->
+        {:error, :signature_does_not_match}
+
+      (sum = q["h:x-amz-checksum-sha256"]) && sum != Base.encode64(:crypto.hash(:sha256, body)) ->
+        {:error, :bad_digest}
+
+      true ->
+        upload_part(q["key"], q["uploadId"], String.to_integer(q["partNumber"]), body)
+    end
+  end
+
+  @doc "GET a presigned URL from `sign_url/2` (pinned when it names a version)."
+  def get_presigned(url) do
+    q = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+    case q["versionId"] do
+      nil ->
+        get(q["key"])
+
+      v ->
+        seq = String.to_integer(v)
+
+        case Enum.find(:ets.lookup(@versions, q["key"]), &match?({_, {^seq, {:data, _}}}, &1)) do
+          {_, {_, {:data, binary}}} -> {:ok, binary}
+          nil -> {:error, :not_found}
+        end
+    end
+  end
+
+  @impl true
+  def head(key) do
+    ensure_table()
+
+    case :ets.lookup(@table, key) do
+      [{^key, binary}] ->
+        latest =
+          @versions
+          |> :ets.lookup(key)
+          |> Enum.max_by(fn {_, {seq, _}} -> seq end)
+          |> then(fn {_, {seq, _}} -> Integer.to_string(seq) end)
+
+        {:ok, %{size_bytes: byte_size(binary), version_id: latest}}
+
+      [] ->
+        {:error, :not_found}
+    end
   end
 
   # ── Multipart upload (test impl) ────────────────────────────────────
@@ -234,12 +312,52 @@ defmodule Engram.Storage.InMemory do
   end
 
   @impl true
-  def start_multipart(key) when is_binary(key) do
+  def start_multipart(key) when is_binary(key), do: start_multipart(key, [])
+
+  @impl true
+  def start_multipart(key, _opts) when is_binary(key) do
     ensure_multipart_table()
     upload_id = "in-memory-upload-" <> Base.encode16(:crypto.strong_rand_bytes(8))
     :ets.insert(@multipart_table, {{:multipart, key, upload_id}, %{}})
     {:ok, upload_id}
   end
+
+  # Paged like S3 (`opts[:max_parts]`, default 1,000), with each part's
+  # SHA-256 as S3 reports it for a checksummed upload.
+  @impl true
+  def list_parts(key, upload_id, opts) do
+    ensure_multipart_table()
+    handle = {:multipart, key, upload_id}
+    max = Keyword.get(opts, :max_parts, 1_000)
+    after_n = Keyword.get(opts, :marker) || 0
+
+    case :ets.lookup(@multipart_table, handle) do
+      [{^handle, stored}] ->
+        {page, rest} =
+          stored
+          |> Enum.filter(fn {n, _} -> n > after_n end)
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.split(max)
+
+        parts =
+          for {n, chunk} <- page,
+              do: %{
+                part_number: n,
+                etag: part_etag(chunk),
+                size: byte_size(chunk),
+                checksum_sha256: Base.encode64(:crypto.hash(:sha256, chunk))
+              }
+
+        next = if rest != [], do: page |> List.last() |> elem(0)
+        {:ok, parts, next}
+
+      [] ->
+        {:error, :no_such_upload}
+    end
+  end
+
+  defp part_etag(chunk),
+    do: "\"" <> Base.encode16(:crypto.hash(:md5, chunk), case: :lower) <> "\""
 
   @impl true
   def upload_part(key, upload_id, part_number, chunk)
@@ -251,13 +369,7 @@ defmodule Engram.Storage.InMemory do
     case :ets.lookup(@multipart_table, handle) do
       [{^handle, parts}] ->
         :ets.insert(@multipart_table, {handle, Map.put(parts, part_number, chunk)})
-
-        etag =
-          chunk
-          |> then(&:crypto.hash(:md5, &1))
-          |> Base.encode16(case: :lower)
-
-        {:ok, "\"" <> etag <> "\""}
+        {:ok, part_etag(chunk)}
 
       [] ->
         {:error, :no_such_upload}
@@ -276,10 +388,19 @@ defmodule Engram.Storage.InMemory do
         # catch an undersized-part bug that only real storage would reject.
         numbers = parts |> Enum.map(& &1.part_number) |> Enum.sort()
 
-        if Enum.any?(Enum.drop(numbers, -1), &(byte_size(Map.fetch!(stored, &1)) < 5_242_880)) do
-          {:error, :entity_too_small}
-        else
-          assemble(key, handle, stored, numbers)
+        cond do
+          Enum.any?(Enum.drop(numbers, -1), &(byte_size(Map.fetch!(stored, &1)) < 5_242_880)) ->
+            {:error, :entity_too_small}
+
+          # Mirror S3: a named checksum must be the stored part's.
+          Enum.any?(parts, fn p ->
+            sum = Map.get(p, :checksum_sha256)
+            sum && sum != Base.encode64(:crypto.hash(:sha256, Map.fetch!(stored, p.part_number)))
+          end) ->
+            {:error, :invalid_part}
+
+          true ->
+            assemble(key, handle, stored, numbers)
         end
 
       [] ->
