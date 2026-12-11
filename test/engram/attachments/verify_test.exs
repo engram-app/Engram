@@ -545,9 +545,17 @@ defmodule Engram.Attachments.VerifyTest do
     # What is asserted is that the reads are bounded by pending rows, never
     # a scan of all attachments. On a near-empty test table the planner may
     # pick either pending index for the aggregate (both carry the predicate).
+    # `fresh`: without it, dead index pages earlier tests in the partition
+    # left made attachments_folder_ref_live look cheaper (CI, #2938).
     test "the alert and the page read use a pending partial index" do
       for sql <- [Verify.oldest_pending_sql(), Verify.stuck_page_sql()] do
-        plan = Engram.QueryPlan.generic_plan(sql, analyze: ["attachments"], bitmapscan: false)
+        plan =
+          Engram.QueryPlan.generic_plan(sql,
+            analyze: ["attachments"],
+            bitmapscan: false,
+            fresh: true
+          )
+
         assert plan =~ ~r/attachments_verify_pending_(requested|user)/, plan
       end
     end
