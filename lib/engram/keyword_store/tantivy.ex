@@ -36,8 +36,10 @@ defmodule Engram.KeywordStore.Tantivy do
   @doc "Term counts per new chunk (before the transaction); `in_commit/3` writes them."
   @spec feed_terms([map()], FeedKey.t()) :: [{String.t(), binary()}]
   def feed_terms([], _key), do: []
-  # The unedited Welcome note (security F3): no terms.
-  def feed_terms(_entries, %FeedKey{index?: false}), do: []
+  # The unedited Welcome note (security F3): every point as a doc with no
+  # terms. No known word is indexed, and kwsearch's point set still equals
+  # the chunk rows (the reconcile's digest, `Tantivy.Digest`).
+  def feed_terms(entries, %FeedKey{index?: false}), do: Enum.map(entries, &{&1.id, <<>>})
 
   # An entry the sparse encode already counted carries `:terms` (one
   # tokenizing pass, review #13); only the rest are tokenized here.

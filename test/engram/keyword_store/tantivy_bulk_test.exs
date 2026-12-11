@@ -71,13 +71,15 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   # `[[note, vault, count, digest]]` as kwsearch with digests answers) and
   # reports each read, `/digest` answers the listing's totals (404, as an
   # older kwsearch, when an entry has no digest), `/bulk` records each
-  # request body, `/cursor` reports `epoch`.
+  # request body (answering every note applied, or stale with
+  # `bulk_reply: :stale`), `/cursor` reports `epoch`.
   defp kwsearch(
          kw,
          listing \\ [],
          epoch \\ %{"epoch" => "e1", "rebuilding" => true},
          status \\ 200,
-         rebuilt_status \\ 200
+         rebuilt_status \\ 200,
+         bulk_reply \\ :applied
        ) do
     test_pid = self()
 
@@ -93,7 +95,11 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
         "/bulk" ->
           send(test_pid, {:bulk, token, body})
           notes = length(body["notes"])
-          json(conn, 200, %{"applied" => notes, "stale" => 0, "tomb" => 0, "malformed" => 0})
+
+          # `:stale`: kwsearch already holds a newer stamp for every note.
+          {applied, stale} = if bulk_reply == :stale, do: {0, notes}, else: {notes, 0}
+
+          json(conn, 200, %{"applied" => applied, "stale" => stale, "tomb" => 0, "malformed" => 0})
 
         "/notes" ->
           send(test_pid, :notes_read)
@@ -142,6 +148,30 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   defp listed(note, vault) do
     points = chunk_points(note)
     [note.id, vault.id, length(points), Digest.sum(points)]
+  end
+
+  defp flush_notes_reads do
+    receive do
+      :notes_read -> flush_notes_reads()
+    after
+      0 -> :ok
+    end
+  end
+
+  # How kwsearch lists a pushed note: one doc per pushed doc's point.
+  defp held(%{"note" => n, "vault" => v, "docs" => docs}) do
+    points = Enum.map(docs, & &1["point"])
+    [n, v, length(points), Digest.sum(points)]
+  end
+
+  defp feed_terms(note_id) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT op, terms FROM keyword_feed WHERE note_id = $1 ORDER BY xid, seq",
+        [Ecto.UUID.dump!(note_id)]
+      )
+
+    for [op, terms] <- rows, do: %{op: op, terms: terms}
   end
 
   defp feed_count, do: hd(hd(Repo.query!("SELECT count(*) FROM keyword_feed").rows))
@@ -353,6 +383,52 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
     end
 
+    test "a diff push kwsearch refuses as stale (a newer feed write won) is not a repair",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      _ = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+
+      kwsearch(
+        kw,
+        [listed(a, vault)],
+        %{"epoch" => "e1", "rebuilding" => false},
+        200,
+        200,
+        :stale
+      )
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert [_] = pushed_notes()
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+      refute log =~ "keyword reconcile repaired notes"
+    end
+
+    test "a failed digest read falls back to the bounded page walk",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault)])
+      # An invalid statement_timeout makes the digest read itself fail.
+      Application.put_env(:engram, :keyword_reconcile_digest_timeout_ms, -1)
+      on_exit(fn -> Application.delete_env(:engram, :keyword_reconcile_digest_timeout_ms) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert log =~ "keyword reconcile digest read failed"
+      assert_received :notes_read
+      assert Enum.map(pushed_notes(), & &1["note"]) == [b.id]
+    end
+
     test "a full walk over every user tells a rebuilding kwsearch, then idles", %{
       kw: kw,
       user: user,
@@ -489,13 +565,19 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       note = indexed_note!(user, vault, WelcomeNote.path(), seed)
       assert chunk_points(note) != [], "precondition: the note has chunk rows"
 
-      ops = note.id |> feed_rows() |> Enum.map(& &1.op)
-      assert @ops.delete_note_except in ops
-      refute @ops.upsert in ops, "the seeded Welcome note wrote keyword terms"
+      # Its points are docs with EMPTY terms: kwsearch's point set equals
+      # the chunk rows (the reconcile's digest), and no known word is indexed.
+      rows = feed_terms(note.id)
+      assert @ops.delete_note_except in Enum.map(rows, & &1.op)
+      upserts = for %{op: op, terms: t} <- rows, op == @ops.upsert, do: t
+      assert length(upserts) == length(chunk_points(note))
+      assert Enum.all?(upserts, &(&1 == <<>>)), "the seeded Welcome note wrote keyword terms"
 
       kwsearch(kw)
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
-      assert [%{"docs" => []}] = pushed_notes()
+      assert [%{"docs" => docs}] = pushed_notes()
+      assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
+      assert Enum.all?(docs, &(&1["terms_b64"] == ""))
 
       edited = indexed_note!(user, vault, WelcomeNote.path(), seed <> "\n\nMy own line.")
       assert @ops.upsert in Enum.map(feed_rows(edited.id), & &1.op)
@@ -503,6 +585,31 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
       [n] = pushed_notes()
       assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(edited)
+    end
+
+    test "a user holding only the unedited Welcome note matches kwsearch: skipped, no repair",
+         %{kw: kw, user: user, vault: vault} do
+      _ = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
+
+      # kwsearch holds what the full load pushed: one doc per pushed point.
+      kwsearch(kw)
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      kwsearch(kw, for(n <- pushed_notes(), n["docs"] != [], do: held(n)))
+      # The full walk's own listing reads.
+      flush_notes_reads()
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert pushed_notes() == []
+      refute_received :notes_read
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+      refute log =~ "keyword reconcile repaired notes"
     end
 
     test "unedited?/1: the seed's body under any frontmatter, nothing else" do

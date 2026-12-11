@@ -5,9 +5,12 @@ defmodule Engram.KeywordStore.Tantivy.Digest do
   halves (big-endian) XORed, and a set's digest is the wrapping sum of
   those mod 2^64 (order-independent). kwsearch computes it over its live
   docs (`point_digest` in native/kwsearch, `/notes` and `/digest`), the app
-  over its chunk rows (`point_sql/1`). Point ids are content-derived (v5 of
-  the chunk fingerprint, `Engram.Indexing`), so a changed chunk changes the
-  digest even at an equal chunk count.
+  over its chunk rows (`point_sql/1`). Embedded point ids are
+  content-derived (v5 of the chunk fingerprint, `Engram.Indexing`), so a
+  changed chunk changes the digest even at an equal chunk count. Floor
+  (keyword-only) points are NOT: their id is `v5(note, "", ordinal)`, so an
+  edit to a floor note at an equal count keeps its digest and a lost feed
+  row for it goes unrepaired (Engram#2933, fixed with the P3 re-chunk).
 
   `DigestTest` pins the three forms (Elixir, SQL, Rust) to one golden value.
   """

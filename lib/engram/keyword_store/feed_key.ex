@@ -26,8 +26,8 @@ defmodule Engram.KeywordStore.FeedKey do
 
   @doc """
   `new/2` for `note` (decrypted). `index?` is false for the seeded Welcome
-  note while it is unedited (security F3): its point set is still written,
-  its terms are not.
+  note while it is unedited (security F3): its point set is still written
+  (as docs with empty terms), its terms are not.
   """
   @spec for_note(map(), binary(), String.t() | atom() | nil) :: t() | nil
   def for_note(note, filter_key, language) do

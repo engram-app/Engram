@@ -26,8 +26,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   against the user's chunk rows on live notes; an equal user is skipped
   whole. A user that differs is walked per page of notes: kwsearch's doc
   count and digest per note (`Client.notes/4`, the same id range) against
-  the chunk rows. Point ids are content-derived, so an edit at an equal
-  chunk count still differs. Only notes that differ are pushed; a note
+  the chunk rows. Embedded point ids are content-derived, so an edit at an
+  equal chunk count still differs; floor (keyword-only) point ids are not,
+  so a floor note's equal-count edit does not (Engram#2933). Only notes that differ are pushed; a note
   kwsearch holds that Postgres no longer has (gone or trashed) is pushed
   with an empty point set, the Tantivy orphan pass (index docs vs chunk
   rows). Every note a diff pushes is a repair the feed should have made:
@@ -95,6 +96,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @job_ms :timer.minutes(4)
   @every_s 60
   @diff_every_s 86_400
+  # The per-user digest read's statement_timeout: past it the user is
+  # walked page by page instead (review Low 5).
+  @digest_ms 5_000
   # A note that kwsearch's listing does not hold: no vault, no docs, no
   # digest.
   @unlisted {nil, 0, nil}
@@ -362,7 +366,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
           case Bulk.push(user, ids, vaults) do
             {:ok, counts} ->
-              repaired(mode, user, ids, length(ids) - counts.skipped)
+              # Stale or tombstoned: a newer feed write won, a race, not
+              # a repair.
+              repaired(mode, user, ids, length(ids) - counts.skipped - counts.stale - counts.tomb)
 
               got = %{
                 pushed: got.pushed + length(ids) - counts.skipped,
@@ -402,19 +408,38 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   # The diff's first look at a user: kwsearch's doc count and point digest
   # against the chunk rows of the user's live notes. Equal: the user is
-  # skipped whole. A kwsearch that predates `/digest` (404) or any error:
-  # not equal, so the page walk runs (and halts on a real error).
+  # skipped whole. A kwsearch that predates `/digest` (404), any kwsearch
+  # error, or a failed or timed-out read here (one unbounded statement per
+  # user, review Low 5): not equal, so the bounded page walk runs (and
+  # halts on a real kwsearch error).
   defp same_digest?(user_id) do
-    case Client.digest(to_string(user_id)) do
-      {:ok, kw} ->
-        {:ok, {docs, sum}} =
-          Repo.with_tenant(user_id, fn -> Repo.one(user_digest_query(user_id)) end)
-
-        {docs, Digest.from_db(sum)} == kw
-
-      _ ->
-        false
+    with {:ok, kw} <- Client.digest(to_string(user_id)),
+         {:ok, pg} <- pg_digest(user_id) do
+      pg == kw
+    else
+      _ -> false
     end
+  end
+
+  defp pg_digest(user_id) do
+    timeout = Application.get_env(:engram, :keyword_reconcile_digest_timeout_ms, @digest_ms)
+
+    Repo.with_tenant(user_id, fn ->
+      Repo.query!("SELECT set_config('statement_timeout', $1, true)", [to_string(timeout)])
+      {docs, sum} = Repo.one(user_digest_query(user_id))
+      {docs, Digest.from_db(sum)}
+    end)
+  rescue
+    e in [Postgrex.Error, DBConnection.ConnectionError] ->
+      Logger.warning(
+        "keyword reconcile digest read failed; walking the user's pages",
+        Metadata.with_category(:warning, :search,
+          user_id: user_id,
+          reason: Metadata.safe_reason(e)
+        )
+      )
+
+      {:error, e}
   end
 
   @doc """
@@ -435,9 +460,10 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   defp candidates("full", pg, index),
     do: Enum.sort(Enum.uniq(for({id, n, _b, _d} <- pg, n > 0, do: id) ++ Map.keys(index)))
 
-  # A note differs when its doc count or its point digest does (point ids
-  # are content-derived, so an equal-count edit still differs). A kwsearch
-  # with no digest (nil) is compared by count alone.
+  # A note differs when its doc count or its point digest does (embedded
+  # point ids are content-derived, so an equal-count edit still differs;
+  # floor ids are not, Engram#2933). A kwsearch with no digest (nil) is
+  # compared by count alone.
   defp candidates("diff", pg, index) do
     in_pg = MapSet.new(pg, &elem(&1, 0))
 

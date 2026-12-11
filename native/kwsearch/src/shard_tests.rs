@@ -2001,8 +2001,9 @@ fn an_index_from_another_schema_version_rebuilds() {
 
 // The reconcile's checksum (Engram#2873 follow-up): per note the wrapping
 // sum of `point_digest` over its live docs, per user the same over every
-// note plus the doc count. Point ids are content-derived (v5 of the chunk
-// fingerprint), so a changed chunk changes the digest at an equal count.
+// note plus the doc count. Embedded point ids are content-derived (v5 of the
+// chunk fingerprint), so a changed chunk changes the digest at an equal
+// count; floor point ids are not (Engram#2933).
 #[test]
 fn digests_sum_each_live_point_per_note_and_per_user() {
     let dir = tmp();
