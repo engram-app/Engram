@@ -627,6 +627,52 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Enum.all?(Map.values(now), &(&1 == <<>>)), "a reused point kept the seed's terms"
     end
 
+    test "moved away unedited it re-feeds every point it reuses, and moved back it empties them",
+         %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      before = chunk_points(note)
+
+      # A move keeps every chunk (no path in the inputs), so the pass reuses
+      # every point and embeds none: only a re-feed can give them terms.
+      moved_path = "Inbox/Start here.md"
+      assert {:ok, _} = Notes.rename_note(user, vault, WelcomeNote.path(), moved_path)
+      {:ok, moved} = Notes.get_note(user, vault, moved_path)
+      {:ok, _} = Indexing.index_note(moved, vault)
+      assert chunk_points(moved) == before, "precondition: the move reuses every point"
+
+      now = Map.take(latest_upserts(note.id), before)
+      assert Enum.sort(Map.keys(now)) == before
+      assert Enum.all?(Map.values(now), &(&1 != <<>>)), "a moved point kept empty terms"
+
+      # Back at its path, still the seed's body: no known words' terms (F3).
+      assert {:ok, _} = Notes.rename_note(user, vault, moved_path, WelcomeNote.path())
+      {:ok, back} = Notes.get_note(user, vault, WelcomeNote.path())
+      {:ok, _} = Indexing.index_note(back, vault)
+      now = Map.take(latest_upserts(note.id), chunk_points(back))
+      assert Enum.sort(Map.keys(now)) == chunk_points(back)
+      assert Enum.all?(Map.values(now), &(&1 == <<>>)), "a point back at the seed path kept terms"
+    end
+
+    test "a note that is not the seed feeds only the points it embeds",
+         %{user: user, vault: vault} do
+      section = fn name, word ->
+        "## #{name}\n\n" <> String.duplicate("#{word} ", 700) <> "\n\n"
+      end
+
+      body = section.("One", "alpha") <> section.("Two", "beta")
+      note = indexed_note!(user, vault, "Plain.md", body)
+      before = chunk_points(note)
+      upserts = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
+
+      edited = indexed_note!(user, vault, "Plain.md", body <> section.("Three", "gamma"))
+      fresh = chunk_points(edited) -- before
+      assert length(chunk_points(edited) -- fresh) > 0, "precondition: the edit reuses points"
+
+      rows = for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op
+      assert length(rows) - upserts == length(fresh), "a reused point was re-fed"
+    end
+
     test "a user holding only the unedited Welcome note matches kwsearch: skipped, no repair",
          %{kw: kw, user: user, vault: vault} do
       _ = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())

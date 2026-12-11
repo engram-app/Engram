@@ -33,6 +33,7 @@ defmodule Engram.Indexing do
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.UsageMeters
+  alias Engram.Vaults.WelcomeNote
   alias Engram.Vector.FilterId
   alias Engram.Vector.PayloadKeys
   alias Engram.Vector.Qdrant
@@ -4084,17 +4085,25 @@ defmodule Engram.Indexing do
     end
   end
 
-  # The Welcome note's feed terms turn on with its first edit and off again
-  # if it is edited back to the seed (security F3, `FeedKey.for_note/3`).
-  # An edit reuses the points of its unchanged chunks, whose kwsearch docs
-  # keep the other state's terms, and the reconcile's digest cannot see it
-  # (same point set). So at its path every reused point is re-fed under the
-  # current key: one note per user, a handful of chunks.
-  defp welcome_refeed(%{path: path}, plan) do
-    if path == Engram.Vaults.WelcomeNote.path(),
-      do:
-        for({:reuse, chunk, id, _tokens} <- plan.entries, do: %{id: id, text: chunk.context_text}),
-      else: []
+  # The Welcome note's feed terms turn on with its first edit, a rename or
+  # a move, and off again if it is back at its path with the seed's body
+  # (security F3, `FeedKey.for_note/3`). Each of those reuses the points of
+  # its unchanged chunks (a rename or a move reuses all of them), whose
+  # kwsearch docs keep the other state's terms, and the reconcile's digest
+  # cannot see it (same point set). So every reused point that may hold the
+  # other state is re-fed under the current key: a seed body chunk, and the
+  # frontmatter chunk of a note at the seed's path or holding a seed chunk.
+  # At most the seed's 4 chunks per pass, at any note size.
+  defp welcome_refeed(note, plan) do
+    reused = for {:reuse, chunk, id, _tokens} <- plan.entries, do: {chunk, id}
+    seed = for {chunk, _id} = e <- reused, WelcomeNote.seed_chunk?(chunk), do: e
+
+    frontmatter =
+      if seed != [] or note.path == WelcomeNote.path(),
+        do: for({%{kind: "frontmatter"}, _id} = e <- reused, do: e),
+        else: []
+
+    for {chunk, id} <- seed ++ frontmatter, do: %{id: id, text: chunk.context_text}
   end
 
   defp keyword_scope(note),

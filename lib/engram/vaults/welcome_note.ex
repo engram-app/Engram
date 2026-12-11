@@ -160,6 +160,41 @@ defmodule Engram.Vaults.WelcomeNote do
 
   def unedited?(_note), do: false
 
+  @doc """
+  True for a chunk whose keyword input is one of the seed's body chunks, at
+  any path (a rename or a move keeps every chunk, `Engram.Parsers.Markdown`)
+  and any seed date (the body holds none). Only such a chunk, and the
+  note's frontmatter chunk, can carry a point written while the note was
+  `unedited?/1` (no feed terms), so `Engram.Indexing` re-feeds just those
+  when it reuses them: at most the seed's chunk count per pass. The seed's
+  inputs are parsed once per node.
+  """
+  @spec seed_chunk?(%{context_text: iodata()}) :: boolean()
+  def seed_chunk?(%{context_text: text}) do
+    case Map.get(seed_texts(), IO.iodata_length(text)) do
+      nil -> false
+      texts -> MapSet.member?(texts, IO.iodata_to_binary(text))
+    end
+  end
+
+  # Keyed by byte size, so a chunk of another size (almost every chunk of
+  # every note) is never copied into one binary to compare.
+  defp seed_texts do
+    with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
+      by_size =
+        for(
+          %{kind: kind, context_text: text} <- Engram.Parsers.Markdown.parse(content(), @path),
+          kind != "frontmatter",
+          do: IO.iodata_to_binary(text)
+        )
+        |> Enum.group_by(&byte_size/1)
+        |> Map.new(fn {size, texts} -> {size, MapSet.new(texts)} end)
+
+      :persistent_term.put({__MODULE__, :seed_texts}, by_size)
+      by_size
+    end
+  end
+
   defp body("---\n" <> rest) do
     case String.split(rest, "\n---\n", parts: 2) do
       [_frontmatter, body] -> body
