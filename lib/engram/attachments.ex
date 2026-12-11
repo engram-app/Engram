@@ -1902,10 +1902,8 @@ defmodule Engram.Attachments do
     by_hmac = Map.new(old_paths, &{Crypto.hmac_field(fk, &1), &1})
 
     Repo.with_tenant!(user.id, fn ->
-      from(a in Attachment,
-        where:
-          a.user_id == ^user.id and a.vault_id == ^vault.id and is_nil(a.deleted_at) and
-            a.path_hmac in ^Map.keys(by_hmac),
+      from(a in scoped_live(user, vault),
+        where: a.path_hmac in ^Map.keys(by_hmac),
         select: {a.id, a.path_hmac}
       )
       |> Repo.all()
