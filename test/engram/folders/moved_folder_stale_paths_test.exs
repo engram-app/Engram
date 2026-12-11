@@ -114,6 +114,36 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     refute note.content =~ "F/img.png"
   end
 
+  # Prod's app role enforces RLS on `folders`; the suite's superuser does
+  # not. The moved folder's id is read inside the move's transaction, which
+  # sets no tenant, so unscoped it reads no row and the chain carries a nil
+  # folder id: its old paths cannot be recovered and the embed stays old.
+  test "the rewrite chain names the moved folder under the prod role", ctx do
+    %{user: u, vault: v} = ctx
+    _att = att!(u, v, "F/img.png")
+    src = note!(u, v, "a.md", "![[F/img.png]]")
+    embed!(u, v, src, "F/img.png")
+    anchor!(u, v, "F")
+
+    {:ok, _} = Engram.RlsCase.as_prod_role_committing(fn -> Folders.rename(u, v, "F", "G") end)
+
+    jobs = all_enqueued(worker: RewriteNoteLinks)
+
+    att_jobs =
+      Enum.filter(jobs, fn job ->
+        Enum.any?(job.args["targets"] || [], &(&1["target_kind"] == "attachment"))
+      end)
+
+    assert [_ | _] = att_jobs
+    for job <- att_jobs, do: assert(is_binary(job.args["folder_move"]["folder_id"]))
+
+    for job <- jobs, do: perform_job(RewriteNoteLinks, job.args)
+
+    {:ok, note} = Notes.get_note(u, v, "a.md")
+    assert note.content =~ "G/img.png"
+    refute note.content =~ "F/img.png"
+  end
+
   test "embeds follow a second move of an already moved folder", ctx do
     %{user: u, vault: v} = ctx
     _att = att!(u, v, "F/img.png")
