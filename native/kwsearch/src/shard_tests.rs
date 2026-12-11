@@ -2089,3 +2089,216 @@ fn a_big_bulk_note_commits_before_its_queue_passes_the_heap_budget() {
     assert_eq!(points(&s), pts.iter().copied().collect());
     assert_eq!(s.user_stats(&user), (2000, 2000 * 300));
 }
+
+/// A search corpus with skewed (Zipf-like) term use, as real text has:
+/// user `u(1)` with `docs` chunks over 3 vaults and docs/10 notes, user
+/// `u(2)` (same shard, same dims, its own vault) with docs/4, committed in 3
+/// rounds (several segments), then a round deleting every 7th point of
+/// `u(1)` (deleted docs left in their segments).
+struct SearchCorpus {
+    _dir: tempfile::TempDir,
+    s: Shard,
+    vaults: Vec<Uuid>,
+    notes: Vec<Uuid>,
+}
+
+fn zipf_terms(rng: &mut StdRng) -> Vec<u8> {
+    let n = rng.random_range(3..12);
+    let mut dims = BTreeMap::new();
+    for _ in 0..n {
+        // Inverse-CDF draw of a ~1/rank distribution over 400 dims.
+        let x: f64 = rng.random_range(0.0..1.0);
+        let dim = (400f64.powf(x) - 1.0) as u32;
+        *dims.entry(dim).or_insert(0u32) += rng.random_range(1..4);
+    }
+    kwfeed::pack(dims)
+}
+
+fn search_corpus(docs: u64) -> SearchCorpus {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let mut rng = StdRng::seed_from_u64(11);
+    let (a, b) = (u(1), u(2));
+    let vaults: Vec<Uuid> = (0..3).map(|i| Uuid::from_u64_pair(20, i)).collect();
+    let vb = Uuid::from_u64_pair(21, 0);
+    let notes: Vec<Uuid> = (0..docs / 10).map(|i| Uuid::from_u64_pair(30, i)).collect();
+    let row = |seq: i64, user: Uuid, op: i16, vault: Uuid, note: Uuid, point: Uuid, terms| Row {
+        seq,
+        xid: seq as u64,
+        xmax: seq as u64 + 1,
+        user,
+        gen: 1,
+        op,
+        vault: Some(vault),
+        note: Some(note),
+        point: Some(point),
+        stamp: 1,
+        terms,
+        keep: None,
+    };
+    let mut rows = Vec::new();
+    let mut seq = 0;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    for i in 0..docs {
+        let note = notes[(i / 10) as usize];
+        let p = Uuid::from_u64_pair(40, i);
+        rows.push(row(
+            next(),
+            a,
+            kwfeed::UPSERT,
+            vaults[((i / 10) % 3) as usize],
+            note,
+            p,
+            Some(zipf_terms(&mut rng)),
+        ));
+        if i % 4 == 0 {
+            let (nb, pb) = (Uuid::from_u64_pair(31, i / 40), Uuid::from_u64_pair(41, i));
+            rows.push(row(
+                next(),
+                b,
+                kwfeed::UPSERT,
+                vb,
+                nb,
+                pb,
+                Some(zipf_terms(&mut rng)),
+            ));
+        }
+    }
+    let third = rows.len() / 3 + 1;
+    for part in rows.chunks(third) {
+        apply_all(&s, part);
+    }
+    let dels: Vec<Row> = (0..docs)
+        .filter(|i| i % 7 == 0)
+        .map(|i| {
+            let (note, p) = (notes[(i / 10) as usize], Uuid::from_u64_pair(40, i));
+            row(
+                next(),
+                a,
+                kwfeed::DELETE_POINTS,
+                vaults[((i / 10) % 3) as usize],
+                note,
+                p,
+                None,
+            )
+        })
+        .collect();
+    apply_all(&s, &dels);
+    SearchCorpus {
+        _dir: dir,
+        s,
+        vaults,
+        notes,
+    }
+}
+
+/// Same hits as the reference (unpruned) query: same length, each hit's
+/// score equal to the reference's within float noise, and every hit
+/// strictly above the K-th score present in both (ties at the cut may pick
+/// different docs).
+fn assert_same_hits(got: &[(Uuid, f32)], want: &[(Uuid, f32)], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: hit count");
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-4 * x.abs().max(1.0);
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            near(g.1, w.1),
+            "{what}: score at rank {i}: {} vs {}",
+            g.1,
+            w.1
+        );
+    }
+    let Some(cut) = want.last().map(|w| w.1) else {
+        return;
+    };
+    let above = |h: &[(Uuid, f32)]| -> BTreeSet<Uuid> {
+        h.iter().filter(|x| !near(x.1, cut)).map(|x| x.0).collect()
+    };
+    assert_eq!(above(got), above(want), "{what}: hits above the cut");
+}
+
+// Bigtenant p95: search answers exactly what the one-BooleanQuery
+// reference did, for every vault set, include / exclude filter and limit,
+// over several segments with deleted docs and a second user on the same
+// dims.
+#[test]
+fn search_matches_the_reference_query_under_every_filter() {
+    let c = search_corpus(3000);
+    let (a, v) = (u(1), &c.vaults);
+    let other = Uuid::from_u64_pair(21, 0);
+    let vault_sets: Vec<Vec<Uuid>> = vec![
+        vec![v[0]],
+        vec![v[1], v[2]],
+        v.clone(),
+        vec![other],
+        vec![v[0], other],
+    ];
+    let some: Vec<Uuid> = c.notes.iter().step_by(3).copied().collect();
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    let unknown = vec![Uuid::from_u64_pair(99, 1)];
+    let includes: Vec<Option<&[Uuid]>> =
+        vec![None, Some(&some), Some(&few), Some(&unknown), Some(&[])];
+    let excludes: Vec<&[Uuid]> = vec![&[], &few, &some];
+    let queries: Vec<Vec<u32>> = vec![
+        vec![0],
+        vec![1, 0],
+        vec![5, 9, 33],
+        vec![0, 1, 2, 3, 4, 5, 6, 7],
+        vec![250, 399],
+        vec![7, 7, 7],
+        vec![12345],
+    ];
+    for q in &queries {
+        for vs in &vault_sets {
+            for inc in &includes {
+                for exc in &excludes {
+                    for limit in [1, 10, 100] {
+                        let what = format!(
+                            "q={q:?} vaults={} inc={:?} exc={} limit={limit}",
+                            vs.len(),
+                            inc.map(|i| i.len()),
+                            exc.len()
+                        );
+                        let got = c.s.search(&a, vs, q, *inc, exc, limit).unwrap();
+                        let want = c.s.search_reference(&a, vs, q, *inc, exc, limit).unwrap();
+                        assert_same_hits(&got, &want, &what);
+                    }
+                }
+            }
+        }
+    }
+    // The other user sees only its own docs, never u(1)'s on shared dims.
+    let mine: HashSet<Uuid> =
+        c.s.search(&u(2), &[other], &[0, 1, 2], None, &[], 1000)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+    assert!(!mine.is_empty() && mine.iter().all(|p| p.as_u64_pair().0 == 41));
+}
+
+// Bigtenant p95 root cause: top-k search scored every doc matching any
+// query term (and rebuilt a bitset of the whole vault per query). With
+// Block-WAND it skips blocks that cannot reach the top k: on a 30k-chunk
+// tenant a 10-hit search of common terms scores well under half of the
+// matching docs.
+#[test]
+fn top_k_search_skips_docs_that_cannot_reach_the_top() {
+    let c = search_corpus(30_000);
+    let (a, v) = (u(1), &c.vaults);
+    let q = [0, 1, 2, 3];
+    let matching =
+        c.s.search_reference(&a, v, &q, None, &[], 100_000)
+            .unwrap()
+            .len() as u64;
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, v, &q, None, &[], 10).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(got.len(), 10);
+    assert!(
+        scored > 0 && scored * 2 < matching,
+        "scored {scored} of {matching} matching docs for 10 hits"
+    );
+}

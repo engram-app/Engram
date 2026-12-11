@@ -271,6 +271,9 @@ pub struct Shard {
     /// Test counter: index entries (terms and postings) `notes` read.
     #[cfg(test)]
     pub notes_reads: std::sync::atomic::AtomicU64,
+    /// Test counter: docs `search` scored (offered to its top k).
+    #[cfg(test)]
+    pub scored: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -365,6 +368,8 @@ impl Shard {
             fail_marker_lookup: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             notes_reads: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            scored: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -1317,6 +1322,72 @@ impl Shard {
             ))
         };
         let zero = |q: Box<dyn Query>| -> Box<dyn Query> { Box::new(ConstScoreQuery::new(q, 0.0)) };
+        // The user-prefixed terms already scope the search to one user; the
+        // zero-score user clause is a second guard if that prefix ever changes.
+        let user_clause: Box<dyn Query> = Box::new(TermQuery::new(
+            Term::from_field_text(f.user, &id(user)),
+            IndexRecordOption::Basic,
+        ));
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
+            (Occur::Must, Box::new(BooleanQuery::new(should))),
+            (Occur::Must, zero(set(f.vault, vaults))),
+            (Occur::Must, zero(user_clause)),
+        ];
+        if let Some(inc) = include {
+            clauses.push((Occur::Must, zero(set(f.note, inc))));
+        }
+        if !exclude.is_empty() {
+            clauses.push((Occur::MustNot, set(f.note, exclude)));
+        }
+        let q = BooleanQuery::new(clauses);
+        let top = TopDocs::with_limit(limit).order_by_score();
+        let (n, tokens) = stats_of(&s, f, user);
+        let hits = s.search_with_statistics_provider(&q, &top, &UserStats { s: &s, n, tokens })?;
+        hits.into_iter()
+            .map(|(score, a)| {
+                let ff = s.segment_reader(a.segment_ord).fast_fields();
+                let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
+                let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
+                Ok((Uuid::from_u64_pair(hi, lo), score))
+            })
+            .collect()
+    }
+
+    /// The search as one BooleanQuery scored by `TopDocs` (no pruning): the
+    /// oracle `search` is tested against.
+    #[cfg(test)]
+    pub fn search_reference(
+        &self,
+        user: &Uuid,
+        vaults: &[Uuid],
+        terms: &[u32],
+        include: Option<&[Uuid]>,
+        exclude: &[Uuid],
+        limit: usize,
+    ) -> tantivy::Result<Vec<(Uuid, f32)>> {
+        let f = self.f;
+        let s = self.reader.searcher();
+        let mut terms = terms.to_vec();
+        terms.sort_unstable();
+        terms.dedup();
+        let should: Vec<(Occur, Box<dyn Query>)> = terms
+            .iter()
+            .map(|t| {
+                let q: Box<dyn Query> = Box::new(TermQuery::new(
+                    Term::from_field_text(f.t, &tok(user, *t)),
+                    IndexRecordOption::WithFreqs,
+                ));
+                (Occur::Should, q)
+            })
+            .collect();
+        let set = |field: Field, ids: &[Uuid]| -> Box<dyn Query> {
+            Box::new(TermSetQuery::new(
+                ids.iter().map(|u| Term::from_field_text(field, &id(u))),
+            ))
+        };
+        let zero = |q: Box<dyn Query>| -> Box<dyn Query> {
+            Box::new(tantivy::query::ConstScoreQuery::new(q, 0.0))
+        };
         // The user-prefixed terms already scope the search to one user; the
         // zero-score user clause is a second guard if that prefix ever changes.
         let user_clause: Box<dyn Query> = Box::new(TermQuery::new(
