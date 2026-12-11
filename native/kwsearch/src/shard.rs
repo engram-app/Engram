@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
@@ -65,6 +65,13 @@ pub const BULK_MAX_AGE_S: u64 = 3_600;
 /// the app and this node. A bulk batch is accepted only while every note
 /// op applied after its read still has its marker here.
 pub const MARKER_HOLD_S: u64 = BULK_MAX_AGE_S + 600;
+
+/// Heap one queued token takes in a built doc (a `Token`: 56 B, plus its
+/// 40-char text). Tantivy queues up to 10,000 built docs for its indexing
+/// thread outside the writer's heap budget: ~30 KiB each for a 150-term
+/// chunk, so ~300 MiB when a feed round or a bulk batch runs ahead of the
+/// thread (FastRaid bigtenant, #2927). `queue_full` bounds it.
+pub const QUEUED_BYTES_PER_TOKEN: usize = 104;
 
 /// Re-keyed upserts (same point, other terms: a DEK rotation or a tokenizer
 /// change) purge the shard once none has arrived for this long (F5).
@@ -218,6 +225,8 @@ pub struct State {
     pub purge_now: bool,
     /// Unix seconds of the apply in progress (stamped on markers).
     now: u64,
+    /// Tokens of the docs added since the last commit (`queue_full`).
+    queued_tokens: usize,
 }
 
 /// A note's highest applied index stamp and, if the op that set it named
@@ -334,6 +343,7 @@ impl Shard {
                 delta: HashMap::new(),
                 purge_now: false,
                 now: 0,
+                queued_tokens: 0,
             }),
             pool,
             #[cfg(test)]
@@ -401,6 +411,7 @@ impl Shard {
             if (r.xid, r.seq) <= st.meta.cursor {
                 continue;
             }
+            self.drain_queue(st, writer)?;
             if !(kwfeed::UPSERT..=kwfeed::DELETE_NOTE_EXCEPT).contains(&r.op) {
                 out.skipped_stale += 1; // unknown op code from a newer writer
                 continue;
@@ -605,6 +616,10 @@ impl Shard {
         let doc = self.doc(r, p, vault)?;
         let len = doc.1;
         st.writer.as_ref().unwrap().w.add_document(doc.0)?;
+        st.queued_tokens += len as usize;
+        // Dirty with every doc, not only at the end of an op: a mid-note
+        // `drain_queue` commit leaves the rest of the note to commit.
+        st.dirty = true;
         st.pending.insert(
             (r.user, *p),
             Pending {
@@ -765,12 +780,11 @@ impl Shard {
     /// False when there was nothing to commit.
     fn commit_held(
         &self,
-        st: &mut MutexGuard<State>,
+        st: &mut State,
         watermark: u64,
         now: u64,
         tomb_ttl_s: u64,
     ) -> tantivy::Result<bool> {
-        let st = &mut **st;
         if !st.dirty {
             return Ok(false);
         }
@@ -825,7 +839,21 @@ impl Shard {
         st.markers.clear();
         st.pending.clear();
         st.gone.clear();
+        st.queued_tokens = 0;
         Ok(true)
+    }
+
+    /// The docs added since the last commit fill the writer's heap budget:
+    /// commit them (at the shard's own cursor, no marker or tombstone
+    /// expiry, as an eviction does) so the indexing queue never holds more
+    /// than the budget. A crash after it replays the round on top: every op
+    /// is idempotent (review L1). True when it committed.
+    fn drain_queue(&self, st: &mut State, writer: WriterBudget) -> tantivy::Result<bool> {
+        if st.queued_tokens * QUEUED_BYTES_PER_TOKEN < writer.heap_bytes {
+            return Ok(false);
+        }
+        let now = st.now;
+        self.commit_held(st, 0, now, u64::MAX)
     }
 
     /// Log merges (Tantivy's default shape) plus any segment with a tenth
@@ -1070,6 +1098,12 @@ impl Shard {
                 self.remove(st, user, Scope::Note(n.note, Some(&keep)))?;
             }
             for (p, terms) in &n.docs {
+                if self.drain_queue(st, writer)? {
+                    // The commit dropped the in-memory markers; this note's
+                    // is on disk now.
+                    st.markers
+                        .insert(key, self.committed_marker(user, &n.note)?);
+                }
                 // Only points of the note's set at this stamp.
                 if !self.kept(&st.markers[&key], &key, p) {
                     out.skipped_stale += 1;

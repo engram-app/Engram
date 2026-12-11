@@ -21,6 +21,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// Heap a round's rows may hold (`row_bytes`). The row window alone let a
+/// catch-up round of 200k big chunks (~1.6 KiB of terms each) hold ~300
+/// MiB under a 700 MiB cap.
+pub const MAX_ROUND_BYTES: usize = 64 << 20;
+
+/// Heap one read row holds: its terms, its keep set, and the struct.
+fn row_bytes(r: &Row) -> usize {
+    std::mem::size_of::<Row>()
+        + r.terms.as_ref().map_or(0, |t| t.len())
+        + r.keep.as_ref().map_or(0, |k| k.len() * 16)
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -203,7 +215,9 @@ impl Index {
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Shard> {
-        self.gens.values().flat_map(|s| s.shards.iter().map(|s| &**s))
+        self.gens
+            .values()
+            .flat_map(|s| s.shards.iter().map(|s| &**s))
     }
 
     /// Where a restart resumes: the lowest committed shard cursor, or the
@@ -433,7 +447,8 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         let mut rows: Vec<Row> = Vec::new();
         let mut watermark = cursor.0;
         let mut drained = false;
-        while start.elapsed() < cfg.round && rows.len() < window {
+        let mut bytes = 0;
+        while start.elapsed() < cfg.round && rows.len() < window && bytes < MAX_ROUND_BYTES {
             let r = match read(&mut db, cursor, cfg.batch) {
                 Ok(r) => r,
                 Err(e) => {
@@ -446,6 +461,7 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
                 cursor = (last.xid, last.seq);
             }
             watermark = if r.drained { r.xmin } else { cursor.0 };
+            bytes += r.rows.iter().map(row_bytes).sum::<usize>();
             rows.extend(r.rows);
             if r.drained {
                 drained = true;
