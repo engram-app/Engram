@@ -398,19 +398,6 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   defp apply_entry(user, vault, vault_id, {path, %{"note_id" => note_id}}, notes)
        when is_binary(path) and is_binary(note_id) do
-    # An index key outside the vault (`file:/Users/a/n.md`, claimed by a plugin
-    # that enrolled a file Obsidian opened from outside the vault) is never
-    # projected: `rename_note/5` refuses it anyway, and as a :conflict it would
-    # re-log and re-try on every run. Counted as malformed instead.
-    if Notes.PathSanitizer.vault_path?(path),
-      do: apply_vault_entry(user, vault, vault_id, path, note_id, notes),
-      else: apply_entry(user, vault, vault_id, {path, :outside_vault}, notes)
-  end
-
-  defp apply_entry(user, _vault, vault_id, {_path, _other}, _notes),
-    do: malformed_entry(user, vault_id)
-
-  defp apply_vault_entry(user, vault, vault_id, path, note_id, notes) do
     case Map.fetch(notes, note_id) do
       {:ok, :foreign} ->
         # Another vault's note, published into THIS vault's index (prod
@@ -422,7 +409,19 @@ defmodule Engram.Workers.ProjectVaultIndex do
         # This `==` is what makes the fixpoint loop terminate: without it every
         # already-correct entry counts as progress and the loop always runs to
         # @max_passes. rename_note/4 would no-op anyway — the LOOP needs to know.
-        if note.path == path, do: :noop, else: rename(user, vault, note, path, vault_id)
+        #
+        # An index key outside the vault (`file:/Users/a/n.md`, claimed by a
+        # plugin that enrolled a file Obsidian opened from outside the vault)
+        # is never projected: `rename_note/5` refuses it anyway, and as a
+        # :conflict it would re-log and re-try on every run. Counted as
+        # malformed instead. Checked only here, on a would-be rename: a stored
+        # path is always a vault path, so a :noop key needs no check, and the
+        # run reads the WHOLE index (~17 us per check, 170 ms on 10k notes).
+        cond do
+          note.path == path -> :noop
+          not Notes.PathSanitizer.vault_path?(path) -> malformed_entry(user, vault_id)
+          true -> rename(user, vault, note, path, vault_id)
+        end
 
       {:ok, _note} ->
         # A row whose path is not a binary is a decrypt anomaly, not a stale id.
@@ -466,6 +465,9 @@ defmodule Engram.Workers.ProjectVaultIndex do
         end
     end
   end
+
+  defp apply_entry(user, _vault, vault_id, {_path, _other}, _notes),
+    do: malformed_entry(user, vault_id)
 
   defp malformed_entry(user, vault_id) do
     # The path is NOT logged, in the message or the metadata. Interpolating it
