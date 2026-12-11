@@ -415,35 +415,74 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   end
 
   # One page of live notes after `after_note`: [{note_id, chunk rows with a
-  # point, content bytes}], by id, under the user's tenant.
+  # point, content bytes}], by id, under the user's tenant, sorts off
+  # (`page_query/3`).
   defp page(user_id, after_note, size) do
     {:ok, rows} =
-      Repo.with_tenant(user_id, fn -> Repo.all(page_query(user_id, after_note, size)) end)
+      Repo.with_tenant(user_id, fn ->
+        Repo.index_order_only(fn ->
+          Repo.all(page_query(user_id, after_note, size), prepare: :unnamed)
+        end)
+      end)
 
     rows
   end
 
   @doc """
   The page read: `size` live notes after `after_note` by id, each with its
-  chunk count and content bytes as correlated lookups. No GROUP BY, so the
-  plan streams the notes index and stops at the LIMIT instead of
-  aggregating the whole user first (review L4; pinned by a plan test).
+  chunk count (a correlated lookup) and content bytes. No GROUP BY, so the
+  plan streams an index and stops at the LIMIT instead of aggregating the
+  whole user first (review L4).
+
+  Constant per page (Engram#2873): driven by the note's body row, whose
+  `note_bodies_user_note_head (user_id, note_id)` yields the user's notes
+  in id order from the cursor (every note has one, `Engram.Notes.NoteBody`).
+  `notes` has no index leading with (user_id, id): the old read took the
+  user's every note after the cursor off `notes_recent_index` and sorted
+  them, O(user's notes) a page. Liveness is one `notes_pkey` probe per row
+  (a LIMIT 1 lateral). Run under `Repo.index_order_only/2`, so the plan is
+  an ordered index walk, never a scan plus a Sort: the user-led index, or
+  for a tenant holding much of the table a `note_bodies_pkey` walk from
+  the cursor to the user's last note (about page / tenant share rows,
+  which the planner then costs cheaper). No new `notes` index: a plain (user_id, id) one won the
+  name_terms id probe over `notes_pkey`, and `notes_manifest` (user_id,
+  vault_id, id) is dropped by release P. Pinned by a plan test.
   """
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     chunks =
-      from(p in ChunkPoint, where: p.note_id == parent_as(:note).id, select: count())
+      from(p in ChunkPoint, where: p.note_id == parent_as(:body).note_id, select: count())
 
-    bytes =
-      from(b in NoteBody, where: b.note_id == parent_as(:note).id, select: b.content_bytes)
+    # A LIMIT 1 lateral (as `NameTerms.live_ref/1`): liveness stays one
+    # `notes_pkey` probe per body row. A plain join let the planner hash
+    # every note of the tenant (the RLS policy bounds `notes` by user).
+    live =
+      from(n in Note,
+        where: n.id == parent_as(:body).note_id and n.kind == "note" and is_nil(n.deleted_at),
+        limit: 1,
+        select: %{id: n.id}
+      )
 
-    from(n in Note,
-      as: :note,
-      where: n.user_id == ^user_id and n.kind == "note" and is_nil(n.deleted_at),
-      order_by: n.id,
+    # The user's last note: an upper bound, so a `note_bodies_pkey` walk (a
+    # tenant holding much of the table) stops at the user's end on the last
+    # page instead of reading every later note of the table.
+    last =
+      from(l in NoteBody,
+        where: l.user_id == ^user_id,
+        order_by: [desc: l.note_id],
+        limit: 1,
+        select: l.note_id
+      )
+
+    from(b in NoteBody,
+      as: :body,
+      inner_lateral_join: _n in subquery(live),
+      on: true,
+      where: b.user_id == ^user_id and b.note_id <= subquery(last),
+      order_by: b.note_id,
       limit: ^size,
-      select: {n.id, subquery(chunks), coalesce(subquery(bytes), 0)}
+      select: {b.note_id, subquery(chunks), coalesce(b.content_bytes, 0)}
     )
-    |> then(fn q -> if after_note, do: where(q, [n], n.id > ^after_note), else: q end)
+    |> then(fn q -> if after_note, do: where(q, [b], b.note_id > ^after_note), else: q end)
   end
 end
