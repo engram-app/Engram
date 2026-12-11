@@ -39,6 +39,11 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     n
   end
 
+  # A folder holding a note moves WITHOUT a cascade (its folder row only);
+  # one holding only attachments still cascades (`Folders.notes_leg/5`), so
+  # every move here keeps a note in the folder.
+  defp anchor!(user, vault, folder), do: note!(user, vault, folder <> "/anchor.md")
+
   defp embed!(user, vault, note, target) do
     :ok =
       Links.replace_links(user, vault, note.id, [
@@ -51,6 +56,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     att = att!(u, v, "F/img.png")
     new_style = note!(u, v, "a.md")
     old_style = note!(u, v, "b.md")
+    anchor!(u, v, "F")
     {:ok, _} = Folders.rename(u, v, "F", "G")
 
     embed!(u, v, new_style, "G/img.png")
@@ -65,6 +71,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     %{user: u, vault: v} = ctx
     att = att!(u, v, "F/img.png")
     src = note!(u, v, "a.md")
+    anchor!(u, v, "F")
     {:ok, _} = Folders.rename(u, v, "F", "G")
     embed!(u, v, src, "G/img.png")
 
@@ -77,6 +84,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     moved = att!(u, v, "Archive/Old/Deep/readme.png")
     _other = att!(u, v, "Work/readme.png")
     src = note!(u, v, "a.md")
+    anchor!(u, v, "Archive/Old/Deep")
     {:ok, _} = Folders.rename(u, v, "Archive/Old/Deep", "A")
     embed!(u, v, src, "readme.png")
 
@@ -90,6 +98,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     _att = att!(u, v, "F/img.png")
     src = note!(u, v, "a.md", "![[F/img.png]]")
     embed!(u, v, src, "F/img.png")
+    anchor!(u, v, "F")
     {:ok, _} = Folders.rename(u, v, "F", "G")
 
     jobs = all_enqueued(worker: RewriteNoteLinks)
@@ -110,6 +119,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     _att = att!(u, v, "F/img.png")
     src = note!(u, v, "a.md", "![[F/img.png]]")
     embed!(u, v, src, "F/img.png")
+    anchor!(u, v, "F")
 
     {:ok, _} = Folders.rename(u, v, "F", "G")
     for job <- all_enqueued(worker: RewriteNoteLinks), do: perform_job(RewriteNoteLinks, job.args)
@@ -127,6 +137,7 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
     %{user: u, vault: v} = ctx
     note!(u, v, "F/n.md", "one")
     {:ok, _} = Folders.rename(u, v, "F", "G")
+    assert Notes.list_folders_implied_by_notes(u, v) == {:ok, ["G"]}
     {:ok, got} = Notes.get_note(u, v, "G/n.md")
 
     assert {:ok, written} =
@@ -136,7 +147,6 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
              )
 
     assert {written.path, written.folder} == {"G/n.md", "G"}
-    assert Notes.list_folders_implied_by_notes(u, v) == {:ok, ["G"]}
   end
 
   test "a version conflict hands back the note at its new folder", ctx do
