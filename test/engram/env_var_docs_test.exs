@@ -62,6 +62,9 @@ defmodule Engram.EnvVarDocsTest do
   # a knob, so the wrong-value class above stays a human review problem; what it
   # can do is prove every name still resolves to something real.
   @build_time_vars ~w(SENTRY_AUTH_TOKEN SENTRY_ORG SENTRY_PROJECT)
+  # Read in `Engram.RuntimeConfig.auth_provider/2` (called from runtime.exs
+  # with `System.get_env/1`), so runtime.exs never spells the name out.
+  @runtime_config_vars ~w(AUTH_PROVIDER)
   test "every var in .env.example is actually read somewhere" do
     read_at_runtime =
       @runtime_config
@@ -87,7 +90,7 @@ defmodule Engram.EnvVarDocsTest do
       # frontend var needs no edit here.
       |> Enum.reject(
         &(String.starts_with?(&1, "VITE_") or &1 in @build_time_vars or
-            MapSet.member?(read_at_runtime, &1))
+            &1 in @runtime_config_vars or MapSet.member?(read_at_runtime, &1))
       )
       |> Enum.sort()
 

@@ -152,7 +152,8 @@ defmodule EngramWeb.Router do
       "x-content-type-options" => "nosniff",
       "x-frame-options" => "DENY",
       "referrer-policy" => "origin",
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
