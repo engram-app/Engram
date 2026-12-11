@@ -570,6 +570,7 @@ defmodule Engram.Attachments.VerifyTest do
             bitmapscan: false,
             fresh: true
           )
+
         assert plan =~ ~r/attachments_verify_pending_(requested|user)/, plan
       end
     end
