@@ -1303,7 +1303,6 @@ defmodule Engram.Indexing do
           # rows, then its note_index_state row. The tier stamp writes that row (through
           # the notes trigger), so it follows the chunk writes.
           content_current!(note)
-          :ok = ChunkRows.retire!([note.id])
           write_point_rows(note, Map.get(prepared, :point_rows))
           # After the rows, before the tier stamp takes the state row.
           _ = ChunkRows.recount!([note.id])
@@ -1946,7 +1945,6 @@ defmodule Engram.Indexing do
           if Keyword.get(opts, :trashed_only, false) and live_note?(note.id) do
             flag_notes_for_rebuild([note.id], Repo)
           else
-            :ok = ChunkRows.retire!([note.id])
             Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id))
             _ = ChunkRows.recount!([note.id])
           end

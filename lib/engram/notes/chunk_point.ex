@@ -13,8 +13,9 @@ defmodule Engram.Notes.ChunkPoint do
   fingerprints, 8-byte prefixes concatenated.
 
   `context_hmac`: the chunk-reuse fingerprint (`Engram.Indexing.ChunkRows`
-  clears and re-keys it). A row `Engram.DataMigrations.ChunkPoints` copies
-  from `chunks` on an install whose copy was still open carries none.
+  clears and re-keys it). A row copied from the legacy `chunks` table (R4's
+  copy, or `Engram.Release.ChunksContract` on an install whose copy was
+  still open) carries none.
   """
   use Ecto.Schema
 

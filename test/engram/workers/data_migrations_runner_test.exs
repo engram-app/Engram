@@ -284,10 +284,9 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
     Engram.Cache.clear_local(:rebuild)
     Repo.query!("DELETE FROM rebuild_ledger")
     Engram.Rebuild.set_budget(1_000_000)
-    # NoteMeta, CanvasShape and ChunkPoints ship off until staging validates them.
+    # NoteMeta and CanvasShape ship off until staging validates them.
     Engram.ServiceConfig.put_override(:note_meta_backfill, true)
     Engram.ServiceConfig.put_override(:canvas_shape_heal, true)
-    Engram.ServiceConfig.put_override(:chunk_points_backfill, true)
     # PersonOriginBackfill is disabled (no ledger row) without PostHog reads.
     posthog = [:posthog_key, :posthog_erasure_api_key, :posthog_project_id]
     prior = Map.new(posthog, &{&1, Application.fetch_env(:engram, &1)})
@@ -370,8 +369,6 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
 
   # Rule (2026-11-11): these ship OFF and are switched on by their override
   # after the deploy is validated on staging. Every other one ships on.
-  # ChunkPoints shipped off and is on by default since the chunks readers
-  # and writers retired (it must finish the copy before `chunks` drops).
   @ships_off [
     Engram.DataMigrations.NoteMeta,
     Engram.DataMigrations.CanvasShape

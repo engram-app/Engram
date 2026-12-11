@@ -48,3 +48,18 @@
 # fresh build.
 20261209120100 CREATE INDEX public.attachments_verify_pending_requested
 20261209120100 CREATE INDEX public.attachments_verify_pending_user
+
+# drop_chunks_table_drops (R5): `up` runs nothing; its @statements run in the
+# same boot as Engram.Release.ChunksContract once the floor is at R4 (always
+# in a NEW built with that floor): three FK drops (one ALTER TABLE and one
+# dropped constraint each), the table, the function. Dependents (indexes,
+# policies, triggers, statistics) are not "original" drops, so not logged.
+# Object identities NOT yet confirmed by a run.
+20261210130000 ALTER TABLE public.chunks
+20261210130000 ALTER TABLE public.chunks
+20261210130000 ALTER TABLE public.chunks
+20261210130000 DROP table constraint chunks_note_id_fkey on public.chunks
+20261210130000 DROP table constraint chunks_vault_id_fkey on public.chunks
+20261210130000 DROP table constraint chunks_user_id_fkey on public.chunks
+20261210130000 DROP table public.chunks
+20261210130000 DROP function public.chunks_sync_note_counts()

@@ -88,6 +88,11 @@ would also stop the copy.
 
 ## Step 3b: release R5, the drop (planned, not coded)
 
+_Superseded 2026-12-10 by `2026-12-10-r5-drop-chunks-table.md` (coded on
+`feat/r5-drop-chunks-table`): the floor is R4's tag (0.111.0), the boot step
+copies an open self-host copy itself, and the flags, snapshot and watch list
+are spelled out there. The sketch below is kept for history._
+
 ### Preconditions (all must hold before Todd's yes)
 
 1. R4 tagged and running on prod. The floor is raised to R4's release tag
