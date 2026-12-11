@@ -557,6 +557,59 @@ defmodule Engram.Notes.CrdtDeliverTest do
     end
   end
 
+  # The lineage generation (`CrdtGeneration`): a room bound at generation 0
+  # just before a compaction committed generation 1 holds the OLD lineage.
+  # Folding the row's new-lineage state into it is the #958 doubling, so the
+  # check runs inside the room, atomically with the apply, and the room dies.
+  describe "deliver_out/5 — the room is another lineage than the row" do
+    test "QUARANTINES the room, applies nothing, still announces", %{user: user, vault: vault} do
+      Process.flag(:trap_exit, true)
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "g.md", "content" => "gen"}, actor: "api")
+
+      # A bare room is generation 0 (it never bound a row); the row moves on.
+      room = start_bare_room(note.id, "")
+      ref = Process.monitor(room)
+
+      Repo.update_all(from(n in Note, where: n.id == ^note.id), [set: [crdt_generation: 1]],
+        skip_tenant_check: true
+      )
+
+      me = self()
+      handler = "deliver-fence-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:engram, :crdt, :generation_fence],
+          fn _, _, meta, _ -> send(me, {:fence, meta.at}) end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      EngramWeb.Endpoint.subscribe("crdt:#{user.id}:#{vault.id}")
+
+      capture_log(fn ->
+        assert :ok = CrdtDeliver.deliver_out(user.id, vault.id, "g.md", note.id, "gen")
+      end)
+
+      assert_receive {:fence, :deliver}, 1000
+      assert_receive {:DOWN, ^ref, :process, ^room, :killed}, 1000
+      assert CrdtRegistry.lookup(note.id) == nil
+      assert_receive %Phoenix.Socket.Broadcast{event: "crdt_doc_ready"}, 1000
+    end
+
+    test "a room of the row's generation takes the state (control)", %{user: user, vault: vault} do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "h.md", "content" => "same"}, actor: "api")
+
+      room = start_bare_room(note.id, "")
+      assert :ok = CrdtDeliver.deliver_out(user.id, vault.id, "h.md", note.id, "same")
+      assert CrdtBridge.text_of(SharedDoc.get_doc(room)) == "same"
+    end
+  end
+
   defp start_bare_room(note_id, seed_text) do
     {:ok, room} =
       SharedDoc.start_link(
