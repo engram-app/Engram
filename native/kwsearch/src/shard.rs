@@ -1077,6 +1077,10 @@ impl Shard {
     /// (review I2: a walk was (notes / page) x docs). A note a segment did
     /// not reach sorts after that segment's `limit` notes, so it is outside
     /// the page and its partial count is never returned.
+    ///
+    /// Test-only: the app reads `note_digests` (`/notes`); outside tests
+    /// this would be dead code under clippy `-D warnings`.
+    #[cfg(test)]
     pub fn notes(
         &self,
         user: &Uuid,
@@ -1138,7 +1142,8 @@ impl Shard {
                         // Every chunk doc has both (`doc`); a missing one
                         // reads 0, a digest mismatch the reconcile repairs.
                         let (h, l) = (ph.first(doc), pl.first(doc));
-                        digest = digest.wrapping_add(h.unwrap_or(0) ^ l.unwrap_or(0));
+                        let point = Uuid::from_u64_pair(h.unwrap_or(0), l.unwrap_or(0));
+                        digest = digest.wrapping_add(point_digest(&point));
                     }
                     doc = p.advance();
                 }
