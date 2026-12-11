@@ -40,6 +40,8 @@ macro_rules! re {
 mod cache_key;
 mod chunker;
 mod frontmatter;
+#[cfg(test)]
+mod fuzz;
 mod gzip;
 mod json;
 mod lang_detect;
