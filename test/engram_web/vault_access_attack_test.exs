@@ -591,6 +591,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     {:get, "/api/attachments/changes"},
     {:get, "/api/attachments/by-id/:id/backlinks"},
     {:get, "/api/attachments/*path"},
+    {:post, "/api/attachments/hash-match"},
     {:get, "/api/logs"},
     {:get, "/api/embed-status"}
   ]

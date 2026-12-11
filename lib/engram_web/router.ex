@@ -793,6 +793,8 @@ defmodule EngramWeb.Router do
     get "/attachments/changes", AttachmentsController, :changes
     # rename must come before *path wildcard so it is not swallowed
     post "/attachments/rename", AttachmentsController, :rename
+    # Read-only, so outside the IdempotencyKey scope: a retry just asks again.
+    post "/attachments/hash-match", AttachmentsController, :hash_match
     # Before the `*path` catch-all, which would otherwise swallow it. It shadows
     # a vault file stored literally at `by-id/<id>/backlinks` (no extension),
     # which `GET /attachments/*path` can then not fetch. Same class as
