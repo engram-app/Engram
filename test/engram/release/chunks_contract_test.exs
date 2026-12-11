@@ -232,7 +232,25 @@ defmodule Engram.Release.ChunksContractTest do
     assert points(trashed) == [[0]]
     assert one("SELECT points FROM note_index_state WHERE note_id = $1", [live_id]) == [[2]]
     refute table?()
+    assert copy_ledger_done?()
   end
+
+  # R4 (the rollback floor) reads the copy ledger (`ChunkRows.copied?/0`):
+  # open, a rollback to R4 deletes from the dropped table on every re-index
+  # and hard delete, and its hourly copy walks it. So the step closes it.
+  test "a table dropped with the copy ledger open closes the ledger for R4" do
+    unboxed(fn -> Repo.query!("DROP TABLE chunks") end)
+
+    assert [{"chunks_contract", :done}] = run()
+    assert copy_ledger_done?()
+  end
+
+  defp copy_ledger_done?,
+    do:
+      one(
+        "SELECT completed_at IS NOT NULL FROM data_migrations WHERE name = $1 AND version = 1",
+        [@copy_ledger]
+      ) == [[true]]
 
   test "rerun from a half-applied state finishes (every statement is idempotent)" do
     copy_done!()
