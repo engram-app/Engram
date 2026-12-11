@@ -263,15 +263,8 @@ jobs:
       # A workflow-level `env:` var would NOT work: job-level `if:` cannot see
       # the `env` context, which is why this has to route through an output.
       bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
-      # Runner pool for prebuild-mix and lint. Both are cache-restore jobs:
-      # 96% of 103 prebuild-mix and 68 lint runs (2026-12-10) took under
-      # 3 min. On `heavy` they waited a median 4.4 and 4.3 min for one of the
-      # 4 always-on heavy slots, in series, ahead of unit-tests and every
-      # e2e suite. The `light` pool (fastraid-*) waited ~0. The one cold
-      # case that needs fast cores is a Rust NIF release build, which happens
-      # only when native/ has no passing marker (skip-native != 'true'), so
-      # that case, and every full run, stays on `heavy`.
-      mix-pool: ${{ steps.skips.outputs.skip-native == 'true' && 'light' || 'heavy' }}
+      # Runner pool for prebuild-mix and lint: see the `mix-pool` step below.
+      mix-pool: ${{ steps.mix-pool.outputs.mix-pool }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -576,6 +569,19 @@ jobs:
           grep -E '^skip-' "$GITHUB_OUTPUT" | sed 's/^/  /' || true
           echo "::endgroup::"
 
+      # Both jobs are cache-restore jobs: 96% of 103 prebuild-mix and 68 lint
+      # runs (2026-12-10) took under 3 min. On `heavy` they waited a median 4.4
+      # and 4.3 min for one of the 4 always-on heavy slots, in series, ahead of
+      # unit-tests and every e2e suite. The `light` pool (fastraid-*) waited ~0.
+      # It is ~3x slower per core, so only a warm _build may go there.
+      - name: Pick the pool for prebuild-mix and lint
+        id: mix-pool
+        env:
+          SKIP_NATIVE: ${{ steps.skips.outputs.skip-native }}
+          # A main push has no main to differ from: compare with the old tip.
+          BASE_REF: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || 'main' }}
+        run: ci/bin/mix-pool
+
       - name: Report decision
         run: |
           echo "Backend cache-hit: ${{ steps.backend-lookup.outputs.cache-hit }} (hash ${{ steps.compute.outputs.backend-hash }})"
@@ -790,7 +796,7 @@ jobs:
     # (they're fast + cheap to recompile), and they hard-`needs` this job, so
     # a skipped prebuild would drag them into skip. e2e-browser stays gated.
     if: github.event_name != 'repository_dispatch'
-    # `light` unless the NIF may need a cold Rust build: see fingerprint's mix-pool.
+    # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
     env:
       # Same builder image the release Dockerfile pins (ELIXIR_VERSION/OTP_VERSION

@@ -19,24 +19,17 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
 PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
 import re, sys, yaml
-from verify_wf import context, gate_args, ev, job_runs, render
+from verify_wf import context, expect, finish, gate_args, ev, job_runs, render
 
 wf_path = sys.argv[1]
 wf = yaml.safe_load(open(wf_path))
 on = wf.get("on", wf.get(True))  # PyYAML reads a bare `on:` key as True
 jobs = wf["jobs"]
-errs = []
 
 QUEUE_REF = "refs/heads/gh-readonly-queue/main/pr-2800-0123456789abcdef0123456789abcdef01234567"
 QUEUE = context(jobs, "merge_group", QUEUE_REF)
 BRANCH = context(jobs, "push", "refs/heads/feat/example")
 MAIN = context(jobs, "push", "refs/heads/main")
-
-def expect(ok, msg):
-    if not ok:
-        errs.append(msg)
-    else:
-        print(f"ok: {msg}")
 
 # 1. The workflow fires on merge_group's only activity type.
 mg = (on or {}).get("merge_group")
@@ -130,10 +123,7 @@ unguarded = vstep["run"].replace(' && [ "${{ github.event_name }}" != "merge_gro
 expect(not open_prs_guarded(unguarded),
        "self-test: check 9 fails when only a comment mentions merge_group")
 
-if errs:
-    print("\n".join("FAIL: " + e for e in errs), file=sys.stderr)
-    sys.exit(1)
-print("merge_group: all checks passed")
+finish("merge_group")
 PY
 
 # 12. Immutable-migrations check (static checks) on a queue commit. The

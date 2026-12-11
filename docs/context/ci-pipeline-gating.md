@@ -114,9 +114,11 @@ ledger jobs. Deliberately unpinned: `migration-gates` (its N-1 step compiles
 the app plus NIF twice, 13 min seen), `prebuild-ci-image` (image build of the
 release on a miss) and `deploy-frontend` (prod path, left alone).
 
-`prebuild-mix` and `lint` follow fingerprint's `mix-pool` output (2026-12-10):
-`light` when `skip-native == 'true'` (the NIF has a passing marker, so the
-cache holds it), else `heavy` (a cold Rust release build, or a full run).
+`prebuild-mix` and `lint` follow fingerprint's `mix-pool` output (2026-12-10),
+decided by `ci/bin/mix-pool`: `light` only when `skip-native == 'true'` and
+`mix.lock` plus `ci/mix-builder` match main (on a main push, the previous tip),
+else `heavy`. The `_build` cache key holds the lock hash with no fallback, so a
+lock bump compiles deps and the Rust NIF cold even with `native/` untouched.
 Measured over 113 runs on 2026-12-10: both took under 3 min in 96% of runs,
 yet waited a median 4.4 and 4.3 min for a heavy slot, in series, ahead of
 unit-tests and every e2e suite. Only 4 heavy slots are always on

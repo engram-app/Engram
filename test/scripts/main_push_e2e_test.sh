@@ -12,16 +12,9 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
 PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
 import sys, yaml
-from verify_wf import context, job_runs
+from verify_wf import context, expect, finish, job_runs
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-errs = []
-
-def expect(ok, msg):
-    print(("ok: " if ok else "FAIL: ") + msg)
-    if not ok:
-        errs.append(msg)
-
 # (label, event, ref, suites should run). schedule and repository_dispatch
 # report refs/heads/main too, so the skip must key on the event as well.
 CASES = [
@@ -44,7 +37,5 @@ for label, event, ref, want in CASES:
 expect(job_runs("build-and-publish-image", context(jobs, "push", "refs/heads/main")),
        "build-and-publish-image still runs on main push")
 
-if errs:
-    sys.exit(f"main-push-e2e: {len(errs)} failure(s)")
-print("main-push-e2e: all tests passed")
+finish("main-push-e2e")
 PY

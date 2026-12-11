@@ -6,6 +6,19 @@ expressions are evaluated, so the checks cannot drift apart.
 """
 import json
 import re
+import sys
+
+_failures = []
+
+def expect(ok, msg):
+    print(("ok: " if ok else "FAIL: ") + msg)
+    if not ok:
+        _failures.append(msg)
+
+def finish(name):
+    if _failures:
+        sys.exit(f"{name}: {len(_failures)} failure(s)")
+    print(f"{name}: all tests passed")
 
 GATE_ARG = re.compile(r'"([\w-]+):\$\{\{ needs\.[\w-]+\.result \}\}:\$\{\{ (.*?) \}\}"')
 

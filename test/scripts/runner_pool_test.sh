@@ -5,25 +5,20 @@
 # always on (runner-1..3, minipc-1), so a short job pinned to `heavy` queues
 # behind unit-tests and e2e and delays everything after it. Pins:
 #   - prebuild-mix and lint follow fingerprint's mix-pool: `light` when the
-#     Rust NIF has a passing marker (warm cache), `heavy` when it may need a
-#     cold release build or on a full run.
+#     _build cache is warm (ci/bin/mix-pool), `heavy` when they may compile
+#     cold: NIF without a passing marker, changed mix.lock, full run.
 #   - the CPU hogs (unit-tests, e2e suites, native) stay on `heavy`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
-PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
-import sys, yaml
-from verify_wf import render
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" "$ROOT" <<'PY'
+import os, subprocess, sys, tempfile, yaml
+from verify_wf import expect, finish, render
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-errs = []
-
-def expect(ok, msg):
-    print(("ok: " if ok else "FAIL: ") + msg)
-    if not ok:
-        errs.append(msg)
+root = sys.argv[2]
 
 def pool(job, mix_pool):
     """The weight label a job's runs-on resolves to, given fingerprint's mix-pool."""
@@ -33,11 +28,57 @@ def pool(job, mix_pool):
     return weights[0] if weights else None
 
 mp = jobs["fingerprint"]["outputs"].get("mix-pool")
-expect(mp is not None, "fingerprint exposes a mix-pool output")
-if mp:
-    for skip_native, want in (("true", "light"), ("false", "heavy"), ("", "heavy")):
-        got = render(mp, {"steps": {"skips": {"outputs": {"skip-native": skip_native}}}})
-        expect(got == want, f"mix-pool is {want} when skip-native={skip_native!r} (got {got})")
+expect(mp == "${{ steps.mix-pool.outputs.mix-pool }}", "fingerprint exposes ci/bin/mix-pool's verdict")
+step = next((s for s in jobs["fingerprint"]["steps"] if s.get("id") == "mix-pool"), {})
+expect(step.get("run") == "ci/bin/mix-pool", "the mix-pool step runs ci/bin/mix-pool")
+env = step.get("env", {})
+expect(env.get("SKIP_NATIVE") == "${{ steps.skips.outputs.skip-native }}", "mix-pool reads skip-native")
+for event, ref, want in (("push", "refs/heads/main", "abc123"),
+                         ("push", "refs/heads/feat/x", "main"),
+                         ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "main"),
+                         ("schedule", "refs/heads/main", "main")):
+    gh = {"github": {"event_name": event, "ref": ref, "event": {"before": "abc123"}}}
+    got = render(env.get("BASE_REF", ""), gh)
+    expect(got == want, f"mix-pool compares against {want} on {event} {ref} (got {got})")
+
+# ci/bin/mix-pool against a real repo. A marker for native/ says nothing about
+# the _build cache: its key holds the mix.lock hash with no fallback, so a lock
+# bump compiles deps and the Rust NIF cold.
+def sh(cwd, *cmd, **env):
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True,
+                          env={**os.environ, **env}).stdout
+
+def git(cwd, *args):
+    return sh(cwd, "git", "-c", "user.name=t", "-c", "user.email=t@t",
+              "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args)
+
+def commit(cwd, path, text):
+    full = os.path.join(cwd, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "w").write(text)
+    git(cwd, "add", "-A")
+    git(cwd, "commit", "-qm", path)
+
+script = os.path.join(root, "ci/bin/mix-pool")
+if os.path.exists(script):
+    for changed, skip_native, base, want in (
+            ("lib/a.ex", "true", "main", "light"),
+            ("lib/a.ex", "false", "main", "heavy"),
+            ("lib/a.ex", "", "main", "heavy"),
+            ("mix.lock", "true", "main", "heavy"),
+            ("ci/mix-builder/Dockerfile", "true", "main", "heavy"),
+            ("lib/a.ex", "true", "no-such-ref", "heavy")):
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, work = os.path.join(tmp, "origin"), os.path.join(tmp, "work")
+            git(tmp, "init", "-q", "-b", "main", origin)
+            commit(origin, "mix.lock", "1")
+            git(tmp, "clone", "-q", origin, work)
+            commit(work, changed, "2")
+            out = sh(work, script, SKIP_NATIVE=skip_native, BASE_REF=base, GITHUB_OUTPUT="/dev/stdout")
+            expect(f"mix-pool={want}" in out.split(),
+                   f"{want} when {changed} changed, skip-native={skip_native!r}, base={base}")
+else:
+    expect(False, "ci/bin/mix-pool exists")
 
 for job in ("prebuild-mix", "lint"):
     for mix_pool in ("light", "heavy"):
@@ -48,7 +89,5 @@ for job in ("unit-tests", "e2e-clerk", "e2e-crdt", "e2e-browser", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
-if errs:
-    sys.exit(f"runner-pool: {len(errs)} failure(s)")
-print("runner-pool: all tests passed")
+finish("runner-pool")
 PY
