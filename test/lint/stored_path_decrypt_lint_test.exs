@@ -40,8 +40,7 @@ defmodule Engram.StoredPathDecryptLintTest do
       "the decrypted row's path is replaced by `Location.shown_paths/2` before the broadcast",
     {"engram/attachments.ex", :decrypt_metadata} =>
       "every caller overlays `Location.put_paths/3` / `shown_paths/2`",
-    {"engram/attachments.ex", :decrypt_batch} =>
-      "every caller overlays `Location.put_paths/3`",
+    {"engram/attachments.ex", :decrypt_batch} => "every caller overlays `Location.put_paths/3`",
     {"engram/attachments/uploads.ex", :committed} =>
       "the row an upload just committed, at the path it was written to",
     {"engram/links.ex", :decrypt_and_group} =>
@@ -83,8 +82,7 @@ defmodule Engram.StoredPathDecryptLintTest do
     for {shape, source} <- [
           decrypt_column: "def f(r, d), do: decrypt_column(r, d, :notes, :path, &g/1)",
           piped: "def f(r, d), do: r |> decrypt_column(d, :notes, :path, &g/1)",
-          many:
-            "def f(d, x), do: Envelope.decrypt_many(d, Crypto.aad_prefix(:notes, :path), x)",
+          many: "def f(d, x), do: Envelope.decrypt_many(d, Crypto.aad_prefix(:notes, :path), x)",
           path_crypto: "def f(d, x), do: PathCrypto.decrypt_many!(:notes, x, d)",
           call: "def f(a, u), do: Crypto.maybe_decrypt_attachment_fields(a, u)",
           capture: "def f(), do: &Crypto.maybe_decrypt_attachment_fields/2"

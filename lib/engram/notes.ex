@@ -3803,6 +3803,7 @@ defmodule Engram.Notes do
   # content_hash is a base the writer can retry with.
   defp served_note(user, %Note{} = row) do
     tail = Repo.with_tenant!(user.id, fn -> CrdtPersistence.tail_rows(row.id, row.vault_id) end)
+
     user
     |> current_note(decrypt_or_raise!(row, user), tail)
     |> then(&Location.with_shown_path(user, &1))
