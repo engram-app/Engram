@@ -23,21 +23,27 @@ defmodule Engram.Repo.Migrations.DropChunksTableDrops do
 
   Order, which the step relies on (`ChunksContract.split/1`):
 
-    1. The copy batch: up to 5,000 `chunks` rows of live notes with no
-       `chunk_points` twin, by point id or by position, inserted as
-       `chunk_points` rows (the R4 copy's columns, `context_hmac` NULL so the
-       next edit re-embeds instead of reusing a vector for changed text).
-       It locks the notes it copies for (`FOR UPDATE OF n SKIP LOCKED`), the
-       lock order every chunk row writer shares (`Engram.Indexing.ChunkRows`).
-       Run only while the `chunk_points_backfill` ledger is open (a
-       self-host); SaaS closed it 2026-12-05.
-    2. Whether any such row is left (the drop waits while one is).
-    3. The live notes with a `chunks` row, whose `note_index_state`
-       counters `ChunkRows.recount!/2` sets from `chunk_points` after a copy.
-    4. to 6. The three foreign keys, one statement each: each locks one hot
-       parent (`notes`, `vaults`, `users`) for milliseconds, and each wait is
-       bounded by the 5 s `lock_timeout` on its own, not stacked.
-    7. The table: catalog only, ACCESS EXCLUSIVE on `chunks`, which nothing
+    1. The copy batch: the next 5,000 `chunks` rows past the cursor `$1`
+       (by primary key, so a boot walks the table once, not once a batch)
+       of live notes with no `chunk_points` twin, by point id or by
+       position, inserted as `chunk_points` rows (the R4 copy's columns,
+       `context_hmac` NULL so the next edit re-embeds instead of reusing a
+       vector for changed text). It locks the notes it copies for
+       (`FOR UPDATE OF n SKIP LOCKED`), the lock order every chunk row
+       writer shares (`Engram.Indexing.ChunkRows`), and returns the batch's
+       last id (the next cursor, NULL when the walk is done), the rows
+       copied and the copied notes, whose counters the step recounts in the
+       same transaction, under those locks. Run only while the
+       `chunk_points_backfill` ledger is open (a self-host); SaaS closed it
+       2026-12-05.
+    2. Whether any such row is left (a skipped lock; the drop waits while
+       one is).
+    3. to 5. The three foreign keys, one statement each. Each takes ACCESS
+       EXCLUSIVE on its hot parent (`notes`, `vaults`, `users`; Postgres
+       removes the parent's RI triggers), held for milliseconds; while it
+       waits, reads and writes of that parent queue behind it, so the wait
+       is bounded by a short `lock_timeout` (`ChunksContract`).
+    6. The table: catalog only, ACCESS EXCLUSIVE on `chunks`, which nothing
        in R4 or later reads or writes. It takes with it the primary key, the
        four indexes (`chunks_note_id_position_index`,
        `chunks_vault_id_index`, `idx_chunks_user`,
@@ -45,7 +51,7 @@ defmodule Engram.Repo.Migrations.DropChunksTableDrops do
        (`tenant_isolation_chunks`, `maintenance_all`), the extended
        statistics `chunks_user_vault_stats`, the grants and the three
        `chunks_sync_note_counts_*` triggers.
-    8. The trigger function, now unused.
+    7. The trigger function, now unused.
 
   Every statement is idempotent, so a rerun from any point is safe.
 
@@ -64,18 +70,29 @@ defmodule Engram.Repo.Migrations.DropChunksTableDrops do
   # (`Engram.Release.BootStep.migration_statements/1`).
   @statements [
     """
-    INSERT INTO chunk_points (point_id, note_id, user_id, char_start, char_end, token_count, position, member_fps)
-    SELECT c.qdrant_point_id, c.note_id, c.user_id, c.char_start, c.char_end, c.token_count, c.position,
-           decode(array_to_string(c.member_hmacs, ''), 'hex')
-    FROM chunks c
-    JOIN notes n ON n.id = c.note_id AND n.kind = 'note' AND n.deleted_at IS NULL
-    WHERE c.qdrant_point_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.point_id = c.qdrant_point_id)
-      AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.note_id = c.note_id AND q.position = c.position)
-    ORDER BY c.id
-    LIMIT 5000
-    FOR UPDATE OF n SKIP LOCKED
-    ON CONFLICT DO NOTHING
+    WITH batch AS (
+      SELECT c.id, c.qdrant_point_id, c.note_id, c.user_id, c.char_start, c.char_end, c.token_count,
+             c.position, c.member_hmacs
+      FROM chunks c
+      JOIN notes n ON n.id = c.note_id AND n.kind = 'note' AND n.deleted_at IS NULL
+      WHERE c.id > $1
+        AND c.qdrant_point_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.point_id = c.qdrant_point_id)
+        AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.note_id = c.note_id AND q.position = c.position)
+      ORDER BY c.id
+      LIMIT 5000
+      FOR UPDATE OF n SKIP LOCKED
+    ), copied AS (
+      INSERT INTO chunk_points (point_id, note_id, user_id, char_start, char_end, token_count, position, member_fps)
+      SELECT qdrant_point_id, note_id, user_id, char_start, char_end, token_count, position,
+             decode(array_to_string(member_hmacs, ''), 'hex')
+      FROM batch
+      ON CONFLICT DO NOTHING
+      RETURNING note_id
+    )
+    SELECT (SELECT id FROM batch ORDER BY id DESC LIMIT 1),
+           (SELECT count(*) FROM copied),
+           ARRAY(SELECT DISTINCT note_id FROM copied)
     """,
     """
     SELECT EXISTS (
@@ -84,10 +101,6 @@ defmodule Engram.Repo.Migrations.DropChunksTableDrops do
       WHERE c.qdrant_point_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.point_id = c.qdrant_point_id)
         AND NOT EXISTS (SELECT 1 FROM chunk_points q WHERE q.note_id = c.note_id AND q.position = c.position))
-    """,
-    """
-    SELECT DISTINCT c.note_id FROM chunks c
-    JOIN notes n ON n.id = c.note_id AND n.kind = 'note' AND n.deleted_at IS NULL
     """,
     "ALTER TABLE IF EXISTS chunks DROP CONSTRAINT IF EXISTS chunks_note_id_fkey",
     "ALTER TABLE IF EXISTS chunks DROP CONSTRAINT IF EXISTS chunks_vault_id_fkey",

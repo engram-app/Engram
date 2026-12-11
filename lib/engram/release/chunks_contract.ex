@@ -27,9 +27,10 @@ defmodule Engram.Release.ChunksContract do
       open (a self-host that never ran the copy, or one that set the
       0.107.0 write-stop latch without copying, which R4's
       `ChunkRows.copied?/0` read as done), the step copies the missing twins
-      itself, 5,000 rows a statement, as many as the boot budget allows,
-      then recounts the copied notes' counters (`ChunkRows.recount!/2`) and
-      closes the copy ledger, which R4 reads (`ChunkRows.copied?/0`), so a
+      itself, 5,000 rows a statement along the primary key (one walk of the
+      table a boot), each batch's notes recounted (`ChunkRows.recount!/2`)
+      in its transaction, as many as the boot budget allows, then closes
+      the copy ledger, which R4 reads (`ChunkRows.copied?/0`), so a
       rollback to R4 never touches the dropped table. What the budget leaves is copied on the next boot (a warning names
       it). Run through the maintenance credential where one is configured
       (`BootStep.cross_tenant/2`): FORCE RLS hides every row from the
@@ -59,8 +60,8 @@ defmodule Engram.Release.ChunksContract do
   # deleted in this release).
   @copy_ledger {"chunk_points_backfill", 1}
 
-  # Notes a `ChunkRows.recount!/2` call takes at once.
-  @recount_batch 5_000
+  # The copy walk's first cursor: below every `chunks` id (uuid).
+  @first_id <<0::128>>
 
   @table_exists "SELECT to_regclass('public.chunks') IS NOT NULL"
 
@@ -90,17 +91,17 @@ defmodule Engram.Release.ChunksContract do
   def statements, do: BootStep.migration_statements(@migration_file)
 
   @doc """
-  `statements/0` split into `{copy, left, notes, drops}`: the copy batch,
-  the work-left probe, the copied notes' ids, then the DDL in order.
+  `statements/0` split into `{copy, left, drops}`: the copy batch, the
+  work-left probe, then the DDL in order.
   """
-  @spec split([String.t()]) :: {String.t(), String.t(), String.t(), [String.t(), ...]}
-  def split([copy, left, notes | [_ | _] = drops]), do: {copy, left, notes, drops}
+  @spec split([String.t()]) :: {String.t(), String.t(), [String.t(), ...]}
+  def split([copy, left | [_ | _] = drops]), do: {copy, left, drops}
 
   defp contract(session) do
-    {copy, left, notes, drops} = split(statements())
+    {copy, left, drops} = split(statements())
 
     with :ok <- floor(),
-         :ok <- copied(session, copy, left, notes) do
+         :ok <- copied(session, copy, left) do
       drop(session, drops)
     end
   end
@@ -137,7 +138,7 @@ defmodule Engram.Release.ChunksContract do
     {:defer, "floor_below=#{@reads_release}"}
   end
 
-  defp copied(session, copy, left, notes) do
+  defp copied(session, copy, left) do
     {ledger, version} = @copy_ledger
 
     cond do
@@ -145,7 +146,7 @@ defmodule Engram.Release.ChunksContract do
       # A rerun after the table drop (the function drop deferred): nothing to copy.
       not table?(session) -> close_copy()
       not sees_every_tenant?(session) -> waiting("copy_blind", :rls_filters_migrator)
-      true -> copy_rest(session, copy, left, notes, 0)
+      true -> copy_rest(session, copy, left, @first_id, 0)
     end
   end
 
@@ -158,47 +159,43 @@ defmodule Engram.Release.ChunksContract do
       match?({:ok, %{rows: [[true]]}}, BootStep.query(session, @migrator_sees_all))
   end
 
-  # Copy batches until one inserts nothing, then check for rows left (a
-  # skipped lock, the budget). None left: recount and go on to the drop.
-  defp copy_rest(session, copy, left, notes, total) do
-    case BootStep.cross_tenant(session, fn repo -> repo.query!(copy).num_rows end) do
-      {:ok, 0} -> after_copy(session, left, notes, total)
-      {:ok, n} -> copy_rest(session, copy, left, notes, total + n)
+  # Copy batches along the `chunks` primary key (the cursor), each with its
+  # copied notes' recount in the same transaction, under the batch's note
+  # locks: a boot walks the table once, and every committed batch is final.
+  # At the walk's end, check for rows left (a skipped lock). None left:
+  # close the copy ledger and go on to the drop.
+  defp copy_rest(session, copy, left, cursor, total) do
+    result =
+      BootStep.cross_tenant(session, fn repo ->
+        [[last, n, notes]] = repo.query!(copy, [cursor]).rows
+        _ = ChunkRows.recount!(Enum.map(notes, &Ecto.UUID.load!/1), repo)
+        {last, n}
+      end)
+
+    case result do
+      {:ok, {nil, _}} -> after_copy(session, left, total)
+      {:ok, {last, n}} -> copy_rest(session, copy, left, last, total + n)
       # The rest is the next boot's: a warning, not a failure.
       {:error, :boot_budget_spent} -> deferred("copy_left copied=#{total}")
       {:error, e} -> waiting("copy failed after copied=#{total}", e)
     end
   end
 
-  defp after_copy(session, left, notes, total) do
+  defp after_copy(session, left, total) do
     case BootStep.cross_tenant(session, fn repo -> repo.query!(left).rows end) do
-      {:ok, [[false]]} -> recount(session, notes, total)
+      {:ok, [[false]]} -> copy_done(total)
       {:ok, [[true]]} -> deferred("copy_left copied=#{total}")
       {:error, e} -> waiting("copy check failed copied=#{total}", e)
     end
   end
 
-  defp recount(session, notes, total) do
-    result =
-      BootStep.cross_tenant(session, fn repo ->
-        repo.query!(notes).rows
-        |> Enum.map(fn [id] -> Ecto.UUID.load!(id) end)
-        |> Enum.chunk_every(@recount_batch)
-        |> Enum.reduce(0, fn ids, n -> n + ChunkRows.recount!(ids, repo) end)
-      end)
+  defp copy_done(total) do
+    Logger.info(
+      "chunks_contract copy done copied=#{total}",
+      Metadata.with_category(:info, :boot, migration: name())
+    )
 
-    case result do
-      {:ok, n} ->
-        Logger.info(
-          "chunks_contract copy done copied=#{total} recounted=#{n}",
-          Metadata.with_category(:info, :boot, migration: name())
-        )
-
-        close_copy()
-
-      {:error, e} ->
-        waiting("recount failed copied=#{total}", e)
-    end
+    close_copy()
   end
 
   # Closes the copy ledger before any drop. R4, the rollback floor, reads it
