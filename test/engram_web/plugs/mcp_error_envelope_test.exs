@@ -120,6 +120,21 @@ defmodule EngramWeb.Plugs.McpErrorEnvelopeTest do
       assert decoded(conn)["id"] == nil
     end
 
+    # The `:authed_api` pipeline parses the body AFTER this plug registers
+    # (`EngramWeb.Plugs.DeferAuthedBody`), so a refusal from a plug past the
+    # parse (rotation lock, scope enforcement) must still echo the id.
+    test "echoes an id parsed after the plug registered" do
+      conn =
+        conn(:post, "/api/mcp")
+        |> McpErrorEnvelope.call([])
+        |> Map.put(:body_params, %{"id" => 42})
+        |> put_resp_content_type("application/json")
+        |> resp(403, Jason.encode!(%{"error" => "x"}))
+        |> send_resp()
+
+      assert decoded(conn)["id"] == 42
+    end
+
     test "is null rather than echoing a non-scalar id" do
       conn = send_through(403, %{"error" => "x"}, body_params: %{"id" => %{"not" => "scalar"}})
 

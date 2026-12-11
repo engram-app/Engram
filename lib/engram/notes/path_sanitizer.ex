@@ -28,8 +28,95 @@ defmodule Engram.Notes.PathSanitizer do
   # Legit paths settle in one or two passes; this only bounds a hostile nesting.
   @max_decode_passes 8
 
+  # The plugin's `isVaultPath` (Engram-obsidian `src/vault-path.ts`); keep the
+  # two in step. A URL scheme then a slash (`file:/`, `obsidian://`), one of the
+  # schemes Obsidian/Capacitor give files with anything but whitespace after
+  # (`App: ideas.md` is a title), or a Windows drive (`C:`, `C:\`, `C:/`).
+  @scheme_then_slash ~r/^[A-Za-z][A-Za-z0-9+.-]*:[\\\/]/
+  @file_schemes ~r/^(?:file|obsidian|app|capacitor|content):(?!\s)/i
+  @drive ~r/^[A-Za-z]:(?:[\\\/]|$)/
+
   @doc """
-  Sanitizes a note path. Returns the cleaned path string.
+  True when `path` names a place INSIDE a vault: vault-relative, no URL scheme,
+  no Windows drive, no leading `/` or `\\`, no `..` segment, not empty.
+
+  Newer Obsidian opens a .md from outside the vault in place and gives it a URL
+  path (`file:///Users/a/n.md`). `sanitize/1` alone strips the `:` and stores
+  `file/Users/a/n.md`, a valid vault path that syncs back into every vault, so
+  writes must refuse such a path rather than clean it. A `:` inside a name
+  (`notes/a:b.md`) is still a vault path; `sanitize/1` strips it as before.
+
+  Checked on the raw path and on every form `sanitize/1` would decode it
+  through (null bytes, percent-encoding, leading whitespace), so an encoded
+  `file%3A%2F...` cannot slip past.
+  """
+  @spec vault_path?(term()) :: boolean()
+  def vault_path?(path) when is_binary(path),
+    do: path |> decoded_forms() |> Enum.all?(&vault_form?/1)
+
+  def vault_path?(_), do: false
+
+  # The one source of truth for how big a stored path may be (notes, folders,
+  # attachments). 4 KB is Linux's PATH_MAX, so no device can hold a longer
+  # relative path anyway; 64 levels is far past any real vault and keeps the
+  # per-ancestor work (folder derivation, `Materialization.ancestors/1`) small.
+  @max_path_bytes 4_096
+  @max_segments 64
+
+  # Directory names a client must never be handed by sync: the vault's own
+  # config, a git repo inside the vault, and Obsidian's trash. Compared after
+  # `canonical_segment/1`, so case, Unicode compatibility forms and
+  # filesystem-ignored characters cannot disguise them. "git~1" is the NTFS
+  # 8.3 short name of ".git". "" is a segment of only dots or spaces (`...`,
+  # two fullwidth full stops, U+FF0E), which Windows resolves as a dot-segment.
+  @reserved_segments [".obsidian", ".git", ".trash", "git~1", ""]
+
+  # Code points HFS+ ignores in names (as git's `is_hfs_dotgit` lists them),
+  # plus the zero-width space: `.git` with U+200C inside IS `.git` on macOS.
+  @ignorable ~r/[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{206A}-\x{206F}\x{FEFF}]/u
+
+  @doc """
+  The write-side gate: `{:ok, sanitize(path)}` for a vault path, else
+  `{:error, :invalid_path}` (also when it sanitizes to nothing). Every note
+  create, write and rename goes through this, never `sanitize/1` alone.
+  """
+  @spec validate(term()) :: {:ok, String.t()} | {:error, :invalid_path}
+  def validate(path) do
+    with true <- vault_path?(path),
+         clean when clean != "" <- sanitize(path) do
+      {:ok, clean}
+    else
+      _ -> {:error, :invalid_path}
+    end
+  end
+
+  @invalid_path_message "path must be relative to the vault root: no leading / or \\, " <>
+                          "drive letter (C:), URL scheme (file:) or .. segment"
+
+  @doc "The one human-readable refusal for a path `validate/1` rejects."
+  @spec invalid_path_message() :: String.t()
+  def invalid_path_message, do: @invalid_path_message
+
+  defp decoded_forms(path), do: decoded_forms(path, [path], @max_decode_passes)
+
+  defp decoded_forms(_path, acc, 0), do: acc
+
+  defp decoded_forms(path, acc, passes_left) do
+    next = path |> String.replace("\x00", "") |> URI.decode() |> String.trim_leading()
+    if next == path, do: acc, else: decoded_forms(next, [next | acc], passes_left - 1)
+  end
+
+  defp vault_form?(""), do: false
+  defp vault_form?(<<c, _::binary>>) when c in [?/, ?\\], do: false
+
+  defp vault_form?(path) do
+    not (Regex.match?(@scheme_then_slash, path) or Regex.match?(@file_schemes, path) or
+           Regex.match?(@drive, path)) and ".." not in String.split(path, ["/", "\\"])
+  end
+
+  @doc """
+  Sanitizes a note path. Returns the cleaned path string. Use `validate/1` on
+  a write: this cleans, it never refuses.
   """
   @spec sanitize(String.t()) :: String.t()
   def sanitize(""), do: ""
@@ -60,15 +147,72 @@ defmodule Engram.Notes.PathSanitizer do
   Sanitizes a rename/move TARGET folder. The vault root (`""` or `"/"`)
   passes through as `""`; a non-empty target that cleans to `""` (`..`,
   `%2e%2e`) is `{:error, :invalid_path}` rather than a silent move to root.
+
+  Folder targets keep this lenient cleaning (`../a` moves into `a`): a folder
+  cannot name a file outside the vault. Note paths use `validate/1`.
   """
   @spec sanitize_target(String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
   def sanitize_target(path) do
     case {sanitize(path), String.trim(path)} do
       {"", root} when root in ["", "/"] -> {:ok, ""}
       {"", _} -> {:error, :invalid_path}
-      {clean, _} -> {:ok, clean}
+      {clean, _} -> with :ok <- check(clean), do: {:ok, clean}
     end
   end
+
+  @doc "Largest stored path, in bytes."
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
+  def max_path_bytes, do: @max_path_bytes
+
+  @doc "Most segments a stored path may have."
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
+  def max_segments, do: @max_segments
+
+  @doc """
+  Whether a SANITIZED path may be written: at most `max_path_bytes/0` bytes and
+  `max_segments/0` segments, and no segment that names a reserved directory
+  (`.obsidian`, `.git`, `.trash`) or a dot-segment once case-folded,
+  NFKC-normalized and stripped of filesystem-ignored characters.
+
+  `sanitize/1` stays a pure rewrite (reads and deletes must still reach any
+  stored path); every write path calls this on the sanitized result, so a
+  client can never create a path another device would write into its vault
+  config or a git directory.
+  """
+  @spec check(String.t()) :: :ok | {:error, :invalid_path}
+  def check(path) when byte_size(path) > @max_path_bytes, do: {:error, :invalid_path}
+
+  def check(path) when is_binary(path) do
+    segments = :binary.split(path, "/", [:global])
+
+    if length(segments) > @max_segments or Enum.any?(segments, &reserved_segment?/1),
+      do: {:error, :invalid_path},
+      else: :ok
+  end
+
+  # NFKC can turn a fullwidth solidus into a separator, so the canonical form
+  # is split again and every part judged on its own.
+  defp reserved_segment?(segment) do
+    segment
+    |> canonical_segment()
+    |> String.split(["/", "\\"])
+    |> Enum.any?(fn part -> part != "" and trim_windows(part) in @reserved_segments end)
+  end
+
+  defp canonical_segment(segment) do
+    normalized =
+      case :unicode.characters_to_nfkc_binary(segment) do
+        bin when is_binary(bin) -> bin
+        _invalid_utf8 -> segment
+      end
+
+    normalized |> String.replace(@ignorable, "") |> String.downcase()
+  end
+
+  # Windows drops trailing dots and spaces when it resolves a name.
+  defp trim_windows(part), do: String.replace(part, ~r/[. ]+\z/, "")
 
   defp clean_segment(segment) do
     segment

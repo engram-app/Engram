@@ -301,6 +301,8 @@ defmodule EngramWeb.AttachmentUploadsController do
   defp refuse(conn, {:extension_not_allowed, ext}),
     do: conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
 
+  defp refuse(conn, :invalid_path), do: AttachmentsController.invalid_path(conn)
+
   defp refuse(conn, :invalid_mime),
     do: conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
