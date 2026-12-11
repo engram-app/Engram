@@ -228,8 +228,15 @@ defmodule Engram.KeywordStore.Tantivy.Client do
 
   @doc false
   # Public for its test. Inline `:cacerts` (from `KWSEARCH_CA_PEM`) win
-  # over `:ca_file`; with neither, the default trust store.
+  # over `:ca_file`; with neither, the default trust store. The TCP connect
+  # gets the same bound as the receive: a stopped host answers no SYN, and
+  # Req's 30 s default would hold a keyword-mode search (and its pool slot)
+  # that long.
   def connect_options(cfg) do
+    [protocols: [:http1], timeout: Keyword.get(cfg, :timeout_ms, 1_000)] ++ trust_options(cfg)
+  end
+
+  defp trust_options(cfg) do
     trust =
       case {Keyword.get(cfg, :cacerts), Keyword.get(cfg, :ca_file)} do
         {[_ | _] = ders, _} -> [cacerts: ders]
@@ -239,7 +246,6 @@ defmodule Engram.KeywordStore.Tantivy.Client do
 
     if trust do
       [
-        protocols: [:http1],
         transport_opts:
           [
             verify: :verify_peer,
@@ -249,7 +255,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
           ] ++ trust
       ]
     else
-      [protocols: [:http1]]
+      []
     end
   end
 end
