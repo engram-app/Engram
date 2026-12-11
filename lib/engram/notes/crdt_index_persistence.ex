@@ -87,7 +87,15 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtCheckpointTimer, Enqueue, VaultIndexState, VaultIndexUpdateLog}
+
+  alias Engram.Notes.{
+    CrdtBridge,
+    CrdtCheckpointTimer,
+    Enqueue,
+    VaultIndexState,
+    VaultIndexUpdateLog
+  }
+
   alias Engram.Repo
 
   require Logger
@@ -664,7 +672,7 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   # and must not share one.
   defp server_doc(vault_id) do
     Yex.Doc.with_options(%Yex.Doc.Options{
-      client_id: :erlang.phash2({:crdt_index_server, vault_id}, 4_294_967_296),
+      client_id: CrdtBridge.stable_client_id(:crdt_index_server, vault_id),
       # "" not nil, as `CrdtBridge.new_doc/0` does: the NIF's success typing
       # takes a binary, and nil cascades a no_return through every caller.
       collection_id: ""

@@ -4452,20 +4452,12 @@ defmodule Engram.Notes do
   end
 
   # The server clock the row's stored snapshot holds: the persist guard's
-  # floor for a write whose doc the caller built. One extra decode of the
-  # snapshot, paid only on the read-modify-write leg.
+  # floor for a write whose doc the caller built. Read from the snapshot's
+  # state vector, not a doc built from it, paid only on the
+  # read-modify-write leg.
   defp stored_server_clock(%Note{} = existing, user, note_id) do
-    case Crypto.decrypt_crdt_state(existing, user) do
-      {:ok, nil} ->
-        {:ok, 0}
-
-      {:ok, state} ->
-        with {:ok, doc} <- CrdtBridge.doc_from_state(state),
-             do: {:ok, CrdtBridge.server_clock(doc, note_id)}
-
-      {:error, _} = err ->
-        err
-    end
+    with {:ok, state} <- Crypto.decrypt_crdt_state(existing, user),
+         do: CrdtBridge.state_server_clock(state, note_id)
   end
 
   # Every server write's state is stored through here, after the guard
