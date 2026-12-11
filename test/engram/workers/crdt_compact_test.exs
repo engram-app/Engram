@@ -10,8 +10,9 @@ defmodule Engram.Workers.CrdtCompactTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{PluginVersion, ServiceConfig}
   alias Engram.Notes.CrdtGeneration
+  alias Engram.PluginVersion
+  alias Engram.ServiceConfig
   alias Engram.Workers.CrdtCompact
 
   setup do
