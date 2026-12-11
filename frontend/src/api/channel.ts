@@ -279,9 +279,6 @@ export function backfillStructural(queryClient: QueryClient, vaultId: string): v
 	// One key covers the sidebar entirely — see flushBatch.
 	invalidateVaultTree(queryClient, vaultId);
 	queryClient.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
-	// Search hits and backlinks carry each note's path, which the move changed.
-	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
-	queryClient.invalidateQueries({ queryKey: ["backlinks", vaultId] });
 }
 
 export function clampReconnectJitter(raw: unknown): number | null {
@@ -503,6 +500,11 @@ export function handleFolderChanged(
 	invalidateVaultTree(queryClient, vaultId);
 	queryClient.invalidateQueries({ queryKey: ["note", vaultId] });
 	queryClient.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
+	// Search hits and backlinks carry each note's path, which the move changed.
+	// Here, not in backfillStructural: that runs on every tab focus, and a
+	// search refetch costs a query embedding.
+	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
+	queryClient.invalidateQueries({ queryKey: ["backlinks", vaultId] });
 }
 
 export async function connectChannel({
