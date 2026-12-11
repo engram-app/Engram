@@ -838,7 +838,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for _ in 0..cases {
+        for case in 0..cases {
             let n = 1 + (next() % 40) as usize;
             let doc: String = (0..n)
                 .map(|_| pieces[(next() % pieces.len() as u64) as usize])
@@ -863,18 +863,18 @@ mod tests {
                 "title {doc:?}"
             );
             // Parse once: the chunker's derived title is `meta::title`'s,
-            // behind a BOM or two, in Excalidraw, at any segment size.
-            for prefix in [
+            // behind a BOM or two, in Excalidraw, at any segment size. One
+            // prefix and one size per case (the full 4 x 3 grid per case made
+            // the 2M-case nightly 6x slower); `case % 4` and `(case / 4) % 3`
+            // walk every pair across any 12 consecutive cases.
+            let prefix = [
                 "",
                 "\u{FEFF}",
                 "\u{FEFF}\u{FEFF}",
                 "---\nexcalidraw-plugin: x\n---\n",
-            ] {
-                let doc = format!("{prefix}{doc}");
-                for seg in [1, 8, usize::MAX] {
-                    crate::chunker::assert_derived_title(&doc, seg, false);
-                }
-            }
+            ][case as usize % 4];
+            let seg = [1, 8, usize::MAX][(case as usize / 4) % 3];
+            crate::chunker::assert_derived_title(&format!("{prefix}{doc}"), seg, false);
             if !may_have_code(&doc) {
                 let mut ranges = Vec::new();
                 segment_code_ranges(&doc, 0, &mut ranges);
