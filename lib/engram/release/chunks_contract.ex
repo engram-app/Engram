@@ -28,8 +28,9 @@ defmodule Engram.Release.ChunksContract do
       0.107.0 write-stop latch without copying, which R4's
       `ChunkRows.copied?/0` read as done), the step copies the missing twins
       itself, 5,000 rows a statement, as many as the boot budget allows,
-      then recounts the copied notes' counters (`ChunkRows.recount!/2`).
-      What the budget leaves is copied on the next boot (a warning names
+      then recounts the copied notes' counters (`ChunkRows.recount!/2`) and
+      closes the copy ledger, which R4 reads (`ChunkRows.copied?/0`), so a
+      rollback to R4 never touches the dropped table. What the budget leaves is copied on the next boot (a warning names
       it). Run through the maintenance credential where one is configured
       (`BootStep.cross_tenant/2`): FORCE RLS hides every row from the
       migrator.
@@ -142,7 +143,7 @@ defmodule Engram.Release.ChunksContract do
     cond do
       DataMigrations.done?(ledger, version) -> :ok
       # A rerun after the table drop (the function drop deferred): nothing to copy.
-      not table?(session) -> :ok
+      not table?(session) -> close_copy()
       not sees_every_tenant?(session) -> waiting("copy_blind", :rls_filters_migrator)
       true -> copy_rest(session, copy, left, notes, 0)
     end
@@ -193,11 +194,21 @@ defmodule Engram.Release.ChunksContract do
           Metadata.with_category(:info, :boot, migration: name())
         )
 
-        :ok
+        close_copy()
 
       {:error, e} ->
         waiting("recount failed copied=#{total}", e)
     end
+  end
+
+  # Closes the copy ledger before any drop. R4, the rollback floor, reads it
+  # (`ChunkRows.copied?/0`): left open, a rollback to R4 deletes from the
+  # dropped table on every re-index, trash strip and hard delete, and its
+  # hourly `chunk_points_backfill` walk reads it. A raise is the step's
+  # deferral (`BootStep`), so nothing is dropped with the ledger open.
+  defp close_copy do
+    {ledger, version} = @copy_ledger
+    :ok = DataMigrations.mark_done(ledger, version)
   end
 
   # A warning: the install is not ready yet (the floor, a copy the budget
