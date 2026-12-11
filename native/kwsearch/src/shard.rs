@@ -26,11 +26,11 @@ use std::ops::Bound;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::collector::DocSetCollector;
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::{LogMergePolicy, MergePolicy, NoMergePolicy};
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, ConstScoreQuery, Occur, Query, RangeQuery, TermQuery,
+    Bm25StatisticsProvider, BooleanQuery, EnableScoring, Occur, Query, RangeQuery, TermQuery,
     TermSetQuery,
 };
 use tantivy::schema::{
@@ -38,8 +38,8 @@ use tantivy::schema::{
 };
 use tantivy::tokenizer::{PreTokenizedString, Token};
 use tantivy::{
-    DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument,
-    Term,
+    BitSet, DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, Searcher, SegmentReader,
+    TantivyDocument, Term,
 };
 use uuid::Uuid;
 
@@ -1303,51 +1303,69 @@ impl Shard {
     ) -> tantivy::Result<Vec<(Uuid, f32)>> {
         let f = self.f;
         let s = self.reader.searcher();
+        if limit == 0 || include.is_some_and(|i| i.is_empty()) {
+            return Ok(Vec::new());
+        }
+        // Only the user's own term postings are scored, as a pure union, so
+        // Block-WAND skips every block that cannot reach the top `limit`.
+        // The user-prefixed terms scope the search to one user. Vault, alive
+        // and note filters are checked per offered doc: as zero-score Must
+        // clauses they turned the union into an intersection (no pruning,
+        // every matching doc scored) and rebuilt a bitset of the whole vault
+        // per segment per search, O(tenant size) on a 2M-chunk tenant.
         let mut terms = terms.to_vec();
         terms.sort_unstable();
         terms.dedup();
-        let should: Vec<(Occur, Box<dyn Query>)> = terms
-            .iter()
-            .map(|t| {
-                let q: Box<dyn Query> = Box::new(TermQuery::new(
-                    Term::from_field_text(f.t, &tok(user, *t)),
-                    IndexRecordOption::WithFreqs,
-                ));
-                (Occur::Should, q)
-            })
-            .collect();
-        let set = |field: Field, ids: &[Uuid]| -> Box<dyn Query> {
-            Box::new(TermSetQuery::new(
-                ids.iter().map(|u| Term::from_field_text(field, &id(u))),
-            ))
-        };
-        let zero = |q: Box<dyn Query>| -> Box<dyn Query> { Box::new(ConstScoreQuery::new(q, 0.0)) };
-        // The user-prefixed terms already scope the search to one user; the
-        // zero-score user clause is a second guard if that prefix ever changes.
-        let user_clause: Box<dyn Query> = Box::new(TermQuery::new(
-            Term::from_field_text(f.user, &id(user)),
-            IndexRecordOption::Basic,
-        ));
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
-            (Occur::Must, Box::new(BooleanQuery::new(should))),
-            (Occur::Must, zero(set(f.vault, vaults))),
-            (Occur::Must, zero(user_clause)),
-        ];
-        if let Some(inc) = include {
-            clauses.push((Occur::Must, zero(set(f.note, inc))));
-        }
-        if !exclude.is_empty() {
-            clauses.push((Occur::MustNot, set(f.note, exclude)));
-        }
-        let q = BooleanQuery::new(clauses);
-        let top = TopDocs::with_limit(limit).order_by_score();
+        let q = BooleanQuery::new(
+            terms
+                .iter()
+                .map(|t| {
+                    let q: Box<dyn Query> = Box::new(TermQuery::new(
+                        Term::from_field_text(f.t, &tok(user, *t)),
+                        IndexRecordOption::WithFreqs,
+                    ));
+                    (Occur::Should, q)
+                })
+                .collect(),
+        );
         let (n, tokens) = stats_of(&s, f, user);
-        let hits = s.search_with_statistics_provider(&q, &top, &UserStats { s: &s, n, tokens })?;
-        hits.into_iter()
-            .map(|(score, a)| {
-                let ff = s.segment_reader(a.segment_ord).fast_fields();
-                let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
-                let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
+        let stats = UserStats { s: &s, n, tokens };
+        let w = q.weight(EnableScoring::enabled_from_statistics_provider(&stats, &s))?;
+        let vaults: Vec<(u64, u64)> = vaults.iter().map(Uuid::as_u64_pair).collect();
+        let mut top = TopK::new(limit);
+        for (ord, seg) in s.segment_readers().iter().enumerate() {
+            let ff = seg.fast_fields();
+            let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
+            let alive = seg.alive_bitset();
+            let inc = include.map(|ids| note_docs(seg, f.note, ids)).transpose()?;
+            let exc = (!exclude.is_empty())
+                .then(|| note_docs(seg, f.note, exclude))
+                .transpose()?;
+            let start = top.threshold();
+            let mut cb = |doc: DocId, score: Score| -> Score {
+                #[cfg(test)]
+                self.scored
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let keep = alive.is_none_or(|a| a.is_alive(doc))
+                    && inc.as_ref().is_none_or(|b| b.contains(doc))
+                    && !exc.as_ref().is_some_and(|b| b.contains(doc))
+                    && vh
+                        .first(doc)
+                        .zip(vl.first(doc))
+                        .is_some_and(|v| vaults.contains(&v));
+                if keep {
+                    top.push(score, ord as u32, doc);
+                }
+                top.threshold()
+            };
+            w.for_each_pruning(start, seg, &mut cb)?;
+        }
+        top.into_sorted()
+            .into_iter()
+            .map(|(score, ord, doc)| {
+                let ff = s.segment_reader(ord).fast_fields();
+                let hi = ff.u64("ph")?.first(doc).unwrap_or(0);
+                let lo = ff.u64("pl")?.first(doc).unwrap_or(0);
                 Ok((Uuid::from_u64_pair(hi, lo), score))
             })
             .collect()
@@ -1406,7 +1424,7 @@ impl Shard {
             clauses.push((Occur::MustNot, set(f.note, exclude)));
         }
         let q = BooleanQuery::new(clauses);
-        let top = TopDocs::with_limit(limit).order_by_score();
+        let top = tantivy::collector::TopDocs::with_limit(limit).order_by_score();
         let (n, tokens) = stats_of(&s, f, user);
         let hits = s.search_with_statistics_provider(&q, &top, &UserStats { s: &s, n, tokens })?;
         hits.into_iter()
@@ -1469,6 +1487,88 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
         );
     });
     out
+}
+
+/// The docs of `seg` in any of `notes` (cost: those notes' chunks, not the
+/// tenant).
+fn note_docs(seg: &SegmentReader, field: Field, notes: &[Uuid]) -> tantivy::Result<BitSet> {
+    use tantivy::{DocSet, TERMINATED};
+    let mut out = BitSet::with_max_value(seg.max_doc());
+    let inv = seg.inverted_index(field)?;
+    for n in notes {
+        let term = Term::from_field_text(field, &id(n));
+        if let Some(mut p) = inv.read_postings(&term, IndexRecordOption::Basic)? {
+            let mut doc = p.doc();
+            while doc != TERMINATED {
+                out.insert(doc);
+                doc = p.advance();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The best `k` (score, segment, doc) seen so far. Ties keep the lower doc
+/// address, as `TopDocs` does.
+struct TopK {
+    k: usize,
+    heap: std::collections::BinaryHeap<Worst>,
+}
+
+/// Heap order: the greatest entry is the worst hit (lowest score, then
+/// highest address), so the heap's top is the one to evict.
+#[derive(PartialEq)]
+struct Worst(Score, u32, DocId);
+
+impl Eq for Worst {}
+
+impl Ord for Worst {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        o.0.total_cmp(&self.0)
+            .then((self.1, self.2).cmp(&(o.1, o.2)))
+    }
+}
+
+impl PartialOrd for Worst {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl TopK {
+    fn new(k: usize) -> TopK {
+        TopK {
+            k,
+            heap: std::collections::BinaryHeap::with_capacity(k + 1),
+        }
+    }
+
+    fn push(&mut self, score: Score, ord: u32, doc: DocId) {
+        let e = Worst(score, ord, doc);
+        if self.heap.len() < self.k {
+            self.heap.push(e);
+        } else if self.heap.peek().is_some_and(|w| e < *w) {
+            self.heap.pop();
+            self.heap.push(e);
+        }
+    }
+
+    /// The score a doc must beat to enter (Block-WAND skips the rest).
+    fn threshold(&self) -> Score {
+        match self.heap.peek() {
+            Some(w) if self.heap.len() == self.k => w.0,
+            _ => Score::MIN,
+        }
+    }
+
+    /// Best first.
+    fn into_sorted(self) -> Vec<(Score, u32, DocId)> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|Worst(s, o, d)| (s, o, d))
+            .collect()
+    }
 }
 
 /// Calls `f` for every live doc holding `term`.
