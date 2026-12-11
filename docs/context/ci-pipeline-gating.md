@@ -107,6 +107,16 @@ ledger jobs. Deliberately unpinned: `migration-gates` (its N-1 step compiles
 the app plus NIF twice, 13 min seen), `prebuild-ci-image` (image build of the
 release on a miss) and `deploy-frontend` (prod path, left alone).
 
+`prebuild-mix` and `lint` follow fingerprint's `mix-pool` output (2026-12-10):
+`light` when `skip-native == 'true'` (the NIF has a passing marker, so the
+cache holds it), else `heavy` (a cold Rust release build, or a full run).
+Measured over 113 runs on 2026-12-10: both took under 3 min in 96% of runs,
+yet waited a median 4.4 and 4.3 min for a heavy slot, in series, ahead of
+unit-tests and every e2e suite. Only 4 heavy slots are always on
+(`runner-1..3`, `minipc-1`; `gamingpc-*` is off while the PC is in use).
+`test/scripts/runner_pool_test.sh` (static checks) pins this and keeps
+unit-tests, the e2e suites and `native` on `heavy`.
+
 ## Why `ci` is the only required check
 
 Branch protection requires just `ci` (plus `unit-tests`, `lint`) — not the
