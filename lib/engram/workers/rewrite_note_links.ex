@@ -191,6 +191,19 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   @doc """
+  The `folder_move:` option of `new_for_folder/4` for folder `folder_id`
+  moved without a cascade from `old_folder`: the old path as user-DEK
+  ciphertext bound to the folder id, base64.
+  """
+  @spec folder_move_args(map(), Ecto.UUID.t(), String.t()) :: map()
+  def folder_move_args(user, folder_id, old_folder) do
+    {:ok, dek} = Crypto.get_dek(user)
+    aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_folder", folder_id)
+    {ct, nonce} = Envelope.encrypt(old_folder, dek, aad)
+    %{folder_id: folder_id, ciphertext: Base.encode64(ct), nonce: Base.encode64(nonce)}
+  end
+
+  @doc """
   Build a rewrite job. `old_path_hmac_b64`/`old_basename_hmac_b64` are
   ALREADY base64 — every enqueue site computes them from plaintext it has
   in scope (T3.2: only the opaque encodings enter `oban_jobs.args`).
@@ -360,6 +373,17 @@ defmodule Engram.Workers.RewriteNoteLinks do
     with [_ | _] <- open,
          {:ok, old_folder} <- old_folder(user, move) do
       Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open)
+    else
+      _ -> %{}
+    end
+  end
+
+  defp moved_old_paths(user, vault, :attachment, group, paths, %{"folder_id" => fid} = move) do
+    open = Enum.reject(group, &Map.has_key?(paths, &1.path_hmac))
+
+    with [_ | _] <- open,
+         {:ok, old_folder} <- old_folder(user, move) do
+      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open, :attachment)
     else
       _ -> %{}
     end

@@ -279,6 +279,9 @@ export function backfillStructural(queryClient: QueryClient, vaultId: string): v
 	// One key covers the sidebar entirely — see flushBatch.
 	invalidateVaultTree(queryClient, vaultId);
 	queryClient.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
+	// Search hits and backlinks carry each note's path, which the move changed.
+	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
+	queryClient.invalidateQueries({ queryKey: ["backlinks", vaultId] });
 }
 
 export function clampReconnectJitter(raw: unknown): number | null {

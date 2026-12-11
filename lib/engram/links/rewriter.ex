@@ -48,6 +48,7 @@ defmodule Engram.Links.Rewriter do
   import Ecto.Query
 
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Location, as: AttLocation
   alias Engram.{Crypto, Repo}
   alias Engram.Links
   alias Engram.Links.Parser
@@ -291,7 +292,10 @@ defmodule Engram.Links.Rewriter do
             is_nil(a.deleted_at)
       )
     )
-    |> decrypted_paths(user, &Crypto.maybe_decrypt_attachment_fields/2)
+    |> then(fn rows ->
+      stored = decrypted_paths(rows, user, &Crypto.maybe_decrypt_attachment_fields/2)
+      Map.merge(stored, AttLocation.shown_paths(user, rows))
+    end)
   end
 
   defp scoped_rows(user, query), do: Repo.with_tenant!(user.id, fn -> Repo.all(query) end)
@@ -379,20 +383,25 @@ defmodule Engram.Links.Rewriter do
   path does not hash to its entry's (it moved since), is left out. One folder
   path read and one note read. Plaintext stays in memory here, never in args.
   """
-  @spec folder_move_old_paths(map(), map(), Ecto.UUID.t(), String.t(), [map()]) :: %{
-          binary() => String.t()
-        }
-  def folder_move_old_paths(user, vault, folder_id, old_folder, entries) do
+  @spec folder_move_old_paths(
+          map(),
+          map(),
+          Ecto.UUID.t(),
+          String.t(),
+          [map()],
+          :note | :attachment
+        ) :: %{binary() => String.t()}
+  def folder_move_old_paths(user, vault, folder_id, old_folder, entries, kind \\ :note) do
     with {:ok, now} <-
            Repo.with_tenant!(user.id, fn ->
              Engram.Folders.Rows.path_by_id(user, vault.id, folder_id)
            end),
          {:ok, fk} <- Crypto.dek_filter_key(user),
-         {:ok, by_id} <- Notes.get_note_meta_by_ids(user, vault, Enum.map(entries, & &1.id)) do
+         {:ok, by_id} <- shown_by_id(user, vault, kind, Enum.map(entries, & &1.id)) do
       prefix = now <> "/"
 
       for e <- entries,
-          shown = by_id[e.id] && by_id[e.id].path,
+          shown = by_id[e.id],
           is_binary(shown) and String.starts_with?(shown, prefix),
           old = old_folder <> "/" <> String.replace_prefix(shown, prefix, ""),
           Crypto.hmac_field(fk, old) == e.path_hmac,
@@ -402,6 +411,15 @@ defmodule Engram.Links.Rewriter do
       _ -> %{}
     end
   end
+
+  # `{:ok, %{id => shown path}}` of the live rows among `ids`.
+  defp shown_by_id(user, vault, :note, ids) do
+    with {:ok, metas} <- Notes.get_note_meta_by_ids(user, vault, ids),
+         do: {:ok, Map.new(metas, fn {id, meta} -> {id, meta.path} end)}
+  end
+
+  defp shown_by_id(user, vault, :attachment, ids),
+    do: {:ok, current_paths(user, vault, :attachment, ids)}
 
   @doc """
   `build_target/5` for a page of a folder move's targets in a constant

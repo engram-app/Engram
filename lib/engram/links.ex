@@ -42,6 +42,7 @@ defmodule Engram.Links do
   import Ecto.Query
 
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Location, as: AttLocation
   alias Engram.Batch
   alias Engram.Casefold
   alias Engram.Crypto
@@ -628,16 +629,10 @@ defmodule Engram.Links do
       where:
         a.user_id == ^user.id and a.vault_id == ^vault.id and
           a.basename_hmac in ^hmacs and is_nil(a.deleted_at),
-      select: %{
-        id: a.id,
-        basename_hmac: a.basename_hmac,
-        path_ciphertext: a.path_ciphertext,
-        path_nonce: a.path_nonce,
-        dek_version: a.dek_version
-      }
+      select: map(a, ^[:id, :basename_hmac, :path_ciphertext, :dek_version | AttLocation.fields()])
     )
     |> Repo.all(skip_tenant_check: true)
-    |> decrypt_and_group(dek, :attachments, %{})
+    |> then(&decrypt_and_group(&1, dek, :attachments, AttLocation.shown_paths(user, &1)))
   end
 
   # The live notes of `hmacs`' basenames, on
@@ -1315,9 +1310,12 @@ defmodule Engram.Links do
     # counts them until the constant-time redesign lands.
     :ok = count_decrypts(length(notes) + length(rows))
 
+    attachments =
+      decrypt_and_group(rows, dek, :attachments, AttLocation.shown_paths(user, rows))
+
     raw = %{
       notes: decrypt_and_group(notes, dek, :notes, shown_paths(user, notes)),
-      attachments: decrypt_and_group(rows, dek, :attachments, %{})
+      attachments: with_moved_bare(user, vault_id, keys.bare_hmacs, attachments, dek)
     }
 
     indexed = index_groups(raw)
@@ -1345,6 +1343,21 @@ defmodule Engram.Links do
           Map.merge(groups, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
         end)
         |> index_groups()
+    end
+  end
+
+  # The `shortest` part ranks attachments by their STORED `path_length`,
+  # stale under a folder moved without a cascade. A vault holding one reads
+  # every attachment of the bare targets' basenames instead (as notes always
+  # do), ranked by their shown paths.
+  defp with_moved_bare(_user, _vault_id, [], attachments, _dek), do: attachments
+
+  defp with_moved_bare(user, vault_id, bare, attachments, dek) do
+    if AttLocation.named?(user.id, vault_id) do
+      all = fetch_candidates_by_hmac(user, %{id: vault_id}, bare, :attachments, dek)
+      Map.merge(attachments, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
+    else
+      attachments
     end
   end
 
@@ -1410,6 +1423,7 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
+          folder_ref_stamp: c.folder_ref_stamp,
           moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
         }
       )
@@ -1733,12 +1747,17 @@ defmodule Engram.Links do
             a.user_id == ^user.id and a.id in ^ids and is_nil(a.deleted_at) and
               not is_nil(a.basename_hmac),
           select:
-            map(a, [:id, :vault_id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version])
+            map(a, [:id, :basename_hmac, :path_ciphertext, :dek_version | AttLocation.fields()])
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :attachments, :path, &{&1.path_ciphertext, &1.path_nonce})
+    shown = AttLocation.shown_paths(user, rows)
+
+    paths =
+      rows
+      |> decrypt_column(dek, :attachments, :path, &{&1.path_ciphertext, &1.path_nonce})
+      |> Enum.zip_with(rows, &Map.get(shown, &2.id, &1))
 
     for {a, path} <- Enum.zip(rows, paths),
         is_binary(path),

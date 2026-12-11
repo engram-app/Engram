@@ -46,6 +46,7 @@ defmodule Engram.Folders do
   alias Engram.Folders.Rows
   alias Engram.Folders.Wire
   alias Engram.Folders.WriteStop
+  alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.PathSanitizer
@@ -54,6 +55,7 @@ defmodule Engram.Folders do
   alias Engram.Sync.Broadcast
   alias Engram.Vaults
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.RewriteNoteLinks
 
   require Logger
 
@@ -320,7 +322,7 @@ defmodule Engram.Folders do
                  {:ok, notes, how} <- notes_leg(user, vault, old_folder, new_folder, ready?),
                  {:ok, folders} <-
                    move_bare_row(user, vault, old_folder, new_folder, notes, how, expect),
-                 {:ok, atts} <- attachments_leg(user, vault, att_pairs, how, att_stop?) do
+                 {:ok, atts} <- attachments_leg(user, vault, {old_folder, new_folder}, att_pairs, how, att_stop?) do
               seq = Wire.changed(user, vault, [new_folder], opts[:origin_device_id])
               if is_nil(seq), do: broadcast_rename_batch(user, vault, old_folder, new_folder)
 
@@ -422,10 +424,51 @@ defmodule Engram.Folders do
   # folder row, the attachments under it stay where they are too, and
   # readers show them under the moved folder by name; the count is the
   # attachments the move carried, none written. Else they move by path.
-  defp attachments_leg(_user, _vault, pairs, :uncascaded, true), do: {:ok, length(pairs)}
+  # Their embeds are rewritten to the new path all the same (the cascade
+  # queued that per attachment, `Attachments.move_pairs/5`): one chain, the
+  # old paths recovered from the folder's (`RewriteNoteLinks.folder_move_args/3`).
+  defp attachments_leg(user, vault, {old, new}, pairs, :uncascaded, true) do
+    :ok = queue_attachment_rewrites(user, vault, {old, new}, pairs)
+    {:ok, length(pairs)}
+  end
 
-  defp attachments_leg(user, vault, pairs, _how, _stop?),
+  defp attachments_leg(user, vault, _folders, pairs, _how, _stop?),
     do: Attachments.move_folder_pairs(user, vault, pairs)
+
+  defp queue_attachment_rewrites(_user, _vault, _folders, []), do: :ok
+
+  defp queue_attachment_rewrites(user, vault, {old, new}, pairs) do
+    {:ok, fk} = Crypto.dek_filter_key(user)
+    by_hmac = Map.new(pairs, fn {old_path, _} -> {Crypto.hmac_field(fk, old_path), old_path} end)
+
+    Repo.with_tenant!(user.id, fn ->
+      ids =
+        Repo.all(
+          from(a in Engram.Attachments.Attachment,
+            where:
+              a.vault_id == ^vault.id and is_nil(a.deleted_at) and
+                a.path_hmac in ^Map.keys(by_hmac),
+            select: {a.id, a.path_hmac}
+          )
+        )
+
+      folder_id = Rows.ids_by_path(user, vault.id, [new])[new]
+
+      ids
+      |> Enum.map(fn {id, hmac} ->
+        {:attachment, id, Base.encode64(hmac),
+         Base.encode64(Links.basename_hmac(user, Links.basename_key(by_hmac[hmac])))}
+      end)
+      |> then(
+        &RewriteNoteLinks.new_for_folder(user.id, vault.id, &1,
+          folder_move: RewriteNoteLinks.folder_move_args(user, folder_id, old)
+        )
+      )
+      |> Engram.Jobs.insert_chunked()
+
+      :ok
+    end)
+  end
 
   defp check_expected(_user, _vault, _old, _new, nil), do: :ok
 

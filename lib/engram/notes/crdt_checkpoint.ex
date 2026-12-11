@@ -254,7 +254,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
                 {:ok, note} = Crypto.maybe_decrypt_note_meta(raw_note, user)
                 # Release M: a note with no stored path is checkpointed (markdown
                 # or structural) by its derived path.
-                note = Location.with_path(user, note)
+                note = Location.with_keyless_path(user, note)
 
                 # Test-only seam, mirroring the one Notes calls at
                 # :after_note_read. Parks here, between the row read and the

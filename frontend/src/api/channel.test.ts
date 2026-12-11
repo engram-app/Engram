@@ -247,6 +247,14 @@ describe("handleFolderChanged", () => {
 		expect(keys).toContainEqual(["note", "7"]);
 		expect(keys).toContainEqual(["folderNotes", "7"]);
 	});
+
+	it("refetches search hits and backlinks, which carry the moved paths", () => {
+		const qc = mockQueryClient();
+		handleFolderChanged({ folder_id: "f", parent_id: null, name: "B", seq: 9 }, qc, "7");
+		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
+		expect(keys).toContainEqual(["search", "7"]);
+		expect(keys).toContainEqual(["backlinks", "7"]);
+	});
 });
 
 describe("backfillStructural", () => {

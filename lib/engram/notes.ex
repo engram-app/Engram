@@ -1248,7 +1248,7 @@ defmodule Engram.Notes do
 
           # Phase B.3: virtual path/folder/tags need to be populated from
           # ciphertext before the controller serializes the conflict response.
-          {:error, :version_conflict, decrypt_or_raise!(existing, user)}
+          {:error, :version_conflict, shown_note(user, existing)}
 
         {:ok, {:stale_base, existing, view}} ->
           # Phase 0 stale-base gate: the writer declared a base_hash the row no
@@ -1257,7 +1257,8 @@ defmodule Engram.Notes do
           # greppable key so the rate is monitorable in Loki.
           log_stale_base(user, vault, existing, view, opts[:base_hash])
 
-          {:error, :version_conflict, view || decrypt_or_raise!(existing, user)}
+          {:error, :version_conflict,
+           if(view, do: Location.with_shown_path(user, view), else: shown_note(user, existing))}
 
         {:ok, {:base_required, existing}} ->
           # #2480: an overwrite of an existing note with no base_hash, from a
@@ -1291,7 +1292,7 @@ defmodule Engram.Notes do
             )
           )
 
-          {:error, :version_conflict, decrypt_or_raise!(live, user)}
+          {:error, :version_conflict, shown_note(user, live)}
 
         {:ok, {:error, changeset}} ->
           {:error, changeset}
@@ -2973,7 +2974,7 @@ defmodule Engram.Notes do
           {:ok, decrypt_or_raise!(inserted, user), :announce_bodied}
 
         {:raced, existing} ->
-          {:error, :version_conflict, decrypt_or_raise!(existing, user)}
+          {:error, :version_conflict, shown_note(user, existing)}
 
         {:error, _} = err ->
           err
@@ -3802,8 +3803,14 @@ defmodule Engram.Notes do
   # content_hash is a base the writer can retry with.
   defp served_note(user, %Note{} = row) do
     tail = Repo.with_tenant!(user.id, fn -> CrdtPersistence.tail_rows(row.id, row.vault_id) end)
-    current_note(user, decrypt_or_raise!(row, user), tail)
+    user
+    |> current_note(decrypt_or_raise!(row, user), tail)
+    |> then(&Location.with_shown_path(user, &1))
   end
+
+  # A decrypted note at the path it is shown at (a folder moved without a
+  # cascade leaves the stored one old).
+  defp shown_note(user, row), do: Location.with_shown_path(user, decrypt_or_raise!(row, user))
 
   # Idempotent re-push (plugin retry, offline-queue replay, MCP re-write):
   # the incoming content hashes identically to the stored merged content,
@@ -5386,12 +5393,12 @@ defmodule Engram.Notes do
       # row and name put it (`Location`, its folder chain read in this
       # transaction). The stored-row reads (`:all`, `:crdt`) keep the stored
       # path their callers write back; a note with none (release N's shape)
-      # gets its derived path (`Location.with_path/3`), its only one.
+      # gets its derived path (`Location.with_keyless_path/3`), its only one.
       {:ok, result} =
         Repo.with_tenant(user.id, fn ->
           case Repo.one(query) do
             %Note{} = note ->
-              {:ok, Location.with_path(user, decrypt_or_raise!(note, user))}
+              {:ok, Location.with_keyless_path(user, decrypt_or_raise!(note, user))}
 
             %{tail_ids__: _} = row ->
               {note, tail} = tail_result(row)
@@ -9563,7 +9570,7 @@ defmodule Engram.Notes do
 
         user.id
         |> RewriteNoteLinks.new_for_folder(vault.id, links,
-          folder_move: folder_move_args(user, folder_id, old_folder)
+          folder_move: RewriteNoteLinks.folder_move_args(user, folder_id, old_folder)
         )
         |> Enqueue.enqueue_all("rewrite_note_links")
 
@@ -9621,16 +9628,6 @@ defmodule Engram.Notes do
             name_hmac != Name.hmac(fk, Name.of_path(was.path))
         end)
     end
-  end
-
-  # The folder's old path rides the link chain once, as user-DEK ciphertext
-  # bound to the folder id (T3.2: no plaintext in job args), so the chain can
-  # recover each moved note's old path without a tombstone.
-  defp folder_move_args(user, folder_id, old_folder) do
-    {:ok, dek} = Crypto.get_dek(user)
-    aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_folder", folder_id)
-    {ct, nonce} = Envelope.encrypt(old_folder, dek, aad)
-    %{folder_id: folder_id, ciphertext: Base.encode64(ct), nonce: Base.encode64(nonce)}
   end
 
   # Conflict-gated rename shared by the public entry point (rows = nil →
@@ -11816,13 +11813,13 @@ defmodule Engram.Notes do
   defp decrypt_or_raise!(nil, _user), do: nil
 
   # Release M: a note with no stored path (release N's shape) comes back
-  # with its derived path (`Location.with_path/3`, `with_paths/2`), so every
+  # with its derived path (`Location.with_keyless_path/3`, `with_paths/2`), so every
   # read here that shows, compares or re-writes a path has one; a note with
   # a stored path costs nothing more.
   defp decrypt_or_raise!(%Note{} = note, user) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted} ->
-        Location.with_path(user, decrypted)
+        Location.with_keyless_path(user, decrypted)
 
       {:error, reason} ->
         DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)

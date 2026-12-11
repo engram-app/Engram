@@ -441,7 +441,7 @@ defmodule Engram.Notes.CrdtPersistence do
   # as markdown: the heal is what bind has always run.
   defp doc_path(note, user) do
     with {:ok, %Note{} = note} <- Crypto.maybe_decrypt_note_fields(note, user),
-         %Note{path: path} when is_binary(path) <- Location.with_path(user, note) do
+         %Note{path: path} when is_binary(path) <- Location.with_keyless_path(user, note) do
       path
     else
       _ -> :unknown

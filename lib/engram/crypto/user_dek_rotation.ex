@@ -1534,7 +1534,7 @@ defmodule Engram.Crypto.UserDekRotation do
         case Crypto.maybe_decrypt_note_fields_with_dek(note, new_dek) do
           {:ok, plain} ->
             # Release M: a keyless note at its derived path, under the new DEK.
-            plain = Location.with_path(%{id: user_id}, plain, new_dek)
+            plain = Location.with_keyless_path(%{id: user_id}, plain, new_dek)
             Indexing.rekey_fingerprints(plain, old_key, new_key)
 
           # `sweep_notes` already failed loudly on a row that does not decrypt.

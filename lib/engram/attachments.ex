@@ -2350,7 +2350,10 @@ defmodule Engram.Attachments do
     case Crypto.maybe_decrypt_attachment_fields(att, fresh_user(user)) do
       {:ok, %Attachment{path: path} = att} when is_binary(path) ->
         extra = if att.verified == false, do: %{"blob_missing" => true}, else: %{}
-        broadcast_attachment(user.id, att.vault_id, "upsert", path, att, extra)
+        # Where the row is shown, not its stored path (a folder moved
+        # without a cascade leaves that one old).
+        shown = Map.get(Location.shown_paths(user, [att]), att.id, path)
+        broadcast_attachment(user.id, att.vault_id, "upsert", shown, att, extra)
 
       # The verdict stands; the next seq replay delivers it.
       _ ->

@@ -395,7 +395,7 @@ defmodule Engram.Workers.BackfillCrdtState do
   defp do_seed(user, note_id, raw_note) do
     with {:ok, raw_note} <- migrate_legacy_row(user, raw_note),
          {:ok, note} <- Crypto.maybe_decrypt_note_fields(raw_note, user),
-         note = Engram.Notes.Location.with_path(user, note),
+         note = Engram.Notes.Location.with_keyless_path(user, note),
          {:ok, %{state: state}} <-
            CrdtBridge.merge_plaintext(
              nil,
