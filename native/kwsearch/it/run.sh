@@ -150,6 +150,11 @@ health_between() {
       if ($0 ~ /"up":false/) d = 1 }
     END { print m + 0, d + 0 }' "$1"
 }
+# Tests that run gen on a fresh seed per run use multiples of 4: gen's
+# tenant(i, seed) names vaults (seed ^ 1, i) and (seed ^ 2, i), and its note
+# ids hang off the vault only, so seeds 1 and 2 shared vault and note ids
+# across users and the truth tables (keyed by note) mixed them (a harness
+# artifact the first pgchaos run reported as 444 extra docs).
 # Ask host.sh (chaosd) for a Postgres outage and wait until it is over.
 chaos() {
   rm -f /work/chaos/done
@@ -467,7 +472,7 @@ t_soak() {
   start $PROD_ENV || return; up || { fail soak "never up"; return; }
   echo $life > /work/soak.life
   ( k=0; while [ ! -e /work/soak.stop ]; do k=$((k+1))
-      KW_SEED=$k KW_TENANTS=${SOAK_TENANTS:-300} KW_THREADS=1 KW_SECS=30 \
+      KW_SEED=$((k * 4)) KW_TENANTS=${SOAK_TENANTS:-300} KW_THREADS=1 KW_SECS=30 \
         timeout -s KILL 90 $BIN gen >> $LOG/soak-gen.json 2>> $LOG/soak-gen.err
       sleep 30
     done ) & G=$!
@@ -479,7 +484,7 @@ t_soak() {
       [ -n "$kb" ] && echo "$(date +%s) $(cat /work/soak.life) $kb" >> $LOG/soak-rss.log
       sleep 10
     done ) & R=$!
-  KW_LOAD=gen KW_SEED=1 KW_TENANTS=${SOAK_TENANTS:-300} KW_QPS=5 KW_STOP=/work/soak.stop $BIN load > $LOG/soak-load.json & L=$!
+  KW_LOAD=gen KW_SEED=4 KW_TENANTS=${SOAK_TENANTS:-300} KW_QPS=5 KW_STOP=/work/soak.stop $BIN load > $LOG/soak-load.json & L=$!
   end=$((SECONDS + secs))
   while [ $SECONDS -lt $end ]; do
     sleep $((lo + RANDOM % (hi - lo + 1)))
@@ -542,11 +547,11 @@ t_pgchaos() {
   start || return; up || { fail pgchaos "never up"; return; }
   health_log $LOG/pgchaos-health.log /work/pgchaos.stop & HL=$!
   ( k=0; while [ ! -e /work/pgchaos.stop ]; do k=$((k+1))
-      KW_SEED=$k KW_TENANTS=${TENANTS:-100} KW_THREADS=1 KW_SECS=10 \
+      KW_SEED=$((k * 4)) KW_TENANTS=${TENANTS:-100} KW_THREADS=1 KW_SECS=10 \
         timeout -s KILL 40 $BIN gen >> $LOG/pgchaos-gen.json 2>> $LOG/pgchaos-gen.err
       sleep 5
     done ) & G=$!
-  KW_LOAD=gen KW_SEED=1 KW_TENANTS=${TENANTS:-100} KW_QPS=2 KW_STOP=/work/pgchaos.stop $BIN load > $LOG/pgchaos-load.json & L=$!
+  KW_LOAD=gen KW_SEED=4 KW_TENANTS=${TENANTS:-100} KW_QPS=2 KW_STOP=/work/pgchaos.stop $BIN load > $LOG/pgchaos-load.json & L=$!
   sleep 20
   for what in restart netdrop pause; do
     a=$(date +%s); chaos $what $secs; b=$(date +%s)
