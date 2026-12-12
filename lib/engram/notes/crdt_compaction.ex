@@ -52,7 +52,6 @@ defmodule Engram.Notes.CrdtCompaction do
     CrdtPersistence,
     CrdtRegistry,
     CrdtTransport,
-    CrdtUpdateLog,
     Note,
     NoteBody,
     PreImageFence
@@ -191,13 +190,8 @@ defmodule Engram.Notes.CrdtCompaction do
 
   defp not_legacy(_note), do: {:skip, :legacy_row}
 
-  # An existence probe, not `CrdtPersistence.tail_rows/2`: that loads every
-  # row's ciphertext, and the notes picked here are the busiest ones. Any row
-  # of the note counts, a foreign-vault one (#1318) included.
-  defp no_tail(%Note{id: id}) do
-    if Repo.exists?(from(l in CrdtUpdateLog, where: l.note_id == ^id)),
-      do: {:skip, :tail_pending},
-      else: :ok
+  defp no_tail(%Note{id: id, vault_id: vault_id}) do
+    if CrdtPersistence.tail_rows(id, vault_id) == [], do: :ok, else: {:skip, :tail_pending}
   end
 
   defp stored_state(note, user) do

@@ -145,15 +145,6 @@ defmodule Engram.Notes.CrdtGeneration do
 
   Returns `{:applied, fun's value}`, `:lineage_moved` (nothing applied), or
   `call`'s own result when the room did not answer `:ok`.
-
-  `{:applied, _}` means the room also stored the change. A room replies to a
-  push BEFORE it runs the change's update handlers (y_ex's worker replies,
-  then appends to the tail and broadcasts), so its `:ok` alone does not say
-  the append landed: a room whose append is refused on generation (a
-  compaction committed after the check above, before the room was killed;
-  `CrdtPersistence`) dies there, after answering. A second push is served
-  only once those handlers ran, so it answers `:ok` exactly when the room
-  survived them, and its failure is returned instead of `{:applied, _}`.
   """
   @spec fenced_apply(((Yex.Doc.t() -> :ok) -> term()), t(), (Yex.Doc.t() -> value)) ::
           {:applied, value} | :lineage_moved | term()
@@ -164,16 +155,8 @@ defmodule Engram.Notes.CrdtGeneration do
     end
 
     case CrdtRoom.run(call, fenced) do
-      {:ran, {:applied, _} = applied} -> settled(call, applied)
       {:ran, reply} -> reply
       other -> other
-    end
-  end
-
-  defp settled(call, applied) do
-    case call.(fn _doc -> :ok end) do
-      :ok -> applied
-      failed -> failed
     end
   end
 

@@ -59,7 +59,6 @@ defmodule Engram.Links.Rewriter do
     CanvasCodec,
     CrdtBridge,
     CrdtDeliver,
-    CrdtGeneration,
     CrdtPersistence,
     CrdtRegistry,
     CrdtRoom,
@@ -695,20 +694,11 @@ defmodule Engram.Links.Rewriter do
         # The room owns the doc and serializes writes; its update_v1 hook
         # appends the delta to the tail-log, broadcasts the frame to every
         # observer, and fans out — the client-update path, verbatim.
-        #
-        # The delta is of the lineage `doc` was loaded at. A room of another
-        # generation (a compaction committed between the load and here) must
-        # not take it, checked inside the room atomically with the apply
-        # (`CrdtGeneration`); the rewrite is retried on a fresh load.
-        case CrdtGeneration.fenced_apply(
-               &room_apply(room, note.id, &1),
-               generation_of(note),
-               &Yex.apply_update(&1, delta)
-             ) do
-          :lineage_moved ->
-            retry_or(user, vault, note.id, rt, {:error, :lineage_moved})
-
-          {:applied, _} ->
+        case room_apply(room, note.id, fn room_doc ->
+               _ = Yex.apply_update(room_doc, delta)
+               :ok
+             end) do
+          :ok ->
             finish(user, vault, note, doc)
 
           {:error, :room_gone} ->
@@ -732,60 +722,39 @@ defmodule Engram.Links.Rewriter do
   defp persist_roomless(user, vault, note, doc, delta, head_at_load, rt) do
     head_now = Repo.with_tenant!(user.id, fn -> tail_head(note.id, note.vault_id) end)
 
-    if head_now == head_at_load,
-      do: append_roomless(user, vault, note, doc, delta, rt),
-      else: retry_or(user, vault, note.id, rt, {:error, :head_advanced})
-  end
+    cond do
+      head_now == head_at_load ->
+        # Direct call on the documented bare-state-map path: encrypted
+        # tail-log append + crdt_head invalidation + FanoutPacer broadcast.
+        _ =
+          CrdtPersistence.update_v1(
+            %{user_id: user.id, vault_id: vault.id, note_id: note.id},
+            delta,
+            nil,
+            doc
+          )
 
-  defp append_roomless(user, vault, note, doc, delta, rt) do
-    # Direct call on the documented bare-state-map path: encrypted tail-log
-    # append + crdt_head invalidation + FanoutPacer broadcast. `generation`:
-    # the lineage `doc` was loaded at, which the append fences on
-    # (`CrdtPersistence`). A refused append (a compaction committed since the
-    # load, or an encrypt failure) left nothing durable: retry on a fresh
-    # load, never report it as a rewrite.
-    failures = CrdtPersistence.append_failures()
+        # Roomless append leaves notes.content unmaterialized; the deduped
+        # checkpoint worker owns materialization (never a snapshot write here).
+        _ =
+          Enqueue.enqueue(
+            Engram.Workers.CheckpointNote.new(%{
+              user_id: user.id,
+              vault_id: vault.id,
+              note_id: note.id
+            }),
+            "crdt_checkpoint"
+          )
 
-    _ =
-      CrdtPersistence.update_v1(
-        %{
-          user_id: user.id,
-          vault_id: vault.id,
-          note_id: note.id,
-          generation: generation_of(note)
-        },
-        delta,
-        nil,
-        doc
-      )
+        finish(user, vault, note, doc)
 
-    if CrdtPersistence.append_failures() == failures do
-      # Roomless append leaves notes.content unmaterialized; the deduped
-      # checkpoint worker owns materialization (never a snapshot write here).
-      _ =
-        Enqueue.enqueue(
-          Engram.Workers.CheckpointNote.new(%{
-            user_id: user.id,
-            vault_id: vault.id,
-            note_id: note.id
-          }),
-          "crdt_checkpoint"
-        )
+      rt.n < @max_persist_attempts ->
+        attempt(user, vault, note.id, rt.target, rt.before_persist, rt.n + 1)
 
-      finish(user, vault, note, doc)
-    else
-      retry_or(user, vault, note.id, rt, {:error, :append_refused})
+      true ->
+        {:error, :head_advanced}
     end
   end
-
-  defp retry_or(user, vault, note_id, rt, error) do
-    if rt.n < @max_persist_attempts,
-      do: attempt(user, vault, note_id, rt.target, rt.before_persist, rt.n + 1),
-      else: error
-  end
-
-  defp generation_of(%Note{crdt_generation: gen}) when is_integer(gen), do: gen
-  defp generation_of(_note), do: 0
 
   defp finish(user, vault, note, doc) do
     new_full = CrdtBridge.project_doc(doc)
