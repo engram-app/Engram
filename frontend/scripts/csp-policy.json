@@ -1,0 +1,78 @@
+{
+	"_doc": "One Content-Security-Policy for every place the web app is served. Read by frontend/scripts/csp-headers.ts (the saas build writes it into dist/_headers for app.engram.page) and by lib/engram_web/csp.ex (Phoenix: staging and self-host). Per-environment hosts are NOT listed here: the Clerk Frontend API host, the API origin and the report endpoint come from each environment's own config. Attachment previews use object URLs: the PDF viewer fetches one (connect-src blob:) and audio/video play one (media-src blob:). Never add 'unsafe-inline' or 'unsafe-eval' to script-src: inline scripts get a hash (saas) or a per-request nonce (Phoenix).",
+	"base": {
+		"default-src": ["'self'"],
+		"script-src": ["'self'"],
+		"style-src": ["'self'", "'unsafe-inline'"],
+		"img-src": ["'self'", "data:", "blob:", "https:"],
+		"font-src": ["'self'", "data:"],
+		"connect-src": ["'self'", "blob:"],
+		"media-src": ["'self'", "blob:"],
+		"frame-src": [],
+		"worker-src": ["'self'", "blob:"],
+		"object-src": ["'none'"],
+		"form-action": ["'self'"],
+		"base-uri": ["'self'"],
+		"frame-ancestors": ["'none'"]
+	},
+	"clerk_directives": ["script-src", "connect-src", "frame-src"],
+	"integrations": {
+		"clerk_protect": {
+			"script-src": ["https://*.protect.clerk.com"],
+			"connect-src": ["https://*.protect.clerk.com:*"],
+			"frame-src": ["https://*.protect.clerk.com"]
+		},
+		"paddle": {
+			"script-src": ["https://*.paddle.com", "https://public.profitwell.com"],
+			"style-src": ["https://*.paddle.com"],
+			"connect-src": [
+				"https://*.paddle.com",
+				"https://www2.profitwell.com",
+				"https://retain-api.profitwell.com",
+				"https://api.profitwell-events.com"
+			],
+			"frame-src": [
+				"https://*.paddle.com",
+				"https://www2.profitwell.com",
+				"https://retain-api.profitwell.com"
+			]
+		},
+		"turnstile": {
+			"script-src": ["https://challenges.cloudflare.com"],
+			"frame-src": ["https://challenges.cloudflare.com"]
+		},
+		"cloudflare_insights": {
+			"script-src": ["https://static.cloudflareinsights.com"],
+			"connect-src": ["https://static.cloudflareinsights.com", "https://cloudflareinsights.com"]
+		},
+		"sentry": {
+			"connect-src": [
+				"https://*.ingest.sentry.io",
+				"https://*.ingest.us.sentry.io",
+				"https://*.ingest.de.sentry.io"
+			]
+		},
+		"posthog": {
+			"connect-src": ["https://*.i.posthog.com"]
+		}
+	},
+	"_report_only_doc": "Sent as Content-Security-Policy-Report-Only next to the enforced policy: the next tightening step, visible in devtools before anyone enforces it. No report endpoint on purpose: Clerk injects runtime <style> tags on every page, so reporting this one would spend Sentry quota on known noise.",
+	"report_only_overrides": {
+		"style-src": ["'self'"]
+	},
+	"directive_order": [
+		"default-src",
+		"script-src",
+		"style-src",
+		"img-src",
+		"font-src",
+		"connect-src",
+		"media-src",
+		"frame-src",
+		"worker-src",
+		"object-src",
+		"form-action",
+		"base-uri",
+		"frame-ancestors"
+	]
+}

@@ -86,3 +86,29 @@ if (typeof document !== "undefined") {
 afterEach(async () => {
 	(await whenLoaded(import("./billing/paddle-checkout"))).resetPaddleForTests();
 });
+
+// happy-dom defines `nodeName` on every Node subclass and leaves the base
+// getter on Node.prototype returning "". Browsers define it once, on
+// Node.prototype. DOMPurify reads that base getter directly (so a page cannot
+// spoof it), which under happy-dom made every element nameless and stripped
+// it: sanitized diagram SVG came back empty. Route the base getter to the
+// most-derived one, as a browser effectively does. Test-only.
+if (typeof Node !== "undefined") {
+	const base = Object.getOwnPropertyDescriptor(Node.prototype, "nodeName")?.get;
+	Object.defineProperty(Node.prototype, "nodeName", {
+		configurable: true,
+		get(this: Node) {
+			for (
+				let proto = Object.getPrototypeOf(this);
+				proto && proto !== Node.prototype;
+				proto = Object.getPrototypeOf(proto)
+			) {
+				const get = Object.getOwnPropertyDescriptor(proto, "nodeName")?.get;
+				if (get) {
+					return get.call(this);
+				}
+			}
+			return base?.call(this) ?? "";
+		},
+	});
+}

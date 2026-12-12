@@ -212,16 +212,11 @@ defmodule EngramWeb.Router do
   # x-frame-options=DENY is critical for /oauth/consent: without it the consent
   # UI could be iframed by an attacker site and the approval click hijacked.
   #
-  # CSP notes: script-src/style-src use 'unsafe-inline' because SpaController
-  # injects a runtime-config <script> into index.html (see
-  # EngramWeb.SpaController.config_script/0). TODO: upgrade to per-request
-  # nonces and drop 'unsafe-inline' from script-src.
-  #
-  # The CSP allowlist is built at request time by `EngramWeb.CSP.header/0`
-  # so per-tenant Clerk custom domains (CLERK_ISSUER=https://clerk.<zone>)
-  # flow into script-src / connect-src / frame-src without code edits.
-  # Adding a new external integration = one builder function in
-  # `EngramWeb.CSP`, not a router diff.
+  # CSP: built per request by `EngramWeb.CSP` from the policy file shared with
+  # the Cloudflare saas bundle (frontend/scripts/csp-policy.json). script-src
+  # has no 'unsafe-inline': `put_csp_header` mints a nonce, and SpaController
+  # stamps it on the runtime-config <script> and index.html's inline script.
+  # A stricter Report-Only policy rides along as the next tightening step.
   #
   # Sobelow's Config.CSP check only reads a literal map, so it flags this
   # pipeline. Skipped by name here, not by line in `.sobelow-skips`: a line
@@ -235,19 +230,20 @@ defmodule EngramWeb.Router do
       "x-content-type-options" => "nosniff",
       "x-frame-options" => "DENY",
       # Mirrors frontend/public/_headers, which covers ONLY the Cloudflare
-      # bundle. This pipeline serves the self-hosted SPA, and without the
-      # override Phoenix emits its default
-      # `strict-origin-when-cross-origin` — which sends the full path
-      # same-origin, i.e. `/link?code=` and `/reset-password?token=` ride the
-      # Referer of every same-origin subresource, including the lazy route
-      # chunk that loads before the page can scrub the URL.
+      # bundle. This pipeline serves the self-hosted SPA (and staging).
+      # `strict-origin`: scheme+host only, and nothing on an https->http
+      # downgrade. Not Phoenix's default `strict-origin-when-cross-origin`,
+      # which sends the full path same-origin, i.e. `/link?code=` and
+      # `/reset-password?token=` ride the Referer of every same-origin
+      # subresource, including the lazy route chunk that loads before the
+      # page can scrub the URL.
       #
       # Self-host is where this matters MOST: password reset sits behind
       # RequireLocalAuth, so the token flow only exists on this deployment.
       #
       # Only set here. The :api pipelines answer JSON, not documents, and a
       # referrer policy governs requests a document makes.
-      "referrer-policy" => "origin"
+      "referrer-policy" => "strict-origin"
     }
 
     plug :put_csp_header
@@ -262,7 +258,15 @@ defmodule EngramWeb.Router do
   end
 
   defp put_csp_header(conn, _opts) do
-    Plug.Conn.put_resp_header(conn, "content-security-policy", EngramWeb.CSP.header())
+    nonce = EngramWeb.CSP.nonce()
+
+    conn
+    |> Plug.Conn.assign(:csp_nonce, nonce)
+    |> Plug.Conn.put_resp_header("content-security-policy", EngramWeb.CSP.header(nonce))
+    |> Plug.Conn.put_resp_header(
+      "content-security-policy-report-only",
+      EngramWeb.CSP.report_only_header(nonce)
+    )
   end
 
   # PromEx Prometheus scrape endpoint. Bearer-auth guarded; the

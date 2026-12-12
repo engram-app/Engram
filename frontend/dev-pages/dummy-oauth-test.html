@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Dev-only page, served by the Vite dev server at /dev-pages/dummy-oauth-test.html. Kept out of public/ so it never ships in a build (it would run inline script on the production origin). -->
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
@@ -37,7 +38,7 @@
 
 <script>"use strict";
 const BACKEND = ''; // same-origin (Vite proxies /api and /oauth to Phoenix)
-const REDIRECT_URI = `${window.location.origin}/dummy-oauth-test.html`;
+const REDIRECT_URI = `${window.location.origin}/dev-pages/dummy-oauth-test.html`;
 
 const logEl = document.getElementById('log');
 function log(msg, cls) {
@@ -112,7 +113,7 @@ async function handleRedirect() {
 }
 
   // Strip params from URL so a refresh doesn't replay
-  window.history.replaceState({}, '', '/dummy-oauth-test.html');
+  window.history.replaceState({}, '', '/dev-pages/dummy-oauth-test.html');
 
   if (error) {
     log(`Authorize returned error=${error}${errorDesc ? ` — ${errorDesc}` : ''}`, 'err');
