@@ -8,10 +8,42 @@
 //! `ENGRAM_FUZZ_SEED`. A failure is shrunk to the fewest pieces that still
 //! fail and reported with its seed and case, so it reproduces.
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Once;
 
 /// Runs `check(doc, case)`, which panics on a mismatch, over the documents
 /// above. `case` numbers the documents, for checks that rotate a setting.
+/// The env prefix that reruns a failure: the same seed and case count.
+pub(crate) fn repro(seed: Option<u64>, cases: u64) -> String {
+    let seed = seed.map_or(String::new(), |s| format!("ENGRAM_FUZZ_SEED={s} "));
+    format!("{seed}ENGRAM_FUZZ_CASES={cases}")
+}
+
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` with this thread's panic messages muted. The hook is
+/// process-wide and tests run in parallel, so swapping it out would mute
+/// every other test's failure too, and two swaps at once could restore the
+/// muted hook for the rest of the run.
+fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    static WRAP: Once = Once::new();
+    WRAP.call_once(|| {
+        let inner = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !QUIET.with(Cell::get) {
+                inner(info)
+            }
+        }));
+    });
+    QUIET.with(|q| q.set(true));
+    let out = f();
+    QUIET.with(|q| q.set(false));
+    out
+}
+
 pub fn run(pieces: &[&str], default_cases: u64, check: impl Fn(&str, u64)) {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
     let cases = env("ENGRAM_FUZZ_CASES").unwrap_or(default_cases);
@@ -40,26 +72,75 @@ pub fn run(pieces: &[&str], default_cases: u64, check: impl Fn(&str, u64)) {
             continue;
         }
         // Shrink quietly: drop any piece the failure does not need.
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let mut small = doc.clone();
-        let mut i = 0;
-        while i < small.len() {
-            let mut fewer = small.clone();
-            fewer.remove(i);
-            if catch_unwind(AssertUnwindSafe(|| check(&text(&fewer), case))).is_err() {
-                small = fewer;
-            } else {
-                i += 1;
+        let small = quietly(|| {
+            let mut small = doc.clone();
+            let mut i = 0;
+            while i < small.len() {
+                let mut fewer = small.clone();
+                fewer.remove(i);
+                if catch_unwind(AssertUnwindSafe(|| check(&text(&fewer), case))).is_err() {
+                    small = fewer;
+                } else {
+                    i += 1;
+                }
             }
-        }
-        std::panic::set_hook(hook);
+            small
+        });
         eprintln!(
-            "segmented fuzz failed: ENGRAM_FUZZ_SEED={seed_in:?} case {case}, {:?} shrunk to {:?}",
+            "segmented fuzz failed ({}): case {case}, {:?} shrunk to {:?}",
+            repro(seed_in, cases),
             text(&doc),
             text(&small)
         );
         check(&text(&small), case);
         unreachable!("the shrunk document passed on a rerun");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+
+    // Tests run in parallel and the panic hook is process-wide: while one
+    // fuzz failure shrinks, another test's failure must still print.
+    #[test]
+    fn shrinking_keeps_other_threads_panics_visible() {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() == Some(&"other thread") {
+                SEEN.store(true, SeqCst);
+            }
+            prev(info);
+        }));
+        let (shrinking, wait_shrink) = mpsc::channel();
+        let (other_done, wait_other) = mpsc::channel::<()>();
+        let fuzz = std::thread::spawn(move || {
+            // "a" fails; the shrink then tries "", with this thread muted.
+            let _ = std::panic::catch_unwind(|| {
+                super::run(&["a"], 0, |doc, _| {
+                    if doc.is_empty() {
+                        shrinking.send(()).unwrap();
+                        wait_other.recv().unwrap();
+                    }
+                    assert!(doc.is_empty(), "expected");
+                })
+            });
+        });
+        wait_shrink.recv().unwrap();
+        let _ = std::thread::spawn(|| std::panic::panic_any("other thread")).join();
+        other_done.send(()).unwrap();
+        fuzz.join().unwrap();
+        assert!(SEEN.load(SeqCst), "a panic on another thread was muted");
+    }
+
+    #[test]
+    fn the_failure_line_reruns_as_a_shell_prefix() {
+        assert_eq!(
+            super::repro(Some(48911342282), 1_000_000),
+            "ENGRAM_FUZZ_SEED=48911342282 ENGRAM_FUZZ_CASES=1000000"
+        );
+        assert_eq!(super::repro(None, 20_000), "ENGRAM_FUZZ_CASES=20000");
     }
 }
