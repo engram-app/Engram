@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.112.0](https://github.com/engram-app/Engram/compare/0.111.0...0.112.0) (2026-12-12)
+
+
+### Features
+
+* **crdt:** compact bloated docs behind a lineage generation ([#2932](https://github.com/engram-app/Engram/issues/2932)) ([771392d](https://github.com/engram-app/Engram/commit/771392db7525c7bf99804b32399964e0694e2b35))
+* enforce content security policy ([#2917](https://github.com/engram-app/Engram/issues/2917)) ([96bd293](https://github.com/engram-app/Engram/commit/96bd293fb75ccfa93eb382e27dca94de2de48ede))
+* match local attachment digests in bulk ([#2940](https://github.com/engram-app/Engram/issues/2940)) ([99800e8](https://github.com/engram-app/Engram/commit/99800e86c4d09326d98463b2c5ef13a568a7c5fa))
+* **search:** kwsearch bulk backfill, reconcile, shadow (P2 part 2) ([#2717](https://github.com/engram-app/Engram/issues/2717)) ([2d90b6b](https://github.com/engram-app/Engram/commit/2d90b6b53f3f0c9b9cb71c334cc19fd77f55ac9a))
+
+
+### Bug Fixes
+
+* bump serde_json past RUSTSEC advisories ([#2926](https://github.com/engram-app/Engram/issues/2926)) ([0fe6f83](https://github.com/engram-app/Engram/commit/0fe6f83266fdb4182920c2698ecd7011f88aecb0))
+* **ci:** cap vitest workers on shared FastRaid VM ([#2942](https://github.com/engram-app/Engram/issues/2942)) ([00acb9d](https://github.com/engram-app/Engram/commit/00acb9db58f932832f1f71155cddffb2e787ac09))
+* **crdt:** stable server client id per note ([#2928](https://github.com/engram-app/Engram/issues/2928)) ([aeee9d7](https://github.com/engram-app/Engram/commit/aeee9d7dcb4a38ae58924b0f529a371a3f38e3be))
+* harden device linking and token revocation ([#2915](https://github.com/engram-app/Engram/issues/2915)) ([573a885](https://github.com/engram-app/Engram/commit/573a88543971a55d587b41fc0e405525cf7a8150))
+* harden request limits and pre-auth checks ([#2910](https://github.com/engram-app/Engram/issues/2910)) ([867fc29](https://github.com/engram-app/Engram/commit/867fc2926c3850ed649198d827a21616b0282702))
+* keep native-deep fuzz inside its time budget ([#2925](https://github.com/engram-app/Engram/issues/2925)) ([f2356bd](https://github.com/engram-app/Engram/commit/f2356bd6b1dca42b8f55c302a5665c4d4c6326ad))
+* raise vitest timeouts to 20s in CI (stopgap) ([#2944](https://github.com/engram-app/Engram/issues/2944)) ([f69595b](https://github.com/engram-app/Engram/commit/f69595bf07127972edfb08b4be47458efa0dc93b))
+* refuse note paths outside the vault ([#2920](https://github.com/engram-app/Engram/issues/2920)) ([e5ee5c6](https://github.com/engram-app/Engram/commit/e5ee5c6730179e55588c0f1e4f052c55b06f5e83))
+* stale paths after folder move (backlinks, attachments, canary) ([#2930](https://github.com/engram-app/Engram/issues/2930)) ([2823a3e](https://github.com/engram-app/Engram/commit/2823a3e131e379ae8cecab1bab565b9ef137b839))
+* **test:** cut peak test partition memory ([#2938](https://github.com/engram-app/Engram/issues/2938)) ([4d6a4e6](https://github.com/engram-app/Engram/commit/4d6a4e6bc2cf9894cd804150da8b010a9dba6788))
+
+
+### Performance Improvements
+
+* **ci:** move short mix jobs off heavy pool ([#2937](https://github.com/engram-app/Engram/issues/2937)) ([d812b63](https://github.com/engram-app/Engram/commit/d812b632dc94c57ae17d9bd4fce2b316db9221ec))
+
 ## [0.111.0](https://github.com/engram-app/Engram/compare/0.110.0...0.111.0) (2026-12-10)
 
 
