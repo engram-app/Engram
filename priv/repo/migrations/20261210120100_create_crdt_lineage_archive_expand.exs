@@ -1,6 +1,11 @@
 defmodule Engram.Repo.Migrations.CreateCrdtLineageArchiveExpand do
   use Ecto.Migration
 
+  # The expires_at index is built on the table this migration creates, still
+  # empty and unreferenced, so a plain CREATE INDEX blocks nothing; squawk
+  # cannot see that the table is new.
+  # squawk-ignore: require-concurrent-index-creation
+
   @moduledoc """
   phase/expand. `crdt_lineage_archive`: a note's Yjs state as it was when
   `Engram.Notes.CrdtCompaction` replaced it with a rebuilt lineage, kept so a
