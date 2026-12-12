@@ -1019,7 +1019,7 @@ defmodule EngramWeb.AttachmentsController do
   end
 
   @doc false
-  def invalid_path(conn), do: conn |> put_status(422) |> json(%{error: "invalid_path"})
+  def invalid_path(conn), do: EngramWeb.AttachmentRefusal.send_refusal(conn, :invalid_path)
 
   # Types safe to render inline in the browser on the API origin. Raster images
   # and PDFs are inert; SVG (script via <script>) and HTML/XML (script via
@@ -1153,9 +1153,8 @@ defmodule EngramWeb.AttachmentsController do
   # Written out three times before, which is three chances for the reason string
   # or the limit key to drift between endpoints that mean the same thing.
   @doc false
-  def attachments_disabled(conn) do
-    EngramWeb.LimitResponse.halt(conn, "attachments_disabled", :attachments_enabled, false, nil)
-  end
+  def attachments_disabled(conn),
+    do: EngramWeb.AttachmentRefusal.send_refusal(conn, :attachments_disabled)
 
   # #2163: a stale `base_hash` on upload or chunked complete. Same error key
   # as the notes 409, carrying the live row so the client sees its hash.

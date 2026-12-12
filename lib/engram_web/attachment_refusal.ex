@@ -10,6 +10,7 @@ defmodule EngramWeb.AttachmentRefusal do
   """
 
   alias EngramWeb.LimitResponse
+  alias EngramWeb.Plugs.RotationLockCheck
 
   @typedoc "`{status, body, headers}`."
   @type reply :: {pos_integer(), map(), [{String.t(), String.t()}]}
@@ -60,22 +61,19 @@ defmodule EngramWeb.AttachmentRefusal do
   def reply(_user, {:storage, _reason}),
     do: {502, %{error: "failed to upload to storage backend"}, []}
 
-  def reply(_user, :rotation_in_progress),
-    do: {503, %{error: "rotation_in_progress"}, [{"retry-after", "60"}]}
+  def reply(_user, :rotation_in_progress), do: RotationLockCheck.reply()
 
   # ── Direct transfer (`Engram.Attachments.Direct`) ──
 
   # Per file: whether S3 already assembled the session tells the client
   # whether it may fall back (no) or must retry complete (M-1).
   def reply(_user, {:rotation_in_progress, assembled?}),
-    do: {503, %{error: "rotation_in_progress", assembled: assembled?}, [{"retry-after", "60"}]}
+    do: rotating(%{assembled: assembled?})
 
   # The rotation drain (spec section 4): nothing assembled; the client
   # sends this file through the server route.
   def reply(_user, :rotation_draining),
-    do:
-      {503, %{error: "rotation_in_progress", reason: "drain", assembled: false, via: "server"},
-       [{"retry-after", "60"}]}
+    do: rotating(%{reason: "drain", assembled: false, via: "server"})
 
   def reply(_user, :direct_refused_unverified),
     do: {409, %{error: "direct_refused_unverified", via: "server"}, []}
@@ -123,6 +121,11 @@ defmodule EngramWeb.AttachmentRefusal do
       LimitResponse.track(conn, conn.assigns[:current_user], body["limit_key"] || body["reason"])
 
   def track(_conn, _status, _body), do: :ok
+
+  defp rotating(extra) do
+    {status, body, headers} = RotationLockCheck.reply()
+    {status, Map.merge(body, extra), headers}
+  end
 
   defp limit(user, reason, key, value, current),
     do: {402, LimitResponse.body(user, reason, key, value, current), []}

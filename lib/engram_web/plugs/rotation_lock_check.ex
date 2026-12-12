@@ -106,8 +106,17 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
   """
   @spec halt_rotating(Plug.Conn.t()) :: Plug.Conn.t()
   def halt_rotating(conn) do
-    conn
-    |> put_resp_header("retry-after", "60")
-    |> Halt.json(503, %{error: "rotation_in_progress"})
+    {status, body, headers} = reply()
+
+    headers
+    |> Enum.reduce(conn, fn {k, v}, conn -> put_resp_header(conn, k, v) end)
+    |> Halt.json(status, body)
   end
+
+  @doc """
+  `{status, body, headers}` of `halt_rotating/1`, for a caller that answers
+  the rotation refusal per item inside a batch (`EngramWeb.AttachmentRefusal`).
+  """
+  @spec reply() :: {503, map(), [{String.t(), String.t()}]}
+  def reply, do: {503, %{error: "rotation_in_progress"}, [{"retry-after", "60"}]}
 end

@@ -130,16 +130,23 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
+  @doc """
+  Takes the per-user upload start lock in the caller's transaction. Every
+  session start (chunked and direct) takes this one key, so two starts of
+  either kind cannot both pass the shared open-session and quota check. Its
+  own key, not the quota lock: a start need not wait on a complete, whose
+  commit moves a session's bytes from open to live in one transaction
+  (counted either way).
+  """
+  @spec lock_starts!(map()) :: :ok
+  def lock_starts!(user), do: Repo.advisory_lock!("attachment_upload_start:" <> user.id)
+
   # Gated again inside the insert's transaction (share-locks the user row): a
   # session committed after rotation swept the sessions would keep a file key
   # and path under the retiring DEK.
   defp insert_session(changeset, user, existing, dek_version) do
     Repo.with_tenant(user.id, fn ->
-      # Serializes one user's starts, so two cannot both pass the capacity
-      # check. Its own key, not the quota lock: a start need not wait on a
-      # complete, whose commit moves a session's bytes from open to live in
-      # one transaction (counted either way).
-      :ok = Repo.advisory_lock!("attachment_upload_start:" <> user.id)
+      :ok = lock_starts!(user)
 
       with :ok <- Attachments.rotation_gate(user, dek_version),
            :ok <-
