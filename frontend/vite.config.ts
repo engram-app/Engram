@@ -151,7 +151,7 @@ export default defineConfig({
 		globals: true,
 		// CI-only stopgap: shared runner VM is overloaded (load 21-26 on 8 cores), so
 		// 5s defaults flake. Revert once the medium runner label (Engram#2943) lands.
-		...(process.env.CI ? { testTimeout: 20000, hookTimeout: 20000 } : {}),
+		...(process.env.CI ? { testTimeout: 20_000, hookTimeout: 20_000 } : {}),
 		setupFiles: ["./src/test-setup.ts"],
 		// e2e specs run under Playwright; only the pure helpers in e2e/support are unit-tested.
 		exclude: ["**/node_modules/**", "**/dist/**", "**/e2e/**/*.spec.ts"],
