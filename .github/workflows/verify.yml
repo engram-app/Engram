@@ -4766,9 +4766,12 @@ jobs:
       # job (PR + merge_group runs stack up 3-4 deep) forked a full set and the
       # VM ran several times more forks than cores. Tests that take ~1.5 s on a
       # calm box then starved past the 5 s timeout (issue 2941: 978 s suite,
-      # 10 timeouts, vs 228 s green on the same VM). 3 workers x 5 runners
-      # keeps the fork count near the VM's core count, so a running test gets
-      # a core. The nproc/load line below records what the VM actually has.
+      # 10 timeouts, vs 228 s green on the same VM). The VM (gh-runner) has
+      # 8 vCPUs, so 4 stacked copies at the default 7 forks = 28 forks, 3.5x
+      # oversubscribed. At 3 forks, 4 copies = 12 (1.5x), worst case 5 = 15
+      # (1.9x): a 1.5 s test lands near 3 s, under the 5 s timeout. Cost: a
+      # lone run on an idle VM uses 3 of 8 cores, so it is slower than 228 s.
+      # Lower to 2 if timeouts return. nproc/load below logs the real numbers.
       - name: Unit tests (vitest run)
         if: steps.guard.outputs.skip != 'true'
         working-directory: frontend
