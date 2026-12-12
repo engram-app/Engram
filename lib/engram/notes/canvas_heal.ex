@@ -110,8 +110,11 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # Counted only once the checkpoint committed the healed doc.
-  defp written(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids}, kind) do
-    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc, prune_ids: ids) do
+  defp written(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids} = token, kind) do
+    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc,
+           prune_ids: ids,
+           generation: Map.get(token, :generation, 0)
+         ) do
       {:written, _pruned} ->
         emit(kind, "sweep")
         :fixed

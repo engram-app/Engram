@@ -8,6 +8,8 @@ _Last verified: 2026-10-21_
 2. **Flatten boundary** (#958): FIXED 2026-10-21 by REMOVING the checkpoint
    flatten (0.60.1). It never fired in prod (30 days, 53k checkpoints, max
    100-500 client ids) and was a reset, not a merge. See "Second mechanism".
+   The safe replacement (2026-12-10) is compaction behind a lineage
+   generation fence: `crdt-lineage-generation.md`.
 3. **Idempotent write that still mints ops** (plugin frontmatter re-seed):
    fixed in Engram-obsidian#464. See "Third mechanism".
 

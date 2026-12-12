@@ -39,7 +39,16 @@ defmodule Engram.Notes.CrdtDeliver do
 
   alias Engram.{Accounts, Crypto, Repo}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtRoom, CrdtTransport, Note, NoteBody}
+
+  alias Engram.Notes.{
+    CrdtBridge,
+    CrdtGeneration,
+    CrdtRegistry,
+    CrdtRoom,
+    CrdtTransport,
+    Note,
+    NoteBody
+  }
 
   require Logger
 
@@ -128,8 +137,8 @@ defmodule Engram.Notes.CrdtDeliver do
   @spec fanout_idle(String.t() | Accounts.User.t(), String.t(), String.t() | Note.t()) :: :ok
   def fanout_idle(user, vault_id, note) do
     _ =
-      with {:ok, state, seq} when is_binary(state) <- load_merged_state(user, note) do
-        emit_idle(id_of(user), vault_id, id_of(note), state, seq)
+      with {:ok, state, {seq, gen}} when is_binary(state) <- load_merged_state(user, note) do
+        emit_idle(id_of(user), vault_id, id_of(note), state, seq, gen)
       end
 
     :ok
@@ -137,40 +146,48 @@ defmodule Engram.Notes.CrdtDeliver do
 
   @doc """
   `fanout_idle/3` for a caller that already holds the committed state: the
-  CRDT checkpoint passes what it just wrote as `{state, head, seq}`, so there is
-  no second user fetch, tenant transaction or decrypt.
+  CRDT checkpoint passes what it just wrote as `{state, head, seq, gen}`, so
+  there is no second user fetch, tenant transaction or decrypt. `gen` is
+  required: a defaulted 0 would send a compacted note's bytes to plugins
+  that predate generations (`CrdtGeneration.fanout/2`).
   """
-  @spec fanout_state(String.t(), String.t(), String.t(), {binary(), term(), integer()}) :: :ok
-  def fanout_state(user_id, vault_id, note_id, {state, head, seq}) do
-    _ = emit_idle(user_id, vault_id, note_id, state, head, seq)
+  @spec fanout_state(
+          String.t(),
+          String.t(),
+          String.t(),
+          {binary(), term(), integer(), non_neg_integer()}
+        ) :: :ok
+  def fanout_state(user_id, vault_id, note_id, {state, head, seq, gen}) do
+    _ = emit_idle(user_id, vault_id, note_id, state, head, seq, gen)
     :ok
   end
 
   defp id_of(%{id: id}), do: id
   defp id_of(id) when is_binary(id), do: id
 
-  defp emit_idle(user_id, vault_id, note_id, state, seq) do
+  defp emit_idle(user_id, vault_id, note_id, state, seq, gen) do
     head =
       case CrdtBridge.doc_from_state(state) do
         {:ok, doc} -> CrdtTransport.head_marker(doc)
         _ -> nil
       end
 
-    emit_idle(user_id, vault_id, note_id, state, head, seq)
+    emit_idle(user_id, vault_id, note_id, state, head, seq, gen)
   end
 
-  defp emit_idle(user_id, vault_id, note_id, state, head, seq) do
-    Engram.Notes.FanoutPacer.emit(
-      "sync:#{user_id}:#{vault_id}",
-      "note_yjs_update",
-      %{
+  # A compacted note's bytes go out under their own event
+  # (`CrdtGeneration.fanout/2`): a plugin that predates generations would
+  # apply them to its old-lineage doc.
+  defp emit_idle(user_id, vault_id, note_id, state, head, seq, gen) do
+    {event, payload} =
+      CrdtGeneration.fanout(gen, %{
         "note_id" => note_id,
         "b64" => Engram.Native.encode64(state),
         "head" => head,
         "seq" => seq
-      },
-      note_id
-    )
+      })
+
+    Engram.Notes.FanoutPacer.emit("sync:#{user_id}:#{vault_id}", event, payload, note_id)
   end
 
   @doc """
@@ -213,34 +230,32 @@ defmodule Engram.Notes.CrdtDeliver do
 
       room ->
         case load_merged_state(user, note) do
-          {:ok, state, _seq} when is_binary(state) ->
-            # The apply runs inside the room process (update_doc discards the
-            # fun's return), so failure is signalled back by message. The
-            # message is tagged with a per-call ref: if update_doc TIMES OUT,
-            # the room may run the fun later and send the signal after our
-            # receive already returned — an untagged message would then linger
-            # in this (possibly long-lived channel) process's mailbox and be
-            # consumed by the NEXT deliver for the same note, false-quarantining
-            # a healthy room (#953 retro-review F4). A stale ref never matches.
-            parent = self()
-            ref = make_ref()
-
-            room_apply(room, note_id, fn doc ->
-              if apply_state(doc, state, note_id) == :apply_failed do
-                send(parent, {ref, :crdt_deliver_apply_failed})
-              end
-
-              :ok
-            end)
-
-            receive do
-              {^ref, :crdt_deliver_apply_failed} ->
+          {:ok, state, {_seq, gen}} when is_binary(state) ->
+            # The state is generation `gen`; the room's doc may be another
+            # lineage (bound just before a compaction committed). Checked in
+            # the room, atomically with the apply (`CrdtGeneration`): folding
+            # a state into a doc of another lineage is the #958 doubling. A
+            # room of another generation is killed instead; its clients rebase.
+            case CrdtGeneration.fenced_apply(
+                   &room_apply(room, note_id, &1),
+                   gen,
+                   &apply_state(&1, state, note_id)
+                 ) do
+              {:applied, :apply_failed} ->
                 quarantine_room(room, note_id, :apply_update_failed)
-            after
-              0 -> :ok
+
+              :lineage_moved ->
+                :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{
+                  at: :deliver
+                })
+
+                quarantine_room(room, note_id, :lineage_moved)
+
+              _ ->
+                :ok
             end
 
-          {:ok, nil, _seq} when content == "" ->
+          {:ok, nil, _seq_gen} when content == "" ->
             # Empty content on a room with NO persisted CRDT state is ambiguous:
             # either a genuinely empty note (ingesting "" is a no-op anyway) or a
             # caller that reached deliver-out with UNLOADED content. The
@@ -252,7 +267,7 @@ defmodule Engram.Notes.CrdtDeliver do
             # arrives as a CRDT edit, never through this deliver-out fallback.
             :ok
 
-          {:ok, nil, _seq} ->
+          {:ok, nil, _seq_gen} ->
             room_apply(room, note_id, fn doc -> CrdtBridge.ingest_for(doc, content, path) end)
 
           {:error, reason} ->
@@ -413,12 +428,16 @@ defmodule Engram.Notes.CrdtDeliver do
     end
   end
 
-  defp merged_state_of(%Note{crdt_state_ciphertext: nil, seq: seq}, _user), do: {:ok, nil, seq}
+  # `{seq, generation}`: the lineage rides with the state it was read with.
+  defp merged_state_of(%Note{crdt_state_ciphertext: nil, seq: seq} = note, _user),
+    do: {:ok, nil, {seq, note.crdt_generation || 0}}
 
   defp merged_state_of(%Note{seq: seq} = note, user) do
+    gen = note.crdt_generation || 0
+
     case Crypto.decrypt_crdt_state(note, user) do
-      {:ok, state} when is_binary(state) -> {:ok, state, seq}
-      {:ok, nil} -> {:ok, nil, seq}
+      {:ok, state} when is_binary(state) -> {:ok, state, {seq, gen}}
+      {:ok, nil} -> {:ok, nil, {seq, gen}}
       {:error, reason} -> {:error, reason}
     end
   end

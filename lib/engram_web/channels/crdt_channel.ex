@@ -25,7 +25,9 @@ defmodule EngramWeb.CrdtChannel do
   alias Engram.{Notes, Repo, Vaults}
   alias Engram.Notes.CrdtBridge
   alias Engram.Notes.CrdtCheckpoint
+  alias Engram.Notes.CrdtCompaction
   alias Engram.Notes.CrdtDeliver
+  alias Engram.Notes.CrdtGeneration
   alias Engram.Notes.CrdtIndexRegistry
   alias Engram.Notes.CrdtPersistence
   alias Engram.Notes.CrdtRegistry
@@ -41,7 +43,7 @@ defmodule EngramWeb.CrdtChannel do
   require Logger
 
   # socket assigns:
-  #   rooms    :: %{doc_id => %{room: pid, note_id: binary, ref: reference}}
+  #   rooms    :: %{doc_id => %{room: pid, note_id: binary, ref: reference, gen: integer}}
   #   room_doc :: %{room_pid => doc_id}  (reverse map for broadcast routing)
 
   # 5 MB decoded-frame ceiling — stops a single client from flooding RDS with
@@ -235,9 +237,10 @@ defmodule EngramWeb.CrdtChannel do
     # allows the frame, so an over-budget flood is still rejected at ETS-lookup
     # cost, never at MB-scale decode cost.
     with :ok <- check_rate(socket, frame_class_b64(b64)),
+         {:ok, gen} <- CrdtGeneration.from_payload(payload),
          {:ok, frame} <- decode_frame(b64),
          :ok <- guard_frame(frame),
-         {:ok, socket} <- deliver(socket, doc_id, frame, frame_class_b64(b64)) do
+         {:ok, socket} <- deliver(socket, doc_id, frame, frame_class_b64(b64), gen) do
       if frame_class_b64(b64) == :edit do
         note_sync_activity(socket)
         hand_room_times(socket, doc_id, payload)
@@ -254,6 +257,30 @@ defmodule EngramWeb.CrdtChannel do
     else
       {:error, :rate_limited} ->
         {:reply, {:error, %{reason: "rate_limited"}}, socket}
+
+      # The note was compacted to a newer lineage than this client's doc
+      # (`CrdtGeneration`). Its bytes never reach the room; the client rebases
+      # (`crdt_rebase`) and resets. Only reachable once `doc_id` resolved to a
+      # note, so echoing it is safe. The room was released (`fence_room/4`).
+      {:error, {:fenced, {:lineage_stale, current}, socket}} ->
+        log_dropped(socket, doc_id, :lineage_stale)
+        {:reply, {:error, CrdtGeneration.stale_reply(doc_id, current)}, socket}
+
+      # A client AHEAD of the room: a room bound just before a compaction
+      # committed, killed after it (the retry meets a fresh room), or a
+      # database restored from before a compaction (it never will). The reply
+      # names the room's generation so the client can ask the row which.
+      {:error, {:fenced, {:lineage_ahead, room_gen}, socket}} ->
+        log_dropped(socket, doc_id, :room_unavailable)
+        {:reply, {:error, CrdtGeneration.ahead_reply(doc_id, room_gen)}, socket}
+
+      # The released STEP2 path (room-free): no room was observed.
+      {:error, {:lineage_stale, current}} ->
+        log_dropped(socket, doc_id, :lineage_stale)
+        {:reply, {:error, CrdtGeneration.stale_reply(doc_id, current)}, socket}
+
+      {:error, :bad_generation} ->
+        {:reply, {:error, %{reason: "bad_generation"}}, socket}
 
       {:error, :implausible_state_vector} ->
         # A sync frame whose state vector or update fails the bounds walk
@@ -552,20 +579,33 @@ defmodule EngramWeb.CrdtChannel do
   # Handshake lane: this is the frame that REPLACES a handshake, so it must
   # bill the same budget or it would be a way to dodge it.
   @impl true
-  def handle_in("crdt_doc_state", %{"doc_id" => doc_id}, socket) do
+  def handle_in("crdt_doc_state", %{"doc_id" => doc_id} = payload, socket) do
     with :ok <- check_rate(socket, :handshake),
+         {:ok, gen} <- CrdtGeneration.from_payload(payload),
          {:ok, note_id} <- cast_doc_id(doc_id),
-         {:ok, %{update: update, head: head}} <-
+         {:ok, %{update: update, head: head, generation: current}} <-
            CrdtTransport.read_delta(
              socket.assigns.current_user,
              socket.assigns.vault,
              note_id,
              nil
-           ) do
-      {:reply, {:ok, %{doc_id: note_id, b64: Engram.Native.encode64(update), head: head}}, socket}
+           ),
+         # A stale client gets no bytes: applying them to its old-lineage doc
+         # is the #958 doubling. A client that is adopting (`"adopt": true`,
+         # it has just dropped its doc) takes them whatever its generation.
+         :ok <- doc_state_generation(payload, gen, current) do
+      {:reply,
+       {:ok, %{doc_id: note_id, b64: Engram.Native.encode64(update), head: head, gen: current}},
+       socket}
     else
       {:error, :rate_limited} ->
         {:reply, {:error, %{reason: "rate_limited"}}, socket}
+
+      {:error, {:lineage_stale, current}} ->
+        {:reply, {:error, CrdtGeneration.stale_reply(doc_id, current)}, socket}
+
+      {:error, :bad_generation} ->
+        {:reply, {:error, %{reason: "bad_generation"}}, socket}
 
       {:error, :bad_doc_id} ->
         {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
@@ -651,6 +691,13 @@ defmodule EngramWeb.CrdtChannel do
       {:error, :bad_doc_id} ->
         {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
 
+      {:error, {:lineage_stale, current}} ->
+        log_dropped(socket, doc_id, :lineage_stale)
+        {:reply, {:error, CrdtGeneration.stale_reply(doc_id, current)}, socket}
+
+      {:error, :bad_generation} ->
+        {:reply, {:error, %{reason: "bad_generation"}}, socket}
+
       {:error, :frame_too_large} ->
         log_dropped(socket, doc_id, :frame_too_large)
         {:reply, {:error, %{reason: "frame_too_large"}}, socket}
@@ -695,6 +742,63 @@ defmodule EngramWeb.CrdtChannel do
     e ->
       log_doc_update_failed(note_id_or_nil(doc_id), Engram.Telemetry.error_kind(e))
       {:reply, {:error, %{reason: "doc_update_failed"}}, socket}
+  end
+
+  # A device whose doc is an older lineage generation than the note (it got
+  # `lineage_stale`) sends its whole doc here, once, before it drops it
+  # (`Engram.Notes.CrdtCompaction.rebase/6`). `gen` is the generation of
+  # that doc, `b64` its full state as a v1 update (not a sync frame).
+  #
+  # Replies `{ok, gen, outcome}` (`unchanged` or `rebased`): the device then
+  # drops its doc and adopts generation `gen` from `crdt_doc_state`.
+  # `lineage_expired` (no archive left): the device keeps its text as a
+  # conflict copy, then adopts. `lineage_current`: it is not behind.
+  #
+  # Runs on a task like `crdt_doc_update` (decrypt, a merge and a write must
+  # not stall the socket's other rooms). A timeout answers `busy`; the rebase
+  # may still commit, and the retry is then `unchanged` (the archive holds
+  # what was carried over).
+  @impl true
+  def handle_in("crdt_rebase", %{"doc_id" => doc_id, "b64" => b64} = payload, socket)
+      when is_binary(b64) do
+    with :ok <- check_rate(socket, :handshake),
+         {:ok, gen} <- CrdtGeneration.from_payload(payload),
+         {:ok, note_id} <- cast_doc_id(doc_id),
+         {:ok, update} <- decode_frame(b64),
+         {:ok, %{generation: current, outcome: outcome}} <-
+           apply_room_free(socket, fn user, vault ->
+             CrdtCompaction.rebase(user, vault, note_id, gen, update)
+           end) do
+      {:reply, {:ok, %{doc_id: note_id, gen: current, outcome: Atom.to_string(outcome)}}, socket}
+    else
+      {:error, {reason, current}} when reason in [:lineage_expired, :lineage_current] ->
+        {:reply, {:error, %{reason: Atom.to_string(reason), gen: current, doc_id: doc_id}},
+         socket}
+
+      {:error, :rate_limited} ->
+        {:reply, {:error, %{reason: "rate_limited"}}, socket}
+
+      {:error, :bad_doc_id} ->
+        {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
+
+      {:error, :bad_generation} ->
+        {:reply, {:error, %{reason: "bad_generation"}}, socket}
+
+      {:error, :not_found} ->
+        {:reply, {:error, %{reason: "note_not_found", doc_id: doc_id}}, socket}
+
+      {:error, :frame_too_large} ->
+        log_dropped(socket, doc_id, :frame_too_large)
+        {:reply, {:error, %{reason: "frame_too_large"}}, socket}
+
+      {:error, reason} ->
+        log_dropped(socket, doc_id, {:rebase_failed, safe_kind(reason)})
+        {:reply, {:error, %{reason: "busy"}}, socket}
+    end
+  rescue
+    e ->
+      log_dropped(socket, doc_id, {:rebase_failed, Engram.Telemetry.error_kind(e)})
+      {:reply, {:error, %{reason: "busy"}}, socket}
   end
 
   @impl true
@@ -868,6 +972,17 @@ defmodule EngramWeb.CrdtChannel do
 
   def handle_in(_event, _payload, socket), do: unknown_event(socket)
 
+  defp doc_state_generation(%{"adopt" => true}, _gen, _current), do: :ok
+
+  defp doc_state_generation(_payload, gen, current) do
+    case CrdtGeneration.check(gen, current) do
+      # A client ahead of the row (a restore) has nothing to merge here
+      # either; it adopts like a stale one.
+      {:error, :room_unavailable} -> {:error, {:lineage_stale, current}}
+      other -> other
+    end
+  end
+
   defp unknown_event(socket) do
     case check_rate(socket, :handshake) do
       :ok -> {:reply, {:error, %{reason: "bad_frame"}}, socket}
@@ -1018,6 +1133,14 @@ defmodule EngramWeb.CrdtChannel do
     vault_id = socket.assigns.vault.id
     update_id = DocUpdateDedup.update_id(payload, b64)
 
+    # Parsed before the dedup lookup, so a malformed `gen` is refused even
+    # for a repeat. A compaction forgets the note's dedup entries, so a
+    # remembered head is always of the current lineage.
+    with {:ok, gen} <- CrdtGeneration.from_payload(payload),
+         do: deduped_doc_update(socket, {vault_id, note_id, update_id}, b64, payload, gen)
+  end
+
+  defp deduped_doc_update(socket, {vault_id, note_id, update_id}, b64, payload, gen) do
     case DocUpdateDedup.lookup(vault_id, note_id, update_id) do
       {:ok, head} ->
         :telemetry.execute([:engram, :crdt, :doc_update_dedup], %{count: 1}, %{})
@@ -1039,7 +1162,8 @@ defmodule EngramWeb.CrdtChannel do
                    note_id,
                    update,
                    :room_free_update,
-                   frame_times(payload)
+                   frame_times(payload),
+                   gen
                  )
                ) do
           :ok = DocUpdateDedup.remember(vault_id, note_id, update_id, epoch, head)
@@ -1103,16 +1227,26 @@ defmodule EngramWeb.CrdtChannel do
   # STEP2 after a room CRASH may come from a live editor that needs the socket
   # observing again, so it keeps the room path. STEP1 and sync_update frames
   # always keep it. `drained` clears on overflow, which only costs a room.
-  defp deliver(socket, doc_id, <<0, 1, _::binary>> = frame, class) do
+  defp deliver(socket, doc_id, <<0, 1, _::binary>> = frame, class, gen) do
     if released_here?(socket, doc_id),
-      do: deliver_released_step2(socket, doc_id, frame),
-      else: deliver_via_room(socket, doc_id, frame, class)
+      do: deliver_released_step2(socket, doc_id, frame, gen),
+      else: deliver_via_room(socket, doc_id, frame, class, gen)
   end
 
-  defp deliver(socket, doc_id, frame, class), do: deliver_via_room(socket, doc_id, frame, class)
+  defp deliver(socket, doc_id, frame, class, gen),
+    do: deliver_via_room(socket, doc_id, frame, class, gen)
 
-  defp deliver_via_room(socket, doc_id, frame, class) do
-    with {:ok, socket, %{room: room}} <- ensure_room(socket, doc_id, class),
+  # The generation check is against the room's own generation, cached with
+  # its pid (it never changes: a compaction kills the room). A STEP1 from a
+  # stale client is refused too, so no old-lineage doc is ever answered with
+  # new-lineage bytes.
+  #
+  # A refused client must not stay an observer: it would be pushed every
+  # update of the other lineage. So the room is released at once (the
+  # channel's own drain path), and the released socket rides the error.
+  defp deliver_via_room(socket, doc_id, frame, class, gen) do
+    with {:ok, socket, %{room: room} = entry} <- ensure_room(socket, doc_id, class),
+         {:ok, socket} <- fence_room(socket, doc_id, entry, gen),
          :ok <- guard_size(room, frame),
          :ok <- relay_frame(room, frame),
          :ok <- confirm_appended(room, frame),
@@ -1122,13 +1256,49 @@ defmodule EngramWeb.CrdtChannel do
   defp released_here?(%{assigns: assigns}, doc_id),
     do: not is_map_key(assigns.rooms, doc_id) and MapSet.member?(assigns.drained, doc_id)
 
-  defp deliver_released_step2(socket, doc_id, frame) do
+  # A room that will not release yet (`:retry`) stays cached, marked
+  # `fenced`: `handle_info({:yjs, ...})` pushes it nothing until a frame of
+  # the room's generation clears the mark.
+  defp fence_room(socket, doc_id, %{room: room, gen: room_gen} = entry, gen) do
+    case fence_generation(gen, room_gen) do
+      :ok ->
+        {:ok, put_room_entry(socket, doc_id, Map.delete(entry, :fenced))}
+
+      {:error, refusal} ->
+        reason = if refusal == :room_unavailable, do: {:lineage_ahead, room_gen}, else: refusal
+        {:noreply, socket} = handle_note_room_drain(room, socket)
+
+        socket =
+          case Map.fetch(socket.assigns.rooms, doc_id) do
+            {:ok, kept} -> put_room_entry(socket, doc_id, Map.put(kept, :fenced, true))
+            :error -> socket
+          end
+
+        {:error, {:fenced, reason, socket}}
+    end
+  end
+
+  defp put_room_entry(socket, doc_id, entry),
+    do: assign(socket, :rooms, Map.put(socket.assigns.rooms, doc_id, entry))
+
+  defp fence_generation(gen, room_gen) do
+    with {:error, kind} = err <- CrdtGeneration.check(gen, room_gen) do
+      :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{
+        at: :channel,
+        kind: if(match?({:lineage_stale, _}, kind), do: :stale, else: :ahead)
+      })
+
+      err
+    end
+  end
+
+  defp deliver_released_step2(socket, doc_id, frame, gen) do
     with {:ok, note_id} <- cast_doc_id(doc_id),
          {:ok, update} <- decode_step2(frame) do
       result =
         apply_room_free(
           socket,
-          &CrdtTransport.apply_unless_covered(&1, &2, note_id, update, :trailing_step2)
+          &CrdtTransport.apply_unless_covered(&1, &2, note_id, update, :trailing_step2, gen)
         )
 
       emit_unroomed_step2(result)
@@ -1153,8 +1323,16 @@ defmodule EngramWeb.CrdtChannel do
   # doc_update_failed. Anything else (timeout, crashed applier, dead room) may
   # still land, and a resend is idempotent: room_unavailable.
   @spec step2_result({:ok, term()} | {:error, term()}) ::
-          :ok | {:error, :doc_update_failed | :not_found | :note_too_large | :room_unavailable}
+          :ok
+          | {:error,
+             :doc_update_failed
+             | :not_found
+             | :note_too_large
+             | :room_unavailable
+             | {:lineage_stale, non_neg_integer()}}
   def step2_result({:ok, _}), do: :ok
+
+  def step2_result({:error, {:lineage_stale, _}} = stale), do: stale
 
   def step2_result({:error, reason}) when reason in [:not_found, :note_too_large],
     do: {:error, reason}
@@ -2005,7 +2183,21 @@ defmodule EngramWeb.CrdtChannel do
         {:noreply, socket}
 
       doc_id = Map.get(socket.assigns.room_doc, room) ->
-        push(socket, "crdt_msg", %{"doc_id" => doc_id, "b64" => Engram.Native.encode64(frame)})
+        # `gen`: the lineage the bytes are. A client of another generation
+        # drops them (`CrdtGeneration`). Old clients never reach here for a
+        # compacted note: their STEP1 was refused, so they hold no room.
+        case Map.get(socket.assigns.rooms, doc_id) do
+          %{fenced: true} ->
+            :ok
+
+          entry ->
+            push(socket, "crdt_msg", %{
+              "doc_id" => doc_id,
+              "b64" => Engram.Native.encode64(frame),
+              "gen" => (entry && entry.gen) || 0
+            })
+        end
+
         {:noreply, socket}
 
       true ->
@@ -2702,7 +2894,10 @@ defmodule EngramWeb.CrdtChannel do
     user = socket.assigns.current_user
 
     with {:ok, note_id, path} <- resolve_note_id(user, vault, doc_id),
-         {:ok, room} <- CrdtRegistry.ensure_observed(user.id, vault.id, note_id, source) do
+         {:ok, room} <- CrdtRegistry.ensure_observed(user.id, vault.id, note_id, source),
+         # The lineage generation the room bound, asked once and cached with
+         # the pid: a room's generation never changes (`CrdtGeneration`).
+         {:ok, room_gen} <- CrdtGeneration.room_generation(room) do
       # Watch the room: if it dies (crash, node loss), evict it from the cache so
       # the next crdt_msg re-creates it. Without this, send_yjs_message casts to a
       # dead pid return :ok and every subsequent edit is silently dropped.
@@ -2714,7 +2909,7 @@ defmodule EngramWeb.CrdtChannel do
       # still holds it, or this socket re-spins fast enough to cancel auto_exit),
       # and each such cycle would otherwise leave a monitor behind on both this
       # channel and the room — unbounded within a long-lived socket.
-      entry = %{room: room, note_id: note_id, ref: Process.monitor(room)}
+      entry = %{room: room, note_id: note_id, ref: Process.monitor(room), gen: room_gen}
 
       socket =
         socket

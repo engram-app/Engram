@@ -42,6 +42,8 @@ defmodule Engram.Notes.CrdtPersistence do
     CrdtBridge,
     CrdtCheckpoint,
     CrdtCheckpointTimer,
+    CrdtGeneration,
+    CrdtRegistry,
     CrdtTransport,
     CrdtUpdateLog,
     Enqueue,
@@ -63,7 +65,12 @@ defmodule Engram.Notes.CrdtPersistence do
   # The location (`Location.select_fields/1`: the stored path, else the
   # folder row and name of a keyless note) says whether this is a markdown
   # doc for the room-open heal below.
-  @bind_fields Location.select_fields([:content_hash, :crdt_state_ciphertext, :crdt_state_nonce])
+  @bind_fields Location.select_fields([
+                 :content_hash,
+                 :crdt_state_ciphertext,
+                 :crdt_state_nonce,
+                 :crdt_generation
+               ])
 
   @impl true
   def bind(%{user_id: user_id, vault_id: vault_id, note_id: note_id} = state, _doc_name, doc) do
@@ -169,6 +176,13 @@ defmodule Engram.Notes.CrdtPersistence do
             drop_load_echoes()
             if in_room?(), do: Process.put(:crdt_tail_ids, applied)
 
+            # The lineage this room's doc is, read in the same row read as
+            # its state. Fixed for the room's life: a compaction kills every
+            # room of the note (`CrdtCompaction`), and every frame, tail
+            # append and checkpoint of this room is fenced on it
+            # (`CrdtGeneration`).
+            if in_room?(), do: CrdtGeneration.put_room_generation(note.crdt_generation || 0)
+
             # NOTE: the server no longer seeds the doc from `notes.content`
             # here. That seed made the SERVER a third writer of note content,
             # and reconciling three representations (doc / notes.content / disk)
@@ -271,12 +285,22 @@ defmodule Engram.Notes.CrdtPersistence do
     user = state[:user] || Accounts.get_user!(user_id)
     interleave_hook(:before_tail_append)
 
+    append_update_checked(state, update, doc, user, note_id, vault_id, user_id)
+  catch
+    {:lineage_moved, state} ->
+      Process.put(:crdt_append_failures, append_failures() + 1)
+      state
+  end
+
+  defp append_update_checked(state, update, doc, user, note_id, vault_id, user_id) do
     with :ok <- append_fault(),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(update, user, note_id) do
       row_id = UUIDv7.generate()
 
       {:ok, seq} =
         Repo.with_tenant(user_id, fn -> append_row(row_id, state, ct, nonce) end)
+
+      if seq == :lineage_moved, do: lineage_moved!(note_id, state)
 
       # The id is now in the room's doc AND durably in the tail, so a
       # checkpoint of this room may prune it (see known_tail_ids/0). Only a
@@ -320,12 +344,11 @@ defmodule Engram.Notes.CrdtPersistence do
 
       payload = if is_integer(seq), do: Map.put(payload, "seq", seq), else: payload
 
-      Engram.Notes.FanoutPacer.emit(
-        "sync:#{user_id}:#{vault_id}",
-        "note_yjs_update",
-        payload,
-        note_id
-      )
+      # A compacted note's delta goes out under its own event
+      # (`CrdtGeneration.fanout/2`), so a plugin that predates generations
+      # never applies it to an old-lineage doc.
+      {event, payload} = CrdtGeneration.fanout(append_generation(state), payload)
+      Engram.Notes.FanoutPacer.emit("sync:#{user_id}:#{vault_id}", event, payload, note_id)
     else
       {:error, reason} ->
         # The update is in the doc but in no durable row. Every acknowledgement
@@ -388,45 +411,93 @@ defmodule Engram.Notes.CrdtPersistence do
   # statement. A locking read waits for the heal and returns the row as
   # committed. It is the same key-share lock the foreign key takes anyway,
   # so it costs no extra write.
+  #
+  # generation: the insert lands only while the row is still the lineage this
+  # room bound ($7, `CrdtGeneration`). The `FOR KEY SHARE` read conflicts with
+  # a compaction's `FOR UPDATE`, so an append either commits before the
+  # compaction reads the tail or sees the bumped generation and inserts
+  # nothing: an old-lineage update never reaches the new lineage's tail. A
+  # missing row (hard-deleted) keeps the old behaviour (COALESCE).
   @append_sql """
   WITH locked AS (
-    SELECT crdt_head FROM notes WHERE id = $2 FOR KEY SHARE
+    SELECT crdt_head, crdt_generation FROM notes WHERE id = $2 FOR KEY SHARE
   ), appended AS (
     INSERT INTO crdt_update_log (id, note_id, user_id, vault_id, update_ciphertext, update_nonce)
-    VALUES ($1, $2, $3, $4, $5, $6)
+    SELECT $1, $2, $3, $4, $5, $6
+    WHERE COALESCE((SELECT crdt_generation FROM locked), $7) = $7
+    RETURNING 1
   ), head_reset AS (
     UPDATE notes SET crdt_head = NULL
-    WHERE id = $2 AND kind = 'note' AND ((SELECT crdt_head FROM locked) IS NOT NULL OR EXISTS (
-      SELECT 1 FROM note_bodies b
-      WHERE b.note_id = $2 AND b.user_id = $3 AND b.crdt_head IS NOT NULL))
+    WHERE id = $2 AND kind = 'note' AND EXISTS (SELECT 1 FROM appended)
+      AND ((SELECT crdt_head FROM locked) IS NOT NULL OR EXISTS (
+        SELECT 1 FROM note_bodies b
+        WHERE b.note_id = $2 AND b.user_id = $3 AND b.crdt_head IS NOT NULL))
     RETURNING 1
   )
-  SELECT seq, EXISTS (SELECT 1 FROM head_reset) FROM notes WHERE id = $2
+  SELECT seq, EXISTS (SELECT 1 FROM head_reset), EXISTS (SELECT 1 FROM appended)
+  FROM notes WHERE id = $2
   """
 
-  defp append_row(row_id, %{user_id: user_id, vault_id: vault_id, note_id: note_id}, ct, nonce) do
+  defp append_row(
+         row_id,
+         %{user_id: user_id, vault_id: vault_id, note_id: note_id} = state,
+         ct,
+         nonce
+       ) do
     params = [
       Ecto.UUID.dump!(row_id),
       Ecto.UUID.dump!(note_id),
       Ecto.UUID.dump!(user_id),
       Ecto.UUID.dump!(vault_id),
       ct,
-      nonce
+      nonce,
+      append_generation(state)
     ]
 
     case Repo.query!(@append_sql, params) do
-      %{rows: [[seq, false]]} ->
+      # The row moved to another lineage under this room: nothing appended.
+      %{rows: [[_seq, _reset, false]]} ->
+        :lineage_moved
+
+      %{rows: [[seq, false, true]]} ->
         seq
 
       # The head was reset: its body row too, in this transaction. Only the
       # first append after a head was stored, not every keystroke.
-      %{rows: [[seq, true]]} ->
+      %{rows: [[seq, true, true]]} ->
         _ = NoteBody.put!({note_id, crdt_head: nil})
         seq
 
       %{rows: []} ->
         nil
     end
+  end
+
+  # The generation the appended bytes are: a room's own, or, for a direct
+  # (roomless) call, the one the caller read with the doc it authored the
+  # update on (`:generation` in the state map, the link rewriter). Absent in
+  # a room's state, so a room always answers with its bind-time generation.
+  defp append_generation(state),
+    do: Map.get_lazy(state, :generation, &CrdtGeneration.room_generation/0)
+
+  # This room's lineage was compacted away under it: its doc is the old
+  # lineage, and the update it just took must never become durable. Die now,
+  # without the unbind checkpoint (which would refuse anyway, on generation):
+  # the channel sees the room go, the client's ack is refused, and its retry
+  # meets a room of the new generation and is told `lineage_stale`.
+  @spec lineage_moved!(String.t(), map()) :: no_return()
+  defp lineage_moved!(note_id, state) do
+    :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{at: :tail_append})
+
+    Logger.warning(
+      "crdt room outlived its lineage: append refused, room exits",
+      Metadata.with_category(:warning, :sync, note_id: note_id)
+    )
+
+    # In a room this never returns. A direct call (tests) has no room to
+    # end: refuse like an append failure, so nothing acks the update.
+    if in_room?(), do: CrdtRegistry.terminate_room(note_id)
+    throw({:lineage_moved, state})
   end
 
   # The tail row ids this room's doc holds: the rows bind/3 replayed and the
@@ -436,10 +507,13 @@ defmodule Engram.Notes.CrdtPersistence do
   # decrypt or a row another writer appended: those stay in the tail.
   defp remember_tail_id(id), do: Process.put(:crdt_tail_ids, [id | known_tail_ids()])
 
+  @doc false
   # The note's path, which picks the room-open heal: markdown's, a canvas's,
   # none for other types. A path that cannot be read is `:unknown` and treated
-  # as markdown: the heal is what bind has always run.
-  defp doc_path(note, user) do
+  # as markdown: the heal is what bind has always run. Public for
+  # `CrdtCompaction`, which needs the same answer for the same row. No
+  # @spec: a hand-written one is a contract_supertype of the inferred typing.
+  def doc_path(note, user) do
     with {:ok, %Note{} = note} <- Crypto.maybe_decrypt_note_fields(note, user),
          %Note{path: path} when is_binary(path) <- Location.with_keyless_path(user, note) do
       path
@@ -552,7 +626,8 @@ defmodule Engram.Notes.CrdtPersistence do
             # it never folded (another writer's, or undecryptable at bind) stay.
             CrdtCheckpoint.checkpoint(user_id, vault_id, note_id, doc,
               prune_ids: known_tail_ids(),
-              file_times: file_times()
+              file_times: file_times(),
+              generation: CrdtGeneration.room_generation()
             )
           after
             CheckpointGate.release()

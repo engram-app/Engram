@@ -214,6 +214,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     # the billing lookup never runs under the vault row lock next_seq! takes.
     recording = Revisions.recording?(user)
     opts = Keyword.put(opts, :recording, recording)
+    generation = Keyword.get(opts, :generation, 0)
 
     # Phase 0 monotonicity (identity-as-CRDT): never materialize the live doc's
     # state directly. Encode it ONCE (read-only — the room's doc is never
@@ -243,10 +244,11 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # Without this, extract_title falls back to the UUID and
             # inject_phase_b_fields_pub gets nil path/folder → corrupts
             # path_hmac/folder_hmac so the row stops resolving by path.
-            case NoteBody.get(note_id, row_fields(recording)) do
-              # Deleted note (vault force-purge race): quiet skip, see checkpoint/5.
-              nil ->
-                {:skip, :note_deleted}
+            case note_row(note_id, row_fields(recording), generation) do
+              # Deleted note (vault force-purge race), or a row of another
+              # lineage: quiet skip, see `note_row/3`.
+              {:skip, _reason} = skip ->
+                skip
 
               raw_note ->
                 # Every field but the body: nothing here reads the old text
@@ -429,6 +431,26 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # write. Unrecorded (the prod default), it was fetched from Postgres and
   # held for nothing on every checkpoint. `content_nonce` stays: it is a
   # 13-byte prefix read, and the fences compare the notes-side columns.
+  # The row to checkpoint, or `{:skip, reason}`: `:note_deleted` (vault
+  # force-purge race, see checkpoint/5), or `:lineage_moved` when the row is
+  # another lineage than the doc (`:generation`, the room's, default 0): a
+  # compaction rebuilt it after this doc was bound. Folding the two would
+  # union two lineages, which is the #958 doubling. Never write; the room is
+  # being killed and its clients rebase (`CrdtGeneration`).
+  defp note_row(note_id, fields, generation) do
+    case NoteBody.get(note_id, fields) do
+      nil ->
+        {:skip, :note_deleted}
+
+      %Note{crdt_generation: row_gen} when row_gen != generation ->
+        :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{at: :checkpoint})
+        {:skip, :lineage_moved}
+
+      note ->
+        note
+    end
+  end
+
   defp row_fields(true = _recording), do: NoteBody.note_fields()
   defp row_fields(false), do: NoteBody.note_fields() -- [:content_ciphertext]
 
@@ -449,7 +471,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   defp carry_out({prev_hash, new_hash, path, title, pruned}, note, shown),
     do: carry_out({prev_hash, new_hash, path, title, pruned, nil}, note, shown)
 
-  # `fanout` is `{state, head, seq}` of a content-changing write, else nil.
+  # `fanout` is `{state, head, seq, generation}` of a content-changing write, else nil.
   defp carry_out(
          {prev_hash, new_hash, path, title, pruned, fanout},
          note,
@@ -818,7 +840,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # The re-derived title rides out for the post-commit name-index
             # announce (a checkpoint broadcasts nothing else that carries it).
             {prev, content_hash, note.path, title, pruned,
-             {fanout_state, fanout_head, changeset.changes.seq}}
+             {fanout_state, fanout_head, changeset.changes.seq, note.crdt_generation}}
 
           {0, _} ->
             # The row advanced since our snapshot — a newer write is already

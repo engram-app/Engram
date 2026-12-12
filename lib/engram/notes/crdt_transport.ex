@@ -19,6 +19,7 @@ defmodule Engram.Notes.CrdtTransport do
 
   alias Engram.Notes.{
     CrdtBridge,
+    CrdtGeneration,
     CrdtPersistence,
     CrdtRegistry,
     CrdtRoom,
@@ -72,13 +73,19 @@ defmodule Engram.Notes.CrdtTransport do
   the only place this can actually be stopped.
   """
   @spec read_delta(map(), map(), String.t(), binary() | nil) ::
-          {:ok, %{update: binary(), head: String.t()}}
+          {:ok, %{update: binary(), head: String.t(), generation: non_neg_integer()}}
           | {:error, :not_found | :bad_since | :unreadable}
   def read_delta(user, vault, note_id, since_sv) do
-    with {:ok, doc} <- load_doc(user, vault, note_id) do
+    # `generation`: the lineage the bytes are, read in the same row read as
+    # the state (`CrdtGeneration`). A caller must not hand them to a client
+    # of another generation.
+    with {:ok, doc, generation} <- load_doc_gen(user, vault, note_id) do
       case encode_update(doc, since_sv) do
-        {:ok, update} -> {:ok, %{update: update, head: head_marker(doc)}}
-        {:error, _} -> {:error, :bad_since}
+        {:ok, update} ->
+          {:ok, %{update: update, head: head_marker(doc), generation: generation}}
+
+        {:error, _} ->
+          {:error, :bad_since}
       end
     end
   end
@@ -172,6 +179,9 @@ defmodule Engram.Notes.CrdtTransport do
 
   A malformed update yields `{:error, :invalid_update}` and mutates nothing.
 
+  `generation` is the lineage the update is (`CrdtGeneration`, the client's
+  `gen`); a room of another generation refuses it, inside the room.
+
   `source` is attached to the room_start telemetry so a room allocated by this
   path is attributable in `engram_prom_ex_crdt_room_start_total` rather than
   landing in `:unknown` — the question #1493 is actually about.
@@ -182,7 +192,8 @@ defmodule Engram.Notes.CrdtTransport do
           String.t(),
           binary(),
           atom(),
-          {DateTime.t() | nil, DateTime.t() | nil}
+          {DateTime.t() | nil, DateTime.t() | nil},
+          non_neg_integer()
         ) ::
           {:ok, %{head: String.t()}}
           | {:error,
@@ -190,8 +201,17 @@ defmodule Engram.Notes.CrdtTransport do
              | :invalid_update
              | :note_too_large
              | :missing_dependencies
-             | :room_unavailable}
-  def apply_update(user, vault, note_id, update, source \\ :unknown, times \\ {nil, nil}) do
+             | :room_unavailable
+             | {:lineage_stale, non_neg_integer()}}
+  def apply_update(
+        user,
+        vault,
+        note_id,
+        update,
+        source \\ :unknown,
+        times \\ {nil, nil},
+        generation \\ 0
+      ) do
     # No separate existence check: a cold room's bind/3 reads the note and
     # refuses one outside this vault, or deleted ({:error, :not_found}), and a
     # running room is checked for its owner inside the apply.
@@ -209,12 +229,17 @@ defmodule Engram.Notes.CrdtTransport do
     # process observes it, not only inside the apply.
     with {:ok, room} <-
            CrdtRegistry.ensure_observed_as_owner(user.id, vault.id, note_id, source),
-         {:ok, head} <- apply_in_room(room, {user.id, vault.id}, note_id, update, times) do
+         {:ok, head} <-
+           apply_in_room(room, {user.id, vault.id}, note_id, update, {times, generation}) do
       {:ok, %{head: head}}
     else
       {:error, reason}
       when reason in [:not_found, :invalid_update, :note_too_large, :missing_dependencies] ->
         {:error, reason}
+
+      # The room's doc is another lineage than the update (`CrdtGeneration`).
+      {:error, {:lineage_stale, _current}} = stale ->
+        stale
 
       # ensure_started failure, a room that timed out / died mid-apply, or a
       # tail append that failed.
@@ -236,7 +261,7 @@ defmodule Engram.Notes.CrdtTransport do
           {String.t(), String.t()},
           String.t(),
           binary(),
-          {DateTime.t() | nil, DateTime.t() | nil}
+          {{DateTime.t() | nil, DateTime.t() | nil}, non_neg_integer()}
         ) ::
           {:ok, String.t()}
           | {:error,
@@ -245,7 +270,8 @@ defmodule Engram.Notes.CrdtTransport do
              | :note_too_large
              | :missing_dependencies
              | :room_unavailable
-             | :append_failed}
+             | :append_failed
+             | {:lineage_stale, non_neg_integer()}}
   defp apply_in_room(room, owner, note_id, update, times) do
     parent = self()
     ref = make_ref()
@@ -287,7 +313,7 @@ defmodule Engram.Notes.CrdtTransport do
     end
   end
 
-  defp apply_in_room_call(room, parent, ref, {user_id, vault_id}, update, {m, c}) do
+  defp apply_in_room_call(room, parent, ref, {user_id, vault_id}, update, {{m, c}, generation}) do
     # SharedDoc.update_doc is a synchronous GenServer.call: the fun runs to
     # completion inside the room before this returns, so the {ref, result}
     # message is already in our mailbox when we receive it.
@@ -325,11 +351,13 @@ defmodule Engram.Notes.CrdtTransport do
     # (logged by CrdtRoom) before the fun sent anything, so `drain_reply/1`
     # answers `:room_unavailable` and the client resends.
     CrdtRoom.update_doc(room, fn doc ->
+      # The generation check runs here, in the room, atomically with the
+      # apply: an update of another lineage never enters the doc.
       result =
-        cond do
-          not CrdtPersistence.owned_by?(user_id, vault_id) -> {:error, :not_found}
-          not CrdtBridge.fits?(doc, update) -> {:error, :note_too_large}
-          true -> apply_checked(doc, update)
+        with true <- CrdtPersistence.owned_by?(user_id, vault_id) || {:error, :not_found},
+             :ok <- CrdtGeneration.check(generation, CrdtGeneration.room_generation()),
+             true <- CrdtBridge.fits?(doc, update) || {:error, :note_too_large} do
+          apply_checked(doc, update)
         end
 
       _ = with {:ok, _} <- result, do: CrdtPersistence.put_file_times(m, c)
@@ -379,10 +407,12 @@ defmodule Engram.Notes.CrdtTransport do
   any doubt, answers `false`: the caller then applies, which is idempotent, so
   the only cost of a wrong `false` is a room this check meant to save.
   """
-  @spec covered?(map(), map(), String.t(), binary()) :: boolean()
-  def covered?(user, vault, note_id, update) do
-    case load_doc(user, vault, note_id) do
-      {:ok, doc} ->
+  @spec covered?(map(), map(), String.t(), binary(), non_neg_integer()) :: boolean()
+  def covered?(user, vault, note_id, update, generation \\ 0) do
+    # Only a doc of the update's own lineage can prove it covered: against
+    # another lineage the answer is "no", and the apply's fence refuses it.
+    case load_doc_gen(user, vault, note_id) do
+      {:ok, doc, ^generation} ->
         before = fingerprint(doc)
         Yex.apply_update(doc, update) == :ok and fingerprint(doc) == before
 
@@ -398,12 +428,12 @@ defmodule Engram.Notes.CrdtTransport do
   `apply_update/5`, skipped when `covered?/4` proves the update changes nothing:
   `{:ok, :covered}` then, and no room is started (#658).
   """
-  @spec apply_unless_covered(map(), map(), String.t(), binary(), atom()) ::
-          {:ok, :covered | %{head: String.t()}} | {:error, atom()}
-  def apply_unless_covered(user, vault, note_id, update, source) do
-    if covered?(user, vault, note_id, update),
+  @spec apply_unless_covered(map(), map(), String.t(), binary(), atom(), non_neg_integer()) ::
+          {:ok, :covered | %{head: String.t()}} | {:error, term()}
+  def apply_unless_covered(user, vault, note_id, update, source, generation \\ 0) do
+    if covered?(user, vault, note_id, update, generation),
       do: {:ok, :covered},
-      else: apply_update(user, vault, note_id, update, source)
+      else: apply_update(user, vault, note_id, update, source, {nil, nil}, generation)
   end
 
   # Encoding the diff against the doc's OWN state vector carries no structs,
@@ -644,6 +674,11 @@ defmodule Engram.Notes.CrdtTransport do
   # dead pattern. `:not_found` keeps its own arm because the caller
   # distinguishes it.
   defp load_doc(user, vault, note_id) do
+    with {:ok, doc, _generation} <- load_doc_gen(user, vault, note_id), do: {:ok, doc}
+  end
+
+  # `load_doc/3` with the lineage generation of the row it read.
+  defp load_doc_gen(user, vault, note_id) do
     with {:ok, note} <- Notes.get_note_crdt_row_by_id(user, vault, note_id),
          {:ok, snapshot} <- Crypto.decrypt_crdt_state(note, user),
          {:ok, doc} <- CrdtBridge.doc_from_state(snapshot) do
@@ -651,7 +686,7 @@ defmodule Engram.Notes.CrdtTransport do
         CrdtPersistence.replay_tail(doc, user, note_id, vault.id)
       end)
 
-      {:ok, doc}
+      {:ok, doc, note.crdt_generation || 0}
     else
       {:error, :not_found} -> {:error, :not_found}
       _ -> {:error, :unreadable}

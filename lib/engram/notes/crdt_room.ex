@@ -55,6 +55,38 @@ defmodule Engram.Notes.CrdtRoom do
   end
 
   @doc """
+  Runs `fun` inside a room and hands its value back: `{:ran, value}`, or
+  `call`'s own result when the fun did not run or the call did not return
+  `:ok` (a dead room, a raise, a room that died after the fun, as a refused
+  tail append makes it). `call` is the caller's room push, taking the
+  in-room fun: `update_doc/3` under that caller's own exit handling.
+
+  The fun's value comes back by message, tagged with a per-call ref: the
+  message is sent before the room replies, and Erlang orders messages
+  between one pair of processes, so it is in the mailbox when `call`
+  returns. A call that timed out and runs the fun later leaves a message no
+  later call matches (#953 retro-review F4).
+  """
+  @spec run(((Yex.Doc.t() -> :ok) -> term()), (Yex.Doc.t() -> value)) :: {:ran, value} | term()
+        when value: term()
+  def run(call, fun) when is_function(call, 1) and is_function(fun, 1) do
+    parent = self()
+    ref = make_ref()
+
+    result =
+      call.(fn doc ->
+        send(parent, {ref, fun.(doc)})
+        :ok
+      end)
+
+    receive do
+      {^ref, value} -> if result == :ok, do: {:ran, value}, else: result
+    after
+      0 -> result
+    end
+  end
+
+  @doc """
   Runs `fun` inside `room` and returns `:ok`, or `{:error, {:room_raised, tag}}`
   when `fun` raised, threw or exited inside the room (logged at `:error`).
 

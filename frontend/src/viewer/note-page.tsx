@@ -38,6 +38,7 @@ import {
 	getCrdtSyncStatus,
 	openDoc,
 	subscribeToCrdtSyncStatus,
+	subscribeToDocReset,
 } from "../crdt/session";
 import { undoKeyHandler } from "../crdt/undo";
 import { uuid7 } from "../crdt/uuid7";
@@ -358,6 +359,25 @@ export default function NotePage() {
 			}
 			openedIdsRef.current.clear();
 		},
+		[],
+	);
+
+	// The note was compacted to a new lineage generation and its doc replaced by
+	// an empty one of the new generation (crdt/session `adopt`). The editor is
+	// bound to the destroyed old doc: hand it the new one. Same id, so the swap
+	// releases nothing.
+	useEffect(
+		() =>
+			subscribeToDocReset((id) => {
+				if (openedRef.current?.id !== id) {
+					return;
+				}
+				openDoc(id).then((h) => {
+					if (h && wantIdRef.current === id) {
+						setOpened({ id, handle: h });
+					}
+				});
+			}),
 		[],
 	);
 

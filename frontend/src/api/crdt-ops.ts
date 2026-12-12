@@ -29,7 +29,7 @@ interface PushReceiver<TOk = unknown> {
 	receive(status: "error" | "timeout", cb: (resp?: unknown) => void): PushReceiver<TOk>;
 }
 
-function reasonOf(resp: unknown): string {
+export function reasonOf(resp: unknown): string {
 	if (resp && typeof resp === "object" && "reason" in resp) {
 		return String(resp.reason);
 	}

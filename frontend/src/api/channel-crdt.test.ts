@@ -57,6 +57,7 @@ const sessionMock = vi.hoisted(() => ({
 	notifyCrdtChannelError: vi.fn(),
 	resyncOpenDocs: vi.fn(),
 	scheduleRehandshake: vi.fn(),
+	handleLineageStale: vi.fn(),
 	getCrdtSyncStatus: vi.fn(() => "connecting"),
 	subscribeToCrdtSyncStatus: vi.fn(() => () => {}),
 }));
@@ -97,10 +98,11 @@ describe("crdt channel wiring", () => {
 			t: englishT,
 		});
 		const ch = channels.get("crdt:u1:v1");
-		ch.__emit("crdt_msg", { doc_id: "note-uuid-1", b64: "Zm9v" });
+		ch.__emit("crdt_msg", { doc_id: "note-uuid-1", b64: "Zm9v", gen: 2 });
 		ch.__emit("crdt_doc_ready", { doc_id: "note-uuid-1" });
-		// doc_id IS the note_id now — no path splitting.
-		expect(sessionMock.handleFrame).toHaveBeenCalledWith("note-uuid-1", "Zm9v");
+		// doc_id IS the note_id now — no path splitting. The frame's lineage
+		// generation rides along (backend CrdtGeneration).
+		expect(sessionMock.handleFrame).toHaveBeenCalledWith("note-uuid-1", "Zm9v", 2);
 		expect(sessionMock.enrollIfLive).toHaveBeenCalledWith("note-uuid-1");
 	});
 
@@ -159,6 +161,30 @@ describe("crdt channel wiring", () => {
 		it("error {} (unknown reason) → rehandshake after 1000ms", async () => {
 			const ch = await connectAndPush();
 			ch.__firePush("error", {});
+			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
+		});
+
+		it("error {reason:'lineage_stale', gen} → recovery, NO rehandshake", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "lineage_stale", gen: 3, doc_id: DOC });
+			expect(sessionMock.handleLineageStale).toHaveBeenCalledWith(DOC, 3);
+			expect(sessionMock.scheduleRehandshake).not.toHaveBeenCalled();
+		});
+
+		// The doc is AHEAD of the room: a room bound just before a compaction,
+		// or a database restored from before one. Recovery asks the server's
+		// row which; the ordinary retry still runs.
+		it("error {reason:'room_unavailable', gen} → recovery AND rehandshake", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "room_unavailable", gen: 0, doc_id: DOC });
+			expect(sessionMock.handleLineageStale).toHaveBeenCalledWith(DOC, 0);
+			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
+		});
+
+		it("error {reason:'room_unavailable'} with no gen → rehandshake only", async () => {
+			const ch = await connectAndPush();
+			ch.__firePush("error", { reason: "room_unavailable" });
+			expect(sessionMock.handleLineageStale).not.toHaveBeenCalled();
 			expect(sessionMock.scheduleRehandshake).toHaveBeenCalledWith(DOC, 1000);
 		});
 
