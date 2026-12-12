@@ -35,3 +35,43 @@ reject ddl_log_expect "one index" 'CREATE INDEX public.x'
 
 got 'GRANT -'
 reject ddl_log_expect "no DDL"
+
+# The baseline is NEW's own: boot-ddl.txt at NEW_REF, the legacy 4 ALTER
+# DEFAULT PRIVILEGES and 5 GRANTs when NEW_REF predates the file. A pair
+# dispatched from main may name an older release as NEW (5 GRANTs) or one
+# whose prepare_database grants more (one extra GRANT here).
+# legacy: what a pre-boot-ddl.txt NEW logs (got with no NEW_REF).
+legacy() { NEW_REF='' got "$@"; }
+REPO="$RUNNER_TEMP/repo"
+git init -q "$REPO"
+git -C "$REPO" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+  commit -q --allow-empty -m old
+OLD_NEW=$(git -C "$REPO" rev-parse HEAD)
+mkdir -p "$REPO/ci/rollback-compat"
+{ echo '# comment'; echo
+  for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
+  for _ in 1 2 3 4 5 6; do echo 'GRANT -'; done; } > "$REPO/ci/rollback-compat/boot-ddl.txt"
+git -C "$REPO" add ci
+git -C "$REPO" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+  commit -q -m new
+SIX_NEW=$(git -C "$REPO" rev-parse HEAD)
+cd "$REPO"
+
+export NEW_REF=$OLD_NEW
+legacy 'CREATE INDEX public.x'
+pass ddl_log_expect "one index, NEW before boot-ddl.txt" 'CREATE INDEX public.x'
+
+export NEW_REF=$SIX_NEW
+reject ddl_log_expect "one index, NEW with six baseline GRANTs, five logged" 'CREATE INDEX public.x'
+legacy 'CREATE INDEX public.x' 'GRANT -'
+pass ddl_log_expect "one index, NEW with six baseline GRANTs" 'CREATE INDEX public.x'
+reject ddl_log_expect "one index and a GRANT, NEW with six baseline GRANTs" 'CREATE INDEX public.x' 'GRANT -'
+
+# The real tree's file parses to baseline lines only.
+cd "$ROOT"
+export NEW_REF=HEAD
+if git cat-file -e "HEAD:$ddl_boot_baseline_path" 2>/dev/null; then
+  bad=$(ddl_boot_baseline | grep -vxE 'GRANT -|ALTER DEFAULT PRIVILEGES -' || true)
+  [ -z "$bad" ] || die "boot-ddl.txt has a line that is not a baseline GRANT or ALTER DEFAULT PRIVILEGES: $bad"
+  echo "ok: the real boot-ddl.txt parses"
+fi
