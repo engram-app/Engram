@@ -16,6 +16,8 @@ defmodule EngramWeb.ReadOnlyRoutes do
       changes and mints nothing (see the router).
     * `/api/attachments/hash-match`: compares client digests with stored
       attachment hashes, a batch read sent as a body.
+    * `/api/attachments/download-targets`: presigns GETs for rows the
+      caller can already read (`Engram.Attachments.Direct`), a batch read.
 
   These POSTs write, but no vault data (no note, folder, attachment or
   vault), so a read-only credential may make them, exactly as it may call

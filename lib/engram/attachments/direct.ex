@@ -479,27 +479,27 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp session_row(user, vault, dek, dek_version, r) do
-    att_id = if r.existing, do: r.existing.id, else: Ecto.UUID.generate()
-    {wrapped, key_nonce} = SegmentedCipher.wrap_key(r.file_key, dek, att_id)
-    {path_ct, path_n} = Envelope.encrypt(r.path, dek, Uploads.path_aad(r.id))
+  defp session_row(user, vault, dek, dek_version, req) do
+    att_id = if req.existing, do: req.existing.id, else: Ecto.UUID.generate()
+    {wrapped, key_nonce} = SegmentedCipher.wrap_key(req.file_key, dek, att_id)
+    {path_ct, path_n} = Envelope.encrypt(req.path, dek, Uploads.path_aad(req.id))
     now = DateTime.utc_now(:second)
 
-    %Upload{id: r.id}
+    %Upload{id: req.id}
     |> Upload.changeset(%{
       user_id: user.id,
       vault_id: vault.id,
       attachment_id: att_id,
-      path_hmac: r.path_hmac,
+      path_hmac: req.path_hmac,
       path_ciphertext: path_ct,
       path_nonce: path_n,
-      mime_type: r.mime_type,
-      size_bytes: r.size_bytes,
-      mtime: r.mtime,
-      part_size: r.part_size,
-      part_count: r.part_count,
-      storage_key: r.storage_key,
-      s3_upload_id: r.s3_upload_id,
+      mime_type: req.mime_type,
+      size_bytes: req.size_bytes,
+      mtime: req.mtime,
+      part_size: req.part_size,
+      part_count: req.part_count,
+      storage_key: req.storage_key,
+      s3_upload_id: req.s3_upload_id,
       wrapped_file_key: wrapped,
       file_key_nonce: key_nonce,
       dek_version: dek_version,
