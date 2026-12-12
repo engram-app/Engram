@@ -83,5 +83,42 @@ defmodule Engram.Notes.CrdtGenerationTest do
       call = fn _fun -> {:error, :room_gone} end
       assert {:error, :room_gone} = CrdtGeneration.fenced_apply(call, 4, fn _ -> :ok end)
     end
+
+    # A real room replies to the push BEFORE its update handlers run (y_ex
+    # replies, then appends the change to the tail). A room whose tail append
+    # is refused on generation (`CrdtPersistence.lineage_moved!/2`) dies there,
+    # after it answered :ok: the bytes were never stored, so it is no apply.
+    test "a real room that dies on its tail append after answering is no apply" do
+      {:ok, room} =
+        Yex.Sync.SharedDoc.start(
+          doc_name: "fenced-apply-dies-on-append",
+          persistence: {__MODULE__.DiesOnAppend, 4}
+        )
+
+      call = fn fun ->
+        try do
+          Engram.Notes.CrdtRoom.update_doc(room, fun)
+        catch
+          :exit, _ -> {:error, :room_gone}
+        end
+      end
+
+      insert = fn doc -> Yex.Text.insert(Yex.Doc.get_text(doc, "t"), 0, "x") end
+
+      assert {:error, :room_gone} = CrdtGeneration.fenced_apply(call, 4, insert)
+      refute Process.alive?(room)
+    end
+  end
+
+  defmodule DiesOnAppend do
+    @moduledoc false
+    # A room bound at generation `gen` whose every tail append is refused and
+    # kills it, as `CrdtPersistence` does once a compaction moved the lineage.
+    def bind(gen, _name, _doc) do
+      :ok = CrdtGeneration.put_room_generation(gen)
+      gen
+    end
+
+    def update_v1(_state, _update, _name, _doc), do: Process.exit(self(), :kill)
   end
 end
