@@ -553,6 +553,42 @@ defmodule Engram.Notes.CrdtCompactionTest do
       assert occurrences(text, "Line 7 of") == 1
     end
 
+    # A room of the old lineage that outlives the compaction's commit (it is
+    # killed only after it, `CrdtRegistry.terminate_rooms/1`) takes the
+    # delta, since its generation is the one the rewrite loaded, then its
+    # append is fenced off and it dies. The room's reply comes before that
+    # append, so the reply alone is no proof the rewrite is durable.
+    test "a link rewrite taken by a room whose append is refused is not reported", %{
+      user: user,
+      vault: vault
+    } do
+      %{source: source, target: target} = linked!(user, vault)
+      on_exit(fn -> CrdtRegistry.terminate_room(source.id) end)
+
+      {:ok, room} = CrdtRegistry.ensure_started(user.id, vault.id, source.id)
+      Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), room)
+
+      # The compaction's commit, as the room sees it: the row is a newer
+      # lineage than the one the room bound and the rewrite loaded.
+      bump = fn ->
+        if raw(source.id).crdt_generation == 0 do
+          Repo.update_all(
+            from(n in Note, where: n.id == ^source.id),
+            [set: [crdt_generation: 1]],
+            skip_tenant_check: true
+          )
+        end
+      end
+
+      result = Rewriter.rewrite_source_note(user, vault, source.id, target, before_persist: bump)
+
+      text = authoritative_text(user, source.id)
+      assert {:ok, :rewritten} = result
+      assert occurrences(text, "[[Fresh]]") == 1
+      assert occurrences(text, "[[Old]]") == 0
+      assert occurrences(text, "Line 7 of") == 1
+    end
+
     test "a REST save lands on the new lineage once", %{user: user, vault: vault, note: note} do
       _ = bloat!(user, note)
       assert {:ok, _} = CrdtCompaction.compact(user, note.id, @opts)
