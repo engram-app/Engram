@@ -100,7 +100,7 @@ defmodule EngramWeb.VaultsController do
   end
 
   defp same_network(%{requester_ip: ip}, conn) when is_binary(ip),
-    do: ip == EngramWeb.KeyedRateLimit.client_ip(conn)
+    do: ip == EngramWeb.RemoteIp.rate_limit_key(conn)
 
   defp same_network(_hints, _conn), do: nil
 
