@@ -372,7 +372,7 @@ config :engram, Oban,
         # Bloated CRDT docs rebuilt as a new lineage generation (25 per run),
         # and expired lineage archives purged. Compaction is a no-op until
         # the `crdt_compaction` flag is on and the plugin floor speaks `gen`.
-        {"37 10 * * *", Engram.Workers.CrdtCompact},
+        {"15 10 * * *", Engram.Workers.CrdtCompact},
         # Cross-store reconciliation (#1576): a note whose points are gone is
         # unsearchable until this finds it. Daily because a pass is
         # O(collection); revisit around 1M points with a resumable cursor.
