@@ -353,6 +353,25 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Inserts a `crdt_update_log` (tail) row with opaque placeholder bytes, for
+  tests that only need a tail row to exist (or need one that never decrypts).
+  `vault_id` is free: a foreign one is the #1318 corruption shape.
+  """
+  def opaque_tail_row!(user_id, vault_id, note_id) do
+    Repo.insert!(
+      %Engram.Notes.CrdtUpdateLog{
+        note_id: note_id,
+        user_id: user_id,
+        vault_id: vault_id,
+        update_ciphertext: <<1, 2, 3>>,
+        update_nonce: <<0::96>>,
+        inserted_at: DateTime.utc_now()
+      },
+      skip_tenant_check: true
+    )
+  end
+
+  @doc """
   Phase B.3 helper — fetches the raw (un-decrypted) Note row by plaintext
   path. Tests that previously called `Repo.get_by!(Note, path: ..., user_id:
   ...)` no longer work because `path` is virtual. This translates the
