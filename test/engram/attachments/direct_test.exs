@@ -402,6 +402,23 @@ defmodule Engram.Attachments.DirectTest do
       assert {:error, :upload_too_old} = Direct.part_urls(user, vault, file.id, part)
     end
 
+    test "a retried start of a session older than 6 days gets no URLs either",
+         %{user: user, vault: vault} do
+      file = sealed("hello")
+      start!(user, vault, file, "a.txt")
+      old = DateTime.add(DateTime.utc_now(:second), -7 * 86_400)
+
+      {1, _} =
+        Repo.update_all(from(u in Upload, where: u.id == ^file.id), [set: [inserted_at: old]],
+          skip_tenant_check: true
+        )
+
+      # The bucket aborts it at 7 days: a replay must not hand out part URLs
+      # that part-urls itself refuses.
+      assert {:ok, [{:error, :upload_too_old}]} =
+               Direct.start(user, vault, [item(file, "a.txt")])
+    end
+
     test "a chunked (server-route) session is not a direct one", %{user: user, vault: vault} do
       {:ok, up} = Uploads.start(user, vault, %{"path" => "c.bin", "size_bytes" => 10})
 

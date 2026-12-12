@@ -338,8 +338,10 @@ defmodule Engram.Attachments.Direct do
           {:assembled, up.id}
 
         true ->
-          :ok = touch(user, vault, up)
-          {:ok, presigned(up, Enum.with_index(r.sums, 1))}
+          # The part-urls gate too: the bucket aborts the upload at 7 days.
+          with :ok <- young?(up),
+               :ok <- touch(user, vault, up),
+               do: {:ok, presigned(up, Enum.with_index(r.sums, 1))}
       end
     else
       {:error, :upload_id_conflict}
@@ -451,7 +453,7 @@ defmodule Engram.Attachments.Direct do
 
   defp insert_sessions(user, vault, {dek, dek_version}, rs) do
     Repo.with_tenant(user.id, fn ->
-      :ok = Repo.advisory_lock!("attachment_upload_start:" <> user.id)
+      :ok = Uploads.lock_starts!(user)
 
       with :ok <- Attachments.rotation_gate(user, dek_version),
            :ok <- not_draining(user) do
