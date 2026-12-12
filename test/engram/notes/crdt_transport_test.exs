@@ -3,6 +3,8 @@ defmodule Engram.Notes.CrdtTransportTest do
   # module on the shared-mode sandbox so room-spawning and read tests coexist.
   use Engram.DataCase, async: false
 
+  import Engram.YjsWire, only: [leb128: 1]
+
   alias Engram.Notes
   alias Engram.Notes.{CrdtBridge, CrdtRegistry, CrdtTransport, CrdtUpdateLog, Note}
   alias Yex.Sync.SharedDoc
@@ -766,10 +768,57 @@ defmodule Engram.Notes.CrdtTransportTest do
   end
 
   describe "safe_wire_frame?/1 (P0 #989 — WS state-vector DoS guard)" do
-    test "non-step1 frames are always allowed (step2, update, non-sync)" do
-      assert CrdtTransport.safe_wire_frame?(<<0, 1, 5>>), "syncStep2"
-      assert CrdtTransport.safe_wire_frame?(<<0, 2, 9>>), "update"
+    test "real step2 and update frames from y_ex's own encoder are allowed; other message types pass" do
+      doc = CrdtBridge.new_doc()
+      Yex.Text.insert(Yex.Doc.get_text(doc, "content"), 0, "hello")
+      {:ok, update} = Yex.encode_state_as_update(doc)
+
+      for kind <- [:sync_step2, :sync_update] do
+        {:ok, frame} = Yex.Sync.message_encode({:sync, {kind, update}})
+        assert CrdtTransport.safe_wire_frame?(frame), "#{kind}"
+      end
+
+      assert CrdtTransport.safe_wire_frame?(<<3>>), "query awareness"
       assert CrdtTransport.safe_wire_frame?(<<7, 7, 7>>), "not a sync message"
+    end
+
+    test "step2 and update frames whose update does not walk are rejected" do
+      # Payload length past the end, and an empty update.
+      refute CrdtTransport.safe_wire_frame?(<<0, 1, 5>>)
+      refute CrdtTransport.safe_wire_frame?(<<0, 2, 9>>)
+      refute CrdtTransport.safe_wire_frame?(<<0, 2, 0>>)
+    end
+
+    test "an update whose delete set claims ~4e9 ranges is rejected (never reaches y_ex)" do
+      # No structs; one delete-set client claiming u32::MAX ranges in 5
+      # bytes. Pure byte math here, never handed to a yrs decoder.
+      update = <<0, 1, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>
+
+      for kind <- [1, 2] do
+        refute CrdtTransport.safe_wire_frame?(<<0, kind, byte_size(update)>> <> update)
+      end
+    end
+
+    test "a message or sync tag longer than one byte is rejected" do
+      update = <<0, 1, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>
+      body = <<1, byte_size(update)>> <> update
+      # yrs reads this five-byte tag as sync (its u32 varint wraps).
+      refute CrdtTransport.safe_wire_frame?(<<0x80, 0x80, 0x80, 0x80, 0x10>> <> body)
+      # A two-byte step tag around a real update.
+      doc = CrdtBridge.new_doc()
+      Yex.Text.insert(Yex.Doc.get_text(doc, "content"), 0, "hello")
+      {:ok, real} = Yex.encode_state_as_update(doc)
+      refute CrdtTransport.safe_wire_frame?(<<0, 0x81, 0x00>> <> leb128(byte_size(real)) <> real)
+      assert CrdtTransport.safe_wire_frame?(<<0, 1>> <> leb128(byte_size(real)) <> real)
+      refute CrdtTransport.safe_wire_frame?(<<>>)
+    end
+
+    test "an update nesting Any values thousands deep is rejected" do
+      # One item at root "m" holding ContentAny: 5,000 arrays of one, a null.
+      nested = :binary.copy(<<117, 1>>, 5_000) <> <<126>>
+      update = <<1, 1, 1, 0, 0x28, 1, 1, ?m, 1, ?k, 1>> <> nested <> <<0>>
+      frame = <<0, 2>> <> leb128(byte_size(update)) <> update
+      refute CrdtTransport.safe_wire_frame?(frame)
     end
 
     test "a real step1 frame built by the library's own encoder is allowed" do

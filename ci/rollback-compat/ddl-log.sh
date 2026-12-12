@@ -70,10 +70,21 @@ ddl_migrations_arm() {
   sql "SELECT version FROM schema_migrations" | sort -u > "$RUNNER_TEMP/migrations-old.txt"
 }
 
+# Migration versions from file names on stdin (any directory prefix), by
+# Ecto's own rule: every "<digits>_<name>.exs" runs at boot, whatever the
+# digit count. Shared with check-migration-ddl.sh.
+ddl_migration_versions() {
+  sed -nE 's#^(.*/)?([0-9]+)_[^/]*\.exs$#\2#p' | sort -u
+}
+
+# The versions a map (default migration-ddl.txt) has lines for.
+ddl_map_versions() {
+  awk '$1 ~ /^[0-9]+$/ {print $1}' "${1:-$ddl_migration_map}" | sort -u
+}
+
 # NEW's migrations: the numbered files in NEW_REF's priv/repo/migrations.
 ddl_new_migrations() {
-  git ls-tree --name-only "$NEW_REF" priv/repo/migrations/ \
-    | sed -nE 's#^.*/([0-9]{14})_[^/]*\.exs$#\1#p' | sort -u
+  git ls-tree --name-only "$NEW_REF" priv/repo/migrations/ | ddl_migration_versions
 }
 
 # After ddl_log_read: fails unless NEW's boot ran exactly the migrations NEW

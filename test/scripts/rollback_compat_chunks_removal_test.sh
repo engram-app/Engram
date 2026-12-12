@@ -102,10 +102,8 @@ R3_DDL=('CREATE INDEX public.attachments_link_keys_stale_index' 'CREATE INDEX pu
   'DROP index public.attachments_link_keys_stale_index' 'DROP index public.note_links_link_keys_stale_index'
   'DROP index public.notes_link_keys_stale' 'DROP index public.notes_link_keys_stale_index')
 BYTES_DDL=('ALTER TABLE public.client_origin_stats' 'ALTER TABLE public.client_origin_stats')
-# Every version migration-ddl.txt names is a migration in the tree.
-for v in $(awk '$1 ~ /^[0-9]+$/ {print $1}' ci/rollback-compat/migration-ddl.txt | sort -u); do
-  grep -qx "$v" <<<"$ALL" || die "migration-ddl.txt names $v, which is no migration in priv/repo/migrations"
-done
+# That every version migration-ddl.txt names is a migration in the tree is
+# check-migration-ddl.sh's job (rollback_compat_migration_ddl_test.sh).
 DB="$TMP/schema-migrations"
 ddl_log_arm() { :; }
 sql() { case $1 in *schema_migrations*) cat "$DB" ;; *) echo 0 ;; esac; }

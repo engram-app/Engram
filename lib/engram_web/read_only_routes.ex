@@ -14,6 +14,8 @@ defmodule EngramWeb.ReadOnlyRoutes do
     * `/api/search`: a query, sent as a body.
     * `/api/billing/plan-change/preview`: prices a hypothetical plan swap,
       changes and mints nothing (see the router).
+    * `/api/attachments/hash-match`: compares client digests with stored
+      attachment hashes, a batch read sent as a body.
 
   These POSTs write, but no vault data (no note, folder, attachment or
   vault), so a read-only credential may make them, exactly as it may call
@@ -36,6 +38,7 @@ defmodule EngramWeb.ReadOnlyRoutes do
     ["api", "mcp"],
     ["api", "search"],
     ["api", "billing", "plan-change", "preview"],
+    ["api", "attachments", "hash-match"],
     # Write no vault data (above).
     ["api", "feedback"],
     ["api", "telemetry", "spans"]

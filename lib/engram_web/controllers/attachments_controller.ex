@@ -11,6 +11,7 @@ defmodule EngramWeb.AttachmentsController do
   alias Engram.Billing
   alias Engram.FileTime
   alias Engram.Links
+  alias Engram.Notes.PathSanitizer
   alias Engram.Storage.MimeWhitelist
 
   action_fallback EngramWeb.FallbackController
@@ -143,7 +144,10 @@ defmodule EngramWeb.AttachmentsController do
         nil
       )
     else
-      case MimeWhitelist.check(effective_mime, path) do
+      case upload_gate(effective_mime, path) do
+        {:error, :invalid_path} ->
+          invalid_path(conn)
+
         {:error, :invalid_mime} ->
           conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -364,6 +368,9 @@ defmodule EngramWeb.AttachmentsController do
       # Defense in depth: the context enforces the gate too. The pre-check
       # above answers first on the HTTP path; these keep a context rejection
       # from falling into the changeset clause below.
+      {:error, :invalid_path} ->
+        invalid_path(conn)
+
       {:error, :invalid_mime} ->
         conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -422,7 +429,7 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
 
-      {:error, reason} = error when reason in [:conflict, :not_found] ->
+      {:error, reason} = error when reason in [:conflict, :not_found, :invalid_path] ->
         error
     end
   end
@@ -527,6 +534,68 @@ defmodule EngramWeb.AttachmentsController do
 
   def batch_delete(conn, _params) do
     conn |> put_status(400) |> json(%{error: "missing required param: paths"})
+  end
+
+  # Read-only and ungated like the downloads it replaces: a downgraded user
+  # can still pull what they already have.
+  operation(:hash_match,
+    operation_id: "attachments-hash-match",
+    summary: "Find attachments the server holds byte-identical to local files",
+    description:
+      "Takes up to #{Engram.Batch.batch_request_max()} `{path, plaintext_digest}` pairs, the " <>
+        "digest being the file's v2 " <>
+        "plaintext digest (SHA-256 over the 4-byte big-endian count of 8 MiB chunks followed " <>
+        "by each chunk's SHA-256) as 64 hex characters. Returns the pairs whose live " <>
+        "attachment holds exactly those bytes, with its `content_hash`, so a sync client can " <>
+        "skip downloading them. Reads no file content. 400 for a malformed pair, 422 over the cap.",
+    tags: ["Attachments"],
+    request_body:
+      {"Paths and digests", "application/json", Schemas.AttachmentHashMatchRequest,
+       required: true},
+    responses: [
+      ok: {"Matches", "application/json", Schemas.AttachmentHashMatchResponse},
+      bad_request: {"Malformed pairs", "application/json", Schemas.MessageError},
+      unprocessable_entity: {"Too many pairs", "application/json", Schemas.Error}
+    ]
+  )
+
+  def hash_match(conn, %{"items" => items}) when is_list(items) do
+    # The cap before any decode: an oversized body is refused (422) unread.
+    with :ok <- Engram.Batch.check_request_size(items),
+         {:ok, pairs} <- digest_pairs(items),
+         {:ok, matches} <-
+           Attachments.match_digests(conn.assigns.current_user, conn.assigns.current_vault, pairs) do
+      json(conn, %{matches: matches})
+    else
+      :error -> hash_match_bad_request(conn)
+      {:error, _} = error -> error
+    end
+  end
+
+  def hash_match(conn, _params), do: hash_match_bad_request(conn)
+
+  defp hash_match_bad_request(conn) do
+    conn
+    |> put_status(400)
+    |> json(%{error: "items must be a list of {path, plaintext_digest} (64 hex chars)"})
+  end
+
+  defp digest_pairs(items) do
+    Enum.reduce_while(items, {:ok, []}, fn
+      %{"path" => path, "plaintext_digest" => hex}, {:ok, acc}
+      when is_binary(path) and path != "" and is_binary(hex) and byte_size(hex) == 64 ->
+        case Base.decode16(hex, case: :mixed) do
+          {:ok, digest} -> {:cont, {:ok, [{path, digest} | acc]}}
+          :error -> {:halt, :error}
+        end
+
+      _, _ ->
+        {:halt, :error}
+    end)
+    |> case do
+      {:ok, pairs} -> {:ok, Enum.reverse(pairs)}
+      :error -> :error
+    end
   end
 
   operation(:index,
@@ -942,6 +1011,16 @@ defmodule EngramWeb.AttachmentsController do
     })
   end
 
+  # The upload's path rules, then its type gate: the order the context
+  # (`Attachments.upsert_attachment/3`) applies them in.
+  defp upload_gate(mime, path) do
+    with :ok <- path |> PathSanitizer.sanitize() |> PathSanitizer.check(),
+         do: MimeWhitelist.check(mime, path)
+  end
+
+  @doc false
+  def invalid_path(conn), do: conn |> put_status(422) |> json(%{error: "invalid_path"})
+
   # Types safe to render inline in the browser on the API origin. Raster images
   # and PDFs are inert; SVG (script via <script>) and HTML/XML (script via
   # markup or XSLT) are NOT — they force-download. Everything not on this list
@@ -960,7 +1039,9 @@ defmodule EngramWeb.AttachmentsController do
     # serve gate must agree on what a value MEANS, or the same media type gets
     # opposite answers depending on whitespace. Normalizing here only, as an
     # earlier version of this fix did, was how that split appeared.
-    case MimeWhitelist.normalize(mime) do
+    # `servable/1` first: a stored list (`image/png, text/html`, from before
+    # the upload gate refused one) is served as octet-stream, so never inline.
+    case mime |> MimeWhitelist.servable() |> MimeWhitelist.normalize() do
       "image/svg+xml" -> false
       "application/pdf" -> true
       "text/plain" -> true

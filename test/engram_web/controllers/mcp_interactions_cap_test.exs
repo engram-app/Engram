@@ -45,10 +45,23 @@ defmodule EngramWeb.McpInteractionsCapTest do
     assert result["isError"] == true
     assert result["_meta"]["engram.page/error_code"] == "rate_limited"
     [%{"text" => text}] = result["content"]
-    assert text =~ "interactions_per_day"
+    assert text =~ "Engram tool calls a day"
     assert text =~ ~r/\b2\b/
     assert text =~ ~r/00:00 UTC \(in about \d+h\)/
     assert text =~ Engram.Billing.LimitCopy.upgrade_url(:mcp)
+  end
+
+  # The machine-readable key a client routes on ("upgrade", not "retry"), the
+  # MCP twin of the REST 402's `limit_key`; the text stays plain words.
+  test "the refusal carries the limit key in _meta, not the text", %{conn: conn, user: user} do
+    set_cap(user, 1)
+    refute call(conn)["result"]["isError"]
+
+    result = call(conn)["result"]
+    assert result["isError"] == true
+    assert result["_meta"]["engram.page/limit_key"] == "interactions_per_day"
+    assert result["_meta"]["engram.page/error_code"] == "rate_limited"
+    refute hd(result["content"])["text"] =~ "interactions_per_day"
   end
 
   test "a read tool is refused too, not only search", %{conn: conn, user: user} do

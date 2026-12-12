@@ -256,8 +256,9 @@ defmodule EngramWeb.CrdtChannel do
         {:reply, {:error, %{reason: "rate_limited"}}, socket}
 
       {:error, :implausible_state_vector} ->
-        # A crafted syncStep1 whose state vector would OOM-abort the whole VM
-        # in the y_ex NIF (P0 #989). Rejected before it reaches SharedDoc.
+        # A sync frame whose state vector or update fails the bounds walk
+        # (CrdtTransport.safe_wire_frame?/1, P0 #989): decoding it could end
+        # the whole VM in the y_ex NIF. Rejected before it reaches SharedDoc.
         log_dropped(socket, doc_id, :implausible_state_vector)
         {:reply, {:error, %{reason: "implausible_state_vector"}}, socket}
 
@@ -511,8 +512,13 @@ defmodule EngramWeb.CrdtChannel do
       {:error, :bad_doc_id} ->
         {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
 
-      {:error, :bad_path} ->
-        {:reply, {:error, %{reason: "bad_path"}}, socket}
+      # `reason: "bad_doc_id"` on purpose: it is in every released plugin's
+      # TERMINAL list (crdt-op-dispatch.ts), so the op is dropped and logged and
+      # no local file is touched. Any reason a plugin does not know (the old
+      # `bad_path` included) reads as a server fault and pauses EVERY create in
+      # the vault with backoff. `error` names the real cause for new clients.
+      {:error, :invalid_path} ->
+        {:reply, {:error, %{reason: "bad_doc_id", error: "invalid_path"}}, socket}
     end
   end
 
@@ -1967,11 +1973,12 @@ defmodule EngramWeb.CrdtChannel do
   # nil / non-binary / blank-after-trim path is rejected before it ever
   # reaches genesis_crdt_note/4 — path may be cleartext, so the reply never
   # echoes the raw value back.
-  defp validate_create_path(p) when is_binary(p) do
-    if String.trim(p) == "", do: {:error, :bad_path}, else: :ok
+  # The one note-path rule (`PathSanitizer.validate/1`), checked before any
+  # claim or row write: an outside-vault path (`file:/Users/a/n.md`) used to
+  # be cleaned into `file/Users/a/n.md` and synced back into every vault.
+  defp validate_create_path(path) do
+    with {:ok, _clean} <- PathSanitizer.validate(path), do: :ok
   end
-
-  defp validate_create_path(_), do: {:error, :bad_path}
 
   @impl true
   def terminate(reason, socket) do
@@ -2362,8 +2369,8 @@ defmodule EngramWeb.CrdtChannel do
   # (deps/y_ex/lib/server/doc_server_worker.ex:30-37). Discarding that and
   # replying `{:ok, %{}}` anyway tells the client its edit was delivered when
   # y_ex threw it away — the same silent-drop class as casting into a dead room,
-  # one step further down the pipe. guard_frame/1 does NOT cover this: it checks
-  # state-vector plausibility, not that the frame is a well-formed Yjs message.
+  # one step further down the pipe. guard_frame/1 does NOT cover all of this: it
+  # bounds the decode, but a frame that walks cleanly can still fail to apply.
   @doc false
   # Public for the same reason as release_room/3 below: the dead-room path is
   # a RACE and cannot be driven deterministically through push/3 — the existing
@@ -2623,8 +2630,9 @@ defmodule EngramWeb.CrdtChannel do
   # A syncStep1 frame carries a client state vector that reaches the y_ex NIF
   # (SharedDoc.send_yjs_message -> encode_state_as_update). A crafted vector
   # OOM-aborts the ENTIRE BEAM node, uncatchable — reuse the REST transport's
-  # plausibility guard to reject it before it is applied (P0 #989). Non-step1
-  # frames pass through unchanged.
+  # plausibility guard to reject it before it is applied (P0 #989). Step2 and
+  # update frames get the same treatment for their update (counts backed by
+  # bytes, Any nesting capped): see CrdtTransport.safe_wire_frame?/1.
   # The note-size cap (CrdtBridge.fits?/2) for frames that carry content: a
   # sync step 2 or an update. A step 1 (a state vector) or awareness frame
   # adds no text. Asked of the room's doc before the relay, because the

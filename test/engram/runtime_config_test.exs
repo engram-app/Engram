@@ -18,15 +18,28 @@ defmodule Engram.RuntimeConfigTest do
       cfg = RuntimeConfig.keyword_store(getenv(Map.put(@kw, "KEYWORD_FEED", "on")))
       assert cfg[:keyword_feed] == true and cfg[:keyword_read] == :sparse
       assert cfg[:kwsearch][:token_keys] == [@cur, @next], "keys are trimmed"
-      assert cfg[:kwsearch][:feed_max_age_h] == 48
+      assert cfg[:kwsearch][:feed_max_age_h] == 48, "the F2 horizon (Todd 2026-11-26)"
+      assert cfg[:keyword_shadow_permille] == 0, "the shadow compare is off by default"
     end
 
-    test "KEYWORD_READ=tantivy is refused until the backfill exists (P2 part 2)" do
-      # A fresh feed holds only chunks indexed after it was turned on, so
-      # reading it would silently lose every reused chunk (delta review).
+    test "KEYWORD_SHADOW_RATE: a share from 0 to 1, anything else refuses to boot" do
+      on = Map.put(@kw, "KEYWORD_FEED", "on")
+      cfg = RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_SHADOW_RATE", "0.05")))
+      assert cfg[:keyword_shadow_permille] == 50
+
+      for bad <- ~w(1.5 -0.1 lots) do
+        assert_raise RuntimeError, ~r/KEYWORD_SHADOW_RATE/, fn ->
+          RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_SHADOW_RATE", bad)))
+        end
+      end
+    end
+
+    test "KEYWORD_READ=tantivy stays refused until the shadow compare and coverage gate pass" do
+      # Todd 2026-11-26: the sparse store stays the live keyword path until
+      # then, backfill or not.
       on = Map.put(@kw, "KEYWORD_FEED", "on")
 
-      assert_raise RuntimeError, ~r/backfill/, fn ->
+      assert_raise RuntimeError, ~r/shadow compare and coverage gate/, fn ->
         RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_READ", "tantivy")))
       end
 
@@ -65,6 +78,47 @@ defmodule Engram.RuntimeConfigTest do
 
       assert_raise RuntimeError, ~r/at most two/, fn ->
         RuntimeConfig.keyword_store(getenv(Map.put(on, "KWSEARCH_TOKEN_KEYS", three)))
+      end
+    end
+  end
+
+  describe "keyword_store/1 kwsearch TLS CA" do
+    @kw_on %{
+      "KEYWORD_FEED" => "on",
+      "KWSEARCH_URL" => "https://kw:7700",
+      "KWSEARCH_TOKEN_KEYS" => String.duplicate("c", 32)
+    }
+
+    defp ca_pem do
+      %{cert: der} = :public_key.pkix_test_root_cert(~c"kwsearch test CA", digest: :sha256)
+      {der, :public_key.pem_encode([{:Certificate, der, :not_encrypted}])}
+    end
+
+    defp kw(env), do: RuntimeConfig.keyword_store(getenv(Map.merge(@kw_on, env)))[:kwsearch]
+
+    test "KWSEARCH_CA_PEM: inline PEM becomes DER cacerts" do
+      {der, pem} = ca_pem()
+      cfg = kw(%{"KWSEARCH_CA_PEM" => pem})
+      assert cfg[:cacerts] == [der]
+      assert cfg[:ca_file] == nil
+    end
+
+    test "KWSEARCH_CA_PEM takes precedence over KWSEARCH_CA_FILE" do
+      {der, pem} = ca_pem()
+      cfg = kw(%{"KWSEARCH_CA_PEM" => pem, "KWSEARCH_CA_FILE" => "/etc/kw/ca.pem"})
+      assert cfg[:cacerts] == [der]
+      assert cfg[:ca_file] == nil, "the file is ignored when the inline PEM is set"
+    end
+
+    test "KWSEARCH_CA_FILE alone still works, blank inline PEM is unset" do
+      cfg = kw(%{"KWSEARCH_CA_FILE" => "/etc/kw/ca.pem", "KWSEARCH_CA_PEM" => "  "})
+      assert cfg[:ca_file] == "/etc/kw/ca.pem"
+      assert cfg[:cacerts] == nil
+    end
+
+    test "KWSEARCH_CA_PEM with no certificate refuses to boot" do
+      assert_raise RuntimeError, ~r/KWSEARCH_CA_PEM holds no certificate/, fn ->
+        kw(%{"KWSEARCH_CA_PEM" => "not a pem"})
       end
     end
   end
@@ -287,6 +341,82 @@ defmodule Engram.RuntimeConfigTest do
       assert RuntimeConfig.ci_gated_int_override(env, "PRE_AUTH_RATE_LIMIT_OVERRIDE") == :none
       assert RuntimeConfig.ci_gated_int_override(env, "CRDT_MSG_RATE_LIMIT_OVERRIDE") == :none
       assert RuntimeConfig.ci_gated_int_override(env, "CRDT_HS_RATE_LIMIT_OVERRIDE") == :none
+    end
+  end
+
+  describe "auth_provider/2" do
+    test "an explicit provider is honoured" do
+      assert RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "clerk"}), :prod) == :clerk
+      assert RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "local"}), :prod) == :local
+    end
+
+    test "an unknown provider refuses to boot" do
+      assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+        RuntimeConfig.auth_provider(getenv(%{"AUTH_PROVIDER" => "none"}), :prod)
+      end
+    end
+
+    # A SaaS task definition that lost AUTH_PROVIDER would boot with password
+    # registration and the admin plane open over customer data.
+    test "unset in prod with any SaaS variable refuses to boot" do
+      for {var, value} <- [
+            {"ENGRAM_SAAS_ONLY", "true"},
+            {"CLERK_JWKS_URL", "https://x.clerk.accounts.dev/.well-known/jwks.json"},
+            {"CLERK_ISSUER", "https://x.clerk.accounts.dev"},
+            {"CLERK_PUBLISHABLE_KEY", "pk_live_x"},
+            {"CLERK_SECRET_KEY", "sk_live_x"},
+            {"PADDLE_API_KEY", "pdl_x"}
+          ] do
+        assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+          RuntimeConfig.auth_provider(getenv(%{var => value}), :prod)
+        end
+      end
+    end
+
+    test "SaaS-only with local auth refuses to boot" do
+      assert_raise RuntimeError, ~r/AUTH_PROVIDER/, fn ->
+        RuntimeConfig.auth_provider(
+          getenv(%{"AUTH_PROVIDER" => "local", "ENGRAM_SAAS_ONLY" => "true"}),
+          :prod
+        )
+      end
+    end
+
+    # Self-host images ship without AUTH_PROVIDER; they must keep booting.
+    test "unset in prod with no SaaS variable is self-host: local" do
+      assert RuntimeConfig.auth_provider(getenv(%{}), :prod) == :local
+      assert RuntimeConfig.auth_provider(getenv(%{"CLERK_JWKS_URL" => ""}), :prod) == :local
+
+      assert RuntimeConfig.auth_provider(getenv(%{"ENGRAM_SAAS_ONLY" => "false"}), :prod) ==
+               :local
+    end
+
+    test "dev and test default to local whatever else is set" do
+      assert RuntimeConfig.auth_provider(getenv(%{"PADDLE_API_KEY" => "pdl_x"}), :dev) == :local
+      assert RuntimeConfig.auth_provider(getenv(%{"CLERK_ISSUER" => "x"}), :test) == :local
+    end
+  end
+
+  describe "clerk_authorized_parties/1" do
+    test "parses a comma-separated list" do
+      env = getenv(%{"CLERK_AUTHORIZED_PARTIES" => " https://a.test, ,https://b.test "})
+      assert RuntimeConfig.clerk_authorized_parties(env) == ["https://a.test", "https://b.test"]
+    end
+
+    # An empty allowlist accepts tokens minted for any origin of the Clerk
+    # instance. SaaS prod must never run that way.
+    test "SaaS-only with an empty or missing allowlist refuses to boot" do
+      for value <- [nil, "", " , "] do
+        env = getenv(%{"ENGRAM_SAAS_ONLY" => "true", "CLERK_AUTHORIZED_PARTIES" => value})
+
+        assert_raise RuntimeError, ~r/CLERK_AUTHORIZED_PARTIES/, fn ->
+          RuntimeConfig.clerk_authorized_parties(env)
+        end
+      end
+    end
+
+    test "outside SaaS-only an empty allowlist is still allowed (self-host, staging)" do
+      assert RuntimeConfig.clerk_authorized_parties(getenv(%{})) == []
     end
   end
 
