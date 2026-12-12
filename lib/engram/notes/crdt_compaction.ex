@@ -369,6 +369,8 @@ defmodule Engram.Notes.CrdtCompaction do
            {:ok, note} <- Notes.get_note_row_by_id(user, vault, note_id),
            :ok <- behind(client_gen, note.crdt_generation),
            true <- CrdtBridge.markdown_path?(note.path) || {:error, :not_markdown} do
+        interleave_hook(:rebase_before_write)
+
         # Writes the archive under the user's current DEK: never mid-rotation.
         RotationGate.gated(fn ->
           case Repo.with_tenant(user.id, fn ->
@@ -510,16 +512,24 @@ defmodule Engram.Notes.CrdtCompaction do
   # The device's edits, three-way-merged onto whatever the note holds now,
   # through the one locked read-modify-write, inside the rebase transaction
   # (its side effects run after the commit, `Repo.after_commit/1`).
-  defp write_rebase(user, vault, note, base, ours, opts) do
+  #
+  # The write finds the note by the path read before this transaction. A
+  # rename since, with another note created at that path, would land this
+  # note's edits on that other note: the written row must be this note, or
+  # the whole rebase rolls back and the device retries on a fresh read.
+  defp write_rebase(user, vault, %Note{id: id} = note, base, ours, opts) do
     rebuild = fn current -> three_way(base, ours, current, note.path) end
     write_opts = [actor: "sync"] ++ Keyword.take(opts, [:surface, :broadcast_from])
 
     case Notes.rmw_note(user, vault, note.path, rebuild, write_opts) do
-      {{:ok, %Note{} = written}, _meta} ->
+      {{:ok, %Note{id: ^id} = written}, _meta} ->
         {:ok, %{generation: written.crdt_generation, outcome: :rebased}}
 
-      {{:ok, {:unchanged, _}}, _meta} ->
+      {{:ok, {:unchanged, %{id: ^id}}}, _meta} ->
         {:ok, %{generation: note.crdt_generation, outcome: :unchanged}}
+
+      {{:ok, _another_note}, _meta} ->
+        {:error, :note_moved}
 
       {{:error, reason}, _meta} ->
         {:error, reason}

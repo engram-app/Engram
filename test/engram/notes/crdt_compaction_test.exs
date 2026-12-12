@@ -296,6 +296,43 @@ defmodule Engram.Notes.CrdtCompactionTest do
       assert served_text(user, vault) == "OFFLINE EDIT\n" <> @body
     end
 
+    # The rebase reads the note by id, then writes it by that path. A rename
+    # in between, with another note created at the old path, must not carry
+    # this note's offline edit into that other note.
+    test "a rebase never writes another note that took the path", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      bloated = bloat!(user, note)
+      offline = device_doc(bloated, "OFFLINE EDIT\n" <> @body)
+      assert {:ok, %{generation: 1}} = CrdtCompaction.compact(user, note.id, @opts)
+
+      other = "# Other\n\nA different note.\n"
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :rebase_before_write ->
+          if Process.put(:raced, true) == nil do
+            {:ok, _} = Notes.rename_note(user, vault, @path, "moved.md")
+
+            {:ok, _} =
+              Notes.upsert_note(user, vault, %{"path" => @path, "content" => other}, actor: "api")
+          end
+
+        _ ->
+          :ok
+      end)
+
+      assert {:error, _} = CrdtCompaction.rebase(user, vault, note.id, 0, offline)
+      assert served_text(user, vault) == other
+
+      # The device's retry reads the note where it is now and lands there once.
+      assert {:ok, %{outcome: :rebased}} = CrdtCompaction.rebase(user, vault, note.id, 0, offline)
+      assert served_text(user, vault) == other
+      {:ok, moved} = Notes.get_note(user, vault, "moved.md")
+      assert occurrences(moved.content, "OFFLINE EDIT") == 1
+    end
+
     test "a device with nothing unsynced is unchanged", %{user: user, vault: vault, note: note} do
       bloated = bloat!(user, note)
       assert {:ok, _} = CrdtCompaction.compact(user, note.id, @opts)
