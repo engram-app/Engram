@@ -146,17 +146,18 @@ defmodule Engram.Notes.CrdtDeliver do
 
   @doc """
   `fanout_idle/3` for a caller that already holds the committed state: the
-  CRDT checkpoint passes what it just wrote as `{state, head, seq, gen}`, so
-  there is no second user fetch, tenant transaction or decrypt. `gen` is
-  required: a defaulted 0 would send a compacted note's bytes to plugins
-  that predate generations (`CrdtGeneration.fanout/2`).
+  CRDT checkpoint passes what it just wrote as `{state, head, seq}`, so there is
+  no second user fetch, tenant transaction or decrypt.
   """
   @spec fanout_state(
           String.t(),
           String.t(),
           String.t(),
-          {binary(), term(), integer(), non_neg_integer()}
+          {binary(), term(), integer()} | {binary(), term(), integer(), non_neg_integer()}
         ) :: :ok
+  def fanout_state(user_id, vault_id, note_id, {state, head, seq}),
+    do: fanout_state(user_id, vault_id, note_id, {state, head, seq, 0})
+
   def fanout_state(user_id, vault_id, note_id, {state, head, seq, gen}) do
     _ = emit_idle(user_id, vault_id, note_id, state, head, seq, gen)
     :ok
