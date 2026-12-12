@@ -22,91 +22,18 @@ defmodule Engram.Indexing.ChunkRows do
   cannot express) is the only raw SQL here, as `Notes.BulkRename` does for
   notes.
 
-  ## Retiring `chunks` (step 3, the code removal)
+  ## Retiring `chunks`
 
-  `chunks` is neither read nor written by any request path: `chunk_points`
-  is the only table of chunk rows. Release 0.107.0 (step 2) switched the
-  readers once the `chunk_points_backfill` copy was done or the write-stop
-  latch was set, and coded the `chunks` write stop behind the rollback
-  floor; 0.108.0, built with the floor at 0.107.1, stopped the writes on
-  SaaS and set the latch. This release needs the floor at
-  `reads_release/0` (`floor_test.exs`), so no rollback lands on a release
-  that still reads a `chunks` table nobody writes.
-
-  One install-only path remains, for an install whose copy has not
-  finished (a self-host mid-copy, or one with the copy switched off; SaaS
-  has it done): `copied?/0` is false there, and `retire!/1` deletes a
-  re-indexed, de-indexed or stripped note's `chunks` rows, so the copy
-  (`Engram.DataMigrations.ChunkPoints`) never brings back a row the note no
-  longer has. The table itself is dropped by a later release, once the
-  floor is at this one (`docs/superpowers/plans/2026-12-05-drop-chunks-table.md`).
+  `chunk_points` is the only table of chunk rows. Release R4 (0.111.0)
+  moved every reader and writer off the legacy `chunks` table; release R5
+  drops it (`Engram.Release.ChunksContract`, which also finishes the copy
+  on an install that never ran it).
   """
 
   import Ecto.Query
 
-  alias Engram.DataMigrations
-  alias Engram.Notes.{Chunk, ChunkPoint, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Repo
-
-  # The first release that never reads `chunks` and never needs it written
-  # (release 0.107.0 once the latch below is set): the rollback floor this
-  # release needs.
-  @reads_release "release-v0.107.0"
-
-  # The copy's ledger at version 1, and release 0.107.0's latch (set by the
-  # first `chunks` write stop, never reopened). Either done means every
-  # chunk row lives on `chunk_points`.
-  @ledger "chunk_points_backfill"
-  @ledger_version 1
-  @stopped "chunks_write_stopped"
-
-  @doc "The release the rollback floor must reach before this one ships (see the moduledoc)."
-  @spec reads_release() :: String.t()
-  def reads_release, do: @reads_release
-
-  @doc """
-  Whether every chunk row already lives on `chunk_points`: the copy's
-  ledger is done, or release 0.107.0 latched its `chunks` write stop. True
-  on SaaS. `true` is cached per node for good (`DataMigrations.done?/2`);
-  `false` for the `:chunk_reads_gate` TTL (a minute), so an install whose
-  copy is open pays no ledger query per index pass.
-  """
-  @spec copied?() :: boolean()
-  def copied? do
-    DataMigrations.cached_done?(@ledger, @ledger_version) or
-      DataMigrations.cached_done?(@stopped, 1) or
-      Engram.Cache.fetch(:chunk_reads_gate, :points, &load_copied/0)
-  end
-
-  # Only `false` is stored: `true` lives in `done?/2`'s persistent_term.
-  defp load_copied do
-    if DataMigrations.done?(@ledger, @ledger_version) or DataMigrations.done?(@stopped, 1),
-      do: Engram.Cache.no_store(true),
-      else: false
-  end
-
-  @doc "Drops this node's cached `copied?/0` answer (`DataMigrations.forget/2`, a reopen)."
-  @spec forget_copied() :: :ok
-  def forget_copied, do: Engram.Cache.evict_local(:chunk_reads_gate, :points)
-
-  @doc """
-  Deletes the notes' `chunks` rows while the copy is open (`copied?/0`
-  false), else nothing: the notes were just re-indexed, de-indexed or
-  stripped, so their `chunks` rows no longer describe them. In the
-  caller's tenant transaction, after its `lock_notes!/2` (or
-  `commit_index`'s note lock).
-  """
-  @spec retire!([Ecto.UUID.t()]) :: :ok
-  def retire!([]), do: :ok
-
-  def retire!(note_ids) when is_list(note_ids) do
-    if copied?() do
-      :ok
-    else
-      {_, _} = Repo.delete_all(from(c in Chunk, where: c.note_id in ^note_ids))
-      :ok
-    end
-  end
 
   @doc """
   `note_id`'s `chunk_points` rows, as maps of `point_id`, `position`,

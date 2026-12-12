@@ -123,8 +123,7 @@ defmodule Engram.Release.FloorTest do
   # (Engram#2826), so it is not a safe rollback target. The floor tag must
   # contain 2806 and 2826 (`priv/release_floor_contains`).
   test "the floor covers 0.107.1, which reads chunk_points only and sweeps linearly" do
-    assert Engram.Indexing.ChunkRows.reads_release() == "release-v0.107.0"
-    assert Floor.at_least?(Engram.Indexing.ChunkRows.reads_release())
+    assert Floor.at_least?("release-v0.107.0")
     assert Floor.at_least?("release-v0.107.1")
 
     pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
@@ -136,5 +135,20 @@ defmodule Engram.Release.FloorTest do
       assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
       assert String.starts_with?(line, sha <> " "), pr
     end
+  end
+
+  # R5 (`Engram.Release.ChunksContract`) drops the `chunks` table. 0.107.1 to
+  # 0.110.0 still delete a note's `chunks` rows on re-index, trash strip,
+  # CleanupVault and hard delete, so a rollback to one of them fails those
+  # paths once the table is gone. R4 (0.111.0, Engram#2824) is the first
+  # release that neither reads nor writes `chunks` on SaaS. The floor tag
+  # must contain R4's merge commit (`priv/release_floor_contains`).
+  test "the floor covers R4, which neither reads nor writes chunks" do
+    assert Floor.at_least?(Engram.Release.ChunksContract.reads_release())
+
+    pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
+
+    assert [line] = Enum.filter(pinned, &String.contains?(&1, "Engram#2824"))
+    assert String.starts_with?(line, "64a477f2c9fa6088b709fe9e34dad448ff3a3fda ")
   end
 end
