@@ -4690,7 +4690,10 @@ jobs:
           git fetch origin main --depth=50 >/dev/null 2>&1 || true
           # The email catalog gate (frontend/src/i18n/email-keys.test.ts) reads
           # these backend files, so an email-only change must run it too.
-          if git diff --quiet origin/main HEAD -- frontend/ lib/engram/mailer.ex lib/engram/email/template.ex lib/engram/legal/seeder.ex priv/i18n/email/ 2>/dev/null; then
+          # verify.yml is here because it defines this job: a change to these
+          # steps (e.g. the vitest worker cap) must be proven by running them.
+          # The fingerprint's ci-meta group already treats it the same way.
+          if git diff --quiet origin/main HEAD -- frontend/ .github/workflows/verify.yml lib/engram/mailer.ex lib/engram/email/template.ex lib/engram/legal/seeder.ex priv/i18n/email/ 2>/dev/null; then
             echo "Skipped: no frontend/ or email-string changes vs main."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -4757,10 +4760,21 @@ jobs:
         working-directory: frontend
         run: bun run tsc --noEmit
 
+      # Worker cap: this job is pinned to the `light` pool, i.e. the 5 runners
+      # that share ONE FastRaid VM (homelab runner-vm-bringup #15). vitest's
+      # default is one fork per vCPU minus one, so every concurrent copy of this
+      # job (PR + merge_group runs stack up 3-4 deep) forked a full set and the
+      # VM ran several times more forks than cores. Tests that take ~1.5 s on a
+      # calm box then starved past the 5 s timeout (issue 2941: 978 s suite,
+      # 10 timeouts, vs 228 s green on the same VM). 3 workers x 5 runners
+      # keeps the fork count near the VM's core count, so a running test gets
+      # a core. The nproc/load line below records what the VM actually has.
       - name: Unit tests (vitest run)
         if: steps.guard.outputs.skip != 'true'
         working-directory: frontend
-        run: bun run test
+        run: |
+          echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg)"
+          bun run test --maxWorkers=3
 
       # Dockerfile:42-46 exists so self-host images never carry the SaaS
       # PostHog token. That's a comment, not an enforcement — this proves it
