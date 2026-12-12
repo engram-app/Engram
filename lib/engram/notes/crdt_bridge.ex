@@ -13,11 +13,14 @@ defmodule Engram.Notes.CrdtBridge do
   (spec §12a contract 4). NEVER use the `y_ex` default (`:bytes`).
   """
 
+  alias Engram.Logger.Metadata
   alias Engram.Native
   alias Engram.Notes.CanvasCodec
   alias Engram.Notes.CrdtTransport
   alias Engram.Notes.Frontmatter
   alias Engram.Notes.LineEndings
+
+  require Logger
 
   @text_name "content"
   @frontmatter_name "frontmatter"
@@ -88,9 +91,11 @@ defmodule Engram.Notes.CrdtBridge do
   literally (every doc would share it).
   """
   @spec doc_options() :: Yex.Doc.Options.t()
-  def doc_options do
+  def doc_options, do: doc_options(:rand.uniform(0xFFFF_FFFF))
+
+  defp doc_options(client_id) do
     %Yex.Doc.Options{
-      client_id: :rand.uniform(0xFFFF_FFFF),
+      client_id: client_id,
       offset_kind: :utf16,
       # The Rust NIF success typing infers collection_id: binary() (not nil).
       # Pass "" so the struct literal matches the NIF's inferred argument type
@@ -99,16 +104,141 @@ defmodule Engram.Notes.CrdtBridge do
     }
   end
 
-  @doc "A fresh Y.Doc, with `state` (a v1 update binary) applied when present."
+  @doc """
+  The Yjs client id every server-side write of note `note_id` mints its ops
+  under: one per note, the same on every node and across restarts.
+
+  A random id per write (`new_doc/0`) left one state-vector entry, struct
+  section and delete-set entry per text-changing save, about 25-29 bytes
+  that GC can never reclaim ("client-id accretion",
+  docs/context/crdt-bloat-measurement-traps.md). Same scheme as the vault
+  index's server doc (#2306), under its own hash tag.
+
+  Reusing an id is safe only while every doc that mints under it continues
+  the id's LATEST clock. `doc_from_state/2` gives the id only to a doc loaded
+  from stored state, `merge_plaintext_relative_to_snapshot/4` checks the tail
+  before it mints, and `guard_server_clock/3` refuses a persist that moves
+  the clock back.
+  """
+  @spec server_client_id(String.t()) :: non_neg_integer()
+  def server_client_id(note_id) when is_binary(note_id),
+    do: stable_client_id(:crdt_note_server, note_id)
+
+  @doc """
+  The one derivation of a stable server-side Yjs client id: `tag` names the
+  doc family (`:crdt_note_server` per note, `:crdt_index_server` per vault
+  index), `key` the doc. The same on every node and across restarts; a full
+  32-bit range, as Yjs client ids are.
+  """
+  @spec stable_client_id(atom(), String.t()) :: non_neg_integer()
+  def stable_client_id(tag, key) when is_atom(tag) and is_binary(key),
+    do: :erlang.phash2({tag, key}, 4_294_967_296)
+
+  @doc "A fresh Y.Doc that mints under `server_client_id(note_id)`."
+  @spec server_doc(String.t()) :: Yex.Doc.t()
+  def server_doc(note_id), do: Yex.Doc.with_options(doc_options(server_client_id(note_id)))
+
+  @doc """
+  A fresh Y.Doc, with `state` (a v1 update binary) applied when present. Its
+  client id is random: use it for docs that read, fold or answer, and for
+  writes that start a lineage.
+  """
   @spec doc_from_state(binary() | nil) :: {:ok, Yex.Doc.t()} | {:error, term()}
   def doc_from_state(nil), do: {:ok, new_doc()}
+  def doc_from_state(state) when is_binary(state), do: apply_state(new_doc(), state)
 
-  def doc_from_state(state) when is_binary(state) do
-    doc = new_doc()
+  @doc """
+  The doc a server write of note `note_id` mints into: `state` (the note's
+  STORED snapshot) applied to `server_doc(note_id)`, so the write continues
+  the server id's stored clock instead of adding a client id.
 
+  `nil` (no stored state: a new note, a legacy row, a row whose state was
+  stripped or repaired away) gets a random id. With nothing stored, the
+  server cannot know the id's last clock, and a device may still hold ops a
+  reset lineage minted under it; restarting at clock 0 there would mint ops
+  those devices take for ones they already have and drop. One random id per
+  lineage costs one client, once.
+  """
+  @spec doc_from_state(binary() | nil, String.t()) :: {:ok, Yex.Doc.t()} | {:error, term()}
+  def doc_from_state(nil, _note_id), do: {:ok, new_doc()}
+
+  def doc_from_state(state, note_id) when is_binary(state) and is_binary(note_id),
+    do: apply_state(server_doc(note_id), state)
+
+  defp apply_state(doc, state) do
     case Yex.apply_update(doc, state) do
       :ok -> {:ok, doc}
       {:error, reason} -> {:error, {:apply_update_failed, reason}}
+    end
+  end
+
+  @doc """
+  The clock `doc` holds for `client_id`: how many of its ops it has seen (0
+  when none). Decoded by y_ex's Rust state-vector reader, O(clients).
+  """
+  @spec clock_of(Yex.Doc.t(), non_neg_integer()) :: non_neg_integer()
+  def clock_of(%Yex.Doc{} = doc, client_id),
+    do: sv_clock(Yex.encode_state_vector!(doc), client_id)
+
+  defp sv_clock(sv, client_id) do
+    case Yex.decode_state_vector(sv) do
+      {:ok, clocks} -> Map.get(clocks, client_id, 0)
+      {:error, _} -> 0
+    end
+  end
+
+  @doc """
+  The clock a stored v1 `state` holds for note `note_id`'s server id (0 for
+  `nil`), read from the update's state vector without integrating it into a
+  doc: a fraction of `doc_from_state/1`'s cost on a many-client state. An
+  unreadable state is an error, as it is for `doc_from_state/1`.
+  """
+  @spec state_server_clock(binary() | nil, String.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def state_server_clock(nil, _note_id), do: {:ok, 0}
+
+  def state_server_clock(state, note_id) when is_binary(state) do
+    with {:ok, sv} <- Yex.encode_state_vector_from_update(state),
+         {:ok, clocks} <- Yex.decode_state_vector(sv) do
+      {:ok, Map.get(clocks, server_client_id(note_id), 0)}
+    else
+      {:error, reason} -> {:error, {:apply_update_failed, reason}}
+    end
+  end
+
+  @doc "The clock `doc` holds for note `note_id`'s server id (0 for `nil`)."
+  @spec server_clock(Yex.Doc.t() | nil, String.t()) :: non_neg_integer()
+  def server_clock(nil, _note_id), do: 0
+  def server_clock(%Yex.Doc{} = doc, note_id), do: clock_of(doc, server_client_id(note_id))
+
+  @doc """
+  The persist guard for a server write of note `note_id`: `new_doc`, about to
+  be stored, must hold at least `stored_clock`, the server id's clock in the
+  state it replaces (`server_clock/2` of the stored snapshot). A state behind
+  it would let the next write mint ops under ids devices already hold, which
+  they drop as duplicates: a silent lost edit. Refused as
+  `{:error, {:server_clock_regressed, stored, new}}`, logged at error and
+  counted on `[:engram, :crdt, :server_clock]` (`outcome: :regressed`).
+  """
+  @spec guard_server_clock(String.t(), non_neg_integer(), Yex.Doc.t()) ::
+          :ok | {:error, {:server_clock_regressed, non_neg_integer(), non_neg_integer()}}
+  def guard_server_clock(_note_id, 0, %Yex.Doc{}), do: :ok
+
+  def guard_server_clock(note_id, stored_clock, %Yex.Doc{} = new_doc) do
+    case server_clock(new_doc, note_id) do
+      new when new >= stored_clock ->
+        :ok
+
+      new ->
+        :telemetry.execute([:engram, :crdt, :server_clock], %{count: 1}, %{outcome: :regressed})
+
+        Logger.error(
+          "crdt server write refused: server client clock would go back " <>
+            "stored=#{stored_clock} new=#{new}",
+          Metadata.with_category(:error, :sync, note_id: note_id)
+        )
+
+        {:error, {:server_clock_regressed, stored_clock, new}}
     end
   end
 
@@ -239,12 +369,17 @@ defmodule Engram.Notes.CrdtBridge do
   This is a thin wrapper around `merge_plaintext_into_doc/2` for callers that
   hold a raw state binary (or nil for a fresh doc). Use `merge_plaintext_into_doc/2`
   directly when you already hold a doc (e.g. after replaying the tail-log).
-  `opts` as for `ingest_plaintext/3`.
+  `opts` as for `ingest_plaintext/3`, plus `note_id:` for a write that will
+  be STORED as that note's state: it mints under the note's server id
+  (`doc_from_state/2`). Without it the doc's id is random (a scratch merge).
   """
   @spec merge_plaintext(binary() | nil, String.t(), keyword()) ::
-          {:ok, %{state: binary(), text: String.t()}} | {:error, term()}
+          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t()}} | {:error, term()}
   def merge_plaintext(state, incoming, opts \\ []) when is_binary(incoming) do
-    with {:ok, doc} <- doc_from_state(state) do
+    {note_id, opts} = Keyword.pop(opts, :note_id)
+    built = if note_id, do: doc_from_state(state, note_id), else: doc_from_state(state)
+
+    with {:ok, doc} <- built do
       merge_plaintext_into_doc(doc, incoming, opts)
     end
   end
@@ -267,12 +402,12 @@ defmodule Engram.Notes.CrdtBridge do
   `ingest_plaintext/3`.
   """
   @spec merge_plaintext_into_doc(Yex.Doc.t(), String.t(), keyword()) ::
-          {:ok, %{state: binary(), text: String.t()}} | {:error, term()}
+          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t()}} | {:error, term()}
   def merge_plaintext_into_doc(%Yex.Doc{} = doc, incoming, opts \\ [])
       when is_binary(incoming) do
     with {:ok, ingested} <- ingest(doc, incoming, opts),
          {:ok, encoded} <- Yex.encode_state_as_update(doc) do
-      {:ok, %{state: encoded, text: merged_text(ingested, doc, incoming, opts)}}
+      {:ok, %{state: encoded, text: merged_text(ingested, doc, incoming, opts), doc: doc}}
     else
       {:error, reason} -> {:error, reason}
     end
@@ -295,9 +430,17 @@ defmodule Engram.Notes.CrdtBridge do
   from the snapshot binary with the tail already replayed. `opts` as for
   `ingest_plaintext/3`: with `lf_view: true` the captured ops never touch a CR
   in the snapshot, so a room heal already in the tail is never repeated.
+
+  `snapshot_doc` mints the change under its own client id (the note's server
+  id, `doc_from_state/2`), starting at the clock the SNAPSHOT holds for it.
+  Ops under that id that only the tail holds would sit at those same clocks,
+  and `tail_doc` would drop the new ones as duplicates: the incoming edit
+  lost. Nothing should append server-id ops to the tail alone, but when the
+  tail is ahead anyway the change is minted under a fresh random id instead,
+  and `[:engram, :crdt, :server_clock]` counts it (`outcome: :behind_tail`).
   """
   @spec merge_plaintext_relative_to_snapshot(Yex.Doc.t(), Yex.Doc.t(), String.t(), keyword()) ::
-          {:ok, %{state: binary(), text: String.t()}} | {:error, term()}
+          {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t()}} | {:error, term()}
   def merge_plaintext_relative_to_snapshot(
         %Yex.Doc{} = snapshot_doc,
         %Yex.Doc{} = tail_doc,
@@ -308,18 +451,43 @@ defmodule Engram.Notes.CrdtBridge do
     # Capture the snapshot's current state vector BEFORE applying the diff.
     # encode_state_as_update/2 then returns only the delta introduced by the
     # diff — i.e. the minimal Yjs operations that carry the incoming change.
-    # Note: each call to new_doc/0 picks a random 32-bit client_id; an n/2^32
-    # birthday collision between a tail-only client id and this doc's id is
-    # theoretically possible but Yjs-inherent and accepted as negligible.
-    sv_before = Yex.encode_state_vector!(snapshot_doc)
+    # A random client_id (a fresh lineage, or the fallback below) can still
+    # collide with a tail-only one by an n/2^32 birthday chance: Yjs-inherent
+    # and accepted as negligible.
+    with {:ok, minter} <- minter(snapshot_doc, tail_doc) do
+      sv_before = Yex.encode_state_vector!(minter)
 
-    with {:ok, ingested} <- ingest(snapshot_doc, incoming, opts),
-         {:ok, incoming_update} <- Yex.encode_state_as_update(snapshot_doc, sv_before),
-         :ok <- Yex.apply_update(tail_doc, incoming_update),
-         {:ok, encoded} <- Yex.encode_state_as_update(tail_doc) do
-      {:ok, %{state: encoded, text: merged_text(ingested, tail_doc, incoming, opts)}}
+      with {:ok, ingested} <- ingest(minter, incoming, opts),
+           {:ok, incoming_update} <- Yex.encode_state_as_update(minter, sv_before),
+           :ok <- Yex.apply_update(tail_doc, incoming_update),
+           {:ok, encoded} <- Yex.encode_state_as_update(tail_doc) do
+        {:ok,
+         %{state: encoded, text: merged_text(ingested, tail_doc, incoming, opts), doc: tail_doc}}
+      else
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  # The doc the three-way change is minted in: `snapshot_doc`, unless the tail
+  # holds ops under its client id past the snapshot's clock (see the @doc).
+  defp minter(snapshot_doc, tail_doc) do
+    id = Yex.Doc.client_id(snapshot_doc)
+    snapshot_clock = clock_of(snapshot_doc, id)
+    tail_clock = clock_of(tail_doc, id)
+
+    if tail_clock <= snapshot_clock do
+      {:ok, snapshot_doc}
     else
-      {:error, reason} -> {:error, reason}
+      :telemetry.execute([:engram, :crdt, :server_clock], %{count: 1}, %{outcome: :behind_tail})
+
+      Logger.warning(
+        "crdt server write: tail ahead of snapshot for the minting client id, " <>
+          "minting under a fresh id snapshot_clock=#{snapshot_clock} tail_clock=#{tail_clock}",
+        Metadata.with_category(:warning, :sync)
+      )
+
+      with {:ok, state} <- Yex.encode_state_as_update(snapshot_doc), do: doc_from_state(state)
     end
   end
 

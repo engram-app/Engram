@@ -623,4 +623,186 @@ defmodule Engram.Notes.CrdtBridgeTest do
     assert final =~ "B —"
     assert String.valid?(final)
   end
+
+  # Client-id accretion: a random client id per server write left a
+  # state-vector entry, a struct section and a delete-set entry per save that
+  # GC can never reclaim (prod: 66 notes with 1,000-2,500 client ids, one at
+  # 45x its content). Every write of a note mints under one server id.
+  describe "server client id (client-id accretion)" do
+    # ~1 KB note; each save rewrites one character of the title, as an
+    # editor's autosave does.
+    @body "Some steady note text that does not change much at all.\n"
+          |> String.duplicate(17)
+
+    defp save_text(i), do: "# Daily #{rem(i, 10)}\n" <> @body
+
+    defp save(state, note_id, i),
+      do: CrdtBridge.merge_plaintext(state, save_text(i), [note_id: note_id] ++ md_opts())
+
+    defp md_opts, do: CrdtBridge.merge_opts("daily.md")
+
+    defp saves(state, note_id, range) do
+      Enum.reduce(range, state, fn i, acc ->
+        {:ok, %{state: next}} = save(acc, note_id, i)
+        next
+      end)
+    end
+
+    test "200 sequential saves of a 1 KB note keep at most 2 clients and stay compact" do
+      note_id = Ecto.UUID.generate()
+      state = saves(nil, note_id, 0..199)
+
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      text = CrdtBridge.text_of(doc)
+      assert text == save_text(199)
+      # The first write starts the lineage under a random id; every later one
+      # continues the server id. On a random id per write this is 200.
+      assert CrdtBridge.client_count(doc) <= 2
+      assert byte_size(state) < 1.5 * byte_size(text)
+    end
+
+    test "the server id is fixed per note and differs between notes" do
+      a = Ecto.UUID.generate()
+      b = Ecto.UUID.generate()
+
+      assert CrdtBridge.server_client_id(a) == CrdtBridge.server_client_id(a)
+      assert CrdtBridge.server_client_id(a) != CrdtBridge.server_client_id(b)
+      assert CrdtBridge.server_client_id(a) in 0..0xFFFF_FFFF
+      assert Yex.Doc.client_id(CrdtBridge.server_doc(a)) == CrdtBridge.server_client_id(a)
+    end
+
+    test "no stored state starts a lineage under a random id, never the server id" do
+      note_id = Ecto.UUID.generate()
+      {:ok, doc} = CrdtBridge.doc_from_state(nil, note_id)
+      refute Yex.Doc.client_id(doc) == CrdtBridge.server_client_id(note_id)
+
+      {:ok, %{state: s0}} = CrdtBridge.merge_plaintext(nil, "seed", note_id: note_id)
+      {:ok, seeded} = CrdtBridge.doc_from_state(s0)
+      assert CrdtBridge.server_clock(seeded, note_id) == 0
+    end
+
+    test "an empty stored state continues under the server id" do
+      note_id = Ecto.UUID.generate()
+      {:ok, empty} = Yex.encode_state_as_update(CrdtBridge.new_doc())
+
+      {:ok, %{state: s1, text: "hello"}} =
+        CrdtBridge.merge_plaintext(empty, "hello", [note_id: note_id] ++ md_opts())
+
+      {:ok, %{state: s2}} =
+        CrdtBridge.merge_plaintext(s1, "hello world", [note_id: note_id] ++ md_opts())
+
+      {:ok, doc} = CrdtBridge.doc_from_state(s2)
+      assert CrdtBridge.text_of(doc) == "hello world"
+      assert CrdtBridge.client_count(doc) == 1
+      assert CrdtBridge.server_clock(doc, note_id) > 0
+    end
+
+    test "a device edit made offline before N server saves merges with nothing lost or doubled" do
+      note_id = Ecto.UUID.generate()
+      s0 = saves(nil, note_id, 0..1)
+
+      # A device takes the state, goes offline and appends a line.
+      {:ok, device} = CrdtBridge.doc_from_state(s0)
+      sv0 = Yex.encode_state_vector!(device)
+      t = Yex.Doc.get_text(device, CrdtBridge.text_name())
+      Yex.Text.insert(t, Yex.Text.length(t), "DEVICE LINE\n")
+      {:ok, device_update} = Yex.encode_state_as_update(device, sv0)
+
+      # Meanwhile the server takes 25 saves, all under its one id.
+      s_n = saves(s0, note_id, 2..26)
+
+      {:ok, server} = CrdtBridge.doc_from_state(s_n)
+      :ok = Yex.apply_update(server, device_update)
+      :ok = Yex.apply_update(device, s_n)
+
+      expected = save_text(26) <> "DEVICE LINE\n"
+      assert CrdtBridge.text_of(server) == expected
+      assert CrdtBridge.text_of(device) == expected
+
+      # The server's next save, by a writer that read the merged text, holds
+      # the device's line exactly once.
+      {:ok, merged} = Yex.encode_state_as_update(server)
+      next = save_text(27) <> "DEVICE LINE\n"
+
+      {:ok, %{text: ^next, doc: doc}} =
+        CrdtBridge.merge_plaintext(merged, next, [note_id: note_id] ++ md_opts())
+
+      assert CrdtBridge.client_count(doc) <= 3
+    end
+
+    test "a three-way merge whose tail holds server-id ops past the snapshot loses no edit" do
+      note_id = Ecto.UUID.generate()
+      snapshot = saves(nil, note_id, 0..1)
+
+      # Server-id ops that only the tail holds (nothing should write these,
+      # which is why the merge checks for them).
+      {:ok, ahead} = CrdtBridge.doc_from_state(snapshot, note_id)
+      sv = Yex.encode_state_vector!(ahead)
+      :ok = CrdtBridge.ingest_plaintext(ahead, save_text(1) <> "TAIL\n", lf_view: true)
+      {:ok, tail_update} = Yex.encode_state_as_update(ahead, sv)
+
+      {:ok, snapshot_doc} = CrdtBridge.doc_from_state(snapshot, note_id)
+      {:ok, tail_doc} = CrdtBridge.doc_from_state(snapshot)
+      :ok = Yex.apply_update(tail_doc, tail_update)
+
+      {:ok, %{state: state, text: text}} =
+        CrdtBridge.merge_plaintext_relative_to_snapshot(
+          snapshot_doc,
+          tail_doc,
+          "INCOMING\n" <> save_text(1),
+          md_opts()
+        )
+
+      assert text == "INCOMING\n" <> save_text(1) <> "TAIL\n"
+      {:ok, reloaded} = CrdtBridge.doc_from_state(state)
+      assert CrdtBridge.text_of(reloaded) == text
+    end
+
+    test "state_server_clock reads a stored state's server clock without building a doc" do
+      note_id = Ecto.UUID.generate()
+      state = saves(nil, note_id, 0..4)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+
+      {:ok, clock} = CrdtBridge.state_server_clock(state, note_id)
+      assert clock == CrdtBridge.server_clock(doc, note_id)
+      assert clock > 0
+      assert {:ok, 0} = CrdtBridge.state_server_clock(state, Ecto.UUID.generate())
+      assert {:ok, 0} = CrdtBridge.state_server_clock(nil, note_id)
+      assert {:error, _} = CrdtBridge.state_server_clock(<<255, 255, 255>>, note_id)
+    end
+
+    test "clock_of reads one client's clock and 0 for an unknown client" do
+      doc = Yex.Doc.with_options(%Yex.Doc.Options{client_id: 7, collection_id: ""})
+      Yex.Text.insert(Yex.Doc.get_text(doc, "t"), 0, "hello")
+
+      assert CrdtBridge.clock_of(doc, 7) == 5
+      assert CrdtBridge.clock_of(doc, 8) == 0
+    end
+
+    test "the persist guard refuses a state whose server clock went backwards" do
+      note_id = Ecto.UUID.generate()
+      older = saves(nil, note_id, 0..2)
+      newer = saves(older, note_id, 3..5)
+
+      {:ok, stored} = CrdtBridge.doc_from_state(newer)
+      stored_clock = CrdtBridge.server_clock(stored, note_id)
+      assert stored_clock > 0
+
+      # A write built from the OLDER state (a stale base) mints at clocks the
+      # stored state already used.
+      {:ok, %{doc: stale}} = save(older, note_id, 9)
+      assert CrdtBridge.server_clock(stale, note_id) < stored_clock
+
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :crdt, :server_clock]])
+
+      assert {:error, {:server_clock_regressed, ^stored_clock, _}} =
+               CrdtBridge.guard_server_clock(note_id, stored_clock, stale)
+
+      assert_receive {[:engram, :crdt, :server_clock], ^ref, %{count: 1}, %{outcome: :regressed}}
+
+      {:ok, %{doc: fresh}} = save(newer, note_id, 9)
+      assert :ok = CrdtBridge.guard_server_clock(note_id, stored_clock, fresh)
+      assert :ok = CrdtBridge.guard_server_clock(note_id, 0, stale)
+    end
+  end
 end

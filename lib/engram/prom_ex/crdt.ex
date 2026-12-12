@@ -169,6 +169,7 @@ defmodule Engram.PromEx.Crdt do
   @sweep_event [:engram, :crdt, :state_sweep]
   @fence_drift_event [:engram, :crdt, :checkpoint_fence_drift]
   @delete_base_event [:engram, :crdt, :delete_base_check]
+  @server_clock_event [:engram, :crdt, :server_clock]
 
   @doc """
   Every `{outcome, client}` tag pair `EngramWeb.CrdtChannel` emits on
@@ -234,6 +235,18 @@ defmodule Engram.PromEx.Crdt do
           description:
             "Write fence misses on a row with drifted CRDT nonce copies, by writer and outcome.",
           tags: [:writer, :outcome]
+        ),
+        # A server write's client-id clock check (`CrdtBridge`). Expected 0.
+        # `regressed`: a write refused because its state held the note's
+        # server id at a lower clock than the stored one (a lost edit
+        # prevented). `behind_tail`: the tail held server-id ops past the
+        # snapshot, so the write minted under a fresh id instead.
+        counter(
+          metric_prefix ++ [:server_clock, :total],
+          event_name: @server_clock_event,
+          description:
+            "Server CRDT writes caught by the server client-id clock check, by outcome.",
+          tags: [:outcome]
         ),
         counter(
           metric_prefix ++ [:room_start, :total],
