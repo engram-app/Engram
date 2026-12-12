@@ -45,4 +45,43 @@ defmodule Engram.Notes.CrdtGenerationTest do
     :ok = CrdtGeneration.put_room_generation(4)
     assert CrdtGeneration.room_generation() == 4
   end
+
+  describe "fenced_apply/3 (the one in-room generation fence)" do
+    # A stand-in for a room push: runs the in-room fun here, as the room
+    # would, after binding this process at generation 4. `after_fun` is what
+    # the push returns once the fun ran.
+    defp room_call(after_fun \\ :ok) do
+      fn fun ->
+        :ok = CrdtGeneration.put_room_generation(4)
+        :ok = fun.(Yex.Doc.new())
+        after_fun
+      end
+    end
+
+    test "a room of the bytes' generation applies them" do
+      assert {:applied, :done} = CrdtGeneration.fenced_apply(room_call(), 4, fn _ -> :done end)
+    end
+
+    test "a room of another generation applies nothing" do
+      parent = self()
+      fun = fn _ -> send(parent, :applied) end
+
+      assert :lineage_moved = CrdtGeneration.fenced_apply(room_call(), 3, fun)
+      refute_received :applied
+    end
+
+    # The rewriter's case: the room took the delta, then died on its refused
+    # tail append. That is no write, and no signal is left behind.
+    test "a room that failed after the apply answers with its failure" do
+      call = room_call({:error, :room_gone})
+
+      assert {:error, :room_gone} = CrdtGeneration.fenced_apply(call, 4, fn _ -> :ok end)
+      refute_received {_ref, _signal}
+    end
+
+    test "a push that never ran the fun passes its result through" do
+      call = fn _fun -> {:error, :room_gone} end
+      assert {:error, :room_gone} = CrdtGeneration.fenced_apply(call, 4, fn _ -> :ok end)
+    end
+  end
 end

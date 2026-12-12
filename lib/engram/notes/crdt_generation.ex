@@ -129,22 +129,35 @@ defmodule Engram.Notes.CrdtGeneration do
   """
   @spec room_generation(pid()) :: {:ok, t()} | {:error, :room_unavailable}
   def room_generation(room) when is_pid(room) do
-    parent = self()
-    ref = make_ref()
-
-    # The fun's message is sent before the room replies to the call, and
-    # Erlang orders messages between one pair of processes, so it is already
-    # in the mailbox when update_doc returns :ok.
-    result =
-      CrdtRoom.update_doc(room, fn _doc -> send(parent, {ref, room_generation()}) end)
-
-    receive do
-      {^ref, gen} -> if result == :ok, do: {:ok, gen}, else: {:error, :room_unavailable}
-    after
-      0 -> {:error, :room_unavailable}
+    case CrdtRoom.run(&CrdtRoom.update_doc(room, &1), fn _doc -> room_generation() end) do
+      {:ran, gen} -> {:ok, gen}
+      _ -> {:error, :room_unavailable}
     end
   catch
     :exit, _ -> {:error, :room_unavailable}
+  end
+
+  @doc """
+  Runs `fun` on a room's doc only when the room is generation `gen` (the
+  lineage the caller's bytes are), checked in the room atomically with the
+  apply: bytes of one lineage folded into a doc of another is the #958
+  doubling. `call` is the caller's room push (`CrdtRoom.run/2`).
+
+  Returns `{:applied, fun's value}`, `:lineage_moved` (nothing applied), or
+  `call`'s own result when the room did not answer `:ok`.
+  """
+  @spec fenced_apply(((Yex.Doc.t() -> :ok) -> term()), t(), (Yex.Doc.t() -> value)) ::
+          {:applied, value} | :lineage_moved | term()
+        when value: term()
+  def fenced_apply(call, gen, fun) when is_integer(gen) and is_function(fun, 1) do
+    fenced = fn doc ->
+      if room_generation() == gen, do: {:applied, fun.(doc)}, else: :lineage_moved
+    end
+
+    case CrdtRoom.run(call, fenced) do
+      {:ran, reply} -> reply
+      other -> other
+    end
   end
 
   @doc "The first plugin release that speaks `gen`, or nil before it exists."

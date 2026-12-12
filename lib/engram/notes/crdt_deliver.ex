@@ -231,49 +231,28 @@ defmodule Engram.Notes.CrdtDeliver do
       room ->
         case load_merged_state(user, note) do
           {:ok, state, {_seq, gen}} when is_binary(state) ->
-            # The apply runs inside the room process (update_doc discards the
-            # fun's return), so failure is signalled back by message. The
-            # message is tagged with a per-call ref: if update_doc TIMES OUT,
-            # the room may run the fun later and send the signal after our
-            # receive already returned — an untagged message would then linger
-            # in this (possibly long-lived channel) process's mailbox and be
-            # consumed by the NEXT deliver for the same note, false-quarantining
-            # a healthy room (#953 retro-review F4). A stale ref never matches.
-            parent = self()
-            ref = make_ref()
-
             # The state is generation `gen`; the room's doc may be another
             # lineage (bound just before a compaction committed). Checked in
-            # the room, atomically with the apply: folding a state into a doc
-            # of another lineage is the #958 doubling. A room of another
-            # generation is killed instead; its clients rebase.
-            room_apply(room, note_id, fn doc ->
-              cond do
-                CrdtGeneration.room_generation() != gen ->
-                  send(parent, {ref, :crdt_deliver_lineage_moved})
-
-                apply_state(doc, state, note_id) == :apply_failed ->
-                  send(parent, {ref, :crdt_deliver_apply_failed})
-
-                true ->
-                  :ok
-              end
-
-              :ok
-            end)
-
-            receive do
-              {^ref, :crdt_deliver_apply_failed} ->
+            # the room, atomically with the apply (`CrdtGeneration`): folding
+            # a state into a doc of another lineage is the #958 doubling. A
+            # room of another generation is killed instead; its clients rebase.
+            case CrdtGeneration.fenced_apply(
+                   &room_apply(room, note_id, &1),
+                   gen,
+                   &apply_state(&1, state, note_id)
+                 ) do
+              {:applied, :apply_failed} ->
                 quarantine_room(room, note_id, :apply_update_failed)
 
-              {^ref, :crdt_deliver_lineage_moved} ->
+              :lineage_moved ->
                 :telemetry.execute([:engram, :crdt, :generation_fence], %{count: 1}, %{
                   at: :deliver
                 })
 
                 quarantine_room(room, note_id, :lineage_moved)
-            after
-              0 -> :ok
+
+              _ ->
+                :ok
             end
 
           {:ok, nil, _seq_gen} when content == "" ->

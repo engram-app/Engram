@@ -700,24 +700,15 @@ defmodule Engram.Links.Rewriter do
         # generation (a compaction committed between the load and here) must
         # not take it, checked inside the room atomically with the apply
         # (`CrdtGeneration`); the rewrite is retried on a fresh load.
-        parent = self()
-        ref = make_ref()
-        generation = generation_of(note)
-
-        result =
-          room_apply(room, note.id, fn room_doc ->
-            if CrdtGeneration.room_generation() == generation,
-              do: _ = Yex.apply_update(room_doc, delta),
-              else: send(parent, {ref, :lineage_moved})
-
-            :ok
-          end)
-
-        case lineage_signal(ref, result) do
+        case CrdtGeneration.fenced_apply(
+               &room_apply(room, note.id, &1),
+               generation_of(note),
+               &Yex.apply_update(&1, delta)
+             ) do
           :lineage_moved ->
             retry_or(user, vault, note.id, rt, {:error, :lineage_moved})
 
-          :ok ->
+          {:applied, _} ->
             finish(user, vault, note, doc)
 
           {:error, :room_gone} ->
@@ -795,16 +786,6 @@ defmodule Engram.Links.Rewriter do
 
   defp generation_of(%Note{crdt_generation: gen}) when is_integer(gen), do: gen
   defp generation_of(_note), do: 0
-
-  # `update_doc` is a synchronous call: a signal the room's fun sent is in
-  # the mailbox when it returns. A failed call passes through.
-  defp lineage_signal(ref, result) do
-    receive do
-      {^ref, :lineage_moved} -> :lineage_moved
-    after
-      0 -> result
-    end
-  end
 
   defp finish(user, vault, note, doc) do
     new_full = CrdtBridge.project_doc(doc)
