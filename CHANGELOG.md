@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.113.0](https://github.com/engram-app/Engram/compare/0.112.0...0.113.0) (2026-12-12)
+
+
+### Features
+
+* direct-to-S3 attachment uploads (part 2) ([#2952](https://github.com/engram-app/Engram/issues/2952)) ([37351c3](https://github.com/engram-app/Engram/commit/37351c3b12ccd84ea3a65081ffa7b9c4b6bdc8ea))
+
 ## [0.112.0](https://github.com/engram-app/Engram/compare/0.111.0...0.112.0) (2026-12-12)
 
 
