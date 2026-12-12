@@ -511,7 +511,8 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp abort_unless(rs, keep?) do
-    for r <- rs, not keep?.(r), do: Uploads.abort_storage(r.storage_key, r.s3_upload_id)
+    # Best-effort; abort_storage logs its own failure.
+    for r <- rs, not keep?.(r), do: _ = Uploads.abort_storage(r.storage_key, r.s3_upload_id)
     :ok
   end
 

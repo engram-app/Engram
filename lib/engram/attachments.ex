@@ -445,9 +445,10 @@ defmodule Engram.Attachments do
   defp enqueue_verify(%Attachment{} = att, opts) do
     if opts[:direct] do
       {:ok, _job} = Oban.insert(Engram.Attachments.Verify.job(att))
+      :ok
+    else
+      :ok
     end
-
-    :ok
   end
 
   # The notes stale-base check (`Notes.stale_base?/3`): a live row that already
