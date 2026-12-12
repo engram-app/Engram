@@ -604,6 +604,13 @@ defmodule Engram.Links.Rewriter do
   # Snapshot + tail — bind/3's recipe, same as Notes.maybe_merge_crdt/4 and
   # Workers.CheckpointNote.rebuild_detached/3. `head` is {tail row count,
   # max inserted_at} captured in the SAME tenant transaction as the replay.
+  #
+  # A random client id per rewrite, NOT the note's server id
+  # (`CrdtBridge.doc_from_state/2`): the rewrite appends its delta to the
+  # TAIL, fenced only by the tail head, never by the snapshot's seq and nonce.
+  # Under the server id it would mint at the snapshot's clock while a REST
+  # write, which loads the same snapshot, mints the same ids: whichever
+  # reached a doc second would be dropped as a duplicate.
   defp load_doc(user, note_id) do
     {:ok, doc} = CrdtBridge.doc_from_state(nil)
 

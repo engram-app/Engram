@@ -1,0 +1,40 @@
+# Context Doc: kwsearch prod host (arm64 binary, systemd)
+
+_Last verified: 2026-12-08 (code only; no host exists yet)_
+
+## Status
+
+Backend side ready in PR #2717; the host itself comes with an engram-infra PR. Planned host: AWS t4g.micro (arm64, 1 GiB), Amazon Linux 2023 minimal, no Docker or ECS. kwsearch runs as a systemd service; an SSM command pulls the binary from a private S3 bucket, checks its sha256 and restarts.
+
+## The binary
+
+- CI (`verify.yml` `native` job, `ci/bin/kwsearch-arm64`) cross-builds `native/kwsearch` for `aarch64-unknown-linux-gnu` against glibc 2.34 (AL2023's) with Zig + cargo-zigbuild, and uploads `kwsearch` + `kwsearch.sha256` as the `kwsearch-aarch64-linux-gnu` artifact on every run where `native/` or CI changed.
+- Not musl: `trim_heap` needs glibc's `malloc_trim` (without it closed writers' arenas stay mapped), and musl's allocator fragments under Tantivy indexing. It links only glibc, libm and libgcc_s.
+- On main, `kwsearch-arm64-main` + `kwsearch-arm64-s3` upload to `s3://$KWSEARCH_S3_BUCKET/kwsearch/<commit sha>/{kwsearch,kwsearch.sha256}` via OIDC role `KWSEARCH_S3_PUSH_ROLE_ARN`. Both repo variables are unset until infra exists, so the jobs do not run. A release tag points at a main commit: deploy `kwsearch/<tag's sha>/`.
+
+## RDS CA (feed reader, verify-full)
+
+The feed reader always uses TLS and verifies the chain and the hostname (rustls with only the roots in `KW_FEED_CA_FILE`, default `/etc/kwsearch/rds-ca.pem`).
+
+The AL2023 system trust store (`/etc/pki/tls/certs/ca-bundle.crt`, the Mozilla set) does **not** carry the RDS roots (`rds-ca-rsa2048-g1` and the other per-region RDS CAs are private to AWS; the backend's `DATABASE_SSL_CA_FILE` doc in `lib/engram/runtime_config.ex` hit the same `unknown_ca`). So the unit must place the AWS global bundle:
+
+```
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /etc/kwsearch/rds-ca.pem
+```
+
+It is public (no secret). Bake it into the AMI or fetch it in the SSM deploy command; check it holds at least one certificate (kwsearch refuses to start on an empty bundle).
+
+## Memory (process budget about 150 MiB; the rest is page cache)
+
+| Env | Default | Meaning |
+|---|---|---|
+| `KW_WRITER_THREADS` | `1` | Indexing threads per shard writer, 1 to 8. |
+| `KW_WRITER_HEAP_MB` | `50` | One writer's indexing heap (MiB), split over its threads. Under Tantivy's 15 MB per thread refuses to boot. Replaces `KW_WRITER_MB` (was 15). |
+| `KW_MAX_WRITERS` | `32` | Open writers before the LRU closes clean ones. |
+| `KW_HTTP_THREADS` | `2` | HTTP worker threads. |
+
+The heap is a ceiling, not an allocation: a writer's segment arena exists only while it holds uncommitted docs, and the feed loop commits each shard right after applying it, so steady-state indexing memory is about one writer's heap (plus a concurrent `/bulk`).
+
+## Backend side
+
+The backend trusts the kwsearch listener cert via `KWSEARCH_CA_PEM` (inline PEM, wins) or `KWSEARCH_CA_FILE`; see `docs/context/environment-variables.md`.
