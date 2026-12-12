@@ -109,6 +109,11 @@ defmodule Engram.Attachments.Attachment do
     # The S3 object version holding the row's bytes (nil: unknown, or a
     # store without versions).
     field :storage_version_id, :string
+    # `Engram.Attachments.key_fp/1` of the `storage_key` this release's write
+    # stored with `storage_version_id` and the verify columns. A mismatch
+    # means an older release rewrote the row since (rollback carry-ins of
+    # #2896); nil: written before the column.
+    field :storage_key_fp, :integer
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
@@ -158,7 +163,8 @@ defmodule Engram.Attachments.Attachment do
       :verify_reenqueues,
       :content_hash_version,
       :content_hash_key_version,
-      :storage_version_id
+      :storage_version_id,
+      :storage_key_fp
     ])
     |> FileTime.put_at(:mtime, :mtime_at)
     |> validate_required([

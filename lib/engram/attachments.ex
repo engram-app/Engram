@@ -330,7 +330,11 @@ defmodule Engram.Attachments do
         # only ever saw a new/changed attachment via the next manual pull.
         # The plugin's WebSocket handler already fetches + materializes any
         # attachment "upsert" event, so no plugin change is needed.
-        broadcast_attachment(user.id, vault.id, "upsert", path, att)
+        #
+        # Not for a client-sealed write: it is pending, and every peer that
+        # GETs it would get 503 and drop the event. Its verdict announces it
+        # (spec 2026-12-09 section 4).
+        unless opts[:direct], do: broadcast_attachment(user.id, vault.id, "upsert", path, att)
         {:ok, att}
 
       {:error, {:stale_base, live}} = err ->
@@ -378,6 +382,7 @@ defmodule Engram.Attachments do
            # here was a 40P01 cycle with it (#2339). write_row's next_seq!
            # re-enters this lock.
            :ok <- Repo.with_tenant!(user.id, fn -> Engram.Vaults.lock_seq!(vault.id) end),
+           :ok <- direct_refusal(user, existing, opts),
            # Under the vault lock no folder moves (`settle_count/3`): heal the
            # path here, in the write's transaction. A row it repointed onto
            # the path is not the `existing` the gates above judged: a
@@ -389,7 +394,8 @@ defmodule Engram.Attachments do
            # retiring key.
            :ok <- rotation_gate(user, dek_version),
            {:ok, insert_id, attrs} <- build.(existing),
-           {:ok, att} <- write_row(user, existing, insert_id, {attrs, dek_version}, path) do
+           {:ok, att} <- write_row(user, existing, insert_id, {attrs, dek_version}, path),
+           :ok <- enqueue_verify(att, opts) do
         # Phase B.3: path is virtual — splice the plaintext we already have
         # onto the returned struct so callers can read att.path without a
         # second decrypt round-trip.
@@ -399,6 +405,50 @@ defmodule Engram.Attachments do
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
+  end
+
+  # A client-sealed write (`opts[:direct]`) never lands on a row whose
+  # read-back failed (spec 2026-12-09 section 4): that path heals through the
+  # server route only, or a client with a sealing bug would loop. Re-read
+  # right after `lock_seq!`, the lock the verify verdict takes, so a verdict
+  # committed while this write waited (on the quota lock, or between the
+  # caller's pre-S3 check and here) is seen. Terminal for the session.
+  defp direct_refusal(user, %Attachment{id: id}, opts) do
+    if opts[:direct] do
+      state =
+        Repo.with_tenant!(user.id, fn ->
+          Repo.one(
+            from(a in Attachment,
+              where: a.id == ^id,
+              select: %Attachment{
+                verified: a.verified,
+                storage_key: a.storage_key,
+                storage_key_fp: a.storage_key_fp
+              }
+            )
+          )
+        end)
+
+      if state && verified_state(state) == false,
+        do: {:error, :direct_refused_unverified},
+        else: :ok
+    else
+      :ok
+    end
+  end
+
+  defp direct_refusal(_user, nil, _opts), do: :ok
+
+  # A client-sealed write's read-back job, inserted in the commit's own
+  # transaction (Oban's repo is `Engram.Repo`): a pending row always has a
+  # job, and a rolled-back commit leaves none (spec section 4).
+  defp enqueue_verify(%Attachment{} = att, opts) do
+    if opts[:direct] do
+      {:ok, _job} = Oban.insert(Engram.Attachments.Verify.job(att))
+      :ok
+    else
+      :ok
+    end
   end
 
   # The notes stale-base check (`Notes.stale_base?/3`): a live row that already
@@ -569,9 +619,13 @@ defmodule Engram.Attachments do
   # A failed read-back (spec 2026-12-09 section 4) is a row whose blob is
   # missing, the #2159 rule, before any HEAD: every gate that keeps a live
   # row asks this one predicate, so an identical upload rewrites it.
-  defp blob_present?(%Attachment{verified: false}), do: false
-
   defp blob_present?(%Attachment{storage_key: key} = att) when is_binary(key) do
+    if verified_state(att) == false, do: false, else: probe_blob(att, key)
+  end
+
+  defp blob_present?(att), do: blob_healing(att)
+
+  defp probe_blob(att, key) do
     case Storage.presence(key) do
       :present ->
         true
@@ -596,8 +650,6 @@ defmodule Engram.Attachments do
         false
     end
   end
-
-  defp blob_present?(att), do: blob_healing(att)
 
   # false: the identical upload proceeds as a full write and restores it.
   defp blob_healing(att) do
@@ -765,6 +817,24 @@ defmodule Engram.Attachments do
     end
   end
 
+  @doc """
+  `fetch_existing/3` for many path HMACs in one query: `%{path_hmac =>
+  live row}`, paths with no live row absent.
+  """
+  @spec fetch_existing_many(map(), Ecto.UUID.t(), [binary()]) :: %{binary() => Attachment.t()}
+  def fetch_existing_many(_user, _vault_id, []), do: %{}
+
+  def fetch_existing_many(user, vault_id, path_hmacs) do
+    {:ok, rows} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.all(
+          from(a in scoped_live(user, vault_id), where: a.path_hmac in ^Enum.uniq(path_hmacs))
+        )
+      end)
+
+    Map.new(rows, &{&1.path_hmac, &1})
+  end
+
   # `dek_version` is the version `commit_row/8` was called with, which the
   # rotation gate has just confirmed is current under the users row lock:
   # the key `content_hash` was made under.
@@ -826,7 +896,14 @@ defmodule Engram.Attachments do
     |> Map.put(:verify_failure, nil)
     |> Map.put(:content_hash_version, 2)
     |> Map.put(:content_hash_key_version, dek_version)
+    |> put_key_fp()
   end
+
+  # The key this write's version id and verdict belong to (`key_fp/1`).
+  defp put_key_fp(%{storage_key: key} = attrs) when is_binary(key),
+    do: Map.put(attrs, :storage_key_fp, key_fp(key))
+
+  defp put_key_fp(attrs), do: attrs
 
   # T3-audit H1 — txn-scoped advisory lock keyed on (user_id, path_hmac).
   # Postgres `pg_advisory_xact_lock(bigint)` takes a single 64-bit key; we
@@ -915,9 +992,63 @@ defmodule Engram.Attachments do
   before any header or byte goes out.
   """
   @spec servable(Attachment.t()) :: :ok | {:error, :verify_pending | :unverified}
-  def servable(%Attachment{verified: nil}), do: {:error, :verify_pending}
-  def servable(%Attachment{verified: false}), do: {:error, :unverified}
-  def servable(%Attachment{}), do: :ok
+  def servable(%Attachment{} = att) do
+    case verified_state(att) do
+      true -> :ok
+      nil -> {:error, :verify_pending}
+      false -> {:error, :unverified}
+    end
+  end
+
+  @doc """
+  `att.verified` as every predicate reads it: `true`, `nil` (pending) or
+  `false`, except that a row an older release rewrote since
+  (`rewritten_by_older_release?/1`) is `true`. Such a release seals on the
+  server and knows nothing of the verify columns, so the verdict it left
+  belongs to the bytes it replaced (#2902 review, rollback carry-in (b)).
+  """
+  @spec verified_state(Attachment.t()) :: boolean() | nil
+  def verified_state(%Attachment{verified: true}), do: true
+
+  def verified_state(%Attachment{verified: verified} = att),
+    do: if(rewritten_by_older_release?(att), do: true, else: verified)
+
+  @doc """
+  The fingerprint `storage_key_fp` stores: the first 8 bytes of SHA-256 of
+  `storage_key`, as a signed 64-bit integer.
+  """
+  @spec key_fp(String.t()) :: integer()
+  def key_fp(storage_key) when is_binary(storage_key) do
+    <<fp::signed-64, _::binary>> = :crypto.hash(:sha256, storage_key)
+    fp
+  end
+
+  @doc """
+  Whether a release older than the fingerprint column rewrote `att` after
+  this release's last write: its `storage_key` no longer matches the
+  fingerprint stored with `storage_version_id` and the verify columns
+  (rollback carry-ins (a) and (b) of #2896). Rows written before the column
+  (fingerprint nil) are not: nothing says they changed.
+  """
+  @spec rewritten_by_older_release?(Attachment.t()) :: boolean()
+  def rewritten_by_older_release?(%Attachment{storage_key_fp: fp, storage_key: key})
+      when is_integer(fp) and is_binary(key),
+      do: fp != key_fp(key)
+
+  def rewritten_by_older_release?(%Attachment{}), do: false
+
+  @doc """
+  `att.storage_version_id` when it is known to name a version of the row's
+  current `storage_key`: written by this release with the same key (rollback
+  carry-in (a)). Else nil, and a caller that needs one looks it up once
+  (`Engram.Attachments.Direct`).
+  """
+  @spec pinned_version(Attachment.t()) :: String.t() | nil
+  def pinned_version(%Attachment{storage_version_id: v, storage_key_fp: fp, storage_key: key})
+      when is_binary(v) and is_integer(fp) and is_binary(key),
+      do: if(fp == key_fp(key), do: v)
+
+  def pinned_version(%Attachment{}), do: nil
 
   defp load_servable(user, att, opts) do
     case att do

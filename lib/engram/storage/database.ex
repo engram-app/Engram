@@ -153,6 +153,8 @@ defmodule Engram.Storage.Database do
   @dialyzer {:nowarn_function,
              sign_url: 2,
              start_multipart: 1,
+             start_multipart: 2,
+             list_parts: 3,
              upload_part: 4,
              complete_multipart_upload: 3,
              abort_multipart_upload: 2}
@@ -163,8 +165,32 @@ defmodule Engram.Storage.Database do
   end
 
   @impl true
+  def presign?, do: false
+
+  @impl true
+  def head(key) do
+    case Repo.query("SELECT byte_size FROM storage_objects WHERE storage_key = $1", [
+           key
+         ]) do
+      {:ok, %{rows: [[size]]}} -> {:ok, %{size_bytes: size, version_id: nil}}
+      {:ok, %{rows: []}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
   def start_multipart(_key) do
     raise "Engram.Storage.Database.start_multipart/1 — selfhost storage does not support multipart upload; stream via controller"
+  end
+
+  @impl true
+  def start_multipart(_key, _opts) do
+    raise "Engram.Storage.Database.start_multipart/2 — selfhost storage does not support multipart upload"
+  end
+
+  @impl true
+  def list_parts(_key, _upload_id, _opts) do
+    raise "Engram.Storage.Database.list_parts/3 — selfhost storage does not support multipart upload"
   end
 
   @impl true

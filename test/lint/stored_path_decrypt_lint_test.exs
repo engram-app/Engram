@@ -41,6 +41,8 @@ defmodule Engram.StoredPathDecryptLintTest do
     {"engram/attachments.ex", :decrypt_metadata} =>
       "every caller overlays `Location.put_paths/3` / `shown_paths/2`",
     {"engram/attachments.ex", :decrypt_batch} => "every caller overlays `Location.put_paths/3`",
+    {"engram/attachments/direct.ex", :fetch_rows} =>
+      "the decrypted row's path is replaced by `Location.shown_paths/2` before it is returned",
     {"engram/attachments/uploads.ex", :committed} =>
       "the row an upload just committed, at the path it was written to",
     {"engram/links.ex", :decrypt_and_group} =>

@@ -139,6 +139,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/attachment_refusal_telemetry.ex",
     # Chunked uploads: a part body is attachment bytes.
     "lib/engram_web/controllers/attachment_uploads_controller.ex",
+    # The upload refusal table: it is handed every refusal reason, some of
+    # which carry a row and its path (unknown ones fall through); logs nothing.
+    "lib/engram_web/attachment_refusal.ex",
     "lib/engram/backfill/",
     "lib/engram/mcp/",
     "lib/engram/vaults.ex",

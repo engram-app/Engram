@@ -60,7 +60,10 @@ defmodule EngramWeb.UserChannel do
       attachment_hash_match: true,
       # The web app has no plan feed (it never joins `user:`), so it gets the
       # executable list here to refuse those files before the upload dialog.
-      blocked_extensions: Engram.Billing.advertised_blocked_extensions()
+      blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
+      # Direct-to-S3 client-sealed transfer (#2896): the service flag and a
+      # store that presigns. `features/1` withholds it from an OAuth grant.
+      direct_attachments: Engram.Attachments.Direct.enabled?()
     }
 
     if Engram.Storage.adapter().multipart?() do
@@ -71,6 +74,18 @@ defmodule EngramWeb.UserChannel do
     else
       Map.put(base, :chunked_attachment_upload, false)
     end
+  end
+
+  @doc """
+  `features/0` for the socket whose `assigns` asked: `direct_attachments`
+  only where the direct routes accept its credential (not an OAuth grant).
+  """
+  def features(assigns) do
+    Map.put(
+      features(),
+      :direct_attachments,
+      Engram.Attachments.Direct.advertised?(assigns[:oauth_claims])
+    )
   end
 
   @impl true
@@ -96,7 +111,9 @@ defmodule EngramWeb.UserChannel do
         # Every client idles on this topic, so it is where a runtime floor
         # change reaches live sockets (`Engram.Admin.ClientLocks`).
         :ok = Phoenix.PubSub.subscribe(Engram.PubSub, Engram.Admin.ClientLocks.topic())
-        {:ok, %{plan: Engram.Billing.plan_state(user), features: features()}, socket}
+
+        {:ok, %{plan: Engram.Billing.plan_state(user), features: features(socket.assigns)},
+         socket}
       else
         :revoked -> {:error, %{reason: "unauthorized"}}
         {:error, payload} -> {:error, payload}

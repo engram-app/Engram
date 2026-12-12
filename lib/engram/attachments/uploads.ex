@@ -130,16 +130,23 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
+  @doc """
+  Takes the per-user upload start lock in the caller's transaction. Every
+  session start (chunked and direct) takes this one key, so two starts of
+  either kind cannot both pass the shared open-session and quota check. Its
+  own key, not the quota lock: a start need not wait on a complete, whose
+  commit moves a session's bytes from open to live in one transaction
+  (counted either way).
+  """
+  @spec lock_starts!(map()) :: :ok
+  def lock_starts!(user), do: Repo.advisory_lock!("attachment_upload_start:" <> user.id)
+
   # Gated again inside the insert's transaction (share-locks the user row): a
   # session committed after rotation swept the sessions would keep a file key
   # and path under the retiring DEK.
   defp insert_session(changeset, user, existing, dek_version) do
     Repo.with_tenant(user.id, fn ->
-      # Serializes one user's starts, so two cannot both pass the capacity
-      # check. Its own key, not the quota lock: a start need not wait on a
-      # complete, whose commit moves a session's bytes from open to live in
-      # one transaction (counted either way).
-      :ok = Repo.advisory_lock!("attachment_upload_start:" <> user.id)
+      :ok = lock_starts!(user)
 
       with :ok <- Attachments.rotation_gate(user, dek_version),
            :ok <-
@@ -180,20 +187,37 @@ defmodule Engram.Attachments.Uploads do
   # an open direct batch never makes this route answer `too_many_uploads`
   # (spec 2026-12-09 section 5). The pending bytes span both.
   defp check_capacity(user, existing, size) do
-    {:ok, {count, pending}} =
+    %{server: count, pending_bytes: pending} = open_sessions(user)
+
+    if count >= @max_open_sessions,
+      do: {:error, :too_many_uploads},
+      else: Attachments.validate_storage_cap(user, existing, size + pending)
+  end
+
+  @doc """
+  The user's open (not completed) sessions: how many of each kind (server
+  route and client-sealed `direct`, which have separate caps) and the bytes
+  they declared, which count against the quota whatever the kind.
+  """
+  @spec open_sessions(map()) :: %{
+          server: non_neg_integer(),
+          direct: non_neg_integer(),
+          pending_bytes: non_neg_integer()
+        }
+  def open_sessions(user) do
+    {:ok, {server, direct, pending}} =
       Repo.with_tenant(user.id, fn ->
         Repo.one(
           from(u in Upload,
             where: u.user_id == ^user.id and is_nil(u.completed_at),
             select:
-              {filter(count(u.id), not u.direct), type(coalesce(sum(u.size_bytes), 0), :integer)}
+              {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
+               type(coalesce(sum(u.size_bytes), 0), :integer)}
           )
         )
       end)
 
-    if count >= @max_open_sessions,
-      do: {:error, :too_many_uploads},
-      else: Attachments.validate_storage_cap(user, existing, size + pending)
+    %{server: server, direct: direct, pending_bytes: pending}
   end
 
   @doc """
@@ -334,7 +358,8 @@ defmodule Engram.Attachments.Uploads do
   # The attachment a completed session committed, read fresh: still live and
   # still holding this upload's blob (an overwrite moves it to a fresh key, a
   # move keeps it).
-  defp committed(user, vault, %Upload{} = up) do
+  @doc false
+  def committed(user, vault, %Upload{} = up) do
     Repo.with_tenant(user.id, fn ->
       Repo.one(
         from(a in Attachments.scoped_live(user, vault),
@@ -390,7 +415,7 @@ defmodule Engram.Attachments.Uploads do
   """
   @spec abort(map(), map(), Ecto.UUID.t()) :: :ok
   def abort(user, vault, upload_id) do
-    case fetch(user, vault, upload_id) do
+    case fetch(user, vault, upload_id, :any) do
       {:ok, up} -> drop(user, vault, up)
       {:error, :not_found} -> :ok
     end
@@ -425,13 +450,24 @@ defmodule Engram.Attachments.Uploads do
     |> Ecto.Changeset.apply_action(:insert)
   end
 
-  defp fetch(user, vault, upload_id) do
+  # The chunked routes act on server-route sessions only; a client-sealed
+  # one is `Engram.Attachments.Direct`'s (its parts are already sealed, and
+  # storage, not the session row, holds their ETags). Abort takes either.
+  defp fetch(user, vault, upload_id), do: fetch(user, vault, upload_id, false)
+
+  @doc false
+  # One session of `user` in `vault`: `direct?` true or false for that kind
+  # only, `:any` for either. `{:error, :not_found}` for an id that is not a
+  # UUID, another tenant's, or of the other kind.
+  @spec fetch(map(), map(), term(), boolean() | :any) :: {:ok, Upload.t()} | {:error, :not_found}
+  def fetch(user, vault, upload_id, direct?) do
     with {:ok, id} <- Ecto.UUID.cast(upload_id),
          {:ok, %Upload{} = up} <-
            Repo.with_tenant(user.id, fn ->
              Repo.one(from(u in scoped(user, vault), where: u.id == ^id))
            end)
-           |> unwrap() do
+           |> unwrap(),
+         true <- direct? == :any or up.direct == direct? do
       {:ok, up}
     else
       _ -> {:error, :not_found}
@@ -454,7 +490,9 @@ defmodule Engram.Attachments.Uploads do
   defp done(%Upload{parts: parts}),
     do: parts |> Map.keys() |> Enum.map(&String.to_integer/1) |> Enum.sort()
 
-  defp file_key(user, %Upload{} = up, bound_id) do
+  @doc false
+  # The session's file key, unwrapped under the user's DEK for `bound_id`.
+  def file_key(user, %Upload{} = up, bound_id) do
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, key} <-
            SegmentedCipher.unwrap_key(up.wrapped_file_key, up.file_key_nonce, dek, bound_id) do
@@ -464,9 +502,11 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
-  defp path_aad(upload_id), do: Crypto.aad_for_row(:attachment_uploads, :path, upload_id)
+  @doc false
+  def path_aad(upload_id), do: Crypto.aad_for_row(:attachment_uploads, :path, upload_id)
 
-  defp quota(user, vault, %Upload{} = up) do
+  @doc false
+  def quota(user, vault, %Upload{} = up) do
     existing = Attachments.fetch_existing(user, vault.id, up.path_hmac)
     Attachments.validate_storage_cap(user, existing, up.size_bytes)
   end
@@ -500,7 +540,11 @@ defmodule Engram.Attachments.Uploads do
   # finished since rewrapped the session row, not this struct. Refused on the
   # session's DEK version, here (before using the DEK) and again under the
   # locks; the client's retry reads the rewrapped session.
-  defp commit(user, vault, %Upload{} = up, file_key, hash, opts) do
+  @doc false
+  # The session's row commit (`Attachments.commit_row/8` through the
+  # identical check), shared by the chunked and the client-sealed complete.
+  # `{:unchanged, live}` when the live row already holds these bytes.
+  def commit(user, vault, %Upload{} = up, file_key, hash, opts) do
     with :ok <- Attachments.rotation_gate(user, up.dek_version),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user),
@@ -509,7 +553,8 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
-  defp decrypt_path(%Upload{} = up, dek) do
+  @doc false
+  def decrypt_path(%Upload{} = up, dek) do
     case Envelope.decrypt(up.path_ciphertext, up.path_nonce, dek, path_aad(up.id)) do
       {:ok, path} -> {:ok, path}
       :error -> {:error, :decrypt_failed}
@@ -574,20 +619,30 @@ defmodule Engram.Attachments.Uploads do
                segment_size: up.part_size,
                segment_count: up.part_count
              }
+             |> Map.merge(pending_attrs(up))
              |> Attachments.v2_row_attrs(user, vault)
              |> Map.merge(Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac}))}
           end
       end,
-      opts
+      if(up.direct, do: [{:direct, true} | opts], else: opts)
     )
   end
+
+  # A client-sealed write is committed pending its read-back (spec section
+  # 4): `verified` is PUT as nil by key presence, the one write that does.
+  # `commit_row/8` enqueues its `VerifyAttachment` in the same transaction.
+  defp pending_attrs(%Upload{direct: true}),
+    do: %{verified: nil, verify_requested_at: DateTime.utc_now(), verify_reenqueues: 0}
+
+  defp pending_attrs(%Upload{}), do: %{}
 
   # The session committed nothing: the live row already held its bytes. The
   # session is completed onto that row's blob, so a retried complete answers
   # with it (`committed/3`) and expiry leaves the blob alone, and the
   # session's own blob is dropped. If another caller completed or dropped the
   # session first, it answers as a lost race and the blob is theirs.
-  defp adopt(user, vault, %Upload{id: id} = up, %Attachment{} = att) do
+  @doc false
+  def adopt(user, vault, %Upload{id: id} = up, %Attachment{} = att) do
     now = DateTime.utc_now(:second)
 
     Repo.with_tenant(user.id, fn ->
@@ -605,8 +660,15 @@ defmodule Engram.Attachments.Uploads do
     |> case do
       {:ok, {1, _}} ->
         # Best-effort, as in drop/3: the session is already completed onto
-        # the live row, and delete_object/1 logs its own failure.
-        _ = delete_object(up.storage_key)
+        # the live row, and these log their own failure. A client-sealed
+        # session adopted before storage assembled it has no object, only
+        # its multipart upload (spec section 5 step 3): aborted, so no
+        # version is ever written.
+        _ =
+          if up.direct and is_nil(up.assembled_at),
+            do: abort_storage(up.storage_key, up.s3_upload_id),
+            else: delete_object(up.storage_key)
+
         {:ok, att}
 
       {:ok, {0, _}} ->
@@ -639,7 +701,8 @@ defmodule Engram.Attachments.Uploads do
   # Storage is touched only by the caller whose delete removed the session
   # row (never a completed one): a stale duplicate must not delete a blob a
   # committed row now uses.
-  defp drop(user, vault, %Upload{} = up) do
+  @doc false
+  def drop(user, vault, %Upload{} = up) do
     # Storage cleanup is best-effort and logs its own failures; a session
     # another caller dropped is theirs to clean up.
     _ =
@@ -707,25 +770,30 @@ defmodule Engram.Attachments.Uploads do
   defp assemble(_user, _vault, %Upload{assembled_at: %DateTime{}} = up), do: {:ok, up}
 
   defp assemble(user, vault, %Upload{} = up) do
+    with {:ok, version} <- complete_storage(up), do: mark_assembled(user, vault, up, version)
+  end
+
+  @doc false
+  # Records that storage assembled the session's object, as `version`: the
+  # marker a retried complete skips re-assembly on (the multipart upload no
+  # longer exists). Ungated: a rotation lock refusing this bookkeeping (no
+  # key material) would leave a session no retry can complete. The version
+  # is the object the row will point at (a pinned download reads it).
+  @spec mark_assembled(map(), map(), Upload.t(), String.t() | nil) :: {:ok, Upload.t()}
+  def mark_assembled(user, vault, %Upload{} = up, version) do
     now = DateTime.utc_now(:second)
 
-    with {:ok, version} <- complete_storage(up) do
-      # Ungated: the multipart upload is gone once storage assembled it, so
-      # a rotation lock refusing this bookkeeping (no key material) would
-      # leave a session no retry can complete. The version is the object
-      # the row will point at (a pinned download reads it).
-      {:ok, _} =
-        RotationGate.ungated(fn ->
-          Repo.with_tenant(user.id, fn ->
-            Repo.update_all(from(u in scoped(user, vault), where: u.id == ^up.id),
-              set: [assembled_at: now, storage_version_id: version, updated_at: now]
-            )
-          end)
+    {:ok, _} =
+      RotationGate.ungated(fn ->
+        Repo.with_tenant(user.id, fn ->
+          Repo.update_all(from(u in scoped(user, vault), where: u.id == ^up.id),
+            set: [assembled_at: now, storage_version_id: version, updated_at: now]
+          )
         end)
-        |> unwrap()
+      end)
+      |> unwrap()
 
-      {:ok, %{up | assembled_at: now, storage_version_id: version}}
-    end
+    {:ok, %{up | assembled_at: now, storage_version_id: version}}
   end
 
   defp start_multipart(storage_key) do
@@ -758,7 +826,8 @@ defmodule Engram.Attachments.Uploads do
 
   # Best-effort cleanup: a failure leaves an unreferenced blob or multipart
   # upload (storage cost, not data loss), so it is logged, not raised.
-  defp abort_storage(storage_key, s3_upload_id) do
+  @doc false
+  def abort_storage(storage_key, s3_upload_id) do
     case Storage.adapter().abort_multipart_upload(storage_key, s3_upload_id) do
       :ok -> :ok
       {:error, reason} -> storage_error("abort", storage_key, reason)
@@ -772,7 +841,8 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
-  defp storage_error(op, storage_key, reason) do
+  @doc false
+  def storage_error(op, storage_key, reason) do
     reason_str = Metadata.safe_reason(reason)
 
     Logger.error(

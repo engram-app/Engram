@@ -110,7 +110,7 @@ defmodule EngramWeb.SyncChannel do
         {:ok,
          %{
            reconnect_jitter_max_ms: reconnect_jitter_max_ms(),
-           features: EngramWeb.UserChannel.features()
+           features: EngramWeb.UserChannel.features(socket.assigns)
          }, socket}
 
       refused ->

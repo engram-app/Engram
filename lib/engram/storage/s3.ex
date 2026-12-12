@@ -256,24 +256,124 @@ defmodule Engram.Storage.S3 do
   def multipart?, do: true
 
   @impl true
+  def presign?, do: true
+
+  # `method` (default `:get`), `query` (extra signed query parameters, such
+  # as an UploadPart's `partNumber` and `uploadId`), `headers` (signed
+  # headers the request must then carry with exactly these values, so a
+  # signed `content-length` and `x-amz-checksum-sha256` pin a part's size
+  # and bytes) and `version_id` (a GET of one object version).
+  @impl true
   def sign_url(key, opts) when is_binary(key) and is_list(opts) do
     ttl = Keyword.fetch!(opts, :ttl)
+    version = if v = opts[:version_id], do: [{"versionId", v}], else: []
 
     {:ok, url} =
       ExAws.Config.new(:s3)
-      |> ExAws.S3.presigned_url(:get, bucket(), key, expires_in: ttl)
+      |> ExAws.S3.presigned_url(Keyword.get(opts, :method, :get), bucket(), key,
+        expires_in: ttl,
+        query_params: Keyword.get(opts, :query, []) ++ version,
+        headers: Keyword.get(opts, :headers, [])
+      )
 
     url
   end
 
   @impl true
-  def start_multipart(key) when is_binary(key) do
-    case ExAws.S3.initiate_multipart_upload(bucket(), key) |> ExAws.request() do
+  def start_multipart(key) when is_binary(key), do: start_multipart(key, [])
+
+  # `checksum: :sha256` opens the upload with `ChecksumAlgorithm=SHA256`, so
+  # each part must carry (and S3 checks) its SHA-256, and the complete must
+  # name every part's checksum (F7). ExAws 2.6.1 takes the header as is.
+  @impl true
+  def start_multipart(key, opts) when is_binary(key) and is_list(opts) do
+    op = ExAws.S3.initiate_multipart_upload(bucket(), key)
+
+    op =
+      if opts[:checksum] == :sha256,
+        do: %{op | headers: Map.put(op.headers, "x-amz-checksum-algorithm", "SHA256")},
+        else: op
+
+    case ExAws.request(op) do
       {:ok, %{body: %{upload_id: upload_id}}} when is_binary(upload_id) and upload_id != "" ->
         {:ok, upload_id}
 
       {:ok, other} ->
         {:error, {:no_upload_id, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # ExAws 2.6.1's `list_parts` parser drops `ChecksumSHA256` (F10): parsed
+  # here. One page of at most 1,000 parts.
+  @impl true
+  def list_parts(key, upload_id, opts) when is_binary(key) and is_binary(upload_id) do
+    params =
+      %{"uploadId" => upload_id, "max-parts" => "1000"}
+      |> then(fn p ->
+        if m = opts[:marker], do: Map.put(p, "part-number-marker", to_string(m)), else: p
+      end)
+
+    %ExAws.Operation.S3{http_method: :get, bucket: bucket(), path: key, params: params}
+    |> ExAws.request()
+    |> case do
+      {:ok, %{body: xml}} when is_binary(xml) -> {:ok, parse_parts(xml)}
+      {:error, {:http_error, 404, _}} -> {:error, :no_such_upload}
+      {:error, reason} -> {:error, reason}
+    end
+    |> case do
+      {:ok, {parts, next}} -> {:ok, parts, next}
+      err -> err
+    end
+  end
+
+  defp parse_parts(xml) do
+    page =
+      SweetXml.xpath(xml, ~x"//ListPartsResult",
+        truncated: ~x"./IsTruncated/text()"s,
+        next: ~x"./NextPartNumberMarker/text()"s,
+        parts: [
+          ~x"./Part"l,
+          part_number: ~x"./PartNumber/text()"s,
+          etag: ~x"./ETag/text()"s,
+          size: ~x"./Size/text()"s,
+          checksum_sha256: ~x"./ChecksumSHA256/text()"s
+        ]
+      )
+
+    parts =
+      for p <- page.parts do
+        %{
+          part_number: String.to_integer(p.part_number),
+          etag: p.etag,
+          size: String.to_integer(p.size),
+          checksum_sha256: if(p.checksum_sha256 == "", do: nil, else: p.checksum_sha256)
+        }
+      end
+
+    next = if page.truncated == "true" and page.next != "", do: String.to_integer(page.next)
+    {parts, next}
+  end
+
+  @impl true
+  def head(key) when is_binary(key) do
+    case ExAws.S3.head_object(bucket(), key) |> ExAws.request() do
+      {:ok, %{headers: headers}} ->
+        size = header(headers, "content-length")
+
+        {:ok,
+         %{
+           size_bytes: if(size, do: String.to_integer(size)),
+           version_id: header(headers, "x-amz-version-id")
+         }}
+
+      {:error, {:http_error, 404, _}} ->
+        {:error, :not_found}
+
+      {:error, {:http_error, 404}} ->
+        {:error, :not_found}
 
       {:error, reason} ->
         {:error, reason}
@@ -299,16 +399,75 @@ defmodule Engram.Storage.S3 do
   @impl true
   def complete_multipart_upload(key, upload_id, parts)
       when is_binary(key) and is_binary(upload_id) and is_list(parts) do
-    tuple_parts =
-      parts
-      |> Enum.map(fn %{part_number: n, etag: etag} -> {n, etag} end)
-      |> Enum.sort_by(&elem(&1, 0))
+    sorted = Enum.sort_by(parts, & &1.part_number)
 
-    case ExAws.S3.complete_multipart_upload(bucket(), key, upload_id, tuple_parts)
-         |> ExAws.request() do
-      {:ok, %{headers: headers}} -> {:ok, header(headers, "x-amz-version-id")}
-      {:ok, _} -> {:ok, nil}
-      {:error, reason} -> {:error, reason}
+    op =
+      if Enum.any?(sorted, &Map.get(&1, :checksum_sha256)),
+        do: checksummed_complete(key, upload_id, sorted),
+        else:
+          ExAws.S3.complete_multipart_upload(
+            bucket(),
+            key,
+            upload_id,
+            Enum.map(sorted, &{&1.part_number, &1.etag})
+          )
+
+    case ExAws.request(op) do
+      # S3 can answer 200 and put the failure in the body (the checksummed
+      # op has no parser, so its body is the raw XML).
+      {:ok, %{body: "<" <> _ = body} = resp} ->
+        if body =~ "<Error>",
+          do: {:error, {:complete_failed, error_code(body)}},
+          else: {:ok, header(Map.get(resp, :headers), "x-amz-version-id")}
+
+      {:ok, %{headers: headers}} ->
+        {:ok, header(headers, "x-amz-version-id")}
+
+      {:ok, _} ->
+        {:ok, nil}
+
+      {:error, {:http_error, 404, _}} ->
+        {:error, :no_such_upload}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # ExAws 2.6.1's `complete_multipart_upload` sends number and ETag only
+  # (F10): a checksummed upload needs each part's `ChecksumSHA256` too.
+  defp checksummed_complete(key, upload_id, parts) do
+    xml =
+      [
+        "<CompleteMultipartUpload>",
+        Enum.map(parts, fn p ->
+          [
+            "<Part><PartNumber>",
+            Integer.to_string(p.part_number),
+            "</PartNumber><ETag>",
+            p.etag,
+            "</ETag><ChecksumSHA256>",
+            p.checksum_sha256,
+            "</ChecksumSHA256></Part>"
+          ]
+        end),
+        "</CompleteMultipartUpload>"
+      ]
+      |> IO.iodata_to_binary()
+
+    %ExAws.Operation.S3{
+      http_method: :post,
+      bucket: bucket(),
+      path: key,
+      params: %{"uploadId" => upload_id},
+      body: xml
+    }
+  end
+
+  defp error_code(xml) do
+    case Regex.run(~r{<Code>([^<]*)</Code>}, xml) do
+      [_, code] -> code
+      _ -> "unknown"
     end
   end
 

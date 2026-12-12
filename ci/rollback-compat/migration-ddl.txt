@@ -89,3 +89,7 @@
 20261210130000 DROP table constraint chunks_user_id_fkey on public.chunks
 20261210130000 DROP table public.chunks
 20261210130000 DROP function public.chunks_sync_note_counts()
+
+# add_attachment_storage_key_fp_expand (direct-to-S3 part 2, Engram#2896):
+# one ADD COLUMN through LockTimeoutRetry.
+20261212120000 ALTER TABLE public.attachments

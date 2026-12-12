@@ -821,6 +821,23 @@ defmodule EngramWeb.Router do
         private: %{token_surface: :mcp}
 
       delete "/:id", AttachmentUploadsController, :abort, private: %{token_surface: :mcp}
+
+      # Direct-to-S3 client-sealed transfer (#2896): first-party credentials
+      # only, never the MCP token surface (an agent cannot run the client
+      # crypto), so an OAuth grant is refused 403.
+      scope "/" do
+        pipe_through :require_session_allow_plugin
+        post "/direct", AttachmentDirectController, :start
+        post "/complete", AttachmentDirectController, :complete
+        post "/:id/part-urls", AttachmentDirectController, :part_urls
+      end
+    end
+
+    # A read (`EngramWeb.ReadOnlyRoutes`): a read-level key and a read-only
+    # vault download direct too.
+    scope "/" do
+      pipe_through :require_session_allow_plugin
+      post "/attachments/download-targets", AttachmentDirectController, :download_targets
     end
 
     # Remote logging (`POST /logs` is in its own scope above)

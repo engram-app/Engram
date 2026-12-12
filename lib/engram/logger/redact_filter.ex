@@ -156,18 +156,57 @@ defmodule Engram.Logger.RedactFilter do
     end
   end
 
+  # An Erlang-format message (`{format, args}`) or a report (`{:report, _}`,
+  # crash reports included) carries the URL in its terms, not in a string:
+  # scrubbed in place, so the handler still renders it the usual way.
+  defp redact_signed_url(%{msg: {:report, report}} = event),
+    do: %{event | msg: {:report, scrub_term(report)}}
+
+  defp redact_signed_url(%{msg: {format, args}} = event) when is_list(args),
+    do: %{event | msg: {format, scrub_term(args)}}
+
   defp redact_signed_url(event), do: event
 
   @doc """
-  `text` with any presigned URL's `X-Amz-Signature` value replaced. The one
-  rule for the logger filter and `Engram.Sentry.Scrubber`.
+  `text` with any presigned URL's `X-Amz-Signature` value replaced, the
+  parameter name matched in any case. The one rule for the logger filter
+  and `Engram.Sentry.Scrubber`.
   """
   @spec scrub_signature(String.t()) :: String.t()
   def scrub_signature(text) when is_binary(text) do
-    if :binary.match(text, ["X-Amz-Signature", "x-amz-signature"]) == :nomatch,
-      do: text,
-      else: Regex.replace(@signature, text, "\\1" <> @redacted)
+    if Regex.match?(@signature, text),
+      do: Regex.replace(@signature, text, "\\1" <> @redacted),
+      else: text
   end
+
+  @doc """
+  `scrub_signature/1` applied to every string inside `term` (binaries and
+  printable charlists, in lists, tuples, maps and structs, at any depth).
+  The term keeps its shape.
+  """
+  @spec scrub_term(term()) :: term()
+  def scrub_term(term) when is_binary(term), do: scrub_signature(term)
+
+  def scrub_term(term) when is_list(term) do
+    if :io_lib.printable_unicode_list(term) and term != [] do
+      text = List.to_string(term)
+      scrubbed = scrub_signature(text)
+      if scrubbed == text, do: term, else: String.to_charlist(scrubbed)
+    else
+      scrub_list(term)
+    end
+  end
+
+  def scrub_term(term) when is_tuple(term),
+    do: term |> Tuple.to_list() |> scrub_list() |> List.to_tuple()
+
+  def scrub_term(term) when is_map(term), do: :maps.map(fn _k, v -> scrub_term(v) end, term)
+  def scrub_term(term), do: term
+
+  # Improper lists too: the tail is a term like any other.
+  defp scrub_list([head | tail]), do: [scrub_term(head) | scrub_list(tail)]
+  defp scrub_list([]), do: []
+  defp scrub_list(tail), do: scrub_term(tail)
 
   # Dependencies log URLs that contain the storage key, and no call-site control
   # in this codebase can reach them. This filter is the only layer between them

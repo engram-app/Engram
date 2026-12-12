@@ -122,6 +122,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
+    # Direct-to-S3 client-sealed attachments (Engram #2896,
+    # `Engram.Attachments.Direct.enabled?/0`), default OFF: the kill switch.
+    # Off, direct start refuses every file `via: "server"` and
+    # download-targets answers every row so; sessions already started still
+    # finish. Turn on only once every node runs the direct routes.
+    direct_attachments: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -206,6 +212,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
     # self-host.
     canvas_shape_heal: :db_fallback,
+    # Direct attachments' kill switch, default off: a reviewed flags PR on
+    # prod and staging, a DB row on self-host (MinIO presigns too).
+    direct_attachments: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.

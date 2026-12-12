@@ -71,6 +71,14 @@ defmodule Engram.Attachments.Upload do
     |> cast(attrs, @fields)
     |> validate_required(@fields -- [:mtime, :direct])
     |> FileTime.put_at(:mtime, :mtime_at)
-    |> validate_number(:size_bytes, greater_than: 0)
+    |> validate_size()
+  end
+
+  # A client-sealed session may be 0 bytes (one 28-byte sealed segment);
+  # the server route's chunked upload is for files past the request limit.
+  defp validate_size(changeset) do
+    if get_field(changeset, :direct),
+      do: validate_number(changeset, :size_bytes, greater_than_or_equal_to: 0),
+      else: validate_number(changeset, :size_bytes, greater_than: 0)
   end
 end
