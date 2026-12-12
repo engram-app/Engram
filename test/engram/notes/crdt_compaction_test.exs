@@ -677,22 +677,6 @@ defmodule Engram.Notes.CrdtCompactionTest do
     end
   end
 
-  # A tail row as a device's unsynced edit leaves it. The compaction only asks
-  # whether one exists, so the bytes are never read.
-  defp tail_row!(user, vault_id, note_id) do
-    Repo.insert!(
-      %CrdtUpdateLog{
-        note_id: note_id,
-        user_id: user.id,
-        vault_id: vault_id,
-        update_ciphertext: "unsynced",
-        update_nonce: "nonce",
-        inserted_at: DateTime.utc_now()
-      },
-      skip_tenant_check: true
-    )
-  end
-
   describe "compact/3 with an unsynced tail" do
     test "skips while another device's edit is in the tail, nothing written", %{
       user: user,
@@ -700,7 +684,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
       note: note
     } do
       bloated = bloat!(user, note)
-      tail_row!(user, vault.id, note.id)
+      Engram.Fixtures.opaque_tail_row!(user.id, vault.id, note.id)
 
       assert {:skip, :tail_pending} = CrdtCompaction.compact(user, note.id, @opts)
       assert_old(user, note, bloated)
@@ -712,7 +696,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
     # state alone could drop an edit it holds. Skip, never compact past it.
     test "a tail row of another vault still skips, nothing written", %{user: user, note: note} do
       bloated = bloat!(user, note)
-      tail_row!(user, Ecto.UUID.generate(), note.id)
+      Engram.Fixtures.opaque_tail_row!(user.id, Ecto.UUID.generate(), note.id)
 
       assert {:skip, :tail_pending} = CrdtCompaction.compact(user, note.id, @opts)
       assert_old(user, note, bloated)

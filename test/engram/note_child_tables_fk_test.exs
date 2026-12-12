@@ -14,16 +14,7 @@ defmodule Engram.NoteChildTablesFkTest do
     vault = insert(:vault, user: user)
     note = insert(:note, user: user, vault: vault)
 
-    Repo.insert!(
-      %CrdtUpdateLog{
-        note_id: note.id,
-        user_id: user.id,
-        vault_id: vault.id,
-        update_ciphertext: "c",
-        update_nonce: "n"
-      },
-      skip_tenant_check: true
-    )
+    Engram.Fixtures.opaque_tail_row!(user.id, vault.id, note.id)
 
     Repo.insert!(
       %Revision{
