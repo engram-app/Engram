@@ -1,6 +1,6 @@
 # Context Doc: Measuring CRDT doc bloat — the traps in the numbers
 
-_Last verified: 2026-10-24_
+_Last verified: 2026-12-10_
 
 ## Status
 
@@ -94,6 +94,42 @@ truncated address matched nothing. Get the real client IP from Cloudflare
 GraphQL analytics (`httpRequestsAdaptiveGroups` filtered on host + path +
 time window; recipe in the workspace `docs/context/cloudflare-early-hints-504-noise.md`)
 and block that.
+
+## Cause: client-id accretion (fixed 2026-12-10)
+
+Not a measurement trap: a real cause of bloat, found 2026-12-10. Every server
+write (REST, MCP, web) built its working Yjs doc with a RANDOM client id
+(`CrdtBridge.new_doc/0`), so each text-changing save added one client id for
+good: a state-vector entry, its own struct section and a delete-set entry,
+about 25-29 bytes that GC can never reclaim. Prod then had 66 notes with
+1,000-2,500 client ids; one held 73 KB of state for 10 KB of content (7x),
+another was at 45x. Reproduced in Yjs: a 1 KB note saved 200 times reaches 7x
+with a new client per save and stays at 1.1x with one. The ~27 B per
+checkpoint that Trap 0 calls "normal heavy editing" was mostly this.
+
+Fix: server writes that load a stored snapshot mint under one id per note,
+`CrdtBridge.server_client_id/1` (`phash2({:crdt_note_server, note_id})`, the
+same scheme as the index room's server doc, #2306). Safety rules, each with a
+test in `crdt_bridge_test.exs` / `crdt_server_client_test.exs`:
+
+- Only a doc loaded from the STORED snapshot gets the id
+  (`doc_from_state/2`). A nil snapshot (new note, legacy row, a row stripped
+  or repaired by `PreImageFence.repair`) takes a random id: the server cannot
+  know the id's last clock there, and restarting it at 0 would mint ops a
+  device already holds and so drops.
+- The three-way merge mints under a fresh id when the tail holds server-id
+  ops past the snapshot (`outcome="behind_tail"`).
+- `guard_server_clock/3` refuses to store a state whose server clock is below
+  the stored one (`{:error, {:server_clock_regressed, stored, new}}`,
+  `outcome="regressed"`). Both outcomes count on
+  `engram_prom_ex_crdt_server_clock_total`; expected 0.
+- The link rewriter keeps a random id: it appends to the tail under a
+  tail-head fence only, so under the server id it would race a REST write for
+  the same clocks.
+
+Residual: a database restore that rolls a note's snapshot back while devices
+hold newer server-id ops would let the next server write reuse those ids.
+Already-bloated notes stay as they are (no compaction).
 
 ## What This Is
 
