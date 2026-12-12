@@ -90,7 +90,7 @@ defmodule Engram.Workers.RefreshKeywordVectors do
          :ok <- RotationGate.check(note.user_id),
          user = Engram.Accounts.get_user!(note.user_id),
          {:ok, note} <- Crypto.maybe_decrypt_note_fields(note, user),
-         note = Engram.Notes.Location.with_path(user, note),
+         note = Engram.Notes.Location.with_keyless_path(user, note),
          {:ok, _updated, unmatched} <- Indexing.resparse_note(note, user) do
       if unmatched > 0, do: log_unmatched(note, unmatched)
       stamp_keyword_version(note)

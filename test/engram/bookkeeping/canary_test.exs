@@ -154,6 +154,26 @@ defmodule Engram.Bookkeeping.CanaryTest do
       assert drift_of(Canary.run()) == %{folder_ref: 1}
     end
 
+    # A folder moved without rewriting its notes leaves their stored folder
+    # stale; the reference is right, so it is not drift.
+    test "a note under a folder moved without a cascade is not drift", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Notes.upsert_note(u, v, %{"path" => "F/n.md", "content" => "x"}, actor: "api")
+      Engram.FolderRows.move_uncascaded!(u, folder_id(u, "F"), "G")
+
+      assert drift_of(Canary.run()) == %{}
+    end
+
+    test "nested move, root note and a plain rename are not drift", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Notes.upsert_note(u, v, %{"path" => "P/F/n.md", "content" => "x"}, actor: "api")
+      {:ok, _} = Notes.upsert_note(u, v, %{"path" => "R/r.md", "content" => "x"}, actor: "api")
+      Engram.FolderRows.move_uncascaded!(u, folder_id(u, "P"), "Q")
+      Engram.FolderRows.move_uncascaded!(u, folder_id(u, "R"), "S")
+
+      assert drift_of(Canary.run()) == %{}
+    end
+
     # Mid-rotation, rows and folder rows are re-keyed in separate sweeps: a
     # compare under the new key would report drift that is not there.
     test "a user under a DEK rotation is not judged", ctx do

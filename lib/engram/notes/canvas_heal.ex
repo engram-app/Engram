@@ -128,7 +128,7 @@ defmodule Engram.Notes.CanvasHeal do
       Engram.Repo.with_tenant(user.id, fn ->
         with %Note{} = raw <- NoteBody.get(note_id),
              {:ok, meta} <- Crypto.maybe_decrypt_note_meta(raw, user),
-             %Note{path: path} = meta <- Engram.Notes.Location.with_path(user, meta),
+             %Note{path: path} = meta <- Engram.Notes.Location.with_keyless_path(user, meta),
              true <- CrdtBridge.shape(path) == :canvas || :not_canvas do
           Crypto.maybe_decrypt_note_body(meta, user)
         else

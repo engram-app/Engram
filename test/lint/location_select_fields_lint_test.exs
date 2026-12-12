@@ -59,10 +59,6 @@ defmodule Engram.LocationSelectFieldsLintTest do
                 :ref,
                 :folder_live?
               ]},
-             {"engram/links.ex",
-              [:id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version]},
-             {"engram/links.ex",
-              [:id, :vault_id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version]},
              {"engram/notes.ex",
               [:id, :dek_version, :path_ciphertext, :path_nonce, :created_at, :updated_at]},
              {"engram/notes/location.ex",

@@ -191,6 +191,19 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   @doc """
+  The `folder_move:` option of `new_for_folder/4` for folder `folder_id`
+  moved without a cascade from `old_folder`: the old path as user-DEK
+  ciphertext bound to the folder id, base64.
+  """
+  @spec folder_move_args(map(), Ecto.UUID.t(), String.t()) :: map()
+  def folder_move_args(user, folder_id, old_folder) do
+    {:ok, dek} = Crypto.get_dek(user)
+    aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_folder", folder_id)
+    {ct, nonce} = Envelope.encrypt(old_folder, dek, aad)
+    %{folder_id: folder_id, ciphertext: Base.encode64(ct), nonce: Base.encode64(nonce)}
+  end
+
+  @doc """
   Build a rewrite job. `old_path_hmac_b64`/`old_basename_hmac_b64` are
   ALREADY base64 — every enqueue site computes them from plaintext it has
   in scope (T3.2: only the opaque encodings enter `oban_jobs.args`).
@@ -346,7 +359,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
     targets
   end
 
-  # S5: `%{old_path_hmac => old path}` for the notes of `group` that no
+  # S5: `%{old_path_hmac => old path}` for the notes or attachments of `group` that no
   # tombstone covers, from the moved folder's old path (the chain's
   # `folder_move`) plus where each note sits under that folder now. A note no
   # longer under the folder, or whose rebuilt old path does not hash to its
@@ -354,12 +367,13 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # One folder path read and one note read per page.
   defp moved_old_paths(_user, _vault, _kind, _group, _paths, nil), do: %{}
 
-  defp moved_old_paths(user, vault, :note, group, paths, %{"folder_id" => fid} = move) do
+  defp moved_old_paths(user, vault, kind, group, paths, %{"folder_id" => fid} = move)
+       when kind in [:note, :attachment] do
     open = Enum.reject(group, &Map.has_key?(paths, &1.path_hmac))
 
     with [_ | _] <- open,
          {:ok, old_folder} <- old_folder(user, move) do
-      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open)
+      Rewriter.folder_move_old_paths(user, vault, fid, old_folder, open, kind)
     else
       _ -> %{}
     end

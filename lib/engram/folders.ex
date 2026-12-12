@@ -54,6 +54,7 @@ defmodule Engram.Folders do
   alias Engram.Sync.Broadcast
   alias Engram.Vaults
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.RewriteNoteLinks
 
   require Logger
 
@@ -320,7 +321,15 @@ defmodule Engram.Folders do
                  {:ok, notes, how} <- notes_leg(user, vault, old_folder, new_folder, ready?),
                  {:ok, folders} <-
                    move_bare_row(user, vault, old_folder, new_folder, notes, how, expect),
-                 {:ok, atts} <- attachments_leg(user, vault, att_pairs, how, att_stop?) do
+                 {:ok, atts} <-
+                   attachments_leg(
+                     user,
+                     vault,
+                     {old_folder, new_folder},
+                     att_pairs,
+                     how,
+                     att_stop?
+                   ) do
               seq = Wire.changed(user, vault, [new_folder], opts[:origin_device_id])
               if is_nil(seq), do: broadcast_rename_batch(user, vault, old_folder, new_folder)
 
@@ -422,9 +431,33 @@ defmodule Engram.Folders do
   # folder row, the attachments under it stay where they are too, and
   # readers show them under the moved folder by name; the count is the
   # attachments the move carried, none written. Else they move by path.
-  defp attachments_leg(_user, _vault, pairs, :uncascaded, true), do: {:ok, length(pairs)}
+  # Their embeds are rewritten to the new path all the same (the cascade
+  # queued that per attachment, `Attachments.move_pairs/5`): one chain, the
+  # old paths recovered from the folder's (`RewriteNoteLinks.folder_move_args/3`).
+  #
+  # The folder id is read in the tenant's scope: the move's transaction sets
+  # none, and unscoped `folders` (FORCE RLS) shows the app role no row, so
+  # the chain would carry a nil folder and recover no old path.
+  defp attachments_leg(_user, _vault, _folders, [], :uncascaded, true), do: {:ok, 0}
 
-  defp attachments_leg(user, vault, pairs, _how, _stop?),
+  defp attachments_leg(user, vault, {old, new}, pairs, :uncascaded, true) do
+    folder_id =
+      Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [new])[new] end)
+
+    folder_move = RewriteNoteLinks.folder_move_args(user, folder_id, old)
+
+    :ok =
+      Attachments.queue_uncascaded_rewrites(
+        user,
+        vault,
+        Enum.map(pairs, &elem(&1, 0)),
+        folder_move
+      )
+
+    {:ok, length(pairs)}
+  end
+
+  defp attachments_leg(user, vault, _folders, pairs, _how, _stop?),
     do: Attachments.move_folder_pairs(user, vault, pairs)
 
   defp check_expected(_user, _vault, _old, _new, nil), do: :ok
