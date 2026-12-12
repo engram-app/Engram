@@ -148,6 +148,12 @@ const buildOutDir = fileURLToPath(new URL("../priv/static/app", import.meta.url)
 export default defineConfig({
 	test: {
 		environment: "happy-dom",
+		// vmThreads builds happy-dom once per worker and runs each file in its own
+		// vm context, so files stay isolated. The default forks pool rebuilt it
+		// per file: 348 times, about a third of CI test time (issue 2946).
+		pool: "vmThreads",
+		// vm contexts leak between files; recycle a worker past this heap size.
+		vmMemoryLimit: "1024MB",
 		globals: true,
 		setupFiles: ["./src/test-setup.ts"],
 		// e2e specs run under Playwright; only the pure helpers in e2e/support are unit-tested.
