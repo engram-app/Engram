@@ -1108,16 +1108,7 @@ defmodule Engram.Notes.CrdtPersistenceTest do
 
     test "keeps rows it never folded", %{user: user, vault: vault, note: note} do
       # Undecryptable at bind, so not in the doc.
-      bad =
-        Repo.with_tenant!(user.id, fn ->
-          Repo.insert!(%CrdtUpdateLog{
-            note_id: note.id,
-            user_id: user.id,
-            vault_id: vault.id,
-            update_ciphertext: <<1, 2, 3>>,
-            update_nonce: <<0::96>>
-          })
-        end)
+      bad = Engram.Fixtures.opaque_tail_row!(user.id, vault.id, note.id)
 
       # Appended by another writer while the room is up, so not in the doc.
       {:ok, room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)

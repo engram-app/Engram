@@ -16,6 +16,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
     CrdtBridge,
     CrdtCheckpoint,
     CrdtCompaction,
+    CrdtDeliver,
     CrdtGeneration,
     CrdtLineageArchive,
     CrdtPersistence,
@@ -673,6 +674,89 @@ defmodule Engram.Notes.CrdtCompactionTest do
 
       assert stored_state(user, note.id) == after_state
       assert served_text(user, vault) == @body
+    end
+  end
+
+  describe "compact/3 with an unsynced tail" do
+    test "skips while another device's edit is in the tail, nothing written", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      bloated = bloat!(user, note)
+      Engram.Fixtures.opaque_tail_row!(user.id, vault.id, note.id)
+
+      assert {:skip, :tail_pending} = CrdtCompaction.compact(user, note.id, @opts)
+      assert_old(user, note, bloated)
+      assert tail_rows(note.id) == 1
+    end
+
+    # The #1318 corruption shape: a tail row of this note stamped with another
+    # vault. It can be neither folded nor pruned, so a rebuild from the stored
+    # state alone could drop an edit it holds. Skip, never compact past it.
+    test "a tail row of another vault still skips, nothing written", %{user: user, note: note} do
+      bloated = bloat!(user, note)
+      Engram.Fixtures.opaque_tail_row!(user.id, Ecto.UUID.generate(), note.id)
+
+      assert {:skip, :tail_pending} = CrdtCompaction.compact(user, note.id, @opts)
+      assert_old(user, note, bloated)
+      assert tail_rows(note.id) == 1
+    end
+  end
+
+  describe "fan-out of a compacted note" do
+    test "a checkpoint fans out the note's generation, which a current device takes", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      _ = bloat!(user, note)
+      assert {:ok, %{generation: 1}} = CrdtCompaction.compact(user, note.id, @opts)
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+
+      edit = device_doc(stored_state(user, note.id), "EDIT\n" <> @body)
+      {:ok, doc} = CrdtBridge.doc_from_state(edit)
+
+      assert {:written, _} =
+               CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc, generation: 1)
+
+      note_id = note.id
+
+      assert_receive %Phoenix.Socket.Broadcast{
+                       event: "note_yjs_update_gen",
+                       payload: %{"note_id" => ^note_id, "gen" => 1, "b64" => b64}
+                     },
+                     1_000
+
+      refute_received %Phoenix.Socket.Broadcast{event: "note_yjs_update"}
+
+      # A device of generation 1 neither refuses these bytes nor rebases them.
+      assert :ok = CrdtGeneration.check(1, raw(note.id).crdt_generation)
+
+      assert {:error, {:lineage_current, 1}} =
+               CrdtCompaction.rebase(user, vault, note.id, 1, Base.decode64!(b64))
+
+      {:ok, fanned} = CrdtBridge.doc_from_state(Base.decode64!(b64))
+      assert CrdtBridge.project(fanned, @path) == "EDIT\n" <> @body
+    end
+
+    # A state with no generation must never go out as generation 0: a plugin
+    # that predates generations would apply a compacted note's bytes to its
+    # old-lineage doc and double its copy.
+    test "a fan-out state without its generation is refused, nothing sent", %{
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      no_gen = List.to_tuple([stored_state(user, note.id), nil, 1])
+
+      assert_raise FunctionClauseError, fn ->
+        CrdtDeliver.fanout_state(user.id, vault.id, note.id, no_gen)
+      end
+
+      refute_receive %Phoenix.Socket.Broadcast{event: "note_yjs_update"}, 100
+      refute_received %Phoenix.Socket.Broadcast{event: "note_yjs_update_gen"}
     end
   end
 end
