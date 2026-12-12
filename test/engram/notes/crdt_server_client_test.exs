@@ -144,6 +144,37 @@ defmodule Engram.Notes.CrdtServerClientTest do
     assert CrdtBridge.client_count(doc) <= 2
   end
 
+  test "a write merged into a stale caller doc is refused, the stored state kept",
+       %{user: user, vault: vault} do
+    note = put(user, vault, "stale.md", text(0))
+    _ = put(user, vault, "stale.md", text(1))
+    {_, older} = stored_doc(user, note.id)
+    for i <- 2..3, do: put(user, vault, "stale.md", text(i))
+    stored_clock = server_clock(user, note.id)
+
+    # A read-modify-write whose doc was built from the OLDER snapshot: its
+    # merge mints at server clocks the stored state already used. The floor
+    # must come from the locked row (`stored_server_clock/3`), not the doc.
+    {:ok, stale} = CrdtBridge.doc_from_state(older, note.id)
+    assert CrdtBridge.server_clock(stale, note.id) < stored_clock
+
+    result =
+      Repo.with_tenant(user.id, fn ->
+        {:ok, locked} = Notes.get_note_for_update(user, vault, "stale.md")
+
+        Notes.upsert_note(user, vault, %{"path" => "stale.md", "content" => text(4)},
+          actor: "api",
+          locked_note: locked,
+          merge_doc: stale
+        )
+      end)
+
+    assert inspect(result) =~ "server_clock_regressed"
+    {doc, _} = stored_doc(user, note.id)
+    assert CrdtBridge.text_of(doc) == text(3)
+    assert CrdtBridge.server_clock(doc, note.id) == stored_clock
+  end
+
   defp insert_tail!(user, vault, note_id, update) do
     {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, note_id)
 

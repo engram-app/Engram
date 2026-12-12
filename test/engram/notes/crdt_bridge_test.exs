@@ -758,6 +758,27 @@ defmodule Engram.Notes.CrdtBridgeTest do
       assert CrdtBridge.text_of(reloaded) == text
     end
 
+    test "state_server_clock reads a stored state's server clock without building a doc" do
+      note_id = Ecto.UUID.generate()
+      state = saves(nil, note_id, 0..4)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+
+      {:ok, clock} = CrdtBridge.state_server_clock(state, note_id)
+      assert clock == CrdtBridge.server_clock(doc, note_id)
+      assert clock > 0
+      assert {:ok, 0} = CrdtBridge.state_server_clock(state, Ecto.UUID.generate())
+      assert {:ok, 0} = CrdtBridge.state_server_clock(nil, note_id)
+      assert {:error, _} = CrdtBridge.state_server_clock(<<255, 255, 255>>, note_id)
+    end
+
+    test "clock_of reads one client's clock and 0 for an unknown client" do
+      doc = Yex.Doc.with_options(%Yex.Doc.Options{client_id: 7, collection_id: ""})
+      Yex.Text.insert(Yex.Doc.get_text(doc, "t"), 0, "hello")
+
+      assert CrdtBridge.clock_of(doc, 7) == 5
+      assert CrdtBridge.clock_of(doc, 8) == 0
+    end
+
     test "the persist guard refuses a state whose server clock went backwards" do
       note_id = Ecto.UUID.generate()
       older = saves(nil, note_id, 0..2)

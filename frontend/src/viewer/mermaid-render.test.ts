@@ -23,6 +23,63 @@ describe("renderMermaid", () => {
 		expect(options).not.toHaveProperty("math");
 	});
 
+	// Defence in depth on top of Pele's escaping: whatever it returns is
+	// note-derived markup headed for innerHTML on the app origin. One hostile
+	// construct per case: happy-dom's node iterator skips siblings after a
+	// removal, which a browser does not, so a combined case under-tests.
+	const KEEP =
+		'<g class="node" data-id="A" style="fill:var(--pele-node)"><rect x="0" y="0" width="5" height="5"></rect><text x="1" y="1">A</text></g>';
+	it.each([
+		["a script element", "<script>alert(1)</script>", /<script|alert/iu],
+		["an event handler", '<g onclick="alert(1)"><text>x</text></g>', /onclick|alert/iu],
+		[
+			"a handler on a shape",
+			'<rect width="1" height="1" onload="alert(1)"></rect>',
+			/onload|alert/iu,
+		],
+		[
+			"an HTML island",
+			'<foreignObject><img src="x" onerror="alert(1)"></foreignObject>',
+			/foreignObject|<img|onerror/iu,
+		],
+		[
+			"a javascript: link",
+			'<a href="javascript:alert(1)"><text>l</text></a>',
+			/<a[\s>]|href|javascript:/iu,
+		],
+		[
+			"a <use> of an external document",
+			'<use href="https://evil.example/x.svg#a"></use>',
+			/<use|evil\.example/iu,
+		],
+		[
+			"a style element",
+			"<style>@import url(https://evil.example/x.css)</style>",
+			/<style|evil\.example/iu,
+		],
+	])("strips %s from the SVG and keeps the diagram", async (_name, hostile, banned) => {
+		renderAsync.mockResolvedValueOnce({
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" class="pele" viewBox="0 0 10 10">${KEEP}${hostile}</svg>`,
+		});
+		const svg = await renderMermaid("graph TD; A-->B");
+		expect(svg).not.toMatch(banned);
+		expect(svg).toContain('class="pele"');
+		expect(svg).toContain('data-id="A"');
+		expect(svg).toContain('<text x="1" y="1">A</text>');
+		expect(svg).toContain("var(--pele-node)");
+	});
+
+	// Pele marks the root as an ARIA graphics document; screen readers announce
+	// "flowchart", "sequence", ... from it. The sanitizer must keep that.
+	it("keeps the diagram's ARIA role and role description", async () => {
+		renderAsync.mockResolvedValueOnce({
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" class="pele" role="graphics-document document" aria-roledescription="flowchart" viewBox="0 0 10 10">${KEEP}</svg>`,
+		});
+		const svg = await renderMermaid("graph TD; A-->B");
+		expect(svg).toContain('role="graphics-document document"');
+		expect(svg).toContain('aria-roledescription="flowchart"');
+	});
+
 	it("gives every render its own id prefix, so two diagrams on a page never share ids", async () => {
 		await renderMermaid("graph TD");
 		await renderMermaid("graph TD");

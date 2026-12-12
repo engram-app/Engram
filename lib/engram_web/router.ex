@@ -13,7 +13,10 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      # `form-action` is not covered by `default-src`, so it is named. Kept a
+      # literal (not a module attribute) so sobelow's Config.CSP check sees it.
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
@@ -33,7 +36,10 @@ defmodule EngramWeb.Router do
       # this pipeline claimed DENY and got 'self'. These routes answer JSON, so
       # nothing here is framable anyway; the point is that the header and the
       # effective policy now agree.
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      # `form-action` is not covered by `default-src`, so it is named. Kept a
+      # literal (not a module attribute) so sobelow's Config.CSP check sees it.
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
@@ -46,11 +52,19 @@ defmodule EngramWeb.Router do
   # new security control can't be added to one and silently missed on the other.
   # Each scope appends its own tail (VaultPlug for REST; OAuthScopeEnforce for
   # MCP) after this pipeline.
+  @authed_parser_opts EngramWeb.BodyLimits.authed_parser_opts()
+
   pipeline :authed_api do
     # Vault and MCP requests: every tenant transaction gets the write bound.
     plug EngramWeb.Plugs.StatementTimeout, :write
     plug EngramWeb.Plugs.PreAuthRateLimit
     plug EngramWeb.Plugs.Auth
+    plug EngramWeb.Plugs.PreAuthRateLimit, phase: :verified
+    # The body, up to `BodyLimits.max_bytes/0`, only now that the caller is
+    # verified and within its rate limit (`EngramWeb.Plugs.DeferAuthedBody`
+    # kept the endpoint from parsing it).
+    plug EngramWeb.Plugs.McpBodyParser, @authed_parser_opts
+    plug EngramWeb.Plugs.BodyParser, @authed_parser_opts
     plug EngramWeb.Plugs.AccountDeleted
     plug EngramWeb.Plugs.DeviceFingerprint
     plug EngramWeb.Plugs.RotationLockCheck
@@ -138,7 +152,8 @@ defmodule EngramWeb.Router do
       "x-content-type-options" => "nosniff",
       "x-frame-options" => "DENY",
       "referrer-policy" => "origin",
-      "content-security-policy" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      "content-security-policy" =>
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }
   end
 
@@ -197,16 +212,17 @@ defmodule EngramWeb.Router do
   # x-frame-options=DENY is critical for /oauth/consent: without it the consent
   # UI could be iframed by an attacker site and the approval click hijacked.
   #
-  # CSP notes: script-src/style-src use 'unsafe-inline' because SpaController
-  # injects a runtime-config <script> into index.html (see
-  # EngramWeb.SpaController.config_script/0). TODO: upgrade to per-request
-  # nonces and drop 'unsafe-inline' from script-src.
+  # CSP: built per request by `EngramWeb.CSP` from the policy file shared with
+  # the Cloudflare saas bundle (frontend/scripts/csp-policy.json). script-src
+  # has no 'unsafe-inline': `put_csp_header` mints a nonce, and SpaController
+  # stamps it on the runtime-config <script> and index.html's inline script.
+  # A stricter Report-Only policy rides along as the next tightening step.
   #
-  # The CSP allowlist is built at request time by `EngramWeb.CSP.header/0`
-  # so per-tenant Clerk custom domains (CLERK_ISSUER=https://clerk.<zone>)
-  # flow into script-src / connect-src / frame-src without code edits.
-  # Adding a new external integration = one builder function in
-  # `EngramWeb.CSP`, not a router diff.
+  # Sobelow's Config.CSP check only reads a literal map, so it flags this
+  # pipeline. Skipped by name here, not by line in `.sobelow-skips`: a line
+  # pin broke on every edit above this point. `csp_pipeline_test.exs` is the
+  # guard that the CSP plug stays wired.
+  # sobelow_skip ["Config.CSP"]
   pipeline :spa do
     plug :accepts, ["html"]
 
@@ -214,19 +230,20 @@ defmodule EngramWeb.Router do
       "x-content-type-options" => "nosniff",
       "x-frame-options" => "DENY",
       # Mirrors frontend/public/_headers, which covers ONLY the Cloudflare
-      # bundle. This pipeline serves the self-hosted SPA, and without the
-      # override Phoenix emits its default
-      # `strict-origin-when-cross-origin` — which sends the full path
-      # same-origin, i.e. `/link?code=` and `/reset-password?token=` ride the
-      # Referer of every same-origin subresource, including the lazy route
-      # chunk that loads before the page can scrub the URL.
+      # bundle. This pipeline serves the self-hosted SPA (and staging).
+      # `strict-origin`: scheme+host only, and nothing on an https->http
+      # downgrade. Not Phoenix's default `strict-origin-when-cross-origin`,
+      # which sends the full path same-origin, i.e. `/link?code=` and
+      # `/reset-password?token=` ride the Referer of every same-origin
+      # subresource, including the lazy route chunk that loads before the
+      # page can scrub the URL.
       #
       # Self-host is where this matters MOST: password reset sits behind
       # RequireLocalAuth, so the token flow only exists on this deployment.
       #
       # Only set here. The :api pipelines answer JSON, not documents, and a
       # referrer policy governs requests a document makes.
-      "referrer-policy" => "origin"
+      "referrer-policy" => "strict-origin"
     }
 
     plug :put_csp_header
@@ -241,7 +258,15 @@ defmodule EngramWeb.Router do
   end
 
   defp put_csp_header(conn, _opts) do
-    Plug.Conn.put_resp_header(conn, "content-security-policy", EngramWeb.CSP.header())
+    nonce = EngramWeb.CSP.nonce()
+
+    conn
+    |> Plug.Conn.assign(:csp_nonce, nonce)
+    |> Plug.Conn.put_resp_header("content-security-policy", EngramWeb.CSP.header(nonce))
+    |> Plug.Conn.put_resp_header(
+      "content-security-policy-report-only",
+      EngramWeb.CSP.report_only_header(nonce)
+    )
   end
 
   # PromEx Prometheus scrape endpoint. Bearer-auth guarded; the
@@ -350,7 +375,10 @@ defmodule EngramWeb.Router do
     get "/billing/paddle-client", BillingController, :paddle_client
   end
 
-  # OpenAPI spec — public, no auth. Drives the docs site + CI drift gate.
+  # OpenAPI spec: public, no auth, on purpose. It drives the docs site and AI
+  # clients, and the same document is committed to this public repo
+  # (`openapi.json`), so gating the route would hide nothing. Every route it
+  # lists enforces its own auth.
   # No EngramWeb alias on this scope: RenderSpec is an open_api_spex plug,
   # not an Engram controller.
   scope "/api" do
@@ -380,8 +408,14 @@ defmodule EngramWeb.Router do
 
     # Self-host install census collector (SaaS only; self-host answers 404).
     post "/telemetry/ping", InstallPingController, :create
+  end
 
-    # Public: Clear-Site-Data for a Clerk sign-out (the local logout sets it itself).
+  # Clear-Site-Data for a Clerk sign-out (the local logout sets it itself).
+  # Bearer-only, so a cross-site form cannot make a browser drop its cache; the
+  # SPA calls it before Clerk ends the session. Rate limited before Auth.
+  scope "/api", EngramWeb do
+    pipe_through [:api, :rate_limit_auth, EngramWeb.Plugs.Auth]
+
     post "/auth/clear-cache", ClearCacheController, :create
   end
 
@@ -763,6 +797,8 @@ defmodule EngramWeb.Router do
     get "/attachments/changes", AttachmentsController, :changes
     # rename must come before *path wildcard so it is not swallowed
     post "/attachments/rename", AttachmentsController, :rename
+    # Read-only, so outside the IdempotencyKey scope: a retry just asks again.
+    post "/attachments/hash-match", AttachmentsController, :hash_match
     # Before the `*path` catch-all, which would otherwise swallow it. It shadows
     # a vault file stored literally at `by-id/<id>/backlinks` (no extension),
     # which `GET /attachments/*path` can then not fetch. Same class as

@@ -76,6 +76,7 @@ defmodule Engram.Attachments do
     with {:ok, plaintext} <- attachment_bytes(attrs),
          # Security boundary: enforced HERE, not (only) in the controller —
          # MCP tools, Oban jobs, and console callers must hit the same gate.
+         :ok <- PathSanitizer.check(path),
          :ok <- MimeWhitelist.check(explicit_mime || MimeWhitelist.detect_mime(path), path),
          :ok <- validate_size(byte_size(plaintext), user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
@@ -1423,8 +1424,11 @@ defmodule Engram.Attachments do
   # path, so notes.txt -> evil.exe must meet the same gate as an upload.
   # Folder renames (`rename_folder/4`) keep every basename and so cannot
   # change an extension; they stay ungated, like the plan gate above.
-  defp check_move_target(new_path),
-    do: MimeWhitelist.check(nil, PathSanitizer.sanitize(new_path))
+  # The path rules (`PathSanitizer.check/1`) too: a move writes a path.
+  defp check_move_target(new_path) do
+    clean = PathSanitizer.sanitize(new_path)
+    with :ok <- PathSanitizer.check(clean), do: MimeWhitelist.check(nil, clean)
+  end
 
   defp do_move_attachment(user, vault, old_path, new_path) do
     old_path = PathSanitizer.sanitize(old_path)
@@ -2129,6 +2133,78 @@ defmodule Engram.Attachments do
         # No DEK = no attachments to delete; mirror do_delete_attachment.
         {:ok, %{deleted: 0}}
     end
+  end
+
+  @doc """
+  Which of a client's local files the vault already holds byte-identical, so
+  a sync can skip downloading them. `items` pairs each path
+  with the file's unkeyed `SegmentedCipher.plaintext_digest/1` (32 raw bytes);
+  the server applies the user's content-hash key (`content_hash/2`) and
+  compares with the live row. Returns `[%{path, content_hash}]` for the
+  matches, in input order (last pair wins for a repeated path).
+
+  Reads rows only, never a blob: one tenant query for the whole batch, capped
+  at `Engram.Batch.batch_request_max/0` pairs (`{:error, :batch_too_large}`
+  above it). Only a servable (`servable/1`) row with a v2 hash can match: a v1
+  hash is over the plaintext, which the digest cannot reproduce, so those
+  rows (and rows under a rotated key) fall back to a download. Compared only
+  within the caller's vault, never across users (spec 2026-12-09 section 4).
+  """
+  @spec match_digests(map(), map(), [{String.t(), <<_::256>>}]) ::
+          {:ok, [%{path: String.t(), content_hash: String.t()}]} | {:error, term()}
+  def match_digests(_user, _vault, []), do: {:ok, []}
+
+  def match_digests(_user, _vault, items) when length(items) > @max_batch_request,
+    do: {:error, :batch_too_large}
+
+  def match_digests(user, vault, items) when is_list(items) do
+    user = fresh_user(user)
+    # Last pair wins for a repeated path, in first-seen order.
+    digest_of = Map.new(items)
+    asked = items |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    with {:ok, filter_key} <- Crypto.dek_filter_key(user),
+         {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
+      stored =
+        matchable_hashes(user, vault, filter_key, Enum.map(asked, &PathSanitizer.sanitize/1))
+
+      matches =
+        for path <- asked,
+            hash = Map.get(stored, PathSanitizer.sanitize(path)),
+            hash == content_hash(content_key, Map.fetch!(digest_of, path)),
+            do: %{path: path, content_hash: hash}
+
+      {:ok, matches}
+    else
+      # No DEK = no attachments to match.
+      {:error, :no_dek} -> {:ok, []}
+      {:error, _} = error -> error
+    end
+  end
+
+  # `%{path => content_hash}` for the live, servable, v2-hashed rows at
+  # `paths` (sanitized), each at the path it is shown at (`Location`).
+  defp matchable_hashes(user, vault, filter_key, paths) do
+    vault_id = vault_id(vault)
+    at = Location.at_any(filter_key, vault_id, paths, Location.named?(user.id, vault_id))
+
+    {:ok, rows} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.all(from(a in scoped_live(user, vault), where: ^at))
+      end)
+
+    path_of_hmac = Map.new(paths, &{Crypto.hmac_field(filter_key, &1), &1})
+    shown = Location.shown_paths(user, rows)
+
+    rows
+    |> Enum.filter(&(&1.content_hash_version == 2 and servable(&1) == :ok))
+    |> Enum.flat_map(fn row ->
+      case Map.get(shown, row.id) || Map.get(path_of_hmac, row.path_hmac) do
+        nil -> []
+        path -> [{path, row.content_hash}]
+      end
+    end)
+    |> Map.new()
   end
 
   defp delete_batch(user, vault, filter_key, sanitized, opts) do

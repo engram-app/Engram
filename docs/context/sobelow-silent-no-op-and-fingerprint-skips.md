@@ -106,6 +106,11 @@ Interpolation builds query **shape** only: `$N` placeholder tuples from
 `EngramWeb.CSP.header/0` and applied in the pipeline. The check only recognises
 a literal static map passed to `put_secure_browser_headers`.
 
+Skipped in source (`# sobelow_skip ["Config.CSP"]` on `pipeline :spa`), not
+pinned by line: the router changes often and the line pin broke on edits above
+the pipeline. `test/engram_web/csp_pipeline_test.exs` is the guard that the CSP
+plug stays wired.
+
 ### `Config.CSWH` x3
 
 `endpoint.ex` (x3). All sockets use `check_origin: {__MODULE__, :check_origin, []}`,

@@ -122,7 +122,7 @@ defmodule Engram.Notes.CrdtBridge do
   """
   @spec server_client_id(lineage()) :: non_neg_integer()
   def server_client_id(note_id) when is_binary(note_id),
-    do: :erlang.phash2({:crdt_note_server, note_id}, 4_294_967_296)
+    do: stable_client_id(:crdt_note_server, note_id)
 
   # Generation 0 is the id above, so every lineage written before
   # generations existed keeps its id. A compacted lineage (generation g > 0,
@@ -134,6 +134,16 @@ defmodule Engram.Notes.CrdtBridge do
 
   def server_client_id({note_id, gen}) when is_binary(note_id) and is_integer(gen) and gen > 0,
     do: :erlang.phash2({:crdt_note_server, note_id, gen}, 4_294_967_296)
+
+  @doc """
+  The one derivation of a stable server-side Yjs client id: `tag` names the
+  doc family (`:crdt_note_server` per note, `:crdt_index_server` per vault
+  index), `key` the doc. The same on every node and across restarts; a full
+  32-bit range, as Yjs client ids are.
+  """
+  @spec stable_client_id(atom(), String.t()) :: non_neg_integer()
+  def stable_client_id(tag, key) when is_atom(tag) and is_binary(key),
+    do: :erlang.phash2({tag, key}, 4_294_967_296)
 
   @typedoc """
   Which server id a write mints under: a note id (generation 0), or
@@ -189,26 +199,35 @@ defmodule Engram.Notes.CrdtBridge do
 
   @doc """
   The clock `doc` holds for `client_id`: how many of its ops it has seen (0
-  when none). Read from the v1 state vector, O(clients).
+  when none). Decoded by y_ex's Rust state-vector reader, O(clients).
   """
   @spec clock_of(Yex.Doc.t(), non_neg_integer()) :: non_neg_integer()
-  def clock_of(%Yex.Doc{} = doc, client_id) do
-    sv = Yex.encode_state_vector!(doc)
+  def clock_of(%Yex.Doc{} = doc, client_id),
+    do: sv_clock(Yex.encode_state_vector!(doc), client_id)
 
-    case CrdtTransport.read_leb128_varuint(sv) do
-      {:ok, count, rest} -> find_clock(rest, count, client_id)
-      :error -> 0
+  defp sv_clock(sv, client_id) do
+    case Yex.decode_state_vector(sv) do
+      {:ok, clocks} -> Map.get(clocks, client_id, 0)
+      {:error, _} -> 0
     end
   end
 
-  defp find_clock(_bin, 0, _client_id), do: 0
+  @doc """
+  The clock a stored v1 `state` holds for `lineage`'s server id (0 for
+  `nil`), read from the update's state vector without integrating it into a
+  doc: a fraction of `doc_from_state/2`'s cost on a many-client state. An
+  unreadable state is an error, as it is for `doc_from_state/2`.
+  """
+  @spec state_server_clock(binary() | nil, lineage()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def state_server_clock(nil, _lineage), do: {:ok, 0}
 
-  defp find_clock(bin, n, client_id) do
-    with {:ok, client, rest} <- CrdtTransport.read_leb128_varuint(bin),
-         {:ok, clock, rest} <- CrdtTransport.read_leb128_varuint(rest) do
-      if client == client_id, do: clock, else: find_clock(rest, n - 1, client_id)
+  def state_server_clock(state, lineage) when is_binary(state) do
+    with {:ok, sv} <- Yex.encode_state_vector_from_update(state),
+         {:ok, clocks} <- Yex.decode_state_vector(sv) do
+      {:ok, Map.get(clocks, server_client_id(lineage), 0)}
     else
-      :error -> 0
+      {:error, reason} -> {:error, {:apply_update_failed, reason}}
     end
   end
 
