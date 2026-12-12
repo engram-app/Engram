@@ -1778,21 +1778,8 @@ defmodule Engram.OAuth do
   NOTIFY covers every other writer.
   """
   @spec grants_changed([{Ecto.UUID.t(), Ecto.UUID.t()}]) :: :ok
-  def grants_changed([]), do: :ok
-
-  def grants_changed(changed) do
-    {families, users} = Enum.unzip(changed)
-    families |> Enum.uniq() |> Enum.each(&Engram.Cache.evict(:oauth_grant, &1))
-
-    users = Enum.uniq(users)
-
-    # Sockets carry no grant id, so this is per user (`UserSocket.id/1`):
-    # the user's other sockets reconnect too, and a crdt: join re-checks the
-    # grant either way.
-    Repo.after_commit(fn ->
-      Enum.each(users, &Engram.Auth.SessionInvalidator.disconnect_user/1)
-    end)
-  end
+  def grants_changed(changed),
+    do: Engram.Auth.SessionInvalidator.credentials_revoked(:oauth_grant, changed)
 
   defp issue_access_token(user, refresh_row),
     do:

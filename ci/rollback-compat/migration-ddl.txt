@@ -65,3 +65,12 @@
 20261210120100 CREATE POLICY tenant_isolation_crdt_lineage_archive on public.crdt_lineage_archive
 20261210120100 CREATE POLICY maintenance_all on public.crdt_lineage_archive
 20261210120100 GRANT -
+
+# add_engram_sub_lookup_role_expand (Engram#2915): the DO block's CREATE ROLE
+# is a global object and logs nothing (prepare_database already made the
+# role); GRANT SELECT ON public.subscriptions logs one GRANT with no object.
+20261210120200 GRANT -
+
+# add_requester_ip_to_device_authorizations_expand (Engram#2915): one
+# ALTER TABLE ... ADD COLUMN IF NOT EXISTS, one log line.
+20261210120300 ALTER TABLE public.device_authorizations

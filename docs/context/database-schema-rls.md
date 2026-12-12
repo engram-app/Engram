@@ -49,8 +49,15 @@ set, `TO engram_key_lookup` since #1867) so key lookup works. Only
 sees zero keys. See `rls-cutover-breaks-api-key-auth.md` and
 `maintenance-db-role.md`.
 
-`subscriptions` is per-user but NOT yet in the set (#1758 open). Its access is
-already routed for an enforced policy (#1771).
+`subscriptions` carries the same shape for the Paddle webhook lookup:
+`subscriptions_discovery`. `Billing.get_subscription_by_paddle_id/1` reads as
+`engram_sub_lookup` (through `Repo.as_discovery_role/2`, shared with the
+API-key lookup); the policy is still `TO PUBLIC` until its contract migration
+(`ALTER POLICY subscriptions_discovery ON subscriptions TO engram_sub_lookup`)
+ships in a release after the role switch. Until then, any unscoped
+`engram_app` read of `subscriptions` still sees every row.
+`test/engram/billing/subscriptions_discovery_role_rls_test.exs` applies the
+contract inside its sandbox transaction to prove it is safe.
 
 ## DB roles
 

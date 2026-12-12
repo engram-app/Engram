@@ -536,6 +536,16 @@ export default {
 		"Senkronizasyon, bu cihazın notlarınıza erişmesini sağlar. Sadece kendiniz başlattıysanız devam edin. Başka biri sizi buraya gönderdiyse, bu sayfayı kapatın.",
 	"Syncing…": "Senkronize ediliyor…",
 	Sync: "Senkronizasyon",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Şimdi başlattığınız bir cihaz, Engram hesabınızla senkronize olmak istiyor.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Bu istek, bu tarayıcıdan farklı bir ağdan geldi. Obsidian içinde "Bağlan" düğmesine kendiniz tıklamadıysanız, işlemi iptal edin: birisi notlarınıza erişmeye çalışıyor olabilir.',
+	"It was started just now from the same network as this browser.":
+		"Bu, bu tarayıcıyla aynı ağdan başlatıldı.",
+	"Check that Obsidian shows this code:": "Obsidian'ın bu kodu gösterdiğinden emin olun:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram asla bir kasayı bağlamanızı isteyen bağlantılar göndermez. Size buraya bir bağlantı gönderen varsa, işlemi iptal edin.",
+	"Yes, I started this. Continue": "Evet, ben bu işlemi başlattım. Devam et",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Kasanız bağlandı. Obsidian, ilk senkronizasyonu başlatmanız için sizi bekliyor.",
 	"Waiting for your first sync…": "İlk senkronizasyon bekleniyor…",
@@ -566,6 +576,7 @@ export default {
 	"(last active {since})": "(son aktif: {since})",
 	"your previous device": "önceki cihazınız",
 	"just now": "şimdi",
+	"Did you start this link?": "Bu bağlantıyı siz mi başlattınız?",
 	"Choose a vault to sync": "Senkronize edilecek bir kasa seçin",
 	"Finish in Obsidian": "Obsidian içinde tamamlanacak",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "Kod 8 karakter olmalıdır (örneğin, ENGR-7X4K)",
@@ -577,6 +588,8 @@ export default {
 		"Yakın zamanda cihaz değiştirdiniz. Ücretsiz planınızda 24 saatte 1 cihaz değişikliği yapabilirsiniz — {hours} saat sonra tekrar değiştirebilirsiniz. {upgrade} ile istediğiniz kadar cihaz bağlayabilirsiniz.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Dikkat: Ücretsiz planınızın cihaz limitine ulaştınız ({count}). Bu cihazı bağlamak, {device}'in bağlantısını kesecek ve senkronizasyon değişikliklerini almayı durduracaktır. Her ikisini de bağlı tutmak için {upgrade}'yi kullanın.",
+	"{device} is asking to sync with your Engram account.":
+		"{device}, Engram hesabınızla senkronize olmak istiyor.",
 	"{count} minutes ago": { one: "{count} dakika önce", other: "{count} dakika önce" },
 	"{count} hours ago": { one: "{count} saat önce", other: "{count} saat önce" },
 	"{count} days ago": { one: "{count} gün önce", other: "{count} gün önce" },
@@ -913,13 +926,13 @@ export default {
 		"Sunucu, seçtiğinizden daha fazla erişim sağladı, bu yüzden hiçbir şey bağlanmadı. Tekrar deneyin veya sorun devam ederse destek ile iletişime geçin.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"'{name}' bağlantısı kesildi, ancak yeni bağlantının yetkilendirilmesi başarısız oldu. {client} adresinden isteği tekrar deneyin — şu anda bu tür aktif bağlantı yok.",
+	"You will return to {host}.": "{host} sayfasına geri döneceksiniz.",
 	"Signed in as {email}.": "{email} olarak giriş yapıldı.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Bu, bu bilgisayardaki bir uygulamaya yönlendirir. Sadece o uygulamadan yeni bağlantı kurduysanız onaylayın.",
 	"your existing connection": "mevcut bağlantınız",
 	"Which vaults can {client} access?": "{client}, hangi kasalara erişebilir?",
 	"App details from {host}.": "{host} uygulamasının bilgileri.",
-	"You will return to {host}.": "{host} sayfasına geri döneceksiniz.",
 	"Disconnect {name}?": "{name} ile bağlantıyı kes?",
 	"Connecting…": "Bağlanıyor…",
 	"Disconnect & connect {client}": "{client} ile bağlantıyı kes ve tekrar bağla",
@@ -927,6 +940,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"{app} ile bağlantıyı tamamlayabilmeniz için kurulum ekranına yönlendiriliyorsunuz.",
 	"Authorize {client}": "{client} için yetkilendir",
+	"Authorize {client} (unverified app)": "{client}'ı yetkilendir (doğrulanmamış uygulama)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Dikkat: Ücretsiz planınızın cihaz limiti {count}. Onaylamak, {name} ile bağlantıyı kesecek ve bu uygulamanın erişimi sona erecek. Bağlantıyı korumak için {upgrade}'yi kullanın.",
 	"Name this connection {optional}": "Bu bağlantıya {optional} adını verin",

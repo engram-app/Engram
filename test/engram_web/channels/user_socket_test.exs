@@ -341,4 +341,57 @@ defmodule EngramWeb.UserSocketTest do
 
     assert {:ok, _socket} = connect(UserSocket, %{"token" => token})
   end
+
+  # auth L3: the credential may travel in the `sec-websocket-protocol` header
+  # (Phoenix 1.8 `authToken`) so it stays out of URLs; the query param stays
+  # for clients that predate it.
+  describe "token transport" do
+    test "accepts the token from the auth_token header", %{user: user, token: token} do
+      assert {:ok, socket} = connect(UserSocket, %{}, connect_info: %{auth_token: token})
+      assert socket.assigns.current_user.id == user.id
+    end
+
+    test "still accepts the token from the query param", %{user: user, token: token} do
+      assert {:ok, socket} = connect(UserSocket, %{"token" => token})
+      assert socket.assigns.current_user.id == user.id
+    end
+
+    test "the header wins over a query param", %{user: user, token: token} do
+      assert {:ok, socket} =
+               connect(UserSocket, %{"token" => "engram_not_a_real_key"},
+                 connect_info: %{auth_token: token}
+               )
+
+      assert socket.assigns.current_user.id == user.id
+    end
+
+    test "a bad header token is refused, never retried as the query param", %{token: token} do
+      capture_log(fn ->
+        assert :error =
+                 connect(UserSocket, %{"token" => token},
+                   connect_info: %{auth_token: "engram_not_a_real_key"}
+                 )
+      end)
+    end
+
+    test "no token anywhere is refused" do
+      assert :error = connect(UserSocket, %{}, connect_info: %{auth_token: nil})
+      assert :error = connect(UserSocket, %{})
+    end
+
+    test "no log line carries the token, accepted or refused", %{token: token} do
+      bad = "engram_" <> String.duplicate("z", 40)
+
+      log =
+        capture_log([level: :debug], fn ->
+          assert {:ok, _} = connect(UserSocket, %{"token" => token, "conn_id" => "c1"})
+          assert :error = connect(UserSocket, %{"token" => bad})
+          assert {:ok, _} = connect(UserSocket, %{}, connect_info: %{auth_token: token})
+        end)
+
+      assert log =~ "ws connect"
+      refute log =~ token
+      refute log =~ bad
+    end
+  end
 end

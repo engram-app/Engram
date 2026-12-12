@@ -546,6 +546,16 @@ export default {
 		"A sincronização permite que este dispositivo acesse suas notas. Continue apenas se você iniciou este processo. Se outra pessoa o direcionou para aqui, feche esta página.",
 	"Syncing…": "Sincronizando…",
 	Sync: "Sincronizar",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Um dispositivo que você acabou de iniciar está solicitando sincronização com sua conta Engram.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Este pedido veio de uma rede diferente desta do navegador. Se você não clicou em "Conectar" no Obsidian recentemente, cancele: alguém pode estar tentando acessar suas notas.',
+	"It was started just now from the same network as this browser.":
+		"Foi iniciado agora pela mesma rede do navegador.",
+	"Check that Obsidian shows this code:": "Verifique se o Obsidian mostra este código:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"O Engram nunca envia links pedindo para você vincular um cofre. Se alguém te enviou para cá, cancele.",
+	"Yes, I started this. Continue": "Sim, eu iniciei isso. Continuar",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Seu cofre está conectado. O Obsidian está esperando você iniciar a primeira sincronização.",
 	"Waiting for your first sync…": "Aguardando sua primeira sincronização…",
@@ -577,6 +587,7 @@ export default {
 	"(last active {since})": "(última atividade: {since})",
 	"your previous device": "seu dispositivo anterior",
 	"just now": "agora mesmo",
+	"Did you start this link?": "Você iniciou este link?",
 	"Choose a vault to sync": "Escolha um cofre para sincronizar",
 	"Finish in Obsidian": "Finalizar no Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "O código deve ter 8 caracteres (ex: ENGR-7X4K)",
@@ -587,6 +598,8 @@ export default {
 		"Você trocou de dispositivo recentemente. Seu plano gratuito permite 1 troca a cada 24 horas — você pode trocar novamente em {hours}h. {upgrade} para conectar quantos dispositivos quiser.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Atenção: você atingiu o limite de dispositivos do seu plano Gratuito ({count}). Conectar este dispositivo desconectará {device}, que deixará de receber as alterações de sincronização. {upgrade} para manter ambos conectados.",
+	"{device} is asking to sync with your Engram account.":
+		"O {device} está solicitando sincronização com sua conta Engram.",
 	"{count} minutes ago": {
 		one: "{count} minuto atrás",
 		many: "{count} minutos atrás",
@@ -948,13 +961,13 @@ export default {
 		"O servidor concedeu mais acesso do que você escolheu, então nada foi conectado. Tente novamente ou entre em contato com o suporte se isso continuar acontecendo.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Desconectado '{name}', mas a autorização da nova conexão falhou. Tente novamente a partir de {client} — nenhuma conexão desse tipo está ativa no momento.",
+	"You will return to {host}.": "Você retornará para {host}.",
 	"Signed in as {email}.": "Logado como {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Isso te direciona para um aplicativo neste computador. Aprovе apenas se você acabou de começar a conexão a partir desse aplicativo.",
 	"your existing connection": "sua conexão existente",
 	"Which vaults can {client} access?": "Quais cofres {client} pode acessar?",
 	"App details from {host}.": "Detalhes do aplicativo de {host}.",
-	"You will return to {host}.": "Você retornará para {host}.",
 	"Disconnect {name}?": "Desconectar {name}?",
 	"Connecting…": "Conectando…",
 	"Disconnect & connect {client}": "Desconectar e conectar {client}",
@@ -962,6 +975,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Levando você para a configuração para que você possa finalizar a conexão com {app}.",
 	"Authorize {client}": "Autorizar {client}",
+	"Authorize {client} (unverified app)": "Autorizar {client} (aplicativo não verificado)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Atenção: o limite de dispositivos do seu plano Gratuito é {count}. Aprovar desconectará {name}, que perderá o acesso. {upgrade} para manter ambos conectados.",
 	"Name this connection {optional}": "Dê um nome a esta conexão: {optional}",

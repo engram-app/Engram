@@ -127,6 +127,17 @@ defmodule Engram.Cache.Registry do
       evict_match: :key,
       pg_channel: "oauth_refresh_tokens_changed"
     },
+    # device_refresh_tokens.family_id (a device access token's `dfid` claim)
+    # => `{:live, user_id}` | `:revoked` (Engram.Auth.DeviceFlow.family_claims/1).
+    # Every revoke path evicts the families it killed, here and on peers
+    # (`DeviceFlow.families_revoked/2`); the TTL is only a backstop.
+    %{
+      name: :device_family,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # users.id => %Subscription{} | nil (nil cached: most users have none).
     %{
       name: :subscription,
@@ -184,6 +195,17 @@ defmodule Engram.Cache.Registry do
     # Whether listings read `folders.explicit` (Engram.Folders.Rows.explicit_reads?/0):
     # its ledgers, read at most once a minute per node.
     %{name: :explicit_folders, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Clerk Backend API answer (`verified_primary_email/1`) per Clerk user id,
+    # errors included (Engram.Auth.Providers.Clerk). Only a refused legacy link
+    # asks, and a refused client retries every request: this caps it at one
+    # Clerk call per id per node per minute. TTL-only.
+    %{
+      name: :clerk_primary_email,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Legal floor / current version / hash per document; evicted on publish.
     %{
       name: :legal_version,

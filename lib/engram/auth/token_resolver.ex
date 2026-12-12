@@ -60,8 +60,8 @@ defmodule Engram.Auth.TokenResolver do
 
   def resolve(token) when is_binary(token) do
     case Engram.Auth.provider().verify_token(token) do
-      {:ok, %{external_id: ext_id, email: email}} ->
-        Engram.Auth.provider().resolve_user(ext_id, email)
+      {:ok, %{external_id: _, email: _} = identity} ->
+        Engram.Auth.provider().resolve_user(identity)
 
       {:error, reason} ->
         if conclusive?(reason) do
