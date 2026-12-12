@@ -265,6 +265,17 @@ Rollback: flag off stops new compactions. Already compacted notes stay
 correct (fenced) and need no rollback; the archive keeps the old state for 90
 days.
 
+A code rollback is not a flag rollback. Once any note holds generation > 0,
+an image that predates generations is unsafe for it: that code ignores
+`crdt_generation`, so it sends the new lineage to devices still on the old
+one as a plain `note_yjs_update` (the #958 doubling), and (from #2928 on)
+its server writes mint under the generation-0 server client id at clock 0, a (client, clock)
+range devices on the old lineage already hold, so they drop those ops as
+duplicates without a trace. So the first compaction in an environment is a
+one-way door for the code: before an image rollback below this release,
+count `notes WHERE crdt_generation > 0` and treat a non-zero count as a
+blocker that needs its own plan.
+
 ## Not done here
 
 - Canvas notes are not compacted (their codec rebuild is not proven
