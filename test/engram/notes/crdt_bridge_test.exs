@@ -671,6 +671,37 @@ defmodule Engram.Notes.CrdtBridgeTest do
       assert Yex.Doc.client_id(CrdtBridge.server_doc(a)) == CrdtBridge.server_client_id(a)
     end
 
+    # A compacted lineage (generation g > 0) mints under its own id, from the
+    # same derivation as every other stable id, so it never reuses the
+    # generation-0 id's clocks devices on the old lineage hold.
+    test "each lineage generation has its own id, from the one derivation" do
+      note_id = Ecto.UUID.generate()
+      gen0 = CrdtBridge.server_client_id(note_id)
+
+      assert CrdtBridge.server_client_id({note_id, 0}) == gen0
+
+      ids = for g <- 1..50, do: CrdtBridge.server_client_id({note_id, g})
+      assert length(Enum.uniq([gen0 | ids])) == 51
+      assert Enum.all?(ids, &(&1 in 0..0xFFFF_FFFF))
+
+      assert CrdtBridge.server_client_id({note_id, 7}) ==
+               CrdtBridge.stable_client_id(:crdt_note_server, {note_id, 7})
+    end
+
+    test "a write on a compacted lineage continues its id, not generation 0's" do
+      note_id = Ecto.UUID.generate()
+      lineage = {note_id, 3}
+      opts = [note_id: lineage] ++ md_opts()
+
+      {:ok, empty} = Yex.encode_state_as_update(CrdtBridge.new_doc())
+      {:ok, %{state: s1}} = CrdtBridge.merge_plaintext(empty, "hello", opts)
+      {:ok, %{state: s2}} = CrdtBridge.merge_plaintext(s1, "hello world", opts)
+
+      assert {:ok, clock} = CrdtBridge.state_server_clock(s2, lineage)
+      assert clock > 0
+      assert {:ok, 0} = CrdtBridge.state_server_clock(s2, note_id)
+    end
+
     test "no stored state starts a lineage under a random id, never the server id" do
       note_id = Ecto.UUID.generate()
       {:ok, doc} = CrdtBridge.doc_from_state(nil, note_id)

@@ -133,16 +133,17 @@ defmodule Engram.Notes.CrdtBridge do
   def server_client_id({note_id, 0}) when is_binary(note_id), do: server_client_id(note_id)
 
   def server_client_id({note_id, gen}) when is_binary(note_id) and is_integer(gen) and gen > 0,
-    do: :erlang.phash2({:crdt_note_server, note_id, gen}, 4_294_967_296)
+    do: stable_client_id(:crdt_note_server, {note_id, gen})
 
   @doc """
   The one derivation of a stable server-side Yjs client id: `tag` names the
   doc family (`:crdt_note_server` per note, `:crdt_index_server` per vault
-  index), `key` the doc. The same on every node and across restarts; a full
-  32-bit range, as Yjs client ids are.
+  index), `key` the doc: an id, or `{note_id, generation}` for a compacted
+  lineage (`server_client_id/1`). The same on every node and across
+  restarts; a full 32-bit range, as Yjs client ids are.
   """
-  @spec stable_client_id(atom(), String.t()) :: non_neg_integer()
-  def stable_client_id(tag, key) when is_atom(tag) and is_binary(key),
+  @spec stable_client_id(atom(), String.t() | {String.t(), pos_integer()}) :: non_neg_integer()
+  def stable_client_id(tag, key) when is_atom(tag) and (is_binary(key) or is_tuple(key)),
     do: :erlang.phash2({tag, key}, 4_294_967_296)
 
   @typedoc """
