@@ -3,6 +3,7 @@ defmodule Engram.Native.NoteMetaTest do
   use ExUnit.Case, async: false
 
   alias Engram.Notes.Helpers
+  alias Engram.Test.GoldenFixture
 
   # Captured from the Elixir rules this NIF replaced, the day of the swap:
   # hand cases plus 8,000 fuzzed strings built from frontmatter, YAML
@@ -11,11 +12,12 @@ defmodule Engram.Native.NoteMetaTest do
   # Since #1884, 27 fuzz entries follow the shared fence rule
   # (frontmatter_fence_test.exs): the old regex closed on `---foo`.
   @golden "test/support/fixtures/note_meta_golden.json"
-          |> File.read!()
-          |> Jason.decode!(keys: :atoms)
+
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
+  defp golden, do: GoldenFixture.read!(@golden, keys: :atoms)
 
   test "reproduces the Elixir title and tag rules on the golden set" do
-    for %{input: input, title: title, tags: tags} <- @golden do
+    for %{input: input, title: title, tags: tags} <- golden() do
       assert Helpers.extract_title(input, "dir/File Name.md") == title, inspect(input)
 
       assert Helpers.extract_title_and_tags(input, "dir/File Name.md") == {title, tags},

@@ -4,6 +4,7 @@ defmodule Engram.Native.MdOutlineTest do
 
   alias Engram.MCP.Sections
   alias Engram.Native
+  alias Engram.Test.GoldenFixture
 
   # 2,508 notes (generated: ATX/setext headings at every depth, fences open
   # and closed, HTML blocks and comments, lists, callouts, tables, `%%` and
@@ -28,7 +29,7 @@ defmodule Engram.Native.MdOutlineTest do
   end
 
   test "matches the pre-port scan on the golden corpus" do
-    cases = @golden |> File.read!() |> :zlib.gunzip() |> Jason.decode!()
+    cases = GoldenFixture.read!(@golden)
     assert length(cases) == 2_508
 
     wrong =

@@ -2889,7 +2889,9 @@ jobs:
           # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition
           # that outgrows it fails alone, named in its log, instead of the
           # VM's OOM killer taking down whichever runner it picks (#2876).
-          PARTITION_MEMORY: 4g
+          # Measured peak after #2938: 1.32 GB (p3, cgroup 1.24 GB); 2g keeps
+          # ~50% headroom and frees ~6 GB per job for more heavy slots.
+          PARTITION_MEMORY: 2g
         run: |
           for i in $(seq 1 30); do
             if docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1; then
@@ -2949,6 +2951,11 @@ jobs:
             fi
             echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
           done
+          # Per-partition memory (Engram.Test.MemoryWatch): the peak line, plus
+          # one line per 256 MB step above 1 GB naming what was running.
+          { echo "### Test partition memory (cap $PARTITION_MEMORY each)"; echo '```'
+            grep -h '^MEMWATCH' partition-*.log || echo "no MEMWATCH lines"
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # Failures again, outside the collapsed groups.
           [ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
           exit "$rc"
