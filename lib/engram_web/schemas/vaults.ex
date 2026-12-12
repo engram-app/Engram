@@ -79,6 +79,22 @@ defmodule EngramWeb.Schemas.VaultsResponse do
             "suggested for its device (hostname or platform), for a default connection label. " <>
             "Null when the code is invalid or the plugin sent none."
       },
+      requested_from_this_network: %Schema{
+        type: :boolean,
+        nullable: true,
+        description:
+          "Present only when a `user_code` query param is supplied. Whether the device " <>
+            "that started this link did so from the same IP address as this request. Null " <>
+            "when the code is invalid or predates the field. Never the address itself."
+      },
+      requested_at: %Schema{
+        type: :string,
+        format: :"date-time",
+        nullable: true,
+        description:
+          "Present only when a `user_code` query param is supplied. When the device " <>
+            "started this link. Null when the code is invalid."
+      },
       user_code_valid: %Schema{
         type: :boolean,
         description:

@@ -23,6 +23,7 @@ defmodule Engram.Auth.Clerk.Webhook do
 
   alias Engram.Accounts
   alias Engram.Accounts.Lifecycle
+  alias Engram.Auth.Clerk.UserPayload
   alias Engram.Auth.EmailNormalizer
   alias Engram.Logger.Metadata
   alias Engram.Repo
@@ -118,8 +119,9 @@ defmodule Engram.Auth.Clerk.Webhook do
   # auth plug answers that identity 403 `account_conflict`, and the find/create
   # call already logs it.
   defp handle_user_created(%{"id" => clerk_id} = data) do
-    with {:ok, email} <- primary_email(data) do
-      _ = Accounts.find_or_create_by_external_id(clerk_id, %{email: email})
+    with {:ok, email} <- UserPayload.verified_primary_email(data) do
+      # `verified_primary_email/1` returns only a verified primary address.
+      _ = Accounts.find_or_create_by_external_id(clerk_id, %{email: email, email_verified: true})
     end
 
     :ok
@@ -145,7 +147,7 @@ defmodule Engram.Auth.Clerk.Webhook do
   # is worse than cosmetic drift — and emit abuse telemetry instead of raising
   # (a raise → 500 → Clerk retries forever).
   defp sync_primary_email(user, data) do
-    with {:ok, email} <- primary_email(data),
+    with {:ok, email} <- UserPayload.verified_primary_email(data),
          normalized = EmailNormalizer.normalize(email),
          true <- email != user.email or normalized != user.normalized_email do
       user
@@ -197,24 +199,6 @@ defmodule Engram.Auth.Clerk.Webhook do
 
     :ok
   end
-
-  # Only the VERIFIED primary address counts, with no fallback to the first
-  # address. It can link a row with no external_id (legacy / pre-Clerk) and
-  # replace a user's email, and a Clerk user made through the Backend API or
-  # some OAuth providers can carry an email nobody proved they own.
-  defp primary_email(%{"primary_email_address_id" => pid, "email_addresses" => addrs})
-       when is_binary(pid) and is_list(addrs) do
-    case Enum.find(addrs, &(&1["id"] == pid)) do
-      %{"email_address" => email, "verification" => %{"status" => "verified"}}
-      when is_binary(email) ->
-        {:ok, email}
-
-      _ ->
-        {:error, :no_verified_primary_email}
-    end
-  end
-
-  defp primary_email(_), do: {:error, :no_verified_primary_email}
 
   defp has_verified_phone?(%{"phone_numbers" => phones}) when is_list(phones) do
     Enum.any?(phones, fn p -> get_in(p, ["verification", "status"]) == "verified" end)

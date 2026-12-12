@@ -8,6 +8,7 @@ defmodule Engram.Accounts do
   alias Engram.Accounts.{ApiKey, Lifecycle, User}
 
   alias Engram.Auth.{
+    DeviceFlow,
     DeviceRefreshToken,
     EmailNormalizer,
     RefreshLeeway,
@@ -113,7 +114,10 @@ defmodule Engram.Accounts do
   Priority: external_id match > email match (link external_id) > create new user.
 
   The email match only claims a row with no `external_id` yet (a local/legacy
-  account). A row already bound to a DIFFERENT Clerk id is never relinked:
+  account), and only when `attrs.email_verified` is `true`: the provider must
+  vouch for the address, or whoever presents a token carrying it would take
+  the row over. Otherwise `{:error, :email_unverified}`, answered 403 like a
+  conflict. A row already bound to a DIFFERENT Clerk id is never relinked:
   that would hand the account to whoever presents a token with the same
   email (#1868). Returns `{:error, :external_id_conflict}` instead. The email
   match is case-insensitive, like `users_email_lower_index`.
@@ -127,13 +131,21 @@ defmodule Engram.Accounts do
   """
   def find_or_create_by_external_id(external_id, attrs, retries \\ 1)
 
-  def find_or_create_by_external_id(external_id, %{email: email}, retries) do
+  def find_or_create_by_external_id(external_id, %{email: email} = attrs, retries) do
     case Repo.one(from(u in User, where: u.external_id == ^external_id), skip_tenant_check: true) do
       %User{} = user ->
         {:ok, user}
 
       nil ->
+        verified? = Map.get(attrs, :email_verified) == true
+
         case Repo.one(where_email(User, email), skip_tenant_check: true) do
+          # Linking hands the row, and its vaults, to this identity, so the
+          # provider must vouch for the address: `email_verified: true` (the
+          # Clerk JWT claim, or the webhook's verified primary email).
+          %User{external_id: nil} when not verified? ->
+            {:error, :email_unverified}
+
           %User{external_id: nil} = user ->
             user
             |> Ecto.Changeset.change(%{external_id: external_id})
@@ -498,8 +510,10 @@ defmodule Engram.Accounts do
   and starts no device-swap cooldown (`Connections.most_recent_device_revoke/1`).
   """
   def revoke_all_user_tokens(%User{id: user_id}) do
+    # Owns the after-commit queue so `families_revoked/2` evicts only once the
+    # revoke has committed.
     {:ok, result} =
-      Repo.transaction(fn ->
+      Repo.transaction_after_commit(fn ->
         RefreshLeeway.lock_user!(user_id)
 
         result =
@@ -510,14 +524,23 @@ defmodule Engram.Accounts do
           )
 
         # Not a tenant table: no RLS (see `DeviceFlow.cleanup_expired/0`).
-        DeviceRefreshToken
-        |> where([rt], rt.user_id == ^user_id and is_nil(rt.revoked_at))
-        |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
+        {_, families} =
+          DeviceRefreshToken
+          |> where([rt], rt.user_id == ^user_id and is_nil(rt.revoked_at))
+          |> select([rt], {rt.family_id, rt.user_id})
+          |> Repo.update_all(set: [revoked_at: RefreshLeeway.admin_revoked_at()])
+
+        # Evict only: the owner is kicked once, queued after the eviction so
+        # a reconnect re-checks against the evicted cache. Queued, not called
+        # after this block: inside a caller's queue-owning transaction
+        # (`PasswordReset.redeem/2`) a kick here would land before that
+        # transaction commits, and a reconnect would still see the old rows.
+        DeviceFlow.families_revoked(families, disconnect: false)
+        Repo.after_commit(fn -> SessionInvalidator.disconnect_user(user_id) end)
 
         result
       end)
 
-    SessionInvalidator.disconnect_user(user_id)
     result
   end
 
@@ -848,12 +871,17 @@ defmodule Engram.Accounts do
   # An OAuth access token's `gid` (its grant) is resolved here too
   # (`Engram.OAuth.expand_claims/1`), so both readers get the grant's levels
   # and both see a revoke at once. `:revoked` is OUR token whose grant is gone:
-  # every caller refuses it, whatever path authenticated it.
+  # every caller refuses it, whatever path authenticated it. A device-flow
+  # access token's family (`dfid`) is checked the same way
+  # (`Engram.Auth.DeviceFlow.family_claims/1`), so a Disconnect ends it at once.
   @spec grant_claims(term()) :: {:ok, %{String.t() => term()}} | :error | :revoked
   def grant_claims(token) when is_binary(token) do
-    case Engram.Token.verify(token) do
-      {:ok, claims} -> Engram.OAuth.expand_claims(claims)
+    with {:ok, claims} <- Engram.Token.verify(token),
+         {:ok, claims} <- Engram.Auth.DeviceFlow.family_claims(claims) do
+      Engram.OAuth.expand_claims(claims)
+    else
       {:error, _} -> :error
+      :revoked -> :revoked
     end
   end
 
@@ -995,46 +1023,29 @@ defmodule Engram.Accounts do
     do: Engram.Cache.fetch(:api_key, key_hash, fn -> lookup_key(key_hash) end)
 
   defp lookup_key(key_hash) do
-    {:ok, key} =
-      Repo.transaction(fn ->
-        _ =
-          Repo.query!("SELECT set_config('role', 'engram_key_lookup', true)", [],
-            source: "api_key_lookup_enter"
+    # Key and scope in ONE statement (one snapshot): read apart, a
+    # CleanupVault committing between them (key and mapping rows deleted
+    # together) returned the key with `:all` scope. No mapping rows means
+    # unrestricted.
+    row =
+      Repo.as_discovery_role(:engram_key_lookup, fn ->
+        Repo.one(
+          from(k in ApiKey,
+            where: k.key_hash == ^key_hash,
+            select:
+              {k,
+               fragment(
+                 "(SELECT jsonb_object_agg(v.vault_id, v.level) FROM public.api_key_vaults AS v WHERE v.api_key_id = ?)",
+                 k.id
+               )}
           )
-
-        # Key and scope in ONE statement (one snapshot): read apart, a
-        # CleanupVault committing between them (key and mapping rows deleted
-        # together) returned the key with `:all` scope. No mapping rows means
-        # unrestricted.
-        row =
-          Repo.cross_tenant(fn ->
-            Repo.one(
-              from(k in ApiKey,
-                where: k.key_hash == ^key_hash,
-                select:
-                  {k,
-                   fragment(
-                     "(SELECT jsonb_object_agg(v.vault_id, v.level) FROM public.api_key_vaults AS v WHERE v.api_key_id = ?)",
-                     k.id
-                   )}
-              )
-            )
-          end)
-
-        # SET LOCAL survives a savepoint release, so reset inside (see
-        # `Repo.run_with_tenant/2`).
-        _ =
-          Repo.query!("SELECT set_config('role', 'none', true)", [],
-            source: "api_key_lookup_exit"
-          )
-
-        case row do
-          nil -> nil
-          {key, rows} -> {key, key_scope(key, Map.to_list(rows || %{}))}
-        end
+        )
       end)
 
-    key
+    case row do
+      nil -> nil
+      {key, rows} -> {key, key_scope(key, Map.to_list(rows || %{}))}
+    end
   end
 
   # A pre-#332 key keeps its historical cached shape (`:all | [vault_id]`,

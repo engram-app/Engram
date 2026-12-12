@@ -10,6 +10,11 @@ defmodule EngramWeb.Endpoint do
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
       connect_info: [:user_agent],
+      # Phoenix 1.8 `authToken`: the client sends its credential in the
+      # `sec-websocket-protocol` header instead of the URL, so it never lands
+      # in an access log that records URLs. `UserSocket.connect/3` prefers it
+      # and still accepts the `token` query param from older clients.
+      auth_token: true,
       # Frame meter (message rate + wire bytes). V1 kept so old clients still
       # negotiate, matching Phoenix's default list.
       serializer: [

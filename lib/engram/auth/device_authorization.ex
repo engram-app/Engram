@@ -13,6 +13,10 @@ defmodule Engram.Auth.DeviceAuthorization do
     # User-chosen connection name, validated by `Engram.OAuth.resolve_label/1`.
     field :label, :string
     field :device_name, :string, redact: true
+    # The IP that started the flow (`POST /api/auth/device`), compared with the
+    # approving browser's on /link and never shown. Lives as long as the
+    # pending row (`DeviceFlow.cleanup_expired/0`, an hour past expiry).
+    field :requester_ip, :string, redact: true
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
@@ -30,7 +34,8 @@ defmodule Engram.Auth.DeviceAuthorization do
       :status,
       :expires_at,
       :vault_name,
-      :device_name
+      :device_name,
+      :requester_ip
     ])
     |> validate_required([:device_code, :user_code, :client_id, :status, :expires_at])
     # varchar(255) columns; Postgres counts codepoints. client_id arrives

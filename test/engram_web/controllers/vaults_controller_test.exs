@@ -85,6 +85,55 @@ defmodule EngramWeb.VaultsControllerTest do
       assert body["suggested_device_name"] == "todd-laptop"
     end
 
+    # /link's confirm step: a code started from another network is the shape
+    # of a phishing link. The address itself is never returned.
+    test "requested_from_this_network is true for a code started from this IP", %{conn: conn} do
+      {:ok, auth} = DeviceFlow.start_device_flow("client_test", nil, nil, "127.0.0.1")
+
+      body = conn |> get("/api/vaults?user_code=#{auth.user_code}") |> json_response(200)
+      assert body["requested_from_this_network"] == true
+      assert {:ok, _, _} = DateTime.from_iso8601(body["requested_at"])
+      refute inspect(body) =~ "127.0.0.1"
+    end
+
+    test "requested_from_this_network is false for a code started elsewhere", %{conn: conn} do
+      {:ok, auth} = DeviceFlow.start_device_flow("client_test", nil, nil, "203.0.113.9")
+
+      body = conn |> get("/api/vaults?user_code=#{auth.user_code}") |> json_response(200)
+      assert body["requested_from_this_network"] == false
+      refute inspect(body) =~ "203.0.113.9"
+    end
+
+    test "requested_from_this_network is null when the start IP is unknown or the code is bad",
+         %{conn: conn} do
+      {:ok, auth} = DeviceFlow.start_device_flow("client_test")
+
+      body = conn |> get("/api/vaults?user_code=#{auth.user_code}") |> json_response(200)
+      assert body["requested_from_this_network"] == nil
+
+      body = conn |> get("/api/vaults?user_code=ZZZZ-ZZZZ") |> json_response(200)
+      assert body["requested_from_this_network"] == nil
+      assert body["requested_at"] == nil
+    end
+
+    test "POST /api/auth/device records the requester's IP" do
+      body =
+        build_conn()
+        |> post("/api/auth/device", %{"client_id" => "obsidian"})
+        |> json_response(200)
+
+      ip =
+        Engram.Repo.one!(
+          from(da in Engram.Auth.DeviceAuthorization,
+            where: da.user_code == ^body["user_code"],
+            select: da.requester_ip
+          ),
+          skip_tenant_check: true
+        )
+
+      assert ip == "127.0.0.1"
+    end
+
     # A pending code with no hint is still a code the user can link with, so
     # it must report valid. /link keys its reject on `user_code_valid`, not on
     # a missing name — conflating the two is the bug this field exists to stop.

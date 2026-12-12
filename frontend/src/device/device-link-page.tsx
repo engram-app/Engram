@@ -56,7 +56,16 @@ interface Vault {
 	populated?: boolean;
 }
 
-type Step = "enter-code" | "verifying" | "pick-vault" | "success";
+type Step = "enter-code" | "verifying" | "confirm-device" | "pick-vault" | "success";
+
+// Who asked for this link, as /vaults?user_code= reports it. Shown on the
+// confirm step so the user can tell their own device from someone else's.
+interface LinkRequest {
+	deviceName: string;
+	// null: unknown (a code from before the backend recorded it).
+	fromThisNetwork: boolean | null;
+	code: string;
+}
 
 // The heading names the step you're on. It used to be a single ternary that
 // only special-cased pick-vault, so the success screen kept announcing "Link
@@ -66,6 +75,7 @@ const STEP_TITLES: Record<Step, MsgKey> = {
 	// Same job as enter-code, just without the form — keep the same title so
 	// the heading doesn't change under the user when the verify resolves.
 	verifying: msg("Link Obsidian Vault"),
+	"confirm-device": msg("Did you start this link?"),
 	"pick-vault": msg("Choose a vault to sync"),
 	success: msg("Finish in Obsidian"),
 };
@@ -133,6 +143,7 @@ function DeviceLinkPage() {
 	// the user can edit or clear it, and a blank label is not sent.
 	const [label, setLabel] = useState("");
 	const [linkedVaultId, setLinkedVaultId] = useState<string | null>(null);
+	const [linkRequest, setLinkRequest] = useState<LinkRequest | null>(null);
 	// Whether the success step has a first-sync milestone to wait for. False when
 	// linking into a vault that already has notes — see handleAuthorize.
 	const [awaitFirstSync, setAwaitFirstSync] = useState(true);
@@ -179,6 +190,7 @@ function DeviceLinkPage() {
 				suggested_vault_name?: string | null;
 				user_code_valid?: boolean;
 				suggested_device_name?: string | null;
+				requested_from_this_network?: boolean | null;
 			}>(`/vaults?user_code=${encodeURIComponent(formattedCode)}`);
 			// This endpoint answers 200 with the caller's vault list whether or not
 			// the code is real — `user_code_valid` is the only validity signal, and
@@ -221,14 +233,23 @@ function DeviceLinkPage() {
 					: null;
 			setSelection(existing ? existing.id : fallbackExisting ? fallbackExisting.id : "custom");
 			setCustomName(existing ? "" : suggested);
-			setStep("pick-vault");
+			setLinkRequest({
+				deviceName: data.suggested_device_name?.trim() ?? "",
+				fromThisNetwork: data.requested_from_this_network ?? null,
+				code: formattedCode,
+			});
+			// A code that arrived in a URL skipped the typing step, which is
+			// the only proof the user is looking at the requesting device
+			// (RFC 8628 §5.4). Never go from a prefilled URL straight to the
+			// vault picker: stop on an explicit "did you start this?" first.
+			setStep(arrivedWithCode ? "confirm-device" : "pick-vault");
 		} catch {
 			setError(tLater(msg("Failed to load vaults. Please try again.")));
 			setStep("enter-code");
 		} finally {
 			setLoading(false);
 		}
-	}, [userCode, vaultsCap, tLater]);
+	}, [userCode, vaultsCap, tLater, arrivedWithCode]);
 
 	// The plugin already knows the code, so a complete link URL means the only
 	// step left is choosing a vault — run the verify for them and land there.
@@ -573,6 +594,18 @@ function DeviceLinkPage() {
 
 				{step === "verifying" && <SyncStatusPill message={t("Checking your code…")} />}
 
+				{step === "confirm-device" && linkRequest && (
+					<ConfirmDeviceStep
+						request={linkRequest}
+						onConfirm={() => setStep("pick-vault")}
+						onCancel={() => {
+							setLinkRequest(null);
+							setUserCode("");
+							setStep("enter-code");
+						}}
+					/>
+				)}
+
 				{step === "pick-vault" && (
 					<div className="flex flex-col gap-3">
 						<label className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-4">
@@ -657,6 +690,60 @@ function DeviceLinkPage() {
 				)}
 			</AuthPanel>
 		</AuthShell>
+	);
+}
+
+interface ConfirmDeviceStepProps {
+	request: LinkRequest;
+	onConfirm: () => void;
+	onCancel: () => void;
+}
+
+// The explicit "did you start this?" beat for a code that arrived in a URL.
+// Everything here except the network check is attacker-controlled (the device
+// name comes from the unauthenticated start request), so the copy asks the
+// user to compare the code with their own screen rather than trust the name.
+function ConfirmDeviceStep({ request, onConfirm, onCancel }: ConfirmDeviceStepProps) {
+	const { t } = useT();
+	return (
+		<section className="flex flex-col gap-3">
+			<p className="text-foreground">
+				{request.deviceName ? (
+					<Trans
+						text="{device} is asking to sync with your Engram account."
+						slots={{ device: <strong>{request.deviceName}</strong> }}
+					/>
+				) : (
+					t("A device you started just now is asking to sync with your Engram account.")
+				)}
+			</p>
+			{request.fromThisNetwork === false ? (
+				<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground text-sm")}>
+					{t(
+						"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.",
+					)}
+				</p>
+			) : request.fromThisNetwork ? (
+				<p className="text-muted-foreground text-sm">
+					{t("It was started just now from the same network as this browser.")}
+				</p>
+			) : null}
+			<p className="text-muted-foreground text-sm">{t("Check that Obsidian shows this code:")}</p>
+			<output className="text-center font-mono text-2xl text-foreground tracking-widest">
+				{request.code}
+			</output>
+			<p className="text-muted-foreground text-xs">
+				{t(
+					"Engram never sends links asking you to link a vault. If someone sent you here, cancel.",
+				)}
+			</p>
+			<Button type="button" onClick={onConfirm} className="w-full">
+				{t("Yes, I started this. Continue")}
+			</Button>
+			<Button type="button" variant="outline" onClick={onCancel} className="w-full">
+				{t("Cancel")}
+			</Button>
+		</section>
 	);
 }
 

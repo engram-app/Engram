@@ -1694,11 +1694,12 @@ defmodule Engram.Billing do
 
   # Webhook-side DISCOVERY: Paddle's subscription id is the only key we have
   # here, and the owner is what the read finds, so there is no tenant to scope
-  # by. It runs on the app pool with no tenant set, which the
-  # `subscriptions_discovery` SELECT policy answers (same shape as
-  # `api_keys_discovery`). `cross_tenant/1` only silences the app-level
-  # tripwire; the policy is what admits the read. The caller then writes under
-  # `with_tenant(sub.user_id)`, where INSERT/UPDATE/DELETE stay tenant-scoped.
+  # by. It runs on the app pool with no tenant set, as `engram_sub_lookup`,
+  # which the `subscriptions_discovery` SELECT policy answers (the
+  # `api_keys_discovery` / `engram_key_lookup` shape, #1867). Once that policy
+  # is scoped TO the role, a plain engram_app query with no tenant sees no
+  # subscription. The caller then writes under `with_tenant(sub.user_id)`,
+  # where INSERT/UPDATE/DELETE stay tenant-scoped.
   @doc """
   The stored subscription for a Paddle subscription id, across tenants, or
   nil. Webhook-driven code resolves a Paddle entity's owner through this
@@ -1706,7 +1707,7 @@ defmodule Engram.Billing do
   """
   @spec get_subscription_by_paddle_id(String.t()) :: Subscription.t() | nil
   def get_subscription_by_paddle_id(subscription_id) do
-    Repo.cross_tenant(fn ->
+    Repo.as_discovery_role(:engram_sub_lookup, fn ->
       Repo.one(from(s in Subscription, where: s.paddle_subscription_id == ^subscription_id))
     end)
   end

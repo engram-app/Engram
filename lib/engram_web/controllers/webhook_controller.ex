@@ -201,7 +201,13 @@ defmodule EngramWeb.WebhookController do
          {:ok, ts} <- get_header(conn, "svix-timestamp"),
          {:ok, payload} <- read_body_once(conn),
          :ok <- Svix.verify(id, ts, payload, sig_header, resend_webhook_secret()) do
-      payload |> Jason.decode!() |> handle_resend_event()
+      # Same `svix-id` replay store as `clerk/2`: a signed delivery replayed
+      # inside the age window is acknowledged and not handled again.
+      if WebhookIdempotency.check(:resend, id) == :proceed do
+        payload |> Jason.decode!() |> handle_resend_event()
+        _ = WebhookIdempotency.mark_processed(:resend, id)
+      end
+
       json(conn, %{status: "ok"})
     else
       {:error, reason} ->

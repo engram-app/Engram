@@ -500,9 +500,7 @@ defmodule Engram.Accounts.Lifecycle do
       :error
   end
 
-  defp clerk_api do
-    Application.get_env(:engram, :clerk_api, Engram.Auth.Clerk.HttpApi)
-  end
+  defp clerk_api, do: Engram.Auth.Clerk.Api.impl()
 
   # Step 2: Qdrant vectors, off the request (#2182). Inserted inside the
   # commit-point transaction, so the job exists if and only if the account is

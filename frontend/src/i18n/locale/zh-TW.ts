@@ -499,6 +499,16 @@ export default {
 		"同步會讓此裝置存取您的筆記。僅在您自行啟動此連線時才繼續。如果是其他人將您引導至此，請關閉此頁面。",
 	"Syncing…": "同步中…",
 	Sync: "同步",
+	"A device you started just now is asking to sync with your Engram account.":
+		"您剛才啟動的裝置正在請求與您的 Engram 帳戶同步。",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		"這個請求來自與此瀏覽器不同的網路。如果您沒有自己點擊 Obsidian 中的「連線」，請取消：可能有人試圖存取您的筆記。",
+	"It was started just now from the same network as this browser.":
+		"這是剛才從與此瀏覽器相同的網路啟動的。",
+	"Check that Obsidian shows this code:": "請確認 Obsidian 是否顯示此碼：",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram 絕不會發送要求您連結儲存庫的連結。如果有人將您引導至此，請取消。",
+	"Yes, I started this. Continue": "是的，是我啟動的。繼續",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"您的儲存庫已連結。Obsidian 正在等待您開始第一次同步。",
 	"Waiting for your first sync…": "等待第一次同步…",
@@ -528,6 +538,7 @@ export default {
 	"(last active {since})": "(上次活動 {since})",
 	"your previous device": "你的先前裝置",
 	"just now": "剛剛",
+	"Did you start this link?": "您啟動了這個連結嗎？",
 	"Choose a vault to sync": "選擇要同步的儲存庫",
 	"Finish in Obsidian": "在 Obsidian 中完成",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "密碼必須是 8 個字元 (例如：ENGR-7X4K)",
@@ -538,6 +549,8 @@ export default {
 		"你最近更換了裝置。你的免費方案允許每 24 小時更換一次裝置 — 你可以在 {hours} 小時後再次更換。{upgrade} 以連接任意多個裝置。",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"注意：您已達到免費方案的裝置數量上限 ({count})。連接此裝置將會斷開 {device} 的連線，導致其停止接收同步更新。點擊 {upgrade} 以保持兩者連線。",
+	"{device} is asking to sync with your Engram account.":
+		"{device} 正在請求與您的 Engram 帳戶同步。",
 	"{count} minutes ago": { other: "{count} 分鐘前" },
 	"{count} hours ago": { other: "{count} 小時前" },
 	"{count} days ago": { other: "{count} 天前" },
@@ -863,19 +876,20 @@ export default {
 		"伺服器授予了比您選擇的更多權限，因此沒有任何內容連接。請重試，或如果此問題持續發生，請聯絡支援。",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"已斷開 '{name}'，但授權新的連線失敗。請重新從 {client} 執行請求 — 目前沒有任何此類連線。",
+	"You will return to {host}.": "您將返回至 {host}。",
 	"Signed in as {email}.": "已登入 {email}。",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"這會將您導向電腦上的應用程式。僅在您剛從該應用程式開始連接時才允許。",
 	"your existing connection": "您的現有連線",
 	"Which vaults can {client} access?": "{client} 可以存取哪些儲存庫？",
 	"App details from {host}.": "來自 {host} 的應用程式資訊。",
-	"You will return to {host}.": "您將返回至 {host}。",
 	"Disconnect {name}?": "斷線 {name}?",
 	"Connecting…": "正在連線…",
 	"Disconnect & connect {client}": "斷線並連線 {client}",
 	"Upgrade instead": "選擇升級",
 	"Taking you to setup so you can finish connecting {app}.": "將您導向設定，以便完成連線 {app}。",
 	"Authorize {client}": "授權 {client}",
+	"Authorize {client} (unverified app)": "授權 {client}（未經驗證的應用程式）",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"注意：您的免費方案的裝置數量上限為 {count}。確認將會斷開 {name} 的連線，導致其失去存取權。點擊 {upgrade} 以保持兩者連線。",
 	"Name this connection {optional}": "將此連線命名為 {optional}",
