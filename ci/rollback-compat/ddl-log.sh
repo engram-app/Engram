@@ -26,24 +26,37 @@ ddl_log_arm() {
 
 # Prints the log (also to $RUNNER_TEMP/ddl.txt, sorted, one "tag obj" per
 # line, duplicates kept, the boot's GRANT / ALTER DEFAULT PRIVILEGES baseline
-# included so a pair can count it) and drops the triggers.
+# (ddl_boot_baseline) included so a pair can count it) and drops the triggers.
 ddl_log_read() {
   sql "SELECT tag || ' ' || coalesce(obj, '-') FROM rbc_ddl_log" | sort | uniq -c | sed 's/^/DDL during NEW boot: /'
   sql "SELECT tag || ' ' || coalesce(obj, '-') FROM rbc_ddl_log" | sort > "$RUNNER_TEMP/ddl.txt"
   sql "DROP EVENT TRIGGER rbc_ddl; DROP EVENT TRIGGER rbc_drop; DROP FUNCTION rbc_ddl(); DROP FUNCTION rbc_drop(); DROP TABLE rbc_ddl_log" >/dev/null
 }
 
+# What every one of NEW's boots logs before its migrations (prepare_database):
+# boot-ddl.txt as NEW_REF has it, comments dropped. A NEW_REF without that
+# file predates it and has the legacy baseline, 4 ALTER DEFAULT PRIVILEGES
+# and 5 GRANTs. Read from NEW_REF, not this checkout: a pair dispatched from
+# main may name an older or newer release as NEW.
+ddl_boot_baseline_path=ci/rollback-compat/boot-ddl.txt
+ddl_boot_baseline() {
+  if [ -n "${NEW_REF:-}" ] && git cat-file -e "$NEW_REF:$ddl_boot_baseline_path" 2>/dev/null; then
+    git show "$NEW_REF:$ddl_boot_baseline_path" | grep -v -e '^#' -e '^$'
+  else
+    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
+    for _ in 1 2 3 4 5; do echo 'GRANT -'; done
+  fi
+}
+
 # Fails unless NEW's boot DDL (ddl.txt above) is exactly the given
-# "<tag> <object>" lines plus the boot's own baseline: prepare_database's 4
-# ALTER DEFAULT PRIVILEGES and 5 GRANTs (an extra GRANT from NEW shows). $1
-# names the expected change in the failure; the rest are the lines, none for
-# a NEW that ships no DDL.
+# "<tag> <object>" lines plus NEW's boot baseline (ddl_boot_baseline; an
+# extra GRANT from NEW shows). $1 names the expected change in the failure;
+# the rest are the lines, none for a NEW that ships no DDL.
 ddl_log_expect() {
   local what=$1
   shift
   { if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
-    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
-    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | sort > "$RUNNER_TEMP/ddl-want.txt"
+    ddl_boot_baseline; } | sort > "$RUNNER_TEMP/ddl-want.txt"
   diff "$RUNNER_TEMP/ddl-want.txt" "$RUNNER_TEMP/ddl.txt" \
     || fail "NEW's boot DDL is not exactly $what (diff above: < want, > got)"
 }

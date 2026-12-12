@@ -19,8 +19,7 @@ die() { echo "FAIL: $*" >&2; exit 1; }
 # Writes ddl.txt as ddl_log_read would: the given lines plus the baseline.
 got() {
   { printf '%s\n' "$@"
-    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
-    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | grep -v '^$' | sort > "$RUNNER_TEMP/ddl.txt"
+    ddl_boot_baseline; } | grep -v '^$' | sort > "$RUNNER_TEMP/ddl.txt"
 }
 pass() { ( "$@" ) >/dev/null 2>&1 || die "want pass: $*"; echo "ok: pass $*"; }
 reject() { if ( "$@" ) >/dev/null 2>&1; then die "want fail: $*"; fi; echo "ok: reject $*"; }

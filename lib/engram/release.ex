@@ -649,7 +649,12 @@ defmodule Engram.Release do
     :ok
   end
 
-  defp do_prepare_database(repo) do
+  # Every statement here that an event trigger logs (GRANT on a schema or
+  # table, ALTER DEFAULT PRIVILEGES) is listed in
+  # ci/rollback-compat/boot-ddl.txt: rollback-compat subtracts it from NEW's
+  # boot DDL as the per-boot baseline. ReleaseTest checks the two agree.
+  @doc false
+  def do_prepare_database(repo) do
     repo.query!(@create_engram_app_role_sql, [])
     set_engram_app_password(repo)
     repo.query!(@grant_schema_usage_sql, [])

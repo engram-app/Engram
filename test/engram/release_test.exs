@@ -345,6 +345,49 @@ defmodule Engram.ReleaseTest do
     end
   end
 
+  describe "do_prepare_database/1 boot DDL" do
+    # rollback-compat (ci/rollback-compat/ddl-log.sh) logs NEW's boot DDL with
+    # event triggers and subtracts what every boot logs, read from NEW's own
+    # ci/rollback-compat/boot-ddl.txt. A GRANT added to prepare_database
+    # without a line there fails every live pair at release time; this fails
+    # the PR instead. The triggers live in the sandbox transaction and roll
+    # back with it; other sessions never see them.
+    test "logs exactly the baseline in ci/rollback-compat/boot-ddl.txt" do
+      Repo.query!("CREATE TEMP TABLE boot_ddl_log (tag text, obj text)")
+
+      Repo.query!("""
+      CREATE FUNCTION public.release_test_boot_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
+      DECLARE r record;
+      BEGIN
+        FOR r IN SELECT * FROM pg_event_trigger_ddl_commands() LOOP
+          INSERT INTO boot_ddl_log VALUES (r.command_tag, r.object_identity);
+        END LOOP;
+      END $$
+      """)
+
+      Repo.query!(
+        "CREATE EVENT TRIGGER boot_ddl ON ddl_command_end EXECUTE FUNCTION public.release_test_boot_ddl()"
+      )
+
+      assert :ok = Release.do_prepare_database(Repo)
+      Repo.query!("DROP EVENT TRIGGER boot_ddl")
+
+      got =
+        Repo.query!("SELECT tag || ' ' || coalesce(obj, '-') FROM boot_ddl_log").rows
+        |> List.flatten()
+        |> Enum.sort()
+
+      want =
+        "ci/rollback-compat/boot-ddl.txt"
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.reject(&String.starts_with?(&1, "#"))
+        |> Enum.sort()
+
+      assert got == want
+    end
+  end
+
   describe "prepare_kwsearch_feed/1" do
     # Inside the sandbox transaction: CREATE ROLE and CREATE POLICY roll back
     # with the test, so nothing leaks into the shared cluster.

@@ -19,3 +19,12 @@
 # ALTER TABLE ... ADD COLUMN statements, one log line each.
 20261208210000 ALTER TABLE public.client_origin_stats
 20261208210000 ALTER TABLE public.client_origin_stats
+
+# add_engram_sub_lookup_role_expand (Engram#2915): the DO block's CREATE ROLE
+# is a global object and logs nothing (prepare_database already made the
+# role); GRANT SELECT ON public.subscriptions logs one GRANT with no object.
+20261210120200 GRANT -
+
+# add_requester_ip_to_device_authorizations_expand (Engram#2915): one
+# ALTER TABLE ... ADD COLUMN IF NOT EXISTS, one log line.
+20261210120300 ALTER TABLE public.device_authorizations

@@ -31,8 +31,7 @@ seed_old_flag_era() { :; }
 python3() { :; }
 got_ddl() {
   { if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
-    for _ in 1 2 3 4; do echo 'ALTER DEFAULT PRIVILEGES -'; done
-    for _ in 1 2 3 4 5; do echo 'GRANT -'; done; } | sort > "$RUNNER_TEMP/ddl.txt"
+    ddl_boot_baseline; } | sort > "$RUNNER_TEMP/ddl.txt"
 }
 DDL=()
 
