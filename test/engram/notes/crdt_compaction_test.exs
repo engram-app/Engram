@@ -9,7 +9,8 @@ defmodule Engram.Notes.CrdtCompactionTest do
   """
   use Engram.DataCase, async: false
 
-  alias Engram.{Crypto, Notes, Repo, Vaults}
+  alias Engram.{Crypto, Links, Notes, Repo, Vaults}
+  alias Engram.Links.{Parser, Rewriter}
 
   alias Engram.Notes.{
     CrdtBridge,
@@ -18,6 +19,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
     CrdtGeneration,
     CrdtLineageArchive,
     CrdtPersistence,
+    CrdtRegistry,
     CrdtTransport,
     CrdtUpdateLog,
     Note
@@ -95,6 +97,47 @@ defmodule Engram.Notes.CrdtCompactionTest do
   end
 
   defp occurrences(text, part), do: length(String.split(text, part)) - 1
+
+  @linker "Linker.md"
+  @linker_body "See [[Old]] here.\n" <> @body
+
+  # A bloated note linking to [[Old]], and the rename target Old -> Fresh.
+  defp linked!(user, vault) do
+    {:ok, renamed} =
+      Notes.upsert_note(user, vault, %{"path" => "Fresh.md", "content" => "# t"}, actor: "api")
+
+    {:ok, source} =
+      Notes.upsert_note(user, vault, %{"path" => @linker, "content" => @linker_body},
+        actor: "api"
+      )
+
+    :ok = Links.replace_links(user, vault, source.id, Parser.extract(@linker_body))
+    opts = CrdtBridge.merge_opts(@linker)
+
+    bloated =
+      Enum.reduce(1..300, stored_state(user, source.id), fn _, acc ->
+        {:ok, doc} = CrdtBridge.doc_from_state(acc)
+        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @linker_body <> "x", opts)
+        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @linker_body, opts)
+        {:ok, next} = Yex.encode_state_as_update(doc)
+        next
+      end)
+
+    put_state!(user, source.id, bloated)
+    {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
+    %{source: source, target: target}
+  end
+
+  defp linked_compacted!(user, vault) do
+    %{source: source} = linked = linked!(user, vault)
+    assert {:ok, %{generation: 1}} = CrdtCompaction.compact(user, source.id, @opts)
+    linked
+  end
+
+  defp authoritative_text(user, note_id) do
+    {:ok, text} = Notes.authoritative_content(user, raw(note_id))
+    text
+  end
 
   defp archives(note_id) do
     Repo.all(from(a in CrdtLineageArchive, where: a.note_id == ^note_id),
@@ -440,6 +483,74 @@ defmodule Engram.Notes.CrdtCompactionTest do
       _ = CrdtPersistence.update_v1(state, current, note.id, new_doc)
       refute_received {:fence, :tail_append}
       assert tail_rows(note.id) == 1
+    end
+
+    # The link rewriter writes Yjs bytes (a delta of the doc it loaded), not
+    # plaintext: its roomless append must be of the row's generation, and a
+    # refused append must never be reported as a rewrite.
+    test "a roomless link rewrite of a compacted note lands", %{user: user, vault: vault} do
+      %{source: source, target: target} = linked_compacted!(user, vault)
+
+      assert {:ok, :rewritten} = Rewriter.rewrite_source_note(user, vault, source.id, target)
+
+      text = authoritative_text(user, source.id)
+      assert occurrences(text, "[[Fresh]]") == 1
+      assert occurrences(text, "[[Old]]") == 0
+      assert occurrences(text, "Line 7 of") == 1
+    end
+
+    test "a link rewrite that loaded the old lineage retries on the new one", %{
+      user: user,
+      vault: vault
+    } do
+      %{source: source, target: target} = linked!(user, vault)
+
+      # The rewrite authors its delta on the generation-0 doc, then a
+      # compaction commits before it persists.
+      compact = fn ->
+        if raw(source.id).crdt_generation == 0,
+          do: {:ok, _} = CrdtCompaction.compact(user, source.id, @opts)
+      end
+
+      assert {:ok, :rewritten} =
+               Rewriter.rewrite_source_note(user, vault, source.id, target,
+                 before_persist: compact
+               )
+
+      assert raw(source.id).crdt_generation == 1
+      text = authoritative_text(user, source.id)
+      assert occurrences(text, "[[Fresh]]") == 1
+      assert occurrences(text, "[[Old]]") == 0
+      assert occurrences(text, "Line 7 of") == 1
+    end
+
+    test "a link rewrite never applies an old-lineage delta to a new room", %{
+      user: user,
+      vault: vault
+    } do
+      %{source: source, target: target} = linked!(user, vault)
+      on_exit(fn -> CrdtRegistry.terminate_room(source.id) end)
+
+      # Authored on the generation-0 doc; then a compaction commits and a
+      # client opens a room of generation 1 before the rewrite persists.
+      compact_and_open = fn ->
+        if raw(source.id).crdt_generation == 0 do
+          {:ok, _} = CrdtCompaction.compact(user, source.id, @opts)
+          {:ok, room} = CrdtRegistry.ensure_started(user.id, vault.id, source.id)
+          Ecto.Adapters.SQL.Sandbox.allow(Repo, self(), room)
+        end
+      end
+
+      assert {:ok, :rewritten} =
+               Rewriter.rewrite_source_note(user, vault, source.id, target,
+                 before_persist: compact_and_open
+               )
+
+      room = CrdtRegistry.lookup(source.id)
+      text = CrdtBridge.project(Yex.Sync.SharedDoc.get_doc(room), @linker)
+      assert occurrences(text, "[[Fresh]]") == 1
+      assert occurrences(text, "[[Old]]") == 0
+      assert occurrences(text, "Line 7 of") == 1
     end
 
     test "a REST save lands on the new lineage once", %{user: user, vault: vault, note: note} do
