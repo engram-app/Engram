@@ -4661,7 +4661,11 @@ jobs:
     # already passed (any branch, incl. the squash-merge to main).
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    # `medium` = the non-heavy slots on the fast hosts (runner-4/5, minipc-2,
+    # gamingpc spares when on). vitest is CPU-bound: on `light` (FastRaid, 8 old
+    # vCPUs shared by 5 slots) it took 5 to 21 min under load. `heavy` would take
+    # a unit-tests slot. Pinned by test/scripts/runner_pool_test.sh.
+    runs-on: [self-hosted, linux, x64, isolated, medium]
     # The full SPA PR gate, one bun install:
     #   - Biome lint + format check (`bun run ci` → `biome ci .`) with
     #     --error-on-warnings, so every enabled rule and any format drift
