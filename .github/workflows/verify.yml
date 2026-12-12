@@ -2507,8 +2507,8 @@ jobs:
       - name: Rust lint + unit tests (native/ NIFs)
         # rustfmt and clippy (-D warnings) gate first, then the Rust-only
         # tests: the segmented-parse fuzz (segmented == whole-document, 20k
-        # cases; cron.yml native-deep runs 2M x 3 seeds), the pulldown-cmark
-        # panic guard, linear-time bounds, the envelope engine's KATs. mix
+        # cases; cron.yml native-fuzz runs 1M on a new seed nightly), the
+        # pulldown-cmark panic guard, linear-time bounds, the envelope engine's KATs. mix
         # test only loads the NIF, so without this step they ran nowhere,
         # and Dependabot auto-merges grouped cargo bumps. One Cargo
         # workspace (native/): engram_core and engram_native.
@@ -3850,6 +3850,8 @@ jobs:
           bash test/scripts/tag_message_test.sh
           bash test/scripts/check_floor_tag_on_main_test.sh
           bash test/scripts/deploy_prod_floor_wiring_test.sh
+          # cron.yml's cargo audit needs a warm index or skips yanked crates.
+          bash test/scripts/cargo_audit_index_test.sh
 
       - name: Rollback floor names a real tag on main
         # A typo or a not-yet-cut tag in priv/release_floor would merge green,

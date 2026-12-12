@@ -135,7 +135,7 @@ jobs:
   # by local saas-dev). Agents running staging checks mint
   # `<name>+clerk_test@...` users and never delete them (62 users, 24 stale
   # agent accounts, 2026-11-02). Own job, no `needs`, so an unrelated red job
-  # (native-deep) never blocks it. Reaps a user only when EVERY email carries
+  # (native-fuzz, native-audit) never blocks it. Reaps a user only when EVERY email carries
   # `+clerk_test@` and it was created AND last active >1d ago; >100 matches
   # = red run, nothing deleted.
   staging-clerk-reap:
@@ -1196,25 +1196,34 @@ jobs:
             }
 
   # ── Deep checks on the in-house Rust NIFs (native/engram_native) that are
-  # too slow or too noisy for every PR:
-  #   * the segmented-parse fuzz at 2M cases on 3 seeds (PR CI runs 20k). It
-  #     asserts the segmented pulldown-cmark parse == a whole-document parse;
-  #     at depth it found the table-row and lone-CR cut bugs.
-  #   * `cargo audit` against the RustSec advisory DB. Nightly, not per-PR: a
-  #     newly published advisory would otherwise red every unrelated PR.
-  # Fails into alert-cron-failure like the rest.
-  native-deep:
+  # too slow or too noisy for every PR. Two jobs, so one slow check cannot
+  # starve the other:
+  #   * native-fuzz: the segmented-parse fuzz (segmented pulldown-cmark and
+  #     comrak parses == a whole-document parse). Every one- and two-piece
+  #     document, then ENGRAM_FUZZ_CASES random ones on a new seed per run
+  #     (the run id), so each night tests documents no earlier night did; a
+  #     failure prints its seed, case and the document shrunk to the fewest
+  #     pieces. It once found the table-row and lone-CR cut bugs; both, and
+  #     the other cut rules, are caught within PR CI's 20k cases (#2925).
+  #   * native-audit: `cargo audit` against the RustSec advisory DB. Nightly,
+  #     not per-PR: a newly published advisory would otherwise red every
+  #     unrelated PR.
+  # Both fail into alert-cron-failure like the rest.
+  native-fuzz:
     if: |
       github.event_name == 'schedule'
       || github.event.inputs.task == 'native-deep'
-    runs-on: [self-hosted, linux, x64, isolated]
-    timeout-minutes: 30
+    # verify.yml native's pool, flags and per-VM target dir, so the build is
+    # warm: a cold release build was 1-6 of the old jobs' 3-10 minutes.
+    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
 
-      - name: Rust toolchain (native/ NIFs)
+      - &rust-toolchain
+        name: Rust toolchain (native/ NIFs)
         # Same install as verify.yml native: rustup in the runner home,
         # once per VM, at the pinned version, under flock.
         run: |
@@ -1227,23 +1236,38 @@ jobs:
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Segmented-parse fuzz, 2M cases x 3 seeds
+      - name: Segmented-parse fuzz, seed ${{ github.run_id }}
+        timeout-minutes: 12
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/engram-native-deep
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          ENGRAM_FUZZ_CASES: "2000000"
-        working-directory: native/engram_native
+          ENGRAM_FUZZ_CASES: "1000000"
+          ENGRAM_FUZZ_SEED: ${{ github.run_id }}
+        working-directory: native
         run: |
-          for seed in 1 2 3; do
-            ENGRAM_FUZZ_SEED=$seed cargo test --release --locked segmented
-          done
+          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+          cargo test --workspace --release --locked --all-features segmented
+
+  native-audit:
+    if: |
+      github.event_name == 'schedule'
+      || github.event.inputs.task == 'native-deep'
+    runs-on: [self-hosted, linux, x64, isolated]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - *rust-toolchain
 
       - name: cargo audit (RustSec)
         # The pinned release binary, checksummed: building cargo-audit from
         # source takes 10+ minutes. One lockfile for the native/ workspace.
         working-directory: native
         run: |
+          # Fills the crates.io index cache for the yanked check (see below).
+          cargo fetch --locked
           v=0.22.2
           f="cargo-audit-x86_64-unknown-linux-musl-v$v.tgz"
           curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$f" \
@@ -1261,8 +1285,8 @@ jobs:
           "$RUNNER_TEMP/cargo-audit-x86_64-unknown-linux-musl-v$v/cargo-audit" audit \
             --db "$RUNNER_TEMP/advisory-db" --no-fetch --deny warnings
         # --no-fetch also skips the crates.io index update, so the yanked-crate
-        # check reads the local sparse-index cache. The cargo test step above
-        # just populated it with every crate in Cargo.lock, so it stays on.
+        # check reads the local sparse-index cache, filled by the cargo fetch
+        # above. On a cold cache every lookup errors and the run still passes.
 
   # Scheduled work fails silently by construction: nobody opens a cron run
   # that nobody triggered. These jobs reap orphaned Clerk users and Qdrant
@@ -1274,7 +1298,7 @@ jobs:
   # expression only runs a subset (the rest skip), and `contains` ignores
   # skipped, so this stays quiet unless something genuinely broke.
   alert-cron-failure:
-    # A timeout reports as `cancelled`; native-deep timed out daily for a
+    # A timeout reports as `cancelled`; the old native-deep job timed out daily for a
     # week without one alert. Scheduled runs are never cancelled otherwise.
     if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     needs:
@@ -1288,7 +1312,8 @@ jobs:
       - dependency-submission
       - mcp-conformance
       - vendor-conformance
-      - native-deep
+      - native-fuzz
+      - native-audit
     runs-on: [self-hosted, linux, x64, isolated, light]
     steps:
       - name: Notify cron failure (alerts)
