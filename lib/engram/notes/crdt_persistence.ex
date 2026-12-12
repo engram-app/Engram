@@ -347,7 +347,7 @@ defmodule Engram.Notes.CrdtPersistence do
       # A compacted note's delta goes out under its own event
       # (`CrdtGeneration.fanout/2`), so a plugin that predates generations
       # never applies it to an old-lineage doc.
-      {event, payload} = CrdtGeneration.fanout(CrdtGeneration.room_generation(), payload)
+      {event, payload} = CrdtGeneration.fanout(append_generation(state), payload)
       Engram.Notes.FanoutPacer.emit("sync:#{user_id}:#{vault_id}", event, payload, note_id)
     else
       {:error, reason} ->
@@ -438,7 +438,12 @@ defmodule Engram.Notes.CrdtPersistence do
   FROM notes WHERE id = $2
   """
 
-  defp append_row(row_id, %{user_id: user_id, vault_id: vault_id, note_id: note_id}, ct, nonce) do
+  defp append_row(
+         row_id,
+         %{user_id: user_id, vault_id: vault_id, note_id: note_id} = state,
+         ct,
+         nonce
+       ) do
     params = [
       Ecto.UUID.dump!(row_id),
       Ecto.UUID.dump!(note_id),
@@ -446,7 +451,7 @@ defmodule Engram.Notes.CrdtPersistence do
       Ecto.UUID.dump!(vault_id),
       ct,
       nonce,
-      CrdtGeneration.room_generation()
+      append_generation(state)
     ]
 
     case Repo.query!(@append_sql, params) do
@@ -467,6 +472,13 @@ defmodule Engram.Notes.CrdtPersistence do
         nil
     end
   end
+
+  # The generation the appended bytes are: a room's own, or, for a direct
+  # (roomless) call, the one the caller read with the doc it authored the
+  # update on (`:generation` in the state map, the link rewriter). Absent in
+  # a room's state, so a room always answers with its bind-time generation.
+  defp append_generation(state),
+    do: Map.get_lazy(state, :generation, &CrdtGeneration.room_generation/0)
 
   # This room's lineage was compacted away under it: its doc is the old
   # lineage, and the update it just took must never become durable. Die now,
