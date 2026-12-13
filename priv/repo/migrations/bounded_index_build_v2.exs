@@ -1,3 +1,9 @@
+# A deliberate copy of bounded_index_build.exs (Engram.Repo.Migrations.
+# BoundedIndexBuild) plus the UNIQUE form in `create/1`. Not a delegation:
+# the `migrations-immutable` CI guard forbids editing that shipped helper,
+# and the N-1 gate runs new migrations against the previous tree's copy of
+# it. A fix to the shared logic (budget, lock poll, INVALID drop) must go
+# into both files until the two are merged when migrations are squashed.
 defmodule Engram.Repo.Migrations.BoundedIndexBuildV2 do
   @moduledoc """
   `BoundedIndexBuild` (bounded_index_build.exs) plus UNIQUE builds. That
