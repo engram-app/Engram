@@ -96,6 +96,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Runs inside every large frame's decode and encode (`EngramWeb.LargeFrame`).
     # Sees only a byte count today; in scope so a future log call is scanned.
     "lib/engram_web/large_frame.ex",
+    # Reads the socket credential header on every `/socket` upgrade. No log
+    # calls and no raising decode today; in scope so a future one is scanned.
+    "lib/engram_web/socket_auth_header.ex",
     # Added after review: each of these has note content, a path, a title or a
     # search query in scope, and each was outside the first list purely because
     # the list was written from the files that session had open. A scope list
@@ -339,9 +342,6 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/plugs/",
     "lib/engram_web/presence.ex",
     "lib/engram_web/rate_limiter.ex",
-    # Validates the socket auth subprotocol's encoding. Reads one request
-    # header, no Logger call, never sees content, path, title or a query.
-    "lib/engram_web/socket_auth_header.ex",
     # Bucket keys from a route, an IP and a hashed credential. No Logger call,
     # never touches note content, a note path, a title or a query.
     "lib/engram_web/keyed_rate_limit.ex",
