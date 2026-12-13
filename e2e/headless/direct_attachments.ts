@@ -32,7 +32,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-const PLUGIN_SRC = need("ENGRAM_PLUGIN_SRC");
+// Manual staging test: skip cleanly (exit 0) when the plugin build, its wasm
+// core or the validation key is absent, instead of failing as a setup error.
+function skip(why: string): never {
+	console.log(`[direct-s3] SKIP  ${why}`);
+	process.exit(0);
+}
+const PLUGIN_SRC = process.env.ENGRAM_PLUGIN_SRC ?? skip("ENGRAM_PLUGIN_SRC unset");
 const API_URL = (
 	process.env.ENGRAM_API_URL ?? "https://staging.engram.page/api"
 ).replace(/\/+$/, "");
@@ -48,12 +54,6 @@ const ALLOWED_HOSTS = new Set([
 ]);
 const RUN = `zz-validation/direct-s3-plugin-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}`;
 
-function need(name: string): string {
-	const v = process.env[name];
-	if (!v) throw new Error(`${name} is required`);
-	return v;
-}
-
 // biome-ignore lint/suspicious/noExplicitAny: cross-repo dynamic import, no shared types.
 function imp(rel: string): Promise<any> {
 	return import(path.join(PLUGIN_SRC, rel));
@@ -67,6 +67,9 @@ function where(url: string): string {
 		? u.pathname.replace(/[0-9a-f-]{36}/g, ":id")
 		: `storage:${u.host}`;
 }
+
+/** Error text can embed a presigned URL (fetch failures do): strip every URL. */
+const redact = (m: string) => m.replace(/https?:\/\/\S+/g, "<url>");
 
 const sha256 = (b: ArrayBuffer | Uint8Array) =>
 	createHash("sha256").update(new Uint8Array(b)).digest("hex");
@@ -173,6 +176,9 @@ async function main(): Promise<void> {
 	const host = new URL(API_URL).hostname;
 	if (!ALLOWED_HOSTS.has(host))
 		throw new Error(`refusing ${host}: staging or local only`);
+	if (!fs.existsSync(KEY_FILE)) skip(`no validation key at ${KEY_FILE}`);
+	if (!fs.existsSync(path.join(PLUGIN_SRC, "wasm/engram_core.wasm")))
+		skip("plugin build has no wasm/engram_core.wasm");
 	const key = fs.readFileSync(KEY_FILE, "utf8").trim();
 
 	const obs = await import("obsidian");
@@ -212,6 +218,7 @@ async function main(): Promise<void> {
 			const p = `${RUN}/${f.name}`;
 			const from = seen.length;
 			tamperNext = f.name === "big.bin";
+			pushed.push(p); // before the push: a mid-upload failure is still cleaned
 			const resp = await api.pushAttachment(
 				p,
 				() => "",
@@ -219,7 +226,6 @@ async function main(): Promise<void> {
 				1_765_000_000,
 				f.bytes,
 			);
-			pushed.push(p);
 			const calls = seen.slice(from);
 			const puts = calls.filter(
 				(c) => c.method === "PUT" && c.where.startsWith("storage:"),
@@ -240,7 +246,7 @@ async function main(): Promise<void> {
 
 		check(
 			"S3 refuses a part one byte longer than signed (plugin's own URL)",
-			tamper.longer?.startsWith("403") === true,
+			/^403 \S+/.test(tamper.longer ?? ""),
 			`got ${tamper.longer}`,
 		);
 		check(
@@ -296,12 +302,13 @@ async function main(): Promise<void> {
 		console.log(
 			`[direct-s3] cleanup ${cleaned ? "ok" : `FAILED, remove ${RUN} by hand`}`,
 		);
+		check("cleanup of zz-validation run folder", cleaned, RUN);
 	}
 }
 
 main()
 	.catch((e) => {
-		check("setup", false, (e as Error).message);
+		check("setup", false, redact((e as Error).message));
 	})
 	.finally(() => {
 		const failed = results.filter((r) => !r.ok).length;
