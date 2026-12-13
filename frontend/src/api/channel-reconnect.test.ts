@@ -2,14 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { englishT } from "@/i18n/translate";
 import { connectChannel, disconnectChannel, reconnectWithFreshToken } from "./channel";
 
-// The socket is built with a params FUNCTION (phoenix re-evaluates it on every
+// The socket is built with an authToken FUNCTION (phoenix re-evaluates it on every
 // (re)connect) backed by a refreshable token, so a reconnect after a long idle
 // re-authenticates instead of replaying an expired token. reconnectWithFreshToken
 // refreshes that token and reconnects the transport IN PLACE — no new Socket, no
 // CRDT-session teardown — so an open editor's Y.Doc is never destroyed.
 
 interface MockSocket {
-	opts: { params: () => { token: string } };
+	opts: { authToken: () => string };
 	connect: ReturnType<typeof vi.fn>;
 	disconnect: ReturnType<typeof vi.fn>;
 	isConnected: ReturnType<typeof vi.fn>;
@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe("token refresh on reconnect", () => {
-	it("builds the socket with a params function returning the fetched token", async () => {
+	it("builds the socket with an authToken function returning the fetched token", async () => {
 		await connectChannel({
 			userId: "u1",
 			vaultId: "v1",
@@ -58,11 +58,11 @@ describe("token refresh on reconnect", () => {
 			t: englishT,
 		});
 
-		expect(typeof sockets[0]!.opts.params).toBe("function");
-		expect(sockets[0]!.opts.params()).toMatchObject({ token: "tok-A" });
+		expect(typeof sockets[0]!.opts.authToken).toBe("function");
+		expect(sockets[0]!.opts.authToken()).toBe("tok-A");
 	});
 
-	it("refreshes the token the params function returns, on the SAME socket", async () => {
+	it("refreshes the token the authToken function returns, on the SAME socket", async () => {
 		await connectChannel({
 			userId: "u1",
 			vaultId: "v1",
@@ -75,7 +75,7 @@ describe("token refresh on reconnect", () => {
 		await reconnectWithFreshToken(async () => "tok-B");
 
 		expect(sockets).toHaveLength(1); // no new socket — session preserved
-		expect(socket.opts.params()).toMatchObject({ token: "tok-B" });
+		expect(socket.opts.authToken()).toBe("tok-B");
 	});
 
 	it("reconnects the transport in place (disconnect + connect on the same socket)", async () => {

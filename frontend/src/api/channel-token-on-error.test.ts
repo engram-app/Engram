@@ -3,14 +3,14 @@ import { englishT } from "@/i18n/translate";
 import { connectChannel, disconnectChannel } from "./channel";
 
 // A socket auth-reject loop replayed one frozen expired token for hours (prod
-// 2026-07-15): phoenix re-reads params() per attempt, but latestToken only
+// 2026-07-15): phoenix re-reads authToken() per attempt, but latestToken only
 // changed on connectChannel/reconnectWithFreshToken, and the health triggers
 // (focus/online/visibility) demonstrably don't fire on an unattended — or even
 // an actively used — tab. socket.onError is the one signal that fires on every
 // failed attempt, so the token now refreshes there.
 
 interface MockSocket {
-	opts: { params: () => { token: string } };
+	opts: { authToken: () => string };
 	connect: ReturnType<typeof vi.fn>;
 	disconnect: ReturnType<typeof vi.fn>;
 	isConnected: ReturnType<typeof vi.fn>;
@@ -60,7 +60,7 @@ describe("token refresh on socket error", () => {
 			queryClient,
 			t: englishT,
 		});
-		expect(sockets[0]!.opts.params()).toMatchObject({ token: "tok-A" });
+		expect(sockets[0]!.opts.authToken()).toBe("tok-A");
 		expect(sockets[0]!.onError).toHaveBeenCalled();
 
 		current = "tok-B";
@@ -68,7 +68,7 @@ describe("token refresh on socket error", () => {
 		errorCb();
 		await flush();
 
-		expect(sockets[0]!.opts.params()).toMatchObject({ token: "tok-B" });
+		expect(sockets[0]!.opts.authToken()).toBe("tok-B");
 	});
 
 	// A browser clock a few seconds behind the server makes Clerk's cache hand
@@ -130,7 +130,7 @@ describe("token refresh on socket error", () => {
 		errorCb();
 		await flush();
 
-		expect(sockets[0]!.opts.params()).toMatchObject({ token: "tok-A" });
+		expect(sockets[0]!.opts.authToken()).toBe("tok-A");
 	});
 
 	it("a refresh resolving after teardown does not touch the next connection's token", async () => {
@@ -163,7 +163,7 @@ describe("token refresh on socket error", () => {
 
 		release("tok-STALE");
 		await flush();
-		expect(sockets[1]!.opts.params()).toMatchObject({ token: "tok-NEW" });
+		expect(sockets[1]!.opts.authToken()).toBe("tok-NEW");
 	});
 });
 
@@ -204,7 +204,7 @@ describe("stuck refresh flag (review 2026-07-15)", () => {
 		current = "tok-FINAL";
 		(sockets[2]!.onError.mock.calls[0]![0] as () => void)();
 		await flush();
-		expect(sockets[2]!.opts.params().token).not.toBe("tok-A");
-		expect(["tok-NEWER", "tok-FINAL"]).toContain(sockets[2]!.opts.params().token);
+		expect(sockets[2]!.opts.authToken()).not.toBe("tok-A");
+		expect(["tok-NEWER", "tok-FINAL"]).toContain(sockets[2]!.opts.authToken());
 	});
 });
