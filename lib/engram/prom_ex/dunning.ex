@@ -70,9 +70,9 @@ defmodule Engram.PromEx.Dunning do
 
   # Spans every tenant, so it reads through the maintenance pool
   # (`maintenance_all`), the sanctioned path for cross-tenant sweeps, as
-  # `Billing.Reconciliation` does. The app pool with no tenant would also see
-  # every row today, but only through `subscriptions_discovery`, a policy that
-  # exists for the Paddle webhook lookup and must not grow a metrics caller.
+  # `Billing.Reconciliation` does. The app pool with no tenant sees no row:
+  # `subscriptions_discovery` is scoped TO `engram_sub_lookup`, which only the
+  # Paddle webhook lookup uses (#2916).
   defp past_due_count do
     Repo.cross_tenant(fn ->
       Repo.maintenance().one(
