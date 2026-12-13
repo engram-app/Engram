@@ -25,12 +25,19 @@ defmodule Engram.Workers.WarmCrdtHeads do
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(10)
 
+  # Hourly, the jobs carry the cold note ids and check only those. Daily
+  # (`"walk" => true`, its own cron entry), each vault with a cold candidate
+  # gets the cursor walk instead, which also heals a split no discovery path
+  # names by id (`BackfillCrdtHead` moduledoc).
   @impl Oban.Worker
-  def perform(_job) do
+  def perform(%Oban.Job{args: args}) do
+    walk = Map.get(args, "walk") == true
+
     # BackfillCrdtHead has no `unique`: enqueueing while a chain runs would
     # duplicate it. The enqueue count is discarded.
     _ =
-      unless DataMigrations.jobs_in_flight?(BackfillCrdtHead), do: BackfillCrdtHead.enqueue_all()
+      unless DataMigrations.jobs_in_flight?(BackfillCrdtHead),
+        do: BackfillCrdtHead.enqueue_all(walk: walk)
 
     :ok
   end

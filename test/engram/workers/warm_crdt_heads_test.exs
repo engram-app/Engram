@@ -8,6 +8,8 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   alias Engram.Vaults.Vault
   alias Engram.Workers.{BackfillCrdtHead, WarmCrdtHeads}
 
+  @start "00000000-0000-0000-0000-000000000000"
+
   setup do
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
@@ -44,6 +46,38 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
 
     assert {"48 * * * *", WarmCrdtHeads} in crontab
     assert WarmCrdtHeads.__opts__()[:queue] == :maintenance
+  end
+
+  # Red before the change: one cron entry, and every run enqueued a vault walk.
+  test "runs the vault walk once a day, by its own cron entry" do
+    crontab =
+      :engram
+      |> Application.get_env(Oban)
+      |> Keyword.fetch!(:plugins)
+      |> Enum.find_value(fn
+        {Oban.Plugins.Cron, opts} -> Keyword.fetch!(opts, :crontab)
+        _ -> nil
+      end)
+
+    assert {"37 3 * * *", WarmCrdtHeads, args: %{"walk" => true}} in crontab
+  end
+
+  test "the hourly run names the cold notes", %{user: u, vault: v} do
+    assert :ok = perform_job(WarmCrdtHeads, %{})
+    assert [job] = all_enqueued(worker: BackfillCrdtHead)
+    assert %{"user_id" => uid, "vault_id" => vid, "note_ids" => [_]} = job.args
+    assert {uid, vid} == {u.id, v.id}
+  end
+
+  test "the daily run enqueues the vault walk", %{user: u, vault: v} do
+    assert :ok = perform_job(WarmCrdtHeads, %{"walk" => true})
+
+    assert_enqueued(
+      worker: BackfillCrdtHead,
+      args: %{"user_id" => u.id, "vault_id" => v.id, "cursor" => @start}
+    )
+
+    refute Enum.any?(all_enqueued(worker: BackfillCrdtHead), &Map.has_key?(&1.args, "note_ids"))
   end
 
   test "enqueues the head backfill when a NULL-head note exists", %{user: u, vault: v} do

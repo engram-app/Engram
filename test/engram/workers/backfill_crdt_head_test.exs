@@ -236,6 +236,126 @@ defmodule Engram.Workers.BackfillCrdtHeadTest do
     end
   end
 
+  # Hourly warming checks only the cold notes discovery already found, not
+  # the whole vault (prod 2026-12-12: one new note made the job walk a
+  # 12.6k-note vault, 2 to 11.6 s). Red before the change: jobs carried no
+  # `note_ids` and every job walked its vault from the cursor.
+  describe "by candidate id" do
+    test "enqueue_all names the cold notes and the job reads only those", %{
+      user: user,
+      vault: vault
+    } do
+      for i <- 1..30 do
+        {:ok, _} =
+          Notes.upsert_note(user, vault, %{path: "W/w#{i}.md", content: "w", mtime: 1.0},
+            actor: "api"
+          )
+      end
+
+      :ok = warm!(user, vault)
+
+      {:ok, cold} =
+        Notes.upsert_note(user, vault, %{path: "C/c.md", content: "# C", mtime: 1.0},
+          actor: "api"
+        )
+
+      assert BackfillCrdtHead.enqueue_all() == 1
+      assert [job] = all_enqueued(worker: BackfillCrdtHead)
+      assert job.args["note_ids"] == [cold.id]
+      refute Map.has_key?(job.args, "cursor")
+
+      {result, queries} =
+        Engram.QueryRecorder.record(fn -> perform_job(BackfillCrdtHead, job.args) end)
+
+      assert result == :ok
+
+      refute Enum.any?(queries, &(&1.sql =~ ~r/FROM "notes" AS \w+ WHERE .*"id" > /)),
+             "an id job walked the vault:\n" <> Engram.QueryRecorder.format(queries)
+
+      assert Enum.any?(queries, &(&1.sql =~ "unnest(")), "the ids were not read by key"
+      assert is_binary(notes_head(cold))
+      assert in_step?(cold)
+    end
+
+    test "an id job warms only the notes it names", %{user: user, vault: vault} do
+      {:ok, a} =
+        Notes.upsert_note(user, vault, %{path: "A.md", content: "# A", mtime: 1.0}, actor: "api")
+
+      {:ok, b} =
+        Notes.upsert_note(user, vault, %{path: "B.md", content: "# B", mtime: 1.0}, actor: "api")
+
+      assert :ok =
+               perform_job(BackfillCrdtHead, %{
+                 "user_id" => user.id,
+                 "vault_id" => vault.id,
+                 "note_ids" => [a.id]
+               })
+
+      assert is_binary(notes_head(a))
+      assert is_nil(notes_head(b))
+    end
+
+    test "an id job skips a named note that is warm, trashed or in another vault", %{
+      user: user,
+      vault: vault
+    } do
+      {:ok, other, _} = Engram.Vaults.register_vault(user, "Other", Ecto.UUID.generate())
+
+      {:ok, elsewhere} =
+        Notes.upsert_note(user, other, %{path: "E.md", content: "# E", mtime: 1.0}, actor: "api")
+
+      {:ok, trashed} =
+        Notes.upsert_note(user, vault, %{path: "T.md", content: "# T", mtime: 1.0}, actor: "api")
+
+      raw!("UPDATE notes SET deleted_at = now() WHERE id = $1", trashed)
+
+      assert :ok =
+               perform_job(BackfillCrdtHead, %{
+                 "user_id" => user.id,
+                 "vault_id" => vault.id,
+                 "note_ids" => [elsewhere.id, trashed.id, Ecto.UUID.generate()]
+               })
+
+      assert is_nil(notes_head(elsewhere))
+      assert is_nil(notes_head(trashed))
+      refute_enqueued(worker: BackfillCrdtHead)
+    end
+
+    test "cold ids split into jobs of at most the batch size", %{user: user, vault: vault} do
+      Application.put_env(:engram, :crdt_head_backfill_batch_size, 2)
+      on_exit(fn -> Application.delete_env(:engram, :crdt_head_backfill_batch_size) end)
+
+      ids =
+        for i <- 1..5 do
+          {:ok, n} =
+            Notes.upsert_note(user, vault, %{path: "S/#{i}.md", content: "s", mtime: 1.0},
+              actor: "api"
+            )
+
+          n.id
+        end
+
+      assert BackfillCrdtHead.enqueue_all() == 3
+      jobs = all_enqueued(worker: BackfillCrdtHead)
+      assert Enum.all?(jobs, &(length(&1.args["note_ids"]) <= 2))
+      assert jobs |> Enum.flat_map(& &1.args["note_ids"]) |> Enum.sort() == Enum.sort(ids)
+    end
+
+    test "walk: true enqueues one cursor walk per vault instead", %{user: user, vault: vault} do
+      for i <- 1..3 do
+        {:ok, _} =
+          Notes.upsert_note(user, vault, %{path: "K/#{i}.md", content: "k", mtime: 1.0},
+            actor: "api"
+          )
+      end
+
+      assert BackfillCrdtHead.enqueue_all(walk: true) == 1
+      assert [job] = all_enqueued(worker: BackfillCrdtHead)
+      assert job.args["cursor"] == "00000000-0000-0000-0000-000000000000"
+      refute Map.has_key?(job.args, "note_ids")
+    end
+  end
+
   # R8 N+1: the manifest serves the body row's head (`NoteBody`), so warming
   # must judge "NULL" by the body row too, not by the `notes` copy. A split
   # brain (a raw write to one side, which nothing copies) tells them apart.
