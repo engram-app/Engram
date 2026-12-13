@@ -6,6 +6,14 @@ defmodule EngramWeb.Endpoint do
   # unset (dev/test/self-host).
   use Sentry.PlugCapture
 
+  # Before socket dispatch (the first plug), so a plug can't do this.
+  def call(conn, opts) do
+    case EngramWeb.SocketAuthHeader.refuse_malformed(conn) do
+      %Plug.Conn{halted: true} = refused -> refused
+      conn -> super(conn, opts)
+    end
+  end
+
   socket "/socket", EngramWeb.UserSocket,
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
