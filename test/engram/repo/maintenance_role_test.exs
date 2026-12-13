@@ -39,6 +39,7 @@ defmodule Engram.Repo.MaintenanceRoleTest do
     insert(:attachment, user: user, vault: vault)
     insert(:api_key, user: user)
     insert(:agreement, user: user)
+    insert(:subscription, user: user)
     %{user: user, note: note}
   end
 
@@ -80,7 +81,7 @@ defmodule Engram.Repo.MaintenanceRoleTest do
     # The superuser's view is the reference: everything in the table.
     expected = Map.new(@tenant_tables, &{&1, count(&1)})
 
-    for t <- ~w(notes vaults attachments api_keys user_agreements) do
+    for t <- ~w(notes vaults attachments api_keys user_agreements subscriptions) do
       assert expected[t] > 0, "fixture did not seed #{t}; the assertion below would be vacuous"
     end
 
