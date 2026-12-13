@@ -75,7 +75,7 @@ jobs:
   # refresh, so the job writes the new credentials back, even when the update
   # itself fails after refreshing. If this job fails with "Session expired",
   # run `npx @lobehub/market-cli@0.0.41 login` locally and
-  # `gh secret set LOBEHUB_CREDENTIALS < ~/.lobehub-market/user-credentials.json`.
+  # `gh secret set LOBEHUB_CREDENTIALS --env release < ~/.lobehub-market/user-credentials.json`.
   lobehub:
     environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
