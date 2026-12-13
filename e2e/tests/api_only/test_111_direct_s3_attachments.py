@@ -157,6 +157,12 @@ def tenant_b(request, direct_on, run_dir):
     email = f"direct-s3-{ext[-12:]}+clerk_test@example.com"
     out = backend_rpc(
         f'{{:ok, u}} = Engram.Accounts.find_or_create_by_external_id("{ext}", %{{email: "{email}"}}); '
+        # Onboarding as the web flow would finish it (terms, Free, profile),
+        # else every vault route answers 403 onboarding_required.
+        "{:ok, _} = Engram.Onboarding.accept_terms(u, "
+        'Engram.Legal.VersionCache.current_version("terms_of_service"), %{}); '
+        "{:ok, u} = Engram.Onboarding.accept_free_tier(Engram.Accounts.get_user!(u.id)); "
+        '{:ok, u} = Engram.Onboarding.set_profile(u, %{uses_obsidian: true, tools: ["claude"]}); '
         '{:ok, k, _} = Engram.Accounts.create_api_key(u, "direct-s3-e2e"); '
         'IO.puts("UID=" <> u.id); IO.puts("KEY=" <> k)'
     )
