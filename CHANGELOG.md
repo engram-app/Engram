@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.114.0](https://github.com/engram-app/Engram/compare/0.113.1...0.114.0) (2026-12-13)
+
+
+### Features
+
+* attribute binary memory, collect after big frames ([#2959](https://github.com/engram-app/Engram/issues/2959)) ([884ad15](https://github.com/engram-app/Engram/commit/884ad15c95536cd3c9c75c384297a3e7e9c6874d))
+* web direct-to-S3 attachment client ([#2963](https://github.com/engram-app/Engram/issues/2963)) ([66d5dc1](https://github.com/engram-app/Engram/commit/66d5dc1a1a763f79a6b1f7da0fcd2b72865e994e))
+
+
+### Bug Fixes
+
+* harden CI credentials ([#2904](https://github.com/engram-app/Engram/issues/2904)) ([516c26f](https://github.com/engram-app/Engram/commit/516c26f9095080909dce961b98b8beea3caf461d))
+* **rls:** scope subscriptions_discovery to lookup ([#2966](https://github.com/engram-app/Engram/issues/2966)) ([fc54c5d](https://github.com/engram-app/Engram/commit/fc54c5df90235395312f274f43d1784af72c5ec7))
+* send socket auth in a header ([#2967](https://github.com/engram-app/Engram/issues/2967)) ([acc8bba](https://github.com/engram-app/Engram/commit/acc8bbada78f0344e5f42e9f442773f7ae3532f2))
+
+
+### Performance Improvements
+
+* SQL phase 2 T1a covering and partial indexes ([#2960](https://github.com/engram-app/Engram/issues/2960)) ([704f328](https://github.com/engram-app/Engram/commit/704f328c1bbd11d7f680c01aa11868219e4d7f28))
+
 ## [0.113.1](https://github.com/engram-app/Engram/compare/0.113.0...0.113.1) (2026-12-13)
 
 
