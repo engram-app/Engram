@@ -5,6 +5,7 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   import Ecto.Query
 
   alias Engram.{Crypto, Notes, Vaults}
+  alias Engram.Test.ObanWorkers
   alias Engram.Vaults.Vault
   alias Engram.Workers.{BackfillCrdtHead, WarmCrdtHeads}
 
@@ -42,7 +43,7 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   end
 
   test "is an hourly cron on the maintenance queue" do
-    crontab = Engram.Test.ObanWorkers.crontab()
+    crontab = ObanWorkers.crontab()
 
     assert {"48 * * * *", WarmCrdtHeads} in crontab
     assert WarmCrdtHeads.__opts__()[:queue] == :maintenance
@@ -50,7 +51,7 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
 
   # Red before the change: one cron entry, and every run enqueued a vault walk.
   test "runs the vault walk once a day, by its own cron entry" do
-    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in Engram.Test.ObanWorkers.raw_crontab()
+    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in ObanWorkers.raw_crontab()
   end
 
   # The walk reads every note of each vault with a cold candidate: daily
@@ -59,7 +60,7 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   # Red at 03:37.
   test "the daily vault walk runs in the off-peak heavy window" do
     [walk] =
-      for {expr, WarmCrdtHeads, opts} <- Engram.Test.ObanWorkers.raw_crontab(),
+      for {expr, WarmCrdtHeads, opts} <- ObanWorkers.raw_crontab(),
           opts[:args] == %{"walk" => true},
           do: Oban.Cron.Expression.parse!(expr)
 
