@@ -27,62 +27,31 @@ interface Exports {
 	seg_digest(n: number): number;
 }
 
-/** Where each segment of a stored or new attachment lies, plain and sealed
- *  (engram_core `segment::Layout`). */
-export interface SegmentLayout {
-	readonly size: number;
-	readonly partSize: number;
-	readonly count: number;
-	readonly sealedSize: number;
-	plainLen(index: number): number;
-	sealedLen(index: number): number;
-	sealedOffset(index: number): number;
-}
-
-export interface SegmentCore {
-	/** Bytes a sealed segment adds: nonce(12) + tag(16). */
-	readonly overhead: number;
-	/** Plaintext chunk of the v2 digest; fixed, unrelated to the part size. */
-	readonly hashChunk: number;
-	/** Most segments one file may have (S3's part ceiling). */
-	readonly maxParts: number;
-	/** The part size a new upload of `size` bytes uses. */
-	partSizeFor(size: number): number;
-	/** `null` when the format refuses it (over `maxParts` segments, a zero
-	 *  part size, or a number that is not a whole byte count). */
-	layout(size: number, partSize: number): SegmentLayout | null;
-	/** Segment `index` of `count`'s AAD for a 16-byte upload id; throws on an
-	 *  index past the count. */
-	aad(uploadId: Uint8Array, index: number, count: number): Uint8Array<ArrayBuffer>;
-	/** The v2 plaintext digest from concatenated 32-byte chunk SHA-256s. */
-	digest(chunkHashes: Uint8Array): Uint8Array<ArrayBuffer>;
-}
-
-/** The wasm core could not load (no WebAssembly, a CSP, a failed self-check):
- *  nothing in format v2 can run, so the caller takes the server route. */
-export class SegmentCoreUnavailable extends Error {
-	constructor() {
-		super("attachment format core unavailable");
-		this.name = "SegmentCoreUnavailable";
-	}
-}
-
 const HASH_LEN = 32;
 const UPLOAD_ID = 16;
 
 let loading: Promise<SegmentCore> | undefined;
 
-/** The core, loaded once per page. Rejects with SegmentCoreUnavailable. */
-export function segmentCore(): Promise<SegmentCore> {
-	loading ??= fetchModule().then(instantiate);
-	return loading.catch(() => {
-		throw new SegmentCoreUnavailable();
-	});
-}
+const NAMES = [
+	"in_ptr",
+	"out_ptr",
+	"hashes_ptr",
+	"seg_overhead",
+	"seg_hash_chunk",
+	"seg_max_parts",
+	"seg_part_size_for",
+	"seg_count",
+	"seg_sealed_size",
+	"seg_plain_len",
+	"seg_sealed_len",
+	"seg_sealed_offset",
+	"seg_aad",
+	"seg_digest",
+] as const;
 
-/** Test seam: load from these bytes (or forget the core with none). */
-export function setSegmentCoreBytes(bytes?: Uint8Array<ArrayBuffer>): void {
-	loading = bytes ? instantiate(bytes) : undefined;
+/** The module exports every function this file calls, and its memory. */
+function isCore(ex: WebAssembly.Exports): ex is WebAssembly.Exports & Exports {
+	return ex.memory instanceof WebAssembly.Memory && NAMES.every((n) => typeof ex[n] === "function");
 }
 
 async function fetchModule(): Promise<ArrayBuffer> {
@@ -96,7 +65,10 @@ async function fetchModule(): Promise<ArrayBuffer> {
 async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 	// Async: Chromium refuses synchronous compiles over 4 KB on the main thread.
 	const { instance } = await WebAssembly.instantiate(bytes);
-	const ex = instance.exports as unknown as Exports;
+	const ex = instance.exports;
+	if (!isCore(ex)) {
+		throw new Error("engram_core.wasm lacks an export");
+	}
 	// No export allocates, so memory never grows; the views are rebuilt if it
 	// ever did (a grown memory detaches the old buffer).
 	let buffer: ArrayBuffer | undefined;
@@ -105,7 +77,7 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 	let hashes!: Uint8Array<ArrayBuffer>;
 	const views = () => {
 		if (buffer !== ex.memory.buffer) {
-			buffer = ex.memory.buffer;
+			({ buffer } = ex.memory);
 			input = new Uint8Array(buffer, ex.in_ptr(), UPLOAD_ID);
 			output = new Uint8Array(buffer, ex.out_ptr(), 64);
 			hashes = new Uint8Array(buffer, ex.hashes_ptr(), HASH_LEN * ex.seg_max_parts());
@@ -146,7 +118,7 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 			}
 			views();
 			input.set(uploadId);
-			const len = size(ex.seg_aad(index >>> 0, count >>> 0), `segment ${index} of ${count}`);
+			const len = size(ex.seg_aad(index, count), `segment ${index} of ${count}`);
 			return output.slice(0, len);
 		},
 		digest(chunkHashes) {
@@ -170,4 +142,57 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 		throw new Error("engram_core.wasm failed its self-check");
 	}
 	return core;
+}
+
+/** Where each segment of a stored or new attachment lies, plain and sealed
+ *  (engram_core `segment::Layout`). */
+export interface SegmentLayout {
+	readonly size: number;
+	readonly partSize: number;
+	readonly count: number;
+	readonly sealedSize: number;
+	plainLen(index: number): number;
+	sealedLen(index: number): number;
+	sealedOffset(index: number): number;
+}
+
+export interface SegmentCore {
+	/** Bytes a sealed segment adds: nonce(12) + tag(16). */
+	readonly overhead: number;
+	/** Plaintext chunk of the v2 digest; fixed, unrelated to the part size. */
+	readonly hashChunk: number;
+	/** Most segments one file may have (S3's part ceiling). */
+	readonly maxParts: number;
+	/** The part size a new upload of `size` bytes uses. */
+	partSizeFor(size: number): number;
+	/** `null` when the format refuses it (over `maxParts` segments, a zero
+	 *  part size, or a number that is not a whole byte count). */
+	layout(size: number, partSize: number): SegmentLayout | null;
+	/** Segment `index` of `count`'s AAD for a 16-byte upload id; throws on an
+	 *  index past the count. */
+	aad(uploadId: Uint8Array, index: number, count: number): Uint8Array<ArrayBuffer>;
+	/** The v2 plaintext digest from concatenated 32-byte chunk SHA-256s. */
+	digest(chunkHashes: Uint8Array): Uint8Array<ArrayBuffer>;
+}
+
+/** The wasm core could not load (no WebAssembly, a CSP, a failed self-check):
+ *  nothing in format v2 can run, so the caller takes the server route. */
+export class SegmentCoreUnavailable extends Error {
+	constructor() {
+		super("attachment format core unavailable");
+		this.name = "SegmentCoreUnavailable";
+	}
+}
+
+/** The core, loaded once per page. Rejects with SegmentCoreUnavailable. */
+export function segmentCore(): Promise<SegmentCore> {
+	loading ??= fetchModule().then(instantiate);
+	return loading.catch(() => {
+		throw new SegmentCoreUnavailable();
+	});
+}
+
+/** Test seam: load from these bytes (or forget the core with none). */
+export function setSegmentCoreBytes(bytes?: Uint8Array<ArrayBuffer>): void {
+	loading = bytes ? instantiate(bytes) : undefined;
 }

@@ -12,8 +12,8 @@ export type Bytes = Uint8Array<ArrayBuffer>;
 /** A segment failed to open or the object broke a reader rule (wrong
  *  length, index, upload or key). Never retried as is: the bytes are wrong. */
 export class SegmentOpenError extends Error {
-	constructor(message: string) {
-		super(message);
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.name = "SegmentOpenError";
 	}
 }
@@ -87,8 +87,8 @@ export async function openSegment(
 				sealed.subarray(NONCE),
 			),
 		);
-	} catch {
-		throw new SegmentOpenError(`segment ${index} of ${count} failed to open`);
+	} catch (cause) {
+		throw new SegmentOpenError(`segment ${index} of ${count} failed to open`, { cause });
 	}
 }
 
@@ -142,9 +142,9 @@ export function openObject(
 	if (object.length !== layout.sealedSize) {
 		return Promise.reject(new SegmentOpenError("sealed object has the wrong length"));
 	}
-	return openSegments(core, key, uploadId, layout, async (i) => {
+	return openSegments(core, key, uploadId, layout, (i) => {
 		const at = layout.sealedOffset(i);
-		return object.subarray(at, at + layout.sealedLen(i));
+		return Promise.resolve(object.subarray(at, at + layout.sealedLen(i)));
 	});
 }
 
