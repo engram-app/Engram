@@ -23,6 +23,10 @@ defmodule EngramWeb.MeteredSerializer do
       count assumes ONE PubSub registry partition, pinned in
       `Engram.Application`.
 
+  `decode!/2` and `encode!/1` also queue a collection after a frame over
+  256 KB in the process that handled it (`EngramWeb.LargeFrame`): decode
+  runs in the socket transport, encode in the channel or the transport.
+
   Only V2 is metered. V1 stays in the endpoint's negotiation list for old
   clients; its frames are not counted.
 
@@ -33,6 +37,7 @@ defmodule EngramWeb.MeteredSerializer do
 
   @behaviour Phoenix.Socket.Serializer
 
+  alias EngramWeb.LargeFrame
   alias Phoenix.Socket.{Broadcast, Message}
   alias Phoenix.Socket.V2.JSONSerializer, as: Inner
 
@@ -51,14 +56,18 @@ defmodule EngramWeb.MeteredSerializer do
   def encode!(msg) do
     encoded = Inner.encode!(msg)
     kind = if match?(%Message{}, msg), do: :push, else: :reply
-    emit(:out, kind, msg.topic, frame_bytes(encoded), 1)
+    bytes = frame_bytes(encoded)
+    emit(:out, kind, msg.topic, bytes, 1)
+    LargeFrame.collect_after(bytes)
     encoded
   end
 
   @impl true
   def decode!(raw, opts) do
     msg = Inner.decode!(raw, opts)
-    emit(:in, :push, msg.topic, IO.iodata_length(raw), 1)
+    bytes = IO.iodata_length(raw)
+    emit(:in, :push, msg.topic, bytes, 1)
+    LargeFrame.collect_after(bytes)
     msg
   end
 

@@ -91,6 +91,7 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   alias Engram.Notes.{
     CrdtBridge,
     CrdtCheckpointTimer,
+    CrdtRoom,
     Enqueue,
     VaultIndexState,
     VaultIndexUpdateLog
@@ -379,12 +380,9 @@ defmodule Engram.Notes.CrdtIndexPersistence do
 
   @impl true
   def bind(%{user_id: user_id, vault_id: vault_id} = state, _doc_name, doc) do
-    # Mirrors CrdtPersistence.bind/3: trapping exits makes gen_server intercept
-    # the supervisor's :shutdown on a deploy and run terminate/2 -> unbind,
-    # instead of dying unflushed. Guarded on :"$initial_call" so a direct bind/3
-    # from a bare test process does not leak trap_exit into the test, where it
-    # would swallow linked-process crashes.
-    if Process.get(:"$initial_call") != nil, do: Process.flag(:trap_exit, true)
+    # Mirrors CrdtPersistence.bind/3: trap exits (so a deploy's :shutdown runs
+    # terminate/2 -> unbind) and label the room.
+    :ok = CrdtRoom.enter(:index)
 
     # get_user!/1 here, deliberately unlike unbind/3's get_user/1. A missing user
     # means the room must NOT start: raising fails the start, the client's frame
