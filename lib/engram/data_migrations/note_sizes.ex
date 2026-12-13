@@ -53,7 +53,7 @@ defmodule Engram.DataMigrations.NoteSizes do
       from(n in Note,
         where: is_nil(n.deleted_at) and n.kind == "note",
         group_by: n.vault_id,
-        select: %{vault_id: n.vault_id, n: count(n.id)}
+        select: %{vault_id: n.vault_id, n: count()}
       )
       |> Engram.Notes.NoteBody.join()
       |> select_merge(^%{bytes: dynamic([n], sum(^Engram.Notes.NoteBody.byte_length(:content)))})

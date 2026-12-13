@@ -906,7 +906,8 @@ defmodule Engram.Rebuild do
       :per_user ->
         Enum.map(TenantScan.stream_user_ids(), &Repo.with_tenant!(&1, fn -> fun.(Repo) end))
 
-      {:fleet, maintenance} -> [fun.(maintenance)]
+      {:fleet, maintenance} ->
+        [fun.(maintenance)]
     end
   end
 
