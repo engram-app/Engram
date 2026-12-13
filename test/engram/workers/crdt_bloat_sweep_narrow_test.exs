@@ -254,6 +254,68 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     assert Map.take(new, keys) == Map.take(old, keys)
   end
 
+  # 12-03 audit F7: the hourly aggregate read every note_index_state row
+  # (1.6 to 2.5 s in prod). Now each run reads one key window and a reading
+  # is published only once a whole cycle has been read. Red before: the first
+  # run reported every note at once, with no window and no cycle.
+  describe "a rolling key window" do
+    setup %{user: user, vault: vault} do
+      for i <- 4..5 do
+        {:ok, _} =
+          Notes.upsert_note(user, vault, %{"path" => "n#{i}.md", "content" => "body #{i}"},
+            actor: "api"
+          )
+      end
+
+      assert :done = DataMigrationsRunner.run(NoteSizes)
+      whole = CrdtBloatSweep.measure_and_emit()
+      assert whole.notes == 5
+
+      Application.put_env(:engram, :crdt_bloat_window_rows, 2)
+      on_exit(fn -> Application.delete_env(:engram, :crdt_bloat_window_rows) end)
+      Engram.Maintenance.Cursor.reset("crdt_bloat_sweep:cycle")
+      %{whole: whole}
+    end
+
+    test "publishes a cycle only once every window is read", %{whole: whole} do
+      keys =
+        [:notes, :notes_with_state, :notes_measured, :state_bytes_total] ++
+          [:content_bytes_total, :notes_over_threshold, :bloat_ratio_max]
+
+      {first, queries} = Engram.QueryRecorder.record(&CrdtBloatSweep.measure_and_emit/0)
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+
+      assert Enum.any?(queries, &(&1.sql =~ "FROM note_index_state" and &1.sql =~ "LIMIT $8")),
+             "the sweep did not read a key window"
+
+      # 5 or more rows at 2 per window: at least one more partial run, then
+      # a short window completes the cycle.
+      {partials, [done, next | _]} =
+        1..10
+        |> Enum.map(fn _ -> CrdtBloatSweep.measure_and_emit() end)
+        |> Enum.split_while(&(not Map.has_key?(&1, :notes)))
+
+      assert partials != []
+      # Every additive key matches one whole-table read.
+      assert Map.take(done, keys) == Map.take(whole, keys)
+
+      # The next run starts a new cycle and re-publishes the completed one.
+      assert Map.take(next, keys) == Map.take(whole, keys)
+      assert next.measured_at_unix == done.measured_at_unix
+    end
+  end
+
+  test "hist_percentile reads the bucket holding the rank, capped at the max" do
+    # 1.01^b buckets: ratio 1.0 is bucket 0, ratio ~2.0 is bucket 69.
+    hist = %{"z" => 1, "0" => 7, "69" => 2}
+
+    assert CrdtBloatSweep.hist_percentile(hist, 0.5, 1.99) == :math.pow(1.01, 0.5)
+    assert CrdtBloatSweep.hist_percentile(hist, 0.0, 1.99) == 0.0
+    # Bucket 69's middle (1.01^69.5, about 1.997) is above the max seen.
+    assert CrdtBloatSweep.hist_percentile(hist, 0.99, 1.99) == 1.99
+    assert CrdtBloatSweep.hist_percentile(%{}, 0.5, 0.0) == 0.0
+  end
+
   test "a note with no state row keeps the ledger open", %{notes: [n | _]} do
     Repo.query!("DELETE FROM note_index_state WHERE note_id = $1", [Ecto.UUID.dump!(n.id)])
     assert {:more, _} = NoteSizes.run_pass()

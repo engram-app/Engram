@@ -72,6 +72,26 @@ defmodule Engram.Workers.CrdtBloatSweep do
   table and are allowed a NULL `content_ciphertext`; nothing stops one acquiring
   CRDT state, and it would enter the population as `content_bytes = 0`.
 
+  ## A rolling key window, a reading per completed cycle
+
+  Once `NoteSizes` is done, each run reads the next `window_rows/0` rows of
+  `note_index_state` in key order from a persisted cursor (`Engram.Maintenance.Cursor`)
+  and adds their partial sums to the cycle's running totals, so a run costs
+  O(window), not O(every note) (12-03 audit F7: the whole-table aggregate ran
+  1.6 to 2.5 s hourly in prod 2026-12, and sorts every row for its
+  percentiles). A run that reads a short window reached the end: the cycle
+  is complete, its totals become the published reading and the cursor wraps.
+  Every run publishes the last COMPLETED cycle, never a partial one (a
+  partial cycle would report a fraction of the database as all of it); before
+  the first cycle completes there is no reading and the gauges keep theirs.
+  `measured_at_unix` is when that cycle completed.
+
+  Counts, byte sums and the max add across windows exactly. Percentiles do
+  not: a cycle of one window reports them exactly (`percentile_cont`), a
+  cycle of several from a histogram of 1% log-spaced ratio buckets, so within
+  about 0.5%. The wide path (before `NoteSizes`) still reads every live note
+  in one run.
+
   ## Percentiles exclude trivially small notes
 
   Ratio percentiles are computed only over notes above
@@ -130,6 +150,12 @@ defmodule Engram.Workers.CrdtBloatSweep do
           measured_at_unix: integer()
         }
 
+  @typedoc "A run before the first cycle completed: the save rate only."
+  @type no_cycle :: %{
+          optional(:notes_save_rate_over_threshold) => non_neg_integer(),
+          optional(:save_rate_max_per_hour) => non_neg_integer()
+        }
+
   @event [:engram, :crdt, :state_sweep]
 
   # With no baseline, the first window is the last hour plus slack.
@@ -143,6 +169,18 @@ defmodule Engram.Workers.CrdtBloatSweep do
   # worst 1,000 over-threshold notes; an account outside them goes unnamed
   # until worse ones are fixed. The count gauge still sees all of them.
   @bloat_log_scan 1_000
+
+  # Rows of `note_index_state` one sweep reads (see "A rolling key window").
+  @window_rows 50_000
+  @window_cursor "crdt_bloat_sweep:window"
+  @cycle_cursor "crdt_bloat_sweep:cycle"
+
+  # Histogram buckets for the cross-window percentiles: bucket `b` holds
+  # ratios in [1.01^b, 1.01^(b+1)); "z" holds ratio 0.
+  @bucket_base 1.01
+
+  @doc false
+  def window_rows, do: Application.get_env(:engram, :crdt_bloat_window_rows, @window_rows)
 
   # Both halves are needed. `timeout/1` bounds the JOB; Ecto bounds the QUERY
   # separately and defaults to 15s, so a job budget alone would still have this
@@ -173,7 +211,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
   re-served on every scrape until the next sweep — the exact lying oracle the
   guard exists to prevent, reachable through the documented entry point.
   """
-  @spec measure_and_emit() :: measurements() | {:error, :tenancy_unsafe}
+  @spec measure_and_emit() :: measurements() | no_cycle() | {:error, :tenancy_unsafe}
   def measure_and_emit do
     Repo.maintenance_only(
       "crdt_bloat_sweep",
@@ -189,6 +227,12 @@ defmodule Engram.Workers.CrdtBloatSweep do
 
     :telemetry.execute(@event, measurements, %{})
 
+    _ = if Map.has_key?(measurements, :notes), do: log_reading(measurements)
+
+    measurements
+  end
+
+  defp log_reading(measurements) do
     Logger.info(
       "crdt_bloat_sweep notes=#{measurements.notes} with_state=#{measurements.notes_with_state} measured=#{measurements.notes_measured} p50=#{fmt(measurements.bloat_ratio_p50)} " <>
         "p90=#{fmt(measurements.bloat_ratio_p90)} p99=#{fmt(measurements.bloat_ratio_p99)} " <>
@@ -196,11 +240,9 @@ defmodule Engram.Workers.CrdtBloatSweep do
         "state_bytes=#{measurements.state_bytes_total}",
       Metadata.with_category(:info, :oban, [])
     )
-
-    measurements
   end
 
-  @spec measure() :: measurements()
+  @spec measure() :: measurements() | no_cycle()
   defp measure do
     tag = Envelope.tag_bytes()
     now = DateTime.utc_now()
@@ -213,25 +255,49 @@ defmodule Engram.Workers.CrdtBloatSweep do
 
     _ = if narrow?, do: refresh_sizes(Map.keys(written) ++ backstop_ids())
 
+    # The narrow path's window: where it starts and the cycle so far.
+    window = if narrow?, do: Engram.Maintenance.Cursor.get(@window_cursor) || %{}, else: %{}
+    after_id = window["note_id"]
+    rows_cap = if narrow?, do: window_rows(), else: 0
+
     %Postgrex.Result{rows: [row]} =
       Repo.maintenance().query!(
         """
+        WITH sized AS (
+          -- `over` is the one definition `notes_over_threshold` and the
+          -- per-note lines share.
+          SELECT r.*,
+            r.live AND r.has_state AND r.big AND r.ratio > $2::float8
+              AND r.state_bytes >= $4::int AS over
+          FROM (#{sized_rows(narrow?)}) r
+        ),
+        -- Ratio histogram of the measured notes, for a cycle of several
+        -- windows (see "A rolling key window").
+        hist AS (
+          SELECT
+            CASE WHEN ratio > 0 THEN floor(ln(ratio) / ln($9::float8))::int::text ELSE 'z' END AS b,
+            count(*)::bigint AS n
+          FROM sized WHERE live AND has_state AND big GROUP BY 1
+        )
         SELECT
-          count(*)::bigint,
-          count(*) FILTER (WHERE has_state)::bigint,
-          count(*) FILTER (WHERE has_state AND big)::bigint,
+          count(*) FILTER (WHERE live)::bigint,
+          count(*) FILTER (WHERE live AND has_state)::bigint,
+          count(*) FILTER (WHERE live AND has_state AND big)::bigint,
           coalesce(
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY ratio) FILTER (WHERE has_state AND big), 0
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY ratio)
+              FILTER (WHERE live AND has_state AND big), 0
           )::float8,
           coalesce(
-            percentile_cont(0.9) WITHIN GROUP (ORDER BY ratio) FILTER (WHERE has_state AND big), 0
+            percentile_cont(0.9) WITHIN GROUP (ORDER BY ratio)
+              FILTER (WHERE live AND has_state AND big), 0
           )::float8,
           coalesce(
-            percentile_cont(0.99) WITHIN GROUP (ORDER BY ratio) FILTER (WHERE has_state AND big), 0
+            percentile_cont(0.99) WITHIN GROUP (ORDER BY ratio)
+              FILTER (WHERE live AND has_state AND big), 0
           )::float8,
-          coalesce(max(ratio) FILTER (WHERE has_state AND big), 0)::float8,
-          coalesce(sum(state_bytes), 0)::bigint,
-          coalesce(sum(content_bytes), 0)::bigint,
+          coalesce(max(ratio) FILTER (WHERE live AND has_state AND big), 0)::float8,
+          coalesce(sum(state_bytes) FILTER (WHERE live), 0)::bigint,
+          coalesce(sum(content_bytes) FILTER (WHERE live), 0)::bigint,
           count(*) FILTER (WHERE over)::bigint,
           -- All ORDER BY id: aggregates have no shared order otherwise, and
           -- the arrays are zipped id to version and id to owner.
@@ -249,14 +315,12 @@ defmodule Engram.Workers.CrdtBloatSweep do
               ) ORDER BY ratio DESC, id
             ) FILTER (WHERE over))[1:$6::int],
             '{}'
-          )
-        FROM (
-          -- `over` is the one definition `notes_over_threshold` and the
-          -- per-note lines share.
-          SELECT r.*,
-            r.has_state AND r.big AND r.ratio > $2::float8 AND r.state_bytes >= $4::int AS over
-          FROM (#{sized_rows(narrow?)}) r
-        ) sized
+          ),
+          -- Rows the window read (live or not), then its last key and ratio
+          -- histogram (narrow path only: the wide one is always one cycle).
+          count(*)::bigint,
+          #{window_tail(narrow?)}
+        FROM sized
         """,
         [
           tag,
@@ -266,7 +330,10 @@ defmodule Engram.Workers.CrdtBloatSweep do
           # A UTC DateTime: `n.updated_at >= $5` types it from the column, so
           # it is the same instant in `timestamp` or `timestamptz`.
           since,
-          @bloat_log_scan
+          @bloat_log_scan,
+          after_id && Ecto.UUID.dump!(after_id),
+          rows_cap,
+          @bucket_base
         ],
         timeout: :timer.minutes(5)
       )
@@ -285,7 +352,10 @@ defmodule Engram.Workers.CrdtBloatSweep do
       ids,
       versions,
       users,
-      bloated
+      bloated,
+      rows_read,
+      last_id,
+      hist
     ] =
       row
 
@@ -304,24 +374,148 @@ defmodule Engram.Workers.CrdtBloatSweep do
     # The feed moves only once its rows are refreshed and measured.
     :ok = commit.()
 
+    part = %{
+      "notes" => notes,
+      "notes_with_state" => with_state,
+      "notes_measured" => measured,
+      "state_bytes_total" => state_bytes,
+      "content_bytes_total" => content_bytes,
+      "notes_over_threshold" => over,
+      "bloat_ratio_max" => max,
+      "exact" => [p50, p90, p99],
+      "hist" => hist,
+      "windows" => 1
+    }
+
+    acc = merge_window(window["acc"], part)
+    # The wide path reads every live note at once: always a whole cycle.
+    complete? = not narrow? or rows_read < rows_cap
+
+    reading =
+      if complete? do
+        # A `last_value` gauge never expires, so a sweep that stops running
+        # keeps serving its final reading and looks exactly like a healthy
+        # one. `time() - measured_at_unix` is that missing signal: here, when
+        # the published cycle completed.
+        reading = Map.put(finish_cycle(acc), :measured_at_unix, System.system_time(:second))
+        _ = if narrow?, do: close_cycle(reading)
+        reading
+      else
+        :ok =
+          Engram.Maintenance.Cursor.put(@window_cursor, %{
+            "note_id" => Ecto.UUID.load!(last_id),
+            "acc" => acc
+          })
+
+        last_cycle()
+      end
+
+    Map.merge(reading, save_rate(baseline, now, versions, owners))
+  end
+
+  # `sized` is referenced again only on the narrow path, so the wide path's
+  # whole-population read stays a single streamed aggregate.
+  defp window_tail(true) do
+    """
+    (SELECT id FROM sized ORDER BY id DESC LIMIT 1),
+    (SELECT coalesce(json_object_agg(b, n), '{}') FROM hist)
+    """
+  end
+
+  defp window_tail(false), do: "NULL::uuid, '{}'::json"
+
+  # Adds one window's partial reading to the cycle's running totals: counts,
+  # byte sums and histogram buckets add, the max is the larger.
+  defp merge_window(nil, part), do: part
+
+  @summed ~w(notes notes_with_state notes_measured state_bytes_total content_bytes_total
+             notes_over_threshold windows)
+  defp merge_window(acc, part) do
+    sums = Map.new(@summed, &{&1, acc[&1] + part[&1]})
+
+    hist = Map.merge(acc["hist"], part["hist"], fn _b, x, y -> x + y end)
+
+    Map.merge(sums, %{
+      "bloat_ratio_max" => max(acc["bloat_ratio_max"], part["bloat_ratio_max"]),
+      "exact" => nil,
+      "hist" => hist
+    })
+  end
+
+  # The cycle's reading. One window holds every row, so its percentiles are
+  # exact; across windows they come from the histogram.
+  defp finish_cycle(acc) do
+    [p50, p90, p99] =
+      if acc["windows"] == 1 do
+        acc["exact"]
+      else
+        Enum.map([0.5, 0.9, 0.99], &hist_percentile(acc["hist"], &1, acc["bloat_ratio_max"]))
+      end
+
     %{
-      notes: notes,
-      notes_with_state: with_state,
-      notes_measured: measured,
+      notes: acc["notes"],
+      notes_with_state: acc["notes_with_state"],
+      notes_measured: acc["notes_measured"],
       bloat_ratio_p50: p50,
       bloat_ratio_p90: p90,
       bloat_ratio_p99: p99,
-      bloat_ratio_max: max,
-      state_bytes_total: state_bytes,
-      content_bytes_total: content_bytes,
-      notes_over_threshold: over,
-      # A `last_value` gauge never expires, so a sweep that stops running keeps
-      # serving its final reading and looks exactly like a healthy one. The
-      # panels could say "absent means it has not run"; nothing could say
-      # "frozen". `time() - this` is that missing signal, and it costs a field.
-      measured_at_unix: System.system_time(:second)
+      bloat_ratio_max: acc["bloat_ratio_max"],
+      state_bytes_total: acc["state_bytes_total"],
+      content_bytes_total: acc["content_bytes_total"],
+      notes_over_threshold: acc["notes_over_threshold"]
     }
-    |> Map.merge(save_rate(baseline, now, versions, owners))
+  end
+
+  @doc false
+  # The `p` percentile (`percentile_cont` rank `p * (n - 1)`) of a ratio
+  # histogram: the geometric middle of the bucket holding that rank, capped
+  # at the exact max. 0.0 for an empty histogram. Public for its test.
+  def hist_percentile(hist, p, max) do
+    buckets =
+      hist
+      |> Enum.map(fn
+        {"z", n} -> {nil, n}
+        {b, n} -> {String.to_integer(b), n}
+      end)
+      |> Enum.sort_by(fn {b, _} -> if b, do: {1, b}, else: {0, 0} end)
+
+    total = buckets |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+
+    if total == 0 do
+      0.0
+    else
+      rank = p * (total - 1)
+
+      {b, _} =
+        Enum.reduce_while(buckets, 0, fn {_b, n} = bucket, seen ->
+          if seen + n > rank, do: {:halt, bucket}, else: {:cont, seen + n}
+        end)
+
+      if b, do: min(:math.pow(@bucket_base, b + 0.5), max / 1), else: 0.0
+    end
+  end
+
+  # A completed cycle: its reading becomes the one every run publishes until
+  # the next completes, and the window wraps to the start.
+  defp close_cycle(reading) do
+    :ok =
+      Engram.Maintenance.Cursor.put(
+        @cycle_cursor,
+        Map.new(reading, fn {k, v} -> {Atom.to_string(k), v} end)
+      )
+
+    :ok = Engram.Maintenance.Cursor.reset(@window_cursor)
+  end
+
+  # The last completed cycle's reading, or %{} before the first completes.
+  @reading_keys ~w(notes notes_with_state notes_measured bloat_ratio_p50 bloat_ratio_p90
+                   bloat_ratio_p99 bloat_ratio_max state_bytes_total content_bytes_total
+                   notes_over_threshold measured_at_unix)a
+  defp last_cycle do
+    case Engram.Maintenance.Cursor.get(@cycle_cursor) do
+      %{} = stored -> Map.new(@reading_keys, &{&1, stored[Atom.to_string(&1)]})
+      nil -> %{}
+    end
   end
 
   # The per-note sizes, one row per live note. Once `NoteSizes` has filled the
@@ -341,14 +535,23 @@ defmodule Engram.Workers.CrdtBloatSweep do
         0 AS version,
         s.user_id,
         false AS written,
+        coalesce(s.note_live, false) AS live,
         s.has_state,
         coalesce(s.state_bytes, 0) AS state_bytes,
         coalesce(s.content_bytes, 0) AS content_bytes,
         coalesce(s.content_bytes, 0) >= $3::int AS big,
         coalesce(s.state_bytes, 0)::float8 / greatest(coalesce(s.content_bytes, 0), 1)::float8 AS ratio
-      FROM note_index_state s
+      FROM (
+        -- The window: the next $8 rows in key order after $7 (primary key),
+        -- live or not, so a window of trashed rows still moves the cursor.
+        SELECT note_id, user_id, note_live, has_state, state_bytes, content_bytes
+        FROM note_index_state
+        WHERE $7::uuid IS NULL OR note_id > $7::uuid
+        ORDER BY note_id
+        LIMIT $8::int
+      ) s
       -- $1 and $5 are bound for both shapes; Postgres rejects an unused parameter.
-      WHERE s.note_live AND $1::int >= 0 AND $5::timestamptz IS NOT NULL
+      WHERE $1::int >= 0 AND $5::timestamptz IS NOT NULL
       """
     else
       # Ciphertext lengths of each live note's body, read through `NoteBody`
@@ -363,6 +566,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
         w.version,
         w.user_id,
         w.updated_at >= $5 AS written,
+        true AS live,
         w.state_len > 0 AS has_state,
         greatest(w.state_len - $1::int, 0) AS state_bytes,
         greatest(w.content_len - $1::int, 0) AS content_bytes,
@@ -370,6 +574,8 @@ defmodule Engram.Workers.CrdtBloatSweep do
         greatest(w.state_len - $1::int, 0)::float8
           / greatest(w.content_len - $1::int, 1)::float8 AS ratio
       FROM (#{lengths}) w
+      -- The window parameters are the narrow path's; bound for both shapes.
+      WHERE ($7::uuid IS NULL OR true) AND $8::int >= 0
       """
     end
   end
