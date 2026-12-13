@@ -55,6 +55,32 @@ defmodule Engram.Notes.CrdtRoom do
   end
 
   @doc """
+  Called by a room's persistence `bind/3`, which runs INSIDE the room
+  (`SharedDoc.init`). Two things every room (note and index) needs:
+
+    * Trapping exits makes gen_server intercept the supervisor's `:shutdown`
+      on a deploy and run `terminate/2` → `unbind/3` (a checkpoint), instead
+      of dying unflushed.
+    * A process label, `{#{inspect(__MODULE__)}, kind}`, so the WebSocket
+      poller attributes the room's binaries and mail to `note_room` or
+      `index_room` (`Engram.Telemetry.WebSocketPoller`). The kind only:
+      never a note, vault or user id.
+
+  Guarded on `:"$initial_call"` (set by proc_lib for GenServers) so a direct
+  `bind/3` from a bare test process does not leak `trap_exit` into the test,
+  where it would swallow linked-process crashes.
+  """
+  @spec enter(:note | :index) :: :ok
+  def enter(kind) when kind in [:note, :index] do
+    if Process.get(:"$initial_call") != nil do
+      Process.flag(:trap_exit, true)
+      Process.set_label({__MODULE__, kind})
+    end
+
+    :ok
+  end
+
+  @doc """
   Runs `fun` inside a room and hands its value back: `{:ran, value}`, or
   `call`'s own result when the fun did not run or the call did not return
   `:ok` (a dead room, a raise, a room that died after the fun, as a refused

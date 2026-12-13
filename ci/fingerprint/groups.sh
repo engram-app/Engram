@@ -15,8 +15,9 @@ group_paths() {
     unit-tests)  echo "test openapi.json .squawk.toml" ;;
     # The verify.yml `native` job (cargo fmt/clippy/test, wasm32 guard). Its
     # Rust tests include_str! goldens under test/support/fixtures, so those
-    # are inputs too.
-    native)      echo "native test/support/fixtures" ;;
+    # are inputs too, and so is the committed web wasm module the job
+    # rebuilds and compares (frontend/src/wasm).
+    native)      echo "native test/support/fixtures frontend/src/wasm" ;;
     # Whole priv/, not just migrations: priv/legal (ToS manifests the legal
     # seeder loads at boot), priv/static (SPA assets), priv/gettext, seeds, and
     # structure.sql all affect unit-tests / the booted release. Legacy

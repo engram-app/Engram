@@ -244,6 +244,10 @@ defmodule EngramWeb.CSPTest do
       end
     end
 
+    test "WebAssembly may compile (the attachment core), JS eval still may not" do
+      assert script_src(CSP.header()) =~ "'wasm-unsafe-eval'"
+    end
+
     test "the per-response nonce is the only inline script allowance" do
       assert script_src(CSP.header("n0nce+/=")) =~ "'nonce-n0nce+/='"
       refute CSP.header() =~ "'nonce-"
@@ -285,6 +289,25 @@ defmodule EngramWeb.CSPTest do
       refute style_src(report_only) =~ "'unsafe-inline'"
       assert style_src(report_only) =~ "https://*.paddle.com"
       assert script_src(report_only) == script_src(CSP.header("abc"))
+    end
+  end
+
+  describe "attachment store" do
+    setup do
+      prior = Application.get_env(:engram, :storage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prior) end)
+    end
+
+    test "an S3 store's presign origin is a connect-src, so the browser can PUT parts" do
+      Application.put_env(:engram, :storage, Engram.Storage.S3)
+      sources = CSP.header() |> connect_src() |> String.split(" ")
+      assert Engram.Storage.S3.presign_origin() in sources
+      assert Engram.Storage.S3.presign_origin() =~ ~r{^https?://[^/]+$}
+    end
+
+    test "a store that cannot presign adds no origin" do
+      Application.put_env(:engram, :storage, Engram.Storage.InMemory)
+      refute CSP.header() =~ "amazonaws"
     end
   end
 

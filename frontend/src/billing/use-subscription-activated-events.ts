@@ -1,6 +1,6 @@
-import { Socket } from "phoenix";
+import type { Socket } from "phoenix";
 import { useEffect } from "react";
-import { getWsBase, joinWsUrl } from "../api/base";
+import { createUserSocket } from "../api/user-socket";
 import { useAuthAdapter } from "../auth/use-auth-adapter";
 
 interface Options {
@@ -41,7 +41,7 @@ export function useSubscriptionActivatedEvents({ userId, enabled, onActivated }:
 				return;
 			}
 
-			socket = new Socket(joinWsUrl(getWsBase(), "/socket"), { params: { token } });
+			socket = createUserSocket(() => token);
 			socket.connect();
 
 			const channel = socket.channel(`user:${userId}`);

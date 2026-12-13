@@ -18,6 +18,26 @@ defmodule Engram.Telemetry.WebSocketPoller do
       population. Captures the "users holding open huge subscriptions"
       failure mode.
 
+    * `[:engram, :websocket, :process_residency]`: which kind of process
+      holds memory. One event per process type every poll (all six, 0 when
+      none), measurements `top_binary_bytes` (the single process of that type
+      referencing the most off-heap binary bytes), `binary_bytes` (the sum
+      over that type) and `top_message_queue_len` (the longest mailbox of
+      that type). Types: `channel`, `connection` (the Bandit connection
+      process, which is the Phoenix socket transport), `note_room`,
+      `index_room`, `pacer` (`Engram.Notes.FanoutPacer`) and `other`.
+      Binaries are counted once per process; one binary several processes
+      reference counts in each, so sums over types can exceed the node's
+      binary memory. Built for the 2026-12-13 prod spike, where binary
+      memory rose ~62 MB during large crdt frames and nothing said who held it.
+
+    * `[:engram, :websocket, :scan]`: what this poll cost, `duration_us` and
+      `processes` scanned. The poll reads every process once (label,
+      mailbox length, binary references), so its cost is
+      O(processes + binary references) every 30 s, on the PromEx poller
+      process, never on a request path. Only one process's reference list is
+      in memory at a time.
+
   ## Why scan process labels, not Phoenix.Tracker
 
   Phoenix Channels server processes tag themselves with
@@ -34,7 +54,8 @@ defmodule Engram.Telemetry.WebSocketPoller do
 
   Per the milestone scope: no per-user or per-vault labels. Only
   `topic_prefix` (bounded by the small set of channel definitions in
-  `EngramWeb.UserSocket`) and `socket` ever escape as Prometheus tags.
+  `EngramWeb.UserSocket`), `socket` and `process_type` (the six above) ever
+  escape as Prometheus tags.
 
   Known prefixes and sockets are always emitted, as 0 when idle. These feed
   `last_value` gauges, which serve their last sample forever: omitting an
@@ -44,9 +65,19 @@ defmodule Engram.Telemetry.WebSocketPoller do
   @count_event [:engram, :websocket, :count]
   @connections_event [:engram, :websocket, :connections]
   @bytes_event [:engram, :websocket, :socket_bytes]
+  @residency_event [:engram, :websocket, :process_residency]
+  @scan_event [:engram, :websocket, :scan]
 
   @channel_prefixes ~w(sync crdt user device)
   @sockets %{EngramWeb.UserSocket => "user", EngramWeb.DeviceSocket => "device"}
+  @process_types ~w(channel connection note_room index_room pacer other)
+  # The `process_info` label item (OTP 29), `:undefined` when unset. NOT
+  # `{:dictionary, :"$process_label"}` or `:proc_lib.get_label/1`: both read
+  # the dictionary, which `:sensitive` hides, and `Engram.Crypto.get_dek/1`
+  # marks every process that touches a DEK sensitive (every note room, and
+  # channels and transports that read note bytes). They read `:undefined`
+  # and were counted as `other`.
+  @label_key :label
 
   @doc """
   Topic prefixes of every routed channel (`EngramWeb.UserSocket`,
@@ -62,12 +93,12 @@ defmodule Engram.Telemetry.WebSocketPoller do
   """
   @spec measure() :: :ok
   def measure do
-    labelled =
-      for pid <- Process.list(),
-          label = :proc_lib.get_label(pid),
-          label != :undefined,
-          do: {pid, label}
+    started = System.monotonic_time(:microsecond)
+    pacer = Process.whereis(Engram.Notes.FanoutPacer)
 
+    scanned = for pid <- Process.list(), sampled = sample(pid), do: sampled
+
+    labelled = for {pid, label, _} <- scanned, label != :undefined, do: {pid, label}
     channels = for {pid, {Phoenix.Channel, _, topic}} <- labelled, do: {pid, topic_prefix(topic)}
     sockets = for {_pid, {Phoenix.Socket, handler, _}} <- labelled, do: socket_name(handler)
 
@@ -75,8 +106,28 @@ defmodule Engram.Telemetry.WebSocketPoller do
     sockets |> Enum.frequencies() |> emit_connections()
     Enum.each(channels, fn {pid, prefix} -> emit_socket_bytes(pid, prefix) end)
 
+    scanned
+    |> Enum.group_by(fn {pid, label, _} -> type_of(pid, label, pacer) end, &elem(&1, 2))
+    |> emit_residency()
+
+    :telemetry.execute(
+      @scan_event,
+      %{
+        duration_us: System.monotonic_time(:microsecond) - started,
+        processes: length(scanned)
+      },
+      %{}
+    )
+
     :ok
   end
+
+  @doc """
+  The bounded `process_type` tag for `pid`: one of `#{Enum.join(@process_types, ", ")}`.
+  """
+  @spec process_type(pid()) :: String.t()
+  def process_type(pid) when is_pid(pid),
+    do: type_of(pid, label(pid), Process.whereis(Engram.Notes.FanoutPacer))
 
   @doc """
   Splits a Phoenix topic string on the first `:` and returns the prefix.
@@ -98,6 +149,60 @@ defmodule Engram.Telemetry.WebSocketPoller do
   # ----- internals -----
 
   defp socket_name(handler), do: Map.get(@sockets, handler, "other")
+
+  defp type_of(_pid, {Phoenix.Channel, _, _}, _pacer), do: "channel"
+  defp type_of(_pid, {Phoenix.Socket, _, _}, _pacer), do: "connection"
+  defp type_of(_pid, {Engram.Notes.CrdtRoom, :note}, _pacer), do: "note_room"
+  defp type_of(_pid, {Engram.Notes.CrdtRoom, :index}, _pacer), do: "index_room"
+  defp type_of(pacer, _label, pacer), do: "pacer"
+  defp type_of(_pid, _label, _pacer), do: "other"
+
+  # {pid, label, {referenced off-heap binary bytes, mailbox length}}, or nil
+  # for a process that exited after `Process.list/0` (a normal race). ONE
+  # process_info call per process: the label is read in the same call
+  # (`label/1` is that same lookup on its own),
+  # which keeps this scan at the cost of the label-only scan it replaced.
+  # A binary the process references several times (one per received copy)
+  # counts once.
+  defp sample(pid) do
+    case Process.info(pid, [@label_key, :message_queue_len, :binary]) do
+      [{@label_key, label}, {:message_queue_len, queue}, {:binary, refs}] ->
+        {pid, label, {binary_bytes(refs), queue}}
+
+      nil ->
+        nil
+    end
+  end
+
+  defp label(pid) do
+    case Process.info(pid, @label_key) do
+      {@label_key, label} -> label
+      nil -> :undefined
+    end
+  end
+
+  defp binary_bytes(refs),
+    do: :lists.ukeysort(1, refs) |> Enum.reduce(0, fn {_id, size, _}, sum -> sum + size end)
+
+  defp emit_residency(samples_by_type) do
+    for type <- @process_types do
+      samples = Map.get(samples_by_type, type, [])
+      bytes = Enum.map(samples, &elem(&1, 0))
+      queues = Enum.map(samples, &elem(&1, 1))
+
+      :telemetry.execute(
+        @residency_event,
+        %{
+          top_binary_bytes: Enum.max(bytes, fn -> 0 end),
+          binary_bytes: Enum.sum(bytes),
+          top_message_queue_len: Enum.max(queues, fn -> 0 end)
+        },
+        %{process_type: type}
+      )
+    end
+
+    :ok
+  end
 
   defp emit_counts(counts_by_prefix) do
     total = counts_by_prefix |> Map.values() |> Enum.sum()

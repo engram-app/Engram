@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useT } from "@/i18n/locale-provider";
-import { encodePathSegments } from "@/lib/path";
-import { ApiError, api, isNotFound } from "../api/client";
+import { fetchAttachmentBlob } from "../api/attachment-transfer";
+import { ApiError, isNotFound } from "../api/client";
 
 // 'missing' only for a real 404; a transient 5xx/network failure must NOT claim
 // the file is missing (the file exists, storage is just unreachable).
@@ -15,8 +15,7 @@ export default function AttachmentImg({ path, alt }: { path: string; alt?: strin
 	useEffect(() => {
 		let revoke: string | null = null;
 		let cancelled = false;
-		api
-			.getBlob(`/attachments/${encodePathSegments(path)}?raw=1`)
+		fetchAttachmentBlob(path)
 			.then((blob) => {
 				if (cancelled) {
 					return;

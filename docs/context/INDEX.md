@@ -54,7 +54,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - The per-vault index room (`filemeta_v0`): wire, projection onto `notes.path_*`, why it drains with no off switch → `docs/context/crdt-index-room.md`
 - Web tasks OOM-kill in a loop minutes after start, binary memory jumps to ~1 GB with flat heap (CRDT index room tail replay on bind; do not deploy during a bulk sync) → `docs/context/web-oom-index-room-tail-replay-2026-10-29.md`
 - A CRDT room won't go away, resident rooms climb, or tuning `CRDT_IDLE_EXIT_MS`/`CRDT_MAX_RESIDENT_ROOMS` → `docs/context/crdt-room-lifetime-and-drain.md`
-- Process memory or binary memory stays high after sync work, a room/timer/channel "holds" a note it no longer uses, or adding a long-lived process that touches whole notes (hibernate after; measure with `process_info(pid, :binary)`) → `docs/context/process-binary-residency.md`
+- Process memory or binary memory stays high after sync work, a room/timer/channel/connection "holds" a note or a large WebSocket frame it no longer uses, which process type holds it (`websocket_process_binary_*` gauges), collecting after a frame over 256 KB (`EngramWeb.LargeFrame`), or adding a long-lived process that touches whole notes (hibernate after; measure with `process_info(pid, :binary)`) → `docs/context/process-binary-residency.md`
 - Background worker processed stale note content (facade vs `authoritative_content`) → `docs/context/worker-reads-stale-content-facade.md`
 - Worker CPU pegged and "nothing alerted", or assuming a `severity=page` alert woke someone (CloudWatch twin did fire; `page` routes only to Discord) → `docs/context/worker-oom-regex-backtrack-2026-10-03.md`
 - Measuring CRDT doc bloat, or reading the engram-crdt dashboard (the checkpoint flatten was removed in 0.60.1 because it doubles bodies; never reintroduce a server reset) → `docs/context/crdt-bloat-measurement-traps.md`
@@ -152,7 +152,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - A route guard or view acts on state that mutations definitely updated (user bounced back to a completed onboarding/wizard step; loop only a full page reload escapes) → `docs/context/bootstrap-seed-cache-dual-authority.md`
 - A mutation's caller navigates to a page that reads `gate_ok` (MCP-first signup lands on `/` instead of consent Approve; `invalidateQueries(["onboarding","status"])` must be AWAITED) → `docs/context/onboarding-status-refetch-race.md`
 - Adding a shadcn/Base UI component (popup untappable inside a Radix sheet on mobile, field unnamed while the list is open, SPA-wide 504 `Outdated Optimize Dep` after a `bun remove`, `fireEvent.click` won't open a combobox) → `docs/context/shadcn-combobox-adoption.md`
-- Moving web-app or plugin logic into Rust/WASM (which candidates win, which lose, and the build pattern) → `docs/context/frontend-wasm-candidate-audit.md`
+- Moving web-app or plugin logic into Rust/WASM (which candidates win, which lose, and the build pattern), or the web app's engram_core wasm module (`native/engram_wasm`, rebuild) → `docs/context/frontend-wasm-candidate-audit.md`
 
 **Issue tracker**
 - An old issue's description contradicts the code, or you are triaging a stale backlog (`Refs #N` drift + the detection recipe) → `docs/context/backlog-refs-drift.md`

@@ -17,6 +17,14 @@ defmodule Engram.PromEx.WebSocket do
       `[:topic_prefix]`. Joined channels; one connection hosts several.
     * `[:engram, :websocket, :socket_bytes]` (polled) →
       `..._websocket_channel_memory_bytes`, per-channel-process RAM.
+    * `[:engram, :websocket, :process_residency]` (polled) →
+      `..._websocket_process_binary_top_bytes`, `..._process_binary_bytes`
+      and `..._process_message_queue_top`, tag `[:process_type]`: which kind
+      of process (channel, connection, note room, index room, pacer, other)
+      holds off-heap binaries or mail.
+    * `[:engram, :websocket, :scan]` (polled) →
+      `..._websocket_scan_duration_microseconds` and `..._scan_processes`:
+      what the poll itself cost.
 
   The poll is `Engram.Telemetry.WebSocketPoller.measure/0`, an O(processes)
   scan, hence the 30s default.
@@ -72,6 +80,38 @@ defmodule Engram.PromEx.WebSocket do
           measurement: :count,
           description: "Live joined channels by topic prefix, plus \"total\".",
           tags: [:topic_prefix]
+        ),
+        last_value(metric_prefix ++ [:process, :binary_top, :bytes],
+          event_name: [:engram, :websocket, :process_residency],
+          measurement: :top_binary_bytes,
+          description:
+            "Off-heap binary bytes referenced by the single largest process of each type.",
+          tags: [:process_type],
+          unit: :byte
+        ),
+        last_value(metric_prefix ++ [:process, :binary, :bytes],
+          event_name: [:engram, :websocket, :process_residency],
+          measurement: :binary_bytes,
+          description:
+            "Off-heap binary bytes referenced by all processes of each type (shared binaries count per holder).",
+          tags: [:process_type],
+          unit: :byte
+        ),
+        last_value(metric_prefix ++ [:process, :message_queue_top],
+          event_name: [:engram, :websocket, :process_residency],
+          measurement: :top_message_queue_len,
+          description: "Longest mailbox among processes of each type.",
+          tags: [:process_type]
+        ),
+        last_value(metric_prefix ++ [:scan, :duration, :microseconds],
+          event_name: [:engram, :websocket, :scan],
+          measurement: :duration_us,
+          description: "Wall time of the last WebSocket poll (one pass over every process)."
+        ),
+        last_value(metric_prefix ++ [:scan, :processes],
+          event_name: [:engram, :websocket, :scan],
+          measurement: :processes,
+          description: "Processes the last WebSocket poll read."
         ),
         distribution(metric_prefix ++ [:channel_memory, :bytes],
           event_name: [:engram, :websocket, :socket_bytes],

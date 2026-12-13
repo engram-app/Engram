@@ -78,7 +78,15 @@ describe("useSubscriptionActivatedEvents", () => {
 			await Promise.resolve();
 			await Promise.resolve();
 		});
-		expect(socketCtor).toHaveBeenCalledWith("/socket", { params: { token: "tok-test" } });
+		// The token rides the sec-websocket-protocol header (authToken), never
+		// the URL query string.
+		const [url, opts] = socketCtor.mock.calls[0] as [
+			string,
+			{ params?: unknown; authToken: () => string },
+		];
+		expect(url).toBe("/socket");
+		expect(opts.params).toBeUndefined();
+		expect(opts.authToken()).toBe("tok-test");
 		expect(socketChannelMock).toHaveBeenCalledWith("user:42");
 		expect(channelHandlers.subscription_activated).toBeDefined();
 	});

@@ -6,8 +6,8 @@ defmodule Engram.Billing.SubscriptionsMaintenanceTest do
   `:missing_local`. It reads through the `maintenance_all` policy instead.
 
   The Paddle webhook is NOT here any more: it discovers by
-  `paddle_subscription_id` on the app pool through `subscriptions_discovery`
-  (see `SubscriptionsRlsTest`).
+  `paddle_subscription_id` on the app pool as `engram_sub_lookup`, through
+  `subscriptions_discovery` (see `SubscriptionsDiscoveryRoleRlsTest`).
 
   Fixtures are COMMITTED, because the maintenance pool is a second connection
   that cannot see sandbox rows, and undone in `on_exit`, registered BEFORE the

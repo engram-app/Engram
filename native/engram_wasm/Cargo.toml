@@ -1,0 +1,17 @@
+# The web app's wasm32 build of engram_core (attachment format v2): a cdylib
+# with a plain extern "C" ABI and no JS glue. engram_core is a path
+# dependency, so the NIF and the web app always run the same source. The
+# built module is committed at frontend/src/wasm/engram_core.wasm by
+# engram_wasm/build.sh; the verify.yml `native` job rebuilds it and fails if
+# the committed bytes differ.
+[package]
+name = "engram_wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engram_core = { path = "../engram_core" }

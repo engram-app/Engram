@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, test } from "vitest";
 import {
 	attachmentPartSize,
 	captureServerFeatures,
+	directAttachmentsEnabled,
 	isBlockedFileName,
 	resetServerFeatures,
 } from "./server-features";
@@ -25,6 +26,17 @@ it("is null when chunked is off, and ignores malformed replies", () => {
 	expect(attachmentPartSize()).toBeNull();
 	captureServerFeatures(undefined);
 	expect(attachmentPartSize()).toBeNull();
+});
+
+it("goes direct only when a join reply says direct_attachments: true", () => {
+	expect(directAttachmentsEnabled()).toBe(false);
+	captureServerFeatures({ features: { direct_attachments: true } });
+	expect(directAttachmentsEnabled()).toBe(true);
+	captureServerFeatures({ features: { direct_attachments: "yes" } });
+	expect(directAttachmentsEnabled()).toBe(false);
+	captureServerFeatures({ features: { direct_attachments: true } });
+	captureServerFeatures({ features: {} });
+	expect(directAttachmentsEnabled()).toBe(false);
 });
 
 describe("isBlockedFileName", () => {

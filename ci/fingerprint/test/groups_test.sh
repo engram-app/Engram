@@ -55,6 +55,7 @@ lint native Compile-warnings-as-errors
 storage-database native boots-the-release-image
 native native Rust-lint-+-unit-tests
 native test/support/fixtures Rust-lint-+-unit-tests-include_str-goldens
+native frontend/src/wasm web-wasm-module-rebuilt-and-compared
 PAIRS
 [ "$fail" = 0 ] && echo "groups_test OK"
 exit $fail

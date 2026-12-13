@@ -49,9 +49,8 @@ defmodule Engram.Repo.TenancyGuard do
        `maintenance_all ... USING (true)` policies admit every row with every
        flag right.
     3. The policies: every permissive policy that applies to this role must
-       be the table's tenant predicate (or an allowed "no tenant set"
-       discovery policy), and every table must have one. A `USING (true)`
-       policy passes 1 and 2; this catches it.
+       be the table's tenant predicate, and every table must have one. A
+       `USING (true)` policy passes 1 and 2; this catches it.
     4. The behaviour, index-bounded: under a tenant that owns nothing, can a
        row of a real user be read? `user_id = ANY(<20 ids>) LIMIT 1` on each
        table whose index leads with `user_id`, so it is index descents, never
@@ -373,18 +372,17 @@ defmodule Engram.Repo.TenancyGuard do
   def app_role, do: Application.get_env(:engram, :app_db_role, "engram_app")
 
   # The deparsed (`pg_get_expr`, PG 18) tenant predicate every
-  # `tenant_isolation_<table>` policy must carry as both USING and WITH CHECK,
-  # and the "no tenant set" predicate of the read-only discovery policies.
+  # `tenant_isolation_<table>` policy must carry as both USING and WITH CHECK.
   @tenant_qual ~S|(user_id = ( SELECT (NULLIF(( SELECT current_setting('app.current_tenant'::text, true) AS current_setting), ''::text))::uuid AS "nullif"))|
-  @no_tenant_qual ~S|(COALESCE(( SELECT current_setting('app.current_tenant'::text, true) AS current_setting), ''::text) = ''::text)|
-  @discovery_policies ["subscriptions_discovery"]
 
   # 3. Policies: every permissive policy that applies to `current_user`
   #    (PUBLIC, or a role it is a member of) must be the table's tenant policy
-  #    with exactly the tenant predicate as USING and WITH CHECK, or an allowed
-  #    SELECT-only discovery policy with exactly the "no tenant" predicate.
-  #    Exact text, not a pattern: `... OR true` or a `WITH CHECK (true)`
-  #    fails. Every table must have its tenant policy.
+  #    with exactly the tenant predicate as USING and WITH CHECK. Exact text,
+  #    not a pattern: `... OR true` or a `WITH CHECK (true)` fails. Every table
+  #    must have its tenant policy. The no-tenant discovery policies
+  #    (`api_keys_discovery`, `subscriptions_discovery`) are scoped TO lookup
+  #    roles the app role does not inherit (#1867, #2916), so they never apply
+  #    here; one re-opened to PUBLIC is a leak.
   @policy_audit """
   WITH t AS (
     SELECT c.oid, c.relname FROM pg_class c
@@ -402,9 +400,7 @@ defmodule Engram.Repo.TenancyGuard do
   SELECT
     EXISTS (SELECT 1 FROM p
             WHERE NOT (p.polname = 'tenant_isolation_' || p.relname
-                       AND p.qual = $3 AND coalesce(p.chk, $3) = $3)
-              AND NOT (p.polname = ANY($2) AND p.polcmd = 'r'
-                       AND p.qual = $4 AND p.chk IS NULL))
+                       AND p.qual = $2 AND coalesce(p.chk, $2) = $2))
     OR EXISTS (SELECT 1 FROM t WHERE NOT EXISTS (
             SELECT 1 FROM p WHERE p.relname = t.relname
               AND p.polname = 'tenant_isolation_' || t.relname))
@@ -413,7 +409,7 @@ defmodule Engram.Repo.TenancyGuard do
   defp leaky_policy?(names) do
     case Engram.Repo.query(
            @policy_audit,
-           [names, @discovery_policies, @tenant_qual, @no_tenant_qual],
+           [names, @tenant_qual],
            source: "tenancy_guard"
          ) do
       {:ok, %{rows: [[leaky]]}} -> leaky

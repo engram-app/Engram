@@ -4,18 +4,14 @@ defmodule Engram.Billing.SubscriptionsDiscoveryRoleRlsTest do
   lookup needs) used to apply to every role, so any unscoped engram_app query
   saw every user's Paddle ids, tier and status. The fix mirrors #1867 for
   `api_keys_discovery`: `Billing.get_subscription_by_paddle_id/1` reads as the
-  dedicated `engram_sub_lookup` role, and a later contract migration scopes
-  the policy TO that role.
+  dedicated `engram_sub_lookup` role (#2915, expand), and migration
+  20261212150000 scopes the policy TO that role (#2916, contract). These tests
+  run against the migrated schema: the webhook lookup still finds its row, and
+  a plain unscoped read finds none.
 
-  This release ships the expand half only (role, grant, the role switch), so
-  N-1 code keeps working during the rolling deploy. These tests apply the
-  contract statement INSIDE the sandbox transaction (DDL is transactional;
-  the test's rollback undoes it) to prove the contract is safe to ship: the
-  webhook lookup still finds its row, and a plain unscoped read finds none.
-
-  The control is a different tenant seeing zero rows: with the policy still
-  open to PUBLIC, "no tenant" is not a control (see
-  `SubscriptionsRlsTest`). Harness: `docs/context/rls-enforcement-testing-traps.md`.
+  The control is a different tenant seeing zero rows, which holds whether or
+  not the contract has applied, so a zero from the unscoped read is RLS and
+  not a broken harness. Harness: `docs/context/rls-enforcement-testing-traps.md`.
   """
   use Engram.DataCase, async: false
 
@@ -38,14 +34,21 @@ defmodule Engram.Billing.SubscriptionsDiscoveryRoleRlsTest do
     %{sub: sub}
   end
 
-  defp apply_contract! do
-    Repo.query!("ALTER POLICY subscriptions_discovery ON subscriptions TO engram_sub_lookup")
-  end
-
   defp count_unscoped(sub) do
     Repo.cross_tenant(fn ->
       Repo.one(from(s in Subscription, where: s.id == ^sub.id, select: count(s.id)))
     end)
+  end
+
+  test "the policy is scoped TO engram_sub_lookup only" do
+    %{rows: [[roles]]} =
+      Repo.query!("""
+      SELECT ARRAY(SELECT rolname FROM pg_roles WHERE oid = ANY(p.polroles) ORDER BY 1)
+      FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
+      WHERE c.relname = 'subscriptions' AND p.polname = 'subscriptions_discovery'
+      """)
+
+    assert roles == ["engram_sub_lookup"]
   end
 
   test "control: the dropped role under another tenant cannot see the subscription", %{sub: sub} do
@@ -63,11 +66,6 @@ defmodule Engram.Billing.SubscriptionsDiscoveryRoleRlsTest do
   end
 
   describe "with the policy scoped TO engram_sub_lookup (the contract)" do
-    setup do
-      apply_contract!()
-      :ok
-    end
-
     test "a plain unscoped engram_app read sees no subscription", %{sub: sub} do
       assert as_prod_role(fn -> count_unscoped(sub) end) == {:returned, 0}
     end

@@ -28,11 +28,10 @@ import {
 } from "../viewer/tree/synthesize-folders";
 import type { NoteLinkEdge } from "../viewer/wiki-link";
 import { reconcileActiveVault, useActiveVaultId } from "./active-vault";
+import { type UploadResult, uploadAttachment } from "./attachment-transfer";
 import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./channel";
-import { uploadInParts } from "./chunked-upload";
 import { ApiError, api } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
-import { attachmentPartSize } from "./server-features";
 import {
 	type AttachmentEvent,
 	applyAttachmentEvents,
@@ -700,7 +699,7 @@ export function useUploadAttachment() {
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
 	return useMutation<
-		{ attachment: AttachmentSummary },
+		UploadResult,
 		Error,
 		{
 			path: string;
@@ -711,25 +710,18 @@ export function useUploadAttachment() {
 			onRetry?: (err: unknown) => void;
 		}
 	>({
-		// Raw bytes, not base64 JSON. Parts only when the server offers them and the
-		// file is bigger than one part; otherwise one request up to its size limit.
-		mutationFn: ({ path, file, signal, onProgress, onRetry }) => {
-			const partSize = attachmentPartSize();
-			if (partSize !== null && file.size > partSize) {
-				return uploadInParts(file, path, { signal, onProgress, onRetry });
-			}
-			return api.postRaw<{ attachment: AttachmentSummary }>(
-				"/attachments",
-				file,
-				{
-					path,
-					mtime: Math.floor(file.lastModified / 1000),
-					mime_type: file.type || undefined,
-				},
-				{ signal },
-			);
-		},
+		// Direct to storage when the server offers it, else the server routes
+		// (attachment-transfer.ts).
+		mutationFn: ({ path, file, signal, onProgress, onRetry }) =>
+			uploadAttachment(file, path, { signal, onProgress, onRetry }),
 		onSuccess: ({ attachment }) => {
+			// A direct upload that committed and was since replaced: the tree
+			// refetch shows the newer write.
+			if (attachment === null) {
+				invalidateVaultTree(qc, vaultId);
+				qc.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
+				return;
+			}
 			// New attachment row changes the tree's attachment list AND the
 			// dashboard folder-browse list (which renders attachments). The
 			// response is the full row, so the tree takes it as a patch; it
