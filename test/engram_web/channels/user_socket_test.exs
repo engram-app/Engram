@@ -406,6 +406,8 @@ defmodule EngramWeb.UserSocketTest do
 
       assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
       assert [{:websocket, _}] = Plug.Test.sent_upgrades(conn)
+      # Only `phoenix` is negotiated; the credential entry is never echoed.
+      assert Plug.Conn.get_resp_header(conn, "sec-websocket-protocol") == ["phoenix"]
     end
 
     test "a query-param token still upgrades the socket", %{token: token} do
@@ -416,6 +418,27 @@ defmodule EngramWeb.UserSocketTest do
 
     test "no token anywhere is refused at the upgrade" do
       conn = ws_upgrade("/socket/websocket?vsn=2.0.0", "phoenix")
+
+      assert conn.status == 403
+    end
+
+    # Phoenix decodes this value with a raising decoder, which would turn a
+    # malformed header into a 500 and an error report instead of a refusal.
+    test "a malformed header token is refused, not a server error" do
+      for encoded <- ["!!!", "QQ=", "A"] do
+        conn =
+          ws_upgrade("/socket/websocket?vsn=2.0.0", "phoenix, base64url.bearer.phx." <> encoded)
+
+        assert conn.status == 403, "expected a refusal for #{inspect(encoded)}"
+      end
+    end
+
+    test "a malformed header token is refused even with a valid query token", %{token: token} do
+      conn =
+        ws_upgrade(
+          "/socket/websocket?vsn=2.0.0&token=#{URI.encode_www_form(token)}",
+          "phoenix, base64url.bearer.phx.!!!"
+        )
 
       assert conn.status == 403
     end
