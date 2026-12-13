@@ -39,6 +39,7 @@ defmodule Engram.Repo.MaintenanceRoleTest do
     insert(:attachment, user: user, vault: vault)
     insert(:api_key, user: user)
     insert(:agreement, user: user)
+    insert(:subscription, user: user)
     %{user: user, note: note}
   end
 
@@ -80,7 +81,7 @@ defmodule Engram.Repo.MaintenanceRoleTest do
     # The superuser's view is the reference: everything in the table.
     expected = Map.new(@tenant_tables, &{&1, count(&1)})
 
-    for t <- ~w(notes vaults attachments api_keys user_agreements) do
+    for t <- ~w(notes vaults attachments api_keys user_agreements subscriptions) do
       assert expected[t] > 0, "fixture did not seed #{t}; the assertion below would be vacuous"
     end
 
@@ -97,15 +98,13 @@ defmodule Engram.Repo.MaintenanceRoleTest do
   test "CONTROL: engram_app with no tenant set still sees and updates nothing" do
     seed_foreign_tenant()
 
-    # subscriptions is excluded: `subscriptions_discovery` deliberately widens
-    # SELECT when no tenant is set (see 20261006180000). Its UPDATE is still
-    # filtered. api_keys is included: `api_keys_discovery` is scoped TO
-    # engram_key_lookup (#1867), so it no longer widens engram_app's reads.
-    readable = @tenant_tables -- ["subscriptions"]
-
+    # api_keys and subscriptions are included: `api_keys_discovery` is scoped
+    # TO engram_key_lookup (#1867) and `subscriptions_discovery` TO
+    # engram_sub_lookup (#2916), so neither widens engram_app's reads.
     {:ok, {seen, updated}} =
       as_role("engram_app", fn ->
-        {Map.new(readable, &{&1, count(&1)}), Map.new(@tenant_tables, &{&1, self_update(&1)})}
+        {Map.new(@tenant_tables, &{&1, count(&1)}),
+         Map.new(@tenant_tables, &{&1, self_update(&1)})}
       end)
 
     assert Enum.all?(seen, fn {_, n} -> n == 0 end), inspect(seen)

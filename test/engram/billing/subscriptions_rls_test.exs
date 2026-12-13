@@ -46,8 +46,8 @@ defmodule Engram.Billing.SubscriptionsRlsTest do
     %{user: Accounts.get_user!(user.id), sub: sub}
   end
 
-  # No-tenant is NOT the control any more: `subscriptions_discovery` deliberately
-  # lets that state read. The control is a DIFFERENT tenant seeing zero rows.
+  # The control is a DIFFERENT tenant seeing zero rows. No-tenant reads go
+  # through `subscriptions_discovery`, scoped TO engram_sub_lookup (#2916).
   test "control: the dropped role under another tenant cannot see the subscription", %{sub: sub} do
     other = insert(:user)
 

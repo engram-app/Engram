@@ -52,12 +52,12 @@ sees zero keys. See `rls-cutover-breaks-api-key-auth.md` and
 `subscriptions` carries the same shape for the Paddle webhook lookup:
 `subscriptions_discovery`. `Billing.get_subscription_by_paddle_id/1` reads as
 `engram_sub_lookup` (through `Repo.as_discovery_role/2`, shared with the
-API-key lookup); the policy is still `TO PUBLIC` until its contract migration
-(`ALTER POLICY subscriptions_discovery ON subscriptions TO engram_sub_lookup`)
-ships in a release after the role switch. Until then, any unscoped
-`engram_app` read of `subscriptions` still sees every row.
-`test/engram/billing/subscriptions_discovery_role_rls_test.exs` applies the
-contract inside its sandbox transaction to prove it is safe.
+API-key lookup), and the policy is `TO engram_sub_lookup` since #2916
+(migration 20261212150000, one release after the role switch). Plain
+`engram_app` with no tenant sees zero subscriptions; cross-tenant sweeps use
+the maintenance pool. `Engram.Repo.TenancyGuard` reports a discovery policy
+re-opened to PUBLIC as a bypass.
+Tests: `test/engram/billing/subscriptions_discovery_role_rls_test.exs`.
 
 ## DB roles
 
