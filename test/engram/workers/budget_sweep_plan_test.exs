@@ -160,6 +160,11 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
   # `Filter: (user_id = tenant)` fetched all 239,515 heap rows of the biggest
   # tenant, 10-14 s inside an embed pass. Planned as a vacuumed prod table
   # (`vacuumed!/1`): a sandbox heap is never all-visible.
+  #
+  # Still per note: an all-visible covering index also makes a full
+  # index-only scan of every tenant's entries look cheap (`user_id` checked
+  # as a Filter on each), which would read all ~1.7M prod entries per count
+  # instead of the tenant's own. The index name alone would pass that plan.
   test "the exact point count is index-only on the covering index under RLS", %{user: user} do
     %{sql: sql, params: params} =
       recorded(fn -> Indexing.point_count(user.id, exact: true) end, ~r/count/)
@@ -170,6 +175,8 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
     for {_kind, plan} <- plans do
       assert plan =~ "Index Only Scan using chunk_points_note_position_cover on chunk_points",
              "chunk_points not index-only:\n#{plan}\n\n#{sql}"
+
+      assert_per_note!(plan, sql)
     end
   end
 
