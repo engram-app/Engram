@@ -10,6 +10,9 @@ import {
 } from "./channel";
 import type { VaultTree } from "./queries";
 
+// Past the 250 ms batch window plus the 1 s re-read coalescing wait.
+const FLUSH_MS = 1250;
+
 function mockQueryClient(foldersData?: unknown) {
 	return {
 		invalidateQueries: vi.fn(),
@@ -63,7 +66,7 @@ describe("handleNoteChanged", () => {
 		expect(syncKeys).not.toContainEqual(["vault-tree", "7"]);
 		expect(syncKeys.some((k) => k[0] === "search")).toBe(false);
 
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["vault-tree", "7"]);
@@ -86,7 +89,7 @@ describe("handleNoteChanged", () => {
 			qc,
 			"7",
 		);
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["vault-tree", "7"]);
@@ -108,7 +111,7 @@ describe("handleNoteChanged", () => {
 			);
 		}
 
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 
 		const calls = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		const folderNotesCalls = calls.filter((k) => k[0] === "folderNotes");
@@ -138,7 +141,7 @@ describe("handleNoteChanged", () => {
 			qc,
 			"7",
 		);
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys.filter((k) => k[0] === "vault-tree")).toHaveLength(1);
@@ -150,7 +153,7 @@ describe("handleNoteChanged", () => {
 
 		expect(qc.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["note", "7", "docs/gone.md"] });
 
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["folderNotes", "7", "docs"]);
 	});
@@ -158,7 +161,7 @@ describe("handleNoteChanged", () => {
 	it("ignores payloads from a different vault (avoids cross-vault noise)", () => {
 		const qc = mockQueryClient();
 		handleNoteChanged({ event_type: "upsert", path: "a.md", vault_id: "99" }, qc, "7");
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 		expect(qc.invalidateQueries).not.toHaveBeenCalled();
 	});
 
@@ -196,7 +199,7 @@ describe("handleNotesBatch", () => {
 		expect(syncKeys).toContainEqual(["note", "7", "docs/a.md"]);
 		expect(syncKeys).toContainEqual(["note", "7", "id-2"]);
 
-		vi.advanceTimersByTime(250);
+		vi.advanceTimersByTime(FLUSH_MS);
 
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["vault-tree", "7"]);
@@ -225,12 +228,14 @@ describe("handleFoldersBatch", () => {
 	it("refetches the folder tree so a folder delete lands live", () => {
 		const qc = mockQueryClient();
 		handleFoldersBatch({ op: "delete", folder: "Gone" }, qc, "7");
+		vi.advanceTimersByTime(FLUSH_MS);
 		expect(qc.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["vault-tree", "7"] });
 	});
 
 	it("refetches the folder tree so a folder create lands live", () => {
 		const qc = mockQueryClient();
 		handleFoldersBatch({ op: "create", folder: "New/Empty" }, qc, "7");
+		vi.advanceTimersByTime(FLUSH_MS);
 		expect(qc.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["vault-tree", "7"] });
 	});
 });
@@ -242,6 +247,7 @@ describe("handleFolderChanged", () => {
 	it("refetches the tree and the notes under a moved folder", () => {
 		const qc = mockQueryClient();
 		handleFolderChanged({ folder_id: "f", parent_id: null, name: "B", seq: 9 }, qc, "7");
+		vi.advanceTimersByTime(FLUSH_MS);
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["vault-tree", "7"]);
 		expect(keys).toContainEqual(["note", "7"]);
@@ -251,6 +257,7 @@ describe("handleFolderChanged", () => {
 	it("refetches search hits and backlinks, which carry the moved paths", () => {
 		const qc = mockQueryClient();
 		handleFolderChanged({ folder_id: "f", parent_id: null, name: "B", seq: 9 }, qc, "7");
+		vi.advanceTimersByTime(FLUSH_MS);
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["search", "7"]);
 		expect(keys).toContainEqual(["backlinks", "7"]);
@@ -289,7 +296,7 @@ describe("note events patch the vault tree in place", () => {
 		return { qc, invalidate, treeRefetches, tree };
 	}
 
-	const flush = () => vi.advanceTimersByTime(250);
+	const flush = () => vi.advanceTimersByTime(FLUSH_MS);
 
 	it("applies a note edit without re-downloading the vault", () => {
 		const { qc, treeRefetches, tree } = setup();
@@ -360,14 +367,17 @@ describe("note events patch the vault tree in place", () => {
 	});
 
 	// A fetch that started before these events would land its (older) response
-	// on top of the patch and silently undo it. Re-fetching is the only safe
-	// move; the invalidation generation makes the in-flight fetch run again.
-	it("falls back to a re-fetch while a tree fetch is in flight", () => {
+	// on top of the patch and silently undo it. The re-fetch is owed until that
+	// fetch lands: cancelling it would waste the server's read.
+	it("re-fetches after an in-flight tree fetch lands", async () => {
 		const { qc, treeRefetches } = setup();
-		// Never resolves: the fetch stays in flight for the rest of the test.
-		qc.prefetchQuery({
+		let land: (t: VaultTree) => void = () => {};
+		const inFlight = qc.prefetchQuery({
 			queryKey: ["vault-tree", "7"],
-			queryFn: () => new Promise<VaultTree>(() => {}),
+			queryFn: () =>
+				new Promise<VaultTree>((resolve) => {
+					land = resolve;
+				}),
 			staleTime: 0,
 		});
 		handleNoteChanged(
@@ -375,6 +385,11 @@ describe("note events patch the vault tree in place", () => {
 			qc,
 			"7",
 		);
+		flush();
+		expect(treeRefetches()).toBe(0);
+
+		land({ folders: [], notes: [], attachments: [] });
+		await inFlight;
 		flush();
 		expect(treeRefetches()).toBe(1);
 	});
@@ -408,7 +423,7 @@ describe("attachment events patch the vault tree in place", () => {
 		return { qc, treeRefetches, tree };
 	}
 
-	const flush = () => vi.advanceTimersByTime(250);
+	const flush = () => vi.advanceTimersByTime(FLUSH_MS);
 	const ev = { kind: "attachment", vault_id: "7" };
 
 	it("applies an upsert of a known attachment without re-downloading the vault", () => {

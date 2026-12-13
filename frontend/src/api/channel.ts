@@ -21,6 +21,7 @@ import {
 	subscribeToCrdtSyncStatus,
 } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
+import { createCoalescer } from "../lib/coalesce";
 import { rlog } from "../observability/remote-log";
 import { getWsBase, joinWsUrl } from "./base";
 import {
@@ -183,6 +184,68 @@ interface PendingBatch {
 
 let pending: PendingBatch | null = null;
 
+// ── Coalesced re-reads ────────────────────────────────────────────────────
+// One folder create arrives as `folders.batch` + `folder_changed` + a
+// note_changed nudge, so a client creating hundreds of folders made the app
+// re-read the whole vault per broadcast (prod 2026-12-13). Every re-read a
+// broadcast asks for is collected here and issued once per burst. Mutations
+// call `invalidateVaultTree` themselves, so the user's own actions don't wait.
+
+const REFETCH_WAIT_MS = 1000;
+const REFETCH_MAX_WAIT_MS = 5000;
+
+let owedClient: QueryClient | null = null;
+const owedTrees = new Set<string>();
+const owedKeys = new Map<string, readonly string[]>();
+
+const refetches = createCoalescer(flushRefetches, {
+	waitMs: REFETCH_WAIT_MS,
+	maxWaitMs: REFETCH_MAX_WAIT_MS,
+});
+
+function oweRefetch(
+	queryClient: QueryClient,
+	vaultId: string,
+	...keys: (readonly string[])[]
+): void {
+	owedClient = queryClient;
+	owedTrees.add(vaultId);
+	for (const key of keys) {
+		owedKeys.set(JSON.stringify(key), key);
+	}
+	refetches.schedule();
+}
+
+function flushRefetches(): void {
+	const queryClient = owedClient;
+	if (!queryClient) {
+		return;
+	}
+	// Invalidating now would cancel a read already out (the server still pays
+	// for it), and reads slower than the max wait would then never land.
+	const busy = [...owedTrees].some(
+		(id) => queryClient.getQueryState(["vault-tree", id])?.fetchStatus === "fetching",
+	);
+	if (busy) {
+		refetches.schedule();
+		return;
+	}
+	for (const vaultId of owedTrees) {
+		invalidateVaultTree(queryClient, vaultId);
+	}
+	for (const queryKey of owedKeys.values()) {
+		queryClient.invalidateQueries({ queryKey });
+	}
+	dropOwedRefetches();
+}
+
+function dropOwedRefetches(): void {
+	refetches.cancel();
+	owedClient = null;
+	owedTrees.clear();
+	owedKeys.clear();
+}
+
 /** `crdt_rebase` (backend `CrdtCompaction.rebase/6`). Never rejects: a missing
  *  channel or a timeout answers `timeout`, which the caller retries. */
 function sendCrdtRebase(
@@ -304,7 +367,7 @@ function flushBatch(batch: PendingBatch): void {
 		batch.needsRefetch ||
 		!applyVaultTreeEvents(queryClient, vaultId, batch.events, batch.attachmentEvents)
 	) {
-		invalidateVaultTree(queryClient, vaultId);
+		oweRefetch(queryClient, vaultId);
 	}
 	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
 	// Path-keyed, and NOT derived from the tree: `/folders/list` is its own
@@ -394,8 +457,10 @@ export interface NoteChangedPayload {
 	version?: number;
 }
 
-/** Test hook: drop any pending batch without flushing. */
+/** Teardown and test hook: drop any pending batch and owed re-reads without
+ *  flushing. A (re)connect backfills what they would have read. */
 export function __resetNoteChangeBatch(): void {
+	dropOwedRefetches();
 	if (pending) {
 		clearTimeout(pending.timer);
 		pending = null;
@@ -525,7 +590,7 @@ export function handleFoldersBatch(
 ): void {
 	const markers = toFolderMarkers(payload);
 	if (!(markers && applyVaultTreeEvents(queryClient, vaultId, [], [], markers))) {
-		invalidateVaultTree(queryClient, vaultId);
+		oweRefetch(queryClient, vaultId);
 	}
 }
 
@@ -548,14 +613,17 @@ export function handleFolderChanged(
 	queryClient: QueryClient,
 	vaultId: string,
 ): void {
-	invalidateVaultTree(queryClient, vaultId);
-	queryClient.invalidateQueries({ queryKey: ["note", vaultId] });
-	queryClient.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
 	// Search hits and backlinks carry each note's path, which the move changed.
 	// Here, not in backfillStructural: that runs on every tab focus, and a
 	// search refetch costs a query embedding.
-	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
-	queryClient.invalidateQueries({ queryKey: ["backlinks", vaultId] });
+	oweRefetch(
+		queryClient,
+		vaultId,
+		["note", vaultId],
+		["folderNotes", vaultId],
+		["search", vaultId],
+		["backlinks", vaultId],
+	);
 }
 
 export async function connectChannel({
