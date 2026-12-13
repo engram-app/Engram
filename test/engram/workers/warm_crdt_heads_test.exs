@@ -50,16 +50,23 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
 
   # Red before the change: one cron entry, and every run enqueued a vault walk.
   test "runs the vault walk once a day, by its own cron entry" do
-    crontab =
-      :engram
-      |> Application.get_env(Oban)
-      |> Keyword.fetch!(:plugins)
-      |> Enum.find_value(fn
-        {Oban.Plugins.Cron, opts} -> Keyword.fetch!(opts, :crontab)
-        _ -> nil
-      end)
+    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in
+             Engram.Test.ObanWorkers.raw_crontab()
+  end
 
-    assert {"37 3 * * *", WarmCrdtHeads, args: %{"walk" => true}} in crontab
+  # The walk reads every note of each vault with a cold candidate: daily
+  # heavy work, so it runs in the 10:00-11:15 UTC window and stays out of
+  # the 00-03 UTC bulk-import hours (docs/context/oban-scheduling-model.md).
+  # Red at 03:37.
+  test "the daily vault walk runs in the off-peak heavy window" do
+    [walk] =
+      for {expr, WarmCrdtHeads, opts} <- Engram.Test.ObanWorkers.raw_crontab(),
+          opts[:args] == %{"walk" => true},
+          do: Oban.Cron.Expression.parse!(expr)
+
+    [hour] = MapSet.to_list(walk.hours)
+    [minute] = MapSet.to_list(walk.minutes)
+    assert (hour * 60 + minute) in (10 * 60)..(11 * 60 + 15)
   end
 
   test "the hourly run names the cold notes", %{user: u, vault: v} do
