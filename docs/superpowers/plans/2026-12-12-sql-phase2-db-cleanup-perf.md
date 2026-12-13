@@ -36,13 +36,15 @@ approved by Todd 2026-12-12; each prod step below still needs its own yes._
 
 | PR | Items | Kind |
 |---|---|---|
-| T1a perf indexes | A1 `notes_reconcile_due_v3`; A3 covering `chunk_points (note_id, position) INCLUDE (user_id, token_count, char_end)`; A4 covering unique `name_terms (...) INCLUDE (user_id)`; A5 covering unique `chunk_points (point_id) INCLUDE (note_id, user_id)`; A8 `notes` fillfactor 70 | migrations (BoundedIndexBuild) |
-| T1b query shape | A2 head warming by candidate ids; A3(b) embed check trusts `note_index_state.points`; A6 DailySnapshot `count()`, CrdtBloatSweep window, TenantScan keyset; A7 `statement_timeout` folded into `set_config` | code |
-| T1c retention and trash | D1 per-note isolation + `trash_purge_failures` + fair discovery; #1509 debounce + zero-chunk marker; D4 `surface_active` 90 d, daily metrics 90 d + monthly rollup | code + small table |
+| T1a perf indexes | A1 `notes_reconcile_due_v3`; A3 covering UNIQUE `chunk_points (note_id, position) INCLUDE (user_id, token_count, char_end)`; A4 covering unique `name_terms (...) INCLUDE (user_id)`; A5 covering unique `chunk_points (point_id) INCLUDE (note_id, user_id)`; A8 `notes` fillfactor 70 | migrations (BoundedIndexBuild) |
+| T1b query shape | A2 head warming by candidate ids; A6 DailySnapshot `count()`, CrdtBloatSweep window, TenantScan keyset; A7 only once the `SET statement_timeout` source is attributed (the tenant path already folds it, `repo.ex:406`). The exact point recount stays (spec A3) | code |
+| T1c retention and trash | D1 per-note isolation through a per-note Oban strip job (no new table) + fair discovery; #1509 debounce + zero-chunk marker; D4 `surface_active` 90 d, daily metrics 90 d + monthly rollup | code + small table |
 | T1d storage code | C1 stop reading `display_ct` (re-key kept); C2 `NotesRepack` takes a table list; C6 `embedding_cache_pkey` in the daily Reindexer | code |
 
-Rollback: to 0.113.0, safe (new indexes unused, counter still kept, the
-failures table ignored). Floor unchanged.
+Rollback: to 0.113.0, safe (new indexes unused). A per-note strip job
+left queued names a worker 0.113.0 does not have; the existing
+`ci/rollback-compat/trash-purge` and `check-jobs.py` checks must cover it.
+Floor unchanged.
 
 Gate to start W1: T1 live, 48 h watch clean, slow log shows 0 lines for
 the A1 to A5 shapes.
@@ -52,7 +54,6 @@ the A1 to A5 shapes.
 | Step | Gain | Needs Todd |
 |---|---|---|
 | `note_bodies` repack via extended `NotesRepack` (C2) | ~750 MB (est) | **yes** + snapshot |
-| `notes` repack so fillfactor 70 applies (A8) | HOT 37% to ~55-60% (est); +~125 MB | **yes** + snapshot |
 | REINDEX CONCURRENTLY: `note_attrs_vault_id_key_id_h_index`, `note_links_pkey`, `note_links_source_note_id_position_index`, `note_attrs_pkey` (C3) | ~235 MB (est) | **yes** |
 
 One table per night if the disk margin is short (spec section 4: a
@@ -62,9 +63,9 @@ One table per night if the disk margin is short (spec section 4: a
 
 | PR | Items | Kind |
 |---|---|---|
-| T2a index contract | Drop `notes_reconcile_due_v2`, old `chunk_points_note_id_position_index`; swap `name_terms` and `chunk_points` primary keys onto the T1 covering indexes; drop `chunk_points_with_display_index`; C5 empty stale-link indexes; C8 redundant indexes | migrations |
-| T2b readers | A9 step 1: embed bookkeeping readers read `note_index_state`; E-F5 step 1: restore rebuilds missing derived rows | code |
-| T2c body once, shadow | B1: `crdt_text` NIF, one `NoteBody` text function, shadow compare on a sample (flag `body_from_state` default off) | NIF + code |
+| T2a index contract | Drop `notes_reconcile_due_v2`, old `chunk_points_note_id_position_index`; swap `name_terms` and `chunk_points` primary keys onto the T1 covering indexes (NOT NULL check first, `BootStep.exclusive/5`, quiet window); C5 empty stale-link indexes; C8 redundant indexes (not `attachments_folder_ref_live`, kept on purpose) | migrations |
+| T2b readers | A9 step 1: embed bookkeeping readers read `note_index_state`, writers write `notes` AND `note_index_state` explicitly; E-F5 step 1: restore rebuilds missing `note_attrs` | code |
+| T2c body once, shadow | B1: `crdt_text(state, tail, kind)` NIF inside the existing choke points (`Crypto.decrypt_note_content/2`, `Notes.current_text/3`), projectable notes only, writer passes the text size, shadow compare on a sample (flag `body_from_state` default off) | NIF + code |
 | T2d path data | C7 step 1: fresh inventory of `path_*`/`folder_*` readers; paced DataMigration NULLs `path_*` on live notes (kill switch) | data migration |
 
 Rollback: to T1, safe. Below T1: correct but slower plans. Floor unchanged.
@@ -78,39 +79,46 @@ with Todd's yes.
 | PR | Items | Kind |
 |---|---|---|
 | T3a floor | `priv/release_floor` to T2's tag, `release_floor_contains` lines for T2b and T2c, `floor_test.exs` case | `fix(release):` commit |
-| T3b writers | A9 step 2: embed bookkeeping written to `note_index_state` only; E-F5 step 2: trashing a note deletes its derived rows | code |
-| T3c display drop | C1: drop `chunk_points.display_ct` (catalog only); rollback-compat pair `display-ct-drop` | migration (boot step) |
-| T3d body read switch | B2: readers derive text from state (flag on), `content_ct` still written. Only if the prod drift audit read 0 and shadow read 0 mismatches for 7 days | flag + code |
+| T3b writers | A9 step 2: embed bookkeeping written to `note_index_state` only AND the `notes_sync_index_state` trigger dropped in the same release; rollback-compat pair `index-state-write-stop`; E-F5 step 2: trashing a note deletes its `note_attrs` through the shared delete hook | code + migration |
+| T3c display unname | C1: remove `display_ct` from the `ChunkPoint` schema, the rotation re-key and the `IdWindows` narrow | code |
+| T3d body read switch | B2: readers derive text from state (flag on, and the code default flips to on), budget reads move to the size column, `content_ct` still written. Only if the prod drift audit read 0 and shadow read 0 mismatches for 7 days | flag + code |
 
-Rollback: to T2, safe (T2 reads `note_index_state`, rebuilds rows on
-restore and does not select `display_ct`; the rollback-compat run proves it).
-Below T2: refused by the floor.
-
-### W2: second data window
-
-| Step | Gain | Needs Todd |
-|---|---|---|
-| `chunk_points` repack (C1 column + heap slack) | ~925 MB (est) | **yes** + snapshot |
+Rollback: to T2, safe (T2 reads and writes `note_index_state` itself, so
+the trigger drop does not strand it; T2 rebuilds `note_attrs` on restore and
+no longer reads `display_ct` for display; the rollback-compat run proves
+it). Below T2: refused by the floor.
 
 ### T4: contracts (floor raised to T3)
 
 | PR | Items | Kind |
 |---|---|---|
 | T4a floor | floor to T3's tag | `fix(release):` commit |
-| T4b notes contract | A9 step 3: drop `notes_sync_index_state` trigger and the 19 bookkeeping columns; C7: drop trigger-only columns, `notes_folder*` indexes once `folder_*` readers are gone | migration (boot step); rollback-compat pair `notes-index-cols-drop` |
-| T4c body write stop | B3: saves write `content_ct` NULL; `ensure_projection_safe` and CrdtBloatSweep use `content_hash` and the size column; rollback-compat pair `body-once-write-stop` | code |
+| T4b notes contract | A9 step 3: drop the 19 bookkeeping columns (the trigger went in T3); C7: drop trigger-only columns, `notes_folder*` indexes once `folder_*` readers are gone | migration (boot step); rollback-compat pair `notes-index-cols-drop` |
+| T4d display drop | C1: drop `chunk_points.display_ct` and `chunk_points_with_display_index` (catalog only; T3 no longer names the column); rollback-compat pair `display-ct-drop` | migration (boot step) |
+| T4c body write stop | B3: saves of projectable notes write `content_ct` NULL; derive hard-wired, flag removed; history encrypts the derived text; DEK rotation, reencode and AAD rebind skip a NULL `content_ct`; rollback-compat pair `body-once-write-stop` (T3 run with no flags file) | code |
 
-W3 (with T4): `notes` repack for the dropped columns and path NULLs. Gain
-~140 MB (est). **Todd yes** + snapshot.
+W2 (after T4): `chunk_points` repack for the dropped `display_ct` and heap
+slack, ~925 MB (est). **Todd yes** + snapshot. It moved from after T3
+because the drop needs the floor at T3, the first release that does not
+name the column.
+
+W3 (with T4): `notes` repack for the dropped columns and path NULLs; it
+also applies the A8 fillfactor 70 (no separate W1 `notes` repack). Gain
+~140 MB (est), minus the fillfactor reserve. **Todd yes** + snapshot.
 
 ### T5: body drop (floor raised to T4)
 
 | PR | Items | Kind |
 |---|---|---|
 | T5a floor | floor to T4's tag | `fix(release):` commit |
-| T5b body drop | B4: drop `note_bodies.content_ct`; rollback-compat pair `body-once-drop` | migration (boot step) |
+| T5b body drop | B4: drop `note_bodies.content_ct` (or NULL it on projectable rows while non-projectable notes still need it, see below), only after the in-migration ledger check passes on that install, self-host included (0 live NULL-state, no-tail notes with content); rollback-compat pair `body-once-drop` | migration (boot step) |
 
 Then a `note_bodies` repack (window, **Todd yes** + snapshot): ~1.5 GB (est).
+
+Non-projectable notes (not `.md` or `.canvas`) keep `content_ct` (spec B
+item 4), so B4 cannot drop the column outright while any exist: it NULLs
+the projectable rows and the repack reclaims them, or the column stays
+until those kinds are projectable.
 
 If the B0 bench or any B gate fails, T3d, T4c and T5 drop out and the rest
 of the train ships unchanged (spec section 3 lists the alternatives).
@@ -132,29 +140,29 @@ of the train ships unchanged (spec section 3 lists the alternatives).
 |---|---|---|---|---|
 | A1 reconcile index matches query | 4.1 s p50 to <50 ms est; ~25% of slow lines | s | low | release only |
 | A2 head warming by ids | 2-11 s to <20 ms hourly | s | low | release only |
-| A3 chunk_points covering + counter | 10-14 s to ~0.3 s est (user embed stall) | s | low | release only |
+| A3 chunk_points covering (unique), exact recount kept | 10-14 s to ~0.3 s est (user embed stall) | s | low | release only |
 | A4 name_terms covering | cold name search 1.2 s to <20 ms | s | low | release only |
-| A5 point_id covering, drop display index | 418 s/week to ~40 s/week est; -74 MB | s | low | release only |
+| A5 point_id covering | 418 s/week to ~40 s/week est (display index goes with C1) | s | low | release only |
 | A6 crons (snapshot, bloat sweep, TenantScan) | ~20 s to ~5 s nightly est; bounded hourly | s | low | release only |
-| A7 preamble fold | 1 round trip off 1.74M txns/week | s | low | release only |
-| A8 notes fillfactor 70 | HOT 37% to ~55-60% est; +125 MB | s | low | yes (W1 repack) |
+| A7 `SET statement_timeout` source | not known until attributed (tenant path already folded) | s | low | release only |
+| A8 notes fillfactor 70 | HOT 37% to ~55-60% est; +125 MB | s | low | yes (W3 repack) |
 | A9 bookkeeping off notes (F3) | ~115k of 153k weekly notes updates gone; ~57 MB | m | medium | yes (floor raises) |
 | B body stored once | ~1.5 GB now; ~0.9 TB at 1M est | l | high | yes (drift audit, B2, B3, B4) |
-| C1 display_ct retire | ~695 MB + ~230 MB slack | m | medium | yes (drop, W2) |
+| C1 display_ct retire (read stop T1, unname T3, drop T4) | ~695 MB + ~230 MB slack | m | medium | yes (drop, W2) |
 | C2 note_bodies repack | ~750 MB est (partly regrows) | s | low | yes (W1) |
 | C3 REINDEX batch | ~235 MB est beyond A's rebuilds | s | low | yes (W1) |
 | C4 date-sort indexes | 66 MB if dropped | s | medium | yes (product call) |
 | C5 empty stale-link indexes | ~27 MB | s | low | release only |
 | C6 embedding_cache_pkey in Reindexer | ~45 MB (regrows) | s | low | no |
 | C7 path columns, trigger-only columns (#2523) | ~81 MB est | m | medium | yes (W3) |
-| C8 redundant indexes | ~55 MB | s | low | release only |
+| C8 redundant indexes | ~53 MB | s | low | release only |
 | C9 wal_keep_size 64 MB | up to ~190 MB WAL | s | low | yes (setting) |
 | C10 old snapshot delete | backup storage, ~$2/month | s | low | yes |
 | D1 trash purge on + isolation | ~75 MB now; trash stops growing | s | medium | yes (flip) |
 | D2 S3 blobs (#1715, attachment GC check) | not measured (1.26 GB in one tenant) | m | medium | yes (bulk delete) |
 | D3 Qdrant leftovers (#2172) | not re-measured (~12-13k points in the old count) | s | low | only if large |
 | D4 analytics + daily metrics 90 d | ~20% of daily analytics rows; ~220 GB at 1M est | s | low | approved 12-03 (confirm `surface_active`) |
-| E-F5 trash drops derived rows | 10-25% of note_attrs/name_terms/note_index_state est | m | low | approved 12-03 |
+| E-F5 trash drops `note_attrs` (name_terms already do) | ~5% of note_attrs est | m | low | approved 12-03 |
 | E-F13 XID alert | early warning | s | low | no |
 | F4 checkpoint_timeout 15 min | fewer full-page WAL writes (not measured) | s | low | yes (setting) |
 | F10 t4g.large | hit ratio 97.6% to >99.5% est; +$47/month | s | low | yes (money) |

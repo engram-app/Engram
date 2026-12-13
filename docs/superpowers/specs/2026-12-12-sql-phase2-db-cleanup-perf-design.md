@@ -124,20 +124,20 @@ quarter of all app query time.
 |---|---|---|
 | A1 | New `notes_reconcile_due_v3` whose condition is exactly the query's: `(embed_hash IS NULL OR embed_hash <> content_hash OR (dense_indexed_hash IS NULL AND index_tier IS NULL)) AND (embed_budget_parked IS NOT TRUE OR embed_hash IS DISTINCT FROM content_hash)`. Built CONCURRENTLY with `BoundedIndexBuild`; v2 dropped one release later | migration |
 | A2 | `WarmCrdtHeads` passes the cold note ids it already found into `BackfillCrdtHead`, which checks only those (`IdWindows.by_id/2`, already used by `live_pairs/1`). The full vault walk stays only for the "split" shape, daily | code |
-| A3 | (a) Covering index `chunk_points (note_id, position) INCLUDE (user_id, token_count, char_end)`; old `chunk_points_note_id_position_index` dropped one release later. (b) The per-embed budget check trusts the stored counter `note_index_state.points` (sum equals the exact count for the biggest tenant today: 239,515); the exact count runs only from the daily budget sweep | migration + code |
+| A3 | Covering UNIQUE index `chunk_points (note_id, position) INCLUDE (user_id, token_count, char_end)`; old `chunk_points_note_id_position_index` dropped one release later. It must stay unique: the old index is unique (migration `20261021170000`) and the `chunk_points` insert (`indexing.ex:1369`) has no `on_conflict`, so it is the only guard against a duplicate position. The exact recount in `points_budget_ok?/5` stays: it runs only when the counter refuses a note (a user at the cap), and it exists because a refusal floors the note and drops its dense vectors, so "a counter drifted too high must never act" (`indexing.ex:928-949`, `point_count/2` doc). One tenant's counter matching today is not proof it never drifts. With the covering index that recount is ~0.3 s (est) inside an Oban job, which is enough | migration |
 | A4 | Covering unique index `name_terms (vault_id, dim, ref_kind, ref_id) INCLUDE (user_id)`; next release swaps the primary key onto it (`ADD CONSTRAINT ... PRIMARY KEY USING INDEX`) and the old key goes | migration |
-| A5 | Covering unique index `chunk_points (point_id) INCLUDE (note_id, user_id)`; next release swaps `chunk_points_pkey` onto it. Drop `chunk_points_with_display_index` (74 MB, 0 scans since 11-02) in the same contract release | migration |
+| A5 | Covering unique index `chunk_points (point_id) INCLUDE (note_id, user_id)`; next release swaps `chunk_points_pkey` onto it. `chunk_points_with_display_index` (74 MB, 0 scans since 11-02) is NOT dropped here: it has 0 scans only because no DEK rotation ran since 11-02. It serves the rotation's `display_ct` re-key walk (`IdWindows` narrow, `backfill/id_windows.ex:103-104`, `user_dek_rotation.ex:1309`), which C1 keeps until the column goes; without it a rotation reads every point row of the user (240k heap rows for the biggest tenant). It goes with the column (C1) | migration |
 | A6 | DailySnapshot: `count()` instead of `count(x.id)` (index-only plan: cost 1,760 vs 408). CrdtBloatSweep: rolling id window per run instead of the whole table (12-03 F7). `TenantScan.user_ids/0`: keyset pages instead of one list of every user | code |
-| A7 | Fold `statement_timeout` into the tenant `set_config` round trip (`set_config('statement_timeout', ...)` in the same SELECT): one fewer round trip per tenant transaction | code |
-| A8 | `ALTER TABLE notes SET (fillfactor = 70)` (metadata only; applies to new pages, fully after the next `notes` repack) | migration + data window |
-| A9 | Move embed bookkeeping off `notes` (12-03 F3, approved 12-03): writers update only `note_index_state`, the reconcile index moves there, the `notes_sync_index_state` trigger and the 19 columns go. Three releases (readers, writers, contract) | code, 3 releases |
+| A7 | Attribute the 1.74M weekly `SET statement_timeout` calls first. The tenant path already folds the bounds into its `set_config` round trip (`repo.ex:406`, `@request_bounds`), and no app code on that path issues a `SET statement_timeout`, so the source is something else (a dependency, a pool callback, the exporter). Fix it where it is once found; no tenant-path change | investigation, then code |
+| A8 | `ALTER TABLE notes SET (fillfactor = 70)` (metadata only; applies to new pages, fully after the next `notes` repack). No separate W1 `notes` repack: W3 repacks `notes` anyway for the A9/C7 columns, and A9 removes ~115k of the ~153k weekly `notes` updates, so the HOT need changes before then. One `notes` repack instead of two saves a window and a full `notes` copy plus its WAL. Re-measure the HOT ratio after T3 and before W3 to decide whether 70 is still right | migration (applied by the W3 repack) |
+| A9 | Move embed bookkeeping off `notes` (12-03 F3, approved 12-03): writers update only `note_index_state`, the reconcile index moves there, the `notes_sync_index_state` trigger and the 19 columns go. Three releases (readers plus explicit dual write, then write stop plus trigger drop, then column contract). The trigger must go in the SAME release as the write stop: it fires on `UPDATE OF ... deleted_at, vault_id, kind` and on INSERT with `overwrite = true` (migration `20261103130000`), so with notes columns no longer written, every trash, restore or vault move would copy the stale notes values over the fresh `note_index_state` row (stale `embed_hash` means a paid re-embed, a stale park or tier means wrong reconcile). T3 code inserts the `note_index_state` row itself on note create | code, 3 releases |
 
 Cost per operation after the change (constant-time rule, section 7):
 
 - A1: O(truly due notes), not O(every keyword-only note).
 - A2: O(cold notes), not O(notes in the vault).
-- A3: per embed check O(1) (one counter row); exact count O(points of one
-  user) from index pages only, daily.
+- A3: per embed check O(1) (one counter row); the exact recount, only when
+  the counter refuses, O(points of one user) from index pages only.
 - A4: O(postings read, capped at 2,000) index pages, no table reads.
 - A5: O(points) but sequential index pages, daily.
 
@@ -148,26 +148,39 @@ and `uuid_eq` is leakproof, so Postgres can check it on the index entry
 as `engram_app` under RLS, not as the maintenance role.
 
 Index cost: +~35 MB (name_terms) and +~27 to 60 MB (chunk_points), less the
-74 MB display index and the old indexes they replace. The rebuilt indexes
+old indexes they replace (the 74 MB display index goes later, with C1). The rebuilt indexes
 start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
 `name_terms_pkey` (~65 MB of bloat) and the two chunk_points indexes
 (~100 MB).
 
 ### Release sequence and rollback floor
 
-- Expand (T1): A1, A3, A4, A5 new indexes; A2, A3(b), A6, A7 code; A8
-  setting. All additive. A rollback to 0.113.0 keeps working (an extra index
-  is ignored, the counter is still maintained). No floor raise.
+- Expand (T1): A1, A3, A4, A5 new indexes; A2, A6 code (A7 once its source
+  is found); A8 setting. All additive. A rollback to 0.113.0 keeps working
+  (an extra index is ignored). No floor raise.
 - Contract (T2): drop `notes_reconcile_due_v2`, old chunk_points and
-  name_terms indexes, swap the two primary keys, drop
-  `chunk_points_with_display_index`. A rollback to T1 is fine (T1 code reads
+  name_terms indexes, swap the two primary keys. Each swap is
+  `DROP CONSTRAINT` plus `ADD CONSTRAINT <same name> PRIMARY KEY USING INDEX`
+  in one `ALTER` (ACCESS EXCLUSIVE, `BootStep.exclusive/5`, rule F7). Before
+  it, check the key columns are already NOT NULL outside the old key
+  (`name_terms` declares them; `chunk_points.point_id` is NOT NULL only
+  through `primary_key: true`): if not, add and validate a
+  `CHECK (point_id IS NOT NULL) NOT VALID` first, or the swap scans the
+  1.2 GB heap under that lock. A rollback to T1 is fine (T1 code reads
   through the new indexes). A rollback below T1 runs correctly but slower
   (Postgres picks another plan), so no floor raise is needed for
   correctness; the plan still holds the floor at T1 from T3 on for other
   reasons.
-- A9 (F3): T2 readers read `note_index_state`; T3 writers write only
-  `note_index_state` (floor raised to T2, because 0.113.0 reads the notes
-  columns); T4 drops the trigger and columns (floor raised to T3).
+- A9 (F3): T2 readers read `note_index_state` and T2 writers write both
+  `notes` and `note_index_state` explicitly (not through the trigger); T3
+  writers write only `note_index_state` and T3 drops the
+  `notes_sync_index_state` trigger in the same release (floor raised to T2,
+  because 0.113.0 reads the notes columns and relies on the trigger; T2
+  writes `note_index_state` itself, so a rollback to T2 with the trigger
+  gone stays correct); T4 drops the columns (floor raised to T3).
+  Rollback-compat pair `index-state-write-stop` (T3 back to T2: trash,
+  restore and move a note, then assert `note_index_state` still holds the
+  T3 values).
 
 ### Gates and tests (each fails on main, passes with the change)
 
@@ -178,10 +191,13 @@ start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
   asserts an index-only walk.
 - A2: a test seeds a vault with 1 cold note among 1,000 and asserts the job
   reads only the cold id (query counter), red on main.
-- A3(b): a test asserts the embed path issues no `chunk_points` count.
+- A3: a test inserts a duplicate `(note_id, position)` after the old index
+  is dropped and asserts a unique violation.
 - A6: plan test for the `count()` shape; CrdtBloatSweep window test.
-- A7: `test/engram/query_budget_test.exs` budgets drop by one per tenant
-  transaction.
+- A7: written once the source is attributed.
+- A9: a test writes a note's embed state on T3 code, trashes and restores
+  it, and asserts `note_index_state` keeps the written values (red while the
+  trigger still exists after the write stop).
 - Prod check after each release: the slow log (`log_min_duration_statement`
   1000) shows 0 lines for each fixed shape for 7 days; Performance Insights
   `IO:DataFileRead` load down.
@@ -190,7 +206,7 @@ start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
 
 - Each release (normal release yes).
 - The `notes` repack that makes fillfactor 70 take full effect (data
-  window W1).
+  window W3, together with the A9/C7 column contract).
 
 ### Expected gain
 
@@ -200,7 +216,7 @@ start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
 - A4: cold name search 1.2 s to under 20 ms (1,894 to ~15 buffers per term).
 - A5: ~60 s to ~6 s per daily run (est); 418 s/week off the top statement.
 - A6: DailySnapshot ~20 s to ~5 s nightly (est); bloat sweep bounded.
-- A7: one round trip (~0.3 to 0.5 ms est) off 1.74M transactions a week.
+- A7: not known until the `SET statement_timeout` source is attributed.
 - A8: HOT ratio 37% to ~55-60% (est); +~125 MB of `notes` heap.
 - A9: ~115k of ~153k weekly `notes` updates leave `notes`; HOT toward ~90%
   (est); ~57 MB of columns and one trigger write per save gone.
@@ -222,43 +238,95 @@ a new lineage). The text can always be computed from it. So `content_ct`
 goes and every text reader derives the text from `crdt_ct`.
 
 1. **One NIF call per note.** Add `engram_native` function
-   `crdt_text(state, kind)`: Yjs update bytes in, the projected note text
-   out, byte for byte what `CrdtBridge.project_doc/1` returns today
+   `crdt_text(state, tail, kind)` (state may be nil, tail is the
+   `crdt_update_log` updates, item 2): Yjs update bytes in, the projected
+   note text out, byte for byte what `CrdtBridge.project_doc/1` returns today
    (frontmatter map projected by `Frontmatter.project/4` plus body, the raw
    frontmatter fallback, canvas notes through the canvas projection). Today
    that projection is Yex (already Rust) plus Elixir frontmatter code; the
    port moves the whole projection into Rust so a read is one call with no
    `Yex.Doc` resource and no per-key round trips (Rust-first rule,
-   `docs/context/native-nifs.md`). Golden tests pin byte identity against
+   `docs/context/native-nifs.md`). The room's checkpoint projection
+   (`CrdtBridge.project/2`) then calls the same NIF on its encoded state, so
+   the Elixir projection does not stay next to the Rust one. Golden tests pin byte identity against
    the Elixir projection, because `content_hash` must not move (a moved hash
    means a paid re-embed).
-2. **One reader function.** `NoteBody` gains one text function every reader
-   calls. Today 14 modules name `content_ciphertext`: `notes.ex`,
-   `sync_controller.ex` (sync pull), `workers/embed_note.ex` (search
-   indexing), `accounts/export/streamer.ex` (export), `notes/revisions.ex`,
-   `notes/crdt_checkpoint.ex`, `workers/crdt_bloat_sweep.ex`,
-   `crypto/user_dek_rotation.ex`, `workers/reencode_envelopes.ex`,
-   `crypto/aad_rebind.ex`, plus `crypto.ex`, `envelope.ex`, `note.ex`,
-   `note_body.ex`. They move to the one function; none decodes on its own.
+2. **Reuse the existing choke points, no new reader function.** The text
+   already has one decrypt point and one "current text" rule; the derive goes
+   there, not into a new `NoteBody` function next to them:
+   - `Crypto.decrypt_note_content/2` (`crypto.ex:713`, reached through
+     `Crypto.maybe_decrypt_note_fields/2` and `maybe_decrypt_note_body/2`):
+     every reader that loads `content_ciphertext` through
+     `NoteBody.note_fields/0` or `select_note/2` and decrypts it. Readers
+     reach the body this way, not by naming the column, so grepping
+     `content_ciphertext` (14 modules) undercounts them. The selected field
+     list changes too: `NoteBody.without_crdt/0` (`notes.ex:90`, the sync
+     and batch pages, DEK rotation) exists to NOT load the state, and must
+     load it after the switch.
+   - `Notes.current_text/3` and `authoritative_content/3` (`notes.ex:5074-5100`):
+     the rule "state plus the `crdt_update_log` tail when there is a tail,
+     else the stored body". The derive must keep it: a note's newest text
+     can sit in the tail with `crdt_ct` NULL (a genesis insert writes
+     `content: ""` and the body lives in the tail, `notes.ex:7582` comment,
+     #1339; `BackfillCrdtState` never seeds such a note by design). The NIF
+     therefore takes `(state | nil, tail updates, kind)`.
+   Readers that do not go through those two and need their own change:
+   - SQL byte reads of `content_ct`: `NoteBody.byte_length(:content)` in the
+     MCP/sync page byte budget (`budget_cut_rows`, `notes.ex:7746`,
+     `notes.ex:7947`) and `DataMigrations.NoteSizes` (`note_sizes.ex:59`);
+     `field_expr(:content_*)` and `@drift_sql` in `note_body.ex`.
+   - Search hit display (`Notes.search_hits_by_qdrant_points/2`,
+     `notes.ex:217-444`): it decrypts every hit note's content to re-derive
+     its chunks, and after C1 every big-note hit takes that path. After B
+     every search decodes the state of each hit note.
+   - `Revisions.copy_of/1` (`revisions.ex:256`) copies the content
+     ciphertext byte for byte into the version outbox, and
+     `Revisions.has_content?/1` plus `CrdtCheckpoint.had_text?/3`
+     (`crdt_checkpoint.ex:549`) treat a NULL `content_ciphertext` as "no
+     text". After B3 every recorded write would silently skip its version.
+     History must encrypt the derived text instead (one more encrypt per
+     recorded write), with a test that a write after the stop records a
+     version.
+   - Export (`accounts/export/streamer.ex:150-181`) loads every note's
+     content ciphertext with one `Repo.all` and ships it undecrypted. After
+     B it must decode states, so it needs a payload decision and paging
+     first; the bench row below compares against that.
+   - Crypto maintenance on the column: `UserDekRotation` (`:1247`, `:1413`,
+     `:1530`, `:2194`), `ReencodeEnvelopes` (`:612`), `AadRebind` (`:240`,
+     `:292`) must skip a NULL `content_ct` from B3 and stop naming it before
+     B4.
 3. **Workers without a CRDT room.** EmbedNote, export and sync pull do not
    open a room today; they read the stored row. They keep doing that: the
-   derive reads the same stored `crdt_ct` from the same row, so no room is
-   started. Freshness is unchanged because `content_ct` and `crdt_ct` are
-   written together by `NoteBody.put!/2` at each checkpoint (to be verified
-   by the drift audit, B0).
-4. **Writers.** Stop writing `content_ct`. `content_hash` stays a column,
-   computed by the writer from the text it already holds.
-5. **Things that use the text copy as a reference** and need a rework:
-   - `CrdtCheckpoint.ensure_projection_safe/2` compares the doc against the
-     stored text so an empty doc never overwrites a real body. Without
-     `content_ct` it compares against the stored `content_hash` and byte
-     size instead.
-   - CrdtBloatSweep's state/content ratio uses `byte_length(:content)`; it
-     moves to a stored text-size column (the one `DataMigrations.NoteSizes`
-     fills; verify the column name in B1).
-   - Notes with NULL `crdt_ct`: `BackfillCrdtState` must be done (0 live
-     notes with NULL state) before the read switch, or those notes would
-     read blank.
+   derive reads `crdt_ct` and the tail from the same statement, so no room
+   is started. `content_ct` and `crdt_ct` are written together by
+   `NoteBody.put!/2` at each markdown or canvas checkpoint (to be verified by
+   the drift audit, B0).
+4. **Only projectable notes.** `CrdtBridge.projectable?/1` is true for
+   `.md` and `.canvas` paths only. Every other text type is `:text` shaped
+   but non-projectable: its checkpoint is structural and writes only
+   `crdt_ct`, never `content_ct` (`crdt_checkpoint.ex:659-672`), so for those
+   notes the stored text is NOT the doc's projection. They keep `content_ct`
+   (or become projectable first, a separate change). The kind comes from the
+   path, which is encrypted or keyless on live rows, so B1 also stores or
+   derives the kind without decrypting the path per read. B0 counts live
+   notes and bytes by kind.
+5. **Writers.** Stop writing `content_ct` for projectable notes.
+   `content_hash` stays a column, computed by the writer from the text it
+   already holds. The text size must move with it: the `note_bodies_sizes`
+   trigger computes `content_bytes` from `content_ct`
+   (migration `20261103130000`), and `note_index_state.content_bytes`,
+   CrdtBloatSweep's ratio and the page byte budget read it. With
+   `content_ct` NULL every saved note would read 0 bytes, so the page
+   budget would stop cutting (500 rows of up to 10 MB in one MCP or sync
+   page on a 2 GiB task). B1 has the writer pass the text byte size and the
+   trigger keep it when `content_ct` is NULL; B2 moves the budget reads from
+   `byte_length(:content)` to that column.
+6. **Notes with NULL `crdt_ct`.** Legal with a tail (above). The blank risk
+   is a live projectable note with NULL `crdt_ct`, no tail and non-empty
+   `content_ct` (legacy, never seeded). Gate: 0 such rows before the read
+   switch, and the B4 drop checks it again on every install (below).
+   `CrdtCheckpoint.ensure_projection_safe/3` (`crdt_checkpoint.ex:636`) keys
+   on a NULL state, not on `content_ct`, so it needs no rework.
 
 ### Gate: the decode bench and the drift audit (B0, before any release)
 
@@ -274,14 +342,27 @@ and never printing note text:
   | MCP `get_notes` (4-query budget) | same | p99 under 5 ms per call at the batch cap |
   | Web note view | same | p99 under 10 ms for notes up to 1 MB |
   | Search indexing (EmbedNote) | same | under 2% of current pass time |
-  | Export | streamed | total time under +20% |
+  | Search hit display (one search at the hit cap, every hit note decoded) | decrypt + chunk per hit note | p99 under 20 ms per search |
+  | Export | one `Repo.all`, ciphertext shipped undecrypted (no decode at all) | decided after the export payload decision |
 
-  Also measured: peak native memory per decode (the 0.5 vCPU, 2 GiB tasks),
-  and CPU seconds per day at today's read volume (from PromEx read counts).
+  Also measured: peak native memory per decode, with a pass line (peak
+  under 4x the state size, and the 10 MB bucket under 200 MB, because the
+  tasks are 0.5 vCPU and 2 GiB), and CPU seconds per day at today's read
+  volume (from PromEx read counts).
+
+  A synthetic corpus does not hold real edit histories (66 prod notes carry
+  1,000 to 2,500 client ids), so the CI/staging bench is only the first
+  filter. The gate is the prod drift audit below, which decodes every note
+  anyway: it also records decode time and peak memory per size bucket and
+  per client-id bucket, and the thresholds above are checked against those
+  prod numbers.
 - **Drift audit:** a read-only maintenance job, run on staging and then on
-  prod with Todd's yes, that decodes every note's state and compares the hash
-  of the derived text with the hash of `content_ct`. It reports counts by
-  kind and size bucket only. Pass: 0 mismatches. Any mismatch is root-caused
+  prod with Todd's yes, that decodes every projectable note's state plus its
+  tail and compares the hash of the derived text with the hash of
+  `content_ct` (for a note with a tail the stored body is behind by design,
+  so it compares state-only text against `content_ct` and counts the tail
+  notes separately). It reports counts by kind and size bucket only, plus
+  the count of live notes with NULL state, no tail and non-empty content. Pass: 0 mismatches. Any mismatch is root-caused
   before B2; an unexplained mismatch is a fail (standing rule).
 - **Shadow mode in prod** (B1): the derive runs next to every real read on a
   sample, compares, and counts mismatches; it still returns `content_ct`.
@@ -324,14 +405,22 @@ and never printing note text:
 | Release | Step | Rollback floor |
 |---|---|---|
 | B0 | Bench + drift audit (no release) | unchanged |
-| B1 (T2) | NIF + one reader function + shadow compare (flag `body_from_state`, default off; shadow on). `content_ct` still read and written | unchanged |
-| B2 (T3) | Read switch: readers derive text (flag on). `content_ct` still written, so a rollback to B1 is safe | unchanged |
-| B3 (T4) | Write stop: new saves write `content_ct` NULL | raised to B2 (releases below B2 read `content_ct`) |
+| B1 (T2) | NIF + the derive inside the existing choke points + shadow compare (flag `body_from_state`, default off; shadow on). Writer passes the text size (item 5). `content_ct` still read and written | unchanged |
+| B2 (T3) | Read switch: readers derive text (flag on in infra, and the CODE default flips to on in this release). Budget reads move to the size column. `content_ct` still written, so a rollback to B1 is safe | unchanged |
+| B3 (T4) | Write stop: new saves of projectable notes write `content_ct` NULL. The derive is hard-wired: the flag is removed from `service_flags/schema.json` and no longer read | raised to B2 (releases below B2 read `content_ct`) |
 | B4 (T5) | Drop `content_ct`; repack `note_bodies` | raised to B3 (B2 still selects the column) |
 
 Flag `body_from_state` off at B2 flips readers back to `content_ct` with no
 deploy. After B3 the flag can no longer go off for rows saved since B3, so
-B3 waits for a 7-day clean B2.
+B3 waits for a 7-day clean B2, and B2's code default is on: a rollback from
+B3 to B2, a lost flags file or a self-host install with no flags file must
+not read the NULL column. The rollback-compat run for B3 to B2 runs B2 with
+no flags file.
+
+The B4 drop does not trust the prod audit alone: self-host installs jump
+releases and never run it. The drop migration runs a ledger check on that
+install first (0 live projectable notes with NULL `crdt_ct`, no tail and a
+non-empty `content_ct`) and refuses to drop otherwise.
 
 ### Gates and tests
 
@@ -340,8 +429,17 @@ B3 waits for a 7-day clean B2.
   NIF and through `CrdtBridge.project_doc/1`; red until the NIF exists.
 - A property test with random edit sequences on a Yex doc: NIF text equals
   `project_doc` after every step.
-- `ensure_projection_safe` test: an empty doc over a non-empty body is
-  refused using `content_hash`, with `content_ct` NULL.
+- Tail test: a genesis note (NULL state, body only in the tail) reads its
+  full text through the derive.
+- Non-projectable test: a `.txt` note edited through a room keeps serving
+  its stored text, not a projection.
+- Size test: after the write stop a saved note keeps a non-zero
+  `content_bytes`, and the page byte budget still cuts a page of large
+  notes.
+- History test: with recording on, a write after the write stop records a
+  version (red without the history change).
+- Drop guard test: the B4 migration refuses on a database holding one
+  NULL-state, no-tail note with content.
 - Rollback-compat pair `ci/rollback-compat/body-once-write-stop` (B3 rolled
   back to B2) and `body-once-drop` (B4 to B3).
 
@@ -363,14 +461,14 @@ and the `reencode_envelopes` job do half the work.
 
 | # | Item | Measured size | Design |
 |---|---|---|---|
-| C1 | `chunk_points.display_ct`: second encrypted text copy for old big-note chunks, writes stopped 12-03, still read | ~620 MB column (est, 643k rows) + 74 MB index + ~230 MB heap slack | Stop the reads (search snippets come from body slices, the `slice_sum` path exists); keep the DEK re-key of the column until it is dropped, so a rollback still reads valid ciphertext. Then drop the column and `chunk_points_with_display_index`, then repack `chunk_points`. No NULL backfill: the repack after the drop reclaims the bytes in one pass |
+| C1 | `chunk_points.display_ct`: second encrypted text copy for old big-note chunks, writes stopped 12-03, still read | ~620 MB column (est, 643k rows) + 74 MB index + ~230 MB heap slack | Stop the reads (search snippets come from body slices, the `slice_sum` path exists); keep the DEK re-key of the column while any rollback target reads it, so a rollback still reads valid ciphertext. Before the drop one release must stop NAMING the column at all: `field :display_ct` in `ChunkPoint` (`chunk_point.ex:34`) makes every struct select of `chunk_points` (search hits, rotation, orphan sweep) fail once the column is gone, the same reason 0.113.0 cannot survive the drop. So: T1 stops the reads; T3 (floor T2, no reader left above the floor) removes the schema field, the re-key and the `IdWindows` narrow; T4 (floor T3) drops the column and `chunk_points_with_display_index`; then repack `chunk_points`. Verify in T1 that rows holding `display_ct` also hold `slice_sum` (`Notes.slices?/2` needs it), else they show no snippet until re-indexed. No NULL backfill: the repack after the drop reclaims the bytes in one pass |
 | C2 | `note_bodies` TOAST slack | ~750 MB est (range 600-900): 4,005 MB on disk vs ~3,010 MB payload | Extend `Engram.Release.NotesRepack` from one table to a table list (same flag-gated, disk-floored run, one ledger per table). Repack now; repack again after B4 |
 | C3 | Index bloat | ~430 MB est | `REINDEX INDEX CONCURRENTLY`, one index at a time, in a quiet window: `note_attrs_vault_id_key_id_h_index` (~95 MB), `note_links_pkey` (~70), `note_links_source_note_id_position_index` (~55), `note_attrs_pkey` (~15). `name_terms_pkey` and the chunk_points indexes are rebuilt by A3 to A5 instead. Optional: replace `note_links_pkey` (surrogate `id`) with `(source_note_id, position)`, already unique, after an `id` reader check (12-03 F9g, ~98 MB) |
 | C4 | Date-sort indexes `notes_eff_updated_live`, `notes_eff_created_live` | 66 MB, 56 scans in 41 days | Keep unless Todd agrees the sort-by-date listing can use `notes_recent_index` or an in-memory sort capped per page. Product call |
 | C5 | Empty indexes `note_links_link_keys_stale_index` (21.6 MB, 0 entries), `attachments_link_keys_stale_index` (6.5 MB, 423 entries) | ~27 MB | Drop if no writer can still mark keys stale (check `links.ex:1402`); otherwise REINDEX, which shrinks them to a few pages |
 | C6 | `embedding_cache_pkey` | 47 MB for 15.5k rows | Add to the daily `Oban.Reindexer` list (it already reindexes `oban_jobs`); the table churns 1.96M rows, so a one-off would regrow |
 | C7 | `notes` legacy path/folder columns on live rows (#2523 remainder) and trigger-only columns (`tag_ids`, `content_digest`, `parse_code`, `link_keys_v`, `basename_id`) | ~66 MB + ~15 MB est | Path: a paced DataMigration NULLs `path_*` on live rows only (tombstones keep their path, the shape CHECK requires it); `folder_*`/`folder_id` readers move to `folder_ref_id`; then drop `notes_folder*`. Trigger-only columns leave the trigger and schema in A9's contract release |
-| C8 | Redundant indexes | ~55 MB | One CONCURRENTLY migration: put the INCLUDE of `folders_live_name_ids` on the unique `folders_live_name`, drop the copy; drop `attachments_folder_ref_live` (prefix of `_live_id`), `attachments_name_key_live` (8 scans), `vault_daily_metrics_user_id_index`, and `notes_user_id_vault_id_folder_hmac_index` after a 1-week scan re-check |
+| C8 | Redundant indexes | ~55 MB | One CONCURRENTLY migration: put the INCLUDE of `folders_live_name_ids` on the unique `folders_live_name`, drop the copy; drop `attachments_name_key_live` (8 scans), `vault_daily_metrics_user_id_index`, and `notes_user_id_vault_id_folder_hmac_index` after a 1-week scan re-check |
 | C9 | `wal_keep_size` 256 MB with no replicas or slots | ~448 MB of WAL on disk; up to ~190 MB freeable at 64 MB | Set to 64 MB in the RDS parameter group (engram-infra `main/envs/prod/rds.tf`). Gate: AWS doc check that PITR uses archived WAL, not `wal_keep_size` (not verified in two audits) |
 | C10 | Manual RDS snapshots (backup storage, not DB disk) | 3 x 20 GB allocated | Delete `pre-r5-drop-chunks` of 12-11 once the 12-12 one is confirmed as the pre-drop copy |
 
@@ -382,14 +480,18 @@ triggers (nothing unused), Oban, client_logs, embedding_cache retention.
 
 - T1: C1 read stop (code; the column is still re-keyed); C2 repack code
   (table list); C6 Reindexer entry.
-- W1 (data window): C2 `note_bodies` repack; C3 REINDEX batch; the `notes`
-  repack for A8.
+- W1 (data window): C2 `note_bodies` repack; C3 REINDEX batch.
 - T2: C5, C8 index drops; C7 path NULL DataMigration (kill switch, paced).
-- T3: drop `display_ct` and its index. Needs the floor at T1 or later,
-  because 0.113.0 selects `display_ct` (Ecto lists it) and errors once it
-  is gone; T3 raises the floor to T2 anyway (A9, E-F5).
-- W2: `chunk_points` repack.
-- T4/W3: notes column contract (A9, C7) and a `notes` repack.
+- T3 (floor T2): remove `display_ct` from the `ChunkPoint` schema, the
+  rotation re-key and the `IdWindows` narrow. Safe because no release at or
+  above the floor reads it for display (T1 stopped).
+- T4 (floor T3): drop `display_ct` and `chunk_points_with_display_index`.
+  The floor must be a release that does not name the column: T2 still lists
+  it in `ChunkPoint`, so a T3 drop with the floor at T2 would break every
+  `chunk_points` struct select after a rollback to T2.
+- W2 (after T4): `chunk_points` repack.
+- T4/W3: notes column contract (A9, C7) and a `notes` repack, which also
+  applies the A8 fillfactor.
 
 Disk check for repacks: `NotesRepack.need_bytes/1` = repacked size + WAL
 margin + 3 GiB hard floor + margin. For `note_bodies` (~3.3 GB after
@@ -403,24 +505,27 @@ the margin is short.
 
 - C1: a search test on a chunk_points row that still has `display_ct` shows
   the snippet from the body slice (red on main, which reads `display_ct`);
-  rollback-compat pair `display-ct-drop` (T3 back to T1).
+  rollback-compat pair `display-ct-drop` (T4 back to T3).
 - C2: `notes_repack_test.exs` grows a `note_bodies` case: the run refuses
   below the disk floor and repacks the second table with its own ledger.
-- C5/C8: plan tests still pass with the indexes gone (no test depends on
-  them); a `last_idx_scan` re-check on prod one week before the drop.
+- C5/C8: plan tests still pass with the indexes gone; a `last_idx_scan`
+  re-check on prod one week before the drop. `attachments_folder_ref_live`
+  stays: migration `20261203110100` kept it on purpose because without it
+  the folder-delete release plans the attachments UPDATE on the non-partial
+  index (FolderRefReleaseTest, 200 heap fetches instead of 0).
 - C7: DataMigration test: live rows NULLed, tombstones untouched, kill
   switch stops it.
 
 ### Prod steps that need Todd's yes
 
-Every repack and REINDEX window (W1 to W3); the `display_ct` drop (T3, floor
+Every repack and REINDEX window (W1 to W3); the `display_ct` drop (T4, floor
 raise); C4 decision; C9 setting; C10 snapshot delete.
 
 ### Expected gain
 
 C1 ~695 MB + ~230 MB slack; C2 ~750 MB (partly regrows); C3 ~235 MB beyond
 what A rebuilds (~430 MB total); C5 ~27 MB; C6 ~45 MB (regrows); C7 ~81 MB;
-C8 ~55 MB; C9 up to ~190 MB of WAL. Total ~2.3 GB plus WAL (est), of
+C8 ~53 MB; C9 up to ~190 MB of WAL. Total ~2.3 GB plus WAL (est), of
 which C1, C3, C5, C8, C9 are durable and C2, C6 partly regrow.
 
 ## 5. Workstream D: data retention
@@ -431,8 +536,9 @@ which C1, C3, C5, C8, C9 are durable and C2, C6 partly regrow.
 so nothing has ever been purged (`notes_trashed_deleted_at`: 0 scans). About
 5,550 notes are past their 30-day window (est), ~75 MB of bodies and child
 rows; all trash holds ~200 MB of bodies and grows. Each trashed note also
-keeps its `note_attrs` (5% of rows), `note_index_state` and `name_terms`
-rows.
+keeps its `note_attrs` (5% of rows) and `note_index_state` rows. Its
+`name_terms` rows already go at trash time (`NameTerms.on_note_deleted/2`
+through `DeleteNoteIndex`, `name_terms.ex:327`), contrary to the audit.
 
 **Known medium risk: one bad note stalls the batch.** `TrashPurge.purge/2`
 maps `purge_one/2` over the batch. An `{:error, _}` from the index delete is
@@ -446,16 +552,16 @@ other owners wait until it drains (~1,000 runs for a 10k-note bulk delete).
 
 **Design.**
 
-- **Per-note isolation, not a silent rescue.** Each note is stripped in its
-  own transaction (it already is) and an exception in one is caught at the
-  note boundary, logged at error with the note id and reason (no content),
-  counted in `trash_purge_failed_total{reason}`, and recorded in a small
-  `trash_purge_failures (note_id, attempts, last_reason, next_attempt_at)`
-  table. Discovery skips notes whose `next_attempt_at` is in the future
-  (backoff 1 h, 6 h, 24 h); after 5 attempts the note is parked and an
-  alert fires. The batch always continues. This is a catch with a record
-  and an alert, not `rescue _ -> :ok`; the root cause of any parked note is
-  fixed by hand.
+- **Per-note isolation through Oban, no new table.** A note whose strip
+  raises is handed to its own per-note strip job (unique on the note id)
+  instead of failing the batch job. Oban already gives that job attempts,
+  backoff, the recorded error and discard after `max_attempts`; the
+  discard alerts through the existing Oban discard alerting, and
+  `trash_purge_failed_total{reason}` counts it. Discovery skips notes that
+  have a live per-note job (the unique key), so one bad note no longer
+  leads every run. A separate `trash_purge_failures` ledger would rebuild
+  Oban's attempt and backoff bookkeeping, so it is not added. The root
+  cause of any discarded note is fixed by hand.
 - **Fair discovery:** a keyset scan by `deleted_at` that skips owners whose
   per-run share is full, bounded to a few pages per run, so one big deleter
   cannot block the rest.
@@ -472,7 +578,7 @@ design and cannot be restored except from a snapshot.
 **Gates.** Staging already passed (`stripped=1 kept=0 failed=0`, 12-12).
 Before the flip: confirm S3 version-blob delete on staging (not verified in
 #2192). T1 tests: a note whose strip raises does not stop the others (red on
-main); a parked note is skipped; one owner with 600 old notes does not
+main); a note with a live per-note strip job is skipped by discovery; one owner with 600 old notes does not
 starve another owner (red on main).
 
 **Gain.** ~75 MB now (est), and trash stops growing without bound.
@@ -550,14 +656,19 @@ Carried from older audits, still open: per-row NOTIFY triggers on 14 tables
 metrics exporter's own queries (150 + 117 s/week, the #2 and #4 statements:
 the lever is the scrape interval).
 
-**E-F5, derived rows of trashed notes.** When a note is trashed, delete
-its `note_attrs`, `name_terms` and `note_index_state` rows; rebuild them on
-restore (they are derived). Two releases: T2 ships the rebuild-on-restore
-(a restore with missing rows rebuilds them; harmless while rows still
-exist), T3 starts deleting at trash time (floor raised to T2, because a
-release below T2 restores a note without rebuilding its rows). Test: trash,
-restore, and the note is found by name and field search again (red on main
-once deletion is on). Gain: 10-25% of those tables (est).
+**E-F5, derived rows of trashed notes.** `name_terms` already follow
+this rule: the shared delete hook (`DeleteNoteIndex` ->
+`NameTerms.on_note_deleted/2`) deletes them at trash and clears the stamp
+so a restore rebuilds them. `note_attrs` joins that same hook and the same
+stale-stamp rebuild on restore; no second path. `note_index_state` stays:
+it is one small row, the notes INSERT/UPDATE trigger re-creates it until
+A9 drops the trigger, and after A9 it is the only copy of the embed state,
+so deleting it would make every restore a paid re-embed. Two releases: T2
+ships the rebuild-on-restore for `note_attrs` (harmless while rows still
+exist), T3 starts deleting them at trash time (floor raised to T2, because
+a release below T2 restores a note without rebuilding them). Test: trash,
+restore, and the note is found by field search again (red on main once
+deletion is on). Gain: ~5% of `note_attrs` (est, the trashed share).
 
 **E-F13.** A Grafana alert, no code. S.
 
@@ -619,5 +730,10 @@ DB bytes, so they sit in this effort only where they touch the schema:
 - Exact TOAST slack and index bloat (C2, C3): `pgstattuple` is not installed.
 - Which vault each slow head walk hit (A2): the slow log has no parameters.
 - Decode cost and drift (B0): not measured at all yet.
+- Live notes and bytes by kind (B item 4): how many are non-projectable and
+  keep `content_ct`.
+- The source of the 1.74M weekly `SET statement_timeout` calls (A7).
+- Whether `chunk_points` rows holding `display_ct` also hold `slice_sum`
+  (C1).
 - Qdrant leftovers (D3) and S3 attachment blobs past 30 days (D2).
 - Whether RDS PITR needs `wal_keep_size` (C9).
