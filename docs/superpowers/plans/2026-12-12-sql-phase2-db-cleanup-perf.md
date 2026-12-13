@@ -29,6 +29,8 @@ approved by Todd 2026-12-12; each prod step below still needs its own yes._
 | Turn on `trash_purge` in prod: engram-infra#2192, revert #2193 ready. Before: confirm S3 version-blob delete on staging | S (flags PR) | **yes** (deletes user data) |
 | `wal_keep_size` 256 to 64 MB (C9), after the AWS PITR doc check | S (RDS parameter) | **yes** |
 | Delete the 12-11 `pre-r5-drop-chunks` snapshot (C10); keep 12-12 for 30 days | AWS | **yes** (irreversible) |
+| G1c step 1: remove the `folder_ops` key from both envs' `service_flags.json`, `schema.json` and `tests/test_check_service_flags.sh` (infra first, backend in T1e) | S (flags PR) | no (god merges) |
+| G1d: add `name_reads` and the redundant `path_write_stop: true` and `notes_name_unique_build: true` values to flags PR B (`chunks_write_stop` and `chunk_points_backfill` are already in engram-infra#2195) | S (flags PR) | no (god merges) |
 | Grafana alert on `age(datfrozenxid)` over 500M (E-F13) | alert | no |
 | Read-only checks: D2 attachment GC state in Loki; D3 Qdrant count of points for trashed notes / gone vaults; A1 fleet dead-weight count as the maintenance role | read-only | no |
 
@@ -40,6 +42,8 @@ approved by Todd 2026-12-12; each prod step below still needs its own yes._
 | T1b query shape | A2 head warming by candidate ids; A6 DailySnapshot `count()`, CrdtBloatSweep window, TenantScan keyset; A7 only once the `SET statement_timeout` source is attributed (the tenant path already folds it, `repo.ex:406`). The exact point recount stays (spec A3) | code |
 | T1c retention and trash | D1 per-note isolation through a per-note Oban strip job (no new table) + fair discovery; #1509 debounce + zero-chunk marker; D4 `surface_active` 90 d, daily metrics 90 d + monthly rollup | code + small table |
 | T1d storage code | C1 stop reading `display_ct` (re-key kept); C2 `NotesRepack` takes a table list; C6 `embedding_cache_pkey` in the daily Reindexer | code |
+| T1e old code cleanup (G1) | G1a floor gates (`floors?`, `root_writes?`, `@reads_release`, test levers); G1b fleet reader-level gates; G1c backend half of `folder_ops` (after the T0 infra PR); G1f stale rollback-compat pairs, CI only, keep one as template and keep `chunks-drop/`; archive the dead context docs (spec section 8). Safe with no floor raise: every gate is already constant at floor 0.111.0 and a rollback to 0.113.0 behaves the same. Own tests: the gate-free paths stay covered by the existing write-stop, location and floor tests | code + CI + docs |
+| T1f plugin hash dual-write (G1e) | Stop writing the legacy `syncedHashes` format; keep `importHashes`. Plugin repo, own release, independent of the train | plugin code |
 
 Rollback: to 0.113.0, safe (new indexes unused). A per-note strip job
 left queued names a worker 0.113.0 does not have; the existing
@@ -67,6 +71,7 @@ One table per night if the disk margin is short (spec section 4: a
 | T2b readers | A9 step 1: embed bookkeeping readers read `note_index_state`, writers write `notes` AND `note_index_state` explicitly; E-F5 step 1: restore rebuilds missing `note_attrs` | code |
 | T2c body once, shadow | B1: `crdt_text(state, tail, kind)` NIF inside the existing choke points (`Crypto.decrypt_note_content/2`, `Notes.current_text/3`), projectable notes only, writer passes the text size, shadow compare on a sample (flag `body_from_state` default off) | NIF + code |
 | T2d path data | C7 step 1: fresh inventory of `path_*`/`folder_*` readers; paced DataMigration NULLs `path_*` on live notes (kill switch) | data migration |
+| T2e test suite shape (G3) | Flip the default test config (`config/test.exs:21-57`) to prod's post-contract schema; keep a small explicit mid-upgrade suite while G2 exists. Fix failures it surfaces, never skip. Must merge before any G2 delete | test config |
 
 Rollback: to T1, safe. Below T1: correct but slower plans. Floor unchanged.
 
@@ -123,6 +128,20 @@ until those kinds are projectable.
 If the B0 bench or any B gate fails, T3d, T4c and T5 drop out and the rest
 of the train ships unchanged (spec section 3 lists the alternatives).
 
+### G2: blocked on Todd's self-host decision (decision 15)
+
+None of this is scheduled until Todd picks. With the default (option 1,
+self-host consolidation) the order is: the consolidation release ships in
+T2 or T3 (self-host boot finishes the rework steps before serving), is
+live for one release, and then the dual-read deletes follow.
+
+| Item | Earliest release | Why then |
+|---|---|---|
+| G2a boot steps for finished contracts (SaaS-only leftovers under option 1; whole files under option 2) | T4 | Needs the consolidation release live first; `BootStep` stays |
+| G2b rework data migrations and backfill workers (leftovers under option 1; whole files under option 2) | T4 or T5 | Same; `DataMigrationsRunner` stays |
+| G2c dual reads and writes in `Location`, `PathWrites`, `Keys`, marker writers | T4, after T2d has NULLed the `path_*` values | Hot read paths: delete in small PRs with the RLS plan tests green; `path_*` columns stay until T4b |
+| G1f `chunks-drop/` rollback-compat pair | T4 | Floor reaches T3 |
+
 ### Outside the train (own gates)
 
 - #2655 / #2656: retrieval comparison first, then a version-stamped
@@ -166,6 +185,9 @@ of the train ships unchanged (spec section 3 lists the alternatives).
 | E-F13 XID alert | early warning | s | low | no |
 | F4 checkpoint_timeout 15 min | fewer full-page WAL writes (not measured) | s | low | yes (setting) |
 | F10 t4g.large | hit ratio 97.6% to >99.5% est; +$47/month | s | low | yes (money) |
+| G1 old code, no decision (floor and fleet gates, `folder_ops`, unread schema keys, plugin hash dual-write, stale rollback-compat pairs) | ~1,600 lines deleted (~180 lib, ~500 tests, ~1,200 CI) | m | low | release only (infra flags by god) |
+| G2 old code, after the self-host decision (dual reads and writes, rework migrations and workers, finished boot steps) | ~10,000 lines (~4,300 lib, ~6,000 tests) | l | high (hot read paths; self-host jump) | yes (decision 15) |
+| G3 default test suite on prod's shape | tests match prod; deletes tested on the real shape | s | medium (surfaces failures) | release only |
 
 Totals (est): A fixes every 1 s+ shape in the 14-day log except one-off
 migrations; C and D free ~2.6 GB of 9.25 GB; B frees ~1.5 GB more.
@@ -186,3 +208,4 @@ migrations; C and D free ~2.6 GB of 9.25 GB; B frees ~1.5 GB more.
 12. Partition key for the per-note tables at scale (F11) [decide `user_id` now, build only before a table nears ~100 GB].
 13. Delete the 12-11 pre-R5 snapshot [yes; keep the 12-12 one 30 days].
 14. Drop `note_links`' surrogate `id` key for `(source_note_id, position)` (~98 MB) [yes, after an `id` reader check].
+15. Self-host upgrade path, which decides whether ~10,000 lines of old code (spec G2) can go. The playbook promises self-hosters can jump from any old release with no operator step. Option 1: self-host boot finishes the remaining rework steps before serving, so dual reads and gates are deleted and the catch-up steps stay. Option 2: a required upgrade stop for self-hosters below 0.113, which deletes nearly everything but breaks the promise [option 1].

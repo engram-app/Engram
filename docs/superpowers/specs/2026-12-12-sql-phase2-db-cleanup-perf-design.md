@@ -14,7 +14,7 @@ pages one at a time, and that about 2.6 GB of the database is reclaimable
 without changing the product, plus about 1.5 GB more if each note body is
 stored once instead of twice. This doc merges that audit with what is left
 of the SQL rework (the 12-03 scale audit, the open issues and the path
-retirement) into one effort with six workstreams:
+retirement) into one effort with seven workstreams:
 
 - **A. Slow queries:** fix the 1 s+ lines (index and query changes).
 - **B. Store each note body once:** keep the CRDT state, derive the text.
@@ -23,6 +23,8 @@ retirement) into one effort with six workstreams:
 - **E. 1M-user items** from the 12-03 audit, each marked done, open or
   needs Todd.
 - **F. Rules** every step follows.
+- **G. Old code cleanup:** delete the code, flags and tests the SQL rework
+  left behind (section 8).
 
 ### Inputs
 
@@ -721,7 +723,125 @@ DB bytes, so they sit in this effort only where they touch the schema:
 9. **No note text or user identifiers** in logs, reports, benches or audit
    output: counts, sizes and hashes only.
 
-## 8. Not measured (settle before the step that needs it)
+## 8. Workstream G: old code cleanup
+
+Todd 12-12: "we need to make sure we are cleaning up all the old code too."
+Source: the read-only dead-code audit of 2026-12-12 (backend `origin/main`
+0.113.1, plugin 1.43.0, engram-infra `main`). Migration files themselves are
+never deleted: old `*_drops.exs` files stay (as a no-op `up` where the code
+they call goes away), and ledger names are never reused.
+
+Terms: the **rollback floor** is the oldest release SaaS may roll back to
+(`release-v0.111.0` today). A **gate** is a runtime check ("is this ledger
+done", "is this release old enough") that picks the old or the new code
+path. A **ledger** is the table row that records a data migration or boot
+step as done. A **dual read or write** is code that handles both the old and
+the new data shape.
+
+### G1. Removable now, no decision needed (about 1,600 lines)
+
+Every item is already constant on SaaS and on self-host, because the
+compiled floor (0.111.0) is at or above every gate release. Estimates are
+from the audit, not a line count of a finished diff.
+
+| Id | What | Files | Est. lines | Why dead | Must stay | Risk |
+|---|---|---|---|---|---|---|
+| G1a | Compile-time floor gates `floors?` and `root_writes?`, `floor/0`, the ChunksContract floor check, the `@reads_release` attrs and `reads_release/0`, and the test levers `:write_stop_floors`, `:marker_stop_floors`, `:root_refs_floor` | `folders/write_stop.ex:178-181`, `attachments/write_stop.ex:66-69`, `folders/marker_stop.ex:47-50`, `notes/path_writes.ex:100-103`, `folders/rows.ex:98-118` (plus 7 call sites), `release/notes_path_contract.ex:108-125`, `release/chunks_contract.ex:57`, `config/test.exs:42,57`, floor-case tests in `write_stop_test`, `attachments/write_stop_test`, `marker_stop_test` | lib ~110, tests ~200 | All `@reads_release` values (0.88.0 to 0.111.0) are at or below the compiled floor, and the floor only rises, so these are `true` on every build | `Engram.Release.Floor`, the core cases of `floor_test.exs`, `priv/release_floor_contains` (the merge-time check reads it), `:contract_floors` until G3 flips the suite | low |
+| G1b | Fleet reader-level gates: `fleet?` in both write stops, `Location.s5_reads/0`, `Attachments.Location.s6_reads/0`, `NoteName.fleet_ready?`, `Name.writer_level`, and the fleet tests (`backfill_note_names_fleet_test` 151, `backfill_name_terms_fleet_test` 102, fleet cases in the write-stop tests) | `folders/write_stop.ex:186-193`, `attachments/write_stop.ex:79-82`, `notes/location.ex:111`, `attachments/location.ex:53`, `data_migrations/note_name.ex:97-110` | lib ~60, tests ~300 | Every node that can run (at or above the floor, during a rolling deploy or a rollback) already answers the level; the levels are constants 1 and 2 and both shipped below 0.90. A single-node self-host has no peers | `Engram.Cluster.Readiness` (still used by `crypto/compression_gate.ex:99` and `reconcile_note_payloads.ex:480`) | low |
+| G1c | `folder_ops` service flag | backend `service_config/overrides.ex:91-96,206`; infra `main/envs/prod/service_flags.json:5`, `main/envs/staging-fastraid/service_flags.json:5`, `service_flags/schema.json`, `tests/test_check_service_flags.sh:17,60` | ~12 | No reader in lib. Its own comment says remove once the floor reaches Q2 (0.109.0); the floor is 0.111.0 | `user_channel.ex:57` `features: folder_ops: true` (old plugins read it, `plugin/src/channel.ts:1595`) | low. Order matters: infra first (json and schema), then backend, or the flags loader warns on an unknown key |
+| G1d | Infra schema keys with no reader: `name_reads` (appears only in a comment at `notes/location.ex:156`; the real lever is the test-only `:name_reads_ledger`). `chunks_write_stop` and `chunk_points_backfill` are already covered by engram-infra#2195, so G1d only adds `name_reads`. Also the redundant values `path_write_stop: true` and `notes_name_unique_build: true` in both envs (code default, or ledger closed in prod) | infra `service_flags/schema.json:8,16,17`, `service_flags.json:2,3`, `tests/test_check_service_flags.sh:18-19,21-24` | ~14 | No match in backend `lib/` or `config/` | `notes_repack` (the W windows use it), `trash_purge`, `direct_attachments` | low |
+| G1e | Plugin old hash-format dual-write: the local-only `syncedHashes` legacy format ("remove after one release cycle") | `plugin/src/main.ts:167,1066-1069,2236-2237`, `sync.ts:4718` `exportHashes` | ~15 now, ~35 with the import later | Written since 2026-03 for one release cycle; nothing reads it back | `importHashes` (`sync.ts:4818`) for one more plugin release | low (worst case is one re-hash) |
+| G1f | Rollback-compat pairs whose transition is below the floor: `explicit-folders` 230, `folder-hash-drop` 130, `notes-path-expand` 165, `chunks-removal` 453, `test/scripts/rollback_compat_chunks_removal_test.sh` 192, root `explicit-reads-probe.exs`, `folder-table-ledgers.exs`, and the default `pair: explicit-folders` in `.github/workflows/rollback-compat.yml:64` | `ci/rollback-compat/*` | ~1,200 | The OLD image now resolves to a release at or above 0.111.0, which no longer writes the shapes these pairs seed. Judged from the seed descriptions; no run proves it | `trash-purge/` (live), the shared scripts (`folder-checks.sh`, `judge-migrations.sh`, `check-jobs.py`, `old-refs.sh`), and `chunks-drop/` (180 lines) until the floor passes 0.113, then it goes too (T4) | medium: an archived harness pattern is lost, so keep one pair as the template |
+
+Also in G1: archive (move, do not delete) the context docs for finished
+systems, about 720 lines: `docs/context/notes-chunks-hyperopt.md` 587,
+`derived-vs-marker-folders.md` 132, the old chunks paragraph in
+`rollback-floor.md:10`; update the `folder_ops` row in
+`plugin-compat-shims.md`. Keep `data-migrations-ledger.md` and
+`fleet-path-only-data-migration-bugs.md` (still true while G2 exists).
+
+Totals: about 180 lib lines, 500 test lines, 1,200 CI pair lines and 25
+infra lines.
+
+### G2. Blocked on Todd's self-host upgrade decision (about 10,000 lines)
+
+Why blocked: `docs/context/migrations-playbook.md:155-170` promises "no
+required ordering of upgrades": a self-hoster can jump from any old release
+to the newest and must converge with no operator step.
+`test/engram/data_migrations/self_host_jump_test.exs` (924 lines) tests it.
+`rollback-floor.md:14` says the floor is never read at runtime and does not
+limit self-host. So every boot step, rework data migration and ledger-gated
+dual read is dead on SaaS (all ledgers are done) but is still the self-host
+upgrade path, including fresh installs, which boot in the old shape until
+their own ledgers close (`notes/location.ex:310-314`).
+
+| Id | What | Files | Est. lines | Why dead on SaaS | Must stay | Risk |
+|---|---|---|---|---|---|---|
+| G2a | Boot steps for finished contracts: `folder_hash_drop`, `notes_path_expand`, `notes_path_contract`, `chunks_contract` (incl. the self-host copy path), the `release.ex:328-332` list, 6 `@types` and `@flags` entries in `overrides.ex:156-172`, 6 infra schema keys, and their tests (299, 632, 401, 344) | `release/folder_hash_drop.ex` 85, `notes_path_expand.ex` 212, `notes_path_contract.ex` 176, `chunks_contract.ex` 243 | lib ~720, tests ~1,680, config ~30 | Ledgers closed on SaaS; each costs one cached ledger read per boot | The `BootStep` framework (541 lines; T3c, T4b and T5b reuse it). The `*_drops.exs` migration files stay (no-op `up`). Never reuse ledger names | medium: a self-host that skipped a step keeps dropped columns and indexes, and code that assumes they are gone breaks there |
+| G2b | Rework data migrations and their backfill workers: `folder_table` 727, `root_refs` 237, `note_name` 132, `note_name_key` 92, `attachment_name_key` 115, `name_terms` 164, `note_split` 240, workers `backfill_note_names` 515 and `backfill_name_terms` 146, the runner list `workers/data_migrations_runner.ex:32-51`, kill-switch and pace keys (~20 lines plus infra schema keys), tests (`note_name_test` 566, `folder_table_test` 378, `folder_table_lock_test` 225, `root_refs_test` 167, `note_name_key_test` 117, parts of `self_host_jump_test`) | `lib/engram/data_migrations/`, `workers/` | lib ~2,400, tests ~1,900 | Ledgers done on SaaS (the contract steps that need them ran) | `DataMigrationsRunner` and its hourly and `@reboot` crons (`config/config.exs:310-311`; IndexVersions, NoteMeta, CanvasShape and others still use it), the ledger table and rows (audit), `Backfill.*` helpers if other users remain | medium |
+| G2c | Ledger- and catalog-gated dual reads and writes: `notes/location.ex` (1,300 lines, est. 400-500 are pre-names branches: `on?`, `names_only?` with 18 call sites, path-key arms, drift fallback, latch), `notes/path_writes.ex` (~140 of 160), `notes/keys.ex` hmac-vs-id switch (~60 of 170), `attachments/write_stop.ex` 83, `folders/marker_stop.ex` 51, marker writers `notes.ex:541-850` and `Rows.ensure_markers` (est. 200-300), 9 `Rows.explicit_reads?` branches, and the test-only ServiceConfig levers read on every call (`:name_reads_ledger`, `:note_name_key_ledger`, `:attachment_name_key_ledger`, `:path_contracted`, `:path_write_gate`). Tests ~2,500 (`path_write_stop_test` 452, `location_read_switch_test` 183, `location_latch_test` 248, `marker_stop_test` 447, `marker_stop_surfaces_test` 155, `non_vault_path_writes_test` 190, half of `explicit_reads_test` 524, e2e `test_102_marker_stop_on.py` 81) | `notes/location.ex`, `notes/path_writes.ex`, `notes/keys.ex`, `notes.ex`, `folders/` | lib est. 1,000-1,300 (not line-audited), tests ~2,500 | In prod every gate is true (`contracted?` is true because the path drop ran, the ledgers are done and the marker stop is on), so the "off" branches never run | Tombstones keep their stored path (`path_writes.ex:9`). `path_*` columns stay until T2d and T4. RLS plan tests (`location_rls_plan_test`, `location_name_lookup_plan_test`) stay green | high: these are the hot read paths (lookup, listing, manifest) |
+
+Totals: about 4,300 lib lines and 6,000 test lines.
+
+**Decision for Todd (self-host upgrade path).** The playbook promises
+self-hosters can jump from any old release to the newest with no operator
+step. That promise is why G2 code still exists.
+
+1. **Recommended: self-host consolidation.** On self-host only, boot runs
+   the remaining rework steps to completion before it serves traffic.
+   Self-host already takes downtime on upgrade, and SaaS is already done.
+   After that every gate and dual read is a constant, so G2c (the dual
+   reads and writes, the biggest and riskiest part) is deleted. The data
+   migrations and boot steps (G2a, G2b) stay as the catch-up path that
+   runs at boot, so only their SaaS-only leftovers (flags, kill switches,
+   dead tests) go, and the promise holds. Fresh installs get the final
+   schema directly.
+2. **A required upgrade stop.** Self-hosters below 0.113 must pass through
+   one named release before going past it. This deletes nearly all ~10,000
+   lines, including the catch-up code itself, but breaks the "no required
+   ordering" promise and the jump test.
+
+Not verified: whether any self-host install still sits mid-rework. The
+telemetry census could answer it before the consolidation release.
+
+Gate for G2 (either option): the consolidation release ships and is live,
+and the dual-path code is deleted at least one release later, with the
+RLS plan tests green.
+
+### G3. Flip the default test suite to prod's shape
+
+`config/test.exs:21-57` runs `path_contracted false`, `path_write_gate
+false`, `contract_floors :hold` and `folder_marker_stop false` (~35 lines).
+So the default suite exercises release O's mid-upgrade schema with paths and
+markers written, not prod's post-contract schema; only opt-in tests (for
+example `manifest_after_contract_test`) run the contracted shape. Flip the
+default to prod's shape and keep a small explicit mid-upgrade suite while
+G2 exists. Do it in T2, before any G2 delete, so those deletes are tested on
+prod's shape. Risk medium: the flip will surface failures; fix them, never
+skip them. Gate: the flip PR is green on CI.
+
+### G4. Plugin items not in this effort
+
+- Old-server shims (`api.ts:157-158,296,632-654` version probe for servers
+  before 0.59 and its `/health` call per join; `api.ts:872,917` base64
+  attachment fallbacks; `channel.ts:956-964` `next_id`; `sync.ts:12554` `seq`
+  fallback; ~110-150 lines). Dead on SaaS but live for self-hosted servers
+  of any version, because the plugin has no minimum server version. Needs a
+  plugin minimum-server decision from Todd. `caps=name_taken`,
+  `features.folder_ops` and `attachment_batch_delete_origin` stay.
+- Old local-state migrations (`auth-state.ts`, `settings-migrate.ts`,
+  `backend-mode.ts`, ~60 lines): keep. They are cheap and protect users who
+  skipped releases.
+
+## 9. Not measured (settle before the step that needs it)
+
+- The G2c line counts for `Location` and the marker writers are estimates
+  from module docs and call-site counts, not a line-by-line audit.
+- No reliable unused-function scan was done (`mix xref` needs a compile).
+  Every function in G was checked by hand.
+- Prod ledger rows were not queried for G; done-ness comes from the docs.
+- The G1f pairs are judged dead from their seed descriptions; no run
+  proves it.
 
 - Fleet-wide reconcile dead weight (A1): 14,070 of 32,945 entries in 3
   tenants; the rest needs one count as the maintenance role.
