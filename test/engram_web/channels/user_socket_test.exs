@@ -423,6 +423,7 @@ defmodule EngramWeb.UserSocketTest do
     defp ws_upgrade(path, protocols) do
       conn =
         Plug.Test.conn(:get, path)
+        |> Plug.Conn.put_req_header("host", "www.example.com")
         |> Plug.Conn.put_req_header("connection", "upgrade")
         |> Plug.Conn.put_req_header("upgrade", "websocket")
         |> Plug.Conn.put_req_header("sec-websocket-version", "13")

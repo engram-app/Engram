@@ -29,13 +29,10 @@ defmodule EngramWeb.Endpoint do
       max_frame_size: 8_000_000
     ],
     longpoll: false,
-    # Phoenix 1.8 `authToken`: the client sends its credential in the
-    # `sec-websocket-protocol` header instead of the URL, so it never lands
-    # in an access log that records URLs. `UserSocket.connect/3` prefers it
-    # and still accepts the `token` query param from older clients.
-    # Must be a top-level socket option: Phoenix overwrites a `websocket:`
-    # level `auth_token` with the top-level value (nil), and the header is
-    # then never read.
+    # Phoenix 1.8 `authToken`: the credential rides `sec-websocket-protocol`, not
+    # the URL, so URL access logs never hold it. `UserSocket.connect/3` still
+    # takes the `token` query param from older clients. Top-level only: Phoenix
+    # overwrites a `websocket:` level `auth_token` with this value (nil if unset).
     auth_token: true,
     drainer: [batch_size: 1_000, batch_interval: 2_000, shutdown: 25_000]
 
