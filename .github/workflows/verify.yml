@@ -2618,7 +2618,7 @@ jobs:
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
       - name: Upload kwsearch arm64 binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
           path: |
@@ -2644,7 +2644,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, isolated, heavy]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (aarch64 target)
         # Same install and lock as the `native` job's toolchain step.
@@ -2662,7 +2662,7 @@ jobs:
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
           path: |
@@ -2683,13 +2683,13 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: kwsearch-aarch64-linux-gnu
           path: out
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.KWSEARCH_S3_PUSH_ROLE_ARN }}
           aws-region: us-east-1
