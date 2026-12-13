@@ -1,0 +1,409 @@
+"""Test 111: direct-to-S3 client-sealed attachments, end to end (Engram #2896,
+#2952; spec docs/superpowers/specs/2026-12-09-direct-s3-attachments.md).
+
+A real client path with no backend crypto: `helpers/direct_s3.py` seals
+format v2 with `cryptography` (pinned to the engram_core golden vectors by
+e2e/unit/test_direct_s3_golden.py), PUTs the parts straight to storage with
+the presigned URLs, and opens what it downloads.
+
+  a. a 20 MiB file (3 parts) uploads, completes and passes the read-back
+     (`VerifyAttachment`);
+  b. download-targets -> presigned GET -> open -> SHA-256 equals the source,
+     and a Range GET of one whole segment opens alone;
+  c. after an overwrite, the first version's pinned URL still returns the
+     old bytes (needs a versioned store);
+  d. a presigned URL past 10 minutes is refused, also one signed for an hour
+     (the bucket's `s3:signatureAge` deny), and plain HTTP is refused (the
+     `aws:SecureTransport` deny): real S3 bucket policy, staging only;
+  e. tenant B gets 404 for tenant A's ids on download-targets, complete and
+     part-urls, cannot name A's vault, and a forged or unsigned object URL
+     is refused;
+  f. an abandoned session is swept: the row is gone and storage answers
+     NoSuchUpload for its remaining part URL.
+
+Targets. CI (default): the e2e stack on MinIO; the flag is turned on for this
+module with a DB override (no flags source in CI) and cleared after. Staging:
+`ENGRAM_E2E_TARGET=staging`, run with `--noconftest` (the suite conftest
+provisions CI users), see `e2e/scripts/direct_s3_staging.sh`. Staging-only
+items are skipped in CI with a `STAGING-ONLY` reason that `-ra` prints in the
+summary: a skip there is "not proven in CI", never a pass.
+
+Presigned URLs and file keys never reach a log or an assertion message
+(`direct_s3.brief/1`, `redact/1`).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+import pytest
+import requests
+
+from helpers import direct_s3 as d
+from helpers.backend_rpc import backend_rpc
+
+STAGING = os.environ.get("ENGRAM_E2E_TARGET") == "staging"
+API_URL = os.environ.get("ENGRAM_API_URL") or "http://localhost:8100/api"
+MIB = 1024 * 1024
+
+
+def staging_only(why: str):
+    return pytest.mark.skipif(
+        not STAGING, reason=f"STAGING-ONLY, not proven in CI: {why}"
+    )
+
+
+def rpc(expr: str, timeout: int = 60) -> str:
+    """Evaluate `expr` on the backend; returns what it printed after RESULT=."""
+    out = backend_rpc(f'IO.puts("RESULT=" <> inspect({expr}))', timeout=timeout)
+    m = re.search(r"^RESULT=(.*)$", out, re.M)
+    assert m, "rpc printed no RESULT line"
+    return m.group(1)
+
+
+def _cross_tenant_sql(sql: str, uuid_arg: str) -> str:
+    return (
+        "Engram.Repo.cross_tenant(fn -> "
+        f'Ecto.Adapters.SQL.query!(Engram.Repo.maintenance(), "{sql}", '
+        f'[Ecto.UUID.dump!("{uuid_arg}")]).rows end)'
+    )
+
+
+def _row(sql: str, id_: str) -> str:
+    return rpc(_cross_tenant_sql(sql, id_))
+
+
+# ── Fixtures ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def staging_guard():
+    if STAGING:
+        from load.guards import check_target
+
+        check_target(API_URL, allow_any_host=False)  # refuses anything but staging
+
+
+@pytest.fixture(scope="module")
+def direct_on(staging_guard):
+    if STAGING:
+        # Staging reads the reviewed flags file (engram-infra
+        # main/envs/staging-fastraid/service_flags.json); never flip it here.
+        assert rpc("Engram.Attachments.Direct.enabled?()") == "true", (
+            "direct_attachments is off on staging: merge the engram-infra flag PR first"
+        )
+        yield
+        return
+    assert rpc("Engram.ServiceConfig.override(:direct_attachments, true)") == ":ok"
+    try:
+        deadline = time.monotonic() + 30
+        while rpc("Engram.Attachments.Direct.enabled?()") != "true":
+            assert time.monotonic() < deadline, (
+                "direct_attachments override never read true"
+            )
+            time.sleep(1)
+        yield
+    finally:
+        rpc("Engram.ServiceConfig.clear(:direct_attachments)")
+
+
+@pytest.fixture(scope="module")
+def run_dir():
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    root = "zz-validation" if STAGING else "E2E"
+    return f"{root}/direct-s3-{ts}-{uuid.uuid4().hex[:6]}"
+
+
+@pytest.fixture(scope="module")
+def tenant_a(request, direct_on, run_dir):
+    if STAGING:
+        key_file = Path(
+            os.environ.get("STAGING_API_KEY_FILE", "~/.config/engram/staging-api-key")
+        ).expanduser()
+        vault = os.environ.get(
+            "STAGING_VAULT_ID", "81eedf6f-3ce0-402b-8833-c3c8aab3967f"
+        )
+        client = d.DirectClient(API_URL, key_file.read_text().strip(), vault)
+    else:
+        client = d.DirectClient(API_URL, request.getfixturevalue("sync_user")[2])
+    written: list[str] = []
+    client.written = written
+    yield client
+    # Clean up the run folder only (a real account on staging).
+    failed = [
+        p
+        for p in written
+        if client.delete_attachment(p).status_code not in (200, 204, 404)
+    ]
+    assert not failed, f"cleanup left attachments under {run_dir}: {failed}"
+
+
+@pytest.fixture(scope="module")
+def tenant_b(request, direct_on, run_dir):
+    if not STAGING:
+        yield d.DirectClient(API_URL, request.getfixturevalue("isolation_user")[2])
+        return
+    # A throwaway staging user minted in the container (no Clerk sign-in
+    # needed for an API key), hard-deleted after the run.
+    ext = f"e2e_direct_s3_{uuid.uuid4().hex[:12]}"
+    email = f"direct-s3-{ext[-12:]}+clerk_test@example.com"
+    out = backend_rpc(
+        f'{{:ok, u}} = Engram.Accounts.find_or_create_by_external_id("{ext}", %{{email: "{email}"}}); '
+        '{:ok, k, _} = Engram.Accounts.create_api_key(u, "direct-s3-e2e"); '
+        'IO.puts("UID=" <> u.id); IO.puts("KEY=" <> k)'
+    )
+    uid = re.search(r"^UID=(\S+)$", out, re.M).group(1)
+    key = re.search(r"^KEY=(\S+)$", out, re.M).group(1)
+    try:
+        client = d.DirectClient(API_URL, key)
+        r = client.http.post(
+            f"{API_URL}/vaults/register",
+            json={"name": "direct-s3-b", "client_id": f"direct-s3-b-{ext}"},
+            timeout=30,
+        )
+        assert r.status_code in (200, 201), f"tenant B vault: {d.brief(r)}"
+        yield client
+    finally:
+        backend_rpc(
+            f'u = Engram.Repo.get!(Engram.Accounts.User, "{uid}", skip_tenant_check: true); '
+            "IO.inspect(Engram.Accounts.Lifecycle.hard_delete(u, :user))"
+        )
+
+
+@pytest.fixture(scope="module")
+def state():
+    return {}
+
+
+def _upload(client, path: str, data: bytes) -> tuple[d.Sealed, dict]:
+    sealed = d.seal_file(path, data)
+    client.written.append(path)
+    return sealed, d.upload(client, sealed)
+
+
+def _ready(client, path: str) -> dict:
+    t = d.target(client, paths=[path])
+    assert t.get("status") == 200, f"download-targets item: {d._item_brief(t)}"
+    return t
+
+
+def _storage_key(att_id: str) -> str:
+    out = _row("select storage_key from attachments where id = $1", att_id)
+    return re.search(r'"([^"]+)"', out).group(1)
+
+
+# ── a. multipart upload, complete, verify ───────────────────────────────
+
+
+def test_a_multipart_upload_passes_verify(tenant_a, run_dir, state):
+    data = os.urandom(20 * MIB)
+    path = f"{run_dir}/big-a.bin"
+    sealed, done = _upload(tenant_a, path, data)
+    assert len(sealed.parts) == 3
+    assert done["pending"] is True, (
+        "a direct complete must commit pending its read-back"
+    )
+    att = done["attachment"]
+
+    t = _ready(tenant_a, path)  # 503 verify_pending until the job passes
+    assert _row(
+        "select verified, verify_failure from attachments where id = $1", att["id"]
+    ) == ("[[true, nil]]")
+    assert t["size_bytes"] == len(data) and t["segment_count"] == 3
+    state.update(path=path, data=data, att=att, sealed=sealed)
+
+
+# ── b. download-targets -> GET -> open -> SHA-256 ───────────────────────
+
+
+def test_b_download_opens_to_source(tenant_a, state):
+    resp = tenant_a.download_targets(paths=[state["path"]])
+    assert resp.headers.get("cache-control") == "no-store"
+    t = _ready(tenant_a, state["path"])
+    got = d.fetch_and_open(t)
+    assert hashlib.sha256(got).hexdigest() == hashlib.sha256(state["data"]).hexdigest()
+
+    # Range maps to whole segments: segment 1 alone opens to its 8 MiB.
+    step = t["segment_size"] + d.OVERHEAD
+    r = requests.get(
+        t["url"], headers={"Range": f"bytes={step}-{2 * step - 1}"}, timeout=120
+    )
+    assert r.status_code == 206, f"range GET: {d.brief(r)}"
+    key = base64.b64decode(t["file_key"])
+    seg = d.open_segment(key, t["upload_id"], 1, t["segment_count"], r.content)
+    assert seg == state["data"][d.PART_SIZE : 2 * d.PART_SIZE]
+
+
+# ── c. overwrite; the first version's pinned URL keeps the old bytes ────
+
+
+def test_c_overwrite_keeps_pinned_old_version(tenant_a, state):
+    t1 = _ready(tenant_a, state["path"])
+    if not t1.get("storage_version_id"):
+        pytest.skip(
+            "STAGING-ONLY, not proven here: the store returns no object versions"
+        )
+    assert parse_qs(urlsplit(t1["url"]).query).get("versionId") == [
+        t1["storage_version_id"]
+    ]
+
+    new = os.urandom(9 * MIB)
+    sealed = d.seal_file(state["path"], new)
+    d.upload(tenant_a, sealed)
+    t2 = _ready(tenant_a, state["path"])
+    assert t2["storage_version_id"] != t1["storage_version_id"]
+    assert hashlib.sha256(d.fetch_and_open(t2)).digest() == hashlib.sha256(new).digest()
+    # The URL issued before the overwrite still opens to the first version.
+    assert (
+        hashlib.sha256(d.fetch_and_open(t1)).digest()
+        == hashlib.sha256(state["data"]).digest()
+    )
+    state.update(data=new, att_id=t2["id"])
+
+
+# ── d. bucket policy: signature age and TLS (real S3 only) ──────────────
+
+
+@staging_only("the s3:signatureAge deny is AWS bucket policy; CI MinIO has none")
+@pytest.mark.timeout(1500)
+def test_d1_urls_older_than_10_minutes_are_refused(tenant_a, state):
+    t = _ready(tenant_a, state["path"])
+    key = _storage_key(t["id"])
+    v = t["storage_version_id"]
+    # An hour-long URL signed by the backend's own credentials, in the
+    # container (no key leaves it): X-Amz-Expires alone would allow it.
+    long_url = rpc(
+        f'Engram.Storage.adapter().sign_url("{key}", ttl: 3600, version_id: "{v}")'
+    ).strip('"')
+    for url in (t["url"], long_url):
+        r = requests.get(url, headers={"Range": "bytes=0-0"}, timeout=60)
+        assert r.status_code == 206, f"fresh URL control: {d.brief(r)}"
+
+    time.sleep(630)  # past 600 s
+
+    r = requests.get(t["url"], headers={"Range": "bytes=0-0"}, timeout=60)
+    assert r.status_code == 403, f"600 s URL after 630 s: {d.brief(r)}"
+    r = requests.get(long_url, headers={"Range": "bytes=0-0"}, timeout=60)
+    assert r.status_code == 403 and "AccessDenied" in d.brief(r), (
+        f"1 h URL after 630 s must hit the signatureAge deny: {d.brief(r)}"
+    )
+    state["d1"] = "600 s URL 403, 1 h URL 403 AccessDenied after 630 s"
+
+
+@staging_only(
+    "the aws:SecureTransport deny is AWS bucket policy; CI MinIO is plain HTTP"
+)
+def test_d2_plain_http_is_refused(tenant_a, state):
+    t = _ready(tenant_a, state["path"])
+    parts = urlsplit(t["url"])
+    assert parts.scheme == "https"
+    r = requests.get(t["url"], headers={"Range": "bytes=0-0"}, timeout=60)
+    assert r.status_code == 206, f"https control: {d.brief(r)}"
+    plain = urlunsplit(("http",) + tuple(parts[1:]))
+    r = requests.get(
+        plain, headers={"Range": "bytes=0-0"}, timeout=60, allow_redirects=False
+    )
+    assert r.status_code == 403 and "AccessDenied" in d.brief(r), (
+        f"plain HTTP: {d.brief(r)}"
+    )
+
+
+# ── e. tenant isolation ─────────────────────────────────────────────────
+
+
+def test_e_tenant_b_cannot_reach_tenant_a(tenant_a, tenant_b, run_dir, state):
+    att_id = state["att"]["id"]
+    # An open session of A's, for complete and part-urls.
+    small = d.seal_file(f"{run_dir}/open-a.bin", os.urandom(1024))
+    resp = tenant_a.start([small.start_item()])
+    assert resp.status_code == 200 and resp.json()["uploads"][0]["status"] == 201
+    try:
+        r = tenant_b.download_targets(ids=[att_id])
+        assert r.status_code == 200 and r.json()["targets"][0]["status"] == 404, (
+            d.brief(r)
+        )
+        assert (
+            "url" not in r.json()["targets"][0]
+            and "file_key" not in r.json()["targets"][0]
+        )
+
+        r = tenant_b.download_targets(paths=[state["path"]])
+        assert r.status_code == 200 and r.json()["targets"][0]["status"] == 404, (
+            d.brief(r)
+        )
+
+        r = tenant_b.complete(
+            [{"upload_id": small.upload_id, "plaintext_digest": small.digest}]
+        )
+        assert r.status_code == 200 and r.json()["uploads"][0]["status"] == 404, (
+            d.brief(r)
+        )
+
+        r = tenant_b.part_urls(small.upload_id, [{"n": 1, "sha256": small.sums[0]}])
+        assert r.status_code == 404, d.brief(r)
+
+        # B naming A's vault is refused before any route runs.
+        vault_a = re.search(
+            r'"([0-9a-f-]{36})"',
+            _row("select vault_id::text from attachments where id = $1", att_id),
+        ).group(1)
+        other = d.DirectClient(
+            API_URL, tenant_b.http.headers["Authorization"][7:], vault_a
+        )
+        r = other.download_targets(ids=[att_id])
+        assert r.status_code in (403, 404), f"B with A's vault id: {d.brief(r)}"
+    finally:
+        tenant_a.abort(small.upload_id)
+
+    # Storage: a URL is bound to its key, and nothing is public.
+    t = _ready(tenant_a, state["path"])
+    parts = urlsplit(t["url"])
+    forged_path = re.sub(r"objects/[0-9a-f-]+", f"objects/{uuid.uuid4()}", parts.path)
+    assert forged_path != parts.path
+    r = requests.get(urlunsplit(parts._replace(path=forged_path)), timeout=60)
+    assert r.status_code == 403, f"forged key path: {d.brief(r)}"
+    r = requests.get(urlunsplit(parts._replace(query="")), timeout=60)
+    assert r.status_code == 403, f"unsigned GET: {d.brief(r)}"
+
+
+# ── f. an abandoned session is swept ────────────────────────────────────
+
+
+def test_f_abandoned_session_is_swept(tenant_a, run_dir):
+    sealed = d.seal_file(f"{run_dir}/abandoned.bin", os.urandom(9 * MIB))
+    resp = tenant_a.start([sealed.start_item()])
+    item = resp.json()["uploads"][0]
+    assert item["status"] == 201, d._item_brief(item)
+    urls = {u["n"]: u["url"] for u in item["urls"]}
+    r = d.put_part(urls[1], sealed.parts[0])
+    assert r.status_code == 200, f"part 1: {d.brief(r)}"
+
+    # Age the session past the sweep's 24 h idle cutoff, then run the hourly
+    # sweep now (Engram.Workers.AttachmentUploadExpiry) instead of waiting.
+    _row(
+        "update attachment_uploads set updated_at = now() - interval '25 hours' where id = $1",
+        sealed.upload_id,
+    )
+    assert (
+        rpc("Engram.Workers.AttachmentUploadExpiry.perform(%Oban.Job{})", timeout=180)
+        == ":ok"
+    )
+    assert (
+        _row("select count(*) from attachment_uploads where id = $1", sealed.upload_id)
+        == "[[0]]"
+    )
+
+    # The multipart upload was aborted: its other part URL, still inside its
+    # 10 minutes, now finds no upload.
+    r = d.put_part(urls[2], sealed.parts[1])
+    assert r.status_code == 404 and "NoSuchUpload" in d.brief(r), (
+        f"part 2 after sweep: {d.brief(r)}"
+    )
