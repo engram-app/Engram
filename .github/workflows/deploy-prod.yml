@@ -65,7 +65,7 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - name: Checkout (history and tags, for the ancestry check)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -152,7 +152,7 @@ jobs:
       HEAD_SHA: ${{ github.sha }}
     steps:
       - name: Checkout (scripts/tag_message.sh)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check for emergency override in tag annotation
         id: override
@@ -312,13 +312,14 @@ jobs:
     # moves. On the override path the gate SUCCEEDS (with a ::warning::) so the
     # happy path below is byte-for-byte what it was before the gate existed.
     needs: release-e2e-gate
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     permissions:
       contents: read
       actions: read   # read main CI's build-and-publish-image conclusion
     steps:
       - name: Checkout engram (tagged commit)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Compute image tag from tagged commit
         id: tags
@@ -414,7 +415,7 @@ jobs:
       # job in ci.yml.
       - name: Generate engram-infra App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -422,7 +423,7 @@ jobs:
           repositories: engram-infra
 
       - name: Checkout engram-infra
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: engram-app/engram-infra
           token: ${{ steps.app-token.outputs.token }}
@@ -485,7 +486,7 @@ jobs:
 
       - name: Open / update PR in engram-infra
         id: open-pr
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           path: engram-infra
           token: ${{ steps.app-token.outputs.token }}
@@ -624,6 +625,7 @@ jobs:
     # release-please's own bare X.Y.Z Release is deleted immediately by the
     # release-please workflow, so this job never gates on either block being
     # non-empty — notes are best-effort, the Release itself always ships.
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     permissions:
       contents: write
@@ -635,7 +637,7 @@ jobs:
       # an Engram-obsidian release. See the matching note in verify.yml.
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -693,7 +695,7 @@ jobs:
       # commit with exactly these.
       - name: Generate Engram App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
