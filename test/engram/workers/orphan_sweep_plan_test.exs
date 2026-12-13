@@ -11,7 +11,15 @@ defmodule Engram.Workers.OrphanSweepPlanTest do
   # cross-tenant login), on a rewritten table whose visibility map counts as
   # set (a vacuumed prod table; a sandbox heap is never all-visible).
   #
-  # `async: false`: `fresh` rewrites `chunk_points` under ACCESS EXCLUSIVE.
+  # `notes` and `vaults` are rewritten and ANALYZEd too: the walk joins them,
+  # and their statistics decide which side drives the join. Left to whatever
+  # earlier tests or autovacuum stored, the planner once guessed 1 live note
+  # and drove the walk from `notes`, probing `chunk_points` per note and
+  # sorting (merge-group run 49083843128). As
+  # ReconcileEmbeddingsIndexPlanTest does, the plan then depends only on this
+  # test's rows.
+  #
+  # `async: false`: `fresh` rewrites the tables under ACCESS EXCLUSIVE.
   use Engram.DataCase, async: false
 
   alias Engram.QueryPlan
@@ -50,7 +58,7 @@ defmodule Engram.Workers.OrphanSweepPlanTest do
     plan =
       QueryPlan.generic_plan(sql,
         role: "engram_maintenance",
-        analyze: ["chunk_points"],
+        analyze: ["chunk_points", "notes", "vaults"],
         fresh: true,
         all_visible: true,
         bitmapscan: false
