@@ -2601,8 +2601,20 @@ jobs:
               export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
               "$CC_wasm32_unknown_unknown" --version | head -1
               export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+              # Same remapped flags as engram_wasm/build.sh, so both wasm32
+              # builds share one fingerprint in the shared target dir.
+              export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
+              export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
               cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
               python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
+              # The web app runs native/engram_core through native/engram_wasm,
+              # committed as frontend/src/wasm/engram_core.wasm (bun-only
+              # builders need no Rust). Rebuild it byte-reproducibly, fail on
+              # any host import, and fail if the committed bytes differ.
+              engram_wasm/build.sh
+              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr
+              git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
+                || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
             ' "$SDK" || rc=$?
             [ "$rc" -eq 99 ] || exit "$rc"
           done
