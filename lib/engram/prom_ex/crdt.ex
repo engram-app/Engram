@@ -426,9 +426,28 @@ defmodule Engram.PromEx.Crdt do
           event_name: @sweep_event,
           measurement: :measured_at_unix,
           description:
-            "Unix seconds at which the last sweep on this instance completed. " <>
-              "`time() - this` is the only way to tell a frozen gauge from a current one; " <>
-              "expect it under ~1h (the cron period) plus a scrape interval."
+            "Unix seconds at which the last full sweep cycle on this instance completed. " <>
+              "A cycle spans several hourly runs (one key window each), so this ages by " <>
+              "up to a cycle; use `last_run_at_unix` to see a stalled sweep."
+        ),
+        # The per-run heartbeat: set on every run, cycle complete or not.
+        # Alert on `time() - this`, not on `measured_at_unix`.
+        last_value(
+          metric_prefix ++ [:state_sweep, :last_run_at_unix],
+          event_name: @sweep_event,
+          measurement: :last_run_at_unix,
+          description:
+            "Unix seconds at which the last sweep run on this instance finished, whether " <>
+              "or not it completed a cycle. Expect it under ~1h (the cron period) plus a " <>
+              "scrape interval."
+        ),
+        last_value(
+          metric_prefix ++ [:state_sweep, :cycle_rows_read],
+          event_name: @sweep_event,
+          measurement: :cycle_rows_read,
+          description:
+            "note_index_state rows read so far in the open sweep cycle (live or not); 0 on " <>
+              "the run that completes a cycle. Against `notes`, the cycle's progress."
         ),
         last_value(
           metric_prefix ++ [:state_sweep, :notes],

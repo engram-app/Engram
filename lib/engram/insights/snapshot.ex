@@ -373,13 +373,18 @@ defmodule Engram.Insights.Snapshot do
     end
   end
 
+  # Every count here is `count()` (`count(*)`), never `count(x.id)`: the id
+  # is a NOT NULL primary key, so the result is the same, and only the bare
+  # form lets the per-vault index answer it as an Index Only Scan
+  # (note_links, prod EXPLAIN 2026-12-12: cost 1,760 with the id, 408
+  # without; the links count alone ran 4.5 s).
   defp link_counts(_repo, []), do: %{}
 
   defp link_counts(repo, ids) do
     from(l in NoteLink,
       where: l.vault_id in ^ids,
       group_by: l.vault_id,
-      select: {l.vault_id, count(l.id)}
+      select: {l.vault_id, count()}
     )
     |> repo.all(timeout: @chunk_timeout)
     |> Map.new()
@@ -441,7 +446,7 @@ defmodule Engram.Insights.Snapshot do
         where: f.vault_id in ^ids and is_nil(f.deleted_at) and f.explicit,
         where: not exists(holder),
         group_by: f.vault_id,
-        select: {f.vault_id, count(f.id)}
+        select: {f.vault_id, count()}
       )
       |> repo.all(timeout: @chunk_timeout)
       |> Map.new()
@@ -450,14 +455,14 @@ defmodule Engram.Insights.Snapshot do
       from(l in NoteLink,
         where: l.vault_id in ^ids,
         group_by: l.vault_id,
-        select: %{vault_id: l.vault_id, n: count(l.id)}
+        select: %{vault_id: l.vault_id, n: count()}
       )
 
     attachments =
       from(a in Attachment,
         where: a.vault_id in ^ids and is_nil(a.deleted_at),
         group_by: a.vault_id,
-        select: %{vault_id: a.vault_id, n: count(a.id), bytes: sum(a.size_bytes)}
+        select: %{vault_id: a.vault_id, n: count(), bytes: sum(a.size_bytes)}
       )
 
     from(v in Vault,

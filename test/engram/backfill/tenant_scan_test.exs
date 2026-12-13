@@ -59,6 +59,48 @@ defmodule Engram.Backfill.TenantScanTest do
     end
   end
 
+  # 12-03 audit F7: every walk over users loaded one list of every user id
+  # (1M users, one 1M-element list per hourly run). Red before: one
+  # unbounded `SELECT id FROM users`, and no `stream_user_ids/0`.
+  describe "user ids in keyset pages" do
+    setup do
+      Application.put_env(:engram, :tenant_scan_user_page, 2)
+      on_exit(fn -> Application.delete_env(:engram, :tenant_scan_user_page) end)
+      for _ <- 1..4, do: insert(:user)
+      :ok
+    end
+
+    test "flat_map_users reads users a page at a time" do
+      all = Repo.all(from(u in Engram.Accounts.User, order_by: u.id, select: u.id))
+      assert length(all) >= 5
+
+      {seen, queries} =
+        QueryRecorder.record(fn -> TenantScan.flat_map_users(fn uid -> [uid] end) end)
+
+      assert seen == all
+
+      me = self()
+      reads = for %{pid: ^me, sql: sql} <- queries, sql =~ ~s(FROM "users"), do: sql
+
+      assert length(reads) >= 3, Enum.join(reads, "\n")
+      assert Enum.all?(reads, &(&1 =~ "LIMIT")), Enum.join(reads, "\n")
+    end
+
+    test "stream_user_ids is lazy and in key order, the order user_ids returns" do
+      all = Repo.all(from(u in Engram.Accounts.User, order_by: u.id, select: u.id))
+
+      {first, queries} =
+        QueryRecorder.record(fn -> TenantScan.stream_user_ids() |> Enum.take(1) end)
+
+      me = self()
+      assert first == Enum.take(all, 1)
+      assert [_] = for(%{pid: ^me, sql: sql} <- queries, sql =~ ~s(FROM "users"), do: sql)
+
+      assert Enum.to_list(TenantScan.stream_user_ids()) == all
+      assert TenantScan.user_ids() == all
+    end
+  end
+
   test "flat_map_users runs its function inside a tenant context", %{user: user} do
     tenants =
       TenantScan.flat_map_users(fn user_id -> [{user_id, Process.get(:engram_tenant)}] end)

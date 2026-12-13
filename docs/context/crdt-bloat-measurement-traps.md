@@ -34,8 +34,10 @@ diffed against that sweep's baseline (`:crdt_sweep_versions` cache,
 node-local, 3h TTL). Two consequences:
 
 - No baseline (first run on a node, a run that landed on a different ECS task,
-  or a gap over 3h) leaves both keys **out** of the event, so the gauges keep
-  their last value instead of reporting a fake 0. Read them with
+  or a gap over 3h) sends both keys as **nil**, so the gauges keep their last
+  value instead of reporting a fake 0. Never omit a key: Peep records 1 for an
+  absent one (`Engram.PromEx.StorageTest`); the sweep fills every unmeasured
+  gauge with nil, the same for a run before the first window cycle completes. Read them with
   `measured_at_unix` like every other sweep gauge.
 - A note first written in this window has no baseline version, so a loop that
   starts mid-hour shows one sweep later.
@@ -245,6 +247,20 @@ clears them, so the cadence is the worst-case "No data" gap after a deploy:
 1h. The query is ~23ms on staging and extrapolates to ~4-5s at 1M notes, a
 seq scan of the heap only, never the TOAST side table, because `octet_length`
 reads the raw datum size off the pointer without detoasting.
+
+Since 2026-12-12 (12-03 audit F7; prod ran the whole-table aggregate in 1.6
+to 2.5 s) each run reads only the next 50,000 `note_index_state` rows from a
+persisted cursor (`maintenance_cursors`, `crdt_bloat_sweep:window`) and adds
+them to the cycle's totals. Every run re-publishes the last COMPLETED cycle
+(`crdt_bloat_sweep:cycle`), so a deploy still gets gauges back within the hour,
+but `measured_at_unix` is when that cycle completed: at ~300k rows a cycle is
+~6 runs, so it reads up to ~6 h normally and grows with the table. Every run
+also sends `last_run_at_unix` (heartbeat; alert on this, ~1h normal) and
+`cycle_rows_read` (rows read so far in the open cycle, 0 on the run that
+completes one). A cycle of several
+windows reports p50/p90/p99 from 1% log buckets (within ~0.5%); counts, byte
+sums and the max stay exact. Before the first cycle completes after a deploy
+of this change, no bloat gauge is written.
 
 `Engram.ObanCronTest` asserts that no two cron entries share a minute of the
 day. `slots/1` expands every expression to its full set of minutes-of-day, so

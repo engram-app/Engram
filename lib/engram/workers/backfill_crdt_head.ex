@@ -6,9 +6,21 @@ defmodule Engram.Workers.BackfillCrdtHead do
   so a cold client can only diff its per-note heads once the column is
   populated; this worker fills NULLs off the request path.
 
-  Per (user, vault): walks notes whose `crdt_head` is still NULL, rebuilds each
-  doc ONCE via `CrdtTransport.backfill_head/3` (which persists the computed
-  head), cursor-batched, re-enqueuing itself until the vault is drained.
+  Two job shapes, both per (user, vault):
+
+    * `"note_ids"`: the hourly shape. `enqueue_all/1` already found which
+      notes are cold, so the job re-checks only those ids by primary key
+      (`IdWindows.by_id/2`) and rebuilds the cold ones: O(cold notes), not
+      O(notes in the vault). Prod 2026-12-12: one new note made the old
+      shape walk a whole 12.6k-note vault, 2 to 11.6 s per run.
+    * `"cursor"`: the vault walk. Walks notes whose head is cold,
+      cursor-batched, re-enqueuing itself until the vault is drained. Used
+      after a sweep that rewrote every state (`enqueue_user/1`) and by the
+      daily `enqueue_all(walk: true)`, which also catches a split
+      (`NoteBody.head_cold/0`) that no discovery path names by id.
+
+  Each cold note's doc is rebuilt ONCE via `CrdtTransport.backfill_head/3`
+  (which persists the computed head).
 
   Idempotent: the `is_nil(crdt_head)` predicate drops any note already set (by
   `update_v1` or a prior batch), so a retry or a second `enqueue_all/0` never
@@ -58,12 +70,16 @@ defmodule Engram.Workers.BackfillCrdtHead do
     do: Application.get_env(:engram, :crdt_head_backfill_batch_size, @default_batch_size)
 
   @doc """
-  Enqueue one job per (user, vault) in a live vault that still has a
-  NULL-crdt_head note (the worker discards a deleted vault's jobs). Returns
-  the count. Run hourly by `Engram.Workers.WarmCrdtHeads`.
+  Enqueue the head backfill for every live vault that still has a cold
+  candidate note (the worker discards a deleted vault's jobs). Returns the
+  job count. Run by `Engram.Workers.WarmCrdtHeads`.
+
+  By default each job carries the cold note ids of its vault (at most
+  `batch_size/0` per job) and checks only those. `walk: true` (daily)
+  enqueues one cursor walk per such vault instead.
   """
-  @spec enqueue_all() :: non_neg_integer()
-  def enqueue_all do
+  @spec enqueue_all(keyword()) :: non_neg_integer()
+  def enqueue_all(opts \\ []) do
     # Candidates, with no index on the head (a partial index on
     # `crdt_head IS NULL` makes every CRDT append, which clears the head, and
     # every warm a non-HOT body write; `NoteBodyReadTest` guards that):
@@ -103,15 +119,14 @@ defmodule Engram.Workers.BackfillCrdtHead do
 
     candidates = Enum.uniq(Enum.filter(window, & &1.null?) ++ recent)
 
-    pairs = live_pairs(candidates)
+    cold = live_cold(candidates)
 
     # No `unique` on this worker, so bulk insert drops nothing a single one
     # deduped (#2169: one hourly tick must not be one insert per vault).
     count =
-      pairs
-      |> Enum.map(fn {user_id, vault_id} ->
-        __MODULE__.new(%{"user_id" => user_id, "vault_id" => vault_id, "cursor" => @start_cursor})
-      end)
+      cold
+      |> job_args(Keyword.get(opts, :walk, false))
+      |> Enum.map(&__MODULE__.new/1)
       |> Jobs.insert_chunked()
 
     # The feed moves only once its candidates are queued.
@@ -150,10 +165,34 @@ defmodule Engram.Workers.BackfillCrdtHead do
   defp candidate_cap,
     do: Application.get_env(:engram, :crdt_head_candidate_cap, @candidate_cap)
 
-  # The live (user, vault) pairs of those notes: one primary-key probe per note.
-  defp live_pairs([]), do: []
+  # The daily walk: one cursor job per vault with a cold candidate.
+  defp job_args(cold, true = _walk) do
+    cold
+    |> Enum.map(fn {user_id, vault_id, _id} -> {user_id, vault_id} end)
+    |> Enum.uniq()
+    |> Enum.map(fn {user_id, vault_id} ->
+      %{"user_id" => user_id, "vault_id" => vault_id, "cursor" => @start_cursor}
+    end)
+  end
 
-  defp live_pairs(candidates) do
+  # Hourly: the cold ids themselves, `batch_size/0` per job, so a job's
+  # args and its re-check stay bounded however many notes went cold.
+  defp job_args(cold, false) do
+    cold
+    |> Enum.group_by(fn {user_id, vault_id, _id} -> {user_id, vault_id} end, &elem(&1, 2))
+    |> Enum.flat_map(fn {{user_id, vault_id}, ids} ->
+      ids
+      |> Enum.sort()
+      |> Enum.chunk_every(batch_size())
+      |> Enum.map(&%{"user_id" => user_id, "vault_id" => vault_id, "note_ids" => &1})
+    end)
+  end
+
+  # The live candidate notes whose head is cold, as `{user_id, vault_id,
+  # note_id}`: one primary-key probe per note.
+  defp live_cold([]), do: []
+
+  defp live_cold(candidates) do
     # The candidates are read by primary key (`IdWindows.by_id/2`), with the
     # predicate `IdWindows.all/2` used here before (#2403): no join to
     # `note_bodies`, whose user-leading index the planner otherwise walked
@@ -168,7 +207,7 @@ defmodule Engram.Workers.BackfillCrdtHead do
         where: n.kind == "note" and is_nil(n.deleted_at),
         where: ^NoteBody.head_cold(),
         distinct: true,
-        select: {n.user_id, n.vault_id}
+        select: {n.user_id, n.vault_id, n.id}
       )
       |> IdWindows.by_id(ids)
     end
@@ -213,7 +252,13 @@ defmodule Engram.Workers.BackfillCrdtHead do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"user_id" => user_id, "vault_id" => vault_id} = args}) do
-    cursor = args["cursor"] || @start_cursor
+    # A job without `note_ids` (enqueue_user, the daily walk, or one queued
+    # by an older release) walks the vault from its cursor.
+    work =
+      case args do
+        %{"note_ids" => ids} when is_list(ids) -> {:ids, ids}
+        _ -> {:cursor, args["cursor"] || @start_cursor}
+      end
 
     # Gate DEK-touching work during a per-user rotation window (parity with
     # the other DEK-touching workers): backfill_head -> load_doc decrypts crdt_state,
@@ -223,24 +268,43 @@ defmodule Engram.Workers.BackfillCrdtHead do
     case RotationGate.check(user_id) do
       {:error, :rotation_in_progress} -> {:snooze, 60}
       {:error, :user_not_found} -> {:discard, :user_deleted}
-      :ok -> run(user_id, vault_id, cursor)
+      :ok -> run(user_id, vault_id, work)
     end
   end
 
-  defp run(user_id, vault_id, cursor) do
+  defp run(user_id, vault_id, work) do
     case Accounts.get_user(user_id) do
       nil ->
         {:discard, :user_deleted}
 
       user ->
         case Vaults.get_vault(user, vault_id) do
-          {:ok, vault} -> backfill_batch(user, vault, cursor)
+          {:ok, vault} -> backfill(user, vault, work)
           {:error, :not_found} -> {:discard, :vault_deleted}
         end
     end
   end
 
-  defp backfill_batch(user, vault, cursor) do
+  # Only the named notes, each re-read by primary key: still in this vault,
+  # live, and still cold (an edit or a peer warm since discovery drops it).
+  defp backfill(user, vault, {:ids, ids}) do
+    {:ok, cold} =
+      Repo.with_tenant(user.id, fn ->
+        from(n in Note,
+          as: :note,
+          where: n.vault_id == ^vault.id and n.kind == "note" and is_nil(n.deleted_at),
+          where: ^NoteBody.head_cold(),
+          select: n.id
+        )
+        |> IdWindows.by_id(ids)
+        |> Repo.all()
+      end)
+
+    Enum.each(cold, fn id -> CrdtTransport.backfill_head(user, vault, id) end)
+    :ok
+  end
+
+  defp backfill(user, vault, {:cursor, cursor}) do
     limit = batch_size()
 
     {:ok, ids} =

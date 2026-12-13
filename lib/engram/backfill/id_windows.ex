@@ -210,9 +210,9 @@ defmodule Engram.Backfill.IdWindows do
 
     case TenantScan.pool() do
       :per_user ->
-        TenantScan.user_ids()
-        |> Enum.sort()
-        |> Enum.drop_while(&(from_user != nil and &1 < from_user))
+        # Key order already (`stream_user_ids/0`): the order `from` resumes in.
+        TenantScan.stream_user_ids()
+        |> Stream.drop_while(&(from_user != nil and &1 < from_user))
         |> Enum.reduce_while({:ok, acc}, fn user_id, {:ok, acc} ->
           after_id = if user_id == from_user, do: from_after
           opts = Keyword.put(opts, :after, after_id)

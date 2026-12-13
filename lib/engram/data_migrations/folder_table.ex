@@ -118,7 +118,7 @@ defmodule Engram.DataMigrations.FolderTable do
     budget = Keyword.get(opts, :attachment_budget_ms, @attachment_budget_ms)
 
     stats =
-      Keyword.get_lazy(opts, :user_ids, &TenantScan.user_ids/0)
+      Keyword.get_lazy(opts, :user_ids, &TenantScan.stream_user_ids/0)
       |> Enum.map(&safe_migrate_user(&1, batch, budget))
       |> Enum.reduce(zero(), &add/2)
 
