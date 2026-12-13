@@ -679,6 +679,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engram_wasm"
+version = "0.0.0"
+dependencies = [
+ "engram_core",
+]
+
+[[package]]
 name = "entities"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

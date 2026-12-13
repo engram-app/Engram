@@ -1,6 +1,5 @@
 import { getActiveVaultId } from "../api/active-vault";
-import { api } from "../api/client";
-import { encodePathSegments } from "../lib/path";
+import { fetchAttachmentBlob } from "../api/attachment-transfer";
 
 // Object URLs by attachment path, for the life of the page. The editor remounts
 // an embed widget whenever it scrolls back into view, and each remount would
@@ -25,9 +24,7 @@ export function loadAttachmentUrl(path: string): Promise<string> {
 	const key = `${getActiveVaultId() ?? ""}:${path}`;
 	let hit = cache.get(key);
 	if (!hit) {
-		hit = api
-			.getBlob(`/attachments/${encodePathSegments(path)}?raw=1`)
-			.then((blob) => URL.createObjectURL(blob));
+		hit = fetchAttachmentBlob(path).then((blob) => URL.createObjectURL(blob));
 		// A failure must not be cached: the file may exist once storage recovers.
 		hit.catch(() => cache.delete(key));
 		cache.set(key, hit);

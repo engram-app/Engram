@@ -1,16 +1,13 @@
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { toB64 } from "@/lib/base64";
 import { toLf } from "@/lib/line-endings";
 import { parseFrontmatter, splitFrontmatter } from "./frontmatter-codec";
 import { applyParsedFrontmatter } from "./frontmatter-doc";
 
 /** Outer y-protocols message-type tag — we only speak `messageSync`. */
 const MESSAGE_SYNC = 0;
-
-function toB64(bytes: Uint8Array): string {
-	return btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
-}
 
 /**
  * Build the base64 `messageSync` update frame that seeds a brand-new note's

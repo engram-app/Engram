@@ -5,6 +5,10 @@ let partSize: number | null = null;
 // Extensions the server refuses (".exe"). Empty until a join reply lists them,
 // so an older server never makes the app refuse what it would accept.
 let blocked = new Set<string>();
+// Direct-to-storage, client-sealed attachment transfer (the service flag, on
+// a store that presigns, for a credential the direct routes accept). Off
+// until a join reply says so.
+let direct = false;
 
 /** Record the features of a sync join reply. A reply without them (an older
  *  server) leaves the state as it was. */
@@ -17,6 +21,7 @@ export function captureServerFeatures(resp: unknown): void {
 	const size = "attachment_part_size" in features ? features.attachment_part_size : undefined;
 	const chunked = "chunked_attachment_upload" in features && features.chunked_attachment_upload;
 	partSize = chunked === true && typeof size === "number" && size > 0 ? size : null;
+	direct = "direct_attachments" in features && features.direct_attachments === true;
 	const list = "blocked_extensions" in features ? features.blocked_extensions : undefined;
 	if (Array.isArray(list)) {
 		blocked = new Set(list.filter((e): e is string => typeof e === "string"));
@@ -26,6 +31,11 @@ export function captureServerFeatures(resp: unknown): void {
 /** Part size when attachments can be uploaded in parts, else null. */
 export function attachmentPartSize(): number | null {
 	return partSize;
+}
+
+/** True when attachments may go straight to storage (sealed here). */
+export function directAttachmentsEnabled(): boolean {
+	return direct;
 }
 
 /**
@@ -43,4 +53,5 @@ export function isBlockedFileName(name: string): boolean {
 export function resetServerFeatures(): void {
 	partSize = null;
 	blocked = new Set();
+	direct = false;
 }

@@ -6,6 +6,7 @@
 //   - Clerk Frontend API host: decoded from VITE_CLERK_PUBLISHABLE_KEY, so a
 //     pk_live build trusts clerk.engram.page and nothing on clerk.accounts.dev.
 //   - API origin: VITE_API_BASE / VITE_WS_BASE.
+//   - Attachment store (direct transfer): VITE_STORAGE_ORIGIN.
 //   - Report endpoint: Sentry's security endpoint, derived from VITE_SENTRY_DSN.
 // Inline scripts in the built index.html are allowed by sha256 hash, computed
 // from the final file, so a changed inline script can never ship unhashed.
@@ -115,7 +116,15 @@ export function saasPolicies(env: Env, indexHtml: string): SaasPolicies {
 	}
 	const scriptHashes = inlineBlocks(indexHtml, "script").map(hash);
 	const styleHashes = inlineBlocks(indexHtml, "style").map(hash);
-	const api = { "connect-src": [...origin(env.VITE_API_BASE), ...origin(env.VITE_WS_BASE)] };
+	// The attachment store's presign origin: the browser PUTs and GETs direct
+	// attachment parts there (src/api/attachment-transfer.ts).
+	const api = {
+		"connect-src": [
+			...origin(env.VITE_API_BASE),
+			...origin(env.VITE_WS_BASE),
+			...origin(env.VITE_STORAGE_ORIGIN),
+		],
+	};
 	const reportEndpoint = sentrySecurityEndpoint(env.VITE_SENTRY_DSN);
 	const reportTail = reportEndpoint
 		? [`report-uri ${reportEndpoint}`, `report-to ${REPORT_GROUP}`]

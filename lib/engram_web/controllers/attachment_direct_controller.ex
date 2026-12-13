@@ -124,7 +124,9 @@ defmodule EngramWeb.AttachmentDirectController do
         "session kept: 409 `missing_parts` (PUT them, complete again), 503 " <>
         "`rotation_in_progress` (`assembled` says whether storage already holds the file: " <>
         "if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, " <>
-        "409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`.",
+        "409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed " <>
+        "complete of a committed session returns its attachment, or 404 `upload_superseded` " <>
+        "once a later write replaced it (done); 404 `not_found` means no such session.",
     tags: ["Attachments"],
     request_body:
       {"Sessions", "application/json", Schemas.AttachmentDirectCompleteRequest, required: true},
