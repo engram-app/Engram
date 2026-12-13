@@ -23,14 +23,16 @@ defmodule Engram.Notes.CrdtRoomLabelTest do
     {:ok, note} =
       Notes.upsert_note(user, vault, %{"path" => "l.md", "content" => "x"}, actor: "api")
 
-    {:ok, room} = CrdtRegistry.ensure_started(user.id, vault.id, note.id)
+    # Observed, not just started: an unobserved room auto-exits, and a dead
+    # pid has no label (`:proc_lib.get_label/1` answers `:undefined`).
+    {:ok, room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)
 
     assert :proc_lib.get_label(room) == {CrdtRoom, :note}
     assert WebSocketPoller.process_type(room) == "note_room"
   end
 
   test "an index room is labelled as an index room", %{user: user, vault: vault} do
-    {:ok, room} = CrdtIndexRegistry.ensure_started(user.id, vault.id)
+    {:ok, room} = CrdtIndexRegistry.ensure_observed(user.id, vault.id)
 
     assert :proc_lib.get_label(room) == {CrdtRoom, :index}
     assert WebSocketPoller.process_type(room) == "index_room"
