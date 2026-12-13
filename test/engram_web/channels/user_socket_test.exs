@@ -421,20 +421,22 @@ defmodule EngramWeb.UserSocketTest do
     end
 
     defp ws_upgrade(path, protocols) do
-      conn =
-        Plug.Test.conn(:get, path)
-        |> Plug.Conn.put_req_header("host", "www.example.com")
-        |> Plug.Conn.put_req_header("connection", "upgrade")
-        |> Plug.Conn.put_req_header("upgrade", "websocket")
-        |> Plug.Conn.put_req_header("sec-websocket-version", "13")
-        |> Plug.Conn.put_req_header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+      conn = Plug.Test.conn(:get, path)
 
-      conn =
-        if protocols,
-          do: Plug.Conn.put_req_header(conn, "sec-websocket-protocol", protocols),
-          else: conn
+      # Set directly: WebSockAdapter requires `host`, which put_req_header/3 refuses.
+      headers =
+        [
+          {"host", conn.host},
+          {"connection", "upgrade"},
+          {"upgrade", "websocket"},
+          {"sec-websocket-version", "13"},
+          {"sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="}
+        ] ++ if(protocols, do: [{"sec-websocket-protocol", protocols}], else: [])
 
-      EngramWeb.Endpoint.call(conn, EngramWeb.Endpoint.init([]))
+      EngramWeb.Endpoint.call(
+        %{conn | req_headers: headers ++ conn.req_headers},
+        EngramWeb.Endpoint.init([])
+      )
     end
   end
 end
