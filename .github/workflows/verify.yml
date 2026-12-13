@@ -4198,16 +4198,28 @@ jobs:
 
           echo "Prod audit clean (critical/high)."
 
-      # Read-only deploy key on engram-marketing (TF-managed in engram-infra).
       # This job runs on every branch push, PR and merge_group, so it must
       # not hold the infra App key; that lives in the `release` environment.
-      # Dependabot runs get no repo secrets, hence the skip.
+      # The engram-ci App (already installed on engram-marketing) mints a
+      # token limited to reading that one repo. Dependabot runs get no
+      # secrets, hence the skip.
+      - name: Generate App token (marketing legal docs, read-only)
+        id: marketing-read-token
+        if: github.actor != 'dependabot[bot]'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
+          private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
+          owner: engram-app
+          repositories: engram-marketing
+          permission-contents: read
+
       - name: Checkout engram-marketing legal docs
         if: github.actor != 'dependabot[bot]'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: engram-app/engram-marketing
-          ssh-key: ${{ secrets.MARKETING_READ_DEPLOY_KEY }}
+          token: ${{ steps.marketing-read-token.outputs.token }}
           ref: main
           path: _marketing
           persist-credentials: false
