@@ -52,7 +52,7 @@ defmodule EngramWeb.LargeFrame do
   @threshold 262_144
 
   @doc "Frames over this many bytes trigger a collection (256 KB)."
-  @spec threshold() :: pos_integer()
+  @spec threshold() :: 262_144
   def threshold, do: @threshold
 
   @doc """
