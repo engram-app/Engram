@@ -42,7 +42,9 @@ case "$1" in
       case "$1" in --paginate) ;; --jq) shift ;; -X|--method) method="$2"; shift ;; *) path="$1" ;; esac
       shift
     done
-    [ -n "${FAKE_FAIL_API:-}" ] && [ "$method" = GET ] && exit 1
+    if [ -n "${FAKE_FAIL_API:-}" ] && [ "$method" = GET ]; then
+      case "$path" in *"$FAKE_FAIL_API") exit 1 ;; esac
+    fi
     case "$method $path" in
       "GET repos/engram-app/Engram") echo 42; exit 0 ;;
       "GET repos/engram-app/Engram/environments/"*/secrets)
@@ -69,6 +71,7 @@ case "$1" in
     case "$action" in
       set)
         [ "${FAKE_FAIL_SET:-}" = "$name" ] && exit 1
+        [ "${FAKE_DROP_SET:-}" = "$name" ] && { cat >/dev/null; exit 0; }
         mkdir -p "$STATE/env/$env"; cat >"$STATE/env/$env/$name"; exit 0 ;;
       delete) rm "$STATE/repo/$name"; exit 0 ;;
     esac ;;
@@ -144,10 +147,15 @@ check "partial succeeds" "$STATUS" 0
 check "partial: existing copy untouched" "$(cat "$WORK/partial/env/release/GH_APP_PRIVATE_KEY")" "rotated"
 check "partial: repo copies deleted" "$(listing "$WORK/partial/repo")" "CLERK_SECRET_KEY "
 
-# 6. An API error while listing is a failure, not "missing": no writes.
-fresh apierr; FAKE_FAIL_API=1 run apierr
-check "API error fails" "$STATUS" 1
-check "API error: no writes" "$(writes apierr)" "0"
+# 6. An API error on any one listing is a failure, not "missing": no writes.
+# Each listing fails alone, so a swallowed error in any of them shows up
+# (a swallowed org listing would skip the detach and report a full move).
+for p in environments/release/secrets Engram/actions/secrets engram-app/actions/secrets; do
+  c="apierr-${p//\//-}"
+  fresh "$c"; FAKE_FAIL_API="$p" run "$c"
+  check "API error on $p fails" "$STATUS" 1
+  check "API error on $p: no writes" "$(writes "$c")" "0"
+done
 
 # 7. An org copy visible to every repo cannot be detached per repo: fail
 # before deleting anything, so the move is not half done.
@@ -156,7 +164,14 @@ run orgall
 check "org visibility all fails" "$STATUS" 1
 check "org visibility all: repo copies kept" "$(listing "$WORK/orgall/repo")" "CLERK_SECRET_KEY CLOUDFLARE_API_TOKEN GH_APP_PRIVATE_KEY "
 
-# 8. The workflow moves exactly the names the checker gates, and hands the
+# 8. A copy GitHub accepts but does not store fails the check after the
+# copy: nothing deleted, nothing detached.
+fresh dropset; FAKE_DROP_SET=CLOUDFLARE_API_TOKEN run dropset
+check "unstored copy fails" "$STATUS" 1
+check "unstored copy: repo copies kept" "$(listing "$WORK/dropset/repo")" "CLERK_SECRET_KEY CLOUDFLARE_API_TOKEN GH_APP_PRIVATE_KEY "
+check "unstored copy: org copy still shared" "$(listing "$WORK/dropset/org/GH_APP_PRIVATE_KEY/repos")" "42 77 "
+
+# 9. The workflow moves exactly the names the checker gates, and hands the
 # script each value (RELEASE_SECRETS is the one list).
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WF="$ROOT/.github/workflows/release-secrets-move.yml"
@@ -165,6 +180,13 @@ names=$(awk '/^ *NAMES: >-$/ {f=1; next} f && /^ *[A-Z_]+: / {exit} f {print}' "
 check "workflow NAMES match RELEASE_SECRETS" "${names% }" "$gated"
 mapped=$(grep -oE '^ +([A-Z_]+): \$\{\{ secrets\.\1 \}\}' "$WF" | awk -F: '{gsub(/ /, "", $1); print $1}' | sort | tr '\n' ' ')
 check "workflow passes every value" "${mapped% }" "$gated"
+
+# 10. Once moved, a repo-level copy is shadowed by the environment copy and
+# deleted on the next main push, so no runbook may tell anyone to set one.
+for n in $gated; do
+  hits=$(grep -rnE "gh secret set $n\b" "$ROOT/.github" "$ROOT/docs" "$ROOT/scripts" 2>/dev/null | grep -v -- '--env' || true)
+  check "no repo-level 'gh secret set $n' instructions" "$hits" ""
+done
 
 printf 'move_release_secrets_test: %d run, %d failed\n' "$RUN" "$FAILED"
 [ "$FAILED" -eq 0 ]
