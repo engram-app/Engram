@@ -6,6 +6,7 @@ import {
 	handleFoldersBatch,
 	handleNoteChanged,
 } from "./channel";
+import { invalidateVaultTree } from "./queries";
 
 // Prod 2026-12-13: 634 folder creates, one broadcast trio each, 244 whole-vault
 // tree reads in 45 minutes.
@@ -84,6 +85,30 @@ describe("folder broadcast bursts", () => {
 		expect(reads).toBeLessThanOrEqual(4);
 		expect(qc.getQueryState(["vault-tree", "7"])?.fetchStatus).toBe("idle");
 		expect(qc.getQueryState(["vault-tree", "7"])?.isInvalidated).toBe(false);
+	});
+
+	it("reads again for a change that lands while a read is out", async () => {
+		await observeTree(3000);
+		invalidateVaultTree(qc, "7"); // the user's own mutation starts a read
+		await vi.advanceTimersByTimeAsync(100);
+		reads = 0;
+		handleFoldersBatch({ op: "delete", folder: "Gone" }, qc, "7");
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(reads).toBe(1);
+		expect(qc.getQueryState(["vault-tree", "7"])?.fetchStatus).toBe("idle");
+	});
+
+	it("does not hold a moved folder's notes back behind a slow tree read", async () => {
+		await observeTree(8000);
+		invalidateVaultTree(qc, "7");
+		const spy = vi.spyOn(qc, "invalidateQueries");
+		handleFolderChanged({ folder_id: "f", parent_id: null, name: "B", seq: 1 }, qc, "7");
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(qc.getQueryState(["vault-tree", "7"])?.fetchStatus).toBe("fetching");
+		const keys = spy.mock.calls.map((c) => c[0]?.queryKey);
+		expect(keys).toContainEqual(["note", "7"]);
+		expect(keys).toContainEqual(["backlinks", "7"]);
+		expect(keys).toContainEqual(["search", "7"]);
 	});
 
 	it("coalesces the other caches a folder change stales", async () => {

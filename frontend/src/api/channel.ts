@@ -221,8 +221,15 @@ function flushRefetches(): void {
 	if (!queryClient) {
 		return;
 	}
-	// Invalidating now would cancel a read already out (the server still pays
-	// for it), and reads slower than the max wait would then never land.
+	// Notes, search and backlinks do not depend on the tree read: never hold
+	// them back behind it.
+	for (const queryKey of owedKeys.values()) {
+		queryClient.invalidateQueries({ queryKey });
+	}
+	owedKeys.clear();
+	// Invalidating the tree now would cancel a read already out (the server
+	// still pays for it), and reads slower than the max wait would then never
+	// land. Keep the tree owed until that read is back.
 	const busy = [...owedTrees].some(
 		(id) => queryClient.getQueryState(["vault-tree", id])?.fetchStatus === "fetching",
 	);
@@ -232,9 +239,6 @@ function flushRefetches(): void {
 	}
 	for (const vaultId of owedTrees) {
 		invalidateVaultTree(queryClient, vaultId);
-	}
-	for (const queryKey of owedKeys.values()) {
-		queryClient.invalidateQueries({ queryKey });
 	}
 	dropOwedRefetches();
 }
