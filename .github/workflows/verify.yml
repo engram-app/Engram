@@ -3856,6 +3856,7 @@ jobs:
         run: |
           python3 scripts/check_workflow_secret_env.py .github/workflows/*.yml
           bash test/scripts/check_workflow_secret_env_test.sh
+          bash test/scripts/move_release_secrets_test.sh
 
       - name: Discord release-notes formatter self-check
         # Guards scripts/discord_release_notes.sh (section + scope filtering,
