@@ -95,6 +95,70 @@ defmodule Engram.RuntimeConfig do
     auth_provider == :clerk and key != nil
   end
 
+  # Any of these set means a SaaS deploy, never a self-host install.
+  @saas_vars ~w(CLERK_JWKS_URL CLERK_ISSUER CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY PADDLE_API_KEY)
+
+  @doc """
+  The auth provider from `AUTH_PROVIDER` (`local` or `clerk`).
+
+  Unset means `:local`, so a self-host image boots with zero third-party
+  config. In prod that default fails closed: if the environment looks like
+  SaaS (`ENGRAM_SAAS_ONLY=true`, or any Clerk or Paddle variable), an unset
+  provider raises instead of silently opening password registration and the
+  admin plane over customer data. `ENGRAM_SAAS_ONLY=true` with `local` raises
+  too.
+  """
+  @spec auth_provider((String.t() -> String.t() | nil), atom()) :: :local | :clerk
+  def auth_provider(getenv, config_env) do
+    saas_only? = getenv.("ENGRAM_SAAS_ONLY") == "true"
+
+    case getenv.("AUTH_PROVIDER") do
+      "clerk" ->
+        :clerk
+
+      "local" when saas_only? ->
+        raise "AUTH_PROVIDER=local with ENGRAM_SAAS_ONLY=true; SaaS runs AUTH_PROVIDER=clerk."
+
+      "local" ->
+        :local
+
+      nil ->
+        if config_env == :prod and
+             (saas_only? or Enum.any?(@saas_vars, &(not blank?(getenv.(&1))))) do
+          raise "AUTH_PROVIDER is unset but this looks like a SaaS deploy (ENGRAM_SAAS_ONLY or " <>
+                  "Clerk/Paddle variables are set); set AUTH_PROVIDER explicitly. Refusing to " <>
+                  "boot in local password mode."
+        end
+
+        :local
+
+      other ->
+        raise "Invalid AUTH_PROVIDER=#{other}. Valid values: local, clerk"
+    end
+  end
+
+  @doc """
+  The Clerk `azp` (authorized party) allowlist from `CLERK_AUTHORIZED_PARTIES`
+  (comma-separated origins). Empty means any origin of the Clerk instance is
+  accepted (`Engram.Auth.ClerkToken`), which self-host Clerk users may rely
+  on; SaaS prod (`ENGRAM_SAAS_ONLY=true`) refuses to boot with it empty.
+  """
+  @spec clerk_authorized_parties((String.t() -> String.t() | nil)) :: [String.t()]
+  def clerk_authorized_parties(getenv) do
+    parties =
+      (getenv.("CLERK_AUTHORIZED_PARTIES") || "")
+      |> String.split(",", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    if parties == [] and getenv.("ENGRAM_SAAS_ONLY") == "true" do
+      raise "ENGRAM_SAAS_ONLY=true requires CLERK_AUTHORIZED_PARTIES (the app origins); an " <>
+              "empty allowlist accepts Clerk tokens minted for any origin."
+    end
+
+    parties
+  end
+
   defp blank?(nil), do: true
   defp blank?(v), do: String.trim(v) == ""
 
@@ -144,12 +208,13 @@ defmodule Engram.RuntimeConfig do
     * `KEYWORD_FEED=on`: dual-write, also the kwsearch feed (`:keyword_feed`
       plus `:kwsearch`, which then needs `KWSEARCH_URL`, `KWSEARCH_TOKEN_KEYS`
       as `current` or `current,next` (security F14) and optionally
-      `KWSEARCH_CA_FILE`, `KWSEARCH_TIMEOUT_MS`, `KWSEARCH_FEED_MAX_AGE_H`
-      (default 48: the recommended F2 horizon, not yet confirmed by the owner),
-      `KWSEARCH_SNAPSHOT_RETENTION_DAYS` (30));
-    * `KEYWORD_READ=tantivy`: refused until the backfill ships (P2 part 2);
-      then searches read kwsearch, and `KEYWORD_READ=sparse` (or unset)
-      rolls reads back.
+      `KWSEARCH_CA_PEM` (inline PEM, wins) or `KWSEARCH_CA_FILE`, `KWSEARCH_TIMEOUT_MS`, `KWSEARCH_FEED_MAX_AGE_H`
+      (default 48, the F2 horizon Todd confirmed 2026-11-26),
+      `KWSEARCH_SNAPSHOT_RETENTION_DAYS` (30), and `KEYWORD_SHADOW_RATE`
+      (0 to 1, default 0) for the shadow compare);
+    * `KEYWORD_READ=tantivy`: refused until the shadow compare and the
+      coverage gate pass; then searches read kwsearch, and
+      `KEYWORD_READ=sparse` (or unset) rolls reads back.
 
   Raises on anything else, including the old `KEYWORD_STORE=tantivy` (it
   stopped sparse writes) and `KEYWORD_READ=tantivy` without the feed (an
@@ -175,12 +240,12 @@ defmodule Engram.RuntimeConfig do
         v when v in [nil, "", "sparse"] ->
           :sparse
 
-        # ponytail: refused outright until the P2 part 2 backfill exists. A
-        # feed holds only chunks indexed after it was turned on, so reading it
-        # would silently lose every reused chunk. Part 2 lifts this behind a
-        # completed-backfill check.
+        # Refused until the shadow compare and the coverage gate pass on
+        # staging and the owner says yes (Todd 2026-11-26: the sparse store
+        # stays the live keyword path until then). Lifting it is this one
+        # clause.
         "tantivy" when feed? ->
-          raise "KEYWORD_READ=tantivy needs the keyword backfill (P2 part 2)"
+          raise "KEYWORD_READ=tantivy is blocked until the shadow compare and coverage gate pass"
 
         "tantivy" ->
           raise "KEYWORD_READ=tantivy needs KEYWORD_FEED=on"
@@ -190,7 +255,12 @@ defmodule Engram.RuntimeConfig do
       end
 
     if feed?,
-      do: [keyword_feed: true, keyword_read: read, kwsearch: kwsearch(getenv)],
+      do: [
+        keyword_feed: true,
+        keyword_read: read,
+        keyword_shadow_permille: shadow_permille(getenv.("KEYWORD_SHADOW_RATE")),
+        kwsearch: kwsearch(getenv)
+      ],
       else: []
   end
 
@@ -211,6 +281,16 @@ defmodule Engram.RuntimeConfig do
       _ ->
         raise "environment variable JWT_SECRET must be set to #{@min_secret_bytes}+ bytes " <>
                 "(openssl rand -base64 48)"
+    end
+  end
+
+  # Share of searches whose keyword leg also runs on kwsearch, compared and
+  # never served (P2 task 8), as per mille (the runtime override's type,
+  # `:keyword_shadow_permille`). 0 (unset) is off.
+  defp shadow_permille(raw) do
+    case Float.parse(raw || "0") do
+      {rate, ""} when rate >= 0 and rate <= 1 -> round(rate * 1000)
+      _ -> raise "KEYWORD_SHADOW_RATE must be a number from 0 to 1, got: #{inspect(raw)}"
     end
   end
 
@@ -242,14 +322,29 @@ defmodule Engram.RuntimeConfig do
     if blank?(url), do: raise("KEYWORD_FEED=on needs KWSEARCH_URL")
     int = fn var, default -> String.to_integer(getenv.(var) || default) end
 
-    [
-      url: url,
-      ca_file: getenv.("KWSEARCH_CA_FILE"),
-      token_keys: keys,
-      timeout_ms: int.("KWSEARCH_TIMEOUT_MS", "1000"),
-      feed_max_age_h: int.("KWSEARCH_FEED_MAX_AGE_H", "48"),
-      snapshot_retention_days: int.("KWSEARCH_SNAPSHOT_RETENTION_DAYS", "30")
-    ]
+    kwsearch_ca(getenv.("KWSEARCH_CA_PEM"), getenv.("KWSEARCH_CA_FILE")) ++
+      [
+        url: url,
+        token_keys: keys,
+        timeout_ms: int.("KWSEARCH_TIMEOUT_MS", "1000"),
+        feed_max_age_h: int.("KWSEARCH_FEED_MAX_AGE_H", "48"),
+        snapshot_retention_days: int.("KWSEARCH_SNAPSHOT_RETENTION_DAYS", "30")
+      ]
+  end
+
+  # The CA the kwsearch listener must chain to: `KWSEARCH_CA_PEM` (inline
+  # PEM, for a secret injected as env) wins over `KWSEARCH_CA_FILE` (a path).
+  # An inline value with no certificate in it refuses to boot rather than
+  # fail every search later.
+  defp kwsearch_ca(pem, file) do
+    if blank?(pem) do
+      if blank?(file), do: [], else: [ca_file: file]
+    else
+      case for({:Certificate, der, _} <- :public_key.pem_decode(pem), do: der) do
+        [] -> raise "KWSEARCH_CA_PEM holds no certificate"
+        ders -> [cacerts: ders]
+      end
+    end
   end
 
   @doc """

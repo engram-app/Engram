@@ -528,6 +528,17 @@ export default {
 		"同期により、このデバイスがあなたのノートにアクセスできるようになります。ご自身でこのリンクを開始した場合のみ、続行してください。他の方があなたをここに誘導した場合、このページを閉じます。",
 	"Syncing…": "同期中…",
 	Sync: "同期",
+	"A device you started just now is asking to sync with your Engram account.":
+		"現在起動したデバイスが、Engram アカウントとの同期を要求しています。",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		"この要求は、このブラウザとは異なるネットワークから送信されました。ご自身で Obsidian で「接続」をクリックしなかった場合は、キャンセルしてください。誰かがあなたのノートにアクセスしようとしている可能性があります。",
+	"It was started just now from the same network as this browser.":
+		"これは、このブラウザと同じネットワークから起動されました。",
+	"Check that Obsidian shows this code:":
+		"Obsidian にこのコードが表示されていることを確認してください。",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram は、保管庫とのリンクを要求するリンクを送信することはありません。もし誰かがあなたをここに誘導した場合、キャンセルしてください。",
+	"Yes, I started this. Continue": "はい、私が開始しました。続行",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"保管庫が接続されました。Obsidian は最初の同期開始をお待ちしています。",
 	"Waiting for your first sync…": "最初の同期待ち…",
@@ -559,6 +570,7 @@ export default {
 	"(last active {since})": "(最終アクティブ: {since})",
 	"your previous device": "以前のデバイス",
 	"just now": "今",
+	"Did you start this link?": "このリンクを開始しましたか？",
 	"Choose a vault to sync": "同期する保管庫を選択",
 	"Finish in Obsidian": "Obsidian で完了",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "コードは8文字で入力してください (例: ENGR-7X4K)",
@@ -570,6 +582,8 @@ export default {
 		"最近、デバイスを切り替えました。無料プランでは、24時間ごとに1回の切り替えが可能です。{hours} 時間後に再度切り替えられます。より多くのデバイスを接続するには、{upgrade} をご利用ください。",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"ご注意: 無料プランのデバイス接続台数制限に達しました ({count})。このデバイスを接続すると、{device} が切断され、同期の変更を受け取らなくなります。両方を接続したままにするには、{upgrade} を行ってください。",
+	"{device} is asking to sync with your Engram account.":
+		"{device} が、Engram アカウントとの同期を要求しています。",
 	"{count} minutes ago": { other: "{count}分前" },
 	"{count} hours ago": { other: "{count}時間前" },
 	"{count} days ago": { other: "{count}日前" },
@@ -903,13 +917,13 @@ export default {
 		"サーバーが許可したアクセス権が、お客様が選択したものよりも大きいため、何も接続されませんでした。もう一度お試しください。それでも問題が解決しない場合は、サポートまでお問い合わせください。",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"'{name}'との接続が解除されましたが、新しい接続の認証に失敗しました。{client}からのリクエストを再実行してください。この種類の接続は現在アクティブではありません。",
+	"You will return to {host}.": "{host} に戻ります。",
 	"Signed in as {email}.": "{email} としてサインインしました。",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"これにより、このコンピューター上のアプリに移動します。そのアプリから初めて接続する場合のみ承認してください。",
 	"your existing connection": "現在の接続",
 	"Which vaults can {client} access?": "{client} はどの保管庫にアクセスできますか？",
 	"App details from {host}.": "{host}からのアプリ詳細.",
-	"You will return to {host}.": "{host} に戻ります。",
 	"Disconnect {name}?": "{name}から切断しますか？",
 	"Connecting…": "接続中…",
 	"Disconnect & connect {client}": "切断して{client}に接続",
@@ -917,6 +931,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"{app}への接続を完了するために、設定画面に移動します。",
 	"Authorize {client}": "{client}を承認",
+	"Authorize {client} (unverified app)": "{client} (未検証アプリ) を許可する",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"ご注意: 無料プランのデバイス接続台数制限は {count} です。承認すると、{name} が切断され、アクセスできなくなります。両方を接続したままにするには、{upgrade} を行ってください。",
 	"Name this connection {optional}": "この接続を{optional}と名付けます",

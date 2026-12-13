@@ -64,9 +64,12 @@ defmodule EngramWeb.UserChannelTest do
                raw_attachment_download: true,
                crdt_diff_refusal: true,
                folder_ops: true,
+               attachment_hash_match: true,
                chunked_attachment_upload: true,
                attachment_part_size: 8_388_608,
-               blocked_extensions: Engram.Billing.advertised_blocked_extensions()
+               blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
+               # The direct-transfer flag defaults off (#2896).
+               direct_attachments: false
              }
     end
 

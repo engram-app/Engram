@@ -1,6 +1,6 @@
 # Context Doc: CI runner network and disk gotchas
 
-_Last verified: 2026-11-07_
+_Last verified: 2026-12-11_
 
 **Trigger:** "Checkout plugin" slow (minutes) or hung until cancelled; CI
 Postgres "unhealthy" or "Wait for DB + ecto setup" fails on a `gamingpc-*`
@@ -190,3 +190,30 @@ set once via `$GITHUB_ENV` (`runner.temp` is not available in a job-level
 **How found.** Comparing the lint job logs of both runners in the same window:
 runner-2 logged `stdout bytes: 35`, then the decode error, while runner-1's
 deps.audit was writing the same path.
+
+## 9. Too many `heavy` runners per VM: OOM kills and 60 s DB timeouts
+
+**Symptom (2026-12-11).** At 05:28Z five jobs on `gamingpc-1..5` died within
+10 s of each other with `Killed` / exit 137: three unit-tests (one a merge
+queue run for #2917), e2e-browser and e2e-crdt. Separately, unit-tests on
+`runner-1..3` hit ExUnit 60 s timeouts in insert-heavy tests (the sync
+manifest gzip test 3 times, plus 2 others in one run): all on `runner-*`,
+none on `gamingpc-*`.
+
+**Cause.** `heavy` is meant to cap CPU hogs at 2 per VM (see the unit-tests
+`runs-on` comment in verify.yml). The runners API shows all five `gamingpc-*`
+services (one VM, `gpc-runner-vm`) and `runner-1..3` (one VM,
+`github-runner`) labelled `heavy`. A unit-tests job runs 3 partitions with a
+4 GiB cap each, so 3 to 4 concurrent unit-tests on `gpc-runner-vm` exhaust its
+RAM: every gamingpc unit-tests failure overlapped 2 to 3 other unit-tests,
+every gamingpc pass overlapped at most 1. On `github-runner` the suite takes
+600 to 840 s (minipc-1 alone: 350 s), so any test near 60 s tips over. CI
+Postgres is already on tmpfs (section 2); disk is not the cause.
+
+**Fix.** Host side (homelab runner config): keep `heavy` on 2 services per
+VM. Repo side (#2935, #2934): the gzip test seeds 40 notes instead of 300, and
+the verify plan test seeds prod's shape with `fresh: true`.
+
+**How found.** Jobs API for every job since 02:20Z: runner name, machine
+name and start/end times, then overlap counts of `heavy` jobs per VM against
+each unit-tests outcome.

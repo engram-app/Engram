@@ -565,6 +565,16 @@ export default {
 		"Синхронизация предоставляет этому устройству доступ к вашим заметкам. Продолжайте только в том случае, если вы сами инициировали это подключение. Если вас сюда перенаправил кто-то другой, закройте эту страницу.",
 	"Syncing…": "Синхронизация…",
 	Sync: "Синхронизировать",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Устройство, которое вы только что запустили, запрашивает синхронизацию с вашей учётной записью Engram.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Этот запрос поступил из другой сети, отличной от этой. Если вы не нажимали кнопку "Подключиться" в Obsidian сами, отмените: кто-то может пытаться получить доступ к вашим заметкам.',
+	"It was started just now from the same network as this browser.":
+		"Оно было запущено только что из той же сети, что и этот браузер.",
+	"Check that Obsidian shows this code:": "Убедитесь, что Obsidian отображает этот код:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram никогда не отправляет ссылки, предлагающие связать хранилище. Если кто-то отправил вас сюда, отмените.",
+	"Yes, I started this. Continue": "Да, я начал это. Продолжить",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Ваше хранилище подключено. Obsidian ожидает, пока вы запустите первую синхронизацию.",
 	"Waiting for your first sync…": "Ожидание первой синхронизации…",
@@ -597,6 +607,7 @@ export default {
 	"(last active {since})": "(последняя активность {since})",
 	"your previous device": "ваше предыдущее устройство",
 	"just now": "сейчас",
+	"Did you start this link?": "Вы начали эту ссылку?",
 	"Choose a vault to sync": "Выберите хранилище для синхронизации",
 	"Finish in Obsidian": "Завершить в Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)":
@@ -609,6 +620,8 @@ export default {
 		"Вы недавно сменили устройство. Ваш бесплатный тариф позволяет совершить 1 смену каждые 24 часа — вы можете сменить устройство снова через {hours} ч. {upgrade}, чтобы подключить столько устройств, сколько вам нужно.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Внимание: вы достигли лимита устройств для вашего бесплатного плана ({count}). Подключение этого устройства отключит {device}, что прекратит получение обновлений синхронизации. {upgrade}, чтобы оба устройства оставались подключенными.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} запрашивает синхронизацию с вашей учётной записью Engram.",
 	"{count} minutes ago": {
 		one: "{count} минуту назад",
 		few: "{count} минуты назад",
@@ -998,13 +1011,13 @@ export default {
 		"Сервер предоставил больше доступа, чем вы выбрали, поэтому ничего не было подключено. Попробуйте ещё раз или обратитесь в службу поддержки, если это повторяется.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Отключено '{name}', но авторизация нового подключения не удалась. Повторите запрос из {client} — в данный момент нет активных подключений этого типа.",
+	"You will return to {host}.": "Вы вернетесь на страницу {host}.",
 	"Signed in as {email}.": "Вошли как {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Это перенаправит вас к приложению на этом компьютере. Подтверждайте только если вы только что начали подключение из этого приложения.",
 	"your existing connection": "ваше текущее подключение",
 	"Which vaults can {client} access?": "К каким хранилищам {client} может получить доступ?",
 	"App details from {host}.": "Информация о приложении от {host}.",
-	"You will return to {host}.": "Вы вернетесь на страницу {host}.",
 	"Disconnect {name}?": "Отключить {name}?",
 	"Connecting…": "Подключается…",
 	"Disconnect & connect {client}": "Отключить и подключить {client}",
@@ -1012,6 +1025,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Переход к настройке, чтобы вы могли завершить подключение {app}.",
 	"Authorize {client}": "Авторизовать {client}",
+	"Authorize {client} (unverified app)": "Авторизовать {client} (непроверенное приложение)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Внимание: лимит устройств для вашего бесплатного плана составляет {count}. Подтверждение отключит {name}, что лишит его доступа. {upgrade}, чтобы оба устройства оставались подключенными.",
 	"Name this connection {optional}": "Назовите это подключение {optional}",

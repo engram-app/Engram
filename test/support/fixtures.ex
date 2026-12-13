@@ -252,11 +252,11 @@ defmodule Engram.Fixtures do
   def sorted_point_ids(n), do: Enum.sort(for _ <- 1..n, do: Ecto.UUID.generate())
 
   @doc """
-  Inserts the `chunks` row search keys a Qdrant hit on: `point_id` must be
+  Inserts the `chunk_points` row search keys a Qdrant hit on: `point_id` must be
   the hit's point id (a UUID); a hit with no row is dropped. The vault and
   the display fields come from `note`.
 
-  Without `:text` the row has no `chunk_points` text, so search takes the
+  Without `:text` the row has no text, so search takes the
   hit's text from the payload fallback retrieve (answer it with
   `Engram.QdrantStub.stub_retrieve/2`). With `:text` (and `:heading`) the
   text is in Postgres, encrypted under the user's DEK, and no retrieve runs.
@@ -269,45 +269,43 @@ defmodule Engram.Fixtures do
 
   @doc """
   `insert_chunk!/4` for many `{note_id, point_id}` pairs of one vault, in one
-  transaction with bulk inserts. The options apply to every row.
+  transaction with bulk inserts. The options apply to every row. Then
+  recounts each note's `note_index_state.points` as a real chunk writer
+  does, so readers of that count (the bookkeeping drain) see the rows.
   """
-  def insert_chunks!(user, vault_id, pairs, opts \\ []) do
+  # The vault argument names the pairs' vault; `chunk_points` has no column for it.
+  def insert_chunks!(user, _vault_id, pairs, opts \\ []) do
     pos = Keyword.get(opts, :position, 0)
-
-    rows =
-      for {note_id, point_id} <- pairs do
-        %{
-          note_id: note_id,
-          user_id: user.id,
-          vault_id: vault_id,
-          position: pos,
-          char_start: 0,
-          char_end: 1,
-          qdrant_point_id: point_id
-        }
-      end
-
-    points = if opts[:text], do: chunk_point_rows(user, pairs, pos, opts), else: []
+    points = chunk_point_rows(user, pairs, pos, opts)
 
     Repo.with_tenant!(user.id, fn ->
-      for batch <- Enum.chunk_every(rows, 1000),
-          do: Repo.insert_all(Engram.Notes.Chunk, batch)
-
       for batch <- Enum.chunk_every(points, 1000),
           do: Repo.insert_all(Engram.Notes.ChunkPoint, batch)
+
+      pairs |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Engram.Indexing.ChunkRows.recount!()
     end)
 
     :ok
   end
 
   defp chunk_point_rows(user, pairs, pos, opts) do
-    {:ok, dek} = Engram.Crypto.get_dek(user)
+    dek = if opts[:text], do: elem(Engram.Crypto.get_dek(user), 1)
 
     for {note_id, point_id} <- pairs do
-      %{display_ct: ct} =
-        Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id)
+      ct =
+        if dek,
+          do:
+            Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id).display_ct
 
-      %{point_id: point_id, note_id: note_id, user_id: user.id, position: pos, display_ct: ct}
+      %{
+        point_id: point_id,
+        note_id: note_id,
+        user_id: user.id,
+        position: pos,
+        char_start: 0,
+        char_end: 1,
+        display_ct: ct
+      }
     end
   end
 
@@ -350,6 +348,25 @@ defmodule Engram.Fixtures do
 
     Repo.insert!(
       struct(Vault, attrs),
+      skip_tenant_check: true
+    )
+  end
+
+  @doc """
+  Inserts a `crdt_update_log` (tail) row with opaque placeholder bytes, for
+  tests that only need a tail row to exist (or need one that never decrypts).
+  `vault_id` is free: a foreign one is the #1318 corruption shape.
+  """
+  def opaque_tail_row!(user_id, vault_id, note_id) do
+    Repo.insert!(
+      %Engram.Notes.CrdtUpdateLog{
+        note_id: note_id,
+        user_id: user_id,
+        vault_id: vault_id,
+        update_ciphertext: <<1, 2, 3>>,
+        update_nonce: <<0::96>>,
+        inserted_at: DateTime.utc_now()
+      },
       skip_tenant_check: true
     )
   end
@@ -422,6 +439,83 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  An attachment as the server route wrote it before #2896: format v1 (the
+  whole object under the DEK, content AAD bound to the row id) with a v1
+  `content_hash` (HMAC over the plaintext). Writes the row through
+  `Engram.Attachments.upsert_attachment/3`, then rewrites its blob and
+  content columns in place, so every other column (path keys, folder ref,
+  seq) is what the live write path produces. Returns the reloaded row with
+  `path` set.
+  """
+  def v1_attachment!(user, vault, path, bytes) do
+    import Ecto.Query, only: [from: 2]
+
+    user = with_dek(user)
+    {:ok, att} = Engram.Attachments.upsert_attachment(user, vault, %{path: path, content: bytes})
+    row = Repo.get!(Engram.Attachments.Attachment, att.id, skip_tenant_check: true)
+
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    {:ok, content_key} = Engram.Crypto.dek_content_hash_key(user)
+    # The reader's rule: content AAD from DEK version 2 on, empty before.
+    aad =
+      if is_integer(row.dek_version) and row.dek_version >= 2,
+        do: Engram.Crypto.aad_for_row(:attachments, :content, row.id),
+        else: <<>>
+
+    {ct, nonce} = Envelope.encrypt(bytes, dek, aad)
+
+    {:ok, version} =
+      Engram.Storage.written_version(Engram.Storage.adapter().put(row.storage_key, ct, []))
+
+    {1, _} =
+      Repo.update_all(
+        from(a in Engram.Attachments.Attachment, where: a.id == ^row.id),
+        [
+          set: [
+            encryption_version: 1,
+            content_nonce: nonce,
+            wrapped_file_key: nil,
+            file_key_nonce: nil,
+            upload_id: nil,
+            segment_size: nil,
+            segment_count: nil,
+            content_hash: Engram.Crypto.hmac_content_hash(content_key, bytes),
+            content_hash_version: 1,
+            content_hash_key_version: nil,
+            storage_version_id: version
+          ]
+        ],
+        skip_tenant_check: true
+      )
+
+    %{Repo.get!(Engram.Attachments.Attachment, row.id, skip_tenant_check: true) | path: path}
+  end
+
+  @doc """
+  `Engram.Attachments.get_attachment/3` with a format-v2 row's content read
+  into a binary, as format v1 returns it. Every server-route write is v2
+  since #2896, so a test that compares bytes reads them through here. The
+  first segment error comes back as the call's own `{:error, reason}`.
+  """
+  def get_attachment(user, vault, path) do
+    case Engram.Attachments.get_attachment(user, vault, path) do
+      {:ok, %{content: {:segments, stream}} = att} ->
+        stream
+        |> Enum.reduce_while({:ok, []}, fn
+          {:ok, bytes}, {:ok, acc} -> {:cont, {:ok, [acc | bytes]}}
+          {:error, _} = err, _acc -> {:halt, err}
+        end)
+        |> case do
+          {:ok, iodata} -> {:ok, %{att | content: IO.iodata_to_binary(iodata)}}
+          err -> err
+        end
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
   `insert_attachment!/3` for many attachments of one vault in two
   statements (one seq block, one INSERT) instead of two per attachment.
   Each entry is the attrs `insert_attachment!/3` takes; the rows and blobs
@@ -485,7 +579,10 @@ defmodule Engram.Fixtures do
     {path_ct, path_nonce} = Envelope.encrypt(path, dek, <<>>)
 
     # Write ciphertext blob to storage
-    :ok = Engram.Storage.adapter().put(storage_key, content_ct, content_type: mime_type)
+    {:ok, _} =
+      Engram.Storage.written_version(
+        Engram.Storage.adapter().put(storage_key, content_ct, content_type: mime_type)
+      )
 
     row = %{
       id: att_id,

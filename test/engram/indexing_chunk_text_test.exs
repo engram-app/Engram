@@ -13,7 +13,7 @@ defmodule Engram.IndexingChunkTextTest do
   import Mox
 
   alias Engram.{Indexing, Notes, ServiceConfig}
-  alias Engram.Notes.{Chunk, ChunkPoint}
+  alias Engram.Notes.ChunkPoint
 
   setup :verify_on_exit!
 
@@ -76,17 +76,11 @@ defmodule Engram.IndexingChunkTextTest do
     )
   end
 
-  defp rows(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position),
-      skip_tenant_check: true
-    )
-  end
-
   # What search shows for each row, by position, through the read path.
   defp texts(note, user) do
     user = Repo.reload!(user, skip_tenant_check: true)
-    rows = rows(note)
-    ids = Enum.map(rows, &to_string(&1.qdrant_point_id))
+    rows = points(note)
+    ids = Enum.map(rows, &to_string(&1.point_id))
     {:ok, hits} = Notes.search_hits_by_qdrant_points(user, ids)
     for id <- ids, do: {hits[id].text, hits[id].heading_path}
   end
@@ -99,13 +93,6 @@ defmodule Engram.IndexingChunkTextTest do
       points = points(note)
       assert length(points) == count
       assert Enum.all?(points, &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
-
-      # One point row per chunk row, same point ids and offsets.
-      assert Enum.map(points, &{&1.point_id, &1.position, &1.char_start, &1.char_end}) ==
-               Enum.map(
-                 rows(note),
-                 &{&1.qdrant_point_id, &1.position, &1.char_start, &1.char_end}
-               )
 
       pairs = texts(note, ctx.user)
       assert length(pairs) == count
@@ -204,7 +191,7 @@ defmodule Engram.IndexingChunkTextTest do
     test "editing one section rewrites its text and keeps the others", ctx do
       note = put_note(ctx.user, ctx.vault, "Ferritin levels are low.")
       assert {:ok, _} = Indexing.index_note(note, ctx.vault)
-      before = Map.new(rows(note), &{&1.qdrant_point_id, &1.position})
+      before = Map.new(points(note), &{&1.point_id, &1.position})
 
       edited = put_note(ctx.user, ctx.vault, "Ferritin recovered to 90 ng/mL.")
       assert {:ok, _} = Indexing.index_note(edited, ctx.vault)
@@ -216,7 +203,7 @@ defmodule Engram.IndexingChunkTextTest do
 
       # The unchanged sections kept their points (reuse), and their text still
       # decrypts under the same point id.
-      kept = Enum.count(rows(edited), &Map.has_key?(before, &1.qdrant_point_id))
+      kept = Enum.count(points(edited), &Map.has_key?(before, &1.point_id))
       assert kept >= 2
     end
   end

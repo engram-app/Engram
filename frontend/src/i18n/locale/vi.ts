@@ -528,6 +528,16 @@ export default {
 		"Đồng bộ hóa cho phép thiết bị này truy cập ghi chú của bạn. Chỉ tiếp tục nếu bạn tự khởi động liên kết này. Nếu ai đó gửi bạn đến đây, hãy đóng trang này.",
 	"Syncing…": "Đang đồng bộ hóa…",
 	Sync: "Đồng bộ hóa",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Một thiết bị mà bạn vừa khởi động đang yêu cầu đồng bộ hóa với tài khoản Engram của bạn.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Yêu cầu này đến từ một mạng khác với trình duyệt này. Nếu bạn không tự mình nhấp vào "Kết nối" trong Obsidian, hãy hủy: có thể ai đó đang cố gắng truy cập vào ghi chú của bạn.',
+	"It was started just now from the same network as this browser.":
+		"Nó được khởi động vừa rồi từ cùng một mạng với trình duyệt này.",
+	"Check that Obsidian shows this code:": "Hãy kiểm tra xem Obsidian có hiển thị mã này không:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram không bao giờ gửi liên kết yêu cầu bạn liên kết một kho lưu trữ. Nếu ai đó đã gửi bạn đến đây, hãy hủy.",
+	"Yes, I started this. Continue": "Vâng, tôi đã khởi động điều này. Tiếp tục",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Kho lưu trữ của bạn đã được liên kết. Obsidian đang chờ bạn bắt đầu đồng bộ hóa lần đầu.",
 	"Waiting for your first sync…": "Đang chờ đồng bộ hóa lần đầu…",
@@ -560,6 +570,7 @@ export default {
 	"(last active {since})": "(lần hoạt động cuối {since})",
 	"your previous device": "thiết bị trước của bạn",
 	"just now": "ngay bây giờ",
+	"Did you start this link?": "Bạn có khởi động liên kết này không?",
 	"Choose a vault to sync": "Chọn kho lưu trữ để đồng bộ hóa",
 	"Finish in Obsidian": "Hoàn tất trong Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "Mã phải có 8 ký tự (ví dụ: ENGR-7X4K)",
@@ -570,6 +581,8 @@ export default {
 		"Bạn vừa chuyển thiết bị. Gói miễn phí của bạn cho phép chuyển đổi 1 lần mỗi 24 giờ — bạn có thể chuyển đổi lại sau {hours} giờ. {upgrade} để kết nối bao nhiêu thiết bị tùy thích.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Lưu ý: bạn đã đạt giới hạn thiết bị của gói Free ({count}). Kết nối thiết bị này sẽ ngắt kết nối {device}, thiết bị này sẽ ngừng nhận các thay đổi đồng bộ. {upgrade} để giữ cả hai thiết bị kết nối.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} đang yêu cầu đồng bộ hóa với tài khoản Engram của bạn.",
 	"{count} minutes ago": { other: "Cách đây {count} phút" },
 	"{count} hours ago": { other: "{count} giờ trước" },
 	"{count} days ago": { other: "{count} ngày trước" },
@@ -904,13 +917,13 @@ export default {
 		"Máy chủ đã cấp quyền truy cập lớn hơn mức bạn chọn, vì vậy không có gì được kết nối. Thử lại, hoặc liên hệ bộ phận hỗ trợ nếu sự cố này tiếp diễn.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Đã ngắt kết nối '{name}' nhưng việc cấp quyền cho kết nối mới không thành công. Hãy thử lại yêu cầu từ {client} — hiện tại không có kết nối nào như vậy đang hoạt động.",
+	"You will return to {host}.": "Bạn sẽ quay lại {host}.",
 	"Signed in as {email}.": "Đã đăng nhập với tư cách là {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Điều này sẽ đưa bạn đến một ứng dụng trên máy tính này. Chỉ chấp nhận nếu bạn vừa mới bắt đầu kết nối từ ứng dụng đó.",
 	"your existing connection": "kết nối hiện tại của bạn",
 	"Which vaults can {client} access?": "Kho lưu trữ nào mà {client} có thể truy cập?",
 	"App details from {host}.": "Chi tiết ứng dụng từ {host}.",
-	"You will return to {host}.": "Bạn sẽ quay lại {host}.",
 	"Disconnect {name}?": "Ngắt kết nối {name}?",
 	"Connecting…": "Đang kết nối…",
 	"Disconnect & connect {client}": "Ngắt kết nối & kết nối {client}",
@@ -918,6 +931,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Đang đưa bạn đến trang thiết lập để bạn có thể hoàn tất kết nối {app}.",
 	"Authorize {client}": "Xác thực {client}",
+	"Authorize {client} (unverified app)": "Cho phép {client} (ứng dụng chưa được xác minh)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Lưu ý: giới hạn thiết bị của gói Free của bạn là {count}. Xác nhận sẽ ngắt kết nối {name}, thiết bị này sẽ ngừng truy cập. {upgrade} để giữ cả hai thiết bị kết nối.",
 	"Name this connection {optional}": "Đặt tên cho kết nối này là {optional}",

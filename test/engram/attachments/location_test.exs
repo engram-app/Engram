@@ -80,10 +80,10 @@ defmodule Engram.Attachments.LocationTest do
 
   test "a by-path read finds it at its shown path only", %{user: u, vault: v, att: att} do
     assert {:ok, %{id: id, path: "B/x.png", content: "old bytes"}} =
-             Attachments.get_attachment(u, v, "B/x.png")
+             Engram.Fixtures.get_attachment(u, v, "B/x.png")
 
     assert id == att.id
-    assert {:ok, nil} = Attachments.get_attachment(u, v, "A/x.png")
+    assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "A/x.png")
   end
 
   test "listings and the feed serve the shown path", %{user: u, vault: v} do
@@ -103,7 +103,7 @@ defmodule Engram.Attachments.LocationTest do
 
     assert [%{id: id}] = live(v)
     assert id == att.id
-    assert {:ok, %{content: "new bytes"}} = Attachments.get_attachment(u, v, "B/x.png")
+    assert {:ok, %{content: "new bytes"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
     refute Enum.any?(feed(u, v, cursor, moved: false), &match?({"A/x.png", _}, &1))
     msgs = broadcasts()
     assert Enum.any?(msgs, &(&1 =~ "B/x.png")), "no broadcast seen at all: #{inspect(msgs)}"
@@ -116,9 +116,12 @@ defmodule Engram.Attachments.LocationTest do
     fresh = put_att(u, v, "A/x.png", "another file")
 
     assert fresh.id != att.id
-    assert {:ok, %{id: id, content: "old bytes"}} = Attachments.get_attachment(u, v, "B/x.png")
+
+    assert {:ok, %{id: id, content: "old bytes"}} =
+             Engram.Fixtures.get_attachment(u, v, "B/x.png")
+
     assert id == att.id
-    assert {:ok, %{content: "another file"}} = Attachments.get_attachment(u, v, "A/x.png")
+    assert {:ok, %{content: "another file"}} = Engram.Fixtures.get_attachment(u, v, "A/x.png")
     msgs = broadcasts()
     assert Enum.any?(msgs, &(&1 =~ "A/x.png")), "no broadcast seen at all: #{inspect(msgs)}"
     refute Enum.any?(msgs, &(&1 =~ ~s("delete")))

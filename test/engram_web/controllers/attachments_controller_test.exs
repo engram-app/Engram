@@ -505,7 +505,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       # The retry is a no-op on the first attempt's row: no new version, no
       # blob swap (so no peer re-download). Its own blob is dropped, and the
       # file counts once.
-      {:ok, live} = Attachments.get_attachment(user, vault, "doc.png")
+      {:ok, live} = Engram.Fixtures.get_attachment(user, vault, "doc.png")
       assert live.storage_key == first.storage_key
       assert live.version == first.version
       assert live.updated_at == first.updated_at
@@ -518,7 +518,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
 
       # A later sequential retry is a no-op too.
       assert upload_hash(conn, "doc.png", "v2 bytes", %{base_hash: h1}) == h2
-      {:ok, after_retry} = Attachments.get_attachment(user, vault, "doc.png")
+      {:ok, after_retry} = Engram.Fixtures.get_attachment(user, vault, "doc.png")
       assert after_retry.storage_key == first.storage_key
       assert after_retry.updated_at == first.updated_at
     end
@@ -561,7 +561,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert_received {:stored, key_a}
       assert_received {:stored, key_b}
       [retry_key] = [key_a, key_b] -- [first.storage_key]
-      {:ok, live} = Attachments.get_attachment(user, vault, "doc.png")
+      {:ok, live} = Engram.Fixtures.get_attachment(user, vault, "doc.png")
       assert live.storage_key == retry_key
       assert InMemory.exists?(retry_key)
     end
@@ -942,7 +942,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       |> post("/api/attachments?path=bin/r.png&mtime=12.5", bytes)
       |> json_response(200)
 
-      {:ok, att} = Attachments.get_attachment(user, vault, "bin/r.png")
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "bin/r.png")
 
       expected =
         Jason.encode!(%{
@@ -1047,7 +1047,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
 
     setup %{conn: conn, user: user, vault: vault} do
       post(conn, "/api/attachments", %{path: "gone.png", content_base64: @sample_base64})
-      {:ok, att} = Attachments.get_attachment(user, vault, "gone.png")
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "gone.png")
       :ok = Engram.Storage.adapter().delete(att.storage_key)
       :ok
     end
@@ -1070,6 +1070,55 @@ defmodule EngramWeb.AttachmentsControllerTest do
     end
   end
 
+  # #2896: a direct upload's row is served only once its read-back passed.
+  describe "GET /attachments/*path on a direct upload's verify state" do
+    import Ecto.Query
+
+    setup %{conn: conn, user: user, vault: vault} do
+      post(conn, "/api/attachments", %{path: "v.png", content_base64: @sample_base64})
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "v.png")
+
+      set = fn fields ->
+        Engram.Repo.update_all(
+          from(a in Engram.Attachments.Attachment, where: a.id == ^att.id),
+          [set: fields],
+          skip_tenant_check: true
+        )
+      end
+
+      %{set: set}
+    end
+
+    test "a failed verify is 410 blob_missing with reason unverified", %{conn: conn, set: set} do
+      set.(verified: false, verify_failure: :hash_mismatch)
+
+      for url <- ["/api/attachments/v.png", "/api/attachments/v.png?raw=1"] do
+        body = conn |> get(url) |> json_response(410)
+        assert body["code"] == "blob_missing"
+        assert body["reason"] == "unverified"
+      end
+    end
+
+    test "a pending verify is 503 verify_pending with Retry-After", %{conn: conn, set: set} do
+      set.(verified: nil, verify_requested_at: DateTime.utc_now())
+
+      for url <- ["/api/attachments/v.png", "/api/attachments/v.png?raw=1"] do
+        resp = get(conn, url)
+        assert json_response(resp, 503)["code"] == "verify_pending"
+        assert get_resp_header(resp, "retry-after") == ["30"]
+      end
+    end
+
+    test "the listing still names the row, so the client knows the path", %{
+      conn: conn,
+      set: set
+    } do
+      set.(verified: false, verify_failure: :open_failed)
+      body = conn |> get("/api/attachments") |> json_response(200)
+      assert Enum.any?(body["attachments"], &(&1["path"] == "v.png"))
+    end
+  end
+
   describe "GET /attachments/*path on a transient storage error" do
     test "stays 502", %{conn: conn} do
       post(conn, "/api/attachments", %{path: "flaky.png", content_base64: @sample_base64})
@@ -1078,6 +1127,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       Application.put_env(:engram, :storage, Engram.MockStorage)
       on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
       Mox.stub(Engram.MockStorage, :get, fn _key -> {:error, :timeout} end)
+      Mox.stub(Engram.MockStorage, :get_range, fn _key, _offset, _len -> {:error, :timeout} end)
 
       body = conn |> get("/api/attachments/flaky.png") |> json_response(502)
       refute Map.has_key?(body, "code")
@@ -1253,7 +1303,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       |> json_response(200)
 
       json = json_response(get(conn, "/api/attachments/d/r%C3%A9.png"), 200)
-      {:ok, att} = Attachments.get_attachment(user, vault, "d/ré.png")
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "d/ré.png")
       assert is_binary(att.content_hash)
 
       resp = get(conn, "/api/attachments/d/r%C3%A9.png?raw=1")
@@ -1284,7 +1334,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       |> post("/api/attachments?path=n.png", "x")
       |> json_response(200)
 
-      {:ok, att} = Attachments.get_attachment(user, vault, "n.png")
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "n.png")
       resp = get(conn, "/api/attachments/n.png?raw=1")
 
       mtime = Engram.FileTime.mtime(att)
@@ -1343,7 +1393,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       |> json_response(200)
 
       [etag] = conn |> get("/api/attachments/q.png?raw=1") |> get_resp_header("etag")
-      {:ok, att} = Attachments.get_attachment(user, vault, "q.png")
+      {:ok, att} = Engram.Fixtures.get_attachment(user, vault, "q.png")
       :ok = Engram.Storage.adapter().delete(att.storage_key)
 
       cached =
@@ -1811,7 +1861,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       body = json_response(conn, 200)
       assert body["deleted"] == 1
       # The attachment is actually gone, not just counted.
-      assert {:ok, nil} = Attachments.get_attachment(user, vault, "b.png")
+      assert {:ok, nil} = Engram.Fixtures.get_attachment(user, vault, "b.png")
     end
   end
 
@@ -2185,7 +2235,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       {:ok, blob} = InMemory.get(att.storage_key)
       at = @seg + SegmentedCipher.overhead() + 100
       <<head::binary-size(^at), b, rest::binary>> = blob
-      :ok = InMemory.put(att.storage_key, <<head::binary, Bitwise.bxor(b, 1), rest::binary>>)
+      {:ok, _} = InMemory.put(att.storage_key, <<head::binary, Bitwise.bxor(b, 1), rest::binary>>)
 
       {:ok, pid} =
         start_supervised(

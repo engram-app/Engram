@@ -122,8 +122,22 @@ defmodule Engram.Http.SsrfGuard do
     {{0, 0, 0, 0, 0, 0, 0, 0}, 128},
     # loopback
     {{0, 0, 0, 0, 0, 0, 0, 1}, 128},
+    # IPv4-compatible (deprecated, ::a.b.c.d): some stacks still route these
+    # to the embedded IPv4 address. Covers :: and ::1 too.
+    {{0, 0, 0, 0, 0, 0, 0, 0}, 96},
+    # IPv4-translated (SIIT, ::ffff:0:a.b.c.d)
+    {{0, 0, 0, 0, 0xFFFF, 0, 0, 0}, 96},
     # NAT64
     {{0x64, 0xFF9B, 0, 0, 0, 0, 0, 0}, 96},
+    # local-use NAT64 (RFC 8215)
+    {{0x64, 0xFF9B, 1, 0, 0, 0, 0, 0}, 48},
+    # ORCHID and ORCHIDv2: not routable
+    {{0x2001, 0x10, 0, 0, 0, 0, 0, 0}, 28},
+    {{0x2001, 0x20, 0, 0, 0, 0, 0, 0}, 28},
+    # documentation (RFC 9637)
+    {{0x3FFF, 0, 0, 0, 0, 0, 0, 0}, 20},
+    # SRv6 SIDs (RFC 9602)
+    {{0x5F00, 0, 0, 0, 0, 0, 0, 0}, 16},
     # discard-only
     {{0x100, 0, 0, 0, 0, 0, 0, 0}, 64},
     # Teredo

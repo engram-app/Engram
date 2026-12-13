@@ -121,8 +121,7 @@ defmodule Engram.Notes.HardDelete do
     {"note_links", :source_note_id},
     {"rebuild_manifest", :note_id},
     {"embedding_cache", :note_id},
-    {"chunk_points", :note_id},
-    {"chunks", :note_id}
+    {"chunk_points", :note_id}
   ]
 
   # Everything on `notes` a strip clears. Kept, unchanged: what the catch-up

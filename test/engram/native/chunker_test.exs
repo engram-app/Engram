@@ -3,6 +3,7 @@ defmodule Engram.Native.ChunkerTest do
   use ExUnit.Case, async: false
 
   alias Engram.Parsers.Markdown
+  alias Engram.Test.GoldenFixture
 
   # Pins the chunker's output (809 notes, 2,654 chunks: code, setext, quotes,
   # tables, blobs, long sections). A change here re-chunks notes nobody
@@ -12,12 +13,7 @@ defmodule Engram.Native.ChunkerTest do
   # R3c: that set is frozen as the `legacy: true` output (the pre-R3c
   # inputs, which the reuse fingerprints of old points were taken over), and
   # chunker_golden_path_free.json.gz pins today's, from the same notes.
-  @golden_path "test/support/fixtures/chunker_golden.json.gz"
-  @path_free_path "test/support/fixtures/chunker_golden_path_free.json.gz"
-  @external_resource @golden_path
-  @external_resource @path_free_path
-  @golden @golden_path |> File.read!() |> :zlib.gunzip() |> Jason.decode!(keys: :atoms)
-  @path_free @path_free_path |> File.read!() |> :zlib.gunzip() |> Jason.decode!(keys: :atoms)
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
 
   defp expected(chunks) do
     Enum.map(chunks, fn c ->
@@ -28,16 +24,17 @@ defmodule Engram.Native.ChunkerTest do
   end
 
   test "legacy output matches the pre-R3c golden set byte for byte" do
-    for %{input: input, path: path, chunks: chunks} <- @golden do
+    for %{input: input, path: path, chunks: chunks} <- GoldenFixture.chunker() do
       assert Markdown.parse(input, path, legacy: true) == expected(chunks),
              "legacy chunker output changed for #{inspect(path)}: it must not, ever"
     end
   end
 
   test "output matches the golden set for this chunker_version" do
-    assert length(@path_free) == length(@golden)
+    path_free = GoldenFixture.chunker_path_free()
+    assert length(path_free) == length(GoldenFixture.chunker())
 
-    for %{input: input, path: path, chunks: chunks} <- @path_free do
+    for %{input: input, path: path, chunks: chunks} <- path_free do
       assert Markdown.parse(input, path) == expected(chunks),
              "chunker output changed for #{inspect(path)}: bump @chunker_version and regenerate"
     end
@@ -46,7 +43,7 @@ defmodule Engram.Native.ChunkerTest do
   # R3c: the inputs are the note's bytes only, so the same note at any path
   # chunks the same, and the two modes cut the same chunks.
   test "a note chunks the same at every path, with the legacy boundaries" do
-    for %{input: input, path: path} <- @path_free do
+    for %{input: input, path: path} <- GoldenFixture.chunker_path_free() do
       chunks = Markdown.parse(input, path)
       assert Markdown.parse(input, "elsewhere/deeper/Renamed.md") == chunks, path
 

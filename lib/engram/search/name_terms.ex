@@ -1204,14 +1204,12 @@ defmodule Engram.Search.NameTerms do
 
   @doc false
   def first_points_query(note_ids) do
-    {schema, point} = ChunkRows.source()
-
     first =
-      from(c in schema,
-        where: c.note_id == field(parent_as(:n), :id) and not is_nil(field(c, ^point)),
+      from(c in Engram.Notes.ChunkPoint,
+        where: c.note_id == field(parent_as(:n), :id) and not is_nil(c.point_id),
         order_by: c.position,
         limit: 1,
-        select: %{point: field(c, ^point)}
+        select: %{point: c.point_id}
       )
 
     from(n in fragment("SELECT unnest(?::uuid[]) AS id", type(^note_ids, {:array, Ecto.UUID})),

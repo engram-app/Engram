@@ -92,6 +92,8 @@ async def _sign_in_and_link(sign_in_url: str, clerk_client, vault_name: str) -> 
             await page.goto(sign_in_url)
 
             sync = page.get_by_role("button", name="Sync", exact=True)
+            # A code that arrived in the URL stops on "did you start this?" first.
+            confirm = page.get_by_role("button", name="Yes, I started this. Continue")
             deadline = time.monotonic() + 60
             while not await sync.is_visible():
                 path = urlsplit(page.url).path
@@ -100,6 +102,9 @@ async def _sign_in_and_link(sign_in_url: str, clerk_client, vault_name: str) -> 
                     await page.get_by_label(re.compile("I have read and agree", re.I)).click()
                     await page.get_by_role("button", name=re.compile("^continue$", re.I)).click()
                     await page.wait_for_url(lambda u: "/onboard/agreement" not in u, timeout=25_000)
+                    continue
+                if await confirm.is_visible():
+                    await confirm.click()
                     continue
                 if time.monotonic() >= deadline:
                     raise AssertionError(f"never reached the /link Sync button; at {urlsplit(page.url).path}")

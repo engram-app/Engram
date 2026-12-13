@@ -48,10 +48,11 @@ defmodule EngramWeb.Plugs.McpErrorEnvelope do
 
   @impl true
   def call(conn, _opts) do
-    # The id is read HERE, not in the callback: it comes from the parsed
-    # request body, and reading it up front keeps the callback a pure function
-    # of the response.
-    Plug.Conn.register_before_send(conn, &envelope(&1, request_id(conn)))
+    # The id is read in the callback, from the conn being sent: the
+    # `:authed_api` pipeline parses the body after this plug runs
+    # (`EngramWeb.Plugs.DeferAuthedBody`), so only the sent conn carries it. A
+    # refusal before the parse (Auth, the rate limit) has no id to echo.
+    Plug.Conn.register_before_send(conn, &envelope(&1, request_id(&1)))
   end
 
   # 401 is excluded on purpose. It is the entry point to OAuth discovery

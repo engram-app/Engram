@@ -112,6 +112,6 @@ defmodule Engram.Attachments.HealLockOrderTest do
     assert {:ok, %{id: id}} = Task.await(write, 15_000)
     assert id == att.id
     assert stored_hmac(u, att.id) == Crypto.hmac_field(fk, "B/x.png")
-    assert {:ok, %{content: "new bytes"}} = Attachments.get_attachment(u, v, "B/x.png")
+    assert {:ok, %{content: "new bytes"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
   end
 end

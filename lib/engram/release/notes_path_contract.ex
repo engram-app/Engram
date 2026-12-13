@@ -41,7 +41,7 @@ defmodule Engram.Release.NotesPathContract do
   `lock_timeout`), the index drops (CONCURRENTLY: no DML blocked, waits
   bounded by the boot budget), then the four column drops in one ALTER
   (catalog only, ACCESS EXCLUSIVE for milliseconds under the 5 s
-  `lock_timeout`, a lock timeout retried, `drop_columns/3`). All are
+  `lock_timeout`, a lock timeout retried, `drop_columns/2`). All are
   idempotent, so a deferred step resumes from any point; once the index
   drops have begun, `Engram.Notes.PathWrites.contracted?/0` is true.
   """
@@ -98,35 +98,13 @@ defmodule Engram.Release.NotesPathContract do
     end
   end
 
-  @alter_attempts 3
-  @alter_backoff_ms 250
-
   @doc false
   # The column ALTER, last: it needs ACCESS EXCLUSIVE on a hot table, so a
-  # `lock_timeout` (5 s) is retried, up to 3 attempts with
-  # a growing pause, inside the boot budget (`BootStep.query/4` refuses a
-  # statement once it is spent). Left deferred, the index drops have run
-  # and `Engram.Notes.PathWrites.contracted?/0` already answers true.
-  @spec drop_columns(BootStep.session(), String.t(), pos_integer()) :: :ok | {:defer, term()}
-  def drop_columns(session, sql, attempt \\ 1) do
-    case BootStep.query(session, sql) do
-      {:ok, _} ->
-        :ok
-
-      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}}
-      when attempt < @alter_attempts ->
-        Logger.warning(
-          "notes_path_contract column drop lock timeout attempt=#{attempt}; retrying",
-          Metadata.with_category(:warning, :boot, migration: name())
-        )
-
-        Process.sleep(@alter_backoff_ms * attempt)
-        drop_columns(session, sql, attempt + 1)
-
-      {:error, e} ->
-        {:defer, e}
-    end
-  end
+  # `lock_timeout` is retried inside the boot budget
+  # (`BootStep.exclusive/4`). Left deferred, the index drops have run and
+  # `Engram.Notes.PathWrites.contracted?/0` already answers true.
+  @spec drop_columns(BootStep.session(), String.t()) :: :ok | {:defer, term()}
+  def drop_columns(session, sql), do: BootStep.exclusive(session, sql, name(), "column drop")
 
   # Every install, a fresh one included: the running release's rollback
   # target may read the columns.

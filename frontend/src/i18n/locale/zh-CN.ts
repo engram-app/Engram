@@ -498,6 +498,16 @@ export default {
 		"同步会使此设备访问你的笔记。仅在你主动发起此连接时继续。如果其他人将你引导到这里，请关闭此页面。",
 	"Syncing…": "同步中…",
 	Sync: "同步",
+	"A device you started just now is asking to sync with your Engram account.":
+		"您刚刚启动的设备正在请求与您的 Engram 账号同步。",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		"这个请求来自与此浏览器不同的网络。如果您没有自己点击 Obsidian 中的“连接”，请取消： 可能是有人试图访问您的笔记。",
+	"It was started just now from the same network as this browser.":
+		"它刚刚从与此浏览器相同的网络启动。",
+	"Check that Obsidian shows this code:": "确认 Obsidian 显示此代码：",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram 绝不会发送链接，要求您链接一个仓库。如果有人将您引导到这里，请取消。",
+	"Yes, I started this. Continue": "是的，是我启动的。继续",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"您的仓库已链接。Obsidian 正在等待您开始首次同步。",
 	"Waiting for your first sync…": "等待首次同步…",
@@ -527,6 +537,7 @@ export default {
 	"(last active {since})": "(上次活动 {since})",
 	"your previous device": "你的旧设备",
 	"just now": "刚刚",
+	"Did you start this link?": "您是否启动了这个链接？",
 	"Choose a vault to sync": "选择要同步的仓库",
 	"Finish in Obsidian": "在 Obsidian 中完成",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "密码必须是 8 个字符 (例如，ENGR-7X4K)",
@@ -537,6 +548,8 @@ export default {
 		"你最近更换了设备。你的免费版允许每 24 小时更换一次设备 — 你可以在 {hours} 小时后再次更换。{upgrade} 以连接任意数量的设备。",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"提示：您已达到免费计划的设备数量限制 ({count})。连接此设备将断开 {device}，后者将停止接收同步更改。{upgrade} 以保持两者连接。",
+	"{device} is asking to sync with your Engram account.":
+		"{device} 正在请求与您的 Engram 账号同步。",
 	"{count} minutes ago": { other: "{count}分钟前" },
 	"{count} hours ago": { other: "{count} 小时前" },
 	"{count} days ago": { other: "{count}天前" },
@@ -861,13 +874,13 @@ export default {
 		"服务器授予了比你选择的更多权限，因此没有建立连接。请重试，或如果问题持续出现，请联系支持。",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"已断开连接 '{name}'，但授权新连接失败。请重新从 {client} 发起请求 — 目前没有此类活动连接。",
+	"You will return to {host}.": "您将返回至 {host}。",
 	"Signed in as {email}.": "已登录：{email}。",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"这会将你引导到电脑上的一个应用。仅在从该应用首次连接时才批准。",
 	"your existing connection": "您的现有连接",
 	"Which vaults can {client} access?": "{client} 可以访问哪些仓库？",
 	"App details from {host}.": "来自 {host} 的应用详情。",
-	"You will return to {host}.": "您将返回至 {host}。",
 	"Disconnect {name}?": "断开 {name}？",
 	"Connecting…": "正在连接…",
 	"Disconnect & connect {client}": "断开并连接 {client}",
@@ -875,6 +888,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"将您带到设置页面，以便完成连接 {app}。",
 	"Authorize {client}": "授权 {client}",
+	"Authorize {client} (unverified app)": "授权 {client} (未验证的应用)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"提示：您的免费计划的设备数量限制为 {count}。批准将断开 {name}，后者将失去访问权限。{upgrade} 以保持两者连接。",
 	"Name this connection {optional}": "将此连接命名为 {optional}",

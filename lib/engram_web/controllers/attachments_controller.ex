@@ -11,6 +11,7 @@ defmodule EngramWeb.AttachmentsController do
   alias Engram.Billing
   alias Engram.FileTime
   alias Engram.Links
+  alias Engram.Notes.PathSanitizer
   alias Engram.Storage.MimeWhitelist
 
   action_fallback EngramWeb.FallbackController
@@ -143,7 +144,10 @@ defmodule EngramWeb.AttachmentsController do
         nil
       )
     else
-      case MimeWhitelist.check(effective_mime, path) do
+      case upload_gate(effective_mime, path) do
+        {:error, :invalid_path} ->
+          invalid_path(conn)
+
         {:error, :invalid_mime} ->
           conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -364,6 +368,9 @@ defmodule EngramWeb.AttachmentsController do
       # Defense in depth: the context enforces the gate too. The pre-check
       # above answers first on the HTTP path; these keep a context rejection
       # from falling into the changeset clause below.
+      {:error, :invalid_path} ->
+        invalid_path(conn)
+
       {:error, :invalid_mime} ->
         conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
@@ -422,7 +429,7 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
 
-      {:error, reason} = error when reason in [:conflict, :not_found] ->
+      {:error, reason} = error when reason in [:conflict, :not_found, :invalid_path] ->
         error
     end
   end
@@ -527,6 +534,68 @@ defmodule EngramWeb.AttachmentsController do
 
   def batch_delete(conn, _params) do
     conn |> put_status(400) |> json(%{error: "missing required param: paths"})
+  end
+
+  # Read-only and ungated like the downloads it replaces: a downgraded user
+  # can still pull what they already have.
+  operation(:hash_match,
+    operation_id: "attachments-hash-match",
+    summary: "Find attachments the server holds byte-identical to local files",
+    description:
+      "Takes up to #{Engram.Batch.batch_request_max()} `{path, plaintext_digest}` pairs, the " <>
+        "digest being the file's v2 " <>
+        "plaintext digest (SHA-256 over the 4-byte big-endian count of 8 MiB chunks followed " <>
+        "by each chunk's SHA-256) as 64 hex characters. Returns the pairs whose live " <>
+        "attachment holds exactly those bytes, with its `content_hash`, so a sync client can " <>
+        "skip downloading them. Reads no file content. 400 for a malformed pair, 422 over the cap.",
+    tags: ["Attachments"],
+    request_body:
+      {"Paths and digests", "application/json", Schemas.AttachmentHashMatchRequest,
+       required: true},
+    responses: [
+      ok: {"Matches", "application/json", Schemas.AttachmentHashMatchResponse},
+      bad_request: {"Malformed pairs", "application/json", Schemas.MessageError},
+      unprocessable_entity: {"Too many pairs", "application/json", Schemas.Error}
+    ]
+  )
+
+  def hash_match(conn, %{"items" => items}) when is_list(items) do
+    # The cap before any decode: an oversized body is refused (422) unread.
+    with :ok <- Engram.Batch.check_request_size(items),
+         {:ok, pairs} <- digest_pairs(items),
+         {:ok, matches} <-
+           Attachments.match_digests(conn.assigns.current_user, conn.assigns.current_vault, pairs) do
+      json(conn, %{matches: matches})
+    else
+      :error -> hash_match_bad_request(conn)
+      {:error, _} = error -> error
+    end
+  end
+
+  def hash_match(conn, _params), do: hash_match_bad_request(conn)
+
+  defp hash_match_bad_request(conn) do
+    conn
+    |> put_status(400)
+    |> json(%{error: "items must be a list of {path, plaintext_digest} (64 hex chars)"})
+  end
+
+  defp digest_pairs(items) do
+    Enum.reduce_while(items, {:ok, []}, fn
+      %{"path" => path, "plaintext_digest" => hex}, {:ok, acc}
+      when is_binary(path) and path != "" and is_binary(hex) and byte_size(hex) == 64 ->
+        case Base.decode16(hex, case: :mixed) do
+          {:ok, digest} -> {:cont, {:ok, [{path, digest} | acc]}}
+          :error -> {:halt, :error}
+        end
+
+      _, _ ->
+        {:halt, :error}
+    end)
+    |> case do
+      {:ok, pairs} -> {:ok, Enum.reverse(pairs)}
+      :error -> :error
+    end
   end
 
   operation(:index,
@@ -652,9 +721,12 @@ defmodule EngramWeb.AttachmentsController do
         {"The range starts at or past the end of the file.", "application/json",
          Schemas.MessageError},
       gone:
-        {"The row is live but its stored bytes are missing (`code: \"blob_missing\"`). " <>
-           "Permanent until the server restores them; do not retry as a transient error.",
-         "application/json", Schemas.MessageError},
+        {"The row is live but its stored bytes are missing or failed verification " <>
+           "(`code: \"blob_missing\"`). Permanent until a new upload replaces them; do not " <>
+           "retry as a transient error.", "application/json", Schemas.MessageError},
+      service_unavailable:
+        {"`code: \"verify_pending\"`: the upload is still being verified; retry after " <>
+           "`retry-after` seconds.", "application/json", Schemas.MessageError},
       bad_gateway: {"Storage fetch failed", "application/json", Schemas.MessageError},
       internal_server_error: {"Fetch error", "application/json", Schemas.MessageError}
     ]
@@ -669,8 +741,11 @@ defmodule EngramWeb.AttachmentsController do
     # answers 304 from row metadata, so a format-v1 file is not fetched from
     # storage and decrypted in full (up to 11 MB) just to be thrown away.
     with {:ok, %{} = meta} <- Attachments.get_attachment_meta(user, vault, path),
+         # Before the conditional GET: a pending or failed row answers its
+         # error, never a 304 a cache could revalidate it with.
+         :ok <- Attachments.servable(meta),
          :send <- raw_conditional(conn, params, meta),
-         {:ok, att} <- Attachments.load_content(user, meta) do
+         {:ok, att} <- Attachments.load_content(user, meta, lazy: partial_raw?(conn, params)) do
       if params["raw"] == "1" do
         conn
         |> raw_headers(att)
@@ -685,6 +760,13 @@ defmodule EngramWeb.AttachmentsController do
     end
   end
 
+  # A raw HEAD or Range request reads none or only some segments
+  # (`send_raw/3`), so the whole-file first-segment read is skipped.
+  defp partial_raw?(conn, params),
+    do:
+      params["raw"] == "1" and
+        (EngramWeb.Endpoint.head_request?(conn) or get_req_header(conn, "range") != [])
+
   # A live row with no blob (#2159): permanent, not a storage outage, so not
   # a 5xx a client retries. A segment read reports the same as `:not_found`.
   defp fetch_error(conn, {:storage, reason}) when reason in [:blob_missing, :not_found],
@@ -692,6 +774,23 @@ defmodule EngramWeb.AttachmentsController do
       conn
       |> put_status(410)
       |> json(%{error: "attachment content missing", code: "blob_missing"})
+
+  # A direct write whose read-back failed (spec 2026-12-09 section 4): the
+  # existing missing-blob contract, so every shipped client runs its heal.
+  # `reason` is for logs; clients branch on `code`.
+  defp fetch_error(conn, :unverified),
+    do:
+      conn
+      |> put_status(410)
+      |> json(%{error: "attachment content missing", code: "blob_missing", reason: "unverified"})
+
+  # Its read-back is still running: never served before the verdict.
+  defp fetch_error(conn, :verify_pending),
+    do:
+      conn
+      |> put_resp_header("retry-after", "30")
+      |> put_status(503)
+      |> json(%{error: "attachment is being verified", code: "verify_pending"})
 
   defp fetch_error(conn, {:storage, _reason}),
     do: conn |> put_status(502) |> json(%{error: "failed to fetch attachment from storage"})
@@ -912,6 +1011,16 @@ defmodule EngramWeb.AttachmentsController do
     })
   end
 
+  # The upload's path rules, then its type gate: the order the context
+  # (`Attachments.upsert_attachment/3`) applies them in.
+  defp upload_gate(mime, path) do
+    with :ok <- path |> PathSanitizer.sanitize() |> PathSanitizer.check(),
+         do: MimeWhitelist.check(mime, path)
+  end
+
+  @doc false
+  def invalid_path(conn), do: EngramWeb.AttachmentRefusal.send_refusal(conn, :invalid_path)
+
   # Types safe to render inline in the browser on the API origin. Raster images
   # and PDFs are inert; SVG (script via <script>) and HTML/XML (script via
   # markup or XSLT) are NOT — they force-download. Everything not on this list
@@ -930,7 +1039,9 @@ defmodule EngramWeb.AttachmentsController do
     # serve gate must agree on what a value MEANS, or the same media type gets
     # opposite answers depending on whitespace. Normalizing here only, as an
     # earlier version of this fix did, was how that split appeared.
-    case MimeWhitelist.normalize(mime) do
+    # `servable/1` first: a stored list (`image/png, text/html`, from before
+    # the upload gate refused one) is served as octet-stream, so never inline.
+    case mime |> MimeWhitelist.servable() |> MimeWhitelist.normalize() do
       "image/svg+xml" -> false
       "application/pdf" -> true
       "text/plain" -> true
@@ -1025,13 +1136,25 @@ defmodule EngramWeb.AttachmentsController do
   # one thing: whether the bytes they hold are the bytes we hold. Exposing it
   # is what lets a client stop re-sending attachments the server already has
   # (see Engram.Attachments.identical_or_changed/4).
+  @doc """
+  Whether `user`'s plan has attachments at all: `{:error,
+  :attachments_disabled}` (the 402 `attachments_disabled`) when not. The
+  chunked and direct upload routes' first gate.
+  """
+  @spec attachments_feature(map()) :: :ok | {:error, :attachments_disabled}
+  def attachments_feature(user) do
+    case Billing.check_feature(user, :attachments_enabled) do
+      :ok -> :ok
+      {:error, :feature_not_available} -> {:error, :attachments_disabled}
+    end
+  end
+
   # One 402 body for `attachments_enabled`, shared by upload/rename/batch_move.
   # Written out three times before, which is three chances for the reason string
   # or the limit key to drift between endpoints that mean the same thing.
   @doc false
-  def attachments_disabled(conn) do
-    EngramWeb.LimitResponse.halt(conn, "attachments_disabled", :attachments_enabled, false, nil)
-  end
+  def attachments_disabled(conn),
+    do: EngramWeb.AttachmentRefusal.send_refusal(conn, :attachments_disabled)
 
   # #2163: a stale `base_hash` on upload or chunked complete. Same error key
   # as the notes 409, carrying the live row so the client sees its hash.

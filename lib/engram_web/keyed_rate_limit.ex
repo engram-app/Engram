@@ -52,7 +52,7 @@ defmodule EngramWeb.KeyedRateLimit do
     # path with a parameter in it onto one policy entry.
     path = "/" <> Enum.join(Map.get(config, :route, & &1).(conn.path_info), "/")
     {kind, limit} = Map.get(config.policy, path, config.default)
-    ip = client_ip(conn)
+    ip = EngramWeb.RemoteIp.rate_limit_key(conn)
 
     with :ok <- hit(primary_key(kind, conn, path, ip, config), effective_limit(limit), config),
          :ok <- coarse_ip(kind, path, ip, config) do
@@ -61,10 +61,6 @@ defmodule EngramWeb.KeyedRateLimit do
       {:deny, retry_after_ms} -> {:deny, path, retry_after_ms}
     end
   end
-
-  @doc "The caller's real IP as a string (`EngramWeb.RemoteIp`, never raw x-forwarded-for)."
-  @spec client_ip(Plug.Conn.t()) :: String.t()
-  def client_ip(conn), do: conn |> EngramWeb.RemoteIp.resolve() |> :inet.ntoa() |> to_string()
 
   defp coarse_ip(:ip, _path, _ip, _config), do: :ok
 

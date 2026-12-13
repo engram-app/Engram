@@ -80,6 +80,46 @@ defmodule Engram.Attachments.SegmentedCipher do
   @spec plaintext_digest(Enumerable.t()) :: <<_::256>>
   def plaintext_digest(pieces), do: Native.segment_digest(pieces)
 
+  @doc """
+  `plaintext_digest/1` piece by piece, for a reader that can fail between
+  pieces: `digest_new/0`, `digest_update/2` per piece in order,
+  `digest_final/1`.
+  """
+  @spec digest_new() :: reference()
+  def digest_new, do: Native.segment_digest_new()
+
+  @spec digest_update(reference(), binary()) :: :ok
+  def digest_update(state, piece), do: Native.segment_digest_update(state, piece)
+
+  @spec digest_final(reference()) :: <<_::256>>
+  def digest_final(state), do: Native.segment_digest_finish(state)
+
+  @doc """
+  `plaintext` sealed whole under `file_key` for `upload_id`, segmented by
+  the part-size rule (`layout/1`): `{:ok, part_size, count, sealed}`, the
+  object a single PUT stores. A 0-byte file is one 28-byte segment. The
+  server route's write (`Engram.Attachments.upsert_attachment/3`), so its
+  rows are the same format v2 a chunked or client-sealed upload writes.
+  """
+  @spec seal_object(binary(), <<_::256>>, Ecto.UUID.t()) ::
+          {:ok, pos_integer(), pos_integer(), binary()} | :error
+  def seal_object(plaintext, <<_::256>> = file_key, upload_id) when is_binary(plaintext) do
+    size = byte_size(plaintext)
+
+    with {:ok, part_size, count} <- layout(size) do
+      sealed =
+        for i <- 0..(count - 1) do
+          {_offset, _len, plain_len} = segment_range(size, part_size, i)
+
+          plaintext
+          |> binary_part(i * part_size, plain_len)
+          |> seal_segment(file_key, upload_id, i, count)
+        end
+
+      {:ok, part_size, count, IO.iodata_to_binary(sealed)}
+    end
+  end
+
   @spec wrap_key(<<_::256>>, <<_::256>>, Ecto.UUID.t()) :: {binary(), binary()}
   def wrap_key(<<_::256>> = file_key, dek, att_id),
     do: Envelope.encrypt(file_key, dek, key_aad(att_id))

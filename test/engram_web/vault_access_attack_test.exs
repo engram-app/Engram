@@ -141,7 +141,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
   end
 
   defp attachment?(ctx, vault, path \\ "f.txt"),
-    do: match?({:ok, %{}}, Engram.Attachments.get_attachment(ctx.user, vault, path))
+    do: match?({:ok, %{}}, Engram.Fixtures.get_attachment(ctx.user, vault, path))
 
   defp refused_tool?(body),
     do: body["error"] != nil or get_in(body, ["result", "isError"]) == true
@@ -180,7 +180,20 @@ defmodule EngramWeb.VaultAccessAttackTest do
       {:post, "/api/attachments/batch-move", %{"paths" => ["f.png"], "target_folder" => "X"}},
       {:post, "/api/attachments/batch-delete", %{"paths" => ["f.png"]}},
       {:post, "/api/logs", %{"logs" => [%{"level" => "info", "message" => "m"}]}}
-    ] ++ upload_routes(ctx, vault)
+    ] ++ upload_routes(ctx, vault) ++ direct_upload_routes()
+  end
+
+  # The direct-to-S3 client-sealed upload (#2896): first-party credentials
+  # only, so not in `upload_routes/2`, which the MCP token surface shares.
+  # Every route writes (`EngramWeb.ReadOnlyRoutes`).
+  defp direct_upload_routes do
+    base = "/api/attachment-uploads"
+
+    [
+      {:post, "#{base}/direct", %{"uploads" => []}},
+      {:post, "#{base}/complete", %{"uploads" => []}},
+      {:post, "#{base}/#{Ecto.UUID.generate()}/part-urls", %{"parts" => []}}
+    ]
   end
 
   # The chunked upload protocol: every route writes, GET status included (it
@@ -591,6 +604,8 @@ defmodule EngramWeb.VaultAccessAttackTest do
     {:get, "/api/attachments/changes"},
     {:get, "/api/attachments/by-id/:id/backlinks"},
     {:get, "/api/attachments/*path"},
+    {:post, "/api/attachments/hash-match"},
+    {:post, "/api/attachments/download-targets"},
     {:get, "/api/logs"},
     {:get, "/api/embed-status"}
   ]

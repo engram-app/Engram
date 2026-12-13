@@ -193,7 +193,104 @@ defmodule Engram.Notes.PathSanitizerTest do
     end
   end
 
+  # ---------------------------------------------------------------------------
+  # Vault-path rule: mirrors the plugin's `isVaultPath` (Engram-obsidian
+  # src/vault-path.ts). Newer Obsidian opens a .md OUTSIDE the vault with a
+  # URL path (`file:///Users/a/n.md`); sanitize/1 used to turn that into
+  # `file/Users/a/n.md`, which synced back into the vault and let the plugin
+  # move the user's real outside file into it.
+  # ---------------------------------------------------------------------------
+
+  # The entry-point vectors (Engram.Test.NonVaultPaths) plus the rule's edges.
+  @non_vault_paths Engram.Test.NonVaultPaths.rejected() ++
+                     [
+                       "FILE:///x.md",
+                       "file:x.md",
+                       "obsidian://open?path=x",
+                       "app://local/x.md",
+                       "capacitor://localhost/_capacitor_file_/x.md",
+                       "content://com.android/x.md",
+                       "https://example.com/x.md",
+                       "\\abs\\x.md",
+                       "C:/x.md",
+                       "c:",
+                       "a\\..\\b.md",
+                       "a/..",
+                       "",
+                       # Encoded and padded forms sanitize/1 would decode or trim into the same
+                       # outside path, so the rule sees them too.
+                       "file%3A%2F%2F%2FUsers%2Fa%2Fn.md",
+                       "file%253A%252FUsers%252Fa.md",
+                       "%2Fabs%2Fx.md",
+                       "a/%2e%2e/b.md",
+                       " /abs/x.md",
+                       "\0/abs/x.md"
+                     ]
+
+  @vault_paths Enum.map(Engram.Test.NonVaultPaths.allowed(), &elem(&1, 0)) ++
+                 [
+                   "n.md",
+                   "todo:list.md",
+                   "Notes/HH:MM.md",
+                   # A colon then a space is a title, not a scheme (plugin 8f46b473).
+                   "content: plan.md",
+                   "Obsidian: tips.md",
+                   "C: notes.md",
+                   "a..b.md",
+                   "notes/...md",
+                   "Notes/日本語.md",
+                   "Notes/🧠 Brain Dump.md",
+                   "file/Users/a/n.md"
+                 ]
+
+  describe "vault_path?/1" do
+    test "rejects outside-vault, absolute, drive and traversal paths" do
+      for path <- @non_vault_paths do
+        refute PathSanitizer.vault_path?(path), "expected #{inspect(path)} to be rejected"
+      end
+    end
+
+    test "accepts vault-relative names, including ':' mid-name and scheme-word titles" do
+      for path <- @vault_paths do
+        assert PathSanitizer.vault_path?(path), "expected #{inspect(path)} to be allowed"
+      end
+    end
+
+    test "non-binaries are not vault paths" do
+      refute PathSanitizer.vault_path?(nil)
+      refute PathSanitizer.vault_path?(42)
+    end
+  end
+
+  describe "validate/1" do
+    test "a non-vault path is {:error, :invalid_path}" do
+      for path <- @non_vault_paths do
+        assert PathSanitizer.validate(path) == {:error, :invalid_path}, inspect(path)
+      end
+    end
+
+    test "a vault path returns exactly what sanitize/1 stores (':' still stripped)" do
+      for path <- @vault_paths do
+        assert PathSanitizer.validate(path) == {:ok, PathSanitizer.sanitize(path)}, inspect(path)
+      end
+
+      assert PathSanitizer.validate("notes/a:b.md") == {:ok, "notes/ab.md"}
+      assert PathSanitizer.validate("App: ideas.md") == {:ok, "App ideas.md"}
+    end
+
+    test "a vault path that sanitizes to nothing is {:error, :invalid_path}" do
+      for path <- ["***", "\"?\"", " "] do
+        assert PathSanitizer.validate(path) == {:error, :invalid_path}, inspect(path)
+      end
+    end
+  end
+
   describe "sanitize_target/1" do
+    test "folder targets keep lenient cleaning (a folder cannot name an outside file)" do
+      assert PathSanitizer.sanitize_target("file:/Users/a") == {:ok, "file/Users/a"}
+      assert PathSanitizer.sanitize_target("App: ideas") == {:ok, "App ideas"}
+    end
+
     test "root passes through as empty" do
       assert PathSanitizer.sanitize_target("") == {:ok, ""}
       assert PathSanitizer.sanitize_target("/") == {:ok, ""}
@@ -262,6 +359,141 @@ defmodule Engram.Notes.PathSanitizerTest do
         once = PathSanitizer.sanitize(Enum.join(parts))
         assert PathSanitizer.sanitize(once) == once
       end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # check/1: what a client may WRITE (run on the sanitized path)
+  # ---------------------------------------------------------------------------
+
+  describe "check/1 reserved segments" do
+    # A synced file under the vault's config, git or trash dir lands in the
+    # real one on a case-insensitive filesystem (macOS, Windows).
+    test "refuses config, git and trash dirs in any case, at any depth" do
+      for path <- [
+            ".obsidian/plugins/x/main.js",
+            ".Obsidian/plugins/engram-vault-sync/main.js",
+            ".OBSIDIAN/app.json",
+            ".git/config",
+            ".GIT/config",
+            ".Git/hooks/pre-commit",
+            ".trash/old.md",
+            ".Trash/old.md",
+            ".TRASH/x.md",
+            "notes/.git/config",
+            "a/b/.obsidian",
+            ".obsidian"
+          ] do
+        assert PathSanitizer.check(path) == {:error, :invalid_path}, "#{path} was allowed"
+      end
+    end
+
+    test "refuses Unicode and filesystem lookalikes of a reserved name" do
+      for path <- [
+            # fullwidth full stop: NFKC folds it to "."
+            "\uFF0Eobsidian/app.json",
+            # fullwidth letters
+            ".\uFF47\uFF49\uFF54/config",
+            # zero-width and bidi code points, ignored by HFS+
+            ".g\u200Cit/config",
+            ".obs\u200Didian/app.json",
+            ".\uFEFFgit/config",
+            ".gi\u202Et/config",
+            # Windows drops trailing dots and spaces
+            ".git./config",
+            ".git . /config",
+            # NTFS 8.3 short name of .git
+            "git~1/config",
+            "GIT~1/config",
+            # dot-segments that only exist after NFKC
+            "\uFF0E\uFF0E/x.md",
+            "a/\uFF0E/x.md",
+            # a fullwidth solidus hides a separator until NFKC
+            "notes\uFF0F.git/config"
+          ] do
+        assert PathSanitizer.check(path) == {:error, :invalid_path},
+               "#{inspect(path)} was allowed"
+      end
+    end
+
+    test "allows ordinary names that merely contain or resemble a reserved one" do
+      for path <- [
+            "notes/obsidian/tips.md",
+            "notes/git/config.md",
+            ".github/workflows/ci.md",
+            ".gitignore.md",
+            ".obsidian-backup/a.md",
+            "trash/x.md",
+            "my.git/x.md",
+            "a.obsidian/b.md",
+            ".hidden/notes.md",
+            "...md",
+            "\u65E5\u672C\u8A9E/\u30CE\u30FC\u30C8.md"
+          ] do
+        assert PathSanitizer.check(path) == :ok, "#{inspect(path)} was refused"
+      end
+    end
+
+    test "never refuses what sanitize/1 already made safe" do
+      assert PathSanitizer.check(PathSanitizer.sanitize("../../etc/passwd")) == :ok
+      assert PathSanitizer.check(PathSanitizer.sanitize("a/./b/../c.md")) == :ok
+    end
+
+    test "refuses the reserved names after sanitize/1 too" do
+      assert PathSanitizer.check(PathSanitizer.sanitize("%2EGIT/config")) ==
+               {:error, :invalid_path}
+
+      assert PathSanitizer.check(PathSanitizer.sanitize("/.obsidian//app.json")) ==
+               {:error, :invalid_path}
+    end
+  end
+
+  describe "check/1 size caps" do
+    test "accepts a path at exactly the byte cap and refuses one byte over" do
+      max = PathSanitizer.max_path_bytes()
+      segment = String.duplicate("b", 200)
+      full = Enum.map_join(1..div(max, 201), "/", fn _ -> segment end)
+      at_cap = full <> "/" <> String.duplicate("c", max - byte_size(full) - 1)
+      assert byte_size(at_cap) == max
+      assert PathSanitizer.check(at_cap) == :ok
+      assert PathSanitizer.check(at_cap <> "c") == {:error, :invalid_path}
+    end
+
+    test "counts bytes, not characters" do
+      max = PathSanitizer.max_path_bytes()
+      # 3 bytes per character, 60 bytes per segment
+      segment = String.duplicate("\u65E5", 20)
+      over = Enum.map_join(1..(div(max, 61) + 1), "/", fn _ -> segment end)
+      assert String.length(over) < max
+      assert byte_size(over) > max
+      assert PathSanitizer.check(over) == {:error, :invalid_path}
+    end
+
+    test "accepts the segment cap and refuses one more segment" do
+      n = PathSanitizer.max_segments()
+      at_cap = Enum.map_join(1..n, "/", fn i -> "s#{i}" end)
+      assert PathSanitizer.check(at_cap) == :ok
+      assert PathSanitizer.check(at_cap <> "/x.md") == {:error, :invalid_path}
+    end
+
+    test "refuses a megabyte path" do
+      assert PathSanitizer.check(String.duplicate("a/", 500_000)) == {:error, :invalid_path}
+    end
+  end
+
+  describe "sanitize_target/1 applies check/1" do
+    test "a reserved or oversized move target is invalid" do
+      assert PathSanitizer.sanitize_target(".Obsidian/plugins") == {:error, :invalid_path}
+      assert PathSanitizer.sanitize_target("x/.GIT") == {:error, :invalid_path}
+
+      deep = String.duplicate("a/", PathSanitizer.max_segments() + 1)
+      assert PathSanitizer.sanitize_target(deep) == {:error, :invalid_path}
+    end
+
+    test "the root and ordinary targets still pass" do
+      assert PathSanitizer.sanitize_target("") == {:ok, ""}
+      assert PathSanitizer.sanitize_target("/") == {:ok, ""}
+      assert PathSanitizer.sanitize_target("Projects/2026") == {:ok, "Projects/2026"}
     end
   end
 end

@@ -3,6 +3,7 @@ defmodule Engram.Native.LinkExtractTest do
   use ExUnit.Case, async: false
 
   alias Engram.Links.Parser
+  alias Engram.Test.GoldenFixture
 
   # Captured from the Elixir parser this NIF replaced, the day of the swap:
   # hand cases plus 8,000 fuzzed strings built from link syntax, percent
@@ -12,11 +13,12 @@ defmodule Engram.Native.LinkExtractTest do
   # meta_version 2, a wiki target drops one trailing `\` (Obsidian's rule,
   # `[[Gamma\|G]]`): the 7 golden links that ended in `\` were re-derived.
   @golden "test/support/fixtures/links_golden.json"
-          |> File.read!()
-          |> Jason.decode!(keys: :atoms)
+
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
+  defp golden, do: GoldenFixture.read!(@golden, keys: :atoms)
 
   test "reproduces the regex parser on the golden set" do
-    for %{input: input, out: out} <- @golden do
+    for %{input: input, out: out} <- golden() do
       expected = Enum.map(out, fn l -> %{l | form: String.to_existing_atom(l.form)} end)
       assert Parser.extract(input) == expected, inspect(input)
     end

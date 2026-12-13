@@ -26,7 +26,7 @@ defmodule Engram.IndexingHugeNotesTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.KeywordIndex.QdrantSparse
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Helpers
   alias Engram.Search
   alias Engram.ServiceConfig
@@ -183,16 +183,11 @@ defmodule Engram.IndexingHugeNotesTest do
   test "#{@cap_mb} MB tiny_sections selfhost with chunk text in postgres", ctx do
     run_case(ctx)
 
-    rows = Repo.all(from(c in Chunk, where: c.user_id == ^ctx.user.id), skip_tenant_check: true)
-
-    assert length(rows) > 4_369, "fixture must overflow one statement (got #{length(rows)})"
-    # No size stores a display envelope: every row slices from content.
     points =
-      Repo.all(from(p in Engram.Notes.ChunkPoint, where: p.user_id == ^ctx.user.id),
-        skip_tenant_check: true
-      )
+      Repo.all(from(p in ChunkPoint, where: p.user_id == ^ctx.user.id), skip_tenant_check: true)
 
-    assert length(points) == length(rows)
+    assert length(points) > 4_369, "fixture must overflow one statement (got #{length(points)})"
+    # No size stores a display envelope: every row slices from content.
     assert Enum.all?(points, &(is_nil(&1.display_ct) and is_integer(&1.slice_sum)))
   end
 
@@ -249,7 +244,7 @@ defmodule Engram.IndexingHugeNotesTest do
     word = List.last(sentinels)
     {:ok, key} = Crypto.dek_filter_key(user)
     hits = await_hits(col, user, vault, QdrantSparse.encode_query(word, key), 50)
-    ids = MapSet.new(rows_for(note), & &1.qdrant_point_id)
+    ids = MapSet.new(rows_for(note), & &1.point_id)
     assert [hit | _] = hits, "no hit for #{word}"
     assert MapSet.member?(ids, hit.qdrant_id)
     {hit, word}
@@ -453,7 +448,7 @@ defmodule Engram.IndexingHugeNotesTest do
   defp rows_for(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position))
       end)
 
     rows

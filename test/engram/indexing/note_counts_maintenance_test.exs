@@ -15,7 +15,7 @@ defmodule Engram.Indexing.NoteCountsMaintenanceTest do
   alias Engram.DataMigrations.NoteIndexState, as: Ledger
   alias Engram.Indexing.ChunkRows
   alias Engram.Notes
-  alias Engram.Notes.{Chunk, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, NoteIndexState}
   alias Engram.Repo
   alias Engram.Repo.Maintenance
   alias Engram.Test.MaintenancePool
@@ -39,15 +39,15 @@ defmodule Engram.Indexing.NoteCountsMaintenanceTest do
               do: %{
                 note_id: note.id,
                 user_id: user.id,
-                vault_id: vault.id,
                 position: pos,
                 char_start: 0,
                 char_end: 1,
                 token_count: 10,
-                qdrant_point_id: Ecto.UUID.generate()
+                point_id: Ecto.UUID.generate()
               }
 
-        Repo.insert_all(Chunk, rows, skip_tenant_check: true)
+        Repo.insert_all(ChunkPoint, rows, skip_tenant_check: true)
+        ChunkRows.recount!([note.id], Repo)
         {user, vault, note}
       end)
 
@@ -84,10 +84,11 @@ defmodule Engram.Indexing.NoteCountsMaintenanceTest do
       Maintenance.transaction(fn ->
         {1, _} =
           Maintenance.delete_all(
-            from(c in Chunk, where: c.note_id == ^note.id and c.position == 2)
+            from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == 2)
           )
 
-        assert ChunkRows.recount!([note.id], Maintenance) == 0
+        # No trigger counts a chunk_points delete: the recount is the writer.
+        assert ChunkRows.recount!([note.id], Maintenance) == 1
       end)
 
     assert %{points: 2, len_rows: 2, len_sum: 20} = state(note.id)

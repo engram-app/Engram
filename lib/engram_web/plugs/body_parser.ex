@@ -23,9 +23,20 @@ defmodule EngramWeb.Plugs.BodyParser do
   # Client-controlled; RedactFilter neither scrubs nor bounds it.
   @content_type_log_limit 100
 
-  def init(opts), do: {Plug.Parsers.init(opts), Keyword.fetch!(opts, :length)}
+  # `after_auth: true` marks the `:authed_api` mount, which parses the bodies
+  # the endpoint mount left for it (`EngramWeb.Plugs.DeferAuthedBody`).
+  def init(opts) do
+    {after_auth?, opts} = Keyword.pop(opts, :after_auth, false)
+    {Plug.Parsers.init(opts), Keyword.fetch!(opts, :length), after_auth?}
+  end
 
-  def call(conn, {parsers, length}) do
+  def call(conn, {parsers, length, after_auth?}) do
+    if after_auth? or not EngramWeb.Plugs.DeferAuthedBody.deferred?(conn),
+      do: parse(conn, parsers, length),
+      else: conn
+  end
+
+  defp parse(conn, parsers, length) do
     if refuse_unread?(conn, length) do
       record_too_large(conn)
       raise Plug.Parsers.RequestTooLargeError

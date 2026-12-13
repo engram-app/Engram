@@ -19,7 +19,10 @@ defmodule Engram.RepoTenantGuardTest do
         WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity
       """)
 
-    rls = rows |> List.flatten() |> Enum.sort()
+    # `chunks` is dropped by release R5's boot step (`ChunksContract`), which
+    # the shared test DB holds (`:contract_floors` `:hold`), so the table may
+    # still be here. Nothing reads or writes it, so the guard does not list it.
+    rls = (List.flatten(rows) -- ["chunks"]) |> Enum.sort()
     guard = Repo.tenant_tables() |> Enum.map(&Atom.to_string/1) |> Enum.sort()
 
     assert guard == rls,

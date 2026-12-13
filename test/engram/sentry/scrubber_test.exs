@@ -94,6 +94,26 @@ defmodule Engram.Sentry.ScrubberTest do
     end
   end
 
+  describe "scrub/1 — direct-to-S3 secrets (#2896)" do
+    test "drops file_key and plaintext_digest and cuts presigned signatures" do
+      sig = "abcdef0123456789SECRETSIG"
+      url = "https://b.s3.amazonaws.com/k?X-Amz-Signature=#{sig}&X-Amz-Date=1"
+
+      e =
+        event(%{
+          extra: %{"file_key" => "k", plaintext_digest: "d", url: url, list: [url]},
+          breadcrumbs: [breadcrumb(message: "PUT #{url}")]
+        })
+        |> Scrubber.scrub()
+
+      dump = inspect(e, limit: :infinity, printable_limit: :infinity)
+      refute dump =~ sig
+      refute e.extra["file_key"] == "k"
+      refute e.extra[:plaintext_digest] == "d"
+      assert e.extra.url =~ "X-Amz-Signature=[REDACTED]&X-Amz-Date=1"
+    end
+  end
+
   describe "scrub/1 — user/tags/contexts" do
     test "redacts PII in event.user" do
       e = event(%{user: %{email: "u@example.com", id: "user_1"}})

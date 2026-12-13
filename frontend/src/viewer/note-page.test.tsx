@@ -76,12 +76,14 @@ vi.mock("./note-editor", () => ({
 	),
 }));
 
-const { openDoc, closeDoc, enroll, syncListeners } = vi.hoisted(() => ({
+const { openDoc, closeDoc, enroll, syncListeners, resetListeners } = vi.hoisted(() => ({
 	openDoc: vi.fn(),
 	closeDoc: vi.fn(),
 	enroll: vi.fn(),
 	// Live subscribers, so a test can drive a session recovery.
 	syncListeners: new Set<(s: string) => void>(),
+	// Lineage resets (crdt/session `subscribeToDocReset`).
+	resetListeners: new Set<(id: string) => void>(),
 }));
 
 vi.mock("../crdt/session", () => ({
@@ -92,6 +94,10 @@ vi.mock("../crdt/session", () => ({
 	subscribeToCrdtSyncStatus: (cb: (s: string) => void) => {
 		syncListeners.add(cb);
 		return () => syncListeners.delete(cb);
+	},
+	subscribeToDocReset: (cb: (id: string) => void) => {
+		resetListeners.add(cb);
+		return () => resetListeners.delete(cb);
 	},
 }));
 
@@ -182,6 +188,23 @@ describe("NotePage (CRDT)", () => {
 		// The doc holds what REST says the note holds: an opened, synced note.
 		openDoc.mockResolvedValue(docWith(NOTE.content));
 		useNoteMock.mockReturnValue({ data: NOTE, isLoading: false, error: null });
+	});
+
+	it("rebinds the editor to the new doc after a lineage reset, closing nothing", async () => {
+		renderPage();
+		await screen.findByTestId("note-editor");
+		openDoc.mockResolvedValue(docWith("adopted body"));
+
+		await act(async () => {
+			for (const cb of resetListeners) {
+				cb("note-1");
+			}
+		});
+
+		await waitFor(() =>
+			expect(screen.getByTestId("editor-text")).toHaveTextContent("adopted body"),
+		);
+		expect(closeDoc).not.toHaveBeenCalledWith("note-1");
 	});
 
 	it("opens + enrolls the CRDT doc for a .md note, keyed by note_id (not path)", async () => {

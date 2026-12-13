@@ -92,6 +92,73 @@ defmodule Engram.Logger.RedactFilterTest do
       assert result.msg == {:string, "blob failed key=#{@sentinel}"}
     end
 
+    # Spec 2026-12-09 section 7 (#2896): a presigned URL is a bearer
+    # credential, and per-file key material never reaches a log.
+    test "cuts a presigned URL's signature from the message and metadata strings" do
+      url =
+        "https://b.s3.amazonaws.com/k?partNumber=1&X-Amz-Signature=#{@sentinel}&X-Amz-Expires=900"
+
+      event = build_event("upload part failed #{url}", reason: "GET #{url}")
+      result = RedactFilter.filter(event, [])
+
+      {:string, msg} = result.msg
+      refute IO.iodata_to_binary(msg) =~ @sentinel
+      assert IO.iodata_to_binary(msg) =~ "X-Amz-Signature=[REDACTED]&X-Amz-Expires=900"
+      refute result.meta.reason =~ @sentinel
+    end
+
+    # #2902 review (c): the quick check matched only two spellings, so
+    # `X-AMZ-SIGNATURE=` (a proxy or a hand-built URL) skipped the regex.
+    test "cuts the signature whatever its case" do
+      for name <- ["X-AMZ-SIGNATURE", "x-Amz-signature", "X-Amz-Signature"] do
+        result = RedactFilter.filter(build_event("u?#{name}=#{@sentinel}&a=1", []), [])
+        {:string, msg} = result.msg
+        refute IO.iodata_to_binary(msg) =~ @sentinel, name
+      end
+    end
+
+    # #2902 review: an Erlang-format log (`{format, args}`, as `:logger` and
+    # OTP libraries emit) carried the URL in its args, past the scrub.
+    test "cuts the signature from an Erlang-format message's args" do
+      url = "https://b/k?X-Amz-Signature=#{@sentinel}&X-Amz-Expires=600"
+
+      for arg <- [url, String.to_charlist(url), {:get, url}, [url: url]] do
+        event = %{build_event("", []) | msg: {~c"request ~p failed", [arg]}}
+        result = RedactFilter.filter(event, [])
+        refute inspect(result.msg, limit: :infinity, printable_limit: :infinity) =~ @sentinel
+      end
+    end
+
+    # A crash report (`{:report, map}`, proc_lib and gen_server) can hold the
+    # URL anywhere in its terms: a crashed request's state or its reason.
+    test "cuts the signature from a report, at any depth" do
+      url = "https://b/k?x-amz-signature=#{@sentinel}"
+
+      report = %{
+        label: {:proc_lib, :crash},
+        report: [[error_info: {:error, %RuntimeError{message: "GET " <> url}, []}, state: {url}]]
+      }
+
+      event = %{build_event("", []) | msg: {:report, report}}
+      result = RedactFilter.filter(event, [])
+      refute inspect(result.msg, limit: :infinity, printable_limit: :infinity) =~ @sentinel
+      # The report stays a report: the handler's report_cb still renders it.
+      assert {:report, %{label: {:proc_lib, :crash}}} = result.msg
+    end
+
+    test "leaves a report without a signature untouched" do
+      report = %{label: :x, report: [state: {1, "two", ~c"three"}]}
+      event = %{build_event("", []) | msg: {:report, report}}
+      assert RedactFilter.filter(event, []).msg == {:report, report}
+    end
+
+    test "redacts file_key and plaintext_digest metadata" do
+      event = build_event("verify", file_key: @sentinel, plaintext_digest: @sentinel)
+      result = RedactFilter.filter(event, [])
+      assert result.meta.file_key == "[REDACTED]"
+      assert result.meta.plaintext_digest == "[REDACTED]"
+    end
+
     test "tolerates missing metadata keys (only redacts what's present)" do
       event = build_event("safe message", user_id: 1)
       result = RedactFilter.filter(event, [])

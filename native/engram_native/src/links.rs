@@ -823,34 +823,27 @@ mod tests {
             "  ---",
             "Title\n===\n",
             "[x]: /u",
+            // A table head, and a code span a cell pipe splits in a table:
+            // a cut before `- | -` reads the span whole (the table-row bug
+            // the 2M-case nightly once found; two pieces find it now).
+            "a | b\n- | -\n",
+            "`a | [[b]]`",
+            "é",
         ];
-        // CI runs 20k cases; the nightly (cron.yml) runs 2M per seed. Run it
-        // deep after touching the cut rules or bumping pulldown-cmark:
-        // ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test --release segmented
-        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
-        let cases = env("ENGRAM_FUZZ_CASES").unwrap_or(20_000);
-        let mut seed: u64 = env("ENGRAM_FUZZ_SEED").map_or(0x9E37_79B9_7F4A_7C15, |s| {
-            s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
-        });
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for _ in 0..cases {
-            let n = 1 + (next() % 40) as usize;
-            let doc: String = (0..n)
-                .map(|_| pieces[(next() % pieces.len() as u64) as usize])
-                .collect();
+        // PR CI runs 20k random cases after every one- and two-piece document
+        // (`fuzz::run`); the nightly (cron.yml) runs more on a new seed each
+        // night. Run it deep after touching the cut rules or bumping
+        // pulldown-cmark, in release:
+        // ENGRAM_FUZZ_CASES=1000000 ENGRAM_FUZZ_SEED=7 cargo test segmented
+        crate::fuzz::run(&pieces, 20_000, |doc, case| {
             assert_eq!(
-                matches_segmented(&doc, 1),
-                matches_segmented(&doc, usize::MAX),
+                matches_segmented(doc, 1),
+                matches_segmented(doc, usize::MAX),
                 "{doc:?}"
             );
             // The chunker's heading pass rides the same segmenter.
-            let (cut, passes) = crate::chunker::heading_spans(&doc, 1);
-            let (whole, _) = crate::chunker::heading_spans(&doc, usize::MAX);
+            let (cut, passes) = crate::chunker::heading_spans(doc, 1);
+            let (whole, _) = crate::chunker::heading_spans(doc, usize::MAX);
             assert_eq!(cut, whole, "headings {doc:?}");
             assert!(
                 passes || whole.is_empty(),
@@ -858,29 +851,29 @@ mod tests {
             );
             // The title's lazy code parse stops early, never differently.
             assert_eq!(
-                crate::meta::title_in(&doc, 1),
-                crate::meta::title_whole(&doc, 1),
+                crate::meta::title_in(doc, 1),
+                crate::meta::title_whole(doc, 1),
                 "title {doc:?}"
             );
             // Parse once: the chunker's derived title is `meta::title`'s,
-            // behind a BOM or two, in Excalidraw, at any segment size.
-            for prefix in [
+            // behind a BOM or two, in Excalidraw, at any segment size. One
+            // prefix and one size per case (the full 4 x 3 grid per case made
+            // the nightly 6x slower); `case % 4` and `(case / 4) % 3` walk
+            // every pair across any 12 consecutive cases.
+            let prefix = [
                 "",
                 "\u{FEFF}",
                 "\u{FEFF}\u{FEFF}",
                 "---\nexcalidraw-plugin: x\n---\n",
-            ] {
-                let doc = format!("{prefix}{doc}");
-                for seg in [1, 8, usize::MAX] {
-                    crate::chunker::assert_derived_title(&doc, seg, false);
-                }
-            }
-            if !may_have_code(&doc) {
+            ][case as usize % 4];
+            let seg = [1, 8, usize::MAX][(case as usize / 4) % 3];
+            crate::chunker::assert_derived_title(&format!("{prefix}{doc}"), seg, false);
+            if !may_have_code(doc) {
                 let mut ranges = Vec::new();
-                segment_code_ranges(&doc, 0, &mut ranges);
+                segment_code_ranges(doc, 0, &mut ranges);
                 assert!(ranges.is_empty(), "may_have_code missed {doc:?}");
             }
-        }
+        });
     }
 
     // A lookup near the top parses one segment, not the whole note.

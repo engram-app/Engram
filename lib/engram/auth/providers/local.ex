@@ -34,7 +34,7 @@ defmodule Engram.Auth.Providers.Local do
   def supports_credentials?, do: true
 
   @impl true
-  def resolve_user(external_id, _email) do
+  def resolve_user(%{external_id: external_id}) do
     Engram.Accounts.find_by_external_id(external_id)
   end
 

@@ -89,6 +89,7 @@ describe("CrdtChannel", () => {
 					resolveDoc = r;
 				}),
 			hasDoc: () => live,
+			getGen: () => 0,
 		} as unknown as CrdtManager;
 		const ch = new CrdtChannel({ manager: mgr, send: (_id, frame) => sent.push(frame) });
 		const p = ch.startSync("notes/x.md");

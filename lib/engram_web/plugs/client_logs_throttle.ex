@@ -80,18 +80,31 @@ defmodule EngramWeb.Plugs.ClientLogsThrottle do
     :ok
   end
 
-  # The body is already parsed (`Plug.Parsers`, before the router), so the
-  # batch's line count is free. Level "other": nothing was read per line.
+  # The body is parsed after auth on this route (`EngramWeb.BodyLimits`) and
+  # this plug runs first, so it reads the body itself to count the dropped
+  # lines: the marker proves Auth accepted this exact token within the window.
+  # Level "other": nothing was read per line.
   defp refuse(conn, key) do
-    lines =
-      case conn.body_params do
-        %{"logs" => logs} when is_list(logs) -> length(logs)
-        _ -> 0
-      end
+    {conn, lines} = dropped_lines(conn)
 
     Logs.count_dropped_lines(lines, :over_budget, "other")
     if lines > 0, do: BudgetDrops.add_by_key(key, OriginDevice.from_conn(conn) || "user", lines)
     halt(throttled(conn))
+  end
+
+  @parser EngramWeb.Plugs.BodyParser.init(EngramWeb.BodyLimits.authed_parser_opts())
+
+  # A body that does not parse or is over the ceiling counts as no lines: the
+  # answer is the same throttled 200 either way.
+  defp dropped_lines(conn) do
+    conn = EngramWeb.Plugs.BodyParser.call(conn, @parser)
+
+    case conn.body_params do
+      %{"logs" => logs} when is_list(logs) -> {conn, length(logs)}
+      _ -> {conn, 0}
+    end
+  rescue
+    _e in [Plug.Parsers.ParseError, Plug.Parsers.RequestTooLargeError] -> {conn, 0}
   end
 
   @doc """

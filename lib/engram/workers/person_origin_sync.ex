@@ -242,5 +242,5 @@ defmodule Engram.Workers.PersonOriginSync do
   # Per-test seam (module is async: false in tests): the successor insert.
   defp insert_fun, do: Application.get_env(:engram, :person_origin_insert_fun, &Oban.insert/1)
 
-  defp clerk_api, do: Application.get_env(:engram, :clerk_api, Engram.Auth.Clerk.HttpApi)
+  defp clerk_api, do: Engram.Auth.Clerk.Api.impl()
 end

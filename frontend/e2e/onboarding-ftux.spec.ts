@@ -141,6 +141,8 @@ test.describe("FTUX happy path", () => {
 
 		// The user approves it on /link, an explicit Sync click.
 		await page.goto(`${APP_URL}/link?code=${flow.user_code}`);
+		// A code that arrived in the URL stops on "did you start this?" first.
+		await page.getByRole("button", { name: "Yes, I started this. Continue" }).click();
 		await page.getByRole("button", { name: "Sync", exact: true }).click();
 		await expect(page.getByText(/your vault is linked/iu)).toBeVisible({ timeout: 15_000 });
 

@@ -168,6 +168,21 @@
             "x-struct": null,
             "x-validate": null
           },
+          "requested_at": {
+            "description": "Present only when a `user_code` query param is supplied. When the device started this link. Null when the code is invalid.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "requested_from_this_network": {
+            "description": "Present only when a `user_code` query param is supplied. Whether the device that started this link did so from the same IP address as this request. Null when the code is invalid or predates the field. Never the address itself.",
+            "nullable": true,
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
           "suggested_device_name": {
             "description": "Present only when a `user_code` query param is supplied. The name the plugin suggested for its device (hostname or platform), for a default connection label. Null when the code is invalid or the plugin sent none.",
             "nullable": true,
@@ -3883,6 +3898,464 @@
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.TypesResponse",
         "x-validate": null
+      },
+      "AttachmentHashMatchRequest": {
+        "example": {
+          "items": [
+            {
+              "path": "assets/diagram.png",
+              "plaintext_digest": "abababababababababababababababababababababababababababababababab"
+            }
+          ]
+        },
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "plaintext_digest": {
+                  "pattern": "^[0-9a-fA-F]{64}$",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "path",
+                "plaintext_digest"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 500,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AttachmentHashMatchRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentHashMatchRequest",
+        "x-validate": null
+      },
+      "AttachmentHashMatchResponse": {
+        "properties": {
+          "matches": {
+            "items": {
+              "properties": {
+                "content_hash": {
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "path": {
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "path",
+                "content_hash"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "matches"
+        ],
+        "title": "AttachmentHashMatchResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentHashMatchResponse",
+        "x-validate": null
+      },
+      "AttachmentDirectBatch": {
+        "properties": {
+          "uploads": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentDirectItem"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "uploads"
+        ],
+        "title": "AttachmentDirectBatch",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectBatch",
+        "x-validate": null
+      },
+      "AttachmentDirectCompleteRequest": {
+        "example": {
+          "uploads": [
+            {
+              "plaintext_digest": "LCa0a2j/xo/5m0U8HTBBNBNCLXBkg7+g+YpeiGJm564=",
+              "upload_id": "6f1c2a52-8a43-4c1e-9f0e-6f9d7b1d2c3a"
+            }
+          ]
+        },
+        "properties": {
+          "uploads": {
+            "items": {
+              "properties": {
+                "plaintext_digest": {
+                  "description": "SHA-256 (base64) of the whole plaintext",
+                  "format": "byte",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "upload_id": {
+                  "format": "uuid",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "upload_id",
+                "plaintext_digest"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 50,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "uploads"
+        ],
+        "title": "AttachmentDirectCompleteRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectCompleteRequest",
+        "x-validate": null
+      },
+      "AttachmentDirectItem": {
+        "additionalProperties": true,
+        "properties": {
+          "assembled": {
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "error": {
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "retry_after": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "status": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "upload_id": {
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "via": {
+            "enum": [
+              "server"
+            ],
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "title": "AttachmentDirectItem",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectItem",
+        "x-validate": null
+      },
+      "AttachmentDirectPartUrl": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "url": {
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "n",
+          "url"
+        ],
+        "title": "AttachmentDirectPartUrl",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectPartUrl",
+        "x-validate": null
+      },
+      "AttachmentDirectPartUrlsRequest": {
+        "example": {
+          "parts": [
+            {
+              "n": 2,
+              "sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+            }
+          ]
+        },
+        "properties": {
+          "parts": {
+            "items": {
+              "properties": {
+                "n": {
+                  "minimum": 1,
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "sha256": {
+                  "format": "byte",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "n",
+                "sha256"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "AttachmentDirectPartUrlsRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectPartUrlsRequest",
+        "x-validate": null
+      },
+      "AttachmentDirectSession": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "part_count": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "part_size": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "urls": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentDirectPartUrl"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "upload_id",
+          "part_size",
+          "part_count",
+          "expires_at",
+          "urls"
+        ],
+        "title": "AttachmentDirectSession",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectSession",
+        "x-validate": null
+      },
+      "AttachmentDirectStartRequest": {
+        "example": {
+          "uploads": [
+            {
+              "client_upload_id": "6f1c2a52-8a43-4c1e-9f0e-6f9d7b1d2c3a",
+              "file_key": "q3J0ZXN0LWtleS1ub3QtcmVhbC0zMi1ieXRlcy0hIQ==",
+              "mime_type": "image/png",
+              "mtime": 1765400000.0,
+              "part_sha256": [
+                "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+              ],
+              "path": "assets/diagram.png",
+              "size_bytes": 48213
+            }
+          ]
+        },
+        "properties": {
+          "uploads": {
+            "items": {
+              "properties": {
+                "client_upload_id": {
+                  "description": "A client UUIDv4, bound into every sealed segment; the session id.",
+                  "format": "uuid",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "file_key": {
+                  "description": "32 bytes, base64",
+                  "format": "byte",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "mime_type": {
+                  "nullable": true,
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "mtime": {
+                  "format": "float",
+                  "type": "number",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "part_sha256": {
+                  "description": "SHA-256 (base64) of each sealed part to presign now, from part 1. At most 64 MiB of sealed parts per call; the rest come from `part-urls`.",
+                  "items": {
+                    "format": "byte",
+                    "type": "string",
+                    "x-struct": null,
+                    "x-validate": null
+                  },
+                  "type": "array",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "path": {
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "size_bytes": {
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "client_upload_id",
+                "path",
+                "size_bytes",
+                "file_key"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 50,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "uploads"
+        ],
+        "title": "AttachmentDirectStartRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDirectStartRequest",
+        "x-validate": null
+      },
+      "AttachmentDownloadTargets": {
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentDirectItem"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "title": "AttachmentDownloadTargets",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDownloadTargets",
+        "x-validate": null
+      },
+      "AttachmentDownloadTargetsRequest": {
+        "example": {
+          "paths": [
+            "assets/diagram.png"
+          ]
+        },
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 100,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "paths": {
+            "items": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 100,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "title": "AttachmentDownloadTargetsRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDownloadTargetsRequest",
+        "x-validate": null
       }
     },
     "securitySchemes": {
@@ -4152,7 +4625,7 @@
                 }
               }
             },
-            "description": "The row is live but its stored bytes are missing (`code: \"blob_missing\"`). Permanent until the server restores them; do not retry as a transient error."
+            "description": "The row is live but its stored bytes are missing or failed verification (`code: \"blob_missing\"`). Permanent until a new upload replaces them; do not retry as a transient error."
           },
           "416": {
             "content": {
@@ -4183,6 +4656,16 @@
               }
             },
             "description": "Storage fetch failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`code: \"verify_pending\"`: the upload is still being verified; retry after `retry-after` seconds."
           }
         },
         "summary": "Get an attachment",
@@ -7694,6 +8177,413 @@
         "security": [],
         "summary": "Liveness probe",
         "tags": []
+      }
+    },
+    "/api/attachments/hash-match": {
+      "post": {
+        "callbacks": {},
+        "description": "Takes up to 500 `{path, plaintext_digest}` pairs, the digest being the file's v2 plaintext digest (SHA-256 over the 4-byte big-endian count of 8 MiB chunks followed by each chunk's SHA-256) as 64 hex characters. Returns the pairs whose live attachment holds exactly those bytes, with its `content_hash`, so a sync client can skip downloading them. Reads no file content. 400 for a malformed pair, 422 over the cap.",
+        "operationId": "attachments-hash-match",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentHashMatchRequest"
+              }
+            }
+          },
+          "description": "Paths and digests",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentHashMatchResponse"
+                }
+              }
+            },
+            "description": "Matches"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Malformed pairs"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too many pairs"
+          }
+        },
+        "summary": "Find attachments the server holds byte-identical to local files",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/complete": {
+      "post": {
+        "callbacks": {},
+        "description": "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs every commit gate before storage assembles it, assembles it and commits the attachment, pending its read-back (`pending: true`; the read-back's verdict is announced on the sync channel). Per file: the attachment, or a refusal. Retryable, session kept: 409 `missing_parts` (PUT them, complete again), 503 `rotation_in_progress` (`assembled` says whether storage already holds the file: if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, 409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`.",
+        "operationId": "attachment-direct-complete",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentDirectCompleteRequest"
+              }
+            }
+          },
+          "description": "Sessions",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentDirectBatch"
+                }
+              }
+            },
+            "description": "Per-file answers"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Attachments not on this plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "An OAuth grant (MCP agent) credential, or a read-only vault"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`too_many_files`, `batch_too_large` (64 MiB of sealed parts) or `too_many_parts` (10,000 per complete); split the batch"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Malformed request"
+          }
+        },
+        "summary": "Complete client-sealed uploads",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/direct": {
+      "post": {
+        "callbacks": {},
+        "description": "Opens a multipart upload per file (up to 50, and 64 MiB of sealed parts to presign) and presigns one UploadPart URL per digest in `part_sha256`, with that part's SHA-256 and exact sealed length signed in. Per file: a session, `{assembled: true}` for a retried start whose parts storage already assembled (complete it), the committed attachment for a retried start of a completed session, `{via: \"server\"}` (direct transfer off: use the chunked routes), or a refusal with the status the chunked start gives (402, 409 `upload_id_conflict` or `direct_refused_unverified`, 415, 422, 429). A rotation drain answers 503 `reason: \"drain\"`: use the server routes. URLs live 10 minutes.",
+        "operationId": "attachment-direct-start",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentDirectStartRequest"
+              }
+            }
+          },
+          "description": "Files",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentDirectBatch"
+                }
+              }
+            },
+            "description": "Per-file answers"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Attachments not on this plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "An OAuth grant (MCP agent) credential, or a read-only vault"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`too_many_files`, `batch_too_large` (64 MiB of sealed parts) or `too_many_parts` (10,000 per complete); split the batch"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Malformed request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`rotation_in_progress` (`reason: \"drain\"` during a rotation drain); retry after `retry-after` seconds"
+          }
+        },
+        "summary": "Start client-sealed uploads straight to storage",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/{id}/part-urls": {
+      "post": {
+        "callbacks": {},
+        "description": "Presigns the listed parts (64 MiB of sealed parts per call) of an open session and keeps it alive. 409 `upload_not_open` once storage assembled it or it completed, 409 `upload_too_old` past 6 days (storage aborts it at 7). Open for sessions already started with direct transfer off or during a rotation drain.",
+        "operationId": "attachment-direct-part-urls",
+        "parameters": [
+          {
+            "description": "Upload id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentDirectPartUrlsRequest"
+              }
+            }
+          },
+          "description": "Parts",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentDirectSession"
+                }
+              }
+            },
+            "description": "Part URLs"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Attachments not on this plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "An OAuth grant (MCP agent) credential, or a read-only vault"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such direct session"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Not open, or too old"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`too_many_files`, `batch_too_large` (64 MiB of sealed parts) or `too_many_parts` (10,000 per complete); split the batch"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Malformed request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`rotation_in_progress`"
+          }
+        },
+        "summary": "Presign more parts of a client-sealed upload",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachments/download-targets": {
+      "post": {
+        "callbacks": {},
+        "description": "For up to 100 `paths` or `ids`: per client-sealed (v2) attachment a GET URL pinned to its stored version (10 minutes) with the file key and segment layout to open it; `{via: \"server\"}` for older attachments or with direct transfer off (use `GET /api/attachments/{path}?raw=1`); 404 for an unknown, deleted or foreign item; 410 `blob_missing` (`reason: \"unverified\"`, with `content_hash`) for a write whose read-back failed; 503 `verify_pending` while it runs. A read: allowed for a read-level credential and a read-only vault.",
+        "operationId": "attachment-download-targets",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentDownloadTargetsRequest"
+              }
+            }
+          },
+          "description": "Items",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentDownloadTargets"
+                }
+              }
+            },
+            "description": "Per-item targets"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Attachments not on this plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "An OAuth grant (MCP agent) credential, or a read-only vault"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`too_many_files`, `batch_too_large` (64 MiB of sealed parts) or `too_many_parts` (10,000 per complete); split the batch"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Malformed request"
+          }
+        },
+        "summary": "Where to download attachments straight from storage",
+        "tags": [
+          "Attachments"
+        ]
       }
     }
   },

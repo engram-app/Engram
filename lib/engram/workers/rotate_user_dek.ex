@@ -21,7 +21,8 @@ defmodule Engram.Workers.RotateUserDek do
     operator must clear `attachments.dek_version_pending` + lock manually
     before retry. Retrying via Oban would generate a fresh DEK and
     irreversibly corrupt the half-rotated S3 blobs.
-  - `{:snooze, 60}` — another rotation is in progress; retry in 60 s
+  - `{:snooze, 60}` — another rotation is in progress, or attachment verifies
+    are pending (`RotationLock.acquire/1`); retry in 60 s
   - `:ok` after `Engram.Rebuild.hold/1`: the v5 rebuild is `on`; nothing
     written, a held copy runs once it is off
   - `{:error, reason}` — transient failure; Oban retries up to max_attempts
@@ -78,11 +79,13 @@ defmodule Engram.Workers.RotateUserDek do
       {:error, :half_state_pending} ->
         {:discard, :half_state_pending}
 
-      {:error, :rotation_in_progress} ->
+      # Another rotation holds the lock, or attachment verifies are pending
+      # (`RotationLock.acquire/1` waits for them; the drain bounds the wait).
+      {:error, reason} when reason in [:rotation_in_progress, :verify_pending] ->
         :telemetry.execute(
           [:engram, :crypto, :rotate, :dek, :snoozed],
           %{count: 1, attempt: attempt},
-          %{user_id: user_id}
+          %{user_id: user_id, reason: reason}
         )
 
         {:snooze, 60}

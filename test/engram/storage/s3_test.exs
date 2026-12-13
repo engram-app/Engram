@@ -59,7 +59,18 @@ defmodule Engram.Storage.S3Test do
         Plug.Conn.resp(conn, 200, "")
       end)
 
-      assert :ok = S3.put(@key, @binary)
+      assert {:ok, nil} = S3.put(@key, @binary)
+    end
+
+    # #2896: the object version the PUT wrote, what a pinned read uses.
+    test "returns the version id a versioned bucket assigns", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "PUT", "/#{@bucket}/#{@key}", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("x-amz-version-id", "v-123")
+        |> Plug.Conn.resp(200, "")
+      end)
+
+      assert {:ok, "v-123"} = S3.put(@key, @binary)
     end
 
     test "passes content_type option", %{bypass: bypass} do
@@ -74,7 +85,7 @@ defmodule Engram.Storage.S3Test do
         Plug.Conn.resp(conn, 200, "")
       end)
 
-      assert :ok = S3.put(@key, @binary, content_type: "image/png")
+      assert {:ok, nil} = S3.put(@key, @binary, content_type: "image/png")
     end
 
     test "returns error on failure", %{bypass: bypass} do
@@ -378,7 +389,7 @@ defmodule Engram.Storage.S3Test do
   end
 
   describe "complete_multipart_upload/3" do
-    test "returns :ok on success", %{bypass: bypass} do
+    test "returns {:ok, version} on success", %{bypass: bypass} do
       Bypass.expect_once(bypass, "POST", "/#{@bucket}/#{@key}", fn conn ->
         assert conn.query_string =~ "uploadId=UP123"
 
@@ -392,7 +403,7 @@ defmodule Engram.Storage.S3Test do
         |> Plug.Conn.resp(200, xml)
       end)
 
-      assert :ok =
+      assert {:ok, nil} =
                S3.complete_multipart_upload(@key, "UP123", [
                  %{part_number: 1, etag: ~s("etag-1")}
                ])
@@ -407,6 +418,138 @@ defmodule Engram.Storage.S3Test do
       end)
 
       assert :ok = S3.abort_multipart_upload(@key, "UP123")
+    end
+  end
+
+  # Direct-to-S3 attachments (Engram #2896, spec section 5): the multipart
+  # checksum flow ExAws 2.6.1 cannot do itself (F10), and presigning.
+  describe "direct transfer" do
+    test "start_multipart/2 opens a SHA-256 checksummed upload", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "POST", "/#{@bucket}/#{@key}", fn conn ->
+        assert conn.query_string =~ "uploads"
+        assert Plug.Conn.get_req_header(conn, "x-amz-checksum-algorithm") == ["SHA256"]
+
+        xml =
+          ~s(<InitiateMultipartUploadResult><UploadId>UP9</UploadId></InitiateMultipartUploadResult>)
+
+        Plug.Conn.resp(conn, 200, xml)
+      end)
+
+      assert {:ok, "UP9"} = S3.start_multipart(@key, checksum: :sha256)
+    end
+
+    test "list_parts/3 parses sizes and checksums, and pages", %{bypass: bypass} do
+      Bypass.expect(bypass, "GET", "/#{@bucket}/#{@key}", fn conn ->
+        query = URI.decode_query(conn.query_string)
+        assert query["uploadId"] == "UP9"
+
+        xml =
+          case query["part-number-marker"] do
+            nil ->
+              ~s(<ListPartsResult><IsTruncated>true</IsTruncated>) <>
+                ~s(<NextPartNumberMarker>1</NextPartNumberMarker>) <>
+                ~s(<Part><PartNumber>1</PartNumber><ETag>"e1"</ETag><Size>28</Size>) <>
+                ~s(<ChecksumSHA256>c3VtMQ==</ChecksumSHA256></Part></ListPartsResult>)
+
+            "1" ->
+              ~s(<ListPartsResult><IsTruncated>false</IsTruncated>) <>
+                ~s(<Part><PartNumber>2</PartNumber><ETag>"e2"</ETag><Size>30</Size>) <>
+                ~s(</Part></ListPartsResult>)
+          end
+
+        Plug.Conn.resp(conn, 200, xml)
+      end)
+
+      assert {:ok, [%{part_number: 1, etag: ~s("e1"), size: 28, checksum_sha256: "c3VtMQ=="}], 1} =
+               S3.list_parts(@key, "UP9", [])
+
+      assert {:ok, [%{part_number: 2, size: 30, checksum_sha256: nil}], nil} =
+               S3.list_parts(@key, "UP9", marker: 1)
+    end
+
+    test "list_parts/3 maps NoSuchUpload to :no_such_upload", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "GET", "/#{@bucket}/#{@key}", fn conn ->
+        Plug.Conn.resp(conn, 404, "<Error><Code>NoSuchUpload</Code></Error>")
+      end)
+
+      assert {:error, :no_such_upload} = S3.list_parts(@key, "UP9", [])
+    end
+
+    test "complete_multipart_upload/3 sends each part's ChecksumSHA256", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "POST", "/#{@bucket}/#{@key}", fn conn ->
+        assert conn.query_string =~ "uploadId=UP9"
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+        assert body =~
+                 ~s(<Part><PartNumber>1</PartNumber><ETag>"e1"</ETag>) <>
+                   ~s(<ChecksumSHA256>c3VtMQ==</ChecksumSHA256></Part>)
+
+        conn
+        |> Plug.Conn.put_resp_header("x-amz-version-id", "v-7")
+        |> Plug.Conn.resp(200, "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>")
+      end)
+
+      assert {:ok, "v-7"} =
+               S3.complete_multipart_upload(@key, "UP9", [
+                 %{part_number: 1, etag: ~s("e1"), checksum_sha256: "c3VtMQ=="}
+               ])
+    end
+
+    test "complete_multipart_upload/3 reads an error inside a 200", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "POST", "/#{@bucket}/#{@key}", fn conn ->
+        Plug.Conn.resp(conn, 200, "<Error><Code>InternalError</Code></Error>")
+      end)
+
+      assert {:error, {:complete_failed, "InternalError"}} =
+               S3.complete_multipart_upload(@key, "UP9", [
+                 %{part_number: 1, etag: ~s("e1"), checksum_sha256: "c3VtMQ=="}
+               ])
+    end
+
+    test "head/1 returns size and version, or :not_found", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "HEAD", "/#{@bucket}/#{@key}", fn conn ->
+        # The server sets content-length from the (unsent) HEAD body.
+        conn
+        |> Plug.Conn.put_resp_header("x-amz-version-id", "v-8")
+        |> Plug.Conn.resp(200, String.duplicate("x", 56))
+      end)
+
+      assert {:ok, %{size_bytes: 56, version_id: "v-8"}} = S3.head(@key)
+
+      Bypass.expect_once(bypass, "HEAD", "/#{@bucket}/#{@key}", fn conn ->
+        Plug.Conn.resp(conn, 404, "")
+      end)
+
+      assert {:error, :not_found} = S3.head(@key)
+    end
+
+    test "sign_url/2 signs an UploadPart's checksum and exact length" do
+      url =
+        S3.sign_url(@key,
+          ttl: 600,
+          method: :put,
+          query: [{"partNumber", "1"}, {"uploadId", "UP9"}],
+          headers: [{"content-length", "28"}, {"x-amz-checksum-sha256", "c3VtMQ=="}]
+        )
+
+      query = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      assert query["partNumber"] == "1"
+      assert query["uploadId"] == "UP9"
+      assert query["X-Amz-Expires"] == "600"
+      assert query["X-Amz-SignedHeaders"] == "content-length;host;x-amz-checksum-sha256"
+      assert is_binary(query["X-Amz-Signature"])
+    end
+
+    test "sign_url/2 pins a GET to one object version" do
+      query =
+        @key
+        |> S3.sign_url(ttl: 600, version_id: "v-8")
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+
+      assert query["versionId"] == "v-8"
+      assert query["X-Amz-SignedHeaders"] == "host"
     end
   end
 

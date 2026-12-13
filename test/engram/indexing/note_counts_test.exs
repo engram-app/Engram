@@ -18,7 +18,7 @@ defmodule Engram.Indexing.NoteCountsTest do
   alias Engram.Indexing
   alias Engram.KeywordIndex.Stats
   alias Engram.Notes
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
 
   setup :verify_on_exit!
 
@@ -68,7 +68,7 @@ defmodule Engram.Indexing.NoteCountsTest do
       SELECT count(*)::int FROM note_index_state s
       WHERE ROW(s.points, s.len_rows, s.len_sum) IS DISTINCT FROM (
         SELECT ROW(count(*)::int, count(c.token_count)::int, coalesce(sum(c.token_count), 0)::bigint)
-        FROM chunks c WHERE c.note_id = s.note_id)
+        FROM chunk_points c WHERE c.note_id = s.note_id)
       """)
 
     n
@@ -85,7 +85,7 @@ defmodule Engram.Indexing.NoteCountsTest do
 
   defp chunks(user_id),
     do:
-      Repo.aggregate(from(c in Chunk, where: c.user_id == ^user_id), :count,
+      Repo.aggregate(from(c in ChunkPoint, where: c.user_id == ^user_id), :count,
         skip_tenant_check: true
       )
 
@@ -105,7 +105,10 @@ defmodule Engram.Indexing.NoteCountsTest do
       end)
 
     sqls = Enum.map(queries, & &1.sql)
-    chunk_write = Enum.find_index(sqls, &(&1 =~ ~r/^(INSERT INTO|UPDATE|DELETE FROM) "?chunks"?/))
+
+    chunk_write =
+      Enum.find_index(sqls, &(&1 =~ ~r/^(INSERT INTO|UPDATE|DELETE FROM) "?chunk_points"?/))
+
     tier_stamp = Enum.find_index(sqls, &(&1 =~ ~r/^UPDATE "notes" .*"index_tier" = /s))
     # The counter recount itself, not any statement that writes the state
     # row (`NoteBody.sync!/3` seeds a new note's sizes there too).
@@ -128,7 +131,7 @@ defmodule Engram.Indexing.NoteCountsTest do
     assert drifted() == 0
 
     # The resparse rewrites lengths: start from rows with none, counted.
-    Repo.query!("UPDATE chunks SET token_count = NULL WHERE note_id = $1", [
+    Repo.query!("UPDATE chunk_points SET token_count = NULL WHERE note_id = $1", [
       Ecto.UUID.dump!(a.id)
     ])
 
@@ -138,7 +141,7 @@ defmodule Engram.Indexing.NoteCountsTest do
     assert n > 0
 
     assert Repo.one(
-             from(c in Chunk,
+             from(c in ChunkPoint,
                where: c.note_id == ^a.id and not is_nil(c.token_count),
                select: count()
              ),

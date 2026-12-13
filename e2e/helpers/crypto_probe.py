@@ -245,7 +245,7 @@ def wait_for_chunks_committed(
     """Poll Postgres until the note matching `path_hmac_b64` has chunk rows.
 
     `wait_for_qdrant_indexed` is NOT enough before hitting `/api/search`:
-    `Indexing.commit_index/1` upserts Qdrant first and inserts the `chunks`
+    `Indexing.commit_index/1` upserts Qdrant first and inserts the `chunk_points`
     rows after, and the search read path rehydrates each hit from its chunk
     row (by qdrant_point_id). A hit with no row yet carries no source_path and
     is dropped by `collapse_to_notes`, so a search in that window misses the
@@ -257,7 +257,7 @@ def wait_for_chunks_committed(
         raise ValueError(f"Unsafe path_hmac rejected: {path_hmac_b64!r}")
 
     sql = (
-        "SELECT count(*) FROM chunks c JOIN notes n ON n.id = c.note_id "
+        "SELECT count(*) FROM chunk_points c JOIN notes n ON n.id = c.note_id "
         f"WHERE n.vault_id = '{vault_id}' "
         f"AND n.path_hmac = decode('{path_hmac_b64}', 'base64');"
     )

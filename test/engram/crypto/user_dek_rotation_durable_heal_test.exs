@@ -47,14 +47,13 @@ defmodule Engram.Crypto.UserDekRotationDurableHealTest do
     point = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Engram.Notes.Chunk{
+      %Engram.Notes.ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 4,
-        qdrant_point_id: point
+        point_id: point
       },
       skip_tenant_check: true
     )
@@ -175,14 +174,13 @@ defmodule Engram.Crypto.UserDekRotationDurableHealTest do
     point = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Engram.Notes.Chunk{
+      %Engram.Notes.ChunkPoint{
         note_id: note.id,
         user_id: ctx.user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 1,
-        qdrant_point_id: point
+        point_id: point
       },
       skip_tenant_check: true
     )

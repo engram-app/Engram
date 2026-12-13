@@ -127,4 +127,55 @@ defmodule Engram.Auth.Clerk.HttpApiTest do
       assert {:error, {:http_error, 429}} = HttpApi.latest_activity("user_1")
     end
   end
+
+  describe "verified_primary_email/1" do
+    defp user(bypass, status, body) do
+      Bypass.expect_once(bypass, "GET", "/v1/users/user_1", fn conn ->
+        assert ["Bearer sk_test_x"] = Plug.Conn.get_req_header(conn, "authorization")
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(status, Jason.encode!(body))
+      end)
+    end
+
+    defp clerk_user(status) do
+      %{
+        "id" => "user_1",
+        "primary_email_address_id" => "idn_1",
+        "email_addresses" => [
+          %{
+            "id" => "idn_0",
+            "email_address" => "other@example.com",
+            "verification" => %{"status" => "verified"}
+          },
+          %{
+            "id" => "idn_1",
+            "email_address" => "me@example.com",
+            "verification" => %{"status" => status}
+          }
+        ]
+      }
+    end
+
+    test "returns the verified primary address", %{bypass: bypass} do
+      user(bypass, 200, clerk_user("verified"))
+      assert {:ok, "me@example.com"} = HttpApi.verified_primary_email("user_1")
+    end
+
+    test "an unverified primary address is refused, with no fallback", %{bypass: bypass} do
+      user(bypass, 200, clerk_user("unverified"))
+      assert {:error, :no_verified_primary_email} = HttpApi.verified_primary_email("user_1")
+    end
+
+    test "a non-200 is an error", %{bypass: bypass} do
+      user(bypass, 404, %{})
+      assert {:error, {:http_error, 404}} = HttpApi.verified_primary_email("user_1")
+    end
+
+    test "no secret, no call" do
+      Application.put_env(:engram, :clerk_secret_key, "")
+      assert {:error, :missing_secret} = HttpApi.verified_primary_email("user_1")
+    end
+  end
 end

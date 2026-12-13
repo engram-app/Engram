@@ -3,7 +3,9 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
   Write replies must name where the note actually landed. The handlers echoed
   the raw argument, so `a/../b.md` came back as written while the note was
   stored at `a/b.md`, and a follow-up get_notes on the echoed path missed.
-  Found by staging validation, 2026-10-19.
+  Found by staging validation, 2026-10-19. A `..` segment is now refused
+  outright (`PathSanitizer.validate/1`), so these use `a//b.md`, which still
+  stores somewhere other than the raw argument.
   """
   use Engram.DataCase, async: true
 
@@ -19,7 +21,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
 
   test "write_note echoes the stored path", %{user: user, vault: vault} do
     assert {:ok, text, %{"path" => "a/b.md"}} =
-             Handlers.handle("write_note", user, vault, %{"path" => "a/../b.md", "content" => "x"})
+             Handlers.handle("write_note", user, vault, %{"path" => "a//b.md", "content" => "x"})
 
     assert text == "Note saved: a/b.md\n" <> Handlers.index_delay_hint()
     assert Notes.note_exists?(user, vault, "a/b.md")
@@ -42,7 +44,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
     assert {:ok, text, %{"new_path" => "a/e.md"}} =
              Handlers.handle("rename_note", user, vault, %{
                "old_path" => "d.md",
-               "new_path" => "a/../e.md"
+               "new_path" => "a//e.md"
              })
 
     assert text == "Note renamed: d.md -> a/e.md"
@@ -67,7 +69,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
 
     assert {:ok, _text, %{"path" => "a/b.md"}} =
              Handlers.handle("append_to_note", user, vault, %{
-               "path" => "a/../b.md",
+               "path" => "a//b.md",
                "text" => "more"
              })
 
@@ -79,7 +81,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
   test "append_to_note creating a note echoes the stored path", %{user: user, vault: vault} do
     assert {:ok, text, %{"path" => "a/n.md", "created" => true}} =
              Handlers.handle("append_to_note", user, vault, %{
-               "path" => "a/../n.md",
+               "path" => "a//n.md",
                "text" => "x"
              })
 
@@ -95,7 +97,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
     assert {:error, {:path_conflict, msg}} =
              Handlers.handle("rename_note", user, vault, %{
                "old_path" => "d.md",
-               "new_path" => "a/../e.md"
+               "new_path" => "a//e.md"
              })
 
     assert msg == "Note rename conflict: a/e.md is already taken"

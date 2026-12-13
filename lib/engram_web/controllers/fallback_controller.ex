@@ -54,7 +54,8 @@ defmodule EngramWeb.FallbackController do
     conn |> put_status(409) |> json(%{error: "conflict", item_id: id})
   end
 
-  # A rename/move target that sanitizes to nothing (PathSanitizer.sanitize_target/1).
+  # A path `PathSanitizer.validate/1` refuses: outside the vault (`file:/x`,
+  # `/abs`, a drive, `..`) or nothing left once sanitized. The one REST shape.
   def call(conn, {:error, :invalid_path}) do
     conn |> put_status(422) |> json(%{error: "invalid_path"})
   end

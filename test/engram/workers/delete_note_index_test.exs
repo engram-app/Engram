@@ -9,7 +9,7 @@ defmodule Engram.Workers.DeleteNoteIndexTest do
 
   import Ecto.Query
 
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
   alias Engram.Workers.DeleteNoteIndex
 
@@ -23,18 +23,8 @@ defmodule Engram.Workers.DeleteNoteIndexTest do
     vault = insert(:vault, user: user)
     note = insert(:note, user: user, vault: vault, deleted_at: DateTime.utc_now())
 
-    Repo.insert!(
-      %Chunk{
-        note_id: note.id,
-        user_id: user.id,
-        vault_id: vault.id,
-        position: 0,
-        char_start: 0,
-        char_end: 1,
-        qdrant_point_id: Ecto.UUID.generate()
-      },
-      skip_tenant_check: true
-    )
+    # The `chunk_points` row search reads: the one a kept or deleted index means.
+    Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate())
 
     %{bypass: bypass, user: user, vault: vault, note: note}
   end
@@ -49,7 +39,7 @@ defmodule Engram.Workers.DeleteNoteIndexTest do
   end
 
   defp chunk_count(note) do
-    Repo.aggregate(from(c in Chunk, where: c.note_id == ^note.id), :count,
+    Repo.aggregate(from(c in ChunkPoint, where: c.note_id == ^note.id), :count,
       skip_tenant_check: true
     )
   end

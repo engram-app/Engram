@@ -9,7 +9,7 @@ defmodule Engram.KeywordIndex.StatsCacheTest do
   use Engram.DataCase, async: true
 
   alias Engram.KeywordIndex.Stats
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
 
   setup do
     user = insert(:user)
@@ -19,21 +19,18 @@ defmodule Engram.KeywordIndex.StatsCacheTest do
     %{user: user, vault: vault}
   end
 
-  defp insert_chunk!(user, vault, note, position, token_count) do
+  defp insert_chunk!(user, _vault, note, position, token_count) do
     {:ok, _} =
       Repo.with_tenant(user.id, fn ->
-        %Chunk{}
-        |> Chunk.changeset(%{
+        Repo.insert!(%ChunkPoint{
           note_id: note.id,
           user_id: user.id,
-          vault_id: vault.id,
           position: position,
           char_start: 0,
           char_end: 10,
           token_count: token_count,
-          qdrant_point_id: Ecto.UUID.generate()
+          point_id: Ecto.UUID.generate()
         })
-        |> Repo.insert!()
       end)
   end
 

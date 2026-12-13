@@ -530,6 +530,16 @@ export default {
 		"Sinkronisasi memberikan perangkat ini akses ke catatan Anda. Lanjutkan hanya jika Anda memulai tautan ini sendiri. Jika orang lain mengirim Anda ke sini, tutup halaman ini.",
 	"Syncing…": "Mensinkronkan…",
 	Sync: "Sinkronisasi",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Sebuah perangkat yang baru saja Anda mulai meminta untuk disinkronkan dengan akun Engram Anda.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		'Permintaan ini berasal dari jaringan yang berbeda dari browser ini. Jika Anda tidak baru saja mengklik "Hubungkan" di Obsidian sendiri, batalkan: seseorang mungkin mencoba mengakses catatan Anda.',
+	"It was started just now from the same network as this browser.":
+		"Ini dimulai baru saja dari jaringan yang sama dengan browser ini.",
+	"Check that Obsidian shows this code:": "Pastikan Obsidian menampilkan kode ini:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram tidak pernah mengirim tautan yang meminta Anda untuk menghubungkan sebuah vault. Jika seseorang mengirim Anda ke sini, batalkan.",
+	"Yes, I started this. Continue": "Ya, saya yang memulai ini. Lanjutkan",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Vault Anda telah terhubung. Obsidian menunggu Anda memulai sinkronisasi pertama.",
 	"Waiting for your first sync…": "Menunggu sinkronisasi pertama Anda…",
@@ -561,6 +571,7 @@ export default {
 	"(last active {since})": "(terakhir aktif {since})",
 	"your previous device": "perangkat Anda sebelumnya",
 	"just now": "sekarang",
+	"Did you start this link?": "Apakah Anda memulai tautan ini?",
 	"Choose a vault to sync": "Pilih Vault untuk disinkronkan",
 	"Finish in Obsidian": "Selesai dalam Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)":
@@ -572,6 +583,8 @@ export default {
 		"Anda baru saja mengganti perangkat. Paket Gratis Anda memungkinkan 1 penggantian setiap 24 jam — Anda dapat mengganti lagi dalam {hours} jam. {upgrade} untuk menghubungkan sebanyak perangkat yang Anda inginkan.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Perhatikan: Anda telah mencapai batas perangkat pada paket Gratis Anda ({count}). Menghubungkan perangkat ini akan memutuskan {device}, yang akan berhenti menerima perubahan sinkronisasi. {upgrade} untuk tetap menghubungkan keduanya.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} meminta untuk disinkronkan dengan akun Engram Anda.",
 	"{count} minutes ago": { other: "{count} menit lalu" },
 	"{count} hours ago": { other: "{count} jam yang lalu" },
 	"{count} days ago": { other: "{count} hari lalu" },
@@ -906,13 +919,13 @@ export default {
 		"Server memberikan akses lebih dari yang Anda pilih, sehingga tidak ada yang terhubung. Coba lagi, atau hubungi dukungan jika ini terus terjadi.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Terputus dari '{name}' tetapi otorisasi koneksi baru gagal. Coba lagi permintaan dari {client} — tidak ada koneksi jenis ini yang aktif saat ini.",
+	"You will return to {host}.": "Anda akan kembali ke {host}.",
 	"Signed in as {email}.": "Masuk sebagai {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"Ini akan mengarahkan Anda ke aplikasi di komputer ini. Hanya setujui jika Anda baru saja memulai koneksi dari aplikasi tersebut.",
 	"your existing connection": "koneksi Anda yang ada",
 	"Which vaults can {client} access?": "Vault mana yang dapat diakses oleh {client}?",
 	"App details from {host}.": "Detail aplikasi dari {host}.",
-	"You will return to {host}.": "Anda akan kembali ke {host}.",
 	"Disconnect {name}?": "Putuskan sambungan {name}?",
 	"Connecting…": "Menghubungkan…",
 	"Disconnect & connect {client}": "Putuskan sambungan & hubungkan {client}",
@@ -920,6 +933,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Mengarahkan Anda ke pengaturan agar Anda dapat menyelesaikan proses menghubungkan {app}.",
 	"Authorize {client}": "Izinkan {client}",
+	"Authorize {client} (unverified app)": "Izinkan {client} (aplikasi yang belum diverifikasi)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Perhatikan: Batas perangkat untuk paket Gratis Anda adalah {count}. Memberikan izin akan memutuskan sambungan {name}, yang akan berhenti memiliki akses. {upgrade} untuk tetap terhubung.",
 	"Name this connection {optional}": "Beri nama koneksi ini {optional}",

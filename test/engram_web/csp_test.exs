@@ -88,6 +88,8 @@ defmodule EngramWeb.CSPTest do
 
       assert script_src(header) =~ "https://static.cloudflareinsights.com"
       assert connect_src(header) =~ "https://static.cloudflareinsights.com"
+      # Where the beacon POSTs page views.
+      assert connect_src(header) =~ "https://cloudflareinsights.com"
     end
 
     test "always whitelists Sentry ingest hosts including regional shards on connect-src" do
@@ -120,21 +122,24 @@ defmodule EngramWeb.CSPTest do
       header = CSP.header()
 
       assert connect_src(header) =~ "https://*.i.posthog.com"
-      assert connect_src(header) =~ "https://*.posthog.com"
     end
   end
 
   describe "Clerk integration — dev/test instance (CLERK_ISSUER under *.clerk.accounts.dev)" do
-    test "whitelists *.clerk.accounts.dev + *.clerk.com on script-src / connect-src / frame-src" do
+    # Staging runs a Clerk dev instance. Only ITS host is trusted: a wildcard
+    # over every Clerk tenant's dev host (or *.clerk.com) would let a CSP
+    # bypass load script from any Clerk customer's instance.
+    test "trusts only the issuer host, no Clerk wildcard" do
       Application.put_env(:engram, :clerk_issuer, "https://example.clerk.accounts.dev")
 
       header = CSP.header()
 
-      assert script_src(header) =~ "https://*.clerk.accounts.dev"
-      assert script_src(header) =~ "https://*.clerk.com"
-      assert connect_src(header) =~ "https://*.clerk.accounts.dev"
-      assert connect_src(header) =~ "https://*.clerk.com"
-      assert frame_src(header) =~ "https://*.clerk.accounts.dev"
+      for directive <- [script_src(header), connect_src(header), frame_src(header)] do
+        assert directive =~ "https://example.clerk.accounts.dev"
+      end
+
+      refute header =~ "*.clerk.accounts.dev"
+      refute header =~ ~r{https://\*\.clerk\.com(\s|;|$)}
     end
   end
 
@@ -226,6 +231,60 @@ defmodule EngramWeb.CSPTest do
         assert tokens == Enum.uniq(tokens),
                "duplicate token in directive: #{inspect(directive)}"
       end
+    end
+  end
+
+  describe "script execution" do
+    test "script-src never allows inline or eval script" do
+      Application.put_env(:engram, :clerk_issuer, "https://clerk.engram.page")
+
+      for header <- [CSP.header(), CSP.header("abc"), CSP.report_only_header("abc")] do
+        refute script_src(header) =~ "'unsafe-inline'"
+        refute script_src(header) =~ "'unsafe-eval'"
+      end
+    end
+
+    test "the per-response nonce is the only inline script allowance" do
+      assert script_src(CSP.header("n0nce+/=")) =~ "'nonce-n0nce+/='"
+      refute CSP.header() =~ "'nonce-"
+    end
+
+    test "nonces are fresh 128-bit values" do
+      a = CSP.nonce()
+      assert byte_size(Base.decode64!(a)) == 16
+      refute a == CSP.nonce()
+    end
+
+    test "plugins, base and framing are locked down" do
+      header = CSP.header()
+
+      assert directive(header, "object-src") == "object-src 'none'"
+      assert directive(header, "base-uri") == "base-uri 'self'"
+      assert directive(header, "frame-ancestors") == "frame-ancestors 'none'"
+      assert directive(header, "form-action") == "form-action 'self'"
+    end
+  end
+
+  describe "attachment previews" do
+    # The PDF viewer fetches an object URL and <audio>/<video> play one.
+    # 'self' never matches blob:, and media-src would fall back to default-src.
+    test "blob: object URLs can be fetched and played" do
+      header = CSP.header("abc")
+
+      assert directive(header, "connect-src") =~ " blob:"
+      assert directive(header, "media-src") == "media-src 'self' blob:"
+    end
+  end
+
+  describe "report-only policy" do
+    test "is stricter on style: no 'unsafe-inline', same hosts and nonce" do
+      Application.put_env(:engram, :clerk_issuer, "https://clerk.engram.page")
+
+      report_only = CSP.report_only_header("abc")
+
+      refute style_src(report_only) =~ "'unsafe-inline'"
+      assert style_src(report_only) =~ "https://*.paddle.com"
+      assert script_src(report_only) == script_src(CSP.header("abc"))
     end
   end
 

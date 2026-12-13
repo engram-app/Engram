@@ -139,6 +139,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/attachment_refusal_telemetry.ex",
     # Chunked uploads: a part body is attachment bytes.
     "lib/engram_web/controllers/attachment_uploads_controller.ex",
+    # The upload refusal table: it is handed every refusal reason, some of
+    # which carry a row and its path (unknown ones fall through); logs nothing.
+    "lib/engram_web/attachment_refusal.ex",
     "lib/engram/backfill/",
     "lib/engram/mcp/",
     "lib/engram/vaults.ex",
@@ -231,6 +234,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Bandit request-stop handler: reads byte counts, the user id, the UA and
     # the matched controller, then counts them. No Logger call, never reads a
     # body, path, title or query.
+    # Byte-limit constants and the parser options built from them
+    # (`EngramWeb.BodyLimits`): numbers only. No Logger call, never touches
+    # content, a path, a title or a query.
+    "lib/engram_web/body_limits.ex",
     "lib/engram_web/egress_meter.ex",
     # `/sync/manifest`'s refusal: an exception with a fixed message, raised
     # with no arguments (`SyncController`). No Logger call, carries no

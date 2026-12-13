@@ -131,7 +131,8 @@ defmodule Engram.DailyBudgetTest do
       test "#{meter}: the refusal copy carries the cap, the reset and the upgrade link" do
         msg = DailyBudget.message(@meter, 7)
 
-        assert msg =~ to_string(@meter)
+        # The model relays this text to the user: no internal limit key in it.
+        refute msg =~ to_string(@meter)
         assert msg =~ ~r/\b7\b/
         # A pattern, not `reset_phrase/0` again: the hour count can tick
         # between the two reads at the top of an hour.

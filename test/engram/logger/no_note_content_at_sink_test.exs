@@ -132,7 +132,7 @@ defmodule Engram.Logger.NoNoteContentAtSinkTest do
       Engram.Storage.InMemory.delete(att.storage_key)
 
       assert {:error, {:storage, :blob_missing}} =
-               Attachments.get_attachment(user, vault, "Medical/biopsy scan.png")
+               Engram.Fixtures.get_attachment(user, vault, "Medical/biopsy scan.png")
 
       assert_clean(lines, "blob missing", 1)
     end
@@ -156,7 +156,7 @@ defmodule Engram.Logger.NoNoteContentAtSinkTest do
       end)
 
       assert {:error, {:storage, :blob_missing}} =
-               Attachments.get_attachment(user, vault, "Medical/biopsy scan.png")
+               Engram.Fixtures.get_attachment(user, vault, "Medical/biopsy scan.png")
 
       assert_clean(lines, "no storage_key", 1)
     end

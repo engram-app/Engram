@@ -557,6 +557,16 @@ export default {
 		"Synchronizace umožňuje tomuto zařízení přístup k vašim poznámkám. Pokračujte pouze pokud jste tuto stránku otevřeli sami. Pokud vás sem poslal někdo jiný, zavřete tuto stránku.",
 	"Syncing…": "Probíhá synchronizace…",
 	Sync: "Synchronizace",
+	"A device you started just now is asking to sync with your Engram account.":
+		"Zařízení, které jste právě spustili, žádá o synchronizaci s vaším účtem Engram.",
+	"This request came from a different network than this browser. If you did not just click Connect in Obsidian yourself, cancel: someone may be trying to get into your notes.":
+		"Tato žádost pochází ze sítě odlišné od tohoto prohlížeče. Pokud jste sami právě neklikli na Připojit v Obsidian, zrušte: někdo se může snažit získat přístup k vašim poznámkám.",
+	"It was started just now from the same network as this browser.":
+		"Bylo spuštěno právě nyní ze stejné sítě jako tento prohlížeč.",
+	"Check that Obsidian shows this code:": "Zkontrolujte, zda Obsidian zobrazuje tento kód:",
+	"Engram never sends links asking you to link a vault. If someone sent you here, cancel.":
+		"Engram nikdy neposílá odkazy, které by vás žádaly o propojení trezoru. Pokud vás někdo sem poslal, zrušte.",
+	"Yes, I started this. Continue": "Ano, já jsem to spustil. Pokračovat",
 	"Your vault is linked. Obsidian is waiting for you to start the first sync.":
 		"Váš trezor je propojen. Obsidian čeká, až zahájíte první synchronizaci.",
 	"Waiting for your first sync…": "Čekáme na vaši první synchronizaci…",
@@ -589,6 +599,7 @@ export default {
 	"(last active {since})": "(poslední aktivita {since})",
 	"your previous device": "vaše předchozí zařízení",
 	"just now": "právě teď",
+	"Did you start this link?": "Spustili jste tento odkaz?",
 	"Choose a vault to sync": "Vyberte trezor, se kterým chcete synchronizovat",
 	"Finish in Obsidian": "Dokončeno za Obsidian",
 	"Code must be 8 characters (e.g., ENGR-7X4K)": "Kód musí mít 8 znaků (např. ENGR-7X4K)",
@@ -599,6 +610,8 @@ export default {
 		"Nedávno jste změnili zařízení. Váš bezplatný plán umožňuje 1 výměnu za 24 hodin – můžete vyměnit znovu za {hours} hodin. {upgrade} pro připojení libovolného počtu zařízení.",
 	"Heads up: you've reached your Free plan's device limit ({count}). Linking this device will disconnect {device}, which will stop receiving sync changes. {upgrade} to keep both connected.":
 		"Upozornění: dosáhli jste limitu zařízení pro váš bezplatný plán ({count}). Připojením tohoto zařízení se odpojí {device}, které přestane přijímat změny synchronizace. {upgrade} pro udržení připojení obou zařízení.",
+	"{device} is asking to sync with your Engram account.":
+		"{device} žádá o synchronizaci s vaším účtem Engram.",
 	"{count} minutes ago": {
 		one: "Před {count} minutou",
 		few: "Před {count} minutami",
@@ -987,13 +1000,13 @@ export default {
 		"Server udělil více oprávnění, než jste vybrali, takže nic nebylo připojeno. Zkuste to znovu, nebo kontaktujte podporu, pokud se to bude opakovat.",
 	"Disconnected '{name}' but authorizing the new connection failed. Re-run the request from {client} — no connections of this kind are currently active.":
 		"Odpojeno '{name}', ale autorizace nového připojení selhala. Spusťte požadavek znovu z {client} – žádná připojení tohoto typu nejsou aktuálně aktivní.",
+	"You will return to {host}.": "Vrátíte se do {host}.",
 	"Signed in as {email}.": "Přihlášeno jako {email}.",
 	"This sends you to an app on this computer. Only approve if you just started connecting from that app.":
 		"To vás přesměruje na aplikaci v tomto počítači. Schvalte pouze pokud jste se právě začali připojovat z této aplikace.",
 	"your existing connection": "vaše stávající připojení",
 	"Which vaults can {client} access?": "Které trezory může {client} přistupovat?",
 	"App details from {host}.": "Podrobnosti aplikace z {host}.",
-	"You will return to {host}.": "Vrátíte se do {host}.",
 	"Disconnect {name}?": "Odpojit {name}?",
 	"Connecting…": "Probíhá připojování…",
 	"Disconnect & connect {client}": "Odpojit a připojit {client}",
@@ -1001,6 +1014,7 @@ export default {
 	"Taking you to setup so you can finish connecting {app}.":
 		"Přesměrování do nastavení, abyste mohli dokončit připojení {app}.",
 	"Authorize {client}": "Autorizovat {client}",
+	"Authorize {client} (unverified app)": "Autorizovat {client} (neověřená aplikace)",
 	"Heads up: your Free plan's device limit is {count}. Approving will disconnect {name}, which will stop having access. {upgrade} to keep both connected.":
 		"Upozornění: Limit zařízení pro váš bezplatný plán je {count}. Schválením se odpojí {name}, které ztratí přístup. {upgrade} pro udržení připojení obou.",
 	"Name this connection {optional}": "Pojmenujte toto připojení {optional}",

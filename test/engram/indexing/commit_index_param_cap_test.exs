@@ -15,7 +15,7 @@ defmodule Engram.Indexing.CommitIndexParamCapTest do
 
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
 
   # One past the overflow point at 10 binds per row (65535 / 10 = 6553).
@@ -51,19 +51,19 @@ defmodule Engram.Indexing.CommitIndexParamCapTest do
         %{
           note_id: note.id,
           user_id: note.user_id,
-          vault_id: note.vault_id,
           position: i,
           char_start: i,
           char_end: i + 1,
           token_count: 1,
-          qdrant_point_id: Ecto.UUID.generate(),
+          point_id: Ecto.UUID.generate(),
           context_hmac: "h#{i}"
         }
       end
 
     prepared = %{
       note: note,
-      chunk_rows: rows,
+      chunk_rows: Enum.map(rows, &Map.put(&1, :qdrant_point_id, &1.point_id)),
+      point_rows: rows,
       qdrant_points: [],
       reused_point_ids: [],
       stale_point_ids: [],
@@ -76,7 +76,7 @@ defmodule Engram.Indexing.CommitIndexParamCapTest do
 
     count =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.one(from(c in Chunk, where: c.note_id == ^note.id, select: count()),
+        Repo.one(from(c in ChunkPoint, where: c.note_id == ^note.id, select: count()),
           skip_tenant_check: true
         )
       end)

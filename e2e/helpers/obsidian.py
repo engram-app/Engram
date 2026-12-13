@@ -507,41 +507,57 @@ class ObsidianInstance:
             )
         logger.info("[%s] Xvfb started on %s", self.name, self.display)
 
-    def _start_obsidian(self) -> None:
-        """Launch Obsidian with isolated config.
+    @property
+    def runtime_dir(self) -> Path:
+        """This instance's own XDG_RUNTIME_DIR.
 
-        Prefers pre-extracted binary (skips squashfs extraction, saves ~15-30s).
-        Falls back to AppImage with --appimage-extract-and-run if not available.
+        Obsidian 1.12+ hands a second launch's argv (an "Open with" file, a CLI
+        command) to the running app over a unix socket at
+        `$XDG_RUNTIME_DIR/.obsidian-cli.sock`, else `~/.obsidian-cli.sock`, and
+        every instance unlinks and re-binds that path at startup. All e2e
+        instances share HOME, so without a per-instance dir the last Obsidian
+        started owns the socket and a hand-off to any other one fails
+        ("Unable to connect to main process"). Kept outside `config_dir`,
+        which a restart wipes.
         """
-        env = {
+        return Path(f"{self.config_dir}-xdg-run")
+
+    def _launch_env(self) -> dict:
+        self.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return {
             "DISPLAY": self.display,
             "HOME": str(Path.home()),
             "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "XDG_RUNTIME_DIR": str(self.runtime_dir),
         }
 
-        # Use pre-extracted binary if available (setup-runner.sh creates this)
+    def _launch_cmd(self, *, debug_port: bool = True) -> list[str]:
+        """The Obsidian command line for this instance's profile.
+
+        Prefers the pre-extracted binary (setup-runner.sh creates it; skips
+        squashfs extraction, saves ~15-30s), else the AppImage with
+        --appimage-extract-and-run. `debug_port=False` is for a second process
+        that only hands argv to the running one (`open_external_file`).
+        """
         extracted_bin = DEFAULT_OBSIDIAN_EXTRACTED / "obsidian"
         if extracted_bin.exists():
-            cmd = [
-                str(extracted_bin),
-                "--no-sandbox",
-                "--remote-debugging-port=0",
-                "--remote-allow-origins=http://127.0.0.1",
-                "--disable-gpu",
-                f"--user-data-dir={self.config_dir}",
-            ]
-            logger.info("[%s] Using pre-extracted binary", self.name)
+            cmd = [str(extracted_bin)]
         else:
-            cmd = [
-                str(self.obsidian_bin),
-                "--appimage-extract-and-run",
-                "--no-sandbox",
-                "--remote-debugging-port=0",
-                "--remote-allow-origins=http://127.0.0.1",
-                "--disable-gpu",
-                f"--user-data-dir={self.config_dir}",
-            ]
-            logger.info("[%s] Using AppImage (no pre-extracted binary found)", self.name)
+            cmd = [str(self.obsidian_bin), "--appimage-extract-and-run"]
+        cmd += ["--no-sandbox"]
+        if debug_port:
+            cmd += ["--remote-debugging-port=0", "--remote-allow-origins=http://127.0.0.1"]
+        return cmd + ["--disable-gpu", f"--user-data-dir={self.config_dir}"]
+
+    def _start_obsidian(self) -> None:
+        """Launch Obsidian with isolated config (`_launch_cmd`)."""
+        env = self._launch_env()
+        cmd = self._launch_cmd()
+        logger.info(
+            "[%s] Using %s",
+            self.name,
+            "AppImage" if "--appimage-extract-and-run" in cmd else "pre-extracted binary",
+        )
 
         # stderr to a file, not DEVNULL — same treatment Xvfb already gets
         # above. Discarding it meant a crash left no record anywhere and every
@@ -558,6 +574,30 @@ class ObsidianInstance:
         logger.info(
             "[%s] Obsidian launched (PID %d, stderr=%s)",
             self.name, self._obsidian_proc.pid, stderr_path,
+        )
+
+    def open_external_file(self, path: Path, timeout: float = 60) -> None:
+        """Open `path` the way the OS does for "Open with Obsidian".
+
+        Finder, a file manager or `xdg-open` start a SECOND Obsidian process
+        with the file in argv. Electron's single-instance lock (keyed by the
+        profile, hence the same --user-data-dir) hands that argv to the running
+        instance (`second-instance`) and the new process exits. Obsidian 1.14+
+        then opens a file outside the vault in place, in the current window.
+        """
+        cmd = self._launch_cmd(debug_port=False) + [str(path)]
+        proc = subprocess.run(
+            cmd,
+            env=self._launch_env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+        logger.info(
+            "[%s] second-instance open of an outside file exited rc=%d stderr=%r",
+            self.name,
+            proc.returncode,
+            proc.stderr.decode("utf-8", errors="replace")[-500:],
         )
 
     def _wait_for_cdp(self, timeout: float = 60) -> None:

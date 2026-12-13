@@ -363,13 +363,23 @@ defmodule EngramWeb.LocalAuthControllerTest do
 
   # Clerk signs out client-side, so the SPA calls this to get the same header.
   describe "POST /api/auth/clear-cache" do
-    test "answers 204 with Clear-Site-Data, no session needed", %{conn: conn} do
+    test "answers 204 with Clear-Site-Data to a signed-in caller", %{conn: conn} do
+      %{conn: conn} = authed_api_conn(%{conn: conn})
       conn = post(conn, "/api/auth/clear-cache")
       assert response(conn, 204)
       assert get_resp_header(conn, "clear-site-data") == [~s("cache")]
     end
 
+    # A cross-site form POST carries no Authorization header, so it must not
+    # be able to wipe a victim's cache.
+    test "refuses a caller without a credential, and clears nothing", %{conn: conn} do
+      conn = post(conn, "/api/auth/clear-cache")
+      assert conn.status == 401
+      assert get_resp_header(conn, "clear-site-data") == []
+    end
+
     test "is served under the clerk provider too", %{conn: conn} do
+      %{conn: conn} = authed_api_conn(%{conn: conn})
       Application.put_env(:engram, :auth_provider, :clerk)
 
       conn = post(conn, "/api/auth/clear-cache")

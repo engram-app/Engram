@@ -808,6 +808,43 @@ describe("OAuthAuthorizePage", () => {
 		});
 	});
 
+	// The name comes from open client registration, so anyone can register
+	// "Claude". The headline must not present it as vouched for, and the host
+	// the code is sent to is read with it.
+	describe("consent headline", () => {
+		it("marks a registered client's name as unverified and shows the return host", async () => {
+			fetchOAuthClient.mockResolvedValue({
+				client_id: "cli",
+				client_name: "Claude",
+				kind: "mcp",
+				slug: null,
+				redirect_uri_registered: true,
+				redirect_host: "attacker.example",
+			});
+			renderAt(VALID_QS);
+
+			const title = await screen.findByRole("heading", { name: /claude/iu });
+			expect(title).toHaveTextContent(/authorize claude \(unverified app\)/iu);
+			const host = screen.getByText(/you will return to attacker\.example/iu);
+			expect(host.closest("header")).not.toBeNull();
+		});
+
+		it("does not mark a first-party Obsidian client unverified", async () => {
+			fetchOAuthClient.mockResolvedValue({
+				client_id: "obsidian",
+				client_name: "Obsidian",
+				kind: "obsidian",
+				slug: null,
+				redirect_uri_registered: true,
+				redirect_host: "app",
+			});
+			renderAt(VALID_QS);
+
+			const title = await screen.findByRole("heading", { name: /obsidian/iu });
+			expect(title).not.toHaveTextContent(/unverified/iu);
+		});
+	});
+
 	// MCP 2025-11-25: the user sees where the authorization code is sent.
 	it("shows the host the user will be returned to", async () => {
 		fetchOAuthClient.mockResolvedValue({

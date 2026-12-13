@@ -350,3 +350,62 @@ defmodule EngramWeb.Schemas.AttachmentVersionConflict do
     required: [:error, :server_attachment]
   })
 end
+
+defmodule EngramWeb.Schemas.AttachmentHashMatchRequest do
+  @moduledoc "Local files a sync client holds, by path and v2 plaintext digest."
+  alias OpenApiSpex.Schema
+  require OpenApiSpex
+
+  OpenApiSpex.schema(%{
+    title: "AttachmentHashMatchRequest",
+    type: :object,
+    properties: %{
+      items: %Schema{
+        type: :array,
+        maxItems: Engram.Batch.batch_request_max(),
+        items: %Schema{
+          type: :object,
+          properties: %{
+            path: %Schema{type: :string},
+            plaintext_digest: %Schema{type: :string, pattern: "^[0-9a-fA-F]{64}$"}
+          },
+          required: [:path, :plaintext_digest]
+        }
+      }
+    },
+    required: [:items],
+    example: %{
+      "items" => [
+        %{
+          "path" => "assets/diagram.png",
+          "plaintext_digest" => String.duplicate("ab", 32)
+        }
+      ]
+    }
+  })
+end
+
+defmodule EngramWeb.Schemas.AttachmentHashMatchResponse do
+  @moduledoc "The asked paths whose live attachment holds exactly the client's bytes."
+  alias OpenApiSpex.Schema
+  require OpenApiSpex
+
+  OpenApiSpex.schema(%{
+    title: "AttachmentHashMatchResponse",
+    type: :object,
+    properties: %{
+      matches: %Schema{
+        type: :array,
+        items: %Schema{
+          type: :object,
+          properties: %{
+            path: %Schema{type: :string},
+            content_hash: %Schema{type: :string}
+          },
+          required: [:path, :content_hash]
+        }
+      }
+    },
+    required: [:matches]
+  })
+end

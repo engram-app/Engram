@@ -1,7 +1,7 @@
 defmodule Engram.Auth.Clerk.HttpApi do
   @moduledoc """
-  Live Clerk Backend API client. Delete-user is the only operation we need
-  today (revoking dup signups caught by pricing v2 §A normalization).
+  Live Clerk Backend API client: delete a user, read their newest session
+  activity, and read their verified primary email.
 
   Requires `CLERK_SECRET_KEY` (sk_*) in runtime config. Tests inject
   `Engram.Auth.Clerk.ApiMock` via Mox.
@@ -9,6 +9,7 @@ defmodule Engram.Auth.Clerk.HttpApi do
 
   @behaviour Engram.Auth.Clerk.Api
 
+  alias Engram.Auth.Clerk.UserPayload
   alias Engram.Logger.Metadata
 
   require Logger
@@ -76,6 +77,13 @@ defmodule Engram.Auth.Clerk.HttpApi do
     end
   end
 
+  @impl true
+  def verified_primary_email(clerk_user_id) when is_binary(clerk_user_id) do
+    with {:ok, body} <- get("/users/#{URI.encode_www_form(clerk_user_id)}", [], 5_000) do
+      UserPayload.verified_primary_email(body)
+    end
+  end
+
   # GET /v1/sessions?user_id= returns `latest_activity` per session with
   # `country`, `device_type` (a model string such as "iPhone", NOT a class) and
   # `is_mobile`; field names are verbatim from Clerk's OpenAPI spec. Clerk does
@@ -84,6 +92,14 @@ defmodule Engram.Auth.Clerk.HttpApi do
   # dropped here: country granularity is all the privacy policy allows.
   @impl true
   def latest_activity(clerk_user_id) when is_binary(clerk_user_id) do
+    with {:ok, body} <- get("/sessions", [user_id: clerk_user_id, limit: 10], 10_000) do
+      {:ok, parse_activity(body)}
+    end
+  end
+
+  # One authenticated GET against the Backend API: the 200 body, or an error
+  # that never carries the secret.
+  defp get(path, params, receive_timeout) do
     base_url = Application.get_env(:engram, :clerk_api_base_url, @default_base_url)
 
     case Application.get_env(:engram, :clerk_secret_key) do
@@ -91,13 +107,13 @@ defmodule Engram.Auth.Clerk.HttpApi do
         {:error, :missing_secret}
 
       secret ->
-        case Req.get("#{base_url}/sessions",
-               params: [user_id: clerk_user_id, limit: 10],
+        case Req.get(base_url <> path,
+               params: params,
                auth: {:bearer, secret},
-               receive_timeout: 10_000,
+               receive_timeout: receive_timeout,
                retry: false
              ) do
-          {:ok, %{status: 200, body: body}} -> {:ok, parse_activity(body)}
+          {:ok, %{status: 200, body: body}} -> {:ok, body}
           {:ok, %{status: status}} -> {:error, {:http_error, status}}
           {:error, reason} -> {:error, reason}
         end

@@ -103,13 +103,12 @@ defmodule Engram.Workers.ReconcileIndexBudgetRlsTest do
 
     Repo.query!(
       """
-      INSERT INTO chunks
-        (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id,
-         token_count, context_hmac)
-      SELECT $1, $2, $3, g, 0, 1, gen_random_uuid(), 1, 'h'
-      FROM generate_series(0, $4 - 1) g
+      INSERT INTO chunk_points
+        (note_id, user_id, position, char_start, char_end, point_id, token_count, context_hmac)
+      SELECT $1, $2, g, 0, 1, gen_random_uuid(), 1, 'h'
+      FROM generate_series(0, $3 - 1) g
       """,
-      [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id), Ecto.UUID.dump!(vault.id), rows]
+      [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id), rows]
     )
 
     %{user: user, note: note}

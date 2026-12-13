@@ -1,5 +1,5 @@
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { foldAll } from "@codemirror/language";
+import { foldAll, forceParsing } from "@codemirror/language";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -36,6 +36,10 @@ function mount(doc: string, extensions: Extension[]) {
 		}),
 		parent: document.body,
 	});
+	// The initial parse has a 20ms budget. Past it (a loaded CI runner) the tree
+	// is partial, so foldAll folded nothing and the placeholder never appeared:
+	// "expected undefined to be 'Expand section'". See heading-fold.test.ts.
+	forceParsing(view, view.state.doc.length, 1e9);
 	return view;
 }
 
@@ -59,13 +63,13 @@ describe("widgets follow a translator change in place", () => {
 		expect(label()).toBe(`de:${initial}`);
 	});
 
-	test("fold placeholder title and aria-label", () => {
+	test("fold placeholder title and aria-label", async () => {
 		mount("# One\n\nbody\n\n# Two\n\nmore\n", [headingFoldWith(en)]);
-		foldAll(view);
+		expect(foldAll(view)).toBe(true);
 		const el = () => view.dom.querySelector(".cm-foldPlaceholder");
-		expect(el()?.getAttribute("aria-label")).toBe("Expand section");
+		await vi.waitFor(() => expect(el()?.getAttribute("aria-label")).toBe("Expand section"));
 		expect(switchToGerman()).toBe(true);
-		expect(el()?.getAttribute("aria-label")).toBe("de:Expand section");
+		await vi.waitFor(() => expect(el()?.getAttribute("aria-label")).toBe("de:Expand section"));
 		expect(el()?.getAttribute("title")).toBe("de:Expand section");
 	});
 

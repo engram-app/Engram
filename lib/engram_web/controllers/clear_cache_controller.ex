@@ -5,8 +5,9 @@ defmodule EngramWeb.ClearCacheController do
   ETag, so the browser keeps the signed-out user's tree on disk otherwise.
 
   The local provider's logout sets the header itself; Clerk signs out
-  client-side, so the SPA calls this. Unauthenticated by design: the only
-  effect is on the caller's own browser cache.
+  client-side, so the SPA calls this, with its session token, before Clerk
+  ends the session. Behind `Plugs.Auth`: a cross-site form cannot set an
+  Authorization header, so another site cannot make a browser drop its cache.
   """
   use EngramWeb, :controller
 

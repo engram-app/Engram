@@ -40,7 +40,7 @@ defmodule Engram.Workers.CleanupVaultRlsTest do
   alias Engram.Accounts
   alias Engram.Accounts.ApiKey
   alias Engram.Attachments.Attachment
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
   alias Engram.Vaults.Vault
   alias Engram.Workers.CleanupVault
@@ -109,6 +109,14 @@ defmodule Engram.Workers.CleanupVaultRlsTest do
     } do
       stub_qdrant!()
 
+      # The note's chunk row, and one on a live vault's note that must survive.
+      Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate())
+      other = insert(:note, user: user, vault: insert(:vault, user: user))
+      Engram.Fixtures.insert_chunk!(user, other, Ecto.UUID.generate())
+
+      # Without this, a cleanup that skipped the rows would pass the `[]` below.
+      assert [_] = chunk_rows(note)
+
       # Unscoped, this returns `:ok` having deleted nothing: the vault read is
       # filtered to nil and the job treats that as "already cleaned up".
       as_prod_role_committing(fn -> CleanupVault.perform_cleanup(vault.id, user.id) end)
@@ -119,10 +127,13 @@ defmodule Engram.Workers.CleanupVaultRlsTest do
       refute Repo.get(Attachment, attachment.id, skip_tenant_check: true)
       refute Repo.get(Vault, vault.id, skip_tenant_check: true)
 
-      assert [] ==
-               Repo.all(from(c in Chunk, where: c.vault_id == ^vault.id), skip_tenant_check: true)
+      assert [] == chunk_rows(note)
+      assert [_] = chunk_rows(other)
     end
   end
+
+  defp chunk_rows(note),
+    do: Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id), skip_tenant_check: true)
 
   # An API key with no `api_key_vaults` rows is UNRESTRICTED
   # (`Vaults.accessible_vault_ids/1` returns `:all`). Hard-deleting a vault

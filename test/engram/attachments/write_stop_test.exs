@@ -57,9 +57,9 @@ defmodule Engram.Attachments.WriteStopTest do
     assert {:ok, %{notes: 1, attachments: 2}} = Folders.rename(u, v, "A", "B")
 
     assert rows(v) == before
-    assert {:ok, %{content: "bytes of A/x.png"}} = Attachments.get_attachment(u, v, "B/x.png")
-    assert {:ok, %{content: _}} = Attachments.get_attachment(u, v, "B/sub/y.png")
-    assert {:ok, nil} = Attachments.get_attachment(u, v, "A/x.png")
+    assert {:ok, %{content: "bytes of A/x.png"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
+    assert {:ok, %{content: _}} = Engram.Fixtures.get_attachment(u, v, "B/sub/y.png")
+    assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "A/x.png")
   end
 
   test "the old plugin still gets the move; the S4 plugin gets none", %{
@@ -86,7 +86,7 @@ defmodule Engram.Attachments.WriteStopTest do
     before = rows(v)
     {:ok, %{attachments: 2}} = Folders.rename(u, v, "A", "B")
     refute rows(v) == before
-    assert {:ok, %{content: _}} = Attachments.get_attachment(u, v, "B/x.png")
+    assert {:ok, %{content: _}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
   end
 
   test "the kill switch, and an open ledger, send it to the cascade", %{user: u, vault: v} do
@@ -140,7 +140,7 @@ defmodule Engram.Attachments.WriteStopTest do
     before = rows(v)
     {:ok, _} = Folders.rename(u, v, "A", "B")
     refute rows(v) == before
-    assert {:ok, %{content: "bytes of A/x.png"}} = Attachments.get_attachment(u, v, "B/x.png")
+    assert {:ok, %{content: "bytes of A/x.png"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
   end
 
   # The floor-raise (#2674) put the rollback floor at release D, the

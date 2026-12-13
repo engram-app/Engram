@@ -40,7 +40,7 @@ defmodule EngramWeb.AttachmentRawResponse do
     filename = String.replace(Path.basename(att.path), ~r/[[:cntrl:]"]/u, "")
 
     conn
-    |> put_resp_content_type(att.mime_type || "application/octet-stream")
+    |> put_resp_content_type(Engram.Storage.MimeWhitelist.servable(att.mime_type))
     |> put_resp_header("content-disposition", ~s(#{disposition}; filename="#{filename}"))
     |> send_body(status, att.content)
   end

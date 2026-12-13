@@ -241,7 +241,7 @@ defmodule EngramWeb.McpReadScopeTest do
         |> post("/api/attachments", %{"path" => "f.txt", "content_base64" => "aGk="})
 
       assert json_response(conn, 403)["error"] == "read_only_grant"
-      assert {:ok, nil} = Engram.Attachments.get_attachment(u, v, "f.txt")
+      assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "f.txt")
 
       # The same upload under mcp stores it: the body is valid, so the
       # refusal above is the scope.
@@ -252,7 +252,7 @@ defmodule EngramWeb.McpReadScopeTest do
         |> post("/api/attachments", %{"path" => "f.txt", "content_base64" => "aGk="})
 
       assert conn.status in 200..201, conn.resp_body
-      assert {:ok, %{}} = Engram.Attachments.get_attachment(u, v, "f.txt")
+      assert {:ok, %{}} = Engram.Fixtures.get_attachment(u, v, "f.txt")
     end
 
     test "a REST read under mcp:read is 401: the token is not for REST", %{

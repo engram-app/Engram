@@ -12,7 +12,7 @@ defmodule Engram.Notes.CrdtRegistry do
   `DynamicSupervisor` wired in `Engram.Application`).
   """
 
-  alias Engram.Notes.DocUpdateDedup
+  alias Engram.Notes.{CrdtPersistence, CrdtRoom, DocUpdateDedup}
   alias Yex.Sync.SharedDoc
 
   @sup Engram.Notes.CrdtDocSupervisor
@@ -153,12 +153,58 @@ defmodule Engram.Notes.CrdtRegistry do
   end
 
   @doc """
+  `ensure_observed/4` for a caller that has not proven it owns `note_id`
+  (`CrdtTransport.apply_update/6`). A room already running for the note is
+  observed only if it is bound to `{user_id, vault_id}`; a room of another
+  user or vault answers `{:error, :not_found}` and the caller is never
+  registered on it. A cold room needs no check: its `bind/3` refuses a note
+  outside this vault.
+
+  The check is one call into the room (`CrdtPersistence.owned_by?/2`, an
+  in-memory read), no database round trip.
+  """
+  @spec ensure_observed_as_owner(String.t(), String.t(), String.t(), atom()) ::
+          {:ok, pid()} | {:error, term()}
+  def ensure_observed_as_owner(user_id, vault_id, note_id, source \\ :unknown) do
+    observe_with_retry(
+      fn -> ensure_started(user_id, vault_id, note_id, source) end,
+      fn room ->
+        if room_owned_by?(room, user_id, vault_id),
+          do: SharedDoc.observe(room),
+          else: {:error, :not_found}
+      end
+    )
+  end
+
+  # Exits (the room died between lookup and call) propagate to
+  # `observe_with_retry/3`, which retries with a fresh room.
+  defp room_owned_by?(room, user_id, vault_id) do
+    parent = self()
+    ref = make_ref()
+
+    _ =
+      CrdtRoom.update_doc(room, fn _doc ->
+        send(parent, {ref, CrdtPersistence.owned_by?(user_id, vault_id)})
+      end)
+
+    receive do
+      {^ref, owned} -> owned
+    after
+      0 -> false
+    end
+  end
+
+  @doc """
   Retry helper backing `ensure_observed/3`. Calls `start_fun` to obtain a room,
   then `observe_fun` on it; if `observe_fun` exits (the room auto-exited mid
   race), yields and retries with a freshly obtained room. Extracted so the
   retry logic is testable with injected functions.
   """
-  @spec observe_with_retry((-> {:ok, room} | {:error, term()}), (room -> :ok), pos_integer()) ::
+  @spec observe_with_retry(
+          (-> {:ok, room} | {:error, term()}),
+          (room -> :ok | {:error, term()}),
+          pos_integer()
+        ) ::
           {:ok, room} | {:error, term()}
         when room: term()
   def observe_with_retry(start_fun, observe_fun, attempts \\ @observe_attempts)
@@ -170,8 +216,10 @@ defmodule Engram.Notes.CrdtRegistry do
   def observe_with_retry(start_fun, observe_fun, attempts) do
     with {:ok, room} <- start_fun.() do
       try do
-        :ok = observe_fun.(room)
-        {:ok, room}
+        case observe_fun.(room) do
+          :ok -> {:ok, room}
+          {:error, _} = refused -> refused
+        end
       catch
         :exit, _reason ->
           Process.sleep(@observe_retry_delay_ms)
