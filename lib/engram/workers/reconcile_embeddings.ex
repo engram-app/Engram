@@ -32,8 +32,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     EmbedNote: a note that exhausts its attempts is parked for a cooldown window
     so it can't re-bill Voyage every tick)
 
-  Uses the partial index notes_reconcile_due_v2 (its predicate is this filter
-  once IndexVersions is done, less the unchanged budget parks). Every stale
+  Uses the partial index notes_reconcile_due_v3 (its predicate is this filter
+  once IndexVersions is done, less the unchanged budget parks; v2 also held
+  every floor-tier note and is dropped in SQL phase 2 T2). Every stale
   note is queued in one tick, a page at a time; nothing caps a tick. The embed
   queue's concurrency and priority are the throttle: backfill runs at
   priority 9, behind every live edit, and Voyage 429s snooze.
@@ -1541,7 +1542,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   defp oldest_ids(eligible, limit),
     do: eligible |> order_by([n], asc: n.updated_at) |> limit(^limit) |> select([n], n.id)
 
-  # The fleet sweep with no id window reads `notes_reconcile_due_v2`, which
+  # The fleet sweep with no id window reads `notes_reconcile_due_v3`, which
   # leaves out a budget-parked note whose content is unchanged:
   # `WakeBudgetParked` owns it (a job at the time its bucket can pay, and
   # `wake_budget_parked/1` below, which wakes a paying user's parks in this

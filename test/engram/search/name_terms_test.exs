@@ -519,6 +519,12 @@ defmodule Engram.Search.NameTermsTest do
   end
 
   describe "query plans (index-bounded)" do
+    # The postings key, `(vault_id, dim, ref_kind, ref_id)`: the primary key,
+    # or `name_terms_key_cover` (the same unique key with `user_id`, SQL
+    # phase 2 T1a), which T2 makes the primary key. Without RLS either can
+    # serve a read; under RLS only the cover is index-only.
+    @key "name_terms_(pkey|key_cover)"
+
     setup ctx do
       for i <- 1..50,
           do: indexed!(ctx.user, write!(ctx.user, ctx.vault, "P#{rem(i, 5)}/n#{i}.md"))
@@ -542,20 +548,34 @@ defmodule Engram.Search.NameTermsTest do
           "name_terms"
         ])
 
-      assert plan =~ "Index Only Scan Backward using name_terms_pkey", plan
+      assert plan =~ ~r/Index Only Scan Backward using #{@key}/, plan
       refute plan =~ "Sort", plan
+    end
+
+    # Spec A4 (SQL phase 2 T1a): under RLS the policy needs `user_id`, which
+    # `name_terms_pkey` lacks, so each posting was a heap fetch (prod
+    # 2026-12-12: 1,894 buffers for 2,000 postings, ~1.2 s cold).
+    # `name_terms_key_cover` includes it: the backward scan is index-only.
+    # Planned as a vacuumed prod table (a sandbox heap is never all-visible).
+    test "under RLS postings are read index-only on name_terms_key_cover", ctx do
+      {sql, params} = Repo.to_sql(:all, NameTerms.counts_query([ctx.vault.id], [1, 2], 0))
+      QueryPlan.vacuumed!(["name_terms"])
+      plans = QueryPlan.rls_plans(ctx.user.id, sql, params, analyze: false, bitmapscan: false)
+
+      for {_kind, plan} <- plans,
+          do: assert(plan =~ "Index Only Scan Backward using name_terms_key_cover", plan)
     end
 
     test "the rarest term is picked by bounded counts on the primary key", ctx do
       for kind <- [0, 1] do
         plan = plan(NameTerms.counts_query([ctx.vault.id], [1, 2], kind), ["name_terms"])
-        assert plan =~ "using name_terms_pkey on", plan
+        assert plan =~ ~r/using #{@key} on/, plan
         assert plan =~ "Limit", plan
         refute plan =~ "Seq Scan", plan
       end
     end
 
-    test "postings of the rarest term: each ref probed by its key, every other term by name_terms_pkey",
+    test "postings of the rarest term: each ref probed by its key, every other term by the key index",
          ctx do
       for {kind, ref_pkey} <- [{0, "notes_pkey"}, {1, "folders_pkey"}] do
         plan =
@@ -565,7 +585,7 @@ defmodule Engram.Search.NameTermsTest do
             "folders"
           ])
 
-        assert plan =~ "name_terms_pkey", plan
+        assert plan =~ ~r/#{@key}/, plan
         assert plan =~ ref_pkey, plan
         assert plan =~ "Limit", plan
         refute plan =~ "Seq Scan", plan
@@ -588,9 +608,12 @@ defmodule Engram.Search.NameTermsTest do
       assert plan =~ "Limit", plan
     end
 
-    test "the first chunk is one LIMIT 1 probe on chunk_points_note_id_position_index" do
+    test "the first chunk is one LIMIT 1 probe on a (note_id, position) index" do
       plan = plan(NameTerms.first_points_query([Ecto.UUID.generate()]), ["chunk_points"])
-      assert plan =~ "chunk_points_note_id_position_index on chunk_points", plan
+
+      assert plan =~ ~r/chunk_points_note_(id_position_index|position_cover) on chunk_points/,
+             plan
+
       assert plan =~ "Limit", plan
     end
 

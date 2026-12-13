@@ -108,6 +108,12 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
     |> List.last() || flunk("no chunk_points statement matched #{inspect(pattern)}")
   end
 
+  # Either `(note_id, position)` index serves a per-note read: SQL phase 2
+  # T1a (spec A3) adds `chunk_points_note_position_cover`, the same unique
+  # key with `user_id`, `token_count` and `char_end` included, and T2 drops
+  # `chunk_points_note_id_position_index`.
+  @per_note_index ~r/Index (Only )?Scan using chunk_points_note_(id_position_index|position_cover)/
+
   # Every `chunk_points` scan is an index scan keyed on the outer note's id,
   # and nothing joins a per-note aggregate back to notes by a filter.
   defp assert_per_note!(plan, sql) do
@@ -117,7 +123,7 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
     assert scans != [], "no chunk_points scan:" <> diag
 
     for [scan] <- scans do
-      assert scan =~ ~r/Index (Only )?Scan using chunk_points_note_id_position_index/,
+      assert scan =~ @per_note_index,
              "chunk_points not read by (note_id, position):" <> diag
 
       assert scan =~ ~r/Index Cond: \(note_id = \w+\.id\)/,
@@ -146,6 +152,32 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
     plans = QueryPlan.rls_plans(user.id, sql, params, analyze: false, bitmapscan: false)
 
     for {_kind, plan} <- plans, do: assert_per_note!(plan, sql)
+  end
+
+  # Spec A3: with `user_id` in the index the RLS policy is checked on the
+  # index entry, so the exact count reads index pages only. Prod 2026-12-12:
+  # an Index Scan on `chunk_points_note_id_position_index` with
+  # `Filter: (user_id = tenant)` fetched all 239,515 heap rows of the biggest
+  # tenant, 10-14 s inside an embed pass. Planned as a vacuumed prod table
+  # (`vacuumed!/1`): a sandbox heap is never all-visible.
+  #
+  # Still per note: an all-visible covering index also makes a full
+  # index-only scan of every tenant's entries look cheap (`user_id` checked
+  # as a Filter on each), which would read all ~1.7M prod entries per count
+  # instead of the tenant's own. The index name alone would pass that plan.
+  test "the exact point count is index-only on the covering index under RLS", %{user: user} do
+    %{sql: sql, params: params} =
+      recorded(fn -> Indexing.point_count(user.id, exact: true) end, ~r/count/)
+
+    QueryPlan.vacuumed!(["chunk_points"])
+    plans = QueryPlan.rls_plans(user.id, sql, params, analyze: false, bitmapscan: false)
+
+    for {_kind, plan} <- plans do
+      assert plan =~ "Index Only Scan using chunk_points_note_position_cover on chunk_points",
+             "chunk_points not index-only:\n#{plan}\n\n#{sql}"
+
+      assert_per_note!(plan, sql)
+    end
   end
 
   test "the counts are unchanged: rows per user, rows per note", %{user: user, users: users} do
