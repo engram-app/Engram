@@ -86,3 +86,11 @@ def test_objects(obj):
     else:
         with pytest.raises(Exception):
             d.open_object(key, obj["upload_id"], count, ps, blob)
+
+
+def test_storage_transport_error_hides_signature():
+    url = "http://127.0.0.1:1/b/k?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIASECRET"
+    with pytest.raises(RuntimeError) as ei:
+        d.storage("GET", url, timeout=2)
+    assert "deadbeef" not in str(ei.value) and "AKIASECRET" not in str(ei.value)
+    assert ei.value.__cause__ is None

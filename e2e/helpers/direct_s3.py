@@ -218,12 +218,22 @@ class DirectClient:
         )
 
 
+def storage(method: str, url: str, **kw) -> requests.Response:
+    """Every request to a presigned URL goes through here: a transport error
+    (`requests` puts the full URL in its message) is re-raised redacted, so
+    the signature never reaches a traceback or the CI log."""
+    try:
+        return requests.request(method, url, **kw)
+    except requests.RequestException as e:
+        raise RuntimeError(f"{method} storage failed: {redact(str(e))}") from None
+
+
 def put_part(url: str, sealed: bytes) -> requests.Response:
     """PUT one sealed part with its signed checksum. `requests` sends the
     Content-Length the URL signed (S3 refuses any other size)."""
     sha = b64(hashlib.sha256(sealed).digest())
-    return requests.put(
-        url, data=sealed, headers={"x-amz-checksum-sha256": sha}, timeout=300
+    return storage(
+        "PUT", url, data=sealed, headers={"x-amz-checksum-sha256": sha}, timeout=300
     )
 
 
@@ -267,7 +277,7 @@ def target(client: DirectClient, timeout_s: float = 120.0, **body) -> dict:
 
 
 def fetch_and_open(t: dict) -> bytes:
-    r = requests.get(t["url"], timeout=300)
+    r = storage("GET", t["url"], timeout=300)
     assert r.status_code == 200, f"presigned GET: {brief(r)}"
     return open_object(
         base64.b64decode(t["file_key"]),
