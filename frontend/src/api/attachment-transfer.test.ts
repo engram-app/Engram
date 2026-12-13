@@ -315,11 +315,25 @@ describe("direct upload", () => {
 			if (attempt === 1) {
 				throw new TypeError("Failed to fetch");
 			}
-			return { uploads: [{ status: 404, error: "not_found" }] };
+			return { uploads: [{ status: 404, error: "upload_superseded" }] };
 		};
 		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART, retryMs: 0 });
 		expect(out.attachment).toBeNull();
 		expect(postRaw).not.toHaveBeenCalled();
+	});
+
+	test("a lost answer then not_found is a dropped session, not done", async () => {
+		// The lost attempt hit a terminal refusal (quota, unverified) that
+		// dropped the session: nothing stored, so the file falls back.
+		fake.onComplete = (_s, attempt) => {
+			if (attempt === 1) {
+				throw new TypeError("Failed to fetch");
+			}
+			return { uploads: [{ status: 404, error: "not_found" }] };
+		};
+		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART, retryMs: 0 });
+		expect(out.attachment).toMatchObject({ id: "srv" });
+		expect(postRaw).toHaveBeenCalledTimes(1);
 	});
 
 	test("an assembled session during a rotation retries complete, never falls back", async () => {

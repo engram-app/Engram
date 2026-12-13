@@ -332,9 +332,6 @@ async function complete(
 ): Promise<UploadResult> {
 	const { signal, retryMs = 1000 } = opts;
 	let resealed = false;
-	// An earlier attempt's answer was lost in transport, so that attempt may
-	// have committed.
-	let lost = false;
 	for (let attempt = 1; ; attempt++) {
 		let resp: unknown;
 		try {
@@ -348,7 +345,6 @@ async function complete(
 			// idempotent) before giving the file to the server route.
 			const answered = e instanceof ApiError || e instanceof LimitExceededError || isAbort(e);
 			if (!answered && attempt < COMPLETE_ATTEMPTS) {
-				lost = true;
 				await sleep(retryMs * attempt, signal);
 				continue;
 			}
@@ -358,17 +354,12 @@ async function complete(
 		if (item.status === 200) {
 			return { attachment: attachmentOf(item) };
 		}
-		// Only the attempt right after a lost answer may find it committed: any
-		// other answer (missing parts, a rotation 503) proves the session was
-		// still open, so the lost attempt did not commit.
-		const mayHaveCommitted = lost;
-		lost = false;
-		// A retry after a lost answer: the session completed and its row was
-		// replaced since. Done; never write the file over that newer write.
-		// Without a lost answer (a missing-parts or rotation retry) nothing
-		// committed: a 404 is a dropped session, and the file still needs a
-		// home, so it falls back like `upload_gone`.
-		if (item.status === 404 && mayHaveCommitted && item.error !== "upload_gone") {
+		// The server's proof a lost attempt committed and a later write has
+		// replaced its row since: done, never write the file over it. Any other
+		// 404 stored nothing (`not_found`: no session, e.g. one a terminal
+		// refusal dropped while its answer was lost; `upload_gone`), so the
+		// file still needs a home and falls back.
+		if (item.status === 404 && item.error === "upload_superseded") {
 			return { attachment: null };
 		}
 		const via = itemFallback(item);

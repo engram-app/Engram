@@ -663,7 +663,10 @@ defmodule Engram.Attachments.Direct do
   session (`{:storage_cap_reached, _, _}`, `:direct_refused_unverified`,
   `:bad_part_size`, `:upload_gone`); retryable ones keep it
   (`{:missing_parts, ns}`, `{:rotation_in_progress, assembled?}`,
-  `{:storage, _}`).
+  `{:storage, _}`). A replayed complete of a committed session returns its
+  row, or `:upload_superseded` once a later write replaced it: unlike
+  `:not_found` (no session, e.g. one a terminal refusal dropped), that one
+  proves these bytes were committed.
   """
   @spec complete(map(), map(), term()) :: {:ok, [term()]} | {:error, term()}
   def complete(user, vault, items) do
@@ -721,7 +724,7 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp complete_one(user, vault, %Upload{completed_at: %DateTime{}} = up, _digest),
-    do: Uploads.committed(user, vault, up)
+    do: replayed(user, vault, up)
 
   defp complete_one(user, vault, %Upload{} = up, digest) do
     with :ok <- rotation_gate(user, up),
@@ -884,12 +887,22 @@ defmodule Engram.Attachments.Direct do
       # Another complete of this session committed first.
       {:error, :not_found} = err ->
         case Uploads.fetch(user, vault, up.id, true) do
-          {:ok, %Upload{completed_at: %DateTime{}} = done} -> Uploads.committed(user, vault, done)
+          {:ok, %Upload{completed_at: %DateTime{}} = done} -> replayed(user, vault, done)
           _ -> err
         end
 
       {:error, _} = err ->
         err
+    end
+  end
+
+  # A committed session's row, or `:upload_superseded` once a later write
+  # replaced it: the client must tell that (done) from a session that never
+  # committed (`:not_found`, it still needs a home).
+  defp replayed(user, vault, up) do
+    case Uploads.committed(user, vault, up) do
+      {:error, :not_found} -> {:error, :upload_superseded}
+      other -> other
     end
   end
 

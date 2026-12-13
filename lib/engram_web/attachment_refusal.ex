@@ -89,6 +89,10 @@ defmodule EngramWeb.AttachmentRefusal do
   # Its multipart upload was aborted (sweep, abort or the 7-day rule).
   def reply(_user, :upload_gone), do: {404, %{error: "upload_gone"}, []}
 
+  # A replayed complete whose session committed, its row since replaced by a
+  # later write: done, the client never writes the file over it.
+  def reply(_user, :upload_superseded), do: {404, %{error: "upload_superseded"}, []}
+
   def reply(_user, reason) when reason in [:too_many_files, :batch_too_large, :too_many_parts],
     do: {413, %{error: Atom.to_string(reason)}, []}
 
