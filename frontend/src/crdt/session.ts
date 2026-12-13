@@ -1,7 +1,8 @@
 import { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import { toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel, toB64 } from "./channel";
+import { CrdtChannel } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
 import { CrdtManager } from "./manager";
 import { crdtMark } from "./perf";

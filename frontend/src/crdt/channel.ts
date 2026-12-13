@@ -1,20 +1,13 @@
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
+import { fromB64, toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
 import { type CrdtManager, REMOTE_ORIGIN } from "./manager";
 import { crdtMark } from "./perf";
 
 /** Outer y-protocols message-type tag — we only speak `messageSync`. */
 const MESSAGE_SYNC = 0;
-
-function fromB64(b64: string): Uint8Array {
-	return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-}
-
-export function toB64(bytes: Uint8Array): string {
-	return btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
-}
 
 export type CrdtSend = (docId: string, frame: string, gen: number) => void;
 
