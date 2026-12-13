@@ -73,7 +73,7 @@ describe("connectChannel socket params", () => {
 	// plugin does: the backend answers it only to a socket that says it handles
 	// it (`caps=name_taken`). An older bundle, which bumps names only on
 	// `create_failed`, sends no caps and keeps that reply.
-	it("connects with caps=name_taken alongside the token", async () => {
+	it("connects with caps=name_taken and the token in authToken, not params", async () => {
 		await connectChannel({
 			userId: "u1",
 			vaultId: "v1",
@@ -83,7 +83,9 @@ describe("connectChannel socket params", () => {
 		});
 
 		const call = socketCtor.mock.calls[0] as unknown[];
-		const opts = call[1] as { params: () => Record<string, string> };
-		expect(opts.params()).toEqual({ token: "t", caps: "name_taken" });
+		const opts = call[1] as { params: () => Record<string, string>; authToken: () => string };
+		// The token rides the sec-websocket-protocol header, never the URL.
+		expect(opts.params()).toEqual({ caps: "name_taken" });
+		expect(opts.authToken()).toBe("t");
 	});
 });

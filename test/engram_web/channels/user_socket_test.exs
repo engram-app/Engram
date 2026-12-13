@@ -394,4 +394,49 @@ defmodule EngramWeb.UserSocketTest do
       refute log =~ bad
     end
   end
+
+  # The tests above call connect/3 directly, which skips the transport. These
+  # go through the real endpoint, so they also pin the `/socket` options that
+  # decide whether Phoenix reads the header at all (a websocket-level
+  # `auth_token` is silently overwritten by the top-level one).
+  describe "token transport through the endpoint" do
+    test "a header-only token upgrades the socket", %{token: token} do
+      header = "phoenix, base64url.bearer.phx." <> Base.encode64(token, padding: false)
+      conn = ws_upgrade("/socket/websocket?vsn=2.0.0", header)
+
+      assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
+      assert [{:websocket, _}] = Plug.Test.sent_upgrades(conn)
+    end
+
+    test "a query-param token still upgrades the socket", %{token: token} do
+      conn = ws_upgrade("/socket/websocket?vsn=2.0.0&token=#{URI.encode_www_form(token)}", nil)
+
+      assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
+    end
+
+    test "no token anywhere is refused at the upgrade" do
+      conn = ws_upgrade("/socket/websocket?vsn=2.0.0", "phoenix")
+
+      assert conn.status == 403
+    end
+
+    defp ws_upgrade(path, protocols) do
+      conn = Plug.Test.conn(:get, path)
+
+      # Set directly: WebSockAdapter requires `host`, which put_req_header/3 refuses.
+      headers =
+        [
+          {"host", conn.host},
+          {"connection", "upgrade"},
+          {"upgrade", "websocket"},
+          {"sec-websocket-version", "13"},
+          {"sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="}
+        ] ++ if(protocols, do: [{"sec-websocket-protocol", protocols}], else: [])
+
+      EngramWeb.Endpoint.call(
+        %{conn | req_headers: headers ++ conn.req_headers},
+        EngramWeb.Endpoint.init([])
+      )
+    end
+  end
 end
