@@ -27,8 +27,21 @@ defmodule Engram.Notes.CrdtRoomLabelTest do
     # pid has no label (`:proc_lib.get_label/1` answers `:undefined`).
     {:ok, room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)
 
-    assert :proc_lib.get_label(room) == {CrdtRoom, :note}
+    assert :proc_lib.get_label(room) == {CrdtRoom, :note}, room_state(room)
     assert WebSocketPoller.process_type(room) == "note_room"
+  end
+
+  # Failure context: is the room alive, which process it is, and what its
+  # dictionary holds (keys only).
+  defp room_state(room) do
+    info = Process.info(room, [:registered_name, :dictionary, :trap_exit, :current_function])
+
+    keys = info && info |> Keyword.get(:dictionary, []) |> Keyword.keys()
+
+    "room #{inspect(room)} alive=#{Process.alive?(room)} " <>
+      "initial_call=#{inspect(info && get_in(info, [:dictionary, :"$initial_call"]))} " <>
+      "trap_exit=#{inspect(info && info[:trap_exit])} " <>
+      "current=#{inspect(info && info[:current_function])} keys=#{inspect(keys)}"
   end
 
   test "an index room is labelled as an index room", %{user: user, vault: vault} do
