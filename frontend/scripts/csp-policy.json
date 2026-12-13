@@ -1,8 +1,8 @@
 {
-	"_doc": "One Content-Security-Policy for every place the web app is served. Read by frontend/scripts/csp-headers.ts (the saas build writes it into dist/_headers for app.engram.page) and by lib/engram_web/csp.ex (Phoenix: staging and self-host). Per-environment hosts are NOT listed here: the Clerk Frontend API host, the API origin and the report endpoint come from each environment's own config. Attachment previews use object URLs: the PDF viewer fetches one (connect-src blob:) and audio/video play one (media-src blob:). Never add 'unsafe-inline' or 'unsafe-eval' to script-src: inline scripts get a hash (saas) or a per-request nonce (Phoenix).",
+	"_doc": "One Content-Security-Policy for every place the web app is served. Read by frontend/scripts/csp-headers.ts (the saas build writes it into dist/_headers for app.engram.page) and by lib/engram_web/csp.ex (Phoenix: staging and self-host). Per-environment hosts are NOT listed here: the Clerk Frontend API host, the API origin and the report endpoint come from each environment's own config. Attachment previews use object URLs: the PDF viewer fetches one (connect-src blob:) and audio/video play one (media-src blob:). Never add 'unsafe-inline' or 'unsafe-eval' to script-src: inline scripts get a hash (saas) or a per-request nonce (Phoenix). 'wasm-unsafe-eval' allows compiling WebAssembly only (no JS eval): the engram_core module that seals and opens direct attachments (src/lib/engram-core.ts). The attachment store's presign origin joins connect-src per environment (VITE_STORAGE_ORIGIN for saas, the S3 config in Phoenix).",
 	"base": {
 		"default-src": ["'self'"],
-		"script-src": ["'self'"],
+		"script-src": ["'self'", "'wasm-unsafe-eval'"],
 		"style-src": ["'self'", "'unsafe-inline'"],
 		"img-src": ["'self'", "data:", "blob:", "https:"],
 		"font-src": ["'self'", "data:"],

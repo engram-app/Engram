@@ -20,6 +20,7 @@ const PROD_ENV = {
 	VITE_CLERK_PUBLISHABLE_KEY: pk("live", "clerk.engram.page"),
 	VITE_API_BASE: "https://api.engram.page",
 	VITE_WS_BASE: "wss://api.engram.page",
+	VITE_STORAGE_ORIGIN: "https://s3.amazonaws.com",
 	VITE_SENTRY_DSN: "https://abc123@o42.ingest.us.sentry.io/77",
 };
 
@@ -53,6 +54,13 @@ describe("prod (app.engram.page) policy", () => {
 		expect(scriptSrc).toContain(sha(THEME));
 		expect(scriptSrc).toContain(sha(CONFIG));
 		expect(scriptSrc.filter((s) => s.startsWith("'sha256-"))).toHaveLength(2);
+	});
+
+	it("lets the attachment core compile and reach the attachment store, nothing wider", () => {
+		expect(directive(enforced, "script-src")).toContain("'wasm-unsafe-eval'");
+		const connect = directive(enforced, "connect-src");
+		expect(connect).toContain("https://s3.amazonaws.com");
+		expect(connect.filter((s) => s.includes("amazonaws"))).toEqual(["https://s3.amazonaws.com"]);
 	});
 
 	it("trusts only the prod Clerk Frontend API host, never a Clerk dev-instance wildcard", () => {

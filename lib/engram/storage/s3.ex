@@ -279,6 +279,24 @@ defmodule Engram.Storage.S3 do
     url
   end
 
+  @doc """
+  The origin (`scheme://host[:port]`) of every URL `sign_url/2` presigns:
+  path style, so one origin per endpoint whatever the bucket. The web app's
+  CSP `connect-src` lists it (`EngramWeb.CSP`), so the browser may PUT and
+  GET direct attachment parts. Read from config only, no credentials.
+  """
+  @spec presign_origin() :: String.t()
+  def presign_origin do
+    c = ExAws.Config.build_base(:s3)
+    scheme = c |> Map.get(:scheme, "https://") |> String.trim_trailing("://")
+    port = c[:port]
+
+    default? =
+      port in [nil, ""] or {scheme, to_string(port)} in [{"https", "443"}, {"http", "80"}]
+
+    "#{scheme}://#{c[:host]}" <> if(default?, do: "", else: ":#{port}")
+  end
+
   @impl true
   def start_multipart(key) when is_binary(key), do: start_multipart(key, [])
 
