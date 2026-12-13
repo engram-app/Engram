@@ -126,3 +126,17 @@ fix and would catch a regression):
 | `preload.ts` | `bun --preload`: aliases `obsidian` → the sim shim, shims `window`, installs `fake-indexeddb` (all sourced from `ENGRAM_PLUGIN_SRC`). |
 | `barriers.ts` | `CatchupSignal` + `synced` / `noteVisible` / `serverHasContent` event barriers. |
 | `run.ts` | REST setup (register + plan grant + api-key + vault), the headless `Replica` boot (main.ts wiring order), and the scenarios. |
+
+## Direct-to-S3 attachments (`direct_attachments.ts`, manual, staging)
+
+Drives the real plugin `EngramApi` and its committed wasm core against
+staging: a small file and one over 11 MB upload straight to S3, round-trip
+byte for byte through download-targets, and S3 refuses the plugin's own
+presigned part URL with one extra byte (403) or a flipped byte (400
+BadDigest). Writes only under `zz-validation/<run>/` with the staging
+validation key and removes it after.
+
+```bash
+ENGRAM_PLUGIN_SRC=/path/to/plugin/worktree \
+  bun --preload ./e2e/headless/preload.ts ./e2e/headless/direct_attachments.ts
+```
