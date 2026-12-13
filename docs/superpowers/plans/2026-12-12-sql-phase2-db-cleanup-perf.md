@@ -1,0 +1,180 @@
+# SQL rework phase 2: prod DB cleanup and performance (plan)
+
+_2026-12-12. Status: DRAFT plan, docs only. Design and measured numbers:
+`docs/superpowers/specs/2026-12-12-sql-phase2-db-cleanup-perf-design.md`
+(called "the spec"; item ids A1, B2, C3 and so on refer to it). Direction
+approved by Todd 2026-12-12; each prod step below still needs its own yes._
+
+## How to read this
+
+- **T1 to T5** are code releases, cut by release-please and deployed with
+  Todd's normal release yes. One release can hold several PRs; each PR is
+  one reviewable change with its own failing-first test.
+- **W1 to W3** are data windows: prod operations (repack, REINDEX) that run
+  in the 23:00 to 04:00 UTC quiet window, each after a manual RDS snapshot
+  and Todd's yes.
+- **S** marks a prod setting or flags PR in engram-infra.
+- Each release waits for the previous one to be live and clean for 48 h
+  (the "watch") before the next floor raise.
+- Rollback floor today: `release-v0.111.0`. Prod: 0.113.0.
+
+## Release train
+
+### T0: now, no code (prod settings and housekeeping)
+
+| Step | Kind | Needs Todd |
+|---|---|---|
+| Close Engram#2402 (work done: notes TOAST 2 MB, was 2,448 MB) | issue | no |
+| Flags PR B: remove `chunk_points_backfill` and `chunks_write_stop` from `service_flags/schema.json` after R5's 24 h watch | S (flags PR) | no (god merges) |
+| Turn on `trash_purge` in prod: engram-infra#2192, revert #2193 ready. Before: confirm S3 version-blob delete on staging | S (flags PR) | **yes** (deletes user data) |
+| `wal_keep_size` 256 to 64 MB (C9), after the AWS PITR doc check | S (RDS parameter) | **yes** |
+| Delete the 12-11 `pre-r5-drop-chunks` snapshot (C10); keep 12-12 for 30 days | AWS | **yes** (irreversible) |
+| Grafana alert on `age(datfrozenxid)` over 500M (E-F13) | alert | no |
+| Read-only checks: D2 attachment GC state in Loki; D3 Qdrant count of points for trashed notes / gone vaults; A1 fleet dead-weight count as the maintenance role | read-only | no |
+
+### T1: slow-query fixes and expands (additive only, no floor raise)
+
+| PR | Items | Kind |
+|---|---|---|
+| T1a perf indexes | A1 `notes_reconcile_due_v3`; A3 covering `chunk_points (note_id, position) INCLUDE (user_id, token_count, char_end)`; A4 covering unique `name_terms (...) INCLUDE (user_id)`; A5 covering unique `chunk_points (point_id) INCLUDE (note_id, user_id)`; A8 `notes` fillfactor 70 | migrations (BoundedIndexBuild) |
+| T1b query shape | A2 head warming by candidate ids; A3(b) embed check trusts `note_index_state.points`; A6 DailySnapshot `count()`, CrdtBloatSweep window, TenantScan keyset; A7 `statement_timeout` folded into `set_config` | code |
+| T1c retention and trash | D1 per-note isolation + `trash_purge_failures` + fair discovery; #1509 debounce + zero-chunk marker; D4 `surface_active` 90 d, daily metrics 90 d + monthly rollup | code + small table |
+| T1d storage code | C1 stop reading `display_ct` (re-key kept); C2 `NotesRepack` takes a table list; C6 `embedding_cache_pkey` in the daily Reindexer | code |
+
+Rollback: to 0.113.0, safe (new indexes unused, counter still kept, the
+failures table ignored). Floor unchanged.
+
+Gate to start W1: T1 live, 48 h watch clean, slow log shows 0 lines for
+the A1 to A5 shapes.
+
+### W1: first data window (after T1)
+
+| Step | Gain | Needs Todd |
+|---|---|---|
+| `note_bodies` repack via extended `NotesRepack` (C2) | ~750 MB (est) | **yes** + snapshot |
+| `notes` repack so fillfactor 70 applies (A8) | HOT 37% to ~55-60% (est); +~125 MB | **yes** + snapshot |
+| REINDEX CONCURRENTLY: `note_attrs_vault_id_key_id_h_index`, `note_links_pkey`, `note_links_source_note_id_position_index`, `note_attrs_pkey` (C3) | ~235 MB (est) | **yes** |
+
+One table per night if the disk margin is short (spec section 4: a
+`note_bodies` repack needs ~8 to 8.5 GB of the ~9.9 GB free, est).
+
+### T2: contract of T1, readers for later stops (no floor raise)
+
+| PR | Items | Kind |
+|---|---|---|
+| T2a index contract | Drop `notes_reconcile_due_v2`, old `chunk_points_note_id_position_index`; swap `name_terms` and `chunk_points` primary keys onto the T1 covering indexes; drop `chunk_points_with_display_index`; C5 empty stale-link indexes; C8 redundant indexes | migrations |
+| T2b readers | A9 step 1: embed bookkeeping readers read `note_index_state`; E-F5 step 1: restore rebuilds missing derived rows | code |
+| T2c body once, shadow | B1: `crdt_text` NIF, one `NoteBody` text function, shadow compare on a sample (flag `body_from_state` default off) | NIF + code |
+| T2d path data | C7 step 1: fresh inventory of `path_*`/`folder_*` readers; paced DataMigration NULLs `path_*` on live notes (kill switch) | data migration |
+
+Rollback: to T1, safe. Below T1: correct but slower plans. Floor unchanged.
+
+Before T2c can merge: B0 done (decode bench passes on CI/staging, drift
+audit 0 mismatches on staging). The prod drift audit runs after T2 is live,
+with Todd's yes.
+
+### T3: first write stops (floor raised to T2)
+
+| PR | Items | Kind |
+|---|---|---|
+| T3a floor | `priv/release_floor` to T2's tag, `release_floor_contains` lines for T2b and T2c, `floor_test.exs` case | `fix(release):` commit |
+| T3b writers | A9 step 2: embed bookkeeping written to `note_index_state` only; E-F5 step 2: trashing a note deletes its derived rows | code |
+| T3c display drop | C1: drop `chunk_points.display_ct` (catalog only); rollback-compat pair `display-ct-drop` | migration (boot step) |
+| T3d body read switch | B2: readers derive text from state (flag on), `content_ct` still written. Only if the prod drift audit read 0 and shadow read 0 mismatches for 7 days | flag + code |
+
+Rollback: to T2, safe (T2 reads `note_index_state`, rebuilds rows on
+restore and does not select `display_ct`; the rollback-compat run proves it).
+Below T2: refused by the floor.
+
+### W2: second data window
+
+| Step | Gain | Needs Todd |
+|---|---|---|
+| `chunk_points` repack (C1 column + heap slack) | ~925 MB (est) | **yes** + snapshot |
+
+### T4: contracts (floor raised to T3)
+
+| PR | Items | Kind |
+|---|---|---|
+| T4a floor | floor to T3's tag | `fix(release):` commit |
+| T4b notes contract | A9 step 3: drop `notes_sync_index_state` trigger and the 19 bookkeeping columns; C7: drop trigger-only columns, `notes_folder*` indexes once `folder_*` readers are gone | migration (boot step); rollback-compat pair `notes-index-cols-drop` |
+| T4c body write stop | B3: saves write `content_ct` NULL; `ensure_projection_safe` and CrdtBloatSweep use `content_hash` and the size column; rollback-compat pair `body-once-write-stop` | code |
+
+W3 (with T4): `notes` repack for the dropped columns and path NULLs. Gain
+~140 MB (est). **Todd yes** + snapshot.
+
+### T5: body drop (floor raised to T4)
+
+| PR | Items | Kind |
+|---|---|---|
+| T5a floor | floor to T4's tag | `fix(release):` commit |
+| T5b body drop | B4: drop `note_bodies.content_ct`; rollback-compat pair `body-once-drop` | migration (boot step) |
+
+Then a `note_bodies` repack (window, **Todd yes** + snapshot): ~1.5 GB (est).
+
+If the B0 bench or any B gate fails, T3d, T4c and T5 drop out and the rest
+of the train ships unchanged (spec section 3 lists the alternatives).
+
+### Outside the train (own gates)
+
+- #2655 / #2656: retrieval comparison first, then a version-stamped
+  re-embed (Voyage cost, Todd yes with a number).
+- #2822: wait for the rename-token metric share; product call on agent
+  freshness.
+- D2 #1715: revision prefix in vault cleanup and account delete, two-way
+  orphan sweep (code PR, can ride T2 or T3).
+- D5 events to PostHog: its own design after this effort.
+- F10 instance size, F11 partitioning: decisions below; no work planned.
+
+## Summary table
+
+| Item | Gain (number) | Effort | Risk | Needs Todd yes |
+|---|---|---|---|---|
+| A1 reconcile index matches query | 4.1 s p50 to <50 ms est; ~25% of slow lines | s | low | release only |
+| A2 head warming by ids | 2-11 s to <20 ms hourly | s | low | release only |
+| A3 chunk_points covering + counter | 10-14 s to ~0.3 s est (user embed stall) | s | low | release only |
+| A4 name_terms covering | cold name search 1.2 s to <20 ms | s | low | release only |
+| A5 point_id covering, drop display index | 418 s/week to ~40 s/week est; -74 MB | s | low | release only |
+| A6 crons (snapshot, bloat sweep, TenantScan) | ~20 s to ~5 s nightly est; bounded hourly | s | low | release only |
+| A7 preamble fold | 1 round trip off 1.74M txns/week | s | low | release only |
+| A8 notes fillfactor 70 | HOT 37% to ~55-60% est; +125 MB | s | low | yes (W1 repack) |
+| A9 bookkeeping off notes (F3) | ~115k of 153k weekly notes updates gone; ~57 MB | m | medium | yes (floor raises) |
+| B body stored once | ~1.5 GB now; ~0.9 TB at 1M est | l | high | yes (drift audit, B2, B3, B4) |
+| C1 display_ct retire | ~695 MB + ~230 MB slack | m | medium | yes (drop, W2) |
+| C2 note_bodies repack | ~750 MB est (partly regrows) | s | low | yes (W1) |
+| C3 REINDEX batch | ~235 MB est beyond A's rebuilds | s | low | yes (W1) |
+| C4 date-sort indexes | 66 MB if dropped | s | medium | yes (product call) |
+| C5 empty stale-link indexes | ~27 MB | s | low | release only |
+| C6 embedding_cache_pkey in Reindexer | ~45 MB (regrows) | s | low | no |
+| C7 path columns, trigger-only columns (#2523) | ~81 MB est | m | medium | yes (W3) |
+| C8 redundant indexes | ~55 MB | s | low | release only |
+| C9 wal_keep_size 64 MB | up to ~190 MB WAL | s | low | yes (setting) |
+| C10 old snapshot delete | backup storage, ~$2/month | s | low | yes |
+| D1 trash purge on + isolation | ~75 MB now; trash stops growing | s | medium | yes (flip) |
+| D2 S3 blobs (#1715, attachment GC check) | not measured (1.26 GB in one tenant) | m | medium | yes (bulk delete) |
+| D3 Qdrant leftovers (#2172) | not re-measured (~12-13k points in the old count) | s | low | only if large |
+| D4 analytics + daily metrics 90 d | ~20% of daily analytics rows; ~220 GB at 1M est | s | low | approved 12-03 (confirm `surface_active`) |
+| E-F5 trash drops derived rows | 10-25% of note_attrs/name_terms/note_index_state est | m | low | approved 12-03 |
+| E-F13 XID alert | early warning | s | low | no |
+| F4 checkpoint_timeout 15 min | fewer full-page WAL writes (not measured) | s | low | yes (setting) |
+| F10 t4g.large | hit ratio 97.6% to >99.5% est; +$47/month | s | low | yes (money) |
+
+Totals (est): A fixes every 1 s+ shape in the 14-day log except one-off
+migrations; C and D free ~2.6 GB of 9.25 GB; B frees ~1.5 GB more.
+
+## Decisions Todd must make (one line each, recommended default in brackets)
+
+1. Turn on the prod trash purge now (engram-infra#2192), with the stall fix following in T1 [yes, now].
+2. Repack `note_bodies` now for ~750 MB and again after body-once for ~1.5 GB (two windows) [yes].
+3. Body once: build the NIF, run the prod drift audit and 7-day shadow; no prod data change until the read switch [yes].
+4. Each floor raise (T3, T4, T5), each after a 48 h clean watch [yes].
+5. Each data window W1 to W3 and the final `note_bodies` repack, with a snapshot first [yes, 23:00 to 04:00 UTC].
+6. Date-sort indexes (66 MB): keep, or let date-sorted listings sort without them [keep].
+7. Add `surface_active` raw events to the 90-day cut (it has a rollup) [yes].
+8. `wal_keep_size` 256 to 64 MB once the AWS PITR check passes [yes].
+9. `checkpoint_timeout` 5 to 15 min (less WAL, longer crash recovery) [yes, low priority].
+10. Log query parameters in the slow log to attribute slow lines [no: it can log user data; log the vault id in the worker instead].
+11. Instance db.t4g.large (+$47/month) [no for now; revisit if 1 s lines remain after T1].
+12. Partition key for the per-note tables at scale (F11) [decide `user_id` now, build only before a table nears ~100 GB].
+13. Delete the 12-11 pre-R5 snapshot [yes; keep the 12-12 one 30 days].
+14. Drop `note_links`' surrogate `id` key for `(source_note_id, position)` (~98 MB) [yes, after an `id` reader check].
