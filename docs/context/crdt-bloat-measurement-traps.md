@@ -246,6 +246,17 @@ clears them, so the cadence is the worst-case "No data" gap after a deploy:
 seq scan of the heap only, never the TOAST side table, because `octet_length`
 reads the raw datum size off the pointer without detoasting.
 
+Since 2026-12-12 (12-03 audit F7; prod ran the whole-table aggregate in 1.6
+to 2.5 s) each run reads only the next 50,000 `note_index_state` rows from a
+persisted cursor (`maintenance_cursors`, `crdt_bloat_sweep:window`) and adds
+them to the cycle's totals. Every run re-publishes the last COMPLETED cycle
+(`crdt_bloat_sweep:cycle`), so a deploy still gets gauges back within the hour,
+but `measured_at_unix` is when that cycle completed: at ~300k rows a cycle is
+~6 runs, so the freshness panel reads up to ~6 h normally. A cycle of several
+windows reports p50/p90/p99 from 1% log buckets (within ~0.5%); counts, byte
+sums and the max stay exact. Before the first cycle completes after a deploy
+of this change, no bloat gauge is written.
+
 `Engram.ObanCronTest` asserts that no two cron entries share a minute of the
 day. `slots/1` expands every expression to its full set of minutes-of-day, so
 a sub-hourly entry expands across all 24 hours and one set intersection
