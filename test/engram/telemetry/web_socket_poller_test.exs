@@ -224,6 +224,36 @@ defmodule Engram.Telemetry.WebSocketPollerTest do
       assert top >= 1_000_000 and top < 2_000_000
     end
 
+    # `:sensitive` hides the process dictionary from other processes, so a
+    # label read through it (`:proc_lib.get_label/1`) is `:undefined` and
+    # every such process landed in `other`. The `:label` item still reads it.
+    test "classifies processes marked :sensitive by a DEK read" do
+      room = spawn_holder({Engram.Notes.CrdtRoom, :note}, 2_000_000, 3, sensitive: true)
+      spawn_holder({Engram.Notes.CrdtRoom, :index}, 1_500_000, 0, sensitive: true)
+
+      spawn_holder({Phoenix.Channel, EngramWeb.CrdtChannel, "crdt:1:a"}, 1_200_000, 0,
+        sensitive: true
+      )
+
+      spawn_holder({Phoenix.Socket, EngramWeb.UserSocket, "users_socket:1"}, 3_000_000, 0,
+        sensitive: true
+      )
+
+      assert Process.info(room, {:dictionary, :"$process_label"}) ==
+               {{:dictionary, :"$process_label"}, :undefined},
+             "the holder must hide its dictionary, as a real note room does"
+
+      WebSocketPoller.measure()
+      by_type = residency_events()
+
+      assert by_type["note_room"].top_binary_bytes >= 2_000_000
+      assert by_type["note_room"].top_message_queue_len >= 3
+      assert by_type["index_room"].top_binary_bytes >= 1_500_000
+      assert by_type["channel"].top_binary_bytes >= 1_200_000
+      assert by_type["connection"].top_binary_bytes >= 3_000_000
+      assert WebSocketPoller.process_type(room) == "note_room"
+    end
+
     test "labels are the bounded process type only" do
       spawn_holder({Phoenix.Channel, EngramWeb.SyncChannel, "sync:1:vault-aaa"}, 10_000, 0)
       WebSocketPoller.measure()
@@ -269,12 +299,15 @@ defmodule Engram.Telemetry.WebSocketPollerTest do
 
   # A labelled process referencing a fresh `bytes`-sized off-heap binary,
   # with `mail` messages it never reads.
-  defp spawn_holder(label, bytes, mail) do
+  defp spawn_holder(label, bytes, mail, opts \\ []) do
     test_pid = self()
 
     pid =
       spawn(fn ->
         Process.put(:"$process_label", label)
+        # What `Engram.Crypto.get_dek/1` does to every process that touches
+        # a plaintext DEK: note rooms always, channels and transports often.
+        if opts[:sensitive], do: :erlang.process_flag(:sensitive, true)
         held = :binary.copy(<<1>>, bytes)
         send(test_pid, {:ready, self()})
 

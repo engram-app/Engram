@@ -71,8 +71,13 @@ defmodule Engram.Telemetry.WebSocketPoller do
   @channel_prefixes ~w(sync crdt user device)
   @sockets %{EngramWeb.UserSocket => "user", EngramWeb.DeviceSocket => "device"}
   @process_types ~w(channel connection note_room index_room pacer other)
-  # `:proc_lib.get_label/1` reads this key; `:undefined` when unset.
-  @label_key {:dictionary, :"$process_label"}
+  # The `process_info` label item (OTP 29), `:undefined` when unset. NOT
+  # `{:dictionary, :"$process_label"}` or `:proc_lib.get_label/1`: both read
+  # the dictionary, which `:sensitive` hides, and `Engram.Crypto.get_dek/1`
+  # marks every process that touches a DEK sensitive (every note room, and
+  # channels and transports that read note bytes). They read `:undefined`
+  # and were counted as `other`.
+  @label_key :label
 
   @doc """
   Topic prefixes of every routed channel (`EngramWeb.UserSocket`,
@@ -122,7 +127,7 @@ defmodule Engram.Telemetry.WebSocketPoller do
   """
   @spec process_type(pid()) :: String.t()
   def process_type(pid) when is_pid(pid),
-    do: type_of(pid, :proc_lib.get_label(pid), Process.whereis(Engram.Notes.FanoutPacer))
+    do: type_of(pid, label(pid), Process.whereis(Engram.Notes.FanoutPacer))
 
   @doc """
   Splits a Phoenix topic string on the first `:` and returns the prefix.
@@ -155,7 +160,7 @@ defmodule Engram.Telemetry.WebSocketPoller do
   # {pid, label, {referenced off-heap binary bytes, mailbox length}}, or nil
   # for a process that exited after `Process.list/0` (a normal race). ONE
   # process_info call per process: the label is read in the same call
-  # (`:proc_lib.get_label/1` is that same dictionary lookup on its own),
+  # (`label/1` is that same lookup on its own),
   # which keeps this scan at the cost of the label-only scan it replaced.
   # A binary the process references several times (one per received copy)
   # counts once.
@@ -166,6 +171,13 @@ defmodule Engram.Telemetry.WebSocketPoller do
 
       nil ->
         nil
+    end
+  end
+
+  defp label(pid) do
+    case Process.info(pid, @label_key) do
+      {@label_key, label} -> label
+      nil -> :undefined
     end
   end
 
