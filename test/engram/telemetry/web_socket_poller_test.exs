@@ -212,6 +212,7 @@ defmodule Engram.Telemetry.WebSocketPollerTest do
           receive(do: (:stop -> kept), after: (5_000 -> kept))
         end)
 
+      on_exit(fn -> Process.exit(pid, :kill) end)
       for _ <- 1..3, do: send(pid, {:keep, big})
       assert_receive {:ready, ^pid}
 
@@ -284,6 +285,9 @@ defmodule Engram.Telemetry.WebSocketPollerTest do
         end
       end)
 
+    # Killed with the test: a labelled holder that outlives it shows up in
+    # another test's counts (a "crdt" channel in the idle-prefix check).
+    on_exit(fn -> Process.exit(pid, :kill) end)
     for i <- 1..mail//1, do: send(pid, {:mail, i})
 
     receive do

@@ -26,22 +26,22 @@ defmodule EngramWeb.LargeFrameTest do
     msgs
   end
 
-  @big LargeFrame.threshold() + 1
+  defp big, do: LargeFrame.threshold() + 1
 
   test "the socket transport gets Phoenix's own :garbage_collect" do
-    assert queued({Phoenix.Socket, EngramWeb.UserSocket, nil}, @big) == [:garbage_collect]
+    assert queued({Phoenix.Socket, EngramWeb.UserSocket, nil}, big()) == [:garbage_collect]
   end
 
   test "a crdt channel gets the message its handle_info collects on" do
-    assert queued({Phoenix.Channel, EngramWeb.CrdtChannel, "crdt:1:2"}, @big) ==
+    assert queued({Phoenix.Channel, EngramWeb.CrdtChannel, "crdt:1:2"}, big()) ==
              [:collect_large_frame]
   end
 
   # These have no handle_info clause for it: the message would crash them.
   test "other channels and unlabelled processes get nothing" do
-    assert queued({Phoenix.Channel, EngramWeb.SyncChannel, "sync:1:2"}, @big) == []
-    assert queued({Phoenix.Channel, EngramWeb.UserChannel, "user:1"}, @big) == []
-    assert queued(nil, @big) == []
+    assert queued({Phoenix.Channel, EngramWeb.SyncChannel, "sync:1:2"}, big()) == []
+    assert queued({Phoenix.Channel, EngramWeb.UserChannel, "user:1"}, big()) == []
+    assert queued(nil, big()) == []
   end
 
   test "a frame at or under 256 KB queues nothing" do
