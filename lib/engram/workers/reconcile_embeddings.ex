@@ -1454,7 +1454,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     case Repo.maintenance() do
       # No cross-tenant pool (self-host): the per-user scan the sweep uses.
       Repo ->
-        Enum.filter(TenantScan.user_ids(), fn user_id ->
+        Enum.filter(TenantScan.stream_user_ids(), fn user_id ->
           Repo.with_tenant!(user_id, fn -> Repo.exists?(parked) end)
         end)
 
@@ -1494,7 +1494,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   defp scan(page, page_size, handle, false, _max_queued) do
     case TenantScan.pool() do
       :per_user ->
-        Enum.flat_map(TenantScan.user_ids(), fn user_id ->
+        Enum.flat_map(TenantScan.stream_user_ids(), fn user_id ->
           sweep_pages(page_size, page_in(user_id, Repo, nil, page, handle))
         end)
 

@@ -903,7 +903,9 @@ defmodule Engram.Rebuild do
   @spec each_tenant((module() -> term())) :: [term()]
   def each_tenant(fun) do
     case TenantScan.pool() do
-      :per_user -> Enum.map(TenantScan.user_ids(), &Repo.with_tenant!(&1, fn -> fun.(Repo) end))
+      :per_user ->
+        Enum.map(TenantScan.stream_user_ids(), &Repo.with_tenant!(&1, fn -> fun.(Repo) end))
+
       {:fleet, maintenance} -> [fun.(maintenance)]
     end
   end
