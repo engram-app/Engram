@@ -8,12 +8,13 @@
 //
 // Presigned URLs, file keys and plaintext digests are bearer secrets: nothing
 // here logs them, and a failed storage request never carries its URL out.
+import { fromB64, toB64 } from "@/lib/base64";
 import { encodePathSegments } from "@/lib/path";
 import {
 	type Bytes,
 	importFileKey,
 	newFileKey,
-	openSegments,
+	openEachSegment,
 	plaintextDigest,
 	sealSegment,
 	uuidBytes,
@@ -173,18 +174,6 @@ async function storage(
 
 // ── Direct upload ────────────────────────────────────────────────────
 
-function b64(bytes: Uint8Array): string {
-	let s = "";
-	for (const b of bytes) {
-		s += String.fromCharCode(b);
-	}
-	return btoa(s);
-}
-
-function fromB64(text: string): Bytes {
-	return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-}
-
 interface SealedPart {
 	n: number;
 	sealed: Bytes;
@@ -220,7 +209,7 @@ class Sealer {
 			plain,
 		);
 		const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", sealed));
-		return { n, sealed, sha256: b64(sha) };
+		return { n, sealed, sha256: toB64(sha) };
 	}
 
 	/** Parts `from..` until the next would pass the batch bound (at least one). */
@@ -266,21 +255,28 @@ async function partUrls(
 async function putPart(url: string, part: SealedPart, signal?: AbortSignal): Promise<boolean> {
 	// The URL signs this exact length and checksum. A Uint8Array body sends
 	// no Content-Type, so the CORS preflight asks for the checksum header only.
-	const res = await storage(
-		"PUT",
-		url,
-		{ "x-amz-checksum-sha256": part.sha256 },
-		part.sealed,
-		signal,
-	);
+	let res: Response;
+	try {
+		res = await storage("PUT", url, { "x-amz-checksum-sha256": part.sha256 }, part.sealed, signal);
+	} catch (e) {
+		// A dropped connection is retried like a refusal: the part is the same
+		// bytes under the same checksum, and giving up here would re-send the
+		// whole file through the server route.
+		if (!(e instanceof DirectFallback)) {
+			throw e;
+		}
+		rlog().warn("attachments", `Direct part PUT lost in transport | part=${part.n}`);
+		return false;
+	}
 	if (!res.ok) {
 		rlog().warn("attachments", `Direct part PUT refused | status=${res.status} part=${part.n}`);
 	}
 	return res.ok;
 }
 
-/** PUTs each part to its URL. A refused PUT (an expired or rotated URL)
- *  re-asks part-urls for that part once; a second refusal gives up. */
+/** PUTs each part to its URL. A refused or dropped PUT (an expired or
+ *  rotated URL, a lost connection) re-asks part-urls for that part once; a
+ *  second failure gives up. */
 async function putParts(
 	uploadId: string,
 	parts: SealedPart[],
@@ -336,6 +332,9 @@ async function complete(
 ): Promise<UploadResult> {
 	const { signal, retryMs = 1000 } = opts;
 	let resealed = false;
+	// An earlier attempt's answer was lost in transport, so that attempt may
+	// have committed.
+	let lost = false;
 	for (let attempt = 1; ; attempt++) {
 		let resp: unknown;
 		try {
@@ -349,6 +348,7 @@ async function complete(
 			// idempotent) before giving the file to the server route.
 			const answered = e instanceof ApiError || e instanceof LimitExceededError || isAbort(e);
 			if (!answered && attempt < COMPLETE_ATTEMPTS) {
+				lost = true;
 				await sleep(retryMs * attempt, signal);
 				continue;
 			}
@@ -360,7 +360,10 @@ async function complete(
 		}
 		// A retry after a lost answer: the session completed and its row was
 		// replaced since. Done; never write the file over that newer write.
-		if (item.status === 404 && attempt > 1 && item.error !== "upload_gone") {
+		// Without a lost answer (a missing-parts or rotation retry) nothing
+		// committed: a 404 is a dropped session, and the file still needs a
+		// home, so it falls back like `upload_gone`.
+		if (item.status === 404 && lost && item.error !== "upload_gone") {
 			return { attachment: null };
 		}
 		const via = itemFallback(item);
@@ -488,17 +491,25 @@ async function downloadPinned(
 	};
 	const key = await importFileKey(fromB64(str(pinned.file_key)));
 	const upTo = maxBytes === undefined ? layout.count : Math.ceil(maxBytes / layout.partSize) || 1;
-	const plain = await openSegments(
+	const want = maxBytes === undefined ? layout.size : Math.min(maxBytes, layout.size);
+	const type = str(pinned.mime_type);
+	// Grown a segment at a time: the browser holds (and may page out) the
+	// Blob, so a large file is never one contiguous copy in the JS heap.
+	let blob = new Blob([], { type });
+	await openEachSegment(
 		core,
 		key,
 		uuidBytes(str(pinned.upload_id)),
 		layout,
 		fetchSegment,
+		(plain, soFar) => {
+			const keep = plain.length - Math.max(0, soFar - want);
+			blob = new Blob([blob, keep < plain.length ? plain.subarray(0, keep) : plain], { type });
+			onProgress?.(soFar);
+		},
 		upTo,
-		onProgress,
 	);
-	const bytes = maxBytes === undefined ? plain : plain.subarray(0, maxBytes);
-	return new Blob([bytes], { type: str(pinned.mime_type) });
+	return blob;
 }
 
 // ── Public API ───────────────────────────────────────────────────────
@@ -567,26 +578,37 @@ export async function directUpload(
 	const { raw, key } = await newFileKey();
 	const sealer = new Sealer(core, key, uuidBytes(uploadId), layout, file, batchBytes);
 	// One SHA-256 pass over the file, a chunk at a time.
-	const digest = b64(await plaintextDigest(core, file));
+	const digest = toB64(await plaintextDigest(core, file));
 	const first = await sealer.batch(1);
 
-	const start = await directPost(
-		"/attachment-uploads/direct",
-		{
-			uploads: [
-				{
-					client_upload_id: uploadId,
-					path,
-					size_bytes: file.size,
-					mime_type: file.type || undefined,
-					mtime: Math.floor(file.lastModified / 1000),
-					file_key: b64(raw),
-					part_sha256: first.map((p) => p.sha256),
-				},
-			],
-		},
-		signal,
-	);
+	let start: unknown;
+	try {
+		start = await directPost(
+			"/attachment-uploads/direct",
+			{
+				uploads: [
+					{
+						client_upload_id: uploadId,
+						path,
+						size_bytes: file.size,
+						mime_type: file.type || undefined,
+						mtime: Math.floor(file.lastModified / 1000),
+						file_key: toB64(raw),
+						part_sha256: first.map((p) => p.sha256),
+					},
+				],
+			},
+			signal,
+		);
+	} catch (e) {
+		// A start lost in transport or failed with a 5xx may have opened the
+		// session first (the id is ours, so it can be named): abort it before
+		// the fallback, or its declared bytes count against the quota twice.
+		if (e instanceof DirectFallback) {
+			await abortSession(uploadId);
+		}
+		throw e;
+	}
 	const item = firstItem(start, "uploads");
 	const via = itemFallback(item);
 	if (via) {

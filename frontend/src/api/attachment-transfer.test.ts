@@ -350,6 +350,39 @@ describe("direct upload", () => {
 		expect(fake.partUrlCalls).toEqual([[1]]);
 	});
 
+	test("a 404 after a missing-parts retry is a gone session, not done", async () => {
+		// No answer was lost: the session was dropped (sweep), so nothing was
+		// stored and the file must still reach the server.
+		fake.onComplete = (s, attempt) => {
+			if (attempt === 1) {
+				s.parts.clear();
+				return { uploads: [{ status: 409, error: "missing_parts", missing: [1] }] };
+			}
+			return { uploads: [{ status: 404, error: "not_found" }] };
+		};
+		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART, retryMs: 0 });
+		expect(out.attachment).toMatchObject({ id: "srv" });
+		expect(postRaw).toHaveBeenCalledTimes(1);
+	});
+
+	test("a PUT lost in transport is retried, not the whole file re-sent", async () => {
+		let failed = false;
+		const realFetch = fake.fetch;
+		fake.fetch = async (url, init) => {
+			if (init.method === "PUT" && !failed) {
+				failed = true;
+				throw new TypeError("Failed to fetch");
+			}
+			return realFetch(url, init);
+		};
+		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART });
+		expect(out.attachment).toMatchObject({ id: "a1" });
+		expect(postRaw).not.toHaveBeenCalled();
+		// The dropped part was re-presigned and stored on the second try.
+		expect(fake.partUrlCalls).toEqual([[1]]);
+		expect([...fake.sessions.values()][0]!.parts.size).toBe(1);
+	});
+
 	test("the PUT carries only the checksum header and no credentials", async () => {
 		await directUpload(file(10), "a.bin", { partSize: PART });
 		const put = vi.mocked(fetch).mock.calls[0]!;
@@ -384,6 +417,26 @@ describe("fallback to the server routes", () => {
 		expect(out.attachment).toMatchObject({ id: "srv" });
 		expect(postRaw).toHaveBeenCalledTimes(1);
 	});
+
+	test.each([
+		["transport", () => Promise.reject(new TypeError("Failed to fetch"))],
+		["500", () => Promise.reject(new ApiError(500, "internal error"))],
+	])(
+		"a start lost after the session opened (%s) is aborted before the fallback",
+		async (_n, fail) => {
+			// The server may have opened the session before the answer was lost:
+			// its declared bytes would count against the quota twice.
+			fake.onStart = async (body) => {
+				fake.onStart = null;
+				await fake.api("/attachment-uploads/direct", body);
+				return fail();
+			};
+			await uploadAttachment(file(10), "a.bin", { partSize: PART });
+			const [id] = fake.sessions.keys();
+			expect(del).toHaveBeenCalledWith(`/attachment-uploads/${id}`);
+			expect(del.mock.invocationCallOrder[0]!).toBeLessThan(postRaw.mock.invocationCallOrder[0]!);
+		},
+	);
 
 	test("403 read_only_vault is terminal, not a fallback", async () => {
 		fake.onStart = () => Promise.reject(new ApiError(403, "read_only_vault"));
@@ -456,6 +509,29 @@ describe("direct download", () => {
 		const head = await fetchAttachmentBlob("d.bin", { maxBytes: 10 });
 		expect(head.size).toBe(10);
 		expect(fake.storageCalls.filter((c) => c.method === "GET")).toHaveLength(1);
+	});
+
+	test("a download never holds the file in one buffer", async () => {
+		// The Blob is built a segment at a time, so a large file is never one
+		// contiguous copy in the JS heap next to the Blob's own copy.
+		const sizes: number[] = [];
+		const RealBlob = Blob;
+		vi.stubGlobal(
+			"Blob",
+			class extends RealBlob {
+				constructor(parts?: BlobPart[], opts?: BlobPropertyBag) {
+					for (const p of parts ?? []) {
+						if (ArrayBuffer.isView(p)) {
+							sizes.push(p.byteLength);
+						}
+					}
+					super(parts, opts);
+				}
+			},
+		);
+		const bytes = new Uint8Array(await (await directDownload("d.bin")).arrayBuffer());
+		expect(bytes.length).toBe(PART + 9);
+		expect(Math.max(...sizes)).toBeLessThanOrEqual(PART);
 	});
 
 	test("ranged GETs ask whole sealed segments", async () => {

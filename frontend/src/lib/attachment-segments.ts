@@ -92,13 +92,43 @@ export async function openSegment(
 	}
 }
 
-/** Opens segments `0..upTo` in order into one buffer of their plaintext size.
+/** Opens segments `0..upTo` in order, handing each one's plaintext to
+ *  `onPlain` as it opens, so a caller never needs the file in one buffer.
  *  `segment(i)` yields segment i's sealed bytes (a ranged GET), so at most one
- *  sealed segment is held next to the output. Reader rules by construction:
- *  every index once, in order, each exactly its layout length; a whole-file
- *  read (the default `upTo`) ends on the final segment. A prefix read (a text
+ *  sealed segment is held at a time. Reader rules by construction: every
+ *  index once, in order, each exactly its layout length; a whole-file read
+ *  (the default `upTo`) ends on the final segment. A prefix read (a text
  *  preview's head) opens the same segments, so it is as authenticated as far
- *  as it goes. */
+ *  as it goes. Resolves to the plaintext bytes opened. */
+export async function openEachSegment(
+	core: SegmentCore,
+	key: CryptoKey,
+	uploadId: Bytes,
+	layout: SegmentLayout,
+	segment: (index: number) => Promise<Bytes>,
+	onPlain: (plain: Bytes, plainSoFar: number) => void,
+	upTo: number = layout.count,
+): Promise<number> {
+	const n = Math.min(Math.max(upTo, 1), layout.count);
+	let at = 0;
+	for (let i = 0; i < n; i++) {
+		const sealed = await segment(i);
+		if (sealed.length !== layout.sealedLen(i)) {
+			throw new SegmentOpenError(`segment ${i} has the wrong length`);
+		}
+		const plain = await openSegment(core, key, uploadId, i, layout.count, sealed);
+		if (plain.length !== layout.plainLen(i)) {
+			throw new SegmentOpenError("plaintext size mismatch");
+		}
+		at += plain.length;
+		onPlain(plain, at);
+	}
+	return at;
+}
+
+/** `openEachSegment` into one buffer of the segments' plaintext size: for a
+ *  bounded read (tests, a whole object already in memory). A download builds
+ *  its Blob from `openEachSegment` instead. */
 export async function openSegments(
 	core: SegmentCore,
 	key: CryptoKey,
@@ -114,20 +144,18 @@ export async function openSegments(
 		total += layout.plainLen(i);
 	}
 	const out = new Uint8Array(total);
-	let at = 0;
-	for (let i = 0; i < n; i++) {
-		const sealed = await segment(i);
-		if (sealed.length !== layout.sealedLen(i)) {
-			throw new SegmentOpenError(`segment ${i} has the wrong length`);
-		}
-		const plain = await openSegment(core, key, uploadId, i, layout.count, sealed);
-		out.set(plain, at);
-		at += plain.length;
-		onSegment?.(at);
-	}
-	if (at !== total) {
-		throw new SegmentOpenError("plaintext size mismatch");
-	}
+	await openEachSegment(
+		core,
+		key,
+		uploadId,
+		layout,
+		segment,
+		(plain, soFar) => {
+			out.set(plain, soFar - plain.length);
+			onSegment?.(soFar);
+		},
+		upTo,
+	);
 	return out;
 }
 
