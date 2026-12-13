@@ -80,6 +80,33 @@ def _row(sql: str, id_: str) -> str:
     return rpc(_cross_tenant_sql(sql, id_))
 
 
+MAX_FILE_BYTES = 64 * MIB
+
+
+def _file_cap(email: str, value: int | None) -> None:
+    """Set (or with None, drop) the `max_file_bytes` limit override of the CI
+    user `email`, then evict its cached overrides."""
+    if value is None:
+        sql = (
+            "delete from user_limit_overrides where key = 'max_file_bytes' "
+            "and user_id = (select id from users where email = $1)"
+        )
+    else:
+        sql = (
+            "insert into user_limit_overrides (user_id, key, value, reason, set_by) "
+            "select id, 'max_file_bytes', jsonb_build_object('v', "
+            f"{int(value)}), 'e2e test_111', 'e2e' from users where email = $1 "
+            "on conflict (user_id, key) do update set value = excluded.value, set_at = now()"
+        )
+    rpc(
+        "Engram.Repo.cross_tenant(fn -> "
+        f'Ecto.Adapters.SQL.query!(Engram.Repo.maintenance(), "{sql}", ["{email}"]); '
+        f"%{{rows: [[id]]}} = Ecto.Adapters.SQL.query!(Engram.Repo.maintenance(), "
+        f'"select id::text from users where email = $1", ["{email}"]); '
+        "Engram.Billing.OverrideCache.evict(id) end)"
+    )
+
+
 # ── Fixtures ─────────────────────────────────────────────────────────────
 
 
@@ -133,10 +160,18 @@ def tenant_a(request, direct_on, run_dir):
         )
         client = d.DirectClient(API_URL, key_file.read_text().strip(), vault)
     else:
+        email = request.getfixturevalue("sync_user")[0]
         client = d.DirectClient(API_URL, request.getfixturevalue("sync_user")[2])
+        # The CI plan caps a file below 20 MiB (402 file_too_large); lift it for
+        # this user only while this module runs (test_26 asserts the cap).
+        _file_cap(email, MAX_FILE_BYTES)
     written: list[str] = []
     client.written = written
-    yield client
+    try:
+        yield client
+    finally:
+        if not STAGING:
+            _file_cap(email, None)
     # Clean up the run folder only (a real account on staging).
     failed = [
         p
@@ -239,8 +274,8 @@ def test_b_download_opens_to_source(tenant_a, state):
 
     # Range maps to whole segments: segment 1 alone opens to its 8 MiB.
     step = t["segment_size"] + d.OVERHEAD
-    r = d.storage("GET", 
-        t["url"], headers={"Range": f"bytes={step}-{2 * step - 1}"}, timeout=120
+    r = d.storage(
+        "GET", t["url"], headers={"Range": f"bytes={step}-{2 * step - 1}"}, timeout=120
     )
     assert r.status_code == 206, f"range GET: {d.brief(r)}"
     key = base64.b64decode(t["file_key"])
@@ -314,8 +349,8 @@ def test_d2_plain_http_is_refused(tenant_a, state):
     r = d.storage("GET", t["url"], headers={"Range": "bytes=0-0"}, timeout=60)
     assert r.status_code == 206, f"https control: {d.brief(r)}"
     plain = urlunsplit(("http",) + tuple(parts[1:]))
-    r = d.storage("GET", 
-        plain, headers={"Range": "bytes=0-0"}, timeout=60, allow_redirects=False
+    r = d.storage(
+        "GET", plain, headers={"Range": "bytes=0-0"}, timeout=60, allow_redirects=False
     )
     assert r.status_code == 403 and "AccessDenied" in d.brief(r), (
         f"plain HTTP: {d.brief(r)}"
