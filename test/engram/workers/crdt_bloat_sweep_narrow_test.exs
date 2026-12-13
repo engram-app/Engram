@@ -60,6 +60,21 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     n
   end
 
+  # Forwards every sweep event's measurements to the test as `{:sweep, meas}`.
+  defp attach_sweep do
+    test_pid = self()
+    id = "bloat-sweep-narrow-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :crdt, :state_sweep],
+      fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
   test "the trigger keeps the stored sizes of a write and a soft delete", %{notes: [n | _]} do
     ct = Engram.Fixtures.raw_note!(n.id).content_ciphertext
 
@@ -311,17 +326,7 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     # completed: ~6 hourly runs on prod after the deploy. Red before: the
     # partial run's event had no :notes key at all.
     test "a run before the first cycle sends every gauge as nil, never absent" do
-      test_pid = self()
-      id = "bloat-window-#{System.unique_integer([:positive])}"
-
-      :telemetry.attach(
-        id,
-        [:engram, :crdt, :state_sweep],
-        fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
+      attach_sweep()
 
       first = CrdtBloatSweep.measure_and_emit()
       refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
@@ -351,17 +356,7 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     # run now sends a heartbeat and the rows read so far in the open cycle; a
     # completed cycle resets the count. Red before: a partial run sent neither.
     test "every run sends a heartbeat and the cycle's rows so far" do
-      test_pid = self()
-      id = "bloat-heartbeat-#{System.unique_integer([:positive])}"
-
-      :telemetry.attach(
-        id,
-        [:engram, :crdt, :state_sweep],
-        fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
+      attach_sweep()
 
       started = System.system_time(:second)
       first = CrdtBloatSweep.measure_and_emit()
