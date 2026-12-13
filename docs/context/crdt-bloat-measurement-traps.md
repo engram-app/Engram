@@ -34,8 +34,10 @@ diffed against that sweep's baseline (`:crdt_sweep_versions` cache,
 node-local, 3h TTL). Two consequences:
 
 - No baseline (first run on a node, a run that landed on a different ECS task,
-  or a gap over 3h) leaves both keys **out** of the event, so the gauges keep
-  their last value instead of reporting a fake 0. Read them with
+  or a gap over 3h) sends both keys as **nil**, so the gauges keep their last
+  value instead of reporting a fake 0. Never omit a key: Peep records 1 for an
+  absent one (`Engram.PromEx.StorageTest`); the sweep fills every unmeasured
+  gauge with nil, the same for a run before the first window cycle completes. Read them with
   `measured_at_unix` like every other sweep gauge.
 - A note first written in this window has no baseline version, so a loop that
   starts mid-hour shows one sweep later.

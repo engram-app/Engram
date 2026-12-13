@@ -83,7 +83,8 @@ defmodule Engram.Workers.CrdtBloatSweep do
   is complete, its totals become the published reading and the cursor wraps.
   Every run publishes the last COMPLETED cycle, never a partial one (a
   partial cycle would report a fraction of the database as all of it); before
-  the first cycle completes there is no reading and the gauges keep theirs.
+  the first cycle completes there is no reading and the gauges keep theirs
+  (the event carries them as nil: Peep records 1 for an absent key).
   `measured_at_unix` is when that cycle completed.
 
   Counts, byte sums and the max add across windows exactly. Percentiles do
@@ -159,6 +160,14 @@ defmodule Engram.Workers.CrdtBloatSweep do
 
   @event [:engram, :crdt, :state_sweep]
 
+  # A completed cycle's reading (`last_cycle/0`), and with the save-rate
+  # pair every gauge the event feeds (`Engram.PromEx.Crdt`), each unset.
+  @reading_keys ~w(notes notes_with_state notes_measured bloat_ratio_p50 bloat_ratio_p90
+                   bloat_ratio_p99 bloat_ratio_max state_bytes_total content_bytes_total
+                   notes_over_threshold measured_at_unix)a
+  @save_rate_keys [:notes_save_rate_over_threshold, :save_rate_max_per_hour]
+  @unset_gauges Map.new(@reading_keys ++ @save_rate_keys, &{&1, nil})
+
   # With no baseline, the first window is the last hour plus slack.
   @first_window_s 3_900
 
@@ -226,7 +235,12 @@ defmodule Engram.Workers.CrdtBloatSweep do
   defp do_measure_and_emit do
     measurements = measure()
 
-    :telemetry.execute(@event, measurements, %{})
+    # Peep records 1 for a measurement key ABSENT from the event
+    # (`Engram.PromEx.StorageTest`) and skips a nil one. A run with no
+    # completed cycle, or no save-rate baseline, must leave those gauges at
+    # their last value, so every gauge key goes out, nil when unmeasured:
+    # an omitted key would publish notes = 1 and measured_at_unix = 1.
+    :telemetry.execute(@event, Map.merge(@unset_gauges, measurements), %{})
 
     _ = if Map.has_key?(measurements, :notes), do: log_reading(measurements)
 
@@ -502,9 +516,6 @@ defmodule Engram.Workers.CrdtBloatSweep do
   end
 
   # The last completed cycle's reading, or %{} before the first completes.
-  @reading_keys ~w(notes notes_with_state notes_measured bloat_ratio_p50 bloat_ratio_p90
-                   bloat_ratio_p99 bloat_ratio_max state_bytes_total content_bytes_total
-                   notes_over_threshold measured_at_unix)a
   defp last_cycle do
     case Cursor.get(@cycle_cursor) do
       %{} = stored -> Map.new(@reading_keys, &{&1, stored[Atom.to_string(&1)]})

@@ -303,6 +303,48 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
       assert Map.take(next, keys) == Map.take(whole, keys)
       assert next.measured_at_unix == done.measured_at_unix
     end
+
+    # Peep records 1 for a measurement key ABSENT from the event
+    # (Engram.PromEx.StorageTest). A partial run that omitted the reading
+    # keys published notes = 1, p99 = 1 and measured_at_unix = 1 (the
+    # freshness panel reads 1970) for every run until the first cycle
+    # completed: ~6 hourly runs on prod after the deploy. Red before: the
+    # partial run's event had no :notes key at all.
+    test "a run before the first cycle sends every gauge as nil, never absent" do
+      test_pid = self()
+      id = "bloat-window-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        id,
+        [:engram, :crdt, :state_sweep],
+        fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      first = CrdtBloatSweep.measure_and_emit()
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+      assert_receive {:sweep, emitted}
+
+      gauges =
+        [otp_app: :engram]
+        |> then(&Engram.Test.PromExMetrics.of(Engram.PromEx.Crdt, &1))
+        |> List.wrap()
+        |> Enum.flat_map(& &1.metrics)
+        |> Enum.filter(&(&1.event_name == [:engram, :crdt, :state_sweep]))
+        |> Enum.map(& &1.measurement)
+
+      assert :notes in gauges and :measured_at_unix in gauges
+
+      for key <- gauges do
+        assert Map.has_key?(emitted, key), "gauge #{key} absent from the event: Peep records 1"
+      end
+
+      assert emitted.notes == nil
+      assert emitted.measured_at_unix == nil
+      assert emitted.bloat_ratio_p99 == nil
+    end
   end
 
   test "hist_percentile reads the bucket holding the rank, capped at the max" do
