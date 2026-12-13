@@ -48,6 +48,7 @@ defmodule Engram.Links.Rewriter do
   import Ecto.Query
 
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Location, as: AttLocation
   alias Engram.{Crypto, Repo}
   alias Engram.Links
   alias Engram.Links.Parser
@@ -56,8 +57,10 @@ defmodule Engram.Links.Rewriter do
   alias Engram.Notes
 
   alias Engram.Notes.{
+    CanvasCodec,
     CrdtBridge,
     CrdtDeliver,
+    CrdtGeneration,
     CrdtPersistence,
     CrdtRegistry,
     CrdtRoom,
@@ -290,7 +293,10 @@ defmodule Engram.Links.Rewriter do
             is_nil(a.deleted_at)
       )
     )
-    |> decrypted_paths(user, &Crypto.maybe_decrypt_attachment_fields/2)
+    |> then(fn rows ->
+      stored = decrypted_paths(rows, user, &Crypto.maybe_decrypt_attachment_fields/2)
+      Map.merge(stored, AttLocation.shown_paths(user, rows))
+    end)
   end
 
   defp scoped_rows(user, query), do: Repo.with_tenant!(user.id, fn -> Repo.all(query) end)
@@ -378,20 +384,25 @@ defmodule Engram.Links.Rewriter do
   path does not hash to its entry's (it moved since), is left out. One folder
   path read and one note read. Plaintext stays in memory here, never in args.
   """
-  @spec folder_move_old_paths(map(), map(), Ecto.UUID.t(), String.t(), [map()]) :: %{
-          binary() => String.t()
-        }
-  def folder_move_old_paths(user, vault, folder_id, old_folder, entries) do
+  @spec folder_move_old_paths(
+          map(),
+          map(),
+          Ecto.UUID.t(),
+          String.t(),
+          [map()],
+          :note | :attachment
+        ) :: %{binary() => String.t()}
+  def folder_move_old_paths(user, vault, folder_id, old_folder, entries, kind \\ :note) do
     with {:ok, now} <-
            Repo.with_tenant!(user.id, fn ->
              Engram.Folders.Rows.path_by_id(user, vault.id, folder_id)
            end),
          {:ok, fk} <- Crypto.dek_filter_key(user),
-         {:ok, by_id} <- Notes.get_note_meta_by_ids(user, vault, Enum.map(entries, & &1.id)) do
+         {:ok, by_id} <- shown_by_id(user, vault, kind, Enum.map(entries, & &1.id)) do
       prefix = now <> "/"
 
       for e <- entries,
-          shown = by_id[e.id] && by_id[e.id].path,
+          shown = by_id[e.id],
           is_binary(shown) and String.starts_with?(shown, prefix),
           old = old_folder <> "/" <> String.replace_prefix(shown, prefix, ""),
           Crypto.hmac_field(fk, old) == e.path_hmac,
@@ -401,6 +412,15 @@ defmodule Engram.Links.Rewriter do
       _ -> %{}
     end
   end
+
+  # `{:ok, %{id => shown path}}` of the live rows among `ids`.
+  defp shown_by_id(user, vault, :note, ids) do
+    with {:ok, metas} <- Notes.get_note_meta_by_ids(user, vault, ids),
+         do: {:ok, Map.new(metas, fn {id, meta} -> {id, meta.path} end)}
+  end
+
+  defp shown_by_id(user, vault, :attachment, ids),
+    do: {:ok, current_paths(user, vault, :attachment, ids)}
 
   @doc """
   `build_target/5` for a page of a folder move's targets in a constant
@@ -603,6 +623,13 @@ defmodule Engram.Links.Rewriter do
   # Snapshot + tail — bind/3's recipe, same as Notes.maybe_merge_crdt/4 and
   # Workers.CheckpointNote.rebuild_detached/3. `head` is {tail row count,
   # max inserted_at} captured in the SAME tenant transaction as the replay.
+  #
+  # A random client id per rewrite, NOT the note's server id
+  # (`CrdtBridge.doc_from_state/2`): the rewrite appends its delta to the
+  # TAIL, fenced only by the tail head, never by the snapshot's seq and nonce.
+  # Under the server id it would mint at the snapshot's clock while a REST
+  # write, which loads the same snapshot, mints the same ids: whichever
+  # reached a doc second would be dropped as a duplicate.
   defp load_doc(user, note_id) do
     {:ok, doc} = CrdtBridge.doc_from_state(nil)
 
@@ -686,11 +713,20 @@ defmodule Engram.Links.Rewriter do
         # The room owns the doc and serializes writes; its update_v1 hook
         # appends the delta to the tail-log, broadcasts the frame to every
         # observer, and fans out — the client-update path, verbatim.
-        case room_apply(room, note.id, fn room_doc ->
-               _ = Yex.apply_update(room_doc, delta)
-               :ok
-             end) do
-          :ok ->
+        #
+        # The delta is of the lineage `doc` was loaded at. A room of another
+        # generation (a compaction committed between the load and here) must
+        # not take it, checked inside the room atomically with the apply
+        # (`CrdtGeneration`); the rewrite is retried on a fresh load.
+        case CrdtGeneration.fenced_apply(
+               &room_apply(room, note.id, &1),
+               generation_of(note),
+               &Yex.apply_update(&1, delta)
+             ) do
+          :lineage_moved ->
+            retry_or(user, vault, note.id, rt, {:error, :lineage_moved})
+
+          {:applied, _} ->
             finish(user, vault, note, doc)
 
           {:error, :room_gone} ->
@@ -714,39 +750,60 @@ defmodule Engram.Links.Rewriter do
   defp persist_roomless(user, vault, note, doc, delta, head_at_load, rt) do
     head_now = Repo.with_tenant!(user.id, fn -> tail_head(note.id, note.vault_id) end)
 
-    cond do
-      head_now == head_at_load ->
-        # Direct call on the documented bare-state-map path: encrypted
-        # tail-log append + crdt_head invalidation + FanoutPacer broadcast.
-        _ =
-          CrdtPersistence.update_v1(
-            %{user_id: user.id, vault_id: vault.id, note_id: note.id},
-            delta,
-            nil,
-            doc
-          )
+    if head_now == head_at_load,
+      do: append_roomless(user, vault, note, doc, delta, rt),
+      else: retry_or(user, vault, note.id, rt, {:error, :head_advanced})
+  end
 
-        # Roomless append leaves notes.content unmaterialized; the deduped
-        # checkpoint worker owns materialization (never a snapshot write here).
-        _ =
-          Enqueue.enqueue(
-            Engram.Workers.CheckpointNote.new(%{
-              user_id: user.id,
-              vault_id: vault.id,
-              note_id: note.id
-            }),
-            "crdt_checkpoint"
-          )
+  defp append_roomless(user, vault, note, doc, delta, rt) do
+    # Direct call on the documented bare-state-map path: encrypted tail-log
+    # append + crdt_head invalidation + FanoutPacer broadcast. `generation`:
+    # the lineage `doc` was loaded at, which the append fences on
+    # (`CrdtPersistence`). A refused append (a compaction committed since the
+    # load, or an encrypt failure) left nothing durable: retry on a fresh
+    # load, never report it as a rewrite.
+    failures = CrdtPersistence.append_failures()
 
-        finish(user, vault, note, doc)
+    _ =
+      CrdtPersistence.update_v1(
+        %{
+          user_id: user.id,
+          vault_id: vault.id,
+          note_id: note.id,
+          generation: generation_of(note)
+        },
+        delta,
+        nil,
+        doc
+      )
 
-      rt.n < @max_persist_attempts ->
-        attempt(user, vault, note.id, rt.target, rt.before_persist, rt.n + 1)
+    if CrdtPersistence.append_failures() == failures do
+      # Roomless append leaves notes.content unmaterialized; the deduped
+      # checkpoint worker owns materialization (never a snapshot write here).
+      _ =
+        Enqueue.enqueue(
+          Engram.Workers.CheckpointNote.new(%{
+            user_id: user.id,
+            vault_id: vault.id,
+            note_id: note.id
+          }),
+          "crdt_checkpoint"
+        )
 
-      true ->
-        {:error, :head_advanced}
+      finish(user, vault, note, doc)
+    else
+      retry_or(user, vault, note.id, rt, {:error, :append_refused})
     end
   end
+
+  defp retry_or(user, vault, note_id, rt, error) do
+    if rt.n < @max_persist_attempts,
+      do: attempt(user, vault, note_id, rt.target, rt.before_persist, rt.n + 1),
+      else: error
+  end
+
+  defp generation_of(%Note{crdt_generation: gen}) when is_integer(gen), do: gen
+  defp generation_of(_note), do: 0
 
   defp finish(user, vault, note, doc) do
     new_full = CrdtBridge.project_doc(doc)
@@ -781,7 +838,10 @@ defmodule Engram.Links.Rewriter do
         with path when is_binary(path) <- Location.shown_path(user, note),
              {:ok, _updated} <-
                Notes.upsert_note(user, vault, %{"path" => path, "content" => new_text},
-                 actor: "link_rewrite"
+                 actor: "link_rewrite",
+                 # Splices links into the user's stored bytes: an opaque
+                 # (unparseable) canvas keeps them, never refused (#2295).
+                 keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
           :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_text))
           {:ok, :rewritten}

@@ -12,7 +12,24 @@ defmodule EngramWeb.UserSocket do
   channel "user:*", EngramWeb.UserChannel
 
   @impl true
-  def connect(%{"token" => token} = params, socket, connect_info) do
+  def connect(params, socket, connect_info) do
+    case socket_token(params, connect_info) do
+      nil -> :error
+      token -> connect_with(token, Map.delete(params, "token"), socket, connect_info)
+    end
+  end
+
+  # The header token (`authToken`, sent as `sec-websocket-protocol`) wins: it
+  # never appears in a URL. The `token` query param stays for clients that
+  # predate it; it is filtered from Phoenix's connect log (`filter_parameters`)
+  # and `request_query` is redacted (`Engram.Logger.RedactFilter`).
+  defp socket_token(_params, %{auth_token: token}) when is_binary(token) and token != "",
+    do: token
+
+  defp socket_token(%{"token" => token}, _connect_info) when is_binary(token), do: token
+  defp socket_token(_params, _connect_info), do: nil
+
+  defp connect_with(token, params, socket, connect_info) do
     # The user agent is what names a plugin too old to send `plugin_version`
     # (see `PluginVersion.supported?/2`); `ChannelGate` reads the boolean, the
     # raw header is not kept.
@@ -25,8 +42,6 @@ defmodule EngramWeb.UserSocket do
 
     resolve_and_accept(token, params, socket)
   end
-
-  def connect(_params, _socket, _connect_info), do: :error
 
   # `:rest`: an MCP OAuth token has no business on the sync socket.
   #

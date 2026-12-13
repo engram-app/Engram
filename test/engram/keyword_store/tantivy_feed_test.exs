@@ -56,9 +56,9 @@ defmodule Engram.KeywordStore.TantivyFeedTest do
 
   defp chunk!(user, note, point_id, position) do
     Repo.query!(
-      "INSERT INTO chunks (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id) " <>
-        "VALUES ($1, $2, $3, $4, 0, 1, $5)",
-      Enum.map([note.id, user.id, note.vault_id], &Ecto.UUID.dump!/1) ++
+      "INSERT INTO chunk_points (note_id, user_id, position, char_start, char_end, point_id) " <>
+        "VALUES ($1, $2, $3, 0, 1, $4)",
+      Enum.map([note.id, user.id], &Ecto.UUID.dump!/1) ++
         [position, Ecto.UUID.dump!(point_id)]
     )
   end
@@ -166,7 +166,7 @@ defmodule Engram.KeywordStore.TantivyFeedTest do
       ]
 
       # An index pass commits meanwhile: `old` goes, `new` arrives.
-      Repo.query!("DELETE FROM chunks WHERE qdrant_point_id = $1", [Ecto.UUID.dump!(old)])
+      Repo.query!("DELETE FROM chunk_points WHERE point_id = $1", [Ecto.UUID.dump!(old)])
       chunk!(a, note, new, 2)
       :ok = Tantivy.in_commit(scope, [kept, new], [{new, <<3::little-32, 1::little-32>>}])
 
@@ -341,7 +341,7 @@ defmodule Engram.KeywordStore.TantivyFeedTest do
       assert Enum.all?(points, &Map.has_key?(&1["vector"], "keyword"))
 
       %{rows: chunk_points} =
-        Repo.query!("SELECT qdrant_point_id::text FROM chunks WHERE note_id = $1", [
+        Repo.query!("SELECT point_id::text FROM chunk_points WHERE note_id = $1", [
           Ecto.UUID.dump!(note.id)
         ])
 

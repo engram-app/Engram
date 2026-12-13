@@ -135,6 +135,11 @@ function pageTree(entry: string, qc: QueryClient) {
 	);
 }
 
+// A code that arrived in the URL stops on the "did you start this?" step.
+async function confirmLink() {
+	fireEvent.click(await screen.findByRole("button", { name: /yes, i started this/iu }));
+}
+
 function renderPage(entry = "/link") {
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return { qc, ...render(pageTree(entry, qc)) };
@@ -252,6 +257,7 @@ describe("DeviceLinkPage", () => {
 			get.mockResolvedValue({ vaults: [{ id: 7, name: "Personal", note_count: 0 }] });
 			renderPage("/link?code=ENGR-7X4K");
 
+			await confirmLink();
 			expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
 			expect(peekPendingAuthorization()).toBeNull();
 		});
@@ -277,6 +283,7 @@ describe("DeviceLinkPage", () => {
 		renderPage("/link?code=ENGR-7X4K");
 
 		await waitFor(() => expect(get).toHaveBeenCalledWith("/vaults?user_code=ENGR-7X4K"));
+		await confirmLink();
 		expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
 	});
 
@@ -293,6 +300,7 @@ describe("DeviceLinkPage", () => {
 		expect(screen.queryByPlaceholderText(/XXXX-XXXX/iu)).not.toBeInTheDocument();
 		expect(screen.getByRole("status")).toHaveTextContent(/checking your code/iu);
 
+		await confirmLink();
 		expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
 	});
 
@@ -309,6 +317,7 @@ describe("DeviceLinkPage", () => {
 		renderPage("/link");
 
 		await waitFor(() => expect(get).toHaveBeenCalledWith("/vaults?user_code=ENGR-7X4K"));
+		await confirmLink();
 		expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
 	});
 
@@ -331,6 +340,7 @@ describe("DeviceLinkPage", () => {
 		get.mockResolvedValue({ vaults: [{ id: 7, name: "Personal", note_count: 0 }] });
 		renderPage("/link?code=ENGR-7X4K");
 
+		await confirmLink();
 		await screen.findByRole("radio", { name: /personal/iu });
 		expect(post).not.toHaveBeenCalled();
 	});
@@ -400,6 +410,7 @@ describe("DeviceLinkPage", () => {
 			get.mockResolvedValue({ vaults: [{ id: 7, name: "Personal", note_count: 0 }] });
 			renderPage("/link?code=ENGR-7X4K");
 
+			await confirmLink();
 			expect(await screen.findByText(/free plan includes 1 vault/iu)).toBeInTheDocument();
 			expect(screen.queryByText(/vault limit reached/iu)).not.toBeInTheDocument();
 			expect(screen.getByRole("button", { name: /upgrade/iu })).toBeInTheDocument();
@@ -412,6 +423,7 @@ describe("DeviceLinkPage", () => {
 			get.mockResolvedValue({ vaults: [{ id: 7, name: "Personal", note_count: 0 }] });
 			renderPage("/link?code=ENGR-7X4K");
 
+			await confirmLink();
 			await screen.findByRole("radio", { name: /personal/iu });
 			expect(screen.queryByText(/free plan includes 1 vault/iu)).not.toBeInTheDocument();
 		});
@@ -424,9 +436,87 @@ describe("DeviceLinkPage", () => {
 		get.mockResolvedValue({ vaults: [{ id: 7, name: "Personal", note_count: 0 }] });
 		renderPage("/link?code=ENGR-7X4K");
 
+		await confirmLink();
 		expect(
 			await screen.findByText(/continue only if you started this link yourself/iu),
 		).toBeInTheDocument();
+	});
+
+	// RFC 8628 §5.4 remote phishing: someone starts a link and sends the
+	// victim /link?code=. A prefilled code must never go straight to the vault
+	// picker; it stops on an explicit confirm that names the device, says
+	// where the request came from, and shows the code to compare.
+	describe("confirm step for a code from a URL", () => {
+		const verified = (extra: Record<string, unknown> = {}) =>
+			get.mockResolvedValue({
+				vaults: [{ id: 7, name: "Personal", note_count: 0 }],
+				user_code_valid: true,
+				...extra,
+			});
+
+		it("stops before the vault picker and shows the device and the code", async () => {
+			verified({ suggested_device_name: "Work laptop", requested_from_this_network: true });
+			renderPage("/link?code=ENGR-7X4K");
+
+			expect(
+				await screen.findByRole("heading", { name: /did you start this link/iu }),
+			).toBeInTheDocument();
+			expect(screen.getByText("Work laptop")).toBeInTheDocument();
+			expect(screen.getByText("ENGR-7X4K")).toBeInTheDocument();
+			expect(screen.getByText(/same network as this browser/iu)).toBeInTheDocument();
+			expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+			expect(post).not.toHaveBeenCalled();
+		});
+
+		it("continues to the vault picker only after the user confirms", async () => {
+			verified();
+			renderPage("/link?code=ENGR-7X4K");
+
+			await confirmLink();
+			expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
+		});
+
+		it("warns loudly when the request came from another network", async () => {
+			verified({ requested_from_this_network: false });
+			renderPage("/link?code=ENGR-7X4K");
+
+			expect(await screen.findByRole("alert")).toHaveTextContent(/different network/iu);
+		});
+
+		it("names an unnamed device as one you started just now", async () => {
+			verified({ suggested_device_name: null, requested_from_this_network: null });
+			renderPage("/link?code=ENGR-7X4K");
+
+			expect(await screen.findByText(/a device you started just now/iu)).toBeInTheDocument();
+			expect(screen.queryByText(/same network/iu)).not.toBeInTheDocument();
+			expect(screen.queryByText(/different network/iu)).not.toBeInTheDocument();
+		});
+
+		it("cancel returns to an empty code form and links nothing", async () => {
+			verified();
+			renderPage("/link?code=ENGR-7X4K");
+
+			fireEvent.click(await screen.findByRole("button", { name: /^cancel$/iu }));
+
+			expect(screen.getByPlaceholderText(/XXXX-XXXX/iu)).toHaveValue("");
+			expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+			expect(post).not.toHaveBeenCalled();
+		});
+
+		it("a typed code needs no confirm: typing it was the check", async () => {
+			verified();
+			renderPage();
+
+			fireEvent.change(screen.getByPlaceholderText(/XXXX-XXXX/iu), {
+				target: { value: "ENGR7X4K" },
+			});
+			fireEvent.click(screen.getByRole("button", { name: /verify/iu }));
+
+			expect(await screen.findByRole("radio", { name: /personal/iu })).toBeInTheDocument();
+			expect(
+				screen.queryByRole("heading", { name: /did you start this link/iu }),
+			).not.toBeInTheDocument();
+		});
 	});
 
 	it("does not warn when the user typed the code themselves", async () => {

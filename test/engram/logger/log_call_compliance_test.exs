@@ -139,6 +139,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/attachment_refusal_telemetry.ex",
     # Chunked uploads: a part body is attachment bytes.
     "lib/engram_web/controllers/attachment_uploads_controller.ex",
+    # The upload refusal table: it is handed every refusal reason, some of
+    # which carry a row and its path (unknown ones fall through); logs nothing.
+    "lib/engram_web/attachment_refusal.ex",
     "lib/engram/backfill/",
     "lib/engram/mcp/",
     "lib/engram/vaults.ex",
@@ -228,6 +231,14 @@ defmodule Engram.Logger.LogCallComplianceTest do
   # has to be put in scope or written down here with a reason. That turns an
   # omission into a decision.
   @out_of_scope [
+    # Bandit request-stop handler: reads byte counts, the user id, the UA and
+    # the matched controller, then counts them. No Logger call, never reads a
+    # body, path, title or query.
+    # Byte-limit constants and the parser options built from them
+    # (`EngramWeb.BodyLimits`): numbers only. No Logger call, never touches
+    # content, a path, a title or a query.
+    "lib/engram_web/body_limits.ex",
+    "lib/engram_web/egress_meter.ex",
     # `/sync/manifest`'s refusal: an exception with a fixed message, raised
     # with no arguments (`SyncController`). No Logger call, carries no
     # content, path, title or query.
@@ -252,6 +263,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # numbers only) and clamps page sizes. No Logger call, never touches
     # content, path, title or a query.
     "lib/engram/pager.ex",
+    # The "last used" / "last active" debounce (`Engram.LastUsed`): an id,
+    # timestamps and the caller's write function. No Logger call, never
+    # touches content, a path, a title or a query.
+    "lib/engram/last_used.ex",
     # Converts an epoch number to a DateTime. Its one Logger call carries a
     # field name only; never touches content, path, title or a query.
     "lib/engram/file_time.ex",
@@ -290,6 +305,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
 
     # Billing and payments — Paddle, plans, meters.
     "lib/engram/billing.ex",
+    # Daily search and tool-call meter: counters and refusal copy, no note data.
+    "lib/engram/daily_budget.ex",
     "lib/engram/billing/",
     "lib/engram/billing/workers/",
     "lib/engram/legal.ex",

@@ -36,6 +36,9 @@
 # is e2e/scripts/rollback_compat.py.
 #
 # Dispatch: gh workflow run rollback-compat.yml -f new_ref=<sha> -f old_ref=<sha>
+# old_ref may also be latest-release (the newest release-v* tag in NEW's
+# history) or targets (one job per line of the checks dir's old-refs.txt);
+# ci/rollback-compat/old-refs.sh resolves it, one matrix job per OLD commit.
 name: rollback-compat
 
 on:
@@ -49,7 +52,7 @@ on:
         description: Commit of the release being shipped (its GHCR sha7 image must exist)
         required: true
       old_ref:
-        description: Commit of the rollback target, e.g. the previous release-v* tag's commit
+        description: "Rollback target: a commit or tag, latest-release, or targets (every line of the checks dir's old-refs.txt)"
         required: true
       shape:
         description: prod = prod's ledgers, no markers, engram_app under FORCE RLS; selfhost = compose.database.yml as shipped
@@ -70,12 +73,45 @@ permissions:
   packages: read
 
 jobs:
-  rollback-compat:
+  targets:
     if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, linux, x64, isolated]
+    timeout-minutes: 5
+    outputs:
+      olds: ${{ steps.resolve.outputs.olds }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve rollback targets
+        id: resolve
+        env:
+          NEW_REF: ${{ inputs.new_ref }}
+          OLD_REF: ${{ inputs.old_ref }}
+          CHECKS_DIR: ci/rollback-compat/${{ inputs.checks }}
+        run: |
+          [ -d "$CHECKS_DIR" ] || { echo "::error::no checks dir $CHECKS_DIR"; exit 1; }
+          . ci/rollback-compat/old-refs.sh
+          new=$(git rev-parse --verify "${NEW_REF}^{commit}")
+          list=$(old_refs "$new" "$OLD_REF" "$CHECKS_DIR/old-refs.txt")
+          echo "$list" | sed 's/^/OLD target: /'
+          echo "olds=$(python3 -c 'import json,sys; print(json.dumps([dict(zip(("ref", "commit"), l.split())) for l in sys.stdin if l.strip()]))' <<<"$list")" >> "$GITHUB_OUTPUT"
+
+  rollback-compat:
+    needs: targets
+    name: rollback-compat (${{ matrix.old.ref }})
+    runs-on: [self-hosted, linux, x64, isolated]
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # One at a time: each job's teardown removes the NEW image, which a
+      # parallel job on the same Docker host would still be using.
+      max-parallel: 1
+      matrix:
+        old: ${{ fromJSON(needs.targets.outputs.olds) }}
     env:
-      CI_PROJECT: engram-rbc-${{ github.run_id }}
+      CI_PROJECT: engram-rbc-${{ github.run_id }}-${{ strategy.job-index }}
       KEY_PROVIDER: local
       # Same CI-only fixture fallback as verify.yml: the DB is throwaway.
       ENCRYPTION_MASTER_KEY: ${{ secrets.CI_ENCRYPTION_MASTER_KEY || 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }}
@@ -83,7 +119,9 @@ jobs:
       SHAPE: ${{ inputs.shape }}
       FAULT: ${{ inputs.fault }}
       NEW_REF: ${{ inputs.new_ref }}
-      OLD_REF: ${{ inputs.old_ref }}
+      # The target's ref as resolved (a tag stays a tag), and its commit.
+      OLD_REF: ${{ matrix.old.ref }}
+      OLD_COMMIT: ${{ matrix.old.commit }}
       CHECKS_DIR: ci/rollback-compat/${{ inputs.checks }}
     steps:
       - uses: actions/checkout@v7
@@ -94,7 +132,7 @@ jobs:
         run: |
           [ -d "$CHECKS_DIR" ] || { echo "::error::no checks dir $CHECKS_DIR"; exit 1; }
           new=$(git rev-parse --verify "${NEW_REF}^{commit}")
-          old=$(git rev-parse --verify "${OLD_REF}^{commit}")
+          old=$(git rev-parse --verify "${OLD_COMMIT}^{commit}")
           {
             echo "NEW_IMAGE=ghcr.io/engram-app/engram:${new::7}"
             echo "OLD_IMAGE=ghcr.io/engram-app/engram:${old::7}"
@@ -352,7 +390,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: rollback-compat-logs-${{ github.run_id }}
+          name: rollback-compat-logs-${{ github.run_id }}-${{ strategy.job-index }}
           path: ${{ env.LOGS }}
           if-no-files-found: ignore
 

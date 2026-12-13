@@ -2,16 +2,18 @@ defmodule Engram.Native.FrontmatterSplitTest do
   use ExUnit.Case, async: false
 
   alias Engram.Notes.Frontmatter
+  alias Engram.Test.GoldenFixture
 
   # Captured from the Elixir Frontmatter.split/1 the day of the Rust port:
   # fence variants (CRLF, trailing blanks, `---x`, a BOM, EOF fences), 6,012
   # inputs, 2,640 with a block.
   @golden "test/support/fixtures/frontmatter_split_golden.json"
-          |> File.read!()
-          |> Jason.decode!(keys: :atoms)
+
+  # Read at run time, never into a module attribute (GoldenFixture, #2938).
+  defp golden, do: GoldenFixture.read!(@golden, keys: :atoms)
 
   test "reproduces the Elixir split on the golden set" do
-    for %{input: input, block: block, body: body} <- @golden do
+    for %{input: input, block: block, body: body} <- golden() do
       assert Frontmatter.split(input) == {block, body}, inspect(input)
     end
   end

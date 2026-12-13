@@ -39,7 +39,7 @@ defmodule Engram.Workers.AttachmentBlobGCMaintenanceTest do
         user = insert(:user)
         vault = insert(:vault, user: user)
         key = "#{user.id}/#{vault.id}/objects/#{Ecto.UUID.generate()}"
-        :ok = InMemory.put(key, "sealed")
+        {:ok, _} = InMemory.put(key, "sealed")
 
         att =
           insert(:attachment,

@@ -10,7 +10,7 @@ defmodule Engram.Workers.EmbedNoteBucketQueueTest do
   import Mox
 
   alias Engram.Notes
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Repo
   alias Engram.UsageMeters
   alias Engram.Workers.{EmbedNote, ReconcileEmbeddings, WakeBudgetParked}
@@ -78,7 +78,7 @@ defmodule Engram.Workers.EmbedNoteBucketQueueTest do
   defp body(n), do: Enum.map_join(1..n, "\n\n", &section/1)
 
   defp point_ids(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, select: c.qdrant_point_id),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, select: c.point_id),
       skip_tenant_check: true
     )
   end

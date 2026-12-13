@@ -14,8 +14,10 @@ defmodule Engram.Repo do
   # DB but absent here, so the prepare_query tripwire wasn't covering them
   # (Engram#788). Their access is already correct — onboarding_actions via
   # `skip_tenant_check`, crdt_update_log via `with_tenant` — so listing them
-  # only tightens the guard, it doesn't change behavior.
-  @tenant_tables ~w(notes chunks attachments api_keys vaults user_agreements onboarding_actions crdt_update_log note_links vault_index_states vault_index_update_log account_exports note_revisions subscriptions note_bodies note_attrs frontmatter_keys embedding_cache chunk_points rebuild_manifest rebuild_manifest_vaults attachment_uploads note_index_state folders name_terms keyword_feed keyword_deletions)a
+  # only tightens the guard, it doesn't change behavior. `chunks` left the
+  # list in release R5, which drops it (`Engram.Release.ChunksContract`): a
+  # listed table that is gone reads as RLS inactive to `TenancyGuard`.
+  @tenant_tables ~w(notes attachments api_keys vaults user_agreements onboarding_actions crdt_update_log note_links vault_index_states vault_index_update_log account_exports note_revisions subscriptions note_bodies note_attrs frontmatter_keys embedding_cache chunk_points rebuild_manifest rebuild_manifest_vaults attachment_uploads note_index_state folders name_terms keyword_feed keyword_deletions crdt_lineage_archive)a
 
   @doc """
   The tables guarded by `prepare_query/3`, which must equal the set of tables
@@ -245,6 +247,52 @@ defmodule Engram.Repo do
         Process.delete(:engram_tenant_snapshot)
       end
     end
+  end
+
+  # NOLOGIN roles a tenant-less DISCOVERY read switches to (#1867). Each one's
+  # `*_discovery` SELECT policy is scoped TO it, so a plain engram_app query
+  # with no tenant set never gets the discovery read. Created by
+  # `Engram.Release.prepare_database/0`; engram_app holds each one
+  # `WITH INHERIT FALSE, SET TRUE`.
+  @discovery_roles [:engram_key_lookup, :engram_sub_lookup]
+  @type discovery_role :: :engram_key_lookup | :engram_sub_lookup
+
+  @doc """
+  Runs `fun` as a discovery role (`engram_key_lookup` for API keys,
+  `engram_sub_lookup` for subscriptions by Paddle id): in its own transaction,
+  under `SET LOCAL ROLE`, with the tenant tripwire off (`cross_tenant/1`).
+  The role in effect before is restored before the transaction ends, because
+  `SET LOCAL` survives a savepoint release (see `run_with_tenant/2`), and a
+  plain reset to `none` inside an enclosing `with_tenant/2` on a superuser
+  connection would leave the rest of that block unenforced.
+
+  Only for a read whose owner is the thing being looked up, so there is no
+  tenant to scope by. Returns `fun`'s result. Owns the `after_commit/1`
+  queue like `transaction_after_commit/1`: anything queued during the read
+  runs once its transaction has ended and the connection is released.
+  """
+  @spec as_discovery_role(discovery_role(), (-> result)) :: result when result: term()
+  def as_discovery_role(role, fun) when role in @discovery_roles and is_function(fun, 0) do
+    {:ok, result} =
+      transaction_after_commit(fn ->
+        # MATERIALIZED: the previous role is read before the switch.
+        %{rows: [[previous, _]]} =
+          query!(
+            "WITH prev AS MATERIALIZED (SELECT current_setting('role') AS r) " <>
+              "SELECT r, set_config('role', $1, true) FROM prev",
+            [Atom.to_string(role)],
+            source: "discovery_role_enter"
+          )
+
+        result = cross_tenant(fun)
+
+        _ =
+          query!("SELECT set_config('role', $1, true)", [previous], source: "discovery_role_exit")
+
+        result
+      end)
+
+    result
   end
 
   @doc """

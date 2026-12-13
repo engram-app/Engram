@@ -2,7 +2,7 @@ defmodule Engram.Repo.Migrations.NullStaleIndexHashesMigrateDataTest do
   # async: false: the migration takes ACCESS EXCLUSIVE locks on notes/chunks.
   use Engram.DataCase, async: false
 
-  alias Engram.Notes.{Chunk, Note}
+  alias Engram.Notes.Note
   alias Engram.Repo
 
   Engram.MigrationFile.load!("20261004120000_null_stale_index_hashes_migrate_data.exs")
@@ -25,18 +25,13 @@ defmodule Engram.Repo.Migrations.NullStaleIndexHashesMigrateDataTest do
     )
   end
 
+  # Raw SQL: the `Chunk` schema is gone (release R5). The migration under test
+  # still reads `chunks`, which the test DB keeps (`:contract_floors` `:hold`).
   defp with_chunk(note) do
-    Repo.insert!(
-      %Chunk{
-        note_id: note.id,
-        user_id: note.user_id,
-        vault_id: note.vault_id,
-        position: 0,
-        char_start: 0,
-        char_end: 1,
-        qdrant_point_id: Ecto.UUID.generate()
-      },
-      skip_tenant_check: true
+    Repo.query!(
+      "INSERT INTO chunks (note_id, user_id, vault_id, position, char_start, char_end, " <>
+        "qdrant_point_id) VALUES ($1, $2, $3, 0, 0, 1, $4)",
+      Enum.map([note.id, note.user_id, note.vault_id, Ecto.UUID.generate()], &Ecto.UUID.dump!/1)
     )
 
     note

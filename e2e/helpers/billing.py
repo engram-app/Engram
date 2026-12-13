@@ -48,6 +48,11 @@ TEST_USER_OVERRIDES = {
     # Free `notes_cap` is 2,000. The session vault is shared by ~110 tests and
     # accumulates notes across a run, so a cap here 402s unrelated tests late.
     "notes_cap": -1,
+    # Free `interactions_per_day` is 60 and every successful MCP `tools/call`
+    # spends one whatever the credential (X-Plugin-Version exempts only REST).
+    # The session user's MCP tests run ~40 calls plus polling loops, so a run
+    # would refuse late MCP tests as `rate_limited`.
+    "interactions_per_day": -1,
 }
 
 

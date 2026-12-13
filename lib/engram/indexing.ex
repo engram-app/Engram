@@ -22,7 +22,6 @@ defmodule Engram.Indexing do
   alias Engram.KeywordStore
   alias Engram.KeywordStore.FeedKey
   alias Engram.Logger.Metadata
-  alias Engram.Notes.Chunk
   alias Engram.Notes.ChunkPoint
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
@@ -955,10 +954,9 @@ defmodule Engram.Indexing do
     end
   end
 
-  # The note's rows, from `chunk_points` once readers moved (`ChunkRows.source/0`).
+  # The note's `chunk_points` rows.
   defp note_point_count(note_id) do
-    {schema, _point} = ChunkRows.source()
-    Repo.one(from(o in schema, where: o.note_id == ^note_id, select: count()))
+    Repo.one(from(o in ChunkPoint, where: o.note_id == ^note_id, select: count()))
   end
 
   # nil: no ceiling.
@@ -970,10 +968,10 @@ defmodule Engram.Indexing do
   end
 
   @doc """
-  The account's search points: its `chunks` rows, one per Qdrant point.
+  The account's search points: its `chunk_points` rows, one per Qdrant point.
   Once every note is counted (`DataMigrations.NoteIndexState.counted?/0`) a SUM of its notes'
   `note_index_state.points` by vault, else the `count(*)` over its chunks.
-  `exact: true` always counts the chunks: for a caller that drops dense
+  `exact: true` always counts the rows: for a caller that drops dense
   vectors on the answer, where a counter drifted too high must never act.
   """
   @spec point_count(Ecto.UUID.t(), keyword()) :: non_neg_integer()
@@ -1010,21 +1008,15 @@ defmodule Engram.Indexing do
         select: {v.user_id, type(sum(s.points), :integer)}
       )
     else
-      case ChunkRows.source() do
-        {ChunkPoint, _} ->
-          from(n in Note,
-            as: :owner,
-            where: n.kind == "note",
-            inner_lateral_join: c in subquery(ChunkRows.note_count(:owner)),
-            on: true,
-            group_by: n.user_id,
-            having: sum(c.n) > 0,
-            select: {n.user_id, type(sum(c.n), :integer)}
-          )
-
-        {Chunk, _} ->
-          from(c in Chunk, as: :owner, group_by: c.user_id, select: {c.user_id, count()})
-      end
+      from(n in Note,
+        as: :owner,
+        where: n.kind == "note",
+        inner_lateral_join: c in subquery(ChunkRows.note_count(:owner)),
+        on: true,
+        group_by: n.user_id,
+        having: sum(c.n) > 0,
+        select: {n.user_id, type(sum(c.n), :integer)}
+      )
     end
   end
 
@@ -1197,13 +1189,12 @@ defmodule Engram.Indexing do
   end
 
   @doc """
-  Whether `note_id` has any chunk row (`ChunkRows.source/0`). In the
+  Whether `note_id` has any `chunk_points` row. In the
   caller's tenant: unscoped, RLS reads false for a note that has rows.
   """
   @spec has_rows?(Ecto.UUID.t()) :: boolean()
   def has_rows?(note_id) do
-    {schema, _point} = ChunkRows.source()
-    Repo.exists?(from(c in schema, where: c.note_id == ^note_id))
+    Repo.exists?(from(c in ChunkPoint, where: c.note_id == ^note_id))
   end
 
   # Shared with index_note/2's no_chunks branch: same [:engram, :indexing,
@@ -1222,8 +1213,7 @@ defmodule Engram.Indexing do
     )
   end
 
-  # Rows per `chunks` statement (`ChunkRows.write!/3`) and per
-  # `chunk_points` / `note_attrs` insert. A chunk row binds 10 parameters
+  # Rows per `chunk_points` / `note_attrs` insert. A chunk row binds 10 parameters
   # (`chunk_row/4`) and a `chunk_points` row 10 against the protocol's
   # 65535 cap, which leaves room for 6553; 3000 keeps a margin (as Links'
   # @insert_chunk) so a new column cannot silently re-arm the overflow.
@@ -1291,11 +1281,11 @@ defmodule Engram.Indexing do
          # (`identity_payload/1`), which no edit, tag, date or move changes
          # (R3a, the immutable chunk payload). No payload write, ever.
          :ok <- upsert_points_batched(qdrant_points) do
-      # Only the rows that changed (`ChunkRows.write!/3`). One transaction
+      # The note's rows in one transaction,
       # so OrphanSweep can never scroll a live point during the window where
       # its row is momentarily absent.
       #
-      # `with_tenant` rather than a bare `Repo.transaction`: `chunks` carries
+      # `with_tenant` rather than a bare `Repo.transaction`: chunk rows carry
       # FORCE ROW LEVEL SECURITY with a `WITH CHECK` on
       # `current_setting('app.current_tenant', true)`, and `skip_tenant_check`
       # suppresses only Engram's own `prepare_query/3` guard — it sets nothing
@@ -1309,14 +1299,12 @@ defmodule Engram.Indexing do
       # the comment above depends on is unchanged.
       committed =
         Repo.with_tenant(note.user_id, fn ->
-          # Lock order (`ChunkRows`): the note, its chunks and
-          # `chunk_points`, then its note_index_state row. The tier stamp writes that row (through
+          # Lock order (`ChunkRows`): the note, its `chunk_points`
+          # rows, then its note_index_state row. The tier stamp writes that row (through
           # the notes trigger), so it follows the chunk writes.
           content_current!(note)
-          :ok = ChunkRows.write!(note.id, chunk_rows, @insert_batch)
           write_point_rows(note, Map.get(prepared, :point_rows))
-          # After both tables (it counts the one readers read,
-          # `ChunkRows.table/0`), before the tier stamp takes the state row.
+          # After the rows, before the tier stamp takes the state row.
           _ = ChunkRows.recount!([note.id])
 
           # The kwsearch feed's rows commit with the chunk rows (a no-op while
@@ -1547,7 +1535,13 @@ defmodule Engram.Indexing do
          do: delete_note_points_except(note, Enum.map(points, & &1.id) ++ reused, :replaced)
   end
 
-  defp delete_point_ids(note, ids), do: delete_points(note.user_id, ids)
+  # An index pass's own stale points (`KeywordStore.delete_pass_points/2`:
+  # the feed's rows for them are the pass's in-commit `delete_note_except`).
+  defp delete_point_ids(note, ids) do
+    both_legs(Qdrant.delete_points(collection(), ids), fn ->
+      KeywordStore.delete_pass_points(note.user_id, ids)
+    end)
+  end
 
   # Every index delete goes through `delete_points/2`, `delete_user_points/2`,
   # `delete_vault_points/2` and this one, so the keyword store
@@ -1957,7 +1951,6 @@ defmodule Engram.Indexing do
           if Keyword.get(opts, :trashed_only, false) and live_note?(note.id) do
             flag_notes_for_rebuild([note.id], Repo)
           else
-            Repo.delete_all(from(c in Chunk, where: c.note_id == ^note.id))
             Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id))
             _ = ChunkRows.recount!([note.id])
           end
@@ -2005,12 +1998,10 @@ defmodule Engram.Indexing do
   def point_ids_for_note(note) do
     {:ok, point_ids} =
       Repo.with_tenant(note.user_id, fn ->
-        {schema, point} = ChunkRows.source()
-
-        schema
+        ChunkPoint
         |> where([c], c.note_id == ^note.id)
         |> order_by([c], c.position)
-        |> select([c], field(c, ^point))
+        |> select([c], c.point_id)
         |> Repo.all()
       end)
 
@@ -3369,10 +3360,15 @@ defmodule Engram.Indexing do
   # One encode call per distinct `sparse_opts/1` (plain chunks, merged
   # groups, floor points), results back in `chunks` order. The plain group
   # calls the /4 arity: test doubles implement only that one.
-  defp encode_sparse(chunks, filter_key, avgdl, language) do
+  # `key` (a `FeedKey` while the kwsearch feed is written) asks the encoder
+  # for each chunk's feed terms from the same tokenizing pass (review #13):
+  # the elements are then `{sparse, doc_len, terms}`.
+  defp encode_sparse(chunks, filter_key, avgdl, language, key) do
+    feed = if match?(%FeedKey{index?: true}, key), do: [feed: true], else: []
+
     chunks
     |> Enum.with_index()
-    |> Enum.group_by(fn {chunk, _i} -> sparse_opts(chunk) end)
+    |> Enum.group_by(fn {chunk, _i} -> sparse_opts(chunk) ++ feed end)
     |> Enum.flat_map(fn {opts, group} ->
       texts = Enum.map(group, fn {chunk, _i} -> chunk.context_text end)
 
@@ -3670,10 +3666,7 @@ defmodule Engram.Indexing do
     with {:ok, content_key} <- Crypto.dek_content_hash_key(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
       rows = stored_rows(note)
-
-      chunks =
-        (length(rows) < length(chunks) and merged_like(chunks, length(rows))) ||
-          chunks
+      chunks = stored_shape(rows, chunks)
 
       case match_stored_points(rows, chunks, content_key, note) do
         {[], unmatched} ->
@@ -3682,12 +3675,16 @@ defmodule Engram.Indexing do
         {matched, unmatched} ->
           avgdl = avgdl(note.user_id, note.vault_id)
           language = note_language(chunks)
-          sparse = encode_sparse(Enum.map(matched, &elem(&1, 0)), filter_key, avgdl, language)
-          key = FeedKey.new(filter_key, language)
+          key = FeedKey.for_note(note, filter_key, language)
+
+          sparse =
+            encode_sparse(Enum.map(matched, &elem(&1, 0)), filter_key, avgdl, language, key)
 
           {points, lengths} =
-            Enum.zip_with(matched, sparse, fn {chunk, point_id}, {vector, doc_len} ->
-              {feed_entry(%{id: point_id, sparse: vector}, chunk, key),
+            Enum.zip_with(matched, sparse, fn {chunk, point_id}, encoded ->
+              {vector, doc_len, terms} = with_terms(encoded)
+
+              {feed_entry(%{id: point_id, sparse: vector}, chunk, key, terms),
                {point_id, if(capped_length?(chunk), do: nil, else: doc_len)}}
             end)
             |> Enum.unzip()
@@ -3702,7 +3699,43 @@ defmodule Engram.Indexing do
     end
   end
 
-  # `chunks.token_count` is the only input to the vault's `avgdl`, so a
+  # The chunks `rows` were built from: a merged note as its merge (by the
+  # stored row count, see `resparse/3`).
+  defp stored_shape(rows, chunks),
+    do: (length(rows) < length(chunks) and merged_like(chunks, length(rows))) || chunks
+
+  @doc """
+  The kwsearch docs of `note` (decrypted) for a bulk load
+  (`Engram.KeywordStore.Tantivy.Bulk`), matched to `rows` (its
+  `stored_rows/1`, read under the note's lock) the way `resparse_note/2`
+  matches them; a floored note's rows by its floor plan's offsets. Returns
+  `{:ok, docs, key}`: `[%{id: point_id, text: context_text}]` for every row
+  this content still matches, and the note's `FeedKey`. Writes nothing.
+  """
+  @spec keyword_docs(map(), map(), list()) ::
+          {:ok, [%{id: String.t(), text: iodata()}], FeedKey.t() | nil} | {:error, term()}
+  def keyword_docs(note, user, rows) do
+    chunks = Markdown.parse(note.content || "", note.path)
+
+    {chunks, language} =
+      if floor_tier(note) do
+        plan = floor_plan(note, chunks)
+        {for({:embed, c} <- plan.entries, do: c), plan.language}
+      else
+        chunks = stored_shape(rows, chunks)
+        {chunks, note_language(chunks)}
+      end
+
+    with {:ok, content_key} <- Crypto.dek_content_hash_key(user),
+         {:ok, filter_key} <- Crypto.dek_filter_key(user) do
+      {matched, _unmatched} = match_stored_points(rows, chunks, content_key, note)
+
+      {:ok, for({chunk, id} <- matched, do: %{id: id, text: chunk.context_text}),
+       FeedKey.for_note(note, filter_key, language)}
+    end
+  end
+
+  # `chunk_points.token_count` is the only input to the vault's `avgdl`, so a
   # resparse that changes what is encoded must move the stored lengths with
   # it, or BM25 normalizes against lengths of a string it no longer encodes.
   # One statement for the whole note.
@@ -3710,28 +3743,24 @@ defmodule Engram.Indexing do
     {ids, counts} = Enum.unzip(lengths)
     ids = Enum.map(ids, &Ecto.UUID.dump!/1)
 
-    # The `chunk_points` twins move with them (step 1 of retiring `chunks`).
-    set_lengths = fn schema, point ->
-      schema
-      |> join(
-        :inner,
-        [r],
-        v in fragment("SELECT * FROM unnest(?::uuid[], ?::int[]) AS v(id, n)", ^ids, ^counts),
-        on: field(r, ^point) == v.id
-      )
-      |> where([r], r.note_id == ^note.id)
-      |> update([r, v], set: [token_count: v.n])
-      |> Repo.update_all([])
-    end
-
     {:ok, {updated, _}} =
       Repo.with_tenant(note.user_id, fn ->
         :ok = ChunkRows.lock_notes!([note.id])
-        chunks = set_lengths.(Chunk, :qdrant_point_id)
-        points = set_lengths.(ChunkPoint, :point_id)
+
+        updated =
+          ChunkPoint
+          |> join(
+            :inner,
+            [r],
+            v in fragment("SELECT * FROM unnest(?::uuid[], ?::int[]) AS v(id, n)", ^ids, ^counts),
+            on: r.point_id == v.id
+          )
+          |> where([r], r.note_id == ^note.id)
+          |> update([r, v], set: [token_count: v.n])
+          |> Repo.update_all([])
+
         _ = ChunkRows.recount!([note.id])
-        # The rows readers read (`ChunkRows.source/0`) are the ones matched.
-        if ChunkRows.points?(), do: points, else: chunks
+        updated
       end)
 
     # Fewer rows than points: a concurrent EmbedNote replaced the note's chunk
@@ -3753,38 +3782,28 @@ defmodule Engram.Indexing do
   end
 
   defp stored_rows(note) do
-    {:ok, rows} =
-      Repo.with_tenant(note.user_id, fn ->
-        if ChunkRows.points?(), do: stored_point_rows(note), else: stored_chunk_rows(note)
-      end)
-
-    rows
+    note.user_id |> stored_rows_by_note([note.id]) |> Map.get(note.id, [])
   end
 
-  defp stored_point_rows(note) do
-    ChunkPoint
-    |> where([p], p.note_id == ^note.id)
-    |> select(
-      [p],
-      {p.context_hmac, p.point_id, {p.position, p.char_start, p.char_end}, p.slice_sum}
-    )
-    |> Repo.all()
-  end
-
-  defp stored_chunk_rows(note) do
+  @doc """
+  The stored `chunk_points` rows of `note_ids` (one tenant), by note id: what
+  `resparse_note/2` and `keyword_docs/3` match chunks against. One query.
+  """
+  @spec stored_rows_by_note(term(), [term()]) :: %{term() => list()}
+  def stored_rows_by_note(user_id, note_ids) do
     {:ok, rows} =
-      Repo.with_tenant(note.user_id, fn ->
-        Chunk
-        |> join(:left, [c], p in ChunkPoint, on: p.point_id == c.qdrant_point_id)
-        |> where([c], c.note_id == ^note.id and not is_nil(c.qdrant_point_id))
+      Repo.with_tenant(user_id, fn ->
+        ChunkPoint
+        |> where([p], p.note_id in ^note_ids)
         |> select(
-          [c, p],
-          {c.context_hmac, c.qdrant_point_id, {c.position, c.char_start, c.char_end}, p.slice_sum}
+          [p],
+          {p.note_id,
+           {p.context_hmac, p.point_id, {p.position, p.char_start, p.char_end}, p.slice_sum}}
         )
         |> Repo.all()
       end)
 
-    rows
+    Enum.group_by(rows, &elem(&1, 0), &elem(&1, 1))
   end
 
   defp match_stored_points(rows, chunks, content_key, note) do
@@ -4023,8 +4042,16 @@ defmodule Engram.Indexing do
     # (dirty CPU scheduler) tokenizes all of it, unbounded by `@docs_per_call`.
     # Fine for notes of a few MB; split the text and merge term counts if a
     # floor encode ever shows up as a long dirty-scheduler hold.
+    key = FeedKey.for_note(note, filter_key, language)
+
     sparse =
-      encode_sparse(for({:embed, chunk} <- plan.entries, do: chunk), filter_key, avgdl, language)
+      encode_sparse(
+        for({:embed, chunk} <- plan.entries, do: chunk),
+        filter_key,
+        avgdl,
+        language,
+        key
+      )
 
     {built, _spent} =
       plan.entries
@@ -4035,7 +4062,7 @@ defmodule Engram.Indexing do
       )
 
     with {:ok, built, pending} <-
-           keyword_index(note, built, FeedKey.new(filter_key, language)),
+           keyword_index(note, built, key),
          {:ok, prepared} <- prepared_map(note, plan, built, dek, note_payload, rebuild?, flat),
          do: {:ok, Map.put(prepared, :keyword_pending, pending)}
   end
@@ -4048,8 +4075,8 @@ defmodule Engram.Indexing do
   # re-tokenizes the text under the same key. In memory only, never logged.
   defp keyword_index(note, built, key) do
     entries =
-      for %{point: %{id: id}, sparse: s, chunk: c} <- built,
-          do: feed_entry(%{id: id, sparse: s}, c, key)
+      for %{point: %{id: id}, sparse: s, chunk: c} = b <- built,
+          do: feed_entry(%{id: id, sparse: s}, c, key, Map.get(b, :terms))
 
     with {:ok, vectors, pending} <- KeywordStore.index(keyword_scope(note), entries, key) do
       {:ok, Enum.map(built, &merge_keyword_vectors(&1, vectors)), pending}
@@ -4059,10 +4086,18 @@ defmodule Engram.Indexing do
   defp keyword_scope(note),
     do: %{user_id: note.user_id, vault_id: note.vault_id, note_id: note.id}
 
-  # The chunk's plaintext rides in an entry only while the feed is written
-  # (`key` non-nil), which re-counts it; the sparse store never sees it.
-  defp feed_entry(entry, _chunk, nil), do: entry
-  defp feed_entry(entry, chunk, _key), do: Map.put(entry, :text, chunk.context_text)
+  # While the feed is written (`key` non-nil) an entry carries the chunk's
+  # feed terms, from the sparse encode's own pass; the sparse store never
+  # sees them. Plaintext only where no pass made terms (the Welcome guard).
+  defp feed_entry(entry, _chunk, nil, _terms), do: entry
+
+  defp feed_entry(entry, _chunk, _key, terms) when is_binary(terms),
+    do: Map.put(entry, :terms, terms)
+
+  defp feed_entry(entry, chunk, _key, nil), do: Map.put(entry, :text, chunk.context_text)
+
+  defp with_terms({sparse, doc_len, terms}), do: {sparse, doc_len, terms}
+  defp with_terms({sparse, doc_len}), do: {sparse, doc_len, nil}
 
   defp merge_keyword_vectors(%{point: %{id: id} = p} = built, vectors),
     do: %{built | point: %{p | vector: Map.merge(p.vector, Map.get(vectors, id, %{}))}}
@@ -4184,8 +4219,9 @@ defmodule Engram.Indexing do
 
   # `doc_len` is the raw token count from the same tokenization pass as the
   # sparse vector, also persisted as `chunks.token_count`.
-  defp build_entry({:embed, chunk}, {ctx, point_id}, [{vector, {sparse, doc_len}} | rest]) do
+  defp build_entry({:embed, chunk}, {ctx, point_id}, [{vector, encoded} | rest]) do
     {note, note_payload} = ctx
+    {sparse, doc_len, terms} = with_terms(encoded)
 
     # A point carries its note's identity only (`identity_payload/1`): its
     # text, title and heading live in Postgres (Task 11) and so do its
@@ -4208,6 +4244,7 @@ defmodule Engram.Indexing do
       kind: metric_kind(note.path, chunk.kind),
       dense?: vector != nil,
       sparse: sparse,
+      terms: terms,
       chunk: chunk
     }
 

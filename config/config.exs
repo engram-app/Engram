@@ -243,7 +243,12 @@ config :engram, Oban,
     # engram-infra (main/envs/prod/ecs.tf) and nothing there points back here,
     # so a copy in this repo would silently go stale — the same cross-file rot
     # that made the original 10 a leftover rather than a decision.
-    crdt_checkpoint: 3
+    crdt_checkpoint: 3,
+    # Direct-to-S3 attachment read-backs (Engram.Workers.VerifyAttachment).
+    # Per node. Each job holds at most 8 concurrent 8 MiB segment reads
+    # (about 64 MiB), so 4 is about 256 MiB of the 2 GiB worker task, and a
+    # large file cannot stall small ones. ObanQueueConfigTest pins it.
+    attachment_verify: 4
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by
@@ -334,10 +339,18 @@ config :engram, Oban,
         # Blobs of attachments soft-deleted over 24h ago (#2159): a soft
         # delete never touches storage, this reaps the bytes later.
         {"3 * * * *", Engram.Workers.AttachmentBlobGC},
+        # Pending attachment verifies (#2896): the oldest-pending alert and
+        # the stuck-row re-enqueue. Each run chains the next 5 min out; this
+        # hourly entry restarts a lost chain.
+        {"32 * * * *", Engram.Workers.VerifyAttachmentSweep},
         # keyword_feed trim (security F2): a no-op unless the Tantivy keyword
         # store is configured; there each run chains the next 5 min out and
         # this hourly entry restarts a lost chain.
         {"47 * * * *", Engram.Workers.TrimKeywordFeed},
+        # kwsearch bulk load, reload and drift repair (roadmap P2 tasks 3
+        # and 5): a no-op unless the feed is written; chains while a walk is
+        # open, this hourly entry restarts a lost chain.
+        {"52 * * * *", Engram.Workers.ReconcileKeywordIndex},
         # Paddle drift check. Daily: drift logs at :error to Sentry, and a
         # repair is manual, so more runs would only repeat the alert.
         {"0 2 * * *", Engram.Billing.Workers.PaddleReconcile},
@@ -356,6 +369,10 @@ config :engram, Oban,
         # job per vault, restores from bucket versions (#2159). Also queued
         # on the read that finds a blob missing.
         {"45 10 * * *", Engram.Workers.ReconcileAttachmentBlobs},
+        # Bloated CRDT docs rebuilt as a new lineage generation (25 per run),
+        # and expired lineage archives purged. Compaction is a no-op until
+        # the `crdt_compaction` flag is on and the plugin floor speaks `gen`.
+        {"15 10 * * *", Engram.Workers.CrdtCompact},
         # Cross-store reconciliation (#1576): a note whose points are gone is
         # unsearchable until this finds it. Daily because a pass is
         # O(collection); revisit around 1M points with a resumable cursor.
@@ -525,6 +542,8 @@ config :logger, :default_formatter,
     :upstream,
     :user_agent,
     :user_id,
+    # Hashed account id (`Engram.Crypto.HMAC.hash_user_id/1`), e.g. egress_heavy_account.
+    :user_id_hmac,
     :vault_id,
     :vaults_left,
     :visibility,
@@ -571,7 +590,11 @@ config :phoenix, :filter_parameters, [
   "token",
   "secret",
   "code",
-  "authorization"
+  "authorization",
+  # Direct-to-S3 attachments (#2896): a client-generated file key (start)
+  # and the unkeyed plaintext digest (complete, a fingerprint of the file).
+  "file_key",
+  "plaintext_digest"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

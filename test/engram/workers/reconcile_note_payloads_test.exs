@@ -20,7 +20,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsTest do
   alias Engram.Indexing
   alias Engram.Indexing.PayloadV6
   alias Engram.Notes
-  alias Engram.Notes.{Chunk, Note, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
   alias Engram.ServiceConfig
   alias Engram.Vector.{FilterId, QdrantLayout}
   alias Engram.Workers.DataMigrationsRunner
@@ -208,7 +208,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsTest do
       vault = Repo.get!(Engram.Vaults.Vault, ctx.stale.vault_id, skip_tenant_check: true)
 
       Repo.update_all(
-        from(c in Chunk, where: c.user_id == ^ctx.user.id),
+        from(c in ChunkPoint, where: c.user_id == ^ctx.user.id),
         [set: [context_hmac: nil]],
         skip_tenant_check: true
       )
@@ -872,7 +872,7 @@ defmodule Engram.Workers.ReconcileNotePayloadsTest do
     do: Engram.Fixtures.raw_note!(note.id)
 
   defp point_ids(note) do
-    Repo.all(from(c in Chunk, where: c.note_id == ^note.id, select: c.qdrant_point_id),
+    Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, select: c.point_id),
       skip_tenant_check: true
     )
   end

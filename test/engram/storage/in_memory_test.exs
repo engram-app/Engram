@@ -31,6 +31,6 @@ defmodule Engram.Storage.InMemoryTest do
     key = "in-memory-test/#{System.unique_integer([:positive])}"
     {:ok, id} = InMemory.start_multipart(key)
     {:ok, e1} = InMemory.upload_part(key, id, 1, "x")
-    assert :ok = InMemory.complete_multipart_upload(key, id, [%{part_number: 1, etag: e1}])
+    assert {:ok, _} = InMemory.complete_multipart_upload(key, id, [%{part_number: 1, etag: e1}])
   end
 end

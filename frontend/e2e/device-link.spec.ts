@@ -68,6 +68,8 @@ async function signInAndOpenLink(
 ): Promise<void> {
 	await signIn(page, email);
 	await page.goto(`/link?code=${userCode}`);
+	// A code that arrived in the URL stops on "did you start this?" first.
+	await page.getByRole("button", { name: "Yes, I started this. Continue" }).click();
 	// A first vault greets ("Welcome to Engram"); otherwise the picker title.
 	await expect(
 		page.getByRole("heading", { name: /^(?:Choose a vault to sync|Welcome to Engram)$/u }),

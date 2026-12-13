@@ -38,6 +38,7 @@ defmodule Engram.Release.BootStep do
 
   alias Engram.DataMigrations
   alias Engram.Logger.Metadata
+  alias Engram.Repo.Maintenance
   alias Engram.ServiceConfig.Flags
 
   require Logger
@@ -290,6 +291,105 @@ defmodule Engram.Release.BootStep do
   end
 
   @doc """
+  Runs `fun.(repo)` over every tenant's rows, in one transaction bounded by
+  what is left of the boot budget: `{:ok, result}` or `{:error, e}` (a
+  raise included; under #{@min_statement_ms} ms left, `:boot_budget_spent`).
+  The migrator owns the tenant tables but is not a superuser, so FORCE RLS
+  filters every row it reads or writes: in prod a statement on its session
+  sees nothing. The maintenance credential's `maintenance_all` policies
+  see every tenant, so `fun` runs there when it is configured (SaaS), on a
+  one-connection pool opened for it (the eval starts no app). Without it
+  (self-host, whose migrator is a superuser) it runs on the migrator
+  session.
+  """
+  @spec cross_tenant(session(), (module() -> term())) :: {:ok, term()} | {:error, term()}
+  def cross_tenant(%{repo: repo} = session, fun) do
+    left = statement_ms(session)
+
+    cond do
+      left < @min_statement_ms ->
+        {:error, :boot_budget_spent}
+
+      Application.get_env(:engram, :maintenance_repo_enabled, false) ->
+        with_maintenance(fn ->
+          Maintenance.transaction(
+            fn ->
+              _ = Maintenance.query!("SET LOCAL statement_timeout = #{left}")
+              fun.(Maintenance)
+            end,
+            timeout: left + 5_000
+          )
+        end)
+
+      true ->
+        repo.transaction(
+          fn ->
+            _ = repo.query!("SET LOCAL statement_timeout = #{left}")
+            fun.(repo)
+          end,
+          timeout: left + 5_000
+        )
+    end
+  rescue
+    e -> {:error, e}
+  end
+
+  # The running pool when there is one (a node, a test); else one connection
+  # from the pool's config, for this call only, stopped after it.
+  defp with_maintenance(fun) do
+    case Process.whereis(Maintenance) do
+      nil ->
+        {:ok, pid} = Maintenance.start_link(name: nil, pool_size: 1)
+
+        try do
+          _ = Maintenance.put_dynamic_repo(pid)
+          fun.()
+        after
+          _ = Maintenance.put_dynamic_repo(Maintenance)
+          Supervisor.stop(pid)
+        end
+
+      _pid ->
+        fun.()
+    end
+  end
+
+  @exclusive_attempts 3
+  @exclusive_backoff_ms 250
+
+  @doc """
+  One statement that takes ACCESS EXCLUSIVE on a table other sessions use
+  (a column drop, a table drop): `query/4` under the session's 5 s
+  `lock_timeout`, a lock timeout retried up to #{@exclusive_attempts}
+  attempts with a growing pause, inside the boot budget (`query/4` refuses
+  a statement once it is spent). Each failed wait is a warning
+  `<step> <what> lock timeout attempt=<n>; retrying`. Any other error, or
+  the last timeout, is `{:defer, error}`: the ledger stays open and the next
+  boot retries.
+  """
+  @spec exclusive(session(), String.t(), String.t(), String.t(), pos_integer()) ::
+          :ok | {:defer, term()}
+  def exclusive(session, sql, step, what, attempt \\ 1) do
+    case query(session, sql) do
+      {:ok, _} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}}
+      when attempt < @exclusive_attempts ->
+        Logger.warning(
+          "#{step} #{what} lock timeout attempt=#{attempt}; retrying",
+          Metadata.with_category(:warning, :boot, migration: step)
+        )
+
+        Process.sleep(@exclusive_backoff_ms * attempt)
+        exclusive(session, sql, step, what, attempt + 1)
+
+      {:error, e} ->
+        {:defer, e}
+    end
+  end
+
+  @doc """
   The `statement_timeout` a statement of `session` gets: what is left of the
   boot budget, at most #{@max_statement_ms} ms.
   """
@@ -410,6 +510,28 @@ defmodule Engram.Release.BootStep do
 
   @spec bad(Path.t()) :: no_return()
   defp bad(path), do: raise("#{path}: expected one @statements list of string literals")
+
+  # A hot table's stall bound (see `short_lock_wait/2`).
+  @short_lock_timeout "1s"
+
+  @doc """
+  Runs `fun` with the session's `lock_timeout` at #{@short_lock_timeout}
+  instead of #{@lock_timeout}, then back. For a statement whose lock WAIT
+  stalls a hot table: an FK drop takes ACCESS EXCLUSIVE on the referenced
+  table (Postgres removes its RI triggers), and while it waits every read
+  and write of that table queues behind it. `exclusive/5` inside still
+  retries a timeout, so a busy table costs a deferral, not an outage.
+  """
+  @spec short_lock_wait(session(), (-> result)) :: result when result: var
+  def short_lock_wait(%{repo: repo}, fun) do
+    repo.query!("SET lock_timeout = '#{@short_lock_timeout}'")
+
+    try do
+      fun.()
+    after
+      repo.query!("SET lock_timeout = '#{@lock_timeout}'")
+    end
+  end
 
   defp now, do: System.monotonic_time(:millisecond)
 

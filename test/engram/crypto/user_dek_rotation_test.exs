@@ -584,16 +584,6 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       {:ok, _} =
         Repo.with_tenant(user.id, fn ->
-          Repo.insert!(%Engram.Notes.Chunk{
-            note_id: note.id,
-            user_id: user.id,
-            vault_id: vault.id,
-            position: 0,
-            char_start: 0,
-            char_end: byte_size(text),
-            qdrant_point_id: point_id
-          })
-
           Repo.insert!(%Engram.Notes.ChunkPoint{
             point_id: point_id,
             note_id: note.id,
@@ -1197,14 +1187,13 @@ defmodule Engram.Crypto.UserDekRotationTest do
             )
 
           Repo.insert!(
-            %Engram.Notes.Chunk{
+            %Engram.Notes.ChunkPoint{
               note_id: note.id,
               user_id: user.id,
-              vault_id: vault.id,
               position: 0,
               char_start: 0,
               char_end: 4,
-              qdrant_point_id: Ecto.UUID.generate()
+              point_id: Ecto.UUID.generate()
             },
             skip_tenant_check: true
           )
@@ -1399,7 +1388,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert is_nil(reloaded_att.dek_version_pending)
 
       # Round-trip the blob through the storage layer using the new DEK.
-      {:ok, fetched} = Attachments.get_attachment(reloaded_user, vault, "img.png")
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded_user, vault, "img.png")
       assert fetched.content == <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1>>
     end
 
@@ -1521,9 +1510,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       assert :ok = UserDekRotation.rotate_user(user.id)
 
-      {:ok, fetched} = Attachments.get_attachment(reload_user(user), vault, "raced.txt")
-      assert {:segments, stream} = fetched.content
-      assert stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary() == bytes
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reload_user(user), vault, "raced.txt")
+      assert fetched.content == bytes
       assert {:ok, %{id: id}} = Uploads.complete(reload_user(user), vault, up.id)
       assert id == att.id
     end
@@ -1556,9 +1544,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
                Map.take(before, [:encryption_version, :upload_id, :segment_size, :segment_count])
 
       reloaded = reload_user(user)
-      {:ok, fetched} = Attachments.get_attachment(reloaded, vault, "big.txt")
-      assert {:segments, stream} = fetched.content
-      assert stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary() == bytes
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded, vault, "big.txt")
+      assert fetched.content == bytes
     end
 
     # A crashed run left the row marked pending with its file key (and the
@@ -1621,9 +1608,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       reloaded = reload_user(user)
       assert {:ok, ^new_dek} = Crypto.get_dek(reloaded)
-      {:ok, fetched} = Attachments.get_attachment(reloaded, vault, "done.txt")
-      assert {:segments, stream} = fetched.content
-      assert stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary() == bytes
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded, vault, "done.txt")
+      assert fetched.content == bytes
 
       sess_after = Repo.get!(Upload, sess.id, skip_tenant_check: true)
       assert {sess_after.wrapped_file_key, sess_after.file_key_nonce} == sess_key
@@ -1631,9 +1617,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert sess_after.dek_version == sess.dek_version + 1
       assert sess_after.path_ciphertext != sess.path_ciphertext
       assert {:ok, _} = Uploads.complete(reloaded, vault, sess.id)
-      {:ok, fetched} = Attachments.get_attachment(reloaded, vault, "half.txt")
-      assert {:segments, stream} = fetched.content
-      assert stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary() == pending
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded, vault, "half.txt")
+      assert fetched.content == pending
     end
 
     defp rewrap_under(wrapped, nonce, old_dek, new_dek, bound_id) do
@@ -1665,9 +1650,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       assert {:ok, _} = Uploads.complete(reloaded, vault, up.id)
 
-      {:ok, fetched} = Attachments.get_attachment(reloaded, vault, "inflight.txt")
-      assert {:segments, stream} = fetched.content
-      assert stream |> Enum.map(fn {:ok, b} -> b end) |> IO.iodata_to_binary() == bytes
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded, vault, "inflight.txt")
+      assert fetched.content == bytes
     end
   end
 
@@ -1727,7 +1711,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       # Round-trip: if rotation skipped the row, content still decrypts under old DEK
       # which is now gone → this would fail.
-      {:ok, fetched} = Attachments.get_attachment(reloaded_user, vault, "regression/img.png")
+      {:ok, fetched} = Engram.Fixtures.get_attachment(reloaded_user, vault, "regression/img.png")
       assert fetched.content == content
     end
 
@@ -2053,7 +2037,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       assert [nil] =
                Repo.all(
-                 from(c in Engram.Notes.Chunk,
+                 from(c in Engram.Notes.ChunkPoint,
                    where: c.note_id == ^note.id,
                    select: c.context_hmac
                  ),
@@ -3164,14 +3148,13 @@ defmodule Engram.Crypto.UserDekRotationTest do
       )
 
     Repo.insert!(
-      %Engram.Notes.Chunk{
+      %Engram.Notes.ChunkPoint{
         note_id: note.id,
         user_id: user.id,
-        vault_id: vault.id,
         position: 0,
         char_start: 0,
         char_end: 4,
-        qdrant_point_id: if(named?, do: bad, else: good),
+        point_id: if(named?, do: bad, else: good),
         context_hmac: "stale"
       },
       skip_tenant_check: true

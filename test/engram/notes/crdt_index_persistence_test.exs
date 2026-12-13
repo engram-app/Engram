@@ -36,6 +36,7 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
   alias Engram.{Crypto, Repo, Vaults}
 
   alias Engram.Notes.{
+    CrdtBridge,
     CrdtIndexDoc,
     CrdtIndexPersistence,
     CrdtIndexRegistry,
@@ -1369,6 +1370,24 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
 
       assert entry_count(doc) == 5
       assert client_ids(doc) == 1, "each roomless write minted its own Yjs client id"
+    end
+
+    test "roomless writes mint under the shared stable id for the vault", ctx do
+      :ok =
+        CrdtIndexPersistence.fold_roomless(ctx.user, ctx.vault.id, fn doc ->
+          doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.set("one.md", %{})
+          :ok
+        end)
+
+      {:ok, doc} = CrdtIndexPersistence.load_doc(ctx.user, ctx.vault.id)
+      {:ok, sv} = Yex.encode_state_vector(doc)
+      {:ok, clocks} = Yex.decode_state_vector(sv)
+
+      # The id predates the shared helper: pin its value so the move to
+      # `CrdtBridge.stable_client_id/2` cannot change it under live docs.
+      id = :erlang.phash2({:crdt_index_server, ctx.vault.id}, 4_294_967_296)
+      assert CrdtBridge.stable_client_id(:crdt_index_server, ctx.vault.id) == id
+      assert Map.keys(clocks) == [id]
     end
   end
 

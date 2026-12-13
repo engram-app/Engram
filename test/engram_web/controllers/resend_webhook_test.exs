@@ -31,6 +31,48 @@ defmodule EngramWeb.ResendWebhookTest do
     end
   end
 
+  # A validly signed delivery captured inside the 300 s window passes every
+  # signature and age check. Its `svix-id` is recorded once handled, so a
+  # verbatim replay is acknowledged and does nothing (the store Clerk uses).
+  describe "POST /webhooks/resend — svix-id replay store" do
+    test "a replayed delivery is acknowledged and not handled again", %{conn: conn} do
+      assert conn
+             |> post_resend("evt_replay", "email.bounced", ["replay@example.com"])
+             |> json_response(200)
+
+      assert Suppression.suppressed?("replay@example.com")
+      Engram.Repo.delete_all(Suppression)
+
+      assert build_conn()
+             |> post_resend("evt_replay", "email.bounced", ["replay@example.com"])
+             |> json_response(200)
+
+      refute Suppression.suppressed?("replay@example.com")
+    end
+
+    test "a different svix-id is handled", %{conn: conn} do
+      post_resend(conn, "evt_first", "email.bounced", ["first@example.com"])
+      Engram.Repo.delete_all(Suppression)
+
+      post_resend(build_conn(), "evt_second", "email.bounced", ["first@example.com"])
+
+      assert Suppression.suppressed?("first@example.com")
+    end
+
+    test "a rejected signature records nothing, so the real delivery still runs",
+         %{conn: conn} do
+      payload = ~s({"type":"email.bounced","data":{"to":["forged@example.com"]}})
+
+      conn
+      |> with_resend_headers("evt_forged", System.system_time(:second), "v1,bogus")
+      |> post("/webhooks/resend", payload)
+
+      post_resend(build_conn(), "evt_forged", "email.bounced", ["forged@example.com"])
+
+      assert Suppression.suppressed?("forged@example.com")
+    end
+  end
+
   describe "POST /webhooks/resend — event handling" do
     test "suppresses recipients on a bounce", %{conn: conn} do
       conn = post_resend(conn, "evt_b", "email.bounced", ["bounce@example.com"])

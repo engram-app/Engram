@@ -12,7 +12,7 @@ defmodule Engram.IndexingFloorTest do
   alias Engram.Indexing
   alias Engram.KeywordIndex.QdrantSparse
   alias Engram.Notes
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.Repo
@@ -53,7 +53,7 @@ defmodule Engram.IndexingFloorTest do
   defp chunk_rows(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position))
       end)
 
     rows
@@ -63,8 +63,10 @@ defmodule Engram.IndexingFloorTest do
     {:ok, avg} =
       Repo.with_tenant(user.id, fn ->
         Repo.one(
-          from(c in Chunk,
-            where: c.vault_id == ^vault.id and not is_nil(c.token_count),
+          from(c in ChunkPoint,
+            where:
+              c.note_id in subquery(from(n in Note, where: n.vault_id == ^vault.id, select: n.id)) and
+                not is_nil(c.token_count),
             select: avg(c.token_count)
           )
         )
@@ -259,7 +261,7 @@ defmodule Engram.IndexingFloorTest do
       assert_received {:delete, %{"filter" => %{"must_not" => [_], "must" => must}}}
       # The floor's stale and except deletes reach the keyword seam, keeping the floor point.
       note_id = note.id
-      [%{qdrant_point_id: floor_id}] = chunk_rows(note)
+      [%{point_id: floor_id}] = chunk_rows(note)
       assert_received {:keyword_store, :delete_note, [_user, _vault, ^note_id, keep, :replaced]}
       assert floor_id in keep
       assert by_id in must
@@ -334,7 +336,7 @@ defmodule Engram.IndexingFloorTest do
       refute Map.has_key?(point.payload, "text")
 
       {:ok, 1, 0, false} = Indexing.index_note_with_usage(note, vault, user, index_tier: "floor")
-      [%{qdrant_point_id: id}] = chunk_rows(note)
+      [%{point_id: id}] = chunk_rows(note)
 
       assert {:ok, %{^id => %{text: ""}}} = Notes.search_hits_by_qdrant_points(user, [id])
     end
@@ -392,10 +394,10 @@ defmodule Engram.IndexingFloorTest do
         end)
 
       assert :ok = perform_job(EmbedNote, %{"note_id" => note.id, "user_id" => user.id})
-      [%{qdrant_point_id: point_id}] = chunk_rows(note)
+      [%{point_id: point_id}] = chunk_rows(note)
 
       assert :ok = perform_job(EmbedNote, %{"note_id" => note.id, "user_id" => user.id})
-      assert [%{qdrant_point_id: ^point_id}] = chunk_rows(note)
+      assert [%{point_id: ^point_id}] = chunk_rows(note)
       assert reload(note).embed_budget_parked == nil
     end
 
@@ -511,7 +513,7 @@ defmodule Engram.IndexingFloorTest do
       end
     end
 
-    defp point_id(note), do: hd(chunk_rows(note)).qdrant_point_id
+    defp point_id(note), do: hd(chunk_rows(note)).point_id
 
     test "a term only in section 3 finds the floor note; its hit shows empty text", %{
       user: user,

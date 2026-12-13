@@ -50,13 +50,20 @@ export const CHECKOUT_CADENCES = ["monthly", "annual"] as const;
 
 // Where an "Upgrade" link was clicked: the post-wizard checklist, the 402
 // paywall dialog, the avatar menu, the Free sidebar footer, or
-// nowhere ("direct": billing opened unprompted).
+// nowhere ("direct": billing opened unprompted). Links from outside the web
+// app carry `?src=` (`upgrade-source.ts`): an MCP limit refusal ("mcp"), the
+// MCP near-cap warning ("mcp_warn"), the Obsidian plugin ("plugin") and
+// email ("email"). The backend builds those links in `Engram.Billing.LimitCopy`.
 export const UPGRADE_SOURCES = [
 	"checklist",
 	"paywall",
 	"user_menu",
 	"sidebar_footer",
 	"direct",
+	"mcp",
+	"mcp_warn",
+	"plugin",
+	"email",
 ] as const;
 export type UpgradeSource = (typeof UPGRADE_SOURCES)[number];
 

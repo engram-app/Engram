@@ -41,6 +41,17 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
   - `3` — user not found
   - `4` — FATAL: user deleted during rotation; data state may be inconsistent — investigate before retry
   - `5` — FATAL: prior rotation crashed mid-attachment with non-null `dek_version_pending`; restore S3 blobs from versioning + clear pending state + clear lock manually before retry
+  - `6` — attachment verifies are pending (direct-to-S3 uploads); the rotation
+    waits for them. Retry in a minute; after 10 minutes the user's direct
+    uploads drain to the server route so they finish.
+
+  ## After a rotation
+
+  An attachment whose direct upload failed or was given up before the
+  rotation (`verified = false`) keeps its hash under the old key, so it can
+  never be re-verified: only a new upload of the file replaces it. The task
+  lists how many such rows the user has (`mix engram.reverify_attachments`
+  marks them `needs_reupload`).
   """
 
   use Mix.Task
@@ -61,7 +72,17 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
     case UserDekRotation.rotate_user(user_id) do
       :ok ->
         IO.puts("rotation complete: user_id=#{user_id}")
+        warn_failed_attachments(user_id)
         :ok
+
+      {:error, :verify_pending} ->
+        IO.puts(
+          :stderr,
+          "WAIT: attachment verifies are pending for this user; retry in a minute " <>
+            "(after 10 minutes their direct uploads drain to the server route)"
+        )
+
+        exit({:shutdown, 6})
 
       {:error, :rotation_in_progress} ->
         IO.puts(
@@ -99,6 +120,30 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         )
 
         exit({:shutdown, 1})
+    end
+  end
+
+  # Spec 2026-12-09 M-3: rows that failed verify before this rotation hold a
+  # hash under the old key; only a user re-upload replaces them.
+  defp warn_failed_attachments(user_id) do
+    import Ecto.Query
+
+    count =
+      Engram.Repo.with_tenant!(user_id, fn ->
+        Engram.Repo.one(
+          from(a in Engram.Attachments.Attachment,
+            where: a.user_id == ^user_id and a.verified == false and is_nil(a.deleted_at),
+            select: count(a.id)
+          )
+        )
+      end)
+
+    if count > 0 do
+      IO.puts(
+        :stderr,
+        "WARNING: #{count} attachment(s) failed verify before this rotation and need a " <>
+          "re-upload by the user; they cannot be re-verified under the new key"
+      )
     end
   end
 end

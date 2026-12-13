@@ -5,7 +5,7 @@ _Last verified: 2026-10-03_
 **TL;DR:** Engram rate limiting is **BEAM only, zero Redis, no database on the request path.** Every limiter, including the `ai_searches_per_day` budget, is a Hammer ETS counter behind `EngramWeb.RateLimiter`.
 
 - **Short-window abuse/burst limiters** (preauth 60s, auth, `api_rps` 1s, Voyage RPM) and the **daily AI search budget** share one mechanism: per-node Hammer ETS + `Phoenix.PubSub` broadcast (`EngramWeb.RateLimiter.DistributedETS`). Eventually consistent, permissive on failure.
-- **`ai_searches_per_day`** is spent at the cost site, `Engram.Search.spend_search_budget/1`: `RateLimiter.hit("ai_search:<user_id>", 86_400_000, cap, :ai_search)`. Fixed, epoch-aligned 24h window (a user can spend the budget either side of a boundary), and the count resets when a node restarts, so a rolling deploy hands everyone a fresh budget. Accepted on purpose (#1553): it replaced a Postgres token bucket (`Engram.Usage.DailyCap` + `usage_buckets`) that was exact and durable but cost a DB round trip per search.
+- **Daily budgets** (`ai_searches_per_day`, `interactions_per_day`) have one owner, `Engram.DailyBudget`: `check/3` peeks before the work, `charge/3` hits after it (`"ai_search:<user_id>"` / `"interactions:<user_id>"`, scale `LimitCopy.day_ms()`, purposes `:ai_search` / `:interaction`). Search charges whatever it returned or raised except busy; interactions charge only a successful tool call or REST response. Uncapped users never touch the limiter (no ETS row, no PubSub broadcast); they bump `[:engram, :daily_budget, :unmetered]` instead. Fixed, epoch-aligned 24h window (a user can spend the budget either side of a boundary), and the count resets when a node restarts, so a rolling deploy hands everyone a fresh budget. Accepted on purpose (#1553): it replaced a Postgres token bucket (`Engram.Usage.DailyCap` + `usage_buckets`) that was exact and durable but cost a DB round trip per search.
 
 Backend selection (`EngramWeb.RateLimiter.backend/0`): `:ets` (self-host / dev / test — per-node, no broadcast) | `:distributed_ets` (clustered SaaS prod, keyed on `DNS_CLUSTER_QUERY` in `runtime.exs`).
 
@@ -53,5 +53,5 @@ Redis/Valkey (ElastiCache) was previously the SaaS-only shared store for exact c
 
 ## Pointers
 
-- Code: `lib/engram_web/rate_limiter.ex` (façade), `lib/engram_web/rate_limiter/distributed_ets.ex`, `lib/engram_web/rate_limiter/ets.ex`, `Engram.Search.spend_search_budget/1` (`lib/engram/search.ex`).
+- Code: `lib/engram_web/rate_limiter.ex` (façade), `lib/engram_web/rate_limiter/distributed_ets.ex`, `lib/engram_web/rate_limiter/ets.ex`, `Engram.DailyBudget` (`lib/engram/daily_budget.ex`).
 - Open follow-up: #686 (PubSub broadcast volume at scale).

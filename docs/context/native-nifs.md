@@ -76,8 +76,9 @@ read before any chunk is emitted. Rules:
   Unicode tables are not Rust's), before the chunk call.
 - `prepare_index/4` hands `FlatFields.frontmatter/1` to `Markdown.parse/3`
   (`frontmatter:`), used only when normalising left the note unchanged.
-- Pinned by `assert_derived_title` in the segmented-parse fuzz (every case,
-  behind 0-2 BOMs and an Excalidraw block, at segment 1, 8 and whole) and
+- Pinned by `assert_derived_title` in the segmented-parse fuzz (each case
+  behind one of 0-2 BOMs or an Excalidraw block, at segment 1, 8 or whole,
+  every pair across any 12 consecutive cases) and
   `test/engram/parsers/parse_once_test.exs` (the old composition against
   the new over the 809 golden notes and generated ones).
 - `parse_once_bench` (CI's Rust step) and `bench/parse_once.exs` (end to
@@ -132,6 +133,40 @@ the property test in `test/engram/native/utf8_scrub_test.exs` against the
 Elixir scrub it replaced (the output is stored and feeds `content_hash`).
 `Markdown.parse/3` still checks at its top: its frontmatter, alias and
 canvas steps run in Elixir before the chunk call and need valid text.
+
+### Reply gzip (`gzip`, 2026-12-08)
+
+`EngramWeb.Plugs.GzipLarge` gzips successful MCP and sync-manifest replies
+over 4 KiB (its `@min_bytes`, the one threshold) when the request accepts
+gzip. SaaS runs Bandit with `compress: false` (#2020: `:zlib.gzip/1` was 9%
+of web CPU), and Cloudflare compresses only towards the client, so these left
+AWS uncompressed. Cloudflare asks the origin for `br, gzip`. The NIF is
+flate2 on zlib-rs, level 4, one call per reply, through `sized`: inline up
+to 16 KiB (about 0.2 ms), dirty above, so small replies never queue behind
+long work on prod's one dirty CPU scheduler.
+
+`bench/gzip_reply.exs` (MCP-shaped JSON of this repo's docs, shared dev box):
+
+| Reply | `:zlib.gzip/1` | NIF |
+|---|---|---|
+| 1 KiB | 0.14 ms, 62% saved | 0.10 ms, 62% |
+| 4 KiB | 0.24 ms, 71% | 0.08 ms, 71% |
+| 8 KiB | 0.26 ms, 74% | 0.16 ms, 74% |
+| 16 KiB | 0.53 ms, 75% | 0.20 ms, 75% |
+| 32 KiB | 0.82 ms, 77% | 0.39 ms, 77% |
+| 172 KiB | 26.2 ms, 59.8% | 4.6 ms, 58.9% |
+| 376 KiB | 35.1 ms, 60.1% | 12.1 ms, 59.3% |
+| 2 MiB | 192 ms, 60.6% | 46.7 ms, 59.8% |
+
+Cutoff (2026-12-08): prod `mcp_tool_result_bytes`, 7 days, 146,613 replies,
+23.2 GB of text. Replies up to 1 KiB 35%, 4 KiB 46%, 16 KiB 60%, 64 KiB 76%,
+256 KiB 88%; over 64 KiB are 24% of replies and at least 87% of bytes.
+Upper bound on bytes below each size: 4 KiB 0.28 GB, 16 KiB 1.45 GB, 64 KiB
+2.9 GB. At Fargate vCPU prices a 4 KiB reply costs about 5e-10 dollars of
+CPU and saves 2.8 KB of egress (2.5e-7 dollars). Dropping the cutoff from
+32 to 4 KiB adds under 0.8 GB a week saved (about 30 cents a month); the
+NIF call rate above 4 KiB is 0.13 a second. The manifest has no size metric.
+`gzip_bench` (CI's Rust step) prints levels 1, 4 and 6.
 
 ### Envelope engine (`envelope_seal` / `envelope_open`, 2026-10-07, #1872)
 
@@ -686,6 +721,51 @@ The input must only ever be yrs's own fresh re-encode of stored state
   failure, and that aborts the whole BEAM (rule 5 below).
 - A raise would carry the input, a plaintext note body, into error reports.
 
+### Client Yjs bytes (`yjs_frame_ok` / `yjs_sv_ok`, 2026-12-10)
+
+Every Yjs frame a client sends passes `CrdtTransport.safe_wire_frame?/1`
+(`Engram.Native.yjs_frame_ok?/1`) before y_ex sees it; client state vectors
+pass `plausible_state_vector?/1` (`yjs_sv_ok?/1`). `yjs_bounds.rs` walks the
+v1 grammar yrs 0.28 decodes, without allocating, and refuses a count the
+remaining bytes cannot back, `Any` nesting past 64 arrays or maps, and
+varints past 10 bytes or their field width. yrs 0.28 reserves fallibly, but
+it still sizes from wire counts and recurses per `Any` level with no limit;
+an allocation failure or a stack overflow ends the BEAM, and `catch_unwind`
+stops neither. A new entry point that takes client Yjs bytes calls the guard
+first. The walk must match yrs: after a yrs bump, check `Update::decode`,
+`ItemContent::decode`, `Any::decode` and `TypeRef::decode` against it. Tests:
+golden JS-written updates (`testdata/yjs_updates_golden.txt`, regenerate with
+the `.cjs` beside it), and a differential check that every truncation or
+single-byte mutation the walk accepts, yrs decodes. Sized (inline up to 16
+KB, dirty above).
+
+### Attachment segments (`segment_*`, 2026-12-09, #2896)
+
+Format v2 (framing `nonce || ct || tag`, the 45-byte fixed-width segment AAD,
+layout and offset math, the part-size rule, reader rules, and the v2
+plaintext digest over fixed 8 MiB chunks) lives in
+`native/engram_core/src/segment.rs`, shared with the wasm clients that seal
+parts for direct-to-S3 uploads. `SegmentedCipher` and the upload/read paths
+call it through the NIF; nothing in Elixir rebuilds the AAD or offsets.
+Golden vectors (`native/engram_core/fixtures/segment_v2.json`) were sealed by
+the old Elixir `SegmentedCipher` and checked with Python `cryptography`; the
+Rust tests and `test/engram/attachments/segment_golden_test.exs` both assert
+them.
+
+`bench/segment_cipher.exs` (shared dev box, three runs, noisy; old = Elixir AAD
+and `nonce <> ct` framing around `Envelope`):
+
+| Segment | Seal old | Seal new | Open old | Open new |
+|---|---|---|---|---|
+| 1 KiB | 11-14 us | 8-13 us | 7-11 us | 8-14 us |
+| 64 KiB | 142-294 us | 84-103 us | 84-107 us | 85-92 us |
+| 8 MiB | 16.5-28.4 ms | 13.3-24.7 ms | 12.8-14.6 ms | 12.6-14.5 ms |
+
+Seal saves the Elixir-side copy of the whole segment; open is the same AES
+work either way. Small opens pay `sized/3`'s telemetry event (the envelope
+pair skips it inline); a segment is at most one per 8 MiB of file, so that
+stays.
+
 ## The memory standard
 
 BEAM tooling (`:erlang.memory/0`, `max_heap_size`, recon_alloc) cannot see a
@@ -762,12 +842,25 @@ following closes part of it:
 |---|---|---|
 | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k), wasm32 guard | `native` job, every PR touching `native/`, `test/support/fixtures` or CI config | merge (gated by the required `ci` check) |
 | Elixir NIF tests: golden sets, peak, leak, telemetry | `unit-tests`, same | merge |
-| Fuzz at 2M cases x 3 seeds, `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
+| Fuzz at 1M cases on a new seed per run (the run id), `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
 | Dependabot cargo updates | Wednesdays; patch+minor grouped and auto-merged once green | via the above |
 
 `cargo audit` is nightly, not per-PR, so a newly published advisory does not
 red unrelated PRs. Run the deep fuzz locally after touching the cut rules or
-bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test --release segmented`.
+bumping pulldown-cmark: `ENGRAM_FUZZ_CASES=1000000 ENGRAM_FUZZ_SEED=7 cargo test --release segmented`.
+
+How the segmented-parse fuzz finds bugs (`src/fuzz.rs`, redesigned in
+#2925): the checks cut at every safe line (segment = 1), so a cut lands next
+to every construct in the document without volume. Bugs come from which
+pieces meet across a cut, so every one- and two-piece document is checked
+exhaustively, then random 3-40 piece ones. A failure is shrunk to the fewest
+pieces that still fail and printed with its seed and case. Mutation check
+(#2925): each cut rule, the open-block retry, the lone-CR and label rules,
+and off-by-one cuts, removed one at a time, all fail within PR CI's run.
+Gap (same before the redesign): forced cuts (no safe cut for 64 KB,
+`FORCE`) need 64 KB+ documents, so the fuzz never makes one; unit tests
+cover them (`a_forced_cut_never_splits_an_open_fence`,
+`one_huge_line_segments_in_linear_time`).
 
 ## Scheduling
 
@@ -942,7 +1035,7 @@ alone).
   Text with no safe cut at all (a million `-` lines, setext runs, one long
   paragraph of `#tags`) is cut at a line anyway once 128 KB have no safe cut:
   pulldown-cmark's tree reached 72x such a note when parsed whole. A fuzz test asserts
-  segmented == whole-document on generated markdown; run it at 2M cases
+  segmented == whole-document on generated markdown; run it deep (1M cases)
   after touching the cut rules.
 - **Dense vector JSON prints the shortest f32, not the widened f64.** Qdrant
   stores f32, so `0.1` lands on the same f32 as `0.10000000149011612` did;

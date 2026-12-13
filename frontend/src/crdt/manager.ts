@@ -8,6 +8,23 @@ interface Entry {
 	persistence: IndexeddbPersistence;
 	text: Y.Text;
 	ready: Promise<void>;
+	/** The lineage generation this doc is (backend `CrdtGeneration`). Stored in
+	 *  the doc's OWN IndexedDB database (y-indexeddb's custom store), so it can
+	 *  never outlive or be lost apart from the doc. Absent means 0: every doc
+	 *  stored before generations existed. */
+	gen: number;
+}
+
+/** y-indexeddb custom-store key of the doc's lineage generation. */
+const GEN_KEY = "crdt_gen";
+
+async function readGen(persistence: IndexeddbPersistence): Promise<number> {
+	try {
+		const v: unknown = await persistence.get(GEN_KEY);
+		return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0;
+	} catch {
+		return 0;
+	}
 }
 
 /**
@@ -69,6 +86,36 @@ export class CrdtManager {
 
 	async encodeStateAsUpdate(noteId: string, sv?: Uint8Array): Promise<Uint8Array> {
 		return Y.encodeStateAsUpdate((await this.entry(noteId)).doc, sv);
+	}
+
+	/** The lineage generation of the note's live doc (0 when none is open).
+	 *  Read after `getDoc`/`getSharedText`, which wait for it to load. */
+	getGen(noteId: string): number {
+		return this.docs.get(this.docId(noteId))?.gen ?? 0;
+	}
+
+	/** Record that the live doc IS generation `gen` (the server answered
+	 *  `lineage_current`: the doc was already of that lineage). */
+	async setGen(noteId: string, gen: number): Promise<void> {
+		const e = await this.entry(noteId);
+		await e.persistence.set(GEN_KEY, gen);
+		e.gen = gen;
+	}
+
+	/** Drop the note's doc AND its stored data, then start an empty doc of
+	 *  generation `gen` for the server to fill. Clear first, record the
+	 *  generation after: a crash in between leaves no doc (generation 0, empty,
+	 *  which the server rebases as a no-op), never an old-lineage doc tagged
+	 *  with the new generation, which would merge the two lineages. */
+	async resetDoc(noteId: string, gen: number): Promise<void> {
+		const id = this.docId(noteId);
+		const old = this.docs.get(id);
+		if (old) {
+			this.docs.delete(id);
+			old.doc.destroy();
+			await old.persistence.clearData();
+		}
+		await this.setGen(noteId, gen);
 	}
 
 	/** True if a Y.Doc entry is currently live for this note (opened via openDoc
@@ -137,14 +184,25 @@ export class CrdtManager {
 		// bare whenSynced would hang every awaiter if the doc is closed mid-load.
 		// Race it against the doc's "destroy" event (closeDoc/destroy call
 		// doc.destroy() before persistence.destroy()) so awaiters ALWAYS resume.
-		const destroyed = new Promise<void>((resolve) => doc.on("destroy", () => resolve()));
+		let isDestroyed = false;
+		const destroyed = new Promise<void>((resolve) =>
+			doc.on("destroy", () => {
+				isDestroyed = true;
+				resolve();
+			}),
+		);
 		const ready: Promise<void> = Promise.race([
 			persistence.whenSynced.then(() => undefined),
 			destroyed,
 		]);
-		const entry: Entry = { doc, persistence, text, ready };
+		const entry: Entry = { doc, persistence, text, ready, gen: 0 };
+		entry.ready = ready.then(async () => {
+			if (!isDestroyed) {
+				entry.gen = await readGen(persistence);
+			}
+		});
 		this.docs.set(id, entry);
-		await ready;
+		await entry.ready;
 		if (timed) {
 			crdtMark(noteId, "idb:synced");
 		}

@@ -22,13 +22,13 @@ use yrs::encoding::write::Write;
 /// `(client, clock)` pairs of a v1 state vector, ascending by client, zero
 /// clocks dropped. `None` unless `sv` is exactly one well-formed vector.
 pub fn sorted_entries(sv: &[u8]) -> Option<Vec<(u64, u32)>> {
-    let mut cur = Cursor::new(sv);
-    let len: u64 = cur.read_var().ok()?;
-    // Every entry costs at least 2 bytes, so a count the input cannot back
-    // is refused before anything is allocated for it.
-    if len > (sv.len() / 2) as u64 {
+    // A count the input cannot back is refused before anything is allocated
+    // for it (the one rule for that: `yjs_bounds::sv_ok`).
+    if !crate::yjs_bounds::sv_ok(sv) {
         return None;
     }
+    let mut cur = Cursor::new(sv);
+    let len: u64 = cur.read_var().ok()?;
     let mut entries = Vec::with_capacity(len as usize);
     for _ in 0..len {
         let client: u64 = cur.read_var().ok()?;

@@ -9,9 +9,11 @@ import {
 	clearRehandshakeBackoff as clearCrdtRehandshakeBackoff,
 	enrollIfLive as crdtEnrollIfLive,
 	handleFrame as crdtHandleFrame,
+	handleLineageStale as crdtHandleLineageStale,
 	getCrdtSyncStatus,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
+	type RebaseReply,
 	resyncOpenDocs,
 	scheduleRehandshake as scheduleCrdtRehandshake,
 	startCrdtSession,
@@ -19,18 +21,20 @@ import {
 	subscribeToCrdtSyncStatus,
 } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
+import { createCoalescer } from "../lib/coalesce";
 import { rlog } from "../observability/remote-log";
 import { getWsBase, joinWsUrl } from "./base";
 import {
 	CrdtOpError,
 	isPermanentJoinRefusal,
 	type PushChannel,
+	reasonOf,
 	sendCrdtCreate,
 	sendCrdtCreateWithContent,
 	sendCrdtDelete,
 	toastJoinRefused,
 } from "./crdt-ops";
-import { applyVaultTreeEvents, invalidateVaultTree } from "./queries";
+import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
 import { captureServerFeatures } from "./server-features";
 import type { AttachmentEvent, FolderMarkerEvent, NoteEvent } from "./vault-tree-patch";
 
@@ -180,6 +184,120 @@ interface PendingBatch {
 
 let pending: PendingBatch | null = null;
 
+// ── Coalesced re-reads ────────────────────────────────────────────────────
+// One folder create arrives as `folders.batch` + `folder_changed` + a
+// note_changed nudge, so a client creating hundreds of folders made the app
+// re-read the whole vault per broadcast (prod 2026-12-13). Every re-read a
+// broadcast asks for is collected here and issued once per burst. Mutations
+// call `invalidateVaultTree` themselves, so the user's own actions don't wait.
+
+const REFETCH_WAIT_MS = 1000;
+const REFETCH_MAX_WAIT_MS = 5000;
+
+let owedClient: QueryClient | null = null;
+const owedTrees = new Set<string>();
+const owedKeys = new Map<string, readonly string[]>();
+
+const refetches = createCoalescer(flushRefetches, {
+	waitMs: REFETCH_WAIT_MS,
+	maxWaitMs: REFETCH_MAX_WAIT_MS,
+});
+
+function oweRefetch(
+	queryClient: QueryClient,
+	vaultId: string,
+	...keys: (readonly string[])[]
+): void {
+	owedClient = queryClient;
+	owedTrees.add(vaultId);
+	for (const key of keys) {
+		owedKeys.set(JSON.stringify(key), key);
+	}
+	refetches.schedule();
+}
+
+function flushRefetches(): void {
+	const queryClient = owedClient;
+	if (!queryClient) {
+		return;
+	}
+	// Notes, search and backlinks do not depend on the tree read: never hold
+	// them back behind it.
+	for (const queryKey of owedKeys.values()) {
+		queryClient.invalidateQueries({ queryKey });
+	}
+	owedKeys.clear();
+	// Invalidating the tree now would cancel a read already out (the server
+	// still pays for it), and reads slower than the max wait would then never
+	// land. Keep the tree owed until that read is back.
+	const busy = [...owedTrees].some(
+		(id) => queryClient.getQueryState(["vault-tree", id])?.fetchStatus === "fetching",
+	);
+	if (busy) {
+		refetches.schedule();
+		return;
+	}
+	for (const vaultId of owedTrees) {
+		invalidateVaultTree(queryClient, vaultId);
+	}
+	dropOwedRefetches();
+}
+
+function dropOwedRefetches(): void {
+	refetches.cancel();
+	owedClient = null;
+	owedTrees.clear();
+	owedKeys.clear();
+}
+
+/** `crdt_rebase` (backend `CrdtCompaction.rebase/6`). Never rejects: a missing
+ *  channel or a timeout answers `timeout`, which the caller retries. */
+function sendCrdtRebase(
+	ch: PushChannel | null,
+	docId: string,
+	gen: number,
+	b64: string,
+): Promise<RebaseReply> {
+	return new Promise((resolve) => {
+		if (!ch) {
+			resolve({ ok: false, reason: "timeout" });
+			return;
+		}
+		ch.push<{ gen: number; outcome: "unchanged" | "rebased" }>("crdt_rebase", {
+			doc_id: docId,
+			gen,
+			b64,
+		})
+			.receive("ok", (r) => resolve({ ok: true, gen: r.gen, outcome: r.outcome }))
+			.receive("error", (r) => {
+				const current =
+					r && typeof r === "object" && "gen" in r && typeof r.gen === "number" ? r.gen : undefined;
+				resolve({ ok: false, reason: reasonOf(r), gen: current });
+			})
+			.receive("timeout", () => resolve({ ok: false, reason: "timeout" }));
+	});
+}
+
+/** The local text of a note whose old lineage the server no longer holds, kept
+ *  as a sibling note before the doc is dropped (nothing is lost silently). */
+async function keepLineageConflictCopy(
+	queryClient: QueryClient,
+	vaultId: string,
+	noteId: string,
+	text: string,
+): Promise<void> {
+	const tree = queryClient.getQueryData<VaultTree>(["vault-tree", vaultId]);
+	const path = tree?.notes.find((n) => n.id === noteId)?.path ?? `${noteId}.md`;
+	const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+	const copyPath = `${path.replace(/\.md$/, "")} (conflict ${stamp}).md`;
+	try {
+		await crdtCreateNoteWithContent(uuid7(), copyPath, text);
+	} catch (err) {
+		rlog().error("crdt", `lineage conflict copy failed note=${noteId}: ${String(err)}`);
+		throw err;
+	}
+}
+
 function folderFromPath(path: string): string {
 	const idx = path.lastIndexOf("/");
 	return idx === -1 ? "" : path.slice(0, idx);
@@ -253,7 +371,7 @@ function flushBatch(batch: PendingBatch): void {
 		batch.needsRefetch ||
 		!applyVaultTreeEvents(queryClient, vaultId, batch.events, batch.attachmentEvents)
 	) {
-		invalidateVaultTree(queryClient, vaultId);
+		oweRefetch(queryClient, vaultId);
 	}
 	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
 	// Path-keyed, and NOT derived from the tree: `/folders/list` is its own
@@ -343,8 +461,10 @@ export interface NoteChangedPayload {
 	version?: number;
 }
 
-/** Test hook: drop any pending batch without flushing. */
+/** Teardown and test hook: drop any pending batch and owed re-reads without
+ *  flushing. A (re)connect backfills what they would have read. */
 export function __resetNoteChangeBatch(): void {
+	dropOwedRefetches();
 	if (pending) {
 		clearTimeout(pending.timer);
 		pending = null;
@@ -474,7 +594,7 @@ export function handleFoldersBatch(
 ): void {
 	const markers = toFolderMarkers(payload);
 	if (!(markers && applyVaultTreeEvents(queryClient, vaultId, [], [], markers))) {
-		invalidateVaultTree(queryClient, vaultId);
+		oweRefetch(queryClient, vaultId);
 	}
 }
 
@@ -497,9 +617,17 @@ export function handleFolderChanged(
 	queryClient: QueryClient,
 	vaultId: string,
 ): void {
-	invalidateVaultTree(queryClient, vaultId);
-	queryClient.invalidateQueries({ queryKey: ["note", vaultId] });
-	queryClient.invalidateQueries({ queryKey: ["folderNotes", vaultId] });
+	// Search hits and backlinks carry each note's path, which the move changed.
+	// Here, not in backfillStructural: that runs on every tab focus, and a
+	// search refetch costs a query embedding.
+	oweRefetch(
+		queryClient,
+		vaultId,
+		["note", vaultId],
+		["folderNotes", vaultId],
+		["search", vaultId],
+		["backlinks", vaultId],
+	);
 }
 
 export async function connectChannel({
@@ -595,20 +723,34 @@ export async function connectChannel({
 	// singleton owns the Y.Doc registry; this channel is just its transport.
 	startCrdtSession({
 		vaultId,
-		push: (docId, b64) => {
+		rebase: (docId, lineageGen, b64) => sendCrdtRebase(joinedCrdtChannel(), docId, lineageGen, b64),
+		keepConflictCopy: (noteId, text) => keepLineageConflictCopy(queryClient, vaultId, noteId, text),
+		push: (docId, b64, lineageGen) => {
 			crdtChannel
-				?.push("crdt_msg", { doc_id: docId, b64 })
+				?.push("crdt_msg", { doc_id: docId, b64, gen: lineageGen })
 				.receive("ok", () => {
 					// Successful ack: the channel is healthy for this note. Clear its
 					// re-handshake backoff so the breaker re-arms and the next genuine
 					// failure starts from the base delay (not a stale escalated one).
 					clearCrdtRehandshakeBackoff(docId);
 				})
-				.receive("error", (resp: { reason?: string }) => {
+				.receive("error", (resp: { reason?: string; gen?: number }) => {
 					rlog().warn(
 						"crdt",
 						`crdt_msg push rejected note=${docId} reason=${resp?.reason ?? "unknown"}`,
 					);
+					if (resp?.reason === "lineage_stale" && typeof resp.gen === "number") {
+						// The note was compacted to a newer lineage: the frame was NOT
+						// applied, and re-sending it never will be. Rebase, then reset.
+						crdtHandleLineageStale(docId, resp.gen);
+						return;
+					}
+					if (resp?.reason === "room_unavailable" && typeof resp.gen === "number") {
+						// This doc is AHEAD of the room: a room bound just before a
+						// compaction (the retry below heals it) or a database restored
+						// from before one (it never will). Recovery asks the row which.
+						crdtHandleLineageStale(docId, resp.gen);
+					}
 					if (resp?.reason === "frame_too_large") {
 						// Retrying would re-send the same oversized diff and loop.
 						console.error(`CRDT frame rejected (frame_too_large) for ${docId} — edit not synced`);
@@ -680,8 +822,8 @@ export async function connectChannel({
 	driveJoinGate(getCrdtSyncStatus());
 	// doc_id IS the note_id on the wire (id-keyed CRDT doc_id) — no path
 	// splitting needed.
-	crdtChannel.on("crdt_msg", (p: { doc_id: string; b64: string }) => {
-		crdtHandleFrame(p.doc_id, p.b64).catch((err) =>
+	crdtChannel.on("crdt_msg", (p: { doc_id: string; b64: string; gen?: number }) => {
+		crdtHandleFrame(p.doc_id, p.b64, p.gen).catch((err) =>
 			console.warn("CRDT frame handling error (dropped)", err),
 		);
 	});

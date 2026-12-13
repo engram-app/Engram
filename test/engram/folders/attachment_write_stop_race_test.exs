@@ -105,8 +105,8 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
     assert listed |> Enum.map(& &1.path) |> Enum.sort() == ["B/t.png", "B/u.png", "B/x.png"]
 
     for name <- ["t.png", "u.png", "x.png"] do
-      assert {:ok, %{path: "B/" <> ^name}} = Attachments.get_attachment(u, v, "B/" <> name)
-      assert {:ok, nil} = Attachments.get_attachment(u, v, "A/" <> name)
+      assert {:ok, %{path: "B/" <> ^name}} = Engram.Fixtures.get_attachment(u, v, "B/" <> name)
+      assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "A/" <> name)
     end
   end
 end

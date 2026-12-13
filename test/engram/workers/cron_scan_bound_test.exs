@@ -39,16 +39,22 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.ClientLogsPruner => "batched deletes, 20 batches per run",
     Engram.Workers.TrimKeywordFeed =>
       "10,000-row deletes on the (xid, seq) and inserted_at indexes, 20 batches per kind per run; one EXISTS and one min(inserted_at) (index)",
+    Engram.Workers.ReconcileKeywordIndex =>
+      "25 users per run by primary key after a persisted cursor (maintenance_cursors); per user its live notes (user_id index) with chunk counts (note_id index), and notes read 200 at a time by primary key",
     Engram.Workers.IdempotencyPrune => "batched deletes by expiry",
     Engram.Workers.VectorCachePrune => "batched deletes by age",
     Engram.Workers.AnalyticsEventsPrune => "batched deletes by age",
     Engram.Workers.TrashPurge =>
       "trashed notes past 30 days, notes_trashed_deleted_at (partial, oldest first), 500-row LIMIT, 50 purged per run, 10 per tenant; off unless the trash_purge flag is on",
+    Engram.Workers.CrdtCompact =>
+      "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",
     Engram.Billing.Workers.OverrideExpirySweep => "expired overrides only, by expiry",
     Engram.Workers.CleanupDeviceAuthWorker => "expired codes by expiry",
     Engram.Workers.AttachmentUploadExpiry => "idle upload sessions by age (tiny table)",
     Engram.Workers.AttachmentBlobGC => "soft-deleted attachments by deleted_at, batched",
+    Engram.Workers.VerifyAttachmentSweep =>
+      "pending attachment verifies, attachments_verify_pending_requested (partial on verified IS NULL), 100-row keyset pages, 50 s budget per run",
     Engram.Workers.ExportExpirySweep => "export rows by expiry (tiny table)",
     Engram.Workers.FinalizeRevisionSweep => "stranded outbox rows by age",
     Engram.Workers.DrainStrandedTails => "crdt_update_log tails (91 rows)"

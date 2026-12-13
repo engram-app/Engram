@@ -42,7 +42,6 @@ defmodule Engram.Workers.OrphanSweep do
 
   alias Engram.Accounts.User
   alias Engram.Indexing
-  alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.Note
@@ -840,7 +839,7 @@ defmodule Engram.Workers.OrphanSweep do
 
         {indexed, dead_vaults} =
           Repo.cross_tenant(fn ->
-            {from(c in elem(ChunkRows.source(), 0),
+            {from(c in Engram.Notes.ChunkPoint,
                where: c.note_id in ^note_ids,
                distinct: true,
                select: c.note_id

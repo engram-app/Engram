@@ -65,8 +65,11 @@ Staging is rolling to the same release automatically. Before promoting, check it
 carries the release and is actually healthy:
 
 ```bash
-# 1. staging is serving the expected version
-curl -s https://staging.engram.page/api/health | jq .
+# 1. staging is serving the expected version. Through the public edge
+#    /api/health answers status only; version + build_sha come from a direct
+#    (LAN) request or, for any env, the admin-only diagnostics endpoint:
+curl -s http://<fastraid-lan-ip>:8000/api/health | jq .
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" https://staging.engram.page/api/health/diagnostics | jq '{version, build_sha}'
 
 # 2. migrations ran clean and the container booted (not crash-looping)
 #    -> engram-infra Actions tab, `terraform (staging)` apply log

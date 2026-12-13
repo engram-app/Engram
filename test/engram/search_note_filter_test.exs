@@ -714,7 +714,7 @@ defmodule Engram.SearchNoteFilterTest do
 
       point_reads =
         for %{pid: ^me, sql: sql} <- queries,
-            sql =~ ~r/^SELECT c0."qdrant_point_id", c0."note_id" FROM "chunks"/,
+            sql =~ ~r/^SELECT c0."point_id", c0."note_id" FROM "chunk_points"/,
             do: sql
 
       resolves = Stream.repeatedly(fn -> receive_within() end) |> Enum.take_while(& &1)

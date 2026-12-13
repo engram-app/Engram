@@ -108,7 +108,7 @@ defmodule Engram.Notes.Utf8Backfill do
     case Crypto.decrypt_note_fields_unscrubbed(note, user) do
       {:ok, decrypted} ->
         # Release M: the fix re-writes by path; a keyless note has its derived one.
-        decrypted = Engram.Notes.Location.with_path(user, decrypted)
+        decrypted = Engram.Notes.Location.with_keyless_path(user, decrypted)
 
         if corrupt?(decrypted) do
           acc = bump(acc, :corrupt)
@@ -166,6 +166,8 @@ defmodule Engram.Notes.Utf8Backfill do
                "mtime" => Engram.FileTime.mtime(decrypted)
              },
              force: true,
+             # Scrubs stored bytes; an opaque canvas row must not be refused.
+             keep_opaque_canvas: true,
              actor: "maintenance"
            ) do
       bump(acc, :fixed)

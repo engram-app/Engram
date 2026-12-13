@@ -216,6 +216,16 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
     land_tail(u, v, id, doc, &(&1 <> "LIVE\n"))
   end
 
+  # A canvas body must stay valid JSON (invalid ones are refused with 422
+  # before the base_hash check), so a canvas "edit" adds a node, not text.
+  defp edited(path, content, text) do
+    if String.ends_with?(path, ".canvas") do
+      Jason.encode!(%{nodes: [%{id: "n-" <> String.trim(text), type: "text"}], edges: []})
+    else
+      (content || "") <> text
+    end
+  end
+
   defp get_notes_hash(conn, path) do
     [note] =
       conn
@@ -257,7 +267,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
       resp =
         post(conn, "/api/notes", %{
           path: unquote(path),
-          content: (got["content"] || "") <> "SCRIPT\n",
+          content: edited(unquote(path), got["content"], "SCRIPT\n"),
           mtime: 2.0,
           base_hash: got["content_hash"]
         })
@@ -275,7 +285,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
       stale =
         post(conn, "/api/notes", %{
           path: unquote(path),
-          content: "stale\n",
+          content: edited(unquote(path), "", "stale\n"),
           mtime: 2.0,
           base_hash: "deadbeef"
         })
@@ -289,7 +299,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
       resp =
         post(conn, "/api/notes", %{
           path: unquote(path),
-          content: (sn["content"] || "") <> "RETRY\n",
+          content: edited(unquote(path), sn["content"], "RETRY\n"),
           mtime: 3.0,
           base_hash: sn["content_hash"]
         })

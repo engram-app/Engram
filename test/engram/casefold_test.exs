@@ -20,8 +20,6 @@ defmodule Engram.CasefoldTest do
     %{golden: golden}
   end
 
-  defp scalars, do: Enum.concat(0..0xD7FF, 0xE000..0x10FFFF)
-
   defp text(codepoints), do: List.to_string(codepoints)
 
   # Every scalar value against the golden table (absent means unchanged).
@@ -30,7 +28,7 @@ defmodule Engram.CasefoldTest do
       Map.new(golden[table], fn {hex, cps} -> {String.to_integer(hex, 16), text(cps)} end)
 
     wrong =
-      for cp <- scalars(),
+      for cp <- Engram.UnicodeScalars.stream(),
           s = <<cp::utf8>>,
           fun.(s) != Map.get(expected, cp, s),
           do: Integer.to_string(cp, 16)

@@ -1951,15 +1951,20 @@ defmodule Engram.BillingTest do
   def race_hook(_event, _measurements, %{source: "subscriptions"}, {pid, id, sibling})
       when pid == self() do
     :telemetry.detach(id)
-    # Its own process, like the sibling delivery it stands for: the hook runs
-    # inside the pre-read's `cross_tenant/1`, and that process flag must not
-    # leak into the sibling. The sandbox admits the Task through `$callers`.
-    # :telemetry swallows a raise here, so the test asserts this message:
+    # The pre-read runs in its own transaction (`Repo.as_discovery_role/2`),
+    # which holds the sandbox connection, so the sibling lands once that
+    # transaction ends: still after the pre-read and before the insert.
+    # Its own process, like the sibling delivery it stands for: the pre-read's
+    # role and tripwire state must not leak into the sibling. The sandbox
+    # admits the Task through `$callers`. A raise here is swallowed (telemetry,
+    # or the after-commit runner logs it), so the test asserts this message:
     # without it a failed sibling would leave a race test passing with no race.
-    {:ok, %Subscription{}} =
-      fn -> Billing.upsert_from_paddle_event(sibling) end |> Task.async() |> Task.await()
+    Engram.Repo.after_commit(fn ->
+      {:ok, %Subscription{}} =
+        fn -> Billing.upsert_from_paddle_event(sibling) end |> Task.async() |> Task.await()
 
-    send(pid, :sibling_landed)
+      send(pid, :sibling_landed)
+    end)
   end
 
   def race_hook(_event, _measurements, _metadata, _config), do: :ok

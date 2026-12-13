@@ -276,4 +276,84 @@ defmodule EngramWeb.HealthControllerTest do
       assert body["boot_canary"] in ["verified", "disabled"]
     end
   end
+
+  # Version and build SHA map prod to an exact commit of the public repo, so
+  # they are not served through the public edge. Health checks and LAN
+  # callers (the staging deploy check) reach the app without Cloudflare's
+  # CF-Connecting-IP header and still get them; admins get them on
+  # /api/health/diagnostics.
+  describe "build info exposure" do
+    setup do
+      original = System.get_env("RELEASE_SHA")
+      System.put_env("RELEASE_SHA", "e998801abc")
+
+      on_exit(fn ->
+        if original,
+          do: System.put_env("RELEASE_SHA", original),
+          else: System.delete_env("RELEASE_SHA")
+      end)
+
+      :ok
+    end
+
+    test "a request through the public edge gets status only", %{conn: conn} do
+      body =
+        conn
+        |> put_req_header("cf-connecting-ip", "203.0.113.7")
+        |> get("/api/health")
+        |> json_response(200)
+
+      assert body == %{"status" => "ok"}
+    end
+
+    test "a direct request (health check, LAN) still gets version and build_sha", %{conn: conn} do
+      body = conn |> get("/api/health") |> json_response(200)
+      assert body["build_sha"] == "e998801abc"
+      assert is_binary(body["version"])
+    end
+
+    @tag :auth
+    test "an admin gets them on diagnostics", %{conn: conn} do
+      admin = insert(:user, role: "admin")
+
+      body =
+        conn
+        |> put_req_header("cf-connecting-ip", "203.0.113.7")
+        |> authenticate(admin)
+        |> get("/api/health/diagnostics")
+        |> json_response(200)
+
+      assert body["build_sha"] == "e998801abc"
+      assert is_binary(body["version"])
+    end
+  end
+
+  # /deep runs a Postgres round trip. The ALB and container probes reach it
+  # directly and are never limited; through the public edge it is limited
+  # per client address.
+  describe "GET /health/deep rate limit" do
+    setup do
+      EngramWeb.RateLimiter.reset_buckets!()
+      :ok
+    end
+
+    test "public callers are limited per address", %{conn: conn} do
+      edge = fn ip -> put_req_header(conn, "cf-connecting-ip", ip) end
+      limit = EngramWeb.HealthController.public_deep_limit()
+
+      for _ <- 1..limit do
+        assert edge.("203.0.113.7") |> get("/api/health/deep") |> json_response(200)
+      end
+
+      over = edge.("203.0.113.7") |> get("/api/health/deep")
+      assert over.status == 429
+      assert [_] = get_resp_header(over, "retry-after")
+    end
+
+    test "probes without the edge header are never limited", %{conn: conn} do
+      for _ <- 1..(EngramWeb.HealthController.public_deep_limit() * 2) do
+        assert conn |> get("/api/health/deep") |> json_response(200)
+      end
+    end
+  end
 end

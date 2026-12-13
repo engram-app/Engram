@@ -57,4 +57,34 @@ defmodule Engram.PasswordResetTest do
     assert {:ok, _} = PasswordReset.redeem(raw, "newpassword2")
     assert {:error, _} = Engram.Accounts.consume_refresh_token(raw_refresh)
   end
+
+  # The revoke's cache evictions and socket kick must wait for the reset's
+  # own commit: fired from inside it, a request or reconnect in between
+  # re-reads the device family as live and re-caches it.
+  test "redeem/2 runs the revoke's after-commit work once the reset commits" do
+    user = seeded_member()
+    admin = insert(:user, role: "admin")
+    {:ok, {raw, _}} = PasswordReset.issue(user, admin)
+    id = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(id, [:engram, :repo, :query], &__MODULE__.revoke_hook/4, {self(), id})
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    assert {:ok, _} = PasswordReset.redeem(raw, "newpassword2")
+    assert_received {:after_commit_ran, in_transaction?}
+    refute in_transaction?
+  end
+
+  @doc false
+  def revoke_hook(_event, _measurements, %{source: "device_refresh_tokens"}, {pid, id}) do
+    :telemetry.detach(id)
+
+    Engram.Repo.after_commit(fn ->
+      send(pid, {:after_commit_ran, Engram.Repo.in_transaction?()})
+    end)
+  end
+
+  def revoke_hook(_event, _measurements, _metadata, _config), do: :ok
 end

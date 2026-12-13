@@ -96,7 +96,13 @@ defmodule Engram.Native do
     {:b64_decode, :b64_decode_nif, :b64_decode_dirty_nif, 1},
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
     {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
-    {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1}
+    {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1},
+    {:yjs_frame_ok, :yjs_frame_ok_nif, :yjs_frame_ok_dirty_nif, 1},
+    {:yjs_sv_ok, :yjs_sv_ok_nif, :yjs_sv_ok_dirty_nif, 1},
+    {:gzip, :gzip_nif, :gzip_dirty_nif, 1},
+    {:segment_seal, :segment_seal_nif, :segment_seal_dirty_nif, 5},
+    {:segment_open, :segment_open_nif, :segment_open_dirty_nif, 5},
+    {:segment_digest_update, :segment_digest_update_nif, :segment_digest_update_dirty_nif, 2}
   ]
 
   # NIFs reached only through a wrapper below that fixes their schedule.
@@ -118,7 +124,13 @@ defmodule Engram.Native do
     name_index_bytes_nif: 1,
     name_index_patch_nif: 2,
     chunk_job_nif: 6,
-    chunk_step_nif: 1
+    chunk_step_nif: 1,
+    segment_layout_nif: 1,
+    segment_range_nif: 3,
+    segment_slices_nif: 4,
+    segment_limits_nif: 0,
+    segment_digest_new_nif: 0,
+    segment_digest_finish_nif: 1
   ]
 
   # Test hooks, built only with the crate's `test-hooks` feature, which
@@ -127,7 +139,7 @@ defmodule Engram.Native do
   # fixed-nonce seal exists for byte parity with :crypto; a repeated nonce
   # under one key breaks AES-GCM.
   @test_hooks (if "test-hooks" in Application.compile_env(:engram, [__MODULE__, :features], []) do
-                 [envelope_seal_with_nonce_nif: 5]
+                 [envelope_seal_with_nonce_nif: 5, segment_seal_with_nonce_nif: 6]
                else
                  []
                end)
@@ -299,10 +311,10 @@ defmodule Engram.Native do
   `Engram.Notes.LineageAudit`. Always dirty.
 
   `update` must be yrs's own fresh re-encode of stored state
-  (`Yex.encode_state_as_update/1`), never client bytes: yrs's `IdRange` and
-  `Any` decoders allocate from varint lengths, and an allocation failure
-  aborts the whole BEAM; and a raise would carry the plaintext binary into
-  error reports.
+  (`Yex.encode_state_as_update/1`), never client bytes: those must pass
+  `yjs_frame_ok?/1` first (yrs sizes buffers from wire counts and recurses
+  without a depth limit, and either can end the whole BEAM); and a raise
+  would carry the plaintext binary into error reports.
   """
   def yjs_root_inserts(update, root) when is_binary(update) and is_binary(root) do
     case call(:yjs_root_inserts, update, %{dirty: true}, fn ->
@@ -342,6 +354,25 @@ defmodule Engram.Native do
   end
 
   @doc """
+  Whether a client's y-protocols v1 frame is safe to hand to y_ex
+  (`CrdtTransport.safe_wire_frame?/1`, rules in
+  native/engram_native/src/yjs_bounds.rs). yrs sizes buffers from counts on
+  the wire and recurses once per `Any` nesting level, so crafted bytes can
+  end the whole BEAM before any decode error. False for a sync or awareness
+  frame whose payload does not walk cleanly; true for other message types.
+  Inline up to `@inline_max` bytes, dirty above.
+  """
+  @spec yjs_frame_ok?(binary()) :: boolean()
+  def yjs_frame_ok?(frame) when is_binary(frame), do: sized(:yjs_frame_ok, frame, [frame])
+
+  @doc """
+  Whether a client's v1 state vector claims no more clients than its bytes
+  can hold (2 bytes each) (`CrdtTransport.plausible_state_vector?/1`).
+  """
+  @spec yjs_sv_ok?(binary()) :: boolean()
+  def yjs_sv_ok?(sv) when is_binary(sv), do: sized(:yjs_sv_ok, sv, [sv])
+
+  @doc """
   The UTF-16 offset (the unit of every `Yex.Text` offset) of each byte
   offset in `offsets` into `text`, in one pass. `offsets` must be sorted
   and on codepoint boundaries; anything else raises `ArgumentError`.
@@ -367,12 +398,26 @@ defmodule Engram.Native do
     call(name, bytes, %{dirty: dirty}, fn -> apply(__MODULE__, nif, args) end)
   end
 
+  @doc """
+  A gzip member of `iodata`, for large HTTP replies
+  (`EngramWeb.Plugs.GzipLarge`). Inline up to `@inline_max` bytes, dirty
+  above it, so a small reply does not queue behind long dirty work.
+  """
+  def gzip(iodata) do
+    bytes = IO.iodata_to_binary(iodata)
+    sized(:gzip, bytes, [bytes])
+  end
+
   @doc "Live bytes held by this library's Rust heap, process-wide."
   def live_bytes, do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Batch keyword encode: `[{indices_u32le, values_f64le, doc_len}]`, indices
-  ascending. Emits `[:engram, :nif, :call, :stop]`.
+  ascending. With `feed: true` each element also carries the document's
+  `keyword_feed.terms` column from the same tokenizing pass,
+  `{indices, values, doc_len, terms}` (review #13: a pass writing the sparse
+  store and the kwsearch feed tokenizes once).
+  Emits `[:engram, :nif, :call, :stop]`.
 
   Options: `:b` BM25 length weight (default 0.75), `:cap` score each
   document as if it were at most `cap` x `avgdl` long (default none). The
@@ -392,15 +437,19 @@ defmodule Engram.Native do
 
     b = b / 1
     cap = cap && cap / 1
+    feed = Keyword.get(opts, :feed, false) == true
 
     # Worker threads for the batch: the dirty CPU schedulers online, which
     # rel/env.sh.eex sizes from the real CPU quota (1 on prod's 0.5 vCPU
     # task: the sequential path). See lib.rs `POOL` for why not the OS count.
     workers = :erlang.system_info(:dirty_cpu_schedulers_online)
 
-    call(:keyword_encode, texts, %{dirty: true}, fn ->
-      encode_documents_nif(texts, filter_key, avgdl, language, {b, cap, workers})
-    end)
+    encoded =
+      call(:keyword_encode, texts, %{dirty: true}, fn ->
+        encode_documents_nif(texts, filter_key, avgdl, language, {b, cap, workers, feed})
+      end)
+
+    if feed, do: encoded, else: Enum.map(encoded, fn {i, v, n, nil} -> {i, v, n} end)
   end
 
   @doc """
@@ -613,6 +662,83 @@ defmodule Engram.Native do
     {seal_calls, seal_bytes, open_calls, open_bytes} = envelope_counts_nif()
     [{:envelope_seal, seal_calls, seal_bytes}, {:envelope_open, open_calls, open_bytes}]
   end
+
+  # The largest size the segment NIFs' u64 arguments decode.
+  @u64_max 0xFFFF_FFFF_FFFF_FFFF
+
+  # Attachment format v2 (native/engram_core/src/segment.rs): the one
+  # definition of segment framing, AAD, layout and the plaintext digest.
+  # `Engram.Attachments.SegmentedCipher` is the Elixir face; call it, not
+  # these.
+
+  @doc """
+  Segment `index` of `count` sealed as `nonce || ct || tag` under `key`
+  (32 bytes) for the upload whose raw 16-byte id is `upload_id`. `:error` on
+  a bad key, `index >= count` or an RNG failure.
+  """
+  def segment_seal(plain, key, upload_id, index, count)
+      when is_binary(plain) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             is_integer(count),
+      do: sized(:segment_seal, plain, [plain, key, upload_id, index, count])
+
+  @doc "A sealed segment's plaintext: `{:ok, plain}`, or `:error` if it does not authenticate."
+  def segment_open(sealed, key, upload_id, index, count)
+      when is_binary(sealed) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             is_integer(count) do
+    case sized(:segment_open, sealed, [sealed, key, upload_id, index, count]) do
+      :error -> :error
+      plain -> {:ok, plain}
+    end
+  end
+
+  @doc "`{part_size, count}` for a new upload of `size` bytes, or nil if too large."
+  def segment_layout(size) when is_integer(size) and size >= 0 and size <= @u64_max,
+    do: segment_layout_nif(size)
+
+  # Past u64 the NIF cannot decode it; far past max_size either way.
+  def segment_layout(size) when is_integer(size) and size > @u64_max, do: nil
+
+  @doc """
+  Segment `index` of a `size`-byte file written at `part_size`:
+  `{sealed_offset, sealed_len, plain_len}`, or nil past the last segment.
+  """
+  def segment_range(size, part_size, index)
+      when is_integer(size) and size >= 0 and is_integer(part_size) and part_size > 0 and
+             is_integer(index) and index >= 0,
+      do: segment_range_nif(size, part_size, index)
+
+  @doc """
+  The segments plaintext bytes `first..last` of a stored `size`-byte file
+  written at `part_size` touch: `[{index, lo, hi}]`, bytes `lo..hi` of each
+  segment's plaintext. nil unless `first <= last < size`.
+  """
+  def segment_slices(size, part_size, first, last)
+      when is_integer(size) and size >= 0 and is_integer(part_size) and part_size > 0 and
+             is_integer(first) and first >= 0 and is_integer(last) and last >= 0,
+      do: segment_slices_nif(size, part_size, first, last)
+
+  @doc "`{overhead, part_size, max_size}` of format v2."
+  def segment_limits, do: segment_limits_nif()
+
+  @doc "The v2 plaintext digest (32 bytes) of `pieces`, the file's bytes in order."
+  def segment_digest(pieces) do
+    state = segment_digest_new()
+    Enum.each(pieces, &segment_digest_update(state, &1))
+    segment_digest_finish(state)
+  end
+
+  @doc """
+  A v2 plaintext digest built piece by piece, for a caller that must stop
+  on a read error between pieces: `segment_digest_new/0`, then
+  `segment_digest_update/2` per piece in order, then
+  `segment_digest_finish/1`. A state is single-use and process-local.
+  """
+  def segment_digest_new, do: segment_digest_new_nif()
+
+  def segment_digest_update(state, piece) when is_binary(piece),
+    do: :ok = sized(:segment_digest_update, piece, [state, piece])
+
+  def segment_digest_finish(state), do: segment_digest_finish_nif(state)
 
   @doc """
   `Engram.Crypto.Envelope.encrypt/3`'s engine: `{ct_with_tag, nonce_field}`.

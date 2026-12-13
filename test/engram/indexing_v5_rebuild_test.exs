@@ -18,7 +18,7 @@ defmodule Engram.IndexingV5RebuildTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.Indexing.PointId
-  alias Engram.Notes.{Chunk, ChunkPoint, Note, NoteAttr}
+  alias Engram.Notes.{ChunkPoint, Note, NoteAttr}
   alias Engram.ServiceConfig
   alias Engram.UsageMeters
   alias Engram.Workers.EmbedNote
@@ -149,7 +149,7 @@ defmodule Engram.IndexingV5RebuildTest do
   defp rows(note),
     do:
       tenant(%{id: note.user_id}, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position))
       end)
 
   defp reload(note),
@@ -157,15 +157,15 @@ defmodule Engram.IndexingV5RebuildTest do
 
   defp dense_by_position(note, store) do
     pts = points(store)
-    Map.new(rows(note), &{&1.position, pts[&1.qdrant_point_id].dense})
+    Map.new(rows(note), &{&1.position, pts[&1.point_id].dense})
   end
 
   defp rebuild(note, vault, user),
     do: Indexing.index_note_with_usage(note, vault, user, rebuild: true)
 
   # A first index the pre-v5 way (the pass's input): random point ids, one
-  # point a chunk (no cap applied), no `chunk_points` rows. The writer only
-  # writes the v5 layout now, so its index is re-keyed to random ids.
+  # point a chunk (no cap applied). The writer only writes the v5 layout
+  # now, so its index is re-keyed to random ids.
   defp indexed(ctx, n \\ 3) do
     note = insert_note(ctx.user, ctx.vault, sections(n))
 
@@ -180,15 +180,15 @@ defmodule Engram.IndexingV5RebuildTest do
   end
 
   defp legacy_ids!(note, store) do
-    remap = Map.new(rows(note), &{&1.qdrant_point_id, Ecto.UUID.generate()})
+    remap = Map.new(rows(note), &{&1.point_id, Ecto.UUID.generate()})
 
+    # The rows stay (their fingerprints are what the rebuild reuses by); only
+    # the ids move, and the checksum and text, keyed to the old id, go.
     tenant(%{id: note.user_id}, fn ->
-      Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id))
-
       for {old, new} <- remap do
         Repo.update_all(
-          from(c in Chunk, where: c.note_id == ^note.id and c.qdrant_point_id == ^old),
-          set: [qdrant_point_id: new]
+          from(p in ChunkPoint, where: p.note_id == ^note.id and p.point_id == ^old),
+          set: [point_id: new, slice_sum: nil, display_ct: nil]
         )
       end
     end)
@@ -211,7 +211,7 @@ defmodule Engram.IndexingV5RebuildTest do
 
     fps = Enum.map(new_rows, & &1.context_hmac)
 
-    assert Enum.map(new_rows, & &1.qdrant_point_id) ==
+    assert Enum.map(new_rows, & &1.point_id) ==
              Enum.zip_with(fps, PointId.ordinals(fps), &PointId.v5(note.id, &1, &2))
 
     # f16 storage keeps a copied f32 within 1e-3.
@@ -222,9 +222,9 @@ defmodule Engram.IndexingV5RebuildTest do
 
     # Only the new points remain, and the rows name exactly them.
     assert MapSet.new(Map.keys(points(ctx.store))) ==
-             MapSet.new(new_rows, & &1.qdrant_point_id)
+             MapSet.new(new_rows, & &1.point_id)
 
-    refute Enum.any?(old_rows, &Map.has_key?(points(ctx.store), &1.qdrant_point_id))
+    refute Enum.any?(old_rows, &Map.has_key?(points(ctx.store), &1.point_id))
     refute Enum.any?(Map.values(points(ctx.store)), &Map.has_key?(&1.payload, "text"))
 
     point_rows =
@@ -380,7 +380,7 @@ defmodule Engram.IndexingV5RebuildTest do
 
     fps = Enum.map(rows(note), & &1.context_hmac)
 
-    assert Enum.map(rows(note), & &1.qdrant_point_id) ==
+    assert Enum.map(rows(note), & &1.point_id) ==
              Enum.zip_with(fps, PointId.ordinals(fps), &PointId.v5(note.id, &1, &2))
 
     assert Engram.Rebuild.ledger().spent_tokens == 0
@@ -393,11 +393,11 @@ defmodule Engram.IndexingV5RebuildTest do
     assert count <= 128
     assert embedded() == []
 
-    merged = Enum.filter(rows(note), &(&1.member_hmacs != nil))
+    merged = Enum.filter(rows(note), &(&1.member_fps != nil))
     assert merged != []
 
     for row <- merged do
-      dense = points(ctx.store)[row.qdrant_point_id].dense
+      dense = points(ctx.store)[row.point_id].dense
       norm = :math.sqrt(Enum.reduce(dense, 0.0, &(&1 * &1 + &2)))
       assert abs(norm - 1.0) < 1.0e-3
     end
@@ -412,23 +412,23 @@ defmodule Engram.IndexingV5RebuildTest do
     assert {:error, :qdrant_backpressure} = rebuild(note, ctx.vault, ctx.user)
     assert points(ctx.store) == before
     assert deletes(ctx.store) == []
-    assert Enum.map(rows(note), & &1.qdrant_point_id) == Enum.map(old_rows, & &1.qdrant_point_id)
+    assert Enum.map(rows(note), & &1.point_id) == Enum.map(old_rows, & &1.point_id)
 
     refuse(ctx.store, false)
     assert {:ok, _, 0, true} = rebuild(note, ctx.vault, ctx.user)
-    refute Enum.any?(old_rows, &Map.has_key?(points(ctx.store), &1.qdrant_point_id))
+    refute Enum.any?(old_rows, &Map.has_key?(points(ctx.store), &1.point_id))
   end
 
   test "H4: an edit committed mid-rebuild discards the stale plan without deleting", ctx do
     note = indexed(ctx)
-    old_ids = Enum.map(rows(note), & &1.qdrant_point_id)
+    old_ids = Enum.map(rows(note), & &1.point_id)
 
     tenant(ctx.user, fn ->
       Repo.update_all(from(n in Note, where: n.id == ^note.id), set: [content_hash: "newer"])
     end)
 
     assert {:error, :superseded} = rebuild(note, ctx.vault, ctx.user)
-    assert Enum.map(rows(note), & &1.qdrant_point_id) == old_ids
+    assert Enum.map(rows(note), & &1.point_id) == old_ids
     assert Enum.all?(old_ids, &Map.has_key?(points(ctx.store), &1))
     assert deletes(ctx.store) == []
   end

@@ -83,7 +83,15 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
   use GenServer
 
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtCheckpoint, CrdtPersistence, CrdtRegistry, CrdtRoom, CrdtRoomLru}
+
+  alias Engram.Notes.{
+    CrdtCheckpoint,
+    CrdtGeneration,
+    CrdtPersistence,
+    CrdtRegistry,
+    CrdtRoom,
+    CrdtRoomLru
+  }
 
   require Logger
 
@@ -476,7 +484,10 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
     # Prune EXACTLY those (#1146 spec 0a). A row anyone else appended after the
     # room bound, or one that failed to decrypt at bind, is in no snapshot and
     # is not in the list, so it stays. Same rule #1391 set for the index room.
-    with {:ok, encoded, ids, failures, times} <- room_snapshot(room_pid, room_log_meta(state)),
+    # The room's lineage generation rides with its state: the checkpoint
+    # refuses a row of another lineage (`CrdtGeneration`).
+    with {:ok, encoded, ids, failures, {times, generation}} <-
+           room_snapshot(room_pid, room_log_meta(state)),
          :ok <- interleave_hook(:after_room_snapshot),
          {:written, pruned} <-
            CrdtCheckpoint.checkpoint_pruning(
@@ -485,7 +496,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
              state.room_key,
              encoded,
              prune_ids: ids,
-             file_times: times
+             file_times: times,
+             generation: generation
            ) do
       # The snapshot is durable: the room stops offering the pruned rows (rows
       # it appended since stay on its list) and, if every append that failed
@@ -577,7 +589,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
       send(
         parent,
         {ref, Yex.encode_state_as_update(doc), CrdtPersistence.known_tail_ids(),
-         CrdtPersistence.append_failures(), CrdtPersistence.file_times()}
+         CrdtPersistence.append_failures(),
+         {CrdtPersistence.file_times(), CrdtGeneration.room_generation()}}
       )
     end
 

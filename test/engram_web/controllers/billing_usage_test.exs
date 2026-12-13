@@ -72,6 +72,29 @@ defmodule EngramWeb.BillingUsageTest do
     assert usage(conn)["usage"]["ai_searches"] == %{"used" => nil, "limit" => 50}
   end
 
+  # Reviewer finding on PR 2875: the tool-call limit must not be invisible.
+  test "reports interactions used, limit and reset, and reading spends nothing", %{
+    conn: conn,
+    user: user
+  } do
+    Engram.DailyBudget.charge(user, :interactions_per_day)
+
+    for _ <- 1..2 do
+      assert %{"used" => 1, "limit" => 60, "resets_at" => resets_at} =
+               usage(conn)["usage"]["interactions"]
+
+      assert {:ok, %DateTime{hour: 0, minute: 0}, 0} = DateTime.from_iso8601(resets_at)
+    end
+  end
+
+  test "an unlimited user's interactions are all null", %{conn: conn, user: user} do
+    insert(:user_limit_override, user: user, key: "interactions_per_day", value: %{"v" => -1})
+    Engram.Billing.OverrideCache.evict(user.id)
+
+    assert usage(conn)["usage"]["interactions"] ==
+             %{"used" => nil, "limit" => nil, "resets_at" => nil}
+  end
+
   # Compat shim: plugins before the cap removal render a "Notes searchable"
   # row from this entry. Uncapped (`limit: nil`) hides it there, and `used`
   # mirrors stored notes because every stored note is searchable.
@@ -106,9 +129,9 @@ defmodule EngramWeb.BillingUsageTest do
       {:ok, _} =
         Engram.Repo.with_tenant(user.id, fn ->
           Engram.Repo.query!(
-            "INSERT INTO chunks (note_id, user_id, vault_id, position, char_start, char_end, qdrant_point_id) " <>
-              "SELECT $1, $2, $3, g, 0, 1, gen_random_uuid() FROM generate_series(1, 7) g",
-            [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id), Ecto.UUID.dump!(vault.id)]
+            "INSERT INTO chunk_points (note_id, user_id, position, char_start, char_end, point_id) " <>
+              "SELECT $1, $2, g, 0, 1, gen_random_uuid() FROM generate_series(1, 7) g",
+            [Ecto.UUID.dump!(note.id), Ecto.UUID.dump!(user.id)]
           )
 
           Engram.Repo.update_all(

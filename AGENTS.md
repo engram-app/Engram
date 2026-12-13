@@ -136,7 +136,8 @@ preflight, tooling locations): `docs/context/migrations-playbook.md`.
   the allowlist in `config/config.exs`. Full conventions:
   `docs/context/logging-conventions.md`; redaction:
   `docs/context/log-redaction-boundaries.md`.
-- Every client path goes through `Engram.Notes.PathSanitizer.sanitize/1`; auth is Clerk JWT, API keys, and MCP
+- Every client path goes through `Engram.Notes.PathSanitizer`: note writes use `validate/1`,
+  which refuses paths outside the vault (`file:/x`, `/abs`, `C:\x`, `..`); auth is Clerk JWT, API keys, and MCP
   OAuth 2.1 (`docs/context/mcp-oauth.md`). Encryption ops:
   `docs/context/encryption-operations.md`.
 

@@ -40,6 +40,9 @@ macro_rules! re {
 mod cache_key;
 mod chunker;
 mod frontmatter;
+#[cfg(test)]
+mod fuzz;
+mod gzip;
 mod json;
 mod lang_detect;
 mod links;
@@ -55,13 +58,14 @@ mod tokenizer;
 mod utf8;
 mod vectors;
 mod yaml;
+mod yjs_bounds;
 mod yjs_lineage;
 
 // Under `cargo test` it counts over the system allocator (see memory.rs).
 #[global_allocator]
 static ALLOCATOR: memory::Counting = memory::Counting;
 
-use engram_core::envelope;
+use engram_core::{envelope, segment};
 use hmac::{Hmac, KeyInit, Mac};
 use rustler::{
     Atom, Binary, Decoder, Encoder, Env, Error, ListIterator, NewBinary, NifResult, OwnedBinary,
@@ -94,11 +98,16 @@ fn dim(keyed: &Hmac<Sha256>, token: &str) -> u32 {
 /// BM25 length options. `b` is the length weight (0.75 for every v3 point);
 /// `cap`, when set, scores a document as if it were at most `cap` x avgdl
 /// long (floor points and capped groups use 3.0).
+///
+/// `feed`: also return the document's `keyword_feed.terms` column (kwfeed
+/// codec) from the same counting pass, so a pass that writes both the sparse
+/// store and the kwsearch feed tokenizes once (review #13).
 #[derive(Clone, Copy)]
 struct Bm25 {
     avgdl: f64,
     b: f64,
     cap: Option<f64>,
+    feed: bool,
 }
 
 /// One chunk's tokens as `(dim, occurrences)`, one entry per distinct TOKEN in
@@ -182,8 +191,9 @@ fn encode(
     lang: Option<&str>,
     memo: &mut HashMap<String, u32>,
     buf: &mut String,
-) -> (Vec<u8>, Vec<u8>, usize) {
+) -> Encoded {
     let (counts, doc_len) = count_terms(text, keyed, lang, memo, buf);
+    let feed = bm25.feed.then(|| kwfeed::pack(counts.iter().copied()));
 
     // Uncapped, this is the exact expression the encoder always used, so a
     // b 0.75 uncapped vector is bit-identical to before the options existed.
@@ -217,7 +227,7 @@ fn encode(
             last = Some(d);
         }
     }
-    (idx, val, doc_len)
+    (idx, val, doc_len, feed)
 }
 
 /// Per text, its `keyword_feed.terms` column (kwfeed codec: raw counts per
@@ -248,8 +258,12 @@ fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
     b.into()
 }
 
-/// One document's packed sparse vector: (indices, values, doc_len).
-type Encoded = (Vec<u8>, Vec<u8>, usize);
+/// One document's packed sparse vector: (indices, values, doc_len), and its
+/// feed terms when asked for (`Bm25::feed`).
+type Encoded = (Vec<u8>, Vec<u8>, usize, Option<Vec<u8>>);
+
+/// `Encoded` as BEAM binaries.
+type EncodedTerm<'a> = (Binary<'a>, Binary<'a>, usize, Option<Binary<'a>>);
 
 /// Encodes `texts` in order with one memo and buffer, handing each result
 /// to `out` as soon as it is built.
@@ -391,14 +405,27 @@ fn encode_documents_nif<'a>(
     key: Binary<'a>,
     avgdl: f64,
     lang: Option<String>,
-    // `{b, cap, workers}`: BM25 length weight and cap, and worker threads.
-    (b, cap, workers): (f64, Option<f64>, usize),
-) -> (Vec<(Binary<'a>, Binary<'a>, usize)>, usize) {
-    let bm25 = Bm25 { avgdl, b, cap };
+    // `{b, cap, workers, feed}`: BM25 length weight and cap, worker threads,
+    // and whether to return each document's feed terms too.
+    (b, cap, workers, feed): (f64, Option<f64>, usize, bool),
+) -> (Vec<EncodedTerm<'a>>, usize) {
+    let bm25 = Bm25 {
+        avgdl,
+        b,
+        cap,
+        feed,
+    };
     let lang = lang.as_deref();
     let bytes: usize = texts.iter().map(|t| t.len()).sum();
     let parallel = batch_pool(&POOL, workers, texts.len(), bytes);
-    let packed = |(i, v, n): Encoded| (to_binary(env, &i), to_binary(env, &v), n);
+    let packed = |(i, v, n, f): Encoded| {
+        (
+            to_binary(env, &i),
+            to_binary(env, &v),
+            n,
+            f.map(|f| to_binary(env, &f)),
+        )
+    };
     let ((out, worker_peak), peak) = memory::measured(|| {
         let keyed = keyed(key.as_slice());
         if let Some((pool, runs)) = parallel {
@@ -765,6 +792,19 @@ fn json_string<'a>(env: Env<'a>, text: Binary<'a>) -> NifResult<(Binary<'a>, usi
 
 sized_nif!(json_string, json_string_nif, json_string_dirty_nif, <'a>(env, text: Binary<'a>) [text] -> NifResult<(Binary<'a>, usize)>);
 
+/// A gzip member of `bytes` and the call's native peak. Inline up to
+/// `@inline_max` (16 KiB: about 0.2 ms), dirty above it.
+fn gzip_reply<'a>(env: Env<'a>, bytes: Binary<'a>) -> (Binary<'a>, usize) {
+    memory::measured(|| {
+        let out = gzip::gzip(bytes.as_slice(), gzip::LEVEL);
+        let mut bin = NewBinary::new(env, out.len());
+        bin.as_mut_slice().copy_from_slice(&out);
+        bin.into()
+    })
+}
+
+sized_nif!(gzip_reply, gzip_nif, gzip_dirty_nif, <'a>(env, bytes: Binary<'a>) [bytes] -> (Binary<'a>, usize));
+
 /// `Base.decode64/1`'s contract: standard alphabet, padding required, no
 /// whitespace, unused trailing bits ignored (`"QR=="` is `"A"`, as in
 /// Elixir). The output is decoded straight into its BEAM binary.
@@ -1074,6 +1114,22 @@ fn yjs_sv_head(sv: Binary) -> (Option<String>, usize) {
 
 sized_nif!(yjs_sv_head, yjs_sv_head_nif, yjs_sv_head_dirty_nif, (sv: Binary) [sv] -> (Option<String>, usize));
 
+/// `CrdtTransport.safe_wire_frame?/1`: whether a client's y-protocols frame
+/// is safe to hand to y_ex (see yjs_bounds.rs). O(frame), no allocation.
+fn yjs_frame_ok(frame: Binary) -> (bool, usize) {
+    memory::measured(|| yjs_bounds::frame_ok(frame.as_slice()))
+}
+
+sized_nif!(yjs_frame_ok, yjs_frame_ok_nif, yjs_frame_ok_dirty_nif, (frame: Binary) [frame] -> (bool, usize));
+
+/// `CrdtTransport.plausible_state_vector?/1`: whether a client's state
+/// vector claims no more clients than its bytes can hold.
+fn yjs_sv_ok(sv: Binary) -> (bool, usize) {
+    memory::measured(|| yjs_bounds::sv_ok(sv.as_slice()))
+}
+
+sized_nif!(yjs_sv_ok, yjs_sv_ok_nif, yjs_sv_ok_dirty_nif, (sv: Binary) [sv] -> (bool, usize));
+
 rustler::atoms! { none, zstd, auto, reschedule, derive }
 
 fn envelope_mode(mode: Atom) -> NifResult<envelope::Mode> {
@@ -1368,6 +1424,169 @@ fn name_index_bytes_nif(index: ResourceArc<names::NameIndex>) -> usize {
     index.bytes()
 }
 
+// ---- Attachment format v2 segments (native/engram_core/src/segment.rs) ----
+
+fn upload_id(raw: &Binary) -> NifResult<[u8; segment::UPLOAD_ID]> {
+    raw.as_slice().try_into().map_err(|_| Error::BadArg)
+}
+
+/// `Engram.Attachments.SegmentedCipher.seal_segment/5`'s engine:
+/// `nonce || ct || tag` sealed straight into its BEAM binary, or `:error`
+/// (bad key, index not below count, no entropy).
+fn segment_seal<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+) -> NifResult<(Term<'a>, usize)> {
+    let upload = upload_id(&upload)?;
+    count_envelope(0, plain.len());
+    // The nonce comes from the OS here, at the edge: the core has no RNG.
+    let (out, peak) = memory::measured(|| {
+        let mut nonce = [0u8; envelope::NONCE];
+        getrandom::fill(&mut nonce).map_err(|_| envelope::Error)?;
+        segment::seal(&plain, &key, &upload, index, count, nonce, OwnedBinary::new)
+    });
+    Ok((released(env, out), peak))
+}
+
+sized_nif!(segment_seal, segment_seal_nif, segment_seal_dirty_nif, <'a>(env, plain: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32) [plain, key, upload, index, count] -> NifResult<(Term<'a>, usize)>);
+
+/// Test hook: `segment_seal` with a caller-chosen nonce, for byte parity
+/// with the golden vectors. `test-hooks` only, like the envelope one.
+#[cfg(feature = "test-hooks")]
+#[rustler::nif]
+fn segment_seal_with_nonce_nif<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+    nonce: Binary<'a>,
+) -> NifResult<Term<'a>> {
+    let upload = upload_id(&upload)?;
+    let nonce: [u8; envelope::NONCE] = nonce.as_slice().try_into().map_err(|_| Error::BadArg)?;
+    let out = segment::seal(&plain, &key, &upload, index, count, nonce, OwnedBinary::new);
+    Ok(released(env, out))
+}
+
+/// `SegmentedCipher.open_segment/5`'s engine: the plaintext, or `:error` on
+/// anything that does not authenticate as segment `index` of `count` of
+/// this upload. Never raises on input bytes.
+fn segment_open<'a>(
+    env: Env<'a>,
+    sealed: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+) -> NifResult<(Term<'a>, usize)> {
+    let upload = upload_id(&upload)?;
+    count_envelope(2, sealed.len());
+    let (out, peak) =
+        memory::measured(|| segment::open(&sealed, &key, &upload, index, count, OwnedBinary::new));
+    Ok((released(env, out), peak))
+}
+
+sized_nif!(segment_open, segment_open_nif, segment_open_dirty_nif, <'a>(env, sealed: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32) [sealed, key, upload, index, count] -> NifResult<(Term<'a>, usize)>);
+
+fn released<'a>(env: Env<'a>, out: Result<OwnedBinary, envelope::Error>) -> Term<'a> {
+    match out {
+        Ok(bin) => bin.release(env).encode(env),
+        Err(envelope::Error) => rustler::types::atom::error().encode(env),
+    }
+}
+
+/// `{part_size, count}` for a new upload of `size` bytes under the
+/// part-size rule, or `:error` past `segment::Layout::max_size`.
+#[rustler::nif]
+fn segment_layout_nif(size: u64) -> Option<(u64, u32)> {
+    segment::Layout::for_size(size)
+        .ok()
+        .map(|l| (l.part_size(), l.count()))
+}
+
+/// Segment `index` of a stored `size`-byte file written at `part_size`:
+/// `{sealed_offset, sealed_len, plain_len}`, or nil past the last segment.
+#[rustler::nif]
+fn segment_range_nif(size: u64, part_size: u64, index: u32) -> Option<(u64, u64, u64)> {
+    let l = segment::Layout::new(size, part_size).ok()?;
+    Some((
+        l.sealed_offset(index)?,
+        l.sealed_len(index)?,
+        l.plain_len(index)?,
+    ))
+}
+
+/// The segments plaintext bytes `first..=last` of a stored file touch, as
+/// `[{index, lo, hi}]` (bytes `lo..=hi` of each segment's plaintext), or nil
+/// unless `first <= last < size`. At most `MAX_PARTS` entries.
+#[rustler::nif]
+fn segment_slices_nif(
+    size: u64,
+    part_size: u64,
+    first: u64,
+    last: u64,
+) -> Option<Vec<(u32, u64, u64)>> {
+    let l = segment::Layout::new(size, part_size).ok()?;
+    Some(l.slices(first, last).ok()?.collect())
+}
+
+/// `{overhead, part_size, max_size}`: the format's per-segment overhead,
+/// the part size new uploads use (advertised to clients) and the largest
+/// file the part-size rule accepts.
+#[rustler::nif]
+fn segment_limits_nif() -> (usize, u64, u64) {
+    (
+        segment::OVERHEAD,
+        segment::PART_SIZE,
+        segment::Layout::max_size(),
+    )
+}
+
+/// The v2 plaintext digest, fed a file's bytes in order across calls.
+pub struct DigestState(std::sync::Mutex<Option<segment::Digest>>);
+
+#[rustler::resource_impl]
+impl rustler::Resource for DigestState {}
+
+#[rustler::nif]
+fn segment_digest_new_nif() -> ResourceArc<DigestState> {
+    ResourceArc::new(DigestState(std::sync::Mutex::new(Some(
+        segment::Digest::new(),
+    ))))
+}
+
+/// `:ok`, or `:error` once finished, and the peak. SHA-256 runs at
+/// hundreds of MB/s, so `Engram.Native` sends big pieces dirty.
+fn segment_digest_update(state: ResourceArc<DigestState>, bytes: Binary) -> (Atom, usize) {
+    memory::measured(
+        || match state.0.lock().ok().as_deref_mut().and_then(Option::as_mut) {
+            Some(d) => {
+                d.update(&bytes);
+                rustler::types::atom::ok()
+            }
+            None => rustler::types::atom::error(),
+        },
+    )
+}
+
+sized_nif!(segment_digest_update, segment_digest_update_nif, segment_digest_update_dirty_nif, (state: ResourceArc<DigestState>, bytes: Binary) [state, bytes] -> (Atom, usize));
+
+/// The 32-byte digest; nil if already finished.
+#[rustler::nif]
+fn segment_digest_finish_nif<'a>(
+    env: Env<'a>,
+    state: ResourceArc<DigestState>,
+) -> Option<Binary<'a>> {
+    let d = state.0.lock().ok()?.take()?;
+    let out = d.finish().ok()?;
+    Some(to_binary(env, &out))
+}
+
 rustler::init!("Elixir.Engram.Native");
 
 #[cfg(test)]
@@ -1432,6 +1651,7 @@ mod tests {
                     avgdl: 50.0,
                     b: 0.75,
                     cap: None,
+                    feed: false,
                 },
             ),
             (
@@ -1440,6 +1660,7 @@ mod tests {
                     avgdl: 7.5,
                     b: 0.4,
                     cap: Some(3.0),
+                    feed: false,
                 },
             ),
         ]
@@ -1466,7 +1687,7 @@ mod tests {
             for (name, bm25) in configs() {
                 for (suffix, texts) in [("", corpus()), ("|edge", edge_cases())] {
                     let mut h = Sha256::new();
-                    for (i, v, n) in encode_batch(&texts, &KEY, bm25, lang) {
+                    for (i, v, n, _) in encode_batch(&texts, &KEY, bm25, lang) {
                         h.update((i.len() as u64).to_le_bytes());
                         h.update(&i);
                         h.update(&v);
@@ -1595,7 +1816,7 @@ mod tests {
                 let (got, peak) =
                     encode_parallel(&slices, &keyed(&KEY), bm25, lang, &pool, workers);
                 assert!(got == want, "{lang:?} x{workers}");
-                let bytes: usize = got.iter().map(|(i, v, _)| i.len() + v.len()).sum();
+                let bytes: usize = got.iter().map(|(i, v, _, _)| i.len() + v.len()).sum();
                 assert!(peak >= bytes, "{peak} < {bytes}");
             }
         }
@@ -1634,11 +1855,34 @@ mod tests {
             avgdl: 50.0,
             b: 0.75,
             cap: None,
+            feed: true,
         };
         for text in corpus() {
-            let (idx, _, doc_len) = encode(&text, &k, bm25, Some("en"), &mut memo, &mut buf);
+            let (idx, val, doc_len, one_pass) =
+                encode(&text, &k, bm25, Some("en"), &mut memo, &mut buf);
             let (counts, n) = count_terms(&text, &k, Some("en"), &mut memo, &mut buf);
             assert_eq!(n, doc_len);
+            // Review #13: the feed column from the sparse encode's own pass is
+            // the one the feed NIF makes, and asking for it moves no sparse byte.
+            assert_eq!(
+                one_pass.as_deref(),
+                Some(kwfeed::pack(counts.clone()).as_slice())
+            );
+            let plain = encode(
+                &text,
+                &k,
+                Bm25 {
+                    feed: false,
+                    ..bm25
+                },
+                Some("en"),
+                &mut memo,
+                &mut buf,
+            );
+            assert_eq!(
+                (&plain.0, &plain.1, plain.2, plain.3),
+                (&idx, &val, doc_len, None)
+            );
             let total: u32 = counts.iter().map(|c| c.1).sum();
             let feed = kwfeed::unpack(&kwfeed::pack(counts)).unwrap();
             let dims: Vec<u8> = feed.iter().flat_map(|p| p.0.to_le_bytes()).collect();

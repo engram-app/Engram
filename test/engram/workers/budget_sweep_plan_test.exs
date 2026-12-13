@@ -25,7 +25,6 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
   alias Engram.DataMigrations
   alias Engram.DataMigrations.IndexVersions
   alias Engram.Indexing
-  alias Engram.Indexing.ChunkRows
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.QueryPlan
@@ -51,14 +50,8 @@ defmodule Engram.Workers.BudgetSweepPlanTest do
 
     DataMigrations.reset_cache()
     :ok = DataMigrations.mark_done(IndexVersions.name(), 1)
-    # Readers on `chunk_points` (`ChunkRows.source/0`), as prod 0.107.0.
-    :ok = DataMigrations.mark_done("chunk_points_backfill", 1)
-    :ok = ChunkRows.forget_points()
 
-    on_exit(fn ->
-      DataMigrations.forget("chunk_points_backfill", 1)
-      DataMigrations.reset_cache()
-    end)
+    on_exit(fn -> DataMigrations.reset_cache() end)
 
     [user | _] = users = for _ <- 1..@users, do: seed_user()
 

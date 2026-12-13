@@ -123,7 +123,10 @@ defmodule Engram.Accounts.Export.Streamer do
           :ok = storage.abort_multipart_upload(key, upload_id)
           {[], 0}
         else
-          :ok = storage.complete_multipart_upload(key, upload_id, finished_parts)
+          {:ok, _version} =
+            Engram.Storage.written_version(
+              storage.complete_multipart_upload(key, upload_id, finished_parts)
+            )
 
           part_map = %{
             "key" => key,

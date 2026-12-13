@@ -7,6 +7,7 @@ defmodule EngramWeb.BillingController do
   alias Engram.Billing
   alias Engram.Billing.Subscriptions
   alias Engram.Connections
+  alias Engram.DailyBudget
   alias Engram.UsageMeters
   alias Engram.Vaults
   alias EngramWeb.Plugs.Halt
@@ -74,15 +75,18 @@ defmodule EngramWeb.BillingController do
           # this; `limit: nil` (uncapped) hides it there. Every stored note is
           # searchable, so `used` is the stored count.
           indexed_notes: %{used: meters.notes, limit: nil},
-          # `used` is nil on purpose. The budget lives in the cluster-synced ETS
-          # counter (`EngramWeb.RateLimiter`), which is a Hammer bucket with no
-          # read-without-spend API — asking how much is left must not consume any.
-          # The cap itself is still worth publishing so the UI can name the limit
-          # in an upgrade prompt; the refusal carries the same key.
+          # `used` is still nil: shipped plugins render this row as the cap
+          # alone when `used` is null (plugin `plan-usage.ts`). Filling it from
+          # `DailyBudget.usage/2` (a peek, spends nothing) is a contract change
+          # for those clients, so it is left to its own PR.
           ai_searches: %{
             used: nil,
             limit: cap_json(Billing.cap(user, :ai_searches_per_day))
-          }
+          },
+          # `interactions_per_day` (MCP tool calls and API-key REST): a peek,
+          # so reading it spends nothing. `resets_at` is the next 00:00 UTC;
+          # all three are nil when unlimited.
+          interactions: DailyBudget.usage(user, :interactions_per_day)
         }
         |> Map.merge(index_budget_usage(user))
     })

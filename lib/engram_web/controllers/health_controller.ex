@@ -16,13 +16,19 @@ defmodule EngramWeb.HealthController do
     ]
   )
 
+  # Version and build SHA name an exact commit of the public repo, so they are
+  # not served through the public edge (`RemoteIp.via_edge?/1`). The ALB and
+  # container health checks and LAN callers (engram-infra's staging deploy
+  # check reads `build_sha` from the FastRaid host directly) reach the app
+  # without Cloudflare and still get them; admins get them on /diagnostics.
   def index(conn, _params) do
-    json(conn, %{
-      status: "ok",
-      version: Application.spec(:engram, :vsn) |> to_string(),
-      build_sha: build_sha()
-    })
+    if EngramWeb.RemoteIp.via_edge?(conn),
+      do: json(conn, %{status: "ok"}),
+      else: json(conn, Map.put(build_info(), :status, "ok"))
   end
+
+  defp build_info,
+    do: %{version: Application.spec(:engram, :vsn) |> to_string(), build_sha: build_sha()}
 
   # `version` reads mix.exs, which release-please keeps STICKY between release
   # cuts — so it does NOT change on a non-release deploy and cannot answer
@@ -64,7 +70,27 @@ defmodule EngramWeb.HealthController do
   # while its PubSub is still per-node (WS clients on it would silently
   # miss cross-node note_changed fan-out). Bounded by a boot grace so
   # broken clustering can never wedge a deploy — Engram.Cluster.Readiness.
-  def deep(conn, _params) do
+  #
+  # Through the public edge the Postgres round trip is limited per client
+  # address; the ALB and container probes reach the task directly (no
+  # CF-Connecting-IP) and are never limited, so a flood cannot pull a task.
+  @public_deep_limit 12
+
+  @doc "Public /deep probes allowed per client address per minute."
+  def public_deep_limit, do: @public_deep_limit
+
+  def deep(conn, params) do
+    with true <- EngramWeb.RemoteIp.via_edge?(conn),
+         key = "health_deep:" <> EngramWeb.RemoteIp.rate_limit_key(conn),
+         {:deny, retry_after_ms} <-
+           EngramWeb.RateLimiter.hit(key, 60_000, @public_deep_limit, :http) do
+      EngramWeb.Plugs.Halt.rate_limited(conn, retry_after_ms)
+    else
+      _ -> deep_checks(conn, params)
+    end
+  end
+
+  defp deep_checks(conn, _params) do
     checks =
       %{"postgres" => check_postgres()}
       |> put_cluster_check(Engram.Cluster.Readiness.check(cluster_readiness_opts()))
@@ -147,7 +173,7 @@ defmodule EngramWeb.HealthController do
         do: "verified",
         else: "disabled"
 
-    json(conn, %{checks: checks, boot_canary: boot_canary})
+    json(conn, Map.merge(build_info(), %{checks: checks, boot_canary: boot_canary}))
   end
 
   # T3.0.1 follow-up — never `inspect/1` an error reason into a JSON

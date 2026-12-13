@@ -134,6 +134,59 @@ defmodule Engram.Storage.MimeWhitelistTest do
     end
   end
 
+  # A browser reading a comma-joined Content-Type takes the LAST type, so
+  # `image/png, text/html` passes an `image/` prefix check and renders as HTML.
+  describe "check/2: one media type only" do
+    test "rejects a list or a malformed type, even under the bypass" do
+      Application.put_env(:engram, :attachment_mime_bypass, true)
+
+      for mime <- [
+            "image/png, text/html",
+            "image/png,text/html",
+            "image/png; a=b, text/html",
+            "image/png; charset=\"a,b\"",
+            "image",
+            "image/",
+            "/png",
+            "image/png/x",
+            "image png",
+            "image/p ng"
+          ] do
+        assert {:error, :invalid_mime} = MimeWhitelist.check(mime, "a.png"),
+               "#{inspect(mime)} was accepted"
+      end
+    end
+
+    test "accepts one type with parameters, any case, and no claim" do
+      for mime <- [
+            "image/png",
+            "Image/PNG",
+            " image/png ",
+            "text/plain; charset=utf-8",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "audio/x-m4a",
+            "image/svg+xml",
+            "",
+            nil
+          ] do
+        assert :ok = MimeWhitelist.check(mime, "a.bin"), "#{inspect(mime)} was refused"
+      end
+    end
+  end
+
+  describe "servable/1" do
+    test "keeps a well-formed stored value verbatim" do
+      assert MimeWhitelist.servable("text/plain; charset=utf-8") == "text/plain; charset=utf-8"
+      assert MimeWhitelist.servable("image/png") == "image/png"
+    end
+
+    test "serves a malformed stored value (rows from before the gate) as a download type" do
+      assert MimeWhitelist.servable("image/png, text/html") == "application/octet-stream"
+      assert MimeWhitelist.servable("") == "application/octet-stream"
+      assert MimeWhitelist.servable(nil) == "application/octet-stream"
+    end
+  end
+
   # Detection comes from the `mime` library (plus the audio types Obsidian
   # recorders produce, registered in config). A file it cannot name is
   # application/octet-stream, which is accepted unless the extension is blocked.

@@ -228,6 +228,15 @@ defmodule Engram.Attachments.UploadsTest do
                  mtime: 1.0
                })
     end
+
+    # The layout NIF takes a u64: a declared size past it must still be
+    # too_large, not an ArgumentError (a 500) from the NIF's argument decode.
+    test "a size past u64 is refused, not raised", %{user: user, vault: vault} do
+      for size <- [0x1_0000_0000_0000_0000, 0x1_0000_0000_0000_0000 * @part] do
+        assert {:error, {:too_large, _}} =
+                 Uploads.start(user, vault, %{path: "big.bin", size_bytes: size, mtime: 1.0})
+      end
+    end
   end
 
   # Refused at the request cast, before any storage round trip.
@@ -341,8 +350,12 @@ defmodule Engram.Attachments.UploadsTest do
       assert att.path == "videos/clip.mp4"
       assert is_nil(att.content_nonce)
 
-      {:ok, content_key} = Crypto.dek_content_hash_key(user)
-      assert att.content_hash == Crypto.hmac_content_hash(content_key, bytes)
+      # content_hash v2 (#2896): the HMAC over the plaintext digest, the
+      # value the single-request route and a direct upload compute too.
+      {:ok, content_key} = Crypto.dek_content_hash_key(Crypto.fresh_user(user))
+
+      assert att.content_hash ==
+               Attachments.content_hash(content_key, SegmentedCipher.plaintext_digest([bytes]))
 
       assert decrypt_stored(user, att) == bytes
       refute String.contains?(stored_blob(att), binary_part(bytes, 0, 64))
@@ -597,21 +610,21 @@ defmodule Engram.Attachments.UploadsTest do
       {:ok, v1} =
         Attachments.upsert_attachment(user, vault, %{path: "videos/clip.mp4", content: "v1 bytes"})
 
+      # The single-request route writes v2 too (#2896): its own key, upload
+      # id and one segment, nothing kept from the chunked row.
       assert v1.id == v2.id
       row = Repo.get!(Attachment, v1.id, skip_tenant_check: true)
-      assert row.encryption_version == 1
-      assert is_nil(row.wrapped_file_key)
-      assert is_nil(row.file_key_nonce)
-      assert is_nil(row.upload_id)
-      assert is_nil(row.segment_size)
-      assert is_nil(row.segment_count)
+      assert row.encryption_version == 2
+      assert row.segment_count == 1
+      refute row.upload_id == v2.upload_id
+      refute row.wrapped_file_key == v2.wrapped_file_key
 
       refute row.storage_key == v2.storage_key
       assert InMemory.exists?(row.storage_key)
       refute InMemory.exists?(v2.storage_key)
 
       assert {:ok, %{content: "v1 bytes"}} =
-               Attachments.get_attachment(user, vault, "videos/clip.mp4")
+               Engram.Fixtures.get_attachment(user, vault, "videos/clip.mp4")
     end
 
     test "a single-request upload racing a chunked complete keeps its blob", %{
@@ -637,7 +650,7 @@ defmodule Engram.Attachments.UploadsTest do
       # window and releases the row's previous blob. The v1 write's own key
       # is fresh, so that cleanup cannot reach it.
       stub(Engram.MockStorage, :put, fn key, bin, opts ->
-        :ok = InMemory.put(key, bin, opts)
+        {:ok, _} = InMemory.put(key, bin, opts)
 
         if :counters.get(raced, 1) == 0 do
           :counters.add(raced, 1, 1)
@@ -651,8 +664,8 @@ defmodule Engram.Attachments.UploadsTest do
 
       {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "doc.png", content: "new v1"})
 
-      assert {:ok, %{content: "new v1", encryption_version: 1}} =
-               Attachments.get_attachment(user, vault, "doc.png")
+      assert {:ok, %{content: "new v1", encryption_version: 2}} =
+               Engram.Fixtures.get_attachment(user, vault, "doc.png")
 
       refute InMemory.exists?(up.storage_key)
     end

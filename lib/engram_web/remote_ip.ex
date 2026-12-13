@@ -27,6 +27,8 @@ defmodule EngramWeb.RemoteIp do
   keep using the raw socket IP.
   """
 
+  import Bitwise, only: [>>>: 2, &&&: 2]
+
   @header "cf-connecting-ip"
 
   @doc """
@@ -45,6 +47,36 @@ defmodule EngramWeb.RemoteIp do
       conn.remote_ip
     end
   end
+
+  @doc """
+  The caller's address as a rate-limit bucket key: the full IPv4 address, or
+  the IPv6 /64 it sits in (`"2001:db8:1:2::/64"`). Any cheap host holds a
+  whole /64, so keying on the full IPv6 address would give it 2^64 buckets.
+  An IPv4-mapped IPv6 address keys as its IPv4 address. Every per-IP limiter
+  goes through this one function.
+  """
+  @spec rate_limit_key(Plug.Conn.t()) :: String.t()
+  def rate_limit_key(%Plug.Conn{} = conn), do: conn |> resolve() |> ip_key()
+
+  defp ip_key({0, 0, 0, 0, 0, 0xFFFF, high, low}),
+    do: ip_key({high >>> 8, high &&& 0xFF, low >>> 8, low &&& 0xFF})
+
+  defp ip_key({a, b, c, d, _, _, _, _}),
+    do: "#{:inet.ntoa({a, b, c, d, 0, 0, 0, 0})}/64"
+
+  defp ip_key(ip), do: ip |> :inet.ntoa() |> to_string()
+
+  @doc """
+  Whether the request came through the public edge. Cloudflare sets
+  `CF-Connecting-IP` on every request it proxies and a client cannot strip
+  it, while health checks (the ALB, the container's own curl) and LAN callers
+  reach the app directly without it. Prod's ALB accepts only Cloudflare
+  (Authenticated Origin Pulls, see the moduledoc), so there no outside caller
+  can look internal. Independent of `:trust_cf_connecting_ip`: presence, not
+  the value, is what counts.
+  """
+  @spec via_edge?(Plug.Conn.t()) :: boolean()
+  def via_edge?(%Plug.Conn{} = conn), do: Plug.Conn.get_req_header(conn, @header) != []
 
   defp cf_connecting_ip(conn) do
     case Plug.Conn.get_req_header(conn, @header) do

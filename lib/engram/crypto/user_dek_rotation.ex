@@ -43,6 +43,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.CrdtLineageArchive
   alias Engram.Notes.CrdtUpdateLog
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
@@ -260,6 +261,7 @@ defmodule Engram.Crypto.UserDekRotation do
           notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
 
           rewrap_crdt_tail(batch_ids, old_dek, new_dek)
+          rewrap_crdt_archive(batch_ids, old_dek, new_dek)
 
           written =
             Enum.map(notes, fn note ->
@@ -816,8 +818,9 @@ defmodule Engram.Crypto.UserDekRotation do
 
         case Engram.Storage.adapter().put(attachment.storage_key, new_ct,
                content_type: attachment.mime_type
-             ) do
-          :ok -> {:ok, attachment, {:rotated, new_nonce}}
+             )
+             |> Engram.Storage.written_version() do
+          {:ok, _version} -> {:ok, attachment, {:rotated, new_nonce}}
           {:error, _} = err -> err
         end
 
@@ -1207,7 +1210,7 @@ defmodule Engram.Crypto.UserDekRotation do
   #   `RefreshKeywordVectors` (resparse in place, no embedder). A point's
   #   payload holds no filter HMAC since R3a (`u`, `v`, `n` only), so no
   #   payload is rewritten.
-  # * Chunk reuse (here): `chunks.context_hmac` is keyed on the content-hash
+  # * Chunk reuse (here): `chunk_points.context_hmac` is keyed on the content-hash
   #   subkey (`Crypto.dek_content_hash_key/1`). Cleared (the old behaviour),
   #   the next index of any note re-embedded every chunk. It is remapped
   #   old-key -> new-key through the fingerprints the note's current text
@@ -1533,7 +1536,7 @@ defmodule Engram.Crypto.UserDekRotation do
         case Crypto.maybe_decrypt_note_fields_with_dek(note, new_dek) do
           {:ok, plain} ->
             # Release M: a keyless note at its derived path, under the new DEK.
-            plain = Location.with_path(%{id: user_id}, plain, new_dek)
+            plain = Location.with_keyless_path(%{id: user_id}, plain, new_dek)
             Indexing.rekey_fingerprints(plain, old_key, new_key)
 
           # `sweep_notes` already failed loudly on a row that does not decrypt.
@@ -1661,15 +1664,13 @@ defmodule Engram.Crypto.UserDekRotation do
   defp settle_undecryptable(user_id, skipped, status) do
     {:ok, named} =
       Repo.with_tenant(user_id, fn ->
-        {schema, point} = ChunkRows.source()
-
-        from(c in schema,
+        from(c in Engram.Notes.ChunkPoint,
           join: n in Engram.Notes.Note,
           on: n.id == c.note_id,
           where:
-            n.user_id == ^user_id and field(c, ^point) in ^skipped and n.kind == "note" and
+            n.user_id == ^user_id and c.point_id in ^skipped and n.kind == "note" and
               is_nil(n.deleted_at),
-          select: {field(c, ^point), c.note_id}
+          select: {c.point_id, c.note_id}
         )
         |> Repo.all()
       end)
@@ -2502,6 +2503,43 @@ defmodule Engram.Crypto.UserDekRotation do
         # Already under the new DEK (a prior crashed run), or unreadable. Either
         # way there is nothing safe to write. Nothing stamps a version here --
         # the log has no dek_version column; it inherits the note's.
+        _ ->
+          :ok
+      end
+    end)
+  end
+
+  # The compaction's archived lineages (`CrdtLineageArchive`), sealed like
+  # the note's own state (note-id AAD, `Crypto.encrypt_crdt_state/3`). Same
+  # shape as `rewrap_crdt_tail/3`: one left under the old DEK would read as
+  # expired, and a device still on that lineage would lose its exact rebase.
+  defp rewrap_crdt_archive(batch_ids, old_dek, new_dek) do
+    from(a in CrdtLineageArchive, where: a.note_id in ^batch_ids, lock: "FOR UPDATE")
+    |> Repo.all(skip_tenant_check: true)
+    |> Enum.each(fn row ->
+      aad = Crypto.aad_for_row(:notes, :crdt_state, row.note_id)
+
+      case try_rewrap(row.state_ciphertext, row.state_nonce, old_dek, new_dek, aad, aad,
+             table: :crdt_lineage_archive,
+             phase: :sweep_notes,
+             log: "sweep_notes: crdt lineage archive decrypt failed under both old and new DEK",
+             log_meta: [note_id: row.note_id],
+             on_both_failed: {:error, :both_deks_failed}
+           ) do
+        {:ok, plaintext} ->
+          {ct, nonce} = Envelope.encrypt(plaintext, new_dek, aad)
+
+          {1, _} =
+            from(a in CrdtLineageArchive,
+              where: a.note_id == ^row.note_id and a.generation == ^row.generation
+            )
+            |> Repo.update_all(
+              [set: [state_ciphertext: ct, state_nonce: nonce]],
+              skip_tenant_check: true
+            )
+
+          :ok
+
         _ ->
           :ok
       end

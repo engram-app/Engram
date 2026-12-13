@@ -517,13 +517,9 @@ if v = System.get_env("QDRANT_PREFLIGHT_MARGIN_POINTS"),
   do: config(:engram, :qdrant_preflight_margin_points, String.to_integer(v))
 
 # Auth provider selection: "local" (built-in email/password) or "clerk" (SaaS JWKS)
-# Default: local — self-hosters get working auth with zero third-party config.
-auth_provider =
-  case System.get_env("AUTH_PROVIDER", "local") do
-    "local" -> :local
-    "clerk" -> :clerk
-    other -> raise "Invalid AUTH_PROVIDER=#{other}. Valid values: local, clerk"
-  end
+# Default: local, so self-hosters get working auth with zero third-party config.
+# A prod boot that looks like SaaS must name it explicitly (RuntimeConfig).
+auth_provider = Engram.RuntimeConfig.auth_provider(&System.get_env/1, config_env())
 
 config :engram, :auth_provider, auth_provider
 
@@ -678,21 +674,11 @@ if auth_provider == :clerk do
     config :engram, :clerk_webhook_secret, String.trim(wh_secret)
   end
 
-  # Optional `azp` (Authorized Party) allowlist. Comma-separated origins, e.g.
-  # "https://app.engram.page,https://staging.engram.page". Empty/unset →
-  # passthrough — mirrors @clerk/backend's `assertAuthorizedPartiesClaim` so
-  # self-host Clerk users aren't forced to configure it just to get auth working.
-  clerk_authorized_parties =
-    case System.get_env("CLERK_AUTHORIZED_PARTIES") do
-      nil ->
-        []
-
-      raw ->
-        raw
-        |> String.split(",", trim: true)
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-    end
+  # `azp` (Authorized Party) allowlist. Comma-separated origins, e.g.
+  # "https://app.engram.page,https://staging.engram.page". Empty/unset is
+  # passthrough (mirrors @clerk/backend's `assertAuthorizedPartiesClaim`) for
+  # self-host Clerk users; SaaS prod (ENGRAM_SAAS_ONLY) refuses to boot empty.
+  clerk_authorized_parties = Engram.RuntimeConfig.clerk_authorized_parties(&System.get_env/1)
 
   config :engram, :clerk_authorized_parties, clerk_authorized_parties
 end

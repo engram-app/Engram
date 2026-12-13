@@ -110,8 +110,11 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # Counted only once the checkpoint committed the healed doc.
-  defp written(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids}, kind) do
-    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc, prune_ids: ids) do
+  defp written(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids} = token, kind) do
+    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc,
+           prune_ids: ids,
+           generation: Map.get(token, :generation, 0)
+         ) do
       {:written, _pruned} ->
         emit(kind, "sweep")
         :fixed
@@ -128,7 +131,7 @@ defmodule Engram.Notes.CanvasHeal do
       Engram.Repo.with_tenant(user.id, fn ->
         with %Note{} = raw <- NoteBody.get(note_id),
              {:ok, meta} <- Crypto.maybe_decrypt_note_meta(raw, user),
-             %Note{path: path} = meta <- Engram.Notes.Location.with_path(user, meta),
+             %Note{path: path} = meta <- Engram.Notes.Location.with_keyless_path(user, meta),
              true <- CrdtBridge.shape(path) == :canvas || :not_canvas do
           Crypto.maybe_decrypt_note_body(meta, user)
         else

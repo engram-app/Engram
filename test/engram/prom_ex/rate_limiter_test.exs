@@ -44,6 +44,16 @@ defmodule Engram.PromEx.RateLimiterTest do
            end)
   end
 
+  test "declares the uncapped daily-budget counter tagged [:kind, :surface, :tier]" do
+    target = [:engram, :daily_budget, :unmetered]
+
+    assert Enum.any?(metrics(), fn m ->
+             match?(%Telemetry.Metrics.Counter{}, m) and
+               m.event_name == target and
+               m.tags == [:kind, :surface, :tier]
+           end)
+  end
+
   test "no per-tenant / unbounded tags" do
     banned = [:user_id, :vault_id, :key, :ip, :path, :request_path, :tenant_id]
 

@@ -79,24 +79,21 @@ defmodule Engram.Crypto.EnvelopeCompressionOnTest do
     assert {:ok, %Note{content: ^content}} = Notes.get_note(user, vault, "rb.md")
   end
 
-  test "200 KB of random bytes is stored format 1 raw (plain + 1 + 16)", %{
-    user: user,
-    vault: vault
-  } do
-    stub_with(Engram.MockStorage, Engram.Storage.InMemory)
-    random = :crypto.strong_rand_bytes(200_000)
-    {att, stored} = upload(user, vault, "r.png", random)
+  # #2896: every server attachment write is content format v2 (segments
+  # under a per-file key), which the envelope compression policy does not
+  # cover: the stored size is the plaintext plus 28 bytes per segment.
+  for {name, bytes} <- [
+        {"random bytes", quote(do: :crypto.strong_rand_bytes(200_000))},
+        {"markdown", quote(do: String.duplicate("# heading\n\nsome prose.\n", 8_000))}
+      ] do
+    test "200 KB of #{name} is stored as v2 segments, uncompressed", %{user: user, vault: vault} do
+      stub_with(Engram.MockStorage, Engram.Storage.InMemory)
+      bytes = unquote(bytes)
+      {att, stored} = upload(user, vault, "f.pdf", bytes)
 
-    assert byte_size(att.content_nonce) == 13
-    assert byte_size(stored) == 200_000 + 1 + 16
-  end
-
-  test "200 KB of markdown is stored format 1 zstd (smaller)", %{user: user, vault: vault} do
-    stub_with(Engram.MockStorage, Engram.Storage.InMemory)
-    md = String.duplicate("# heading\n\nsome markdown prose, repeated.\n", 5_000)
-    {att, stored} = upload(user, vault, "m.pdf", md)
-
-    assert byte_size(att.content_nonce) == 13
-    assert byte_size(stored) < byte_size(md) / 4
+      assert att.encryption_version == 2
+      assert is_nil(att.content_nonce)
+      assert byte_size(stored) == byte_size(bytes) + 28
+    end
   end
 end

@@ -1,5 +1,5 @@
-import { readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sentryVitePlugin } from "@sentry/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -7,6 +7,7 @@ import react from "@vitejs/plugin-react";
 import type { HtmlTagDescriptor, Plugin } from "vite";
 import { defineConfig } from "vite";
 import { bootstrapConfigFromEnv } from "./scripts/bootstrap-config";
+import { injectCsp, saasPolicies } from "./scripts/csp-headers";
 
 /// <reference types="vitest" />
 
@@ -73,6 +74,37 @@ function inlineBootstrap(): Plugin {
 	};
 }
 
+// Saas-only (same VITE_INLINE_BOOTSTRAP_CONFIG gate): write the enforced
+// Content-Security-Policy into dist/_headers, which Cloudflare serves for
+// app.engram.page. Runs after the bundle is written so the inline-script
+// hashes come from the final index.html, including the config script that
+// inlineBootstrap() adds. Any failure fails the build: shipping without the
+// policy, or with a stale hash that blanks the app, are both worse.
+function cspHeaders(): Plugin {
+	let outDir = "";
+	return {
+		name: "engram-csp-headers",
+		apply: "build",
+		configResolved(config) {
+			outDir = resolve(config.root, config.build.outDir);
+		},
+		closeBundle() {
+			if (process.env.VITE_INLINE_BOOTSTRAP_CONFIG !== "1") {
+				return;
+			}
+			const indexHtml = readFileSync(join(outDir, "index.html"), "utf8");
+			const template = readFileSync(
+				fileURLToPath(new URL("./public/_headers", import.meta.url)),
+				"utf8",
+			);
+			writeFileSync(
+				join(outDir, "_headers"),
+				injectCsp(template, saasPolicies(process.env, indexHtml)),
+			);
+		},
+	};
+}
+
 // Sentry source-map upload + release tagging. Active only when
 // SENTRY_AUTH_TOKEN is present at build time (i.e. CI on the deploy
 // workflow, never local dev). Plugin is a no-op otherwise — set
@@ -117,6 +149,9 @@ export default defineConfig({
 	test: {
 		environment: "happy-dom",
 		globals: true,
+		// CI-only stopgap: shared runner VM is overloaded (load 21-26 on 8 cores), so
+		// 5s defaults flake. Revert once the medium runner label (Engram#2943) lands.
+		...(process.env.CI ? { testTimeout: 20_000, hookTimeout: 20_000 } : {}),
 		setupFiles: ["./src/test-setup.ts"],
 		// e2e specs run under Playwright; only the pure helpers in e2e/support are unit-tested.
 		exclude: ["**/node_modules/**", "**/dist/**", "**/e2e/**/*.spec.ts"],
@@ -157,6 +192,7 @@ export default defineConfig({
 		// Saas-only: inline config + preconnect + clerk modulepreload (no-op
 		// unless VITE_INLINE_BOOTSTRAP_CONFIG=1).
 		inlineBootstrap(),
+		cspHeaders(),
 	],
 	resolve: {
 		alias: {

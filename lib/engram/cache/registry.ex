@@ -17,6 +17,10 @@ defmodule Engram.Cache.Registry do
   while it was down are lost.
   """
 
+  # The "last used" debounce caches (`Engram.LastUsed`) expire after twice
+  # the debounce window: an active id is restamped first, an idle one swept.
+  @last_used_ttl Engram.LastUsed.cache_ttl_ms()
+
   @base [
     # Hits AND misses of user_limit_overrides, keyed {user_id, limit_key};
     # evicted per user (Postgres NOTIFY payload is the user id).
@@ -64,9 +68,29 @@ defmodule Engram.Cache.Registry do
     # it cluster-wide; the TTL bounds a lost eviction.
     %{name: :terms, ttl: 300_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Last usage_meters.last_active_at stamp per user (debounce).
-    %{name: :activity, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
+    %{
+      name: :activity,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Last api_keys.last_used stamp per key id (debounce, Accounts).
-    %{name: :api_key_used, ttl: :infinity, cache_nil: false, evict_match: :key, pg_channel: nil},
+    %{
+      name: :api_key_used,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
+    # Last oauth_refresh_tokens.last_used_at stamp per grant family (debounce, OAuth).
+    %{
+      name: :oauth_grant_used,
+      ttl: @last_used_ttl,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Plan limits maps by plan id; plan rows are static at runtime.
     %{name: :plan, ttl: :infinity, cache_nil: true, evict_match: :key, pg_channel: nil},
     # Per-request auth and tenancy lookups. Freshness comes from the
@@ -102,6 +126,17 @@ defmodule Engram.Cache.Registry do
       cache_nil: false,
       evict_match: :key,
       pg_channel: "oauth_refresh_tokens_changed"
+    },
+    # device_refresh_tokens.family_id (a device access token's `dfid` claim)
+    # => `{:live, user_id}` | `:revoked` (Engram.Auth.DeviceFlow.family_claims/1).
+    # Every revoke path evicts the families it killed, here and on peers
+    # (`DeviceFlow.families_revoked/2`); the TTL is only a backstop.
+    %{
+      name: :device_family,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
     },
     # users.id => %Subscription{} | nil (nil cached: most users have none).
     %{
@@ -153,13 +188,20 @@ defmodule Engram.Cache.Registry do
     # Whether the S2 `note_name` and `note_name_key` ledgers are done
     # (Engram.Notes.Location.on?/0, names_only?/0), read at most once a minute per node.
     %{name: :note_name, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
-    # Whether chunk readers read `chunk_points` (Engram.Indexing.ChunkRows.points?/0).
-    # Only `false` is stored (`true` lives in `DataMigrations.done?/2`), read at
-    # most once a minute per node; the first `chunks` write stop evicts it.
-    %{name: :chunk_reads_gate, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether listings read `folders.explicit` (Engram.Folders.Rows.explicit_reads?/0):
     # its ledgers, read at most once a minute per node.
     %{name: :explicit_folders, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Clerk Backend API answer (`verified_primary_email/1`) per Clerk user id,
+    # errors included (Engram.Auth.Providers.Clerk). Only a refused legacy link
+    # asks, and a refused client retries every request: this caps it at one
+    # Clerk call per id per node per minute. TTL-only.
+    %{
+      name: :clerk_primary_email,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Legal floor / current version / hash per document; evicted on publish.
     %{
       name: :legal_version,

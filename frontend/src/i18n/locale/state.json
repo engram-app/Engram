@@ -1,9 +1,7 @@
 {
 	"de": {
 		"translator": "861e3a5f",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -163,9 +161,7 @@
 	},
 	"fr": {
 		"translator": "1e9aab3e",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -245,9 +241,7 @@
 	},
 	"it": {
 		"translator": "bc8c6e7e",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -487,9 +481,7 @@
 	},
 	"ms": {
 		"translator": "8729e02e",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -569,9 +561,7 @@
 	},
 	"pt-BR": {
 		"translator": "bc28769b",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -732,9 +722,7 @@
 	},
 	"vi": {
 		"translator": "231582ae",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -1054,9 +1042,7 @@
 	},
 	"pl": {
 		"translator": "83e5a7f5",
-		"failed": {
-			"OK": "2026-10-21"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",

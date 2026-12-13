@@ -64,42 +64,42 @@ defmodule Engram.Accounts.PasswordReset do
     hash = hash_token(raw)
     now = DateTime.utc_now()
 
-    Repo.transaction(
-      fn ->
-        tok =
-          Repo.one(
-            from(t in Token,
-              where: t.token_hash == ^hash and is_nil(t.used_at) and t.expires_at > ^now,
-              lock: "FOR UPDATE"
-            ),
-            skip_tenant_check: true
-          )
+    # Owns the after-commit queue: `Accounts.revoke_all_user_tokens/1`'s
+    # cache evictions and socket kick run once the reset commits, not when
+    # its own nested block returns (which only joins this transaction).
+    Repo.transaction_after_commit(fn ->
+      tok =
+        Repo.one(
+          from(t in Token,
+            where: t.token_hash == ^hash and is_nil(t.used_at) and t.expires_at > ^now,
+            lock: "FOR UPDATE"
+          ),
+          skip_tenant_check: true
+        )
 
-        case tok do
-          nil ->
-            Repo.rollback(:invalid)
+      case tok do
+        nil ->
+          Repo.rollback(:invalid)
 
-          %Token{} = t ->
-            user = Repo.get!(User, t.user_id, skip_tenant_check: true)
+        %Token{} = t ->
+          user = Repo.get!(User, t.user_id, skip_tenant_check: true)
 
-            case Accounts.update_password(user, new_password) do
-              {:ok, updated} ->
-                t
-                |> Ecto.Changeset.change(used_at: DateTime.truncate(now, :second))
-                |> Repo.update!(skip_tenant_check: true)
+          case Accounts.update_password(user, new_password) do
+            {:ok, updated} ->
+              t
+              |> Ecto.Changeset.change(used_at: DateTime.truncate(now, :second))
+              |> Repo.update!(skip_tenant_check: true)
 
-                # Spec §8/§10: a reset invalidates all existing sessions.
-                Accounts.revoke_all_user_tokens(updated)
+              # Spec §8/§10: a reset invalidates all existing sessions.
+              Accounts.revoke_all_user_tokens(updated)
 
-                updated
+              updated
 
-              {:error, reason} ->
-                Repo.rollback(reason)
-            end
-        end
-      end,
-      skip_tenant_check: true
-    )
+            {:error, reason} ->
+              Repo.rollback(reason)
+          end
+      end
+    end)
     |> normalize()
   end
 

@@ -129,7 +129,7 @@ defmodule Engram.Notes.Location do
 
   @doc """
   THE field list of every partial `notes` select that shows or derives a
-  note's location (`with_path/3`, `paths/3`, `shown_path/3`, `put_paths/3`,
+  note's location (`with_keyless_path/3`, `paths/3`, `shown_path/3`, `put_paths/3`,
   `chains/1`): the row's identity and AAD inputs, its stored path envelope,
   and `fields/0`, plus the caller's `extra` fields. A list without
   `fields/0` makes a keyless note (release N) look unanchored: no derived
@@ -788,10 +788,10 @@ defmodule Engram.Notes.Location do
   reader of a single decrypted note goes through (the index workers, the
   CRDT bind, delete by id, the rotation's fingerprint remap).
   """
-  @spec with_path(map(), struct(), binary() | nil) :: struct()
-  def with_path(user, note, dek \\ nil)
+  @spec with_keyless_path(map(), struct(), binary() | nil) :: struct()
+  def with_keyless_path(user, note, dek \\ nil)
 
-  def with_path(user, %{path: nil, kind: kind} = note, dek) when kind in ["note", nil] do
+  def with_keyless_path(user, %{path: nil, kind: kind} = note, dek) when kind in ["note", nil] do
     dek =
       dek ||
         case Crypto.get_dek(user) do
@@ -805,10 +805,30 @@ defmodule Engram.Notes.Location do
     end
   end
 
-  def with_path(_user, note, _dek), do: note
+  def with_keyless_path(_user, note, _dek), do: note
 
   @doc """
-  `with_path/3` for a list: the notes with no path (and only those) get
+  `note` (decrypted, with its location columns) at the path it is SHOWN at
+  (`shown_path/3`): a note under a folder moved without a cascade keeps its
+  old stored path, and `with_keyless_path/3` only fills a nil one. For a
+  response that hands a note back (a version conflict). Any other note is
+  returned as is.
+  """
+  @spec with_shown_path(map(), struct()) :: struct()
+  def with_shown_path(user, %{kind: kind} = note) when kind in ["note", nil] do
+    case shown_path(user, note) do
+      path when is_binary(path) and path != note.path ->
+        %{note | path: path, folder: Helpers.extract_folder(path)}
+
+      _ ->
+        note
+    end
+  end
+
+  def with_shown_path(_user, note), do: note
+
+  @doc """
+  `with_keyless_path/3` for a list: the notes with no path (and only those) get
   their derived paths in one chain read (`put_paths/3`). Nothing is read
   for a list with none.
   """

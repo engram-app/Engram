@@ -86,9 +86,11 @@ defmodule Engram.Notes.LineEndingsWriteTest do
     assert content(u, v, "Board.canvas") == "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
 
     # And through a second write (the merge path, not just the insert).
-    canvas2 = "{\r\n  \"nodes\": [1],\r\n  \"edges\": []\r\n}\r"
+    canvas2 = "{\r\n  \"nodes\": [{\"id\": \"a\"}],\r\n  \"edges\": []\r\n}\r"
     write(u, v, "Board.canvas", canvas2)
-    assert content(u, v, "Board.canvas") == canvas2
+
+    assert Jason.decode!(content(u, v, "Board.canvas")) ==
+             %{"nodes" => [%{"id" => "a"}], "edges" => []}
   end
 
   # An old plugin keeps pushing its CRLF disk bytes. Each push must converge to

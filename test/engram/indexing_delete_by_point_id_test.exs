@@ -12,7 +12,7 @@ defmodule Engram.IndexingDeleteByPointIdTest do
   use Engram.DataCase, async: false
 
   alias Engram.Indexing
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Repo
 
   setup do
@@ -65,14 +65,13 @@ defmodule Engram.IndexingDeleteByPointIdTest do
 
     for {pid, pos} <- [{point_a, 0}, {point_b, 1}] do
       Repo.insert!(
-        %Chunk{
+        %ChunkPoint{
           note_id: note_id,
           user_id: user.id,
-          vault_id: vault.id,
           position: pos,
           char_start: 0,
           char_end: 10,
-          qdrant_point_id: pid
+          point_id: pid
         },
         skip_tenant_check: true
       )
@@ -101,7 +100,8 @@ defmodule Engram.IndexingDeleteByPointIdTest do
     assert_received {:keyword_store, :delete_points, [^user_id, [^point_a, ^point_b]]}
     assert_received {:keyword_store, :delete_note, [^user_id, ^vault_id, ^note_id, [], :deleted]}
 
-    assert Repo.all(from(c in Chunk, where: c.note_id == ^note_id), skip_tenant_check: true) == []
+    assert Repo.all(from(c in ChunkPoint, where: c.note_id == ^note_id), skip_tenant_check: true) ==
+             []
   end
 
   test "delete_note_index still issues the path_hmac filter delete", %{

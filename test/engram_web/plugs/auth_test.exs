@@ -459,8 +459,15 @@ defmodule EngramWeb.Plugs.AuthTest do
 
     # Was a 500: the exact email compare missed the row, the insert hit the
     # case-insensitive index.
+    #
+    # The token has no `email_verified` claim, like the prod session template,
+    # so linking asks Clerk for the verified primary email.
     test "links an unbound row whose email differs only in case" do
       user = insert(:user, email: "Mixed.Case@Test.com", external_id: nil)
+
+      Mox.expect(Engram.Auth.Clerk.ApiMock, :verified_primary_email, fn "clerk_mixed_case" ->
+        {:ok, "mixed.case@test.com"}
+      end)
 
       conn = clerk_conn("clerk_mixed_case", "mixed.case@test.com")
 

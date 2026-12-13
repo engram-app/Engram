@@ -12,7 +12,7 @@ defmodule Engram.IndexingNoteCapTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.KeywordIndex.QdrantSparse
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.Repo
@@ -56,16 +56,16 @@ defmodule Engram.IndexingNoteCapTest do
   defp rows_for(note) do
     {:ok, rows} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.all(from(c in Chunk, where: c.note_id == ^note.id, order_by: c.position))
+        Repo.all(from(c in ChunkPoint, where: c.note_id == ^note.id, order_by: c.position))
       end)
 
     rows
   end
 
-  # Merged rows (several chunks, `member_hmacs` set) keep NULL lengths;
+  # Merged rows (several chunks, `member_fps` set) keep NULL lengths;
   # groups of one are ordinary chunks with theirs.
   defp assert_merged_lengths_null(rows) do
-    {merged, singles} = Enum.split_with(rows, &(&1.member_hmacs != nil))
+    {merged, singles} = Enum.split_with(rows, &(&1.member_fps != nil))
     assert merged != []
     assert Enum.all?(merged, &is_nil(&1.token_count))
     assert Enum.all?(singles, &(&1.token_count != nil))
@@ -473,12 +473,12 @@ defmodule Engram.IndexingNoteCapTest do
 
       assert {:ok, count, _, true} = Indexing.index_note_with_usage(note, vault, user)
       assert count <= 128
-      ids = Enum.map(rows_for(note), & &1.qdrant_point_id)
+      ids = Enum.map(rows_for(note), & &1.point_id)
       assert length(embedded_texts()) == count
 
       assert {:ok, ^count, 0, true} = Indexing.index_note_with_usage(note, vault, user)
       assert embedded_texts() == []
-      assert Enum.map(rows_for(note), & &1.qdrant_point_id) == ids
+      assert Enum.map(rows_for(note), & &1.point_id) == ids
     end
 
     test "editing one middle chunk re-embeds at most 3 groups", %{user: user, vault: vault} do
@@ -625,8 +625,11 @@ defmodule Engram.IndexingNoteCapTest do
         {:ok, avg} =
           Repo.with_tenant(user.id, fn ->
             Repo.one(
-              from(c in Chunk,
-                where: c.vault_id == ^vault.id and not is_nil(c.token_count),
+              from(c in ChunkPoint,
+                where:
+                  c.note_id in subquery(
+                    from(n in Engram.Notes.Note, where: n.vault_id == ^vault.id, select: n.id)
+                  ) and not is_nil(c.token_count),
                 select: avg(c.token_count)
               )
             )
@@ -642,7 +645,7 @@ defmodule Engram.IndexingNoteCapTest do
       avgdl_with = fn extra ->
         {:ok, plain_rows} =
           Repo.with_tenant(user.id, fn ->
-            Repo.all(from(c in Chunk, where: c.note_id == ^plain.id, select: c.token_count))
+            Repo.all(from(c in ChunkPoint, where: c.note_id == ^plain.id, select: c.token_count))
           end)
 
         lengths = plain_rows ++ Enum.map(extra, & &1.token_count)
@@ -655,7 +658,7 @@ defmodule Engram.IndexingNoteCapTest do
       assert {:ok, _, _, true} = Indexing.index_note_with_usage(note, vault, user)
 
       # Merged rows stay out; a group of one is an ordinary chunk and counts.
-      {merged, singles} = Enum.split_with(rows_for(note), &(&1.member_hmacs != nil))
+      {merged, singles} = Enum.split_with(rows_for(note), &(&1.member_fps != nil))
       assert merged != []
       assert Enum.all?(merged, &is_nil(&1.token_count))
       assert Enum.all?(singles, &(&1.token_count != nil))
@@ -784,15 +787,15 @@ defmodule Engram.IndexingNoteCapTest do
       note = insert_note(user, vault, sections(128))
       stub_embedder()
       assert {:ok, 128, _, true} = Indexing.index_note_with_usage(note, vault, user)
-      old_ids = MapSet.new(rows_for(note), & &1.qdrant_point_id)
+      old_ids = MapSet.new(rows_for(note), & &1.point_id)
       _ = embedded_texts()
 
       assert {:ok, _, _, true} =
                Indexing.index_note_with_usage(%{note | content: sections(129)}, vault, user)
 
       rows = rows_for(note)
-      singles = Enum.filter(rows, &is_nil(&1.member_hmacs))
-      reused? = &MapSet.member?(old_ids, &1.qdrant_point_id)
+      singles = Enum.filter(rows, &is_nil(&1.member_fps))
+      reused? = &MapSet.member?(old_ids, &1.point_id)
 
       # Only the merged groups and the new 129th chunk embed.
       assert length(singles) > 1
@@ -993,7 +996,7 @@ defmodule Engram.IndexingNoteCapTest do
                Indexing.index_note_with_usage(floored, vault, user, index_tier: "floor")
 
       floored = %{floored | index_tier: "floor"}
-      [%{qdrant_point_id: floor_id}] = rows_for(floored)
+      [%{point_id: floor_id}] = rows_for(floored)
 
       bypass = Bypass.open()
       ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
@@ -1002,7 +1005,7 @@ defmodule Engram.IndexingNoteCapTest do
 
       assert {:error, _} = Indexing.index_note_with_usage(floored, vault, user, index_tier: nil)
       assert deletes() == 0
-      assert [%{qdrant_point_id: ^floor_id}] = rows_for(floored)
+      assert [%{point_id: ^floor_id}] = rows_for(floored)
     end
 
     test "a recap refused by Qdrant deletes nothing", %{user: user, vault: vault, note: note} do
@@ -1046,7 +1049,7 @@ defmodule Engram.IndexingNoteCapTest do
       rows = rows_for(note)
       assert length(rows) in 1..128
       # Groups of one reuse the unmerged points; only merged groups embed.
-      assert length(embedded_texts()) == Enum.count(rows, &(&1.member_hmacs != nil))
+      assert length(embedded_texts()) == Enum.count(rows, &(&1.member_fps != nil))
       assert UsageMeters.lifetime_embed_tokens(user.id) == before
 
       indexed = reload(note)

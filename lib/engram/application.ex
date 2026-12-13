@@ -26,6 +26,7 @@ defmodule Engram.Application do
     attach_sentry_logger_handler()
     EngramWeb.RequestLogger.attach()
     EngramWeb.RequestExceptionLogger.attach()
+    EngramWeb.EgressMeter.attach()
     Engram.Telemetry.ObanDiscardHandler.attach()
     Engram.Telemetry.ObanPluginErrorHandler.attach()
     :ok = Engram.Rebuild.attach()

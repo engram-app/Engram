@@ -259,8 +259,11 @@ defmodule Engram.AttachmentsTest do
       {:ok, raced} = Agent.start_link(fn -> false end)
 
       stub(Engram.MockStorage, :get, &InMemory.get/1)
+      stub(Engram.MockStorage, :get_range, &InMemory.get_range/3)
 
-      expect(Engram.MockStorage, :put, 2, fn key, binary, opts ->
+      # One PUT: the file key's wrap binds the row id and is redone for the
+      # surviving id; the segments bind the upload id and are not re-sealed.
+      expect(Engram.MockStorage, :put, 1, fn key, binary, opts ->
         # First PUT happens in the pre-lock window — simulate a concurrent
         # upsert winning the lock first by inserting the surviving row now.
         unless Agent.get_and_update(raced, &{&1, true}) do
@@ -287,10 +290,9 @@ defmodule Engram.AttachmentsTest do
       assert att.id == competing_id
 
       # End-to-end proof the blob decrypts under the surviving id.
-      {:ok, fetched} = Attachments.get_attachment(user, vault, @path)
+      {:ok, fetched} = Engram.Fixtures.get_attachment(user, vault, @path)
       assert fetched.content == Base.decode64!(@valid_content)
 
-      assert_received {:put_in_txn, false}
       assert_received {:put_in_txn, false}
     end
   end
@@ -519,7 +521,9 @@ defmodule Engram.AttachmentsTest do
 
       {:ok, first} = Attachments.upsert_attachment(user, vault, params)
       :ok = Engram.Storage.InMemory.delete(first.storage_key)
-      assert {:error, {:storage, :blob_missing}} = Attachments.get_attachment(user, vault, @path)
+
+      assert {:error, {:storage, :blob_missing}} =
+               Engram.Fixtures.get_attachment(user, vault, @path)
 
       # config/test.exs sets :warning; this module is async: false.
       previous_level = Logger.level()
@@ -533,7 +537,7 @@ defmodule Engram.AttachmentsTest do
 
       Logger.configure(level: previous_level)
       assert log =~ "attachment blob healed from client"
-      assert {:ok, healed} = Attachments.get_attachment(user, vault, @path)
+      assert {:ok, healed} = Engram.Fixtures.get_attachment(user, vault, @path)
       assert healed.content == Base.decode64!(@valid_content)
 
       # Present again, so the next identical upload writes nothing.
@@ -811,7 +815,7 @@ defmodule Engram.AttachmentsTest do
         })
 
       # vault_b has no attachment at this path — MockStorage get would only be called if found
-      assert {:ok, nil} = Attachments.get_attachment(user, vault_b, @path)
+      assert {:ok, nil} = Engram.Fixtures.get_attachment(user, vault_b, @path)
     end
 
     test "Phase B dual-write — populates path_hmac/ciphertext/nonce", %{user: user, vault: vault} do
@@ -1022,9 +1026,9 @@ defmodule Engram.AttachmentsTest do
         })
 
       assert_receive {:put_bytes, stored}, 500
-      refute stored == plaintext
-      # Format 1 (policy on): plaintext + 1-byte format prefix + 16-byte tag
-      assert byte_size(stored) == byte_size(plaintext) + 1 + 16
+      refute stored =~ plaintext
+      # Format 2: one segment, nonce (12) + ciphertext + tag (16).
+      assert byte_size(stored) == byte_size(plaintext) + 28
     end
 
     test "get_attachment locates row via path_hmac" do
@@ -1038,9 +1042,38 @@ defmodule Engram.AttachmentsTest do
           "mtime" => 0.0
         })
 
-      assert {:ok, fetched} = Attachments.get_attachment(user, vault, "Real/file.png")
+      assert {:ok, fetched} = Engram.Fixtures.get_attachment(user, vault, "Real/file.png")
       assert fetched.id == created.id
       assert fetched.path == "Real/file.png"
+    end
+
+    # #2896 carry-in: a 0-byte v2 row raised FunctionClauseError on read.
+    test "a 0-byte file round-trips as a v2 row of one empty segment" do
+      user = insert(:user) |> Engram.Repo.reload!()
+      vault = insert(:vault, user: user)
+
+      {:ok, att} =
+        Attachments.upsert_attachment(user, vault, %{
+          "path" => "empty.txt",
+          "content_base64" => "",
+          "mtime" => 0.0
+        })
+
+      row = Engram.Repo.get!(Attachment, att.id, skip_tenant_check: true)
+      assert row.encryption_version == 2
+      assert row.size_bytes == 0
+      assert row.segment_count == 1
+      assert {:ok, %{content: ""}} = Engram.Fixtures.get_attachment(user, vault, "empty.txt")
+
+      # An identical re-upload adopts the row: same hash, no new write.
+      {:ok, again} =
+        Attachments.upsert_attachment(user, vault, %{
+          "path" => "empty.txt",
+          "content_base64" => ""
+        })
+
+      assert again.content_hash == row.content_hash
+      assert again.storage_key == row.storage_key
     end
 
     test "round-trips encrypted attachment via get_attachment" do
@@ -1056,13 +1089,13 @@ defmodule Engram.AttachmentsTest do
           "mtime" => 0.0
         })
 
-      {:ok, fetched} = Attachments.get_attachment(user, vault, "rt.png")
+      {:ok, fetched} = Engram.Fixtures.get_attachment(user, vault, "rt.png")
       assert fetched.content == plaintext
-      assert fetched.encryption_version == 1
-      assert is_binary(fetched.content_nonce)
+      assert fetched.encryption_version == 2
+      assert is_nil(fetched.content_nonce)
     end
 
-    test "returns {:error, :decrypt_failed} when stored nonce is corrupted" do
+    test "returns {:error, :decrypt_failed} when the file key's nonce is corrupted" do
       user = insert(:user) |> Engram.Repo.reload!()
       vault = insert(:vault, user: user)
 
@@ -1078,10 +1111,10 @@ defmodule Engram.AttachmentsTest do
       {:ok, _} =
         Engram.Repo.with_tenant(user.id, fn ->
           from(a in Attachment, where: a.id == ^ghost.id)
-          |> Engram.Repo.update_all(set: [content_nonce: :crypto.strong_rand_bytes(12)])
+          |> Engram.Repo.update_all(set: [file_key_nonce: :crypto.strong_rand_bytes(12)])
         end)
 
-      assert {:error, :decrypt_failed} = Attachments.get_attachment(user, vault, "ghost.png")
+      assert {:error, :decrypt_failed} = Engram.Fixtures.get_attachment(user, vault, "ghost.png")
     end
 
     test "logs and returns {:error, {:storage, :blob_missing}} when storage object is gone" do
@@ -1103,7 +1136,7 @@ defmodule Engram.AttachmentsTest do
       log =
         capture_log(fn ->
           assert {:error, {:storage, :blob_missing}} =
-                   Attachments.get_attachment(user, vault, path)
+                   Engram.Fixtures.get_attachment(user, vault, path)
         end)
 
       assert log =~ "Attachment blob missing"
@@ -1138,7 +1171,7 @@ defmodule Engram.AttachmentsTest do
       log =
         capture_log(fn ->
           assert {:error, {:storage, :blob_missing}} =
-                   Attachments.get_attachment(user, vault, path)
+                   Engram.Fixtures.get_attachment(user, vault, path)
         end)
 
       assert log =~ "no storage_key"
@@ -1224,7 +1257,7 @@ defmodule Engram.AttachmentsTest do
       assert moved.id == att.id
       assert moved.path == "new/b.png"
       assert moved.storage_key == att.storage_key
-      {:ok, fetched} = Attachments.get_attachment(user, vault, "new/b.png")
+      {:ok, fetched} = Engram.Fixtures.get_attachment(user, vault, "new/b.png")
       assert fetched.content == "DATA"
     end
 
@@ -1278,14 +1311,14 @@ defmodule Engram.AttachmentsTest do
 
     test "batch_move relocates each into the target folder", %{user: user, vault: vault} do
       {:ok, %{moved: 2}} = Attachments.batch_move(user, vault, ["a.png", "b.png"], "img")
-      {:ok, _} = Attachments.get_attachment(user, vault, "img/a.png")
-      {:ok, _} = Attachments.get_attachment(user, vault, "img/b.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "img/a.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "img/b.png")
     end
 
     test "batch_move to root keeps basenames", %{user: user, vault: vault} do
       {:ok, _} = Attachments.batch_move(user, vault, ["a.png"], "img")
       {:ok, %{moved: 1}} = Attachments.batch_move(user, vault, ["img/a.png"], "")
-      {:ok, _} = Attachments.get_attachment(user, vault, "a.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "a.png")
     end
 
     # The target is sanitized for the 422, then each item's new path again in
@@ -1295,17 +1328,17 @@ defmodule Engram.AttachmentsTest do
       assert {:error, :invalid_path} =
                Attachments.batch_move(user, vault, ["a.png"], "%252e%252e")
 
-      {:ok, _} = Attachments.get_attachment(user, vault, "a.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "a.png")
     end
 
     test "batch_move into B/%252e%252e lands in B", %{user: user, vault: vault} do
       {:ok, %{moved: 1}} = Attachments.batch_move(user, vault, ["a.png"], "B/%252e%252e")
-      {:ok, %{path: "B/a.png"}} = Attachments.get_attachment(user, vault, "B/a.png")
+      {:ok, %{path: "B/a.png"}} = Engram.Fixtures.get_attachment(user, vault, "B/a.png")
     end
 
     test "batch_move into a%252Fb lands in a/b", %{user: user, vault: vault} do
       {:ok, %{moved: 1}} = Attachments.batch_move(user, vault, ["a.png"], "a%252Fb")
-      {:ok, %{path: "a/b/a.png"}} = Attachments.get_attachment(user, vault, "a/b/a.png")
+      {:ok, %{path: "a/b/a.png"}} = Engram.Fixtures.get_attachment(user, vault, "a/b/a.png")
     end
 
     test "batch_move rolls back on conflict", %{user: user, vault: vault} do
@@ -1321,7 +1354,7 @@ defmodule Engram.AttachmentsTest do
                Attachments.batch_move(user, vault, ["a.png"], "img")
 
       # a.png still at root (rolled back)
-      {:ok, _} = Attachments.get_attachment(user, vault, "a.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "a.png")
     end
 
     test "batch_move reverts an already-moved item when a later item conflicts",
@@ -1340,14 +1373,14 @@ defmodule Engram.AttachmentsTest do
                Attachments.batch_move(user, vault, ["a.png", "b.png"], "img")
 
       # a.png's earlier move was rolled back: still at root, NOT at img/a.png.
-      {:ok, _} = Attachments.get_attachment(user, vault, "a.png")
-      {:ok, nil} = Attachments.get_attachment(user, vault, "img/a.png")
+      {:ok, _} = Engram.Fixtures.get_attachment(user, vault, "a.png")
+      {:ok, nil} = Engram.Fixtures.get_attachment(user, vault, "img/a.png")
     end
 
     test "batch_delete soft-deletes each", %{user: user, vault: vault} do
       {:ok, %{deleted: 2}} = Attachments.batch_delete(user, vault, ["a.png", "b.png"])
-      {:ok, nil} = Attachments.get_attachment(user, vault, "a.png")
-      {:ok, nil} = Attachments.get_attachment(user, vault, "b.png")
+      {:ok, nil} = Engram.Fixtures.get_attachment(user, vault, "a.png")
+      {:ok, nil} = Engram.Fixtures.get_attachment(user, vault, "b.png")
     end
 
     test "batch_delete counts only paths that held a live row", %{user: user, vault: vault} do
@@ -1380,7 +1413,7 @@ defmodule Engram.AttachmentsTest do
     end
 
     defp content(user, vault, path) do
-      {:ok, att} = Attachments.get_attachment(Crypto.fresh_user(user), vault, path)
+      {:ok, att} = Engram.Fixtures.get_attachment(Crypto.fresh_user(user), vault, path)
       att.content
     end
 
@@ -1390,7 +1423,7 @@ defmodule Engram.AttachmentsTest do
       ran = :counters.new(1, [])
 
       Mox.stub(Engram.MockStorage, :put, fn key, bin, opts ->
-        :ok = InMemory.put(key, bin, opts)
+        {:ok, _} = InMemory.put(key, bin, opts)
 
         if :counters.get(ran, 1) == 0 do
           :counters.add(ran, 1, 1)
@@ -1446,7 +1479,7 @@ defmodule Engram.AttachmentsTest do
       assert {:error, {:storage_cap_reached, _, _}} =
                upsert(user, vault, "a.txt", :binary.copy("b", 20))
 
-      {:ok, other} = Attachments.get_attachment(Crypto.fresh_user(user), vault, "other.txt")
+      {:ok, other} = Engram.Fixtures.get_attachment(Crypto.fresh_user(user), vault, "other.txt")
       assert blobs(user, vault) == Enum.sort([a.storage_key, other.storage_key])
       assert content(user, vault, "a.txt") == :binary.copy("a", 10)
     end
@@ -1470,30 +1503,57 @@ defmodule Engram.AttachmentsTest do
 
     test "a raise after the PUT still deletes the fresh blob", %{user: user, vault: vault} do
       {:ok, original} = upsert(user, vault, "a.txt", "original")
-      puts = :counters.new(1, [])
 
-      # First PUT: the row is deleted under it. Second (the re-PUT for a fresh
-      # id, inside the locked transaction): storage raises.
+      # The bytes land, then a DEK rotation locks the user: the gated write's
+      # transaction raises before it writes anything.
       Mox.stub(Engram.MockStorage, :put, fn key, bin, opts ->
-        :counters.add(puts, 1, 1)
+        {:ok, _} = InMemory.put(key, bin, opts)
 
-        case :counters.get(puts, 1) do
-          1 ->
-            :ok = InMemory.put(key, bin, opts)
-            :ok = Attachments.delete_attachment(user, vault, "a.txt")
+        {1, _} =
+          Engram.Repo.update_all(
+            from(u in Engram.Accounts.User, where: u.id == ^user.id),
+            [set: [dek_rotation_locked_at: DateTime.utc_now()]],
+            skip_tenant_check: true
+          )
 
-          _ ->
-            raise "storage exploded"
-        end
+        :ok
       end)
 
-      assert_raise RuntimeError, "storage exploded", fn ->
-        upsert(user, vault, "a.txt", "replacement")
+      assert_raise Engram.Crypto.RotationInProgressError, fn ->
+        Engram.Crypto.RotationGate.gated(fn -> upsert(user, vault, "a.txt", "replacement") end)
       end
 
-      # Only the deleted original's blob, held by its tombstone until
-      # AttachmentBlobGC reaps it (#2159). Both fresh PUTs are gone.
       assert blobs(user, vault) == [original.storage_key]
+    end
+
+    # Format v2 binds the stored segments to the upload id, not the row id: a
+    # write whose row id changed under it rewraps the 32-byte file key and
+    # keeps the one blob it stored.
+    test "a row deleted under the PUT costs a rewrap, not a second PUT", %{
+      user: user,
+      vault: vault
+    } do
+      {:ok, original} = upsert(user, vault, "a.txt", "original")
+      puts = :counters.new(1, [])
+
+      Mox.stub(Engram.MockStorage, :put, fn key, bin, opts ->
+        :counters.add(puts, 1, 1)
+        {:ok, _} = InMemory.put(key, bin, opts)
+
+        if :counters.get(puts, 1) == 1,
+          do: :ok = Attachments.delete_attachment(user, vault, "a.txt")
+
+        :ok
+      end)
+
+      {:ok, fresh} = upsert(user, vault, "a.txt", "replacement")
+      assert :counters.get(puts, 1) == 1
+      refute fresh.id == original.id
+
+      assert {:ok, %{content: "replacement"}} =
+               Engram.Fixtures.get_attachment(user, vault, "a.txt")
+
+      assert Enum.sort(blobs(user, vault)) == Enum.sort([original.storage_key, fresh.storage_key])
     end
   end
 

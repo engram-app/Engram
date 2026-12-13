@@ -81,8 +81,23 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
     # "Search unavailable." is the outage rendering. A plan limit must be
     # distinguishable from one, or the client retries forever instead of
     # surfacing an upgrade.
-    assert text =~ "ai_searches_per_day"
+    assert text =~ "Daily limit of 1 searches reached"
     refute text =~ "unavailable"
+  end
+
+  # The text no longer names the internal key (#2905: the model relays it to
+  # the user), so a client tells "upgrade" from "try again later" by this
+  # field, the MCP twin of the REST 402's `limit_key`.
+  test "MCP refusal carries the limit key in _meta, not the text", %{conn: conn, user: user} do
+    cap!(user, 1)
+
+    _first = mcp_search(conn)
+    result = json_response(mcp_search(conn), 200)["result"]
+
+    assert result["isError"] == true
+    assert result["_meta"]["engram.page/limit_key"] == "ai_searches_per_day"
+    assert result["_meta"]["engram.page/error_code"] == "rate_limited"
+    refute hd(result["content"])["text"] =~ "ai_searches_per_day"
   end
 
   test "one budget spans both transports", %{conn: conn, user: user} do
@@ -91,7 +106,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
     _spent_over_rest = rest_search(conn)
     text = json_response(mcp_search(conn), 200)["result"]["content"] |> hd() |> Map.get("text")
 
-    assert text =~ "ai_searches_per_day"
+    assert text =~ "Daily limit of 1 searches reached"
   end
 
   # The allowance as shipped: no override, so a wrong `LimitKeys` number or a
@@ -135,7 +150,7 @@ defmodule EngramWeb.FreeTierSearchCapRouteTest do
       end
 
       text = mcp_text(conn)
-      assert text =~ "ai_searches_per_day"
+      assert text =~ "Daily limit of 50 searches reached"
       refute text =~ "unavailable"
     end
 

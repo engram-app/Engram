@@ -225,7 +225,7 @@ defmodule Engram.IndexingResparseTest do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
         Repo.update_all(
-          from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id and c.position == 0),
+          from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id and c.position == 0),
           set: [context_hmac: Crypto.hmac_content_hash(key, first.context_text)]
         )
       end)
@@ -319,25 +319,23 @@ defmodule Engram.IndexingResparseTest do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
         [id | _] =
-          Repo.all(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id, select: c.id))
+          Repo.all(
+            from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id, select: c.point_id)
+          )
 
-        Repo.update_all(from(c in Engram.Notes.Chunk, where: c.id == ^id),
+        Repo.update_all(from(c in Engram.Notes.ChunkPoint, where: c.point_id == ^id),
           set: [context_hmac: nil, char_start: 999_000, char_end: 999_999]
         )
       end)
   end
 
-  # Step 1 of retiring `chunks`: the resparse length write moves the
-  # `chunk_points` twin's `token_count` with the `chunks` one.
-  test "the resparse token_count write also updates chunk_points", ctx do
+  # The resparse length write lands on `chunk_points.token_count`, the only
+  # chunk table.
+  test "the resparse token_count write updates chunk_points", ctx do
     %{user: user, note: note} = ctx
 
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id),
-          set: [token_count: 999]
-        )
-
         Repo.update_all(from(p in Engram.Notes.ChunkPoint, where: p.note_id == ^note.id),
           set: [token_count: 999]
         )
@@ -346,28 +344,25 @@ defmodule Engram.IndexingResparseTest do
     assert {:ok, count, 0} = Indexing.resparse_note(note, user)
     assert count > 0
 
-    pairs =
+    counts =
       Repo.all(
-        from(c in Engram.Notes.Chunk,
-          join: p in Engram.Notes.ChunkPoint,
-          on: p.point_id == c.qdrant_point_id,
-          where: c.note_id == ^note.id,
-          select: {c.token_count, p.token_count}
-        ),
+        from(p in Engram.Notes.ChunkPoint, where: p.note_id == ^note.id, select: p.token_count),
         skip_tenant_check: true
       )
 
-    assert length(pairs) == count
-    assert Enum.all?(pairs, fn {c, p} -> c == p and c != 999 end), inspect(pairs)
+    assert length(counts) == count
+    assert Enum.all?(counts, &(&1 != 999)), inspect(counts)
   end
 
   defp clear_one_fingerprint(note) do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
         [id | _] =
-          Repo.all(from(c in Engram.Notes.Chunk, where: c.note_id == ^note.id, select: c.id))
+          Repo.all(
+            from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id, select: c.point_id)
+          )
 
-        Repo.update_all(from(c in Engram.Notes.Chunk, where: c.id == ^id),
+        Repo.update_all(from(c in Engram.Notes.ChunkPoint, where: c.point_id == ^id),
           set: [context_hmac: nil]
         )
       end)
@@ -492,9 +487,7 @@ defmodule Engram.IndexingResparseTest do
 
       rows =
         Repo.all(
-          from(c in Engram.Notes.Chunk,
-            where: c.note_id == ^edited.id and not is_nil(c.qdrant_point_id)
-          ),
+          from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^edited.id),
           skip_tenant_check: true
         )
 

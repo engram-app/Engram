@@ -525,6 +525,59 @@ defmodule Engram.LinksTest do
     end
   end
 
+  describe "paths after a folder moved without rewriting its notes" do
+    defp upsert!(user, vault, path) do
+      attrs = %{"path" => path, "content" => path}
+      {:ok, n} = Notes.upsert_note(user, vault, attrs, actor: "api")
+      n
+    end
+
+    defp link!(user, vault, from, target) do
+      :ok =
+        Links.replace_links(user, vault, from.id, [
+          %{target: target, alias: nil, anchor: nil, link_type: "wikilink", position: 0}
+        ])
+    end
+
+    defp folder_id!(user, path), do: Engram.FolderRows.tree(user)[path].id
+
+    test "backlink source path and resolved target path read the new folder", ctx do
+      %{user: user, vault: vault} = ctx
+      src = upsert!(user, vault, "F/src.md")
+      tgt = upsert!(user, vault, "F/tgt.md")
+      link!(user, vault, src, "tgt")
+
+      Engram.FolderRows.move_uncascaded!(user, folder_id!(user, "F"), "G")
+
+      assert [%{source_path: "G/src.md"}] = Links.backlinks_for_note(user, tgt.id)
+      assert [%{target_path: "G/tgt.md"}] = Links.links_for_note(user, src.id)
+    end
+
+    test "a grandparent moved (nested), and a root note stays put", ctx do
+      %{user: user, vault: vault} = ctx
+      src = upsert!(user, vault, "P/F/src.md")
+      tgt = upsert!(user, vault, "root.md")
+      link!(user, vault, src, "root")
+
+      Engram.FolderRows.move_uncascaded!(user, folder_id!(user, "P"), "Q")
+
+      assert [%{source_path: "Q/F/src.md"}] = Links.backlinks_for_note(user, tgt.id)
+      assert [%{target_path: "root.md"}] = Links.links_for_note(user, src.id)
+    end
+
+    test "a folder that was not moved keeps its stored paths", ctx do
+      %{user: user, vault: vault} = ctx
+      src = upsert!(user, vault, "F/src.md")
+      tgt = upsert!(user, vault, "H/tgt.md")
+      link!(user, vault, src, "tgt")
+
+      Engram.FolderRows.move_uncascaded!(user, folder_id!(user, "F"), "G")
+
+      assert [%{target_path: "H/tgt.md"}] = Links.links_for_note(user, src.id)
+      assert [%{source_path: "G/src.md"}] = Links.backlinks_for_note(user, tgt.id)
+    end
+  end
+
   describe "backlinks_for_note/2" do
     test "returns sources with decrypted path/title", %{user: user, vault: vault} do
       a = Engram.Fixtures.insert_note!(user, vault, %{path: "A.md", title: "Note A"})

@@ -42,6 +42,7 @@ defmodule Engram.Links do
   import Ecto.Query
 
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Location, as: AttLocation
   alias Engram.Batch
   alias Engram.Casefold
   alias Engram.Crypto
@@ -628,16 +629,10 @@ defmodule Engram.Links do
       where:
         a.user_id == ^user.id and a.vault_id == ^vault.id and
           a.basename_hmac in ^hmacs and is_nil(a.deleted_at),
-      select: %{
-        id: a.id,
-        basename_hmac: a.basename_hmac,
-        path_ciphertext: a.path_ciphertext,
-        path_nonce: a.path_nonce,
-        dek_version: a.dek_version
-      }
+      select: map(a, ^[:basename_hmac | AttLocation.row_fields()])
     )
     |> Repo.all(skip_tenant_check: true)
-    |> decrypt_and_group(dek, :attachments, %{})
+    |> then(&decrypt_and_group(&1, dek, :attachments, AttLocation.shown_paths(user, &1)))
   end
 
   # The live notes of `hmacs`' basenames, on
@@ -663,6 +658,9 @@ defmodule Engram.Links do
         name_ciphertext: n.name_ciphertext,
         name_nonce: n.name_nonce,
         name_stamp: n.name_stamp,
+        # The attachments arm's `folder_ref_stamp` column (a UNION needs the
+        # same columns); notes have none.
+        folder_ref_stamp: fragment("NULL::bytea"),
         moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
       }
     )
@@ -1315,9 +1313,13 @@ defmodule Engram.Links do
     # counts them until the constant-time redesign lands.
     :ok = count_decrypts(length(notes) + length(rows))
 
+    attachments =
+      decrypt_and_group(rows, dek, :attachments, AttLocation.shown_paths(user, rows))
+
     raw = %{
       notes: decrypt_and_group(notes, dek, :notes, shown_paths(user, notes)),
-      attachments: decrypt_and_group(rows, dek, :attachments, %{})
+      attachments:
+        with_moved_bare(user, vault_id, keys.bare_hmacs, attachments, dek, moved?(notes ++ rows))
     }
 
     indexed = index_groups(raw)
@@ -1347,6 +1349,22 @@ defmodule Engram.Links do
         |> index_groups()
     end
   end
+
+  # The `shortest` part ranks attachments by their STORED `path_length`,
+  # stale under a folder moved without a cascade. A vault holding one reads
+  # every attachment of the bare targets' basenames instead (as notes always
+  # do), ranked by their shown paths. `moved?` is the candidate read's own
+  # vault probe (`moved__`, `WalkSql.named_probe/1`), so this costs no query
+  # of its own; no candidate row means no attachment of these basenames.
+  defp with_moved_bare(_user, _vault_id, [], attachments, _dek, _moved?), do: attachments
+  defp with_moved_bare(_user, _vault_id, _bare, attachments, _dek, false), do: attachments
+
+  defp with_moved_bare(user, vault_id, bare, attachments, dek, true) do
+    all = fetch_candidates_by_hmac(user, %{id: vault_id}, bare, :attachments, dek)
+    Map.merge(attachments, all, fn _hmac, a, b -> Enum.uniq(a ++ b) end)
+  end
+
+  defp moved?(rows), do: Enum.any?(rows, &(&1.moved__ == true))
 
   # Settled only when the row the read-time rules pick IS an exact path
   # match in the table route_resolution/3 tries FIRST. An exact hit in the
@@ -1410,6 +1428,7 @@ defmodule Engram.Links do
           name_ciphertext: c.name_ciphertext,
           name_nonce: c.name_nonce,
           name_stamp: c.name_stamp,
+          folder_ref_stamp: c.folder_ref_stamp,
           moved__: WalkSql.named_probe(type(^vault_id, Ecto.UUID))
         }
       )
@@ -1515,20 +1534,15 @@ defmodule Engram.Links do
   # row falls back to per-row decrypts, which log it and yield nil for it
   # alone. ponytail: one bad row costs that read the per-row path; split the
   # batch around it if it ever shows in the decrypt metrics.
-  # Each row's decrypted path; a note with no stored path (release N's
-  # shape, M is N's rollback target) gets its derived one
-  # (`Location.paths_with/4`, one chain read, only when such a row is here).
+  # Each row's path, in row order: where the note IS. `Location.paths_with/4`
+  # derives it from the folder chain (a folder move does not rewrite its
+  # notes' stored paths) and falls back to the stored path. One chain read
+  # for the batch.
+  defp note_paths(_user, [], _dek), do: []
+
   defp note_paths(user, rows, dek) do
-    paths = decrypt_column(rows, dek, :notes, :path, &{&1.path_ciphertext, &1.path_nonce})
-
-    case for({row, nil} <- Enum.zip(rows, paths), is_nil(row.path_ciphertext), do: row) do
-      [] ->
-        paths
-
-      keyless ->
-        derived = Location.paths_with(user, dek, keyless)
-        Enum.zip_with(rows, paths, &(&2 || derived[&1.id]))
-    end
+    paths = Location.paths_with(user, dek, rows)
+    Enum.map(rows, &paths[&1.id])
   end
 
   defp decrypt_column([], _dek, _table, _column, _field), do: []
@@ -1737,13 +1751,17 @@ defmodule Engram.Links do
           where:
             a.user_id == ^user.id and a.id in ^ids and is_nil(a.deleted_at) and
               not is_nil(a.basename_hmac),
-          select:
-            map(a, [:id, :vault_id, :basename_hmac, :path_ciphertext, :path_nonce, :dek_version])
+          select: map(a, ^[:basename_hmac | AttLocation.row_fields()])
         ),
         skip_tenant_check: true
       )
 
-    paths = decrypt_column(rows, dek, :attachments, :path, &{&1.path_ciphertext, &1.path_nonce})
+    shown = AttLocation.shown_paths(user, rows)
+
+    paths =
+      rows
+      |> decrypt_column(dek, :attachments, :path, &{&1.path_ciphertext, &1.path_nonce})
+      |> Enum.zip_with(rows, &Map.get(shown, &2.id, &1))
 
     for {a, path} <- Enum.zip(rows, paths),
         is_binary(path),

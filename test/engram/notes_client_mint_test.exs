@@ -18,7 +18,7 @@ defmodule Engram.NotesClientMintTest do
         vault,
         %{
           "id" => client_minted,
-          "path" => "/client-mint.md",
+          "path" => "client-mint.md",
           "content" => "hello"
         },
         actor: "api"
@@ -37,7 +37,7 @@ defmodule Engram.NotesClientMintTest do
         vault,
         %{
           "id" => "not-a-uuid",
-          "path" => "/server-mint.md",
+          "path" => "server-mint.md",
           "content" => "hello"
         },
         actor: "api"
@@ -56,7 +56,7 @@ defmodule Engram.NotesClientMintTest do
         user,
         vault,
         %{
-          "path" => "/no-client-id.md",
+          "path" => "no-client-id.md",
           "content" => "hello"
         },
         actor: "api"

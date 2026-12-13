@@ -177,6 +177,11 @@ describe("problems", () => {
 		// A product name is matched whole, so its word alone is still a miss.
 		expect(tr.problems("Obsidian Sync", "Obsidian Sync", "fr")).toEqual([]);
 		expect(tr.problems("Sync", "Sync", "fr")).toEqual(["untranslated"]);
+		// "OK" stays "OK" in Obsidian (the test profile has only some of the nine locales).
+		for (const code of ["de", "fr", "ms", "ru", "vi"] as const) {
+			expect(tr.problems("OK", "OK", code)).toEqual([]);
+		}
+		expect(tr.problems("OK", "OK", "es")).toEqual(["untranslated"]);
 		// A loanword list is per language: German keeps Feedback, French does not.
 		expect(tr.problems("💬 Feedback", "💬 Feedback", "fr")).toEqual(["untranslated"]);
 		// A loanword may not replace a real translation.

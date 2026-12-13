@@ -150,10 +150,9 @@ fn outline_segmented(input: &str, segment: usize) -> Result<ParsedOutline, Refus
     let labels = defined_labels(&masked, segment);
     let mut opts = options();
     opts.parse.broken_link_callback = Some(Arc::new(|r: comrak::options::BrokenLinkReference| {
-        labels.contains(r.normalized).then(|| ResolvedReference {
-            url: String::new(),
-            title: String::new(),
-        })
+        labels
+            .contains(r.normalized)
+            .then(|| ResolvedReference::new(String::new(), String::new()))
     }));
 
     let (mut headings, mut explained, mut safe) = (Vec::new(), Vec::new(), math);
@@ -344,10 +343,7 @@ fn defined_labels(text: &str, segment: usize) -> HashSet<String> {
 
     let mut opts = options();
     opts.parse.broken_link_callback = Some(Arc::new(|r: comrak::options::BrokenLinkReference| {
-        Some(ResolvedReference {
-            url: r.normalized.to_string(),
-            title: String::new(),
-        })
+        Some(ResolvedReference::new(r.normalized, String::new()))
     }));
     // In batches, one tree alive at a time: one parse of every label was a
     // whole note's worth of tree (9.7 MB of `[nN]: /u` peaked at 1.06 GB).
@@ -446,7 +442,7 @@ fn collect<'a>(doc: &'a AstNode<'a>, seg: &Seg, text: &str) -> Option<ParsedOutl
             NodeValue::Heading(_) => {
                 explained.extend(if l1 == l2 { vec![l1] } else { vec![l1, l2] })
             }
-            NodeValue::ThematicBreak => explained.push(l1),
+            NodeValue::ThematicBreak(_) => explained.push(l1),
             NodeValue::CodeBlock(cb) if cb.fenced && cb.closed => safe.push((l1, l2)),
             NodeValue::HtmlBlock(h) if h.block_type == 2 && h.literal.contains("-->") => {
                 safe.push((l1, l2))
@@ -741,7 +737,8 @@ mod tests {
     // Segmenting must never change the outline. Cut as often as possible
     // (segment = 1) on markup built from what spans lines or segments:
     // fences, HTML, quotes, lists, setext, tables, `%%`, `$$`, references.
-    // ENGRAM_FUZZ_CASES=2000000 ENGRAM_FUZZ_SEED=7 cargo test --release outline_segmented
+    // Documents from `fuzz::run`; run it deep in release with
+    // ENGRAM_FUZZ_CASES=1000000 ENGRAM_FUZZ_SEED=7 cargo test outline_segmented
     #[test]
     fn outline_segmented_equals_whole_document() {
         let pieces = [
@@ -792,29 +789,16 @@ mod tests {
             "]",
             "~~",
             "1. x\n2. y",
+            "a | b\n- | -\n",
+            "é",
         ];
-        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
-        let cases = env("ENGRAM_FUZZ_CASES").unwrap_or(20_000);
-        let mut seed: u64 = env("ENGRAM_FUZZ_SEED").map_or(0x9E37_79B9_7F4A_7C15, |s| {
-            s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
-        });
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for _ in 0..cases {
-            let n = 1 + (next() % 40) as usize;
-            let doc: String = (0..n)
-                .map(|_| pieces[(next() % pieces.len() as u64) as usize])
-                .collect();
+        crate::fuzz::run(&pieces, 20_000, |doc, _| {
             assert_eq!(
-                super::outline_segmented(&doc, 1),
-                super::outline_segmented(&doc, usize::MAX),
+                super::outline_segmented(doc, 1),
+                super::outline_segmented(doc, usize::MAX),
                 "{doc:?}"
             );
-        }
+        });
     }
 
     #[test]

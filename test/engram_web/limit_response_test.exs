@@ -39,18 +39,5 @@ defmodule EngramWeb.LimitResponseTest do
       conn = LimitResponse.halt(conn, "no_tier", nil, nil, nil)
       assert Jason.decode!(conn.resp_body)["tier"] == nil
     end
-
-    test "upgrade_url is nil when config sets it nil" do
-      Application.put_env(:engram, :upgrade_url, nil)
-
-      on_exit(fn ->
-        Application.put_env(:engram, :upgrade_url, "https://app.engram.page/#settings/billing")
-      end)
-
-      user = insert(:user, free_tier_accepted_at: DateTime.utc_now())
-      conn = build_conn() |> assign(:current_user, user)
-      conn = LimitResponse.halt(conn, "notes_cap_exceeded", :notes_cap, 10_000, 10_000)
-      assert Jason.decode!(conn.resp_body)["upgrade_url"] == nil
-    end
   end
 end

@@ -7,7 +7,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.JsonStrings
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
-  alias Engram.Notes.Frontmatter
+  alias Engram.Notes.{Frontmatter, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -373,57 +373,20 @@ defmodule Engram.MCP.Handlers do
 
   def handle("create_note", user, vault, args) do
     title = title(args)
-    content = args["content"] || ""
 
-    folder =
-      explicit_folder(args) ||
-        Map.get_lazy(args, :placed_folder, fn ->
-          auto_place_folder(user, vault, title, content)
-        end)
-
-    filename = String.replace(title, "/", "-") <> ".md"
-    path = if folder != "", do: "#{folder}/#{filename}", else: filename
-
-    content = with_title_heading(content, title)
-
-    # create_note is advertised non-destructive, so it must never replace a note
-    # at its derived path. Upsert sanitizes the path, so check the same form.
-    # The check answers the common case with a clear message; `require_base`
-    # closes the race where a concurrent create lands between check and write
-    # (#2480): the loser gets the same answer instead of overwriting.
-    # Replies name where the note lands, not the raw argument.
-    stored = Notes.PathSanitizer.sanitize(path)
-
-    if Notes.note_exists?(user, vault, stored) do
-      path_conflict_error(stored)
-    else
-      result =
-        Notes.upsert_note(
-          user,
-          vault,
-          %{"path" => path, "content" => content, "mtime" => now()},
-          [require_base: true] ++ @write_opts
-        )
-        |> case do
-          {:error, :version_conflict, _note} -> path_conflict_error(stored)
-          result -> result
-        end
-
-      upsert_reply(
-        result,
-        [
-          ok: "Note created: #{stored}",
-          conflict: "Note changed on the server, retry: #{stored}",
-          deleted: "Note was deleted: #{stored}",
-          error: "Failed to create note: #{stored}"
-        ],
-        with_served_hash(result, %{"path" => stored})
+    if String.ends_with?(title, ".canvas") do
+      ToolError.error(
+        :invalid_arguments,
+        "create_note makes markdown notes only (it appends .md). " <>
+          "Use write_note with path \"#{title}\" and a JSON canvas body."
       )
+    else
+      create_markdown_note(user, vault, args, title)
     end
   end
 
   def handle("write_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     content = args["content"] || ""
 
     # Same ceiling the REST upsert enforces with a 413, declared once in
@@ -451,10 +414,14 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("append_to_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     text = args["text"] || ""
 
-    with {:ok, position} <- resolve_append_position(args["position"]) do
+    # Refused up front: append_or_create/6 looks the path up raw, then
+    # sanitized, and creates at the sanitized form, which would turn an
+    # outside path (`file:/x`) into a vault one (`file/x`).
+    with {:ok, position} <- resolve_append_position(args["position"]),
+         {:ok, _stored} <- note_path(path) do
       # The frontmatter-misparse guard runs INSIDE rebuild, so it checks the
       # content rmw_upsert actually rebuilds from (the locked row's).
       rebuild = fn content ->
@@ -473,7 +440,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("patch_note", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     find = args["find"] || ""
     replace = args["replace"] || ""
     occurrence = args["occurrence"] || 0
@@ -490,7 +457,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("update_section", user, vault, args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
     heading = args["heading"] || ""
     new_content = args["content"] || ""
     level = args["level"] || 2
@@ -511,7 +478,7 @@ defmodule Engram.MCP.Handlers do
   @section_params ~w(heading content level)
 
   def handle("edit_note", user, vault, %{"mode" => mode} = args) do
-    path = args["path"] || ""
+    path = mcp_path(args["path"])
 
     with :ok <- reject_other_mode(args, mode) do
       run_edit(user, vault, path, mode, args)
@@ -520,7 +487,7 @@ defmodule Engram.MCP.Handlers do
 
   def handle("rename_note", user, vault, args) do
     old_path = args["old_path"] || ""
-    new_path = args["new_path"] || ""
+    new_path = mcp_path(args["new_path"])
     # Replies name the path rename_note stores and checks for conflicts.
     stored = Notes.PathSanitizer.sanitize(new_path)
 
@@ -534,6 +501,15 @@ defmodule Engram.MCP.Handlers do
 
       {:error, :conflict} ->
         ToolError.error(:path_conflict, "Note rename conflict: #{stored} is already taken")
+
+      # Outside the vault, else a reserved or oversized name (`check/1`).
+      {:error, :invalid_path} ->
+        message =
+          if Notes.PathSanitizer.vault_path?(new_path),
+            do: "Path not allowed (reserved name or too long): #{stored}",
+            else: Notes.PathSanitizer.invalid_path_message()
+
+        ToolError.error(:invalid_path, message)
 
       # Same catch-all as rename_folder below, and now load-bearing for a second
       # reason: rename_note/5 claims the path in the CRDT authority before
@@ -674,6 +650,12 @@ defmodule Engram.MCP.Handlers do
 
       {:error, {:extension_not_allowed, ext}} ->
         {:error, "Executable file type not allowed: #{ext}"}
+
+      {:error, :invalid_path} ->
+        ToolError.error(
+          :invalid_path,
+          "Path not allowed (reserved name or too long): #{new_path}"
+        )
 
       # Catch-all (Bug 2): move_attachment's crypto `with` head can return an
       # arbitrary {:error, reason}; without this clause it CaseClauseError'd → 500.
@@ -830,6 +812,61 @@ defmodule Engram.MCP.Handlers do
      |> then(
        &if(multipart?, do: Map.put(&1, "uploads_url", "#{base}/api/attachment-uploads"), else: &1)
      )}
+  end
+
+  defp create_markdown_note(user, vault, args, title) do
+    content = args["content"] || ""
+
+    folder =
+      explicit_folder(args) ||
+        Map.get_lazy(args, :placed_folder, fn ->
+          auto_place_folder(user, vault, title, content)
+        end)
+
+    # The folder is cleaned like any folder target (`../x` lands in `x`); the
+    # joined note path then has to pass the note-path rule in upsert_note.
+    folder = Notes.PathSanitizer.sanitize(folder)
+    # A title is prose, not a path: cleaned on its own (the `:` and `\` the
+    # full-path sanitize dropped anyway) so `file:x` stays a vault name.
+    filename = Notes.PathSanitizer.sanitize(String.replace(title, "/", "-") <> ".md")
+    path = if folder != "", do: "#{folder}/#{filename}", else: filename
+
+    content = TitleHeading.put(content, title)
+
+    # create_note is advertised non-destructive, so it must never replace a note
+    # at its derived path. Upsert sanitizes the path, so check the same form.
+    # The check answers the common case with a clear message; `require_base`
+    # closes the race where a concurrent create lands between check and write
+    # (#2480): the loser gets the same answer instead of overwriting.
+    # Replies name where the note lands, not the raw argument.
+    stored = Notes.PathSanitizer.sanitize(path)
+
+    if Notes.note_exists?(user, vault, stored) do
+      path_conflict_error(stored)
+    else
+      result =
+        Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => path, "content" => content, "mtime" => now()},
+          [require_base: true] ++ @write_opts
+        )
+        |> case do
+          {:error, :version_conflict, _note} -> path_conflict_error(stored)
+          result -> result
+        end
+
+      upsert_reply(
+        result,
+        [
+          ok: "Note created: #{stored}",
+          conflict: "Note changed on the server, retry: #{stored}",
+          deleted: "Note was deleted: #{stored}",
+          error: "Failed to create note: #{stored}"
+        ],
+        with_served_hash(result, %{"path" => stored})
+      )
+    end
   end
 
   # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
@@ -1309,7 +1346,7 @@ defmodule Engram.MCP.Handlers do
 
     case found do
       {:error, :not_found} ->
-        content = with_title_heading(text, Path.basename(path, ".md"))
+        content = TitleHeading.for_new_path(path, text)
 
         Notes.upsert_note(
           user,
@@ -1909,6 +1946,12 @@ defmodule Engram.MCP.Handlers do
       {:error, :too_large} ->
         ToolError.error(:note_too_large, @too_large)
 
+      {:error, {:invalid_canvas, rule}} ->
+        ToolError.error(:invalid_canvas, "Not a valid .canvas: #{rule}")
+
+      {:error, :invalid_path} ->
+        ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
+
       {:error, :crdt_state_drift} ->
         ToolError.error(
           :note_state_drift,
@@ -1939,10 +1982,18 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # The daily AI-search budget, the one rate limit a tool call can hit. Shared
-  # by search_notes and suggest_folder so the copy and code cannot drift.
-  defp search_cap_error(cap),
-    do: ToolError.error(:rate_limited, "ai_searches_per_day: daily limit of #{cap} reached")
+  @doc false
+  # The one MCP refusal for a spent daily budget: search_notes and
+  # suggest_folder (`ai_searches_per_day`) and the controller's tools/call gate
+  # (`interactions_per_day`). The copy (cap, reset, what still works, upgrade
+  # link) is `Engram.DailyBudget.message/2`, the one owner of daily-budget
+  # wording; the meter's key rides in `_meta` (`ToolError.limit_refusal/2`).
+  @spec budget_refusal(Engram.DailyBudget.meter(), integer()) ::
+          {:error, {:rate_limited, String.t(), ToolError.meta()}}
+  def budget_refusal(meter, cap),
+    do: ToolError.limit_refusal(meter, Engram.DailyBudget.message(meter, cap))
+
+  defp search_cap_error(cap), do: budget_refusal(:ai_searches_per_day, cap)
 
   # Too many of this user's searches (or this node's) in flight at once
   # (`Engram.Search.Gate`). Retryable in seconds, unlike the daily cap.
@@ -2153,6 +2204,21 @@ defmodule Engram.MCP.Handlers do
 
   defp title(args), do: args["title"] || "Untitled"
 
+  # A leading `/` on an MCP note path is the vault root, as every MCP read
+  # already treats it (`get_notes` sanitizes). An MCP path is never an
+  # Obsidian file path, so it cannot name a file outside the vault; what is
+  # left after the strip still goes through `PathSanitizer.validate/1`.
+  defp mcp_path(nil), do: ""
+  defp mcp_path(path) when is_binary(path), do: String.trim_leading(path, "/")
+  defp mcp_path(path), do: path
+
+  # `PathSanitizer.validate/1` as an MCP refusal, for the one tool that
+  # sanitizes a note path itself before writing.
+  defp note_path(path) do
+    with {:error, :invalid_path} <- Notes.PathSanitizer.validate(path),
+         do: ToolError.error(:invalid_path, Notes.PathSanitizer.invalid_path_message())
+  end
+
   defp explicit_folder(%{"suggested_folder" => f}) when is_binary(f) and f != "",
     do: String.trim_trailing(f, "/")
 
@@ -2202,19 +2268,6 @@ defmodule Engram.MCP.Handlers do
           ""
       end
     end
-  end
-
-  # A new note gets `# title` on top unless the content already opens with
-  # its own H1 or with frontmatter. Frontmatter is only properties when it
-  # starts at byte 0, so a heading above the `---` fence silently turned the
-  # block into body text in Obsidian (user feedback 2026-10-24). Content that
-  # carries frontmatter is therefore stored exactly as given.
-  defp with_title_heading(content, title) do
-    {fm, _body} = content |> String.replace_prefix("\uFEFF", "") |> Frontmatter.split()
-
-    if fm != nil or String.starts_with?(String.trim(content), "# "),
-      do: content,
-      else: "# #{title}\n\n#{content}"
   end
 
   defp now, do: :os.system_time(:second) |> Kernel./(1) |> Float.round(1)
@@ -2421,7 +2474,28 @@ defmodule Engram.MCP.Handlers do
   a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
   what `handle/4`'s reply encodes to.
   """
-  def get_notes_wire(user, vault, args), do: get_notes(user, vault, args, :wire)
+  def get_notes_wire(user, vault, args) do
+    case args["format"] do
+      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
+      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
+      _ -> {:error, ~s(format must be "both", "text" or "json")}
+    end
+  end
+
+  # `text` carries every body once, in the text block: structuredContent stays
+  # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
+  # throws when such a tool succeeds without it) but drops each `content` and
+  # `outline`, the parts the text block already carries.
+  # `json` keeps the payload and shrinks the text block to a stub. Errors pass
+  # through.
+  defp reply_format({:ok, text, %{"notes" => notes}}, :text),
+    do: {:ok, text, %{"notes" => Enum.map(notes, &Map.drop(&1, ["content", "outline"]))}}
+
+  defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
+    do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}
+
+  defp reply_format(other, _format), do: other
 
   defp get_notes(user, vault, args, mode) do
     paths = args["paths"] || []

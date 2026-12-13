@@ -16,8 +16,7 @@ defmodule Engram.Vector.PointIds do
 
   import Ecto.Query
 
-  alias Engram.Indexing.ChunkRows
-  alias Engram.Notes.Chunk
+  alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Vaults.Vault
@@ -28,7 +27,7 @@ defmodule Engram.Vector.PointIds do
 
   @doc """
   The ids among `ids` that some chunk row names. Indexed lookup on
-  `chunks.qdrant_point_id`, bounded by the caller's list, never a
+  `chunk_points.point_id`, bounded by the caller's list, never a
   whole-table read.
 
   Chunked: one bind parameter per id against Postgres' 65,535 statement cap.
@@ -40,16 +39,14 @@ defmodule Engram.Vector.PointIds do
   def known(ids) do
     repo = Repo.maintenance()
 
-    {schema, point} = ChunkRows.source()
-
     ids
     |> cast_uuids()
     |> Enum.chunk_every(@id_query_batch)
     |> Enum.reduce(MapSet.new(), fn batch, acc ->
       Repo.cross_tenant(fn ->
-        schema
-        |> where([c], field(c, ^point) in ^batch)
-        |> select([c], field(c, ^point))
+        ChunkPoint
+        |> where([c], c.point_id in ^batch)
+        |> select([c], c.point_id)
         |> repo.all()
         |> Enum.reject(&is_nil/1)
         |> Enum.into(acc)
@@ -58,12 +55,11 @@ defmodule Engram.Vector.PointIds do
   end
 
   @doc """
-  Up to `limit` chunk rows after `after_id` (keyset on `chunks.id`, or on
-  `chunk_points.point_id` once readers moved, `ChunkRows.source/0`), as
-  `{chunk_id, note_id, point_id, user_id}` (`chunk_id` is the point id on
-  `chunk_points`). `user_ids: [...]` restricts the walk to those owners. A
-  cursor saved by the other source only moves the walk's start: the sweep
-  wraps around.
+  Up to `limit` `chunk_points` rows after `after_id` (keyset on
+  `point_id`), as `{chunk_id, note_id, point_id, user_id}` (`chunk_id` is
+  the point id). `user_ids: [...]` restricts the walk to those owners. A
+  cursor saved by an older release (a `chunks` id) only moves the walk's
+  start: the sweep wraps around.
 
   Live notes in live vaults only. A soft-deleted note's points are removed on
   delete, so its rows would read as stranded and get flagged for a rebuild
@@ -83,20 +79,17 @@ defmodule Engram.Vector.PointIds do
     repo = Repo.maintenance()
     user_ids = Keyword.get(opts, :user_ids)
 
-    {schema, point} = ChunkRows.source()
-    key = if schema == Chunk, do: :id, else: point
-
     Repo.cross_tenant(fn ->
-      schema
+      ChunkPoint
       |> join(:inner, [c], n in Note, on: n.id == c.note_id)
       |> join(:inner, [c, n], v in Vault, on: v.id == n.vault_id)
       |> where([c, n, v], is_nil(n.deleted_at) and is_nil(v.deleted_at))
-      |> where([c], not is_nil(field(c, ^point)))
-      |> then(fn q -> if after_id, do: where(q, [c], field(c, ^key) > ^after_id), else: q end)
+      |> where([c], not is_nil(c.point_id))
+      |> then(fn q -> if after_id, do: where(q, [c], c.point_id > ^after_id), else: q end)
       |> then(fn q -> if user_ids, do: where(q, [c, n], n.user_id in ^user_ids), else: q end)
-      |> order_by([c], asc: field(c, ^key))
+      |> order_by([c], asc: c.point_id)
       |> limit(^limit)
-      |> select([c], {field(c, ^key), c.note_id, field(c, ^point), c.user_id})
+      |> select([c], {c.point_id, c.note_id, c.point_id, c.user_id})
       |> repo.all()
     end)
   end

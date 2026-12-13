@@ -55,7 +55,15 @@ if [ -n "${MIXW_NETWORK:-}" ]; then
   if [ -n "${MIXW_DATABASE_URL:-}" ]; then net_args+=(-e "DATABASE_URL=$MIXW_DATABASE_URL"); fi
 fi
 
-exec "$(dirname "$0")/ci-docker" run --rm -i --init "${net_args[@]}" \
+# MIXW_MEMORY caps the container (docker --memory, swap included). A test
+# partition that outgrows it is killed alone (exit 137, in its own log)
+# instead of the VM's OOM killer picking off runners at random (#2876).
+mem_args=()
+if [ -n "${MIXW_MEMORY:-}" ]; then
+  mem_args=(--memory "$MIXW_MEMORY" --memory-swap "$MIXW_MEMORY")
+fi
+
+exec "$(dirname "$0")/ci-docker" run --rm -i --init "${net_args[@]}" "${mem_args[@]}" \
   --label "engram-mixw=${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-local}" \
   "${mounts[@]}" -w "/app$rel" \
   "${env_args[@]}" \

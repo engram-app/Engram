@@ -1,7 +1,6 @@
-Config.CSP: Missing Content-Security-Policy,lib/engram_web/router.ex:213,2BFAFD4
 Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:9,68D560D
-Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:37,37ADEDB
-Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:58,2B0639A
+Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:42,45C2D61
+Config.CSWH: Cross-Site Websocket Hijacking,lib/engram_web/endpoint.ex:63,6E7A9B1
 Config.HTTPS: HTTPS Not Enabled,config/prod.exs:0,2B5C077
 Crypto.WeakHash: Weak or Inappropriate Hash,lib/engram/indexing/point_id.ex:48,28307D4
 Misc.BinToTerm: Unsafe `binary_to_term`,lib/engram/notes/tags_term.ex:17,30FF95
@@ -11,11 +10,9 @@ SQL.Query: SQL injection,lib/engram/notes/bulk_rename.ex:69,7F6B27A
 SQL.Query: SQL injection,lib/engram/notes/moved_feed_sql.ex:64,2297BF6
 Traversal.FileModule: Directory Traversal in `File.open`,lib/engram/service_config/flags/file_source.ex:27,428C0B4
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/legal/manifest.ex:13,7ECB6B1
-Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/boot_step.ex:398,ED5CE3
+Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/boot_step.ex:498,549B0B4
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/folder_hash_drop.ex:70,63EAC17
 Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram/release/preflight.ex:117,4094D02
-Traversal.FileModule: Directory Traversal in `File.read!`,lib/engram_web/controllers/spa_controller.ex:44,6BED2D7
 Traversal.FileModule: Directory Traversal in `File.read`,lib/engram/spa_integrity.ex:43,5D1BE94
-XSS.ContentType: XSS in `put_resp_content_type`,lib/engram_web/attachment_raw_response.ex:43,1F87970
+XSS.ContentType: XSS in `put_resp_content_type`,lib/engram_web/attachment_raw_response.ex:43,591003B
 XSS.SendResp: XSS in `send_resp`,lib/engram_web/attachment_raw_response.ex:48,40D8E32
-XSS.SendResp: XSS in `send_resp`,lib/engram_web/controllers/spa_controller.ex:7,589845D

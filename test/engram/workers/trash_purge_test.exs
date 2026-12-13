@@ -11,7 +11,7 @@ defmodule Engram.Workers.TrashPurgeTest do
   import Ecto.Query
   import Engram.RlsCase
 
-  alias Engram.Notes.{Chunk, ChunkPoint, HardDelete, Note, NoteAttr, NoteIndexState, Revision}
+  alias Engram.Notes.{ChunkPoint, HardDelete, Note, NoteAttr, NoteIndexState, Revision}
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage
@@ -85,19 +85,6 @@ defmodule Engram.Workers.TrashPurgeTest do
     point = Ecto.UUID.generate()
 
     Repo.insert!(
-      %Chunk{
-        note_id: note.id,
-        user_id: user.id,
-        vault_id: vault.id,
-        position: 0,
-        char_start: 0,
-        char_end: 1,
-        qdrant_point_id: point
-      },
-      @skip
-    )
-
-    Repo.insert!(
       %ChunkPoint{point_id: point, note_id: note.id, user_id: user.id, position: 0},
       @skip
     )
@@ -122,7 +109,7 @@ defmodule Engram.Workers.TrashPurgeTest do
       )
 
     key = Storage.revision_key(user.id, vault.id, note.id, rev.id)
-    :ok = Storage.adapter().put(key, "v1", [])
+    {:ok, _} = Storage.adapter().put(key, "v1", [])
     Repo.update_all(from(r in Revision, where: r.id == ^rev.id), [set: [storage_key: key]], @skip)
 
     %{note: note, point: point, blob_key: key}
@@ -157,14 +144,14 @@ defmodule Engram.Workers.TrashPurgeTest do
     before = Engram.Fixtures.raw_note!(note.id)
 
     # Precondition: each child exists, or the assertions below hold trivially.
-    for schema <- [Chunk, ChunkPoint, NoteAttr, NoteIndexState, Revision],
+    for schema <- [ChunkPoint, NoteAttr, NoteIndexState, Revision],
         do: assert(count(schema, note.id) == 1, "fixture has no #{inspect(schema)} row")
 
     assert {:ok, "v1"} = Storage.adapter().get(key)
 
     assert :ok = perform_job(TrashPurge, %{})
 
-    for schema <- [Chunk, ChunkPoint, NoteAttr, Revision],
+    for schema <- [ChunkPoint, NoteAttr, Revision],
         do: assert(count(schema, note.id) == 0, "#{inspect(schema)} row survived the strip")
 
     assert {:error, :not_found} = Storage.adapter().get(key)
@@ -215,7 +202,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     assert :kept = HardDelete.strip_trashed(selected, days_ago(30))
 
     assert untouched?(note.id)
-    assert count(Chunk, note.id) == 1, "the restored note lost its chunk rows"
+    assert count(ChunkPoint, note.id) == 1, "the restored note lost its chunk rows"
     assert count(Revision, note.id) == 1
     assert {:ok, "v1"} = Storage.adapter().get(key)
   end
@@ -260,7 +247,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     assert :ok = perform_job(TrashPurge, %{})
 
     assert untouched?(kept.id)
-    assert count(Chunk, kept.id) == 1, "a restorable note lost its chunk rows"
+    assert count(ChunkPoint, kept.id) == 1, "a restorable note lost its chunk rows"
     refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
   end
 

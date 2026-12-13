@@ -96,6 +96,38 @@ defmodule Engram.MCP.HandlersCreateNoteNoOverwriteTest do
       assert note.content == content
     end
 
+    test "frontmatter behind leading blank lines or spaces ends up at byte 0, no heading",
+         %{user: user, vault: vault} do
+      for {prefix, n} <- Enum.with_index(["\n", "\n\n", "  \n", "\r\n", "   "]) do
+        assert {:ok, _, %{"path" => path}} =
+                 Handlers.handle("create_note", user, vault, %{
+                   "title" => "Lead#{n}",
+                   "content" => prefix <> "---\nstatus: draft\n---\nBody text\n",
+                   "suggested_folder" => "Projects"
+                 })
+
+        {:ok, note} = Notes.get_note(user, vault, path)
+        assert note.content == "---\nstatus: draft\n---\nBody text\n"
+      end
+    end
+
+    # A file saved with a BOM keeps it ahead of the blank lines; trim_leading
+    # does not treat U+FEFF as whitespace, so the heading went back on top.
+    test "frontmatter behind a BOM and blank lines also ends up at byte 0, no heading",
+         %{user: user, vault: vault} do
+      for {prefix, n} <- Enum.with_index(["﻿\n", "﻿\r\n\r\n", "﻿  \n"]) do
+        assert {:ok, _, %{"path" => path}} =
+                 Handlers.handle("create_note", user, vault, %{
+                   "title" => "BomLead#{n}",
+                   "content" => prefix <> "---\nstatus: draft\n---\nBody text\n",
+                   "suggested_folder" => "Projects"
+                 })
+
+        {:ok, note} = Notes.get_note(user, vault, path)
+        assert note.content == "---\nstatus: draft\n---\nBody text\n"
+      end
+    end
+
     test "append_to_note creating a missing note keeps its frontmatter on top",
          %{user: user, vault: vault} do
       text = "---\nstatus: new\n---\nfirst line"

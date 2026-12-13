@@ -68,6 +68,10 @@ defmodule Engram.ServiceConfig.Overrides do
     tenant_idf: :boolean,
     index_rebuild: {:enum, ~w(off dry_run on)},
     keyword_refresh: :boolean,
+    # The kwsearch reconcile's kill switch, and the shadow compare's sample
+    # rate in per mille (search storage roadmap P2; review M1).
+    keyword_reconcile: :boolean,
+    keyword_shadow_permille: {:integer, 0..1000},
     keyword_refresh_backlog: {:integer, 0..1_000_000},
     # The `n` backfill (`ReconcileNotePayloads`): kill switch and pace.
     payload_backfill: :boolean,
@@ -118,10 +122,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
-    # Step 1 of retiring `chunks`: the `chunk_points` backfill
-    # (`DataMigrations.ChunkPoints`), default off until the previous release
-    # is gone.
-    chunk_points_backfill: :boolean,
+    # Direct-to-S3 client-sealed attachments (Engram #2896,
+    # `Engram.Attachments.Direct.enabled?/0`), default OFF: the kill switch.
+    # Off, direct start refuses every file `via: "server"` and
+    # download-targets answers every row so; sessions already started still
+    # finish. Turn on only once every node runs the direct routes.
+    direct_attachments: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -161,6 +167,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # and link-key columns (`Engram.Release.NotesPathContract`), default on.
     # Flag-owned: the step reads the flags source once at boot.
     notes_path_contract: :boolean,
+    # Release R5's owner-run boot drop of the `chunks` table
+    # (`Engram.Release.ChunksContract`), default on. Flag-owned the same way.
+    chunks_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
@@ -169,10 +178,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
     path_write_stop: :boolean,
-    # Step 2 of retiring `chunks` (`Engram.Indexing.ChunkRows.write_chunks?/1`),
-    # flags-only, default on: `false` keeps writing `chunks` even once the
-    # rollback floor and the `chunk_points_backfill` ledger allow the stop.
-    chunks_write_stop: :boolean,
     # `Engram.Workers.AnalyticsEventsPrune`'s 90-day retention of the
     # high-volume raw events, flags-only, default on: `false` keeps them
     # two years like every other event.
@@ -180,6 +185,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # `Engram.Workers.TrashPurge`, the hard delete of notes trashed more than
     # 30 days ago, flags-only, default OFF: `true` lets the hourly run purge.
     trash_purge: :boolean,
+    # `Engram.Workers.CrdtCompact`, the rebuild of bloated CRDT docs as a new
+    # lineage generation, flags-only, default OFF. Also refuses to run until
+    # the plugin floor admits only plugins that speak `gen`
+    # (`Engram.Notes.CrdtGeneration.compaction_allowed?/1`).
+    crdt_compaction: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -202,11 +212,13 @@ defmodule Engram.ServiceConfig.Overrides do
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
     # self-host.
     canvas_shape_heal: :db_fallback,
+    # Direct attachments' kill switch, default off: a reviewed flags PR on
+    # prod and staging, a DB row on self-host (MinIO presigns too).
+    direct_attachments: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
-    chunk_points_backfill: :db_fallback,
     note_name_key: :db_fallback,
     folder_table_backfill: :db_fallback,
     name_terms_backfill: :db_fallback,
@@ -219,11 +231,12 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_name_unique_build: :flags_only,
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
+    chunks_contract: :flags_only,
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
-    chunks_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
-    trash_purge: :flags_only
+    trash_purge: :flags_only,
+    crdt_compaction: :flags_only
   }
   @flag_keys Map.keys(@flags)
   @flags_only for {key, :flags_only} <- @flags, do: key

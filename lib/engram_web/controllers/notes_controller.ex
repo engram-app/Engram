@@ -9,6 +9,7 @@ defmodule EngramWeb.NotesController do
   alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes
+  alias Engram.Notes.TitleHeading
   alias Engram.Repo
   alias EngramWeb.BatchOps
   alias EngramWeb.LargeJson
@@ -89,7 +90,11 @@ defmodule EngramWeb.NotesController do
         require_base: EngramWeb.WriteActor.requires_base?(conn),
         # The user's own sync clients (web app, plugin) read ids and hashes of
         # an unchanged push's reply; API-key and MCP callers keep the full note.
-        lean_unchanged: not EngramWeb.WriteActor.requires_base?(conn)
+        lean_unchanged: not EngramWeb.WriteActor.requires_base?(conn),
+        # The plugin's REST fallback pushes the canvas bytes its own codec
+        # could not seed; the row keeps them (`CrdtBridge` `:opaque`). Only
+        # agent and API writers are refused an unparseable canvas (#2295).
+        keep_opaque_canvas: not EngramWeb.WriteActor.requires_base?(conn)
       ]
 
       # One transaction: the write and its job inserts. The response renders
@@ -115,6 +120,12 @@ defmodule EngramWeb.NotesController do
           |> json(%{conflict: true, server_note: server_note})
 
         {:error, %Ecto.Changeset{}} = error ->
+          error
+
+        # Not a vault path (`PathSanitizer.validate/1`): FallbackController's
+        # 422 `invalid_path`. Released plugins retry a 422 a few times, then
+        # drop it; no branch of theirs touches the local file.
+        {:error, :invalid_path} = error ->
           error
 
         {:error, {:notes_cap_reached, limit, current}} ->
@@ -159,6 +170,9 @@ defmodule EngramWeb.NotesController do
         # (3 bytes each) can grow past the cap inside upsert_note.
         {:error, :too_large} ->
           too_large(conn)
+
+        {:error, {:invalid_canvas, rule}} ->
+          invalid_canvas(conn, rule)
 
         {:error, reason} ->
           require Logger
@@ -241,16 +255,13 @@ defmodule EngramWeb.NotesController do
 
     case Notes.rmw_note(user, vault, path, rebuild, actor: actor) do
       {{:error, :not_found}, _} ->
-        # Create new note with heading from filename + appended text
-        filename = path |> Path.basename(".md")
-
         {:created,
          Notes.upsert_note(
            user,
            vault,
            %{
              "path" => path,
-             "content" => "# #{filename}\n\n#{text}",
+             "content" => TitleHeading.for_new_path(path, text),
              "mtime" => System.os_time(:second) * 1.0
            },
            actor: actor,
@@ -321,6 +332,9 @@ defmodule EngramWeb.NotesController do
 
   defp append_response(conn, _user, _path, {_, {:error, :too_large}}), do: too_large(conn)
 
+  defp append_response(conn, _user, _path, {_, {:error, {:invalid_canvas, rule}}}),
+    do: invalid_canvas(conn, rule)
+
   # A legacy row's tail kept appearing under the lock: nothing was written and
   # a retry reads it. Same retryable 409 shape as recently_deleted.
   defp append_response(conn, _user, _path, {_, {:error, :stale_tail}}),
@@ -332,6 +346,10 @@ defmodule EngramWeb.NotesController do
 
   defp append_response(conn, _user, _path, {_, {:error, %Ecto.Changeset{} = changeset}}),
     do: conn |> put_status(422) |> json(%{errors: format_errors(changeset)})
+
+  # Append-as-create at a path outside the vault: upsert/2's 422.
+  defp append_response(conn, _user, _path, {_, {:error, :invalid_path}}),
+    do: EngramWeb.FallbackController.call(conn, {:error, :invalid_path})
 
   # format_errors/1 raises on anything but a changeset; upsert/2's catch-all.
   defp append_response(conn, user, _path, {_, {:error, reason}}) do
@@ -418,7 +436,8 @@ defmodule EngramWeb.NotesController do
           note: note_json(note, user, :stored_links)
         })
 
-      {:error, :conflict} = error ->
+      # :invalid_path is a target outside the vault, or reserved/oversized: 422.
+      {:error, reason} = error when reason in [:conflict, :invalid_path] ->
         error
 
       {:error, :not_found} ->
@@ -901,6 +920,9 @@ defmodule EngramWeb.NotesController do
   def put_content(map, nil), do: map
 
   defp format_errors(changeset), do: EngramWeb.format_errors(changeset)
+
+  defp invalid_canvas(conn, rule),
+    do: conn |> put_status(422) |> json(%{error: "invalid_canvas", reason: rule})
 
   defp too_large(conn),
     do: conn |> put_status(413) |> json(%{error: "note exceeds maximum size of 10MB"})

@@ -588,9 +588,9 @@ defmodule Engram.Search.NameTermsTest do
       assert plan =~ "Limit", plan
     end
 
-    test "the first chunk is one LIMIT 1 probe on chunks_note_id_position_index" do
-      plan = plan(NameTerms.first_points_query([Ecto.UUID.generate()]), ["chunks"])
-      assert plan =~ "chunks_note_id_position_index", plan
+    test "the first chunk is one LIMIT 1 probe on chunk_points_note_id_position_index" do
+      plan = plan(NameTerms.first_points_query([Ecto.UUID.generate()]), ["chunk_points"])
+      assert plan =~ "chunk_points_note_id_position_index on chunk_points", plan
       assert plan =~ "Limit", plan
     end
 
