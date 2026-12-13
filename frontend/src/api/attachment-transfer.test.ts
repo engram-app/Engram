@@ -365,6 +365,24 @@ describe("direct upload", () => {
 		expect(postRaw).toHaveBeenCalledTimes(1);
 	});
 
+	test("a lost answer then missing-parts then 404 is a gone session, not done", async () => {
+		// The missing-parts answer proves the lost attempt never committed, so
+		// the later 404 is a dropped session: nothing stored, fall back.
+		fake.onComplete = (s, attempt) => {
+			if (attempt === 1) {
+				throw new TypeError("Failed to fetch");
+			}
+			if (attempt === 2) {
+				s.parts.clear();
+				return { uploads: [{ status: 409, error: "missing_parts", missing: [1] }] };
+			}
+			return { uploads: [{ status: 404, error: "not_found" }] };
+		};
+		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART, retryMs: 0 });
+		expect(out.attachment).toMatchObject({ id: "srv" });
+		expect(postRaw).toHaveBeenCalledTimes(1);
+	});
+
 	test("a PUT lost in transport is retried, not the whole file re-sent", async () => {
 		let failed = false;
 		const realFetch = fake.fetch;

@@ -358,12 +358,17 @@ async function complete(
 		if (item.status === 200) {
 			return { attachment: attachmentOf(item) };
 		}
+		// Only the attempt right after a lost answer may find it committed: any
+		// other answer (missing parts, a rotation 503) proves the session was
+		// still open, so the lost attempt did not commit.
+		const mayHaveCommitted = lost;
+		lost = false;
 		// A retry after a lost answer: the session completed and its row was
 		// replaced since. Done; never write the file over that newer write.
 		// Without a lost answer (a missing-parts or rotation retry) nothing
 		// committed: a 404 is a dropped session, and the file still needs a
 		// home, so it falls back like `upload_gone`.
-		if (item.status === 404 && lost && item.error !== "upload_gone") {
+		if (item.status === 404 && mayHaveCommitted && item.error !== "upload_gone") {
 			return { attachment: null };
 		}
 		const via = itemFallback(item);
