@@ -426,10 +426,10 @@ defmodule Engram.Workers.CrdtBloatSweep do
 
   # Adds one window's partial reading to the cycle's running totals: counts,
   # byte sums and histogram buckets add, the max is the larger.
-  defp merge_window(nil, part), do: part
-
   @summed ~w(notes notes_with_state notes_measured state_bytes_total content_bytes_total
              notes_over_threshold windows)
+  defp merge_window(nil, part), do: part
+
   defp merge_window(acc, part) do
     sums = Map.new(@summed, &{&1, acc[&1] + part[&1]})
 
