@@ -85,7 +85,10 @@ defmodule Engram.Workers.CrdtBloatSweep do
   partial cycle would report a fraction of the database as all of it); before
   the first cycle completes there is no reading and the gauges keep theirs
   (the event carries them as nil: Peep records 1 for an absent key).
-  `measured_at_unix` is when that cycle completed.
+  `measured_at_unix` is when that cycle completed. Every run also sends
+  `last_run_at_unix` (a heartbeat) and `cycle_rows_read` (rows read so far
+  in the open cycle, 0 on the run that completes one), so a stalled sweep
+  shows within an hour rather than a cycle.
 
   Counts, byte sums and the max add across windows exactly. Percentiles do
   not: a cycle of one window reports them exactly (`percentile_cont`), a
@@ -149,19 +152,24 @@ defmodule Engram.Workers.CrdtBloatSweep do
           state_bytes_total: non_neg_integer(),
           content_bytes_total: non_neg_integer(),
           notes_over_threshold: non_neg_integer(),
-          measured_at_unix: integer()
+          measured_at_unix: integer(),
+          last_run_at_unix: integer(),
+          cycle_rows_read: non_neg_integer()
         }
 
-  @typedoc "A run before the first cycle completed: the save rate only."
+  @typedoc "A run before the first cycle completed: the save rate and the run gauges."
   @type no_cycle :: %{
           optional(:notes_save_rate_over_threshold) => non_neg_integer(),
-          optional(:save_rate_max_per_hour) => non_neg_integer()
+          optional(:save_rate_max_per_hour) => non_neg_integer(),
+          last_run_at_unix: integer(),
+          cycle_rows_read: non_neg_integer()
         }
 
   @event [:engram, :crdt, :state_sweep]
 
   # A completed cycle's reading (`last_cycle/0`), and with the save-rate
-  # pair every gauge the event feeds (`Engram.PromEx.Crdt`), each unset.
+  # pair every gauge the event feeds (`Engram.PromEx.Crdt`), each unset. The
+  # run pair (`last_run_at_unix`, `cycle_rows_read`) is set on every run.
   @reading_keys ~w(notes notes_with_state notes_measured bloat_ratio_p50 bloat_ratio_p90
                    bloat_ratio_p99 bloat_ratio_max state_bytes_total content_bytes_total
                    notes_over_threshold measured_at_unix)a
@@ -399,30 +407,38 @@ defmodule Engram.Workers.CrdtBloatSweep do
       "bloat_ratio_max" => max,
       "exact" => [p50, p90, p99],
       "hist" => hist,
-      "windows" => 1
+      "windows" => 1,
+      "rows_read" => rows_read
     }
 
     acc = merge_window(window["acc"], part)
     # The wide path reads every live note at once: always a whole cycle.
     complete? = not narrow? or rows_read < rows_cap
+    ran_at = System.system_time(:second)
 
-    reading =
+    {reading, cycle_rows} =
       if complete? do
         # A `last_value` gauge never expires, so a sweep that stops running
         # keeps serving its final reading and looks exactly like a healthy
         # one. `time() - measured_at_unix` is that missing signal: here, when
         # the published cycle completed.
-        reading = Map.put(finish_cycle(acc), :measured_at_unix, System.system_time(:second))
+        reading = Map.put(finish_cycle(acc), :measured_at_unix, ran_at)
         _ = if narrow?, do: close_cycle(reading)
-        reading
+        {reading, 0}
       else
         position = %{"note_id" => Ecto.UUID.load!(last_id), "acc" => acc}
         :ok = Cursor.put(@window_cursor, position)
 
-        last_cycle()
+        {last_cycle(), acc["rows_read"]}
       end
 
-    Map.merge(reading, save_rate(baseline, now, versions, owners))
+    # `measured_at_unix` ages by a whole cycle (several runs), so a broken
+    # sweep would take that long to show. `last_run_at_unix` is the per-run
+    # heartbeat and `cycle_rows_read` the open cycle's progress (0 once a
+    # run completes one).
+    reading
+    |> Map.merge(save_rate(baseline, now, versions, owners))
+    |> Map.merge(%{last_run_at_unix: ran_at, cycle_rows_read: cycle_rows})
   end
 
   # `sized` is referenced again only on the narrow path, so the wide path's
@@ -439,7 +455,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
   # Adds one window's partial reading to the cycle's running totals: counts,
   # byte sums and histogram buckets add, the max is the larger.
   @summed ~w(notes notes_with_state notes_measured state_bytes_total content_bytes_total
-             notes_over_threshold windows)
+             notes_over_threshold windows rows_read)
   defp merge_window(nil, part), do: part
 
   defp merge_window(acc, part) do

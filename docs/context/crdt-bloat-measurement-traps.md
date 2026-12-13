@@ -254,7 +254,10 @@ persisted cursor (`maintenance_cursors`, `crdt_bloat_sweep:window`) and adds
 them to the cycle's totals. Every run re-publishes the last COMPLETED cycle
 (`crdt_bloat_sweep:cycle`), so a deploy still gets gauges back within the hour,
 but `measured_at_unix` is when that cycle completed: at ~300k rows a cycle is
-~6 runs, so the freshness panel reads up to ~6 h normally. A cycle of several
+~6 runs, so it reads up to ~6 h normally and grows with the table. Every run
+also sends `last_run_at_unix` (heartbeat; alert on this, ~1h normal) and
+`cycle_rows_read` (rows read so far in the open cycle, 0 on the run that
+completes one). A cycle of several
 windows reports p50/p90/p99 from 1% log buckets (within ~0.5%); counts, byte
 sums and the max stay exact. Before the first cycle completes after a deploy
 of this change, no bloat gauge is written.

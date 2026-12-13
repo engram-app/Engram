@@ -250,7 +250,7 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     refute Enum.any?(queries, &(&1.sql =~ "octet_length(n."))
 
     # The second run also has a save-rate baseline; compare the gauges both report.
-    keys = Map.keys(old) -- [:measured_at_unix]
+    keys = Map.keys(old) -- [:measured_at_unix, :last_run_at_unix]
     assert Map.take(new, keys) == Map.take(old, keys)
   end
 
@@ -344,6 +344,47 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
       assert emitted.notes == nil
       assert emitted.measured_at_unix == nil
       assert emitted.bloat_ratio_p99 == nil
+    end
+
+    # `measured_at_unix` ages by a whole cycle (~6 hourly runs at 300k rows),
+    # so a broken sweep took a cycle to show (engram-infra#2205 review). Every
+    # run now sends a heartbeat and the rows read so far in the open cycle; a
+    # completed cycle resets the count. Red before: a partial run sent neither.
+    test "every run sends a heartbeat and the cycle's rows so far" do
+      test_pid = self()
+      id = "bloat-heartbeat-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        id,
+        [:engram, :crdt, :state_sweep],
+        fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      started = System.system_time(:second)
+      first = CrdtBloatSweep.measure_and_emit()
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+      assert_receive {:sweep, emitted}
+      assert emitted.last_run_at_unix >= started
+      assert emitted.cycle_rows_read == 2
+
+      {partials, [done, next | _]} =
+        1..10
+        |> Enum.map(fn _ -> CrdtBloatSweep.measure_and_emit() end)
+        |> Enum.split_while(&(not Map.has_key?(&1, :notes)))
+
+      assert partials != []
+      counts = Enum.map(partials, & &1.cycle_rows_read)
+      assert counts == Enum.map(1..length(partials), &(2 + 2 * &1))
+      assert Enum.all?(partials, &(&1.last_run_at_unix >= started))
+
+      # The completing run resets the count; the next starts a new cycle.
+      assert done.cycle_rows_read == 0
+      assert done.last_run_at_unix == done.measured_at_unix
+      assert next.cycle_rows_read == 2
+      assert next.last_run_at_unix >= next.measured_at_unix
     end
   end
 
