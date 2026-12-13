@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.113.1](https://github.com/engram-app/Engram/compare/0.113.0...0.113.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* coalesce broadcast-driven tree re-reads ([#2955](https://github.com/engram-app/Engram/issues/2955)) ([ddcd953](https://github.com/engram-app/Engram/commit/ddcd9531949b3a25600e63474767116a035a6226))
+
 ## [0.113.0](https://github.com/engram-app/Engram/compare/0.112.0...0.113.0) (2026-12-12)
 
 
