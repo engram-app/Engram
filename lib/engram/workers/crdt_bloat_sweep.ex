@@ -121,6 +121,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
   alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Logger.Metadata
+  alias Engram.Maintenance.Cursor
   alias Engram.Notes.{CrdtBloat, Note, NoteBody}
   alias Engram.Repo
 
@@ -256,7 +257,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
     _ = if narrow?, do: refresh_sizes(Map.keys(written) ++ backstop_ids())
 
     # The narrow path's window: where it starts and the cycle so far.
-    window = if narrow?, do: Engram.Maintenance.Cursor.get(@window_cursor) || %{}, else: %{}
+    window = if narrow?, do: Cursor.get(@window_cursor) || %{}, else: %{}
     after_id = window["note_id"]
     rows_cap = if narrow?, do: window_rows(), else: 0
 
@@ -401,11 +402,8 @@ defmodule Engram.Workers.CrdtBloatSweep do
         _ = if narrow?, do: close_cycle(reading)
         reading
       else
-        :ok =
-          Engram.Maintenance.Cursor.put(@window_cursor, %{
-            "note_id" => Ecto.UUID.load!(last_id),
-            "acc" => acc
-          })
+        position = %{"note_id" => Ecto.UUID.load!(last_id), "acc" => acc}
+        :ok = Cursor.put(@window_cursor, position)
 
         last_cycle()
       end
@@ -498,13 +496,9 @@ defmodule Engram.Workers.CrdtBloatSweep do
   # A completed cycle: its reading becomes the one every run publishes until
   # the next completes, and the window wraps to the start.
   defp close_cycle(reading) do
-    :ok =
-      Engram.Maintenance.Cursor.put(
-        @cycle_cursor,
-        Map.new(reading, fn {k, v} -> {Atom.to_string(k), v} end)
-      )
-
-    :ok = Engram.Maintenance.Cursor.reset(@window_cursor)
+    stored = Map.new(reading, fn {k, v} -> {Atom.to_string(k), v} end)
+    :ok = Cursor.put(@cycle_cursor, stored)
+    :ok = Cursor.reset(@window_cursor)
   end
 
   # The last completed cycle's reading, or %{} before the first completes.
@@ -512,7 +506,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
                    bloat_ratio_p99 bloat_ratio_max state_bytes_total content_bytes_total
                    notes_over_threshold measured_at_unix)a
   defp last_cycle do
-    case Engram.Maintenance.Cursor.get(@cycle_cursor) do
+    case Cursor.get(@cycle_cursor) do
       %{} = stored -> Map.new(@reading_keys, &{&1, stored[Atom.to_string(&1)]})
       nil -> %{}
     end
@@ -633,7 +627,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
   # re-checked within rows / @backstop_rows hours.
   @backstop_rows 20_000
   defp backstop_ids do
-    from = Engram.Maintenance.Cursor.get("crdt_bloat_sweep:sizes")
+    from = Cursor.get("crdt_bloat_sweep:sizes")
 
     %Postgrex.Result{rows: rows} =
       Repo.maintenance().query!(
@@ -649,7 +643,7 @@ defmodule Engram.Workers.CrdtBloatSweep do
     last = List.last(ids)
 
     :ok =
-      Engram.Maintenance.Cursor.advance(
+      Cursor.advance(
         "crdt_bloat_sweep:sizes",
         last && %{"note_id" => last},
         length(ids),
