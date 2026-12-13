@@ -50,8 +50,7 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
 
   # Red before the change: one cron entry, and every run enqueued a vault walk.
   test "runs the vault walk once a day, by its own cron entry" do
-    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in
-             Engram.Test.ObanWorkers.raw_crontab()
+    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in Engram.Test.ObanWorkers.raw_crontab()
   end
 
   # The walk reads every note of each vault with a cold candidate: daily
