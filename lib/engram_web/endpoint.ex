@@ -10,11 +10,6 @@ defmodule EngramWeb.Endpoint do
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
       connect_info: [:user_agent],
-      # Phoenix 1.8 `authToken`: the client sends its credential in the
-      # `sec-websocket-protocol` header instead of the URL, so it never lands
-      # in an access log that records URLs. `UserSocket.connect/3` prefers it
-      # and still accepts the `token` query param from older clients.
-      auth_token: true,
       # Frame meter (message rate + wire bytes). V1 kept so old clients still
       # negotiate, matching Phoenix's default list.
       serializer: [
@@ -34,6 +29,14 @@ defmodule EngramWeb.Endpoint do
       max_frame_size: 8_000_000
     ],
     longpoll: false,
+    # Phoenix 1.8 `authToken`: the client sends its credential in the
+    # `sec-websocket-protocol` header instead of the URL, so it never lands
+    # in an access log that records URLs. `UserSocket.connect/3` prefers it
+    # and still accepts the `token` query param from older clients.
+    # Must be a top-level socket option: Phoenix overwrites a `websocket:`
+    # level `auth_token` with the top-level value (nil), and the header is
+    # then never read.
+    auth_token: true,
     drainer: [batch_size: 1_000, batch_interval: 2_000, shutdown: 25_000]
 
   # Device flow — no auth by necessity: the plugin has no token until the
