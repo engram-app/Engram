@@ -33,11 +33,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 const PLUGIN_SRC = need("ENGRAM_PLUGIN_SRC");
-const API_URL = (process.env.ENGRAM_API_URL ?? "https://staging.engram.page/api").replace(/\/+$/, "");
+const API_URL = (
+	process.env.ENGRAM_API_URL ?? "https://staging.engram.page/api"
+).replace(/\/+$/, "");
 const KEY_FILE =
-	process.env.ENGRAM_API_KEY_FILE ?? path.join(os.homedir(), ".config/engram/staging-api-key");
-const VAULT_ID = process.env.ENGRAM_VAULT_ID ?? "81eedf6f-3ce0-402b-8833-c3c8aab3967f";
-const ALLOWED_HOSTS = new Set(["staging.engram.page", "localhost", "127.0.0.1"]);
+	process.env.ENGRAM_API_KEY_FILE ??
+	path.join(os.homedir(), ".config/engram/staging-api-key");
+const VAULT_ID =
+	process.env.ENGRAM_VAULT_ID ?? "81eedf6f-3ce0-402b-8833-c3c8aab3967f";
+const ALLOWED_HOSTS = new Set([
+	"staging.engram.page",
+	"localhost",
+	"127.0.0.1",
+]);
 const RUN = `zz-validation/direct-s3-plugin-${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}`;
 
 function need(name: string): string {
@@ -55,10 +63,13 @@ function imp(rel: string): Promise<any> {
  *  ever printed. */
 function where(url: string): string {
 	const u = new URL(url);
-	return u.host === new URL(API_URL).host ? u.pathname.replace(/[0-9a-f-]{36}/g, ":id") : `storage:${u.host}`;
+	return u.host === new URL(API_URL).host
+		? u.pathname.replace(/[0-9a-f-]{36}/g, ":id")
+		: `storage:${u.host}`;
 }
 
-const sha256 = (b: ArrayBuffer | Uint8Array) => createHash("sha256").update(new Uint8Array(b)).digest("hex");
+const sha256 = (b: ArrayBuffer | Uint8Array) =>
+	createHash("sha256").update(new Uint8Array(b)).digest("hex");
 
 interface Seen {
 	method: string;
@@ -89,7 +100,12 @@ async function requestUrl(opts: {
 }): Promise<unknown> {
 	const method = opts.method ?? "GET";
 	const storage = where(opts.url).startsWith("storage:");
-	if (storage && method === "PUT" && tamperNext && opts.body instanceof ArrayBuffer) {
+	if (
+		storage &&
+		method === "PUT" &&
+		tamperNext &&
+		opts.body instanceof ArrayBuffer
+	) {
 		tamperNext = false;
 		const sum = opts.headers?.["x-amz-checksum-sha256"] ?? "";
 		const longer = new Uint8Array(opts.body.byteLength + 1);
@@ -100,12 +116,25 @@ async function requestUrl(opts: {
 		const flipped = new Uint8Array(opts.body.slice(0));
 		flipped[flipped.length - 1] ^= 1;
 		tamper.flipped = await s3Code(
-			await fetch(opts.url, { method, headers: { "x-amz-checksum-sha256": sum }, body: flipped }),
+			await fetch(opts.url, {
+				method,
+				headers: { "x-amz-checksum-sha256": sum },
+				body: flipped,
+			}),
 		);
 	}
-	const res = await fetch(opts.url, { method, headers: opts.headers, body: opts.body });
+	const res = await fetch(opts.url, {
+		method,
+		headers: opts.headers,
+		body: opts.body,
+	});
 	const buf = await res.arrayBuffer();
-	seen.push({ method, where: where(opts.url), status: res.status, range: opts.headers?.Range });
+	seen.push({
+		method,
+		where: where(opts.url),
+		status: res.status,
+		range: opts.headers?.Range,
+	});
 	const text = new TextDecoder().decode(buf);
 	let json: unknown;
 	try {
@@ -118,14 +147,19 @@ async function requestUrl(opts: {
 		headers[k] = v;
 	});
 	if (res.status >= 400 && opts.throw !== false) {
-		throw Object.assign(new Error(`request failed: ${res.status}`), { status: res.status, headers, text });
+		throw Object.assign(new Error(`request failed: ${res.status}`), {
+			status: res.status,
+			headers,
+			text,
+		});
 	}
 	return { status: res.status, json, text, arrayBuffer: buf, headers };
 }
 
 function random(n: number): ArrayBuffer {
 	const out = new Uint8Array(n);
-	for (let i = 0; i < n; i += 65536) crypto.getRandomValues(out.subarray(i, i + 65536));
+	for (let i = 0; i < n; i += 65536)
+		crypto.getRandomValues(out.subarray(i, i + 65536));
 	return out.buffer;
 }
 
@@ -137,19 +171,27 @@ function check(name: string, ok: boolean, detail: string): void {
 
 async function main(): Promise<void> {
 	const host = new URL(API_URL).hostname;
-	if (!ALLOWED_HOSTS.has(host)) throw new Error(`refusing ${host}: staging or local only`);
+	if (!ALLOWED_HOSTS.has(host))
+		throw new Error(`refusing ${host}: staging or local only`);
 	const key = fs.readFileSync(KEY_FILE, "utf8").trim();
 
 	const obs = await import("obsidian");
-	(obs as unknown as { setRequestUrlHandler: (fn: typeof requestUrl) => void }).setRequestUrlHandler(
-		requestUrl,
-	);
+	(
+		obs as unknown as { setRequestUrlHandler: (fn: typeof requestUrl) => void }
+	).setRequestUrlHandler(requestUrl);
 	const { loadWasmCore } = await imp("src/wasm-core.ts");
-	await loadWasmCore(new Uint8Array(fs.readFileSync(path.join(PLUGIN_SRC, "wasm/engram_core.wasm"))));
+	await loadWasmCore(
+		new Uint8Array(
+			fs.readFileSync(path.join(PLUGIN_SRC, "wasm/engram_core.wasm")),
+		),
+	);
 	// As main.ts does at load: every plugin request reports its version, which
 	// is also what keeps a plugin's API-key sync off the interactions budget.
 	const { setPluginVersion } = await imp("src/plugin-version.ts");
-	setPluginVersion(JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, "manifest.json"), "utf8")).version);
+	setPluginVersion(
+		JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, "manifest.json"), "utf8"))
+			.version,
+	);
 	const { EngramApi } = await imp("src/api.ts");
 	const api = new EngramApi(API_URL, key);
 	api.setVaultId(VAULT_ID);
@@ -170,14 +212,25 @@ async function main(): Promise<void> {
 			const p = `${RUN}/${f.name}`;
 			const from = seen.length;
 			tamperNext = f.name === "big.bin";
-			const resp = await api.pushAttachment(p, () => "", "application/octet-stream", 1_765_000_000, f.bytes);
+			const resp = await api.pushAttachment(
+				p,
+				() => "",
+				"application/octet-stream",
+				1_765_000_000,
+				f.bytes,
+			);
 			pushed.push(p);
 			const calls = seen.slice(from);
-			const puts = calls.filter((c) => c.method === "PUT" && c.where.startsWith("storage:"));
-			const server = calls.filter((c) => c.where === "/api/attachments" || c.where.includes("/parts/"));
+			const puts = calls.filter(
+				(c) => c.method === "PUT" && c.where.startsWith("storage:"),
+			);
+			const server = calls.filter(
+				(c) => c.where === "/api/attachments" || c.where.includes("/parts/"),
+			);
 			check(
 				`${f.name} (${f.bytes.byteLength} B) uploads direct`,
-				puts.length === Math.max(1, Math.ceil(f.bytes.byteLength / (8 << 20))) &&
+				puts.length ===
+					Math.max(1, Math.ceil(f.bytes.byteLength / (8 << 20))) &&
 					puts.every((c) => c.status === 200) &&
 					server.length === 0 &&
 					typeof resp?.attachment?.content_hash === "string",
@@ -213,11 +266,21 @@ async function main(): Promise<void> {
 				}
 			}
 			const calls = seen.slice(from);
-			const gets = calls.filter((c) => c.method === "GET" && c.where.startsWith("storage:") && c.status === 206);
-			const raw = calls.filter((c) => c.method === "GET" && c.where.startsWith("/api/attachments/"));
+			const gets = calls.filter(
+				(c) =>
+					c.method === "GET" &&
+					c.where.startsWith("storage:") &&
+					c.status === 206,
+			);
+			const raw = calls.filter(
+				(c) => c.method === "GET" && c.where.startsWith("/api/attachments/"),
+			);
 			check(
 				`${f.name} round-trips byte for byte via download-targets`,
-				got?.bytes !== undefined && sha256(got.bytes) === sha256(f.bytes) && gets.length > 0 && raw.length === 0,
+				got?.bytes !== undefined &&
+					sha256(got.bytes) === sha256(f.bytes) &&
+					gets.length > 0 &&
+					raw.length === 0,
 				`sha256 ${got?.bytes ? (sha256(got.bytes) === sha256(f.bytes) ? "match" : "MISMATCH") : `none (${last})`}, ranged GETs=${gets.length}, ?raw=1 GETs=${raw.length}`,
 			);
 		}
@@ -230,7 +293,9 @@ async function main(): Promise<void> {
 				cleaned = false;
 			}
 		}
-		console.log(`[direct-s3] cleanup ${cleaned ? "ok" : `FAILED, remove ${RUN} by hand`}`);
+		console.log(
+			`[direct-s3] cleanup ${cleaned ? "ok" : `FAILED, remove ${RUN} by hand`}`,
+		);
 	}
 }
 
@@ -240,6 +305,8 @@ main()
 	})
 	.finally(() => {
 		const failed = results.filter((r) => !r.ok).length;
-		console.log(`[direct-s3] ${results.length - failed}/${results.length} passed`);
+		console.log(
+			`[direct-s3] ${results.length - failed}/${results.length} passed`,
+		);
 		process.exit(failed === 0 && results.length > 0 ? 0 : 1);
 	});
