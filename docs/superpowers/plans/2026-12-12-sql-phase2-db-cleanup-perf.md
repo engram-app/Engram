@@ -129,18 +129,25 @@ until those kinds are projectable.
 If the B0 bench or any B gate fails, T3d, T4c and T5 drop out and the rest
 of the train ships unchanged (spec section 3 lists the alternatives).
 
-### G2: blocked on Todd's self-host decision (decision 15)
+### G2: delete the self-host jump path (decision 15, decided 2026-12-12)
 
-None of this is scheduled until Todd picks. With the default (option 1,
-self-host consolidation) the order is: the consolidation release ships in
-T2 or T3 (self-host boot finishes the rework steps before serving), is
-live for one release, and then the dual-read deletes follow.
+Todd chose option 2: one code path, latest release only for self-host.
+Self-host MODE stays (DB-stored settings, the no-Paddle billing path, the
+self-host image). Each delete waits for the rollback floor (earliest release
+below). G2a, G2b and G2c delete whole files and keep the Ecto migrations, the
+`BootStep` framework and everything self-host mode needs.
+
+Precondition: before the first G2 delete ships, the backend repo states the
+support policy (latest release only, upgrade release by release) in its
+self-host docs (README or self-host doc); the repo is still public.
 
 | Item | Earliest release | Why then |
 |---|---|---|
-| G2a boot steps for finished contracts (SaaS-only leftovers under option 1; whole files under option 2) | T4 | Needs the consolidation release live first; `BootStep` stays |
-| G2b rework data migrations and backfill workers (leftovers under option 1; whole files under option 2) | T4 or T5 | Same; `DataMigrationsRunner` stays |
+| G2a boot steps for finished contracts (whole files and their tests) | T4 | Floor rule; `BootStep` stays |
+| G2b rework data migrations and backfill workers (whole files and their tests) | T4 or T5 | Same; `DataMigrationsRunner` stays |
 | G2c dual reads and writes in `Location`, `PathWrites`, `Keys`, marker writers | T4, after T2d has NULLed the `path_*` values | Hot read paths: delete in small PRs with the RLS plan tests green; `path_*` columns stay until T4b |
+| G2d rewrite `migrations-playbook.md:155-170` to "self-host supports the latest release; upgrade release by release through each floor" | With the first G2 delete | Same change set as that delete |
+| G2e delete or replace `self_host_jump_test.exs` (924 lines) | With the first G2 delete | Same change set |
 | G1f `chunks-drop/` rollback-compat pair | T4 | Floor reaches T3 |
 
 ### Outside the train (own gates)
@@ -187,7 +194,7 @@ live for one release, and then the dual-read deletes follow.
 | F4 checkpoint_timeout 15 min | fewer full-page WAL writes (not measured) | s | low | yes (setting) |
 | F10 t4g.large | hit ratio 97.6% to >99.5% est; +$47/month | s | low | yes (money) |
 | G1 old code, no decision (floor and fleet gates, `folder_ops`, unread schema keys, plugin hash dual-write, stale rollback-compat pairs) | ~1,600 lines deleted (~180 lib, ~500 tests, ~1,200 CI) | m | low | release only (infra flags by god) |
-| G2 old code, after the self-host decision (dual reads and writes, rework migrations and workers, finished boot steps) | ~10,000 lines (~4,300 lib, ~6,000 tests) | l | high (hot read paths; self-host jump) | yes (decision 15) |
+| G2 old code (self-host jump path; decided 2026-12-12) (dual reads and writes, rework migrations and workers, finished boot steps) | ~10,000 lines (~4,300 lib, ~6,000 tests) | l | high (hot read paths) | decided 2026-12-12 (decision 15) |
 | G3 default test suite on prod's shape | tests match prod; deletes tested on the real shape | s | medium (surfaces failures) | release only |
 
 Totals (est): A fixes every 1 s+ shape in the 14-day log except one-off
@@ -209,4 +216,4 @@ migrations; C and D free ~2.6 GB of 9.25 GB; B frees ~1.5 GB more.
 12. Partition key for the per-note tables at scale (F11) [decide `user_id` now, build only before a table nears ~100 GB].
 13. Delete the 12-11 pre-R5 snapshot [yes; keep the 12-12 one 30 days].
 14. Drop `note_links`' surrogate `id` key for `(source_note_id, position)` (~98 MB) [yes, after an `id` reader check].
-15. Self-host upgrade path, which decides whether ~10,000 lines of old code (spec G2) can go. The playbook promises self-hosters can jump from any old release with no operator step. Option 1: self-host boot finishes the remaining rework steps before serving, so dual reads and gates are deleted and the catch-up steps stay. Option 2: a required upgrade stop for self-hosters below 0.113, which deletes nearly everything but breaks the promise [option 1].
+15. DECIDED 2026-12-12 (Todd): option 2. Self-host upgrade-from-any-old-release promise is killed; self-host mode stays (DB-stored settings, no-Paddle billing, self-host image); self-host is supported on the latest release only. ~10,000 lines of old code (spec G2) go, plus a playbook rewrite and the jump test, after the support policy is in the backend self-host docs.

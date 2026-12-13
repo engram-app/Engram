@@ -784,11 +784,13 @@ systems, about 720 lines: `docs/context/notes-chunks-hyperopt.md` 587,
 Totals: about 180 lib lines, 500 test lines, 1,200 CI pair lines and 25
 infra lines.
 
-### G2. Blocked on Todd's self-host upgrade decision (about 10,000 lines)
+### G2. Delete the self-host jump path (about 10,000 lines; decided 2026-12-12)
 
-Why blocked: `docs/context/migrations-playbook.md:155-170` promises "no
+Why it existed: `docs/context/migrations-playbook.md:155-170` promises "no
 required ordering of upgrades": a self-hoster can jump from any old release
-to the newest and must converge with no operator step.
+to the newest and must converge with no operator step. Todd dropped that
+promise on 2026-12-12 (option 2 below). Self-host MODE stays; only the
+upgrade-from-any-old-release promise goes.
 `test/engram/data_migrations/self_host_jump_test.exs` (924 lines) tests it.
 `rollback-floor.md:14` says the floor is never read at runtime and does not
 limit self-host. So every boot step, rework data migration and ledger-gated
@@ -804,30 +806,34 @@ their own ledgers close (`notes/location.ex:310-314`).
 
 Totals: about 4,300 lib lines and 6,000 test lines.
 
-**Decision for Todd (self-host upgrade path).** The playbook promises
-self-hosters can jump from any old release to the newest with no operator
-step. That promise is why G2 code still exists.
+**Decided 2026-12-12 (Todd): option 2, self-host mode kept, latest release
+only.** Todd wants one code path: simple, DRY, optimized. The "upgrade from
+any old release" promise is killed. Self-host MODE stays (he wants to offer
+self-host later): DB-stored settings, the no-Paddle billing path and the
+self-host image all stay. Self-host is supported on the latest release only;
+self-hosters upgrade release by release through each floor.
 
-1. **Recommended: self-host consolidation.** On self-host only, boot runs
-   the remaining rework steps to completion before it serves traffic.
-   Self-host already takes downtime on upgrade, and SaaS is already done.
-   After that every gate and dual read is a constant, so G2c (the dual
-   reads and writes, the biggest and riskiest part) is deleted. The data
-   migrations and boot steps (G2a, G2b) stay as the catch-up path that
-   runs at boot, so only their SaaS-only leftovers (flags, kill switches,
-   dead tests) go, and the promise holds. Fresh installs get the final
-   schema directly.
-2. **A required upgrade stop.** Self-hosters below 0.113 must pass through
-   one named release before going past it. This deletes nearly all ~10,000
-   lines, including the catch-up code itself, but breaks the "no required
-   ordering" promise and the jump test.
+G2a, G2b and G2c delete whole files: dual reads and writes, rework backfill
+workers and data-migration modules, finished boot steps and their tests. They
+keep the Ecto migrations themselves, the `BootStep` framework, and everything
+self-host mode needs. Each delete still waits for the rollback floor (the
+earliest-release column in the plan's G2 table).
+
+Same change set as the first G2 delete (G2 items, not optional):
+
+- G2d: rewrite `migrations-playbook.md:155-170` (the self-host jump promise)
+  to plain wording: "self-host supports the latest release; upgrade release
+  by release through each floor".
+- G2e: delete or replace `self_host_jump_test.exs` (924 lines; the G2b share
+  of it is already counted there).
+
+Precondition: before the first G2 delete ships, the backend repo must state
+the support policy (latest release only, upgrade release by release) in its
+self-host docs (README or the self-host doc), because the repo is still
+public.
 
 Not verified: whether any self-host install still sits mid-rework. The
-telemetry census could answer it before the consolidation release.
-
-Gate for G2 (either option): the consolidation release ships and is live,
-and the dual-path code is deleted at least one release later, with the
-RLS plan tests green.
+telemetry census can say who is affected by the policy.
 
 ### G3. Flip the default test suite to prod's shape
 
