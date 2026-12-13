@@ -339,6 +339,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/plugs/",
     "lib/engram_web/presence.ex",
     "lib/engram_web/rate_limiter.ex",
+    # Validates the socket auth subprotocol's encoding. Reads one request
+    # header, no Logger call, never sees content, path, title or a query.
+    "lib/engram_web/socket_auth_header.ex",
     # Bucket keys from a route, an IP and a hashed credential. No Logger call,
     # never touches note content, a note path, a title or a query.
     "lib/engram_web/keyed_rate_limit.ex",
