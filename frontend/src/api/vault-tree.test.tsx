@@ -566,6 +566,9 @@ describe("sync events during an in-flight tree fetch", () => {
 // The other two full-tree re-fetch triggers of a first sync: the plugin seeding
 // empty folders (`folders.batch` create) and attachment uploads at new paths.
 // Both now carry the ids the tree needs, so they patch like note events do.
+// A broadcast-driven re-read waits out the 1 s coalescing window.
+const REREAD = { timeout: 3000 };
+
 describe("folder creates and new attachments patch the tree", () => {
 	afterEach(() => {
 		__resetNoteChangeBatch();
@@ -641,13 +644,13 @@ describe("folder creates and new attachments patch the tree", () => {
 	it("still re-fetches a create that names no marker ids (older server)", async () => {
 		const { qc } = await loaded();
 		handleFoldersBatch({ op: "create", folders: ["Inbox"] }, qc, "42");
-		await waitFor(() => expect(treeCalls()).toBe(2));
+		await waitFor(() => expect(treeCalls()).toBe(2), REREAD);
 	});
 
 	it("still re-fetches a folder delete", async () => {
 		const { qc } = await loaded();
 		handleFoldersBatch({ op: "delete", folder: "Projects" }, qc, "42");
-		await waitFor(() => expect(treeCalls()).toBe(2));
+		await waitFor(() => expect(treeCalls()).toBe(2), REREAD);
 	});
 
 	it("adds an attachment at a new path from the broadcast id, without a re-fetch", async () => {
@@ -667,7 +670,7 @@ describe("folder creates and new attachments patch the tree", () => {
 		const { qc } = await loaded();
 		handleNoteChanged(attachmentUpsert(undefined, "Projects/new.png"), qc, "42");
 		await flushBatch();
-		await waitFor(() => expect(treeCalls()).toBe(2));
+		await waitFor(() => expect(treeCalls()).toBe(2), REREAD);
 	});
 
 	it("buffers a folder create that lands during an in-flight fetch", async () => {
@@ -681,7 +684,7 @@ describe("folder creates and new attachments patch the tree", () => {
 				: Promise.resolve(legacyFrozen(url)),
 		);
 		backfillStructural(qc, "42");
-		await waitFor(() => expect(treeCalls()).toBe(2));
+		await waitFor(() => expect(treeCalls()).toBe(2), REREAD);
 		handleFoldersBatch({ op: "create", markers: [{ id: "m2", name: "Inbox" }] }, qc, "42");
 		release(BASE_TREE);
 
