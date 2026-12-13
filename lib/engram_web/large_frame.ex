@@ -36,6 +36,17 @@ defmodule EngramWeb.LargeFrame do
       transport holds a large reply after writing it);
     * anything else: nothing. Other channels carry no note bytes and have no
       clause for the message.
+
+  Not covered: fastlane broadcasts. `serializer.fastlane!/1` runs once in the
+  broadcasting process (a request, an Oban job, `Engram.Notes.FanoutPacer`,
+  or a remote node's PubSub worker), before Phoenix sends the encoded frame
+  to each subscribed transport, so a collection queued from it would reach
+  a transport before the frame. The transport handles the frame in
+  `Phoenix.Socket.__info__/2`, which an app socket cannot override. So a
+  large broadcast on `sync:` (the full Yjs state `Engram.Notes.CrdtDeliver`
+  sends to idle devices, up to 5 MB) stays referenced by every receiving
+  connection until it collects on its own. One encoded copy per node is
+  shared by all of them, so it costs its size once, not once per device.
   """
 
   @threshold 262_144

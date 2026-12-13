@@ -78,6 +78,10 @@ a value that never drops while the process is idle is pinned garbage.
   it, through `EngramWeb.LargeFrame.collect_after/1` (the serializer covers
   the transport, `CrdtChannel` itself). A new channel that carries note bytes
   needs a `handle_info(:collect_large_frame, _)` clause and its own case there.
+  Fastlane broadcasts are NOT covered: `fastlane!/1` runs in the broadcaster
+  before Phoenix sends the frame, so a large `sync:` broadcast (full Yjs
+  state from `CrdtDeliver`) stays in each receiving connection until it
+  collects on its own (see the `EngramWeb.LargeFrame` moduledoc).
 - Never cap or reject a user's frames to fix a memory spike: collect instead.
 - A controller that sends note text goes through `EngramWeb.LargeJson.send/2`,
   not `json/2`. A string that appears twice in a reply (MCP text block and
