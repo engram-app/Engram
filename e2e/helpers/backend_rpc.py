@@ -10,9 +10,21 @@ deterministic in a test.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 
 CI_ENGRAM_CONTAINER = os.environ.get("CI_ENGRAM_CONTAINER", "engram-engram-1")
+# Staging runs only (`ENGRAM_E2E_TARGET=staging`): the backend container is on
+# another host, reached as `ssh <E2E_RPC_SSH> docker exec ...` (FastRaid,
+# docs/context/fastraid-deploy.md). Unset in CI: a local docker exec.
+E2E_RPC_SSH = os.environ.get("E2E_RPC_SSH", "")
+
+
+def _rpc_argv(expr: str) -> list[str]:
+    argv = ["docker", "exec", "-i", CI_ENGRAM_CONTAINER, "/app/bin/engram", "rpc", expr]
+    if not E2E_RPC_SSH:
+        return argv
+    return ["ssh", "-o", "BatchMode=yes", E2E_RPC_SSH, shlex.join(argv)]
 
 
 def backend_rpc(expr: str, timeout: int = 20) -> str:
@@ -22,7 +34,7 @@ def backend_rpc(expr: str, timeout: int = 20) -> str:
     step instead of producing a misleading assertion failure later.
     """
     result = subprocess.run(
-        ["docker", "exec", "-i", CI_ENGRAM_CONTAINER, "/app/bin/engram", "rpc", expr],
+        _rpc_argv(expr),
         capture_output=True,
         text=True,
         timeout=timeout,
