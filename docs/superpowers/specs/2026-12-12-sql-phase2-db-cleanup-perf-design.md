@@ -132,7 +132,7 @@ quarter of all app query time.
 | A6 | DailySnapshot: `count()` instead of `count(x.id)` (index-only plan: cost 1,760 vs 408). CrdtBloatSweep: rolling id window per run instead of the whole table (12-03 F7). `TenantScan.user_ids/0`: keyset pages instead of one list of every user | code |
 | A7 | Attribute the 1.74M weekly `SET statement_timeout` calls first. The tenant path already folds the bounds into its `set_config` round trip (`repo.ex:406`, `@request_bounds`), and no app code on that path issues a `SET statement_timeout`, so the source is something else (a dependency, a pool callback, the exporter). Fix it where it is once found; no tenant-path change | investigation, then code |
 | A8 | `ALTER TABLE notes SET (fillfactor = 70)` (metadata only; applies to new pages, fully after the next `notes` repack). No separate W1 `notes` repack: W3 repacks `notes` anyway for the A9/C7 columns, and A9 removes ~115k of the ~153k weekly `notes` updates, so the HOT need changes before then. One `notes` repack instead of two saves a window and a full `notes` copy plus its WAL. Re-measure the HOT ratio after T3 and before W3 to decide whether 70 is still right | migration (applied by the W3 repack) |
-| A9 | Move embed bookkeeping off `notes` (12-03 F3, approved 12-03): writers update only `note_index_state`, the reconcile index moves there, the `notes_sync_index_state` trigger and the 19 columns go. Three releases (readers plus explicit dual write, then write stop plus trigger drop, then column contract). The trigger must go in the SAME release as the write stop: it fires on `UPDATE OF ... deleted_at, vault_id, kind` and on INSERT with `overwrite = true` (migration `20261103130000`), so with notes columns no longer written, every trash, restore or vault move would copy the stale notes values over the fresh `note_index_state` row (stale `embed_hash` means a paid re-embed, a stale park or tier means wrong reconcile). T3 code inserts the `note_index_state` row itself on note create | code, 3 releases |
+| A9 | Move embed bookkeeping off `notes` (12-03 F3, approved 12-03): writers update only `note_index_state`, the reconcile index moves there, the 19 columns go and the `notes_sync_index_state` trigger is narrowed. Three releases (readers plus explicit dual write, then write stop plus trigger narrowing, then column contract). The full trigger must go in the SAME release as the write stop: it fires on `UPDATE OF ... deleted_at, vault_id, kind` and on INSERT with `overwrite = true` (migration `20261103130000`), so with notes columns no longer written, every trash, restore or vault move would copy the stale notes values over the fresh `note_index_state` row (stale `embed_hash` means a paid re-embed, a stale park or tier means wrong reconcile). The same trigger is also the ONLY writer of `note_index_state.note_live`, `vault_id` and `user_id` (and seeds `content_bytes`, `state_bytes`, `has_state` on insert); `ReconcileEmbeddings` (`reconcile_embeddings.ex:1097-1106`), `CrdtCompact` (`crdt_compact.ex:93`) and `CrdtBloatSweep` (`crdt_bloat_sweep.ex:351`) filter on `note_live`. So T3 does not drop it outright: it replaces it with a narrowed trigger that fires only on INSERT and `UPDATE OF deleted_at, vault_id, user_id` and writes only `note_live`, `vault_id`, `user_id` (plus the insert-time size seed), never a bookkeeping column. The narrowed trigger has no stale value to copy, and a rollback to T2 (which relies on the trigger for liveness) stays correct. Without it every trash stays `note_live = true` (reconcile re-embeds trashed notes, paid) and every restore stays false (the note is never reconciled again) | code, 3 releases |
 
 Cost per operation after the change (constant-time rule, section 7):
 
@@ -175,14 +175,15 @@ start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
   reasons.
 - A9 (F3): T2 readers read `note_index_state` and T2 writers write both
   `notes` and `note_index_state` explicitly (not through the trigger); T3
-  writers write only `note_index_state` and T3 drops the
-  `notes_sync_index_state` trigger in the same release (floor raised to T2,
-  because 0.113.0 reads the notes columns and relies on the trigger; T2
-  writes `note_index_state` itself, so a rollback to T2 with the trigger
-  gone stays correct); T4 drops the columns (floor raised to T3).
+  writers write only `note_index_state` and T3 replaces the
+  `notes_sync_index_state` trigger with the narrowed liveness trigger (A9
+  row) in the same release (floor raised to T2, because 0.113.0 reads the
+  notes columns; T2 writes the bookkeeping into `note_index_state` itself and
+  the narrowed trigger still keeps `note_live`/`vault_id`, so a rollback to
+  T2 stays correct); T4 drops the columns (floor raised to T3).
   Rollback-compat pair `index-state-write-stop` (T3 back to T2: trash,
   restore and move a note, then assert `note_index_state` still holds the
-  T3 values).
+  T3 bookkeeping values AND tracks `note_live` and `vault_id`).
 
 ### Gates and tests (each fails on main, passes with the change)
 
@@ -199,7 +200,9 @@ start unbloated, so A3 to A5 also do the REINDEX work of section 4 for
 - A7: written once the source is attributed.
 - A9: a test writes a note's embed state on T3 code, trashes and restores
   it, and asserts `note_index_state` keeps the written values (red while the
-  trigger still exists after the write stop).
+  full trigger still exists after the write stop) and that `note_live` is
+  false after the trash and true after the restore (red if the trigger is
+  dropped instead of narrowed).
 - Prod check after each release: the slow log (`log_min_duration_statement`
   1000) shows 0 lines for each fixed shape for 7 days; Performance Insights
   `IO:DataFileRead` load down.
@@ -326,7 +329,17 @@ goes and every text reader derives the text from `crdt_ct`.
 6. **Notes with NULL `crdt_ct`.** Legal with a tail (above). The blank risk
    is a live projectable note with NULL `crdt_ct`, no tail and non-empty
    `content_ct` (legacy, never seeded). Gate: 0 such rows before the read
-   switch, and the B4 drop checks it again on every install (below).
+   switch on SaaS, and the B4 drop checks it again on every install (below).
+   The SaaS gate does not cover self-host: B2 flips the CODE default on, and
+   a self-host that jumps to B2 or B3 serves traffic while
+   `CrdtStateSeed`/`BackfillCrdtState` (an async Oban walk) is still seeding
+   its legacy notes, so those notes would read blank for hours. The derive
+   therefore keeps today's arm from `Notes.current_text/3` (`notes.ex:5092-5103`,
+   "a row with no state always has its body decrypted"): NULL state and no
+   tail decrypts `content_ct`, from B1 until B4. Only B4's ledger check
+   retires that arm. Test: on B3 code with the flag file absent, a live
+   projectable note with NULL state, no tail and a stored body reads its
+   body, not "" (red without the fallback arm).
    `CrdtCheckpoint.ensure_projection_safe/3` (`crdt_checkpoint.ex:636`) keys
    on a NULL state, not on `content_ct`, so it needs no rework.
 
@@ -486,7 +499,15 @@ triggers (nothing unused), Oban, client_logs, embedding_cache retention.
 - T2: C5, C8 index drops; C7 path NULL DataMigration (kill switch, paced).
 - T3 (floor T2): remove `display_ct` from the `ChunkPoint` schema, the
   rotation re-key and the `IdWindows` narrow. Safe because no release at or
-  above the floor reads it for display (T1 stopped).
+  above the floor reads it for display (T1 stopped). The re-key is also what
+  re-sums `slice_sum` for envelope rows under the new DEK
+  (`user_dek_rotation.ex:1324-1329`); `sweep_slice_sums` skips them
+  (`is_nil(c.display_ct)`, `:1375`). So T3 must widen `sweep_slice_sums` to
+  every row in the same change, or after any DEK rotation those rows keep a
+  `slice_sum` keyed by the retired DEK, `display_text/4` (`notes.ex:459`)
+  answers `:stale` and search shows no snippet for them (up to 643k rows).
+  Test: rotate a user holding an envelope row on T3 code, then the search
+  hit for it shows its snippet (red without the widened sweep).
 - T4 (floor T3): drop `display_ct` and `chunk_points_with_display_index`.
   The floor must be a release that does not name the column: T2 still lists
   it in `ChunkPoint`, so a T3 drop with the floor at T2 would break every
@@ -663,8 +684,8 @@ this rule: the shared delete hook (`DeleteNoteIndex` ->
 `NameTerms.on_note_deleted/2`) deletes them at trash and clears the stamp
 so a restore rebuilds them. `note_attrs` joins that same hook and the same
 stale-stamp rebuild on restore; no second path. `note_index_state` stays:
-it is one small row, the notes INSERT/UPDATE trigger re-creates it until
-A9 drops the trigger, and after A9 it is the only copy of the embed state,
+it is one small row, the notes INSERT/UPDATE trigger re-creates it (A9 narrows that
+trigger to liveness and never drops it), and after A9 it is the only copy of the embed state,
 so deleting it would make every restore a paid re-embed. Two releases: T2
 ships the rebuild-on-restore for `note_attrs` (harmless while rows still
 exist), T3 starts deleting them at trash time (floor raised to T2, because
@@ -747,11 +768,11 @@ from the audit, not a line count of a finished diff.
 | Id | What | Files | Est. lines | Why dead | Must stay | Risk |
 |---|---|---|---|---|---|---|
 | G1a | Compile-time floor gates `floors?` and `root_writes?`, `floor/0`, the ChunksContract floor check, the `@reads_release` attrs and `reads_release/0`, and the test levers `:write_stop_floors`, `:marker_stop_floors`, `:root_refs_floor` | `folders/write_stop.ex:178-181`, `attachments/write_stop.ex:66-69`, `folders/marker_stop.ex:47-50`, `notes/path_writes.ex:100-103`, `folders/rows.ex:98-118` (plus 7 call sites), `release/notes_path_contract.ex:108-125`, `release/chunks_contract.ex:57`, `config/test.exs:42,57`, floor-case tests in `write_stop_test`, `attachments/write_stop_test`, `marker_stop_test` | lib ~110, tests ~200 | All `@reads_release` values (0.88.0 to 0.111.0) are at or below the compiled floor, and the floor only rises, so these are `true` on every build | `Engram.Release.Floor`, the core cases of `floor_test.exs`, `priv/release_floor_contains` (the merge-time check reads it), `:contract_floors` until G3 flips the suite | low |
-| G1b | Fleet reader-level gates: `fleet?` in both write stops, `Location.s5_reads/0`, `Attachments.Location.s6_reads/0`, `NoteName.fleet_ready?`, `Name.writer_level`, and the fleet tests (`backfill_note_names_fleet_test` 151, `backfill_name_terms_fleet_test` 102, fleet cases in the write-stop tests) | `folders/write_stop.ex:186-193`, `attachments/write_stop.ex:79-82`, `notes/location.ex:111`, `attachments/location.ex:53`, `data_migrations/note_name.ex:97-110` | lib ~60, tests ~300 | Every node that can run (at or above the floor, during a rolling deploy or a rollback) already answers the level; the levels are constants 1 and 2 and both shipped below 0.90. A single-node self-host has no peers | `Engram.Cluster.Readiness` (still used by `crypto/compression_gate.ex:99` and `reconcile_note_payloads.ex:480`) | low |
+| G1b | Fleet reader-level gates: `fleet?` in both write stops, `Location.s5_reads/0`, `Attachments.Location.s6_reads/0`, `NoteName.fleet_ready?`, `Name.writer_level`, and the fleet tests (`backfill_note_names_fleet_test` 151, `backfill_name_terms_fleet_test` 102, fleet cases in the write-stop tests) | `folders/write_stop.ex:186-193`, `attachments/write_stop.ex:79-82`, `notes/location.ex:111`, `attachments/location.ex:53`, `data_migrations/note_name.ex:97-110` | lib ~60, tests ~300 | Every node that can run (at or above the floor, during a rolling deploy or a rollback) already answers the level; the levels are constants 1 and 2 and both shipped below 0.90. A single-node self-host has no peers | `Engram.Cluster.Readiness` (still used by `crypto/compression_gate.ex:99` and `reconcile_note_payloads.ex:480`). The ANSWER functions `Location.s5_reads/0`, `Attachments.Location.s6_reads/0` and `Name.writer_level/0` stay (one line each) until the floor passes the first release without the asking side: every release from the floor (0.111.0) to today asks peers for them over `:erpc`, and `Readiness.peers_report/4` maps `:undef` to `:peer_behind` (`readiness.ex:137`). Deleting them would make an old node in a mixed fleet (rolling deploy, rollback) see the new node as behind and fall back to the O(folder) rename cascade. Delete only the asking side (`fleet?`, `fleet_ready?`) here | low |
 | G1c | `folder_ops` service flag | backend `service_config/overrides.ex:91-96,206`; infra `main/envs/prod/service_flags.json:5`, `main/envs/staging-fastraid/service_flags.json:5`, `service_flags/schema.json`, `tests/test_check_service_flags.sh:17,60` | ~12 | No reader in lib. Its own comment says remove once the floor reaches Q2 (0.109.0); the floor is 0.111.0 | `user_channel.ex:57` `features: folder_ops: true` (old plugins read it, `plugin/src/channel.ts:1595`) | low. Order matters: infra first (json and schema), then backend, or the flags loader warns on an unknown key |
-| G1d | Infra schema keys with no reader: `name_reads` (appears only in a comment at `notes/location.ex:156`; the real lever is the test-only `:name_reads_ledger`). `chunks_write_stop` and `chunk_points_backfill` are already covered by engram-infra#2195, so G1d only adds `name_reads`. Also the redundant values `path_write_stop: true` and `notes_name_unique_build: true` in both envs (code default, or ledger closed in prod) | infra `service_flags/schema.json:8,16,17`, `service_flags.json:2,3`, `tests/test_check_service_flags.sh:18-19,21-24` | ~14 | No match in backend `lib/` or `config/` | `notes_repack` (the W windows use it), `trash_purge`, `direct_attachments` | low |
+| G1d | Infra schema keys with no reader: `name_reads` (appears only in a comment at `notes/location.ex:156`; the real lever is the test-only `:name_reads_ledger`). `chunks_write_stop` and `chunk_points_backfill` are already covered by engram-infra#2195, so G1d only adds `name_reads`. Also the redundant value `path_write_stop: true` in both envs (code default true since before the floor). NOT `notes_name_unique_build: true`: its boot step ships `default: false` (`release/notes_path_expand.ex:124`), so the flag value is what builds the unique index on any env whose ledger is still open (a rebuilt staging, a CI stack seeded from the flags file); it goes only when the code default flips or the step is consolidated (G2a) | infra `service_flags/schema.json:8,16,17`, `service_flags.json:2,3`, `tests/test_check_service_flags.sh:18-19,21-24` | ~14 | No match in backend `lib/` or `config/` | `notes_repack` (the W windows use it), `trash_purge`, `direct_attachments` | low |
 | G1e | Plugin old hash-format dual-write: the local-only `syncedHashes` legacy format ("remove after one release cycle") | `plugin/src/main.ts:167,1066-1069,2236-2237`, `sync.ts:4718` `exportHashes` | ~15 now, ~35 with the import later | Written since 2026-03 for one release cycle; nothing reads it back | `importHashes` (`sync.ts:4818`) for one more plugin release | low (worst case is one re-hash) |
-| G1f | Rollback-compat pairs whose transition is below the floor: `explicit-folders` 230, `folder-hash-drop` 130, `notes-path-expand` 165, `chunks-removal` 453, `test/scripts/rollback_compat_chunks_removal_test.sh` 192, root `explicit-reads-probe.exs`, `folder-table-ledgers.exs`, and the default `pair: explicit-folders` in `.github/workflows/rollback-compat.yml:64` | `ci/rollback-compat/*` | ~1,200 | The OLD image now resolves to a release at or above 0.111.0, which no longer writes the shapes these pairs seed. Judged from the seed descriptions; no run proves it | `trash-purge/` (live), the shared scripts (`folder-checks.sh`, `judge-migrations.sh`, `check-jobs.py`, `old-refs.sh`), and `chunks-drop/` (180 lines) until the floor passes 0.113, then it goes too (T4) | medium: an archived harness pattern is lost, so keep one pair as the template |
+| G1f | Rollback-compat pairs whose transition is below the floor: `explicit-folders` 230, `folder-hash-drop` 130, `notes-path-expand` 165, `chunks-removal` 453, `test/scripts/rollback_compat_chunks_removal_test.sh` 192 (and its line in `verify.yml`, "Rollback-compat verdict self-check"), and the default `pair: explicit-folders` in `.github/workflows/rollback-compat.yml:64` | `ci/rollback-compat/*` | ~1,200 | The OLD image now resolves to a release at or above 0.111.0, which no longer writes the shapes these pairs seed. Judged from the seed descriptions; no run proves it | `trash-purge/` (live), the shared scripts (`folder-checks.sh`, `judge-migrations.sh`, `check-jobs.py`, `old-refs.sh`), the root probes `folder-table-ledgers.exs` and `explicit-reads-probe.exs` (`folder-checks.sh:12,54` calls them from `seed_old_flag_era`, which the kept `trash-purge/` and `chunks-drop/` hooks and `test/scripts/rollback_compat_seed_old_test.sh` use), and `chunks-drop/` (180 lines) until the floor passes 0.113, then it goes too (T4) | medium: an archived harness pattern is lost, so keep one pair as the template |
 
 Also in G1: archive (move, do not delete) the context docs for finished
 systems, about 720 lines: `docs/context/notes-chunks-hyperopt.md` 587,

@@ -30,7 +30,7 @@ approved by Todd 2026-12-12; each prod step below still needs its own yes._
 | `wal_keep_size` 256 to 64 MB (C9), after the AWS PITR doc check | S (RDS parameter) | **yes** |
 | Delete the 12-11 `pre-r5-drop-chunks` snapshot (C10); keep 12-12 for 30 days | AWS | **yes** (irreversible) |
 | G1c step 1: remove the `folder_ops` key from both envs' `service_flags.json`, `schema.json` and `tests/test_check_service_flags.sh` (infra first, backend in T1e) | S (flags PR) | no (god merges) |
-| G1d: add `name_reads` and the redundant `path_write_stop: true` and `notes_name_unique_build: true` values to flags PR B (`chunks_write_stop` and `chunk_points_backfill` are already in engram-infra#2195) | S (flags PR) | no (god merges) |
+| G1d: add `name_reads` and the redundant `path_write_stop: true` value to flags PR B (keep `notes_name_unique_build: true`: its code default is false, spec G1d) (`chunks_write_stop` and `chunk_points_backfill` are already in engram-infra#2195) | S (flags PR) | no (god merges) |
 | Grafana alert on `age(datfrozenxid)` over 500M (E-F13) | alert | no |
 | Read-only checks: D2 attachment GC state in Loki; D3 Qdrant count of points for trashed notes / gone vaults; A1 fleet dead-weight count as the maintenance role | read-only | no |
 
@@ -42,7 +42,7 @@ approved by Todd 2026-12-12; each prod step below still needs its own yes._
 | T1b query shape | A2 head warming by candidate ids; A6 DailySnapshot `count()`, CrdtBloatSweep window, TenantScan keyset; A7 only once the `SET statement_timeout` source is attributed (the tenant path already folds it, `repo.ex:406`). The exact point recount stays (spec A3) | code |
 | T1c retention and trash | D1 per-note isolation through a per-note Oban strip job (no new table) + fair discovery; #1509 debounce + zero-chunk marker; D4 `surface_active` 90 d, daily metrics 90 d + monthly rollup | code + small table |
 | T1d storage code | C1 stop reading `display_ct` (re-key kept); C2 `NotesRepack` takes a table list; C6 `embedding_cache_pkey` in the daily Reindexer | code |
-| T1e old code cleanup (G1) | G1a floor gates (`floors?`, `root_writes?`, `@reads_release`, test levers); G1b fleet reader-level gates; G1c backend half of `folder_ops` (after the T0 infra PR); G1f stale rollback-compat pairs, CI only, keep one as template and keep `chunks-drop/`; archive the dead context docs (spec section 8). Safe with no floor raise: every gate is already constant at floor 0.111.0 and a rollback to 0.113.0 behaves the same. Own tests: the gate-free paths stay covered by the existing write-stop, location and floor tests | code + CI + docs |
+| T1e old code cleanup (G1) | G1a floor gates (`floors?`, `root_writes?`, `@reads_release`, test levers); G1b fleet reader-level gates (asking side only; the `s5_reads`/`s6_reads`/`writer_level` answers stay, spec G1b); G1c backend half of `folder_ops` (after the T0 infra PR); G1f stale rollback-compat pairs, CI only, keep one as template and keep `chunks-drop/`; archive the dead context docs (spec section 8). Safe with no floor raise: every gate is already constant at floor 0.111.0 and a rollback to 0.113.0 behaves the same. Own tests: the gate-free paths stay covered by the existing write-stop, location and floor tests | code + CI + docs |
 | T1f plugin hash dual-write (G1e) | Stop writing the legacy `syncedHashes` format; keep `importHashes`. Plugin repo, own release, independent of the train | plugin code |
 
 Rollback: to 0.113.0, safe (new indexes unused). A per-note strip job
@@ -84,12 +84,13 @@ with Todd's yes.
 | PR | Items | Kind |
 |---|---|---|
 | T3a floor | `priv/release_floor` to T2's tag, `release_floor_contains` lines for T2b and T2c, `floor_test.exs` case | `fix(release):` commit |
-| T3b writers | A9 step 2: embed bookkeeping written to `note_index_state` only AND the `notes_sync_index_state` trigger dropped in the same release; rollback-compat pair `index-state-write-stop`; E-F5 step 2: trashing a note deletes its `note_attrs` through the shared delete hook | code + migration |
-| T3c display unname | C1: remove `display_ct` from the `ChunkPoint` schema, the rotation re-key and the `IdWindows` narrow | code |
+| T3b writers | A9 step 2: embed bookkeeping written to `note_index_state` only AND the `notes_sync_index_state` trigger narrowed in the same release to `note_live`, `vault_id`, `user_id` and the insert size seed (it is their only writer; spec A9); rollback-compat pair `index-state-write-stop`; E-F5 step 2: trashing a note deletes its `note_attrs` through the shared delete hook | code + migration |
+| T3c display unname | C1: remove `display_ct` from the `ChunkPoint` schema, the rotation re-key and the `IdWindows` narrow, and widen `sweep_slice_sums` to every row in the same change (spec C1) | code |
 | T3d body read switch | B2: readers derive text from state (flag on, and the code default flips to on), budget reads move to the size column, `content_ct` still written. Only if the prod drift audit read 0 and shadow read 0 mismatches for 7 days | flag + code |
 
 Rollback: to T2, safe (T2 reads and writes `note_index_state` itself, so
-the trigger drop does not strand it; T2 rebuilds `note_attrs` on restore and
+the trigger narrowing does not strand it, and the narrowed trigger still
+keeps `note_live`; T2 rebuilds `note_attrs` on restore and
 no longer reads `display_ct` for display; the rollback-compat run proves
 it). Below T2: refused by the floor.
 
@@ -98,7 +99,7 @@ it). Below T2: refused by the floor.
 | PR | Items | Kind |
 |---|---|---|
 | T4a floor | floor to T3's tag | `fix(release):` commit |
-| T4b notes contract | A9 step 3: drop the 19 bookkeeping columns (the trigger went in T3); C7: drop trigger-only columns, `notes_folder*` indexes once `folder_*` readers are gone | migration (boot step); rollback-compat pair `notes-index-cols-drop` |
+| T4b notes contract | A9 step 3: drop the 19 bookkeeping columns (the trigger was narrowed in T3 and stays); C7: drop trigger-only columns, `notes_folder*` indexes once `folder_*` readers are gone | migration (boot step); rollback-compat pair `notes-index-cols-drop` |
 | T4d display drop | C1: drop `chunk_points.display_ct` and `chunk_points_with_display_index` (catalog only; T3 no longer names the column); rollback-compat pair `display-ct-drop` | migration (boot step) |
 | T4c body write stop | B3: saves of projectable notes write `content_ct` NULL; derive hard-wired, flag removed; history encrypts the derived text; DEK rotation, reencode and AAD rebind skip a NULL `content_ct`; rollback-compat pair `body-once-write-stop` (T3 run with no flags file) | code |
 
