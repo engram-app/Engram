@@ -436,11 +436,14 @@ t_bigtenant() {
   rm -f $D/corpus.jsonl
   wait_drained 7200 || { fail bigtenant "never drained"; return; }
   echo "bigtenant: $(cat $O/load.json) written and applied in $((SECONDS - t0)) s"
-  for cfg in "0 0" "10240 0" "0 10240"; do
+  for cfg in "0 0" "4 0" "10240 0" "0 10240"; do
     set -- $cfg
     KW_REPS=$reps KW_NOTES=$notes KW_INCLUDE=$1 KW_EXCLUDE=$2 KW_PASSES=${KW_PASSES:-1} \
       $BIN bench $D/queries.json warm $O/warm-$1-$2.json || { fail bigtenant "bench include=$1 exclude=$2 failed"; return; }
   done
+  KW_BENCH_FILLER=1 KW_PASSES=${KW_PASSES:-1} $BIN bench $D/queries.json warm $O/warm-small.json \
+    || { fail bigtenant "small-vault bench failed"; return; }
+  KW_REPS=$reps KW_NOTES=$notes KW_PASSES=1 KW_N=${KW_N:-200} $BIN bench $D/queries.json cold $O/cold-0-0.json || true
   f=$O/warm-0-0.json
   if lt "$(lat $f p95)" ${P95_MS:-50}; then
     pass bigtenant "warm ms p50=$(lat $f p50) p95=$(lat $f p95) p99=$(lat $f p99) (n=$(lat $f n))"

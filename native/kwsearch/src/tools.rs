@@ -975,14 +975,28 @@ fn pct(xs: &mut [f64]) -> Value {
 /// run file in the keyword bench's format), warm (KW_PASSES passes,
 /// client-side ms over keep-alive HTTPS), cold (KW_N queries once, run right
 /// after a restart with the page cache evicted). Filters: KW_INCLUDE /
-/// KW_EXCLUDE = number of note ids, sent base64.
+/// KW_EXCLUDE = number of note ids, sent base64. KW_WARMUP (1) unrecorded
+/// warm passes first; KW_BENCH_FILLER=1 searches as a small filler tenant.
 fn bench(args: &[String]) {
     let qs: Value = serde_json::from_str(&std::fs::read_to_string(&args[0]).unwrap()).unwrap();
     let mode = args[1].as_str();
     let url = env("KW_URL", "https://kwsearch:7700");
-    let user: Uuid = env("KW_EVAL_USER", "00000000-0000-4000-8000-00000000e7a1")
+    let eval_user: Uuid = env("KW_EVAL_USER", "00000000-0000-4000-8000-00000000e7a1")
         .parse()
         .unwrap();
+    // KW_BENCH_FILLER=1: search as the first filler tenant load-eval placed
+    // in the eval tenant's shard (a small vault next to the big one); its
+    // term ids are the corpus ids re-keyed per tenant, as load-eval wrote.
+    let filler = env_n("KW_BENCH_FILLER", 0) == 1;
+    let user = if filler {
+        let target = shard_of(&eval_user);
+        (1u64..)
+            .map(|i| Uuid::from_u64_pair(0xf111, i))
+            .find(|u| shard_of(u) == target)
+            .unwrap()
+    } else {
+        eval_user
+    };
     let vault = Uuid::from_u64_pair(fnv(user.as_bytes()), 0);
     let reps = env_n("KW_REPS", 1) as u64;
     let notes = env_n("KW_NOTES", 2219) as u64;
@@ -1014,6 +1028,14 @@ fn bench(args: &[String]) {
     let all = parse_queries(&qs);
     let body = |terms: &[u32]| {
         let mut b = base.clone();
+        let terms: Vec<u32> = if filler {
+            terms
+                .iter()
+                .map(|t| fnv(&[user.as_bytes().as_slice(), &t.to_le_bytes()].concat()) as u32)
+                .collect()
+        } else {
+            terms.to_vec()
+        };
         b["terms"] = json!(terms);
         b.to_string()
     };
@@ -1057,7 +1079,9 @@ fn bench(args: &[String]) {
             // (FastRaid: 401 on the third filter set). Re-sign every 60 s,
             // outside the timed call.
             let (mut tok, mut signed) = (tok, Instant::now());
-            for _ in 0..passes {
+            // KW_WARMUP unrecorded passes first (warm mode only, default 1).
+            let warmup = if mode == "warm" { env_n("KW_WARMUP", 1) } else { 0 };
+            for pass in 0..warmup + passes {
                 for (_, _, terms) in all.iter().skip(env_n("KW_SKIP", 0)).take(n) {
                     if signed.elapsed() > Duration::from_secs(60) {
                         (tok, signed) = (search_token(&user, &[vault]), Instant::now());
@@ -1065,7 +1089,9 @@ fn bench(args: &[String]) {
                     let b = body(terms);
                     let t = Instant::now();
                     post(&agent, &url, &tok, &b);
-                    ms_all.push(t.elapsed().as_secs_f64() * 1e3);
+                    if pass >= warmup {
+                        ms_all.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
                 }
             }
             json!({"mode": mode, "include": inc.len(), "exclude": exc.len(), "lat_ms": pct(&mut ms_all), "samples": ms_all})
