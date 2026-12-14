@@ -1511,8 +1511,9 @@ fn id_set(field: Field, ids: &[Uuid]) -> Box<dyn Query> {
 /// rises from docs the filter keeps, so a narrow scope (a few notes, or a
 /// small vault of a big tenant) never raises it and the union scores every
 /// tenant doc holding a query term. There the scope drives the search
-/// instead: cost O(scope), not O(tenant). The per-doc checks in `search`
-/// still run on every doc.
+/// instead: cost O(scope), not O(tenant). But the scope path scores every
+/// in-scope doc holding a term (no pruning), so a wider scope keeps
+/// Block-WAND. The per-doc checks in `search` still run on every doc.
 fn narrow_scope(
     s: &Searcher,
     f: F,
@@ -1521,22 +1522,29 @@ fn narrow_scope(
     n: u64,
 ) -> tantivy::Result<Option<Box<dyn Query>>> {
     Ok(match include {
-        Some(ids) => Some(id_set(f.note, ids)),
-        None if few_vault_docs(s, f, vaults, n)? => Some(id_set(f.vault, vaults)),
+        Some(ids) if few_docs(s, f.note, ids, n)? => Some(id_set(f.note, ids)),
+        Some(_) => None,
+        None if few_docs(s, f.vault, vaults, n)? => Some(id_set(f.vault, vaults)),
         None => None,
     })
 }
 
-/// Do `vaults` hold under a quarter of the user's `n` docs? Deleted docs
-/// count until merged (a heuristic, not a filter); stops at the bar, so a
-/// long vault list costs at most one term lookup per vault per segment.
-fn few_vault_docs(s: &Searcher, f: F, vaults: &[Uuid], n: u64) -> tantivy::Result<bool> {
-    let bar = n / 4;
+/// A scope drives the search only while it holds under 1 / NARROW_DIV of
+/// the user's docs (bigtenant A/B: a 4-note include scoped p95 111 -> 32 ms,
+/// a 10k-note include, 5% of the docs, scoped about 100 -> 159 ms).
+const NARROW_DIV: u64 = 64;
+
+/// Do the docs holding any of `ids` in `field` number under 1 / NARROW_DIV
+/// of the user's `n` docs? Deleted docs count until merged (a heuristic,
+/// not a filter); stops at the bar, so a long id list costs at most one
+/// term lookup per id per segment.
+fn few_docs(s: &Searcher, field: Field, ids: &[Uuid], n: u64) -> tantivy::Result<bool> {
+    let bar = n / NARROW_DIV;
     let mut docs = 0u64;
     for seg in s.segment_readers() {
-        let inv = seg.inverted_index(f.vault)?;
-        for v in vaults {
-            docs += u64::from(inv.doc_freq(&Term::from_field_text(f.vault, &id(v)))?);
+        let inv = seg.inverted_index(field)?;
+        for v in ids {
+            docs += u64::from(inv.doc_freq(&Term::from_field_text(field, &id(v)))?);
             if docs >= bar {
                 return Ok(false);
             }
