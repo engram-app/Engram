@@ -1292,6 +1292,16 @@ impl Shard {
         stats_of(&self.reader.searcher(), self.f, user)
     }
 
+    /// Does a narrow scope drive this search (see `narrow_scope`)?
+    #[cfg(test)]
+    pub fn scope_drives(&self, user: &Uuid, vaults: &[Uuid], include: Option<&[Uuid]>) -> bool {
+        let s = self.reader.searcher();
+        let (n, _) = stats_of(&s, self.f, user);
+        narrow_scope(&s, self.f, include, vaults, n)
+            .unwrap()
+            .is_some()
+    }
+
     pub fn search(
         &self,
         user: &Uuid,
@@ -1330,17 +1340,7 @@ impl Shard {
         );
         let (n, tokens) = stats_of(&s, f, user);
         let stats = UserStats { s: &s, n, tokens };
-        // Block-WAND's bar only rises from docs the filter keeps, so a narrow
-        // scope (a few notes, or a small vault of a big tenant) never raises
-        // it and the union scores every tenant doc holding a query term.
-        // There the scope drives the search instead: cost O(scope), not
-        // O(tenant). The per-doc checks below still run on every doc.
-        let narrow = match include {
-            Some(ids) => Some(id_set(f.note, ids)),
-            None if few_vault_docs(&s, f, vaults, n)? => Some(id_set(f.vault, vaults)),
-            None => None,
-        };
-        let q: Box<dyn Query> = match narrow {
+        let q: Box<dyn Query> = match narrow_scope(&s, f, include, vaults, n)? {
             Some(scope) => Box::new(BooleanQuery::new(vec![
                 (Occur::Must, Box::new(union) as Box<dyn Query>),
                 (Occur::Must, Box::new(ConstScoreQuery::new(scope, 0.0))),
@@ -1505,6 +1505,26 @@ fn id_set(field: Field, ids: &[Uuid]) -> Box<dyn Query> {
     Box::new(TermSetQuery::new(
         ids.iter().map(|u| Term::from_field_text(field, &id(u))),
     ))
+}
+
+/// The scope that drives a search, if it is narrow. Block-WAND's bar only
+/// rises from docs the filter keeps, so a narrow scope (a few notes, or a
+/// small vault of a big tenant) never raises it and the union scores every
+/// tenant doc holding a query term. There the scope drives the search
+/// instead: cost O(scope), not O(tenant). The per-doc checks in `search`
+/// still run on every doc.
+fn narrow_scope(
+    s: &Searcher,
+    f: F,
+    include: Option<&[Uuid]>,
+    vaults: &[Uuid],
+    n: u64,
+) -> tantivy::Result<Option<Box<dyn Query>>> {
+    Ok(match include {
+        Some(ids) => Some(id_set(f.note, ids)),
+        None if few_vault_docs(s, f, vaults, n)? => Some(id_set(f.vault, vaults)),
+        None => None,
+    })
 }
 
 /// Do `vaults` hold under a quarter of the user's `n` docs? Deleted docs

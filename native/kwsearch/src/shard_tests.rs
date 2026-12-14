@@ -2350,3 +2350,31 @@ fn a_narrow_scope_scores_only_its_own_docs() {
     assert_eq!(got.len(), 5);
     assert!(scored <= 5, "scored {scored} docs for a 5-doc vault");
 }
+
+// Bigtenant A/B: a 10k-note include (5% of the tenant's docs) took the
+// narrow path, which turns Block-WAND off and scores every in-scope doc
+// holding a query term: p95 159 ms against about 100 ms with the filter
+// checked per doc. A 4-note include still drives the search; a 5% include
+// keeps Block-WAND, with the reference's answer.
+#[test]
+fn a_wide_include_keeps_block_wand() {
+    let c = search_corpus(30_000);
+    let a = u(1);
+    let q = [0, 1, 2, 3];
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    let wide: Vec<Uuid> = c.notes.iter().step_by(20).copied().collect();
+    assert!(
+        c.s.scope_drives(&a, &c.vaults, Some(&few)),
+        "a 4-note include drives the search"
+    );
+    assert!(
+        !c.s.scope_drives(&a, &c.vaults, Some(&wide)),
+        "a {}-note include (5% of the tenant) keeps Block-WAND",
+        wide.len()
+    );
+    let got = c.s.search(&a, &c.vaults, &q, Some(&wide), &[], 10).unwrap();
+    let want =
+        c.s.search_reference(&a, &c.vaults, &q, Some(&wide), &[], 10)
+            .unwrap();
+    assert_same_hits(&got, &want, "include of 5% of the notes");
+}
