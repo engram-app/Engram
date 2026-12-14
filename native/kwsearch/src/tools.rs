@@ -1080,7 +1080,11 @@ fn bench(args: &[String]) {
             // outside the timed call.
             let (mut tok, mut signed) = (tok, Instant::now());
             // KW_WARMUP unrecorded passes first (warm mode only, default 1).
-            let warmup = if mode == "warm" { env_n("KW_WARMUP", 1) } else { 0 };
+            let warmup = if mode == "warm" {
+                env_n("KW_WARMUP", 1)
+            } else {
+                0
+            };
             for pass in 0..warmup + passes {
                 for (_, _, terms) in all.iter().skip(env_n("KW_SKIP", 0)).take(n) {
                     if signed.elapsed() > Duration::from_secs(60) {
