@@ -2302,3 +2302,51 @@ fn top_k_search_skips_docs_that_cannot_reach_the_top() {
         "scored {scored} of {matching} matching docs for 10 hits"
     );
 }
+
+// Bigtenant p95, narrow scopes: Block-WAND's bar only rises from docs the
+// filter keeps, so a 4-note include or a 5-doc vault of a 30k-chunk tenant
+// scored every tenant doc holding a query term. The scope now drives the
+// search: it scores only the scope's docs, with the reference's answer.
+#[test]
+fn a_narrow_scope_scores_only_its_own_docs() {
+    let c = search_corpus(30_000);
+    let a = u(1);
+    let q = [0, 1, 2, 3];
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, &c.vaults, &q, Some(&few), &[], 100).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    let want =
+        c.s.search_reference(&a, &c.vaults, &q, Some(&few), &[], 100)
+            .unwrap();
+    assert_same_hits(&got, &want, "include of 4 notes");
+    assert!(scored <= 40, "scored {scored} docs for a 40-chunk include");
+
+    let small = Uuid::from_u64_pair(22, 0);
+    let rows: Vec<Row> = (0..5)
+        .map(|i| Row {
+            seq: 1_000_000 + i,
+            xid: 1_000_000 + i as u64,
+            xmax: 1_000_001 + i as u64,
+            user: a,
+            gen: 1,
+            op: kwfeed::UPSERT,
+            vault: Some(small),
+            note: Some(Uuid::from_u64_pair(32, 0)),
+            point: Some(Uuid::from_u64_pair(42, i as u64)),
+            stamp: 1,
+            terms: Some(kwfeed::pack([(0, 1), (1, 1), (2, 1), (3, 1)])),
+            keep: None,
+        })
+        .collect();
+    apply_all(&c.s, &rows);
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, &[small], &q, None, &[], 10).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    let want =
+        c.s.search_reference(&a, &[small], &q, None, &[], 10)
+            .unwrap();
+    assert_same_hits(&got, &want, "5-doc vault");
+    assert_eq!(got.len(), 5);
+    assert!(scored <= 5, "scored {scored} docs for a 5-doc vault");
+}

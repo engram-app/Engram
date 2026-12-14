@@ -30,8 +30,8 @@ use tantivy::collector::DocSetCollector;
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::{LogMergePolicy, MergePolicy, NoMergePolicy};
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, EnableScoring, Occur, Query, RangeQuery, TermQuery,
-    TermSetQuery,
+    Bm25StatisticsProvider, BooleanQuery, ConstScoreQuery, EnableScoring, Occur, Query, RangeQuery,
+    TermQuery, TermSetQuery,
 };
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, FAST, INDEXED, STRING,
@@ -1316,7 +1316,7 @@ impl Shard {
         let mut terms = terms.to_vec();
         terms.sort_unstable();
         terms.dedup();
-        let q = BooleanQuery::new(
+        let union = BooleanQuery::new(
             terms
                 .iter()
                 .map(|t| {
@@ -1330,6 +1330,23 @@ impl Shard {
         );
         let (n, tokens) = stats_of(&s, f, user);
         let stats = UserStats { s: &s, n, tokens };
+        // Block-WAND's bar only rises from docs the filter keeps, so a narrow
+        // scope (a few notes, or a small vault of a big tenant) never raises
+        // it and the union scores every tenant doc holding a query term.
+        // There the scope drives the search instead: cost O(scope), not
+        // O(tenant). The per-doc checks below still run on every doc.
+        let narrow = match include {
+            Some(ids) => Some(id_set(f.note, ids)),
+            None if few_vault_docs(&s, f, vaults, n)? => Some(id_set(f.vault, vaults)),
+            None => None,
+        };
+        let q: Box<dyn Query> = match narrow {
+            Some(scope) => Box::new(BooleanQuery::new(vec![
+                (Occur::Must, Box::new(union) as Box<dyn Query>),
+                (Occur::Must, Box::new(ConstScoreQuery::new(scope, 0.0))),
+            ])),
+            None => Box::new(union),
+        };
         let w = q.weight(EnableScoring::enabled_from_statistics_provider(&stats, &s))?;
         let vaults: Vec<(u64, u64)> = vaults.iter().map(Uuid::as_u64_pair).collect();
         let mut top = TopK::new(limit);
@@ -1398,14 +1415,8 @@ impl Shard {
                 (Occur::Should, q)
             })
             .collect();
-        let set = |field: Field, ids: &[Uuid]| -> Box<dyn Query> {
-            Box::new(TermSetQuery::new(
-                ids.iter().map(|u| Term::from_field_text(field, &id(u))),
-            ))
-        };
-        let zero = |q: Box<dyn Query>| -> Box<dyn Query> {
-            Box::new(tantivy::query::ConstScoreQuery::new(q, 0.0))
-        };
+        let set = id_set;
+        let zero = |q: Box<dyn Query>| -> Box<dyn Query> { Box::new(ConstScoreQuery::new(q, 0.0)) };
         // The user-prefixed terms already scope the search to one user; the
         // zero-score user clause is a second guard if that prefix ever changes.
         let user_clause: Box<dyn Query> = Box::new(TermQuery::new(
@@ -1489,8 +1500,33 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
     out
 }
 
-/// The docs of `seg` in any of `notes` (cost: those notes' chunks, not the
-/// tenant).
+/// The docs holding any of `ids` in `field`.
+fn id_set(field: Field, ids: &[Uuid]) -> Box<dyn Query> {
+    Box::new(TermSetQuery::new(
+        ids.iter().map(|u| Term::from_field_text(field, &id(u))),
+    ))
+}
+
+/// Do `vaults` hold under a quarter of the user's `n` docs? Deleted docs
+/// count until merged (a heuristic, not a filter); stops at the bar, so a
+/// long vault list costs at most one term lookup per vault per segment.
+fn few_vault_docs(s: &Searcher, f: F, vaults: &[Uuid], n: u64) -> tantivy::Result<bool> {
+    let bar = n / 4;
+    let mut docs = 0u64;
+    for seg in s.segment_readers() {
+        let inv = seg.inverted_index(f.vault)?;
+        for v in vaults {
+            docs += u64::from(inv.doc_freq(&Term::from_field_text(f.vault, &id(v)))?);
+            if docs >= bar {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The docs of `seg` in any of `notes` (cost: those notes' chunks, plus a
+/// zeroed bitset of max_doc / 8 bytes, as `TermSetQuery` also allocates).
 fn note_docs(seg: &SegmentReader, field: Field, notes: &[Uuid]) -> tantivy::Result<BitSet> {
     use tantivy::{DocSet, TERMINATED};
     let mut out = BitSet::with_max_value(seg.max_doc());
