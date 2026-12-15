@@ -73,7 +73,9 @@ defmodule Engram.Workers.ReconcileKeywordPagePlanTest do
       [driver, node] =
         Regex.run(
           ~r/((?:Index|Bitmap Heap|Seq) Scan[^\n]* on (?:note_bodies|notes) n0\b)[^\n]*\n((?:\s+[A-Z][^\n]*\n)*)/,
-          plan, capture: :all_but_first) || flunk("no driving read of the page\n" <> plan)
+          plan,
+          capture: :all_but_first
+        ) || flunk("no driving read of the page\n" <> plan)
 
       # Bound by the user and the cursor (`note_id > $after`), in index order.
       assert driver =~ "Index Scan using note_bodies_user_note_head" and
