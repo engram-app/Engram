@@ -688,7 +688,7 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       edited = indexed_note!(user, vault, "Plain.md", body <> section.("Three", "gamma"))
       fresh = chunk_points(edited) -- before
-      assert length(chunk_points(edited) -- fresh) > 0, "precondition: the edit reuses points"
+      assert chunk_points(edited) -- fresh != [], "precondition: the edit reuses points"
 
       rows = for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op
       assert length(rows) - upserts == length(fresh), "a reused point was re-fed"
