@@ -425,7 +425,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     timeout = Application.get_env(:engram, :keyword_reconcile_digest_timeout_ms, @digest_ms)
 
     Repo.with_tenant(user_id, fn ->
-      Repo.query!("SELECT set_config('statement_timeout', $1, true)", [to_string(timeout)])
+      _ = Repo.query!("SELECT set_config('statement_timeout', $1, true)", [to_string(timeout)])
       {docs, sum} = Repo.one(user_digest_query(user_id))
       {docs, Digest.from_db(sum)}
     end)
