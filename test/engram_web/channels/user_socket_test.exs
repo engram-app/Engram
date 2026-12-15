@@ -437,7 +437,16 @@ defmodule EngramWeb.UserSocketTest do
             assert conn.status in [400, 403], "expected a refusal for #{inspect(encoded)}"
           end)
 
-        assert log == "", "unexpected log for #{inspect(encoded)}: #{log}"
+        # An empty entry decodes to no token, so the socket refuses it like any
+        # missing credential: Phoenix's info-level REFUSED CONNECTION line,
+        # parameters only. What must never appear is an error line or the
+        # header itself.
+        refute log =~ "[error]", "unexpected error log for #{inspect(encoded)}: #{log}"
+        refute log =~ "bearer.phx", "header logged for #{inspect(encoded)}: #{log}"
+
+        if encoded != "" do
+          assert log == "", "unexpected log for #{inspect(encoded)}: #{log}"
+        end
       end
     end
 
