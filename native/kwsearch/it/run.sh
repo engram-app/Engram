@@ -166,7 +166,8 @@ t_tls() {
   reset
   export KW_DATA=/work/kw-tls; rm -rf $KW_DATA
   start KW_FEED_CA_FILE=$S/wrong.crt || return
-  sleep 4
+  # A loaded host can take over 4 s to reach its first connect attempt.
+  for _ in $(seq 1 60); do grep -q "feed connect failed" $LOG/serve.log && break; sleep 0.5; done
   if ! up 5 && grep -q "feed connect failed" $LOG/serve.log; then pass tls "wrong CA refused, never up"; else fail tls "connected or came up with a wrong CA"; fi
   stop
 }
