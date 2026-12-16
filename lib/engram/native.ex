@@ -99,6 +99,7 @@ defmodule Engram.Native do
     {:yjs_sv_head, :yjs_sv_head_nif, :yjs_sv_head_dirty_nif, 1},
     {:yjs_frame_ok, :yjs_frame_ok_nif, :yjs_frame_ok_dirty_nif, 1},
     {:yjs_sv_ok, :yjs_sv_ok_nif, :yjs_sv_ok_dirty_nif, 1},
+    {:crdt_text, :crdt_text_nif, :crdt_text_dirty_nif, 2},
     {:gzip, :gzip_nif, :gzip_dirty_nif, 1},
     {:segment_seal, :segment_seal_nif, :segment_seal_dirty_nif, 5},
     {:segment_open, :segment_open_nif, :segment_open_dirty_nif, 5},
@@ -382,6 +383,23 @@ defmodule Engram.Native do
   """
   @spec yjs_sv_ok?(binary()) :: boolean()
   def yjs_sv_ok?(sv) when is_binary(sv), do: sized(:yjs_sv_ok, sv, [sv])
+
+  @doc """
+  The text of a stored CRDT state (`nil`: none) plus its update-log tail,
+  applied in order, and the doc's client count: `{result, clients}`.
+  `result` is `{:text, text}` (a doc with no frontmatter order: the whole
+  projected text), `{:parts, body, order, values, raws}` (the arguments of
+  `Engram.Notes.Frontmatter.project/4`), `:fallback` (a value only Yex's
+  term conversion defines: project through Yex), or `:unsafe` /
+  `:undecodable` (no doc built). Every input is bounds-walked before yrs
+  sees it, so tail rows (client bytes) are fine. `Engram.Notes.CrdtText` is
+  the caller. Inline up to `@inline_max` bytes in total, dirty above.
+  """
+  @spec crdt_text(binary() | nil, [binary()]) :: {term(), non_neg_integer()}
+  def crdt_text(state, tail) when (is_binary(state) or is_nil(state)) and is_list(tail) do
+    bytes = Enum.reduce(tail, if(state, do: byte_size(state), else: 0), &(byte_size(&1) + &2))
+    sized(:crdt_text, bytes, [state, tail])
+  end
 
   @doc """
   The UTF-16 offset (the unit of every `Yex.Text` offset) of each byte
