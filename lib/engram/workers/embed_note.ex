@@ -44,9 +44,9 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
-  alias Engram.Embedders.UsageLabels
   alias Engram.EmbedCeiling
   alias Engram.EmbedModels
+  alias Engram.Embedders.UsageLabels
   alias Engram.Indexing
   alias Engram.Jobs
   alias Engram.Logger.DecryptFailure
