@@ -102,10 +102,11 @@ defmodule Engram.Notes.Location do
   writes next to, deletes and restores notes under a folder moved without
   a cascade correctly; 2 also serves such a move to plugins older than S4
   (the moved-folder feed, `Engram.Notes.list_moved_changes/4`, the manifest's
-  moved seq, shown-path announces). The S5 writer moves folders that way
-  only while every node answers at least `Engram.Folders.WriteStop`'s level
-  (`Engram.Cluster.Readiness.peers_report/4`); an older build has no such
-  function, or a lower level, and counts as behind.
+  moved seq, shown-path announces). This build no longer asks peers for it,
+  but every release from the rollback floor up to T1e does (over `:erpc`,
+  `Engram.Cluster.Readiness.peers_report/4`, which counts a missing function
+  as behind and falls back to the cascade), so it stays until the floor
+  passes the first release without the asking side.
   """
   @spec s5_reads() :: 2
   def s5_reads, do: 2

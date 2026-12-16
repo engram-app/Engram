@@ -99,16 +99,6 @@ defmodule Engram.Attachments.WriteStopTest do
     refute rows(v) == before
   end
 
-  test "a peer on a build without the attachment readers keeps it off" do
-    peer = :"engram@10.0.0.9"
-    fleet = &[role: nil, query: nil, peers: fn -> [peer] end, multicall: fn _ -> [&1] end]
-
-    # An older build has no `Location.s6_reads/0`.
-    refute WriteStop.on?(fleet.({:error, {:exception, :undef, []}}))
-    refute WriteStop.on?(fleet.({:ok, 0}))
-    assert WriteStop.on?(fleet.({:ok, 1}))
-  end
-
   # Release Q2: a folder move this install cannot serve is refused, never
   # cascaded, so no attachment row moves either.
   test "with the note write stop off it is off, and the rename is refused", %{

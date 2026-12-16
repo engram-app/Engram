@@ -312,21 +312,15 @@ defmodule Engram.Folders.RenameRefusalTest do
   end
 
   describe "readiness" do
-    # The rollback floor covers what a peer's build reads in prod; the check
-    # only stops a connected peer that answers a build too old to read moved
-    # folders (a multi-node self-host upgraded in a rolling restart).
-    defp fleet(answer),
-      do: [peers: fn -> [:"engram@10.0.0.9"] end, multicall: fn _ -> [answer] end]
-
-    test "a connected peer on a build before the S5 readers keeps it not ready" do
-      refute WriteStop.on?(fleet({:error, {:exception, :undef, []}}))
-      refute WriteStop.on?(fleet({:ok, 1}))
-      assert WriteStop.on?(fleet({:ok, 2}))
-    end
-
-    test "a deploy window is not a refusal: a peer that does not answer, or none connected" do
-      assert WriteStop.on?(fleet({:error, {:erpc, :timeout}}))
-      assert WriteStop.on?(peers: fn -> [] end, role: "web", query: "engram.internal")
+    # T1e removed the asking side (the fleet checks), but every release from
+    # the rollback floor up to T1e still asks its peers for these levels over
+    # `:erpc` and reads a missing function as a peer behind, which sends its
+    # folder moves back to the O(folder) cascade during a rolling deploy or
+    # a rollback. Delete them only once the floor passes T1e.
+    test "this build still answers the levels older peers ask for" do
+      assert Engram.Notes.Location.s5_reads() == 2
+      assert Engram.Attachments.Location.s6_reads() == 1
+      assert Engram.Notes.Name.writer_level() == 1
     end
   end
 

@@ -15,12 +15,15 @@ defmodule Engram.Attachments.WriteStop do
     * the `attachment_write_stop` service override is not false (a kill
       switch, default on, no deploy);
     * the S5 note write stop can serve folder moves
-      (`Engram.Folders.WriteStop.on?/0`: names read, and its fleet);
+      (`Engram.Folders.WriteStop.on?/0`: names read);
     * the `attachment_name_key` ledger is done, so every keyable attachment
-      can be found by name;
-    * every connected node reads them (`Location.s6_reads/0` at least
-      `@fleet_level`, `Engram.Cluster.Readiness`), and so serves them to
-      plugins older than S4 through the moved-folder feed's attachment leg.
+      can be found by name.
+
+  No fleet check: every node that can run (at or above the rollback floor,
+  which is above release D, 0.90.0) reads such attachments and serves them
+  to plugins older than S4 through the moved-folder feed's attachment leg.
+  `Engram.Attachments.Location.s6_reads/0` stays: releases up to this one
+  still ask peers for it over `:erpc`.
 
   The op itself also falls back to the cascade when any attachment under
   the folder has no `name_key` (the trigger keys it only while its name and
@@ -32,8 +35,6 @@ defmodule Engram.Attachments.WriteStop do
   (`Engram.Attachments.settle/3`) when they next touch them.
   """
 
-  alias Engram.Attachments.Location
-  alias Engram.Cluster.Readiness
   alias Engram.DataMigrations
   alias Engram.DataMigrations.AttachmentNameKey
   alias Engram.Folders.WriteStop, as: NoteWriteStop
@@ -41,17 +42,12 @@ defmodule Engram.Attachments.WriteStop do
   # The rollback floor (`priv/release_floor`) is above release D (0.90.0,
   # PR 2640), the release with the attachment readers, so no rollback lands
   # on a release without them (`Engram.Release.FloorTest` pins it).
-  # `Location.s6_reads/0` a node needs: the attachment readers and feed leg.
-  @fleet_level 1
 
-  @doc """
-  Whether a folder rename the S5 write stop serves leaves attachments in
-  place. `fleet_opts` go to `Readiness.peers_report/4` (tests name peers).
-  """
-  @spec on?(keyword()) :: boolean()
-  def on?(fleet_opts \\ []) do
+  @doc "Whether a folder rename the S5 write stop serves leaves attachments in place."
+  @spec on?() :: boolean()
+  def on? do
     Engram.ServiceConfig.get(:attachment_write_stop, true) != false and
-      NoteWriteStop.on?() and ledger_done?() and fleet?(fleet_opts)
+      NoteWriteStop.on?() and ledger_done?()
   end
 
   # `:attachment_name_key_ledger` is unset outside tests (the ledger row is
@@ -60,10 +56,5 @@ defmodule Engram.Attachments.WriteStop do
   defp ledger_done? do
     Engram.ServiceConfig.get(:attachment_name_key_ledger, :read) == :done or
       DataMigrations.done?(AttachmentNameKey.name(), AttachmentNameKey.version())
-  end
-
-  defp fleet?(opts) do
-    opts = Keyword.merge([sync: fn -> :ok end], opts)
-    Readiness.peers_report(Location, :s6_reads, @fleet_level, opts) == :ok
   end
 end

@@ -49,9 +49,9 @@ defmodule Engram.Workers.BackfillNoteNames do
   At the end of the last table: a walk that fixed or parked rows starts a new
   walk; a walk that fixed nothing and left nothing marks the ledger done; a
   walk that only left rows stops the chain and is recorded
-  (`NoteName.walked/1`), so the next full walk waits a day. A walk starts,
-  and the ledger closes, only while every cluster node writes names (`NoteName.fleet_ready?/1`, `Readiness.peers_report/4`),
-  so no older node can add unnamed rows behind the closing walk's cursor. The
+  (`NoteName.walked/1`), so the next full walk waits a day. Every node that
+  can run writes names, so no older node can add unnamed rows behind the
+  closing walk's cursor (see `Engram.DataMigrations.NoteName`). The
   kill switch is read before every window: off stops the hop at once, with no
   successor.
   """
@@ -113,23 +113,10 @@ defmodule Engram.Workers.BackfillNoteNames do
   One hop of the chain from `args` (a fresh walk for `%{}`). Returns
   `{:next, args}` for the successor, `:done` (ledger marked done) or
   `:stopped`. Options (tests): `:max_rows`, `:writes_per_s`, `:batch_size`,
-  `:budget_ms`, `:pause_ms`, `:fleet` (`NoteName.fleet_ready?/1`), and
-  PacedChain's `:clock` / `:sleep` seams.
+  `:budget_ms`, `:pause_ms`, and PacedChain's `:clock` / `:sleep` seams.
   """
   @spec hop(map(), keyword()) :: {:next, map()} | :done | :stopped
   def hop(args, opts \\ []) do
-    fleet = Keyword.get(opts, :fleet, [])
-
-    if walk_start?(args) and not NoteName.fleet_ready?(fleet) do
-      :stopped
-    else
-      do_hop(args, opts, fleet)
-    end
-  end
-
-  defp walk_start?(args), do: (args["t"] || 0) == 0 and is_nil(args["from"])
-
-  defp do_hop(args, opts, fleet) do
     st = %{
       t: args["t"] || 0,
       from: decode(args["from"]),
@@ -149,8 +136,7 @@ defmodule Engram.Workers.BackfillNoteNames do
       writes_per_s: Keyword.get(opts, :writes_per_s, NoteName.writes_per_s()),
       batch: Keyword.get(opts, :batch_size, @batch_size),
       deadline: PacedChain.deadline(Keyword.get(opts, :budget_ms, @budget_ms)),
-      pause_ms: Keyword.get(opts, :pause_ms, PacedChain.pause_ms()),
-      fleet: fleet
+      pause_ms: Keyword.get(opts, :pause_ms, PacedChain.pause_ms())
     }
 
     result = walk(st, o)
@@ -158,7 +144,7 @@ defmodule Engram.Workers.BackfillNoteNames do
     elem(result, 0)
   end
 
-  defp walk(%{t: t} = st, o) when t >= length(@tables), do: finish(st, o.fleet)
+  defp walk(%{t: t} = st, _o) when t >= length(@tables), do: finish(st)
 
   defp walk(st, o) do
     table = Enum.at(@tables, st.t)
@@ -196,24 +182,20 @@ defmodule Engram.Workers.BackfillNoteNames do
     end
   end
 
-  defp finish(%{walk_fixed: true} = st, _fleet),
+  defp finish(%{walk_fixed: true} = st),
     do: {{:next, %{"t" => 0, "from" => nil, "fixed" => false, "left" => false}}, st}
 
   # Fixed nothing, left rows: record it, so the ledger waits a day before the
   # next full walk (`NoteName.run_pass/0`).
-  defp finish(%{walk_left: true} = st, _fleet) do
+  defp finish(%{walk_left: true} = st) do
     :ok = NoteName.walked(0)
     {:stopped, st}
   end
 
-  # A clean walk closes the ledger only if no older node joined meanwhile.
-  defp finish(st, fleet) do
-    if NoteName.fleet_ready?(fleet) do
-      :ok = DataMigrations.mark_done(NoteName.name(), NoteName.version())
-      {:done, st}
-    else
-      {:stopped, st}
-    end
+  # A clean walk closes the ledger.
+  defp finish(st) do
+    :ok = DataMigrations.mark_done(NoteName.name(), NoteName.version())
+    {:done, st}
   end
 
   defp args(st),

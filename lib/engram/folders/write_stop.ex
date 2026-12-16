@@ -23,32 +23,20 @@ defmodule Engram.Folders.WriteStop do
   served whatever it says (`Engram.Notes.rename_folder_uncascaded/5`).
 
     * names are read (`Engram.Notes.Location.on?/0`: the `note_name` ledger
-      is done, or release P's drop has run), so every reader derives;
-    * no connected node answers a build older than the readers
-      (`Engram.Notes.Location.s5_reads/0` below 2, or no such function).
+      is done, or release P's drop has run), so every reader derives.
 
-  ## Why the fleet check fails open (review of Q2, H1)
+  ## No fleet check
 
-  In prod the floor already proves what the fleet check asked. Every node
-  that can be in the cluster runs the release being deployed, the release
-  it replaces, or a rollback target, and each of those is at or above the
-  rollback floor (`priv/release_floor`, release-v0.101.1 today). That floor
-  is at or above release-v0.88.0, and every release from
-  release-v0.88.0 on answers `Location.s5_reads/0` with 2: it reads moved
+  Every node that can be in the cluster runs the release being deployed,
+  the release it replaces, or a rollback target, and each of those is at
+  or above the rollback floor (`priv/release_floor`), which is above
+  release-v0.88.0. Every release from release-v0.88.0 on reads moved
   folders and serves them to old plugins through the moved-folder feed
   (`Engram.Notes.list_moved_changes/4`) and the manifest's moved seq, so no
-  plugin floor is needed (god, 2026-11-17). The level is a constant of the
-  build, not a node-local ledger, so nothing about it can differ between
-  two nodes on the same release.
-
-  So a node that is NOT connected, or that does not answer the erpc in
-  time, is not a reason to refuse: during a deploy, a task restart or a DNS
-  blip those windows are routine, and they were 409s on every rename. What
-  the floor does not cover is a node the floor never governed: a multi-node
-  self-host restarted in place from a release before release-v0.88.0
-  (`Engram.Release.Floor` is not read at runtime). A connected peer that
-  answers such a build still makes `on?/0` false; one that cannot be
-  reached does not. A single node (every default self-host) has no peers.
+  plugin floor is needed (god, 2026-11-17). Self-host is supported on the
+  latest release only, upgraded in one step, so no multi-node self-host
+  runs a peer older than that either. `Engram.Notes.Location.s5_reads/0`
+  stays: releases up to this one still ask peers for it over `:erpc`.
 
   The `folder_write_stop` kill switch and the `folder_ops` gate are gone
   (release Q2): with no cascade to fall back to, a switch could only refuse
@@ -77,7 +65,6 @@ defmodule Engram.Folders.WriteStop do
       already-synced plugin.
   """
 
-  alias Engram.Cluster.Readiness
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes.Location
@@ -107,8 +94,6 @@ defmodule Engram.Folders.WriteStop do
   @s4_plugin "999.0.0"
   # See "Preconditions to lower `s4_plugin`" in the moduledoc. nil: none yet.
   @verified_folder_move_plugin nil
-  # `Location.s5_reads/0` level a node needs: the readers plus the moved-folder feed.
-  @fleet_level 2
 
   @doc """
   One structured line for a folder op the write stop did not serve with one
@@ -156,23 +141,7 @@ defmodule Engram.Folders.WriteStop do
   @spec verified_folder_move_plugin() :: String.t() | nil
   def verified_folder_move_plugin, do: @verified_folder_move_plugin
 
-  @doc """
-  Whether this install can serve a folder move that writes one folder row
-  (see the moduledoc). `fleet_opts` go to `Readiness.peers_report/4` (tests
-  name peers).
-  """
-  @spec on?(keyword()) :: boolean()
-  def on?(fleet_opts \\ []), do: Location.on?() and fleet?(fleet_opts)
-
-  # Membership is not checked (`role: nil, query: nil`: no DNS, no
-  # `:global` sync): a peer still joining or gone is not a peer behind. Only
-  # a connected peer that answers a build below `@fleet_level` refuses.
-  defp fleet?(opts) do
-    opts = Keyword.merge([role: nil, query: nil, sync: fn -> :ok end], opts)
-
-    not match?(
-      {:peer_behind, _},
-      Readiness.peers_report(Location, :s5_reads, @fleet_level, opts)
-    )
-  end
+  @doc "Whether this install can serve a folder move that writes one folder row (see the moduledoc)."
+  @spec on?() :: boolean()
+  def on?, do: Location.on?()
 end
