@@ -632,6 +632,25 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert stripped?(note.id)
     end
 
+    # The job re-derives the window at run time: a note restored since the
+    # hand-off, or still inside its owner's restore window, is kept.
+    test "keeps a restored note and a note inside the owner's window", %{user: u, vault: v} do
+      switch_on()
+      restored = trashed_note(u, v, 60).note
+      restore = from(n in Note, where: n.id == ^restored.id)
+      Repo.update_all(restore, [set: [deleted_at: nil]], @skip)
+      young = trashed_note(u, v, 10).note
+
+      other = insert(:user)
+      insert(:user_limit_override, user: other, key: "trash_retention_days", value: %{"v" => 365})
+      long = trashed_note(other, insert(:vault, user: other), 60).note
+
+      for note <- [restored, young, long] do
+        assert :ok = perform_job(@strip_mod, args(note))
+        assert untouched?(note.id), "the per-note job stripped a restorable note"
+      end
+    end
+
     test "a raise propagates so Oban retries it; the last attempt counts as discarded",
          %{user: u, vault: v} do
       switch_on()
