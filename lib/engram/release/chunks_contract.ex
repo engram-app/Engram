@@ -47,7 +47,7 @@ defmodule Engram.Release.ChunksContract do
   alias Engram.DataMigrations
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
-  alias Engram.Release.BootStep
+  alias Engram.Release.{BootStep, Floor}
   require Logger
 
   @migration_file "priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs"
@@ -92,7 +92,7 @@ defmodule Engram.Release.ChunksContract do
   defp contract(session) do
     {copy, left, drops} = split(statements())
 
-    with :ok <- floor(),
+    with :ok <- Floor.contract_step(&deferred/1),
          :ok <- copied(session, copy, left) do
       drop(session, drops)
     end
@@ -118,16 +118,6 @@ defmodule Engram.Release.ChunksContract do
     if sql =~ "DROP CONSTRAINT",
       do: BootStep.short_lock_wait(session, exclusive),
       else: exclusive.()
-  end
-
-  # `:contract_floors` (test config only): `:hold` keeps the drop waiting
-  # (config/test.exs: `mix test`'s pre-suite migrate never contracts the
-  # shared test DB), `:assume` is for tests that run the drop itself.
-  defp floor do
-    case Application.get_env(:engram, :contract_floors, :enforce) do
-      :hold -> deferred("floor_held")
-      _assume_or_enforce -> :ok
-    end
   end
 
   defp copied(session, copy, left) do

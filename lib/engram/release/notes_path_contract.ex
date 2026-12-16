@@ -48,7 +48,7 @@ defmodule Engram.Release.NotesPathContract do
   alias Engram.DataMigrations
   alias Engram.DataMigrations.{NoteName, NoteNameKey, RootRefs}
   alias Engram.Logger.Metadata
-  alias Engram.Release.{BootStep, NotesPathExpand}
+  alias Engram.Release.{BootStep, Floor, NotesPathExpand}
 
   require Logger
 
@@ -79,7 +79,7 @@ defmodule Engram.Release.NotesPathContract do
   def statements, do: BootStep.migration_statements(@migration_file)
 
   defp contract(session) do
-    with :ok <- floor(),
+    with :ok <- Floor.contract_step(&deferred/1),
          :ok <- prior_ledgers(session),
          :ok <- name_guard(session),
          :ok <- all_keyed(session) do
@@ -95,16 +95,6 @@ defmodule Engram.Release.NotesPathContract do
   # `Engram.Notes.PathWrites.contracted?/0` already answers true.
   @spec drop_columns(BootStep.session(), String.t()) :: :ok | {:defer, term()}
   def drop_columns(session, sql), do: BootStep.exclusive(session, sql, name(), "column drop")
-
-  # `:contract_floors` (test config only): `:hold` keeps the drop waiting
-  # (config/test.exs: `mix test`'s pre-suite migrate never contracts the
-  # shared test DB), `:assume` is for tests that run the drop itself.
-  defp floor do
-    case Application.get_env(:engram, :contract_floors, :enforce) do
-      :hold -> deferred("floor_held")
-      _assume_or_enforce -> :ok
-    end
-  end
 
   # SaaS has both done. Any install that has not keeps N's stored-key
   # reads in release O, a fresh one included until its runner closes them.
