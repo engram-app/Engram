@@ -227,6 +227,7 @@ defmodule Engram.Attachments.DirectV3Test do
             dek_version: 1,
             direct: true,
             format: 3,
+            part_size: 8 * 1024 * 1024,
             part_plan: <<0::32, 29::32>>,
             sealed_size: 29,
             segment_index: "i",
