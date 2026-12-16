@@ -247,7 +247,7 @@ defmodule Engram.Attachments.DirectV3Test do
     |> Repo.insert!()
   end
 
-  defp ago(seconds), do: DateTime.add(DateTime.utc_now(), -seconds, :second)
+  defp ago(seconds), do: DateTime.add(DateTime.utc_now(:second), -seconds, :second)
 
   # ── Start and the plan ─────────────────────────────────────────────
 
@@ -389,9 +389,10 @@ defmodule Engram.Attachments.DirectV3Test do
       assert again.parts == first.parts
       assert again.upload_id == file.id
 
-      # Valid lengths, but not the ones the session was planned for.
-      [l0, _l1] = file.lens
-      other = [l0, plain_len(size, 1) + 29]
+      # Valid lengths, but not the ones the session was planned for (the
+      # 10-byte final segment is raw, so change the first one).
+      [l0, l1] = file.lens
+      other = [l0 + 1, l1]
 
       assert {:ok, [{:error, :upload_id_conflict}]} =
                Direct.start(user, vault, [item_v3(file, "a.csv", %{"sealed_lens" => other})])
@@ -719,11 +720,11 @@ defmodule Engram.Attachments.DirectV3Test do
   describe "download-targets" do
     setup %{user: user, vault: vault} do
       {file, att} = upload_v3!(user, vault, "v3.csv", text(@part + 10))
-      %{file: file, att: set!(att, verified: true)}
+      %{v3_file: file, att: set!(att, verified: true)}
     end
 
     test "a verified v3 row for a client listing 3: the sealed index, never sealed_size",
-         %{user: user, vault: vault, file: file, att: att} do
+         %{user: user, vault: vault, v3_file: file, att: att} do
       assert {:ok, [{:ok, target}]} =
                Direct.download_targets(user, vault, {:paths, ["v3.csv"]}, formats: [2, 3])
 

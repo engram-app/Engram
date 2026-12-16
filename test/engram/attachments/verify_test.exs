@@ -403,8 +403,12 @@ defmodule Engram.Attachments.VerifyTest do
   end
 
   describe "worker bounds" do
-    test "the unique policy is per row version, executing included, with no window" do
+    # Spec 2026-12-16 (attachments v3) section 6: `fields: [:worker, :args]`
+    # drops the queue from the unique check, so a v3 job dedupes across
+    # attachment_verify and attachment_verify_v3.
+    test "the unique policy is per row version, executing included, with no window, across queues" do
       assert Engram.Jobs.unique(VerifyAttachment) == [
+               fields: [:worker, :args],
                keys: [:attachment_id, :storage_key],
                period: :infinity,
                states: [:available, :scheduled, :executing, :retryable]
