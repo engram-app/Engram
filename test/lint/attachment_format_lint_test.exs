@@ -31,21 +31,10 @@ defmodule Engram.AttachmentFormatLintTest do
     v3_open: [@format, "engram/attachments/verify.ex", "engram/native.ex"]
   }
 
-  # Upload SESSIONS, not rows: the chunked and v2 direct routes size the
-  # parts of a v2 session they are writing. They move onto
-  # `Format.v2_stride_range/3` in the DIRECT change; each entry then goes
-  # stale and the stale-entry test makes its removal part of that change.
-  @allowed %{
-    {"engram/attachments/uploads.ex", :stride} =>
-      "v2 chunked-upload session part sizes (the route only writes v2)",
-    {"engram/attachments/direct.ex", :stride} =>
-      "v2 direct-upload session part sizes and sealed totals",
-    # Spec section 8 row `direct.ex:1011`: the DIRECT stream of this PR moves
-    # the download target onto `Format`; this entry then goes stale and the
-    # test below makes its removal part of that change.
-    {"engram/attachments/direct.ex", :version} =>
-      "download target format check, moving onto Format in the DIRECT change"
-  }
+  # No exceptions today: upload sessions size their v2 parts through
+  # `Format.v2_stride_range/3` too. A new entry needs a reason, and the
+  # stale-entry test removes it once unused.
+  @allowed %{}
 
   @stride_calls [
     {:SegmentedCipher, :segment_range},

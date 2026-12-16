@@ -530,7 +530,7 @@ defmodule Engram.Attachments.Uploads do
 
   # Segment `index` (0-based): `{sealed_offset, sealed_len, plain_len}`.
   defp range(%Upload{part_size: ps, size_bytes: total}, index),
-    do: SegmentedCipher.segment_range(total, ps, index)
+    do: Format.v2_stride_range(total, ps, index)
 
   defp part_bytes(%Upload{} = up, index), do: up |> range(index) |> elem(2)
 
