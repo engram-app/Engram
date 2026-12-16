@@ -153,6 +153,18 @@ defmodule Engram.Notes.BodyDriftTest do
     end
   end
 
+  # One rule for "is there anything to compare", shared by the audit and the
+  # shadow so their no-compare classes cannot drift apart.
+  test "uncompared/4: the no-compare outcomes, nil when a derive is due" do
+    assert BodyDrift.uncompared(nil, "state", false, "body") == :other
+    assert BodyDrift.uncompared(nil, nil, true, "") == :other
+    assert BodyDrift.uncompared(:text, nil, true, "body") == :tail_only
+    assert BodyDrift.uncompared(:text, nil, false, "") == :empty
+    assert BodyDrift.uncompared(:canvas, nil, false, "{}") == :null_state_with_content
+    assert BodyDrift.uncompared(:text, "state", false, "body") == nil
+    assert BodyDrift.uncompared(:canvas, "state", true, "") == nil
+  end
+
   test "the explained classes are exactly the root-caused ones" do
     assert BodyDrift.explained() ==
              [:frontmatter_format_only, :canvas_blank, :canvas_blank_with_body]
