@@ -28,11 +28,16 @@ Event names and props are in `product-activity-analytics.md`.
    PostHog). Throttled counts no later event picks up are sent as
    `<event>_rollup` every 5 minutes (`Analytics.Folds`).
    `AnalyticsEventsPrune` (hourly, :58) deletes rows older than 730 days,
-   and `mcp_tool_called` / `mcp_oauth_token_issued` after 90 days (flag
-   `analytics_raw_retention`). Rollups are remainders, not summaries, so the
-   `ai_apps` tool volumes and `converters.tools_used` read tool events only
-   from `tools_since` (at most 90 days back, returned in the report);
-   older per-user tool counts live in `user_daily_metrics.mcp_tool_calls`.
+   and `mcp_tool_called` / `mcp_oauth_token_issued` / `surface_active`
+   after 90 days (flag `analytics_raw_retention`). Rollups are remainders,
+   not summaries, so the `ai_apps` tool volumes and `converters.tools_used`
+   read tool events only from `tools_since` (at most 90 days back, returned
+   in the report); older per-user tool counts live in
+   `user_daily_metrics.mcp_tool_calls`. `surface_active` reads are clamped
+   the same way to `activity_since` (funnel, path_to_paid, retention,
+   converters): a day-2/day-7 return whose day starts before it reads
+   unknown (funnel `unknown` counts, left out of `pct`; path `unknown`),
+   retention weeks before it are nil and first surface is `unknown`.
    `timeline/2` shows no raw tool events past 90 days.
    Config `:analytics_event_log` (default true; false in `config/test.exs`,
    a test turns it on and flushes with `EventLog.flush/0`).

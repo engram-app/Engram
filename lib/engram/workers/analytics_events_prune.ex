@@ -11,7 +11,8 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   raw ones, only the counts no later raw event carried (`Analytics.Folds`),
   so tool volumes older than 90 days survive only in `user_daily_metrics`
   (`mcp_tool_calls`, written from raw + rollup), and Insights reads tool
-  events no further back than `raw_retention_days/0`. Each event is its own
+  events and `surface_active` no further back than `raw_retention_days/0`
+  (older day-N returns and retention weeks read unknown). Each event is its own
   ordered index scan on `(event, inserted_at)`, stopping at the batch;
   together they share `Engram.Maintenance.Prune`'s per-run cap, on top of
   the two-year sweep's own. The `analytics_raw_retention` flag (flags-only,
@@ -51,7 +52,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   @doc false
   def batch, do: @batch
 
-  @doc "Days the high-volume raw events are kept (Insights clamps tool reads to it)."
+  @doc "Days the high-volume raw events are kept (Insights clamps its raw reads to it)."
   def raw_retention_days, do: @raw_retention_days
 
   @impl Oban.Worker
