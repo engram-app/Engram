@@ -138,8 +138,9 @@ defmodule Engram.Workers.TrashPurge do
       |> Enum.sort_by(&elem(&1, 1), DateTime)
       |> Enum.split(batch)
 
-    resume(window, waiting, next)
-    take(served, cutoffs, batch, per_tenant)
+    {taken, cut} = take(served, cutoffs, batch, per_tenant)
+    resume(window, Enum.map(waiting, &elem(&1, 0)) ++ cut, next)
+    taken
   end
 
   # Up to `owners` owners with trash, in `user_id` order from `start`
@@ -196,10 +197,11 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   # The next run starts at the first owner left waiting (its due notes were
-  # not reached this run), else at the owner after the walk; a walk that
-  # reached the end starts over.
+  # not reached this run: not served, or served but cut by the batch cap),
+  # else at the owner after the walk; a walk that reached the end starts
+  # over.
   defp resume(window, waiting, next) do
-    left = MapSet.new(waiting, &elem(&1, 0))
+    left = MapSet.new(waiting)
 
     case Enum.find(window, &MapSet.member?(left, elem(&1, 0))) || {next, nil} do
       {nil, _} -> Cursor.reset(@cursor)
@@ -209,8 +211,9 @@ defmodule Engram.Workers.TrashPurge do
 
   # Each served owner's due notes from its own index range, oldest first,
   # less those a `TrashPurgeNote` job holds: `per_tenant` an owner and
-  # `batch` in all, oldest first across owners.
-  defp take([], _cutoffs, _batch, _per_tenant), do: []
+  # `batch` in all, oldest first across owners. Also returns the owners with
+  # a free due note the `batch` cap cut, so `resume/3` keeps them waiting.
+  defp take([], _cutoffs, _batch, _per_tenant), do: {[], []}
 
   defp take(served, cutoffs, batch, per_tenant) do
     owners = Enum.map(served, &elem(&1, 0))
@@ -264,7 +267,8 @@ defmodule Engram.Workers.TrashPurge do
       |> Enum.map(&{&1, Map.fetch!(cutoffs, owner)})
     end)
     |> Enum.sort_by(&elem(&1, 0).deleted_at, DateTime)
-    |> Enum.take(batch)
+    |> Enum.split(batch)
+    |> then(fn {taken, cut} -> {taken, Enum.map(cut, &elem(&1, 0).user_id)} end)
   end
 
   # Cross-tenant, on the maintenance pool: `run/3` refuses where that would

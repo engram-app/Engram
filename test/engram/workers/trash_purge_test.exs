@@ -750,6 +750,31 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert stripped?(waiting.id), "the waiting owner was skipped"
       assert untouched?(past.id)
     end
+
+    # `batch` caps notes, not owners: a served owner whose notes the cap cut
+    # got nothing this run, so it is still waiting. Moving the cursor past
+    # the walk would skip it until the walk wraps (a full owner cycle).
+    test "a served owner the batch cap cut is served by the next run" do
+      switch_on()
+
+      [a, b, c] =
+        for id <- ["1", "2", "3"],
+            do:
+              insert(:user, id: id <> String.duplicate("0", 7) <> "-0000-7000-8000-000000000000")
+
+      va = insert(:vault, user: a)
+      first = trashed_note(a, va, 100).note
+      second = trashed_note(a, va, 99).note
+      cut = trashed_note(b, insert(:vault, user: b), 40).note
+      _not_due = trashed_note(c, insert(:vault, user: c), 1).note
+
+      assert :ok = TrashPurge.run(2, 2, 2)
+      assert stripped?(first.id) and stripped?(second.id)
+      assert untouched?(cut.id)
+
+      assert :ok = TrashPurge.run(2, 2, 2)
+      assert stripped?(cut.id), "the owner cut by the batch cap was skipped"
+    end
   end
 
   # Shared buffers (hit + read) of one run's discovery statements, each
