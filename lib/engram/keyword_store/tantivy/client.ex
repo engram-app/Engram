@@ -60,7 +60,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   end
 
   # A 200 that is not `[[id, score], ...]` is a bounded error, never a raise:
-  # the keyword-only leg runs in the request process, where a raise is a 500.
+  # it keeps its own `kwsearch_bad_body` label, not the leg task's crash.
   defp parse_hits([], acc), do: {:ok, Enum.reverse(acc)}
 
   defp parse_hits([[id, score] | rest], acc) when is_binary(id) and is_number(score),
