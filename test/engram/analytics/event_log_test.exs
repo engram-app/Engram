@@ -276,7 +276,7 @@ defmodule Engram.Analytics.EventLogTest do
 
       user = insert(:user)
       today = Date.utc_today()
-      d1 = Date.add(today, -91)
+      d1 = Date.add(today, -92)
       d2 = Date.add(d1, 1)
       kept = Date.add(today, -89)
 
@@ -315,7 +315,7 @@ defmodule Engram.Analytics.EventLogTest do
       user = insert(:user)
       vault = insert(:vault, user: user)
       today = Date.utc_today()
-      d1 = Date.add(today, -91)
+      d1 = Date.add(today, -92)
       d2 = Date.add(d1, 1)
       kept = Date.add(today, -89)
 
