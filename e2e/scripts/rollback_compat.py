@@ -12,8 +12,6 @@ upgrade followed by a rollback). This script is the client side of each phase:
               path hash stale ("Legacy" -> "Renamed"), a folder a note
               implied first, a batch create, a revive, a trash restore, a
               merge restore and a rename onto an occupied folder (a merge). Snapshots the tree's (id, parent_id) per folder.
-              `--fault unstamped-row` also creates "Unstamped", which the
-              workflow then unstamps in SQL (what a missing stamp leaves).
   trash-note  On NEW, after seed-new: a root note created and deleted (a
               user trash), for a pair that strips it (trash-purge).
   verify-old  On OLD after the rollback: /folders/explicit and the vault
@@ -94,7 +92,7 @@ def _delete_op(client: ApiClient, data: dict, folder: str) -> str:
     return op
 
 
-def seed_new(api_url: str, state: str, fault: str) -> None:
+def seed_new(api_url: str, state: str) -> None:
     """Every NEW writer that makes or keeps a row explicit, once each."""
     data = _load(state)
     client = _client(api_url, data)
@@ -154,10 +152,6 @@ def seed_new(api_url: str, state: str, fault: str) -> None:
         "Renamed", "Renamed/Child", "Root", "Root/Inner", "Root/Moved", "Implied",
         "Batch/One", "Batch/Two", "Revived", "Trashed", "Merged", "Dup",
     }
-    if fault in ("unstamped-row", "vault-lock"):
-        # Created LAST: the workflow unstamps the newest explicit row by id (uuidv7).
-        _expect("create Unstamped", client.create_folder("Unstamped"), (200, 201))
-        expected.add("Unstamped")
     data["expected"] = sorted(expected)
     tree = client.get_vault_tree()
     data["tree"] = _tree_rows(tree)
@@ -274,16 +268,12 @@ def _smoke_writes(client: ApiClient, data: dict) -> list[str]:
     return errors
 
 
-def _read_every_note(client: ApiClient, want: dict[str, str], fault: str = "none") -> list[str]:
+def _read_every_note(client: ApiClient, want: dict[str, str]) -> list[str]:
     """OLD's tree must list exactly the notes NEW served (`want`, id -> path),
     and each must read back by its path as the same id: a path lookup goes
     through path_hmac, which a later release may leave NULL."""
     errors = []
     notes = client.get_vault_tree().get("notes") or []
-    if fault == "zero-notes":
-        # Red proof of the floor: OLD's tree as if it listed no note.
-        print(f"fault zero-notes: dropped {len(notes)} listed notes")
-        notes = []
     listed = {str(n["id"]): n["path"] for n in notes}
     if not want or listed != want:
         errors.append(
@@ -302,7 +292,7 @@ def _read_every_note(client: ApiClient, want: dict[str, str], fault: str = "none
     return errors
 
 
-def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool = False, fault: str = "none") -> None:
+def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool = False) -> None:
     data = _load(state)
     client = _client(api_url, data)
     expected = set(data["expected"])
@@ -321,7 +311,7 @@ def verify_old(api_url: str, state: str, writes: bool = False, read_notes: bool 
     rows["Root/Inner2"] = data["tree"].get("Root/Inner")
     errors += _check(client, expected, "after OLD rename + delete", rows)
     if read_notes:
-        errors += _read_every_note(client, data.get("notes") or {}, fault)
+        errors += _read_every_note(client, data.get("notes") or {})
     trashed = data.get("trashed")
     if trashed:
         # A note NEW trashed (and the pair stripped): OLD must not serve it.
@@ -345,7 +335,8 @@ def main() -> None:
     p.add_argument("phase", choices=["seed-old", "seed-new", "trash-note", "verify-old"])
     p.add_argument("--api-url", required=True, help="e.g. http://localhost:8110/api")
     p.add_argument("--state", required=True, help="0600 JSON state file")
-    p.add_argument("--fault", choices=["none", "unstamped-row", "vault-lock", "hash-read", "path-hash-null", "verdict-count", "zero-notes"], default="none")
+    # The workflow's faults act outside this client (verdict-count): accepted, unused here.
+    p.add_argument("--fault", choices=["none", "verdict-count"], default="none")
     p.add_argument("--with-notes", action="store_true", help="seed-old: notes too, nested")
     p.add_argument("--writes", action="store_true", help="verify-old: also folder create, note write/read/rename, MCP list_folder and search")
     p.add_argument("--read-notes", action="store_true", help="verify-old: read every listed note back by path")
@@ -353,11 +344,11 @@ def main() -> None:
     if a.phase == "seed-old":
         seed_old(a.api_url, a.state, a.with_notes)
     elif a.phase == "seed-new":
-        seed_new(a.api_url, a.state, a.fault)
+        seed_new(a.api_url, a.state)
     elif a.phase == "trash-note":
         trash_note(a.api_url, a.state)
     else:
-        verify_old(a.api_url, a.state, a.writes, a.read_notes, a.fault)
+        verify_old(a.api_url, a.state, a.writes, a.read_notes)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,7 @@
 alias Engram.DataMigrations, as: DM
 alias Engram.Workers.DataMigrationsRunner, as: Runner
 
-# Done in prod; its heal needs the vector store this stack lacks (as in the
-# explicit-folders pair).
+# Done in prod; its heal needs the vector store this stack lacks.
 nps = Engram.DataMigrations.NotePayloadStamps
 :ok = DM.mark_done(nps.name(), nps.version())
 

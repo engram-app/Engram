@@ -1,6 +1,6 @@
 # Phase-3 data migration results this pair (R5 rolled back to R4, 0.111.0)
 # accepts other than `done`. Every other result fails. Seeded from the
-# chunks-removal pair's list (R4 as NEW there), with R4 as OLD here; NOT yet
+# retired chunks-removal pair's list (R4 as NEW there), with R4 as OLD here; NOT yet
 # checked by a run. What R5 changes that R4's migrations could meet: the
 # `chunks` table is gone; R4's only reader of it is the chunk_points_backfill
 # copy, which is off once copied? is true (phase 1 sets both ledgers).
