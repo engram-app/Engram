@@ -37,6 +37,9 @@ defmodule Engram.Notes.ContentCommit do
     settle = Keyword.get(opts, :embed_settle)
     first_index? = Keyword.get(opts, :first_index?, false)
 
+    # Backfill rank here is a never-embedded note: a first sync or bulk create.
+    reason = if priority == EmbedNote.backfill_priority(), do: :first_sync
+
     [
       # A typed edit of an embedded note (interactive rank, no agent settle)
       # defers its dense pass until the note settles (`EmbedNoteDense`); a
@@ -45,6 +48,8 @@ defmodule Engram.Notes.ContentCommit do
       EmbedNote.insert_debounced(note_id, user_id,
         priority: priority,
         settle: settle,
+        actor: Keyword.get(opts, :embed_actor, :system),
+        reason: reason,
         defer_dense: priority == 0 and is_nil(settle) and not first_index?
       ),
       # #648 lever 1: cheap edge extraction must not ride the embed debounce
@@ -79,7 +84,8 @@ defmodule Engram.Notes.ContentCommit do
   job (its only caller, a trash restore, never records a version): one
   chunked bulk insert per worker instead of two unique inserts per note.
 
-  `entries` is `[{note_id, embed_priority}]`. `insert_all` ignores `unique`,
+  `entries` is `[{note_id, embed_priority}]`; a backfill-ranked job is filed
+  under the `restore` metric reason. `insert_all` ignores `unique`,
   so each worker's pending ids are dropped first, the way its own `unique`
   would: `EmbedNote.reject_already_queued/2` (which also promotes a pending
   job ranked worse than the new priority, so a restore never inherits a
@@ -98,7 +104,7 @@ defmodule Engram.Notes.ContentCommit do
       |> Enum.flat_map(fn {priority, ids} ->
         ids
         |> EmbedNote.reject_already_queued(priority)
-        |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority))
+        |> Enum.map(&EmbedNote.new_debounced(&1, user_id, priority: priority, reason: :restore))
       end)
 
     # A restore is a person's action, not a bulk create: its links rank live

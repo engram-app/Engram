@@ -44,6 +44,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
+  alias Engram.Embedders.UsageLabels
   alias Engram.EmbedCeiling
   alias Engram.EmbedModels
   alias Engram.Indexing
@@ -106,7 +107,12 @@ defmodule Engram.Workers.EmbedNote do
           vault,
           old_path_hmac_b64,
           job,
-          opts ++ embed_purpose(job) ++ [embed_trigger: embed_trigger(job)]
+          opts ++
+            embed_purpose(job) ++
+            [
+              embed_trigger: embed_trigger(job),
+              embed_actor: UsageLabels.parse_actor(args["actor"])
+            ]
         )
 
       other ->
@@ -139,10 +145,10 @@ defmodule Engram.Workers.EmbedNote do
   # Why this pass runs, for the Voyage token metric's closed `trigger` enum
   # (`Engram.Embedders.UsageLabels`). A RebuildStaleNote is a version rebuild
   # or, with `upgrade: true`, a plan-model upgrade; a re-attempt is a retry;
-  # backfill priority is the reconcile sweep; the rest is a user edit.
+  # backfill priority reports its job's `reason` (`new_debounced/3`), the real
+  # sweep when it has none; the rest is a user edit.
   @doc false
-  @spec embed_trigger(Oban.Job.t()) ::
-          :edit | :settle | :max_wait | :rebuild | :upgrade | :retry | :reconcile
+  @spec embed_trigger(Oban.Job.t()) :: atom()
   def embed_trigger(%Oban.Job{worker: "Engram.Workers.RebuildStaleNote", args: args}),
     do: if(args["upgrade"], do: :upgrade, else: :rebuild)
 
@@ -151,8 +157,13 @@ defmodule Engram.Workers.EmbedNote do
 
   def embed_trigger(%Oban.Job{attempt: attempt}) when attempt > 1, do: :retry
 
-  def embed_trigger(%Oban.Job{priority: priority}),
-    do: if(priority == backfill_priority(), do: :reconcile, else: :edit)
+  def embed_trigger(%Oban.Job{priority: priority, args: args}),
+    do: if(priority == backfill_priority(), do: priority_9_reason(args), else: :edit)
+
+  defp priority_9_reason(%{"reason" => reason}) when is_binary(reason),
+    do: Enum.find(UsageLabels.priority_9_reasons(), :reconcile, &(Atom.to_string(&1) == reason))
+
+  defp priority_9_reason(_args), do: :reconcile
 
   # Every read the job needs before it embeds, in ONE tenant transaction: the
   # note, the user and the vault used to open one each (3 round trips
@@ -722,6 +733,7 @@ defmodule Engram.Workers.EmbedNote do
   # edit's keyword-only pass with a dense leg still to come. Not a floor pass,
   # which is keyword-only by design and has no dense pass to schedule.
   @dense_deferred_key {__MODULE__, :dense_deferred}
+  @merged_key {__MODULE__, :merged}
 
   @queue_clear [
     embed_budget_parked: nil,
@@ -917,7 +929,7 @@ defmodule Engram.Workers.EmbedNote do
       [_] ->
         {:ok, _job} =
           Oban.insert(
-            new(%{note_id: note.id, user_id: note.user_id},
+            new(%{note_id: note.id, user_id: note.user_id, reason: "retry_429"},
               scheduled_at: retry_after,
               priority: backfill_priority(),
               unique: Engram.Jobs.unique(:none)
@@ -957,6 +969,7 @@ defmodule Engram.Workers.EmbedNote do
               :keep_dense,
               :embed_purpose,
               :embed_trigger,
+              :embed_actor,
               :rebuild,
               :defer_dense
             ]) ++
@@ -978,6 +991,7 @@ defmodule Engram.Workers.EmbedNote do
                        do: WakeBudgetParked.schedule_park(user, need, next)
 
                 Process.put(@budget_parked_key, match?({:parked, _, _}, outcome))
+                Process.put(@merged_key, pass.merged?)
 
                 Process.put(
                   @dense_deferred_key,
@@ -989,6 +1003,8 @@ defmodule Engram.Workers.EmbedNote do
         result = index(note, decrypted_note, vault, user, index_opts, opts)
         parked? = Process.delete(@budget_parked_key) == true
         deferred? = Process.delete(@dense_deferred_key) == true
+        merged? = Process.delete(@merged_key) == true
+        opts = Keyword.put(opts, :merged?, merged?)
 
         case result do
           # Parked on the bucket or the daily ceiling (not a floor pass: that
@@ -1131,10 +1147,21 @@ defmodule Engram.Workers.EmbedNote do
 
     :telemetry.execute([:engram, :embed, :pass], %{count: 1}, %{
       outcome: outcome,
-      trigger: Keyword.get(opts, :embed_trigger, :edit)
+      trigger: Keyword.get(opts, :embed_trigger, :edit),
+      actor: Keyword.get(opts, :embed_actor, :system),
+      merged: Keyword.get(opts, :merged?, false)
     })
 
-    _ = if deferred?, do: EmbedNoteDense.schedule(note.id, note.user_id, note.updated_at)
+    _ =
+      if deferred?,
+        do:
+          EmbedNoteDense.schedule(
+            note.id,
+            note.user_id,
+            note.updated_at,
+            Keyword.get(opts, :embed_actor, :system)
+          )
+
     :ok
   end
 
@@ -1501,6 +1528,12 @@ defmodule Engram.Workers.EmbedNote do
     # that fit (`ReconcileEmbeddings`): its pass may spend no more than this.
     args = if opts[:budget_cap], do: Map.put(args, :budget_cap, opts[:budget_cap]), else: args
 
+    # Metric labels only (`UsageLabels`): who wrote the note and, for a
+    # priority-9 job, why it was queued. Not in the unique key, so a merged
+    # job keeps the first insert's. A previous release ignores both.
+    args = put_label_arg(args, :actor, opts[:actor], :system)
+    args = put_label_arg(args, :reason, opts[:reason], nil)
+
     new(
       args,
       scheduled_at: scheduled_at,
@@ -1513,6 +1546,9 @@ defmodule Engram.Workers.EmbedNote do
       unique: Engram.Jobs.unique({__MODULE__, :debounced}, period: settle_window_seconds())
     )
   end
+
+  defp put_label_arg(args, _key, value, default) when value in [nil, default], do: args
+  defp put_label_arg(args, key, value, _default), do: Map.put(args, key, to_string(value))
 
   @doc """
   Drop note ids that already have an in-flight `EmbedNote` job.

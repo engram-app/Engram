@@ -1612,7 +1612,8 @@ defmodule Engram.Workers.ReconcileEmbeddings do
         Enum.map(
           fresh,
           &EmbedNote.new_debounced(&1, Map.fetch!(user_by_note, &1),
-            priority: EmbedNote.backfill_priority()
+            priority: EmbedNote.backfill_priority(),
+            reason: :reconcile
           )
         )
       )

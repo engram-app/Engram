@@ -114,13 +114,17 @@ defmodule Engram.Workers.EmbedNoteDense do
   `last_edit`, clamped to the burst's ceiling. Called by the keyword pass
   after it committed.
   """
-  @spec schedule(Ecto.UUID.t(), Ecto.UUID.t(), DateTime.t() | nil) ::
+  @spec schedule(Ecto.UUID.t(), Ecto.UUID.t(), DateTime.t() | nil, atom()) ::
           {:ok, Oban.Job.t()} | {:error, term()}
-  def schedule(note_id, user_id, last_edit) do
+  def schedule(note_id, user_id, last_edit, actor \\ :system) do
     due = DateTime.add(last_edit || DateTime.utc_now(), settle_seconds(), :second)
     at = Enum.max([due, DateTime.utc_now()], DateTime)
 
-    %{note_id: note_id, user_id: user_id}
+    # `actor`: a metric label only (`Embedders.UsageLabels`).
+    args = %{note_id: note_id, user_id: user_id}
+    args = if actor == :system, do: args, else: Map.put(args, :actor, to_string(actor))
+
+    args
     |> new(
       scheduled_at: at,
       unique: Engram.Jobs.unique(__MODULE__, period: max_wait_seconds() + settle_seconds())

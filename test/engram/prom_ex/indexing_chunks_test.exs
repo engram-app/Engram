@@ -100,7 +100,7 @@ defmodule Engram.PromEx.IndexingChunksTest do
     assert_received {:labels, %{trigger: :edit}}
 
     # Labels do not leak past the pass.
-    assert UsageLabels.current() == %{tier: :none, trigger: :none}
+    assert UsageLabels.current() == %{tier: :none, trigger: :none, actor: :none, merged: :none}
   end
 
   test "a paid owner's pass is labelled tier :paid", ctx do

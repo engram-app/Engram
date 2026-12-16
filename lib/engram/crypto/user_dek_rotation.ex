@@ -1750,7 +1750,10 @@ defmodule Engram.Crypto.UserDekRotation do
       Oban.insert_all(
         Enum.map(
           batch,
-          &EmbedNote.new_debounced(&1, user_id, priority: EmbedNote.backfill_priority())
+          &EmbedNote.new_debounced(&1, user_id,
+            priority: EmbedNote.backfill_priority(),
+            reason: :dek_guard
+          )
         )
       )
     end)

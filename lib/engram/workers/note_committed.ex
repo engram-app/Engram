@@ -42,6 +42,13 @@ defmodule Engram.Workers.NoteCommitted do
     args =
       if opts[:embed_settle], do: Map.put(args, :embed_settle, opts[:embed_settle]), else: args
 
+    # Metric label only (`Embedders.UsageLabels.actor_for/1`). The previous
+    # release ignores the key.
+    args =
+      if opts[:embed_actor] in [nil, :system],
+        do: args,
+        else: Map.put(args, :embed_actor, to_string(opts[:embed_actor]))
+
     # An agent or API write (`Notes.commit_opts/2`): extract links at once.
     # The previous release ignores the key and waits the typing delay.
     args = if opts[:links_now?], do: Map.put(args, :links_now, true), else: args
@@ -97,6 +104,7 @@ defmodule Engram.Workers.NoteCommitted do
       embed_priority: args["embed_priority"],
       finalize?: args["finalize"],
       embed_settle: settle(args["embed_settle"]),
+      embed_actor: Engram.Embedders.UsageLabels.parse_actor(args["embed_actor"]),
       links_now?: args["links_now"] == true,
       first_index?: args["first_index"] == true,
       links_priority: args["links_priority"] || 0
