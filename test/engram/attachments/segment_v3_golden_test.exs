@@ -17,6 +17,11 @@ defmodule Engram.Attachments.SegmentV3GoldenTest do
   defp plain(%{plain: p}), do: unhex(p)
   defp plain(%{fill: f, plain_len: n}), do: :binary.copy(<<f>>, n)
 
+  # Only small cases carry the full sealed hex; a helper keeps the type
+  # checker from flagging the cases that do not.
+  defp assert_sealed_hex(%{sealed: hex}, sealed), do: assert(sealed == unhex(hex))
+  defp assert_sealed_hex(_case, _sealed), do: :ok
+
   test "constants" do
     limits = Native.segment_limits_v3()
     assert limits.overhead == @f.overhead_v3
@@ -35,7 +40,7 @@ defmodule Engram.Attachments.SegmentV3GoldenTest do
       sealed = Native.segment_seal_v3_with_nonce_nif(p, key, up, i, n, unhex(nonce))
       assert byte_size(sealed) == @s.sealed_len
       assert sha(sealed) == @s.sealed_sha256
-      if hex = Map.get(@s, :sealed), do: assert(sealed == unhex(hex))
+      assert_sealed_hex(@s, sealed)
 
       len = byte_size(sealed)
       assert Native.segment_open_v3(sealed, key, up, i, n, plain_len, len) == {:ok, p}
