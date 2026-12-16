@@ -132,16 +132,12 @@ thread_local! {
     static READERS: RefCell<Vec<Option<FileReader>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Plaintext bytes of one segment: the most `DATA` ever has to hold for a
-/// segment, and so its cap (an index is at most 40 KB).
-const DATA_MAX: usize = crate::PART_SIZE as usize;
-
 /// A `len`-byte input buffer (contents unspecified) for JS to fill before
-/// the next call that reads it; null past 8 MiB.
+/// the next call that reads it; null past `DATA_MAX` (8 MiB + 1).
 #[no_mangle]
 pub extern "C" fn data_ptr(len: u32) -> *mut u8 {
     let len = len as usize;
-    if len > DATA_MAX {
+    if len > crate::DATA_MAX {
         return core::ptr::null_mut();
     }
     DATA.with(|d| {

@@ -120,6 +120,11 @@ impl FileReader {
     }
 }
 
+/// The most bytes one call hands the module: a raw v3 segment's body, its
+/// codec byte plus a full segment of plaintext (a plaintext, a v2 segment
+/// and an index are all smaller).
+pub const DATA_MAX: usize = PART_SIZE as usize + 1;
+
 /// The sealed segment index's length for a v3 file of `size` bytes: the
 /// precheck before WebCrypto decrypts it.
 pub fn index_sealed_len(size: f64) -> Option<u64> {
@@ -196,6 +201,16 @@ mod tests {
         let body = [&[0u8][..], &[9u8; 100][..]].concat();
         assert_eq!(r.body(1, &body).unwrap().as_ref(), &[9u8; 100][..]);
         assert!(!r.admit(0, u64::from(lens[0])), "nothing after the final");
+    }
+
+    #[test]
+    fn data_max_holds_a_full_raw_v3_body() {
+        // A full incompressible segment is sealed raw: codec byte + 8 MiB.
+        let plain = vec![0u8; PART_SIZE as usize];
+        let (codec, payload) = frame_v3(&plain).unwrap();
+        assert_eq!(codec, 0, "zeros past 32x are sealed raw");
+        assert_eq!(1 + payload.len(), DATA_MAX);
+        assert!(Index::sealed_len(MAX_PARTS) <= DATA_MAX);
     }
 
     #[test]
