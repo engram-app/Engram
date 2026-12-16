@@ -23,14 +23,11 @@ defmodule Engram.MCP.HandlersSearchSnippetTest do
     %{bypass: bypass, user: user, vault: vault}
   end
 
-  # A hit on Big.md whose chunk row holds `text`.
+  # A hit on Big.md's merged point holding "quixotic", the note's content
+  # being `text`.
   defp hit(user, vault, text) do
     note = Engram.Fixtures.insert_note!(user, vault, %{path: "Big.md", title: "Big"})
-
-    %{
-      "id" => Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate(), text: text),
-      "score" => 0.8
-    }
+    %{"id" => Engram.Fixtures.insert_merged_hit!(user, note, text, "quixotic"), "score" => 0.8}
   end
 
   test "a merged hit prints a window of at most 1,500 chars around the match", %{
@@ -38,12 +35,12 @@ defmodule Engram.MCP.HandlersSearchSnippetTest do
     user: user,
     vault: vault
   } do
-    # Search shows the chunk sliced from the note content: ~1.7 KB, one
-    # chunk, longer than the window, the match near its end.
+    # ~24 KB of filler paragraphs, the match near the end: the hit's
+    # merged chunk, sliced from the note content, is longer than the window.
     text =
-      Enum.map_join(1..47, " ", fn
-        44 -> "Sentence 44 holds the quixotic finale."
-        i -> "Sentence #{i} of ordinary filler text."
+      Enum.map_join(1..600, "\n\n", fn
+        550 -> "Paragraph 550 holds the quixotic finale."
+        i -> "Paragraph #{i} of ordinary filler text."
       end)
 
     point = hit(user, vault, text)

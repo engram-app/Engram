@@ -272,6 +272,39 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  A hit on a MERGED point of `note` (several chunks in one point, as
+  indexing stores a note over the per-note cap): the note's content
+  becomes `text`, the note holds the fewest rows its chunks regroup into
+  (`Engram.Indexing.display_chunks/3`) with the chunk holding `match` over
+  `Engram.Parsers.Markdown.max_chunk/0` bytes (so merged), and the returned
+  point id is that chunk's row. Raises when no row count merges it, so a
+  test built on it never passes on a plain chunk.
+  """
+  def insert_merged_hit!(user, note, text, match) do
+    path = note.path || "note.md"
+    n = length(Engram.Parsers.Markdown.parse(text, path))
+
+    {m, pos} =
+      Enum.find_value(1..(n - 1)//1, fn m ->
+        chunks = Engram.Indexing.display_chunks(text, path, m)
+
+        with true <- map_size(chunks) == m,
+             {pos, c} <- Enum.find(chunks, fn {_pos, c} -> String.contains?(c.text, match) end),
+             true <- byte_size(c.text) > Engram.Parsers.Markdown.max_chunk() do
+          {m, pos}
+        else
+          _ -> nil
+        end
+      end) || raise "no row count merges the chunk holding #{inspect(match)}"
+
+    for p <- 0..(m - 1),
+        p != pos,
+        do: insert_chunk!(user, note, Ecto.UUID.generate(), position: p)
+
+    insert_chunk!(user, note, Ecto.UUID.generate(), position: pos, text: text)
+  end
+
+  @doc """
   `insert_chunk!/4` for many `{note_id, point_id}` pairs of one vault, in one
   transaction with bulk inserts. The options apply to every row. Then
   recounts each note's `note_index_state.points` as a real chunk writer
