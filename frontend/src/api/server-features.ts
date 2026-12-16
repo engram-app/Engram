@@ -9,6 +9,9 @@ let blocked = new Set<string>();
 // a store that presigns, for a credential the direct routes accept). Off
 // until a join reply says so.
 let direct = false;
+// The formats a direct upload may seal (`attachment_formats`): [2] until a
+// join reply lists more, so an older server is only ever sent format 2.
+let formats: unknown = [2];
 
 /** Record the features of a sync join reply. A reply without them (an older
  *  server) leaves the state as it was. */
@@ -22,6 +25,7 @@ export function captureServerFeatures(resp: unknown): void {
 	const chunked = "chunked_attachment_upload" in features && features.chunked_attachment_upload;
 	partSize = chunked === true && typeof size === "number" && size > 0 ? size : null;
 	direct = "direct_attachments" in features && features.direct_attachments === true;
+	formats = "attachment_formats" in features ? features.attachment_formats : [2];
 	const list = "blocked_extensions" in features ? features.blocked_extensions : undefined;
 	if (Array.isArray(list)) {
 		blocked = new Set(list.filter((e): e is string => typeof e === "string"));
@@ -36,6 +40,12 @@ export function attachmentPartSize(): number | null {
 /** True when attachments may go straight to storage (sealed here). */
 export function directAttachmentsEnabled(): boolean {
 	return direct;
+}
+
+/** The socket's `attachment_formats` as sent (the direct-transfer core's
+ *  `writeFormat` reads it). */
+export function attachmentFormats(): unknown {
+	return formats;
 }
 
 /**
@@ -54,4 +64,5 @@ export function resetServerFeatures(): void {
 	partSize = null;
 	blocked = new Set();
 	direct = false;
+	formats = [2];
 }
