@@ -201,6 +201,79 @@ defmodule Engram.InsightsTest do
     assert DateTime.diff(c.tools_since, a.tools_since, :second) in -60..60
   end
 
+  # Raw surface_active also keeps 90 days (AnalyticsEventsPrune, #2995): past
+  # it only `surface_active_rollup` remainders are left, which are not a
+  # history. A user who signed up before that bound must read as unknown,
+  # never as inactive, and each report says since when it can tell (#3005).
+  describe "surface_active past its raw retention" do
+    defp old_user do
+      u = signup(120)
+      event(u, "surface_active_rollup", %{"surface" => "web", "count" => 3}, ago(118))
+      u
+    end
+
+    defp near_raw_bound?(at), do: DateTime.diff(at, ago(90), :second) in -60..60
+
+    test "funnel: day2/day7 of an older signup are unknown, not missed" do
+      old = old_user()
+      recent = signup(10)
+      event(recent, "surface_active", %{"surface" => "web"}, ago(2))
+
+      f = Insights.report("funnel", :all)
+      assert near_raw_bound?(f.activity_since)
+
+      for name <- ~w(day2_return day7_return) do
+        s = step(f, name)
+        assert {s.users, s.unknown, s.pct} == {1, 1, 100.0}, name
+      end
+
+      assert step(f, "signed_up").unknown == 0
+
+      old_week = Date.beginning_of_week(DateTime.to_date(old.created_at))
+      assert %{unknown: unknown} = Enum.find(f.by_week, &(&1.week == old_week))
+      assert unknown == %{"day2_return" => 1, "day7_return" => 1}
+      assert [%{unknown: %{"day2_return" => 1, "day7_return" => 1}}] = f.by_source
+    end
+
+    test "path_to_paid: a return older than the bound is marked unknown" do
+      old = old_user()
+      event(old, "surface_active", %{"surface" => "web"}, ago(118))
+      event(old, "payment_completed", %{"amount_bucket" => "under_10"}, ago(95))
+
+      r = Insights.report("path_to_paid", :all)
+      assert near_raw_bound?(r.activity_since)
+      path = Enum.find(r.paths, &(&1.user_id == old.id))
+      refute "day2_return" in Enum.map(path.steps, & &1.step)
+      assert path.unknown == ~w(day2_return day7_return)
+    end
+
+    test "retention: weeks before the bound are unknown, later weeks still count" do
+      old = old_user()
+      event(old, "surface_active", %{"surface" => "web"}, ago(40))
+
+      r = Insights.report("retention", :all)
+      assert near_raw_bound?(r.activity_since)
+
+      cohort = Date.beginning_of_week(DateTime.to_date(old.created_at))
+      all = Enum.find(r.cohorts, &(&1.split == "all" and &1.cohort == cohort))
+      assert hd(all.weeks) == nil
+      assert 100.0 in all.weeks
+
+      assert Enum.find(r.cohorts, &(&1.split == "first_surface")).value == "unknown"
+    end
+
+    test "converters: days_active reads only within the bound" do
+      old = old_user()
+      # A raw row past the bound the prune has not reached yet.
+      event(old, "surface_active", %{"surface" => "web"}, ago(100))
+      event(old, "payment_completed", %{"amount_bucket" => "under_10"}, ago(95))
+
+      c = Insights.report("converters", :all, days: 365)
+      assert near_raw_bound?(c.activity_since)
+      assert Enum.find(c.converters, &(&1.user_id == old.id)).before_paying.days_active == 0
+    end
+  end
+
   test "vaults: size distributions from the latest snapshot, vaults per user, growth" do
     u = signup(5)
     v1 = insert(:vault, user: u)
