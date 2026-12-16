@@ -6,8 +6,8 @@ import { WASM_PATH } from "./engram-core-wasm.test-support";
  *  web app's bundle (and inlined into the plugin's main.js), so growth is a
  *  review decision, not an accident: raise this only with the reason in the
  *  same change. Set from the CI-built release module with zstd linked in
- *  (format v3); see the PR for its measured size. */
-const WASM_BUDGET_BYTES = 400_000;
+ *  (format v3): measured 603,171 bytes (was 73,395 before zstd).  */
+const WASM_BUDGET_BYTES = 640_000;
 
 describe("engram_core.wasm size budget", () => {
 	test(`stays under ${WASM_BUDGET_BYTES} bytes`, () => {
