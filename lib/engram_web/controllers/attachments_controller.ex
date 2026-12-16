@@ -8,10 +8,12 @@ defmodule EngramWeb.AttachmentsController do
   alias EngramWeb.Schemas
 
   alias Engram.Attachments
+  alias Engram.Attachments.Format
   alias Engram.Billing
   alias Engram.FileTime
   alias Engram.Links
   alias Engram.Notes.PathSanitizer
+  alias Engram.PromEx.AttachmentReads
   alias Engram.Storage.MimeWhitelist
 
   action_fallback EngramWeb.FallbackController
@@ -745,6 +747,7 @@ defmodule EngramWeb.AttachmentsController do
          # error, never a 304 a cache could revalidate it with.
          :ok <- Attachments.servable(meta),
          :send <- raw_conditional(conn, params, meta),
+         :ok <- json_fits(params, meta),
          {:ok, att} <- Attachments.load_content(user, meta, lazy: partial_raw?(conn, params)) do
       if params["raw"] == "1" do
         conn
@@ -756,9 +759,24 @@ defmodule EngramWeb.AttachmentsController do
     else
       {:ok, nil} -> conn |> put_status(404) |> json(%{error: "attachment not found"})
       {:not_modified, meta} -> conn |> raw_headers(meta) |> send_resp(304, "")
+      :use_raw_download -> use_raw_download(conn)
       {:error, reason} -> fetch_error(conn, reason)
     end
   end
+
+  # A v3 file too large for the base64 JSON route is refused before its
+  # bytes are loaded: loading opens its first segment through the inflate
+  # gate, work and a read slot that answer would throw away. v1 and v2 keep
+  # their order (the load first), so their answers are unchanged.
+  defp json_fits(%{"raw" => "1"}, _meta), do: :ok
+
+  defp json_fits(_params, meta) do
+    if Format.gated?(meta) and meta.size_bytes > EngramWeb.Endpoint.max_body_bytes(),
+      do: :use_raw_download,
+      else: :ok
+  end
+
+  defp use_raw_download(conn), do: conn |> put_status(409) |> json(%{error: "use_raw_download"})
 
   # A raw HEAD or Range request reads none or only some segments
   # (`send_raw/3`), so the whole-file first-segment read is skipped.
@@ -783,6 +801,19 @@ defmodule EngramWeb.AttachmentsController do
       conn
       |> put_status(410)
       |> json(%{error: "attachment content missing", code: "blob_missing", reason: "unverified"})
+
+  # A v3 read the inflate gate refused (spec 2026-12-16 section 6): the
+  # user's ninth concurrent read on this node, or a first segment that
+  # waited past its cap. Always before any header. `verify_pending` is the
+  # one 503 shipped plugins retry; `reason` is for logs only.
+  defp fetch_error(conn, :read_busy) do
+    AttachmentReads.busy()
+
+    conn
+    |> put_resp_header("retry-after", Integer.to_string(Attachments.verify_retry_after_s()))
+    |> put_status(503)
+    |> json(%{error: "attachment is being verified", code: "verify_pending", reason: "read_busy"})
+  end
 
   # Its read-back is still running: never served before the verdict.
   defp fetch_error(conn, :verify_pending),
@@ -847,8 +878,10 @@ defmodule EngramWeb.AttachmentsController do
     end
   end
 
-  defp send_raw(conn, _user, %{content: bytes} = att) when is_binary(bytes),
-    do: AttachmentRawResponse.send(conn, att, inline_safe?(att.mime_type))
+  defp send_raw(conn, _user, %{content: bytes} = att) when is_binary(bytes) do
+    AttachmentReads.served(att, byte_size(bytes))
+    AttachmentRawResponse.send(conn, att, inline_safe?(att.mime_type))
+  end
 
   # Format v2: streamed segment by segment, so a Range costs only the
   # segments it touches. The body is trimmed to exactly the requested bytes.
@@ -866,6 +899,8 @@ defmodule EngramWeb.AttachmentsController do
         |> AttachmentRawResponse.send(%{att | content: ""}, inline_safe?(att.mime_type))
 
       :full ->
+        AttachmentReads.served(att, size)
+
         conn
         |> put_resp_header("content-length", Integer.to_string(size))
         |> AttachmentRawResponse.send(att, inline_safe?(att.mime_type))
@@ -873,6 +908,8 @@ defmodule EngramWeb.AttachmentsController do
       {first, last} ->
         case Attachments.segment_stream(user, att, first, last) do
           {:ok, stream} ->
+            AttachmentReads.served(att, last - first + 1)
+
             conn
             |> put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
             |> put_resp_header("content-length", Integer.to_string(last - first + 1))
@@ -917,7 +954,7 @@ defmodule EngramWeb.AttachmentsController do
     # The base64 body of a file over the single-request ceiling is the
     # oversized response this ceiling exists to prevent.
     if att.size_bytes > EngramWeb.Endpoint.max_body_bytes() do
-      conn |> put_status(409) |> json(%{error: "use_raw_download"})
+      use_raw_download(conn)
     else
       case collect_segments(stream) do
         {:ok, bytes} -> show_json(conn, %{att | content: bytes})

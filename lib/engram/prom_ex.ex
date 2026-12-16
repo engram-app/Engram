@@ -44,6 +44,7 @@ defmodule Engram.PromEx do
       Engram.PromEx.Native,
       Engram.PromEx.WebSocket,
       Engram.PromEx.Egress,
+      Engram.PromEx.AttachmentReads,
       Engram.PromEx.OAuth
     ]
   end

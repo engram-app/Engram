@@ -83,7 +83,9 @@ defmodule Engram.Test.AttachmentsV3 do
     index = Native.segment_index_seal(index_lens, key, raw_id(att.upload_id), size)
     true = is_binary(index)
     {:ok, part, count} = SegmentedCipher.layout(size)
-    {:ok, version} = Engram.Storage.InMemory.put(att.storage_key, object)
+
+    {:ok, version} =
+      Engram.Storage.written_version(Engram.Storage.adapter().put(att.storage_key, object, []))
 
     set = [
       encryption_version: 3,
