@@ -470,6 +470,16 @@ describe("fallback to the server routes", () => {
 		},
 	);
 
+	test.each([
+		["403", () => Promise.reject(new ApiError(403, "forbidden"))],
+		["404", () => Promise.reject(new ApiError(404, "not_found"))],
+	])("a start refused with %s opened nothing: no abort, then falls back", async (_n, fail) => {
+		fake.onStart = fail;
+		const out = await uploadAttachment(file(10), "a.bin", { partSize: PART });
+		expect(out.attachment).toMatchObject({ id: "srv" });
+		expect(del).not.toHaveBeenCalled();
+	});
+
 	test("403 read_only_vault is terminal, not a fallback", async () => {
 		fake.onStart = () => Promise.reject(new ApiError(403, "read_only_vault"));
 		await expect(uploadAttachment(file(10), "a.bin", { partSize: PART })).rejects.toMatchObject({

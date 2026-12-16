@@ -406,6 +406,8 @@ defmodule EngramWeb.UserSocketTest do
 
       assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
       assert [{:websocket, _}] = Plug.Test.sent_upgrades(conn)
+      # Only `phoenix` is negotiated; the credential entry is never echoed.
+      assert Plug.Conn.get_resp_header(conn, "sec-websocket-protocol") == ["phoenix"]
     end
 
     test "a query-param token still upgrades the socket", %{token: token} do
@@ -418,6 +420,88 @@ defmodule EngramWeb.UserSocketTest do
       conn = ws_upgrade("/socket/websocket?vsn=2.0.0", "phoenix")
 
       assert conn.status == 403
+    end
+
+    # Phoenix 1.8.17 decodes this value without raising and answers a bad one
+    # with a 400; pinned so a dependency change can't make it a 500.
+    test "a malformed header token is refused, not a server error" do
+      for encoded <- ["!!!", "QQ=", "A", "é", ""] do
+        log =
+          capture_log(fn ->
+            conn =
+              ws_upgrade(
+                "/socket/websocket?vsn=2.0.0",
+                "phoenix, base64url.bearer.phx." <> encoded
+              )
+
+            assert conn.status in [400, 403], "expected a refusal for #{inspect(encoded)}"
+          end)
+
+        # An empty entry decodes to no token, so the socket refuses it like any
+        # missing credential: Phoenix's info-level REFUSED CONNECTION line,
+        # parameters only. What must never appear is an error line or the
+        # header itself.
+        refute log =~ "[error]", "unexpected error log for #{inspect(encoded)}: #{log}"
+        refute log =~ "bearer.phx", "header logged for #{inspect(encoded)}: #{log}"
+
+        if encoded != "" do
+          assert log == "", "unexpected log for #{inspect(encoded)}: #{log}"
+        end
+      end
+    end
+
+    test "a malformed header token is refused even with a valid query token", %{token: token} do
+      conn =
+        ws_upgrade(
+          "/socket/websocket?vsn=2.0.0&token=#{URI.encode_www_form(token)}",
+          "phoenix, base64url.bearer.phx.!!!"
+        )
+
+      assert conn.status == 400
+    end
+
+    # Phoenix answers a header it can't negotiate `phoenix` from with a 403 and
+    # a `Logger.error` that inspects the raw header: anyone can flood error
+    # logs, and with two credential entries (which Phoenix leaves in place)
+    # the log line carries the token.
+    test "an unnegotiable header is refused without an error log", %{token: token} do
+      encoded = Base.encode64(token, padding: false)
+
+      for header <- [
+            "",
+            " , ",
+            "x",
+            "base64url.bearer.phx.#{encoded}, x",
+            "base64url.bearer.phx.#{encoded}, base64url.bearer.phx.#{encoded}"
+          ] do
+        log =
+          capture_log(fn ->
+            conn = ws_upgrade("/socket/websocket?vsn=2.0.0", header)
+            assert conn.status == 403, "expected a refusal for #{inspect(header)}"
+          end)
+
+        refute log =~ encoded, "token logged for #{inspect(header)}"
+        assert log == "", "unexpected log for #{inspect(header)}: #{log}"
+      end
+    end
+
+    test "a token entry alone still upgrades the socket", %{token: token} do
+      header = "base64url.bearer.phx." <> Base.encode64(token, padding: false)
+      conn = ws_upgrade("/socket/websocket?vsn=2.0.0", header)
+
+      assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
+    end
+
+    test "two token entries beside phoenix fall back to the query token", %{token: token} do
+      entry = "base64url.bearer.phx." <> Base.encode64(token, padding: false)
+
+      conn =
+        ws_upgrade(
+          "/socket/websocket?vsn=2.0.0&token=#{URI.encode_www_form(token)}",
+          "phoenix, #{entry}, #{entry}"
+        )
+
+      assert conn.state == :upgraded, "expected an upgrade, got HTTP #{inspect(conn.status)}"
     end
 
     defp ws_upgrade(path, protocols) do

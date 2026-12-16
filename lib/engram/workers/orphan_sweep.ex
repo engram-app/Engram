@@ -78,9 +78,6 @@ defmodule Engram.Workers.OrphanSweep do
   @trashed_cursor "orphan_sweep:trashed"
   # Trashed notes examined per run: one `notes_path_tomb` page.
   @trashed_page 1000
-  # `SET LOCAL` of both sort methods off: see `trashed_page/1`.
-  @index_order_only "SELECT set_config('enable_sort', 'off', true), " <>
-                      "set_config('enable_incremental_sort', 'off', true)"
   # Above this share of the scanned collection, the diff is telling us the
   # authority is wrong, not that the points are strays. See `runaway?/2`.
   @max_candidate_ratio 0.10
@@ -781,29 +778,20 @@ defmodule Engram.Workers.OrphanSweep do
   # this index on any table where the choice matters. If the index is missing
   # (a failed CONCURRENTLY build) the plan falls back to a Sort, as before.
   #
-  # Unnamed, so each run is planned under these settings, not from a cached
-  # plan. Rolled back, not committed (it only reads): the SET LOCALs end with
-  # this transaction even inside an enclosing one, where a committed savepoint
-  # would leave them on for every later statement.
+  # Unnamed, sorts off for this read only: `Repo.index_order_only/2`.
   defp trashed_page(cursor) do
     repo = maintenance_repo()
 
     Repo.cross_tenant(fn ->
-      {:error, {:page, page}} =
-        repo.transaction(fn ->
-          repo.query!(@index_order_only)
-
-          Note
-          |> where([n], not is_nil(n.deleted_at) and n.kind == "note")
-          |> after_trashed(cursor)
-          |> order_by([n], asc: n.vault_id, asc: n.path_id, asc: n.seq)
-          |> limit(^trashed_page_size())
-          |> select([n], map(n, [:id, :user_id, :vault_id, :path_id, :seq, :path_hmac]))
-          |> repo.all(prepare: :unnamed)
-          |> then(&repo.rollback({:page, &1}))
-        end)
-
-      page
+      Repo.index_order_only(repo, fn ->
+        Note
+        |> where([n], not is_nil(n.deleted_at) and n.kind == "note")
+        |> after_trashed(cursor)
+        |> order_by([n], asc: n.vault_id, asc: n.path_id, asc: n.seq)
+        |> limit(^trashed_page_size())
+        |> select([n], map(n, [:id, :user_id, :vault_id, :path_id, :seq, :path_hmac]))
+        |> repo.all(prepare: :unnamed)
+      end)
     end)
   end
 

@@ -83,6 +83,7 @@ defmodule Engram.PromEx.Search do
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
+  @keyword_repair_event [:engram, :keyword_reconcile, :repair]
   @feed_trim_event [:engram, :keyword_feed, :trim]
   @hit_dropped_event [:engram, :search, :hit_dropped]
   @text_missing_event [:engram, :search, :text_missing]
@@ -235,6 +236,16 @@ defmodule Engram.PromEx.Search do
           event_name: @keyword_reconcile_event,
           measurement: :pushed,
           description: "Notes the kwsearch reconcile pushed through /bulk."
+        ),
+        # Notes a diff walk pushed: each one a write the keyword feed should
+        # have made (a missing feed row or a race with one in flight).
+        # Alert on any increase.
+        sum(
+          metric_prefix ++ [:keyword_reconcile_repaired, :total],
+          event_name: @keyword_repair_event,
+          measurement: :notes,
+          description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
+          tags: [:mode]
         ),
         sum(
           metric_prefix ++ [:keyword_reconcile_skipped, :total],

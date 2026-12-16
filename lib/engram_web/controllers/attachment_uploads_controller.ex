@@ -171,8 +171,9 @@ defmodule EngramWeb.AttachmentUploadsController do
         "Returns 409 `missing_parts` (with the part numbers) while any part is missing, the " <>
         "session staying resumable, and 402 `attachments_quota_exceeded` when the file no " <>
         "longer fits the quota, the session then being dropped. Safe to retry: once committed, " <>
-        "a repeat complete returns the same attachment (404 if it was since deleted or " <>
-        "overwritten). An optional `base_hash` makes the commit compare-and-swap, as on " <>
+        "a repeat complete returns the same attachment (404 `upload_superseded` if it was " <>
+        "since deleted or overwritten: done, never re-send the file; a plain 404 `not_found` " <>
+        "is a session that never committed). An optional `base_hash` makes the commit compare-and-swap, as on " <>
         "`POST /api/attachments`: a stale one returns 409 `version_conflict`, the session staying open so a " <>
         "complete with the current hash commits it without re-uploading.",
     tags: ["Attachments"],
