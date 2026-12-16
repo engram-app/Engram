@@ -748,7 +748,8 @@ defmodule EngramWeb.AttachmentsController do
          :ok <- Attachments.servable(meta),
          :send <- raw_conditional(conn, params, meta),
          :ok <- json_fits(params, meta),
-         {:ok, att} <- Attachments.load_content(user, meta, lazy: partial_raw?(conn, params)) do
+         {:ok, att} <-
+           Attachments.load_content(user, meta, lazy: partial_raw?(conn, params, meta)) do
       if params["raw"] == "1" do
         conn
         |> raw_headers(att)
@@ -780,10 +781,14 @@ defmodule EngramWeb.AttachmentsController do
 
   # A raw HEAD or Range request reads none or only some segments
   # (`send_raw/3`), so the whole-file first-segment read is skipped.
-  defp partial_raw?(conn, params),
+  # A Range header `byte_range/2` ignores (a suffix, a multi-range, a reversed
+  # range) is served whole, so it reads eagerly like any full read: a v3
+  # gate refusal or a missing object then answers before any header.
+  defp partial_raw?(conn, params, meta),
     do:
       params["raw"] == "1" and
-        (EngramWeb.Endpoint.head_request?(conn) or get_req_header(conn, "range") != [])
+        (EngramWeb.Endpoint.head_request?(conn) or
+           byte_range(get_req_header(conn, "range"), meta.size_bytes) != :full)
 
   # A live row with no blob (#2159): permanent, not a storage outage, so not
   # a 5xx a client retries. A segment read reports the same as `:not_found`.

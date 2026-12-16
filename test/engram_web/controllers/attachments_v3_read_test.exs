@@ -81,6 +81,32 @@ defmodule EngramWeb.AttachmentsV3ReadTest do
     assert get(conn, "/api/attachments/n.txt?raw=1").status == 200
   end
 
+  # A Range header the server does not honour (a suffix range, as media
+  # players send, or a multi-range) is answered as a full 200. That read
+  # must open its first segment before any header like any full read, so
+  # a gate refusal is a 503, never a 200 cut off after its headers.
+  test "an ignored Range header refuses before any header, never mid-body",
+       %{conn: conn, user: user, plain: plain} do
+    for range <- ["bytes=-10", "bytes=0-9,20-29", "bytes=9-0"] do
+      assert conn
+             |> put_req_header("range", range)
+             |> get("/api/attachments/n.txt?raw=1")
+             |> response(200) == plain
+    end
+
+    tickets = for _ <- 1..InflateGate.max_reads_per_user(), do: elem(InflateGate.open(user.id), 1)
+
+    for range <- ["bytes=-10", "bytes=0-9,20-29", "bytes=9-0"] do
+      assert_read_busy(
+        conn
+        |> put_req_header("range", range)
+        |> get("/api/attachments/n.txt?raw=1")
+      )
+    end
+
+    for t <- tickets, do: InflateGate.close(t)
+  end
+
   test "a first segment that waits past the cap is 503 read_busy", %{conn: conn} do
     Application.put_env(:engram, InflateGate, first_wait_ms: 100)
     on_exit(fn -> Application.delete_env(:engram, InflateGate) end)
