@@ -7,7 +7,7 @@ defmodule Engram.Notes.CrdtCheckpointLegacyRowTest do
   (`dek_version = 1`) row the compaction and structural branches do exactly that
   while leaving content/title/path/folder/tags bound under the EMPTY AAD.
 
-  After such a write `decrypt_aad/3` hands the bound AAD to v1 envelopes, so:
+  After such a write `row_aad/3` hands the bound AAD to v1 envelopes, so:
 
     * the note reads as `{:error, :decrypt_failed}`
     * `list_tree_notes` uses `PathCrypto.decrypt!`, so ONE such row 500s the

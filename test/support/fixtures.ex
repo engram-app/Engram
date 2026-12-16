@@ -307,8 +307,9 @@ defmodule Engram.Fixtures do
   end
 
   # `insert_chunks!/4` with `:text`: every note's content becomes the text
-  # (one bulk UPDATE), and each note's row checksum is that of the chunk at
-  # `pos` search will derive from it, for the row count the note will hold.
+  # (`write_note_body!/2`, under the row's AAD rule `Crypto.row_aad/3`), and
+  # each note's row checksum is that of the chunk at `pos` search will
+  # derive from it, for the row count the note will hold.
   # No chunk there: the checksum of the text itself, which search finds no
   # position for (it shows the payload, as for a note edited since).
   defp put_chunk_text!(user, pairs, pos, opts) do
@@ -330,32 +331,15 @@ defmodule Engram.Fixtures do
         )
       )
 
-    {bodies, sums} =
-      rows
-      |> Enum.map(fn {id, dek_version, held} ->
-        aad =
-          if Engram.Crypto.aad_bound?(dek_version),
-            do: Engram.Crypto.aad_for_row(:notes, :content, id),
-            else: <<>>
+    Map.new(rows, fn {id, dek_version, held} ->
+      aad = Engram.Crypto.row_aad(%Note{id: id, dek_version: dek_version}, :notes, :content)
+      {ct, nonce} = Envelope.encrypt(text, dek, aad)
+      :ok = write_note_body!(id, content_ciphertext: ct, content_nonce: nonce)
 
-        {ct, nonce} = Envelope.encrypt(text, dek, aad)
-        chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
-        shown = get_in(chunks, [pos, :text]) || text
-
-        {{Ecto.UUID.dump!(id), Envelope.merge(nonce, ct)},
-         {id, Engram.Indexing.text_sum(ck, shown)}}
-      end)
-      |> Enum.unzip()
-
-    {body_ids, cts} = Enum.unzip(bodies)
-
-    Repo.query!(
-      "UPDATE note_bodies b SET content_ct = v.ct FROM unnest($1::uuid[], $2::bytea[]) AS v(id, ct) " <>
-        "WHERE b.note_id = v.id",
-      [body_ids, cts]
-    )
-
-    Map.new(sums)
+      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
+      shown = get_in(chunks, [pos, :text]) || text
+      {id, Engram.Indexing.text_sum(ck, shown)}
+    end)
   end
 
   @doc """

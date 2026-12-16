@@ -2721,7 +2721,7 @@ defmodule Engram.Attachments do
   # the schema (ciphertext/nonce/hmac fields besides path, storage_key,
   # version, seq, dek_version_pending, ...) was dead weight on the wire and
   # in the decode step. `struct(a, fields)` keeps a real %Attachment{}
-  # struct (decrypt_aad/3 pattern-matches `%_{dek_version: v}`), just with
+  # struct (row_aad/3 pattern-matches `%_{dek_version: v}`), just with
   # only these fields populated.
   # Plus `Location.fields/0`: where a row is shown (S6 step 6).
   @tree_attachment_fields ~w(id dek_version path_ciphertext path_nonce mime_type size_bytes mtime_at updated_at content_hash
@@ -3730,7 +3730,7 @@ defmodule Engram.Attachments do
 
   # One NIF call for the whole list (the same batch the sync manifest uses)
   # instead of a get_dek + NIF round trip per row. The AAD per row is the one
-  # decrypt_aad/3 builds: the row's own id when dek_version >= the bound
+  # row_aad/3 builds: the row's own id when dek_version >= the bound
   # version, empty for legacy rows. Any failure (a corrupt or mis-bound row,
   # a nil-ciphertext legacy row, no DEK) falls back to decrypt_each/3, so the
   # skip-and-log behavior and every result stay exactly what they were.

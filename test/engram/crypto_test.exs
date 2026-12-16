@@ -129,7 +129,7 @@ defmodule Engram.CryptoTest do
   end
 
   # The attachment batch decrypt picks each row's AAD with aad_bound?/1; the
-  # per-row path (decrypt_aad/3) must agree on EVERY version, nil included, or
+  # per-row path (row_aad/3) must agree on EVERY version, nil included, or
   # a row the per-row path reads fails the batch and drags the whole listing
   # onto the slow path.
   describe "aad_bound?/1" do
@@ -154,10 +154,23 @@ defmodule Engram.CryptoTest do
       end
     end
 
-    test "nil reads as bound, like decrypt_aad/3's guard" do
+    test "nil reads as bound, like row_aad/3's guard" do
       assert Crypto.aad_bound?(nil)
       refute Crypto.aad_bound?(1)
       assert Crypto.aad_bound?(2)
+    end
+
+    test "row_aad/3: the bind string for a bound row, empty for legacy or no version" do
+      id = Ecto.UUID.generate()
+      bound = Crypto.aad_for_row(:notes, :content, id)
+
+      assert Crypto.row_aad(%Engram.Notes.Note{id: id, dek_version: 2}, :notes, :content) == bound
+
+      assert Crypto.row_aad(%Engram.Notes.Note{id: id, dek_version: nil}, :notes, :content) ==
+               bound
+
+      assert Crypto.row_aad(%Engram.Notes.Note{id: id, dek_version: 1}, :notes, :content) == <<>>
+      assert Crypto.row_aad(%{id: id}, :notes, :content) == <<>>
     end
   end
 
