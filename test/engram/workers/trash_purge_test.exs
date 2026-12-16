@@ -317,32 +317,63 @@ defmodule Engram.Workers.TrashPurgeTest do
     # that wins with 300 tombstones only at a correlation near 0. With 3000
     # the trashed index wins at any correlation (285 against 555 at 0), so
     # the assertion no longer depends on which value ANALYZE lands on.
+    #
+    # The trash is spread over 25 owners, as in prod: with one owner every
+    # `user_id = $1` matches all of it, and the cost of a walk of
+    # `notes_trashed_deleted_at` ties the per-owner range on a 75-row index.
     for _ <- 1..200, do: insert(:note, user: u, vault: v)
-    for d <- 1..50, do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
-    tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
 
-    # The record is built in FROM, once per row: `(jsonb_populate_record(...)).*`
-    # in the select list runs the function once per column of `notes`, which
-    # took 37 s for 3000 rows.
+    for _ <- 1..25 do
+      owner = insert(:user)
+      vault = insert(:vault, user: owner)
+      for d <- [20, 40], do: insert(:note, user: owner, vault: vault, deleted_at: days_ago(d))
+    end
+
+    tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
+    clone!(tomb, 3000)
+
+    # The walk over owners and the read of the served owners' due notes.
+    [_walk, _take] = statements = discovery_statements(fn -> TrashPurge.run(50, 10) end)
+
+    for {sql, _params} <- statements do
+      plan =
+        Engram.QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true, bitmapscan: false)
+
+      assert plan =~ "notes_trashed_user_deleted_at", plan
+      refute plan =~ "Seq Scan", plan
+      refute plan =~ "Sort", "the index order should serve ORDER BY deleted_at\n" <> plan
+    end
+  end
+
+  # `n` copies of `note` with fresh ids. The record is built in FROM, once
+  # per row: `(jsonb_populate_record(...)).*` in the select list runs the
+  # function once per column of `notes`, which took 37 s for 3000 rows.
+  defp clone!(note, n) do
     Repo.query!(
       """
       INSERT INTO notes
       SELECT r.*
-      FROM notes n, generate_series(1, 3000) g,
+      FROM notes n, generate_series(1, $2::int) g,
         jsonb_populate_record(NULL::notes, to_jsonb(n) ||
-          jsonb_build_object('id', gen_random_uuid(), 'seq', n.seq + 1000000 + g)) r
+          jsonb_build_object('id', gen_random_uuid(),
+            'seq', n.seq + 1000000 + g + (SELECT count(*) FROM notes))) r
       WHERE n.id = $1
       """,
-      [Ecto.UUID.dump!(tomb.id)],
+      [Ecto.UUID.dump!(note.id), n],
       timeout: 120_000
     )
+  end
 
-    {_, queries} = Engram.QueryRecorder.record(fn -> TrashPurge.run(0, 0) end)
-    [sql] = for s <- Engram.QueryPlan.reading(queries, "notes"), s =~ "deleted_at", do: s
+  # The `{sql, params}` of each discovery statement `fun` sends: TrashPurge's
+  # own reads of `notes`, not the strips'.
+  defp discovery_statements(fun) do
+    me = self()
+    {_, queries} = Engram.QueryRecorder.record(fun)
 
-    plan = Engram.QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true, bitmapscan: false)
-    assert plan =~ "notes_trashed_deleted_at", plan
-    refute plan =~ "Sort", "the index order should serve ORDER BY deleted_at\n" <> plan
+    for %{sql: sql, params: params, pid: ^me, caller: caller} <- queries,
+        sql =~ ~s(FROM "notes"),
+        String.starts_with?(caller, "Engram.Workers.TrashPurge."),
+        do: {sql, params}
   end
 
   test "a second run is a no-op", %{user: u, vault: v} do
@@ -638,6 +669,127 @@ defmodule Engram.Workers.TrashPurgeTest do
 
       assert stripped?(theirs.id), "not-yet-due trash starved another owner"
     end
+  end
+
+  describe "bounded discovery (Engram#2996)" do
+    # The issue's scenario: an owner on a 365-day window with a backlog past
+    # 30 days that is not yet due, so every run passes over it. On main the
+    # second keyset page filtered `user_id NOT IN (...)` over an index on
+    # `deleted_at` alone and walked every row of that backlog. Measured as
+    # prod runs it: EXPLAIN (ANALYZE, BUFFERS) of each recorded discovery
+    # statement, with its recorded values, as `engram_maintenance`.
+    test "the buffers a run reads do not grow with one owner's backlog", %{user: u, vault: v} do
+      switch_on()
+      insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 365})
+      backlog = insert(:note, user: u, vault: v, deleted_at: days_ago(90))
+
+      clone!(backlog, 300)
+      small = discovery_buffers()
+      clone!(backlog, 1500)
+      big = discovery_buffers()
+
+      assert big <= small + 30,
+             "discovery read #{small} buffers with a 301-note backlog, #{big} with 1801"
+    end
+
+    # On main `cutoff/2` read the user, its subscription and its override
+    # once per owner: about 3 queries an owner, up to 1,500 owners a run.
+    test "a run loads its owners' windows in a fixed number of queries" do
+      switch_on()
+
+      [one, four] =
+        for n <- [1, 4] do
+          for _ <- 1..n do
+            owner = insert(:user)
+            trashed_note(owner, insert(:vault, user: owner), 31)
+          end
+
+          fn -> assert :ok = TrashPurge.run(50, 10) end
+          |> query_sources()
+          |> Enum.count(&(&1 in ["users", "subscriptions", "user_limit_overrides"]))
+        end
+
+      assert one == four, "1 owner: #{one} window queries, 4 owners: #{four}"
+    end
+
+    test "owners past the walk's cap are served by the next run" do
+      switch_on()
+      low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
+      high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
+      first = trashed_note(low, insert(:vault, user: low), 31).note
+      second = trashed_note(high, insert(:vault, user: high), 100).note
+
+      assert :ok = TrashPurge.run(50, 10, 1)
+      assert stripped?(first.id)
+      assert untouched?(second.id)
+
+      assert :ok = TrashPurge.run(50, 10, 1)
+      assert stripped?(second.id)
+    end
+
+    # A full batch leaves a due owner waiting: the next run starts at it
+    # rather than past the walk, which would skip it until the walk wraps.
+    test "an owner left waiting by a full batch is served by the next run" do
+      switch_on()
+
+      [a, b, c] =
+        for id <- ["1", "2", "3"],
+            do:
+              insert(:user, id: id <> String.duplicate("0", 7) <> "-0000-7000-8000-000000000000")
+
+      waiting = trashed_note(a, insert(:vault, user: a), 40).note
+      oldest = trashed_note(b, insert(:vault, user: b), 100).note
+      past = trashed_note(c, insert(:vault, user: c), 35).note
+
+      assert :ok = TrashPurge.run(1, 10, 2)
+      assert stripped?(oldest.id)
+      assert untouched?(waiting.id)
+
+      assert :ok = TrashPurge.run(1, 10, 2)
+      assert stripped?(waiting.id), "the waiting owner was skipped"
+      assert untouched?(past.id)
+    end
+
+    # `batch` caps notes, not owners: a served owner whose notes the cap cut
+    # got nothing this run, so it is still waiting. Moving the cursor past
+    # the walk would skip it until the walk wraps (a full owner cycle).
+    test "a served owner the batch cap cut is served by the next run" do
+      switch_on()
+
+      [a, b, c] =
+        for id <- ["1", "2", "3"],
+            do:
+              insert(:user, id: id <> String.duplicate("0", 7) <> "-0000-7000-8000-000000000000")
+
+      va = insert(:vault, user: a)
+      first = trashed_note(a, va, 100).note
+      second = trashed_note(a, va, 99).note
+      cut = trashed_note(b, insert(:vault, user: b), 40).note
+      _not_due = trashed_note(c, insert(:vault, user: c), 1).note
+
+      assert :ok = TrashPurge.run(2, 2, 2)
+      assert stripped?(first.id) and stripped?(second.id)
+      assert untouched?(cut.id)
+
+      assert :ok = TrashPurge.run(2, 2, 2)
+      assert stripped?(cut.id), "the owner cut by the batch cap was skipped"
+    end
+  end
+
+  # Shared buffers (hit + read) of one run's discovery statements, each
+  # re-run under EXPLAIN (ANALYZE, BUFFERS) with its recorded values as
+  # `engram_maintenance`. Adds a due owner first, so the run serves someone.
+  defp discovery_buffers do
+    other = insert(:user)
+    trashed_note(other, insert(:vault, user: other), 31)
+
+    fn -> assert :ok = TrashPurge.run(50, 10) end
+    |> discovery_statements()
+    |> Enum.map(fn {sql, params} ->
+      Engram.QueryPlan.rls_plans(other.id, sql, params, role: "engram_maintenance").custom
+      |> Engram.QueryPlan.buffers()
+    end)
+    |> Enum.sum()
   end
 
   describe "the per-note strip job (T1c)" do
