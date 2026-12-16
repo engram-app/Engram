@@ -15,7 +15,9 @@ export default function AttachmentImg({ path, alt }: { path: string; alt?: strin
 	useEffect(() => {
 		let revoke: string | null = null;
 		let cancelled = false;
-		fetchAttachmentBlob(path)
+		// Aborting stops a verify_pending retry wait once the image unmounts.
+		const abort = new AbortController();
+		fetchAttachmentBlob(path, { signal: abort.signal })
 			.then((blob) => {
 				if (cancelled) {
 					return;
@@ -37,6 +39,7 @@ export default function AttachmentImg({ path, alt }: { path: string; alt?: strin
 			});
 		return () => {
 			cancelled = true;
+			abort.abort();
 			if (revoke) {
 				URL.revokeObjectURL(revoke);
 			}
