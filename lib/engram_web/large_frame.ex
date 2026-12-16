@@ -61,9 +61,11 @@ defmodule EngramWeb.LargeFrame do
   """
   @spec collect_after(non_neg_integer()) :: :ok
   def collect_after(bytes) when bytes > @threshold do
-    case Process.get(:"$process_label") do
-      {Phoenix.Socket, _handler, _id} -> send(self(), :garbage_collect)
-      {Phoenix.Channel, EngramWeb.CrdtChannel, _topic} -> send(self(), :collect_large_frame)
+    {pid, label} = target()
+
+    case label do
+      {Phoenix.Socket, _handler, _id} -> send(pid, :garbage_collect)
+      {Phoenix.Channel, EngramWeb.CrdtChannel, _topic} -> send(pid, :collect_large_frame)
       _ -> :ok
     end
 
@@ -71,4 +73,25 @@ defmodule EngramWeb.LargeFrame do
   end
 
   def collect_after(_bytes), do: :ok
+
+  # Phoenix >= 1.8.19 decodes a message over a 16th of `:max_parse_heap_size`
+  # (250 KB by default) in a short-lived worker, so the serializer runs in an
+  # unlabelled child of the socket transport. The transport is the process
+  # that holds the frame, so the collection goes to the worker's parent.
+  defp target do
+    case Process.get(:"$process_label") do
+      nil -> parent_target()
+      label -> {self(), label}
+    end
+  end
+
+  defp parent_target do
+    with {:parent, parent} when is_pid(parent) <- Process.info(self(), :parent),
+         {:dictionary, dict} <- Process.info(parent, :dictionary),
+         {Phoenix.Socket, _, _} = label <- dict[:"$process_label"] do
+      {parent, label}
+    else
+      _ -> {self(), nil}
+    end
+  end
 end
