@@ -46,14 +46,13 @@ defmodule Engram.Notes.BodyDriftAudit do
   """
   import Ecto.Query
 
-  alias Engram.Accounts.User
   alias Engram.Backfill.Throttle
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtText, CrdtUpdateLog, Location, Note, NoteBody}
+  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtText, CrdtUpdateLog, Location, Note}
+  alias Engram.Notes.{NoteBody, NoteScan}
   alias Engram.Repo
-  alias Engram.Vaults.Vault
 
   require Logger
 
@@ -80,9 +79,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   """
   @spec run(keyword()) :: {:ok, map()} | {:error, :no_maintenance_repo}
   def run(opts \\ []) do
-    if Repo.maintenance() == Repo and Engram.Repo.TenancyGuard.enforced?() do
-      {:error, :no_maintenance_repo}
-    else
+    with :ok <- NoteScan.guard() do
       handler = {__MODULE__, self()}
       me = self()
 
@@ -132,7 +129,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   defp walk(opts, acc, after_id, limit) do
     hold(opts)
-    batch = positive(opts, :batch, @batch)
+    batch = NoteScan.positive(opts, :batch, @batch)
     batch = if limit, do: min(batch, limit), else: batch
 
     case page(opts, after_id, batch) do
@@ -165,11 +162,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   end
 
   # One keyset page of `{user, vault, note_id, has_tail}` off the maintenance
-  # pool (RLS would hide other tenants): owners and tail presence in three
-  # batched reads, never one per note.
+  # pool (RLS would hide other tenants): owners (`NoteScan.owned/1`) and tail
+  # presence in batched reads, never one per note.
   defp page(opts, after_id, batch) do
-    repo = Repo.maintenance()
-
     query =
       from(n in Note,
         where: n.kind == "note" and is_nil(n.deleted_at),
@@ -181,46 +176,32 @@ defmodule Engram.Notes.BodyDriftAudit do
     query = if after_id, do: where(query, [n], n.id > ^after_id), else: query
     query = if id = opts[:user_id], do: where(query, [n], n.user_id == ^id), else: query
 
-    Repo.cross_tenant(fn ->
-      rows = repo.all(query)
-      users = owners(repo, User, Enum.map(rows, &elem(&1, 0)))
-      vaults = owners(repo, Vault, Enum.map(rows, &elem(&1, 1)))
-      ids = Enum.map(rows, &elem(&1, 2))
+    rows = NoteScan.owned(query)
+    ids = Enum.map(rows, &elem(&1, 2))
 
-      tails =
-        repo.all(
+    tails =
+      Repo.cross_tenant(fn ->
+        Repo.maintenance().all(
           from(l in CrdtUpdateLog, where: l.note_id in ^ids, distinct: true, select: l.note_id)
         )
-        |> MapSet.new()
+      end)
+      |> MapSet.new()
 
-      Enum.map(rows, fn {u, v, id} -> {users[u], vaults[v], id, MapSet.member?(tails, id)} end)
-    end)
-  end
-
-  defp owners(repo, schema, ids) do
-    ids = Enum.uniq(ids)
-    repo.all(from(r in schema, where: r.id in ^ids)) |> Map.new(&{&1.id, &1})
+    Enum.map(rows, fn {user, vault, id} -> {user, vault, id, MapSet.member?(tails, id)} end)
   end
 
   defp tally({user, vault, note_id, tail?}, acc, opts) do
+    # A raise is counted as `:error` for this note and the run goes on.
     acc =
-      case safe_check(user, vault, note_id, tail?) do
+      case NoteScan.safe(fn -> check(user, vault, note_id, tail?) end) do
         {:ok, outcome} -> record(acc, outcome, note_id)
         {:error, reason} -> %{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}
       end
 
     acc = %{acc | scanned: acc.scanned + 1, last_id: note_id}
-    if rem(acc.scanned, positive(opts, :progress_every, @progress_every)) == 0, do: progress(acc)
+    every = NoteScan.positive(opts, :progress_every, @progress_every)
+    if rem(acc.scanned, every) == 0, do: progress(acc)
     acc
-  end
-
-  # Not swallowing: a raise is counted as `:error` for this note and the run
-  # goes on. The exception stays out of the result and logs, since its
-  # message can carry decrypted bytes.
-  defp safe_check(user, vault, note_id, tail?) do
-    check(user, vault, note_id, tail?)
-  rescue
-    _ -> {:error, :error}
   end
 
   defp check(user, vault, _note_id, _tail?) when is_nil(user) or is_nil(vault),
@@ -423,13 +404,6 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   defp client_bucket(n) do
     Enum.find_value(@client_buckets, "1000+", fn {max, name} -> if n <= max, do: name end)
-  end
-
-  defp positive(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      n when is_integer(n) and n > 0 -> n
-      _ -> default
-    end
   end
 
   defp progress(acc) do
