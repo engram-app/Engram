@@ -253,6 +253,11 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # pids, monitor refs and the callers' opaque keys (a user id at most). No
     # Logger call, never touches content, a path, a title or a query.
     "lib/engram/concurrency_gate.ex",
+    # The capped fire-and-forget task runner (`Engram.BoundedTask`): an
+    # atomics counter and a Task.Supervisor child. It runs the caller's
+    # closure but holds no data itself. No Logger call, never touches
+    # content, a path, a title or a query.
+    "lib/engram/bounded_task.ex",
     # Persisted sweep cursors (row ids) and the shared batched-delete loop: no
     # Logger call, never touches content, a path, a title or a query.
     "lib/engram/maintenance/",
