@@ -14,6 +14,7 @@ defmodule Engram.SearchChunkTextSourceTest do
 
   alias Engram.{Crypto, Notes, Search, ServiceConfig}
   alias Engram.Notes.ChunkPoint
+  alias Engram.Parsers.Markdown
 
   setup :verify_on_exit!
 
@@ -40,18 +41,37 @@ defmodule Engram.SearchChunkTextSourceTest do
     %{bypass: bypass, user: user, vault: vault, note: note, dek: dek}
   end
 
+  # With `text`: the note's content becomes `text` and the row holds its
+  # chunk's checksum, as indexing writes it, so search shows `text` from
+  # Postgres (`Engram.Fixtures.insert_chunk!/4`). Without: a row with
+  # nothing to show, so the hit takes the payload fallback.
   defp insert_chunk!(ctx, point_id, pos, text \\ nil) do
-    enc =
-      if text,
-        do: Crypto.encrypt_chunk_text(text, "Iron > Labs", ctx.dek, point_id),
-        else: %{}
+    opts = [position: pos] ++ if(text, do: [text: text], else: [])
+    Engram.Fixtures.insert_chunk!(ctx.user, ctx.note, point_id, opts)
+  end
 
+  # A row as indexing wrote it before it stopped sealing (pre 12-03): a
+  # checksum AND the old envelope `display_ct` (here `ct`, maybe garbage).
+  defp seal!(ctx, point_id, ct) do
     {:ok, _} =
       Repo.with_tenant(ctx.user.id, fn ->
-        # The point's row holds the envelope; none = written with the write
-        # flag off.
-        insert_point!(ctx, point_id, pos, Map.merge(%{char_start: 0, char_end: 1}, enc))
+        Repo.update_all(from(c in ChunkPoint, where: c.point_id == ^point_id),
+          set: [display_ct: ct]
+        )
       end)
+  end
+
+  # Another note of the vault, for a test that needs a second note.
+  defp second_note!(ctx, path, content) do
+    {:ok, note} =
+      Notes.upsert_note(
+        ctx.user,
+        ctx.vault,
+        %{"path" => path, "content" => content, "mtime" => 1.0},
+        actor: "api"
+      )
+
+    %{ctx | note: note}
   end
 
   defp insert_point!(ctx, point_id, pos, fields) do
@@ -177,15 +197,63 @@ defmodule Engram.SearchChunkTextSourceTest do
     answer(ctx, [legacy_point(ctx, id, "Ferritin from the payload.", 0.9)])
 
     assert {:ok, [hit]} = search(ctx)
+    [chunk] = Markdown.parse("Ferritin from postgres.", "Health/Iron.md")
     assert hit.text == "Ferritin from postgres."
-    assert hit.heading_path == "Iron > Labs"
+    assert hit.heading_path == chunk.heading_path
     assert hit.source_path == "Health/Iron.md"
     assert hit.vault_id == to_string(ctx.vault.id)
   end
 
+  # SQL phase 2, C1: no code path reads `display_ct`. A row indexed before
+  # sealing stopped holds it AND a checksum; search shows the chunk sliced
+  # from the note content, whatever the envelope holds.
+  describe "a row still holding display_ct" do
+    setup ctx do
+      [chunk] = Markdown.parse("# Iron\n\nFerritin.", "Health/Iron.md")
+      id = Ecto.UUID.generate()
+      insert_sum_chunk!(ctx, id, 0, chunk.text)
+      %{chunk: chunk, id: id}
+    end
+
+    test "shows the chunk from the note content, not the sealed copy", ctx do
+      sealed = Crypto.encrypt_chunk_text("Old sealed copy.", "Old > Heading", ctx.dek, ctx.id)
+      seal!(ctx, ctx.id, sealed.display_ct)
+      answer(ctx, [v5_point(ctx, ctx.id, 0.9)])
+
+      assert {:ok, [hit]} = search(ctx)
+      assert hit.text == ctx.chunk.text
+      assert hit.heading_path == ctx.chunk.heading_path
+      assert hit.title == ctx.note.title
+      assert hit.source_path == "Health/Iron.md"
+    end
+
+    test "a garbage display_ct neither drops the hit nor fails the search", ctx do
+      seal!(ctx, ctx.id, <<12, :crypto.strong_rand_bytes(40)::binary>>)
+      answer(ctx, [v5_point(ctx, ctx.id, 0.9)])
+
+      {{result, events}, _log} =
+        with_log(fn -> with_event([:engram, :search, :hit_dropped], fn -> search(ctx) end) end)
+
+      assert {:ok, [hit]} = result
+      assert hit.text == ctx.chunk.text
+      assert hit.title == ctx.note.title
+      assert events == []
+    end
+
+    test "a sealed row with no checksum shows the payload, never the sealed copy", ctx do
+      id = Ecto.UUID.generate()
+      insert_chunk!(ctx, id, 1)
+      seal!(ctx, id, Crypto.encrypt_chunk_text("Old sealed copy.", "Old", ctx.dek, id).display_ct)
+      answer(ctx, [legacy_point(ctx, id, "Ferritin from the payload.", 0.9)])
+
+      assert {:ok, [hit]} = search(ctx)
+      assert hit.text == "Ferritin from the payload."
+    end
+  end
+
   test "a small note displays its chunk from the note content (no display_ct)", ctx do
     id = Ecto.UUID.generate()
-    [chunk] = Engram.Parsers.Markdown.parse("# Iron\n\nFerritin.", "Health/Iron.md")
+    [chunk] = Markdown.parse("# Iron\n\nFerritin.", "Health/Iron.md")
     insert_sum_chunk!(ctx, id, 0, chunk.text)
     answer(ctx, [v5_point(ctx, id, 0.9)])
 
@@ -219,7 +287,7 @@ defmodule Engram.SearchChunkTextSourceTest do
   end
 
   test "small-note hits: one notes content query for every hit note", ctx do
-    [chunk] = Engram.Parsers.Markdown.parse("# Iron\n\nFerritin.", "Health/Iron.md")
+    [chunk] = Markdown.parse("# Iron\n\nFerritin.", "Health/Iron.md")
     ids = for _ <- 1..3, do: Ecto.UUID.generate()
     # Three points at position 0 of one note (only one row per position is
     # allowed, so the others use 1 and 2, gone from the content).
@@ -299,14 +367,9 @@ defmodule Engram.SearchChunkTextSourceTest do
     good = Ecto.UUID.generate()
     bad = Ecto.UUID.generate()
     insert_chunk!(ctx, good, 0, "Ferritin good.")
-    insert_chunk!(ctx, bad, 1, "Ferritin bad.")
-
-    {:ok, _} =
-      Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(c in ChunkPoint, where: c.point_id == ^bad),
-          set: [display_ct: <<12, :crypto.strong_rand_bytes(40)::binary>>]
-        )
-      end)
+    broken = second_note!(ctx, "Health/Zinc.md", "Zinc.")
+    insert_chunk!(broken, bad, 0, "Ferritin bad.")
+    corrupt_body!(broken)
 
     answer(ctx, [v5_point(ctx, bad, 0.95), v5_point(ctx, good, 0.9)])
 
@@ -349,18 +412,17 @@ defmodule Engram.SearchChunkTextSourceTest do
     assert [{%{count: 2}, _}] = events
   end
 
-  defp corrupt_text!(ctx, point_id) do
-    {:ok, _} =
-      Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(c in ChunkPoint, where: c.point_id == ^point_id),
-          set: [display_ct: <<12, :crypto.strong_rand_bytes(40)::binary>>]
-        )
-      end)
-  end
+  # The note's content no longer opens: every row of it that slices its
+  # text has nothing to show.
+  defp corrupt_body!(ctx),
+    do:
+      Engram.Fixtures.write_note_body!(ctx.note.id,
+        content_ciphertext: :crypto.strong_rand_bytes(40)
+      )
 
   test "every hit undecryptable fails the search, never an empty page", ctx do
     ids = for pos <- 0..1, do: Ecto.UUID.generate() |> tap(&insert_chunk!(ctx, &1, pos, "x"))
-    Enum.each(ids, &corrupt_text!(ctx, &1))
+    corrupt_body!(ctx)
     answer(ctx, for(id <- ids, do: v5_point(ctx, id, 0.9)))
 
     assert {{:error, :decrypt_failed}, _log} = with_log(fn -> search(ctx) end)
@@ -446,7 +508,8 @@ defmodule Engram.SearchChunkTextSourceTest do
     a = Ecto.UUID.generate()
     b = Ecto.UUID.generate()
     insert_chunk!(ctx, a, 0, "Best chunk.")
-    insert_chunk!(ctx, b, 1, "Second chunk.")
+    # The note is one chunk now: the second row shows nothing of its own.
+    insert_chunk!(ctx, b, 1)
     answer(ctx, [v5_point(ctx, a, 0.9), v5_point(ctx, b, 0.5)])
 
     assert {:ok, [note]} =
@@ -462,8 +525,12 @@ defmodule Engram.SearchChunkTextSourceTest do
   end
 
   test "hybrid with MMR: Postgres text on every diversified hit", ctx do
+    # One note per hit: each short note is one chunk.
     ids =
-      for pos <- 0..2, do: Ecto.UUID.generate() |> tap(&insert_chunk!(ctx, &1, pos, "T#{pos}"))
+      for i <- 0..2 do
+        note_ctx = if i == 0, do: ctx, else: second_note!(ctx, "Health/T#{i}.md", "T#{i}")
+        Ecto.UUID.generate() |> tap(&insert_chunk!(note_ctx, &1, 0, "T#{i}"))
+      end
 
     Engram.QdrantStub.stub_retrieve(ctx.bypass)
 
@@ -518,8 +585,13 @@ defmodule Engram.SearchChunkTextSourceTest do
   end
 
   test "one chunk_points query per search, whatever the hit count", ctx do
-    ids = for _ <- 1..4, do: Ecto.UUID.generate()
-    for {id, pos} <- Enum.with_index(ids), do: insert_chunk!(ctx, id, pos, "Ferritin #{pos}.")
+    # One short note per hit, so every hit has text from Postgres.
+    ids =
+      for i <- 0..3 do
+        note_ctx = if i == 0, do: ctx, else: second_note!(ctx, "Health/F#{i}.md", "F#{i}")
+        Ecto.UUID.generate() |> tap(&insert_chunk!(note_ctx, &1, 0, "Ferritin #{i}."))
+      end
+
     answer(ctx, for({id, i} <- Enum.with_index(ids), do: v5_point(ctx, id, 1.0 - i / 10)))
 
     {result, events} =

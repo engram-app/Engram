@@ -10,6 +10,13 @@ defmodule Engram.Release.NotesRepack do
   ECS task, launched by engram-infra's `prod-notes-repack.yml` when a
   reviewed flags PR changes `notes_repack`. Self-host never runs it.
 
+  A run takes a table list (`:tables`, `NOTES_REPACK_TABLES` in `main/0`,
+  default `["notes"]`; only `tables/0` may appear, so W1 of SQL phase 2
+  can repack `note_bodies`). Each table runs steps 3 to 9 below in turn,
+  under its own ledger (`name/1`) and its own disk check, with a cleanup
+  after it; the first table that does not end done or skipped ends the run.
+  "`notes`" below means the table being repacked.
+
   A run, in order (`run/2`):
 
     1. the run's session advisory lock (`lock_key/0`), held to the very end:
@@ -70,6 +77,10 @@ defmodule Engram.Release.NotesRepack do
   @name "notes_repack"
   @version 1
   @flag :notes_repack
+  # Every table a run may repack, in lock order (the app writes `notes`
+  # before `note_bodies`). Only these names ever reach SQL as identifiers.
+  @tables ~w(notes note_bodies)
+  @default_tables ["notes"]
   @gib 1024 * 1024 * 1024
 
   # The disk config, one place: the runbook and the context doc cite
@@ -92,8 +103,36 @@ defmodule Engram.Release.NotesRepack do
   @no_secrets [{"DATABASE_URL", nil}, {"MIGRATOR_DATABASE_URL", nil}]
   @estimate_ms 300_000
 
-  @doc "The ledger name."
+  @doc "The ledger name (of the `notes` repack)."
   def name, do: @name
+
+  @doc """
+  One table's ledger name: `notes` keeps the original (its prod run is
+  already recorded under it), any other table gets its own.
+  """
+  @spec name(String.t()) :: String.t()
+  def name("notes"), do: @name
+  def name(table) when table in @tables, do: @name <> "_" <> table
+
+  @doc "The tables a run may repack."
+  @spec tables() :: [String.t()]
+  def tables, do: @tables
+
+  @doc """
+  The table list from `NOTES_REPACK_TABLES` (comma separated); unset or
+  blank is `["notes"]`. Not validated here: `run/2` refuses unknown names.
+  """
+  @spec parse_tables(String.t() | nil) :: [String.t()]
+  def parse_tables(value) do
+    (value || "")
+    |> String.split(",")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> case do
+      [] -> @default_tables
+      tables -> tables
+    end
+  end
 
   @doc "The ledger version."
   def version, do: @version
@@ -136,7 +175,8 @@ defmodule Engram.Release.NotesRepack do
   @doc """
   The eval entry (`entrypoint.sh notes-repack`): starts the repo on the
   migrator login, runs, halts. `NOTES_REPACK_EXPECT` is the flag value the
-  launching push set (`true`, `false` or `absent`; default `true`). Exit 0
+  launching push set (`true`, `false` or `absent`; default `true`);
+  `NOTES_REPACK_TABLES` the tables (`parse_tables/1`). Exit 0
   only when the result is what that push asked for: `:done` for `true`,
   `:disabled` (a cleanup-only run) otherwise. Skipped, busy, an unreadable
   flag or an error exit 1, so the workflow is never falsely green.
@@ -153,7 +193,8 @@ defmodule Engram.Release.NotesRepack do
       Engram.Release.migrator_config(Application.get_env(:engram, repo, []))
     )
 
-    {:ok, result, _} = Ecto.Migrator.with_repo(repo, &run/1, pool_size: 3)
+    tables = parse_tables(System.get_env("NOTES_REPACK_TABLES"))
+    {:ok, result, _} = Ecto.Migrator.with_repo(repo, &run(&1, tables: tables), pool_size: 3)
     expect = System.get_env("NOTES_REPACK_EXPECT", "true")
     code = exit_code(expect, result)
     log(:info, "exit expect=#{expect} result=#{inspect_result(result)} code=#{code}")
@@ -174,7 +215,13 @@ defmodule Engram.Release.NotesRepack do
   @doc """
   One run on `repo` (a migrator-credential repo). Returns `:done`,
   `:skipped` (ledger done), `:disabled` (flag false or absent), `:busy` or
-  `{:error, reason}`.
+  `{:error, reason}`. Over a table list: `:done` when at least one table
+  was repacked and every other was skipped, `:skipped` when all were,
+  else the first other result.
+
+  `:tables` (default `["notes"]`): the tables to repack, in order, each
+  one of `tables/0`; any other name is `{:error, {:unknown_tables, names}}`
+  before anything runs.
 
   Test seams, all optional: `:flag` (a 0-arity fun returning the flag value,
   called at start and every tick), `:free_bytes` (0-arity fun, `{:ok, n}` or
@@ -188,6 +235,15 @@ defmodule Engram.Release.NotesRepack do
   """
   @spec run(module(), keyword()) :: :done | :skipped | :disabled | :busy | {:error, term()}
   def run(repo, opts \\ []) do
+    tables = Keyword.get(opts, :tables, @default_tables)
+
+    case Enum.reject(tables, &(&1 in @tables)) do
+      [] when tables != [] -> locked_run(repo, tables, opts)
+      unknown -> abort({:unknown_tables, unknown})
+    end
+  end
+
+  defp locked_run(repo, tables, opts) do
     repo.checkout(
       fn ->
         case try_lock(repo) do
@@ -195,7 +251,7 @@ defmodule Engram.Release.NotesRepack do
             try do
               repo.query!("SET row_security = off")
               repo.query!("SET lock_timeout = '5s'")
-              with :ok <- cleanup(repo, opts), do: guarded(repo, opts)
+              with :ok <- cleanup(repo, opts), do: run_tables(repo, tables, opts)
             after
               _ = cleanup(repo, opts)
               repo.query!("RESET row_security")
@@ -221,12 +277,28 @@ defmodule Engram.Release.NotesRepack do
 
   defp unlock(repo), do: repo.query!("SELECT pg_advisory_unlock($1)", [lock_key()], log: false)
 
-  defp guarded(repo, opts) do
-    if DataMigrations.done?(@name, @version) do
+  # The tables in order, each restored to the safe state (FORCE back on, no
+  # extension) before the next starts, so a table never waits NO FORCE'd
+  # behind another table's copy.
+  defp run_tables(repo, tables, opts) do
+    Enum.reduce_while(tables, :skipped, fn table, acc ->
+      result = guarded(repo, table, opts)
+
+      case {result, cleanup(repo, opts)} do
+        {_result, {:error, _} = error} -> {:halt, error}
+        {:skipped, :ok} -> {:cont, acc}
+        {:done, :ok} -> {:cont, :done}
+        {other, :ok} -> {:halt, other}
+      end
+    end)
+  end
+
+  defp guarded(repo, table, opts) do
+    if DataMigrations.done?(name(table), @version) do
       :skipped
     else
       case flag(opts) do
-        true -> repack(repo, opts)
+        true -> repack(repo, table, opts)
         :unreadable -> abort(:flag_unreadable)
         _off -> :disabled
       end
@@ -235,25 +307,26 @@ defmodule Engram.Release.NotesRepack do
     e -> abort({:raised, Metadata.safe_reason(e)})
   end
 
-  defp repack(repo, opts) do
+  defp repack(repo, table, opts) do
     started = now()
     exe = Keyword.get_lazy(opts, :pg_repack, fn -> System.find_executable("pg_repack") end)
-    {:ok, _} = exclusive!(repo, "ALTER TABLE notes NO FORCE ROW LEVEL SECURITY")
+    {:ok, _} = exclusive!(repo, "ALTER TABLE #{table} NO FORCE ROW LEVEL SECURITY", 15, [table])
 
-    with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo) end),
+    with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo, table) end),
          {:ok, free} <- free_bytes(opts),
          :ok <- enough_disk(free, est),
          :ok <- Keyword.get(opts, :install, &install/1).(repo) do
-      before = relfilenode(repo)
-      toast_before = toast_bytes(repo)
+      before = relfilenode(repo, table)
+      toast_before = toast_bytes(repo, table)
 
       log(
         :info,
-        "started estimate_bytes=#{est} free_bytes=#{free} need_bytes=#{need_bytes(est)} toast_bytes=#{toast_before}"
+        "started table=#{table} estimate_bytes=#{est} free_bytes=#{free} need_bytes=#{need_bytes(est)} toast_bytes=#{toast_before}"
       )
 
       ctx = %{
         repo: repo,
+        table: table,
         opts: opts,
         started: started,
         est: est,
@@ -264,7 +337,7 @@ defmodule Engram.Release.NotesRepack do
       }
 
       client_result = client(exe, ctx)
-      finish(repo, client_result, before, toast_before, started)
+      finish(ctx, client_result, before, toast_before)
     else
       {:error, reason} -> abort(reason)
     end
@@ -273,17 +346,18 @@ defmodule Engram.Release.NotesRepack do
   # The relfilenode decides, not the exit code: a swap commits atomically,
   # and a client that errors after it (its post-swap drop timing out) has
   # still rewritten the table.
-  defp finish(repo, client_result, before, toast_before, started) do
-    case {relfilenode(repo) != before, client_result} do
+  defp finish(%{repo: repo, table: table, started: started}, client_result, before, toast_before) do
+    case {relfilenode(repo, table) != before, client_result} do
       {true, result} ->
         if result != :ok,
           do: log(:warning, "client ended with #{safe(elem(result, 1))} after the swap committed")
 
-        :ok = DataMigrations.mark_done(@name, @version)
+        :ok = DataMigrations.mark_done(name(table), @version)
 
         log(
           :info,
-          "done toast_bytes_before=#{toast_before} toast_bytes_after=#{toast_bytes(repo)} " <>
+          "done table=#{table} toast_bytes_before=#{toast_before} " <>
+            "toast_bytes_after=#{toast_bytes(repo, table)} " <>
             "elapsed_s=#{div(now() - started, 1000)}"
         )
 
@@ -315,9 +389,11 @@ defmodule Engram.Release.NotesRepack do
 
     :ok = Keyword.get(opts, :uninstall, &drop_extension/1).(repo)
 
-    if force_off?(repo) do
-      {:ok, _} = exclusive!(repo, "ALTER TABLE notes FORCE ROW LEVEL SECURITY")
-      log(:info, "notes FORCE ROW LEVEL SECURITY restored")
+    # Every table a run may touch, not only this run's list: the boot safety
+    # net does not know which table a dead run was on.
+    for table <- @tables, force_off?(repo, table) do
+      {:ok, _} = exclusive!(repo, "ALTER TABLE #{table} FORCE ROW LEVEL SECURITY", 15, [table])
+      log(:info, "#{table} FORCE ROW LEVEL SECURITY restored")
     end
 
     :ok
@@ -326,11 +402,35 @@ defmodule Engram.Release.NotesRepack do
   end
 
   @doc false
-  # Public for the CI test's privileged uninstall seam.
+  # Public for the CI test's privileged uninstall seam. Locks the tables
+  # holding the client's trigger (`notes` when none does, as before).
   def drop_extension(repo) do
     if extension?(repo),
-      do: ok(exclusive!(repo, "DROP EXTENSION IF EXISTS pg_repack CASCADE")),
+      do:
+        ok(
+          exclusive!(repo, "DROP EXTENSION IF EXISTS pg_repack CASCADE", 15, trigger_tables(repo))
+        ),
       else: :ok
+  end
+
+  # The tables of `tables/0` (in lock order) carrying a trigger whose
+  # function lives in the extension's `repack` schema.
+  defp trigger_tables(repo) do
+    %{rows: rows} =
+      repo.query!(
+        "SELECT DISTINCT c.relname FROM pg_trigger t " <>
+          "JOIN pg_class c ON c.oid = t.tgrelid " <>
+          "JOIN pg_proc p ON p.oid = t.tgfoid " <>
+          "JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'repack' " <>
+          "WHERE c.relnamespace = 'public'::regnamespace",
+        [],
+        log: false
+      )
+
+    case Enum.filter(@tables, &([&1] in rows)) do
+      [] -> @default_tables
+      tables -> tables
+    end
   end
 
   defp ok({:ok, _}), do: :ok
@@ -340,16 +440,19 @@ defmodule Engram.Release.NotesRepack do
       []
   end
 
-  defp force_off?(repo) do
+  defp force_off?(repo, table) do
     %{rows: [[forced]]} =
-      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.notes'::regclass")
+      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", [
+        rel(table)
+      ])
 
     not forced
   end
 
-  # An ACCESS EXCLUSIVE statement on `notes` (or one that needs it, like
-  # dropping the extension, which removes the trigger on `notes`). Each
-  # attempt is ONE transaction that takes `notes` first, then runs `sql`:
+  # An ACCESS EXCLUSIVE statement on `tables` (default `notes`; or one that
+  # needs it, like dropping the extension, which removes the trigger on the
+  # repacked table). Each attempt is ONE transaction that takes the tables
+  # first, then runs `sql`:
   # dropping the extension without it takes the log table first and then
   # waits for `notes`, while an app write holding `notes` waits for the log
   # table through the trigger, and the deadlock detector may cancel the APP
@@ -360,15 +463,18 @@ defmodule Engram.Release.NotesRepack do
   # session (the migrator's must keep no lock_timeout). Returns `sql`'s
   # result.
   @doc false
-  def exclusive!(repo, sql, attempts \\ 15), do: exclusive!(repo, sql, attempts, 1)
+  def exclusive!(repo, sql, attempts \\ 15, tables \\ @default_tables) do
+    [] = tables -- @tables
+    exclusive_try!(repo, sql, attempts, Enum.map_join(tables, ", ", &("public." <> &1)), 1)
+  end
 
-  defp exclusive!(repo, sql, attempts, i) do
+  defp exclusive_try!(repo, sql, attempts, locked, i) do
     result =
       repo.transaction(fn ->
         repo.query!("SET LOCAL lock_timeout = #{min(2_000, i * 100)}")
         repo.query!("SET LOCAL statement_timeout = 30000")
 
-        with {:ok, _} <- repo.query("LOCK TABLE public.notes IN ACCESS EXCLUSIVE MODE"),
+        with {:ok, _} <- repo.query("LOCK TABLE #{locked} IN ACCESS EXCLUSIVE MODE"),
              {:ok, res} <- repo.query(sql, [], timeout: 35_000) do
           res
         else
@@ -381,7 +487,7 @@ defmodule Engram.Release.NotesRepack do
         {:ok, res}
 
       {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} when i < attempts ->
-        exclusive!(repo, sql, attempts, i + 1)
+        exclusive_try!(repo, sql, attempts, locked, i + 1)
 
       {:error, e} ->
         log(
@@ -438,7 +544,7 @@ defmodule Engram.Release.NotesRepack do
       ).rows
 
     leftovers = [
-      force_off: force_off?(repo),
+      force_off: Enum.any?(@tables, &force_off?(repo, &1)),
       extension: extension?(repo),
       sessions: sessions != [[0]]
     ]
@@ -521,10 +627,10 @@ defmodule Engram.Release.NotesRepack do
   # live varlena value's stored size (inline values counted twice): an upper
   # bound on what the copy writes. Reads each row's TOAST pointer, never the
   # TOAST value. Needs every row visible, hence after NO FORCE.
-  defp estimate(repo) do
+  defp estimate(repo, table) do
     %{rows: cols} =
       repo.query!(
-        "SELECT quote_ident(attname) FROM pg_attribute WHERE attrelid = 'public.notes'::regclass " <>
+        "SELECT quote_ident(attname) FROM pg_attribute WHERE attrelid = '#{rel(table)}'::regclass " <>
           "AND attnum > 0 AND NOT attisdropped AND attlen = -1 ORDER BY attnum"
       )
 
@@ -535,8 +641,8 @@ defmodule Engram.Release.NotesRepack do
       end
 
     sql =
-      "SELECT (pg_relation_size('public.notes') + pg_indexes_size('public.notes') + " <>
-        "coalesce((SELECT sum(#{live}) FROM ONLY public.notes), 0))::bigint"
+      "SELECT (pg_relation_size('#{rel(table)}') + pg_indexes_size('#{rel(table)}') + " <>
+        "coalesce((SELECT sum(#{live}) FROM ONLY #{rel(table)}), 0))::bigint"
 
     case timed(repo, sql, @estimate_ms) do
       {:ok, %{rows: [[n]]}} -> {:ok, n}
@@ -669,7 +775,7 @@ defmodule Engram.Release.NotesRepack do
     args = [
       "--no-superuser-check",
       "--no-order",
-      "--table=public.notes",
+      "--table=#{rel(ctx.table)}",
       "--wait-timeout=#{@wait_timeout_s}",
       "--no-kill-backend"
     ]
@@ -865,22 +971,27 @@ defmodule Engram.Release.NotesRepack do
   # sentence, drop the detail.
   defp scrub(line), do: line |> String.split("DETAIL") |> hd() |> String.slice(0, 300)
 
-  defp relfilenode(repo) do
+  defp relfilenode(repo, table) do
     %{rows: [[n]]} =
-      repo.query!("SELECT relfilenode FROM pg_class WHERE oid = 'public.notes'::regclass")
+      repo.query!("SELECT relfilenode FROM pg_class WHERE oid = to_regclass($1)", [rel(table)])
 
     n
   end
 
-  defp toast_bytes(repo) do
+  defp toast_bytes(repo, table) do
     %{rows: [[n]]} =
       repo.query!(
         "SELECT coalesce(pg_total_relation_size(reltoastrelid), 0) FROM pg_class " <>
-          "WHERE oid = 'public.notes'::regclass"
+          "WHERE oid = to_regclass($1)",
+        [rel(table)]
       )
 
     n
   end
+
+  # A table's qualified name. Only `tables/0` names: they reach SQL as
+  # identifiers in the estimate and the client's `--table`.
+  defp rel(table) when table in @tables, do: "public." <> table
 
   defp stmt!(repo, sql) do
     case timed(repo, sql, @stmt_ms) do
@@ -909,6 +1020,7 @@ defmodule Engram.Release.NotesRepack do
 
   defp safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
   defp safe({:exit_status, n}), do: "exit_status #{n}"
+  defp safe({:unknown_tables, names}), do: "unknown_tables #{inspect(names)}"
   defp safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
   defp safe(reason), do: Metadata.safe_reason(reason)
 

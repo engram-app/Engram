@@ -258,13 +258,50 @@ defmodule Engram.Fixtures do
 
   Without `:text` the row has no text, so search takes the
   hit's text from the payload fallback retrieve (answer it with
-  `Engram.QdrantStub.stub_retrieve/2`). With `:text` (and `:heading`) the
-  text is in Postgres, encrypted under the user's DEK, and no retrieve runs.
-  `:position` defaults to 0 and is unique per note.
+  `Engram.QdrantStub.stub_retrieve/2`). With `:text` the note's content
+  BECOMES that text and the row holds its chunk's checksum, as indexing
+  writes it: search derives the hit's text from the content
+  (`Engram.Indexing.display_chunks/3`) and no retrieve runs. A short text is
+  one chunk, so only position 0 shows it; a later `:text` on the same note
+  replaces the content. `:position` defaults to 0 and is unique per note.
   """
   def insert_chunk!(user, note, point_id, opts \\ []) do
+    opts = Keyword.put_new(opts, :path, note.path)
     insert_chunks!(user, note.vault_id, [{note.id, point_id}], opts)
     point_id
+  end
+
+  @doc """
+  A hit on a MERGED point of `note` (several chunks in one point, as
+  indexing stores a note over the per-note cap): the note's content
+  becomes `text`, the note holds the fewest rows its chunks regroup into
+  (`Engram.Indexing.display_chunks/3`) with the chunk holding `match` over
+  `Engram.Parsers.Markdown.max_chunk/0` bytes (so merged), and the returned
+  point id is that chunk's row. Raises when no row count merges it, so a
+  test built on it never passes on a plain chunk.
+  """
+  def insert_merged_hit!(user, note, text, match) do
+    path = note.path || "note.md"
+    n = length(Engram.Parsers.Markdown.parse(text, path))
+
+    {m, pos} =
+      Enum.find_value(1..(n - 1)//1, fn m ->
+        chunks = Engram.Indexing.display_chunks(text, path, m)
+
+        with true <- map_size(chunks) == m,
+             {pos, c} <- Enum.find(chunks, fn {_pos, c} -> String.contains?(c.text, match) end),
+             true <- byte_size(c.text) > Engram.Parsers.Markdown.max_chunk() do
+          {m, pos}
+        else
+          _ -> nil
+        end
+      end) || raise "no row count merges the chunk holding #{inspect(match)}"
+
+    for p <- 0..(m - 1),
+        p != pos,
+        do: insert_chunk!(user, note, Ecto.UUID.generate(), position: p)
+
+    insert_chunk!(user, note, Ecto.UUID.generate(), position: pos, text: text)
   end
 
   @doc """
@@ -276,9 +313,23 @@ defmodule Engram.Fixtures do
   # The vault argument names the pairs' vault; `chunk_points` has no column for it.
   def insert_chunks!(user, _vault_id, pairs, opts \\ []) do
     pos = Keyword.get(opts, :position, 0)
-    points = chunk_point_rows(user, pairs, pos, opts)
 
     Repo.with_tenant!(user.id, fn ->
+      sums = if opts[:text], do: put_chunk_text!(user, pairs, pos, opts), else: %{}
+
+      points =
+        for {note_id, point_id} <- pairs do
+          %{
+            point_id: point_id,
+            note_id: note_id,
+            user_id: user.id,
+            position: pos,
+            char_start: 0,
+            char_end: 1,
+            slice_sum: Map.get(sums, note_id)
+          }
+        end
+
       for batch <- Enum.chunk_every(points, 1000),
           do: Repo.insert_all(Engram.Notes.ChunkPoint, batch)
 
@@ -288,25 +339,40 @@ defmodule Engram.Fixtures do
     :ok
   end
 
-  defp chunk_point_rows(user, pairs, pos, opts) do
-    dek = if opts[:text], do: elem(Engram.Crypto.get_dek(user), 1)
+  # `insert_chunks!/4` with `:text`: every note's content becomes the text
+  # (`write_note_body!/2`, under the row's AAD rule `Crypto.row_aad/3`), and
+  # each note's row checksum is that of the chunk at `pos` search will
+  # derive from it, for the row count the note will hold.
+  # No chunk there: the checksum of the text itself, which search finds no
+  # position for (it shows the payload, as for a note edited since).
+  defp put_chunk_text!(user, pairs, pos, opts) do
+    text = opts[:text]
+    path = opts[:path] || "note.md"
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    ck = Engram.Crypto.dek_content_hash_key_from_bytes(dek)
+    adds = pairs |> Enum.map(&elem(&1, 0)) |> Enum.frequencies()
+    ids = Map.keys(adds)
 
-    for {note_id, point_id} <- pairs do
-      ct =
-        if dek,
-          do:
-            Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id).display_ct
+    rows =
+      Repo.all(
+        from(n in Note,
+          left_join: c in Engram.Notes.ChunkPoint,
+          on: c.note_id == n.id,
+          where: n.id in ^ids,
+          group_by: n.id,
+          select: {n.id, n.dek_version, count(c.point_id)}
+        )
+      )
 
-      %{
-        point_id: point_id,
-        note_id: note_id,
-        user_id: user.id,
-        position: pos,
-        char_start: 0,
-        char_end: 1,
-        display_ct: ct
-      }
-    end
+    Map.new(rows, fn {id, dek_version, held} ->
+      aad = Engram.Crypto.row_aad(%Note{id: id, dek_version: dek_version}, :notes, :content)
+      {ct, nonce} = Envelope.encrypt(text, dek, aad)
+      :ok = write_note_body!(id, content_ciphertext: ct, content_nonce: nonce)
+
+      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
+      shown = get_in(chunks, [pos, :text]) || text
+      {id, Engram.Indexing.text_sum(ck, shown)}
+    end)
   end
 
   @doc """

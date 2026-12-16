@@ -17,11 +17,24 @@ defmodule Engram.ObanReindexerTest do
     assert {Oban.Reindexer, reindexer_opts()} in Engram.Jobs.oban_config(plugins: [])[:plugins]
   end
 
-  test "reindexes exactly the indexes oban_jobs has" do
+  test "reindexes exactly the indexes oban_jobs has, plus the extra churn indexes" do
     %{rows: rows} =
       Repo.query!("SELECT indexname FROM pg_indexes WHERE tablename = 'oban_jobs'")
 
-    assert Enum.sort(reindexer_opts()[:indexes]) == rows |> List.flatten() |> Enum.sort()
+    assert Enum.sort(reindexer_opts()[:indexes]) ==
+             Enum.sort(List.flatten(rows) ++ Engram.Jobs.extra_reindex())
+  end
+
+  # embedding_cache turns over every 72 h (1.96M rows churned for 15.5k
+  # live on prod 2026-12-12) and its pkey held 47 MB: a one-off REINDEX
+  # would regrow, so it rides the daily run (SQL phase 2, C6).
+  test "the daily run also rebuilds embedding_cache_pkey, an index that exists" do
+    assert "embedding_cache_pkey" in reindexer_opts()[:indexes]
+
+    for index <- Engram.Jobs.extra_reindex() do
+      assert %{rows: [[1]]} =
+               Repo.query!("SELECT count(*)::int FROM pg_indexes WHERE indexname = $1", [index])
+    end
   end
 
   test "allows a GIN rebuild minutes, not Oban's 15 s" do
@@ -48,9 +61,12 @@ defmodule Engram.ObanReindexerTest do
 
   # Prod's runtime role is engram_app, not the owner; without MAINTAIN every
   # REINDEX fails with "must be owner". The suite runs on Postgres 18.
-  test "the runtime role may reindex oban_jobs" do
-    assert %{rows: [[true]]} =
-             Repo.query!("SELECT has_table_privilege('engram_app', 'oban_jobs', 'MAINTAIN')")
+  test "the runtime role may reindex every table the run touches" do
+    for table <- ["oban_jobs", "embedding_cache"] do
+      assert %{rows: [[true]]} =
+               Repo.query!("SELECT has_table_privilege('engram_app', $1, 'MAINTAIN')", [table]),
+             table
+    end
   end
 
   # A one-shot fillfactor 85 hoped for HOT updates, but every Oban update

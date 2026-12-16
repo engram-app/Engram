@@ -4196,8 +4196,8 @@ defmodule Engram.Indexing do
   # chunk's display text; search derives the text from the note content
   # (`display_chunks/3`), for every note size. `display_ct` (a second
   # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
-  # written; search still opens rows that hold one until a later release
-  # stops reading it and a contract release drops the column.
+  # written or read for display (SQL phase 2, C1); a contract release drops
+  # the column.
   # ponytail: search re-chunks each distinct hit note serially over the
   # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
   # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per

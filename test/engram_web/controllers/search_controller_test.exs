@@ -500,11 +500,16 @@ defmodule EngramWeb.SearchControllerTest do
       # Three top hits all point at the same note plus one different note —
       # Search.collapse_to_notes groups them by {vault_id, source_path} and
       # keeps the best chunk's score as the representative, with match_count.
+      # A text replaces the note's content, so the best chunk (position 0)
+      # is written last; the other two rows find no chunk of their own.
+      tibc = chunk(user, iron, 0.91, "TIBC section.", 1)
+      saturation = chunk(user, iron, 0.88, "Notes on saturation.", 2)
+
       qdrant_result = %{
         "result" => [
           chunk(user, iron, 0.95, "Ferritin section.", 0),
-          chunk(user, iron, 0.91, "TIBC section.", 1),
-          chunk(user, iron, 0.88, "Notes on saturation.", 2),
+          tibc,
+          saturation,
           chunk(user, vitd, 0.80, "Levels by season.")
         ]
       }
@@ -645,7 +650,7 @@ defmodule EngramWeb.SearchControllerTest do
 
       result = %{
         "result" => [
-          chunk(user, note!(user, vault, "Big.md", "Big"), 0.9, merged_text("quixotic"))
+          merged_hit(user, note!(user, vault, "Big.md", "Big"), 0.9, "quixotic")
         ]
       }
 
@@ -950,12 +955,17 @@ defmodule EngramWeb.SearchControllerTest do
     %{"id" => id, "score" => score}
   end
 
-  # ~30 KB of filler paragraphs with `word` in one near the end.
-  defp merged_text(word) do
-    Enum.map_join(1..600, "\n\n", fn
-      550 -> "Paragraph 550 holds the #{word} finale."
-      i -> "Paragraph #{i} of ordinary filler text."
-    end)
+  # A hit on `note`'s merged point holding `word`: the content is ~24 KB of
+  # filler paragraphs with `word` in one near the end, so the merged chunk
+  # search slices from it is longer than the window.
+  defp merged_hit(user, note, score, word) do
+    text =
+      Enum.map_join(1..600, "\n\n", fn
+        550 -> "Paragraph 550 holds the #{word} finale."
+        i -> "Paragraph #{i} of ordinary filler text."
+      end)
+
+    %{"id" => Engram.Fixtures.insert_merged_hit!(user, note, text, word), "score" => score}
   end
 
   # A payload point with a dense vector so the MMR path can run

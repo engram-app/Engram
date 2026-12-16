@@ -112,13 +112,18 @@ defmodule Engram.Crypto do
   @spec aad_bound?(integer() | nil) :: boolean()
   def aad_bound?(dek_version), do: dek_version >= @row_version_aad_bound
 
-  # Returns the AAD to pass at decrypt time for a given row column. Legacy
-  # rows return `<<>>`; AAD-bound rows return the constructed bind string.
-  defp decrypt_aad(%_{dek_version: v} = row, table, column) do
+  @doc """
+  The AAD of `table.column` on `row` (a struct with `id` and
+  `dek_version`), for an encrypt or decrypt of that row's envelope: the
+  bind string when `aad_bound?/1`, `<<>>` for a legacy row or anything
+  without a `dek_version`.
+  """
+  @spec row_aad(term(), atom(), atom()) :: binary()
+  def row_aad(%_{dek_version: v} = row, table, column) do
     if aad_bound?(v), do: aad_for_row(table, column, row.id), else: <<>>
   end
 
-  defp decrypt_aad(_row, _table, _column), do: <<>>
+  def row_aad(_row, _table, _column), do: <<>>
 
   @doc """
   Ensures the user has a wrapped DEK stored. Idempotent — returns the user
@@ -523,14 +528,14 @@ defmodule Engram.Crypto do
   Decrypts a note's `crdt_state_ciphertext` into the raw Yjs v1 state binary.
   Returns `{:ok, nil}` when the column is unpopulated (lazy-seed case).
   Legacy `dek_version < 2` rows decrypt with empty AAD; AAD-bound rows
-  reconstruct the bind string from the row id (mirrors `decrypt_aad/3`).
+  reconstruct the bind string from the row id (mirrors `row_aad/3`).
   """
   @spec decrypt_crdt_state(Engram.Notes.Note.t(), User.t()) ::
           {:ok, binary() | nil} | {:error, term()}
   def decrypt_crdt_state(%Engram.Notes.Note{crdt_state_ciphertext: nil}, _user), do: {:ok, nil}
 
   def decrypt_crdt_state(%Engram.Notes.Note{} = note, %User{} = user) do
-    aad = decrypt_aad(note, :notes, :crdt_state)
+    aad = row_aad(note, :notes, :crdt_state)
 
     with {:ok, dek} <- get_dek(user) do
       case Envelope.decrypt(note.crdt_state_ciphertext, note.crdt_state_nonce, dek, aad) do
@@ -714,7 +719,7 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   defp decrypt_note_content(%Engram.Notes.Note{} = note, dek) do
-    aad = decrypt_aad(note, :notes, :content)
+    aad = row_aad(note, :notes, :content)
 
     case Envelope.decrypt(note.content_ciphertext, note.content_nonce, dek, aad) do
       {:ok, content} -> {:ok, %{note | content: content}}
@@ -726,7 +731,7 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   defp decrypt_note_title(%Engram.Notes.Note{} = note, dek) do
-    aad = decrypt_aad(note, :notes, :title)
+    aad = row_aad(note, :notes, :title)
 
     case Envelope.decrypt(note.title_ciphertext, note.title_nonce, dek, aad) do
       {:ok, title} -> {:ok, %{note | title: title}}
@@ -738,8 +743,8 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   defp decrypt_phase_b_note_fields(%Engram.Notes.Note{} = note, dek) do
-    path_aad = decrypt_aad(note, :notes, :path)
-    folder_aad = decrypt_aad(note, :notes, :folder)
+    path_aad = row_aad(note, :notes, :path)
+    folder_aad = row_aad(note, :notes, :folder)
 
     with {:ok, path} <- Envelope.decrypt(note.path_ciphertext, note.path_nonce, dek, path_aad),
          {:ok, folder} <-
@@ -756,7 +761,7 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   defp decrypt_phase_b_tags(%Engram.Notes.Note{} = note, dek) do
-    tags_aad = decrypt_aad(note, :notes, :tags)
+    tags_aad = row_aad(note, :notes, :tags)
 
     case Envelope.decrypt(note.tags_ciphertext, note.tags_nonce, dek, tags_aad) do
       {:ok, tags_bin} ->
@@ -783,7 +788,7 @@ defmodule Engram.Crypto do
         {:ok, note}
 
       ct ->
-        aad = decrypt_aad(note, :notes, virtual)
+        aad = row_aad(note, :notes, virtual)
 
         case Envelope.decrypt(ct, Map.get(note, nonce_field), dek, aad) do
           {:ok, plaintext} -> {:ok, Map.put(note, virtual, plaintext)}
@@ -893,7 +898,7 @@ defmodule Engram.Crypto do
         %Engram.Attachments.Attachment{} = att,
         %User{} = user
       ) do
-    path_aad = decrypt_aad(att, :attachments, :path)
+    path_aad = row_aad(att, :attachments, :path)
 
     with {:ok, dek} <- get_dek(user),
          {:ok, path} <- Envelope.decrypt(att.path_ciphertext, att.path_nonce, dek, path_aad) do
@@ -914,7 +919,7 @@ defmodule Engram.Crypto do
     do: {:ok, vault}
 
   def maybe_decrypt_vault_fields(%Engram.Vaults.Vault{} = vault, %User{} = user) do
-    name_aad = decrypt_aad(vault, :vaults, :name)
+    name_aad = row_aad(vault, :vaults, :name)
 
     with {:ok, dek} <- get_dek(user),
          {:ok, name} <- Envelope.decrypt(vault.name_ciphertext, vault.name_nonce, dek, name_aad) do
@@ -978,9 +983,10 @@ defmodule Engram.Crypto do
 
   @doc """
   Seals a chunk's display text and heading for its `chunks` row as ONE
-  envelope, `display_ct` (Task 11.1). No longer written: every note slices
-  its text from the note content; rows indexed before still hold one until
-  the contract release drops the column. Layout: `<<nonce_len::8, nonce,
+  envelope, `display_ct` (Task 11.1). No longer written or read for display:
+  every note slices its text from the note content. Rows indexed before
+  still hold one, which the DEK rotation re-keys (the only caller) until the
+  contract release drops the column. Layout: `<<nonce_len::8, nonce,
   ciphertext>>`, the plaintext JSON `{"h": heading, "t": text}`, zstd per the
   envelope policy. AAD binds the column and the point id
   (`aad_for_row(:chunks, :display, point_id)`), the DEK binds the user; the

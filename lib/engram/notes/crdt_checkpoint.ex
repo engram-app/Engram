@@ -1167,7 +1167,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # Unknown version => treat as legacy, i.e. SKIP. This is unreachable today
   # (`dek_version` is NOT NULL DEFAULT 1 and the checkpoint always loads a full
   # row), but it is the guard's only safety net, so it has to fail the safe way.
-  # `Crypto.decrypt_aad/3` makes the same call: its catch-all reads an unknown
+  # `Crypto.row_aad/3` makes the same call: its catch-all reads an unknown
   # version as legacy. Answering `false` here would let a partially-selected
   # `%Note{}` be READ as legacy and WRITTEN as bound — the exact half-migration
   # above. Skipping costs one deferred compaction and cannot lose data.
