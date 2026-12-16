@@ -17,9 +17,8 @@ import {
 
 const HASH_LEN = 32;
 
-/** The v3 layout of a file: its segments are the digest's chunks. */
 function layoutOf(core: SegmentCore, file: Blob): SegmentLayout {
-	const layout = core.layout(file.size, core.partSizeFor(file.size));
+	const layout = v3Layout(core, file.size);
 	if (!layout) {
 		throw new RangeError("v3 layout refused");
 	}
@@ -27,6 +26,13 @@ function layoutOf(core: SegmentCore, file: Blob): SegmentLayout {
 }
 
 const noPause = () => Promise.resolve();
+
+/** The v3 layout of a `size`-byte file (null past the format's ceiling).
+ *  The one rule both the page (attachment-transfer.ts) and the worker use, so
+ *  pass 1, pass 2 and the plan always agree on segment boundaries. */
+export function v3Layout(core: SegmentCore, size: number): SegmentLayout | null {
+	return core.layout(size, core.partSizeFor(size));
+}
 
 /** Segment `i`'s plaintext, read from the file at the layout's stride (v2's
  *  part size; v3's 8 MiB segments). */

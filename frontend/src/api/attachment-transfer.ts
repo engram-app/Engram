@@ -61,7 +61,7 @@ import {
 } from "./direct-transfer-core/segments";
 import type { AttachmentSummary } from "./queries";
 import { attachmentFormats, attachmentPartSize, directAttachmentsEnabled } from "./server-features";
-import { plainReader } from "./v3-seal";
+import { plainReader, v3Layout } from "./v3-seal";
 import { sealedLensOff, sealPartOff } from "./v3-seal-client";
 
 const isAbort = (e: unknown) => e instanceof Error && e.name === "AbortError";
@@ -778,7 +778,7 @@ async function uploadV3(
 	path: string,
 	opts: UploadOpts,
 ): Promise<UploadResult | null> {
-	const layout = core.layout(file.size, core.partSizeFor(file.size));
+	const layout = v3Layout(core, file.size);
 	if (!layout) {
 		throw new DirectFallback("too_large");
 	}
