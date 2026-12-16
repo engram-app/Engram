@@ -48,7 +48,7 @@ defmodule Engram.SearchFetchShapeTest do
           Notes.upsert_note(
             user,
             vault,
-            %{"path" => "N#{n}.md", "content" => text(2 * n), "mtime" => 1.0},
+            %{"path" => "N#{n}.md", "content" => content(2 * n), "mtime" => 1.0},
             actor: "api"
           )
 
@@ -110,10 +110,13 @@ defmodule Engram.SearchFetchShapeTest do
   # A realistic chunk: about 1.2 KB of text.
   defp text(i), do: "T#{i} ferritin " <> String.duplicate("iron stores lab value ", 55)
 
-  # The chunk search derives at position 0 from a note holding `text(i)`
-  # and two rows.
+  # Note div(i, 2)'s content: its even point's text under heading `H<i>`,
+  # one chunk, so search shows that heading and text for the even point.
+  defp content(i), do: "# H#{i}\n\n" <> text(i)
+
+  # The chunk search derives at position 0 from that content and two rows.
   defp chunk_text(i),
-    do: Engram.Indexing.display_chunks(text(i), "N#{div(i, 2)}.md", 2)[0].text
+    do: Engram.Indexing.display_chunks(content(i), "N#{div(i, 2)}.md", 2)[0].text
 
   # A unit vector near one of four directions, with float32-like noise in
   # every dimension so its JSON is the size Qdrant returns.
@@ -237,11 +240,11 @@ defmodule Engram.SearchFetchShapeTest do
   defp ranked(:similar, {:ok, notes}), do: Enum.map(notes, & &1.source_path)
   defp ranked(_mode, {:ok, hits}), do: Enum.map(hits, &String.slice(&1.qdrant_id, -2, 2))
 
-  # Every hit reads its own chunk's text, from Postgres or the payload.
+  # Every hit reads its own chunk's text, from Postgres (sliced from the
+  # note content, its heading line first) or the payload.
   defp assert_texts({:ok, hits}) do
     for hit <- hits do
-      assert String.starts_with?(hit.text, "T"), inspect(hit)
-      [_, i] = Regex.run(~r/^T(\d+) /, hit.text)
+      assert [_, i] = Regex.run(~r/^(?:# H\d+\n\n)?T(\d+) /, hit.text), inspect(hit)
       if hit[:qdrant_id], do: assert(hit.qdrant_id == point_id(String.to_integer(i)))
       assert hit.heading_path == "H#{i}", inspect(hit)
     end

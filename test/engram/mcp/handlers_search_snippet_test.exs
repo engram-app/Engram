@@ -38,10 +38,12 @@ defmodule Engram.MCP.HandlersSearchSnippetTest do
     user: user,
     vault: vault
   } do
+    # Search shows the chunk sliced from the note content: ~1.7 KB, one
+    # chunk, longer than the window, the match near its end.
     text =
-      Enum.map_join(1..600, "\n\n", fn
-        550 -> "Paragraph 550 holds the quixotic finale."
-        i -> "Paragraph #{i} of ordinary filler text."
+      Enum.map_join(1..47, " ", fn
+        44 -> "Sentence 44 holds the quixotic finale."
+        i -> "Sentence #{i} of ordinary filler text."
       end)
 
     point = hit(user, vault, text)

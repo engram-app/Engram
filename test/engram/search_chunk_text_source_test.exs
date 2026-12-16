@@ -585,8 +585,13 @@ defmodule Engram.SearchChunkTextSourceTest do
   end
 
   test "one chunk_points query per search, whatever the hit count", ctx do
-    ids = for _ <- 1..4, do: Ecto.UUID.generate()
-    for {id, pos} <- Enum.with_index(ids), do: insert_chunk!(ctx, id, pos, "Ferritin #{pos}.")
+    # One short note per hit, so every hit has text from Postgres.
+    ids =
+      for i <- 0..3 do
+        note_ctx = if i == 0, do: ctx, else: second_note!(ctx, "Health/F#{i}.md", "F#{i}")
+        Ecto.UUID.generate() |> tap(&insert_chunk!(note_ctx, &1, 0, "Ferritin #{i}."))
+      end
+
     answer(ctx, for({id, i} <- Enum.with_index(ids), do: v5_point(ctx, id, 1.0 - i / 10)))
 
     {result, events} =

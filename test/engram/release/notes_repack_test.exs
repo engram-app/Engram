@@ -65,7 +65,7 @@ defmodule Engram.Release.NotesRepackTest do
   defp forced?(table \\ "notes") do
     unboxed(fn ->
       %{rows: [[f]]} =
-        Repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass", [
+        Repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", [
           "public." <> table
         ])
 
@@ -607,7 +607,7 @@ defmodule Engram.Release.NotesRepackTest do
 
   defp force_of(repo, table) do
     %{rows: [[f]]} =
-      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass", [
+      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", [
         "public." <> table
       ])
 

@@ -442,7 +442,7 @@ defmodule Engram.Release.NotesRepack do
 
   defp force_off?(repo, table) do
     %{rows: [[forced]]} =
-      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass", [
+      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", [
         rel(table)
       ])
 
@@ -973,7 +973,7 @@ defmodule Engram.Release.NotesRepack do
 
   defp relfilenode(repo, table) do
     %{rows: [[n]]} =
-      repo.query!("SELECT relfilenode FROM pg_class WHERE oid = $1::regclass", [rel(table)])
+      repo.query!("SELECT relfilenode FROM pg_class WHERE oid = to_regclass($1)", [rel(table)])
 
     n
   end
@@ -982,7 +982,7 @@ defmodule Engram.Release.NotesRepack do
     %{rows: [[n]]} =
       repo.query!(
         "SELECT coalesce(pg_total_relation_size(reltoastrelid), 0) FROM pg_class " <>
-          "WHERE oid = $1::regclass",
+          "WHERE oid = to_regclass($1)",
         [rel(table)]
       )
 
