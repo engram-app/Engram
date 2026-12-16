@@ -6,8 +6,6 @@
  * place: same repo, so no copy can drift). The vectors come from the server's
  * core, so a seal that matches here opens on the server, and the reverse.
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	type SegmentCore,
@@ -15,10 +13,11 @@ import {
 	segmentCore,
 	setSegmentCoreBytes,
 } from "../../lib/engram-core";
-import { wasmBytes } from "../../lib/engram-core-wasm.test-support";
+import { coreFixture, wasmBytes } from "../../lib/engram-core-wasm.test-support";
 import type { PlannedPart } from "./core";
 import {
 	type Bytes,
+	digestV3,
 	importFileKey,
 	openObject,
 	openStored,
@@ -100,11 +99,8 @@ interface FixtureV3 {
 	};
 }
 
-const root = resolve(__dirname, "../../../..");
-const fixture = <T>(name: string): T =>
-	JSON.parse(readFileSync(resolve(root, `native/engram_core/fixtures/${name}`), "utf8"));
-const v2: FixtureV2 = fixture("segment_v2.json");
-const v3: FixtureV3 = fixture("segment_v3.json");
+const v2 = coreFixture<FixtureV2>("segment_v2.json");
+const v3 = coreFixture<FixtureV3>("segment_v3.json");
 
 const hex = (s: string): Bytes =>
 	Uint8Array.from(s.match(/../g) ?? [], (b) => Number.parseInt(b, 16));
@@ -451,7 +447,7 @@ async function sealV3(plain: Bytes) {
 	const sealedIndex = new Uint8Array(12 + ct.length);
 	sealedIndex.set(nonce);
 	sealedIndex.set(ct, 12);
-	const digest = core.digest(hashes);
+	const digest = digestV3(core, plain.length, hashes);
 	return { key, up, lens, object, sealedIndex, digest };
 }
 
@@ -543,6 +539,18 @@ describe("v3 seal then open through the real wasm", () => {
 		expect(asked).toEqual([[0, sealed.object.length]]);
 		file.reader.free();
 	}, 60_000);
+});
+
+describe("v3 pass 2's digest is engram_core's", () => {
+	// Pass 2 hashes every segment it seals, but a 0-byte file's one empty
+	// segment is no digest chunk: the server's read-back counts none.
+	test.each(v2.digests)(
+		"$size bytes, $chunk_count chunks",
+		async (d) => {
+			expect(toHex((await sealV3(pattern(d.size))).digest)).toBe(d.digest);
+		},
+		60_000,
+	);
 });
 
 describe("v3 pass 2", () => {
