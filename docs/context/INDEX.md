@@ -10,7 +10,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Writing raw DML in a migration on a tenant table (FORCE RLS makes it a silent 0-row success; dev/CI superuser hides it; `migration_rls_lint_test`) → `docs/context/migrations-force-rls-data-dml.md`
 - Adding or changing a cap on what one note costs (10 MB size, chunks, links, tags, outline, `get_notes` bytes), or a huge/hostile note blowing memory or CPU → `docs/context/document-bounds.md`
 - Writing or reading the `folders` table or `folder_ref_id`: the root row, which writers keep stored paths, explicit folders vs markers, when a reference or `name_stamp` is trustworthy → `docs/context/folder-rows-writers-and-reads.md`
-- Reshaping `notes`/`chunks` (table split, column types, indexes, round trips per hot path, size at 100k users); design-only research from 2026-10-20 → `docs/context/notes-chunks-hyperopt.md`
+- History of the 2026-10 `notes`/`chunks` reshape (table split, `note_bodies`, `chunk_points`; finished, archived) → `docs/context/archive/notes-chunks-hyperopt.md`
 - The daily recap re-queues the same over-cap notes, a recap or version rebuild returns `:over_budget`, `maintenance_refused_total`, or a user never gets budget-swept → `docs/context/index-version-self-heal.md` (refused keep-dense pass section)
 - Changing chunking, tokenizing or what the keyword leg encodes (version stamps, the reconcile sweep, why "run X per vault after deploy" is a defect) (also: why quoted-phrase pairs were dropped, the query-time phrase check, the disk-peak trap of the in-place rewrite) → `docs/context/index-version-self-heal.md`
 - Adding a backfill that must reach existing rows (`Engram.DataMigration`, completion ledger, `any_row?`, `:done` semantics, why not an operator command) → `docs/context/data-migrations-ledger.md`
@@ -145,8 +145,8 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Folder-tree `rebuildTree()` triggers, optimistic move/delete/duplicate → `docs/context/folder-tree-optimistic-rebuild.md`
 - The sidebar tree flashes empty every few minutes, or you are writing query options a caller reads via `getQueryData`/`fetchQuery` (no observer → `gcTime` deletes the entry, and `invalidateQueries` won't refetch it) → `docs/context/folder-tree-optimistic-rebuild.md`
 - Adding a cache that holds note/folder data, or wondering why a sidebar view has no key of its own (one `['vault-tree']` query, everything else is a `select` view of it) → `docs/context/folder-tree-optimistic-rebuild.md`
-- A web-app folder delete reverts ~1s later, or you are touching any folder route (a folder is EITHER a `kind="folder"` marker row OR derived from the paths of the notes/attachments inside it) → `docs/context/derived-vs-marker-folders.md`
-- Adding a `?flag=true` query param to a controller (nothing casts query params here; `type: :boolean` in the OpenAPI op silently no-ops `?flag=1`) → `docs/context/derived-vs-marker-folders.md`
+- History of marker vs derived folders (#1472, a web folder delete reverting; finished: folders are rows now, archived) → `docs/context/archive/derived-vs-marker-folders.md`
+- Adding a `?flag=true` query param to a controller (nothing casts query params here; `type: :boolean` in the OpenAPI op silently no-ops `?flag=1`) → `docs/context/archive/derived-vs-marker-folders.md` (Gotchas)
 - Mobile keyboard toolbar — why it hides on some phones, the decoy Yjs UndoManager, caret-after-insert → `docs/context/mobile-editor-toolbar.md`
 - Writing a CM6 live-preview decoration (lezer reads `[!type]` as a Link; one highlight tag serves many nodes; `syntaxTree` is lazy) → `docs/context/codemirror-live-preview-extensions.md`
 - A route guard or view acts on state that mutations definitely updated (user bounced back to a completed onboarding/wizard step; loop only a full page reload escapes) → `docs/context/bootstrap-seed-cache-dual-authority.md`
