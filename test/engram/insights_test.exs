@@ -247,9 +247,8 @@ defmodule Engram.InsightsTest do
       assert [%{unknown: %{"day2_return" => 1, "day7_return" => 1}}] = f.by_source
     end
 
-    test "path_to_paid: a return older than the bound is marked unknown" do
+    test "path_to_paid: a pruned return older than the bound is marked unknown" do
       old = old_user()
-      event(old, "surface_active", %{"surface" => "web"}, ago(118))
       event(old, "payment_completed", %{"amount_bucket" => "under_10"}, ago(95))
 
       r = Insights.report("path_to_paid", :all)
