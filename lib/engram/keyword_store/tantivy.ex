@@ -107,14 +107,14 @@ defmodule Engram.KeywordStore.Tantivy do
   end
 
   @doc """
-  Keyword-only search. A failed kwsearch leg (down, timed out, rebuilding)
-  runs `on_down` and counts `outcome: :sparse`; with no `on_down` it
+  Keyword-only search. A failed kwsearch leg (down, timed out, rebuilding,
+  or raised, as Finch does on a saturated pool) runs `on_down` and counts `outcome: :sparse`; with no `on_down` it
   returns `{:error, :keyword_degraded}` and counts that outcome.
   """
   @spec search(map(), keyword(), (-> {:ok, [map()]} | {:error, term()}) | nil) ::
           {:ok, [map()]} | {:error, term()}
   def search(sparse, search_opts, on_down \\ nil) do
-    case keyword_leg(sparse, search_opts) do
+    case sparse |> start_leg(search_opts) |> await_leg() do
       {:ok, _hits} = ok ->
         ok
 
@@ -136,24 +136,37 @@ defmodule Engram.KeywordStore.Tantivy do
   @doc "`hybrid_search/3`'s legs (dense, then keyword unless it failed), unfused."
   @spec hybrid_legs(term(), map(), keyword()) :: {:ok, [[map()]]} | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts) do
-    # Unlinked: a crash in the keyword leg must leave the search dense-only.
-    keyword =
+    keyword = start_leg(sparse, search_opts)
+    dense_leg = Qdrant.search(nil, dense, Keyword.put(search_opts, :with_vector, false))
+    keyword = await_leg(keyword)
+
+    with {:ok, dense_hits} <- dense_leg do
+      case keyword do
+        {:ok, hits} ->
+          {:ok, [dense_hits, hits]}
+
+        {:error, reason} ->
+          _ = fallback(reason, :dense_only)
+          {:ok, [dense_hits]}
+      end
+    end
+  end
+
+  # The kwsearch leg of a live search, keyword-only and hybrid alike: in an
+  # unlinked task bounded by the client timeout, so a raise (Finch raises on
+  # a saturated pool), a crash or a hang is a failed leg the caller falls
+  # back from, never the search's own error (`Search.Gate.pool_busy/2` would
+  # read that pool raise as a busy vector store).
+  defp start_leg(sparse, search_opts),
+    do:
       Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
         keyword_leg(sparse, search_opts)
       end)
 
-    dense_leg = Qdrant.search(nil, dense, Keyword.put(search_opts, :with_vector, false))
-    keyword = Task.yield(keyword, timeout() + 100) || Task.shutdown(keyword, :brutal_kill)
-
-    with {:ok, dense_hits} <- dense_leg do
-      case keyword do
-        {:ok, {:ok, hits}} ->
-          {:ok, [dense_hits, hits]}
-
-        other ->
-          _ = fallback(reason(other), :dense_only)
-          {:ok, [dense_hits]}
-      end
+  defp await_leg(task) do
+    case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:ok, _hits} = ok} -> ok
+      other -> {:error, reason(other)}
     end
   end
 
