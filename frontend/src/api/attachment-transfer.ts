@@ -47,6 +47,7 @@ import {
 } from "./direct-transfer-core/core";
 import {
 	type Bytes,
+	digestV3,
 	importFileKey,
 	newFileKey,
 	openStored,
@@ -307,7 +308,7 @@ class V3Sealer extends Sealer {
 
 	/** The plaintext digest, once every part was sealed. */
 	digest(): string {
-		return toB64(this.core.digest(this.hashes));
+		return toB64(digestV3(this.core, this.layout.size, this.hashes));
 	}
 }
 

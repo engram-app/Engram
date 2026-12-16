@@ -1,4 +1,4 @@
-// direct-transfer-core 4a0a7be7
+// direct-transfer-core 64044438
 // Attachment content formats v2 and v3 on a client: seal and open AES-256-GCM
 // segments with WebCrypto, with every format rule (AAD, framing, layout,
 // codec choice, ratio cap, segment index, reader rules) from engram_core's
@@ -259,6 +259,14 @@ export async function sealPartV3(
 		throw new SealedLengthChanged(part.last);
 	}
 	return out;
+}
+
+/** The plaintext digest from pass 2's segment hashes (`hashes` holds 32
+ *  bytes per segment, at its index). A v3 segment is one digest chunk, except
+ *  a 0-byte file's one empty segment: engram_core counts no chunk for it, so
+ *  neither does this. */
+export function digestV3(core: SegmentCore, size: number, hashes: Bytes): Bytes {
+	return core.digest(hashes.subarray(0, HASH_LEN * Math.ceil(size / core.hashChunk)));
 }
 
 /** A stored file opened for reading: its format, its reader (engram_core's

@@ -4,6 +4,8 @@
  * answers ranged GETs of the assembled object. Format v2 runs through the real
  * wasm core and WebCrypto, so a round trip here is a real seal and open.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { fromB64, toB64 } from "@/lib/base64";
 import { segmentCore, setSegmentCoreBytes } from "../lib/engram-core";
@@ -923,6 +925,26 @@ describe("format v3", () => {
 		},
 		60_000,
 	);
+
+	test("a 0-byte file claims engram_core's digest of no chunks", async () => {
+		// The server reads the object back through engram_core, which hashes
+		// no chunk for 0 bytes, though v3 seals one empty segment.
+		const golden = (
+			JSON.parse(
+				readFileSync(
+					resolve(__dirname, "../../../native/engram_core/fixtures/segment_v2.json"),
+					"utf8",
+				),
+			) as { digests: { size: number; digest: string }[] }
+		).digests.find((d) => d.size === 0)!.digest;
+		await directUpload(mixedFile(0, 0, "e.bin"), "e.bin");
+		const claimed = (
+			post.mock.calls.find((c) => c[0] === "/attachment-uploads/complete")![1] as {
+				uploads: { plaintext_digest: string }[];
+			}
+		).uploads[0]!.plaintext_digest;
+		expect(Buffer.from(fromB64(claimed)).toString("hex")).toBe(golden);
+	});
 
 	test("the digest is the plaintext digest of the bytes sealed", async () => {
 		const f = mixedFile(3000, 3000);

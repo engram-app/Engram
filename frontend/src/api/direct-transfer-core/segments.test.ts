@@ -19,6 +19,7 @@ import { wasmBytes } from "../../lib/engram-core-wasm.test-support";
 import type { PlannedPart } from "./core";
 import {
 	type Bytes,
+	digestV3,
 	importFileKey,
 	openObject,
 	openStored,
@@ -451,7 +452,7 @@ async function sealV3(plain: Bytes) {
 	const sealedIndex = new Uint8Array(12 + ct.length);
 	sealedIndex.set(nonce);
 	sealedIndex.set(ct, 12);
-	const digest = core.digest(hashes);
+	const digest = digestV3(core, plain.length, hashes);
 	return { key, up, lens, object, sealedIndex, digest };
 }
 
@@ -543,6 +544,18 @@ describe("v3 seal then open through the real wasm", () => {
 		expect(asked).toEqual([[0, sealed.object.length]]);
 		file.reader.free();
 	}, 60_000);
+});
+
+describe("v3 pass 2's digest is engram_core's", () => {
+	// Pass 2 hashes every segment it seals, but a 0-byte file's one empty
+	// segment is no digest chunk: the server's read-back counts none.
+	test.each(v2.digests)(
+		"$size bytes, $chunk_count chunks",
+		async (d) => {
+			expect(toHex((await sealV3(pattern(d.size))).digest)).toBe(d.digest);
+		},
+		60_000,
+	);
 });
 
 describe("v3 pass 2", () => {
