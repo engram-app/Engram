@@ -60,6 +60,52 @@ defmodule EngramWeb.SearchControllerTest do
     send(holder, :go)
   end
 
+  describe "keyword mode on kwsearch" do
+    setup do
+      kw = Bypass.open()
+      Engram.ServiceConfig.put_override(:keyword_feed, true)
+      Engram.ServiceConfig.put_override(:keyword_read, :tantivy)
+
+      Engram.ServiceConfig.put_override(:kwsearch,
+        url: "http://localhost:#{kw.port}",
+        allow_http: true,
+        token_keys: ["test-token-key-0123456789abcdef01234567"],
+        timeout_ms: 5_000
+      )
+
+      %{kw: kw}
+    end
+
+    # Was a 500 `search_failed`: once the sparse store is no longer written
+    # there is nothing to fall back to, and an outage of one optional store
+    # is a retryable 503, not a server error.
+    test "kwsearch down with sparse writes stopped: 503 keyword_search_unavailable", %{
+      conn: conn,
+      kw: kw
+    } do
+      Engram.ServiceConfig.put_override(:keyword_sparse_write, false)
+
+      Bypass.expect_once(kw, "POST", "/search", fn c ->
+        c
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(503, ~s({"error":"not_ready"}))
+      end)
+
+      {conn, _log} =
+        with_log(fn ->
+          post(conn, ~p"/api/search", %{"query" => "ferritin", "mode" => "keyword"})
+        end)
+
+      assert json_response(conn, 503) == %{
+               "error" =>
+                 "Keyword search is temporarily unavailable. Try again shortly, or use hybrid or vector mode.",
+               "code" => "keyword_search_unavailable"
+             }
+
+      assert get_resp_header(conn, "retry-after") != []
+    end
+  end
+
   describe "input limits" do
     test "an over-long query is a 422 naming the limit", %{conn: conn} do
       long = String.duplicate("a", Engram.Search.max_query_bytes() + 1)

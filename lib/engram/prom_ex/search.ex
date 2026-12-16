@@ -202,9 +202,11 @@ defmodule Engram.PromEx.Search do
           description: "Searches that degraded to a single leg (embed failure).",
           tags: [:leg, :reason]
         ),
-        # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed or timed
-        # out: hybrid went dense-only (`outcome: :dense_only`) or a keyword
-        # search returned an error (`:keyword_degraded`). Bounded reasons.
+        # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed, timed out
+        # or was rebuilding: hybrid went dense-only (`outcome: :dense_only`),
+        # a keyword search read the sparse store instead (`:sparse`), or,
+        # with sparse writes stopped, returned an error (`:keyword_degraded`,
+        # a 503 to the caller). Bounded reasons (`status_503`, `:timeout`).
         counter(
           metric_prefix ++ [:keyword_fallback, :total],
           event_name: @keyword_fallback_event,

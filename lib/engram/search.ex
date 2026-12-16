@@ -203,6 +203,16 @@ defmodule Engram.Search do
   defp too_many?(_tags, _max), do: false
 
   @doc """
+  The caller-facing copy for `{:error, :keyword_degraded}`: a keyword-mode
+  search while kwsearch is down and the sparse store is no longer written
+  (`Engram.KeywordStore`). REST sends it with a 503, MCP as the tool error.
+  """
+  @spec keyword_unavailable_message() :: String.t()
+  def keyword_unavailable_message,
+    do:
+      "Keyword search is temporarily unavailable. Try again shortly, or use hybrid or vector mode."
+
+  @doc """
   The caller-facing message for a `validate_input/2` refusal, `nil` for any
   other reason. `param` names the caller's field the query came from
   (MCP `suggest_folder` passes its `description`).

@@ -27,6 +27,19 @@ defmodule Engram.KeywordStore do
   only, exactly as before the seam. All three keys read through
   `Engram.ServiceConfig` (per-process overridable in tests).
 
+  ## kwsearch down (`search/2`)
+
+  While reads are `:tantivy`, a keyword-mode search whose kwsearch leg is
+  down, times out or is rebuilding (it answers 503 `not_ready` until
+  rebuilt) reads the sparse store instead, because it is still written
+  (`sparse_written?/0`). It counts `[:engram, :search, :keyword_fallback]`
+  with `outcome: :sparse` and a bounded `reason`, the alert's signal. Once
+  sparse writes stop there is nothing to fall back to: `search/2` returns
+  `{:error, :keyword_degraded}`, which the REST API answers 503
+  `keyword_search_unavailable` and MCP as the same copy
+  (`Engram.Search.keyword_unavailable_message/0`). Hybrid never fails on
+  kwsearch: it goes dense-only either way (`Tantivy.hybrid_legs/3`).
+
   ## The sparse store is colocated
 
   `QdrantSparse` keeps keyword data on the dense point: `index/2` returns
@@ -122,6 +135,16 @@ defmodule Engram.KeywordStore do
   @spec feed?() :: boolean()
   def feed?, do: ServiceConfig.get(:keyword_feed, false) == true or read() == :tantivy
 
+  @doc """
+  True while the sparse store is written, so a kwsearch outage can fall
+  back to it. Always true today: sparse writes never stop (see the
+  moduledoc), and no env var sets `:keyword_sparse_write`. The release that
+  stops sparse writes flips this one key, which turns the fallback off with
+  them; only a test override sets it false before then.
+  """
+  @spec sparse_written?() :: boolean()
+  def sparse_written?, do: ServiceConfig.get(:keyword_sparse_write, true) != false
+
   @doc "The store searches read: `:sparse` (default) or `:tantivy`."
   @spec read() :: :sparse | :tantivy
   def read, do: ServiceConfig.get(:keyword_read, :sparse)
@@ -201,11 +224,20 @@ defmodule Engram.KeywordStore do
 
   # A sampled search also runs the kwsearch leg in the background and
   # records how its top 10 compares (`Shadow`, off by default); the reply
-  # never waits for it.
+  # never waits for it. Reading kwsearch, a failed leg falls back to the
+  # sparse store while it is written (moduledoc, "kwsearch down").
   @spec search(KeywordIndex.sparse(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def search(sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
-    reader().search(sparse, search_opts)
+
+    case read() do
+      :tantivy ->
+        on_down = if sparse_written?(), do: fn -> impl().search(sparse, search_opts) end
+        Tantivy.search(sparse, search_opts, on_down)
+
+      :sparse ->
+        impl().search(sparse, search_opts)
+    end
   end
 
   @spec hybrid_search(term(), KeywordIndex.sparse(), keyword()) ::
