@@ -96,7 +96,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
     |> Enum.reduce(0, fn date, acc ->
       {:ok, n} =
         Repo.transaction(fn ->
-          if raw?, do: fold_day(schema, date)
+          if raw?, do: :ok = fold_day(schema, date)
           {n, _} = Repo.delete_all(from(m in schema, where: m.date == ^date))
           n
         end)
@@ -146,6 +146,8 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
       """,
       [date]
     )
+
+    :ok
   end
 
   defp fold_day(VaultDailyMetric, date) do
@@ -174,6 +176,8 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
       """,
       [date]
     )
+
+    :ok
   end
 
   # The LIMIT stays a literal (`@batch`, not the loop's argument): a bound
