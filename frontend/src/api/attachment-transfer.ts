@@ -448,6 +448,32 @@ async function downloadPinned(
 
 // ── Public API ───────────────────────────────────────────────────────
 
+/** A fresh upload answers 503 until the server's read-back verifies it. */
+const VERIFY_ATTEMPTS = 4;
+const VERIFY_MIN_WAIT_MS = 1000;
+const VERIFY_MAX_WAIT_MS = 10_000;
+const VERIFY_TOTAL_WAIT_MS = 30_000;
+const VERIFY_PENDING_MESSAGES = new Set(["verify_pending", "attachment is being verified"]);
+
+function isVerifyPending(e: unknown): e is ApiError {
+	return e instanceof ApiError && e.status === 503 && VERIFY_PENDING_MESSAGES.has(e.message);
+}
+
+async function fetchAttachmentBlobOnce(path: string, opts?: DownloadOpts): Promise<Blob> {
+	if (directAttachmentsEnabled()) {
+		try {
+			return await directDownload(path, opts);
+		} catch (e) {
+			if (!(e instanceof DirectFallback)) {
+				throw e;
+			}
+			rlog().info("attachments", `Direct download fell back to the server | reason=${e.reason}`);
+		}
+	}
+	const raw = `/attachments/${encodePathSegments(path)}?raw=1`;
+	return opts ? api.getBlob(raw, opts) : api.getBlob(raw);
+}
+
 /** Direct transfer cannot serve this file now; the caller takes the server
  *  route. Raised only for the spec's fallback triggers (section 8 step 4). */
 export class DirectFallback extends Error {
@@ -632,18 +658,25 @@ export async function uploadAttachment(
 
 /** One attachment's bytes: direct from storage when the server offers it,
  *  else (or when direct cannot serve it) `GET ?raw=1`. A 404, 410 or 503 is
- *  thrown as the same ApiError either way. */
+ *  thrown as the same ApiError either way, except a 503 `verify_pending`
+ *  (a just-uploaded file whose read-back is running): retried a bounded
+ *  number of times, honouring the server's retry-after. */
 export async function fetchAttachmentBlob(path: string, opts?: DownloadOpts): Promise<Blob> {
-	if (directAttachmentsEnabled()) {
+	let waited = 0;
+	for (let attempt = 1; ; attempt++) {
 		try {
-			return await directDownload(path, opts);
+			return await fetchAttachmentBlobOnce(path, opts);
 		} catch (e) {
-			if (!(e instanceof DirectFallback)) {
+			if (!isVerifyPending(e) || attempt >= VERIFY_ATTEMPTS) {
 				throw e;
 			}
-			rlog().info("attachments", `Direct download fell back to the server | reason=${e.reason}`);
+			const wanted = (e.retryAfterS ?? 0) * 1000;
+			const wait = Math.min(Math.max(wanted, VERIFY_MIN_WAIT_MS), VERIFY_MAX_WAIT_MS);
+			if (waited + wait > VERIFY_TOTAL_WAIT_MS) {
+				throw e;
+			}
+			waited += wait;
+			await sleep(wait, opts?.signal);
 		}
 	}
-	const raw = `/attachments/${encodePathSegments(path)}?raw=1`;
-	return opts ? api.getBlob(raw, opts) : api.getBlob(raw);
 }
