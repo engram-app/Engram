@@ -16,6 +16,7 @@ defmodule Engram.Insights.UserMonthlyMetric do
     field :mcp_tool_calls, :map, default: %{}
     field :web_edit_days, :integer, default: 0
     field :last_date, :date
+    field :state_date, :date
     field :plan, :string
     field :subscription_status, :string
     field :vault_count, :integer

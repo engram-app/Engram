@@ -12,7 +12,7 @@ defmodule Engram.Repo.Migrations.CreateMonthlyMetricsRollupsExpand do
   # in the same transaction that deletes it, so the totals outlive the raw
   # rows. Additive sums (`days`, `searches`, `mcp_tool_calls`,
   # `web_edit_days`) accumulate; the state columns hold the month's latest
-  # captured day (`last_date`). No note content, titles, paths or names.
+  # captured day (`state_date` for users, `last_date` for vaults). No note content, titles, paths or names.
   # Not tenant tables (no RLS), like the daily tables; rows cascade with the
   # account or vault.
   def change do
@@ -24,6 +24,9 @@ defmodule Engram.Repo.Migrations.CreateMonthlyMetricsRollupsExpand do
       add :mcp_tool_calls, :jsonb, null: false, default: "{}"
       add :web_edit_days, :integer, null: false, default: 0
       add :last_date, :date, null: false
+      # The latest folded day with captured state (`captured_at` set); the
+      # state columns are that day's. NULL while only healed days folded.
+      add :state_date, :date
       add :plan, :text
       add :subscription_status, :text
       add :vault_count, :bigint
