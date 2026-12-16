@@ -43,6 +43,13 @@ defmodule Engram.PromEx.Notes do
       (733 `index.md`) costs one decrypt per same-named note. `hub` is true
       past 50.
 
+    * `[:engram, :trash_purge, :failed]`: `%{count: 1}`, metadata
+      `%{reason: "raised" | "index_delete" | "discarded"}`. A trash purge strip
+      failed (`Engram.Workers.TrashPurge.count_failed/1`): `raised` handed the
+      note to its own `TrashPurgeNote` job, `index_delete` is retried next
+      run, `discarded` is a `TrashPurgeNote` job's last failed attempt (the
+      alert-worthy one; its root cause is fixed by hand).
+
   Metrics:
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
@@ -52,6 +59,7 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
     * `engram_prom_ex_notes_link_resolve_decrypts` (histogram) and
       `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
+    * `engram_prom_ex_notes_trash_purge_failed_total`: tags `[:reason]`.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -70,6 +78,7 @@ defmodule Engram.PromEx.Notes do
   @canvas_healed_event [:engram, :notes, :canvas_healed]
   @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
   @link_resolve_event [:engram, :links, :resolve]
+  @trash_purge_failed_event [:engram, :trash_purge, :failed]
 
   @impl true
   def event_metrics(opts) do
@@ -128,6 +137,13 @@ defmodule Engram.PromEx.Notes do
           event_name: @link_resolve_event,
           keep: &(&1.hub == true),
           description: "Link-candidate batches that decrypted more than 50 rows."
+        ),
+        counter(
+          metric_prefix ++ [:trash_purge_failed, :total],
+          event_name: @trash_purge_failed_event,
+          description:
+            "Trash purge strips that failed, by reason (raised | index_delete | discarded).",
+          tags: [:reason]
         )
       ]
     )
