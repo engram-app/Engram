@@ -141,7 +141,15 @@ fn string_map<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yrs::{ArrayPrelim, StateVector, Text};
+    use yrs::{ArrayPrelim, ClientID, OffsetKind, Options, StateVector, Text};
+
+    /// A doc counting offsets in UTF-16 units, as Yex (`CrdtBridge`) and the
+    /// JS clients do; yrs's default counts bytes.
+    fn utf16_doc(client: u64) -> Doc {
+        let mut options = Options::with_client_id(ClientID::new(client));
+        options.offset_kind = OffsetKind::Utf16;
+        Doc::with_options(options)
+    }
 
     /// xorshift64*: deterministic edits without a rand dependency.
     struct Rng(u64);
@@ -169,7 +177,7 @@ mod tests {
     }
 
     fn typed(client: u64, text: &str, piece: usize) -> Doc {
-        let doc = Doc::with_client_id(client);
+        let doc = utf16_doc(client);
         let t = doc.get_or_insert_text(TEXT);
         let mut at = 0u32;
         let chars: Vec<char> = text.chars().collect();
@@ -327,7 +335,7 @@ mod tests {
     #[test]
     fn concurrent_clients_merge_like_yjs() {
         let a = typed(1, "shared line\n", 4);
-        let b = Doc::with_client_id(2);
+        let b = utf16_doc(2);
         b.transact_mut()
             .apply_update(Update::decode_v1(&state(&a)).unwrap())
             .unwrap();
@@ -401,7 +409,7 @@ mod tests {
             let typed_doc = typed(1, &text, 32);
             let edited_doc = typed(1, &text, 32);
             let mut rng = Rng(bytes as u64 | 1);
-            let peers: Vec<Doc> = (2..5).map(Doc::with_client_id).collect();
+            let peers: Vec<Doc> = (2..5).map(utf16_doc).collect();
             let sync = |from: &Doc, to: &Doc| {
                 let sv = to.transact().state_vector();
                 let delta = from.transact().encode_state_as_update_v1(&sv);
