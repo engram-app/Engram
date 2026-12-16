@@ -102,7 +102,9 @@ defmodule Engram.Native do
     {:gzip, :gzip_nif, :gzip_dirty_nif, 1},
     {:segment_seal, :segment_seal_nif, :segment_seal_dirty_nif, 5},
     {:segment_open, :segment_open_nif, :segment_open_dirty_nif, 5},
-    {:segment_digest_update, :segment_digest_update_nif, :segment_digest_update_dirty_nif, 2}
+    {:segment_digest_update, :segment_digest_update_nif, :segment_digest_update_dirty_nif, 2},
+    {:segment_seal_v3, :segment_seal_v3_nif, :segment_seal_v3_dirty_nif, 5},
+    {:segment_open_v3, :segment_open_v3_nif, :segment_open_v3_dirty_nif, 6}
   ]
 
   # NIFs reached only through a wrapper below that fixes their schedule.
@@ -130,7 +132,11 @@ defmodule Engram.Native do
     segment_slices_nif: 4,
     segment_limits_nif: 0,
     segment_digest_new_nif: 0,
-    segment_digest_finish_nif: 1
+    segment_digest_finish_nif: 1,
+    segment_plan_v3_nif: 2,
+    segment_index_seal_nif: 4,
+    segment_index_open_nif: 4,
+    segment_limits_v3_nif: 0
   ]
 
   # Test hooks, built only with the crate's `test-hooks` feature, which
@@ -139,7 +145,12 @@ defmodule Engram.Native do
   # fixed-nonce seal exists for byte parity with :crypto; a repeated nonce
   # under one key breaks AES-GCM.
   @test_hooks (if "test-hooks" in Application.compile_env(:engram, [__MODULE__, :features], []) do
-                 [envelope_seal_with_nonce_nif: 5, segment_seal_with_nonce_nif: 6]
+                 [
+                   envelope_seal_with_nonce_nif: 5,
+                   segment_seal_with_nonce_nif: 6,
+                   segment_seal_v3_with_nonce_nif: 6,
+                   segment_seal_v3_body_nif: 7
+                 ]
                else
                  []
                end)
@@ -739,6 +750,105 @@ defmodule Engram.Native do
     do: :ok = sized(:segment_digest_update, piece, [state, piece])
 
   def segment_digest_finish(state), do: segment_digest_finish_nif(state)
+
+  # Attachment format v3 (native/engram_core/src/segment/v3.rs): format v2's
+  # segments, each compressed (zstd, ratio cap 32x) inside AES-GCM, plus a
+  # sealed segment index and the server's part plan. Server code calls the
+  # opener only through `Engram.Attachments.Format` and `Verify` (lint).
+
+  @doc """
+  Segment `index` of `count`, compressed and sealed as format v3 under `key`
+  for the upload whose raw 16-byte id is `upload_id`. `:error` on a bad key,
+  `index >= count`, more than 8 MiB of plaintext or an RNG failure.
+  """
+  def segment_seal_v3(plain, key, upload_id, index, count)
+      when is_binary(plain) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             is_integer(count),
+      do: sized(:segment_seal_v3, plain, [plain, key, upload_id, index, count])
+
+  @doc """
+  A v3 segment's plaintext, exactly `plain_len` bytes: `{:ok, plain}` or
+  `:error`. `sealed_len` is the segment index's entry for it; a segment of
+  another length, or under its ratio-cap floor, is refused before
+  decrypting. Runs dirty when `plain_len` (not the sealed size) is over
+  `@inline_max`: a small sealed segment may inflate to 8 MiB.
+  """
+  def segment_open_v3(sealed, key, upload_id, index, count, plain_len, sealed_len)
+      when is_binary(sealed) and is_binary(key) and is_binary(upload_id) and is_integer(index) and
+             index >= 0 and is_integer(count) and count > 0 and is_integer(plain_len) and
+             plain_len >= 0 and plain_len <= @u64_max and is_integer(sealed_len) and
+             sealed_len >= 0 and sealed_len <= @u64_max do
+    args = [sealed, key, upload_id, index, count, {plain_len, sealed_len}]
+
+    case sized(:segment_open_v3, plain_len, args) do
+      :error -> :error
+      plain -> {:ok, plain}
+    end
+  end
+
+  @doc """
+  The server's part plan for a v3 upload of `size` bytes whose segments seal
+  to `sealed_lens`: `{:ok, %{parts: [{n, first_seg, last_seg, len}],
+  sealed_size: total}}`, or `:error` unless there is one length per segment,
+  each between its floor and `plain_len + 29`. `n` is 1-based, segment
+  indexes 0-based and inclusive.
+  """
+  def segment_plan_v3(size, sealed_lens) do
+    with true <- v3_lens?(size, sealed_lens),
+         {parts, total} <- segment_plan_v3_nif(size, sealed_lens) do
+      {:ok, %{parts: parts, sealed_size: total}}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
+  The sealed segment index (`nonce || ct || tag`, exactly `4 + 4 * count +
+  28` bytes) of a v3 upload, under the file `key`, or `:error`.
+  """
+  def segment_index_seal(sealed_lens, key, upload_id, size)
+      when is_binary(key) and is_binary(upload_id) do
+    if v3_lens?(size, sealed_lens),
+      do: segment_index_seal_nif(sealed_lens, key, upload_id, size),
+      else: :error
+  end
+
+  @doc """
+  A sealed segment index's `[{sealed_offset, sealed_len}]`, one per segment
+  of a `size`-byte file: `{:ok, ranges}` or `:error` (wrong length, does not
+  authenticate, entries that do not fit the layout).
+  """
+  def segment_index_open(sealed_index, key, upload_id, size)
+      when is_binary(sealed_index) and is_binary(key) and is_binary(upload_id) and
+             is_integer(size) and size >= 0 and size <= @u64_max do
+    case segment_index_open_nif(sealed_index, key, upload_id, size) do
+      nil -> :error
+      ranges -> {:ok, ranges}
+    end
+  end
+
+  def segment_index_open(_sealed_index, _key, _upload_id, _size), do: :error
+
+  @doc "Format v3's limits: overhead per segment, ratio cap, part sizes, most segments."
+  def segment_limits_v3 do
+    {overhead, r_max, part_min, part_max, max_segments} = segment_limits_v3_nif()
+
+    %{
+      overhead: overhead,
+      r_max: r_max,
+      part_min: part_min,
+      part_max: part_max,
+      max_sealed_lens: max_segments
+    }
+  end
+
+  # What the NIFs can decode: a size in u64 and at most 10,000 u32 lengths
+  # (MAX_PARTS; checked here so a hostile list is never walked by the NIF).
+  defp v3_lens?(size, lens) do
+    is_integer(size) and size >= 0 and size <= @u64_max and is_list(lens) and
+      length(lens) <= 10_000 and
+      Enum.all?(lens, &(is_integer(&1) and &1 >= 0 and &1 <= 0xFFFF_FFFF))
+  end
 
   @doc """
   `Engram.Crypto.Envelope.encrypt/3`'s engine: `{ct_with_tag, nonce_field}`.
