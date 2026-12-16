@@ -27,8 +27,16 @@ defmodule Engram.Attachments.Upload do
     :wrapped_file_key,
     :file_key_nonce,
     :dek_version,
-    :direct
+    :direct,
+    :format,
+    :part_plan,
+    :sealed_size,
+    :segment_index
   ]
+
+  # Format 3's session fields: required for 3, null for 2 (whose own is
+  # `part_size`).
+  @v3_fields [:part_plan, :sealed_size, :segment_index]
 
   schema "attachment_uploads" do
     field :attachment_id, Ecto.UUID
@@ -59,6 +67,18 @@ defmodule Engram.Attachments.Upload do
     field :direct, :boolean, default: false
     # Set when complete committed; `attachment_id` is then the committed row.
     field :completed_at, :utc_datetime
+    # Attachment format the client seals (spec 2026-12-16 section 5): 2,
+    # fixed-stride parts of `part_size`; 3, compressed segments in the parts
+    # of `part_plan`, the server's plan (`Engram.Attachments.Direct`, its
+    # encoding is private there). `part_size` is null for 3.
+    field :format, :integer, default: 2
+    field :part_plan, :binary
+    # v3: the object's total sealed bytes. Cost metrics and the
+    # assembled-object check only; never served or logged.
+    field :sealed_size, :integer
+    # v3: the sealed segment index (under the file key), copied onto the
+    # attachment row at commit. Never logged.
+    field :segment_index, :binary
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
@@ -69,9 +89,33 @@ defmodule Engram.Attachments.Upload do
   def changeset(upload, attrs) do
     upload
     |> cast(attrs, @fields)
-    |> validate_required(@fields -- [:mtime, :direct])
+    |> validate_required(@fields -- ([:mtime, :direct, :format, :part_size] ++ @v3_fields))
+    |> validate_inclusion(:format, [2, 3])
+    |> validate_format_fields()
     |> FileTime.put_at(:mtime, :mtime_at)
     |> validate_size()
+  end
+
+  # A v3 session holds its plan, sealed size and index, and no part size; a
+  # v2 session the reverse (spec 2026-12-16 section 5).
+  defp validate_format_fields(changeset) do
+    case get_field(changeset, :format) do
+      3 ->
+        changeset
+        |> validate_required(@v3_fields)
+        |> validate_change(:part_size, fn :part_size, _ -> [part_size: "must be null for 3"] end)
+
+      _ ->
+        changeset
+        |> validate_required([:part_size])
+        |> validate_v3_null()
+    end
+  end
+
+  defp validate_v3_null(changeset) do
+    Enum.reduce(@v3_fields, changeset, fn field, cs ->
+      if get_field(cs, field) == nil, do: cs, else: add_error(cs, field, "must be null for 2")
+    end)
   end
 
   # A client-sealed session may be 0 bytes (one 28-byte sealed segment);
