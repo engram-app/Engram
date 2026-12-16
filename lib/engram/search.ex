@@ -326,6 +326,9 @@ defmodule Engram.Search do
     # `cross_vault` here only selects the nil vault filter.
     vault = if cross_vault, do: nil, else: vault
     {filter, filter_tags} = resolve_filter(user, vault, opts)
+    # The mode the search actually runs (over the embed ceiling a dense
+    # search runs keyword-only), so the failure log names the right store.
+    opts = Keyword.put(opts, :mode, opts |> Keyword.get(:mode, :hybrid) |> ceiling_mode(user))
 
     result =
       do_search(user, vault, query, opts, filter)
@@ -333,7 +336,8 @@ defmodule Engram.Search do
         phase(:build, fn -> result |> scrub_result_utf8() |> window_texts(query) end)
       end)
 
-    log_failure(result, Keyword.get(opts, :mode, :hybrid), started_at)
+    log_failure(result, opts, started_at)
+    result = unwrap_embed_failure(result)
 
     emit_search_performed(
       user,
@@ -776,7 +780,8 @@ defmodule Engram.Search do
     # owner's embed budget was spent has only the sparse leg, so a dense-only
     # default cannot find it. Hybrid reaches both, and already degrades to
     # keyword when the query embed fails.
-    mode = opts |> Keyword.get(:mode, :hybrid) |> ceiling_mode(user)
+    # Already past `ceiling_mode/2` (`do_search_instrumented/4`).
+    mode = Keyword.fetch!(opts, :mode)
     limit = opts |> Keyword.get(:limit, 5) |> clamp_limit()
 
     # On the grouped path `limit` is the NOTE count, not the chunk count.
@@ -1124,8 +1129,9 @@ defmodule Engram.Search do
 
   # Vector leg: embed query → dense Qdrant search (existing behavior preserved).
   defp run_legs(:vector, user, query, search_opts, profile) do
-    with {:ok, [vector]} <- query_embedding(query, search_opts, profile) do
-      qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+    case query_embedding(query, search_opts, profile) do
+      {:ok, [vector]} -> qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+      {:error, _} = err -> embed_failed(err)
     end
   end
 
@@ -1204,7 +1210,7 @@ defmodule Engram.Search do
             qdrant(user, fn -> KeywordStore.search(sparse, search_opts) end)
 
           :no_vault ->
-            err
+            embed_failed(err)
         end
     end
   end
@@ -1260,24 +1266,18 @@ defmodule Engram.Search do
   # already have run.
   defp qdrant(user, fun), do: Gate.run(user.id, fn -> Gate.pool_busy(:qdrant, fun) end)
 
-  # Bounded label for telemetry AND for the degradation log — the raw reason can
-  # carry a whole provider response body, and metric tags must stay
-  # low-cardinality (see the Search PromEx contract).
-  #
-  # Transport reasons are NOT always atoms: Mint/Req surface TLS failures as
-  # tuples like `{:tls_alert, {:handshake_failure, ~c"..."}}`, and interpolating
-  # one raises `Protocol.UndefinedError` (no String.Chars for tuples). That would
-  # crash inside the degrade branch and 500 the request — the error handler added
-  # to make degradation observable would be the thing defeating degradation. So
-  # atoms only for the readable label; anything else collapses to a constant.
   # One warn line and one counter event per failed request (#2184). A failed
   # search is a 200 to the caller ("Search unavailable."), so without this an
-  # outage is invisible in Loki. Bounded fields only: store, reason label and
-  # error class, never the query, ids or a response body. Caller mistakes
-  # (`input_error_message/1`) are not failures.
-  defp log_failure({:error, reason}, mode, started_at) do
+  # outage is invisible in Loki. Bounded fields only: store, reason label,
+  # error class and surface, never the query, ids or a response body. Not
+  # failures: caller mistakes (`input_error_message/1`) and a busy refusal
+  # (load shedding `Engram.Search.Gate` already logs and counts).
+  defp log_failure({:error, :search_busy}, _opts, _started_at), do: :ok
+
+  defp log_failure({:error, reason}, opts, started_at) do
     if input_error_message(reason) == nil do
-      store = failure_store(mode, reason)
+      store = failure_store(Keyword.fetch!(opts, :mode), reason)
+      reason = unwrap_embed(reason)
       label = error_label(reason)
 
       Logger.warning(
@@ -1286,6 +1286,7 @@ defmodule Engram.Search do
           store: store,
           reason: label,
           error_class: error_class(reason),
+          surface: Keyword.get(opts, :surface),
           duration_ms: System.monotonic_time(:millisecond) - started_at
         )
       )
@@ -1296,14 +1297,29 @@ defmodule Engram.Search do
     :ok
   end
 
-  defp log_failure(_result, _mode, _started_at), do: :ok
+  defp log_failure(_result, _opts, _started_at), do: :ok
 
-  # The store the failure came from, by what the mode reads. Hybrid reads
-  # both legs together, so only a keyword-store failure names itself.
+  # The store the failure came from, by the mode the search ran (after
+  # `ceiling_mode/2`). Hybrid reads both legs together, so only a query
+  # embed or keyword-store failure names itself.
+  defp failure_store(_mode, {:embed, _reason}), do: :embed
   defp failure_store(_mode, :keyword_degraded), do: :keyword
   defp failure_store(mode, _reason) when mode in [:vector, :similar], do: :dense
   defp failure_store(:keyword, _reason), do: :sparse
   defp failure_store(_hybrid, _reason), do: :hybrid
+
+  # A query embed failure that ends the search is tagged `{:embed, reason}`
+  # where it happens, so `log_failure/3` can tell Voyage from Qdrant; the
+  # tag is removed before `search/4` returns, so callers see the raw reason.
+  # A busy refusal stays untagged: callers match `{:error, :search_busy}`.
+  defp embed_failed({:error, :search_busy} = busy), do: busy
+  defp embed_failed({:error, reason}), do: {:error, {:embed, reason}}
+
+  defp unwrap_embed_failure({:error, reason}), do: {:error, unwrap_embed(reason)}
+  defp unwrap_embed_failure(result), do: result
+
+  defp unwrap_embed({:embed, reason}), do: reason
+  defp unwrap_embed(reason), do: reason
 
   defp error_class(%mod{}), do: inspect(mod)
   defp error_class({status, _body}) when is_integer(status), do: "http"
@@ -1311,6 +1327,16 @@ defmodule Engram.Search do
   defp error_class(reason) when is_tuple(reason), do: "tuple"
   defp error_class(_reason), do: "other"
 
+  # Bounded label for telemetry AND for the degradation log — the raw reason can
+  # carry a whole provider response body, and metric tags must stay
+  # low-cardinality (see the Search PromEx contract).
+  #
+  # Transport reasons are NOT always atoms: Mint/Req surface TLS failures as
+  # tuples like `{:tls_alert, {:handshake_failure, ~c"..."}}`, and interpolating
+  # one raises `Protocol.UndefinedError` (no String.Chars for tuples). That would
+  # crash inside the degrade branch and 500 the request — the error handler added
+  # to make degradation observable would be the thing defeating degradation. So
+  # atoms only for the readable label; anything else collapses to a constant.
   defp error_label(%Req.TransportError{reason: r}) when is_atom(r), do: "transport_#{r}"
   defp error_label(%Req.TransportError{}), do: "transport_other"
   defp error_label({status, _body}) when is_integer(status), do: "http_#{status}"

@@ -568,17 +568,40 @@ defmodule Engram.SearchTest do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           assert {:error, :unavailable} =
-                   Search.search(user, vault, "secret iron panel", mode: :vector)
+                   Search.search(user, vault, "secret iron panel",
+                     mode: :vector,
+                     surface: "mcp"
+                   )
         end)
 
       assert log =~ "search failed"
-      assert log =~ "store=dense"
+      # The query embed (Voyage) failed, not the dense store (Qdrant).
+      assert log =~ "store=embed"
       assert log =~ "reason=unavailable"
       assert log =~ "error_class=atom"
+      assert log =~ "surface=mcp"
       refute log =~ "secret iron panel"
       assert length(Regex.scan(~r/search failed/, log)) == 1
 
-      assert_received {^ref, %{count: 1}, %{store: :dense, reason: "unavailable"}}
+      assert_received {^ref, %{count: 1}, %{store: :embed, reason: "unavailable"}}
+    end
+
+    # A busy refusal is load shedding that `Engram.Search.Gate` already logs
+    # and counts: logging it again as a failure doubles the warn lines
+    # exactly when the box is overloaded.
+    test "a busy refusal is not logged as a failed search", %{user: user, vault: vault} do
+      Engram.MockEmbedder
+      |> expect(:embed_texts, fn _, _ ->
+        raise "Finch was unable to provide a connection within the timeout"
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :search_busy} = Search.search(user, vault, "iron", mode: :vector)
+        end)
+
+      assert log =~ "pool busy"
+      refute log =~ "search failed"
     end
 
     test "hybrid degrades (does not raise) when the transport reason is a TUPLE",

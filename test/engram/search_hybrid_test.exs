@@ -243,6 +243,29 @@ defmodule Engram.SearchHybridTest do
       end
     end
 
+    # Over the ceiling a :vector search reads the keyword store only, so its
+    # failure must not be logged as a dense-store failure.
+    test "a failed over-ceiling search names the keyword store",
+         %{bypass: bypass, user: user, vault: vault} do
+      {:ok, _} = Engram.UsageMeters.day_take(user.id, 20_000_000, 20_000_000)
+      Mox.expect(Engram.MockEmbedder, :embed_texts, 0, fn _, _ -> {:ok, []} end)
+
+      Bypass.expect_once(bypass, "POST", "/collections/engram_notes/points/query", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(500, ~s({"status":{"error":"boom"}}))
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {500, _}} = Search.search(user, vault, "paddle", mode: :vector)
+        end)
+
+      assert log =~ "search failed"
+      assert log =~ "store=sparse"
+      refute log =~ "store=dense"
+    end
+
     test "under the ceiling, hybrid still embeds the query",
          %{bypass: bypass, user: user, vault: vault} do
       {:ok, _} = Engram.UsageMeters.day_take(user.id, 19_000_000, 20_000_000)
