@@ -1105,7 +1105,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       for url <- ["/api/attachments/v.png", "/api/attachments/v.png?raw=1"] do
         resp = get(conn, url)
         assert json_response(resp, 503)["code"] == "verify_pending"
-        assert get_resp_header(resp, "retry-after") == ["30"]
+        assert get_resp_header(resp, "retry-after") == ["5"]
       end
     end
 

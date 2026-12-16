@@ -788,7 +788,10 @@ defmodule EngramWeb.AttachmentsController do
   defp fetch_error(conn, :verify_pending),
     do:
       conn
-      |> put_resp_header("retry-after", "30")
+      |> put_resp_header(
+        "retry-after",
+        Integer.to_string(Attachments.verify_retry_after_s())
+      )
       |> put_status(503)
       |> json(%{error: "attachment is being verified", code: "verify_pending"})
 
