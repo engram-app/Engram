@@ -4,6 +4,7 @@
 // wasm core) the same code runs on the main thread, yielding between
 // segments. Web-only: the plugin seals on its main thread.
 import type { SegmentCore } from "../lib/engram-core";
+import { rlog } from "../observability/remote-log";
 import {
 	CORE_UNAVAILABLE,
 	fromWire,
@@ -25,7 +26,10 @@ interface Pending {
 	reject: (e: unknown) => void;
 }
 
-type WorkerLike = Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror">;
+type WorkerLike = Pick<
+	Worker,
+	"postMessage" | "terminate" | "onmessage" | "onerror" | "onmessageerror"
+>;
 
 const defaultFactory = (): WorkerLike | null =>
 	typeof Worker === "function"
@@ -54,9 +58,25 @@ function armIdle(): void {
 	}
 }
 
-/** The worker failed as a whole: stop using it, and seal what it held on the page. */
-function giveUp(core: SegmentCore): void {
+/** Seal on the page from now on. Logged once, so a worker broken in
+ *  production (a CSP change, a bad chunk) shows up instead of hiding behind
+ *  a slower page. */
+function markBroken(reason: string, detail = ""): void {
+	if (!broken) {
+		rlog().warn(
+			"attachments",
+			`v3 seal worker unavailable, sealing on the page | reason=${reason} ${detail}`.trimEnd(),
+		);
+	}
 	broken = true;
+}
+
+const errText = (e: unknown) =>
+	e instanceof Error || e instanceof DOMException ? `${e.name}: ${e.message}` : String(e ?? "");
+
+/** The worker failed as a whole: stop using it, and seal what it held on the page. */
+function giveUp(core: SegmentCore, reason: string, detail?: string): void {
+	markBroken(reason, detail);
 	stop();
 	const held = [...pending.values()];
 	pending.clear();
@@ -75,11 +95,12 @@ function started(core: SegmentCore): WorkerLike | null {
 	let w: WorkerLike | null;
 	try {
 		w = factory();
-	} catch {
-		w = null;
+	} catch (e) {
+		markBroken("start", errText(e));
+		return null;
 	}
 	if (!w) {
-		broken = true;
+		markBroken("no_worker");
 		return null;
 	}
 	w.onmessage = ({ data }: MessageEvent<WireResponse>) => {
@@ -88,7 +109,7 @@ function started(core: SegmentCore): WorkerLike | null {
 			return;
 		}
 		if (!data.ok && data.error.name === CORE_UNAVAILABLE) {
-			giveUp(core);
+			giveUp(core, "core_unavailable");
 			return;
 		}
 		pending.delete(data.id);
@@ -101,8 +122,11 @@ function started(core: SegmentCore): WorkerLike | null {
 	};
 	w.onerror = (e) => {
 		e.preventDefault?.();
-		giveUp(core);
+		giveUp(core, "error", e.message);
 	};
+	// A reply that cannot be deserialized never reaches onmessage: without
+	// this its upload would wait forever.
+	w.onmessageerror = () => giveUp(core, "messageerror");
 	worker = w;
 	return w;
 }
@@ -117,7 +141,13 @@ function run(core: SegmentCore, req: SealRequest): Promise<number[] | SealedV3Pa
 	return new Promise((resolve, reject) => {
 		pending.set(id, { req, resolve, reject });
 		const msg: WireRequest = { id, req };
-		w.postMessage(msg);
+		try {
+			w.postMessage(msg);
+		} catch (e) {
+			// The request cannot cross (a DataCloneError): the page seals it
+			// and everything else still held.
+			giveUp(core, "post", errText(e));
+		}
 	});
 }
 

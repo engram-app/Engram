@@ -9,6 +9,7 @@ import { serveSeal, type WireRequest, type WireResponse, type WorkerScope } from
 export class FakeSealWorker {
 	onmessage: ((e: MessageEvent<WireResponse>) => void) | null = null;
 	onerror: ((e: ErrorEvent) => void) | null = null;
+	onmessageerror: ((e: MessageEvent) => void) | null = null;
 	terminated = false;
 	/** Buffers the worker side transferred back, per response. */
 	readonly transferred: ArrayBuffer[][] = [];

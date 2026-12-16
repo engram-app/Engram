@@ -12,6 +12,15 @@ import { runSeal } from "./v3-seal";
 import { sealedLensOff, sealPartOff, setSealWorkerFactory } from "./v3-seal-client";
 import { FakeSealWorker } from "./v3-seal-worker.test-support";
 
+const { warns } = vi.hoisted(() => ({ warns: [] as string[] }));
+vi.mock("../observability/remote-log", () => ({
+	rlog: () => ({
+		info: () => {},
+		warn: (_c: string, m: string) => warns.push(m),
+		error: () => {},
+	}),
+}));
+
 const MiB = 1024 * 1024;
 let core: SegmentCore;
 
@@ -21,6 +30,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+	warns.length = 0;
 	setSealWorkerFactory();
 	vi.restoreAllMocks();
 	vi.useRealTimers();
@@ -112,6 +122,43 @@ describe("v3 sealing in a module worker", () => {
 		expect(made[0]!.transferred.at(-1)).toHaveLength(2);
 	}, 60_000);
 
+	test("the worker's sealed part opens to the page's exact frames", async () => {
+		// Nonces are random, so ciphertexts differ by design: compare what the
+		// AES-GCM layer opens to (the codec frame) under each segment's AAD.
+		installWorker(workerCore().load);
+		const file = new Blob([text(8 * MiB + 5000)]);
+		const k = await key();
+		const uploadId = crypto.getRandomValues(new Uint8Array(16));
+		const lens = await sealedLensOff(core, file);
+		const part: PlannedPart = { n: 1, first: 0, last: 1, len: lens[0]! + lens[1]! };
+		const req = { file, key: k, uploadId, part, sealedLens: lens };
+		const off = await sealPartOff(core, req);
+		const onPage = (await runSeal(core, { op: "part", ...req }, async () => {})) as {
+			sealed: Uint8Array<ArrayBuffer>;
+			hashes: Uint8Array<ArrayBuffer>;
+		};
+		const layout = core.layout(file.size, core.partSizeFor(file.size))!;
+		const frames = async (sealed: Uint8Array<ArrayBuffer>) => {
+			const out: Uint8Array<ArrayBuffer>[] = [];
+			for (let i = 0, at = 0; i < 2; at += lens[i]!, i++) {
+				const seg = sealed.subarray(at, at + lens[i]!);
+				const aad = core.v3Aad(uploadId, i, layout.count, layout.plainLen(i));
+				const body = await crypto.subtle.decrypt(
+					{ name: "AES-GCM", iv: seg.slice(0, 12), additionalData: aad },
+					k,
+					seg.slice(12),
+				);
+				out.push(await sha(new Uint8Array(body)));
+			}
+			return out;
+		};
+		expect(off.sealed.length).toBe(onPage.sealed.length);
+		expect(await frames(off.sealed as Uint8Array<ArrayBuffer>)).toEqual(
+			await frames(onPage.sealed),
+		);
+		expect(off.hashes).toEqual(onPage.hashes);
+	}, 60_000);
+
 	test("a segment sealing to another length reaches the page as SealedLengthChanged", async () => {
 		installWorker(workerCore().load);
 		const file = new Blob([text(4096)]);
@@ -172,5 +219,53 @@ describe("on the page when a worker cannot run", () => {
 		w!.onerror?.(new ErrorEvent("error"));
 		expect(await pending).toHaveLength(1);
 		expect(w!.terminated).toBe(true);
+	});
+
+	test("every fallback to the page is logged, once", async () => {
+		installWorker(() => Promise.reject(new Error("CSP")));
+		const file = new Blob([text(1000)]);
+		await sealedLensOff(core, file);
+		await sealedLensOff(core, file);
+		expect(warns).toHaveLength(1);
+		expect(warns[0]).toMatch(/v3 seal worker unavailable.*core_unavailable/);
+	});
+
+	test("a worker that errors is logged with its reason", async () => {
+		let w: FakeSealWorker | undefined;
+		setSealWorkerFactory(() => {
+			w = new FakeSealWorker(() => new Promise(() => {}));
+			return w;
+		});
+		const pending = sealedLensOff(core, new Blob([text(1000)]));
+		w!.onerror?.(new ErrorEvent("error", { message: "boom" }));
+		await pending;
+		expect(warns).toEqual([expect.stringMatching(/reason=error.*boom/)]);
+	});
+
+	test("a worker that cannot take the request: the page seals it, nothing leaks", async () => {
+		let w: FakeSealWorker | undefined;
+		setSealWorkerFactory(() => {
+			w = new FakeSealWorker(workerCore().load);
+			w.postMessage = () => {
+				throw new DOMException("no clone", "DataCloneError");
+			};
+			return w;
+		});
+		expect(await sealedLensOff(core, new Blob([text(1000)]))).toHaveLength(1);
+		expect(w!.terminated).toBe(true);
+		expect(warns).toEqual([expect.stringMatching(/reason=post.*DataCloneError/)]);
+	});
+
+	test("a reply that cannot be read back: the held request seals on the page", async () => {
+		let w: FakeSealWorker | undefined;
+		setSealWorkerFactory(() => {
+			w = new FakeSealWorker(() => new Promise(() => {}));
+			return w;
+		});
+		const pending = sealedLensOff(core, new Blob([text(1000)]));
+		w!.onmessageerror?.(new MessageEvent("messageerror"));
+		expect(await pending).toHaveLength(1);
+		expect(w!.terminated).toBe(true);
+		expect(warns).toEqual([expect.stringMatching(/reason=messageerror/)]);
 	});
 });
