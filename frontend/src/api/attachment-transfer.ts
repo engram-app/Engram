@@ -448,8 +448,9 @@ async function downloadPinned(
 
 // ── Public API ───────────────────────────────────────────────────────
 
-/** A fresh upload answers 503 until the server's read-back verifies it. */
-const VERIFY_ATTEMPTS = 4;
+/** A fresh upload answers 503 until the server's read-back verifies it.
+ *  Seven attempts let the server's 5 s retry-after fill the 30 s budget. */
+const VERIFY_ATTEMPTS = 7;
 const VERIFY_MIN_WAIT_MS = 1000;
 const VERIFY_MAX_WAIT_MS = 10_000;
 const VERIFY_TOTAL_WAIT_MS = 30_000;

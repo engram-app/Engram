@@ -240,7 +240,7 @@ defmodule EngramWeb.AttachmentDirectController do
       status: 503,
       error: "attachment is being verified",
       code: "verify_pending",
-      retry_after: 30
+      retry_after: Engram.Attachments.verify_retry_after_s()
     }
 
   defp target_item(_conn, {:error, :blob_missing}),

@@ -985,6 +985,16 @@ defmodule Engram.Attachments do
     end
   end
 
+  # Staging measured a read-back at 0.3 to 9.6 s, so a client retries soon.
+  @verify_retry_after_s 5
+
+  @doc """
+  Seconds a client should wait before retrying a `:verify_pending` answer.
+  Both read routes (raw fetch, download targets) send this value.
+  """
+  @spec verify_retry_after_s() :: 5
+  def verify_retry_after_s, do: @verify_retry_after_s
+
   @doc """
   Whether `att`'s bytes may be served (spec 2026-12-09 section 4): `:ok`,
   `{:error, :verify_pending}` while a direct write's read-back is pending,
