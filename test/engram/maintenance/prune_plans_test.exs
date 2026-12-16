@@ -10,6 +10,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
 
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
+  alias Engram.Workers.AnalyticsEventsPrune
 
   defp deletes(fun, table) do
     {_, queries} = QueryRecorder.record(fun)
@@ -31,7 +32,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
   test "analytics_events: the batch LIMIT is a literal" do
     [sql | _] =
       deletes(
-        fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+        fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end,
         "analytics_events"
       )
 
@@ -69,7 +70,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
       Repo.transaction(fn ->
         Repo.rollback(
           deletes(
-            fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+            fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end,
             "analytics_events"
           )
         )
@@ -86,6 +87,29 @@ defmodule Engram.Maintenance.PrunePlansTest do
     refute plan =~ "Bitmap", plan
     refute plan =~ "Seq Scan", plan
     assert Enum.any?(raw, &(&1 =~ "'mcp_oauth_token_issued'"))
+  end
+
+  # Daily metrics fold-and-delete (D4): a literal LIMIT on an ordered walk of
+  # the `date` index, then tuple-id deletes, so a batch never reads the
+  # backlog (a whole day is a million rows at 1M users).
+  test "daily metrics: each fold batch walks the date index under a literal LIMIT" do
+    {_, queries} =
+      QueryRecorder.record(fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end)
+
+    me = self()
+
+    for table <- ~w(user_daily_metrics vault_daily_metrics) do
+      [sql | _] =
+        for %{sql: "WITH d AS" <> _ = sql, pid: ^me} <- queries,
+            sql =~ "DELETE FROM #{table}",
+            do: sql
+
+      assert sql =~ ~r/LIMIT 5000\b/, sql
+      refute sql =~ ~r/LIMIT \$\d/i, sql
+      plan = QueryPlan.generic_plan(sql, analyze: [table])
+      assert plan =~ "#{table}_date_index", plan
+      assert plan =~ "Tid Scan", plan
+    end
   end
 
   test "idempotency_keys: the expiry index serves the batch" do
