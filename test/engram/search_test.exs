@@ -604,6 +604,19 @@ defmodule Engram.SearchTest do
       refute log =~ "search failed"
     end
 
+    test "a keyword_degraded error is not double-logged (Tantivy already reports it)",
+         %{user: user, vault: vault} do
+      Engram.KeywordStoreRecorder.install(fail: :keyword_degraded)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :keyword_degraded} =
+                   Search.search(user, vault, "iron panel", mode: :keyword)
+        end)
+
+      refute log =~ "search failed"
+    end
+
     test "hybrid degrades (does not raise) when the transport reason is a TUPLE",
          %{bypass: bypass, user: user, vault: vault} do
       # Mint/Req surface TLS failures as tuples, e.g.

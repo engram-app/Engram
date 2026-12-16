@@ -1270,9 +1270,12 @@ defmodule Engram.Search do
   # search is a 200 to the caller ("Search unavailable."), so without this an
   # outage is invisible in Loki. Bounded fields only: store, reason label,
   # error class and surface, never the query, ids or a response body. Not
-  # failures: caller mistakes (`input_error_message/1`) and a busy refusal
-  # (load shedding `Engram.Search.Gate` already logs and counts).
+  # failures: caller mistakes (`input_error_message/1`), a busy refusal (load
+  # shedding `Engram.Search.Gate` already logs and counts) and
+  # `:keyword_degraded` (`KeywordStore.Tantivy.fallback/2` already logs it and
+  # counts it in `keyword_fallback_total`; counting it here would double-report).
   defp log_failure({:error, :search_busy}, _opts, _started_at), do: :ok
+  defp log_failure({:error, :keyword_degraded}, _opts, _started_at), do: :ok
 
   defp log_failure({:error, reason}, opts, started_at) do
     if input_error_message(reason) == nil do
@@ -1301,9 +1304,8 @@ defmodule Engram.Search do
 
   # The store the failure came from, by the mode the search ran (after
   # `ceiling_mode/2`). Hybrid reads both legs together, so only a query
-  # embed or keyword-store failure names itself.
+  # embed failure names itself.
   defp failure_store(_mode, {:embed, _reason}), do: :embed
-  defp failure_store(_mode, :keyword_degraded), do: :keyword
   defp failure_store(mode, _reason) when mode in [:vector, :similar], do: :dense
   defp failure_store(:keyword, _reason), do: :sparse
   defp failure_store(_hybrid, _reason), do: :hybrid
