@@ -6,8 +6,6 @@
  * place: same repo, so no copy can drift). The vectors come from the server's
  * core, so a seal that matches here opens on the server, and the reverse.
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	type SegmentCore,
@@ -15,7 +13,7 @@ import {
 	segmentCore,
 	setSegmentCoreBytes,
 } from "../../lib/engram-core";
-import { wasmBytes } from "../../lib/engram-core-wasm.test-support";
+import { coreFixture, wasmBytes } from "../../lib/engram-core-wasm.test-support";
 import type { PlannedPart } from "./core";
 import {
 	type Bytes,
@@ -101,11 +99,8 @@ interface FixtureV3 {
 	};
 }
 
-const root = resolve(__dirname, "../../../..");
-const fixture = <T>(name: string): T =>
-	JSON.parse(readFileSync(resolve(root, `native/engram_core/fixtures/${name}`), "utf8"));
-const v2: FixtureV2 = fixture("segment_v2.json");
-const v3: FixtureV3 = fixture("segment_v3.json");
+const v2 = coreFixture<FixtureV2>("segment_v2.json");
+const v3 = coreFixture<FixtureV3>("segment_v3.json");
 
 const hex = (s: string): Bytes =>
 	Uint8Array.from(s.match(/../g) ?? [], (b) => Number.parseInt(b, 16));
