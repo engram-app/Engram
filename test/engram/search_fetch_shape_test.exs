@@ -40,6 +40,7 @@ defmodule Engram.SearchFetchShapeTest do
     {:ok, user} = insert(:user) |> Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
     {:ok, dek} = Crypto.get_dek(user)
+    ck = Crypto.dek_content_hash_key_from_bytes(dek)
 
     notes =
       for n <- 0..(div(@n, 2) - 1) do
@@ -47,7 +48,7 @@ defmodule Engram.SearchFetchShapeTest do
           Notes.upsert_note(
             user,
             vault,
-            %{"path" => "N#{n}.md", "content" => "# N#{n}\n\nferritin", "mtime" => 1.0},
+            %{"path" => "N#{n}.md", "content" => text(2 * n), "mtime" => 1.0},
             actor: "api"
           )
 
@@ -58,11 +59,12 @@ defmodule Engram.SearchFetchShapeTest do
       for i <- 0..(@n - 1) do
         id = point_id(i)
         note = Enum.at(notes, div(i, 2))
-        # Even points have their text in Postgres; odd ones only in the
-        # payload (rows written before the text columns).
+        # Even points have their text in Postgres (the checksum of the
+        # note's one chunk, its content); odd ones only in the payload (rows
+        # written before the text columns).
         enc =
           if rem(i, 2) == 0,
-            do: Crypto.encrypt_chunk_text(text(i), "H#{i}", dek, id),
+            do: %{slice_sum: Engram.Indexing.text_sum(ck, chunk_text(i))},
             else: %{}
 
         {:ok, _} =
@@ -107,6 +109,11 @@ defmodule Engram.SearchFetchShapeTest do
 
   # A realistic chunk: about 1.2 KB of text.
   defp text(i), do: "T#{i} ferritin " <> String.duplicate("iron stores lab value ", 55)
+
+  # The chunk search derives at position 0 from a note holding `text(i)`
+  # and two rows.
+  defp chunk_text(i),
+    do: Engram.Indexing.display_chunks(text(i), "N#{div(i, 2)}.md", 2)[0].text
 
   # A unit vector near one of four directions, with float32-like noise in
   # every dimension so its JSON is the size Qdrant returns.

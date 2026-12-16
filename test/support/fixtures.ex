@@ -258,11 +258,15 @@ defmodule Engram.Fixtures do
 
   Without `:text` the row has no text, so search takes the
   hit's text from the payload fallback retrieve (answer it with
-  `Engram.QdrantStub.stub_retrieve/2`). With `:text` (and `:heading`) the
-  text is in Postgres, encrypted under the user's DEK, and no retrieve runs.
-  `:position` defaults to 0 and is unique per note.
+  `Engram.QdrantStub.stub_retrieve/2`). With `:text` the note's content
+  BECOMES that text and the row holds its chunk's checksum, as indexing
+  writes it: search derives the hit's text from the content
+  (`Engram.Indexing.display_chunks/3`) and no retrieve runs. A short text is
+  one chunk, so only position 0 shows it; a later `:text` on the same note
+  replaces the content. `:position` defaults to 0 and is unique per note.
   """
   def insert_chunk!(user, note, point_id, opts \\ []) do
+    opts = Keyword.put_new(opts, :path, note.path)
     insert_chunks!(user, note.vault_id, [{note.id, point_id}], opts)
     point_id
   end
@@ -276,9 +280,23 @@ defmodule Engram.Fixtures do
   # The vault argument names the pairs' vault; `chunk_points` has no column for it.
   def insert_chunks!(user, _vault_id, pairs, opts \\ []) do
     pos = Keyword.get(opts, :position, 0)
-    points = chunk_point_rows(user, pairs, pos, opts)
 
     Repo.with_tenant!(user.id, fn ->
+      sums = if opts[:text], do: put_chunk_text!(user, pairs, pos, opts), else: %{}
+
+      points =
+        for {note_id, point_id} <- pairs do
+          %{
+            point_id: point_id,
+            note_id: note_id,
+            user_id: user.id,
+            position: pos,
+            char_start: 0,
+            char_end: 1,
+            slice_sum: Map.get(sums, note_id)
+          }
+        end
+
       for batch <- Enum.chunk_every(points, 1000),
           do: Repo.insert_all(Engram.Notes.ChunkPoint, batch)
 
@@ -288,25 +306,56 @@ defmodule Engram.Fixtures do
     :ok
   end
 
-  defp chunk_point_rows(user, pairs, pos, opts) do
-    dek = if opts[:text], do: elem(Engram.Crypto.get_dek(user), 1)
+  # `insert_chunks!/4` with `:text`: every note's content becomes the text
+  # (one bulk UPDATE), and each note's row checksum is that of the chunk at
+  # `pos` search will derive from it, for the row count the note will hold.
+  # No chunk there: the checksum of the text itself, which search finds no
+  # position for (it shows the payload, as for a note edited since).
+  defp put_chunk_text!(user, pairs, pos, opts) do
+    text = opts[:text]
+    path = opts[:path] || "note.md"
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    ck = Engram.Crypto.dek_content_hash_key_from_bytes(dek)
+    adds = pairs |> Enum.map(&elem(&1, 0)) |> Enum.frequencies()
+    ids = Map.keys(adds)
 
-    for {note_id, point_id} <- pairs do
-      ct =
-        if dek,
-          do:
-            Engram.Crypto.encrypt_chunk_text(opts[:text], opts[:heading], dek, point_id).display_ct
+    rows =
+      Repo.all(
+        from(n in Note,
+          left_join: c in Engram.Notes.ChunkPoint,
+          on: c.note_id == n.id,
+          where: n.id in ^ids,
+          group_by: n.id,
+          select: {n.id, n.dek_version, count(c.point_id)}
+        )
+      )
 
-      %{
-        point_id: point_id,
-        note_id: note_id,
-        user_id: user.id,
-        position: pos,
-        char_start: 0,
-        char_end: 1,
-        display_ct: ct
-      }
-    end
+    {bodies, sums} =
+      rows
+      |> Enum.map(fn {id, dek_version, held} ->
+        aad =
+          if Engram.Crypto.aad_bound?(dek_version),
+            do: Engram.Crypto.aad_for_row(:notes, :content, id),
+            else: <<>>
+
+        {ct, nonce} = Envelope.encrypt(text, dek, aad)
+        chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
+        shown = get_in(chunks, [pos, :text]) || text
+
+        {{Ecto.UUID.dump!(id), Envelope.merge(nonce, ct)},
+         {id, Engram.Indexing.text_sum(ck, shown)}}
+      end)
+      |> Enum.unzip()
+
+    {body_ids, cts} = Enum.unzip(bodies)
+
+    Repo.query!(
+      "UPDATE note_bodies b SET content_ct = v.ct FROM unnest($1::uuid[], $2::bytea[]) AS v(id, ct) " <>
+        "WHERE b.note_id = v.id",
+      [body_ids, cts]
+    )
+
+    Map.new(sums)
   end
 
   @doc """

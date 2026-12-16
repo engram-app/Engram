@@ -8,8 +8,11 @@ defmodule Engram.Notes.ChunkPoint do
   search re-derives a small note's chunk from its content and checks it.
   `display_ct` holds the text and heading in ONE envelope
   (`Crypto.encrypt_chunk_text/4`) on rows indexed before it stopped being
-  written (search re-derives every note's chunk now); a contract release
-  drops it. `member_fps`: a merged point's member
+  written. Nothing reads it for display (SQL phase 2, C1): search
+  re-derives every row's chunk. Only the DEK rotation re-keys it, so a
+  rollback to a release that still reads it finds valid ciphertext; a later
+  release removes this field, then a contract release drops the column.
+  `member_fps`: a merged point's member
   fingerprints, 8-byte prefixes concatenated.
 
   `context_hmac`: the chunk-reuse fingerprint (`Engram.Indexing.ChunkRows`
