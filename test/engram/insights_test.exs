@@ -214,6 +214,18 @@ defmodule Engram.InsightsTest do
 
     defp near_raw_bound?(at), do: DateTime.diff(at, ago(90), :second) in -60..60
 
+    test "funnel: an older signup with a retained return reads active, not unknown" do
+      u = signup(120)
+      event(u, "surface_active", %{"surface" => "web"}, ago(10))
+
+      f = Insights.report("funnel", :all)
+
+      for name <- ~w(day2_return day7_return) do
+        s = step(f, name)
+        assert {s.users, s.unknown, s.pct} == {1, 0, 100.0}, name
+      end
+    end
+
     test "funnel: day2/day7 of an older signup are unknown, not missed" do
       old = old_user()
       recent = signup(10)

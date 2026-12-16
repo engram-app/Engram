@@ -289,7 +289,9 @@ defmodule Engram.Insights do
       "paid" => Utc.to_utc(e[:paid])
     }
 
-    unknown = unknown_returns(signup, activity_since)
+    # A retained return event proves the step whatever the bound: only a
+    # step with no event seen can have been pruned.
+    unknown = Enum.filter(unknown_returns(signup, activity_since), &(steps[&1] == nil))
 
     %{
       id: row.id,
