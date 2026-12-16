@@ -5,7 +5,9 @@
 use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
-use crate::shard::{fnv, id, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S};
+use crate::shard::{
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S,
+};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1316,7 +1318,11 @@ fn run_property(seed: u64) {
                     .into_iter()
                     .filter(|d| owner.get(&d.0) == Some(user))
                     .collect();
-                let scan = (mine.len() as u64, mine.iter().map(|d| d.1).sum::<u64>());
+                // A doc with no terms is not in the stats (empty_docs_...).
+                let scan = (
+                    mine.iter().filter(|d| d.1 > 0).count() as u64,
+                    mine.iter().map(|d| d.1).sum::<u64>(),
+                );
                 if scan != s.user_stats(user) {
                     eprintln!(
                         "STATS DRIFT user {} after row {}: doc={:?} scan={scan:?}",
@@ -1368,7 +1374,10 @@ fn run_property(seed: u64) {
     assert_eq!(got, want, "seed {seed}: index differs from truth");
     for user in &users {
         let mine: Vec<&(Uuid, Uuid, Vec<u8>)> = truth.values().filter(|t| t.0 == *user).collect();
-        let want = (mine.len() as u64, mine.iter().map(|t| len_of(&t.2)).sum());
+        let want = (
+            mine.iter().filter(|t| len_of(&t.2) > 0).count() as u64,
+            mine.iter().map(|t| len_of(&t.2)).sum(),
+        );
         assert_eq!(s.user_stats(user), want, "seed {seed}: stats of {user}");
     }
 }
@@ -2377,4 +2386,68 @@ fn a_wide_include_keeps_block_wand() {
         c.s.search_reference(&a, &c.vaults, &q, Some(&wide), &[], 10)
             .unwrap();
     assert_same_hits(&got, &want, "include of 5% of the notes");
+}
+
+// The reconcile's checksum (Engram#2873 follow-up): per note the wrapping
+// sum of `point_digest` over its live docs, per user the same over every
+// note plus the doc count. Embedded point ids are content-derived (v5 of the
+// chunk fingerprint), so a changed chunk changes the digest at an equal
+// count; floor point ids are not (Engram#2933).
+#[test]
+fn digests_sum_each_live_point_per_note_and_per_user() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, other, vault) = (u(1), u(2), u(3));
+    let (n1, n2) = (Uuid::from_u64_pair(1, 1), Uuid::from_u64_pair(1, 2));
+    let (a, b, c) = (u(10), u(11), u(12));
+    push_bulk(
+        &s,
+        &user,
+        &[
+            bulk_note(vault, n2, 1, &[a, b]),
+            bulk_note(vault, n1, 1, &[c]),
+        ],
+        NOW,
+    );
+    push_bulk(&s, &other, &[bulk_note(u(4), u(5), 1, &[u(13)])], NOW);
+    let d2 = point_digest(&a).wrapping_add(point_digest(&b));
+    assert_eq!(
+        s.note_digests(&user, None, None, 10).unwrap(),
+        vec![(n1, vault, 1, point_digest(&c)), (n2, vault, 2, d2)]
+    );
+    assert_eq!(
+        s.user_digest(&user).unwrap(),
+        (3, d2.wrapping_add(point_digest(&c)))
+    );
+    assert_eq!(s.user_digest(&u(9)).unwrap(), (0, 0), "no docs: zero");
+    // Same count, another point (the chunk's text changed): another digest.
+    push_bulk(&s, &user, &[bulk_note(vault, n1, 2, &[u(14)])], NOW);
+    assert_eq!(
+        s.note_digests(&user, None, None, 1).unwrap(),
+        vec![(n1, vault, 1, point_digest(&u(14)))]
+    );
+    assert_eq!(point_digest(&Uuid::from_u64_pair(6, 3)), 5, "hi XOR lo");
+}
+
+// The unedited Welcome note's points are docs with no terms (security F3;
+// the reconcile's digest needs the point set). They hold no term, so they
+// must not count toward the user's BM25 stats either: N and total length
+// equal a user holding only the real doc, on add and on delete.
+#[test]
+fn empty_docs_do_not_count_toward_user_stats() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault, welcome, note, real) = (u(1), u(2), u(3), u(4), u(10));
+    let empty = [u(20), u(21), u(22)];
+    let mut seed = bulk_note(vault, welcome, 1, &empty);
+    seed.docs = empty.iter().map(|p| (*p, Vec::new())).collect();
+    push_bulk(&s, &user, &[seed, bulk_note(vault, note, 1, &[real])], NOW);
+    let one = (1, len_of(&terms_of(&real)));
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on add");
+    assert_eq!(s.note_digests(&user, None, None, 10).unwrap()[0].2, 3);
+    // The Welcome note's empty docs go (gone note: empty keep set).
+    let mut gone = bulk_note(vault, welcome, 2, &[]);
+    gone.docs = Vec::new();
+    push_bulk(&s, &user, &[gone], NOW);
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on delete");
 }

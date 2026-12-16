@@ -839,7 +839,8 @@ fn verify() {
                 .map(|p| p.1 as u64)
                 .sum();
             let e = m.entry(r.get(0)).or_insert((0, 0));
-            e.0 += 1;
+            // A doc with no terms is not in the user's stats (`Shard::add`).
+            e.0 += (len > 0) as u64;
             e.1 += len;
             m
         });

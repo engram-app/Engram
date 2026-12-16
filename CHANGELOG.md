@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.114.1](https://github.com/engram-app/Engram/compare/0.114.0...0.114.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* refuse malformed socket auth header ([#2969](https://github.com/engram-app/Engram/issues/2969)) ([268e5ef](https://github.com/engram-app/Engram/commit/268e5efcfc5acaa98aba45a24b57247829aff22f))
+
+
+### Performance Improvements
+
+* phase 2 T1b query shape (A2, A6) ([#2961](https://github.com/engram-app/Engram/issues/2961)) ([36dbc77](https://github.com/engram-app/Engram/commit/36dbc77ed6a87af2b37cc8829afc04868660b9c2))
+
 ## [0.114.0](https://github.com/engram-app/Engram/compare/0.113.1...0.114.0) (2026-12-13)
 
 

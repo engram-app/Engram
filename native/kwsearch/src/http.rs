@@ -1,8 +1,8 @@
-//! HTTPS (HTTP/1.1 keep-alive) API: POST /search, /bulk, /notes, /rebuilt,
+//! HTTPS (HTTP/1.1 keep-alive) API: POST /search, /bulk, /notes, /digest, /rebuilt,
 //! GET /health, /metrics, /cursor.
 //!
 //! Every search needs a signed token naming the user and the vaults
-//! (`token`); the body cannot widen them. `/bulk` and `/notes` take the user
+//! (`token`); the body cannot widen them. `/bulk`, `/notes` and `/digest` take the user
 //! from a bulk token the same way. Error bodies are fixed strings, never
 //! internals (security F15).
 
@@ -111,6 +111,13 @@ pub struct NotesReq {
     #[serde(default)]
     until: Option<Uuid>,
     limit: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestReq {
+    #[serde(default = "one")]
+    gen: i16,
 }
 
 #[derive(Deserialize)]
@@ -319,14 +326,38 @@ async fn notes(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) ->
     let res = tokio::task::spawn_blocking(move || {
         index.gens[&r.gen]
             .of(&user)
-            .notes(&user, r.after, r.until, r.limit)
+            .note_digests(&user, r.after, r.until, r.limit)
     })
     .await;
     match res {
         Ok(Ok(list)) => {
-            let notes: Vec<_> = list.iter().map(|(n, v, c)| json!([n, v, c])).collect();
+            let notes: Vec<_> = list
+                .iter()
+                .map(|(n, v, c, d)| json!([n, v, c, d]))
+                .collect();
             Json(json!({ "notes": notes })).into_response()
         }
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+    }
+}
+
+/// The user's doc count and point digest (`Shard::user_digest`): the
+/// reconcile's daily diff skips a user whose digest equals the app's.
+async fn digest(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    let Some(user) = bulk_user(&app, &h) else {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let Ok(r) = serde_json::from_slice::<DigestReq>(&body) else {
+        return err(StatusCode::BAD_REQUEST, "bad_request");
+    };
+    if !app.index.gens.contains_key(&r.gen) {
+        return err(StatusCode::BAD_REQUEST, "bad_request");
+    }
+    let index = app.index.clone();
+    let res =
+        tokio::task::spawn_blocking(move || index.gens[&r.gen].of(&user).user_digest(&user)).await;
+    match res {
+        Ok(Ok((docs, sum))) => Json(json!({ "docs": docs, "sum": sum })).into_response(),
         _ => err(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
     }
 }
@@ -406,6 +437,7 @@ pub fn router(app: App) -> Router {
         .route("/cursor", get(cursor))
         .route("/metrics", get(metrics))
         .route("/notes", post(notes))
+        .route("/digest", post(digest))
         .route("/rebuilt", post(rebuilt))
         .layer(axum::extract::DefaultBodyLimit::max(2 << 20))
         .route(
@@ -704,13 +736,25 @@ mod tests {
         let t = tok(json!({"s": "search", "u": ua, "v": [va]}));
         let (_, hits) = call(&r, search_req(Some(&t), json!({"terms": [7], "limit": 5}))).await;
         assert!(hits.contains(&point.to_string()));
+        // Each note: id, vault, doc count, point digest (the reconcile's
+        // checksum, `point_digest`).
+        let d = crate::shard::point_digest(&point);
         let (_, listed) = call(&r, post("/notes", &bulk, json!({"limit": 10}))).await;
-        assert_eq!(listed, format!(r#"{{"notes":[["{note}","{va}",1]]}}"#));
+        assert_eq!(listed, format!(r#"{{"notes":[["{note}","{va}",1,{d}]]}}"#));
+        let (_, digest) = call(&r, post("/digest", &bulk, json!({}))).await;
+        assert_eq!(digest, format!(r#"{{"docs":1,"sum":{d}}}"#));
         let other = tok(json!({"s": "bulk", "u": uid(2)}));
         let (_, listed) = call(&r, post("/notes", &other, json!({"limit": 10}))).await;
         assert_eq!(
             listed, r#"{"notes":[]}"#,
             "another user's token lists nothing of A's"
+        );
+        let (_, digest) = call(&r, post("/digest", &other, json!({}))).await;
+        assert_eq!(digest, r#"{"docs":0,"sum":0}"#, "nor digests them");
+        assert_eq!(
+            call(&r, post("/digest", &search, json!({}))).await.0,
+            StatusCode::UNAUTHORIZED,
+            "a search token cannot read digests"
         );
     }
 
