@@ -73,18 +73,33 @@ pub struct Decoded {
 /// Decode `state` (if any) then each of `tail`, in order, into one doc and
 /// read its text. No input at all is the empty doc, as in
 /// `CrdtBridge.doc_from_state(nil)`.
+///
+/// A state that fails is refused (`CrdtBridge.doc_from_state/1` errors). A
+/// tail row that fails the bounds walk or does not decode or apply is
+/// skipped and the rest still apply, as today's read does
+/// (`CrdtPersistence.apply_tail_rows/4` logs it and leaves it in the tail
+/// for a later replay): refusing the whole note there would make one bad
+/// row hide a body every reader serves today.
 pub fn derive(state: Option<&[u8]>, tail: &[&[u8]]) -> Result<Decoded, Refused> {
-    let inputs: Vec<&[u8]> = state.into_iter().chain(tail.iter().copied()).collect();
-    if !inputs.iter().all(|u| yjs_bounds::update_ok(u)) {
-        return Err(Refused::Unsafe);
-    }
-
     let doc = Doc::new();
     {
         let mut txn = doc.transact_mut();
-        for bytes in inputs {
+        if let Some(bytes) = state {
+            if !yjs_bounds::update_ok(bytes) {
+                return Err(Refused::Unsafe);
+            }
             let update = Update::decode_v1(bytes).map_err(|_| Refused::Undecodable)?;
             txn.apply_update(update).map_err(|_| Refused::Undecodable)?;
+        }
+        for bytes in tail {
+            if !yjs_bounds::update_ok(bytes) {
+                continue;
+            }
+            if let Ok(update) = Update::decode_v1(bytes) {
+                // An apply error leaves the row out, as `Yex.apply_update/2`
+                // returning an error does in `apply_tail_rows/4`.
+                let _ = txn.apply_update(update);
+            }
         }
     }
 
@@ -328,8 +343,21 @@ mod tests {
             Err(Refused::Unsafe)
         );
         assert_eq!(derive(Some(&[]), &[]), Err(Refused::Unsafe));
-        let good = state(&typed(1, "x", 1));
-        assert_eq!(derive(Some(&good), &[&[0x01]]), Err(Refused::Unsafe));
+    }
+
+    /// A bad tail row is skipped and the rows after it still apply, as
+    /// `CrdtPersistence.apply_tail_rows/4` does today.
+    #[test]
+    fn a_bad_tail_row_is_skipped_like_apply_tail_rows() {
+        let doc = typed(1, "base", 4);
+        let snapshot = state(&doc);
+        let sv = doc.transact().state_vector();
+        let t = doc.get_or_insert_text(TEXT);
+        t.insert(&mut doc.transact_mut(), 4, " more");
+        let row = doc.transact().encode_state_as_update_v1(&sv);
+        let crafted: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
+        let got = derive(Some(&snapshot), &[&[0x01], crafted, row.as_slice()]).unwrap();
+        assert_eq!(got.derived, Derived::Text("base more".to_string()));
     }
 
     #[test]

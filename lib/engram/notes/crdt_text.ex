@@ -73,21 +73,18 @@ defmodule Engram.Notes.CrdtText do
   # Today's projection, for the shapes the NIF does not answer. Yex's own
   # decoder: the same bytes the read path hands it today.
   defp via_yex(state, tail, kind) do
-    with {:ok, doc} <- CrdtBridge.doc_from_state(state),
-         :ok <- apply_all(doc, tail) do
-      text = if kind == :canvas, do: CanvasCodec.project(doc), else: CrdtBridge.project_doc(doc)
-      {:ok, text, CrdtBridge.client_count(doc)}
-    else
-      _ -> {:error, :undecodable}
+    case CrdtBridge.doc_from_state(state) do
+      {:ok, doc} ->
+        apply_all(doc, tail)
+        text = if kind == :canvas, do: CanvasCodec.project(doc), else: CrdtBridge.project_doc(doc)
+        {:ok, text, CrdtBridge.client_count(doc)}
+
+      _ ->
+        {:error, :undecodable}
     end
   end
 
-  defp apply_all(doc, tail) do
-    Enum.reduce_while(tail, :ok, fn update, :ok ->
-      case Yex.apply_update(doc, update) do
-        :ok -> {:cont, :ok}
-        _ -> {:halt, :error}
-      end
-    end)
-  end
+  # A row that will not apply is skipped and the rest go on, as
+  # `CrdtPersistence.apply_tail_rows/4` does today (the NIF does the same).
+  defp apply_all(doc, tail), do: Enum.each(tail, &Yex.apply_update(doc, &1))
 end

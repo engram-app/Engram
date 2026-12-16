@@ -28,9 +28,11 @@ defmodule Engram.Notes.CrdtTextGoldenTest do
     {state, stored}
   end
 
+  # Today's replay: a row that will not apply is skipped
+  # (`CrdtPersistence.apply_tail_rows/4`).
   defp yex_text(state, tail, path) do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
-    Enum.each(tail, &(:ok = Yex.apply_update(doc, &1)))
+    Enum.each(tail, &Yex.apply_update(doc, &1))
     CrdtBridge.project(doc, path)
   end
 
@@ -71,11 +73,13 @@ defmodule Engram.Notes.CrdtTextGoldenTest do
     update
   end
 
-  describe "809 golden notes" do
-    setup_all do
-      %{notes: GoldenFixture.chunker_inputs()}
-    end
+  # Module level: ExUnit refuses `setup_all` inside a describe (the file
+  # would not compile and no test in it would run).
+  setup_all do
+    %{notes: GoldenFixture.chunker_inputs()}
+  end
 
+  describe "809 golden notes" do
     test "seeded state derives the stored text", %{notes: notes} do
       assert length(notes) == 809
 
@@ -200,8 +204,29 @@ defmodule Engram.Notes.CrdtTextGoldenTest do
 
     test "bytes that fail the bounds walk are refused before any decoder" do
       assert {:error, :unsafe} = CrdtText.derive(<<0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>, [], :text)
+    end
+
+    # Today's read (`CrdtPersistence.apply_tail_rows/4`) skips a tail row that
+    # will not apply and keeps the rest; the derive must serve the same text,
+    # not refuse the note.
+    test "a bad tail row is skipped and the later rows still apply, as today's replay" do
       {state, _} = seed("ok\n")
-      assert {:error, :unsafe} = CrdtText.derive(state, [<<1>>], :text)
+      good = client_update(state, "ok\nand more\n")
+
+      assert_golden(state, [<<1>>, good], "ok\nand more\n")
+      # Crafted counts never reach Yex here (y_ex would size a buffer off them).
+      assert {:ok, "ok\nand more\n", _} =
+               CrdtText.derive(state, [<<0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>, good], :text)
+
+      # The Yex fallback (a non-string frontmatter value) skips it too.
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      Yex.Array.push(Yex.Doc.get_array(doc, "frontmatter_order"), "n")
+      Yex.Map.set(Yex.Doc.get_map(doc, "frontmatter"), "n", 42)
+      {:ok, odd} = Yex.encode_state_as_update(doc)
+      {:ok, doc} = CrdtBridge.doc_from_state(odd)
+      :ok = Yex.apply_update(doc, good)
+      assert {:ok, text, _} = CrdtText.derive(odd, [<<1>>, good], :text)
+      assert text == CrdtBridge.project_doc(doc)
     end
   end
 end
