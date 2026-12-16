@@ -421,15 +421,17 @@ defmodule Engram.Billing.LimitsTest do
           Repo.preload([plain, granted, expired, legacy], :subscription)
         end)
 
-      for key <- [:trash_retention_days, :embed_token_bucket] do
-        batch = Billing.effective_limits(users, key)
+      # Literal keys: the limit_keys lint refuses a dynamic one.
+      retention = Billing.effective_limits(users, :trash_retention_days)
+      bucket = Billing.effective_limits(users, :embed_token_bucket)
 
-        for user <- users,
-            do: assert(batch[user.id] == Billing.effective_limit(user, key), "#{key} #{user.id}")
+      for user <- users do
+        assert retention[user.id] == Billing.effective_limit(user, :trash_retention_days)
+        assert bucket[user.id] == Billing.effective_limit(user, :embed_token_bucket)
       end
 
-      assert Billing.effective_limits(users, :trash_retention_days)[granted.id] == 365
-      assert Billing.effective_limits(users, :embed_token_bucket)[legacy.id] == 7
+      assert retention[granted.id] == 365
+      assert bucket[legacy.id] == 7
       assert Billing.trash_retention_days_by_user(users)[granted.id] == 365
     end
   end
