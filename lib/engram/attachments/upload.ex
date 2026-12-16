@@ -70,7 +70,8 @@ defmodule Engram.Attachments.Upload do
     # Attachment format the client seals (spec 2026-12-16 section 5): 2,
     # fixed-stride parts of `part_size`; 3, compressed segments in the parts
     # of `part_plan`, the server's plan (`Engram.Attachments.Direct`, its
-    # encoding is private there). `part_size` is null for 3.
+    # encoding is private there). For 3, `part_size` holds the plaintext
+    # segment size (NOT NULL column); no v3 path reads it as a sealed stride.
     field :format, :integer, default: 2
     field :part_plan, :binary
     # v3: the object's total sealed bytes. Cost metrics and the
@@ -89,26 +90,37 @@ defmodule Engram.Attachments.Upload do
   def changeset(upload, attrs) do
     upload
     |> cast(attrs, @fields)
-    |> validate_required(@fields -- ([:mtime, :direct, :format, :part_size] ++ @v3_fields))
+    |> validate_required(@fields -- ([:mtime, :direct, :format] ++ @v3_fields))
     |> validate_inclusion(:format, [2, 3])
     |> validate_format_fields()
     |> FileTime.put_at(:mtime, :mtime_at)
     |> validate_size()
   end
 
-  # A v3 session holds its plan, sealed size and index, and no part size; a
-  # v2 session the reverse (spec 2026-12-16 section 5).
+  # A v3 session holds its plan, sealed size and index, and its plaintext
+  # segment size as `part_size`; a v2 session no v3 field (spec 2026-12-16
+  # section 5).
   defp validate_format_fields(changeset) do
     case get_field(changeset, :format) do
       3 ->
         changeset
         |> validate_required(@v3_fields)
-        |> validate_change(:part_size, fn :part_size, _ -> [part_size: "must be null for 3"] end)
+        |> validate_plain_part_size()
 
       _ ->
-        changeset
-        |> validate_required([:part_size])
-        |> validate_v3_null()
+        validate_v3_null(changeset)
+    end
+  end
+
+  # v3's plaintext segmentation is v2's (`SegmentedCipher.layout/1`), so its
+  # `part_size` is that segment size and nothing else.
+  defp validate_plain_part_size(changeset) do
+    with size when is_integer(size) <- get_field(changeset, :size_bytes),
+         {:ok, part, _count} <- Engram.Attachments.SegmentedCipher.layout(size),
+         ps when ps != part <- get_field(changeset, :part_size) do
+      add_error(changeset, :part_size, "must be the plaintext segment size for 3")
+    else
+      _ -> changeset
     end
   end
 

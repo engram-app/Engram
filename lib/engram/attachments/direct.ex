@@ -393,7 +393,7 @@ defmodule Engram.Attachments.Direct do
   defp format_shape(req, sums, part_size, count),
     do: format_shape(req[:format] || 2, req, sums, part_size, count)
 
-  defp format_shape(3, req, sums, _part_size, _count) do
+  defp format_shape(3, req, sums, part_size, _count) do
     lens = req[:sealed_lens]
 
     cond do
@@ -412,7 +412,9 @@ defmodule Engram.Attachments.Direct do
                sealed_lens: lens,
                plan: parts,
                sealed_size: sealed_size,
-               part_size: nil,
+               # The plaintext segment size (NOT NULL column); never a
+               # sealed stride, the plan is.
+               part_size: part_size,
                part_count: length(parts)
              }}
 
@@ -763,7 +765,7 @@ defmodule Engram.Attachments.Direct do
 
     %{
       format: 3,
-      part_size: nil,
+      part_size: req.part_size,
       part_plan: encode_plan(req.plan),
       sealed_size: req.sealed_size,
       segment_index: index

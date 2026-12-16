@@ -22,12 +22,13 @@ defmodule Engram.Repo.Migrations.AddAttachmentUploadsV3Expand do
       and the assembled-object check; never served).
     * `segment_index`: v3 only, the sealed segment index (under the file
       key), copied to the attachment row at commit.
-    * `part_size` loses NOT NULL: a v3 session has no fixed part size.
+    * `part_size` stays NOT NULL: a v3 session stores its plaintext segment
+      size there (the v2 constant), never read as a sealed stride.
 
   The budget's partial index ships in the next migration (CONCURRENTLY).
 
   Expand only. Every ADD COLUMN is nullable or has a constant default
-  (catalog-only, no rewrite) and DROP NOT NULL is catalog-only. The brief
+  (catalog-only, no rewrite). The brief
   ACCESS EXCLUSIVE locks go through `LockTimeoutRetry`. Rerun-safe. The
   previous release reads none of these columns and writes only v2 sessions,
   which take the default.
@@ -38,8 +39,7 @@ defmodule Engram.Repo.Migrations.AddAttachmentUploadsV3Expand do
       "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS format bigint NOT NULL DEFAULT 2",
       "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS part_plan bytea",
       "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS sealed_size bigint",
-      "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS segment_index bytea",
-      "ALTER TABLE attachment_uploads ALTER COLUMN part_size DROP NOT NULL"
+      "ALTER TABLE attachment_uploads ADD COLUMN IF NOT EXISTS segment_index bytea"
     ])
   end
 
@@ -50,7 +50,5 @@ defmodule Engram.Repo.Migrations.AddAttachmentUploadsV3Expand do
       remove_if_exists :part_plan, :binary
       remove_if_exists :format, :bigint
     end
-
-    execute "ALTER TABLE attachment_uploads ALTER COLUMN part_size SET NOT NULL"
   end
 end

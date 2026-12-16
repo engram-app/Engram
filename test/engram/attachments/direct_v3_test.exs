@@ -276,7 +276,9 @@ defmodule Engram.Attachments.DirectV3Test do
 
       up = session(file.id)
       assert up.format == 3
-      assert up.part_size == nil
+      # NOT NULL column: a v3 session stores its plaintext segment size (the
+      # v2 constant), never read as a sealed stride (the plan is).
+      assert up.part_size == @part
       assert up.part_count == length(session.parts)
       assert up.sealed_size == Enum.sum(file.lens)
       assert byte_size(up.segment_index) == 4 + 4 * 3 + 28
@@ -717,6 +719,27 @@ defmodule Engram.Attachments.DirectV3Test do
     end
   end
 
+  describe "part_size on a v3 session" do
+    # part_size stays NOT NULL (squawk ban-drop-not-null); for v3 it holds
+    # the plaintext segment size. No v3 path may read it as a sealed stride:
+    # with it overwritten, part URLs and complete still follow the plan.
+    test "is never the sealed stride: part urls and complete follow the plan",
+         %{user: user, vault: vault} do
+      file = sealed_v3(text(2 * @part + 100))
+      session = start_v3!(user, vault, file, "stride.csv")
+
+      {1, _} =
+        Repo.update_all(from(u in Upload, where: u.id == ^file.id), [set: [part_size: 7]],
+          skip_tenant_check: true
+        )
+
+      :ok = put_parts!(user, vault, file, session.parts)
+      assert {:ok, %Attachment{} = att} = complete(user, vault, file)
+      assert raw(att.id).segment_size == @part
+      assert raw(att.id).encryption_version == 3
+    end
+  end
+
   # ── Download targets ───────────────────────────────────────────────
 
   describe "download-targets" do
@@ -918,10 +941,18 @@ defmodule Engram.Attachments.DirectV3Test do
       end
     end
 
-    test "format 3 needs plan, sealed size and index, and no part_size" do
-      v3 = %{format: 3, part_plan: <<0::32, 29::32>>, sealed_size: 29, segment_index: "i"}
+    test "format 3 needs plan, sealed size, index and the plaintext segment size" do
+      v3 = %{
+        format: 3,
+        part_size: @part,
+        part_plan: <<0::32, 29::32>>,
+        sealed_size: 29,
+        segment_index: "i"
+      }
+
       assert Upload.changeset(%Upload{}, attrs(v3)).valid?
-      refute Upload.changeset(%Upload{}, attrs(Map.put(v3, :part_size, @part))).valid?
+      refute Upload.changeset(%Upload{}, attrs(Map.delete(v3, :part_size))).valid?
+      refute Upload.changeset(%Upload{}, attrs(%{v3 | part_size: @part + 29})).valid?
 
       for field <- [:part_plan, :sealed_size, :segment_index],
           do: refute(Upload.changeset(%Upload{}, attrs(Map.delete(v3, field))).valid?)

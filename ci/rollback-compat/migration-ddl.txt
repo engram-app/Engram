@@ -119,10 +119,9 @@
 20261216110000 ALTER TABLE public.vault_monthly_metrics
 20261216110000 CREATE INDEX public.vault_monthly_metrics_user_id_index
 
-# Attachment format v3 (Engram#3001): the session columns (four ADD COLUMN
-# and one DROP NOT NULL, one line each); the budget's partial index; two
-# nullable attachments columns.
-20261216150000 ALTER TABLE public.attachment_uploads
+# Attachment format v3 (Engram#3001): the session columns (four ADD COLUMN,
+# one line each); the budget's partial index; two nullable attachments
+# columns.
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
