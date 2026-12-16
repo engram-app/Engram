@@ -10,6 +10,7 @@ defmodule EngramWeb.AttachmentsV3ReadTest do
 
   alias Engram.Attachments.InflateGate
   alias Engram.Test.AttachmentsV3, as: V3
+  alias Engram.Test.InflateGateHolders, as: Holders
 
   setup %{conn: conn} do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -110,24 +111,7 @@ defmodule EngramWeb.AttachmentsV3ReadTest do
   test "a first segment that waits past the cap is 503 read_busy", %{conn: conn} do
     Application.put_env(:engram, InflateGate, first_wait_ms: 100)
     on_exit(fn -> Application.delete_env(:engram, InflateGate) end)
-    test = self()
-
-    holders =
-      for n <- 1..InflateGate.slots() do
-        spawn_link(fn ->
-          {:ok, t} = InflateGate.open("holder-#{n}")
-
-          InflateGate.run(t, :committed, fn ->
-            send(test, :held)
-
-            receive do
-              :go -> :ok
-            end
-          end)
-        end)
-      end
-
-    for _ <- holders, do: assert_receive(:held)
+    holders = Holders.fill()
 
     assert_read_busy(
       conn
@@ -135,7 +119,7 @@ defmodule EngramWeb.AttachmentsV3ReadTest do
       |> get("/api/attachments/n.txt?raw=1")
     )
 
-    for h <- holders, do: send(h, :go)
+    Holders.release(holders)
   end
 
   test "served plaintext bytes are counted by row format", %{conn: conn} do

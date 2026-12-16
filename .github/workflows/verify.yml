@@ -2543,6 +2543,9 @@ jobs:
           cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
           # Reply gzip: time and size per level.
           cargo test -p engram_native --release --locked --all-features gzip_bench -- --ignored --nocapture
+          # Note text derived from the CRDT state (SQL phase 2 B0 gate): p50/p99
+          # per size bucket against today's content_ct read, and native peak.
+          cargo test -p engram_native --release --locked --all-features crdt_text_bench -- --ignored --nocapture
           # Language detection per call (built per call vs shared) and its
           # agreement with the replaced hex lingua NIF, per sample size.
           cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
