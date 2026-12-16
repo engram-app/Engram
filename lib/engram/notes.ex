@@ -325,18 +325,12 @@ defmodule Engram.Notes do
   # each distinct note once and hand every hit its note's result.
   defp decrypt_per_note(notes, user, chains) do
     unique = Enum.uniq_by(notes, & &1.id)
-    results = Crypto.decrypt_notes_batch(unique, user)
 
     # A hit shows the note where its folder row and name put it.
-    located =
-      user
-      |> Location.put_paths(for({:ok, n} <- results, do: n), chains)
-      |> Map.new(&{&1.id, {:ok, &1}})
-
     by_id =
       unique
-      |> Enum.zip(results)
-      |> Map.new(fn {n, r} -> {n.id, Map.get(located, n.id, r)} end)
+      |> Enum.zip(Location.decrypt_located(user, unique, {:shown, chains}))
+      |> Map.new(fn {n, r} -> {n.id, r} end)
 
     Enum.map(notes, &Map.fetch!(by_id, &1.id))
   end

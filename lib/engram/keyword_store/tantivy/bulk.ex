@@ -31,7 +31,6 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
-  alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
@@ -152,21 +151,14 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
 
   # The batch's live notes decrypted, `%{id => {:ok, note} | error}`. A note
   # with no stored path (release N's keyless shape) gets its derived path
-  # (`Location.with_paths/2`, one chain read for the batch), as the index
-  # workers read it: its chunks are parsed by that path (Engram#3021).
+  # (`Location.decrypt_located/3`, one chain read for the batch), as the
+  # index workers read it: its chunks are parsed by that path (Engram#3021).
   defp decrypted(user, notes) do
-    {plain, failed} =
-      Enum.reduce(notes, {[], %{}}, fn {id, note}, {plain, failed} ->
-        case Crypto.maybe_decrypt_note_fields(note, user) do
-          {:ok, note} -> {[note | plain], failed}
-          other -> {plain, Map.put(failed, id, other)}
-        end
-      end)
+    rows = Map.values(notes)
 
-    user
-    |> Location.with_paths(plain)
-    |> Map.new(&{&1.id, {:ok, &1}})
-    |> Map.merge(failed)
+    rows
+    |> Enum.zip(Location.decrypt_located(user, rows, :keyless))
+    |> Map.new(fn {note, result} -> {note.id, result} end)
   end
 
   defp gone(nil, _base), do: :skip
