@@ -176,15 +176,121 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     assert_received {:results, [%{title: "alpha"}]}
   end
 
-  test "keyword mode returns an explicit degraded error, not an empty list",
-       %{kw: kw, user: user, vault: vault} do
-    kwsearch(kw, 500, %{"error" => "internal"})
+  # The sparse store is still written (until the cutover stops it), so a
+  # kwsearch that is down, slow or rebuilding (503 `not_ready`) must not
+  # fail a keyword search: it reads the sparse store instead and counts it.
+  defp sparse_leg(dense, hits) do
+    test_pid = self()
+
+    Bypass.expect_once(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:sparse_query, Jason.decode!(raw)})
+      reply(conn, 200, %{"result" => %{"points" => hits}})
+    end)
+  end
+
+  defp keyword_search(user, vault) do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
 
     ExUnit.CaptureLog.capture_log(fn ->
       send(self(), {:r, Search.search(user, vault, "ferritin", mode: :keyword, diversity: 0)})
     end)
 
-    assert_received {:r, {:error, :keyword_degraded}}
+    assert_received {:r, result}
+    {result, ref}
+  end
+
+  for {name, status, error} <- [
+        {"rebuilding (503 not_ready)", 503, "not_ready"},
+        {"failing (500)", 500, "internal"}
+      ] do
+    test "keyword mode, kwsearch #{name}: answers from the sparse store",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+      kwsearch(kw, unquote(status), %{"error" => unquote(error)})
+      sparse_leg(dense, [%{"id" => z, "score" => 3.0}, %{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, results} = result
+      assert Enum.map(results, & &1.title) == ["zulu", "alpha"]
+      assert_received {:sparse_query, %{"using" => "keyword"}}
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: unquote("status_#{status}")}}
+    end
+  end
+
+  test "keyword mode, kwsearch unreachable: answers from the sparse store",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+    Bypass.down(kw)
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: "Req.TransportError"}}
+  end
+
+  test "keyword mode, kwsearch slower than its timeout: answers from the sparse store",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: [@key],
+      timeout_ms: 50
+    )
+
+    Bypass.stub(kw, "POST", "/search", fn conn ->
+      Process.sleep(500)
+      reply(conn, 200, %{"hits" => []})
+    end)
+
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    # The same label as the hybrid leg's Task timeout, so one alert covers both.
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: ":timeout"}}
+  end
+
+  describe "sparse writes stopped (after the cutover)" do
+    setup do
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      :ok
+    end
+
+    test "keyword mode, kwsearch down: an explicit unavailable error, no sparse read",
+         %{kw: kw, user: user, vault: vault} do
+      # No sparse expectation on the vector service: a sparse read would 500
+      # there and fail the test (the store is no longer written).
+      kwsearch(kw, 503, %{"error" => "not_ready"})
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert result == {:error, :keyword_degraded}
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :keyword_degraded, reason: "status_503"}}
+    end
+
+    test "hybrid, kwsearch down: dense-only, never an error",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
+      embed_ok()
+      dense_leg(dense, [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}])
+      kwsearch(kw, 503, %{"error" => "not_ready"})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(self(), {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)})
+      end)
+
+      assert_received {:r, {:ok, results}}
+      assert Enum.map(results, & &1.title) == ["mid", "alpha"]
+    end
   end
 
   test "note id lists go as base64 of the raw 16-byte ids", %{kw: kw} do
