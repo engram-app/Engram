@@ -201,6 +201,9 @@ defmodule Engram.Attachments.DirectV3Test do
   # A completed v3 session of `bytes` started at `at`: what an earlier start
   # (any node's) leaves in the budget's sum.
   defp budget_row!(user, vault, bytes, at \\ DateTime.utc_now(:second)) do
+    # Upload timestamps are :utc_datetime (no microseconds); `ago/1` is usec
+    # for Oban's columns.
+    at = DateTime.truncate(at, :second)
     id = Ecto.UUID.generate()
 
     {1, _} =
@@ -247,7 +250,7 @@ defmodule Engram.Attachments.DirectV3Test do
     |> Repo.insert!()
   end
 
-  defp ago(seconds), do: DateTime.add(DateTime.utc_now(:second), -seconds, :second)
+  defp ago(seconds), do: DateTime.add(DateTime.utc_now(), -seconds, :second)
 
   # ── Start and the plan ─────────────────────────────────────────────
 
