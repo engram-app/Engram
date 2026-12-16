@@ -463,7 +463,7 @@ mod tests {
     }
 
     fn app(dir: &std::path::Path) -> (App, Router) {
-        let index = Arc::new(Index::open(dir, &[1]).unwrap());
+        let index = Arc::new(Index::open(dir, &[1], 32).unwrap());
         let a = App {
             index,
             stats: Arc::new(Stats::default()),
@@ -788,7 +788,7 @@ mod tests {
         );
         assert!(!a.index.epoch().rebuilding);
         // Persisted: a restart keeps the epoch and its state.
-        let reopened = Index::open(dir.path(), &[1]).unwrap();
+        let reopened = Index::open(dir.path(), &[1], 32).unwrap();
         assert_eq!(reopened.epoch(), a.index.epoch());
         // A gap starts a new epoch, rebuilding again.
         let next = a.index.begin_rebuild().unwrap();
