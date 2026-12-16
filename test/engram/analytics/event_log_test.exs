@@ -284,6 +284,8 @@ defmodule Engram.Analytics.EventLogTest do
         Repo.insert!(%UserDailyMetric{
           user_id: user.id,
           date: d,
+          # A captured day: only those carry account state.
+          captured_at: DateTime.utc_now(),
           searches: n,
           notes: n * 10,
           web_edited: n == 1,
@@ -371,7 +373,7 @@ defmodule Engram.Analytics.EventLogTest do
       assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
       assert Repo.aggregate(UserDailyMetric, :count) == 0
       assert Repo.aggregate(UserMonthlyMetric, :sum, :days) == 3 * 45
-      assert Repo.aggregate(UserMonthlyMetric, :sum, :searches) == 3 * 45
+      assert Enum.sum(Repo.all(from(m in UserMonthlyMetric, select: m.searches))) == 3 * 45
       assert Repo.aggregate(UserMonthlyMetric, :count) == 3 * 2
     end
 

@@ -10,6 +10,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
 
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
+  alias Engram.Workers.AnalyticsEventsPrune
 
   defp deletes(fun, table) do
     {_, queries} = QueryRecorder.record(fun)
@@ -31,7 +32,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
   test "analytics_events: the batch LIMIT is a literal" do
     [sql | _] =
       deletes(
-        fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+        fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end,
         "analytics_events"
       )
 
@@ -69,7 +70,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
       Repo.transaction(fn ->
         Repo.rollback(
           deletes(
-            fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end,
+            fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end,
             "analytics_events"
           )
         )
@@ -93,7 +94,7 @@ defmodule Engram.Maintenance.PrunePlansTest do
   # backlog (a whole day is a million rows at 1M users).
   test "daily metrics: each fold batch walks the date index under a literal LIMIT" do
     {_, queries} =
-      QueryRecorder.record(fn -> Engram.Workers.AnalyticsEventsPrune.perform(%Oban.Job{}) end)
+      QueryRecorder.record(fn -> AnalyticsEventsPrune.perform(%Oban.Job{}) end)
 
     me = self()
 
