@@ -61,7 +61,7 @@ defmodule EngramWeb.SearchControllerTest do
   end
 
   describe "keyword mode on kwsearch" do
-    setup %{vault: vault, user: user} do
+    setup do
       kw = Bypass.open()
       Engram.ServiceConfig.put_override(:keyword_feed, true)
       Engram.ServiceConfig.put_override(:keyword_read, :tantivy)
@@ -73,7 +73,6 @@ defmodule EngramWeb.SearchControllerTest do
         timeout_ms: 5_000
       )
 
-      _ = {vault, user}
       %{kw: kw}
     end
 
