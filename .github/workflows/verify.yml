@@ -2612,7 +2612,11 @@ jobs:
               # builders need no Rust). Rebuild it byte-reproducibly, fail on
               # any host import, and fail if the committed bytes differ.
               engram_wasm/build.sh
-              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr
+              # Kept for the upload step below: a stale-module failure then
+              # hands over the CI-built bytes, for boxes that cannot run a
+              # wasm32 release build themselves.
+              cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
+              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body
               git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
                 || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
             ' "$SDK" || rc=$?
@@ -2620,6 +2624,18 @@ jobs:
           done
           # Three attempts all lost the SDK to a concurrent prune.
           exit 99
+
+      - name: Upload the CI-built engram_core.wasm
+        # Only when the step above failed (stale module or import check):
+        # download it, check it, commit it (native/engram_wasm/build.sh is
+        # the reproducible recipe; this is the same build).
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engram-core-wasm
+          path: ${{ runner.temp }}/engram_core.wasm
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: kwsearch arm64 release binary (native/kwsearch)
         # The prod keyword server runs this binary as a systemd service on an
