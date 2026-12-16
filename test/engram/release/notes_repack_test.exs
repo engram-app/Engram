@@ -32,8 +32,10 @@ defmodule Engram.Release.NotesRepackTest do
 
   defp clean! do
     unboxed(fn ->
-      Repo.query!("DELETE FROM data_migrations WHERE name = $1", [NotesRepack.name()])
-      Repo.query!("ALTER TABLE notes FORCE ROW LEVEL SECURITY")
+      for table <- NotesRepack.tables() do
+        Repo.query!("DELETE FROM data_migrations WHERE name = $1", [NotesRepack.name(table)])
+        Repo.query!("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
+      end
     end)
 
     Engram.DataMigrations.reset_cache()
@@ -48,11 +50,11 @@ defmodule Engram.Release.NotesRepackTest do
   defp run(opts), do: unboxed(fn -> NotesRepack.run(Repo, opts) end)
 
   # nil (no row) or completed?
-  defp ledger do
+  defp ledger(name \\ NotesRepack.name()) do
     unboxed(fn ->
       case Repo.query!(
              "SELECT completed_at IS NOT NULL FROM data_migrations WHERE name = $1",
-             [NotesRepack.name()]
+             [name]
            ).rows do
         [] -> nil
         [[done]] -> done
@@ -60,19 +62,19 @@ defmodule Engram.Release.NotesRepackTest do
     end)
   end
 
-  defp forced? do
+  defp forced?(table \\ "notes") do
     unboxed(fn ->
       %{rows: [[f]]} =
-        Repo.query!(
-          "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.notes'::regclass"
-        )
+        Repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass", [
+          "public." <> table
+        ])
 
       f
     end)
   end
 
-  defp no_force!,
-    do: unboxed(fn -> Repo.query!("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY") end)
+  defp no_force!(table \\ "notes"),
+    do: unboxed(fn -> Repo.query!("ALTER TABLE #{table} NO FORCE ROW LEVEL SECURITY") end)
 
   defp extension? do
     unboxed(fn ->
@@ -347,6 +349,7 @@ defmodule Engram.Release.NotesRepackTest do
     File.write!(exe, """
     #!/bin/sh
     echo $$ > #{mark}.pid
+    echo "$@" > #{mark}.args
     echo 'INFO: repacking table "public.notes"'
     #{trap}
     while :; do sleep 0.02; done
@@ -514,6 +517,101 @@ defmodule Engram.Release.NotesRepackTest do
       assert log =~ "after the swap committed"
       assert ledger() == true
     end
+  end
+
+  # SQL phase 2, C2: the same flag-gated, disk-floored run over a table
+  # list, one ledger per table, so W1 can repack `note_bodies`.
+  describe "the table list" do
+    test "the default is notes alone, as before" do
+      assert NotesRepack.name("notes") == NotesRepack.name()
+      fake = fake_client!(:cleanup)
+
+      capture_log(fn ->
+        assert run(watched(fake, flag: seq([true, true, false]))) == {:error, :flag_off}
+      end)
+
+      assert File.read!(fake.mark <> ".args") =~ "--table=public.notes "
+    end
+
+    test "given note_bodies, the run repacks note_bodies under its own ledger" do
+      # The notes ledger being done does not skip another table.
+      unboxed(fn ->
+        Engram.DataMigrations.mark_done(NotesRepack.name(), NotesRepack.version())
+      end)
+
+      fake = fake_client!({:exit_after_ms, 300})
+      rewrite = seq([:rewrite, :done])
+      test = self()
+
+      probe = fn repo ->
+        if rewrite.() == :rewrite do
+          send(test, {:forced_during_run, force_of(repo, "note_bodies")})
+          repo.query!("VACUUM FULL note_bodies")
+        end
+
+        %{db: 0, wal: 0, copy: 0}
+      end
+
+      capture_log(fn ->
+        assert run(watched(fake, tables: ["note_bodies"], local_probe: probe)) == :done
+      end)
+
+      assert File.read!(fake.mark <> ".args") =~ "--table=public.note_bodies "
+      assert_received {:forced_during_run, false}
+      assert ledger(NotesRepack.name("note_bodies")) == true
+      assert NotesRepack.name("note_bodies") != NotesRepack.name()
+      assert forced?("note_bodies")
+      assert forced?()
+    end
+
+    test "below the disk floor note_bodies is refused, touched nothing, FORCE restored" do
+      est = 2 * @gib
+      need = NotesRepack.need_bytes(est)
+
+      capture_log(fn ->
+        assert {:error, {:low_disk, _, ^need}} =
+                 run(
+                   @on ++
+                     [
+                       tables: ["note_bodies"],
+                       estimate: {:ok, est},
+                       free_bytes: free({:ok, need - 1})
+                     ]
+                 )
+      end)
+
+      assert ledger(NotesRepack.name("note_bodies")) == nil
+      assert forced?("note_bodies")
+      refute extension?()
+    end
+
+    test "a table off the list is refused before anything runs" do
+      capture_log(fn ->
+        assert run(@on ++ [tables: ["users"], free_bytes: free({:ok, 100 * @gib})]) ==
+                 {:error, {:unknown_tables, ["users"]}}
+      end)
+
+      refute_received :free_read
+    end
+
+    test "the boot safety net restores FORCE on note_bodies too" do
+      no_force!("note_bodies")
+
+      capture_log(fn ->
+        assert unboxed(fn -> NotesRepack.ensure_forced(Repo) end) == :cleaned
+      end)
+
+      assert forced?("note_bodies")
+    end
+  end
+
+  defp force_of(repo, table) do
+    %{rows: [[f]]} =
+      repo.query!("SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass", [
+        "public." <> table
+      ])
+
+    f
   end
 
   describe "the boot safety net (ensure_forced/2)" do
