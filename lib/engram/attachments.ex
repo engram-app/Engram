@@ -1110,7 +1110,7 @@ defmodule Engram.Attachments do
       {:error, reason} ->
         require Logger
         # safe_reason/1, not inspect/1. `storage_key` above is redacted by key, but
-        # this value is not — `:reason` is absent from RedactFilter's set, and it
+        # this value is not: `:reason` is absent from RedactFilter's set, and it
         # goes into the message BODY as well, which nothing filters. For legacy
         # `key` comes from the storage_key column, so an
         # ExAws error that echoes the key would print the path.
@@ -3700,7 +3700,7 @@ defmodule Engram.Attachments do
       {:error, reason} ->
         require Logger
         # safe_reason/1, not inspect/1. `storage_key` above is redacted by key, but
-        # this value is not — `:reason` is absent from RedactFilter's set, and it
+        # this value is not: `:reason` is absent from RedactFilter's set, and it
         # goes into the message BODY as well, which nothing filters. For legacy
         # `key` comes from the storage_key column, so an
         # ExAws error that echoes the key would print the path.
