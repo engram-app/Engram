@@ -23,36 +23,20 @@ defmodule Engram.Folders.WriteStop do
   served whatever it says (`Engram.Notes.rename_folder_uncascaded/5`).
 
     * names are read (`Engram.Notes.Location.on?/0`: the `note_name` ledger
-      is done, or release P's drop has run), so every reader derives;
-    * the rollback floor is at or above the release with the moved-folder
-      feed (`@reads_release`), so no rollback lands on code that misreads
-      or mis-serves these rows. Compile-time; `:write_stop_floors, :assume`
-      (test config only) skips this one check;
-    * no connected node answers a build older than the readers
-      (`Engram.Notes.Location.s5_reads/0` below 2, or no such function).
+      is done, or release P's drop has run), so every reader derives.
 
-  ## Why the fleet check fails open (review of Q2, H1)
+  ## No fleet check
 
-  In prod the floor already proves what the fleet check asked. Every node
-  that can be in the cluster runs the release being deployed, the release
-  it replaces, or a rollback target, and each of those is at or above the
-  rollback floor (`priv/release_floor`, release-v0.101.1 today). That floor
-  is at or above `@reads_release` (release-v0.88.0), and every release from
-  release-v0.88.0 on answers `Location.s5_reads/0` with 2: it reads moved
+  Every node that can be in the cluster runs the release being deployed,
+  the release it replaces, or a rollback target, and each of those is at
+  or above the rollback floor (`priv/release_floor`), which is above
+  release-v0.88.0. Every release from release-v0.88.0 on reads moved
   folders and serves them to old plugins through the moved-folder feed
   (`Engram.Notes.list_moved_changes/4`) and the manifest's moved seq, so no
-  plugin floor is needed (god, 2026-11-17). The level is a constant of the
-  build, not a node-local ledger, so nothing about it can differ between
-  two nodes on the same release.
-
-  So a node that is NOT connected, or that does not answer the erpc in
-  time, is not a reason to refuse: during a deploy, a task restart or a DNS
-  blip those windows are routine, and they were 409s on every rename. What
-  the floor does not cover is a node the floor never governed: a multi-node
-  self-host restarted in place from a release before release-v0.88.0
-  (`Engram.Release.Floor` is not read at runtime). A connected peer that
-  answers such a build still makes `on?/0` false; one that cannot be
-  reached does not. A single node (every default self-host) has no peers.
+  plugin floor is needed (god, 2026-11-17). Self-host is supported on the
+  latest release only, upgraded in one step, so no multi-node self-host
+  runs a peer older than that either. `Engram.Notes.Location.s5_reads/0`
+  stays: releases up to this one still ask peers for it over `:erpc`.
 
   The `folder_write_stop` kill switch and the `folder_ops` gate are gone
   (release Q2): with no cascade to fall back to, a switch could only refuse
@@ -81,11 +65,9 @@ defmodule Engram.Folders.WriteStop do
       already-synced plugin.
   """
 
-  alias Engram.Cluster.Readiness
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes.Location
-  alias Engram.Release.Floor
 
   require Logger
 
@@ -98,11 +80,10 @@ defmodule Engram.Folders.WriteStop do
     refused: [:not_ready, :not_derivable, :drift, :unkeyed, :raced]
   }
 
-  # The release with the moved-folder feed and the shown-path announces
-  # (release A, Engram#2609). The rollback floor reaching it (release B,
-  # `priv/release_floor`, which also requires the tag to contain 2609's merge
-  # commit, `priv/release_floor_contains`) is what switches the writer on:
-  # no rollback can then land on a release without them.
+  # The rollback floor (`priv/release_floor`) is above release A (0.88.0,
+  # Engram#2609), the release with the moved-folder feed and the shown-path
+  # announces, so no rollback lands on a release without them
+  # (`Engram.Release.FloorTest` pins it).
   #
   # S4 plugin: SENTINEL that no released plugin reaches, so every client gets
   # the moved-folder feed. Engram-obsidian#689 was cut as 1.40.0, but 1.40.0
@@ -110,12 +91,9 @@ defmodule Engram.Folders.WriteStop do
   # test_108: no notes or attachments under such a folder). Set this to the
   # first plugin release an e2e proves handles them, and flip
   # `Engram.Folders.WriteStopFloorTest` to match.
-  @reads_release "release-v0.88.0"
   @s4_plugin "999.0.0"
   # See "Preconditions to lower `s4_plugin`" in the moduledoc. nil: none yet.
   @verified_folder_move_plugin nil
-  # `Location.s5_reads/0` level a node needs: the readers plus the moved-folder feed.
-  @fleet_level 2
 
   @doc """
   One structured line for a folder op the write stop did not serve with one
@@ -155,10 +133,6 @@ defmodule Engram.Folders.WriteStop do
       :ok
   end
 
-  @doc "The first release with the S5 readers: the rollback floor must reach it."
-  @spec reads_release() :: String.t()
-  def reads_release, do: @reads_release
-
   @doc "The first plugin that skips the moved-folder feed (`Engram.Sync.moved_feed?/1`); a sentinel today."
   @spec s4_plugin() :: String.t()
   def s4_plugin, do: @s4_plugin
@@ -167,28 +141,7 @@ defmodule Engram.Folders.WriteStop do
   @spec verified_folder_move_plugin() :: String.t() | nil
   def verified_folder_move_plugin, do: @verified_folder_move_plugin
 
-  @doc """
-  Whether this install can serve a folder move that writes one folder row
-  (see the moduledoc). `fleet_opts` go to `Readiness.peers_report/4` (tests
-  name peers).
-  """
-  @spec on?(keyword()) :: boolean()
-  def on?(fleet_opts \\ []), do: floors?() and Location.on?() and fleet?(fleet_opts)
-
-  @doc "Whether the rollback floor covers the moved-folder feed release."
-  @spec floors?(:assume | :enforce) :: boolean()
-  def floors?(mode \\ Application.get_env(:engram, :write_stop_floors, :enforce)),
-    do: mode == :assume or Floor.at_least?(@reads_release)
-
-  # Membership is not checked (`role: nil, query: nil`: no DNS, no
-  # `:global` sync): a peer still joining or gone is not a peer behind. Only
-  # a connected peer that answers a build below `@fleet_level` refuses.
-  defp fleet?(opts) do
-    opts = Keyword.merge([role: nil, query: nil, sync: fn -> :ok end], opts)
-
-    not match?(
-      {:peer_behind, _},
-      Readiness.peers_report(Location, :s5_reads, @fleet_level, opts)
-    )
-  end
+  @doc "Whether this install can serve a folder move that writes one folder row (see the moduledoc)."
+  @spec on?() :: boolean()
+  def on?, do: Location.on?()
 end

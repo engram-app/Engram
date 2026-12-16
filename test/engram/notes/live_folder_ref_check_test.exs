@@ -53,9 +53,9 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
   end
 
   # The constraint is safe only while no rollback target writes a NULL root
-  # reference: root writes are on from `Rows.root_reads_release/0`.
+  # reference: root writes are on from release D (0.90.0).
   test "the rollback floor writes root references" do
-    assert Floor.at_least?(Engram.Folders.Rows.root_reads_release())
+    assert Floor.at_least?("release-v0.90.0")
   end
 
   describe "live-note writers set folder_ref_id" do

@@ -9,7 +9,7 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
   import Engram.FieldCatalogHelpers
   import Mox
 
-  alias Engram.{Crypto, FolderRows, Folders, Notes, QdrantStub, Repo, ServiceConfig}
+  alias Engram.{Crypto, FolderRows, Folders, Notes, QdrantStub, Repo}
   alias Engram.Folders.Rows
   alias Engram.MCP.Handlers
 
@@ -221,7 +221,6 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
   # (`Folders.rename/5`, the folder writer this branch shares unchanged with
   # release-v0.89.0), and a release D node answers the MCP reads.
   test "a 0.89.0 write-stop rename: D's MCP reads print the shown path", %{user: u} do
-    ServiceConfig.put_override(:folder_ops, true)
     v = insert(:vault, user: u)
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => "W/n.md", "content" => "w"}, actor: "api")
     {:ok, _} = Folders.rename(u, v, "W", "W2")

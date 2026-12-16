@@ -399,61 +399,6 @@ defmodule Engram.DataMigrations.NoteNameTest do
     end
   end
 
-  # Review F6(b): no walk starts, and the ledger never closes, while a node
-  # that does not write names is in the cluster.
-  test "an older node in the cluster blocks the walk and the close", %{user: u, vault: v} do
-    note = note!(u, v, "F/f.md")
-    n_minus_1_insert!()
-
-    behind = [
-      peers: fn -> [:"old@10.0.0.9"] end,
-      multicall: fn _peers -> [{:error, {:exception, :undef, []}}] end
-    ]
-
-    assert :stopped = BackfillNoteNames.hop(%{}, fleet: behind, pause_ms: 0)
-    assert name_of(u, "notes", note.id) == nil
-    refute DataMigrations.done?(NoteName.name(), NoteName.version())
-
-    assert {:done, _} = run_chain()
-  end
-
-  # Review N3: a single-node self-host (no ENGRAM_NODE_ROLE, no
-  # DNS_CLUSTER_QUERY, no peers) must pass the gate, or self-hosters would
-  # never get the backfill. A node that DECLARES a split fleet but sees no
-  # peer waits (blocked, never wrongly closed).
-  test "the fleet gate passes on a lone unclustered node and waits on a lone split-fleet node" do
-    alone = [role: nil, query: nil, peers: fn -> [] end]
-    assert NoteName.fleet_ready?(alone)
-
-    split = [role: :worker, query: nil, peers: fn -> [] end]
-    refute NoteName.fleet_ready?(split)
-  end
-
-  # Prod's shape: 3 BEAM nodes (web 2, worker 1), found through
-  # DNS_CLUSTER_QUERY. From the worker, both web peers must be connected (every
-  # discovered A record covered) and answer `Name.writer_level/0`: all on a
-  # name-writing build passes; one older build (no such function), one
-  # unreachable peer, or a discovered peer not connected blocks.
-  test "the fleet gate on prod's 3-node topology" do
-    webs = [:"engram@10.0.1.1", :"engram@10.0.1.2"]
-
-    fleet = fn peers, results ->
-      [
-        role: :worker,
-        query: "engram.internal",
-        resolver: fn _ -> ["10.0.1.1", "10.0.1.2", "10.0.1.3"] end,
-        self_ip: "10.0.1.3",
-        peers: fn -> peers end,
-        multicall: fn _ -> results end
-      ]
-    end
-
-    assert NoteName.fleet_ready?(fleet.(webs, [{:ok, 1}, {:ok, 1}]))
-    refute NoteName.fleet_ready?(fleet.(webs, [{:ok, 1}, {:error, {:exception, :undef, []}}]))
-    refute NoteName.fleet_ready?(fleet.(webs, [{:ok, 1}, {:error, {:erpc, :timeout}}]))
-    refute NoteName.fleet_ready?(fleet.([hd(webs)], [{:ok, 1}]))
-  end
-
   test "trashed notes and rename tombstones are named too; markers are not", %{
     user: u,
     vault: v

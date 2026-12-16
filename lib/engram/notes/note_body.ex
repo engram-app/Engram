@@ -19,7 +19,7 @@ defmodule Engram.Notes.NoteBody do
   Needs the rollback floor (`Engram.Release.Floor`) at 0.76 or later, the
   first release that reads bodies from here.
 
-  Wave 3 migrate-data (`docs/context/notes-chunks-hyperopt.md` 6.1 step 2):
+  Wave 3 migrate-data (`docs/context/archive/notes-chunks-hyperopt.md` 6.1 step 2):
   every READ of a body column goes through `select_note/2` (or `join/1` +
   `fields/1` where a caller builds its own select), so the body comes from
   this table.

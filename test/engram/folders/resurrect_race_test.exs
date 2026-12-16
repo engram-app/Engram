@@ -8,13 +8,12 @@ defmodule Engram.Folders.ResurrectRaceTest do
   # async: false: the interleave seam is global app config.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.{Crypto, Folders, Notes, ServiceConfig}
+  alias Engram.{Crypto, Folders, Notes}
 
   setup :authed_api_conn
 
   setup %{user: user, vault: vault} do
     {:ok, user} = Crypto.ensure_user_dek(user)
-    ServiceConfig.put_override(:folder_ops, true)
     on_exit(fn -> Application.delete_env(:engram, :checkpoint_interleave_hook) end)
     %{user: user, vault: vault}
   end

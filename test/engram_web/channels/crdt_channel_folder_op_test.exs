@@ -5,7 +5,6 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Folders, Repo, Vaults}
   alias Engram.Folders.Rows
-  alias Engram.ServiceConfig
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
@@ -56,34 +55,14 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       "name" => name
     }
 
-  # Release Q2: the wire is always on; `folder_ops` false is ignored.
-  describe "switch off is ignored" do
-    setup do
-      ServiceConfig.put_override(:folder_ops, false)
-      :ok
-    end
-
+  # Release Q2: the wire is always on; T1e retired the `folder_ops` switch.
+  describe "folder_op" do
     test "folder_op is applied", %{user: user, vault: vault, a: a, b: b} do
       socket = join!(user, vault)
       ref = push(socket, "folder_op", move(a, b, "A"))
       assert_reply ref, :ok, %{folder_id: ^a, seq: seq}
       assert is_integer(seq)
       assert id_of(user, vault, "B/A") == a
-    end
-
-    test "the join replies advertise folder_ops", %{user: user, vault: vault} do
-      {:ok, reply, _} = subscribe_and_join(user_socket(user), "user:#{user.id}", %{})
-      assert reply.features.folder_ops == true
-
-      {:ok, reply, _} = join_sync(user_socket(user), user, vault)
-      assert reply.features.folder_ops == true
-    end
-  end
-
-  describe "switch on" do
-    setup do
-      ServiceConfig.put_override(:folder_ops, true)
-      :ok
     end
 
     test "the join replies advertise folder_ops", %{user: user, vault: vault} do

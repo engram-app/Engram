@@ -96,27 +96,6 @@ defmodule Engram.Folders.Rows do
   @spec root_id(Ecto.UUID.t()) :: Ecto.UUID.t()
   def root_id(vault_id), do: vault_id
 
-  # The release holding the root-row readers (S6 step 1a, #2641; release D).
-  # The rollback floor reaching it (`priv/release_floor`, which also requires
-  # the tag to contain 2641's merge commit, `priv/release_floor_contains`)
-  # switches root writes on: no rollback can then land on a release that does
-  # not read a root-row reference.
-  @root_reads_release "release-v0.90.0"
-
-  @doc "The first release whose readers take a root-row reference: the rollback floor must reach it."
-  @spec root_reads_release() :: String.t()
-  def root_reads_release, do: @root_reads_release
-
-  @doc """
-  Whether note writers (and the `RootRefs` ledger) write root-row
-  references: only once the rollback floor reaches `root_reads_release/0`,
-  so no rollback lands on a release that does not read them. `:assume`
-  (test config) skips the floor.
-  """
-  @spec root_writes?(:assume | :enforce) :: boolean()
-  def root_writes?(mode \\ Application.get_env(:engram, :root_refs_floor, :enforce)),
-    do: mode == :assume or Engram.Release.Floor.at_least?(@root_reads_release)
-
   @doc """
   A folder reference as listings and the wire show it: nil at the root,
   whether the row names the root row (`root_id/1`) or nothing.
@@ -213,7 +192,7 @@ defmodule Engram.Folders.Rows do
   def ensure(user, vault_id, folder, opts) do
     case normalize(folder) do
       "" ->
-        if opts[:root] && root_writes?(), do: ensure_root(user, vault_id), else: {:ok, nil}
+        if opts[:root], do: ensure_root(user, vault_id), else: {:ok, nil}
 
       path ->
         with {:ok, ids} <- ensure_set(user, vault_id, %{path => Keyword.get(opts, :explicit)}),
@@ -294,7 +273,7 @@ defmodule Engram.Folders.Rows do
   end
 
   defp root_ref(user, vault_id, folders, opts) do
-    if opts[:root] && root_writes?() && Enum.any?(folders, &(normalize(&1) == "")),
+    if opts[:root] && Enum.any?(folders, &(normalize(&1) == "")),
       do: ensure_root(user, vault_id),
       else: {:ok, nil}
   end

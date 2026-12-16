@@ -304,12 +304,12 @@ defmodule Engram.Folders do
       end
 
       # S6 step 6: attachments stay put too, when every one can be found by
-      # name and the whole fleet reads them so (`Attachments.WriteStop`).
+      # name (`Attachments.WriteStop`).
       att_stop? = att_keyed? and AttachmentWriteStop.on?()
 
-      # Read before any claim or transaction: the fleet check is an erpc to
-      # every connected node, never to be held under the folder-write lock
-      # and a pooled connection. Only a move that writes one folder row asks.
+      # Read before any claim or transaction (a ledger read, never to be held
+      # under the folder-write lock). Only a move that writes one folder row
+      # asks.
       ready? = WriteStop.on?()
 
       Process.delete(@op_key)

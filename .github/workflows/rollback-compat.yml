@@ -26,10 +26,8 @@
 # (migrations-allow.txt; a done ledger that is not re-verified needs one too); the pair's snapshot loses no row; OLD logs no
 # error, runner failure or skipped vault; prod shape: the app is engram_app
 # (no BYPASSRLS). The pair's own asserts are listed in its hooks.sh.
-# Faults (must go red): unstamped-row leaves one explicit row unstamped after
-# NEW's writers; vault-lock leaves the same row and holds every vault row FOR
-# UPDATE through OLD's forced passes, so the reconcile skips that vault (the
-# row survives; only the skipped-vault check can see it).
+# Fault (must go red): verdict-count hides one migration result from the
+# verdict loop.
 #
 # Images are the release artifacts, never built here: build-and-publish-image
 # tags every main commit `ghcr.io/engram-app/engram:<sha7>`. The REST client
@@ -61,11 +59,11 @@ on:
         default: prod
       checks:
         description: Per-pair rpc snippets under ci/rollback-compat/
-        default: explicit-folders
+        default: trash-purge
       fault:
-        description: "Red-path proof. explicit-folders: unstamped-row, vault-lock. folder-hash-drop: hash-read. notes-path-expand: path-hash-null, zero-notes. Any pair: verdict-count"
+        description: "Red-path proof. Any pair: verdict-count"
         type: choice
-        options: [none, unstamped-row, vault-lock, hash-read, path-hash-null, zero-notes, verdict-count]
+        options: [none, verdict-count]
         default: none
 
 permissions:
@@ -289,22 +287,6 @@ jobs:
             fail "OLD's jobs did not drain within 300 s, so the forced passes would race them"
           fi
           echo "OLD's due jobs drained; retrying jobs left: $(sql "SELECT coalesce(string_agg(DISTINCT worker, ' '), 'none') FROM oban_jobs WHERE state = 'retryable'")"
-          if [ "$FAULT" = vault-lock ]; then
-            # Hold every vault row FOR UPDATE through OLD's forced passes.
-            dc exec -T postgres psql -U engram -d engram -c "BEGIN; SELECT count(*) FROM (SELECT id FROM vaults FOR UPDATE) v; SELECT pg_sleep(600); COMMIT;" </dev/null >/dev/null 2>&1 &
-            # Held means: vaults exist and none can be locked from here.
-            held=false
-            for _ in $(seq 1 30); do
-              free=$(sql "SELECT count(*) FROM (SELECT id FROM vaults FOR UPDATE SKIP LOCKED) v")
-              [ "$(sql "SELECT count(*) FROM vaults")" -ge 1 ] && [ "$free" -eq 0 ] && { held=true; break; }
-              sleep 1
-            done
-            if [ "$held" = true ]; then
-              echo "fault vault-lock: every vault row held FOR UPDATE"
-            else
-              fail "fault vault-lock: the lock never landed"; exit 1
-            fi
-          fi
           # Every OLD data migration once through the runner's entry point,
           # re-verify forced.
           out=$(dc exec -T engram /app/bin/engram rpc "$(cat ci/rollback-compat/run-migrations.exs)" </dev/null | tee -a "$LOGS/rpc-old-rollback.log")
@@ -325,10 +307,6 @@ jobs:
           fi
           judge_migrations "$judge_in" "$CHECKS_DIR/migrations-allow.txt" "$SHAPE"
           hook_old_checks
-          if [ "$FAULT" = vault-lock ]; then
-            sql "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(600)%' AND pid <> pg_backend_pid()" >/dev/null
-            wait || true
-          fi
           hook_snapshot > "$RUNNER_TEMP/snapshot-after.txt"
           [ -s "$RUNNER_TEMP/snapshot-before.txt" ] || fail "the pair's snapshot is empty, so a lost row cannot show"
           lost=$(comm -23 "$RUNNER_TEMP/snapshot-before.txt" "$RUNNER_TEMP/snapshot-after.txt" | wc -l)

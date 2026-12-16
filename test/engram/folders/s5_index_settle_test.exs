@@ -5,7 +5,7 @@ defmodule Engram.Folders.S5IndexSettleTest do
   # Reading the stored path instead would undo every S5 move.
   use Engram.DataCase, async: false
 
-  alias Engram.{Crypto, Folders, Notes, Repo, ServiceConfig, Vaults}
+  alias Engram.{Crypto, Folders, Notes, Repo, Vaults}
   alias Engram.Folders.WriteStop
   alias Engram.Notes.{CrdtIndexDoc, CrdtIndexRegistry, Identity}
   alias Yex.Sync.SharedDoc
@@ -57,7 +57,6 @@ defmodule Engram.Folders.S5IndexSettleTest do
   end
 
   test "write stop ON: settle leaves the index at the shown (new) path", ctx do
-    ServiceConfig.put_override(:folder_ops, true)
     assert WriteStop.on?()
     {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
     n = note(ctx, "Docs/sub/n.md")

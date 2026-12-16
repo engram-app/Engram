@@ -12,7 +12,6 @@ defmodule Engram.Folders.MovedFolderStalePathsTest do
   alias Engram.Workers.RewriteNoteLinks
 
   setup do
-    ServiceConfig.put_override(:folder_ops, true)
     ServiceConfig.put_override(:attachment_name_key_ledger, :done)
     on_exit(fn -> Engram.Cache.clear_local(:note_name) end)
 

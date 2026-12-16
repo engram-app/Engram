@@ -337,8 +337,4 @@ defmodule Engram.Release.ChunksContractTest do
     assert length(drops) == 5
     assert Enum.at(drops, 3) == "DROP TABLE IF EXISTS chunks"
   end
-
-  test "R5's floor is R4's release" do
-    assert ChunksContract.reads_release() == "release-v0.111.0"
-  end
 end

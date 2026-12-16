@@ -11,7 +11,7 @@ defmodule Engram.Folders.RenameRefusalTest do
 
   import ExUnit.CaptureLog
 
-  alias Engram.{Crypto, Folders, Notes, Repo, ServiceConfig}
+  alias Engram.{Crypto, Folders, Notes, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Folders.{Folder, WriteStop}
 
@@ -91,7 +91,7 @@ defmodule Engram.Folders.RenameRefusalTest do
   end
 
   describe "no switch decides it" do
-    test "with no folder_ops override a rename writes no note row", %{user: u, vault: v} do
+    test "a rename writes no note row", %{user: u, vault: v} do
       before = note_rows(v)
       assert {:ok, %{notes: 3, seq: seq}} = Folders.rename(u, v, "A", "B")
       assert is_integer(seq)
@@ -99,16 +99,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       refute folder_row(u, v, "B").notes_cascaded
     end
 
-    test "folder_ops false is ignored", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_ops, false)
-      before = note_rows(v)
-      assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "B")
-      assert note_rows(v) == before
-      refute folder_row(u, v, "B").notes_cascaded
-    end
-
     test "the join features always advertise the folder-op wire" do
-      ServiceConfig.put_override(:folder_ops, false)
       assert EngramWeb.UserChannel.features().folder_ops == true
     end
   end
@@ -321,21 +312,15 @@ defmodule Engram.Folders.RenameRefusalTest do
   end
 
   describe "readiness" do
-    # The rollback floor covers what a peer's build reads in prod; the check
-    # only stops a connected peer that answers a build too old to read moved
-    # folders (a multi-node self-host upgraded in a rolling restart).
-    defp fleet(answer),
-      do: [peers: fn -> [:"engram@10.0.0.9"] end, multicall: fn _ -> [answer] end]
-
-    test "a connected peer on a build before the S5 readers keeps it not ready" do
-      refute WriteStop.on?(fleet({:error, {:exception, :undef, []}}))
-      refute WriteStop.on?(fleet({:ok, 1}))
-      assert WriteStop.on?(fleet({:ok, 2}))
-    end
-
-    test "a deploy window is not a refusal: a peer that does not answer, or none connected" do
-      assert WriteStop.on?(fleet({:error, {:erpc, :timeout}}))
-      assert WriteStop.on?(peers: fn -> [] end, role: "web", query: "engram.internal")
+    # T1e removed the asking side (the fleet checks), but every release from
+    # the rollback floor up to T1e still asks its peers for these levels over
+    # `:erpc` and reads a missing function as a peer behind, which sends its
+    # folder moves back to the O(folder) cascade during a rolling deploy or
+    # a rollback. Delete them only once the floor passes T1e.
+    test "this build still answers the levels older peers ask for" do
+      assert Engram.Notes.Location.s5_reads() == 2
+      assert Engram.Attachments.Location.s6_reads() == 1
+      assert Engram.Notes.Name.writer_level() == 1
     end
   end
 

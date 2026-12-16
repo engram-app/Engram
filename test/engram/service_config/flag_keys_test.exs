@@ -28,6 +28,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :name_reads in Overrides.flag_keys()
   end
 
+  # Nothing reads `folder_ops` since release Q2 (0.109.0, below the floor).
+  # The join reply's `features.folder_ops` stays a hardcoded true.
+  test "T1e retired the folder_ops key" do
+    refute :folder_ops in Overrides.keys()
+    assert Overrides.flag_key("folder_ops") == :error
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()

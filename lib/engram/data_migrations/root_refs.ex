@@ -6,11 +6,9 @@ defmodule Engram.DataMigrations.RootRefs do
   name lookup (step 7). Note writers set it from this release on
   (`Rows.ensure/4` with `root: true`); this fills the rows written before,
   and the ones a previous-release node writes during a rolling deploy or
-  after a rollback (re-verified daily).
-
-  Inert until the rollback floor reaches the readers' release
-  (`Rows.root_writes?/1`): `enabled?/0` is false, so no pass runs and the
-  stuck clock is held.
+  after a rollback (re-verified daily). The rollback floor is above the
+  root-row readers' release (0.90.0, `Engram.Release.FloorTest`), so every
+  rollback target reads these references.
 
   Each pass, per vault, never a walk of `notes`:
 
@@ -67,14 +65,9 @@ defmodule Engram.DataMigrations.RootRefs do
   @impl true
   def version, do: 1
 
-  @doc """
-  Kill switch: the `root_refs` service override (default on), and the
-  rollback floor at the readers' release (`Rows.root_writes?/1`). Below the
-  floor the runner runs no pass and holds the stuck clock, so the open
-  ledger does not page while it waits for the raise.
-  """
+  @doc "Kill switch: the `root_refs` service override (default on)."
   @impl true
-  def enabled?, do: Engram.ServiceConfig.get(:root_refs, true) == true and Rows.root_writes?()
+  def enabled?, do: Engram.ServiceConfig.get(:root_refs, true) == true
 
   @doc "Re-verified daily (one probe per vault): a previous-release node writes NULL root references."
   @impl true

@@ -36,10 +36,6 @@ config :engram, :explicit_folders_ledger, :done
 # `put_override(:folder_marker_stop, true)`.
 config :engram, :folder_marker_stop, false
 
-# The S5 write stop's floor check (`Engram.Folders.WriteStop.floors?/0`): the
-# rollback floor stays below the moved-folder feed release until release B
-# raises it, so tests assume it (the floor PR asserts the real one).
-config :engram, :write_stop_floors, :assume
 # `Engram.Notes.PathWrites`: the suite writes note paths (release M's shape)
 # unless a test turns keyless writes on per process (`put_override/2`).
 config :engram, :path_write_gate, false
@@ -52,9 +48,6 @@ config :engram, :path_contracted, false
 # The suite runs on release O's schema; a test that runs the drop puts
 # `:assume` and restores `:hold`.
 config :engram, :contract_floors, :hold
-# Likewise the S6 root-row readers' release (`Rows.root_writes?/1`) until the
-# floor reaches it: tests write root references.
-config :engram, :root_refs_floor, :assume
 # The OAuth limiter's coarse per-IP bucket (EngramWeb.Plugs.OAuthRateLimit):
 # every test shares 127.0.0.1, so it needs the same high ceiling.
 config :engram, :oauth_ip_rate_limit_override, 10_000

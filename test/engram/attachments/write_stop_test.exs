@@ -10,12 +10,10 @@ defmodule Engram.Attachments.WriteStopTest do
 
   alias Engram.{Attachments, Folders, Notes, Repo, ServiceConfig, Sync}
   alias Engram.Attachments.{Attachment, WriteStop}
-  alias Engram.Release.Floor
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
-    ServiceConfig.put_override(:folder_ops, true)
     ServiceConfig.put_override(:attachment_name_key_ledger, :done)
 
     {:ok, _} =
@@ -101,16 +99,6 @@ defmodule Engram.Attachments.WriteStopTest do
     refute rows(v) == before
   end
 
-  test "a peer on a build without the attachment readers keeps it off" do
-    peer = :"engram@10.0.0.9"
-    fleet = &[role: nil, query: nil, peers: fn -> [peer] end, multicall: fn _ -> [&1] end]
-
-    # An older build has no `Location.s6_reads/0`.
-    refute WriteStop.on?(fleet.({:error, {:exception, :undef, []}}))
-    refute WriteStop.on?(fleet.({:ok, 0}))
-    assert WriteStop.on?(fleet.({:ok, 1}))
-  end
-
   # Release Q2: a folder move this install cannot serve is refused, never
   # cascaded, so no attachment row moves either.
   test "with the note write stop off it is off, and the rename is refused", %{
@@ -141,13 +129,5 @@ defmodule Engram.Attachments.WriteStopTest do
     {:ok, _} = Folders.rename(u, v, "A", "B")
     refute rows(v) == before
     assert {:ok, %{content: "bytes of A/x.png"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
-  end
-
-  # The floor-raise (#2674) put the rollback floor at release D, the
-  # attachment readers: the floor leg holds on the real floor.
-  test "the rollback floor reaches the attachment readers release" do
-    assert WriteStop.reads_release() == "release-v0.90.0"
-    assert Floor.at_least?(WriteStop.reads_release())
-    assert WriteStop.floors?(:enforce)
   end
 end

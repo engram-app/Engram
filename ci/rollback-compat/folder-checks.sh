@@ -1,5 +1,5 @@
 # Folder, note and job checks shared by the pairs whose OLD is release J or later
-# (folder-hash-drop, notes-path-expand, trash-purge). Sourced after rbc-lib.sh
+# (trash-purge, chunks-drop). Sourced after rbc-lib.sh
 # (sql, rpc, val, fail, API, STATE).
 
 # Phase 1, OLD running: close FolderTable and NoteName

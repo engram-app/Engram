@@ -34,18 +34,21 @@ defmodule Engram.Release.FloorTest do
     assert Floor.at_least?("release-v0.87.0")
   end
 
-  # S5 (Engram#2523): the write stop switches on with the floor at the
-  # moved-folder feed release, and the tag must contain 2609
+  # S5 (Engram#2523): the write stop (`Engram.Folders.WriteStop`) serves
+  # folder moves with no floor check, so the floor must stay at or above the
+  # moved-folder feed release (release A), and the tag must contain 2609
   # (`priv/release_floor_contains`).
   test "the floor covers the S5 moved-folder feed" do
-    assert Floor.at_least?(Engram.Folders.WriteStop.reads_release())
+    assert Floor.at_least?("release-v0.88.0")
   end
 
-  # S6 step 1b (Engram#2523): root writes switch on with the floor at the
-  # root-row readers' release (release D), and the tag must contain 2641
-  # (`priv/release_floor_contains`).
-  test "the floor covers the S6 root-row readers" do
-    assert Floor.at_least?(Engram.Folders.Rows.root_reads_release())
+  # S6 (Engram#2523): root writes (`Engram.Folders.Rows`), the marker stop
+  # (`Engram.Folders.MarkerStop`) and the attachment write stop
+  # (`Engram.Attachments.WriteStop`) run with no floor check, so the floor
+  # must stay at or above their readers' release (release D), and the tag
+  # must contain 2641 (`priv/release_floor_contains`).
+  test "the floor covers the S6 root-row, explicit-folder and attachment readers" do
+    assert Floor.at_least?("release-v0.90.0")
   end
 
   # S6 step 4 (Engram#2523): release E stopped marker writes, and the tag must
@@ -75,12 +78,12 @@ defmodule Engram.Release.FloorTest do
     assert line =~ ~r/\A[0-9a-f]{40} /
   end
 
-  # Release N (Engram#2732): live notes stop storing path_* once the floor
-  # reaches the release that reads keyless rows (release M, Engram#2729), and
+  # Release N (Engram#2732): live notes stop storing path_*
+  # (`Engram.Notes.PathWrites`, no floor check), so the floor must stay at or
+  # above the release that reads keyless rows (release M, Engram#2729), and
   # the tag must contain M's merge commit (`priv/release_floor_contains`).
-  # Without this pin N merged with its write stop unreachable in prod.
   test "the floor covers release M's keyless note reads" do
-    assert Floor.at_least?(Engram.Notes.PathWrites.reads_release())
+    assert Floor.at_least?("release-v0.99.0")
 
     lines =
       for line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
@@ -97,11 +100,10 @@ defmodule Engram.Release.FloorTest do
   # four in every `Note` struct read and in link resolution, so a rollback
   # past the drop would fail every note read. Release O (0.101.0) stops
   # those reads; 0.101.1 adds the `name_key` gate and keyless batch reads.
-  # The floor must reach `NotesPathContract.reads_release/0` and contain
-  # all three merge commits (`priv/release_floor_contains`).
+  # The drop runs with no floor check, so the floor must stay at or above
+  # 0.101.1 and contain all three merge commits (`priv/release_floor_contains`).
   test "the floor covers 0.101.1, which stops reading the notes path keys" do
-    assert Engram.Release.NotesPathContract.reads_release() == "release-v0.101.1"
-    assert Floor.at_least?(Engram.Release.NotesPathContract.reads_release())
+    assert Floor.at_least?("release-v0.101.1")
 
     pinned =
       for line <- File.read!("priv/release_floor_contains") |> String.split("\n"),
@@ -141,10 +143,11 @@ defmodule Engram.Release.FloorTest do
   # 0.110.0 still delete a note's `chunks` rows on re-index, trash strip,
   # CleanupVault and hard delete, so a rollback to one of them fails those
   # paths once the table is gone. R4 (0.111.0, Engram#2824) is the first
-  # release that neither reads nor writes `chunks` on SaaS. The floor tag
-  # must contain R4's merge commit (`priv/release_floor_contains`).
+  # release that neither reads nor writes `chunks` on SaaS; the drop runs
+  # with no floor check. The floor tag must contain R4's merge commit
+  # (`priv/release_floor_contains`).
   test "the floor covers R4, which neither reads nor writes chunks" do
-    assert Floor.at_least?(Engram.Release.ChunksContract.reads_release())
+    assert Floor.at_least?("release-v0.111.0")
 
     pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
 

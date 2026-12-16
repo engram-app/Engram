@@ -24,8 +24,10 @@ defmodule Engram.DataMigrations.NoteName do
   mean named, and S3's read switch waits on it. The chain stops after a walk
   that fixed nothing, and the next full walk waits a day
   (`Engram.Backfill.WalkMemo`, shared with `NameTerms`), so a stuck user costs
-  one walk a day, never one an hour; the 7-day stuck alert asks a human. A walk starts, and the ledger closes, only while every cluster node
-  writes names (`fleet_ready?/1`).
+  one walk a day, never one an hour; the 7-day stuck alert asks a human.
+  Every node that can run (at or above the rollback floor) writes names
+  (`Engram.Notes.Name.writer_level/0` is 1 since 0.82.0), so no older node
+  can add unnamed rows behind a closing walk.
 
   Not re-verified: once done, a previous-release write (a rollback) leaves a
   stamp mismatch that S3's readers distrust (they decrypt the path instead).
@@ -41,13 +43,8 @@ defmodule Engram.DataMigrations.NoteName do
   @behaviour Engram.DataMigration
 
   alias Engram.Backfill.{Throttle, WalkMemo}
-  alias Engram.Cluster.Readiness
   alias Engram.DataMigrations
-  alias Engram.Logger.Metadata
-  alias Engram.Notes.Name
   alias Engram.Workers.BackfillNoteNames
-
-  require Logger
 
   @max_rows 500
   # The same ceiling as `NameTerms` (`Engram.Backfill.Throttle`). With 500
@@ -89,32 +86,6 @@ defmodule Engram.DataMigrations.NoteName do
       true ->
         {:ok, _} = Oban.insert(BackfillNoteNames.new(%{}))
         {:more, chains: 1}
-    end
-  end
-
-  @doc """
-  True while every cluster node writes names (`Name.writer_level/0`, through
-  `Engram.Cluster.Readiness.peers_report/4`, the gate
-  `CompressionGate` uses): a walk starts, and the ledger closes, only then, so
-  no older node in a rolling deploy can add unnamed rows behind the closing
-  walk. `fleet` overrides the gate's collaborators (tests). No `:global.sync/0`
-  (as `CompressionGate`): a sync stalls on a partition.
-  """
-  @spec fleet_ready?(keyword()) :: boolean()
-  def fleet_ready?(fleet \\ []) do
-    opts = Keyword.merge([sync: fn -> :ok end], fleet)
-
-    case Readiness.peers_report(Name, :writer_level, 1, opts) do
-      :ok ->
-        true
-
-      {reason, node} ->
-        Logger.info(
-          "note name backfill waiting for the fleet",
-          Metadata.with_category(:info, :oban, reason: reason, peer: inspect(node))
-        )
-
-        false
     end
   end
 

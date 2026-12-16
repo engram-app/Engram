@@ -36,10 +36,11 @@ defmodule Engram.Notes.Name do
   defdelegate stamp(nonce), to: NameKeys
 
   @doc """
-  This build's name-writer level: every path writer stamps names. The
-  capability `Engram.DataMigrations.NoteName.fleet_ready?/1` asks every
-  cluster node for (`Readiness.peers_report/4`); an older build has no such
-  function and counts as behind.
+  This build's name-writer level: every path writer stamps names. This
+  build no longer asks peers for it, but every release from the rollback
+  floor up to T1e does before a `NoteName` walk starts or closes (over
+  `:erpc`, where a missing function counts as behind), so it stays until
+  the floor passes the first release without the asking side.
   """
   @spec writer_level() :: 1
   def writer_level, do: 1

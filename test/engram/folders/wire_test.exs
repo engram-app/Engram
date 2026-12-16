@@ -8,7 +8,6 @@ defmodule Engram.Folders.WireTest do
   alias Engram.Folders.Rows
   alias Engram.MCP.Handlers
   alias Engram.Repo
-  alias Engram.ServiceConfig
 
   setup :authed_api_conn
 
@@ -19,8 +18,6 @@ defmodule Engram.Folders.WireTest do
     flush_broadcasts()
     %{user: user}
   end
-
-  defp on!, do: ServiceConfig.put_override(:folder_ops, true)
 
   defp id_of(user, vault, path),
     do: Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [path]) end)[path]
@@ -76,13 +73,11 @@ defmodule Engram.Folders.WireTest do
   defp folder_changed(events), do: for({"folder_changed", p} <- events, do: p)
   defp nudges(events), do: events |> Enum.filter(&nudge?/1) |> Enum.map(&elem(&1, 1))
 
-  # Release Q2: the wire is always on; `folder_ops` false is ignored.
-  describe "switch off is ignored" do
-    test "a rename still emits folder_changed and the nudge, and reports its seq", %{
+  describe "a rename" do
+    test "emits folder_changed and the nudge, and reports its seq", %{
       user: user,
       vault: vault
     } do
-      ServiceConfig.put_override(:folder_ops, false)
       assert {:ok, %{seq: seq}} = Folders.rename(user, vault, "A", "A2")
       assert is_integer(seq)
 
@@ -92,12 +87,7 @@ defmodule Engram.Folders.WireTest do
     end
   end
 
-  describe "switch on" do
-    setup do
-      on!()
-      :ok
-    end
-
+  describe "the wire" do
     test "a REST rename emits ONE folder_changed and ONE nudge of the addendum's shape",
          %{conn: conn, user: user, vault: vault} do
       a = id_of(user, vault, "A")

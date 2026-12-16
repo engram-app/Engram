@@ -87,12 +87,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # Every paced backfill chain's pressure gate (`Engram.Backfill.Throttle`).
     backfill_max_queue_ms: {:integer, 1..60_000},
     backfill_max_xact_s: {:integer, 1..86_400},
-    # RETIRED in release Q2: nothing reads it (the folder-op wire is always
-    # on, `Engram.Folders.Wire`). Kept so a flags file that still sets it
-    # (it must, while a rollback can land on a release before Q2, which
-    # reads it) loads without an unknown-key warning. Remove with the infra
-    # schema key once the rollback floor reaches Q2.
-    folder_ops: :boolean,
     # `name_terms` backfill kill switch and the search leg's (`Engram.Search.NameTerms`).
     name_terms_backfill: :boolean,
     name_terms_search: :boolean,
@@ -217,7 +211,6 @@ defmodule Engram.ServiceConfig.Overrides do
   # `paused_accounts`, and the owner-run boot steps' kill switches
   # (`Engram.Release.BootStep`), which read the flags source only.
   @flags %{
-    folder_ops: :db_fallback,
     client_logs_stop_writes: :db_fallback,
     plugin_floor_enabled: :db_fallback,
     plugin_floor: :db_fallback,

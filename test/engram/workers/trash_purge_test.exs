@@ -457,7 +457,6 @@ defmodule Engram.Workers.TrashPurgeTest do
   test "the moved-folder feed serves a stripped note with an empty body, not null" do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
-    ServiceConfig.put_override(:folder_ops, true)
 
     for i <- 1..2 do
       {:ok, _} =
