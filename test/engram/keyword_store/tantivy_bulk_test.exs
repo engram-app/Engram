@@ -548,6 +548,23 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(note)
     end
 
+    test "a keyless note whose path does not derive is skipped, and the walk never says rebuilt",
+         %{kw: kw, user: user, vault: vault} do
+      :ok = Engram.KeylessNotes.install_shape!()
+      note = indexed_note!(user, vault, "Labs/Iron.md", "# Iron\n\nFerritin is low.")
+      :ok = Engram.KeylessNotes.keyless!(note.id)
+      # A stale name stamp: the name is not trusted, so no path derives.
+      Repo.query!("UPDATE notes SET name_stamp = '\\x00'::bytea WHERE id = $1", [
+        Ecto.UUID.dump!(note.id)
+      ])
+
+      kwsearch(kw)
+      assert ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_000) == :done
+      refute_received {:rebuilt, _}
+      assert %{"skipped" => 1} = Cursor.get("keyword_reconcile")
+      refute Enum.any?(pushed_notes(), &(&1["note"] == note.id))
+    end
+
     test "a reconcile run that raises is counted as crashed before it re-raises", %{
       kw: kw,
       user: user,
