@@ -386,7 +386,9 @@ defmodule Engram.Native do
 
   @doc """
   The text of a stored CRDT state (`nil`: none) plus its update-log tail,
-  applied in order, and the doc's client count: `{result, clients}`.
+  applied in order, the doc's client count and the number of tail rows
+  skipped (failed the bounds walk, did not decode or did not apply):
+  `{result, clients, skipped}`.
   `result` is `{:text, text}` (a doc with no frontmatter order: the whole
   projected text), `{:parts, body, order, values, raws}` (the arguments of
   `Engram.Notes.Frontmatter.project/4`), `:fallback` (a value only Yex's
@@ -395,7 +397,8 @@ defmodule Engram.Native do
   sees it, so tail rows (client bytes) are fine. `Engram.Notes.CrdtText` is
   the caller. Inline up to `@inline_max` bytes in total, dirty above.
   """
-  @spec crdt_text(binary() | nil, [binary()]) :: {term(), non_neg_integer()}
+  @spec crdt_text(binary() | nil, [binary()]) ::
+          {term(), non_neg_integer(), non_neg_integer()}
   def crdt_text(state, tail) when (is_binary(state) or is_nil(state)) and is_list(tail) do
     bytes = Enum.reduce(tail, if(state, do: byte_size(state), else: 0), &(byte_size(&1) + &2))
     sized(:crdt_text, bytes, [state, tail])
