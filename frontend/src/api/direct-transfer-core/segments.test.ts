@@ -6,6 +6,8 @@
  * place: same repo, so no copy can drift). The vectors come from the server's
  * core, so a seal that matches here opens on the server, and the reverse.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	type SegmentCore,
@@ -29,6 +31,7 @@ import {
 	sealSegment,
 	sealSegmentV3,
 	uuidBytes,
+	yieldToUi,
 } from "./segments";
 
 interface FixtureV2 {
@@ -612,6 +615,17 @@ describe("the UI thread", () => {
 		const pass2 = events.slice(7);
 		expect(pass1).toEqual(["seg", "yield", "seg", "yield", "seg", "yield", "seg"]);
 		expect(pass2).toEqual(["seg", "yield", "seg", "yield", "seg", "yield", "seg"]);
+	});
+});
+
+describe("yieldToUi", () => {
+	test("resolves on a message-channel task", async () => {
+		await expect(yieldToUi()).resolves.toBeUndefined();
+	});
+
+	test("never falls back to a timer (Obsidian's lint bans one in the core)", () => {
+		const src = readFileSync(resolve(__dirname, "segments.ts"), "utf8");
+		expect(src).not.toMatch(/setTimeout/);
 	});
 });
 

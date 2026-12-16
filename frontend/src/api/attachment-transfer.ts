@@ -55,14 +55,14 @@ import {
 	readSegments,
 	SealedLengthChanged,
 	type StoredFile,
-	sealedLensV3,
-	sealPartV3,
 	sealSegment,
 	segmentsFor,
 	uuidBytes,
 } from "./direct-transfer-core/segments";
 import type { AttachmentSummary } from "./queries";
 import { attachmentFormats, attachmentPartSize, directAttachmentsEnabled } from "./server-features";
+import { plainReader, v3Layout } from "./v3-seal";
+import { sealedLensOff, sealPartOff } from "./v3-seal-client";
 
 const isAbort = (e: unknown) => e instanceof Error && e.name === "AbortError";
 
@@ -165,15 +165,6 @@ interface SealedPart {
 	sealed: Bytes;
 	sha256: string;
 }
-
-/** Segment `i`'s plaintext, read from the file at the layout's stride (v2's
- *  part size; v3's 8 MiB segments). */
-const plainReader =
-	(file: Blob, layout: SegmentLayout) =>
-	async (i: number): Promise<Bytes> => {
-		const at = i * layout.partSize;
-		return new Uint8Array(await file.slice(at, at + layout.plainLen(i)).arrayBuffer());
-	};
 
 const partOf = async (n: number, sealed: Bytes): Promise<SealedPart> => ({
 	n,
@@ -293,16 +284,17 @@ class V3Sealer extends Sealer {
 	}
 
 	override async seal(n: number): Promise<SealedPart> {
-		const sealed = await sealPartV3(
-			this.core,
-			this.key,
-			this.uploadId,
-			this.layout.count,
-			this.part(n),
-			this.sealedLens,
-			plainReader(this.file, this.layout),
-			this.hashes,
-		);
+		// Off the UI thread (v3-seal-client.ts); the part's segment hashes
+		// come back with it.
+		const part = this.part(n);
+		const { sealed, hashes } = await sealPartOff(this.core, {
+			file: this.file,
+			key: this.key,
+			uploadId: this.uploadId,
+			part,
+			sealedLens: this.sealedLens,
+		});
+		this.hashes.set(hashes, 32 * part.first);
 		return partOf(n, sealed);
 	}
 
@@ -733,7 +725,7 @@ async function uploadV3Once(
 	path: string,
 	opts: UploadOpts,
 ): Promise<UploadResult | null> {
-	const sealedLens = await sealedLensV3(core, layout.count, plainReader(file, layout));
+	const sealedLens = await sealedLensOff(core, file);
 	const uploadId = crypto.randomUUID();
 	const { raw, key } = await newFileKey();
 	const item = await startSession(
@@ -786,7 +778,7 @@ async function uploadV3(
 	path: string,
 	opts: UploadOpts,
 ): Promise<UploadResult | null> {
-	const layout = core.layout(file.size, core.partSizeFor(file.size));
+	const layout = v3Layout(core, file.size);
 	if (!layout) {
 		throw new DirectFallback("too_large");
 	}
