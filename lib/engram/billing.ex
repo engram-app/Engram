@@ -67,6 +67,34 @@ defmodule Engram.Billing do
   def effective_limit(_user, key), do: raise(UnknownLimitKeyError, key: key)
 
   @doc """
+  `effective_limit/2` of `key` for each of `users`, as `%{user_id => limit}`,
+  in one query: the override rows of `key` (and its legacy name) for every
+  user at once, read fresh, instead of one `OverrideCache` fill per user.
+  For sweeps over many owners. Pass the users with `:subscription` loaded,
+  or `tier/1` reads one row per user.
+  """
+  @spec effective_limits([Engram.Accounts.User.t()], atom()) :: %{Ecto.UUID.t() => term()}
+  def effective_limits(users, key) when is_atom(key) do
+    unless LimitKeys.defined?(key), do: raise(UnknownLimitKeyError, key: key)
+
+    if enforced?() and users != [] do
+      ids = Enum.map(users, & &1.id)
+      keys = Enum.reject([to_string(key), LimitKeys.legacy_key(key)], &is_nil/1)
+
+      found =
+        from(o in live_overrides(keys), where: o.user_id in type(^ids, {:array, Ecto.UUID}))
+        |> select([o], {{o.user_id, o.key}, fragment("?->'v'", o.value)})
+        |> Repo.all()
+        |> Map.new()
+
+      lookup = fn user_id, string_key -> wrap_lookup(Map.get(found, {user_id, string_key})) end
+      Map.new(users, &{&1.id, resolve_limit(&1, key, lookup)})
+    else
+      Map.new(users, &{&1.id, :unlimited})
+    end
+  end
+
+  @doc """
   What `effective_limit/2` gives every `tier` user with no per-user
   override: the plan env override, else the catalog default, and
   `:unlimited` with enforcement off. For sweeps that apply a limit to many
@@ -92,15 +120,21 @@ defmodule Engram.Billing do
   a miss there too).
   """
   def active_overrides(key) when is_atom(key) do
-    now = DateTime.utc_now()
-
-    from(o in UserLimitOverride,
-      where: o.key == ^to_string(key) and (is_nil(o.expires_at) or o.expires_at > ^now),
-      select: {o.user_id, fragment("?->'v'", o.value)}
-    )
+    [to_string(key)]
+    |> live_overrides()
+    |> select([o], {o.user_id, fragment("?->'v'", o.value)})
     # `user_limit_overrides` has no RLS: no tenant to set, no guard to skip.
     |> Repo.all()
     |> Enum.reject(&is_nil(elem(&1, 1)))
+  end
+
+  # The unexpired override rows of `keys`.
+  defp live_overrides(keys) do
+    now = DateTime.utc_now()
+
+    from(o in UserLimitOverride,
+      where: o.key in ^keys and (is_nil(o.expires_at) or o.expires_at > ^now)
+    )
   end
 
   @doc """
@@ -122,12 +156,17 @@ defmodule Engram.Billing do
   @spec enforced?() :: boolean()
   def enforced?, do: Application.get_env(:engram, :limits_enforced, true)
 
-  defp do_effective_limit(user, key) do
+  defp do_effective_limit(user, key), do: resolve_limit(user, key, &user_override_lookup/2)
+
+  # The resolution order (see `effective_limit/2`), with the per-user
+  # override read by `override.(user_id, string_key)`: cached for one user,
+  # a preloaded map for `effective_limits/2`.
+  defp resolve_limit(user, key, override) do
     user_tier = tier(user)
     string_key = to_string(key)
 
-    with :miss <- user_override_lookup(user.id, string_key),
-         :miss <- legacy_override_lookup(user.id, key),
+    with :miss <- override.(user.id, string_key),
+         :miss <- legacy_override_lookup(user.id, key, override),
          :miss <- env_override_lookup(user_tier, key),
          :miss <- plan_lookup(user, string_key) do
       LimitKeys.default_for(key, user_tier)
@@ -220,13 +259,11 @@ defmodule Engram.Billing do
   Do not "fix" that disagreement by defining one in terms of the other.
   """
   @spec cap(term(), atom()) :: integer() | nil
-  def cap(user, key) do
-    case effective_limit(user, key) do
-      -1 -> nil
-      n when is_integer(n) -> n
-      _ -> nil
-    end
-  end
+  def cap(user, key), do: to_cap(effective_limit(user, key))
+
+  defp to_cap(-1), do: nil
+  defp to_cap(n) when is_integer(n), do: n
+  defp to_cap(_), do: nil
 
   @doc """
   Days a deleted item stays restorable for `user` (#609), at least 1.
@@ -237,8 +274,23 @@ defmodule Engram.Billing do
   reaping anything.
   """
   @spec trash_retention_days(term()) :: pos_integer()
-  def trash_retention_days(user) do
-    case cap(user, :trash_retention_days) || LimitKeys.default_for(:trash_retention_days, :pro) do
+  def trash_retention_days(user), do: retention_days(cap(user, :trash_retention_days))
+
+  @doc """
+  `trash_retention_days/1` for each of `users`, as `%{user_id => days}`, in
+  one override query (`effective_limits/2`; load `:subscription` first).
+  """
+  @spec trash_retention_days_by_user([Engram.Accounts.User.t()]) :: %{
+          Ecto.UUID.t() => pos_integer()
+        }
+  def trash_retention_days_by_user(users) do
+    users
+    |> effective_limits(:trash_retention_days)
+    |> Map.new(fn {id, limit} -> {id, retention_days(to_cap(limit))} end)
+  end
+
+  defp retention_days(cap) do
+    case cap || LimitKeys.default_for(:trash_retention_days, :pro) do
       days when is_integer(days) and days >= 1 -> days
       _ -> 1
     end
@@ -336,10 +388,10 @@ defmodule Engram.Billing do
   end
 
   # An override row written under a key's old name (`LimitKeys.legacy_key/1`).
-  defp legacy_override_lookup(user_id, key) do
+  defp legacy_override_lookup(user_id, key, override) do
     case LimitKeys.legacy_key(key) do
       nil -> :miss
-      old -> user_override_lookup(user_id, old)
+      old -> override.(user_id, old)
     end
   end
 
