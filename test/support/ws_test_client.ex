@@ -1,24 +1,13 @@
 defmodule EngramWeb.WsTestClient do
   @moduledoc """
   A minimal RFC 6455 client for tests that need the real socket transport:
-  a Bandit serving `EngramWeb.Endpoint`, so frames cross Bandit, the Phoenix
-  socket (including its `:max_parse_heap_size` decode worker) and our
-  serializer. `Phoenix.ChannelTest` has no transport process at all.
+  a Bandit serving `EngramWeb.Endpoint` (`EngramWeb.TestBandit.start!/1`), so
+  frames cross Bandit, the Phoenix socket (including its
+  `:max_parse_heap_size` decode worker) and our serializer.
+  `Phoenix.ChannelTest` has no transport process at all.
   """
 
   import ExUnit.Assertions
-
-  @doc "Starts a Bandit on a free loopback port under the test supervisor."
-  def start_bandit! do
-    bandit =
-      ExUnit.Callbacks.start_supervised!(
-        {Bandit, plug: EngramWeb.Endpoint, port: 0, ip: :loopback, startup_log: false},
-        id: make_ref()
-      )
-
-    {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
-    port
-  end
 
   @doc "Opens `/socket` (V2 serializer) and returns `{tcp_socket, transport_pid}`."
   def connect(port, token) do

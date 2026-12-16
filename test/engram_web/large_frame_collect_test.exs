@@ -28,7 +28,7 @@ defmodule EngramWeb.LargeFrameCollectTest do
   setup do
     user = lift_api_rps_cap!(insert(:user))
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "large-frame")
-    %{port: WsTestClient.start_bandit!(), token: api_key}
+    %{port: EngramWeb.TestBandit.start!(), token: api_key}
   end
 
   test "a connection releases a large frame right after handling it", ctx do

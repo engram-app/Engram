@@ -668,12 +668,7 @@ defmodule EngramWeb.AttachmentUploadsControllerTest do
       Application.put_env(:engram, :body_read_timeout, @read_timeout)
       on_exit(fn -> Application.delete_env(:engram, :body_read_timeout) end)
 
-      {:ok, pid} =
-        start_supervised(
-          {Bandit, plug: EngramWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
-        )
-
-      {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+      port = EngramWeb.TestBandit.start!()
       {:ok, sock} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
       on_exit(fn -> :gen_tcp.close(sock) end)
       {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "socket-key")

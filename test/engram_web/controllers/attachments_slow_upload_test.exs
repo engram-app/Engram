@@ -25,12 +25,7 @@ defmodule EngramWeb.AttachmentsSlowUploadTest do
 
     test = self()
 
-    {:ok, pid} =
-      start_supervised(
-        {Bandit, plug: EngramWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
-      )
-
-    {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+    port = EngramWeb.TestBandit.start!()
     id = "slow-upload-#{inspect(make_ref())}"
 
     :telemetry.attach(
