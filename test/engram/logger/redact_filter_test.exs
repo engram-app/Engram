@@ -159,6 +159,20 @@ defmodule Engram.Logger.RedactFilterTest do
       assert result.meta.plaintext_digest == "[REDACTED]"
     end
 
+    test "redacts attachments v3 sealed_lens, segment_index and sealed_size metadata" do
+      event =
+        build_event("start",
+          sealed_lens: [123_456, 7_890],
+          segment_index: @sentinel,
+          sealed_size: 131_346
+        )
+
+      result = RedactFilter.filter(event, [])
+      assert result.meta.sealed_lens == "[REDACTED]"
+      assert result.meta.segment_index == "[REDACTED]"
+      assert result.meta.sealed_size == "[REDACTED]"
+    end
+
     test "tolerates missing metadata keys (only redacts what's present)" do
       event = build_event("safe message", user_id: 1)
       result = RedactFilter.filter(event, [])

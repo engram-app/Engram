@@ -15,15 +15,22 @@ import {
 	nextBatch,
 	partPutOk,
 	partsFrom,
+	planOf,
+	START_FILES,
 	type StartVerdict,
 	segmentGetOk,
+	segmentRuns,
+	startBatches,
 	startMayHaveOpened,
 	startVerdict,
 	superseded,
 	type TargetVerdict,
 	targetChanged,
+	targetFormat,
 	targetVerdict,
 	urlsByPart,
+	V3_START_PLAIN_BYTES,
+	writeFormat,
 } from "./core";
 
 // Bodies as EngramWeb.AttachmentRefusal sends them, `status` included.
@@ -179,6 +186,12 @@ describe("startVerdict", () => {
 		["402", { status: 402, reason: "file_too_large" }, { kind: "refused" }],
 		["422", { status: 422, error: "invalid_path" }, { kind: "refused" }],
 		["empty reply", {}, { kind: "refused" }],
+		[
+			"409 format_unsupported: seal it as v2",
+			{ status: 409, error: "format_unsupported", formats: [2] },
+			{ kind: "v2" },
+		],
+		["v3 plan: PUT the parts", { status: 201, format: 3, parts: [] }, { kind: "put" }],
 	])("%s", (_name, item, want) => {
 		expect(startVerdict(item)).toEqual(want);
 	});
@@ -294,6 +307,13 @@ describe("completeVerdict", () => {
 			{ kind: "refused" },
 		],
 		["422 is refused", { status: 422, error: "bad_part_size" }, 1, false, { kind: "refused" }],
+		[
+			"409 missing_parts of a v3 plan reseals those parts",
+			{ status: 409, error: "missing_parts", missing: [3, 7] },
+			1,
+			false,
+			{ kind: "reseal", missing: [3, 7] },
+		],
 	])("%s", (_name, item, attempt, resealed, want) => {
 		expect(completeVerdict(item, attempt, resealed)).toEqual(want);
 	});
@@ -320,8 +340,138 @@ describe("targetVerdict", () => {
 		["404", { status: 404 }, { kind: "refused" }],
 		["no url", { status: 200, file_key: "k" }, { kind: "fallback", reason: "bad_target" }],
 		["no key", { status: 200, url: "u" }, { kind: "fallback", reason: "bad_target" }],
+		["v3 with its index", { ...ok, format: 3, segment_index: "AAAA" }, { kind: "ok" }],
+		["v3 without an index", { ...ok, format: 3 }, { kind: "fallback", reason: "bad_target" }],
+		["an unknown format", { ...ok, format: 4 }, { kind: "fallback", reason: "unknown_format" }],
+		["past the index cap: ask again", { retry: true }, { kind: "retry" }],
+		[
+			"503 verify_pending read_busy",
+			{ status: 503, code: "verify_pending", reason: "read_busy" },
+			{ kind: "refused" },
+		],
 	])("%s", (_name, item, want) => {
 		expect(targetVerdict(item)).toEqual(want);
+	});
+
+	it("targetFormat: 2 without the field, 3 when named, null otherwise", () => {
+		expect(targetFormat(ok)).toBe(2);
+		expect(targetFormat({ ...ok, format: 2 })).toBe(2);
+		expect(targetFormat({ ...ok, format: 3 })).toBe(3);
+		expect(targetFormat({ ...ok, format: 4 })).toBeNull();
+		expect(targetFormat({ ...ok, format: "3" })).toBeNull();
+	});
+});
+
+describe("writeFormat (the socket's attachment_formats)", () => {
+	it.each<[string, unknown, 2 | 3]>([
+		["[2, 3]", [2, 3], 3],
+		["[3, 2]", [3, 2], 3],
+		["[2]", [2], 2],
+		["absent (an older server)", undefined, 2],
+		["not a list", "2,3", 2],
+		["strings", ["3"], 2],
+		["a future format only", [4], 2],
+	])("%s -> %s", (_name, advert, want) => {
+		expect(writeFormat(advert)).toBe(want);
+	});
+});
+
+describe("planOf (the server's v3 part plan)", () => {
+	const part = (n: number, first: number, last: number, len: number) => ({
+		n,
+		first_seg: first,
+		last_seg: last,
+		len,
+	});
+
+	it("takes a plan that covers every segment once, in order", () => {
+		const item = { parts: [part(1, 0, 1, 900), part(2, 2, 2, 50)] };
+		expect(planOf(item, 3)).toEqual([
+			{ n: 1, first: 0, last: 1, len: 900 },
+			{ n: 2, first: 2, last: 2, len: 50 },
+		]);
+	});
+
+	it.each<[string, unknown[], number]>([
+		["empty", [], 1],
+		["a gap", [part(1, 0, 0, 10), part(2, 2, 2, 10)], 3],
+		["an overlap", [part(1, 0, 1, 10), part(2, 1, 2, 10)], 3],
+		["short of the count", [part(1, 0, 0, 10)], 2],
+		["past the count", [part(1, 0, 2, 10)], 2],
+		["parts out of order", [part(2, 0, 0, 10), part(1, 1, 1, 10)], 2],
+		["first after last", [part(1, 1, 0, 10)], 2],
+		["a zero length", [part(1, 0, 0, 0)], 1],
+		["not a number", [{ n: 1, first_seg: 0, last_seg: "0", len: 10 }], 1],
+		["a fraction", [part(1, 0, 0, 10.5)], 1],
+	])("refuses %s", (_name, parts, count) => {
+		expect(planOf({ parts }, count)).toBeNull();
+	});
+
+	it("refuses a reply without parts", () => {
+		expect(planOf({}, 1)).toBeNull();
+	});
+});
+
+describe("startBatches (v3 start bounds)", () => {
+	const MiB = 1024 * 1024;
+
+	it("caps a call at 256 MiB of plaintext; a larger file starts alone", () => {
+		expect(V3_START_PLAIN_BYTES).toBe(256 * MiB);
+		expect(startBatches([100 * MiB, 100 * MiB, 100 * MiB])).toEqual([[0, 1], [2]]);
+		expect(startBatches([MiB, 300 * MiB, MiB])).toEqual([[0], [1], [2]]);
+		expect(startBatches([256 * MiB, 0])).toEqual([[0, 1]]);
+	});
+
+	it("caps a call at 50 files", () => {
+		expect(START_FILES).toBe(50);
+		const batches = startBatches(Array.from({ length: 120 }, () => 1));
+		expect(batches.map((b) => b.length)).toEqual([50, 50, 20]);
+	});
+
+	it("is empty for no files", () => {
+		expect(startBatches([])).toEqual([]);
+	});
+});
+
+describe("segmentRuns (ranged GETs by the segment index)", () => {
+	const MiB = 1024 * 1024;
+	/** Segments of these sealed lengths, back to back. */
+	const ranges = (lens: number[]) => {
+		const offsets = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
+		return { offset: (i: number) => offsets[i]!, sealedLen: (i: number) => lens[i]! };
+	};
+
+	it("joins adjacent segments while the run stays under the cap", () => {
+		const r = ranges([3 * MiB, 3 * MiB, 3 * MiB, MiB]);
+		expect(segmentRuns(0, 4, r.offset, r.sealedLen, 8 * MiB)).toEqual([
+			{ first: 0, last: 1, start: 0, end: 6 * MiB },
+			{ first: 2, last: 3, start: 6 * MiB, end: 10 * MiB },
+		]);
+	});
+
+	it("a segment at or over the cap is always one GET of its own", () => {
+		const r = ranges([MiB, 9 * MiB, MiB]);
+		expect(segmentRuns(0, 3, r.offset, r.sealedLen, 8 * MiB)).toEqual([
+			{ first: 0, last: 0, start: 0, end: MiB },
+			{ first: 1, last: 1, start: MiB, end: 10 * MiB },
+			{ first: 2, last: 2, start: 10 * MiB, end: 11 * MiB },
+		]);
+	});
+
+	it("a cap of 0 is one GET per segment (format v2)", () => {
+		const r = ranges([10, 10, 5]);
+		expect(segmentRuns(0, 3, r.offset, r.sealedLen, 0).map((x) => [x.first, x.last])).toEqual([
+			[0, 0],
+			[1, 1],
+			[2, 2],
+		]);
+	});
+
+	it("covers only the segments asked for", () => {
+		const r = ranges([10, 10, 10]);
+		expect(segmentRuns(0, 1, r.offset, r.sealedLen, 100)).toEqual([
+			{ first: 0, last: 0, start: 0, end: 10 },
+		]);
 	});
 });
 

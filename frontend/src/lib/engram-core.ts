@@ -1,12 +1,20 @@
-// Attachment content format v2 from the backend's own Rust core: native/
-// engram_core, built to wasm32 by native/engram_wasm (path dependency, so the
-// server and this app run the same source) and committed as
-// src/wasm/engram_core.wasm. The app holds no copy of the format's rules:
-// AES-GCM and SHA-256 run in WebCrypto, and only the bytes they need (AAD,
-// segment offsets, the digest framing, the part-size rule) come from here.
+// Attachment content formats v2 and v3 from the backend's own Rust core:
+// native/engram_core, built to wasm32 by native/engram_wasm (path dependency,
+// so the server and this app run the same source) and committed as
+// src/wasm/engram_core.wasm. The app holds no copy of the formats' rules:
+// AES-GCM and SHA-256 run in WebCrypto, and everything else (AAD, layout,
+// digest framing, v3 codec choice and framing, the segment index, the reader
+// rules) comes from here, behind the shared `SegmentCore` interface
+// (api/direct-transfer-core/segments.ts).
 // Optional by design: if WebAssembly is missing, a CSP blocks it, or the
 // self-check fails, direct transfer is off and attachments take the server
 // routes.
+import type {
+	Bytes,
+	SegmentCore,
+	SegmentLayout,
+	SegmentReader,
+} from "../api/direct-transfer-core/segments";
 import wasmUrl from "../wasm/engram_core.wasm?url";
 
 interface Exports {
@@ -25,6 +33,24 @@ interface Exports {
 	seg_sealed_offset(size: number, partSize: number, index: number): number;
 	seg_aad(index: number, count: number): number;
 	seg_digest(n: number): number;
+	data_ptr(len: number): number;
+	body_ptr(): number;
+	v3_overhead(): number;
+	v3_sealed_len(len: number): number;
+	v3_frame(len: number): number;
+	v3_aad(index: number, count: number, plainLen: number): number;
+	v3_index_aad(count: number): number;
+	v3_index_sealed_len(size: number): number;
+	rd_open2(size: number, partSize: number): number;
+	rd_open3(size: number, len: number): number;
+	rd_count(h: number): number;
+	rd_offset(h: number, i: number): number;
+	rd_sealed_len(h: number, i: number): number;
+	rd_plain_len(h: number, i: number): number;
+	rd_admit(h: number, i: number, sealedLen: number): number;
+	rd_body(h: number, i: number, len: number): number;
+	rd_finish(h: number): number;
+	rd_free(h: number): void;
 }
 
 const HASH_LEN = 32;
@@ -47,6 +73,24 @@ const NAMES = [
 	"seg_sealed_offset",
 	"seg_aad",
 	"seg_digest",
+	"data_ptr",
+	"body_ptr",
+	"v3_overhead",
+	"v3_sealed_len",
+	"v3_frame",
+	"v3_aad",
+	"v3_index_aad",
+	"v3_index_sealed_len",
+	"rd_open2",
+	"rd_open3",
+	"rd_count",
+	"rd_offset",
+	"rd_sealed_len",
+	"rd_plain_len",
+	"rd_admit",
+	"rd_body",
+	"rd_finish",
+	"rd_free",
 ] as const;
 
 /** The module exports every function this file calls, and its memory. */
@@ -69,8 +113,10 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 	if (!isCore(ex)) {
 		throw new Error("engram_core.wasm lacks an export");
 	}
-	// No export allocates, so memory never grows; the views are rebuilt if it
-	// ever did (a grown memory detaches the old buffer).
+	// Format v3's exports allocate (DATA and BODY, up to 8 MiB each), so any
+	// call may grow memory, which detaches the old buffer: the fixed windows
+	// are rebuilt whenever the buffer changed, and DATA and BODY views are
+	// made fresh right after the call that placed them.
 	let buffer: ArrayBuffer | undefined;
 	let input!: Uint8Array<ArrayBuffer>;
 	let output!: Uint8Array<ArrayBuffer>;
@@ -90,6 +136,48 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 			throw new RangeError(`attachment format refuses ${what}`);
 		}
 		return n;
+	};
+	const setUploadId = (uploadId: Uint8Array) => {
+		if (uploadId.length !== UPLOAD_ID) {
+			throw new RangeError("upload id must be 16 bytes");
+		}
+		views();
+		input.set(uploadId);
+	};
+	/** `len` bytes of OUT after a call that wrote them. */
+	const out = (len: number): Bytes => {
+		views();
+		return output.slice(0, len);
+	};
+	/** Copies `bytes` into DATA (refused past 8 MiB); returns their length. */
+	const data = (chunk: Uint8Array): number => {
+		const ptr = ex.data_ptr(chunk.length);
+		if (ptr === 0) {
+			throw new RangeError("attachment format refuses this segment size");
+		}
+		new Uint8Array(ex.memory.buffer, ptr, chunk.length).set(chunk);
+		return chunk.length;
+	};
+	/** A copy of BODY's first `len` bytes after `v3_frame` or `rd_body`. */
+	const body = (len: number): Bytes => new Uint8Array(ex.memory.buffer, ex.body_ptr(), len).slice();
+	const reader = (h: number): SegmentReader | null => {
+		if (h < 0) {
+			return null;
+		}
+		const count = size(ex.rd_count(h), "this reader");
+		return {
+			count,
+			offset: (i) => size(ex.rd_offset(h, i), `segment ${i}`),
+			sealedLen: (i) => size(ex.rd_sealed_len(h, i), `segment ${i}`),
+			plainLen: (i) => size(ex.rd_plain_len(h, i), `segment ${i}`),
+			admit: (i, sealedLen) => ex.rd_admit(h, i, sealedLen) === 0,
+			body(i, decrypted) {
+				const n = ex.rd_body(h, i, data(decrypted));
+				return n < 0 ? null : body(n);
+			},
+			finish: () => ex.rd_finish(h) === 0,
+			free: () => ex.rd_free(h),
+		};
 	};
 
 	const core: SegmentCore = {
@@ -113,13 +201,8 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 			};
 		},
 		aad(uploadId, index, count) {
-			if (uploadId.length !== UPLOAD_ID) {
-				throw new RangeError("upload id must be 16 bytes");
-			}
-			views();
-			input.set(uploadId);
-			const len = size(ex.seg_aad(index, count), `segment ${index} of ${count}`);
-			return output.slice(0, len);
+			setUploadId(uploadId);
+			return out(size(ex.seg_aad(index, count), `segment ${index} of ${count}`));
 		},
 		digest(chunkHashes) {
 			if (chunkHashes.length % HASH_LEN !== 0) {
@@ -130,53 +213,43 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 				throw new RangeError("file too large");
 			}
 			hashes.set(chunkHashes);
-			const len = size(ex.seg_digest(chunkHashes.length / HASH_LEN), "these hashes");
-			return output.slice(0, len);
+			return out(size(ex.seg_digest(chunkHashes.length / HASH_LEN), "these hashes"));
 		},
+		v3SealedLen: (plain) => size(ex.v3_sealed_len(data(plain)), "this segment"),
+		v3Frame: (plain) => body(size(ex.v3_frame(data(plain)), "this segment")),
+		v3Aad(uploadId, index, count, plainLen) {
+			setUploadId(uploadId);
+			return out(size(ex.v3_aad(index, count, plainLen), `segment ${index} of ${count}`));
+		},
+		v3IndexAad(uploadId, count) {
+			setUploadId(uploadId);
+			return out(size(ex.v3_index_aad(count), "this index"));
+		},
+		v3IndexSealedLen: (n) => size(ex.v3_index_sealed_len(n), "this size"),
+		reader2: (n, partSize) => reader(ex.rd_open2(n, partSize)),
+		reader3: (n, indexPlain) => reader(ex.rd_open3(n, data(indexPlain))),
 	};
-	// Known answers: an empty file's v2 digest (SHA-256 of a zero u32) and a
-	// one-segment AAD's final flag.
+	// Known answers: an empty file's digest (SHA-256 of a zero u32), a
+	// one-segment AAD's final flag in each format, and v3's lengths.
 	const empty = core.digest(new Uint8Array(0));
 	const aad = core.aad(new Uint8Array(UPLOAD_ID), 0, 1);
-	if (empty[0] !== 0xdf || empty[31] !== 0x19 || aad.length !== 45 || aad[44] !== 1) {
+	const aad3 = core.v3Aad(new Uint8Array(UPLOAD_ID), 0, 1, 0);
+	if (
+		empty[0] !== 0xdf ||
+		empty[31] !== 0x19 ||
+		aad.length !== 45 ||
+		aad[44] !== 1 ||
+		aad3.length !== 52 ||
+		aad3[47] !== 1 ||
+		ex.v3_overhead() !== 29
+	) {
 		throw new Error("engram_core.wasm failed its self-check");
 	}
 	return core;
 }
 
-/** Where each segment of a stored or new attachment lies, plain and sealed
- *  (engram_core `segment::Layout`). */
-export interface SegmentLayout {
-	readonly size: number;
-	readonly partSize: number;
-	readonly count: number;
-	readonly sealedSize: number;
-	plainLen(index: number): number;
-	sealedLen(index: number): number;
-	sealedOffset(index: number): number;
-}
-
-export interface SegmentCore {
-	/** Bytes a sealed segment adds: nonce(12) + tag(16). */
-	readonly overhead: number;
-	/** Plaintext chunk of the v2 digest; fixed, unrelated to the part size. */
-	readonly hashChunk: number;
-	/** Most segments one file may have (S3's part ceiling). */
-	readonly maxParts: number;
-	/** The part size a new upload of `size` bytes uses. */
-	partSizeFor(size: number): number;
-	/** `null` when the format refuses it (over `maxParts` segments, a zero
-	 *  part size, or a number that is not a whole byte count). */
-	layout(size: number, partSize: number): SegmentLayout | null;
-	/** Segment `index` of `count`'s AAD for a 16-byte upload id; throws on an
-	 *  index past the count. */
-	aad(uploadId: Uint8Array, index: number, count: number): Uint8Array<ArrayBuffer>;
-	/** The v2 plaintext digest from concatenated 32-byte chunk SHA-256s. */
-	digest(chunkHashes: Uint8Array): Uint8Array<ArrayBuffer>;
-}
-
-/** The wasm core could not load (no WebAssembly, a CSP, a failed self-check):
- *  nothing in format v2 can run, so the caller takes the server route. */
+/** The wasm core could not load (no WebAssembly, a CSP, a failed self-check,
+ *  a module without the v3 exports): no client-sealed format can run, so the caller takes the server route. */
 export class SegmentCoreUnavailable extends Error {
 	constructor() {
 		super("attachment format core unavailable");
@@ -196,3 +269,5 @@ export function segmentCore(): Promise<SegmentCore> {
 export function setSegmentCoreBytes(bytes?: Uint8Array<ArrayBuffer>): void {
 	loading = bytes ? instantiate(bytes) : undefined;
 }
+
+export type { SegmentCore, SegmentLayout, SegmentReader };

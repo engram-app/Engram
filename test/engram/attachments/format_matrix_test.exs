@@ -1,7 +1,9 @@
 defmodule Engram.Attachments.FormatMatrixTest do
   @moduledoc """
   Every attachment operation against a content-format v1 row (whole object
-  under the DEK) and a v2 row (segmented, per-file key). A v2 row reaching a
+  under the DEK), a v2 row (segmented, per-file key) and a v3 row
+  (segments compressed then sealed, at offsets from its sealed index; spec
+  2026-12-16, its server reads through the inflate gate). A v2 row reaching a
   code path written for v1 (the tombstone that hard-coded
   `encryption_version: 1` and copied a nil `content_nonce`) raised on every
   move; this runs each operation on both so the next such seam fails here.
@@ -54,6 +56,12 @@ defmodule Engram.Attachments.FormatMatrixTest do
   defp put_row(user, vault, :v1, path, bytes),
     do: Engram.Fixtures.v1_attachment!(user, vault, path, bytes)
 
+  # A v3 row is a v2 row re-sealed as v3 (the server never writes v3).
+  defp put_row(user, vault, :v3, path, bytes) do
+    att = put_row(user, vault, :v2, path, bytes)
+    Engram.Test.AttachmentsV3.v3_row!(user, att, bytes)
+  end
+
   defp put_row(user, vault, :v2, path, bytes) do
     {:ok, up} = Uploads.start(user, vault, %{path: path, size_bytes: byte_size(bytes)})
     {:ok, _} = Uploads.put_part(user, vault, up.id, 1, bytes)
@@ -73,12 +81,12 @@ defmodule Engram.Attachments.FormatMatrixTest do
     atts |> Enum.map(& &1.path) |> Enum.sort()
   end
 
-  for format <- [:v1, :v2] do
+  for format <- [:v1, :v2, :v3] do
     describe "#{format} row" do
       setup %{user: user, vault: vault} do
         bytes = :crypto.strong_rand_bytes(100)
         att = put_row(user, vault, unquote(format), "f/a.png", bytes)
-        assert att.encryption_version == if(unquote(format) == :v1, do: 1, else: 2)
+        assert att.encryption_version == Map.fetch!(%{v1: 1, v2: 2, v3: 3}, unquote(format))
         %{bytes: bytes, att: att}
       end
 
@@ -144,6 +152,22 @@ defmodule Engram.Attachments.FormatMatrixTest do
                  conn |> get("/api/attachments/f/a.png") |> json_response(200)
 
         assert Base.decode64!(b64) == bytes
+      end
+
+      test "raw Range and HEAD", %{conn: conn, bytes: bytes} do
+        ranged =
+          conn
+          |> put_req_header("range", "bytes=10-19")
+          |> get("/api/attachments/f/a.png?raw=1")
+
+        # A v1 object is one sealed blob: served whole, as always.
+        if unquote(format) == :v1,
+          do: assert(response(ranged, 200) == bytes),
+          else: assert(response(ranged, 206) == binary_part(bytes, 10, 10))
+
+        headed = head(conn, "/api/attachments/f/a.png?raw=1")
+        assert headed.status == 200
+        assert headed.resp_body == ""
       end
 
       test "DEK rotation, then a move", %{user: user, vault: vault, bytes: bytes, att: att} do

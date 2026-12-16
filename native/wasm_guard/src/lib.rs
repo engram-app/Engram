@@ -63,3 +63,43 @@ pub unsafe extern "C" fn guard_segment_roundtrip(ptr: *const u8, len: usize) -> 
         _ => usize::MAX,
     }
 }
+
+/// Seals `len` bytes at `ptr` (at most 8 MiB) as a one-segment format v3
+/// file, seals and opens its index, and reads it back through
+/// `segment::ReaderV3`, so a wasm32 link keeps v3's zstd encode and decode,
+/// index and reader code. Returns the opened length plus the index count
+/// (or `usize::MAX` on error).
+///
+/// # Safety
+/// `ptr` must point at `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn guard_segment_v3_roundtrip(ptr: *const u8, len: usize) -> usize {
+    use engram_core::envelope::OpenKey;
+    use engram_core::segment::{seal_v3, Index, Layout, ReaderV3};
+    let plain = std::slice::from_raw_parts(ptr, len);
+    let (key, upload) = ([7u8; 32], [3u8; 16]);
+    let alloc = |n| Some(vec![0u8; n]);
+    let Ok(layout) = Layout::for_size(len as u64) else {
+        return usize::MAX;
+    };
+    if layout.count() != 1 {
+        return usize::MAX;
+    }
+    let Ok(sealed) = seal_v3(plain, &key, &upload, 0, 1, [1; NONCE], alloc) else {
+        return usize::MAX;
+    };
+    let index = Index::new(&layout, vec![sealed.len() as u32])
+        .and_then(|i| i.seal(&key, &upload, [2; NONCE]))
+        .and_then(|s| Index::open(&layout, &s, &key, &upload));
+    let Ok(index) = index else {
+        return usize::MAX;
+    };
+    let count = index.count() as usize;
+    let (Ok(mut reader), Ok(k)) = (ReaderV3::new(layout, index), OpenKey::new(&key)) else {
+        return usize::MAX;
+    };
+    match reader.open(&k, &upload, 0, &sealed, alloc) {
+        Ok(out) if reader.finish().is_ok() => out.len() + count,
+        _ => usize::MAX,
+    }
+}

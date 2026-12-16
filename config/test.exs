@@ -312,6 +312,9 @@ config :sentry, test_mode: true
 # `ServiceConfig.put_override/2`.
 config :engram, :qdrant_reconcile_config, false
 config :engram, :qdrant_collection_metrics, false
+# `Engram.PromEx.Reliability`'s 30 s v3 verify lane poll: no sandbox owner
+# for its query. `VerifyLane` tests call `refresh/0` and `behind?/0` directly.
+config :engram, :verify_lane_poll, false
 # EmbedNote's Qdrant pressure preflight: off for the same reason (it GETs
 # /sys_metrics and /metrics); its tests opt in per-process.
 config :engram, :qdrant_backpressure_preflight, false

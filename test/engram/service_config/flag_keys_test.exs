@@ -34,6 +34,23 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert :ok = Overrides.validate(:canvas_shape_heal, true)
   end
 
+  # Attachments v3 (spec 2026-12-16 section 9): the write flag, the read
+  # kill switch and the verify lane's backpressure thresholds are flipped by
+  # a reviewed flags PR on prod, a DB row on self-host.
+  test "the attachments v3 flags and thresholds are typed flag keys with a DB fallback" do
+    for {key, ok, bad} <- [
+          {:attachments_v3, true, 1},
+          {:attachments_v3_direct_read, false, "off"},
+          {:v3_backpressure_age, 600, 0},
+          {:v3_backpressure_bytes, 200 * 1024 * 1024 * 1024, -1}
+        ] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      refute key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, ok)
+      assert {:error, _} = Overrides.validate(key, bad)
+    end
+  end
+
   # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
   # a flags PR could not flip them (the parser drops unknown keys). Every
   # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`

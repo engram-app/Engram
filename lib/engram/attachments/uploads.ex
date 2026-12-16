@@ -19,6 +19,7 @@ defmodule Engram.Attachments.Uploads do
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Format
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
   alias Engram.Crypto
@@ -198,27 +199,57 @@ defmodule Engram.Attachments.Uploads do
   The user's open (not completed) sessions: how many of each kind (server
   route and client-sealed `direct`, which have separate caps) and the bytes
   they declared, which count against the quota whatever the kind.
-  """
-  @spec open_sessions(map()) :: %{
-          server: non_neg_integer(),
-          direct: non_neg_integer(),
-          pending_bytes: non_neg_integer()
-        }
-  def open_sessions(user) do
-    {:ok, {server, direct, pending}} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.one(
-          from(u in Upload,
-            where: u.user_id == ^user.id and is_nil(u.completed_at),
-            select:
-              {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
-               type(coalesce(sum(u.size_bytes), 0), :integer)}
-          )
-        )
-      end)
 
-    %{server: server, direct: direct, pending_bytes: pending}
+  `v3_hour: true` adds `v3_hour_bytes`, the plaintext bytes of the format 3
+  sessions the user started in the last hour, completed or not (the hourly
+  v3 budget, spec 2026-12-16 section 6). Same statement, its own term
+  (served by `attachment_uploads_v3_budget`): the sum is SQL, so it is
+  cluster-wide, and under `lock_starts!/1` it is exact.
+  """
+  @spec open_sessions(map(), keyword()) :: %{
+          required(:server) => non_neg_integer(),
+          required(:direct) => non_neg_integer(),
+          required(:pending_bytes) => non_neg_integer(),
+          optional(:v3_hour_bytes) => non_neg_integer()
+        }
+  def open_sessions(user, opts \\ []) do
+    {:ok, result} =
+      Repo.with_tenant(user.id, fn -> Repo.one(open_query(user, opts[:v3_hour])) end)
+
+    case result do
+      {server, direct, pending} ->
+        %{server: server, direct: direct, pending_bytes: pending}
+
+      {server, direct, pending, v3_hour} ->
+        %{server: server, direct: direct, pending_bytes: pending, v3_hour_bytes: v3_hour}
+    end
   end
+
+  defp open_query(user, true) do
+    from(u in open_rows(user),
+      select:
+        {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
+         type(coalesce(sum(u.size_bytes), 0), :integer),
+         type(
+           fragment(
+             "(SELECT coalesce(sum(h.size_bytes), 0) FROM attachment_uploads h WHERE h.user_id = ? AND h.format = 3 AND h.inserted_at > now() - interval '1 hour')",
+             type(^user.id, Ecto.UUID)
+           ),
+           :integer
+         )}
+    )
+  end
+
+  defp open_query(user, _v3_hour) do
+    from(u in open_rows(user),
+      select:
+        {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
+         type(coalesce(sum(u.size_bytes), 0), :integer)}
+    )
+  end
+
+  defp open_rows(user),
+    do: from(u in Upload, where: u.user_id == ^user.id and is_nil(u.completed_at))
 
   @doc """
   Seals and stores part `n` (1-based). Its size must be exactly `part_size`,
@@ -499,7 +530,7 @@ defmodule Engram.Attachments.Uploads do
 
   # Segment `index` (0-based): `{sealed_offset, sealed_len, plain_len}`.
   defp range(%Upload{part_size: ps, size_bytes: total}, index),
-    do: SegmentedCipher.segment_range(total, ps, index)
+    do: Format.v2_stride_range(total, ps, index)
 
   defp part_bytes(%Upload{} = up, index), do: up |> range(index) |> elem(2)
 
@@ -631,18 +662,35 @@ defmodule Engram.Attachments.Uploads do
                storage_version_id: up.storage_version_id,
                wrapped_file_key: wrapped,
                file_key_nonce: key_nonce,
-               upload_id: up.id,
-               segment_size: up.part_size,
-               segment_count: up.part_count
+               upload_id: up.id
              }
              |> Map.merge(pending_attrs(up))
-             |> Attachments.v2_row_attrs(user, vault)
+             |> Map.merge(format_attrs(up))
+             |> then(&Format.row_attrs(up.format, &1, user, vault))
              |> Map.merge(Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac}))}
           end
       end,
       if(up.direct, do: [{:direct, true} | opts], else: opts)
     )
   end
+
+  # The row's segment layout, by the session's format. v2: one segment per
+  # part. v3 (spec 2026-12-16 section 5): the plaintext layout (8 MiB
+  # segments, packed into fewer parts), the sealed index and sealed size
+  # the session holds.
+  defp format_attrs(%Upload{format: 3} = up) do
+    {:ok, segment_size, count} = SegmentedCipher.layout(up.size_bytes)
+
+    %{
+      segment_size: segment_size,
+      segment_count: count,
+      segment_index: up.segment_index,
+      sealed_size: up.sealed_size
+    }
+  end
+
+  defp format_attrs(%Upload{} = up),
+    do: %{segment_size: up.part_size, segment_count: up.part_count}
 
   # A client-sealed write is committed pending its read-back (spec section
   # 4): `verified` is PUT as nil by key presence, the one write that does.

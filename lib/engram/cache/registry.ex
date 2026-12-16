@@ -188,6 +188,10 @@ defmodule Engram.Cache.Registry do
     # Whether the S2 `note_name` and `note_name_key` ledgers are done
     # (Engram.Notes.Location.on?/0, names_only?/0), read at most once a minute per node.
     %{name: :note_name, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # The v3 verify lane's wait and bytes (`Engram.Attachments.VerifyLane`),
+    # read by direct start's backpressure; refreshed every 30 s per node by
+    # its poller. TTL-only.
+    %{name: :verify_lane, ttl: 30_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether listings read `folders.explicit` (Engram.Folders.Rows.explicit_reads?/0):
     # its ledgers, read at most once a minute per node.
     %{name: :explicit_folders, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},

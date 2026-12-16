@@ -122,3 +122,14 @@
 # embedding_cache_maintain_expand (SQL phase 2 C6): one GRANT MAINTAIN on
 # Postgres 17+ (the rollback-compat server), logged with no object identity.
 20261216120000 GRANT -
+
+# Attachment format v3 (Engram#3001): the session columns (four ADD COLUMN,
+# one line each); the budget's partial index; two nullable attachments
+# columns.
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150100 CREATE INDEX public.attachment_uploads_v3_budget
+20261216151000 ALTER TABLE public.attachments
+20261216151000 ALTER TABLE public.attachments

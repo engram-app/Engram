@@ -14,6 +14,7 @@ defmodule Engram.Attachments do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.BulkUpdate
+  alias Engram.Attachments.Format
   alias Engram.Attachments.Location
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Batch
@@ -1080,43 +1081,51 @@ defmodule Engram.Attachments do
 
         {:error, {:storage, :blob_missing}}
 
-      %Attachment{encryption_version: 2} ->
-        with {:ok, key} <- unwrap_file_key(user, att),
-             {:ok, stream} <- whole_stream(att, key, opts[:lazy] == true) do
-          {:ok, %{att | content: {:segments, stream}}}
-        end
-
       %Attachment{} ->
-        key = att.storage_key
+        if Format.segmented?(att),
+          do: load_segmented(user, att, opts),
+          else: load_whole(user, att)
+    end
+  end
 
-        case Storage.adapter().get(key) do
-          {:ok, ciphertext} ->
-            decrypt(att, ciphertext, user)
+  defp load_segmented(user, att, opts) do
+    with {:ok, key} <- unwrap_file_key(user, att),
+         {:ok, stream} <- whole_stream(user, att, key, opts[:lazy] == true) do
+      {:ok, %{att | content: {:segments, stream}}}
+    end
+  end
 
-          {:error, :not_found} ->
-            :ok = reconcile_blobs(att)
-            blob_missing(att)
+  # Format v1: the whole object, sealed under the DEK.
+  defp load_whole(user, att) do
+    key = att.storage_key
 
-          {:error, reason} ->
-            require Logger
-            # safe_reason/1, not inspect/1. `storage_key` above is redacted by key, but
-            # this value is not — `:reason` is absent from RedactFilter's set, and it
-            # goes into the message BODY as well, which nothing filters. For legacy
-            # `key` comes from the storage_key column, so an
-            # ExAws error that echoes the key would print the path.
-            reason_str = Metadata.safe_reason(reason)
+    case Storage.adapter().get(key) do
+      {:ok, ciphertext} ->
+        decrypt(att, ciphertext, user)
 
-            Logger.error(
-              "attachment storage GET failed: #{reason_str}",
-              Metadata.with_category(:error, :sync,
-                attachment_id: att.id,
-                storage_key: key,
-                reason: reason_str
-              )
-            )
+      {:error, :not_found} ->
+        :ok = reconcile_blobs(att)
+        blob_missing(att)
 
-            {:error, {:storage, reason}}
-        end
+      {:error, reason} ->
+        require Logger
+        # safe_reason/1, not inspect/1. `storage_key` above is redacted by key, but
+        # this value is not: `:reason` is absent from RedactFilter's set, and it
+        # goes into the message BODY as well, which nothing filters. For legacy
+        # `key` comes from the storage_key column, so an
+        # ExAws error that echoes the key would print the path.
+        reason_str = Metadata.safe_reason(reason)
+
+        Logger.error(
+          "attachment storage GET failed: #{reason_str}",
+          Metadata.with_category(:error, :sync,
+            attachment_id: att.id,
+            storage_key: key,
+            reason: reason_str
+          )
+        )
+
+        {:error, {:storage, reason}}
     end
   end
 
@@ -1136,52 +1145,69 @@ defmodule Engram.Attachments do
     {:error, {:storage, :blob_missing}}
   end
 
-  # The whole of a v2 file. Unless `lazy`, its first segment is already
-  # read (the stream's own first item, never a second GET), so a missing
-  # object or a storage fault is an error before any header goes out (410 /
-  # 502). A 0-byte file is one empty final segment, opened like any other,
-  # so a sealing fault still fails.
-  defp whole_stream(%Attachment{size_bytes: size} = att, key, lazy?) do
-    slices =
-      if size == 0,
-        do: [{0, 0, -1}],
-        else: SegmentedCipher.slices(size, att.segment_size, 0, size - 1)
-
-    if lazy?, do: {:ok, slice_stream(att, key, slices)}, else: opened_stream(att, key, slices)
+  # The whole of a segmented file (`Format.reader/2`). Unless `lazy`, its
+  # first segment is already read (the stream's own first item, never a
+  # second GET), so a missing object or a storage fault is an error before
+  # any header goes out (410 / 502). A 0-byte file is one empty final
+  # segment, opened like any other, so a sealing fault still fails. A v3
+  # read is always eager unless `lazy` (then nothing is read or registered
+  # until the stream is consumed), and passes the inflate gate.
+  defp whole_stream(user, %Attachment{} = att, key, lazy?) do
+    segments(user, att, key, Format.whole_slices(stored_object(att)),
+      eager: not lazy?,
+      lazy: lazy?
+    )
   end
 
-  defp opened_stream(att, key, [first | rest]) do
-    case Enum.to_list(slice_stream(att, key, [first])) do
-      [{:ok, _} = head] -> {:ok, Stream.concat([head], slice_stream(att, key, rest))}
-      [{:error, {:storage, :not_found}}] -> blob_missing(att)
-      [{:error, {:storage, _}} = err] -> err
-      [{:error, _}] -> {:error, :decrypt_failed}
+  # `Format.reader/2` over row `att`'s current object, its first-segment
+  # failure mapped as every read reports it.
+  defp segments(user, att, key, slices, opts) do
+    object = %{stored_object(att) | version_id: nil}
+
+    case Format.layout(object, key) do
+      {:ok, layout} ->
+        read = &read_segment(att, layout, key, &1)
+
+        object
+        |> Format.reader([slices: slices, read: read, owner: user.id] ++ opts)
+        |> first_error(att)
+
+      :error ->
+        log_unreadable(att, 0, :segment_corrupt)
+        {:error, :decrypt_failed}
     end
   end
 
+  defp first_error({:ok, _} = ok, _att), do: ok
+  defp first_error({:error, :read_busy} = busy, _att), do: busy
+  defp first_error({:error, {:storage, :not_found}}, att), do: blob_missing(att)
+  defp first_error({:error, {:storage, _}} = err, _att), do: err
+  defp first_error({:error, _}, _att), do: {:error, :decrypt_failed}
+
   @doc """
-  Plaintext bytes `first..last` (inclusive) of a format-v2 attachment: a lazy
-  stream of `{:ok, bytes} | {:error, reason}`, one item per segment touched,
-  trimmed to the range. Each segment is fetched with a ranged GET and opened
-  only when the stream reaches it. Consumers stop at the first error, which
-  is already logged here.
+  Plaintext bytes `first..last` (inclusive) of a segmented (v2 or v3)
+  attachment: a stream of `{:ok, bytes} | {:error, reason}`, one item per
+  segment touched, trimmed to the range. Each segment is fetched with a
+  ranged GET and opened only when the stream reaches it, except that a v3
+  read opens its first segment here, through the inflate gate, so a Range
+  response refuses only before its headers (`{:error, :read_busy}`, or the
+  first segment's own error). Consumers stop at the first error, which is
+  already logged here.
 
   The segment count comes from the row, never from the object's size: the
   final-segment flag in the AAD only catches a truncated object if the
   count is authoritative.
   """
   @spec segment_stream(map(), Attachment.t(), non_neg_integer(), non_neg_integer()) ::
-          {:ok, Enumerable.t()} | {:error, :decrypt_failed}
-  def segment_stream(
-        user,
-        %Attachment{encryption_version: 2, size_bytes: size} = att,
-        first,
-        last
-      )
+          {:ok, Enumerable.t()}
+          | {:error, :decrypt_failed | :read_busy | {:storage, term()}}
+  def segment_stream(user, %Attachment{size_bytes: size} = att, first, last)
       when is_integer(first) and is_integer(last) and 0 <= first and first <= last and
              last < size do
+    true = Format.segmented?(att)
+
     with {:ok, key} <- unwrap_file_key(user, att) do
-      {:ok, slice_stream(att, key, SegmentedCipher.slices(size, att.segment_size, first, last))}
+      segments(user, att, key, Format.slices(stored_object(att), first, last), [])
     end
   end
 
@@ -1195,103 +1221,158 @@ defmodule Engram.Attachments do
     end
   end
 
-  defp slice_stream(att, key, slices) do
-    Stream.map(slices, fn {i, lo, hi} ->
-      with {:ok, plain} <- read_segment(att, key, i),
-           do: {:ok, binary_part(plain, lo, hi - lo + 1)}
-    end)
-  end
+  # Sealed bytes a verify read-back keeps in flight, whatever the format
+  # (spec 2026-12-16 section 6): with one plaintext segment and one zstd
+  # window, about 48 MiB per job however far a v3 file compresses.
+  @read_back_budget 32 * 1_048_576
 
   @doc """
-  Reads a format-v2 object back from storage, opens every segment in order
-  under `file_key`, and returns its v2 plaintext digest (32 bytes): the one
-  read-back the chunked route's complete and `VerifyAttachment` share.
+  Reads a segmented (v2 or v3) object back from storage, opens every
+  segment in order under `file_key`, and returns its v2 plaintext digest
+  (32 bytes): the one read-back the chunked route's complete and
+  `VerifyAttachment` share. Dispatches once on the object's format
+  (`Format.layout/2`).
 
-  `object` names the stored bytes: `:storage_key`, `:version_id` (nil reads
-  the current object), `:size_bytes`, `:segment_size`, `:segment_count` and
-  `:upload_id`. The count comes from the caller's row, never from the
-  object, so a truncated object fails on its final segment.
+  `object` names the stored bytes (`stored_object/1`; the chunked route's
+  session object has no `:format` and is v2). The count comes from the
+  caller's row, never from the object, so a truncated object fails on its
+  final segment.
 
-  Options: `:concurrency` (segment GETs in flight, default 1; results stay
-  in order) and `:exact` (also fail on any byte past the last segment, the
-  reader rule that AAD alone does not enforce).
+  Streaming: fetch tasks only fetch sealed bytes, at most `:concurrency`
+  of them (default 1, fetched in this process) and at most 32 MiB of
+  sealed bytes in flight; this process opens, inflates and hashes them in
+  order, one plaintext at a time, dropping each before the next.
 
-  `{:error, :segment_corrupt}` when a segment does not open or bytes trail
-  it; `{:error, {:storage, reason}}` when storage could not answer.
+  Options: `:concurrency` and `:exact` (also fail on any byte past the last
+  segment, the reader rule that AAD alone does not enforce; for v3 that is
+  the index total).
+
+  `{:error, :segment_corrupt}` when a segment does not open, the v3 index
+  does not open, or bytes trail it; `{:error, {:storage, reason}}` when
+  storage could not answer.
   """
   @spec read_back_digest(map(), <<_::256>>, keyword()) ::
           {:ok, <<_::256>>} | {:error, :segment_corrupt | {:storage, term()}}
   def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
-    state = SegmentedCipher.digest_new()
+    with {:ok, layout} <- read_back_layout(object, file_key) do
+      state = SegmentedCipher.digest_new()
 
-    read = &open_stored_segment(object, file_key, &1)
-    indexes = 0..(object.segment_count - 1)
+      ctx = %{
+        object: object,
+        layout: layout,
+        key: file_key,
+        state: state,
+        tasks: Keyword.get(opts, :concurrency, 1)
+      }
 
-    results =
-      case Keyword.get(opts, :concurrency, 1) do
-        1 ->
-          Stream.map(indexes, read)
-
-        # One window of `n` segments at a time. An ordered `async_stream`
-        # over all of them frees a slot when a task finishes, even while its
-        # result waits behind a slower earlier segment, so one stalled GET
-        # would let the rest of the file be read into memory.
-        n ->
-          indexes
-          |> Stream.chunk_every(n)
-          |> Stream.flat_map(fn window ->
-            window
-            |> Task.async_stream(read, max_concurrency: n, ordered: true, timeout: :infinity)
-            |> Enum.map(fn {:ok, result} -> result end)
-          end)
+      with :ok <- digest_from(ctx, 0, :queue.new(), 0),
+           :ok <- if(opts[:exact], do: nothing_trailing(object, layout), else: :ok) do
+        {:ok, SegmentedCipher.digest_final(state)}
       end
-
-    with :ok <-
-           Enum.reduce_while(results, :ok, fn
-             {:ok, plain}, :ok -> {:cont, SegmentedCipher.digest_update(state, plain)}
-             {:error, _} = err, :ok -> {:halt, err}
-           end),
-         :ok <- if(opts[:exact], do: nothing_trailing(object), else: :ok) do
-      {:ok, SegmentedCipher.digest_final(state)}
     end
   end
+
+  defp read_back_layout(object, file_key) do
+    case Format.layout(object, file_key) do
+      {:ok, layout} -> {:ok, layout}
+      :error -> {:error, :segment_corrupt}
+    end
+  end
+
+  # `next`: the next segment to fetch; `pending`: fetches in flight, in
+  # order, as `{index, task, sealed_len}`; `in_flight`: their sealed bytes.
+  defp digest_from(%{layout: %{count: count}} = ctx, next, pending, in_flight) do
+    {next, pending, in_flight} = start_fetches(ctx, next, pending, in_flight)
+
+    case :queue.out(pending) do
+      {:empty, _} when next >= count ->
+        :ok
+
+      {{:value, {i, fetch, len}}, pending} ->
+        case await_fetch(fetch) |> open_fetched(ctx, i) do
+          :ok ->
+            digest_from(ctx, next, pending, in_flight - len)
+
+          {:error, _} = err ->
+            stop_fetches(pending)
+            err
+        end
+    end
+  end
+
+  # Starts fetches while under both bounds; the first always starts.
+  defp start_fetches(%{layout: layout} = ctx, next, pending, in_flight) do
+    {_offset, len, _plain} =
+      if next < layout.count, do: Format.range(layout, next), else: {0, 0, 0}
+
+    room? =
+      :queue.is_empty(pending) or
+        (:queue.len(pending) < ctx.tasks and in_flight + len <= @read_back_budget)
+
+    if next < layout.count and room? do
+      fetch = fetch_sealed(ctx, next)
+      start_fetches(ctx, next + 1, :queue.in({next, fetch, len}, pending), in_flight + len)
+    else
+      {next, pending, in_flight}
+    end
+  end
+
+  # Concurrency 1 fetches in this process when its turn comes.
+  defp fetch_sealed(%{tasks: 1} = ctx, i), do: {:inline, ctx, i}
+
+  defp fetch_sealed(ctx, i),
+    do: Task.async(fn -> read_sealed(ctx.object, ctx.layout, i) end)
+
+  defp await_fetch({:inline, ctx, i}), do: read_sealed(ctx.object, ctx.layout, i)
+  defp await_fetch(%Task{} = task), do: Task.await(task, :infinity)
+
+  defp stop_fetches(pending) do
+    for {_i, %Task{} = task, _len} <- :queue.to_list(pending),
+        do: _ = Task.shutdown(task, :brutal_kill)
+
+    :ok
+  end
+
+  # Opens and hashes one fetched segment, then drops its plaintext before
+  # the next: segment binaries are refc, freed only when this process
+  # collects, so it collects here rather than when its small heap fills.
+  defp open_fetched({:ok, sealed}, ctx, i) do
+    case Format.open(ctx.layout, ctx.key, i, sealed) do
+      {:ok, plain} ->
+        :ok = SegmentedCipher.digest_update(ctx.state, plain)
+        :erlang.garbage_collect()
+        :ok
+
+      :error ->
+        {:error, :segment_corrupt}
+    end
+  end
+
+  defp open_fetched({:error, _} = err, _ctx, _i), do: err
 
   @doc """
   The stored-object description `read_back_digest/3` takes, for row `att`:
   pinned to the object version the row recorded (nil reads the current one).
+  Built by `Format.stored_object/1`, the only constructor.
   """
   @spec stored_object(Attachment.t()) :: map()
-  def stored_object(%Attachment{} = att) do
-    %{
-      storage_key: att.storage_key,
-      version_id: att.storage_version_id,
-      size_bytes: att.size_bytes,
-      segment_size: att.segment_size,
-      segment_count: att.segment_count,
-      upload_id: att.upload_id
-    }
-  end
+  def stored_object(%Attachment{} = att), do: Format.stored_object(att)
 
   # Segment `i` of `object`: one ranged GET, opened under `file_key`. The one
-  # segment read every v2 reader shares (downloads, the chunked complete's
-  # hash, `VerifyAttachment`). The count comes from the caller, never from
-  # the object, so a truncated object fails on its final segment.
-  defp open_stored_segment(object, file_key, i) do
-    {offset, len, _plain} =
-      SegmentedCipher.segment_range(object.size_bytes, object.segment_size, i)
-
-    with {:ok, sealed} <- read_range(object, offset, len) do
-      case SegmentedCipher.open_segment(
-             sealed,
-             file_key,
-             object.upload_id,
-             i,
-             object.segment_count
-           ) do
+  # segment read every download shares. The count comes from the caller,
+  # never from the object, so a truncated object fails on its final segment.
+  defp open_stored_segment(object, layout, file_key, i) do
+    with {:ok, sealed} <- read_sealed(object, layout, i) do
+      case Format.open(layout, file_key, i, sealed) do
         {:ok, plain} -> {:ok, plain}
         :error -> {:error, :segment_corrupt}
       end
     end
+  end
+
+  defp read_sealed(object, layout, i) do
+    {offset, len, _plain} = Format.range(layout, i)
+    read_range(object, offset, len)
   end
 
   defp read_range(object, offset, len) do
@@ -1305,17 +1386,10 @@ defmodule Engram.Attachments do
     end
   end
 
-  # One byte at the end of the last segment: S3 answers 416 (and a store
-  # without range errors an empty body) when nothing trails it.
-  defp nothing_trailing(object) do
-    {offset, len, _plain} =
-      SegmentedCipher.segment_range(
-        object.size_bytes,
-        object.segment_size,
-        object.segment_count - 1
-      )
-
-    case Storage.read_range(object.storage_key, object.version_id, offset + len, 1) do
+  # One byte past the last segment (the v3 index total): S3 answers 416 (and
+  # a store without range errors an empty body) when nothing trails it.
+  defp nothing_trailing(object, layout) do
+    case Storage.read_range(object.storage_key, object.version_id, Format.sealed_end(layout), 1) do
       {:ok, ""} -> :ok
       {:ok, _trailing} -> {:error, :segment_corrupt}
       {:error, {:http_error, 416, _}} -> :ok
@@ -1326,9 +1400,9 @@ defmodule Engram.Attachments do
 
   # A download's segment read: the current object (unpinned, as before
   # direct uploads), and a missing one starts the blob reconcile.
-  defp read_segment(%Attachment{} = att, key, i) do
+  defp read_segment(%Attachment{} = att, layout, key, i) do
     result =
-      case open_stored_segment(%{stored_object(att) | version_id: nil}, key, i) do
+      case open_stored_segment(layout.object, layout, key, i) do
         {:error, {:storage, :not_found}} = err ->
           :ok = reconcile_blobs(att)
           err
@@ -1342,21 +1416,24 @@ defmodule Engram.Attachments do
         {:ok, plain}
 
       {:error, reason} = err ->
-        require Logger
-        # No path and no bytes: the id and segment index locate the damage.
-        reason_str = Metadata.safe_reason(reason)
-
-        Logger.error(
-          "attachment segment unreadable: #{reason_str}",
-          Metadata.with_category(:error, :sync,
-            attachment_id: att.id,
-            segment: i,
-            reason: reason_str
-          )
-        )
-
+        log_unreadable(att, i, reason)
         err
     end
+  end
+
+  defp log_unreadable(att, i, reason) do
+    require Logger
+    # No path and no bytes: the id and segment index locate the damage.
+    reason_str = Metadata.safe_reason(reason)
+
+    Logger.error(
+      "attachment segment unreadable: #{reason_str}",
+      Metadata.with_category(:error, :sync,
+        attachment_id: att.id,
+        segment: i,
+        reason: reason_str
+      )
+    )
   end
 
   @doc """
@@ -1740,21 +1817,10 @@ defmodule Engram.Attachments do
     )
   end
 
-  # The columns that say how a row's content is sealed (v1 or v2), for a
-  # row copied from `att`.
-  defp content_format(%Attachment{encryption_version: 2} = att),
-    do:
-      Map.take(att, [
-        :encryption_version,
-        :wrapped_file_key,
-        :file_key_nonce,
-        :upload_id,
-        :segment_size,
-        :segment_count
-      ])
-
-  defp content_format(%Attachment{} = att),
-    do: %{encryption_version: 1, content_nonce: att.content_nonce}
+  # The columns that say how a row's content is sealed, for a row copied
+  # from `att` (`Format.content_columns/1`; raises on a format this release
+  # does not know, so the copy rolls back instead of writing v1 state).
+  defp content_format(%Attachment{} = att), do: Format.content_columns(att)
 
   @doc """
   Moves each attachment into `target_folder` (\"\" = root). All-or-nothing: any
@@ -3544,22 +3610,10 @@ defmodule Engram.Attachments do
   # The columns every format-v2 row write sets the same way, merged under
   # `fields` (content, sealing and key columns). Shared by the server route
   # (`upsert_attachment/3`) and the chunked route
-  # (`Engram.Attachments.Uploads`), so a v2 row is built in one place.
-  @spec v2_row_attrs(map(), map(), map()) :: map()
-  def v2_row_attrs(fields, user, vault) do
-    Map.merge(
-      %{
-        user_id: user.id,
-        vault_id: vault.id,
-        deleted_at: nil,
-        encryption_version: 2,
-        dek_version: Crypto.row_version_aad_bound(),
-        # Clears a whole-file (v1) row's nonce when this replaces one.
-        content_nonce: nil
-      },
-      fields
-    )
-  end
+  # (`Engram.Attachments.Uploads`), so a v2 row is built in one place
+  # (`Format.row_attrs/4`); over a v3 row it clears the index and sealed size.
+  @spec v2_row_attrs(map(), map(), map()) :: Format.row_attrs()
+  def v2_row_attrs(fields, user, vault), do: Format.row_attrs(2, fields, user, vault)
 
   @doc """
   `content_hash` v2 (spec 2026-12-09 section 4): `HMAC(content-hash key,
@@ -3646,7 +3700,7 @@ defmodule Engram.Attachments do
       {:error, reason} ->
         require Logger
         # safe_reason/1, not inspect/1. `storage_key` above is redacted by key, but
-        # this value is not — `:reason` is absent from RedactFilter's set, and it
+        # this value is not: `:reason` is absent from RedactFilter's set, and it
         # goes into the message BODY as well, which nothing filters. For legacy
         # `key` comes from the storage_key column, so an
         # ExAws error that echoes the key would print the path.

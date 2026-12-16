@@ -12,7 +12,7 @@ defmodule Engram.SchemaRedactionTest do
   @cases [
     {Engram.Notes.Note, ~w(path folder title content type description resource)a,
      [tags: [@canary]]},
-    {Engram.Attachments.Attachment, ~w(path content)a, []},
+    {Engram.Attachments.Attachment, ~w(path content segment_index)a, []},
     {Engram.Links.NoteLink, ~w(target_text alias anchor)a, []},
     {Engram.Vaults.Vault, ~w(name description slug)a, []},
     {Engram.Accounts.User, ~w(email normalized_email display_name)a, []},

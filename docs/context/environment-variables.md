@@ -79,6 +79,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `STORAGE_HOST` | unset | Endpoint host override for MinIO / non-AWS S3. |
 | `STORAGE_SCHEME` | `https://` | Used only when `STORAGE_HOST` set. |
 | `STORAGE_PORT` | `443` | Used only when `STORAGE_HOST` set. |
+| `ATTACHMENT_VERIFY_V3_LIMIT` | `1` | Per-node concurrency of the `attachment_verify_v3` Oban queue (read-back verify of format-3, compressed attachments; about 48 MiB peak per job). A task-definition change, no release. Raise only if the node's memory allows (spec 2026-12-16-attachments-v3-compression.md section 6). Anything but a positive integer refuses to boot. |
 
 ## Embedding (Voyage / Ollama)
 

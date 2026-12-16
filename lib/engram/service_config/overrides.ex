@@ -128,6 +128,20 @@ defmodule Engram.ServiceConfig.Overrides do
     # download-targets answers every row so; sessions already started still
     # finish. Turn on only once every node runs the direct routes.
     direct_attachments: :boolean,
+    # Attachment format v3 (spec 2026-12-16 sections 6 and 9).
+    # `attachments_v3`, the write flag, default OFF (`Direct.v3_enabled?/0`):
+    # off, no advert of 3 and start answers a v3 file `format_unsupported`;
+    # open v3 sessions finish and v3 rows are still served and verified.
+    # `attachments_v3_direct_read`, the read kill switch, default on
+    # (`Direct.direct_read?/0`): off, every v3 download target is
+    # `via: "server"`. The v3 verify lane's backpressure thresholds
+    # (`Engram.Attachments.VerifyLane`): the oldest available job's wait in
+    # seconds (default 600) and the available jobs' summed plaintext bytes
+    # (default 200 GiB); past either, a new v3 file goes v2.
+    attachments_v3: :boolean,
+    attachments_v3_direct_read: :boolean,
+    v3_backpressure_age: {:integer, 1..86_400},
+    v3_backpressure_bytes: {:integer, 0..17_592_186_044_416},
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -215,6 +229,13 @@ defmodule Engram.ServiceConfig.Overrides do
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
+    # Attachments v3's write flag, read kill switch and backpressure
+    # thresholds: a reviewed flags PR on prod and staging, a DB row on
+    # self-host.
+    attachments_v3: :db_fallback,
+    attachments_v3_direct_read: :db_fallback,
+    v3_backpressure_age: :db_fallback,
+    v3_backpressure_bytes: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.

@@ -69,7 +69,9 @@ defmodule EngramWeb.UserChannelTest do
                attachment_part_size: 8_388_608,
                blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
                # The direct-transfer flag defaults off (#2896).
-               direct_attachments: false
+               direct_attachments: false,
+               # Attachments v3's write flag defaults off: format 2 only.
+               attachment_formats: [2]
              }
     end
 

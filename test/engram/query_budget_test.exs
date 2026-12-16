@@ -736,6 +736,67 @@ defmodule Engram.QueryBudgetTest do
     end
   end
 
+  # Attachments v3 (spec 2026-12-16 section 12): download-targets reads its
+  # rows in one statement whatever their number or format, so 20 v3 targets
+  # (the segment index rides on the row) cost what one v2 target does, and
+  # the read flag, the index cap and the format checks add no query.
+  test "download-targets: 20 v3 rows cost the queries of one v2 row", %{
+    conn: conn,
+    user: user,
+    vault: vault
+  } do
+    import Ecto.Query, only: [from: 2]
+
+    Engram.ServiceConfig.put_override(:direct_attachments, true)
+    insert(:subscription, user: user, tier: "pro", status: "active")
+
+    paths =
+      for n <- 0..20 do
+        path = "att/#{n}.png"
+
+        {:ok, att} =
+          Engram.Attachments.upsert_attachment(user, vault, %{path: path, content: "x#{n}"})
+
+        if n > 0 do
+          {1, _} =
+            Engram.Repo.update_all(
+              from(a in Engram.Attachments.Attachment, where: a.id == ^att.id),
+              [
+                set: [
+                  encryption_version: 3,
+                  segment_index: :crypto.strong_rand_bytes(36),
+                  sealed_size: 31
+                ]
+              ],
+              skip_tenant_check: true
+            )
+        end
+
+        path
+      end
+
+    [v2 | v3] = paths
+
+    # Warm (and save any unpinned version), then count.
+    count = fn body ->
+      post(conn, "/api/attachments/download-targets", body) |> json_response(200)
+
+      {resp, recorded} =
+        QueryRecorder.record(fn ->
+          post(conn, "/api/attachments/download-targets", body) |> json_response(200)
+        end)
+
+      {resp, Enum.count(recorded, &(&1.source != "tenant_exit_sandbox"))}
+    end
+
+    {%{"targets" => [%{"status" => 200}]}, one_v2} = count.(%{paths: [v2]})
+    {%{"targets" => targets}, many_v3} = count.(%{paths: v3, formats: [2, 3]})
+
+    assert length(targets) == 20
+    assert Enum.all?(targets, &(&1["status"] == 200 and &1["format"] == 3))
+    assert many_v3 == one_v2
+  end
+
   # The v5 rebuild-ledger gauge polls on a timer in its own process; a tick
   # inside a measured window made "REST POST notes create" read 17 of 16.
   # The recorder drops the poller's read, never a request path's.

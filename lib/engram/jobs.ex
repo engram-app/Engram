@@ -211,7 +211,15 @@ defmodule Engram.Jobs do
     # no time window and `executing` included: a verify that runs or
     # retries for over a minute must not be duplicated and counted by the
     # sweep, or a transient S3 outage could give up on correct bytes.
+    # Across BOTH verify queues (spec 2026-12-16 section 6): `fields` leaves
+    # out `queue`, so a v3 job wrongly inserted on `attachment_verify` still
+    # conflicts with its `attachment_verify_v3` copy (`cross_queue: true`,
+    # see `unique/2`). The check stays cheap without `queue`: its states
+    # exclude `completed`, so `state` alone narrows it to unfinished jobs,
+    # and `args @>` can use the GIN `oban_jobs_args_index`.
     Engram.Workers.VerifyAttachment => [
+      fields: [:worker, :args],
+      cross_queue: true,
       keys: [:attachment_id, :storage_key],
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable]
@@ -232,7 +240,8 @@ defmodule Engram.Jobs do
   `:none` for an insert that must never dedup), with `overrides` (a
   caller's runtime `period`) merged in.
 
-  A narrowed `fields:` always gets `:queue`. Oban's check is `WHERE state IN
+  A narrowed `fields:` always gets `:queue`, unless the policy sets
+  `cross_queue: true` (`cross_queue_keys/0`). Oban's check is `WHERE state IN
   (..) AND inserted_at >= .. AND <one predicate per field>`, and the only
   btree it can use is `(state, queue, ...)`: without `queue` it seq-scans
   oban_jobs (3.8 s per check in prod on 2026-11-03, planner cost 11,016
@@ -243,16 +252,28 @@ defmodule Engram.Jobs do
   def unique(:none, []), do: false
 
   def unique(key, overrides) do
-    opts = @unique |> Map.fetch!(key) |> Keyword.merge(overrides)
+    {cross_queue?, opts} =
+      @unique |> Map.fetch!(key) |> Keyword.merge(overrides) |> Keyword.pop(:cross_queue, false)
 
     case Keyword.fetch(opts, :fields) do
       {:ok, fields} ->
-        if :queue in fields, do: opts, else: Keyword.put(opts, :fields, fields ++ [:queue])
+        if :queue in fields or cross_queue?,
+          do: opts,
+          else: Keyword.put(opts, :fields, fields ++ [:queue])
 
       :error ->
         opts
     end
   end
+
+  @doc """
+  The unique policies that dedupe across queues on purpose (`cross_queue:
+  true`): their narrowed `fields` leave out `queue`. Each says why in
+  `@unique`, and why its check stays cheap without the queue btree.
+  """
+  @spec cross_queue_keys() :: [term()]
+  def cross_queue_keys,
+    do: for({key, opts} <- @unique, Keyword.get(opts, :cross_queue, false), do: key)
 
   @doc "Every unique policy key (ObanRetentionTest walks them)."
   @spec unique_keys() :: [term()]

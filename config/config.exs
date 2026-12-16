@@ -248,7 +248,12 @@ config :engram, Oban,
     # Per node. Each job holds at most 8 concurrent 8 MiB segment reads
     # (about 64 MiB), so 4 is about 256 MiB of the 2 GiB worker task, and a
     # large file cannot stall small ones. ObanQueueConfigTest pins it.
-    attachment_verify: 4
+    attachment_verify: 4,
+    # Format-3 read-backs (spec 2026-12-16 section 6), their own lane so v3
+    # inflate never delays a v2 verify. Per node, about 48 MiB a job. The
+    # default; ATTACHMENT_VERIFY_V3_LIMIT in config/runtime.exs overrides it
+    # (a task-definition change, no release). ObanQueueConfigTest pins it.
+    attachment_verify_v3: 1
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by
@@ -599,7 +604,11 @@ config :phoenix, :filter_parameters, [
   # Direct-to-S3 attachments (#2896): a client-generated file key (start)
   # and the unkeyed plaintext digest (complete, a fingerprint of the file).
   "file_key",
-  "plaintext_digest"
+  "plaintext_digest",
+  # Attachments v3: per-segment sealed lengths (start) and the sealed index
+  # (download targets), content fingerprints (spec 2026-12-16 section 7).
+  "sealed_len",
+  "segment_index"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

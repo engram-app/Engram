@@ -1,14 +1,18 @@
-//! Attachment format v2 for the web app, as numbers a wasm32 ABI can carry.
-//! Every rule (AAD layout, framing, the part-size rule, the plaintext digest
-//! framing) is `engram_core::segment`'s: this crate only converts sizes
-//! between `u64` and the `f64` numbers JS holds, and refuses anything a JS
-//! number cannot represent exactly. AES-GCM and the chunk SHA-256s run in
-//! WebCrypto; the ABI itself is `abi.rs` (wasm32 only).
+//! Attachment formats v2 and v3 for the web app, as numbers a wasm32 ABI can
+//! carry. Every rule (AAD layout, framing, the part-size rule, the plaintext
+//! digest framing, v3's codec choice, ratio cap, index and reader rules) is
+//! `engram_core::segment`'s: this crate only converts sizes between `u64`
+//! and the `f64` numbers JS holds, refuses anything a JS number cannot
+//! represent exactly, and keeps open readers by handle. AES-GCM and the
+//! chunk SHA-256s run in WebCrypto; the ABI itself is `abi.rs` (wasm32
+//! only).
 
 pub use engram_core::segment::{
-    aad, of_chunk_hashes, part_size_for, Layout, AAD_LEN, HASH_CHUNK, MAX_PARTS, OVERHEAD,
-    UPLOAD_ID,
+    aad, aad_v3, frame_v3, index_aad, of_chunk_hashes, part_size_for, sealed_len_v3, Index, Layout,
+    PlainReader, ReaderV3, AAD_LEN, AAD_V3_LEN, HASH_CHUNK, INDEX_AAD_LEN, MAX_PARTS, OVERHEAD,
+    OVERHEAD_V3, PART_SIZE, UPLOAD_ID,
 };
+use std::borrow::Cow;
 
 /// Bytes of one chunk hash in `of_chunk_hashes` input.
 pub const HASH_LEN: usize = 32;
@@ -45,6 +49,89 @@ pub fn digest_of(hashes: &[u8], n: usize) -> Option<[u8; HASH_LEN]> {
     of_chunk_hashes(list).ok()
 }
 
+/// An open file's reader, either format. v2 runs the v2 rules on the
+/// plaintext WebCrypto decrypted; v3 also turns each decrypted body into
+/// its plaintext (`codec || payload`, inflated to exactly its length).
+#[derive(Debug)]
+pub enum FileReader {
+    V2(PlainReader, Layout),
+    V3(Box<ReaderV3>),
+}
+
+impl FileReader {
+    /// A v2 file of `size` bytes written at `part_size`.
+    pub fn v2(size: f64, part_size: f64) -> Option<Self> {
+        let l = layout(size, part_size)?;
+        Some(Self::V2(PlainReader::new(l), l))
+    }
+
+    /// A v3 file of `size` bytes, from its segment index's plaintext (which
+    /// WebCrypto decrypted): exact length, count and entries checked.
+    pub fn v3(size: f64, index_plain: &[u8]) -> Option<Self> {
+        let l = Layout::for_size(size_in(size)?).ok()?;
+        let index = Index::decode(&l, index_plain).ok()?;
+        Some(Self::V3(Box::new(ReaderV3::new(l, index).ok()?)))
+    }
+
+    /// Segment `i`'s `(sealed_offset, sealed_len)` in the object.
+    pub fn range(&self, i: u32) -> Option<(u64, u64)> {
+        match self {
+            Self::V2(_, l) => Some((l.sealed_offset(i)?, l.sealed_len(i)?)),
+            Self::V3(r) => r.range(i),
+        }
+    }
+
+    /// Segment `i`'s plaintext length (for the AAD and range mapping).
+    pub fn plain_len(&self, i: u32) -> Option<u64> {
+        match self {
+            Self::V2(_, l) => l.plain_len(i),
+            Self::V3(r) => r.plain_len(i),
+        }
+    }
+
+    pub fn count(&self) -> u32 {
+        match self {
+            Self::V2(_, l) => l.count(),
+            Self::V3(r) => r.count(),
+        }
+    }
+
+    /// `Ok` if sealed segment `i` of `sealed_len` bytes may be decrypted next.
+    pub fn admit(&mut self, i: u32, sealed_len: u64) -> bool {
+        match self {
+            Self::V2(r, _) => r.admit(i, sealed_len).is_ok(),
+            Self::V3(r) => r.admit(i, sealed_len).is_ok(),
+        }
+    }
+
+    /// The admitted segment's decrypted bytes as its plaintext.
+    pub fn body<'b>(&mut self, i: u32, body: &'b [u8]) -> Option<Cow<'b, [u8]>> {
+        match self {
+            Self::V2(r, _) => r.accept(i, body).ok().map(|()| Cow::Borrowed(body)),
+            Self::V3(r) => r.body(i, body).ok(),
+        }
+    }
+
+    pub fn finish(&self) -> bool {
+        match self {
+            Self::V2(r, _) => r.finish().is_ok(),
+            Self::V3(r) => r.finish().is_ok(),
+        }
+    }
+}
+
+/// The most bytes one call hands the module: a raw v3 segment's body, its
+/// codec byte plus a full segment of plaintext (a plaintext, a v2 segment
+/// and an index are all smaller).
+pub const DATA_MAX: usize = PART_SIZE as usize + 1;
+
+/// The sealed segment index's length for a v3 file of `size` bytes: the
+/// precheck before WebCrypto decrypts it.
+pub fn index_sealed_len(size: f64) -> Option<u64> {
+    let l = Layout::for_size(size_in(size)?).ok()?;
+    Some(Index::sealed_len(l.count()) as u64)
+}
+
 #[cfg(target_arch = "wasm32")]
 mod abi;
 
@@ -71,6 +158,59 @@ mod tests {
         assert_eq!((l.count(), l.sealed_size()), (3, 40 + 3 * OVERHEAD as u64));
         assert!(layout(1.0, 0.0).is_none());
         assert!(layout(-1.0, 16.0).is_none());
+    }
+
+    #[test]
+    fn file_reader_v2_runs_the_v2_rules() {
+        let mut r = FileReader::v2(40.0, 16.0).unwrap();
+        assert_eq!(r.range(2), Some((88, 36)));
+        assert!(r.admit(0, 44));
+        assert_eq!(r.body(0, &[1; 16]).unwrap().as_ref(), &[1; 16]);
+        assert!(!r.admit(0, 44), "once");
+        assert!(!r.finish());
+    }
+
+    #[test]
+    fn file_reader_v3_runs_engram_cores_reader() {
+        use engram_core::segment::floor;
+        let size = 8.0 * 1024.0 * 1024.0 + 100.0;
+        let lens = [floor(PART_SIZE) as u32, 129];
+        let mut plain = 2u32.to_be_bytes().to_vec();
+        for l in lens {
+            plain.extend_from_slice(&l.to_be_bytes());
+        }
+        let r = FileReader::v3(size, &plain).unwrap();
+        assert_eq!(r.count(), 2);
+        assert_eq!(r.range(1), Some((u64::from(lens[0]), 129)));
+        assert_eq!(r.plain_len(1), Some(100));
+        assert_eq!(index_sealed_len(size), Some(4 + 8 + 28));
+        // Wrong length, wrong count, an entry under its floor.
+        assert!(FileReader::v3(size, &plain[..11]).is_none());
+        assert!(FileReader::v3(size + 8.0 * 1024.0 * 1024.0, &plain).is_none());
+        plain[4..8].copy_from_slice(&1u32.to_be_bytes());
+        assert!(FileReader::v3(size, &plain).is_none());
+        // A raw body of the right length opens; codec 2 does not.
+        let mut r = FileReader::v3(size, &{
+            let mut p = 2u32.to_be_bytes().to_vec();
+            p.extend_from_slice(&lens[0].to_be_bytes());
+            p.extend_from_slice(&129u32.to_be_bytes());
+            p
+        })
+        .unwrap();
+        assert!(r.admit(1, 129));
+        let body = [&[0u8][..], &[9u8; 100][..]].concat();
+        assert_eq!(r.body(1, &body).unwrap().as_ref(), &[9u8; 100][..]);
+        assert!(!r.admit(0, u64::from(lens[0])), "nothing after the final");
+    }
+
+    #[test]
+    fn data_max_holds_a_full_raw_v3_body() {
+        // A full incompressible segment is sealed raw: codec byte + 8 MiB.
+        let plain = vec![0u8; PART_SIZE as usize];
+        let (codec, payload) = frame_v3(&plain).unwrap();
+        assert_eq!(codec, 0, "zeros past 32x are sealed raw");
+        assert_eq!(1 + payload.len(), DATA_MAX);
+        assert!(Index::sealed_len(MAX_PARTS) <= DATA_MAX);
     }
 
     #[test]

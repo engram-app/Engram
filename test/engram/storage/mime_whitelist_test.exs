@@ -217,4 +217,28 @@ defmodule Engram.Storage.MimeWhitelistTest do
       assert :ok = MimeWhitelist.check("application/octet-stream", "a.bin")
     end
   end
+
+  # Attachments v3 spec section 11: metric labels are one of 7 classes,
+  # never the mime type itself.
+  describe "mime_class/1" do
+    test "maps types to a bounded class" do
+      for {mime, class} <- [
+            {"image/png", :image},
+            {"video/mp4", :video},
+            {"audio/mpeg", :audio},
+            {"application/pdf", :pdf},
+            {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", :office},
+            {"application/vnd.oasis.opendocument.text", :office},
+            {"application/msword", :office},
+            {"text/csv; charset=utf-8", :text},
+            {"TEXT/Markdown", :text},
+            {"application/json", :text},
+            {"application/zip", :other},
+            {"application/x-made-up", :other},
+            {nil, :other}
+          ] do
+        assert MimeWhitelist.mime_class(mime) == class, inspect(mime)
+      end
+    end
+  end
 end

@@ -4,10 +4,10 @@
  * answers ranged GETs of the assembled object. Format v2 runs through the real
  * wasm core and WebCrypto, so a round trip here is a real seal and open.
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { setSegmentCoreBytes } from "../lib/engram-core";
+import { fromB64, toB64 } from "@/lib/base64";
+import { segmentCore, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import {
 	DirectFallback,
 	directDownload,
@@ -41,9 +41,10 @@ vi.mock("../observability/remote-log", () => ({
 /** A small part size (test seam) so multi-part files stay tiny. */
 const PART = 16;
 const OVERHEAD = 28;
+const MiB = 1024 * 1024;
 
 beforeAll(() => {
-	setSegmentCoreBytes(new Uint8Array(readFileSync(resolve(__dirname, "../wasm/engram_core.wasm"))));
+	setSegmentCoreBytes(wasmBytes());
 });
 
 const sha256b64 = async (b: Uint8Array<ArrayBuffer>) =>
@@ -69,6 +70,37 @@ interface Session {
 	sums: Map<number, string>;
 	parts: Map<number, Uint8Array>;
 	object?: Uint8Array;
+	/** Format 3: the plan and pass 1's lengths, and the index sealed at start. */
+	v3?: { plan: { n: number; first_seg: number; last_seg: number; len: number }[]; lens: number[] };
+	index?: Uint8Array;
+}
+
+/** The server's segment index for a v3 session (`count:u32 || len_i:u32 ..`
+ *  sealed under the file key), built as engram_core's Index does. */
+async function sealIndex(s: Session): Promise<Uint8Array> {
+	const core = await segmentCore();
+	const { lens } = s.v3!;
+	const plain = new DataView(new ArrayBuffer(4 + 4 * lens.length));
+	plain.setUint32(0, lens.length);
+	for (const [i, l] of lens.entries()) {
+		plain.setUint32(4 + 4 * i, l);
+	}
+	const key = await crypto.subtle.importKey("raw", fromB64(s.fileKey), "AES-GCM", false, [
+		"encrypt",
+	]);
+	const up = Uint8Array.from(s.id.replace(/-/g, "").match(/../g)!, (h) => Number.parseInt(h, 16));
+	const nonce = crypto.getRandomValues(new Uint8Array(12));
+	const ct = new Uint8Array(
+		await crypto.subtle.encrypt(
+			{ name: "AES-GCM", iv: nonce, additionalData: core.v3IndexAad(up, lens.length) },
+			key,
+			new Uint8Array(plain.buffer),
+		),
+	);
+	const out = new Uint8Array(12 + ct.length);
+	out.set(nonce);
+	out.set(ct, 12);
+	return out;
 }
 
 /** A fake Engram API plus S3. Override `on*` per test. */
@@ -83,6 +115,11 @@ class Fake {
 	onTarget: ((s: Session | undefined) => unknown) | null = null;
 	onGet: ((url: string, n: number) => Response | null) | null = null;
 	getCount = 0;
+	/** Segments per planned part (the server's packer, simplified). */
+	segmentsPerPart = 1;
+	starts: Record<string, unknown>[] = [];
+	targetBodies: Record<string, unknown>[] = [];
+	puts: number[] = [];
 
 	url(id: string, n: number) {
 		return `https://s3.test/bucket/u/v/objects/${id}?partNumber=${n}&X-Amz-Signature=sig${n}`;
@@ -94,6 +131,10 @@ class Fake {
 				return this.onStart(body as { uploads: Record<string, unknown>[] });
 			}
 			const u = (body.uploads as Record<string, unknown>[])[0]!;
+			this.starts.push(u);
+			if (u.format === 3) {
+				return this.startV3(u);
+			}
 			const size = u.size_bytes as number;
 			const s: Session = {
 				id: u.client_upload_id as string,
@@ -132,6 +173,11 @@ class Fake {
 			return { urls: parts.map((p) => ({ n: p.n, url: this.url(s.id, p.n) })) };
 		}
 		if (route === "/attachment-uploads/complete") {
+			const { upload_id: v3Id } = (body.uploads as Record<string, string>[])[0]!;
+			const v3s = this.sessions.get(v3Id!);
+			if (v3s?.v3 && !v3s.index) {
+				v3s.index = await sealIndex(v3s);
+			}
 			this.completeCalls++;
 			const { upload_id } = (body.uploads as Record<string, string>[])[0]!;
 			const s = this.sessions.get(upload_id!)!;
@@ -161,13 +207,39 @@ class Fake {
 			return { uploads: [{ status: 200, attachment: { id: "a1", path: s.path } }] };
 		}
 		if (route === "/attachments/download-targets") {
+			this.targetBodies.push(body);
 			const [path] = body.paths as string[];
-			const s = [...this.sessions.values()].find((x) => x.path === path);
+			// The committed session (a restarted v3 upload leaves an aborted one).
+			const all = [...this.sessions.values()].filter((x) => x.path === path);
+			const s = all.find((x) => x.object) ?? all[0];
 			if (this.onTarget) {
 				const r = this.onTarget(s);
 				if (r) {
 					return r;
 				}
+			}
+			if (s?.v3) {
+				const formats = body.formats as number[] | undefined;
+				if (!formats?.includes(3)) {
+					return { targets: [{ via: "server" }] };
+				}
+				return {
+					targets: [
+						{
+							status: 200,
+							url: `https://s3.test/bucket/u/v/objects/${s.id}?versionId=${this.version}&X-Amz-Signature=get`,
+							file_key: s.fileKey,
+							upload_id: s.id,
+							segment_size: 8 * MiB,
+							segment_count: s.v3.lens.length,
+							size_bytes: s.size,
+							storage_version_id: this.version,
+							mime_type: "application/octet-stream",
+							format: 3,
+							segment_index: toB64(s.index!),
+						},
+					],
+				};
 			}
 			return {
 				targets: [
@@ -188,6 +260,31 @@ class Fake {
 		throw new Error(`unexpected route ${route}`);
 	};
 
+	/** A v3 start: the plan over `sealed_lens`, no URLs. */
+	startV3(u: Record<string, unknown>) {
+		const lens = u.sealed_lens as number[];
+		const plan: { n: number; first_seg: number; last_seg: number; len: number }[] = [];
+		for (let first = 0; first < lens.length; first += this.segmentsPerPart) {
+			const last = Math.min(lens.length, first + this.segmentsPerPart) - 1;
+			const len = lens.slice(first, last + 1).reduce((a, b) => a + b, 0);
+			plan.push({ n: plan.length + 1, first_seg: first, last_seg: last, len });
+		}
+		const s: Session = {
+			id: u.client_upload_id as string,
+			path: u.path as string,
+			size: u.size_bytes as number,
+			fileKey: u.file_key as string,
+			count: plan.length,
+			sums: new Map(),
+			parts: new Map(),
+			v3: { plan, lens },
+		};
+		this.sessions.set(s.id, s);
+		return {
+			uploads: [{ status: 201, upload_id: s.id, format: 3, part_count: plan.length, parts: plan }],
+		};
+	}
+
 	fetch = async (url: string, init: RequestInit) => {
 		const headers = new Headers(init.headers);
 		this.storageCalls.push({ method: init.method ?? "GET", url, headers });
@@ -201,6 +298,11 @@ class Fake {
 			if (headers.get("x-amz-checksum-sha256") !== sum || s.sums.get(n) !== sum) {
 				return new Response("BadDigest", { status: 400 });
 			}
+			// A v3 URL is signed for the planned length.
+			if (s.v3 && body.length !== s.v3.plan[n - 1]!.len) {
+				return new Response("BadLength", { status: 400 });
+			}
+			this.puts.push(n);
 			s.parts.set(n, body.slice());
 			return new Response(null, { status: 200 });
 		}
@@ -737,5 +839,257 @@ describe("verify_pending retry", () => {
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(await (await p).text()).toBe("server");
 		expect(n).toBe(2);
+	});
+});
+
+// ── Format v3 (attachments v3 spec, sections 4, 5 and 8) ────────────
+
+/** Prose-like text (compresses a few times, under the 32x cap), then random
+ *  bytes (raw-sealed): a mixed-codec file over two segments. */
+function mixedFile(textBytes: number, noiseBytes: number, name = "m.bin"): File {
+	const bytes = new Uint8Array(textBytes + noiseBytes);
+	let seed = 7;
+	const enc = new TextEncoder();
+	for (let at = 0; at < textBytes; ) {
+		seed = (seed * 48_271) % 2_147_483_647;
+		const w = enc.encode(`w${(seed % 700).toString(36)} `);
+		bytes.set(w.subarray(0, Math.min(w.length, textBytes - at)), at);
+		at += w.length;
+	}
+	for (let at = textBytes; at < bytes.length; at += 65_536) {
+		crypto.getRandomValues(bytes.subarray(at, Math.min(bytes.length, at + 65_536)));
+	}
+	return new File([bytes], name, {
+		type: "application/octet-stream",
+		lastModified: 1_700_000_000_000,
+	});
+}
+
+const bytesOf = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
+
+/** Byte equality of two blobs without a deep diff (a failing diff of
+ *  megabytes runs the test worker out of memory). */
+async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
+	const [x, y] = [await bytesOf(a), await bytesOf(b)];
+	return x.length === y.length && Buffer.compare(x, y) === 0;
+}
+
+describe("format v3", () => {
+	beforeEach(() => {
+		captureServerFeatures({ features: { direct_attachments: true, attachment_formats: [2, 3] } });
+	});
+
+	test("two passes, the server's plan, ranged reads by the index: a round trip", async () => {
+		const f = mixedFile(8 * MiB, 1000);
+		const out = await uploadAttachment(f, "m.bin");
+		expect(out.attachment).toMatchObject({ id: "a1" });
+		expect(postRaw).not.toHaveBeenCalled();
+		const start = fake.starts[0]!;
+		expect(start.format).toBe(3);
+		expect(start).not.toHaveProperty("part_sha256");
+		const lens = start.sealed_lens as number[];
+		expect(lens).toHaveLength(2);
+		// The text segment compressed; the random tail is raw (1000 + 29).
+		expect(lens[0]).toBeLessThan(8 * MiB);
+		expect(lens[1]).toBe(1029);
+		// Parts follow the plan: presigned by part-urls, signed for its length.
+		expect(fake.partUrlCalls.flat()).toEqual([1, 2]);
+		expect(fake.puts).toEqual([1, 2]);
+		expect(await sameBlob(await fetchAttachmentBlob("m.bin"), f)).toBe(true);
+		expect(fake.targetBodies.at(-1)).toMatchObject({ formats: [2, 3] });
+		// Both segments together stay under 8 MiB sealed: one ranged GET.
+		expect(fake.storageCalls.filter((c) => c.method === "GET")).toHaveLength(1);
+	}, 60_000);
+
+	test("parts span the segments the plan names", async () => {
+		fake.segmentsPerPart = 2;
+		const f = mixedFile(8 * MiB + 10, 0);
+		await directUpload(f, "m.bin");
+		const s = [...fake.sessions.values()][0]!;
+		expect(s.v3!.plan).toHaveLength(1);
+		expect(s.parts.get(1)!.length).toBe(s.v3!.lens[0]! + s.v3!.lens[1]!);
+		expect(await sameBlob(await directDownload("m.bin"), f)).toBe(true);
+	}, 60_000);
+
+	test.each([
+		["0 B", 0],
+		["exactly 8 MiB of random bytes", 8 * MiB],
+	])(
+		"%s round-trips",
+		async (_name, size) => {
+			const f = mixedFile(0, size, "e.bin");
+			await directUpload(f, "e.bin");
+			expect(await sameBlob(await directDownload("e.bin"), f)).toBe(true);
+		},
+		60_000,
+	);
+
+	test("the digest is the plaintext digest of the bytes sealed", async () => {
+		const f = mixedFile(3000, 3000);
+		await directUpload(f, "m.bin");
+		const v2Digest = async () => {
+			resetServerFeatures();
+			captureServerFeatures({ features: { direct_attachments: true } });
+			await directUpload(f, "m.bin", { partSize: PART });
+		};
+		await v2Digest();
+		const digests = post.mock.calls
+			.filter((c) => c[0] === "/attachment-uploads/complete")
+			.map(
+				(c) => (c[1] as { uploads: { plaintext_digest: string }[] }).uploads[0]!.plaintext_digest,
+			);
+		expect(digests).toHaveLength(2);
+		expect(digests[0]).toBe(digests[1]);
+	});
+
+	test("format_unsupported: the file is sealed again as v2, no session to abort", async () => {
+		fake.onStart = (body) => {
+			const u = body.uploads[0]!;
+			if (u.format === 3) {
+				return { uploads: [{ status: 409, error: "format_unsupported", formats: [2] }] };
+			}
+			fake.onStart = null;
+			return fake.api("/attachment-uploads/direct", body);
+		};
+		const f = mixedFile(1000, 0);
+		// The fake's v2 sessions use the test part size; v3 never reads it.
+		const out = await uploadAttachment(f, "m.bin", { partSize: PART });
+		expect(out.attachment).toMatchObject({ id: "a1" });
+		expect(postRaw).not.toHaveBeenCalled();
+		expect(del).not.toHaveBeenCalled();
+		const starts = post.mock.calls.filter((c) => c[0] === "/attachment-uploads/direct");
+		expect(
+			starts.map((c) => (c[1] as { uploads: Record<string, unknown>[] }).uploads[0]!.format),
+		).toEqual([3, undefined]);
+		const v2Start = fake.starts.at(-1)!;
+		expect(v2Start).not.toHaveProperty("format");
+		expect(v2Start.part_sha256).toHaveLength(Math.ceil(1000 / PART));
+		expect(await sameBlob(await directDownload("m.bin"), f)).toBe(true);
+	});
+
+	test("resume re-seals and re-PUTs only the missing parts", async () => {
+		fake.onComplete = (s, attempt) => {
+			if (attempt === 1) {
+				s.parts.delete(2);
+				return { uploads: [{ status: 409, error: "missing_parts", missing: [2] }] };
+			}
+			return null;
+		};
+		const f = mixedFile(8 * MiB + 500, 0);
+		await directUpload(f, "m.bin");
+		expect(fake.puts).toEqual([1, 2, 2]);
+		expect(fake.partUrlCalls).toEqual([[1, 2], [2]]);
+		expect(await sameBlob(await directDownload("m.bin"), f)).toBe(true);
+	}, 60_000);
+
+	test("a pass-2 length that differs from pass 1 aborts and restarts as a new session", async () => {
+		const core = await segmentCore();
+		const real = core.v3SealedLen;
+		let calls = 0;
+		const spy = vi.spyOn(core, "v3SealedLen").mockImplementation((p) => {
+			calls++;
+			// The first pass 1 measures a length pass 2 will not reproduce.
+			return calls === 1 ? real(p) + 1 : real(p);
+		});
+		try {
+			const f = mixedFile(2000, 0);
+			const out = await uploadAttachment(f, "m.bin");
+			expect(out.attachment).toMatchObject({ id: "a1" });
+			const ids = [...fake.sessions.keys()];
+			expect(ids).toHaveLength(2);
+			expect(del).toHaveBeenCalledWith(`/attachment-uploads/${ids[0]}`);
+			expect(fake.sessions.get(ids[0]!)!.parts.size).toBe(0);
+			expect(postRaw).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test("a length that never reproduces falls back to the server route", async () => {
+		const core = await segmentCore();
+		const real = core.v3SealedLen;
+		const spy = vi.spyOn(core, "v3SealedLen").mockImplementation((p) => real(p) + 1);
+		try {
+			const out = await uploadAttachment(mixedFile(2000, 0), "m.bin");
+			expect(out.attachment).toMatchObject({ id: "srv" });
+			expect(fake.sessions.size).toBe(2);
+			expect(del).toHaveBeenCalledTimes(2);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test("a v3 target whose index has the wrong length is read by the server", async () => {
+		await directUpload(mixedFile(1000, 0), "m.bin");
+		const s = [...fake.sessions.values()][0]!;
+		s.index = s.index!.subarray(0, -1);
+		expect(await (await fetchAttachmentBlob("m.bin")).text()).toBe("server");
+		expect(fake.storageCalls.filter((c) => c.method === "GET")).toHaveLength(0);
+	});
+
+	test("an item past the index cap is asked for again", async () => {
+		await directUpload(mixedFile(1000, 0), "m.bin");
+		let n = 0;
+		fake.onTarget = () => (++n === 1 ? { targets: [{ retry: true }] } : null);
+		expect((await directDownload("m.bin")).size).toBe(1000);
+		expect(fake.targetBodies).toHaveLength(2);
+	});
+
+	test("503 verify_pending with reason read_busy is retried like verify_pending", async () => {
+		await directUpload(mixedFile(1000, 0), "m.bin");
+		let n = 0;
+		fake.onTarget = () =>
+			++n === 1
+				? {
+						targets: [{ status: 503, code: "verify_pending", reason: "read_busy", retry_after: 0 }],
+					}
+				: null;
+		expect((await fetchAttachmentBlob("m.bin")).size).toBe(1000);
+		expect(n).toBe(2);
+	});
+});
+
+describe("format v2 regression (server lists only [2])", () => {
+	beforeEach(() => {
+		captureServerFeatures({ features: { direct_attachments: true, attachment_formats: [2] } });
+	});
+
+	test("start, parts and reads are v2's", async () => {
+		const f = file(2 * PART + 5);
+		await uploadAttachment(f, "big.bin", { partSize: PART, batchBytes: 1 });
+		const start = fake.starts[0]!;
+		expect(Object.keys(start).sort()).toEqual(
+			[
+				"client_upload_id",
+				"file_key",
+				"mime_type",
+				"mtime",
+				"part_sha256",
+				"path",
+				"size_bytes",
+			].sort(),
+		);
+		const s = [...fake.sessions.values()][0]!;
+		expect([...s.parts.values()].map((p) => p.length)).toEqual([
+			PART + OVERHEAD,
+			PART + OVERHEAD,
+			5 + OVERHEAD,
+		]);
+		expect(await sameBlob(await fetchAttachmentBlob("big.bin"), f)).toBe(true);
+		// One GET per segment, exactly its sealed range.
+		expect(
+			fake.storageCalls.filter((c) => c.method === "GET").map((c) => c.headers.get("Range")),
+		).toEqual([
+			`bytes=0-${PART + OVERHEAD - 1}`,
+			`bytes=${PART + OVERHEAD}-${2 * (PART + OVERHEAD) - 1}`,
+			`bytes=${2 * (PART + OVERHEAD)}-${2 * (PART + OVERHEAD) + 5 + OVERHEAD - 1}`,
+		]);
+	});
+
+	test("no advert at all (an older server) is v2 too", async () => {
+		captureServerFeatures({ features: { direct_attachments: true } });
+		await directUpload(file(10), "a.bin", { partSize: PART });
+		expect(fake.starts[0]).not.toHaveProperty("format");
+		expect(fake.starts[0]).toHaveProperty("part_sha256");
 	});
 });

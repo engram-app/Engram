@@ -130,6 +130,36 @@ defmodule Engram.PromEx.ReliabilityTest do
   end
 
   describe "registration" do
+    # Attachments v3 spec section 11: tags are format and mime class only.
+    test "counts direct starts and sums direct complete bytes by format and mime class" do
+      assert %{tags: [:format, :mime_class, :result]} =
+               counter_for([:engram, :attachments, :direct_start])
+
+      sums =
+        for %Telemetry.Metrics.Sum{event_name: [:engram, :attachments, :direct_complete]} = m <-
+              metrics(),
+            do: {m.measurement, m.tags}
+
+      assert Enum.sort(sums) == [
+               {:plaintext_bytes, [:format, :mime_class]},
+               {:sealed_bytes, [:format, :mime_class]}
+             ]
+    end
+
+    # Spec section 6: the v3 lane's wait, polled every 30 s, alerted at 20 min.
+    test "polls the v3 verify lane wait as an untagged gauge" do
+      [%PromEx.MetricTypes.Polling{metrics: polled, poll_rate: rate}] =
+        Plugin.polling_metrics(otp_app: :engram) |> List.wrap()
+
+      assert rate == 30_000
+
+      assert [%Telemetry.Metrics.LastValue{measurement: :wait_s, tags: []}] =
+               Enum.filter(
+                 polled,
+                 &(&1.event_name == Engram.Attachments.VerifyLane.gauge_event())
+               )
+    end
+
     test "plugin is wired into Engram.PromEx" do
       assert Engram.PromEx.Reliability in Engram.PromEx.plugins()
     end
