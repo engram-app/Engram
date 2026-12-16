@@ -40,8 +40,11 @@ defmodule Engram.KeywordStore.Tantivy.Client do
 
   defp hits(response) do
     case response do
-      {:ok, %Req.Response{status: 200, body: %{"hits" => hits}}} ->
-        {:ok, for([id, score] <- hits, do: %{qdrant_id: id, score: score / 1})}
+      {:ok, %Req.Response{status: 200, body: %{"hits" => hits}}} when is_list(hits) ->
+        parse_hits(hits, [])
+
+      {:ok, %Req.Response{status: 200}} ->
+        {:error, :kwsearch_bad_body}
 
       {:ok, %Req.Response{status: status}} ->
         {:error, {:kwsearch_status, status}}
@@ -55,6 +58,15 @@ defmodule Engram.KeywordStore.Tantivy.Client do
         {:error, {:kwsearch_transport, e.__struct__}}
     end
   end
+
+  # A 200 that is not `[[id, score], ...]` is a bounded error, never a raise:
+  # the keyword-only leg runs in the request process, where a raise is a 500.
+  defp parse_hits([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_hits([[id, score] | rest], acc) when is_binary(id) and is_number(score),
+    do: parse_hits(rest, [%{qdrant_id: id, score: score / 1} | acc])
+
+  defp parse_hits(_bad, _acc), do: {:error, :kwsearch_bad_body}
 
   @doc "The highest `(xid, seq)` every shard has applied and committed."
   @spec cursor() :: {:ok, {non_neg_integer(), integer()}} | {:error, term()}

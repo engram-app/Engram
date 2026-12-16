@@ -220,6 +220,27 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
   end
 
+  # A 200 whose body is not the hit list kwsearch promises must not raise in
+  # the request process (the keyword-only leg runs unsupervised): a 500.
+  for {name, body} <- [
+        {"a non-numeric score", %{"hits" => [["x", "high"]]}},
+        {"hits not a list", %{"hits" => "oops"}},
+        {"a hit that is not a pair", %{"hits" => [["x"]]}}
+      ] do
+    test "keyword mode, kwsearch 200 with #{name}: answers from the sparse store",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+      kwsearch(kw, 200, unquote(Macro.escape(body)))
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: ":kwsearch_bad_body"}}
+    end
+  end
+
   test "keyword mode, kwsearch unreachable: answers from the sparse store",
        %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
     Bypass.down(kw)
