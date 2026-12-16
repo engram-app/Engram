@@ -1,0 +1,102 @@
+defmodule Engram.Attachments.VerifyLane do
+  @moduledoc """
+  Backpressure for the v3 verify lane (spec
+  `docs/superpowers/specs/2026-12-16-attachments-v3-compression.md`
+  section 6). The per-user hourly budget alone does not bound the lane's
+  aggregate, so direct start also asks whether the lane is behind, measured
+  on the lane itself: the `available` jobs in queue `attachment_verify_v3`,
+  their oldest `scheduled_at` and their summed `size_bytes` (a job arg the
+  worker's timeout already reads). Behind, a new v3 file answers
+  `format_unsupported` and the client seals it v2; waiting jobs still drain.
+
+  Not row age: a verify a deploy cut stays `executing` until Lifeline
+  rescues it, and a job in retry backoff is `retryable`; neither is in the
+  lane's wait, so neither counts here.
+
+  `oban_jobs` has no RLS, so the read runs on the app pool: one query on
+  Oban's `(state, queue, priority, scheduled_at, id)` index. Each node reads
+  it at most every 30 s (`refresh/0`, polled by
+  `Engram.PromEx.Reliability`, which also publishes the lane-wait gauge) and
+  keeps it in its `Engram.Cache` (`:verify_lane`). The thresholds are
+  `ServiceConfig` values read on every call, so lowering one takes effect at
+  the next start, with no deploy:
+
+    * `v3_backpressure_age`: seconds, default 600;
+    * `v3_backpressure_bytes`: default 200 GiB.
+  """
+
+  import Ecto.Query
+
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+
+  @queue "attachment_verify_v3"
+  @default_age_s 600
+  @default_bytes 200 * 1024 * 1024 * 1024
+  @gauge_event [:engram, :attachments, :verify_v3_lane]
+
+  @type stats :: %{oldest_wait_s: non_neg_integer() | nil, bytes: non_neg_integer()}
+
+  @doc "The verify queue this lane measures."
+  def queue, do: @queue
+
+  @doc "Default `v3_backpressure_age`, seconds."
+  def default_age_s, do: @default_age_s
+
+  @doc "Default `v3_backpressure_bytes`."
+  def default_bytes, do: @default_bytes
+
+  @doc """
+  Whether the lane is behind: its oldest available job has waited past
+  `v3_backpressure_age`, or its available jobs hold more than
+  `v3_backpressure_bytes` of plaintext.
+  """
+  @spec behind?() :: boolean()
+  def behind? do
+    %{oldest_wait_s: wait, bytes: bytes} = stats()
+
+    (wait != nil and wait > ServiceConfig.get(:v3_backpressure_age, @default_age_s)) or
+      bytes > ServiceConfig.get(:v3_backpressure_bytes, @default_bytes)
+  end
+
+  @doc "The lane as this node last read it (read now on a cache miss)."
+  @spec stats() :: stats()
+  def stats, do: Engram.Cache.fetch(:verify_lane, :stats, &read/0)
+
+  @doc """
+  Reads the lane, stores it in this node's cache and emits the lane-wait
+  gauge event. The poller's entry point.
+  """
+  @spec refresh() :: stats()
+  def refresh do
+    stats = read()
+    :ok = Engram.Cache.put(:verify_lane, :stats, stats)
+    :telemetry.execute(@gauge_event, %{wait_s: stats.oldest_wait_s || 0}, %{})
+    stats
+  end
+
+  @doc "The gauge event `refresh/0` emits (`%{wait_s: seconds}`)."
+  def gauge_event, do: @gauge_event
+
+  # Only `available`: an `executing`, `retryable` or `scheduled` job is not
+  # waiting in the lane.
+  defp read do
+    {oldest, bytes} =
+      Repo.one(
+        from(j in Oban.Job,
+          where: j.state == "available" and j.queue == @queue,
+          select:
+            {min(j.scheduled_at),
+             type(
+               coalesce(sum(fragment("(?->>'size_bytes')::bigint", j.args)), 0),
+               :integer
+             )}
+        )
+      )
+
+    %{oldest_wait_s: wait_s(oldest), bytes: bytes}
+  end
+
+  defp wait_s(nil), do: nil
+  defp wait_s(%DateTime{} = at), do: max(DateTime.diff(DateTime.utc_now(), at, :second), 0)
+end
