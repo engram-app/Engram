@@ -29,6 +29,7 @@ defmodule Engram.Attachments.Verify do
   alias Engram.Accounts
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Format
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
@@ -44,7 +45,8 @@ defmodule Engram.Attachments.Verify do
   # A pending row older than this is stuck: the alert fires and the sweep
   # re-enqueues it. Past Lifeline's 60-minute rescue of a job a deploy cut.
   @stuck_after_s 75 * 60
-  # Segment GETs in flight per job: about 64 MiB of 8 MiB segments.
+  # Segment GETs in flight per job, under the read-back's own bound of
+  # 32 MiB of sealed bytes in flight (`Attachments.read_back_digest/3`).
   @read_concurrency 8
   # The give-up's presence probe, best effort.
   @probe_timeout_ms 5_000
@@ -64,10 +66,18 @@ defmodule Engram.Attachments.Verify do
   def stuck_after_seconds, do: @stuck_after_s
 
   @doc """
-  The `VerifyAttachment` job for one pending row version. Args carry no key
-  material, digest or path: the row id, the four fields the verdict
-  matches on, and the size (the job's timeout scales with it).
-  `give_up: true` names a reason and ends the row `false` without a read.
+  The verify queue for a row of this format (`Format.queue_for/1`): v3 rows
+  on `attachment_verify_v3`, the rest on `attachment_verify`. Used by the
+  direct complete, the sweep and `reverify/2` through `job/2`.
+  """
+  defdelegate queue_for(row_or_format), to: Format
+
+  @doc """
+  The `VerifyAttachment` job for one pending row version, on its format's
+  queue (`queue_for/1`). Args carry no key material, digest or path: the
+  row id, the four fields the verdict matches on, and the size (the job's
+  timeout scales with it). `give_up: true` names a reason and ends the row
+  `false` without a read.
   """
   @spec job(Attachment.t() | map(), keyword()) :: Oban.Job.changeset()
   def job(row, opts \\ []) do
@@ -80,7 +90,7 @@ defmodule Engram.Attachments.Verify do
       "size_bytes" => row.size_bytes
     }
     |> then(fn args -> if opts[:give_up], do: Map.put(args, "give_up", true), else: args end)
-    |> VerifyAttachment.new()
+    |> VerifyAttachment.new(queue: queue_for(row))
   end
 
   @doc """
@@ -96,6 +106,9 @@ defmodule Engram.Attachments.Verify do
   def run(%{"user_id" => user_id, "attachment_id" => _} = args) do
     with %Attachment{} = att <- pending_row(user_id, args),
          %{} = user <- Accounts.get_user(user_id) do
+      # A format this release does not know raises before any verdict: the
+      # job errors and retries rather than deciding bytes it cannot read.
+      _ = Format.version!(att)
       # The version this run hashes under; the verdict re-checks it under
       # the users row lock, so a rotation in between snoozes the job.
       current = RotationGate.dek_version(user_id)
@@ -143,6 +156,8 @@ defmodule Engram.Attachments.Verify do
             do: verdict(user, att, dek_version, true, nil),
             else: verdict(user, att, dek_version, false, :hash_mismatch)
 
+        # A segment, a v3 index or a v3 decode (a bomb, a shifted index)
+        # that does not open: a real verdict.
         {:error, :segment_corrupt} ->
           verdict(user, att, dek_version, false, :open_failed)
 
@@ -318,7 +333,7 @@ defmodule Engram.Attachments.Verify do
   def stuck_page_sql,
     do: """
     SELECT id, user_id, storage_key, storage_version_id, content_hash, size_bytes,
-           verify_reenqueues, verify_requested_at
+           verify_reenqueues, verify_requested_at, encryption_version
     FROM attachments
     WHERE #{@pending_sql} AND verify_requested_at < $1
       AND (verify_requested_at, id) > ($2, $3)
@@ -378,13 +393,14 @@ defmodule Engram.Attachments.Verify do
         total
 
       true ->
-        [id, _user, _key, _v, _h, _s, _n, at] = List.last(rows)
+        [id, _user, _key, _v, _h, _s, _n, at, _format] = List.last(rows)
         reenqueue_pages(repo, cutoff, {at, id}, deadline, total)
     end
   end
 
-  defp stuck_row([id, user_id, key, version, hash, size, reenqueues, _at]) do
+  defp stuck_row([id, user_id, key, version, hash, size, reenqueues, _at, format]) do
     %{
+      encryption_version: format,
       id: Ecto.UUID.load!(id),
       user_id: Ecto.UUID.load!(user_id),
       storage_key: key,
@@ -398,6 +414,9 @@ defmodule Engram.Attachments.Verify do
   defp reenqueue(_repo, []), do: 0
 
   defp reenqueue(repo, rows) do
+    {rows, unknown} = Enum.split_with(rows, &Format.known?(&1.encryption_version))
+    log_unknown_formats(unknown)
+
     inserted =
       for row <- rows,
           {:ok, %Oban.Job{conflict?: false}} <-
@@ -406,6 +425,18 @@ defmodule Engram.Attachments.Verify do
 
     _ = count_reenqueues(repo, inserted)
     length(inserted)
+  end
+
+  # A row a newer release wrote in a format this one cannot read is left
+  # pending (never a verdict); the stuck alert keeps it visible, and the
+  # sweep goes on with every other row.
+  defp log_unknown_formats([]), do: :ok
+
+  defp log_unknown_formats(rows) do
+    Logger.error(
+      "attachment verify sweep skipped rows of an unknown format",
+      Metadata.with_category(:error, :oban, total_count: length(rows))
+    )
   end
 
   # One statement per page. Matching `storage_key` keeps a newer write
