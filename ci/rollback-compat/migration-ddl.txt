@@ -133,3 +133,7 @@
 20261216150100 CREATE INDEX public.attachment_uploads_v3_budget
 20261216151000 ALTER TABLE public.attachments
 20261216151000 ALTER TABLE public.attachments
+
+# index_notes_trashed_user_deleted_at_expand (Engram#2996): one partial index
+# built CONCURRENTLY (BoundedIndexBuildV2), nothing to drop on a fresh build.
+20261216120000 CREATE INDEX public.notes_trashed_user_deleted_at
