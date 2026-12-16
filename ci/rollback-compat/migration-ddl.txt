@@ -110,11 +110,11 @@
 
 # create_monthly_metrics_rollups_expand (D4): two tables, each with its
 # primary key index and foreign keys (ALTER TABLE), plus the user_id index.
-20261216100000 CREATE TABLE public.user_monthly_metrics
-20261216100000 CREATE INDEX public.user_monthly_metrics_pkey
-20261216100000 ALTER TABLE public.user_monthly_metrics
-20261216100000 CREATE TABLE public.vault_monthly_metrics
-20261216100000 CREATE INDEX public.vault_monthly_metrics_pkey
-20261216100000 ALTER TABLE public.vault_monthly_metrics
-20261216100000 ALTER TABLE public.vault_monthly_metrics
-20261216100000 CREATE INDEX public.vault_monthly_metrics_user_id_index
+20261216110000 CREATE TABLE public.user_monthly_metrics
+20261216110000 CREATE INDEX public.user_monthly_metrics_pkey
+20261216110000 ALTER TABLE public.user_monthly_metrics
+20261216110000 CREATE TABLE public.vault_monthly_metrics
+20261216110000 CREATE INDEX public.vault_monthly_metrics_pkey
+20261216110000 ALTER TABLE public.vault_monthly_metrics
+20261216110000 ALTER TABLE public.vault_monthly_metrics
+20261216110000 CREATE INDEX public.vault_monthly_metrics_user_id_index
