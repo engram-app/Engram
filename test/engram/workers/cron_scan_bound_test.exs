@@ -45,7 +45,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.VectorCachePrune => "batched deletes by age",
     Engram.Workers.AnalyticsEventsPrune => "batched deletes by age",
     Engram.Workers.TrashPurge =>
-      "trashed notes past 30 days, notes_trashed_deleted_at (partial, oldest first), up to 3 keyset pages of 500 rows, 50 purged per run, 10 per tenant; off unless the trash_purge flag is on",
+      "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 20 due rows for each of 50 served owners; 50 purged per run, 10 per tenant; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
     Engram.Workers.CrdtCompact =>
       "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",

@@ -24,13 +24,25 @@ defmodule Engram.Workers.TrashPurge do
   (`Billing.trash_retention_days/1`), so nothing still restorable is
   stripped.
 
-  Only notes a user trashed (`HardDelete.user_trashed/1`): rename
-  tombstones are kept. Discovery reads `notes_trashed_deleted_at` in
-  keyset pages of `@page`, oldest first, at most `@pages` pages a run
-  (SQL phase 2 T1c, fair discovery). An owner whose share is full, or whose
-  next note is still inside its window (so all its later ones are too),
-  is left out of the following pages: one owner with thousands of old
-  notes cannot fill every page and starve the rest.
+  Only notes a user trashed (`HardDelete.user_trashed/0`): rename
+  tombstones are kept. Discovery is per owner, on
+  `notes_trashed_user_deleted_at` (Engram#2996), so the rows a run reads do
+  not grow with any owner's backlog:
+
+    1. Walk up to `@owners` owners in `user_id` order from a persisted
+       cursor (`Engram.Maintenance.Cursor`), one index descent each: an
+       owner's first entry is its oldest trash. One row per owner.
+    2. Load those owners' windows in a fixed number of queries
+       (`cutoffs/2`), and keep the owners whose oldest note is due.
+    3. Serve the `batch` owners with the oldest due note: read each one's
+       due notes from its own index range, at most `per_tenant` plus
+       `@held_slack` rows (room for notes held by a `TrashPurgeNote` job).
+
+  So a run reads at most `@owners + 1` walk rows plus `batch * (per_tenant
+  + @held_slack)` note rows. An owner on a 365-day window with 200k
+  not-yet-due notes costs one walk row. The next run resumes at the first
+  owner left waiting, else after the walk; a walk that reached the end
+  starts over.
 
   Per-note isolation (T1c): a strip that raises hands its note to its own
   `Engram.Workers.TrashPurgeNote` job and the batch goes on. Discovery skips
@@ -54,6 +66,7 @@ defmodule Engram.Workers.TrashPurge do
   alias Engram.Billing
   alias Engram.Jobs
   alias Engram.Logger.Metadata
+  alias Engram.Maintenance.Cursor
   alias Engram.Notes.HardDelete
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -62,10 +75,12 @@ defmodule Engram.Workers.TrashPurge do
   require Logger
 
   @min_days 30
-  @page 500
-  @pages 3
+  @owners 1_000
+  @held_slack 10
   @per_tenant 10
   @batch 50
+  @cursor "trash_purge"
+  @first_uuid "00000000-0000-0000-0000-000000000000"
 
   @failed_event [:engram, :trash_purge, :failed]
 
@@ -80,20 +95,20 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   @doc false
-  def run(batch, per_tenant) do
+  def run(batch, per_tenant, owners \\ @owners) do
     Repo.maintenance_only(
       "trash_purge",
       "RLS is enforced and no maintenance pool is configured, so discovery would read zero rows",
-      fn -> purge(batch, per_tenant) end
+      fn -> purge({batch, per_tenant, owners}) end
     )
   end
 
-  defp purge(batch, per_tenant) do
+  defp purge(caps) do
     now = DateTime.utc_now()
 
     counts =
       DateTime.add(now, -@min_days, :day)
-      |> discover(now, batch, per_tenant)
+      |> discover(now, caps)
       |> Enum.map(fn {note, cutoff} -> purge_one(note, cutoff) end)
       |> Enum.frequencies()
 
@@ -107,123 +122,185 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   # The run's notes, oldest first, as `{note, owner_cutoff}`: at most
-  # `per_tenant` per owner and `batch` in all, from at most `@pages` keyset
-  # pages. `out` holds the owners left out of later pages (share full, or
-  # the rest of their trash not yet due).
-  defp discover(scan_cutoff, now, batch, per_tenant) do
-    state = %{taken: [], n: 0, per_owner: %{}, cutoffs: %{}, out: MapSet.new(), at: nil, ties: []}
-    discover(state, scan_cutoff, now, {batch, per_tenant}, @pages)
+  # `per_tenant` per owner and `batch` in all (see the moduledoc's steps).
+  defp discover(scan_cutoff, now, {batch, per_tenant, owners}) do
+    start = with %{"user_id" => id} <- Cursor.get(@cursor), do: id
+    {window, next} = walk(start, owners)
+
+    due = for {owner, oldest} <- window, DateTime.before?(oldest, scan_cutoff), do: owner
+    cutoffs = cutoffs(due, now)
+
+    {served, waiting} =
+      window
+      |> Enum.filter(fn {owner, oldest} ->
+        Map.has_key?(cutoffs, owner) and DateTime.before?(oldest, cutoffs[owner])
+      end)
+      |> Enum.sort_by(&elem(&1, 1), DateTime)
+      |> Enum.split(batch)
+
+    resume(window, waiting, next)
+    take(served, cutoffs, batch, per_tenant)
   end
 
-  defp discover(state, scan_cutoff, now, {batch, _} = caps, pages_left) do
-    rows = page(scan_cutoff, state)
+  # Up to `owners` owners with trash, in `user_id` order from `start`
+  # (inclusive), each with its oldest trashed note's `deleted_at`, plus the
+  # owner after them (where the next run starts), or nil at the end. A loose
+  # index scan: each step is one descent of `notes_trashed_user_deleted_at`
+  # past the previous owner, whatever that owner's backlog.
+  defp walk(start, owners) do
+    first =
+      from(n in HardDelete.user_trashed(),
+        where: n.user_id >= type(^(start || @first_uuid), Ecto.UUID),
+        order_by: [n.user_id, n.deleted_at],
+        limit: 1,
+        select: %{user_id: n.user_id, deleted_at: n.deleted_at}
+      )
+
+    after_owner =
+      from(n in HardDelete.user_trashed(),
+        where: n.user_id > parent_as(:owner).user_id,
+        order_by: [n.user_id, n.deleted_at],
+        limit: 1,
+        select: %{user_id: n.user_id, deleted_at: n.deleted_at}
+      )
+
+    step =
+      from(o in "trash_purge_owners",
+        as: :owner,
+        inner_lateral_join: nx in subquery(after_owner),
+        on: true,
+        where: o.walked <= ^owners,
+        select: %{user_id: nx.user_id, deleted_at: nx.deleted_at, walked: o.walked + 1}
+      )
+
+    seed =
+      from(f in subquery(first),
+        select: %{user_id: f.user_id, deleted_at: f.deleted_at, walked: 1}
+      )
+
+    rows =
+      from(o in "trash_purge_owners",
+        select: {type(o.user_id, Ecto.UUID), type(o.deleted_at, :utc_datetime_usec)}
+      )
+      |> recursive_ctes(true)
+      |> with_cte("trash_purge_owners", as: ^union_all(seed, ^step))
+      |> read()
+      # Walk order is `user_id` order (lowercase uuid text sorts as the
+      # bytes do); sorted here, not by an ORDER BY over the CTE.
+      |> Enum.sort_by(&elem(&1, 0))
+
+    case Enum.split(rows, owners) do
+      {window, [{next, _} | _]} -> {window, next}
+      {window, []} -> {window, nil}
+    end
+  end
+
+  # The next run starts at the first owner left waiting (its due notes were
+  # not reached this run), else at the owner after the walk; a walk that
+  # reached the end starts over.
+  defp resume(window, waiting, next) do
+    left = MapSet.new(waiting, &elem(&1, 0))
+
+    case Enum.find(window, &MapSet.member?(left, elem(&1, 0))) || {next, nil} do
+      {nil, _} -> Cursor.reset(@cursor)
+      {owner, _} -> Cursor.put(@cursor, %{"user_id" => owner})
+    end
+  end
+
+  # Each served owner's due notes from its own index range, oldest first,
+  # less those a `TrashPurgeNote` job holds: `per_tenant` an owner and
+  # `batch` in all, oldest first across owners.
+  defp take([], _cutoffs, _batch, _per_tenant), do: []
+
+  defp take(served, cutoffs, batch, per_tenant) do
+    owners = Enum.map(served, &elem(&1, 0))
+    ats = Enum.map(owners, &Map.fetch!(cutoffs, &1))
+
+    # The cutoff as a row compare on `(user_id, deleted_at)`: with the owner
+    # pinned it means `deleted_at < cutoff`, but only
+    # `notes_trashed_user_deleted_at` takes it as an index condition, so
+    # `notes_trashed_deleted_at` could serve this only as an ordered walk
+    # filtering on both, through every other owner's older trash.
+    due =
+      from(n in HardDelete.user_trashed(),
+        where:
+          n.user_id == parent_as(:owner).user_id and
+            fragment(
+              "(?, ?) < (?, ?)",
+              n.user_id,
+              n.deleted_at,
+              parent_as(:owner).user_id,
+              parent_as(:owner).cutoff
+            ),
+        order_by: n.deleted_at,
+        limit: ^(per_tenant + @held_slack),
+        select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id, deleted_at: n.deleted_at}
+      )
+
+    rows =
+      from(
+        o in fragment(
+          "SELECT * FROM unnest(?::uuid[], ?::timestamptz[]) AS o(user_id, cutoff)",
+          type(^owners, {:array, Ecto.UUID}),
+          type(^ats, {:array, :utc_datetime_usec})
+        ),
+        as: :owner,
+        inner_lateral_join: n in subquery(due),
+        on: true,
+        select: n
+      )
+      |> read()
 
     free =
       rows |> Enum.map(& &1.id) |> then(&Jobs.reject_held(TrashPurgeNote, &1)) |> MapSet.new()
 
-    state = rows |> Enum.reduce(state, &consider(&1, &2, free, now, caps)) |> after_page(rows)
-
-    if length(rows) == @page and state.n < batch and pages_left > 1,
-      do: discover(state, scan_cutoff, now, caps, pages_left - 1),
-      else: Enum.reverse(state.taken)
+    rows
+    |> Enum.filter(&MapSet.member?(free, &1.id))
+    |> Enum.group_by(& &1.user_id)
+    |> Enum.flat_map(fn {owner, notes} ->
+      notes
+      |> Enum.sort_by(& &1.deleted_at, DateTime)
+      |> Enum.take(per_tenant)
+      |> Enum.map(&{&1, Map.fetch!(cutoffs, owner)})
+    end)
+    |> Enum.sort_by(&elem(&1, 0).deleted_at, DateTime)
+    |> Enum.take(batch)
   end
 
-  defp consider(row, state, free, now, {batch, per_tenant}) do
-    if state.n >= batch or MapSet.member?(state.out, row.user_id),
-      do: state,
-      else: consider_owner(row, state, free, now, per_tenant)
+  # Cross-tenant, on the maintenance pool: `run/3` refuses where that would
+  # read blind (`Repo.maintenance_only/3`).
+  defp read(query), do: Repo.cross_tenant(fn -> Repo.maintenance().all(query) end)
+
+  # The strip cutoff of each of `owners` at `now`, as `cutoff/2` computes
+  # it: the users with their subscriptions in two reads and the overrides in
+  # one (`Billing.trash_retention_days_by_user/1`), whatever the owner count.
+  # Cross-tenant like discovery, so only for `run/3`; `cutoff/2` stays
+  # tenant-scoped for `TrashPurgeNote`.
+  defp cutoffs([], _now), do: %{}
+
+  defp cutoffs(owners, now) do
+    days =
+      from(u in User, where: u.id in type(^owners, {:array, Ecto.UUID}), preload: :subscription)
+      |> read()
+      |> Billing.trash_retention_days_by_user()
+
+    Map.new(owners, &{&1, window_cutoff(Map.get(days, &1), now)})
   end
-
-  defp consider_owner(row, state, free, now, per_tenant) do
-    owner = row.user_id
-    {cutoff, state} = owner_cutoff(state, owner, now)
-    count = Map.get(state.per_owner, owner, 0)
-
-    cond do
-      # Pages are oldest first, so an owner's later notes are younger still:
-      # a longer restore window leaves them all out of this run.
-      DateTime.compare(row.deleted_at, cutoff) != :lt or count >= per_tenant ->
-        %{state | out: MapSet.put(state.out, owner)}
-
-      # Its own TrashPurgeNote job owns it.
-      not MapSet.member?(free, row.id) ->
-        state
-
-      true ->
-        out = if count + 1 >= per_tenant, do: MapSet.put(state.out, owner), else: state.out
-
-        %{
-          state
-          | taken: [{row, cutoff} | state.taken],
-            n: state.n + 1,
-            per_owner: Map.put(state.per_owner, owner, count + 1),
-            out: out
-        }
-    end
-  end
-
-  # The keyset: the next page starts at the last row's `deleted_at`, minus
-  # the ids already read at exactly that instant. A bulk delete stamps one
-  # `deleted_at` on every note it trashes, so ties are common, and the index
-  # is on `deleted_at` alone (no tiebreak column to order by).
-  defp after_page(state, []), do: state
-
-  defp after_page(state, rows) do
-    at = List.last(rows).deleted_at
-    tied = for r <- rows, r.deleted_at == at, do: r.id
-    %{state | at: at, ties: if(state.at == at, do: state.ties ++ tied, else: tied)}
-  end
-
-  defp owner_cutoff(state, owner, now) do
-    case state.cutoffs do
-      %{^owner => cutoff} ->
-        {cutoff, state}
-
-      cutoffs ->
-        cutoff = cutoff(owner, now)
-        {cutoff, %{state | cutoffs: Map.put(cutoffs, owner, cutoff)}}
-    end
-  end
-
-  # Oldest first on `notes_trashed_deleted_at`, from the keyset, leaving out
-  # the owners already served or not yet due.
-  defp page(scan_cutoff, state) do
-    query =
-      from(n in HardDelete.user_trashed(scan_cutoff),
-        select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id, deleted_at: n.deleted_at},
-        order_by: n.deleted_at,
-        limit: @page
-      )
-      |> after_key(state.at, state.ties)
-      |> without_owners(MapSet.to_list(state.out))
-
-    Repo.cross_tenant(fn -> Repo.maintenance().all(query) end)
-  end
-
-  defp after_key(query, nil, _ties), do: query
-
-  defp after_key(query, at, ties),
-    do: where(query, [n], n.deleted_at >= ^at and n.id not in type(^ties, {:array, Ecto.UUID}))
-
-  defp without_owners(query, []), do: query
-
-  defp without_owners(query, owners),
-    do: where(query, [n], n.user_id not in type(^owners, {:array, Ecto.UUID}))
 
   @doc """
   The strip cutoff for `user_id`'s trash at `now`: the longer of 30 days and
-  the owner's plan restore window. Shared with `TrashPurgeNote`.
+  the owner's plan restore window. Used by `TrashPurgeNote`.
   """
   @spec cutoff(Ecto.UUID.t(), DateTime.t()) :: DateTime.t()
   def cutoff(user_id, now) do
-    days =
-      case Repo.get(User, user_id) do
-        %User{} = user -> max(@min_days, Billing.trash_retention_days(user))
-        nil -> @min_days
-      end
-
-    DateTime.add(now, -days, :day)
+    case Repo.get(User, user_id) do
+      %User{} = user -> window_cutoff(Billing.trash_retention_days(user), now)
+      nil -> window_cutoff(nil, now)
+    end
   end
+
+  # A missing user keeps the 30-day floor.
+  defp window_cutoff(days, now), do: DateTime.add(now, -max(@min_days, days || @min_days), :day)
 
   @doc """
   Counts one purge failure (`trash_purge_failed_total{reason}`): `"raised"`
