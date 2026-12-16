@@ -333,6 +333,8 @@ defmodule Engram.Search do
         phase(:build, fn -> result |> scrub_result_utf8() |> window_texts(query) end)
       end)
 
+    log_failure(result, Keyword.get(opts, :mode, :hybrid), started_at)
+
     emit_search_performed(
       user,
       result,
@@ -1268,6 +1270,47 @@ defmodule Engram.Search do
   # crash inside the degrade branch and 500 the request — the error handler added
   # to make degradation observable would be the thing defeating degradation. So
   # atoms only for the readable label; anything else collapses to a constant.
+  # One warn line and one counter event per failed request (#2184). A failed
+  # search is a 200 to the caller ("Search unavailable."), so without this an
+  # outage is invisible in Loki. Bounded fields only: store, reason label and
+  # error class, never the query, ids or a response body. Caller mistakes
+  # (`input_error_message/1`) are not failures.
+  defp log_failure({:error, reason}, mode, started_at) do
+    if input_error_message(reason) == nil do
+      store = failure_store(mode, reason)
+      label = error_label(reason)
+
+      Logger.warning(
+        "search failed",
+        Metadata.with_category(:warning, :search,
+          store: store,
+          reason: label,
+          error_class: error_class(reason),
+          duration_ms: System.monotonic_time(:millisecond) - started_at
+        )
+      )
+
+      :telemetry.execute([:engram, :search, :failed], %{count: 1}, %{store: store, reason: label})
+    end
+
+    :ok
+  end
+
+  defp log_failure(_result, _mode, _started_at), do: :ok
+
+  # The store the failure came from, by what the mode reads. Hybrid reads
+  # both legs together, so only a keyword-store failure names itself.
+  defp failure_store(_mode, :keyword_degraded), do: :keyword
+  defp failure_store(mode, _reason) when mode in [:vector, :similar], do: :dense
+  defp failure_store(:keyword, _reason), do: :sparse
+  defp failure_store(_hybrid, _reason), do: :hybrid
+
+  defp error_class(%mod{}), do: inspect(mod)
+  defp error_class({status, _body}) when is_integer(status), do: "http"
+  defp error_class(reason) when is_atom(reason), do: "atom"
+  defp error_class(reason) when is_tuple(reason), do: "tuple"
+  defp error_class(_reason), do: "other"
+
   defp error_label(%Req.TransportError{reason: r}) when is_atom(r), do: "transport_#{r}"
   defp error_label(%Req.TransportError{}), do: "transport_other"
   defp error_label({status, _body}) when is_integer(status), do: "http_#{status}"

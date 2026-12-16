@@ -547,6 +547,40 @@ defmodule Engram.SearchTest do
       assert {:error, _} = Search.search(user, vault, "iron panel", mode: :vector)
     end
 
+    test "a failed search logs one bounded line and emits a counter event",
+         %{user: user, vault: vault} do
+      Engram.MockEmbedder
+      |> expect(:embed_texts, fn _, _ -> {:error, :unavailable} end)
+
+      ref = make_ref()
+      test_pid = self()
+      handler = "search-failed-#{inspect(ref)}"
+
+      :telemetry.attach(
+        handler,
+        [:engram, :search, :failed],
+        fn _event, measurements, meta, _ -> send(test_pid, {ref, measurements, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :unavailable} =
+                   Search.search(user, vault, "secret iron panel", mode: :vector)
+        end)
+
+      assert log =~ "search failed"
+      assert log =~ "store=dense"
+      assert log =~ "reason=unavailable"
+      assert log =~ "error_class=atom"
+      refute log =~ "secret iron panel"
+      assert length(Regex.scan(~r/search failed/, log)) == 1
+
+      assert_received {^ref, %{count: 1}, %{store: :dense, reason: "unavailable"}}
+    end
+
     test "hybrid degrades (does not raise) when the transport reason is a TUPLE",
          %{bypass: bypass, user: user, vault: vault} do
       # Mint/Req surface TLS failures as tuples, e.g.
