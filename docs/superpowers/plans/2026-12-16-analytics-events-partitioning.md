@@ -25,7 +25,8 @@ own yes._
 
 | PR | Items | Kind | Failing-first test |
 |---|---|---|---|
-| P1a owner role and function | `engram_analytics_owner` (NOLOGIN) in `prepare_database/0` and a role-guarded migration; `CREATE` on `public`, `REFERENCES` on `users`, membership for the migrator; function `analytics_events_partitions(ahead, raw_days, kept_days, raw_events)` SECURITY DEFINER, `search_path` pinned, `EXECUTE` to `engram_maintenance` only; returns zeros while unpartitioned | migration + release code | function boundary test (spec 7.7): app role denied, maintenance allowed, bad input raises |
+| P1a owner role, create function, worker | `engram_analytics_owner` (NOLOGIN) in `prepare_database/0` and a role-guarded migration; `CREATE` on `public`, membership for the migrator; function `analytics_events_create_partitions(ahead, raw_events)` SECURITY DEFINER, `search_path = ''`, `TimeZone = 'UTC'`, every name qualified, partitions found via `pg_inherits`, `EXECUTE` to `engram_maintenance` only; returns zeros while unpartitioned; `Engram.Workers.AnalyticsPartitions` daily cron plus boot run, `ahead = 3`, telemetry `months_ahead` (no-op until the swap, so every rollback target keeps creating months) | migration + release code + worker | function boundary test (spec 7.7): app role denied, maintenance allowed, bad input raises, temp-table and `public.format` shadowing ignored |
+| P1d explicit erasure | The `users` row delete in `Accounts.Lifecycle` also deletes the user's `analytics_events` rows, plus a one-minute Oban follow-up (the parent will carry no FK, spec section 5) | code | spec 7.8 on a fixture whose `analytics_events` has no FK |
 | P1b partition-safe prune and logging | `AnalyticsEventsPrune`: outer DELETE in both sweeps adds `inserted_at < cutoff`; `EventLog.insert/1` logs the SQLSTATE in `analytics events not stored` | code | prune deletes only rows past the cutoff when the outer predicate is checked on a partitioned fixture; insert into an unpartitioned range logs 23514 |
 | P1c inventory | `rls_coverage_test` reads relkind `r` and `p` and skips `relispartition`; grep test: no leaf name in `lib/` | test infra | red on a test DB with one attached leaf |
 
@@ -40,8 +41,8 @@ Gate to P2: 48 h clean.
 
 | PR | Items | Kind | Failing-first test |
 |---|---|---|---|
-| P2a swap boot steps | `AnalyticsPartitionSwap` (kill switch `analytics_partition_swap`, default on) and `AnalyticsPartitionUnswap` (`analytics_partition_unswap`, default off), spec section 3; test bootstrap runs the swap so the suite is on prod's shape | boot steps | spec 7.3 (no scan, FK and indexes adopted), 7.4 (old statement across the swap, routing), 7.5 (leftover CHECK), 7.6 (unswap before and after B) |
-| P2b partition worker and monitor | `Engram.Workers.AnalyticsPartitions` daily cron plus boot run, `ahead = 3`, drops off unless `analytics_partition_drop` (P2 default off); telemetry `months_ahead`; Grafana alert `months_ahead < 2` for 24 h or no success in 48 h; Loki alert on SQLSTATE 23514 | worker + alert | creates exactly 3 months, idempotent; emits `months_ahead` |
+| P2a swap boot steps | `AnalyticsPartitionSwap` (kill switch `analytics_partition_swap`, default on; its CHECK cleanup runs whatever the switch says) and `AnalyticsPartitionUnswap` (`analytics_partition_unswap`, default off), spec section 3; parent has no FK; test bootstrap runs the swap so the suite is on prod's shape | boot steps | spec 7.3 (no scan, indexes adopted, no `users` lock), 7.4 (old statement across the swap, routing), 7.5 (CHECK never left behind, also with the switch off), 7.6 (unswap before and after B) |
+| P2b monitor | Grafana alert `months_ahead < 2` for 24 h or no success in 48 h; Loki alert on SQLSTATE 23514 | alert | creates exactly 3 months once partitioned, idempotent; emits `months_ahead` |
 | P2c legacy-scoped row prune | When partitioned, both sweeps add `inserted_at < B` (B read from legacy's bound); `PrunePlansTest`, `AnalyticsEventsBrinPlanTest` pin the new plans | code | the prune never deletes a row in a month leaf; plan tests |
 | P2d rollback-compat | `ci/rollback-compat/analytics-partitions`: P1's `EventLog`, Insights reports and prune against the partitioned schema | CI | the pair fails if a P1 path breaks on the new shape |
 
@@ -51,8 +52,9 @@ Gate to P2: 48 h clean.
 | S2: `analytics_partition_unswap: true` in prod flags, opened green, not merged | with S3 | only if used |
 | S3: `analytics_partition_swap: true`, then force a new ECS deployment in 23:00-04:00 UTC | P2 live 48 h | **yes + manual RDS snapshot** (verified `available`) |
 
-Staging run (before S3): swap on a staging copy at prod size; measure the
-VALIDATE time against the 15 s boot budget; the previous release inserts
+Staging run (before S3): swap on a staging copy at prod size; VALIDATE
+must take at most 5 s cold so two lock attempts fit the shared 15 s boot
+budget (else the spec section 3 fallback is decided before P2 merges); the previous release inserts
 across the swap with no error; unswap and re-swap once.
 
 Watch after S3: `analytics_partition_swap done` logged once; `months_ahead =
@@ -72,7 +74,7 @@ Gate to P3: 48 h clean after B.
 
 | PR | Items | Kind | Failing-first test |
 |---|---|---|---|
-| P3a drop retention | Function drops raw leaves at month end + `raw_days`, whole months at month start + `kept_days`, legacy at B + `kept_days`; `analytics_partition_drop` code default on; `analytics_raw_retention: false` passes 730 | function (migration `CREATE OR REPLACE`) + worker | spec 7.1 (the 35,001-row cap test; on main 5,001 rows remain) and 7.2 (edges) |
+| P3a drop retention | New function `analytics_events_drop_partitions(raw_days, kept_days)` (same hardening as P1a): drops raw leaves at month end + `raw_days`, whole months at month start + `kept_days - 7`, legacy at B + `kept_days`; the worker calls it only when `analytics_partition_drop` (code default on) is true; `analytics_raw_retention: false` passes 730. A rollback to P2 stops drops because P2 never calls it | new function (migration) + worker | spec 7.1 (the 35,001-row cap test; on main 5,001 rows remain) and 7.2 (edges) |
 | P3b report edge | Insights returns `events_since` (oldest kept month start) and clamps the 730-day window to it | code | a 730-day report marks the dropped edge unknown |
 
 | S step | When | Needs Todd |

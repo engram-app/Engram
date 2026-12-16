@@ -143,12 +143,12 @@ function (section 4), which writes it into each new month's raw bound.
 | Class | Drop rule | Real age on disk | Why this side |
 |---|---|---|---|
 | Raw | drop month M's raw leaf when M's END is 90 or more days ago | 90 to about 121 days | Insights reads raw events 90 days back (`raw_since/1`); dropping early would undercount |
-| Kept | drop month M when M's START is 730 or more days ago | about 700 to 730 days | the privacy policy says "up to 2 years", so never older than 730 days |
+| Kept | drop month M when M's START is 723 (730 - 7) or more days ago | about 693 to 723 days | the privacy policy says "up to 2 years", so never older than 730 days, with a week of slack for missed daily runs |
 | Legacy | row deletes, as today, until every row is older than 730 days, then drop | exact, as today | it holds both classes |
 
 Raw rows live up to about 31 days longer than today's exact 90. That is an
 internal limit, not a policy promise, and the Insights clamp keeps reading
-exactly 90 days, so reports do not change. Kept rows go up to about 30 days
+exactly 90 days, so reports do not change. Kept rows go up to about 37 days
 before 730; only a report run with the maximum 730-day window can notice,
 so the plan adds `events_since` (start of the oldest kept month) to the
 report like `activity_since` (P3). Weekly raw leaves would tighten the raw
@@ -196,7 +196,7 @@ step); two separate tables (every reader would need a `UNION ALL`).
 
 ### How the swap avoids a long lock
 
-Three facts make every step a catalog change:
+Four facts make every step a catalog change:
 
 1. **No copy:** the old table is renamed and attached, not rewritten.
 2. **No validation scan at attach:** attaching a table as a partition
@@ -205,12 +205,22 @@ Three facts make every step a catalog change:
    table lets Postgres skip that scan. The CHECK is added `NOT VALID`
    (brief lock, no scan), then validated under SHARE UPDATE EXCLUSIVE (reads
    and writes continue while it scans the heap).
-3. **Indexes and FK are reused:** the parent's indexes are declared with
-   the same definitions as legacy's existing ones, so attach adopts them
-   instead of building new ones. Legacy's FK to `users` matches the
-   parent's FK, so attach adopts it instead of validating a new one. Both
-   are asserted by tests (section 7) because a mismatch silently turns into
-   a build or a scan under lock.
+3. **Indexes are reused:** the parent's indexes are declared with the same
+   definitions as legacy's existing ones, so attach adopts them instead of
+   building new ones. Asserted by a test (section 7) because a mismatch
+   silently turns into a build under lock.
+4. **No foreign key on the partitioned parent.** A parent FK to `users`
+   would be cloned onto every leaf. Creating or attaching a leaf with an FK
+   locks `users` SHARE ROW EXCLUSIVE (blocks signups and every `users`
+   write), and dropping a leaf with an FK removes its constraint, which
+   takes ACCESS EXCLUSIVE on `users` (Postgres `RemoveConstraintById`),
+   blocking every read of `users`, auth included, for as long as the drop
+   waits (up to its 2 s `lock_timeout`, with every new `users` query queued
+   behind it). That would hit `users` at every swap, every monthly create
+   and every retention drop (deduced from the Postgres source; section 9
+   has the staging `pg_locks` check). Legacy keeps its own FK as a
+   partition-local constraint (allowed) until legacy is dropped; erasure
+   for rows from B on is explicit (section 5).
 
 B (the cutover month start) is the first day of the month after the swap
 runs, or the month after that if fewer than 7 days remain. Until B every
@@ -224,23 +234,35 @@ for Todd's yes), must never fail boot, and retries on the next boot. Flags
 key `analytics_partition_swap`, default on (self-host has no flags source,
 so it converges on its own); prod sets it `false` before the release ships.
 
+0. **Cleanup, whatever the kill switch says** (the `NotesRepack` cleanup
+   pattern). If `analytics_events` is not partitioned and still carries
+   `analytics_events_before_cutover`, drop it. This runs even when
+   `analytics_partition_swap` is `false`, so the step is registered with
+   the cleanup outside the flag gate (or as a second, always-on step).
+   Why: a CHECK left behind by an aborted swap rejects every insert from
+   its B on (SQLSTATE 23514 on the whole 5 s `EventLog` batch, so every
+   analytics row is lost from B until someone notices). The natural abort
+   (the swap defers, the operator sets the flag back to `false`) would
+   otherwise leave it forever.
 1. If `analytics_events` is already partitioned (`pg_partitioned_table`),
    mark done.
-2. Pick B. Drop any leftover `analytics_events_before_cutover` constraint
-   from an earlier deferred run (it would otherwise reject inserts at its
-   old B).
+2. Pick B. All date math and every bound literal in UTC (`SET LOCAL
+   TimeZone = 'UTC'`, bounds written as `'2027-02-01 00:00:00+00'`):
+   `inserted_at` is `timestamptz`, so a bare `'2027-02-01'` would be read
+   in the session time zone.
 3. `ALTER TABLE analytics_events ADD CONSTRAINT analytics_events_before_cutover
    CHECK (inserted_at < B) NOT VALID` via `BootStep.exclusive/5`.
+   (`inserted_at` is `NOT NULL`, so this CHECK implies the range bound's
+   `IS NOT NULL` part and the attach can skip its scan.)
 4. `ALTER TABLE analytics_events VALIDATE CONSTRAINT ...` (SHARE UPDATE
-   EXCLUSIVE; heap scan of about 260 MB, inside the 15 s budget). On a
-   timeout or error: drop the constraint, then defer.
+   EXCLUSIVE; heap scan of about 260 MB).
 5. One transaction through `BootStep.exclusive/5` (ACCESS EXCLUSIVE on the
-   old table, `lock_timeout` 5 s, 3 attempts):
+   old table, `lock_timeout` 5 s, as many attempts as the budget leaves):
    - rename `analytics_events` to `analytics_events_legacy`, and its
      indexes, pkey and FK to `*_legacy` names;
    - `CREATE TABLE analytics_events (LIKE analytics_events_legacy INCLUDING
-     DEFAULTS) PARTITION BY RANGE (inserted_at)`, the FK to `users` with
-     `ON DELETE CASCADE`, partitioned indexes `(user_id, inserted_at)`,
+     DEFAULTS) PARTITION BY RANGE (inserted_at)`, no FK (fact 4 above),
+     partitioned indexes `(user_id, inserted_at)`,
      `(event, inserted_at)`, BRIN `(inserted_at)` (same definitions as
      legacy's), no primary key (section 5);
    - create the months B, B+1, B+2 detached, each with its raw and kept
@@ -250,6 +272,23 @@ so it converges on its own); prod sets it `false` before the release ships.
    - grants on the parent (section 5) and ownership to
      `engram_analytics_owner`.
 6. Ledger done. Log `analytics_partition_swap done cutover=B legacy_rows=<reltuples>`.
+
+On any failure or deferral after step 3 (VALIDATE timeout, lock timeouts,
+budget spent, an error), the step drops the CHECK in the same session
+before it returns; step 0 is the backstop if that drop also times out.
+The next boot redoes steps 3 and 4.
+
+**Boot budget.** `BootStep` has ONE 15 s budget for all steps of a boot
+(`lib/engram/release/boot_step.ex`), and each statement's
+`statement_timeout` is what is left of it. The VALIDATE scan and the swap
+transaction share it, so "3 attempts of 5 s" cannot all fit after a
+multi-second VALIDATE: the real number is whatever the remainder allows,
+often one. The staging run (plan, P2) must show VALIDATE on a prod-size
+copy taking at most 5 s cold, leaving two lock attempts. If it does not,
+the fallback is NOT a one-off eval like `NotesRepack` (self-host never runs
+those, and self-host must converge with no operator step): it is to move
+steps 3 to 5 into an owner-run path with its own budget that also runs on
+self-host, decided before P2 merges.
 
 Old code keeps working through the swap: the name, columns and types are
 the same. Postgres re-plans a cached statement against the new table after
@@ -279,23 +318,49 @@ A daily job needs to create and drop partitions, so:
   idempotently in `prepare_database/0` and by the P1 migration (same
   pattern as `engram_maintenance`). It owns the partitioned
   `analytics_events`, legacy and every partition. It gets `CREATE` on
-  schema `public` (to create leaves) and `REFERENCES` on `users` (for the
-  FK on new leaves). `prepare_database` grants it to the migrator role so
+  schema `public` (to create leaves); no `REFERENCES` (no FK on new
+  leaves, section 3). `prepare_database` grants it to the migrator role so
   future migrations can still alter the table.
-- One SQL function, `analytics_events_partitions(ahead int, raw_days int,
-  kept_days int, raw_events text[])`, SECURITY DEFINER, owned by
-  `engram_analytics_owner`, `SET search_path = pg_catalog, public`,
-  `EXECUTE` revoked from `PUBLIC` and granted to `engram_maintenance` only.
-  Because its owner only owns analytics tables, a bug or misuse can touch
-  nothing else. This is a security boundary; the review must read it as
-  one.
+- Two SQL functions, both SECURITY DEFINER, owned by
+  `engram_analytics_owner`, `EXECUTE` revoked from `PUBLIC` in the same
+  transaction that creates them and granted to `engram_maintenance` only:
+  - `analytics_events_create_partitions(ahead int, raw_events text[])`
+    (P1): creates missing months, never drops;
+  - `analytics_events_drop_partitions(raw_days int, kept_days int)` (P3,
+    a new function, not a `CREATE OR REPLACE` of the first): drops only.
+  Two functions, not one with a drop argument, so the kill switch is the
+  caller not calling: a rollback to P2 code (which never calls the drop
+  function) stops drops even though P3's migration stays applied, and
+  `analytics_partition_drop: false` means the worker skips the call.
+  Because their owner only owns analytics tables, a bug or misuse can
+  touch nothing else. This is a security boundary; the review must read it
+  as one.
 
-  It refuses out-of-range input: `ahead` 1..12, `raw_days` at least 90,
-  `kept_days` 365..730 (never past the policy's 2 years), `raw_days <=
-  kept_days`, each event name matching `^[a-z][a-z0-9_]{0,62}$`; every
-  identifier and literal goes through `format('%I' / '%L')`. It returns
-  `(created int, dropped int, months_ahead int)` and does nothing (returns
-  zeros and `months_ahead = -1`) when `analytics_events` is not partitioned.
+  Hardening, all required:
+  - `SET search_path = ''` and `SET TimeZone = 'UTC'` on both functions;
+    every relation written `public.<name>` and every function and operator
+    `pg_catalog.`-qualified. Not `pg_catalog, public`: without an explicit
+    `pg_temp`, Postgres searches the caller's temp schema FIRST for
+    relations, so the caller could shadow `analytics_events` with a temp
+    table; and on installs where `public` is writable by everyone
+    (`Engram.Release` `reset_baseline` re-grants `ALL ON SCHEMA public TO
+    public`; clusters upgraded from before PG15), `engram_app` could
+    create a `public.format(text, text, ...)` overload that beats the
+    variadic built-in and runs as the owner role.
+  - Partitions are found through `pg_inherits` / `pg_partition_tree` of
+    `public.analytics_events` and their bounds read from
+    `pg_get_expr(relpartbound)`, never by name pattern; `CREATE TABLE`
+    without `IF NOT EXISTS`, so a pre-planted table of the same name makes
+    the run fail loudly instead of attaching it.
+  - Input limits: `ahead` 1..12, `raw_days` at least 90, `kept_days`
+    365..730 (never past the policy's 2 years), `raw_days <= kept_days`,
+    each event name matching
+    `^[a-z][a-z0-9_]{0,62}$`; every identifier and literal goes through
+    `format('%I' / '%L')`.
+
+  The create function returns `(created int, months_ahead int)`, the drop
+  function `(dropped int)`; both do nothing (zeros, `months_ahead = -1`)
+  when `analytics_events` is not partitioned.
 
   Rejected alternative: the same function owned by the migrator (RDS
   master). Simpler, but a SECURITY DEFINER function under `rds_superuser`
@@ -304,8 +369,12 @@ A daily job needs to create and drop partitions, so:
 ### Creating ahead
 
 Oban worker `Engram.Workers.AnalyticsPartitions` (queue `maintenance`, on
-`Repo.maintenance()`), daily cron plus one run at boot (unique per day). It
-calls the function with `ahead = 3`, so the next three months always exist.
+`Repo.maintenance()`), daily cron plus one run at boot (unique per day),
+shipped in P1 (a no-op until the swap) so that every rollback target from
+P1 on keeps creating months. The swap creates B, B+1 and B+2: a release
+without the worker would give three months of runway before every insert
+fails with 23514. It calls the create function with `ahead = 3`, so the
+next three months always exist.
 For each missing month the function creates the month table and its two
 leaves as standalone tables, then attaches the month to the parent. Attach
 takes only SHARE UPDATE EXCLUSIVE on the parent, so inserts never wait;
@@ -326,18 +395,25 @@ so it is not used.
 ### Retention becomes DROP
 
 With `analytics_partition_drop` on (flags-only; code default on from P3,
-prod `false` until Todd's yes), the same function, same run:
+prod `false` until Todd's yes), the same worker run also calls the drop
+function, which:
 
 - drops each month's raw leaf whose month ended `raw_days` or more ago;
-- drops each whole month whose start is `kept_days` or more ago;
+- drops each whole month whose start is `kept_days - 7` or more days ago
+  (oldest row about 723 days), so a few days of missed runs (the alert
+  fires at 48 h) still never keep a row past 730;
 - drops legacy once B is `kept_days` or more ago (every row in it is
-  older than 730 days by then);
+  older than 730 days by then). Legacy still has its FK, so this one drop
+  (about 2029) takes ACCESS EXCLUSIVE on `users`: it runs under a 200 ms
+  `lock_timeout`, retried daily;
 - runs each `DROP TABLE` under `SET LOCAL lock_timeout = '2s'`. A dropped
   leaf's parent is locked ACCESS EXCLUSIVE for the catalog change only; a
   long operator report holding that month makes the drop time out, and the
   next day's run retries. `DETACH ... CONCURRENTLY` would avoid the parent
-  lock, but it cannot run inside a function (no transaction block) and is
-  not allowed where a DEFAULT partition exists (the kept leaf).
+  lock, but it cannot run inside a function (no transaction block), and
+  for a raw leaf it is also refused because its month parent has a DEFAULT
+  partition (the kept leaf). Leaves carry no FK, so a drop locks no
+  `users` table (section 3, fact 4).
 
 The row prune (`AnalyticsEventsPrune`) stays, scoped to legacy only: P2
 adds `inserted_at < B` (B read once per run from legacy's partition bound
@@ -377,14 +453,23 @@ goes in one statement whatever its row count (3.8M rows a day or 30).
   (`engram_app` and `engram_maintenance` SELECT, INSERT, UPDATE, DELETE;
   any operator or audit role grant copied from legacy's ACL in the swap
   step). Privileges are checked on the table named in the query, so access
-  through the parent needs no grants on leaves; leaves get none, and
-  nothing in `lib/` names a leaf (a test greps for it).
+  through the parent needs no grants on leaves, and nothing in `lib/`
+  names a leaf (a test greps for it). Leaves do pick up grants anyway:
+  `prepare_database` re-runs `GRANT ... ON ALL TABLES IN SCHEMA public TO
+  engram_maintenance` on every boot. Harmless (the same rights the parent
+  already gives), but no test may assert "leaves have no grants".
 - **Maintenance role:** reads (Insights) and the daily job connect as
   `engram_maintenance`. It needs `EXECUTE` on the function and the parent
   grants above, nothing on leaves.
 - **Erasure and user delete:** `delete_analytics_history/1` deletes by
   `user_id` through the parent (one index probe per leaf, about 30 leaves
-  at steady state). The FK cascade from `users` reaches every partition.
+  at steady state). The parent has no FK (section 3, fact 4), so the user
+  delete in `Accounts.Lifecycle` (the `users` row delete) must delete the
+  user's `analytics_events` rows explicitly in the same transaction,
+  through the parent, plus one Oban follow-up a minute later for a row the
+  5 s `EventLog` buffer wrote after the delete. Legacy's own FK still
+  cascades for legacy rows. This change ships in P1, before the swap, so
+  no release with a partitioned table lacks it.
 - **Unbounded readers** (`Insights.timeline/2`, the `paid` EXISTS, the
   snapshot's `keys_created`) touch every leaf through their index: about 30
   probes instead of 1. Fine at this leaf count; they would need a time bound
@@ -398,10 +483,10 @@ row prune is narrowed in P2 and the DROP retention starts in P3.
 
 | Step | Release | What | Gate before the next step | Rollback | Todd yes + snapshot |
 |---|---|---|---|---|---|
-| 1 | P1 | Migration: role `engram_analytics_owner`, the function (no-op while unpartitioned), grants. Code: prune's outer DELETE adds `inserted_at < cutoff` (partition-safe, harmless today); `EventLog` logs the SQLSTATE; `rls_coverage_test` inventory fix | 48 h clean | redeploy previous; `down` drops the function (role stays, owned by `prepare_database`) | release only |
-| 2 | P2 | Code: `AnalyticsPartitionSwap` and `AnalyticsPartitionUnswap` boot steps, `AnalyticsPartitions` worker (create-ahead only; drop flag defaults off in P2), prune scoped to `inserted_at < B` when partitioned, alert. Prod flags: `analytics_partition_swap: false` merged first | P2 live 48 h with the swap off | redeploy P1 | release only |
+| 1 | P1 | Migration: role `engram_analytics_owner`, the create function (no-op while unpartitioned), grants. Code: `AnalyticsPartitions` worker (create only, no-op while unpartitioned); explicit analytics delete in the user delete (section 5); prune's outer DELETE adds `inserted_at < cutoff` (partition-safe, harmless today); `EventLog` logs the SQLSTATE; `rls_coverage_test` inventory fix | 48 h clean | redeploy previous; `down` drops the function (role stays, owned by `prepare_database`). Rollback to a pre-P1 release after the swap leaves no create-ahead (three months of runway): the floor is raised to P1 with the swap | release only |
+| 2 | P2 | Code: `AnalyticsPartitionSwap` and `AnalyticsPartitionUnswap` boot steps, prune scoped to `inserted_at < B` when partitioned, alert. Prod flags: `analytics_partition_swap: false` merged first | P2 live 48 h with the swap off | redeploy P1 | release only |
 | 3 | P2 (flag) | Prod swap: flip `analytics_partition_swap` to true, force a new deployment in the 23:00-04:00 UTC window | 48 h clean, then B passes and new rows land in month B (count by leaf), then 48 h | before B: flip `analytics_partition_unswap` (pre-built flags PR) and redeploy. After B: code-only rollback to P1 or later; the shape stays | **yes + manual RDS snapshot** |
-| 4 | P3 | Code: drop retention in the function on by default, `events_since` in reports. Prod flags: `analytics_partition_drop: false` until step 5 | P3 live 48 h | redeploy P2 (drops stop) | release only |
+| 4 | P3 | Migration: the drop function (new, not a replace). Code: the worker calls it when `analytics_partition_drop` (default on) is true, `events_since` in reports. Prod flags: `analytics_partition_drop: false` until step 5 | P3 live 48 h | redeploy P2 (drops stop) | release only |
 | 5 | P3 (flag) | Prod: flip `analytics_partition_drop` to true in the week the first raw leaf qualifies (B = 2027-02-01 gives about 2027-05-30) and before it, so the 90-day bound holds | first drop logged with the expected leaf; 48 h | flag off stops further drops; dropped leaves come back only from the snapshot or PITR (7 days) | **yes + manual RDS snapshot** |
 | 6 | P4 | Cleanup once legacy is dropped (B + 730 days, about 2029-02) or when D5 replaces the table: delete the legacy row-prune code and the swap/unswap steps | none | redeploy P3 | release only |
 
@@ -435,22 +520,33 @@ both pool setups.
 3. **Swap step on a populated legacy table:** after the step the table is
    partitioned, legacy is attached `FROM (MINVALUE) TO (B)`, row count is
    unchanged, `pg_stat_user_tables.seq_scan` and `idx_scan` of legacy did
-   not move during the attach (no validation scan), legacy's FK shows the
-   parent's constraint as `conparentid` (adopted, not new), legacy's three
-   indexes are attached to the parent's (no build). Rerun is a no-op.
+   not move during the attach (no validation scan), legacy's three
+   indexes are attached to the parent's (no build), the parent has no FK
+   and legacy keeps its own. No lock on `users` is taken by the swap, a
+   create-ahead run or a drop (`pg_locks` sampled from a second session).
+   Rerun is a no-op.
 4. **Writes across the swap:** the previous release's insert statement,
    prepared before the swap, succeeds after it; a row before B routes to
    legacy and one after B to the raw or kept leaf of month B; an unknown
    event name lands in kept.
-5. **Leftover CHECK:** a deferred run that left the constraint is cleaned
-   up on the next boot; a forced VALIDATE timeout drops it before deferring.
+5. **Leftover CHECK:** a forced VALIDATE timeout and a forced attach lock
+   timeout both drop the constraint before deferring; a constraint left on
+   an unpartitioned table is dropped on the next boot with
+   `analytics_partition_swap: false` (cleanup ignores the kill switch).
 6. **Unswap:** before B, unswap restores an unpartitioned table with all
    rows; after B it refuses.
-7. **Function boundary:** `engram_app` cannot execute it; `engram_maintenance`
-   can; out-of-range `raw_days`, `kept_days`, `ahead` and a bad event name
-   raise; it creates exactly 3 months ahead and is idempotent.
+7. **Function boundary:** `engram_app` cannot execute either function;
+   `engram_maintenance` can; out-of-range `raw_days`, `kept_days`, `ahead`
+   and a bad event name raise; create makes exactly 3 months ahead and is
+   idempotent; a caller's temp table named `analytics_events` and a
+   `public.format` overload planted by another role change nothing; a
+   pre-planted `public.analytics_events_y<next>` table makes the run fail
+   instead of being attached; a non-UTC session `TimeZone` gives the same
+   bounds.
 8. **Erasure:** opt-out deletes a user's rows in legacy and in month
-   leaves; user delete cascades into both.
+   leaves; user delete removes both (legacy by FK cascade, month leaves by
+   the explicit delete), including a row inserted after the user row is
+   gone (the follow-up job).
 9. **Plans:** `PrunePlansTest` and `AnalyticsEventsBrinPlanTest` pin the
    legacy-scoped prune (they change because the query changes, not to make
    bad code pass; the PR says so); a time-bounded Insights query plans
@@ -487,15 +583,20 @@ schema before P2 merges.
 - **Prod lock risk:**
   - swap: ACCESS EXCLUSIVE on `analytics_events` for catalog statements
     only (milliseconds once granted). The wait is capped by a 5 s
-    `lock_timeout`, 3 tries, then the step defers to the next boot. While
+    `lock_timeout` per try, as many tries as the shared 15 s boot budget
+    leaves after VALIDATE (section 3), then the step drops its CHECK and
+    defers to the next boot. While
     it waits, `EventLog` flushes queue (rows stay in the buffer; the insert
     has a 15 s timeout) and operator reports wait. Run in the quiet window.
   - VALIDATE: no read or write blocked; about 260 MB of heap read.
   - create-ahead: SHARE UPDATE EXCLUSIVE on the parent; inserts never wait.
+    No lock on `users` (no FK on leaves).
   - drop: ACCESS EXCLUSIVE on an old month table (raw leaf) or on the
     parent (whole month), catalog only, 2 s `lock_timeout`, retried daily.
     Inserts into the current month queue at most 2 s behind a whole-month
-    drop, once a month.
+    drop, once a month. No lock on `users`: with a cloned FK each drop
+    would take ACCESS EXCLUSIVE on `users` and stall every auth lookup
+    for up to 2 s, about twice a month (section 3, fact 4).
 - **Planning:** about 30 leaves at steady state (25 kept months, about 4 raw,
   legacy until 2029). Partition pruning at plan or executor start keeps
   this cheap on PG 18.
@@ -506,7 +607,12 @@ schema before P2 merges.
 - That the RDS master can create `engram_analytics_owner`, grant itself
   membership with SET and INHERIT, and hand the table to it (PG 16+
   CREATEROLE rules, `maintenance-db-role.md`). Staging first, P1.
-- VALIDATE time on prod's 525 MB inside the 15 s boot budget (staging copy
-  at prod size; if it does not fit, the step gets its own budget like
-  `NotesRepack`).
+- VALIDATE time on prod's 525 MB, cold cache, at most 5 s so two lock
+  attempts fit the shared 15 s boot budget (staging copy at prod size). If
+  not, see the boot budget fallback in section 3 (not a `NotesRepack`-style
+  one-off eval: self-host never runs those).
+- The `users` lock claim behind section 3, fact 4 (deduced from the
+  Postgres source, not measured): on staging, attach and drop a scratch
+  leaf with an FK to a scratch referenced table and read `pg_locks`. The
+  design drops the FK either way; this only confirms the reason.
 - The delete-path WAL figure at scale (section 8 is an estimate).
