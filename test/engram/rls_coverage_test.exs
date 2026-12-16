@@ -23,6 +23,8 @@ defmodule Engram.RlsCoverageTest do
     analytics_events
     user_daily_metrics
     vault_daily_metrics
+    user_monthly_metrics
+    vault_monthly_metrics
     client_logs
     idempotency_keys
     client_origin_stats

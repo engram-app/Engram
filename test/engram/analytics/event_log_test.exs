@@ -217,7 +217,8 @@ defmodule Engram.Analytics.EventLogTest do
     end
 
     # The high-volume raw events (scale audit F1) keep 90 days; their
-    # rollups and every funnel event keep two years.
+    # rollups and every funnel event keep two years. `surface_active` is raw
+    # too (D4); its `_rollup` row stays.
     test "prunes high-volume raw events after 90 days, keeps rollups and funnel events" do
       now = DateTime.utc_now()
       old = DateTime.add(now, -91, :day)
@@ -229,10 +230,13 @@ defmodule Engram.Analytics.EventLogTest do
                  surface_active_rollup signed_up vault_populated) do
           %{event: event, props: %{}, inserted_at: old}
         end ++
-          [%{event: "mcp_tool_called", props: %{}, inserted_at: DateTime.add(now, -89, :day)}]
+          [
+            %{event: "mcp_tool_called", props: %{}, inserted_at: DateTime.add(now, -89, :day)},
+            %{event: "surface_active", props: %{}, inserted_at: DateTime.add(now, -89, :day)}
+          ]
       )
 
-      assert {:ok, 2} = perform_job(AnalyticsEventsPrune, %{})
+      assert {:ok, 3} = perform_job(AnalyticsEventsPrune, %{})
 
       assert Repo.all(from(e in Event, select: e.event, order_by: e.event)) ==
                ~w(mcp_tool_called mcp_tool_called_rollup signed_up surface_active
@@ -265,32 +269,85 @@ defmodule Engram.Analytics.EventLogTest do
       assert Repo.aggregate(Event, :count) == 1
     end
 
-    # Retention follows the readers: the operator reports look a user's
-    # metrics up up to two years back (the longest report window), but read
-    # vault metrics only for the last 30 days, and the per-user page within
-    # the default 180-day window.
-    test "prunes daily metrics: users after two years, vaults after 180 days" do
-      alias Engram.Insights.{UserDailyMetric, VaultDailyMetric}
+    # Daily metrics keep 90 days raw (D4). Each day is folded into its month
+    # in the same transaction that deletes it, so the totals survive.
+    test "folds user daily metrics into the month before deleting past 90 days" do
+      alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
+
+      user = insert(:user)
+      today = Date.utc_today()
+      d1 = Date.add(today, -91)
+      d2 = Date.add(d1, 1)
+      kept = Date.add(today, -89)
+
+      for {d, n} <- [{d1, 1}, {d2, 2}, {kept, 4}] do
+        Repo.insert!(%UserDailyMetric{
+          user_id: user.id,
+          date: d,
+          searches: n,
+          notes: n * 10,
+          web_edited: n == 1,
+          mcp_tool_calls: %{"search" => n, "write_note#{n}" => 1}
+        })
+      end
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.all(from(m in UserDailyMetric, select: m.date)) == [kept]
+
+      rollups = Repo.all(from(m in UserMonthlyMetric, where: m.user_id == ^user.id))
+      assert Enum.sum(Enum.map(rollups, & &1.days)) == 2
+      assert Enum.sum(Enum.map(rollups, & &1.searches)) == 3
+      assert Enum.sum(Enum.map(rollups, & &1.web_edit_days)) == 1
+
+      assert Enum.reduce(rollups, %{}, &Map.merge(&2, &1.mcp_tool_calls, fn _, a, b -> a + b end)) ==
+               %{"search" => 3, "write_note1" => 1, "write_note2" => 1}
+
+      assert Enum.find(rollups, &(&1.last_date == d2)).notes == 20
+
+      # A second run adds nothing: the folded days are gone.
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.aggregate(UserMonthlyMetric, :sum, :days) == 2
+    end
+
+    test "folds vault daily metrics into the month before deleting past 90 days" do
+      alias Engram.Insights.{VaultDailyMetric, VaultMonthlyMetric}
 
       user = insert(:user)
       vault = insert(:vault, user: user)
       today = Date.utc_today()
+      d1 = Date.add(today, -91)
+      d2 = Date.add(d1, 1)
+      kept = Date.add(today, -89)
 
-      for d <- [731, 729] do
-        Repo.insert!(%UserDailyMetric{user_id: user.id, date: Date.add(today, -d)})
-      end
-
-      for d <- [181, 179] do
+      for {d, n} <- [{d1, 1}, {d2, 2}, {kept, 4}] do
         Repo.insert!(
-          %VaultDailyMetric{vault_id: vault.id, user_id: user.id, date: Date.add(today, -d)},
+          %VaultDailyMetric{vault_id: vault.id, user_id: user.id, date: d, notes: n, tags: n},
           skip_tenant_check: true
         )
       end
 
       assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.all(from(m in VaultDailyMetric, select: m.date)) == [kept]
 
-      assert Repo.all(from(m in UserDailyMetric, select: m.date)) == [Date.add(today, -729)]
-      assert Repo.all(from(m in VaultDailyMetric, select: m.date)) == [Date.add(today, -179)]
+      rollups = Repo.all(from(m in VaultMonthlyMetric, where: m.vault_id == ^vault.id))
+      assert Enum.sum(Enum.map(rollups, & &1.days)) == 2
+      assert Enum.find(rollups, &(&1.last_date == d2)).notes == 2
+    end
+
+    test "with the analytics_raw_retention flag false, daily metrics keep the old windows" do
+      alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
+
+      :ok = Engram.ServiceConfig.put_override(:analytics_raw_retention, false)
+      user = insert(:user)
+      today = Date.utc_today()
+
+      for d <- [731, 729, 100] do
+        Repo.insert!(%UserDailyMetric{user_id: user.id, date: Date.add(today, -d)})
+      end
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.aggregate(UserDailyMetric, :count) == 2
+      assert Repo.aggregate(UserMonthlyMetric, :count) == 0
     end
   end
 end

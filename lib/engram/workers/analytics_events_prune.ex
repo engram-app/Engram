@@ -4,10 +4,10 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   are deleted in bounded batches, so each run deletes about an hour's worth.
   Idempotent. `analytics_events` has no RLS, so it runs without a tenant.
 
-  The high-volume raw events (`@raw_events`, about 40% of rows) keep 90 days
-  (scale audit F1); every other event (`surface_active` included: the
-  funnel's day-2/day-7 return and the retention report read it per signup
-  cohort) keeps two years. The `*_rollup` events are NOT a summary of the
+  The high-volume raw events (`@raw_events`: tool calls, token issues and
+  `surface_active`, about 60% of rows) keep 90 days (scale audit F1, D4);
+  every other event keeps two years. `surface_active_rollup` keeps the
+  per-day counts past 90 days. The `*_rollup` events are NOT a summary of the
   raw ones, only the counts no later raw event carried (`Analytics.Folds`),
   so tool volumes older than 90 days survive only in `user_daily_metrics`
   (`mcp_tool_calls`, written from raw + rollup), and Insights reads tool
@@ -18,11 +18,12 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   default on) set to `false` leaves them on the two-year rule.
 
   Also the daily snapshots (`Engram.Insights.Snapshot`), one row per user or
-  vault per day, retained as long as their readers look back: user metrics
-  two years (the longest operator report window, `Insights.window_days/1`),
-  vault metrics 180 days (the reports read the last 30, the per-user page
-  the default 180-day window). One day per statement, so a run deletes about
-  a day's rows.
+  vault per day: 90 days raw (D4). Each day is folded into its month
+  (`user_monthly_metrics`, `vault_monthly_metrics`) in the same transaction
+  that deletes it, so the totals outlive the raw rows and a retry never
+  double-counts. One day per transaction, and at most `@metrics_days` days a
+  run per table (the backlog drains over runs). With the flag off they keep
+  the old windows (user 730 days, vault 180) and nothing is folded.
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
@@ -38,9 +39,10 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   require Logger
 
   @retention_days 730
-  @metrics_retention [{UserDailyMetric, 730}, {VaultDailyMetric, 180}]
+  @metrics_legacy_days %{UserDailyMetric => 730, VaultDailyMetric => 180}
+  @metrics_days 31
   @raw_retention_days 90
-  @raw_events ~w(mcp_tool_called mcp_oauth_token_issued)
+  @raw_events ~w(mcp_tool_called mcp_oauth_token_issued surface_active)
   @batch 5_000
 
   @doc false
@@ -56,7 +58,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   def perform(%Oban.Job{}) do
     cutoff = DateTime.add(DateTime.utc_now(), -@retention_days, :day)
     n = Prune.batched(&delete_batch(cutoff, &1), @batch) + prune_raw()
-    metrics = Enum.sum(for {schema, days} <- @metrics_retention, do: prune_days(schema, days))
+    metrics = Enum.sum(for schema <- [UserDailyMetric, VaultDailyMetric], do: prune_days(schema))
 
     Logger.info(
       "analytics_events_prune deleted=#{n} metrics_deleted=#{metrics}",
@@ -83,15 +85,95 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
     end
   end
 
-  defp prune_days(schema, days) do
+  defp prune_days(schema) do
+    raw? = ServiceConfig.get(:analytics_raw_retention, true) != false
+    days = if raw?, do: @raw_retention_days, else: Map.fetch!(@metrics_legacy_days, schema)
     cutoff = Date.add(Date.utc_today(), -days)
 
-    from(m in schema, where: m.date < ^cutoff, distinct: true, select: m.date)
+    from(m in schema, where: m.date < ^cutoff, distinct: true, select: m.date, order_by: m.date)
+    |> limit(^@metrics_days)
     |> Repo.all()
     |> Enum.reduce(0, fn date, acc ->
-      {n, _} = Repo.delete_all(from(m in schema, where: m.date == ^date))
+      {:ok, n} =
+        Repo.transaction(fn ->
+          if raw?, do: fold_day(schema, date)
+          {n, _} = Repo.delete_all(from(m in schema, where: m.date == ^date))
+          n
+        end)
+
       acc + n
     end)
+  end
+
+  # One day into its month. Additive columns accumulate; the state columns
+  # take the latest day's values (`last_date`), so replaying an older day
+  # after a newer one cannot move them back.
+  defp fold_day(UserDailyMetric, date) do
+    Repo.query!(
+      """
+      INSERT INTO user_monthly_metrics AS r
+        (user_id, month, days, searches, mcp_tool_calls, web_edit_days, last_date, plan,
+         subscription_status, vault_count, notes, note_bytes, attachments, attachment_bytes)
+      SELECT user_id, date_trunc('month', date)::date, 1, searches, mcp_tool_calls,
+             CASE WHEN web_edited THEN 1 ELSE 0 END, date, plan, subscription_status,
+             vault_count, notes, note_bytes, attachments, attachment_bytes
+      FROM user_daily_metrics WHERE date = $1
+      ON CONFLICT (user_id, month) DO UPDATE SET
+        days = r.days + 1,
+        searches = r.searches + EXCLUDED.searches,
+        web_edit_days = r.web_edit_days + EXCLUDED.web_edit_days,
+        mcp_tool_calls = COALESCE((
+          SELECT jsonb_object_agg(k, v) FROM (
+            SELECT k, sum(v::bigint) AS v FROM (
+              SELECT * FROM jsonb_each_text(r.mcp_tool_calls)
+              UNION ALL SELECT * FROM jsonb_each_text(EXCLUDED.mcp_tool_calls)
+            ) t(k, v) GROUP BY k
+          ) s), '{}'::jsonb),
+        plan = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.plan ELSE r.plan END,
+        subscription_status = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.subscription_status ELSE r.subscription_status END,
+        vault_count = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.vault_count ELSE r.vault_count END,
+        notes = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.notes ELSE r.notes END,
+        note_bytes = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.note_bytes ELSE r.note_bytes END,
+        attachments = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.attachments ELSE r.attachments END,
+        attachment_bytes = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.attachment_bytes ELSE r.attachment_bytes END,
+        last_date = GREATEST(r.last_date, EXCLUDED.last_date),
+        updated_at = now()
+      """,
+      [date]
+    )
+  end
+
+  defp fold_day(VaultDailyMetric, date) do
+    Repo.query!(
+      """
+      INSERT INTO vault_monthly_metrics AS r
+        (vault_id, month, user_id, days, last_date, notes, note_bytes, attachments,
+         attachment_bytes, folders, links, tags)
+      SELECT vault_id, date_trunc('month', date)::date, user_id, 1, date, notes, note_bytes,
+             attachments, attachment_bytes, folders, links, tags
+      FROM vault_daily_metrics WHERE date = $1
+      ON CONFLICT (vault_id, month) DO UPDATE SET
+        days = r.days + 1,
+        notes = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.notes ELSE r.notes END,
+        note_bytes = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.note_bytes ELSE r.note_bytes END,
+        attachments = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.attachments ELSE r.attachments END,
+        attachment_bytes = CASE WHEN EXCLUDED.last_date >= r.last_date
+          THEN EXCLUDED.attachment_bytes ELSE r.attachment_bytes END,
+        folders = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.folders ELSE r.folders END,
+        links = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.links ELSE r.links END,
+        tags = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.tags ELSE r.tags END,
+        last_date = GREATEST(r.last_date, EXCLUDED.last_date),
+        updated_at = now()
+      """,
+      [date]
+    )
   end
 
   # The LIMIT stays a literal (`@batch`, not the loop's argument): a bound
