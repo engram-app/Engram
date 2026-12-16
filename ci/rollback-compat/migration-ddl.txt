@@ -121,11 +121,11 @@
 # Attachment format v3 (Engram#3001): two nullable attachments columns; the
 # session columns (four ADD COLUMN and one DROP NOT NULL, one line each);
 # the budget's partial index.
-20261216100000 ALTER TABLE public.attachments
-20261216100000 ALTER TABLE public.attachments
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150000 ALTER TABLE public.attachment_uploads
 20261216150100 CREATE INDEX public.attachment_uploads_v3_budget
+20261216151000 ALTER TABLE public.attachments
+20261216151000 ALTER TABLE public.attachments
