@@ -9,6 +9,7 @@
 //! and the server's host name (security F6: `verify-full`).
 
 use crate::budget::WriterBudget;
+use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS};
 use postgres::config::SslMode;
@@ -19,6 +20,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+/// Heap a round's rows may hold (`row_bytes`). The row window alone let a
+/// catch-up round of 200k big chunks (~1.6 KiB of terms each) hold ~300
+/// MiB under a 700 MiB cap.
+pub const MAX_ROUND_BYTES: usize = 64 << 20;
+
+/// Heap one read row holds: its terms, its keep set, and the struct.
+fn row_bytes(r: &Row) -> usize {
+    std::mem::size_of::<Row>()
+        + r.terms.as_ref().map_or(0, |t| t.len())
+        + r.keep.as_ref().map_or(0, |k| k.len() * 16)
+}
+
+/// The next round's row window: doubled (up to `max`) after a full round,
+/// kept after one cut by `MAX_ROUND_BYTES` (still a backlog), back to
+/// `base` once the backlog is gone.
+fn next_window(window: usize, rows: usize, bytes: usize, base: usize, max: usize) -> usize {
+    if rows >= window {
+        (window * 2).min(max)
+    } else if bytes >= MAX_ROUND_BYTES {
+        window
+    } else {
+        base
+    }
+}
 
 pub fn now() -> u64 {
     SystemTime::now()
@@ -104,13 +130,17 @@ pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Clie
 /// One generation's 256 shards (generation = index set: the 1x chunk set
 /// now, the 2x one beside it in P3).
 pub struct Shards {
-    pub shards: Vec<Shard>,
+    pub shards: Vec<Arc<Shard>>,
 }
 
 impl Shards {
-    pub fn open(dir: &Path) -> tantivy::Result<Shards> {
+    pub fn open(dir: &Path, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
         let shards = (0..SHARDS)
-            .map(|i| Shard::open(&dir.join(format!("s{i:03}"))))
+            .map(|i| {
+                let s = Arc::new(Shard::open(&dir.join(format!("s{i:03}")), pool.clone())?);
+                pool.register(&s);
+                Ok::<_, tantivy::TantivyError>(s)
+            })
             .collect::<tantivy::Result<_>>()?;
         Ok(Shards { shards })
     }
@@ -136,14 +166,18 @@ pub struct Index {
     pub dir: PathBuf,
     pub gens: BTreeMap<i16, Shards>,
     pub epoch: Mutex<Epoch>,
+    /// At most `max_writers` (`KW_MAX_WRITERS`) shard writers open at once,
+    /// over every generation and every path that writes.
+    pub pool: Arc<WriterPool>,
 }
 
 impl Index {
-    pub fn open(dir: &Path, gens: &[i16]) -> tantivy::Result<Index> {
+    pub fn open(dir: &Path, gens: &[i16], max_writers: usize) -> tantivy::Result<Index> {
         check_schema(dir)?;
+        let pool = WriterPool::new(max_writers);
         let gens = gens
             .iter()
-            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")))?)))
+            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")), &pool)?)))
             .collect::<tantivy::Result<_>>()?;
         let epoch = match std::fs::read_to_string(dir.join("epoch")) {
             Ok(s) => serde_json::from_str(&s).map_err(|e| {
@@ -160,6 +194,7 @@ impl Index {
             dir: dir.to_path_buf(),
             gens,
             epoch: Mutex::new(epoch),
+            pool,
         })
     }
 
@@ -193,7 +228,9 @@ impl Index {
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Shard> {
-        self.gens.values().flat_map(|s| s.shards.iter())
+        self.gens
+            .values()
+            .flat_map(|s| s.shards.iter().map(|s| &**s))
     }
 
     /// Where a restart resumes: the lowest committed shard cursor, or the
@@ -312,7 +349,6 @@ pub struct Cfg {
     pub max_window: usize,
     pub round: Duration,
     pub writer: WriterBudget,
-    pub max_writers: usize,
     pub writer_idle: Duration,
     pub tomb_ttl_s: u64,
     /// Force-merge a shard whose oldest unpurged delete is older than this.
@@ -384,8 +420,8 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
 ///
 /// One round: read up to `window` rows or until the feed is drained or
 /// `round` elapses, then walk the shards in order: apply that shard's rows,
-/// commit it with the round's end cursor, and close the least recently used
-/// writers once more than `max_writers` are open. A crash at any point
+/// commit it with the round's end cursor (the writer pool caps how many
+/// stay open, `pool`). A crash at any point
 /// leaves each shard at its last commit; the next start replays from
 /// `resume()` and each shard skips what it already has.
 pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
@@ -424,7 +460,8 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         let mut rows: Vec<Row> = Vec::new();
         let mut watermark = cursor.0;
         let mut drained = false;
-        while start.elapsed() < cfg.round && rows.len() < window {
+        let mut bytes = 0;
+        while start.elapsed() < cfg.round && rows.len() < window && bytes < MAX_ROUND_BYTES {
             let r = match read(&mut db, cursor, cfg.batch) {
                 Ok(r) => r,
                 Err(e) => {
@@ -437,6 +474,7 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
                 cursor = (last.xid, last.seq);
             }
             watermark = if r.drained { r.xmin } else { cursor.0 };
+            bytes += r.rows.iter().map(row_bytes).sum::<usize>();
             rows.extend(r.rows);
             if r.drained {
                 drained = true;
@@ -445,11 +483,7 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         }
         // Grow rounds under backlog: shard commits (~70 ms each) bound
         // catch-up, so fewer, bigger rounds drain a burst about twice as fast.
-        window = if rows.len() >= window {
-            (window * 2).min(cfg.max_window)
-        } else {
-            cfg.window
-        };
+        window = next_window(window, rows.len(), bytes, cfg.window, cfg.max_window);
         stats.window.store(window as u64, Relaxed);
         apply_round(&index, &cfg, &stats, &rows, cursor, watermark, crash_at);
         index.save_round(cursor).expect("save round cursor");
@@ -516,9 +550,6 @@ fn apply_round(
                         "KW_CRASH_AFTER_COMMITS: abort after commit {n} (gen {gen} shard {i})"
                     );
                     std::process::abort();
-                }
-                if open_writers(index) > cfg.max_writers {
-                    close_lru(index, cfg.max_writers);
                 }
             }
             // delete_user / delete_vault: their docs leave the disk now (F1).
@@ -608,38 +639,6 @@ fn check_horizon(
     Some(h)
 }
 
-fn open_writers(index: &Index) -> usize {
-    index
-        .all()
-        .filter(|s| s.state.lock().unwrap().writer.is_some())
-        .count()
-}
-
-/// Closes the least recently used clean writers down to `keep`.
-fn close_lru(index: &Index, keep: usize) {
-    let shards: Vec<&Shard> = index.all().collect();
-    let mut by_age: Vec<(Instant, usize)> = shards
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| {
-            let st = s.state.lock().unwrap();
-            st.writer
-                .as_ref()
-                .filter(|_| !st.dirty)
-                .map(|w| (w.used, i))
-        })
-        .collect();
-    by_age.sort();
-    let open = open_writers(index);
-    let mut closed = false;
-    for (_, i) in by_age.iter().take(open.saturating_sub(keep)) {
-        closed |= shards[*i].close_writer();
-    }
-    if closed {
-        crate::trim_heap();
-    }
-}
-
 fn close_idle(index: &Index, cfg: &Cfg, stats: &Stats) {
     let mut closed = false;
     for s in index.all() {
@@ -657,7 +656,24 @@ fn close_idle(index: &Index, cfg: &Cfg, stats: &Stats) {
     if closed {
         crate::trim_heap();
     }
-    stats
-        .writers_open
-        .store(open_writers(index) as u64, Relaxed);
+    stats.writers_open.store(index.pool.open() as u64, Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A catch-up of big chunks (~1.7 KiB each) stops at MAX_ROUND_BYTES at
+    // ~37k rows, under a 40k window. Resetting to the 20k base there made
+    // rounds alternate 20k, 37k, 20k: ~30% more rounds, each committing
+    // every shard it touched (~70 ms a shard).
+    #[test]
+    fn a_round_cut_by_the_byte_cap_keeps_its_window() {
+        assert_eq!(
+            next_window(40_000, 37_000, MAX_ROUND_BYTES, 20_000, 200_000),
+            40_000
+        );
+        assert_eq!(next_window(40_000, 40_000, 0, 20_000, 200_000), 80_000);
+        assert_eq!(next_window(40_000, 5, 1_000, 20_000, 200_000), 20_000);
+    }
 }

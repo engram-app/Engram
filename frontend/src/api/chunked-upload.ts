@@ -1,5 +1,6 @@
 import { sleep } from "./backoff";
 import { ApiError, api, LimitExceededError } from "./client";
+import { superseded } from "./direct-transfer-core/core";
 import type { AttachmentSummary } from "./queries";
 
 const MAX_RETRIES = 3;
@@ -45,13 +46,15 @@ function delayFor(err: unknown, attempt: number, backoffMs: number): number {
  * only missing parts are sent again. Complete is idempotent on the server: a
  * status that says `completed` resolves with one more complete. A failure drops
  * the server session, best effort, except when a complete attempt may have
- * committed (outcome unknown).
+ * committed (outcome unknown). `attachment` is null only when a complete whose
+ * answer was lost committed and a later write has replaced the file since
+ * (404 `upload_superseded`): done, the newer write stands.
  */
 export async function uploadInParts(
 	file: File,
 	path: string,
 	opts: Opts = {},
-): Promise<{ attachment: AttachmentSummary }> {
+): Promise<{ attachment: AttachmentSummary | null }> {
 	const { onProgress, onRetry, signal, backoffMs = 500 } = opts;
 	const { upload_id, part_size, part_count } = await start();
 	const base = `/attachment-uploads/${upload_id}`;
@@ -119,10 +122,22 @@ export async function uploadInParts(
 	const isMissingParts = (err: unknown) => err instanceof ApiError && err.status === 409;
 	const isNotFound = (err: unknown) => err instanceof ApiError && err.status === 404;
 	const terminalOnComplete = (err: unknown) => isTerminal(err) && !isMissingParts(err);
-	const postComplete = () =>
-		api.post<{ attachment: AttachmentSummary }>(`${base}/complete`, undefined, { signal });
+	/** One complete. The core's superseded rule, shared with the direct
+	 *  route: committed, then replaced by a later write, so done. */
+	async function postComplete(): Promise<{ attachment: AttachmentSummary | null }> {
+		try {
+			return await api.post<{ attachment: AttachmentSummary }>(`${base}/complete`, undefined, {
+				signal,
+			});
+		} catch (err) {
+			if (err instanceof ApiError && superseded({ status: err.status, error: err.message })) {
+				return { attachment: null };
+			}
+			throw err;
+		}
+	}
 
-	async function complete(): Promise<{ attachment: AttachmentSummary }> {
+	async function complete(): Promise<{ attachment: AttachmentSummary | null }> {
 		// Sticky: an attempt that ended with no answer may still be committing
 		// on the server after a later status check said the session was open.
 		let earlierAttemptUnanswered = false;

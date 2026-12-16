@@ -100,6 +100,19 @@ defmodule Engram.PromEx.SearchTest do
       refute d.keep.(%{gate: :pool})
     end
 
+    # A note the reconcile's diff walk pushed is a write the keyword feed
+    # missed: alerted on any increase.
+    test "sums repaired notes from [:engram, :keyword_reconcile, :repair]" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Sum{tags: [:mode]} = m] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :repair]))
+
+      assert m.name == [:engram, :prom_ex, :search, :keyword_reconcile_repaired, :total]
+      assert m.measurement == :notes
+    end
+
     test "sums dropped hits from [:engram, :search, :hit_dropped]" do
       metrics =
         PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)

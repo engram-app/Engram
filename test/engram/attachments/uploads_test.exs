@@ -934,22 +934,25 @@ defmodule Engram.Attachments.UploadsTest do
       assert id == att.id
     end
 
-    test "a repeat complete after the attachment was deleted is :not_found", %{
+    # Superseded, not missing: the bytes were committed and a later write
+    # replaced them, so the client counts it as done instead of showing an
+    # error (or writing the file over the newer one). Engram#2977.
+    test "a repeat complete after the attachment was deleted is :upload_superseded", %{
       user: user,
       vault: vault,
       up: up
     } do
       :ok = Attachments.delete_attachment(user, vault, "doc.png")
-      assert {:error, :not_found} = Uploads.complete(user, vault, up.id)
+      assert {:error, :upload_superseded} = Uploads.complete(user, vault, up.id)
     end
 
-    test "a repeat complete after an overwrite is :not_found", %{
+    test "a repeat complete after an overwrite is :upload_superseded", %{
       user: user,
       vault: vault,
       up: up
     } do
       {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "doc.png", content: "newer"})
-      assert {:error, :not_found} = Uploads.complete(user, vault, up.id)
+      assert {:error, :upload_superseded} = Uploads.complete(user, vault, up.id)
     end
 
     test "put_part is refused", %{user: user, vault: vault, up: up, bytes: bytes} do

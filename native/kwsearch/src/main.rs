@@ -7,6 +7,7 @@ mod feed;
 mod http;
 mod metrics;
 mod pem;
+mod pool;
 mod row;
 mod shard;
 #[cfg(test)]
@@ -62,7 +63,8 @@ fn serve() {
                 .expect("KW_GENERATIONS: comma-separated index set numbers")
         })
         .collect();
-    let index = Arc::new(feed::Index::open(&dir, &gens).expect("open index"));
+    let max_writers = env_n("KW_MAX_WRITERS", 32);
+    let index = Arc::new(feed::Index::open(&dir, &gens, max_writers).expect("open index"));
     let stats = Arc::new(feed::Stats::default());
     let snapshot_days = env_n("KW_SNAPSHOT_RETENTION_DAYS", 30) as u64;
     let tomb_days = env_n("KW_TOMBSTONE_TTL_DAYS", 30) as u64;
@@ -87,7 +89,6 @@ fn serve() {
             std::env::var("KW_WRITER_HEAP_MB").ok().as_deref(),
         )
         .unwrap_or_else(|e| panic!("{e}")),
-        max_writers: env_n("KW_MAX_WRITERS", 32),
         writer_idle: Duration::from_secs(env_n("KW_WRITER_IDLE_S", 30) as u64),
         tomb_ttl_s: tomb_days * DAY,
         purge_after_s: env_n("KW_PURGE_AFTER_S", 7 * DAY as usize) as u64,

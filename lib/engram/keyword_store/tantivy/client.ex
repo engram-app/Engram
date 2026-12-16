@@ -114,12 +114,15 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   end
 
   @doc """
-  One page of the user's indexed notes: `[{note_id, vault_id, doc_count}]`
-  by note id, after `after_id` and up to `until_id` (inclusive; nil: no
-  bound).
+  One page of the user's indexed notes: `[{note_id, vault_id, doc_count,
+  digest}]` by note id, after `after_id` and up to `until_id` (inclusive;
+  nil: no bound). `digest` is the note's point digest
+  (`Engram.KeywordStore.Tantivy.Digest`), nil from a kwsearch that predates
+  it.
   """
   @spec notes(String.t(), String.t() | nil, String.t() | nil, pos_integer()) ::
-          {:ok, [{String.t(), String.t(), non_neg_integer()}]} | {:error, term()}
+          {:ok, [{String.t(), String.t(), non_neg_integer(), non_neg_integer() | nil}]}
+          | {:error, term()}
   def notes(user_id, after_id, until_id, limit) do
     body =
       %{gen: @gen, after: after_id, until: until_id, limit: limit}
@@ -136,7 +139,43 @@ defmodule Engram.KeywordStore.Tantivy.Client do
              receive_timeout: 30_000
            )
            |> body() do
-      {:ok, for([n, v, c] <- notes, do: {n, v, c})}
+      listed(notes, [])
+    else
+      {:ok, _} -> {:error, :kwsearch_bad_body}
+      error -> error
+    end
+  end
+
+  # Every entry or none: a malformed one is a bad body, never dropped (a
+  # dropped note would read as missing from kwsearch and be repushed).
+  defp listed([], acc), do: {:ok, Enum.reverse(acc)}
+  defp listed([[n, v, c] | rest], acc), do: listed(rest, [{n, v, c, nil} | acc])
+
+  defp listed([[n, v, c, d] | rest], acc) when is_integer(d),
+    do: listed(rest, [{n, v, c, d} | acc])
+
+  defp listed(_bad, _acc), do: {:error, :kwsearch_bad_body}
+
+  @doc """
+  The user's doc count and point digest over every note kwsearch holds
+  (`Engram.KeywordStore.Tantivy.Digest`). `{:error, {:kwsearch_status,
+  404}}` from a kwsearch that predates it.
+  """
+  @spec digest(String.t()) ::
+          {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, term()}
+  def digest(user_id) do
+    with :ok <- configured(),
+         {:ok, req} <- req(),
+         {:ok, %{"docs" => docs, "sum" => sum}} when is_integer(docs) and is_integer(sum) <-
+           req
+           |> Req.post(
+             url: "/digest",
+             json: %{gen: @gen},
+             auth: {:bearer, Token.bulk(user_id, signing_key())},
+             receive_timeout: 30_000
+           )
+           |> body() do
+      {:ok, {docs, sum}}
     else
       {:ok, _} -> {:error, :kwsearch_bad_body}
       error -> error
@@ -228,8 +267,15 @@ defmodule Engram.KeywordStore.Tantivy.Client do
 
   @doc false
   # Public for its test. Inline `:cacerts` (from `KWSEARCH_CA_PEM`) win
-  # over `:ca_file`; with neither, the default trust store.
+  # over `:ca_file`; with neither, the default trust store. The TCP connect
+  # gets the same bound as the receive: a stopped host answers no SYN, and
+  # Req's 30 s default would hold a keyword-mode search (and its pool slot)
+  # that long.
   def connect_options(cfg) do
+    [protocols: [:http1], timeout: Keyword.get(cfg, :timeout_ms, 1_000)] ++ trust_options(cfg)
+  end
+
+  defp trust_options(cfg) do
     trust =
       case {Keyword.get(cfg, :cacerts), Keyword.get(cfg, :ca_file)} do
         {[_ | _] = ders, _} -> [cacerts: ders]
@@ -239,7 +285,6 @@ defmodule Engram.KeywordStore.Tantivy.Client do
 
     if trust do
       [
-        protocols: [:http1],
         transport_opts:
           [
             verify: :verify_peer,
@@ -249,7 +294,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
           ] ++ trust
       ]
     else
-      [protocols: [:http1]]
+      []
     end
   end
 end

@@ -724,7 +724,7 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp complete_one(user, vault, %Upload{completed_at: %DateTime{}} = up, _digest),
-    do: replayed(user, vault, up)
+    do: Uploads.replayed(user, vault, up)
 
   defp complete_one(user, vault, %Upload{} = up, digest) do
     with :ok <- rotation_gate(user, up),
@@ -887,22 +887,12 @@ defmodule Engram.Attachments.Direct do
       # Another complete of this session committed first.
       {:error, :not_found} = err ->
         case Uploads.fetch(user, vault, up.id, true) do
-          {:ok, %Upload{completed_at: %DateTime{}} = done} -> replayed(user, vault, done)
+          {:ok, %Upload{completed_at: %DateTime{}} = done} -> Uploads.replayed(user, vault, done)
           _ -> err
         end
 
       {:error, _} = err ->
         err
-    end
-  end
-
-  # A committed session's row, or `:upload_superseded` once a later write
-  # replaced it: the client must tell that (done) from a session that never
-  # committed (`:not_found`, it still needs a home).
-  defp replayed(user, vault, up) do
-    case Uploads.committed(user, vault, up) do
-      {:error, :not_found} -> {:error, :upload_superseded}
-      other -> other
     end
   end
 

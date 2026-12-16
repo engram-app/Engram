@@ -8,6 +8,7 @@ defmodule Engram.Vaults.WelcomeNoteTest do
   use Engram.DataCase, async: true
 
   alias Engram.Notes
+  alias Engram.Parsers.Markdown
   alias Engram.Vaults.WelcomeNote
 
   setup do
@@ -78,6 +79,122 @@ defmodule Engram.Vaults.WelcomeNoteTest do
 
       assert :ok = WelcomeNote.seed(user, vault)
       assert {:error, :not_found} = Notes.get_note(user, vault, WelcomeNote.path())
+    end
+  end
+
+  describe "templates/0" do
+    # The sha256 of every template a vault was ever seeded with. Changing
+    # the prose? Move the old `@template` into `@retired_templates` verbatim
+    # and add the new hash here; never drop one. A forgotten template's
+    # sections stop being `seed_chunk?/1`, so their known words get keyword
+    # terms in every vault seeded from it (security F3).
+    @seeded ["60190ba4d7cd4cf94e9d4d816ce9d10a2f69e6a4574929420c19ea4e887be2a1"]
+
+    test "every template ever seeded is still recognised" do
+      hashes =
+        Enum.map(WelcomeNote.templates(), &Base.encode16(:crypto.hash(:sha256, &1), case: :lower))
+
+      assert Enum.sort(hashes) == Enum.sort(@seeded)
+    end
+
+    test "every section of a note seeded from any of them is a seed chunk, at any path" do
+      for template <- WelcomeNote.templates() do
+        content = String.replace(template, "{{created}}", "2025-01-02")
+        chunks = Markdown.parse(content, "Moved/Renamed.md")
+        assert chunks != [] and Enum.all?(chunks, &WelcomeNote.seed_chunk?/1)
+      end
+    end
+
+    test "the frontmatter is a seed chunk under any date, either checkbox and either tags form" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+
+      for content <- [
+            seed,
+            String.replace(seed, "done: false", "done: true"),
+            String.replace(seed, "tags: [example]", "tags:\n  - example"),
+            String.replace(WelcomeNote.content(~D[2031-12-31]), "done: false", "done: true")
+          ] do
+        [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(content, "A.md"), do: c
+        assert WelcomeNote.seed_chunk?(fm), content
+      end
+
+      for other <- [
+            String.replace(seed, "done: false", "done: false\nmood: happy"),
+            String.replace(seed, "tags: [example]", "tags: [mine]")
+          ] do
+        [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(other, "A.md"), do: c
+        refute WelcomeNote.seed_chunk?(fm), other
+      end
+    end
+
+    test "a section of the user's own is not a seed chunk" do
+      [c | _] = Markdown.parse("## Mine\n\nZymurgy is the study of fermentation.", "A.md")
+      refute WelcomeNote.seed_chunk?(c)
+    end
+
+    # The note asks the user to tick its boxes. A ticked box is not the
+    # user's own words (as `done: true` is not), so the section's known
+    # words must still carry no keyword terms (security F3).
+    test "a seed section with its boxes ticked is still a seed chunk; one with a word changed is not" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+
+      ticked =
+        seed
+        |> String.replace("- [ ] Click this line.", "- [x] Click this line.")
+        |> String.replace("- [ ] Tick one", "- [X] Tick one")
+
+      [try] =
+        for %{kind: "prose"} = c <- Markdown.parse(ticked, "A.md"),
+            c.context_text =~ "Tick one",
+            do: c
+
+      assert WelcomeNote.seed_chunk?(try)
+
+      worded = String.replace(seed, "- [ ] Click this line.", "- [x] Clack this line.")
+
+      [own] =
+        for %{kind: "prose"} = c <- Markdown.parse(worded, "A.md"),
+            c.context_text =~ "Clack",
+            do: c
+
+      refute WelcomeNote.seed_chunk?(own)
+    end
+
+    # A tick changes a section's bytes, so its content-defined merge
+    # boundary (1 in 4 texts) can flip: ticking only "Click this line"
+    # splits the merged "Try these" chunk in two. Every layout a tick can
+    # reach must still be all seed chunks.
+    test "every combination of ticked boxes, in any layout, is all seed chunks" do
+      seed = WelcomeNote.content(~D[2026-01-02])
+      boxes = for l <- String.split(seed, "\n"), String.starts_with?(l, "- [ ] "), do: l
+      assert length(boxes) >= 2, "precondition: the template has task boxes"
+
+      layouts =
+        for mark <- ~w(x X / - > ?),
+            mask <- 1..(Bitwise.bsl(1, length(boxes)) - 1)//1,
+            reduce: MapSet.new() do
+          seen ->
+            ticked =
+              boxes
+              |> Enum.with_index()
+              |> Enum.filter(fn {_, i} -> Bitwise.band(mask, Bitwise.bsl(1, i)) != 0 end)
+              |> Enum.reduce(seed, fn {l, _}, acc ->
+                String.replace(acc, l, String.replace_prefix(l, "- [ ]", "- [#{mark}]"))
+              end)
+
+            chunks = Markdown.parse(ticked, "A.md")
+
+            for c <- chunks,
+                do:
+                  assert(
+                    WelcomeNote.seed_chunk?(c),
+                    "mark #{mark}, mask #{mask}: not a seed chunk"
+                  )
+
+            MapSet.put(seen, Enum.map(chunks, &IO.iodata_length(&1.context_text)))
+        end
+
+      assert MapSet.size(layouts) > 1, "precondition: some tick changes the chunk layout"
     end
   end
 
