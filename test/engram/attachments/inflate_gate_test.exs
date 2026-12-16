@@ -16,7 +16,7 @@ defmodule Engram.Attachments.InflateGateTest do
 
   # A process that opens a ticket for `user` and runs one slot of `class`,
   # reporting when it got the slot and holding it until told to finish.
-  defp holder(gate, user, class \\ :first, tag \\ nil) do
+  defp holder(gate, user, class, tag) do
     test = self()
 
     pid =

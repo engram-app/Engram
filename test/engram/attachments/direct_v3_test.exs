@@ -18,7 +18,6 @@ defmodule Engram.Attachments.DirectV3Test do
 
   import Ecto.Query
 
-  alias Engram.Attachments
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Direct
   alias Engram.Attachments.SegmentedCipher

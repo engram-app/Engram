@@ -35,7 +35,7 @@ defmodule Engram.Attachments.SegmentV3GoldenTest do
       sealed = Native.segment_seal_v3_with_nonce_nif(p, key, up, i, n, unhex(nonce))
       assert byte_size(sealed) == @s.sealed_len
       assert sha(sealed) == @s.sealed_sha256
-      if Map.has_key?(@s, :sealed), do: assert(sealed == unhex(@s.sealed))
+      if hex = Map.get(@s, :sealed), do: assert(sealed == unhex(hex))
 
       len = byte_size(sealed)
       assert Native.segment_open_v3(sealed, key, up, i, n, plain_len, len) == {:ok, p}
