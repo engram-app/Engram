@@ -1131,7 +1131,7 @@ fn yjs_sv_ok(sv: Binary) -> (bool, usize) {
 
 sized_nif!(yjs_sv_ok, yjs_sv_ok_nif, yjs_sv_ok_dirty_nif, (sv: Binary) [sv] -> (bool, usize));
 
-/// `Engram.Native.crdt_text/3`'s answer (see crdt_text.rs): `{:text, text}`,
+/// `Engram.Native.crdt_text/2`'s answer (see crdt_text.rs): `{:text, text}`,
 /// `{:parts, body, order, values, raws}`, `:fallback` (project through Yex),
 /// or `:unsafe` / `:undecodable` (no doc was built).
 #[derive(rustler::NifTaggedEnum)]
@@ -1149,13 +1149,17 @@ enum CrdtText {
 }
 
 /// The text of a stored CRDT state plus its update-log tail, the doc's
-/// client count, and the peak. Every input is bounds-walked first, so tail
+/// client count, the count of skipped tail rows, and the peak. Every input is bounds-walked first, so tail
 /// rows (client bytes) are safe here. O(state + tail).
-fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize), usize) {
+fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize, usize), usize) {
     memory::measured(|| {
         let tail: Vec<&[u8]> = tail.iter().map(|b| b.as_slice()).collect();
         match crdt_text::derive(state.as_ref().map(|b| b.as_slice()), &tail) {
-            Ok(crdt_text::Decoded { derived, clients }) => {
+            Ok(crdt_text::Decoded {
+                derived,
+                clients,
+                skipped,
+            }) => {
                 let out = match derived {
                     crdt_text::Derived::Text(t) => CrdtText::Text(t),
                     crdt_text::Derived::Parts {
@@ -1166,15 +1170,15 @@ fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize),
                     } => CrdtText::Parts(body, order, values, raws),
                     crdt_text::Derived::Fallback => CrdtText::Fallback,
                 };
-                (out, clients)
+                (out, clients, skipped)
             }
-            Err(crdt_text::Refused::Unsafe) => (CrdtText::Unsafe, 0),
-            Err(crdt_text::Refused::Undecodable) => (CrdtText::Undecodable, 0),
+            Err(crdt_text::Refused::Unsafe) => (CrdtText::Unsafe, 0, 0),
+            Err(crdt_text::Refused::Undecodable) => (CrdtText::Undecodable, 0, 0),
         }
     })
 }
 
-sized_nif!(crdt_text_of, crdt_text_nif, crdt_text_dirty_nif, (state: Option<Binary>, tail: Vec<Binary>) [state, tail] -> ((CrdtText, usize), usize));
+sized_nif!(crdt_text_of, crdt_text_nif, crdt_text_dirty_nif, (state: Option<Binary>, tail: Vec<Binary>) [state, tail] -> ((CrdtText, usize, usize), usize));
 
 rustler::atoms! { none, zstd, auto, reschedule, derive }
 

@@ -198,6 +198,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # the plugin floor admits only plugins that speak `gen`
     # (`Engram.Notes.CrdtGeneration.compaction_allowed?/1`).
     crdt_compaction: :boolean,
+    # SQL phase 2 B1 (`Engram.Notes.BodyShadow`): body reads sampled per
+    # 1,000 for the derived-text shadow compare. Default 0: off (the kill
+    # switch). Metrics only, never changes a read.
+    body_shadow_permille: {:integer, 0..1000},
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -239,6 +243,9 @@ defmodule Engram.ServiceConfig.Overrides do
     note_meta_backfill: :db_fallback,
     note_name_backfill: :db_fallback,
     root_refs: :db_fallback,
+    # The B1 body shadow compare's sample rate and kill switch: a reviewed
+    # flags PR on prod and staging, a DB row on self-host.
+    body_shadow_permille: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

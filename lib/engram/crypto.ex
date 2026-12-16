@@ -13,6 +13,7 @@ defmodule Engram.Crypto do
   alias Engram.Crypto.KeyProvider.Resolver
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.Notes.BodyShadow
   alias Engram.Repo
 
   require Logger
@@ -600,8 +601,15 @@ defmodule Engram.Crypto do
     # byte-identical (String.valid? fast path), so content_hash and round-trips
     # are unaffected.
     case result do
-      {:ok, decrypted} -> {:ok, scrub_note_text_fields(decrypted)}
-      other -> other
+      {:ok, decrypted} ->
+        decrypted = scrub_note_text_fields(decrypted)
+        # B1 shadow compare on a sampled body read: a flag read, the work
+        # runs in a task and never changes this result.
+        if note.content_ciphertext, do: BodyShadow.maybe_sample(decrypted, user)
+        {:ok, decrypted}
+
+      other ->
+        other
     end
   end
 
@@ -629,8 +637,11 @@ defmodule Engram.Crypto do
 
   def maybe_decrypt_note_body(%Engram.Notes.Note{} = note, %User{} = user) do
     with {:ok, dek} <- get_dek(user),
-         {:ok, note} <- decrypt_note_content(note, dek),
-         do: {:ok, %{note | content: scrub_field(note.content)}}
+         {:ok, note} <- decrypt_note_content(note, dek) do
+      note = %{note | content: scrub_field(note.content)}
+      BodyShadow.maybe_sample(note, user)
+      {:ok, note}
+    end
   end
 
   @doc """

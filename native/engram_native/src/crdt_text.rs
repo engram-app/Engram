@@ -62,12 +62,16 @@ pub enum Refused {
     Undecodable,
 }
 
-/// The derived text and how many client ids the doc holds (the drift audit
-/// buckets decode time by it: bloated multi-client states decode slowest).
+/// The derived text, how many client ids the doc holds (the drift audit
+/// buckets decode time by it: bloated multi-client states decode slowest)
+/// and how many tail rows were skipped because they failed the bounds walk,
+/// did not decode or did not apply. The caller warns on a skip, as
+/// `CrdtPersistence.apply_tail_rows/4` does, so a corrupt row stays visible.
 #[derive(Debug, PartialEq)]
 pub struct Decoded {
     pub derived: Derived,
     pub clients: usize,
+    pub skipped: usize,
 }
 
 /// Decode `state` (if any) then each of `tail`, in order, into one doc and
@@ -82,6 +86,7 @@ pub struct Decoded {
 /// row hide a body every reader serves today.
 pub fn derive(state: Option<&[u8]>, tail: &[&[u8]]) -> Result<Decoded, Refused> {
     let doc = Doc::new();
+    let mut skipped = 0;
     {
         let mut txn = doc.transact_mut();
         if let Some(bytes) = state {
@@ -93,12 +98,16 @@ pub fn derive(state: Option<&[u8]>, tail: &[&[u8]]) -> Result<Decoded, Refused> 
         }
         for bytes in tail {
             if !yjs_bounds::update_ok(bytes) {
+                skipped += 1;
                 continue;
             }
-            if let Ok(update) = Update::decode_v1(bytes) {
-                // An apply error leaves the row out, as `Yex.apply_update/2`
-                // returning an error does in `apply_tail_rows/4`.
-                let _ = txn.apply_update(update);
+            // An apply error leaves the row out, as `Yex.apply_update/2`
+            // returning an error does in `apply_tail_rows/4`.
+            let applied = Update::decode_v1(bytes)
+                .ok()
+                .map(|update| txn.apply_update(update).is_ok());
+            if applied != Some(true) {
+                skipped += 1;
             }
         }
     }
@@ -131,7 +140,11 @@ pub fn derive(state: Option<&[u8]>, tail: &[&[u8]]) -> Result<Decoded, Refused> 
             _ => Derived::Fallback,
         }
     };
-    Ok(Decoded { derived, clients })
+    Ok(Decoded {
+        derived,
+        clients,
+        skipped,
+    })
 }
 
 fn string(out: Out) -> Option<String> {
@@ -358,6 +371,10 @@ mod tests {
         let crafted: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
         let got = derive(Some(&snapshot), &[&[0x01], crafted, row.as_slice()]).unwrap();
         assert_eq!(got.derived, Derived::Text("base more".to_string()));
+        assert_eq!(
+            got.skipped, 2,
+            "the two bad rows are counted, the good one is not"
+        );
     }
 
     #[test]
