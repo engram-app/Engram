@@ -268,6 +268,11 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       reply(conn, 200, %{"hits" => []})
     end)
 
+    # The client gives up at 50 ms and closes the socket, so cowboy shuts the
+    # sleeping handler down; without `pass` Bypass re-raises that `:shutdown`
+    # at teardown (CI run 49768196511), which is the timeout working.
+    Bypass.pass(kw)
+
     sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
 
     {result, ref} = keyword_search(user, vault)
