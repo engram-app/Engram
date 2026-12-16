@@ -50,6 +50,21 @@ defmodule Engram.Notes.BodyDrift do
   # No @spec, same reason as `classes/0`.
   def explained, do: @explained
 
+  @doc """
+  The outcome for a note with nothing to compare, or `nil` when a derive is
+  due. `kind` is `CrdtText.kind/1` (nil: not projectable), `state` the
+  decrypted CRDT state, `tail?` whether update-log rows exist and `stored`
+  the decrypted `content_ct`. The audit and the shadow both start here, so
+  their no-compare classes mean the same thing.
+  """
+  @spec uncompared(atom() | nil, binary() | nil, boolean(), String.t()) ::
+          :other | :tail_only | :empty | :null_state_with_content | nil
+  def uncompared(nil, _state, _tail?, _stored), do: :other
+  def uncompared(_kind, nil, true, _stored), do: :tail_only
+  def uncompared(_kind, nil, false, ""), do: :empty
+  def uncompared(_kind, nil, false, _stored), do: :null_state_with_content
+  def uncompared(_kind, _state, _tail?, _stored), do: nil
+
   @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."
   @spec classify(String.t(), String.t(), :text | :canvas) :: class()
   def classify(text, text, _kind), do: :match

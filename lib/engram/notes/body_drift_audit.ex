@@ -246,17 +246,14 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp decrypt({:ok, value}), do: {:ok, value}
   defp decrypt(_), do: {:error, :decrypt}
 
-  defp compare(base, nil, _state, _tail?, _content, _id), do: {:ok, Map.put(base, :class, :other)}
-
-  defp compare(base, _kind, nil, true, _content, _id),
-    do: {:ok, Map.put(base, :class, :tail_only)}
-
-  defp compare(base, _kind, nil, false, "", _id), do: {:ok, Map.put(base, :class, :empty)}
-
-  defp compare(base, _kind, nil, false, _content, _id),
-    do: {:ok, Map.put(base, :class, :null_state_with_content)}
-
   defp compare(base, kind, state, tail?, content, note_id) do
+    case BodyDrift.uncompared(kind, state, tail?, content) do
+      nil -> derive_compare(base, kind, state, tail?, content, note_id)
+      class -> {:ok, Map.put(base, :class, class)}
+    end
+  end
+
+  defp derive_compare(base, kind, state, tail?, content, note_id) do
     Process.delete({__MODULE__, :peak})
     t0 = System.monotonic_time(:microsecond)
 

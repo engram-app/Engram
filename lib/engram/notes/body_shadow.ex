@@ -138,13 +138,15 @@ defmodule Engram.Notes.BodyShadow do
     end
   end
 
-  # The audit's rules (`BodyDriftAudit`): no state is not a compare.
-  defp classify(nil, _state, _tail?, _content, _id), do: :other
-  defp classify(_kind, nil, true, _content, _id), do: :tail_only
-  defp classify(_kind, nil, false, "", _id), do: :empty
-  defp classify(_kind, nil, false, _content, _id), do: :null_state_with_content
+  # The audit's rules (`BodyDrift.uncompared/4`): no state is not a compare.
+  defp classify(kind, state, tail?, content, note_id) do
+    case BodyDrift.uncompared(kind, state, tail?, content) do
+      nil -> derive_classify(kind, state, content, note_id)
+      class -> class
+    end
+  end
 
-  defp classify(kind, state, _tail?, content, note_id) do
+  defp derive_classify(kind, state, content, note_id) do
     case CrdtText.derive(state, [], kind, note_id: note_id) do
       {:ok, text, _clients} -> BodyDrift.classify(text, content, kind)
       {:error, reason} -> reason
