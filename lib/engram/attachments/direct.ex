@@ -560,15 +560,18 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp same_lens?(%Upload{format: 3} = up, key, r) do
-    case Native.segment_index_open(up.segment_index, key, raw_id(up.id), up.size_bytes) do
+    case Native.segment_index_open(
+           up.segment_index,
+           key,
+           SegmentedCipher.upload_id_bytes(up.id),
+           up.size_bytes
+         ) do
       {:ok, entries} -> Enum.map(entries, &elem(&1, 1)) == r.sealed_lens
       :error -> false
     end
   end
 
   defp same_lens?(%Upload{}, _key, _r), do: true
-
-  defp raw_id(id), do: Ecto.UUID.dump!(id)
 
   # New sessions: capacity first (advisory, from one read), then their
   # multipart uploads concurrently, then one insert under the per-user start
@@ -748,7 +751,12 @@ defmodule Engram.Attachments.Direct do
   # seal error is a bug, not a client input.
   defp format_fields(%{format: 3} = req) do
     index =
-      Native.segment_index_seal(req.sealed_lens, req.file_key, raw_id(req.id), req.size_bytes)
+      Native.segment_index_seal(
+        req.sealed_lens,
+        req.file_key,
+        SegmentedCipher.upload_id_bytes(req.id),
+        req.size_bytes
+      )
 
     if index == :error, do: raise(ArgumentError, "segment index seal refused a planned session")
 
@@ -1377,7 +1385,7 @@ defmodule Engram.Attachments.Direct do
           {:ok,
            %{
              att: %{att | storage_version_id: version},
-             fields: target_fields(att),
+             fields: Format.target_fields(att),
              file_key: file_key,
              url:
                Storage.adapter().sign_url(att.storage_key, ttl: @url_ttl_s, version_id: version),
@@ -1388,14 +1396,6 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp target(_user, _dek, answer), do: answer
-
-  # v3's own target fields come from `Format` (the sealed segment index,
-  # never `sealed_size`); a v2 target is unchanged.
-  defp target_fields(att) do
-    if Format.version!(att) == 3,
-      do: Format.target_fields(att),
-      else: %{}
-  end
 
   defp unwrap(att, dek) do
     case SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do

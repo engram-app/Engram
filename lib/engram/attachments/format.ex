@@ -395,8 +395,5 @@ defmodule Engram.Attachments.Format do
     end)
   end
 
-  defp raw_id(%{upload_id: upload_id}) do
-    {:ok, raw} = Ecto.UUID.dump(upload_id)
-    raw
-  end
+  defp raw_id(%{upload_id: upload_id}), do: SegmentedCipher.upload_id_bytes(upload_id)
 end

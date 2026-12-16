@@ -136,7 +136,7 @@ defmodule Engram.Attachments.SegmentedCipher do
           binary()
   def seal_segment(plaintext, <<_::256>> = file_key, upload_id, index, count)
       when is_integer(index) and is_integer(count) and index >= 0 and index < count do
-    case Native.segment_seal(plaintext, file_key, raw_id(upload_id), index, count) do
+    case Native.segment_seal(plaintext, file_key, upload_id_bytes(upload_id), index, count) do
       :error -> raise ArgumentError, "segment seal failed: the RNG failed"
       sealed -> sealed
     end
@@ -147,14 +147,16 @@ defmodule Engram.Attachments.SegmentedCipher do
   def open_segment(sealed, <<_::256>> = file_key, upload_id, index, count)
       when is_binary(sealed) and is_integer(index) and is_integer(count) and index >= 0 and
              index < count and count <= 0xFFFFFFFF,
-      do: Native.segment_open(sealed, file_key, raw_id(upload_id), index, count)
+      do: Native.segment_open(sealed, file_key, upload_id_bytes(upload_id), index, count)
 
   def open_segment(_sealed, _file_key, _upload_id, _index, _count), do: :error
 
   defp key_aad(att_id), do: Crypto.aad_for_row(:attachments, :file_key, att_id)
 
-  defp raw_id(upload_id) do
-    {:ok, raw} = Ecto.UUID.dump(upload_id)
-    raw
-  end
+  @doc """
+  The raw 16 bytes of `upload_id` that segment and segment-index AADs bind
+  (formats 2 and 3). The one conversion every attachment NIF caller shares.
+  """
+  @spec upload_id_bytes(Ecto.UUID.t()) :: <<_::128>>
+  def upload_id_bytes(upload_id), do: Ecto.UUID.dump!(upload_id)
 end
