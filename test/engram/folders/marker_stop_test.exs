@@ -10,7 +10,6 @@ defmodule Engram.Folders.MarkerStopTest do
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
-    Engram.ServiceConfig.put_override(:marker_stop_floors, :assume)
     Engram.ServiceConfig.put_override(:folder_marker_stop, true)
     %{user: user, vault: insert(:vault, user: user)}
   end
@@ -27,13 +26,9 @@ defmodule Engram.Folders.MarkerStopTest do
   defp seq(user, vault), do: Vaults.current_seq(user.id, vault.id)
   defp explicit(user, vault), do: elem(Notes.list_explicit_folders(user, vault), 1)
 
-  # The floor-raise (#2674) put the rollback floor at release D: the stop is
-  # live on the real floor, with no test override.
-  test "the rollback floor reaches release D: the stop is live" do
-    assert MarkerStop.reads_release() == "release-v0.90.0"
-    assert Engram.Release.Floor.at_least?(MarkerStop.reads_release())
-    assert MarkerStop.floors?(:enforce)
-    Engram.ServiceConfig.put_override(:marker_stop_floors, :enforce)
+  # The rollback floor is above release D (0.90.0, `Engram.Release.FloorTest`):
+  # the stop is live with no floor check.
+  test "the stop is live" do
     assert MarkerStop.on?()
   end
 
@@ -430,9 +425,9 @@ defmodule Engram.Folders.MarkerStopTest do
     assert explicit(u, v) == ["Z"]
   end
 
-  # Once the stop's floor is reached, only the FolderTable ledger gates the
-  # flag reads: listings never go back to markers the stop no longer writes.
-  test "with the floor reached, listings read the flag once FolderTable is done" do
+  # Only the FolderTable ledger gates the flag reads: listings never go back
+  # to markers the stop no longer writes.
+  test "listings read the flag once FolderTable is done" do
     Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
 
     Engram.DataMigrations.mark_done(
@@ -440,7 +435,6 @@ defmodule Engram.Folders.MarkerStopTest do
       Engram.DataMigrations.FolderTable.version()
     )
 
-    Engram.ServiceConfig.put_override(:marker_stop_floors, :enforce)
     Engram.DataCase.clear_request_caches()
     assert Rows.explicit_reads?()
   end

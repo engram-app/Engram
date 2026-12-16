@@ -9,16 +9,15 @@ defmodule Engram.Release.ChunksContract do
 
   It is an `Engram.Release.BootStep` (ledger `chunks_contract` v1, flag
   `chunks_contract`, default on, never fails boot), run after release P's
-  step. Before any DDL it checks, and defers when one fails (the ledger
-  stays open, the next boot retries, boot continues):
+  step. The rollback floor is at or above R4 (0.111.0, Engram#2824), the
+  first release that neither reads nor writes `chunks` on SaaS. 0.107.1 to
+  0.110.0 delete a note's `chunks` rows on re-index, trash strip,
+  CleanupVault and hard delete, so a rollback to one of them would fail
+  those paths on a dropped table (`floor_test.exs` pins R4's merge commit
+  in `priv/release_floor_contains`). Before any DDL it checks, and defers
+  when it fails (the ledger stays open, the next boot retries, boot
+  continues):
 
-    * the rollback floor is at or above `reads_release/0`, R4 (0.111.0,
-      Engram#2824): the first release that neither reads nor writes
-      `chunks` on SaaS. 0.107.1 to 0.110.0 delete a note's `chunks` rows on
-      re-index, trash strip, CleanupVault and hard delete, so a rollback to
-      one of them would fail those paths on a dropped table
-      (`floor_test.exs` pins R4's merge commit in
-      `priv/release_floor_contains`);
     * every `chunks` row of a live note has a `chunk_points` twin. Where the
       `chunk_points_backfill` ledger is done (SaaS, closed 2026-12-05) this
       is taken as proven and costs no query: a coverage scan of prod's
@@ -48,14 +47,10 @@ defmodule Engram.Release.ChunksContract do
   alias Engram.DataMigrations
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
-  alias Engram.Release.{BootStep, Floor}
+  alias Engram.Release.BootStep
   require Logger
 
   @migration_file "priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs"
-
-  # R4: no SaaS read or write of `chunks` (Engram#2824, merge commit
-  # 64a477f2c, released as 0.111.0).
-  @reads_release "release-v0.111.0"
 
   # The copy's ledger as R4 named it (`Engram.DataMigrations.ChunkPoints`,
   # deleted in this release).
@@ -73,10 +68,6 @@ defmodule Engram.Release.ChunksContract do
   # instead (an error line) until the operator sets a maintenance credential
   # or migrates as a superuser.
   @migrator_sees_all "SELECT NOT row_security_active('public.chunks'::regclass)"
-
-  @doc "The first release that neither reads nor writes `chunks` on SaaS (see the moduledoc)."
-  @spec reads_release() :: String.t()
-  def reads_release, do: @reads_release
 
   @doc "The ledger name."
   def name, do: "chunks_contract"
@@ -134,19 +125,9 @@ defmodule Engram.Release.ChunksContract do
   # shared test DB), `:assume` is for tests that run the drop itself.
   defp floor do
     case Application.get_env(:engram, :contract_floors, :enforce) do
-      :assume -> :ok
       :hold -> deferred("floor_held")
-      :enforce -> if Floor.at_least?(@reads_release), do: :ok, else: below_floor()
+      _assume_or_enforce -> :ok
     end
-  end
-
-  defp below_floor do
-    Logger.warning(
-      "chunks_contract floor=#{Floor.tag()} below #{@reads_release}; the drop waits for it",
-      Metadata.with_category(:warning, :boot, migration: name())
-    )
-
-    {:defer, "floor_below=#{@reads_release}"}
   end
 
   defp copied(session, copy, left) do

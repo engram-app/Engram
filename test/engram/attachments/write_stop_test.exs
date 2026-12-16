@@ -10,7 +10,6 @@ defmodule Engram.Attachments.WriteStopTest do
 
   alias Engram.{Attachments, Folders, Notes, Repo, ServiceConfig, Sync}
   alias Engram.Attachments.{Attachment, WriteStop}
-  alias Engram.Release.Floor
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -141,13 +140,5 @@ defmodule Engram.Attachments.WriteStopTest do
     {:ok, _} = Folders.rename(u, v, "A", "B")
     refute rows(v) == before
     assert {:ok, %{content: "bytes of A/x.png"}} = Engram.Fixtures.get_attachment(u, v, "B/x.png")
-  end
-
-  # The floor-raise (#2674) put the rollback floor at release D, the
-  # attachment readers: the floor leg holds on the real floor.
-  test "the rollback floor reaches the attachment readers release" do
-    assert WriteStop.reads_release() == "release-v0.90.0"
-    assert Floor.at_least?(WriteStop.reads_release())
-    assert WriteStop.floors?(:enforce)
   end
 end

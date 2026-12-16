@@ -13,7 +13,6 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
   setup :authed_api_conn
 
   setup %{user: user} do
-    Engram.ServiceConfig.put_override(:marker_stop_floors, :assume)
     Engram.ServiceConfig.put_override(:folder_marker_stop, true)
     Engram.ServiceConfig.put_override(:folder_ops, true)
     assert Engram.Folders.MarkerStop.on?()

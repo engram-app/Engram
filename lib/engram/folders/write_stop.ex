@@ -24,10 +24,6 @@ defmodule Engram.Folders.WriteStop do
 
     * names are read (`Engram.Notes.Location.on?/0`: the `note_name` ledger
       is done, or release P's drop has run), so every reader derives;
-    * the rollback floor is at or above the release with the moved-folder
-      feed (`@reads_release`), so no rollback lands on code that misreads
-      or mis-serves these rows. Compile-time; `:write_stop_floors, :assume`
-      (test config only) skips this one check;
     * no connected node answers a build older than the readers
       (`Engram.Notes.Location.s5_reads/0` below 2, or no such function).
 
@@ -37,7 +33,7 @@ defmodule Engram.Folders.WriteStop do
   that can be in the cluster runs the release being deployed, the release
   it replaces, or a rollback target, and each of those is at or above the
   rollback floor (`priv/release_floor`, release-v0.101.1 today). That floor
-  is at or above `@reads_release` (release-v0.88.0), and every release from
+  is at or above release-v0.88.0, and every release from
   release-v0.88.0 on answers `Location.s5_reads/0` with 2: it reads moved
   folders and serves them to old plugins through the moved-folder feed
   (`Engram.Notes.list_moved_changes/4`) and the manifest's moved seq, so no
@@ -85,7 +81,6 @@ defmodule Engram.Folders.WriteStop do
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes.Location
-  alias Engram.Release.Floor
 
   require Logger
 
@@ -98,11 +93,10 @@ defmodule Engram.Folders.WriteStop do
     refused: [:not_ready, :not_derivable, :drift, :unkeyed, :raced]
   }
 
-  # The release with the moved-folder feed and the shown-path announces
-  # (release A, Engram#2609). The rollback floor reaching it (release B,
-  # `priv/release_floor`, which also requires the tag to contain 2609's merge
-  # commit, `priv/release_floor_contains`) is what switches the writer on:
-  # no rollback can then land on a release without them.
+  # The rollback floor (`priv/release_floor`) is above release A (0.88.0,
+  # Engram#2609), the release with the moved-folder feed and the shown-path
+  # announces, so no rollback lands on a release without them
+  # (`Engram.Release.FloorTest` pins it).
   #
   # S4 plugin: SENTINEL that no released plugin reaches, so every client gets
   # the moved-folder feed. Engram-obsidian#689 was cut as 1.40.0, but 1.40.0
@@ -110,7 +104,6 @@ defmodule Engram.Folders.WriteStop do
   # test_108: no notes or attachments under such a folder). Set this to the
   # first plugin release an e2e proves handles them, and flip
   # `Engram.Folders.WriteStopFloorTest` to match.
-  @reads_release "release-v0.88.0"
   @s4_plugin "999.0.0"
   # See "Preconditions to lower `s4_plugin`" in the moduledoc. nil: none yet.
   @verified_folder_move_plugin nil
@@ -155,10 +148,6 @@ defmodule Engram.Folders.WriteStop do
       :ok
   end
 
-  @doc "The first release with the S5 readers: the rollback floor must reach it."
-  @spec reads_release() :: String.t()
-  def reads_release, do: @reads_release
-
   @doc "The first plugin that skips the moved-folder feed (`Engram.Sync.moved_feed?/1`); a sentinel today."
   @spec s4_plugin() :: String.t()
   def s4_plugin, do: @s4_plugin
@@ -173,12 +162,7 @@ defmodule Engram.Folders.WriteStop do
   name peers).
   """
   @spec on?(keyword()) :: boolean()
-  def on?(fleet_opts \\ []), do: floors?() and Location.on?() and fleet?(fleet_opts)
-
-  @doc "Whether the rollback floor covers the moved-folder feed release."
-  @spec floors?(:assume | :enforce) :: boolean()
-  def floors?(mode \\ Application.get_env(:engram, :write_stop_floors, :enforce)),
-    do: mode == :assume or Floor.at_least?(@reads_release)
+  def on?(fleet_opts \\ []), do: Location.on?() and fleet?(fleet_opts)
 
   # Membership is not checked (`role: nil, query: nil`: no DNS, no
   # `:global` sync): a peer still joining or gone is not a peer behind. Only
