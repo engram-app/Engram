@@ -43,11 +43,11 @@ defmodule Engram.Notes.BodyDrift do
   @blank_key {__MODULE__, :blank_canvas}
 
   @doc "Every class `classify/3` returns."
-  @spec classes() :: [class()]
+  # No @spec: dialyzer's :underspecs flags `[class()]` against the literal list.
   def classes, do: [:match | @explained] ++ [:unexplained]
 
   @doc "The mismatch classes with a known, root-caused cause (not drift)."
-  @spec explained() :: [class()]
+  # No @spec, same reason as `classes/0`.
   def explained, do: @explained
 
   @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."
