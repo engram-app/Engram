@@ -29,6 +29,7 @@ import {
 	sealSegment,
 	sealSegmentV3,
 	uuidBytes,
+	yieldToUi,
 } from "./segments";
 
 interface FixtureV2 {
@@ -612,6 +613,17 @@ describe("the UI thread", () => {
 		const pass2 = events.slice(7);
 		expect(pass1).toEqual(["seg", "yield", "seg", "yield", "seg", "yield", "seg"]);
 		expect(pass2).toEqual(["seg", "yield", "seg", "yield", "seg", "yield", "seg"]);
+	});
+});
+
+describe("yieldToUi", () => {
+	test("resolves on a message-channel task", async () => {
+		await expect(yieldToUi()).resolves.toBeUndefined();
+	});
+
+	test("never falls back to a timer (Obsidian's lint bans one in the core)", () => {
+		const src = readFileSync(resolve(__dirname, "segments.ts"), "utf8");
+		expect(src).not.toMatch(/setTimeout/);
 	});
 });
 

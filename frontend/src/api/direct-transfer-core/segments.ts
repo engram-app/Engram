@@ -1,4 +1,4 @@
-// direct-transfer-core 64044438
+// direct-transfer-core 7e7635c4
 // Attachment content formats v2 and v3 on a client: seal and open AES-256-GCM
 // segments with WebCrypto, with every format rule (AAD, framing, layout,
 // codec choice, ratio cap, segment index, reader rules) from engram_core's
@@ -187,11 +187,8 @@ export function sealSegmentV3(
 
 /** Hands the UI thread a turn. A message-channel task, not a timer: a
  *  background tab throttles timers to one a second, which would stall a
- *  long upload. */
+ *  long upload. Every client runtime has MessageChannel. */
 export function yieldToUi(): Promise<void> {
-	if (typeof MessageChannel !== "function") {
-		return new Promise((resolve) => setTimeout(resolve, 0));
-	}
 	return new Promise((resolve) => {
 		const ch = new MessageChannel();
 		ch.port1.onmessage = () => {
