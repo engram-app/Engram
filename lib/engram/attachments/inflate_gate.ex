@@ -22,12 +22,17 @@ defmodule Engram.Attachments.InflateGate do
 
   Tickets and slots belong to the process that took them: when it exits,
   they are released. Waiting holds no bytes (the fetch runs in the slot).
+
+  Each wait emits `#{inspect([:engram, :attachments, :inflate_gate, :queued])}`
+  (`%{count: 1}`, metadata `%{gate: pid, user: user_id, class: class}`)
+  as it is queued, so a caller can tell a wait from a grant without timing.
   """
   use GenServer
 
   @slots 4
   @max_reads_per_user 8
   @first_wait_ms 30_000
+  @queued_event [:engram, :attachments, :inflate_gate, :queued]
 
   @type ticket :: reference()
 
@@ -88,6 +93,11 @@ defmodule Engram.Attachments.InflateGate do
   @doc false
   # Test introspection: slots held, open tickets, waiters per class.
   def stats(gate \\ __MODULE__), do: GenServer.call(gate, :stats)
+
+  @doc false
+  # Test introspection for one user: open tickets and slots held, so a test
+  # on the node's gate is not skewed by other users' reads.
+  def user_stats(gate \\ __MODULE__, user), do: GenServer.call(gate, {:user_stats, user})
 
   # -- Server -------------------------------------------------------------------
 
@@ -157,6 +167,12 @@ defmodule Engram.Attachments.InflateGate do
        waiting_first: count_class(s, :first),
        waiting_committed: count_class(s, :committed)
      }, s}
+  end
+
+  def handle_call({:user_stats, user}, _from, s) do
+    tickets = for {t, %{user: ^user}} <- s.tickets, into: MapSet.new(), do: t
+    held = Enum.count(s.held, fn {t, _pid} -> MapSet.member?(tickets, t) end)
+    {:reply, %{tickets: MapSet.size(tickets), held: held}, s}
   end
 
   @impl true
@@ -238,6 +254,7 @@ defmodule Engram.Attachments.InflateGate do
         do: Process.send_after(self(), {:first_timeout, id}, s.first_wait_ms || first_wait_ms())
 
     s = put_in(s, [:waiters, id], {class, user, ticket, from, timer})
+    :telemetry.execute(@queued_event, %{count: 1}, %{gate: self(), user: user, class: class})
 
     update_in(s, [:waiting, class], fn %{order: order, by_user: by_user} = c ->
       case by_user do

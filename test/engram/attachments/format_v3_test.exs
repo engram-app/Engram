@@ -24,6 +24,7 @@ defmodule Engram.Attachments.FormatV3Test do
   alias Engram.Repo
   alias Engram.Storage.InMemory
   alias Engram.Test.AttachmentsV3, as: V3
+  alias Engram.Test.InflateGateHolders, as: Holders
   alias Engram.Workers.VerifyAttachment
 
   @mib 1_048_576
@@ -106,16 +107,15 @@ defmodule Engram.Attachments.FormatV3Test do
       plain = V3.text(8 * @mib + 100)
       v3!(user, vault, "slow.txt", plain)
 
-      before = InflateGate.stats().tickets
+      assert %{held: 0, tickets: 0} = InflateGate.user_stats(user.id)
       {:ok, %{content: {:segments, stream}}} = Attachments.get_attachment(user, vault, "slow.txt")
 
       # The first segment is opened and its slot released; the stream is
       # open (one ticket) while nobody consumes it.
-      assert %{held: 0, tickets: tickets} = InflateGate.stats()
-      assert tickets == before + 1
+      assert %{held: 0, tickets: 1} = InflateGate.user_stats(user.id)
 
       assert collect(stream) == plain
-      assert InflateGate.stats().tickets == before
+      assert %{held: 0, tickets: 0} = InflateGate.user_stats(user.id)
     end
 
     test "a v3 Range read opens its first segment before returning, so a busy gate refuses",
@@ -137,27 +137,9 @@ defmodule Engram.Attachments.FormatV3Test do
       Application.put_env(:engram, InflateGate, first_wait_ms: 100)
       on_exit(fn -> Application.delete_env(:engram, InflateGate) end)
 
-      test = self()
-
-      holders =
-        for n <- 1..InflateGate.slots() do
-          spawn_link(fn ->
-            {:ok, t} = InflateGate.open("other-#{n}")
-
-            InflateGate.run(t, :committed, fn ->
-              send(test, :held)
-
-              receive do
-                :go -> :ok
-              end
-            end)
-          end)
-        end
-
-      for _ <- holders, do: assert_receive(:held)
+      holders = Holders.fill()
       assert {:error, :read_busy} = Attachments.get_attachment(user, vault, "w.txt")
-
-      for h <- holders, do: send(h, :go)
+      Holders.release(holders)
     end
 
     test "an unreadable v3 read logs no index, sealed length or sealed size",
@@ -476,11 +458,10 @@ defmodule Engram.Attachments.FormatV3Test do
       assert att.encryption_version == 2
       assert is_nil(att.segment_index) and is_nil(att.sealed_size)
 
-      tickets = InflateGate.stats().tickets
       assert {:ok, %{content: ^bytes}} = read!(user, vault, "v2.bin")
       {:ok, stream} = Attachments.segment_stream(user, att, 100, 199)
       # v2 never touches the gate.
-      assert InflateGate.stats().tickets == tickets
+      assert %{held: 0, tickets: 0} = InflateGate.user_stats(user.id)
       assert collect(stream) == binary_part(bytes, 100, 100)
 
       pending = pending!(att)

@@ -8,72 +8,47 @@ defmodule Engram.Attachments.InflateGateTest do
   use ExUnit.Case, async: true
 
   alias Engram.Attachments.InflateGate, as: Gate
+  alias Engram.Test.InflateGateHolders, as: Holders
 
+  # Waits are seen through the gate's `queued` event and slots through
+  # latched holders, so nothing here depends on timing: the first-wait cap is
+  # an hour unless a test is about the cap itself.
   setup do
-    gate = start_supervised!({Gate, name: nil, first_wait_ms: 200})
-    %{gate: gate}
+    gate = start_supervised!({Gate, name: nil, first_wait_ms: :timer.hours(1)})
+    %{gate: gate, queued: Holders.attach_queued()}
   end
 
-  # A process that opens a ticket for `user` and runs one slot of `class`,
-  # reporting when it got the slot and holding it until told to finish.
-  defp holder(gate, user, class, tag) do
-    test = self()
+  defp holder(gate, user, class, tag), do: Holders.start(gate, user, class, tag)
 
-    pid =
-      spawn_link(fn ->
-        {:ok, ticket} = Gate.open(gate, user)
-
-        result =
-          Gate.run(gate, ticket, class, fn ->
-            send(test, {:got_slot, tag || self()})
-
-            receive do
-              :finish -> :done
-            end
-          end)
-
-        send(test, {:ran, tag || self(), result})
-
-        receive do
-          :exit -> :ok
-        end
-      end)
-
-    pid
-  end
-
-  defp wait_stats(gate, pred) do
-    Enum.reduce_while(1..200, nil, fn _, _ ->
-      s = Gate.stats(gate)
-      if pred.(s), do: {:halt, s}, else: Process.sleep(5) && {:cont, s}
-    end)
-  end
-
-  test "never more than 4 slots; the fifth waits and runs once one frees", %{gate: gate} do
-    holders = for n <- 1..5, do: holder(gate, "u#{n}", :first, n)
-
+  test "never more than 4 slots; the fifth waits and runs once one frees",
+       %{gate: gate, queued: queued} do
+    holders = for n <- 1..4, do: holder(gate, "u#{n}", :first, n)
     for n <- 1..4, do: assert_receive({:got_slot, ^n})
-    refute_receive {:got_slot, 5}, 50
+
+    holder(gate, "u5", :first, 5)
+    Holders.assert_queued(queued, gate, "u5", :first)
+    refute_received {:got_slot, 5}
     assert %{held: 4, waiting_first: 1} = Gate.stats(gate)
 
     send(Enum.at(holders, 0), :finish)
     assert_receive {:ran, 1, {:ok, :done}}
     assert_receive {:got_slot, 5}
-    assert Gate.stats(gate).held == 4
+    assert %{held: 4, waiting_first: 0} = Gate.stats(gate)
   end
 
-  test "slots go round robin across users, not in arrival order", %{gate: gate} do
+  test "slots go round robin across users, not in arrival order",
+       %{gate: gate, queued: queued} do
     blockers = for n <- 1..4, do: holder(gate, "busy#{n}", :committed, {:b, n})
     for n <- 1..4, do: assert_receive({:got_slot, {:b, ^n}})
 
     # User a queues three streams, then user b one.
     for n <- 1..3 do
       holder(gate, "a", :committed, {:a, n})
-      wait_stats(gate, &(&1.waiting_committed == n))
+      Holders.assert_queued(queued, gate, "a", :committed)
     end
 
     holder(gate, "b", :committed, {:b_user, 1})
-    wait_stats(gate, &(&1.waiting_committed == 4))
+    Holders.assert_queued(queued, gate, "b", :committed)
 
     # One slot at a time: a1, then b (not a2), then a2, a3.
     order =
@@ -87,34 +62,49 @@ defmodule Engram.Attachments.InflateGateTest do
   end
 
   test "a committed stream's next segment is served before any first segment",
-       %{gate: gate} do
+       %{gate: gate, queued: queued} do
     [first_blocker | _] = for n <- 1..4, do: holder(gate, "busy#{n}", :committed, {:b, n})
     for n <- 1..4, do: assert_receive({:got_slot, {:b, ^n}})
 
     holder(gate, "new", :first, :first_seg)
-    wait_stats(gate, &(&1.waiting_first == 1))
+    Holders.assert_queued(queued, gate, "new", :first)
     holder(gate, "old", :committed, :next_seg)
-    wait_stats(gate, &(&1.waiting_committed == 1))
+    Holders.assert_queued(queued, gate, "old", :committed)
 
     send(first_blocker, :finish)
     assert_receive {:got_slot, :next_seg}
-    refute_receive {:got_slot, :first_seg}, 50
+    # The grant was made before :next_seg heard of it, so this is final.
+    refute_received {:got_slot, :first_seg}
+    assert %{held: 4, waiting_first: 1, waiting_committed: 0} = Gate.stats(gate)
   end
 
   test "a first segment that waits past its cap is read_busy; a committed one waits on",
-       %{gate: gate} do
+       %{queued: queued} do
+    cap = 50
+
+    gate =
+      start_supervised!(
+        Supervisor.child_spec({Gate, name: nil, first_wait_ms: cap}, id: :short_cap)
+      )
+
     for n <- 1..4, do: holder(gate, "busy#{n}", :committed, {:b, n})
     for n <- 1..4, do: assert_receive({:got_slot, {:b, ^n}})
 
     {:ok, t1} = Gate.open(gate, "late")
     started = System.monotonic_time(:millisecond)
     assert {:error, :read_busy} = Gate.run(gate, t1, :first, fn -> flunk("ran") end)
-    assert System.monotonic_time(:millisecond) - started >= 200
+    # A timer never fires early, so this bound cannot flake.
+    assert System.monotonic_time(:millisecond) - started >= cap
     assert Gate.stats(gate).waiting_first == 0
 
+    # A committed wait queued before a later first wait outlives that first
+    # wait's whole cap: it has no cap of its own.
     holder(gate, "late", :committed, :committed)
-    refute_receive {:ran, :committed, _}, 400
-    assert Gate.stats(gate).waiting_committed == 1
+    Holders.assert_queued(queued, gate, "late", :committed)
+    {:ok, t2} = Gate.open(gate, "later")
+    assert {:error, :read_busy} = Gate.run(gate, t2, :first, fn -> flunk("ran") end)
+    refute_received {:ran, :committed, _}
+    assert %{waiting_committed: 1, waiting_first: 0} = Gate.stats(gate)
   end
 
   test "8 concurrent reads per user; the ninth is read_busy at once, others unaffected",
@@ -141,14 +131,23 @@ defmodule Engram.Attachments.InflateGateTest do
     assert Gate.stats(gate).held == 0
   end
 
-  test "a process that exits gives back its tickets and its slot", %{gate: gate} do
-    pid = holder(gate, "u", :first, :h)
-    assert_receive {:got_slot, :h}
-    assert %{held: 1, tickets: 1} = Gate.stats(gate)
+  test "a process that exits gives back its tickets and its slot",
+       %{gate: gate, queued: queued} do
+    victim = holder(gate, "victim", :first, :victim)
+    assert_receive {:got_slot, :victim}
+    for n <- 1..3, do: holder(gate, "busy#{n}", :committed, {:b, n})
+    for n <- 1..3, do: assert_receive({:got_slot, {:b, ^n}})
 
-    Process.unlink(pid)
-    Process.exit(pid, :kill)
-    assert %{held: 0, tickets: 0} = wait_stats(gate, &(&1.held == 0 and &1.tickets == 0))
+    # A waiter that only gets a slot once the gate has handled the exit.
+    holder(gate, "next", :committed, :next)
+    Holders.assert_queued(queued, gate, "next", :committed)
+    assert %{held: 4, tickets: 5} = Gate.stats(gate)
+
+    Process.unlink(victim)
+    Process.exit(victim, :kill)
+    assert_receive {:got_slot, :next}
+    assert %{held: 4, tickets: 4} = Gate.stats(gate)
+    assert %{held: 0, tickets: 0} = Gate.user_stats(gate, "victim")
   end
 
   test "a closed ticket gets no slot", %{gate: gate} do
