@@ -488,6 +488,83 @@ defmodule Engram.Vector.QdrantReconcileTest do
       refute_receive {:put_quotas, _, _}
     end
 
+    # The boot warning follows whether this boot's /quotas reconcile
+    # succeeded, not the QDRANT_MANAGE_QUOTAS switch alone.
+    defp boot_quotas(bypass, version) do
+      stub_version(bypass, version)
+      fake_collection(bypass, "engram_notes", @prod_info, ["max_disk_usage_percent"])
+      stub_memory(bypass, "engram_notes", 100)
+      stub_no_sys_metrics(bypass)
+    end
+
+    defp boot_log do
+      ExUnit.CaptureLog.capture_log(fn -> Qdrant.reconcile_config("engram_notes") end)
+    end
+
+    test "managed, but the PUT is refused: boot says the disk guard is missing",
+         %{bypass: bypass} do
+      ServiceConfig.put_override(:qdrant_manage_quotas, true)
+      boot_quotas(bypass, "1.19.2")
+
+      Bypass.stub(bypass, "GET", "/quotas", fn conn ->
+        json(conn, 200, %{result: %{config: %{enabled: false}}, status: "ok"})
+      end)
+
+      Bypass.stub(bypass, "PUT", "/quotas", &json(&1, 403, %{status: %{error: "forbidden"}}))
+
+      log = boot_log()
+      assert log =~ "qdrant disk write guard unavailable on 1.19.2"
+      # The strict-mode heap guard still holds until 1.21.
+      refute log =~ "qdrant memory write guard unavailable"
+    end
+
+    test "unmanaged: boot says the disk guard is missing", %{bypass: bypass} do
+      boot_quotas(bypass, "1.19.2")
+      fake_quotas(bypass)
+
+      log = boot_log()
+      assert log =~ "qdrant disk write guard unavailable on 1.19.2"
+      refute log =~ "qdrant memory write guard unavailable"
+    end
+
+    test "/quotas unreadable: the disk guard counts as missing", %{bypass: bypass} do
+      ServiceConfig.put_override(:qdrant_manage_quotas, true)
+      boot_quotas(bypass, "1.19.2")
+      Bypass.stub(bypass, "GET", "/quotas", &json(&1, 500, %{status: %{error: "boom"}}))
+
+      assert boot_log() =~ "qdrant disk write guard unavailable on 1.19.2"
+    end
+
+    # 1.21 drops the strict-mode memory field, so /quotas holds both guards.
+    test "1.21 managed: /quotas carries disk and memory, no warning", %{bypass: bypass} do
+      ServiceConfig.put_override(:qdrant_manage_quotas, true)
+      boot_quotas(bypass, "1.21.0")
+      fake_quotas(bypass)
+
+      refute boot_log() =~ "write guard unavailable"
+
+      assert_receive {:put_quotas,
+                      %{
+                        "enabled" => true,
+                        "max_disk_usage_percent" => disk,
+                        "max_resident_memory_percent" => heap
+                      }, "wait=true"}
+
+      assert is_integer(disk) and is_integer(heap)
+
+      for {:patch, %{"strict_mode_config" => strict}} <- flush(),
+          do: refute(Map.has_key?(strict, "max_resident_memory_percent"))
+    end
+
+    test "1.21 unmanaged, quotas off: both guards reported missing", %{bypass: bypass} do
+      boot_quotas(bypass, "1.21.0")
+      fake_quotas(bypass)
+
+      log = boot_log()
+      assert log =~ "qdrant disk write guard unavailable on 1.21.0"
+      assert log =~ "qdrant memory write guard unavailable on 1.21.0"
+    end
+
     test "poller on 1.19.2: PUTs when a limit moves, idempotent otherwise", %{bypass: bypass} do
       ServiceConfig.put_override(:qdrant_manage_quotas, true)
       fake_collection(bypass, "engram_notes", @prod_info, ["max_disk_usage_percent"])
