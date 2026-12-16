@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.116.0](https://github.com/engram-app/Engram/compare/0.115.1...0.116.0) (2026-12-16)
+
+
+### Features
+
+* 90-day retention for surface_active and metrics ([#2995](https://github.com/engram-app/Engram/issues/2995)) ([2491218](https://github.com/engram-app/Engram/commit/24912188c8eb3d600dde481c4dabd3ef7e5bc50a))
+* attachment format v3 compression ([#3001](https://github.com/engram-app/Engram/issues/3001)) ([994490e](https://github.com/engram-app/Engram/commit/994490e3d65facda8eeb139e0882a5d168c62ddc))
+* B0 crdt_text NIF, golden tests, drift audit ([#3009](https://github.com/engram-app/Engram/issues/3009)) ([5a9ca9c](https://github.com/engram-app/Engram/commit/5a9ca9c3bdcb18193ef4d7157b48e26376abaf53))
+* label embed spend by actor and merged ([#2997](https://github.com/engram-app/Engram/issues/2997)) ([49e7abc](https://github.com/engram-app/Engram/commit/49e7abccf5cff1d511f097ae28087df9b2bf8496))
+* seal attachment v3 in a web worker ([#3015](https://github.com/engram-app/Engram/issues/3015)) ([4ed51ab](https://github.com/engram-app/Engram/commit/4ed51abf771bb988f8e45cd97b9eadb816288a2f))
+
+
+### Bug Fixes
+
+* clamp insights surface_active to 90d ([#3016](https://github.com/engram-app/Engram/issues/3016)) ([7094a95](https://github.com/engram-app/Engram/commit/7094a95c0376bfbd9dd6188115ecd7dc0c8ac958))
+* deterministic inflate gate tests ([#3011](https://github.com/engram-app/Engram/issues/3011)) ([de010af](https://github.com/engram-app/Engram/commit/de010af108775295db7d17eabb20e265584571ba)), closes [#3010](https://github.com/engram-app/Engram/issues/3010)
+* kwsearch down falls back, never 500s ([#2992](https://github.com/engram-app/Engram/issues/2992)) ([0709187](https://github.com/engram-app/Engram/commit/070918783a735c787fe2a0e657e0dbed2a295b6f))
+* log and count failed searches ([#3003](https://github.com/engram-app/Engram/issues/3003)) ([4b26bc8](https://github.com/engram-app/Engram/commit/4b26bc8529cb2ccfba6a9900325a655033c6ce24))
+* share the v3 digest rule, 0 bytes ([#3014](https://github.com/engram-app/Engram/issues/3014)) ([7c6b066](https://github.com/engram-app/Engram/commit/7c6b066f8ea0dd4c9b6e9f29bc9dfaff0436e1e3))
+* T1c trash purge isolation and fair discovery ([#2993](https://github.com/engram-app/Engram/issues/2993)) ([2601e6f](https://github.com/engram-app/Engram/commit/2601e6f19d5e2ba0ae52107602cac0a5e49486ce))
+* warn only when the write guard is missing ([#2998](https://github.com/engram-app/Engram/issues/2998)) ([06e17f0](https://github.com/engram-app/Engram/commit/06e17f00c227f89f5d161f68718863df41db768c))
+
+
+### Performance Improvements
+
+* bound TrashPurge discovery per owner ([#3004](https://github.com/engram-app/Engram/issues/3004)) ([746d3f8](https://github.com/engram-app/Engram/commit/746d3f850e173f92e15def9c650127b753ac92c7))
+
 ## [0.115.1](https://github.com/engram-app/Engram/compare/0.115.0...0.115.1) (2026-12-16)
 
 
