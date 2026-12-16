@@ -645,25 +645,31 @@ defmodule Engram.Vector.Qdrant do
     if String.ends_with?(host, ".cloud.qdrant.io"), do: :cloud, else: :self_host
   end
 
-  # Boot only (this runs once per node). A guard the server does not honour
-  # is not applied, so say which, rather than imply a write cap that is not
-  # there. The app-side preflight still reads disk pressure where it can.
-  defp log_missing_guards(nil), do: :ok
+  # Boot only (this runs once per node), after the reconcile. A guard the
+  # server does not enforce is not there, so say which, rather than imply a
+  # write cap that is missing. `quotas` is this boot's `reconcile_quotas/2`
+  # result: the `/quotas` guards count only when it succeeded (read back and
+  # in shape, or PUT), so a refused PUT or an unreadable `/quotas` warns even
+  # with QDRANT_MANAGE_QUOTAS=true. Unmanaged servers are not read (no extra
+  # request) and warn. The app-side preflight still reads disk pressure.
+  defp log_missing_guards(nil, _quotas), do: :ok
 
-  defp log_missing_guards(version) do
-    supported = QdrantLayout.guard_kinds(version) ++ managed_quota_kinds(version)
+  defp log_missing_guards(version, quotas) do
+    present = QdrantLayout.guard_kinds(version) ++ enforced_quota_kinds(version, quotas)
 
-    for {kind, name} <- [disk: "disk", heap: "memory"], kind not in supported do
+    for {kind, name} <- [disk: "disk", heap: "memory"], kind not in present do
       Logger.warning("qdrant #{name} write guard unavailable on #{version}")
     end
 
     :ok
   end
 
+  defp enforced_quota_kinds(version, {:ok, _}), do: managed_quota_kinds(version)
+  defp enforced_quota_kinds(_version, _error), do: []
+
   defp do_reconcile_config(col) do
     with {:ok, info} <- collection_info(col) do
       version = server_version()
-      log_missing_guards(version)
 
       Logger.info("qdrant strict profile #{deployment(base_url())} (#{deployment_source()})")
 
@@ -685,15 +691,19 @@ defmodule Engram.Vector.Qdrant do
       {on_disk, optimizers} = Map.split(rest, QdrantLayout.on_disk_keys())
 
       # Strict mode first, so the guards are live before anything rebuilds.
+      strict_result = patch_collection(col, strict)
+      quotas = reconcile_quotas(version, limits)
+
       results = [
-        {strict, patch_collection(col, strict)},
-        quotas_group(reconcile_quotas(version, limits)),
+        {strict, strict_result},
+        quotas_group(quotas),
         {optimizers, patch_collection(col, optimizers)},
         on_disk_group(col, on_disk)
       ]
 
       applied = for {body, :ok} <- results, key <- Map.keys(body), do: key
       if applied != [], do: report_reconciled(applied)
+      log_missing_guards(version, quotas)
 
       case for({_body, {:error, _} = e} <- results, do: e) do
         [] -> {:ok, applied}
