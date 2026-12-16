@@ -86,14 +86,15 @@ defmodule Engram.Notes.BodyDriftAudit do
       handler = {__MODULE__, self()}
       me = self()
 
-      :telemetry.attach(handler, [:engram, :nif, :call, :stop], &__MODULE__.peak_handler/4, me)
+      :ok =
+        :telemetry.attach(handler, [:engram, :nif, :call, :stop], &__MODULE__.peak_handler/4, me)
 
       try do
         result = walk(opts, empty(), Keyword.get(opts, :after_id), Keyword.get(opts, :limit))
         log_summary(result)
         {:ok, finish(result)}
       after
-        :telemetry.detach(handler)
+        _ = :telemetry.detach(handler)
       end
     end
   end
