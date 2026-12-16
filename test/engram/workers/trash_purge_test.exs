@@ -495,6 +495,175 @@ defmodule Engram.Workers.TrashPurgeTest do
     %{id: id}
   end
 
+  # SQL phase 2 T1c (spec D1). By string, not alias: these tests were written
+  # red against a main that had no per-note worker.
+  @strip_note "Engram.Workers.TrashPurgeNote"
+  @strip_mod Engram.Workers.TrashPurgeNote
+
+  # Makes every strip of `note_id` raise inside its transaction: a trigger on
+  # the first child table `HardDelete.strip_rows!/2` deletes from. Rolled
+  # back with the test's sandbox transaction.
+  defp raise_on_strip(note_id) do
+    Repo.query!("""
+    CREATE FUNCTION pg_temp.t1c_raise() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 't1c strip boom'; END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER t1c_raise BEFORE DELETE ON note_attrs FOR EACH ROW
+    WHEN (OLD.note_id = '#{note_id}'::uuid) EXECUTE FUNCTION pg_temp.t1c_raise()
+    """)
+  end
+
+  defp capture_failed do
+    test_pid = self()
+    id = "trash-purge-failed-#{inspect(make_ref())}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :trash_purge, :failed],
+      fn _event, measurements, meta, _ -> send(test_pid, {:purge_failed, measurements, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  # A pending per-note strip job for `note`, as the batch hands one off.
+  defp live_strip_job(note) do
+    {:ok, job} =
+      %{note_id: note.id, user_id: note.user_id, vault_id: note.vault_id}
+      |> Oban.Job.new(worker: @strip_note, queue: :cleanup)
+      |> Oban.insert()
+
+    job
+  end
+
+  describe "per-note isolation (T1c)" do
+    test "a note whose strip raises does not stop the others in the batch", %{
+      user: u,
+      vault: v
+    } do
+      switch_on()
+      capture_failed()
+      bad = trashed_note(u, v, 60).note
+      good = for d <- [50, 40], do: trashed_note(u, v, d).note
+      raise_on_strip(bad.id)
+
+      # The bad note is the oldest, so it leads the batch.
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert Enum.all?(good, &stripped?(&1.id)), "a raising note stopped the batch"
+      assert untouched?(bad.id)
+
+      # Handed to its own job, which Oban retries and discards on its own.
+      assert_enqueued(worker: @strip_note, args: %{"note_id" => bad.id})
+      assert_received {:purge_failed, %{count: 1}, %{reason: "raised"}}
+    end
+
+    test "a note with a live per-note strip job is skipped by discovery", %{user: u, vault: v} do
+      switch_on()
+      %{note: held, point: point} = trashed_note(u, v, 60)
+      other = trashed_note(u, v, 40).note
+      live_strip_job(held)
+
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert untouched?(held.id), "discovery took a note its own job owns"
+      refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a held note"
+      assert stripped?(other.id)
+    end
+
+    test "a handed-off note gets one job, not one per run", %{user: u, vault: v} do
+      switch_on()
+      bad = trashed_note(u, v, 60).note
+      raise_on_strip(bad.id)
+
+      assert :ok = TrashPurge.run(50, 10)
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert [_] = all_enqueued(worker: @strip_note, args: %{"note_id" => bad.id})
+    end
+  end
+
+  describe "fair discovery (T1c)" do
+    # Prod shape: one owner bulk-deleted more than a scan page of notes long
+    # before anyone else trashed anything. Every run's oldest 500 rows are
+    # all theirs; another owner must still get a turn.
+    test "one owner with 600 old notes does not starve another owner", %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..600, do: insert(:note, user: u, vault: v, deleted_at: days_ago(90))
+
+      other = insert(:user)
+      theirs = trashed_note(other, insert(:vault, user: other), 31).note
+
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert stripped?(theirs.id), "the big deleter's backlog starved another owner"
+    end
+
+    # The same holds for an owner whose plan window is longer: its younger
+    # trash is not due, and must not fill the pages either.
+    test "an owner's not-yet-due trash does not fill the scan", %{user: u, vault: v} do
+      switch_on()
+      insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 365})
+      for _ <- 1..600, do: insert(:note, user: u, vault: v, deleted_at: days_ago(90))
+
+      other = insert(:user)
+      theirs = trashed_note(other, insert(:vault, user: other), 31).note
+
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert stripped?(theirs.id), "not-yet-due trash starved another owner"
+    end
+  end
+
+  describe "the per-note strip job (T1c)" do
+    setup do
+      capture_failed()
+      :ok
+    end
+
+    test "strips its note", %{user: u, vault: v} do
+      switch_on()
+      %{note: note} = trashed_note(u, v, 60)
+
+      assert :ok = perform_job(@strip_mod, args(note))
+      assert stripped?(note.id)
+    end
+
+    test "a raise propagates so Oban retries it; the last attempt counts as discarded",
+         %{user: u, vault: v} do
+      switch_on()
+      note = trashed_note(u, v, 60).note
+      raise_on_strip(note.id)
+
+      assert_raise Postgrex.Error, fn ->
+        perform_job(@strip_mod, args(note), attempt: 1)
+      end
+
+      refute_received {:purge_failed, _, _}
+      max_attempts = @strip_mod.__opts__()[:max_attempts]
+
+      assert_raise Postgrex.Error, fn ->
+        perform_job(@strip_mod, args(note), attempt: max_attempts)
+      end
+
+      assert_received {:purge_failed, %{count: 1}, %{reason: "discarded"}}
+      assert untouched?(note.id)
+    end
+
+    test "switch off: does nothing", %{user: u, vault: v} do
+      ServiceConfig.put_override(:trash_purge, false)
+      %{note: note} = trashed_note(u, v, 60)
+
+      assert :ok = perform_job(@strip_mod, args(note))
+      assert untouched?(note.id)
+    end
+
+    defp args(note), do: %{note_id: note.id, user_id: note.user_id, vault_id: note.vault_id}
+  end
+
   describe "tenant isolation" do
     setup %{user: u, vault: v} do
       other = insert(:user)
