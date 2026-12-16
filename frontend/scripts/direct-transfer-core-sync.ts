@@ -12,7 +12,7 @@ syncCore(
 	{
 		dir: join(import.meta.dir, "..", "src", "api", "direct-transfer-core"),
 		tag: "direct-transfer-core",
-		stamped: ["core.ts"],
+		stamped: ["core.ts", "segments.ts"],
 		extra: ["README.md"],
 	},
 	process.argv.slice(2),
