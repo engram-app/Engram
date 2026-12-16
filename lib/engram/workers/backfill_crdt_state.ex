@@ -337,7 +337,7 @@ defmodule Engram.Workers.BackfillCrdtState do
   defp legacy?(%Note{dek_version: v}) when is_integer(v),
     do: v < Crypto.row_version_aad_bound()
 
-  # Unknown version reads as legacy everywhere else (Crypto.decrypt_aad/3's
+  # Unknown version reads as legacy everywhere else (Crypto.row_aad/3's
   # catch-all, CrdtCheckpoint.legacy_row?/1), so it does here too.
   defp legacy?(_note), do: true
 

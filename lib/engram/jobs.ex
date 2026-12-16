@@ -298,9 +298,13 @@ defmodule Engram.Jobs do
       minute no cron uses (ObanReindexerTest).
     * `timeout`: per statement; Oban's 15 s default is short for the GIN.
 
-  Needs MAINTAIN on oban_jobs for the runtime role (migration
-  20261103200000). A run cut short leaves an invalid `*_ccnew` copy only the
-  table owner can drop: `docs/context/oban-jobs-reindex.md`.
+  The list ends with `extra_reindex/0`, indexes of other churn tables.
+
+  Needs MAINTAIN on every listed table for the runtime role (migrations
+  20261103200000, 20261216120000). A run cut short leaves an invalid
+  `*_ccnew` copy only the table owner can drop (Oban drops its own
+  `oban_jobs*` ones, never another table's):
+  `docs/context/oban-jobs-reindex.md`.
   """
   @spec reindexer() :: keyword()
   def reindexer do
@@ -316,9 +320,17 @@ defmodule Engram.Jobs do
         oban_jobs_state_discarded_at_index
         oban_jobs_embed_note_note_id_index
         oban_jobs_rewrite_note_links_old_basename_hmac_index
-      )
+      ) ++ extra_reindex()
     ]
   end
+
+  @doc """
+  Indexes outside oban_jobs the daily run also rebuilds (SQL phase 2, C6).
+  `embedding_cache` turns over every 72 h (prod 2026-12-12: 1.96M rows
+  churned for 15.5k live, a 47 MB pkey), so a one-off REINDEX would regrow.
+  """
+  @spec extra_reindex() :: [String.t()]
+  def extra_reindex, do: ~w(embedding_cache_pkey)
 
   @doc """
   `conf` (the `:engram, Oban` env) with the oban_jobs table plugins added:

@@ -788,6 +788,10 @@ defmodule Engram.Notes.CrdtCheckpoint do
             user.id,
             EmbedNote.write_opts(note, checkpoint_lane(note, vault_id)) ++
               [
+                # Only the user's own CRDT clients reach a checkpoint (the
+                # "sync" history actor below). It runs off a timer or a job,
+                # so it cannot tell the web editor from the plugin.
+                embed_actor: Engram.Embedders.UsageLabels.actor_for(actor: "sync"),
                 finalize?:
                   finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
               ]
@@ -1163,7 +1167,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # Unknown version => treat as legacy, i.e. SKIP. This is unreachable today
   # (`dek_version` is NOT NULL DEFAULT 1 and the checkpoint always loads a full
   # row), but it is the guard's only safety net, so it has to fail the safe way.
-  # `Crypto.decrypt_aad/3` makes the same call: its catch-all reads an unknown
+  # `Crypto.row_aad/3` makes the same call: its catch-all reads an unknown
   # version as legacy. Answering `false` here would let a partially-selected
   # `%Note{}` be READ as legacy and WRITTEN as bound — the exact half-migration
   # above. Skipping costs one deferred compaction and cannot lose data.

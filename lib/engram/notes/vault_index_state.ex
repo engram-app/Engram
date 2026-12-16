@@ -17,7 +17,7 @@ defmodule Engram.Notes.VaultIndexState do
 
   Keyed by `vault_id` rather than a surrogate `id`, which is why the AAD is
   built explicitly (`Crypto.encrypt_index_state/3`) instead of going through
-  `Crypto.decrypt_aad/3` — that helper binds to `row.id`.
+  `Crypto.row_aad/3` — that helper binds to `row.id`.
   """
   use Ecto.Schema
 

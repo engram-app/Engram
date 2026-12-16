@@ -19,8 +19,8 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
     %{a: owned_point(a), b: owned_point(b)}
   end
 
-  # A user, a note, its chunk row and its point row (the envelope set), as
-  # the superuser.
+  # A user, a note and its point row (the note's content and the row's
+  # checksum, as indexing writes them), as the superuser.
   defp owned_point(user) do
     vault = insert(:vault, user: user)
 
@@ -32,16 +32,8 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
         actor: "api"
       )
 
-    {:ok, dek} = Crypto.get_dek(user)
-    id = Ecto.UUID.generate()
-
-    Repo.insert!(
-      struct(
-        %ChunkPoint{point_id: id, note_id: note.id, user_id: user.id, position: 0},
-        Crypto.encrypt_chunk_text("Body of #{user.id}.", "A", dek, id)
-      ),
-      skip_tenant_check: true
-    )
+    id =
+      Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate(), text: "Body of #{user.id}.")
 
     %{user: user, note: note, id: id}
   end

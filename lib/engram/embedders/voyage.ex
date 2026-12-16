@@ -16,8 +16,9 @@ defmodule Engram.Embedders.Voyage do
       response when the Voyage payload includes `usage.total_tokens`.
       Measurements: `%{total_tokens: pos_integer()}`. Metadata:
       `%{purpose: :index | :query, model: String.t(), tier: :free | :paid |
-      :none, trigger: :edit | :rebuild | :upgrade | :retry | :reconcile |
-      :none}` (`tier`/`trigger` from `Engram.Embedders.UsageLabels`). Drives the
+      :none, trigger: atom() (`UsageLabels`), actor: :mcp | :plugin | :web |
+      :rest | :system | :none, merged: boolean() | :none}` (`tier`, `trigger`,
+      `actor`, `merged` from `Engram.Embedders.UsageLabels`). Drives the
       `engram_prom_ex_voyage_embed_tokens_total` sum metric used by the
       Grafana cost / tokens-per-minute panels. Voyage publishes no usage
       API, so this is the only telemetry path for billing reconciliation.
@@ -267,8 +268,16 @@ defmodule Engram.Embedders.Voyage do
   # `model` prices the tokens (the v5 rebuild ledger, `Engram.EmbedModels`).
   defp emit_token_telemetry(%{"usage" => %{"total_tokens" => total}}, purpose, model, texts)
        when is_integer(total) do
-    %{tier: tier, trigger: trigger} = UsageLabels.current()
-    meta = %{purpose: purpose, model: model, tier: tier, trigger: trigger}
+    %{tier: tier, trigger: trigger, actor: actor, merged: merged} = UsageLabels.current()
+
+    meta = %{
+      purpose: purpose,
+      model: model,
+      tier: tier,
+      trigger: trigger,
+      actor: actor,
+      merged: merged
+    }
 
     :telemetry.execute([:engram, :voyage, :embed, :tokens], %{total_tokens: total}, meta)
 

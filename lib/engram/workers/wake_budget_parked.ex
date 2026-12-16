@@ -141,6 +141,7 @@ defmodule Engram.Workers.WakeBudgetParked do
         Enum.map(fresh, fn id ->
           EmbedNote.new_debounced(id, user.id,
             priority: EmbedNote.backfill_priority(),
+            reason: :budget_wake,
             budget_cap: caps[id]
           )
         end)

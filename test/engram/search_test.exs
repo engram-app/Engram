@@ -547,6 +547,76 @@ defmodule Engram.SearchTest do
       assert {:error, _} = Search.search(user, vault, "iron panel", mode: :vector)
     end
 
+    test "a failed search logs one bounded line and emits a counter event",
+         %{user: user, vault: vault} do
+      Engram.MockEmbedder
+      |> expect(:embed_texts, fn _, _ -> {:error, :unavailable} end)
+
+      ref = make_ref()
+      test_pid = self()
+      handler = "search-failed-#{inspect(ref)}"
+
+      :telemetry.attach(
+        handler,
+        [:engram, :search, :failed],
+        fn _event, measurements, meta, _ -> send(test_pid, {ref, measurements, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :unavailable} =
+                   Search.search(user, vault, "secret iron panel",
+                     mode: :vector,
+                     surface: "mcp"
+                   )
+        end)
+
+      assert log =~ "search failed"
+      # The query embed (Voyage) failed, not the dense store (Qdrant).
+      assert log =~ "store=embed"
+      assert log =~ "reason=unavailable"
+      assert log =~ "error_class=atom"
+      assert log =~ "surface=mcp"
+      refute log =~ "secret iron panel"
+      assert length(Regex.scan(~r/search failed/, log)) == 1
+
+      assert_received {^ref, %{count: 1}, %{store: :embed, reason: "unavailable"}}
+    end
+
+    # A busy refusal is load shedding that `Engram.Search.Gate` already logs
+    # and counts: logging it again as a failure doubles the warn lines
+    # exactly when the box is overloaded.
+    test "a busy refusal is not logged as a failed search", %{user: user, vault: vault} do
+      Engram.MockEmbedder
+      |> expect(:embed_texts, fn _, _ ->
+        raise "Finch was unable to provide a connection within the timeout"
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :search_busy} = Search.search(user, vault, "iron", mode: :vector)
+        end)
+
+      assert log =~ "pool busy"
+      refute log =~ "search failed"
+    end
+
+    test "a keyword_degraded error is not double-logged (Tantivy already reports it)",
+         %{user: user, vault: vault} do
+      Engram.KeywordStoreRecorder.install(fail: :keyword_degraded)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :keyword_degraded} =
+                   Search.search(user, vault, "iron panel", mode: :keyword)
+        end)
+
+      refute log =~ "search failed"
+    end
+
     test "hybrid degrades (does not raise) when the transport reason is a TUPLE",
          %{bypass: bypass, user: user, vault: vault} do
       # Mint/Req surface TLS failures as tuples, e.g.

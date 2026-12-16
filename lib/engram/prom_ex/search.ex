@@ -81,6 +81,7 @@ defmodule Engram.PromEx.Search do
   @stop_event [:engram, :search, :request, :stop]
   @degraded_event [:engram, :search, :degraded]
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
+  @failed_event [:engram, :search, :failed]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
@@ -201,6 +202,14 @@ defmodule Engram.PromEx.Search do
           event_name: @degraded_event,
           description: "Searches that degraded to a single leg (embed failure).",
           tags: [:leg, :reason]
+        ),
+        # A search that returned an error (the caller sees "Search
+        # unavailable."), by the store it failed in and a bounded reason.
+        counter(
+          metric_prefix ++ [:failed, :total],
+          event_name: @failed_event,
+          description: "Searches that failed, by store and reason.",
+          tags: [:store, :reason]
         ),
         # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed, timed out
         # or was rebuilding: hybrid went dense-only (`outcome: :dense_only`),

@@ -119,6 +119,10 @@
 20261216110000 ALTER TABLE public.vault_monthly_metrics
 20261216110000 CREATE INDEX public.vault_monthly_metrics_user_id_index
 
+# embedding_cache_maintain_expand (SQL phase 2 C6): one GRANT MAINTAIN on
+# Postgres 17+ (the rollback-compat server), logged with no object identity.
+20261216120000 GRANT -
+
 # Attachment format v3 (Engram#3001): the session columns (four ADD COLUMN,
 # one line each); the budget's partial index; two nullable attachments
 # columns.
