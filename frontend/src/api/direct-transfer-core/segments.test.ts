@@ -6,6 +6,8 @@
  * place: same repo, so no copy can drift). The vectors come from the server's
  * core, so a seal that matches here opens on the server, and the reverse.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	type SegmentCore,
