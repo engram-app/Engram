@@ -120,6 +120,21 @@ defmodule EngramWeb.AttachmentUploadsControllerTest do
       assert %{"attachment" => ^att} = conn |> complete(id) |> json_response(200)
     end
 
+    # The first complete committed, its answer was lost, and another write
+    # replaced the file before the retry: done, told apart from a session
+    # that never committed (404 not_found). Engram#2977.
+    test "a repeat complete after an overwrite is 404 upload_superseded", %{conn: conn} do
+      %{"upload_id" => id} = start!(conn, "a.png", 10)
+      assert conn |> put_part(id, 1, "0123456789") |> json_response(200)
+      assert %{"attachment" => _} = conn |> complete(id) |> json_response(200)
+
+      assert conn
+             |> post("/api/attachments", %{path: "a.png", content_base64: Base.encode64("newer")})
+             |> json_response(200)
+
+      assert %{"error" => "upload_superseded"} = conn |> complete(id) |> json_response(404)
+    end
+
     test "DELETE drops the session, idempotently", %{conn: conn} do
       %{"upload_id" => id} = start!(conn, "a.png", 10)
       storage_key = session(id).storage_key
