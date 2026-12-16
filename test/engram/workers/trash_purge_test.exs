@@ -574,6 +574,29 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert stripped?(other.id)
     end
 
+    # A discarded job still holds its note until the Pruner deletes it: its
+    # unique policy dedupes on `discarded`, so a strip here could neither
+    # finish (it raised five times) nor hand the note off again.
+    test "a note whose per-note strip job was discarded is skipped by discovery", %{
+      user: u,
+      vault: v
+    } do
+      switch_on()
+      %{note: held, point: point} = trashed_note(u, v, 60)
+      other = trashed_note(u, v, 40).note
+      job = live_strip_job(held)
+
+      Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id),
+        set: [state: "discarded", discarded_at: DateTime.utc_now()]
+      )
+
+      assert :ok = TrashPurge.run(50, 10)
+
+      assert untouched?(held.id), "discovery took a note whose own job was discarded"
+      refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a held note"
+      assert stripped?(other.id)
+    end
+
     test "a handed-off note gets one job, not one per run", %{user: u, vault: v} do
       switch_on()
       bad = trashed_note(u, v, 60).note
