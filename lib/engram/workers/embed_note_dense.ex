@@ -121,10 +121,8 @@ defmodule Engram.Workers.EmbedNoteDense do
     at = Enum.max([due, DateTime.utc_now()], DateTime)
 
     # `actor`: a metric label only (`Embedders.UsageLabels`).
-    args = %{note_id: note_id, user_id: user_id}
-    args = if actor == :system, do: args, else: Map.put(args, :actor, to_string(actor))
-
-    args
+    %{note_id: note_id, user_id: user_id}
+    |> Engram.Embedders.UsageLabels.put_job_arg(:actor, actor)
     |> new(
       scheduled_at: at,
       unique: Engram.Jobs.unique(__MODULE__, period: max_wait_seconds() + settle_seconds())

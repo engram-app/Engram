@@ -114,7 +114,7 @@ defmodule Engram.EmbedSpendLabelsTest do
             {"budget_wake", :budget_wake},
             {"restore", :restore},
             {"dek_guard", :dek_guard},
-            {"retry_429", :retry_429},
+            {"poison_retry", :poison_retry},
             {"reconcile", :reconcile}
           ] do
         assert EmbedNote.embed_trigger(job(%{"reason" => reason})) == trigger
@@ -122,6 +122,8 @@ defmodule Engram.EmbedSpendLabelsTest do
 
       assert EmbedNote.embed_trigger(job(%{})) == :reconcile
       assert EmbedNote.embed_trigger(job(%{"reason" => "bogus"})) == :reconcile
+      # The old name never shipped a 429: those snooze, never reach the park.
+      assert EmbedNote.embed_trigger(job(%{"reason" => "retry_429"})) == :reconcile
     end
 
     test "a reason never overrides an interactive job or a retry" do
@@ -160,6 +162,29 @@ defmodule Engram.EmbedSpendLabelsTest do
         )
 
       assert job.changes.args.embed_actor == "web"
+    end
+
+    test "a CRDT checkpoint's commit is filed under the sync client, not system", ctx do
+      {:ok, note} =
+        Engram.Notes.upsert_note(ctx.user, ctx.vault, %{"path" => "Ck.md", "content" => "base"},
+          actor: "sync"
+        )
+
+      Repo.delete_all(Oban.Job)
+
+      {:ok, raw} = Repo.with_tenant(ctx.user.id, fn -> Engram.Fixtures.raw_note!(note.id) end)
+      {:ok, state} = Engram.Crypto.decrypt_crdt_state(raw, ctx.user)
+      {:ok, doc} = Engram.Notes.CrdtBridge.doc_from_state(state)
+
+      :ok =
+        Engram.Notes.CrdtBridge.diff_into_text(
+          Yex.Doc.get_text(doc, Engram.Notes.CrdtBridge.text_name()),
+          "typed"
+        )
+
+      :ok = Engram.Notes.CrdtCheckpoint.checkpoint(ctx.user.id, ctx.vault.id, note.id, doc)
+
+      assert [%{args: %{"embed_actor" => "plugin"}}] = all_enqueued(worker: NoteCommitted)
     end
 
     test "a restore's bulk jobs say restore" do

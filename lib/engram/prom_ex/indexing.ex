@@ -385,7 +385,7 @@ defmodule Engram.PromEx.Indexing do
             "Committed EmbedNote passes, by outcome (embedded: sent Voyage tokens; deferred: " <>
               "keyword-only, dense waits for the note to settle; none: nothing to send or refused) " <>
               "and trigger (edit, settle, max_wait, rebuild, upgrade, retry, reconcile, or a priority-9 " <>
-              "reason: first_sync, budget_wake, restore, dek_guard, retry_429), actor (mcp, plugin, " <>
+              "reason: first_sync, budget_wake, restore, dek_guard, poison_retry), actor (mcp, plugin, " <>
               "web, rest, system) and merged (the pass sent a merged chunk group).",
           tags: [:outcome, :trigger, :actor, :merged]
         ),

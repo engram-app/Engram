@@ -7,8 +7,10 @@ defmodule Engram.Embedders.UsageLabels do
       :reconcile`, why the indexing pass ran. `settle` and `max_wait` are the
       deferred dense pass of a typed edit (`Engram.Workers.EmbedNoteDense`).
       A priority-9 job reports why it ran: `first_sync` (first sync or bulk
-      create), `budget_wake`, `restore`, `dek_guard`, `retry_429` (a 429 park's
-      retry) or, with no other reason, `reconcile` (the real sweep).
+      create), `budget_wake`, `restore`, `dek_guard`, `poison_retry` (the
+      retry `EmbedNote` schedules when it parks a note after its last failed
+      attempt: a 5xx, transport or persistent error; a 429 snoozes instead and
+      never parks) or, with no other reason, `reconcile` (the real sweep).
     * `actor`: `:mcp | :plugin | :web | :rest | :system`, who wrote the note
       (`actor_for/1`); `:system` for work no write started (a sweep, a wake).
     * `merged`: whether the pass sent a merged chunk group (a note over its
@@ -23,7 +25,7 @@ defmodule Engram.Embedders.UsageLabels do
   """
 
   @tiers [:free, :paid]
-  @priority_9_reasons [:first_sync, :budget_wake, :restore, :dek_guard, :retry_429]
+  @priority_9_reasons [:first_sync, :budget_wake, :restore, :dek_guard, :poison_retry]
   @triggers [:edit, :settle, :max_wait, :rebuild, :upgrade, :retry, :reconcile] ++
               @priority_9_reasons
   @actors [:mcp, :plugin, :web, :rest, :system]
@@ -35,10 +37,6 @@ defmodule Engram.Embedders.UsageLabels do
           actor: atom(),
           merged: boolean() | :none
         }
-
-  @doc "The reasons a priority-9 job can carry, besides the sweep's `:reconcile`."
-  @spec priority_9_reasons() :: [atom()]
-  def priority_9_reasons, do: @priority_9_reasons
 
   @doc """
   Runs `fun` with `tier` and `trigger` (and `actor:`, default `:system`)
@@ -92,10 +90,28 @@ defmodule Engram.Embedders.UsageLabels do
 
   @doc "A job-args string back to an actor atom; unknown or absent is `:system`."
   @spec parse_actor(term()) :: atom()
-  def parse_actor(value) when is_binary(value),
-    do: Enum.find(@actors, :system, &(Atom.to_string(&1) == value))
+  def parse_actor(value), do: from_arg(value, @actors, :system)
 
-  def parse_actor(_), do: :system
+  @doc """
+  A priority-9 job's `reason` arg back to its trigger; unknown or absent is
+  `:reconcile`, the real sweep (a job queued before the reason existed).
+  """
+  @spec parse_reason(term()) :: atom()
+  def parse_reason(value), do: from_arg(value, @priority_9_reasons, :reconcile)
+
+  @doc """
+  Puts a label (`actor`, `reason`) into job args as a string. `nil` and the
+  `:system` default are left out, so a bare job's args are unchanged. Labels
+  are never in a unique key: a merged job keeps its first insert's.
+  """
+  @spec put_job_arg(map(), atom(), atom() | nil) :: map()
+  def put_job_arg(args, _key, value) when value in [nil, :system], do: args
+  def put_job_arg(args, key, value) when is_atom(value), do: Map.put(args, key, to_string(value))
+
+  defp from_arg(value, allowed, default) when is_binary(value),
+    do: Enum.find(allowed, default, &(Atom.to_string(&1) == value))
+
+  defp from_arg(_value, _allowed, default), do: default
 
   defp pick(value, allowed), do: if(value in allowed, do: value, else: :none)
 end

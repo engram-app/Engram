@@ -158,12 +158,11 @@ defmodule Engram.Workers.EmbedNote do
   def embed_trigger(%Oban.Job{attempt: attempt}) when attempt > 1, do: :retry
 
   def embed_trigger(%Oban.Job{priority: priority, args: args}),
-    do: if(priority == backfill_priority(), do: priority_9_reason(args), else: :edit)
-
-  defp priority_9_reason(%{"reason" => reason}) when is_binary(reason),
-    do: Enum.find(UsageLabels.priority_9_reasons(), :reconcile, &(Atom.to_string(&1) == reason))
-
-  defp priority_9_reason(_args), do: :reconcile
+    do:
+      if(priority == backfill_priority(),
+        do: UsageLabels.parse_reason(args["reason"]),
+        else: :edit
+      )
 
   # Every read the job needs before it embeds, in ONE tenant transaction: the
   # note, the user and the vault used to open one each (3 round trips
@@ -929,7 +928,12 @@ defmodule Engram.Workers.EmbedNote do
       [_] ->
         {:ok, _job} =
           Oban.insert(
-            new(%{note_id: note.id, user_id: note.user_id, reason: "retry_429"},
+            new(
+              UsageLabels.put_job_arg(
+                %{note_id: note.id, user_id: note.user_id},
+                :reason,
+                :poison_retry
+              ),
               scheduled_at: retry_after,
               priority: backfill_priority(),
               unique: Engram.Jobs.unique(:none)
@@ -1531,8 +1535,10 @@ defmodule Engram.Workers.EmbedNote do
     # Metric labels only (`UsageLabels`): who wrote the note and, for a
     # priority-9 job, why it was queued. Not in the unique key, so a merged
     # job keeps the first insert's. A previous release ignores both.
-    args = put_label_arg(args, :actor, opts[:actor], :system)
-    args = put_label_arg(args, :reason, opts[:reason], nil)
+    args =
+      args
+      |> UsageLabels.put_job_arg(:actor, opts[:actor])
+      |> UsageLabels.put_job_arg(:reason, opts[:reason])
 
     new(
       args,
@@ -1546,9 +1552,6 @@ defmodule Engram.Workers.EmbedNote do
       unique: Engram.Jobs.unique({__MODULE__, :debounced}, period: settle_window_seconds())
     )
   end
-
-  defp put_label_arg(args, _key, value, default) when value in [nil, default], do: args
-  defp put_label_arg(args, key, value, _default), do: Map.put(args, key, to_string(value))
 
   @doc """
   Drop note ids that already have an in-flight `EmbedNote` job.

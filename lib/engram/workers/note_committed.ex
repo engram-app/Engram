@@ -44,10 +44,7 @@ defmodule Engram.Workers.NoteCommitted do
 
     # Metric label only (`Embedders.UsageLabels.actor_for/1`). The previous
     # release ignores the key.
-    args =
-      if opts[:embed_actor] in [nil, :system],
-        do: args,
-        else: Map.put(args, :embed_actor, to_string(opts[:embed_actor]))
+    args = Engram.Embedders.UsageLabels.put_job_arg(args, :embed_actor, opts[:embed_actor])
 
     # An agent or API write (`Notes.commit_opts/2`): extract links at once.
     # The previous release ignores the key and waits the typing delay.
