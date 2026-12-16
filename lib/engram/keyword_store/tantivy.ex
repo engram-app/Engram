@@ -13,8 +13,10 @@ defmodule Engram.KeywordStore.Tantivy do
   keyword leg (kwsearch) in parallel and fuses them by point id
   (`Engram.Vector.Qdrant.fuse/4`). A keyword leg that fails or times out
   leaves the search dense-only and counts
-  `[:engram, :search, :keyword_fallback]`; `search/2` (keyword mode) returns
-  `{:error, :keyword_degraded}` instead, never an empty list.
+  `[:engram, :search, :keyword_fallback]`; `search/3` (keyword mode) reads
+  its `on_down` store instead (the sparse store, while it is written:
+  `Engram.KeywordStore.search/2`), or with none returns
+  `{:error, :keyword_degraded}`, never an empty list.
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
@@ -104,11 +106,24 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  @spec search(map(), keyword()) :: {:ok, [map()]} | {:error, :keyword_degraded}
-  def search(sparse, search_opts) do
+  @doc """
+  Keyword-only search. A failed kwsearch leg (down, timed out, rebuilding)
+  runs `on_down` and counts `outcome: :sparse`; with no `on_down` it
+  returns `{:error, :keyword_degraded}` and counts that outcome.
+  """
+  @spec search(map(), keyword(), (-> {:ok, [map()]} | {:error, term()}) | nil) ::
+          {:ok, [map()]} | {:error, term()}
+  def search(sparse, search_opts, on_down \\ nil) do
     case keyword_leg(sparse, search_opts) do
-      {:ok, _hits} = ok -> ok
-      {:error, reason} -> fallback(reason, :keyword_degraded)
+      {:ok, _hits} = ok ->
+        ok
+
+      {:error, reason} when is_function(on_down, 0) ->
+        _ = fallback(reason, :sparse)
+        on_down.()
+
+      {:error, reason} ->
+        fallback(reason, :keyword_degraded)
     end
   end
 

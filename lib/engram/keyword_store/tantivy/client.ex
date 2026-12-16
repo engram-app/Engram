@@ -46,6 +46,11 @@ defmodule Engram.KeywordStore.Tantivy.Client do
       {:ok, %Req.Response{status: status}} ->
         {:error, {:kwsearch_status, status}}
 
+      # Slower than `:timeout_ms`: the same `:timeout` the hybrid leg's Task
+      # timeout reports, so one fallback reason label covers a slow kwsearch.
+      {:error, %Req.TransportError{reason: :timeout}} ->
+        {:error, :timeout}
+
       {:error, %{__exception__: true} = e} ->
         {:error, {:kwsearch_transport, e.__struct__}}
     end
