@@ -16,7 +16,7 @@ defmodule Engram.Attachments.FormatV3Test do
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
-  alias Engram.Attachments.Format.UnknownVersion
+  alias Engram.Attachments.Format.UnknownVersionError
   alias Engram.Attachments.InflateGate
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Verify
@@ -192,7 +192,10 @@ defmodule Engram.Attachments.FormatV3Test do
     test "a format-4 row fails closed on read", %{user: user, vault: vault} do
       att = v3!(user, vault, "f4.txt", V3.text(100))
       set!(att, encryption_version: 4)
-      assert_raise UnknownVersion, fn -> Attachments.get_attachment(user, vault, "f4.txt") end
+
+      assert_raise UnknownVersionError, fn ->
+        Attachments.get_attachment(user, vault, "f4.txt")
+      end
     end
   end
 
@@ -237,7 +240,7 @@ defmodule Engram.Attachments.FormatV3Test do
         try do
           Attachments.move_attachment(user, vault, "x.txt", "y.txt")
         rescue
-          e in UnknownVersion -> {:raised, e}
+          e in UnknownVersionError -> {:raised, e}
         end
 
       refute match?({:ok, _}, result)
@@ -296,7 +299,7 @@ defmodule Engram.Attachments.FormatV3Test do
 
     test "a format-4 row errors the job and writes no verdict", %{user: user, vault: vault} do
       att = v3!(user, vault, "v4.txt", V3.text(100)) |> pending!() |> set!(encryption_version: 4)
-      assert_raise UnknownVersion, fn -> run_verify(att) end
+      assert_raise UnknownVersionError, fn -> run_verify(att) end
       assert %{verified: nil, verify_failure: nil} = raw(att.id)
     end
 
@@ -452,7 +455,7 @@ defmodule Engram.Attachments.FormatV3Test do
         try do
           Engram.Crypto.UserDekRotation.rotate_user(user.id)
         rescue
-          e in UnknownVersion -> {:raised, e}
+          e in UnknownVersionError -> {:raised, e}
         end
 
       assert result != :ok

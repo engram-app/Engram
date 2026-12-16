@@ -10,7 +10,7 @@ defmodule Engram.Attachments.Format do
       segment index (`segment_index`, under the file key).
 
   **Fails closed.** A version this release does not know raises
-  `UnknownVersion`: a read fails instead of mis-decoding, a tombstone copy
+  `UnknownVersionError`: a read fails instead of mis-decoding, a tombstone copy
   or a rotation rolls back instead of writing v1 state, and a verify job
   errors and retries instead of writing a verdict. That is the guard a
   future format needs against an older image.
@@ -35,7 +35,7 @@ defmodule Engram.Attachments.Format do
   @v2_queue "attachment_verify"
   @v3_queue "attachment_verify_v3"
 
-  defmodule UnknownVersion do
+  defmodule UnknownVersionError do
     @moduledoc "An `encryption_version` this release cannot read or write."
     defexception [:version]
 
@@ -49,12 +49,12 @@ defmodule Engram.Attachments.Format do
 
   @doc """
   The format of `row` (anything with `:encryption_version`) or of the
-  integer itself: 1, 2 or 3. Raises `UnknownVersion` for anything else.
+  integer itself: 1, 2 or 3. Raises `UnknownVersionError` for anything else.
   """
   @spec version!(map() | term()) :: version()
   def version!(%{encryption_version: v}), do: version!(v)
   def version!(v) when v in @known, do: v
-  def version!(v), do: raise(UnknownVersion, version: v)
+  def version!(v), do: raise(UnknownVersionError, version: v)
 
   @doc "Whether this release knows format `v` (never raises)."
   @spec known?(term()) :: boolean()

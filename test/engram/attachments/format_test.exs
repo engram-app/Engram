@@ -8,7 +8,7 @@ defmodule Engram.Attachments.FormatTest do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Format
-  alias Engram.Attachments.Format.UnknownVersion
+  alias Engram.Attachments.Format.UnknownVersionError
 
   @v2 %Attachment{
     encryption_version: 2,
@@ -32,8 +32,8 @@ defmodule Engram.Attachments.FormatTest do
     assert Format.version!(3) == 3
 
     for v <- [4, 0, nil, "3"] do
-      assert_raise UnknownVersion, fn -> Format.version!(v) end
-      assert_raise UnknownVersion, fn -> Format.version!(%{@v3 | encryption_version: v}) end
+      assert_raise UnknownVersionError, fn -> Format.version!(v) end
+      assert_raise UnknownVersionError, fn -> Format.version!(%{@v3 | encryption_version: v}) end
     end
   end
 
@@ -43,13 +43,13 @@ defmodule Engram.Attachments.FormatTest do
     assert Format.segmented?(@v3)
     refute Format.gated?(@v2)
     assert Format.gated?(@v3)
-    assert_raise UnknownVersion, fn -> Format.segmented?(4) end
+    assert_raise UnknownVersionError, fn -> Format.segmented?(4) end
   end
 
   test "queue_for puts v3 on its own lane and fails closed" do
     assert Format.queue_for(@v2) == "attachment_verify"
     assert Format.queue_for(@v3) == "attachment_verify_v3"
-    assert_raise UnknownVersion, fn -> Format.queue_for(4) end
+    assert_raise UnknownVersionError, fn -> Format.queue_for(4) end
   end
 
   test "target_fields: v3 adds the format and the index, never sealed_size" do
@@ -78,7 +78,7 @@ defmodule Engram.Attachments.FormatTest do
     assert %{encryption_version: 3, segment_index: <<1, 2, 3>>, sealed_size: 4_000_000} = v3
     assert v3.upload_id == @v3.upload_id
 
-    assert_raise UnknownVersion, fn ->
+    assert_raise UnknownVersionError, fn ->
       Format.content_columns(%{@v3 | encryption_version: 4})
     end
   end
@@ -86,7 +86,10 @@ defmodule Engram.Attachments.FormatTest do
   test "stored_object carries the format and, for v3 only, the index" do
     assert %{format: 2, segment_index: nil, version_id: "v"} = Format.stored_object(@v2)
     assert %{format: 3, segment_index: <<1, 2, 3>>} = Format.stored_object(@v3)
-    assert_raise UnknownVersion, fn -> Format.stored_object(%{@v3 | encryption_version: 4}) end
+
+    assert_raise UnknownVersionError, fn ->
+      Format.stored_object(%{@v3 | encryption_version: 4})
+    end
   end
 
   test "a v3 object without an index has no layout" do
