@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.115.1](https://github.com/engram-app/Engram/compare/0.115.0...0.115.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* retry attachment fetch while verify pending ([#2986](https://github.com/engram-app/Engram/issues/2986)) ([b630fa9](https://github.com/engram-app/Engram/commit/b630fa9a8f39f5309632f797e0d172d6b1375a2e))
+* verify_pending Retry-After 30 to 5 s ([#2990](https://github.com/engram-app/Engram/issues/2990)) ([d66fd49](https://github.com/engram-app/Engram/commit/d66fd497eb83027b6c5fe269455023a625ede41d))
+
 ## [0.115.0](https://github.com/engram-app/Engram/compare/0.114.1...0.115.0) (2026-12-16)
 
 
