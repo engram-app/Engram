@@ -654,6 +654,76 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
+    /// SHA-256 of `b` in hex, to pin outputs too long to spell out.
+    fn sha(b: &[u8]) -> String {
+        hex(ring::digest::digest(&ring::digest::SHA256, b).as_ref())
+    }
+
+    /// Today's envelope output, pinned before the codec choice moved into
+    /// `pick_codec` (shared with attachment format v3): every branch of the
+    /// choice must keep sealing the same bytes. Format 0 empty, format 1
+    /// raw (tiny, incompressible under Auto, compressible but not by 10%
+    /// under Auto), format 1 zstd (Zstd mode, Auto past the sample).
+    #[test]
+    fn seal_output_is_pinned_across_the_codec_refactor() {
+        let text = "Some markdown with [[links]] and #tags.\n".repeat(4_000);
+        let mut noise = vec![0u8; 100_000];
+        fill_noise(&mut noise);
+        // Noise for the 64 KiB sample, then 35% zeros: the whole would
+        // compress, but Auto's sample refuses it, so it stays raw.
+        let mut mostly_noise = noise.clone();
+        mostly_noise[SAMPLE..].fill(0);
+        let cases: [(&[u8], Mode, &str, &str); 7] = [
+            (
+                b"",
+                Mode::Auto,
+                "050505050505050505050505",
+                "de8b7c1f0bd9a0981d9220493693102f057798a3fbd1f5aee97e8c526d5d149e",
+            ),
+            (
+                b"tiny",
+                Mode::Zstd,
+                "01050505050505050505050505",
+                "69663ba7d4750f07c6020a778b281d519e77e2a68f2737047ce0e0d6dd9ce5ef",
+            ),
+            (
+                text.as_bytes(),
+                Mode::None,
+                "050505050505050505050505",
+                "49ba3f5ce6337c406660c8533be74ccf492b8569d360c28f86715f08ab237b0d",
+            ),
+            (
+                text.as_bytes(),
+                Mode::Zstd,
+                "01050505050505050505050505",
+                "188fe826f84f38459844ced25c3325e25db8442e2d243449a8a7efb467ee2727",
+            ),
+            (
+                text.as_bytes(),
+                Mode::Auto,
+                "01050505050505050505050505",
+                "188fe826f84f38459844ced25c3325e25db8442e2d243449a8a7efb467ee2727",
+            ),
+            (
+                &noise,
+                Mode::Auto,
+                "01050505050505050505050505",
+                "a7a908e663e9653b1ca3f440746aa10cd93ed64fa1c0377352bc41ba64d50246",
+            ),
+            (
+                &mostly_noise,
+                Mode::Auto,
+                "01050505050505050505050505",
+                "10dddc18d73a52192f259591dd90c7cee4555dfa8185e149fe52855c0f87139c",
+            ),
+        ];
+        for (i, (plain, mode, nonce_hex, ct_sha)) in cases.iter().enumerate() {
+            let (ct, n) = seal(plain, &K, b"golden", *mode).unwrap();
+            assert_eq!(hex(&n), *nonce_hex, "case {i} nonce field");
+            assert_eq!(sha(&ct), *ct_sha, "case {i} ciphertext");
+        }
+    }
+
     #[test]
     fn open_never_panics_on_garbage() {
         let mut seed = 1u64;
