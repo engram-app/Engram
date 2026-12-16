@@ -69,7 +69,7 @@ function attachmentOf(item: Item): AttachmentSummary {
  *  a single-file call throws. */
 function itemError(item: Item): Error {
 	const r = itemRefusal(item);
-	return r.limit ? limitExceeded(r.limit) : new ApiError(r.status, r.code, r.retryAfterS);
+	return r.limit ? limitExceeded(r.limit) : new ApiError(r.status, r.code, r.retryAfterS, r.code);
 }
 
 /** A thrown error as the core's rules see it (`ApiError.message` is the
@@ -453,10 +453,9 @@ const VERIFY_ATTEMPTS = 4;
 const VERIFY_MIN_WAIT_MS = 1000;
 const VERIFY_MAX_WAIT_MS = 10_000;
 const VERIFY_TOTAL_WAIT_MS = 30_000;
-const VERIFY_PENDING_MESSAGES = new Set(["verify_pending", "attachment is being verified"]);
 
 function isVerifyPending(e: unknown): e is ApiError {
-	return e instanceof ApiError && e.status === 503 && VERIFY_PENDING_MESSAGES.has(e.message);
+	return e instanceof ApiError && e.status === 503 && e.code === "verify_pending";
 }
 
 async function fetchAttachmentBlobOnce(path: string, opts?: DownloadOpts): Promise<Blob> {

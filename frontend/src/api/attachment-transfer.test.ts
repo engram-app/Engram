@@ -605,7 +605,7 @@ test("no file key, digest or presigned URL is ever logged", async () => {
 
 describe("verify_pending retry", () => {
 	const pending = (retryAfterS?: number) =>
-		new ApiError(503, "attachment is being verified", retryAfterS);
+		new ApiError(503, "attachment is being verified", retryAfterS, "verify_pending");
 
 	beforeEach(() => {
 		resetServerFeatures();
@@ -669,8 +669,16 @@ describe("verify_pending retry", () => {
 		expect(getBlob).toHaveBeenCalledTimes(1);
 	});
 
+	test("a reworded message with the verify_pending code still retries", async () => {
+		getBlob.mockRejectedValueOnce(new ApiError(503, "still checking", 1, "verify_pending"));
+		const p = fetchAttachmentBlob("a.bin");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await (await p).text()).toBe("server");
+		expect(getBlob).toHaveBeenCalledTimes(2);
+	});
+
 	test("another 503 is not retried", async () => {
-		getBlob.mockRejectedValue(new ApiError(503, "try later"));
+		getBlob.mockRejectedValue(new ApiError(503, "verify_pending"));
 		const err = await fetchAttachmentBlob("a.bin").catch((e) => e);
 		expect(err.status).toBe(503);
 		expect(getBlob).toHaveBeenCalledTimes(1);

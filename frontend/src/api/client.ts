@@ -300,6 +300,7 @@ async function authFetch(
 			response.status,
 			body.error ?? firstValidationError(body.errors) ?? response.statusText,
 			parseRetryAfter(response),
+			typeof body.code === "string" ? body.code : undefined,
 		);
 		if (safeToResend && error.retryAfterS !== undefined && response.status === 429) {
 			busyRetried.add(error);
@@ -382,6 +383,7 @@ export class ApiError extends Error {
 		public status: number,
 		message: string,
 		public retryAfterS?: number,
+		public code?: string,
 	) {
 		super(message);
 		this.name = "ApiError";
