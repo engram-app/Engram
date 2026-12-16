@@ -7292,6 +7292,16 @@
               }
             },
             "description": "Too many of your searches in flight at once (`search_busy`); retry after `retry-after` seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Keyword mode only: the keyword index is down (`code: keyword_search_unavailable`); retry after `retry-after` seconds, or use hybrid or vector mode"
           }
         },
         "summary": "Search notes (vector / keyword / hybrid)",
