@@ -210,7 +210,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp check(user, vault, note_id, tail?) do
     note =
       Repo.with_tenant!(user.id, fn ->
-        from(n in Note, where: n.id == ^note_id and n.vault_id == ^vault.id)
+        from(n in Note, where: n.id == ^note_id and n.vault_id == ^vault.id and n.kind == "note")
         |> NoteBody.select_note()
         |> Repo.one()
       end)
