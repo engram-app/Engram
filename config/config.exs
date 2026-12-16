@@ -602,7 +602,11 @@ config :phoenix, :filter_parameters, [
   # Direct-to-S3 attachments (#2896): a client-generated file key (start)
   # and the unkeyed plaintext digest (complete, a fingerprint of the file).
   "file_key",
-  "plaintext_digest"
+  "plaintext_digest",
+  # Attachments v3: per-segment sealed lengths (start) and the sealed index
+  # (download targets), content fingerprints (spec 2026-12-16 section 7).
+  "sealed_len",
+  "segment_index"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

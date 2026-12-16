@@ -64,6 +64,12 @@ defmodule Engram.Logger.RedactFilter do
                     # and the unkeyed plaintext digest (a file fingerprint).
                     :file_key,
                     :plaintext_digest,
+                    # Attachments v3: per-segment compressed sizes fingerprint
+                    # content more finely than the file size (spec 2026-12-16
+                    # section 7), in clear (`sealed_lens`) or totalled.
+                    :sealed_lens,
+                    :segment_index,
+                    :sealed_size,
                     # Only reachable with a NON-atom value: a real struct is
                     # handled by `redact/1`'s first clause, which keeps the class
                     # as `meta_struct`. Anything else carrying this key is a term

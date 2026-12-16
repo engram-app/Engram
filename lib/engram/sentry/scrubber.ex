@@ -30,8 +30,12 @@ defmodule Engram.Sentry.Scrubber do
   alias Engram.Logger.Metadata
 
   # `file_key` / `plaintext_digest`: direct-to-S3 attachment key material and
-  # a file fingerprint (#2896), never sent to Sentry.
-  @pii_substrings ~w(email phone address card iban pan ssn file_key plaintext_digest)
+  # a file fingerprint (#2896), never sent to Sentry. `sealed_len` (covers
+  # `sealed_lens`), `segment_index`, `sealed_size`: attachments v3's
+  # per-segment compressed sizes, a finer content fingerprint (spec
+  # 2026-12-16 section 7).
+  @pii_substrings ~w(email phone address card iban pan ssn file_key plaintext_digest
+                     sealed_len segment_index sealed_size)
 
   @redacted "[redacted]"
 
