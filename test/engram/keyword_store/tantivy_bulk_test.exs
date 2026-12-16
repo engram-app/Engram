@@ -18,6 +18,7 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   alias Engram.Indexing
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy.Bulk
+  alias Engram.KeywordStore.Tantivy.Digest
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Maintenance.Cursor
   alias Engram.Notes
@@ -66,14 +67,19 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
 
-  # kwsearch stub: `/notes` answers `listing` (`[[note, vault, count]]`),
-  # `/bulk` records each request body, `/cursor` reports `epoch`.
+  # kwsearch stub: `/notes` answers `listing` (`[[note, vault, count]]`, or
+  # `[[note, vault, count, digest]]` as kwsearch with digests answers) and
+  # reports each read, `/digest` answers the listing's totals (404, as an
+  # older kwsearch, when an entry has no digest), `/bulk` records each
+  # request body (answering every note applied, or stale with
+  # `bulk_reply: :stale`), `/cursor` reports `epoch`.
   defp kwsearch(
          kw,
          listing \\ [],
          epoch \\ %{"epoch" => "e1", "rebuilding" => true},
          status \\ 200,
-         rebuilt_status \\ 200
+         rebuilt_status \\ 200,
+         bulk_reply \\ :applied
        ) do
     test_pid = self()
 
@@ -89,10 +95,24 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
         "/bulk" ->
           send(test_pid, {:bulk, token, body})
           notes = length(body["notes"])
-          json(conn, 200, %{"applied" => notes, "stale" => 0, "tomb" => 0, "malformed" => 0})
+
+          # `:stale`: kwsearch already holds a newer stamp for every note.
+          {applied, stale} = if bulk_reply == :stale, do: {0, notes}, else: {notes, 0}
+
+          json(conn, 200, %{"applied" => applied, "stale" => stale, "tomb" => 0, "malformed" => 0})
 
         "/notes" ->
+          send(test_pid, :notes_read)
           json(conn, 200, %{"notes" => listing})
+
+        "/digest" ->
+          if Enum.all?(listing, &(length(&1) == 4)),
+            do:
+              json(conn, 200, %{
+                "docs" => listing |> Enum.map(&Enum.at(&1, 2)) |> Enum.sum(),
+                "sum" => listing |> Enum.map(&Enum.at(&1, 3)) |> Enum.sum() |> rem(1 <<< 64)
+              }),
+            else: json(conn, 404, %{"error" => "not_found"})
 
         "/cursor" ->
           json(conn, 200, Map.merge(%{"xid" => "1", "seq" => 1}, epoch))
@@ -122,6 +142,47 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       )
 
     rows |> List.flatten() |> Enum.sort()
+  end
+
+  # How kwsearch lists a note it holds exactly: its points' count and digest.
+  defp listed(note, vault) do
+    points = chunk_points(note)
+    [note.id, vault.id, length(points), Digest.sum(points)]
+  end
+
+  defp flush_notes_reads do
+    receive do
+      :notes_read -> flush_notes_reads()
+    after
+      0 -> :ok
+    end
+  end
+
+  # How kwsearch lists a pushed note: one doc per pushed doc's point.
+  defp held(%{"note" => n, "vault" => v, "docs" => docs}) do
+    points = Enum.map(docs, & &1["point"])
+    [n, v, length(points), Digest.sum(points)]
+  end
+
+  defp feed_terms(note_id) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT op, terms FROM keyword_feed WHERE note_id = $1 ORDER BY xid, seq",
+        [Ecto.UUID.dump!(note_id)]
+      )
+
+    for [op, terms] <- rows, do: %{op: op, terms: terms}
+  end
+
+  # Each point's terms in its latest upsert row (the feed's last word).
+  defp latest_upserts(note_id) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT point_id, terms FROM keyword_feed WHERE note_id = $1 AND op = $2 ORDER BY xid, seq",
+        [Ecto.UUID.dump!(note_id), @ops.upsert]
+      )
+
+    Map.new(rows, fn [id, terms] -> {Ecto.UUID.cast!(id), terms} end)
   end
 
   defp feed_count, do: hd(hd(Repo.query!("SELECT count(*) FROM keyword_feed").rows))
@@ -279,6 +340,106 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
           do: assert(pushed[id]["keep_b64"] == "" and pushed[id]["docs"] == [])
     end
 
+    test "diff: an equal count with other points is pushed (the digest), an equal digest is not",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin levels are low.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      n = length(chunk_points(a))
+      stale = for _ <- 1..n, do: Ecto.UUID.generate()
+
+      kwsearch(kw, [
+        [a.id, vault.id, n, Digest.sum(stale)],
+        listed(b, vault)
+      ])
+
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+      assert Enum.map(pushed_notes(), & &1["note"]) == [a.id]
+    end
+
+    test "diff: a user whose digest equals kwsearch's is skipped without a page read",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault), listed(b, vault)])
+
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+      assert pushed_notes() == []
+      refute_received :notes_read
+    end
+
+    test "a repair outside a full walk is a bug: counted and logged with ids only",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin levels are low.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault)])
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert_received {[:engram, :keyword_reconcile, :repair], ^ref, %{notes: 1}, %{mode: "diff"}}
+
+      assert log =~ "keyword reconcile repaired notes"
+      assert log =~ b.id and log =~ to_string(user.id)
+      refute log =~ "Magnesium"
+
+      # A full (rebuild) walk loads every note: not a repair.
+      _ = pushed_notes()
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      assert [_ | _] = pushed_notes()
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+    end
+
+    test "a diff push kwsearch refuses as stale (a newer feed write won) is not a repair",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      _ = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+
+      kwsearch(
+        kw,
+        [listed(a, vault)],
+        %{"epoch" => "e1", "rebuilding" => false},
+        200,
+        200,
+        :stale
+      )
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert [_] = pushed_notes()
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+      refute log =~ "keyword reconcile repaired notes"
+    end
+
+    test "a failed digest read falls back to the bounded page walk",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      kwsearch(kw, [listed(a, vault)])
+      # An invalid statement_timeout makes the digest read itself fail.
+      Application.put_env(:engram, :keyword_reconcile_digest_timeout_ms, -1)
+      on_exit(fn -> Application.delete_env(:engram, :keyword_reconcile_digest_timeout_ms) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert log =~ "keyword reconcile digest read failed"
+      assert_received :notes_read
+      assert Enum.map(pushed_notes(), & &1["note"]) == [b.id]
+    end
+
     test "a full walk over every user tells a rebuilding kwsearch, then idles", %{
       kw: kw,
       user: user,
@@ -405,43 +566,182 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     end
   end
 
-  describe "the Welcome note (security F3)" do
-    test "unedited it has no keyword terms anywhere; once edited it does", %{
+  describe "seed sections (security F3)" do
+    # The rule is per section: a chunk whose text is one of the Welcome
+    # template's seed sections (`WelcomeNote.seed_chunk?/1`, any template,
+    # frontmatter date and checkbox normalised) is fed with EMPTY terms, at
+    # any path and whatever the rest of the note holds; every other chunk
+    # gets real terms. kwsearch's point set still equals the chunk rows.
+
+    test "unedited: every point is a doc with empty terms, in the feed and the full load", %{
       kw: kw,
       user: user,
       vault: vault
     } do
-      seed = WelcomeNote.content()
-      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
       assert chunk_points(note) != [], "precondition: the note has chunk rows"
 
-      ops = note.id |> feed_rows() |> Enum.map(& &1.op)
-      assert @ops.delete_note_except in ops
-      refute @ops.upsert in ops, "the seeded Welcome note wrote keyword terms"
+      rows = feed_terms(note.id)
+      assert @ops.delete_note_except in Enum.map(rows, & &1.op)
+      upserts = for %{op: op, terms: t} <- rows, op == @ops.upsert, do: t
+      assert length(upserts) == length(chunk_points(note))
+      assert Enum.all?(upserts, &(&1 == <<>>)), "a seed section wrote keyword terms"
 
       kwsearch(kw)
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
-      assert [%{"docs" => []}] = pushed_notes()
-
-      edited = indexed_note!(user, vault, WelcomeNote.path(), seed <> "\n\nMy own line.")
-      assert @ops.upsert in Enum.map(feed_rows(edited.id), & &1.op)
-
-      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
-      [n] = pushed_notes()
-      assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(edited)
+      assert [%{"docs" => docs}] = pushed_notes()
+      assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
+      assert Enum.all?(docs, &(&1["terms_b64"] == ""))
     end
 
-    test "unedited?/1: the seed's body under any frontmatter, nothing else" do
-      seed = WelcomeNote.content(~D[2026-01-02])
-      assert WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: seed})
-      # The store rewrites the frontmatter block (flow list to block list).
-      stored = String.replace(seed, "tags: [example]", "tags:\n  - example", global: false)
+    test "edited: only the changed section gets terms; the untouched ones are not re-fed",
+         %{kw: kw, user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      before = chunk_points(note)
+      upserts_before = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
 
-      assert stored != seed and
-               WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: stored})
+      # The user's own words in one section (a tick alone is not: see
+      # "ticked" below).
+      worded =
+        String.replace(seed, "- [ ] Click this line.", "- [x] Own words.", global: false)
 
-      refute WelcomeNote.unedited?(%{path: WelcomeNote.path(), content: seed <> "x"})
-      refute WelcomeNote.unedited?(%{path: "Other.md", content: seed})
+      edited = indexed_note!(user, vault, WelcomeNote.path(), worded)
+      fresh = chunk_points(edited) -- before
+      kept = chunk_points(edited) -- fresh
+      assert fresh != [] and kept != [], "precondition: one section changed, others reused"
+
+      latest = latest_upserts(note.id)
+      assert Enum.all?(fresh, &(latest[&1] != <<>>)), "the changed section has no terms"
+      assert Enum.all?(kept, &(latest[&1] == <<>>)), "an untouched seed section got terms"
+      upserts = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
+      assert upserts - upserts_before == length(fresh), "a reused point was re-fed"
+
+      # The full load agrees with the feed, point by point.
+      kwsearch(kw)
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      [n] = pushed_notes()
+      empty = for d <- n["docs"], d["terms_b64"] == "", do: d["point"]
+      assert Enum.sort(empty) == Enum.sort(kept)
+    end
+
+    test "ticked: the note's own first suggestion leaves every section without terms",
+         %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      before = chunk_points(note)
+
+      # This tick also flips the first section's merge boundary: its merged
+      # chunk splits in two, and both halves are still seed text.
+      ticked =
+        String.replace(seed, "- [ ] Click this line.", "- [x] Click this line.", global: false)
+
+      edited = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+      assert chunk_points(edited) -- before != [], "precondition: the tick wrote a new point"
+
+      latest = Map.take(latest_upserts(note.id), chunk_points(edited))
+      assert Enum.sort(Map.keys(latest)) == chunk_points(edited)
+      assert Enum.all?(Map.values(latest), &(&1 == <<>>)), "a ticked seed section got terms"
+    end
+
+    test "moved (renamed into a folder) unedited: still empty, nothing re-fed",
+         %{user: user, vault: vault} do
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
+      before = chunk_points(note)
+      rows_before = length(feed_rows(note.id))
+
+      moved_path = "Inbox/Start here.md"
+      assert {:ok, _} = Notes.rename_note(user, vault, WelcomeNote.path(), moved_path)
+      {:ok, moved} = Notes.get_note(user, vault, moved_path)
+      {:ok, _} = Indexing.index_note(moved, vault)
+      assert chunk_points(moved) == before, "precondition: the move reuses every point"
+
+      new_upserts =
+        for %{op: op} <- Enum.drop(feed_rows(note.id), rows_before), op == @ops.upsert, do: op
+
+      assert new_upserts == [], "a moved seed section was re-fed"
+      assert Enum.all?(Map.values(Map.take(latest_upserts(note.id), before)), &(&1 == <<>>))
+    end
+
+    test "edited back to the seed: empty again", %{user: user, vault: vault} do
+      seed = WelcomeNote.content()
+      note = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      ticked = String.replace(seed, "- [ ] Click this line.", "- [x] Own words.", global: false)
+      _ = indexed_note!(user, vault, WelcomeNote.path(), ticked)
+
+      back = indexed_note!(user, vault, WelcomeNote.path(), seed)
+      latest = Map.take(latest_upserts(note.id), chunk_points(back))
+      assert Enum.sort(Map.keys(latest)) == chunk_points(back)
+      assert Enum.all?(Map.values(latest), &(&1 == <<>>)), "a seed section kept terms"
+    end
+
+    test "a note with no seed section: every point gets terms, only embedded points are fed",
+         %{user: user, vault: vault} do
+      section = fn name, word ->
+        "## #{name}\n\n" <> String.duplicate("#{word} ", 700) <> "\n\n"
+      end
+
+      body = section.("One", "alpha") <> section.("Two", "beta")
+      note = indexed_note!(user, vault, "Plain.md", body)
+      before = chunk_points(note)
+      upserts = length(for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op)
+
+      edited = indexed_note!(user, vault, "Plain.md", body <> section.("Three", "gamma"))
+      fresh = chunk_points(edited) -- before
+      assert chunk_points(edited) -- fresh != [], "precondition: the edit reuses points"
+
+      rows = for %{op: op} <- feed_rows(note.id), op == @ops.upsert, do: op
+      assert length(rows) - upserts == length(fresh), "a reused point was re-fed"
+
+      assert Enum.all?(Map.values(latest_upserts(note.id)), &(&1 != <<>>)),
+             "a plain note's point got empty terms"
+    end
+
+    test "a user holding only the unedited Welcome note matches kwsearch: skipped, no repair",
+         %{kw: kw, user: user, vault: vault} do
+      _ = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
+
+      # kwsearch holds what the full load pushed: one doc per pushed point.
+      kwsearch(kw)
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      kwsearch(kw, for(n <- pushed_notes(), n["docs"] != [], do: held(n)))
+      # The full walk's own listing reads.
+      flush_notes_reads()
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :repair]])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert pushed_notes() == []
+      refute_received :notes_read
+      refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+      refute log =~ "keyword reconcile repaired notes"
+    end
+
+    test "a floor point feeds only its non-seed members' text", %{user: user, vault: vault} do
+      own = "## Mine\n\nZymurgy is the study of fermentation."
+      content = WelcomeNote.content() <> "\n" <> own <> "\n"
+      note = indexed_note!(user, vault, WelcomeNote.path(), content)
+      chunks = Engram.Parsers.Markdown.parse(content, note.path)
+      mine = Enum.reject(chunks, &WelcomeNote.seed_chunk?/1)
+      assert length(mine) == 1 and length(chunks) > 1, "precondition: one non-seed section"
+
+      %{entries: [{:embed, floor}]} = Indexing.floor_plan(note, chunks)
+      assert floor.keyword_text == IO.iodata_to_binary(hd(mine).context_text)
+
+      seed_only = Engram.Parsers.Markdown.parse(WelcomeNote.content(), note.path)
+      %{entries: [{:embed, seed_floor}]} = Indexing.floor_plan(note, seed_only)
+      assert seed_floor.keyword_text == ""
+
+      # And the pass feeds it so: an all-seed floor point (a copy, any path)
+      # has empty terms.
+      seeded = indexed_note!(user, vault, "Copy.md", WelcomeNote.content())
+      {:ok, _n, _, _} = Indexing.index_note_with_usage(seeded, vault, user, index_tier: "floor")
+      assert [<<>>] = Map.values(Map.take(latest_upserts(seeded.id), chunk_points(seeded)))
     end
   end
 

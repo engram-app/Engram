@@ -13,7 +13,7 @@
 //!   after they were applied, so a bulk batch read before the op is
 //!   recognised as older (`bulk`);
 //! * user stats (`suser`, `sdocs`, `stokens`): the user's live chunk count
-//!   and token total, maintained on apply and read in O(1) at search time
+//!   (docs with at least one term) and token total, maintained on apply and read in O(1) at search time
 //!   (P2 task 4). The POC scanned them per search: ~166 ms at 193k chunks,
 //!   and the cache died on every commit of the shard.
 
@@ -75,6 +75,15 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// A point's share of the reconcile checksum: its id's two 64-bit halves
+/// XORed. A note's digest is the wrapping sum over its live docs, a user's
+/// the same over all of theirs (order-independent; the app computes the
+/// same sum over its chunk rows, `Engram.KeywordStore.Tantivy.Digest`).
+pub fn point_digest(p: &Uuid) -> u64 {
+    let (hi, lo) = p.as_u64_pair();
+    hi ^ lo
 }
 
 pub fn shard_of(user: &Uuid) -> usize {
@@ -605,8 +614,11 @@ impl Shard {
                 len,
             },
         );
+        // A doc with no terms (the unedited Welcome note, security F3) is
+        // not in the user's BM25 N: it holds no term and must not lower
+        // avgdl. `remove` reads the doc's own len, so both sides agree.
         let d = st.delta.entry(r.user).or_default();
-        d.0 += 1;
+        d.0 += (len > 0) as i64;
         d.1 += len as i64;
         Ok(())
     }
@@ -642,8 +654,9 @@ impl Shard {
             let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
             let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
             if st.gone.insert((*user, Uuid::from_u64_pair(hi, lo))) {
-                freed.0 += 1;
-                freed.1 += ff.u64("len")?.first(a.doc_id).unwrap_or(0) as i64;
+                let len = ff.u64("len")?.first(a.doc_id).unwrap_or(0);
+                freed.0 += (len > 0) as i64;
+                freed.1 += len as i64;
             }
         }
         st.pending.retain(|(_, p), d| {
@@ -654,7 +667,7 @@ impl Shard {
                     Scope::Vault(v) => d.vault == *v,
                 };
             if hit {
-                freed.0 += 1;
+                freed.0 += (d.len > 0) as i64;
                 freed.1 += d.len as i64;
             }
             !hit
@@ -1068,6 +1081,10 @@ impl Shard {
     /// (review I2: a walk was (notes / page) x docs). A note a segment did
     /// not reach sorts after that segment's `limit` notes, so it is outside
     /// the page and its partial count is never returned.
+    ///
+    /// Test-only: the app reads `note_digests` (`/notes`); outside tests
+    /// this would be dead code under clippy `-D warnings`.
+    #[cfg(test)]
     pub fn notes(
         &self,
         user: &Uuid,
@@ -1075,10 +1092,26 @@ impl Shard {
         until: Option<Uuid>,
         limit: usize,
     ) -> tantivy::Result<Vec<(Uuid, Uuid, u64)>> {
+        Ok(self
+            .note_digests(user, after, until, limit)?
+            .into_iter()
+            .map(|(n, v, c, _)| (n, v, c))
+            .collect())
+    }
+
+    /// `notes` with each note's point digest (`point_digest`, summed over
+    /// its live docs): `(note, vault, docs, digest)`.
+    pub fn note_digests(
+        &self,
+        user: &Uuid,
+        after: Option<Uuid>,
+        until: Option<Uuid>,
+        limit: usize,
+    ) -> tantivy::Result<Vec<(Uuid, Uuid, u64, u64)>> {
         use tantivy::{DocSet, TERMINATED};
         let lo = unote(user, &after.unwrap_or(Uuid::nil()));
         let hi = unote(user, &until.unwrap_or(Uuid::max()));
-        let mut counts: BTreeMap<Uuid, (Uuid, u64)> = BTreeMap::new();
+        let mut counts: BTreeMap<Uuid, (Uuid, u64, u64)> = BTreeMap::new();
         let s = self.reader.searcher();
         for seg in s.segment_readers() {
             let inv = seg.inverted_index(self.f.unote)?;
@@ -1090,6 +1123,7 @@ impl Shard {
             let mut terms = range.into_stream()?;
             let ff = seg.fast_fields();
             let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
+            let (ph, pl) = (ff.u64("ph")?, ff.u64("pl")?);
             let alive = seg.alive_bitset();
             let mut found = 0;
             while found < limit && terms.advance() {
@@ -1100,7 +1134,7 @@ impl Shard {
                     .map_err(|e| tantivy::TantivyError::InternalError(e.to_string()))?;
                 let mut p =
                     inv.read_postings_from_terminfo(terms.value(), IndexRecordOption::Basic)?;
-                let (mut live, mut first) = (0, None);
+                let (mut live, mut first, mut digest) = (0, None, 0u64);
                 let mut doc = p.doc();
                 while doc != TERMINATED {
                     #[cfg(test)]
@@ -1109,6 +1143,11 @@ impl Shard {
                     if alive.is_none_or(|a| a.is_alive(doc)) {
                         live += 1;
                         first.get_or_insert(doc);
+                        // Every chunk doc has both (`doc`); a missing one
+                        // reads 0, a digest mismatch the reconcile repairs.
+                        let (h, l) = (ph.first(doc), pl.first(doc));
+                        let point = Uuid::from_u64_pair(h.unwrap_or(0), l.unwrap_or(0));
+                        digest = digest.wrapping_add(point_digest(&point));
                     }
                     doc = p.advance();
                 }
@@ -1117,15 +1156,28 @@ impl Shard {
                     (Some(h), Some(l)) => Uuid::from_u64_pair(h, l),
                     _ => continue,
                 };
-                counts.entry(note).or_insert((vault, 0)).1 += live;
+                let e = counts.entry(note).or_insert((vault, 0, 0));
+                e.1 += live;
+                e.2 = e.2.wrapping_add(digest);
                 found += 1;
             }
         }
         Ok(counts
             .into_iter()
             .take(limit)
-            .map(|(n, (v, c))| (n, v, c))
+            .map(|(n, (v, c, d))| (n, v, c, d))
             .collect())
+    }
+
+    /// The user's doc count and point digest over every note (the
+    /// reconcile skips a user whose digest equals the app's).
+    pub fn user_digest(&self, user: &Uuid) -> tantivy::Result<(u64, u64)> {
+        Ok(self
+            .note_digests(user, None, None, usize::MAX)?
+            .iter()
+            .fold((0, 0u64), |(c, d), (_, _, n, nd)| {
+                (c + n, d.wrapping_add(*nd))
+            }))
     }
 
     /// A failed lookup is an error, never "no marker": stamp 0 would let a
