@@ -516,15 +516,6 @@ describe("direct download", () => {
 
 	test.each([
 		[410, { status: 410, error: "attachment content missing", code: "blob_missing" }],
-		[
-			503,
-			{
-				status: 503,
-				error: "attachment is being verified",
-				code: "verify_pending",
-				retry_after: 30,
-			},
-		],
 		[404, { status: 404, error: "not_found" }],
 	])("%i is thrown as the server read's error", async (status, item) => {
 		fake.onTarget = () => ({ targets: [item] });
@@ -610,4 +601,130 @@ test("no file key, digest or presigned URL is ever logged", async () => {
 	for (const secret of [s.fileKey, digest, "X-Amz-Signature", "s3.test"]) {
 		expect(text).not.toContain(secret);
 	}
+});
+
+describe("verify_pending retry", () => {
+	const pending = (retryAfterS?: number) =>
+		new ApiError(503, "attachment is being verified", retryAfterS, "verify_pending");
+
+	beforeEach(() => {
+		resetServerFeatures();
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	test("a 503 then a 200 resolves with the bytes", async () => {
+		getBlob.mockRejectedValueOnce(pending(2));
+		const p = fetchAttachmentBlob("a.bin");
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(await (await p).text()).toBe("server");
+		expect(getBlob).toHaveBeenCalledTimes(2);
+	});
+
+	test("waits the server's retryAfterS before asking again", async () => {
+		getBlob.mockRejectedValueOnce(pending(5));
+		const p = fetchAttachmentBlob("a.bin");
+		await vi.advanceTimersByTimeAsync(4900);
+		expect(getBlob).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(200);
+		await p;
+		expect(getBlob).toHaveBeenCalledTimes(2);
+	});
+
+	test("gives up after the attempt cap and throws the 503", async () => {
+		getBlob.mockRejectedValue(pending(1));
+		const p = fetchAttachmentBlob("a.bin").catch((e) => e);
+		await vi.advanceTimersByTimeAsync(60_000);
+		const err = await p;
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err.status).toBe(503);
+		expect(getBlob).toHaveBeenCalledTimes(4);
+	});
+
+	test("a huge retryAfterS is clamped, total wait stays bounded", async () => {
+		getBlob.mockRejectedValue(pending(30));
+		const p = fetchAttachmentBlob("a.bin").catch((e) => e);
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect((await p).status).toBe(503);
+	});
+
+	test("an abort during the wait rejects at once", async () => {
+		getBlob.mockRejectedValue(pending(10));
+		const ctl = new AbortController();
+		const p = fetchAttachmentBlob("a.bin", { signal: ctl.signal }).catch((e) => e);
+		await vi.advanceTimersByTimeAsync(100);
+		ctl.abort();
+		const err = await p;
+		expect(err.name).toBe("AbortError");
+		expect(getBlob).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("410 blob_missing is not retried", async () => {
+		getBlob.mockRejectedValue(new ApiError(410, "attachment content missing"));
+		const err = await fetchAttachmentBlob("a.bin").catch((e) => e);
+		expect(err.status).toBe(410);
+		expect(getBlob).toHaveBeenCalledTimes(1);
+	});
+
+	test("a reworded message with the verify_pending code still retries", async () => {
+		getBlob.mockRejectedValueOnce(new ApiError(503, "still checking", 1, "verify_pending"));
+		const p = fetchAttachmentBlob("a.bin");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await (await p).text()).toBe("server");
+		expect(getBlob).toHaveBeenCalledTimes(2);
+	});
+
+	test("another 503 is not retried", async () => {
+		getBlob.mockRejectedValue(new ApiError(503, "verify_pending"));
+		const err = await fetchAttachmentBlob("a.bin").catch((e) => e);
+		expect(err.status).toBe(503);
+		expect(getBlob).toHaveBeenCalledTimes(1);
+	});
+
+	test("the direct path gives up on a stuck verify_pending with the 503", async () => {
+		captureServerFeatures({ features: { direct_attachments: true } });
+		fake.onTarget = () => ({
+			targets: [
+				{
+					status: 503,
+					error: "attachment is being verified",
+					code: "verify_pending",
+					retry_after: 1,
+				},
+			],
+		});
+		const p = fetchAttachmentBlob("d.bin").catch((e) => e);
+		await vi.advanceTimersByTimeAsync(60_000);
+		const err = await p;
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err.status).toBe(503);
+		expect(getBlob).not.toHaveBeenCalled();
+	});
+
+	test("the direct path retries a verify_pending target too", async () => {
+		captureServerFeatures({ features: { direct_attachments: true } });
+		vi.useRealTimers();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		let n = 0;
+		fake.onTarget = () =>
+			++n === 1
+				? {
+						targets: [
+							{
+								status: 503,
+								error: "attachment is being verified",
+								code: "verify_pending",
+								retry_after: 1,
+							},
+						],
+					}
+				: { targets: [{ via: "server" }] };
+		const p = fetchAttachmentBlob("d.bin");
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(await (await p).text()).toBe("server");
+		expect(n).toBe(2);
+	});
 });
