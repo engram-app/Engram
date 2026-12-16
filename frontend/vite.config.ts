@@ -200,6 +200,9 @@ export default defineConfig({
 		},
 	},
 	base: "/",
+	// The v3 sealing worker (src/api/v3-seal-client.ts) is a module Worker:
+	// emit it as ES so it can share chunks with the app.
+	worker: { format: "es" },
 	build: {
 		outDir: "../priv/static/app",
 		emptyOutDir: true,

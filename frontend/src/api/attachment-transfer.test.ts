@@ -17,6 +17,8 @@ import {
 } from "./attachment-transfer";
 import { ApiError } from "./client";
 import { captureServerFeatures, resetServerFeatures } from "./server-features";
+import { setSealWorkerFactory } from "./v3-seal-client";
+import { FakeSealWorker } from "./v3-seal-worker.test-support";
 
 const { post, del, getBlob, postRaw, logs } = vi.hoisted(() => ({
 	post: vi.fn(),
@@ -899,6 +901,32 @@ describe("format v3", () => {
 		expect(fake.targetBodies.at(-1)).toMatchObject({ formats: [2, 3] });
 		// Both segments together stay under 8 MiB sealed: one ranged GET.
 		expect(fake.storageCalls.filter((c) => c.method === "GET")).toHaveLength(1);
+	}, 60_000);
+
+	test("both passes seal in a worker when the page has one, never on the page", async () => {
+		const core = await segmentCore();
+		const { v3Frame, v3SealedLen } = core;
+		const workerCore = { ...core, v3Frame, v3SealedLen };
+		const made: FakeSealWorker[] = [];
+		setSealWorkerFactory(() => {
+			const w = new FakeSealWorker(() => Promise.resolve(workerCore));
+			made.push(w);
+			return w;
+		});
+		const onPage = vi.spyOn(core, "v3Frame");
+		const onPageLen = vi.spyOn(core, "v3SealedLen");
+		try {
+			const f = mixedFile(8 * MiB, 1000);
+			await directUpload(f, "m.bin");
+			expect(made).toHaveLength(1);
+			expect(onPage).not.toHaveBeenCalled();
+			expect(onPageLen).not.toHaveBeenCalled();
+			expect(await sameBlob(await directDownload("m.bin"), f)).toBe(true);
+		} finally {
+			onPage.mockRestore();
+			onPageLen.mockRestore();
+			setSealWorkerFactory();
+		}
 	}, 60_000);
 
 	test("parts span the segments the plan names", async () => {
