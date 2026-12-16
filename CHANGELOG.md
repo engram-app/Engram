@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.115.0](https://github.com/engram-app/Engram/compare/0.114.1...0.115.0) (2026-12-16)
+
+
+### Features
+
+* shared direct-transfer protocol core ([#2978](https://github.com/engram-app/Engram/issues/2978)) ([2943e1b](https://github.com/engram-app/Engram/commit/2943e1b1901cbfa192fc3ae1287115672ef875ea))
+
+
+### Bug Fixes
+
+* **kwsearch:** reconcile page reads one page ([#2931](https://github.com/engram-app/Engram/issues/2931)) ([e894255](https://github.com/engram-app/Engram/commit/e8942555ea2c131f0b70bd516545da087ebf00c6))
+
 ## [0.114.1](https://github.com/engram-app/Engram/compare/0.114.0...0.114.1) (2026-12-16)
 
 
