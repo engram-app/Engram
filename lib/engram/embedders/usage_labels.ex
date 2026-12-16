@@ -63,7 +63,9 @@ defmodule Engram.Embedders.UsageLabels do
   @spec set_merged(boolean()) :: :ok
   def set_merged(merged?) when is_boolean(merged?) do
     case Process.get(@key) do
-      nil -> :ok
+      nil ->
+        :ok
+
       labels ->
         _ = Process.put(@key, %{labels | merged: merged?})
         :ok
