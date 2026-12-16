@@ -140,9 +140,10 @@ defmodule Engram.PromEx.Reliability do
   """
   @spec execute_verify_lane_metrics() :: :ok
   def execute_verify_lane_metrics do
-    if Application.get_env(:engram, :verify_lane_poll, true) do
-      _ = Engram.PromEx.SafePoll.run("verify_v3_lane", &Engram.Attachments.VerifyLane.refresh/0)
-    end
+    _ =
+      if Application.get_env(:engram, :verify_lane_poll, true) do
+        Engram.PromEx.SafePoll.run("verify_v3_lane", &Engram.Attachments.VerifyLane.refresh/0)
+      end
 
     :ok
   end

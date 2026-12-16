@@ -141,7 +141,7 @@ defmodule Engram.Attachments.Direct do
   it may seal (`attachment_formats`): `[2, 3]` only with the write flag on
   and a credential the direct routes accept, else `[2]`.
   """
-  @spec formats(map() | nil | term()) :: [2 | 3]
+  @spec formats(map() | nil | term()) :: [2 | 3, ...]
   def formats(claims), do: if(advertised?(claims) and v3_enabled?(), do: [2, 3], else: [2])
 
   @doc """
@@ -321,21 +321,22 @@ defmodule Engram.Attachments.Direct do
   # Section 11's start counter: one event per file whose request cast, by
   # format and mime class only (no user, no path).
   defp start_telemetry(checked, results) do
-    Enum.zip_with(checked, results, fn
-      {:ok, r}, result ->
-        :telemetry.execute(
-          [:engram, :attachments, :direct_start],
-          %{count: 1, plaintext_bytes: r.size_bytes},
-          %{
-            format: r.format,
-            mime_class: MimeWhitelist.mime_class(r.mime_type),
-            result: start_result(result)
-          }
-        )
+    _ =
+      Enum.zip_with(checked, results, fn
+        {:ok, r}, result ->
+          :telemetry.execute(
+            [:engram, :attachments, :direct_start],
+            %{count: 1, plaintext_bytes: r.size_bytes},
+            %{
+              format: r.format,
+              mime_class: MimeWhitelist.mime_class(r.mime_type),
+              result: start_result(result)
+            }
+          )
 
-      _err, _result ->
-        :ok
-    end)
+        _err, _result ->
+          :ok
+      end)
 
     :ok
   end

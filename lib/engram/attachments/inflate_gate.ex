@@ -218,7 +218,7 @@ defmodule Engram.Attachments.InflateGate do
 
   defp drop_waiter(s, id) do
     {{class, user, _ticket, _from, timer}, waiters} = Map.pop(s.waiters, id)
-    if timer, do: Process.cancel_timer(timer)
+    _ = if timer, do: Process.cancel_timer(timer)
     dequeue_id(%{s | waiters: waiters}, class, user, id)
   end
 
@@ -276,7 +276,7 @@ defmodule Engram.Attachments.InflateGate do
 
         {id, s} ->
           {{_class, _user, ticket, from, timer}, waiters} = Map.pop(s.waiters, id)
-          if timer, do: Process.cancel_timer(timer)
+          _ = if timer, do: Process.cancel_timer(timer)
           GenServer.reply(from, :ok)
           grant_next(%{s | waiters: waiters, held: Map.put(s.held, ticket, elem(from, 0))})
       end

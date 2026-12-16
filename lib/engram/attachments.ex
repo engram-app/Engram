@@ -1328,7 +1328,7 @@ defmodule Engram.Attachments do
 
   defp stop_fetches(pending) do
     for {_i, %Task{} = task, _len} <- :queue.to_list(pending),
-        do: Task.shutdown(task, :brutal_kill)
+        do: _ = Task.shutdown(task, :brutal_kill)
 
     :ok
   end
@@ -3612,7 +3612,7 @@ defmodule Engram.Attachments do
   # (`upsert_attachment/3`) and the chunked route
   # (`Engram.Attachments.Uploads`), so a v2 row is built in one place
   # (`Format.row_attrs/4`); over a v3 row it clears the index and sealed size.
-  @spec v2_row_attrs(map(), map(), map()) :: map()
+  @spec v2_row_attrs(map(), map(), map()) :: Format.row_attrs()
   def v2_row_attrs(fields, user, vault), do: Format.row_attrs(2, fields, user, vault)
 
   @doc """

@@ -47,11 +47,43 @@ defmodule Engram.Attachments.Format do
   @typedoc "A format this release knows."
   @type version :: 1 | 2 | 3
 
+  @typedoc "Anything carrying a format: an attachment row or its struct."
+  @type row :: %{required(:encryption_version) => version(), optional(atom()) => term()}
+
+  @typedoc """
+  What a layout or a read is built over: a row's stored-object view
+  (`stored_object/1`, with `:format`) or an upload session (no `:format`:
+  v2).
+  """
+  @type object :: %{optional(:format) => version(), optional(atom()) => term()}
+
+  @typedoc "A sealed layout from `layout/2`."
+  @type layout :: %{
+          required(:format) => 2 | 3,
+          required(:object) => object(),
+          required(:count) => pos_integer(),
+          optional(:ranges) => tuple()
+        }
+
+  @typedoc "The attrs of a segmented row write (`row_attrs/4`)."
+  @type row_attrs :: %{
+          required(:user_id) => term(),
+          required(:vault_id) => term(),
+          required(:deleted_at) => term(),
+          required(:encryption_version) => term(),
+          required(:dek_version) => term(),
+          required(:content_nonce) => term(),
+          optional(atom()) => term()
+        }
+
+  @typedoc "`{segment index, first plaintext byte, last plaintext byte}`."
+  @type slice :: {non_neg_integer(), non_neg_integer(), integer()}
+
   @doc """
   The format of `row` (anything with `:encryption_version`) or of the
   integer itself: 1, 2 or 3. Raises `UnknownVersionError` for anything else.
   """
-  @spec version!(map() | term()) :: version()
+  @spec version!(row() | version()) :: version()
   def version!(%{encryption_version: v}), do: version!(v)
   def version!(v) when v in @known, do: v
   def version!(v), do: raise(UnknownVersionError, version: v)
@@ -61,14 +93,14 @@ defmodule Engram.Attachments.Format do
   def known?(v), do: v in @known
 
   @doc "Whether the content is segmented under a per-file key (2 and 3)."
-  @spec segmented?(map() | integer()) :: boolean()
+  @spec segmented?(row() | version()) :: boolean()
   def segmented?(row_or_version), do: version!(row_or_version) in @segmented
 
   @doc """
   Whether a server read of this row inflates, so it passes the inflate gate
   (format 3). Lets a caller decide before reading any bytes.
   """
-  @spec gated?(map() | integer()) :: boolean()
+  @spec gated?(row() | version()) :: boolean()
   def gated?(row_or_version), do: version!(row_or_version) == 3
 
   @doc """
@@ -76,7 +108,7 @@ defmodule Engram.Attachments.Format do
   their own lane (`attachment_verify_v3`), every other row on
   `attachment_verify` (spec section 6).
   """
-  @spec queue_for(map() | integer()) :: String.t()
+  @spec queue_for(row() | version()) :: String.t()
   def queue_for(row_or_version) do
     case version!(row_or_version) do
       3 -> @v3_queue
@@ -103,7 +135,7 @@ defmodule Engram.Attachments.Format do
   sealed size when it replaces one; format 3 (the direct v3 commit) takes
   them from `fields`.
   """
-  @spec row_attrs(2 | 3, map(), map(), map()) :: map()
+  @spec row_attrs(2 | 3, map(), map(), map()) :: row_attrs()
   def row_attrs(format, fields, user, vault) when format in @segmented do
     base = %{
       user_id: user.id,
@@ -184,7 +216,7 @@ defmodule Engram.Attachments.Format do
   plaintext layout), so a v3 object without an index, or one whose index
   does not open, is `:error`.
   """
-  @spec layout(map(), <<_::256>>) :: {:ok, map()} | :error
+  @spec layout(object(), <<_::256>>) :: {:ok, layout()} | :error
   def layout(object, <<_::256>> = file_key) do
     case object_format(object) do
       2 -> {:ok, %{format: 2, object: object, count: object.segment_count}}
@@ -228,7 +260,7 @@ defmodule Engram.Attachments.Format do
     do: SegmentedCipher.segment_range(size, part_size, index)
 
   @doc "Segment `i` of `layout`: `{sealed_offset, sealed_len, plain_len}`."
-  @spec range(map(), non_neg_integer()) ::
+  @spec range(layout(), non_neg_integer()) ::
           {non_neg_integer(), pos_integer(), non_neg_integer()}
   def range(%{format: 2, object: o}, i),
     do: SegmentedCipher.segment_range(o.size_bytes, o.segment_size, i)
@@ -236,7 +268,7 @@ defmodule Engram.Attachments.Format do
   def range(%{format: 3, ranges: ranges}, i), do: elem(ranges, i)
 
   @doc "The sealed byte just past the last segment (the index total for v3)."
-  @spec sealed_end(map()) :: non_neg_integer()
+  @spec sealed_end(layout()) :: pos_integer()
   def sealed_end(%{count: count} = layout) do
     {offset, len, _plain} = range(layout, count - 1)
     offset + len
@@ -267,14 +299,12 @@ defmodule Engram.Attachments.Format do
   `[{index, lo, hi}]`. The whole of a 0-byte file is its one empty segment.
   v3 keeps v2's plaintext segmentation, so both map a range the same way.
   """
-  @spec slices(map(), non_neg_integer(), non_neg_integer()) :: [
-          {non_neg_integer(), non_neg_integer(), integer()}
-        ]
+  @spec slices(object(), non_neg_integer(), non_neg_integer()) :: [slice()] | nil
   def slices(object, first, last),
     do: SegmentedCipher.slices(object.size_bytes, plain_part(object), first, last)
 
   @doc "`slices/3` of the whole file."
-  @spec whole_slices(map()) :: [{non_neg_integer(), non_neg_integer(), integer()}]
+  @spec whole_slices(object()) :: [slice()] | nil
   def whole_slices(%{size_bytes: 0}), do: [{0, 0, -1}]
   def whole_slices(%{size_bytes: size} = object), do: slices(object, 0, size - 1)
 
@@ -313,7 +343,7 @@ defmodule Engram.Attachments.Format do
   Every v3 segment's fetch, decrypt and inflate runs inside one gate slot,
   released before the item is handed to the consumer (the socket write).
   """
-  @spec reader(map(), keyword()) :: {:ok, Enumerable.t()} | {:error, term()}
+  @spec reader(object(), keyword()) :: {:ok, Enumerable.t()} | {:error, term()}
   def reader(object, opts) do
     slices = Keyword.fetch!(opts, :slices)
     read = Keyword.fetch!(opts, :read)
