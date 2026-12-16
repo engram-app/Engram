@@ -2237,12 +2237,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       <<head::binary-size(^at), b, rest::binary>> = blob
       {:ok, _} = InMemory.put(att.storage_key, <<head::binary, Bitwise.bxor(b, 1), rest::binary>>)
 
-      {:ok, pid} =
-        start_supervised(
-          {Bandit, plug: EngramWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
-        )
-
-      {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+      port = EngramWeb.TestBandit.start!()
       {:ok, sock} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
       {:ok, key, _} = Engram.Accounts.create_api_key(user, "socket-key")
 

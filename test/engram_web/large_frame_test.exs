@@ -50,4 +50,40 @@ defmodule EngramWeb.LargeFrameTest do
     assert queued(label, LargeFrame.threshold()) == []
     assert queued(label, 10_000) == []
   end
+
+  test "an unlabelled decode worker queues the collection to its socket transport" do
+    test_pid = self()
+
+    transport =
+      spawn(fn ->
+        Process.put(:"$process_label", {Phoenix.Socket, EngramWeb.UserSocket, nil})
+
+        spawn_link(fn -> :ok = LargeFrame.collect_after(big()) end)
+
+        receive do
+          msg -> send(test_pid, {:transport_got, msg})
+        end
+      end)
+
+    assert_receive {:transport_got, :garbage_collect}
+    assert is_pid(transport)
+  end
+
+  test "an unlabelled process whose parent is not a socket transport gets nothing" do
+    test_pid = self()
+
+    spawn(fn ->
+      Process.put(:"$process_label", {Phoenix.Channel, EngramWeb.CrdtChannel, "crdt:1:2"})
+
+      spawn_link(fn -> :ok = LargeFrame.collect_after(big()) end)
+
+      receive do
+        msg -> send(test_pid, {:got, msg})
+      after
+        200 -> send(test_pid, :nothing)
+      end
+    end)
+
+    assert_receive :nothing
+  end
 end
