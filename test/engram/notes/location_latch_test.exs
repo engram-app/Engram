@@ -215,7 +215,6 @@ defmodule Engram.Notes.LocationLatchTest do
   # with names off (a `note_name` refill or the kill switch) and serves it.
   test "a 0.89.0 write-stop rename, then names off: D reads and writes the shown path",
        %{user: u, vault: v} do
-    ServiceConfig.put_override(:folder_ops, true)
     note = put!(u, v, "A/x.md", "old")
     {:ok, _} = Folders.rename(u, v, "A", "B")
 

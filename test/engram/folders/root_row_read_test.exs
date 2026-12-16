@@ -6,7 +6,7 @@ defmodule Engram.Folders.RootRowReadTest do
   # if all of them were NULL.
   use Engram.DataCase, async: false
 
-  alias Engram.{Crypto, FolderRows, Notes, QueryPlan, QueryRecorder, ServiceConfig}
+  alias Engram.{Crypto, FolderRows, Notes, QueryPlan, QueryRecorder}
   alias Engram.Folders.{Rows, Wire}
   alias Engram.Insights.{Snapshot, VaultDailyMetric}
   alias Engram.Notes.Location
@@ -142,7 +142,6 @@ defmodule Engram.Folders.RootRowReadTest do
   end
 
   test "the create reply gives a root note no folder id", %{user: u, vault: v, new: new} do
-    ServiceConfig.put_override(:folder_ops, true)
     note = Repo.with_tenant!(u.id, fn -> Repo.get!(Engram.Notes.Note, new.id) end)
     reply = Repo.with_tenant!(u.id, fn -> Wire.create_reply(u, v, %{note | path: "new.md"}) end)
     assert %{folder_id: nil, folders: _} = reply

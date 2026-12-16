@@ -9,7 +9,7 @@ defmodule Engram.Folders.WriteStopOldPluginTest do
   # going offline across a folder rename.
   use EngramWeb.ConnCase, async: true
 
-  alias Engram.{Crypto, Folders, Notes, Repo, ServiceConfig, Sync}
+  alias Engram.{Crypto, Folders, Notes, Repo, Sync}
   alias Engram.Folders.{Folder, WriteStop}
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, NameIndex}
 
@@ -19,7 +19,6 @@ defmodule Engram.Folders.WriteStopOldPluginTest do
 
   setup %{user: user, vault: vault} do
     {:ok, user} = Crypto.ensure_user_dek(user)
-    ServiceConfig.put_override(:folder_ops, true)
 
     for i <- 1..@n, do: put!(user, vault, "A/n#{i}.md", "note #{i}")
     put!(user, vault, "A/sub/deep.md", "deep")

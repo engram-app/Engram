@@ -42,6 +42,11 @@ reach an old one.
   single deletes, which already stamp it, so it is safe without the flag.
   `EngramWeb.AttachmentBatchDeleteTest` pins the stamping and, until #2361,
   the flag's absence.
+- `folder_ops`: hardcoded `true` in `EngramWeb.UserChannel.features/0`. The
+  folder-op wire is always on since release Q2 and the `folder_ops` service
+  flag key is gone (T1e), but plugins still read the feature
+  (`plugin/src/channel.ts`), so the reply keeps it until no supported plugin
+  does.
 
 ## The rule
 

@@ -149,7 +149,6 @@ defmodule Engram.Folders.MarkerStopTest do
   # nested under it.
   test "both stops: a nested explicit folder renamed into a doomed one is kept", ctx do
     %{user: u, vault: v} = ctx
-    Engram.ServiceConfig.put_override(:folder_ops, true)
     assert Engram.Folders.WriteStop.on?()
     assert MarkerStop.on?()
 
@@ -179,7 +178,6 @@ defmodule Engram.Folders.MarkerStopTest do
   # explicit one goes (the note keeps its own row).
   test "both stops: a nested explicit folder moved in before the seq read is deleted", ctx do
     %{user: u, vault: v} = ctx
-    Engram.ServiceConfig.put_override(:folder_ops, true)
 
     {:ok, _} = Folders.create_markers(u, v, ["B", "A", "A/x"])
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => "A/n.md", "content" => "x"}, actor: "api")

@@ -14,7 +14,6 @@ defmodule Engram.Attachments.WriteStopTest do
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
-    ServiceConfig.put_override(:folder_ops, true)
     ServiceConfig.put_override(:attachment_name_key_ledger, :done)
 
     {:ok, _} =

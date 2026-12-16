@@ -13,7 +13,7 @@ endpoint and no write path for it.
 ## Keys
 
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
-together): `folder_ops`, `client_logs_stop_writes`, `plugin_floor_enabled`,
+together): `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
 `notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
@@ -189,7 +189,7 @@ Each node logs one line per changed key, `:data` category, warning level
 {service_name="engram", env="prod"} |= "service flag changed key=<key>"
 ```
 
-e.g. `service flag changed key=folder_ops old=false new=true source=appconfig`.
+e.g. `service flag changed key=trash_purge old=false new=true source=appconfig`.
 Expect one line per running task (web and worker) within about a minute of
 the apply. `paused_accounts` logs counts and HMAC-hashed ids, never a raw id:
 `old=1 new=2 added=[<hash>] removed=[] source=appconfig`; match a user with

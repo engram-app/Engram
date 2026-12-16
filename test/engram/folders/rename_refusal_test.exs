@@ -11,7 +11,7 @@ defmodule Engram.Folders.RenameRefusalTest do
 
   import ExUnit.CaptureLog
 
-  alias Engram.{Crypto, Folders, Notes, Repo, ServiceConfig}
+  alias Engram.{Crypto, Folders, Notes, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Folders.{Folder, WriteStop}
 
@@ -91,7 +91,7 @@ defmodule Engram.Folders.RenameRefusalTest do
   end
 
   describe "no switch decides it" do
-    test "with no folder_ops override a rename writes no note row", %{user: u, vault: v} do
+    test "a rename writes no note row", %{user: u, vault: v} do
       before = note_rows(v)
       assert {:ok, %{notes: 3, seq: seq}} = Folders.rename(u, v, "A", "B")
       assert is_integer(seq)
@@ -99,16 +99,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       refute folder_row(u, v, "B").notes_cascaded
     end
 
-    test "folder_ops false is ignored", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_ops, false)
-      before = note_rows(v)
-      assert {:ok, %{notes: 3}} = Folders.rename(u, v, "A", "B")
-      assert note_rows(v) == before
-      refute folder_row(u, v, "B").notes_cascaded
-    end
-
     test "the join features always advertise the folder-op wire" do
-      ServiceConfig.put_override(:folder_ops, false)
       assert EngramWeb.UserChannel.features().folder_ops == true
     end
   end
