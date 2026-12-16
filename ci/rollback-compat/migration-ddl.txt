@@ -107,3 +107,14 @@
 # scope_subscriptions_discovery_to_sub_lookup_contract (Engram#2916): one
 # ALTER POLICY, logged with the policy's "<name> on <table>" identity.
 20261212150000 ALTER POLICY subscriptions_discovery on public.subscriptions
+
+# create_monthly_metrics_rollups_expand (D4): two tables, each with its
+# primary key index and foreign keys (ALTER TABLE), plus the user_id index.
+20261216100000 CREATE TABLE public.user_monthly_metrics
+20261216100000 CREATE INDEX public.user_monthly_metrics_pkey
+20261216100000 ALTER TABLE public.user_monthly_metrics
+20261216100000 CREATE TABLE public.vault_monthly_metrics
+20261216100000 CREATE INDEX public.vault_monthly_metrics_pkey
+20261216100000 ALTER TABLE public.vault_monthly_metrics
+20261216100000 ALTER TABLE public.vault_monthly_metrics
+20261216100000 CREATE INDEX public.vault_monthly_metrics_user_id_index
