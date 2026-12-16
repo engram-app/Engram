@@ -120,118 +120,115 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   )
   """
 
-  defp fold_batch(schema, false, cutoff, _batch) do
-    sql = if schema == UserDailyMetric, do: @user_batch, else: @vault_batch
-    %{rows: [[n]]} = Repo.query!(sql <> "SELECT count(*) FROM d", [cutoff])
-    n
-  end
+  # Each state column's value on the group's latest (captured) day, and the
+  # upsert that keeps the newer one.
+  @user_latest Enum.map_join(
+                 @user_state,
+                 ",\n",
+                 &"(array_agg(#{&1} ORDER BY date DESC) FILTER (WHERE captured_at IS NOT NULL))[1] AS #{&1}"
+               )
+  @user_sets Enum.map_join(@user_state, ",\n", fn c ->
+               "#{c} = CASE WHEN EXCLUDED.state_date IS NOT NULL AND " <>
+                 "(r.state_date IS NULL OR EXCLUDED.state_date >= r.state_date) " <>
+                 "THEN EXCLUDED.#{c} ELSE r.#{c} END"
+             end)
+  @vault_latest Enum.map_join(
+                  @vault_state,
+                  ",\n",
+                  &"(array_agg(#{&1} ORDER BY date DESC))[1] AS #{&1}"
+                )
+  @vault_sets Enum.map_join(@vault_state, ",\n", fn c ->
+                "#{c} = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.#{c} ELSE r.#{c} END"
+              end)
 
   # A batch can hold several days of one account in one month, so it is
   # grouped first (ON CONFLICT cannot touch a row twice in one statement).
   # Additive columns accumulate. The state columns take the latest CAPTURED
   # day (`state_date`): a healed day (`captured_at` NULL, `Insights.Snapshot`)
   # carries no state, and replaying an older day cannot move them back.
-  defp fold_batch(UserDailyMetric, true, cutoff, _batch) do
-    %{rows: [[n]]} =
-      Repo.query!(
-        @user_batch <>
-          """
-          , g AS (
-            SELECT user_id, date_trunc('month', date)::date AS month, count(*) AS days,
-                   sum(searches) AS searches, count(*) FILTER (WHERE web_edited) AS web_edit_days,
-                   max(date) AS last_date,
-                   max(date) FILTER (WHERE captured_at IS NOT NULL) AS state_date,
-                   #{latest(@user_state, "FILTER (WHERE captured_at IS NOT NULL)")}
-            FROM d GROUP BY 1, 2
-          ), t AS (
-            SELECT user_id, month, jsonb_object_agg(k, v) AS mcp_tool_calls FROM (
-              SELECT d.user_id, date_trunc('month', d.date)::date AS month, e.k, sum(e.v::bigint) AS v
-              FROM d CROSS JOIN LATERAL jsonb_each_text(d.mcp_tool_calls) AS e(k, v)
-              GROUP BY 1, 2, 3
-            ) s GROUP BY 1, 2
-          ), ins AS (
-            INSERT INTO user_monthly_metrics AS r
-              (user_id, month, days, searches, mcp_tool_calls, web_edit_days, last_date, state_date,
-               plan, subscription_status, vault_count, notes, note_bytes, attachments,
-               attachment_bytes)
-            SELECT g.user_id, g.month, g.days, g.searches, COALESCE(t.mcp_tool_calls, '{}'::jsonb),
-                   g.web_edit_days, g.last_date, g.state_date, g.plan, g.subscription_status,
-                   g.vault_count, g.notes, g.note_bytes, g.attachments, g.attachment_bytes
-            FROM g LEFT JOIN t ON t.user_id = g.user_id AND t.month = g.month
-            ON CONFLICT (user_id, month) DO UPDATE SET
-              days = r.days + EXCLUDED.days,
-              searches = r.searches + EXCLUDED.searches,
-              web_edit_days = r.web_edit_days + EXCLUDED.web_edit_days,
-              mcp_tool_calls = COALESCE((
-                SELECT jsonb_object_agg(k, v) FROM (
-                  SELECT k, sum(v::bigint) AS v FROM (
-                    SELECT * FROM jsonb_each_text(r.mcp_tool_calls)
-                    UNION ALL SELECT * FROM jsonb_each_text(EXCLUDED.mcp_tool_calls)
-                  ) u(k, v) GROUP BY k
-                ) s), '{}'::jsonb),
-          #{state_sets(@user_state)}
-              state_date = GREATEST(r.state_date, EXCLUDED.state_date),
-              last_date = GREATEST(r.last_date, EXCLUDED.last_date),
-              updated_at = now()
-          )
-          SELECT count(*) FROM d
-          """,
-        [cutoff]
-      )
-
-    n
-  end
+  # Every statement is built at compile time from the column lists.
+  @user_fold @user_batch <>
+               """
+               , g AS (
+                 SELECT user_id, date_trunc('month', date)::date AS month, count(*) AS days,
+                        sum(searches) AS searches, count(*) FILTER (WHERE web_edited) AS web_edit_days,
+                        max(date) AS last_date,
+                        max(date) FILTER (WHERE captured_at IS NOT NULL) AS state_date,
+                        #{@user_latest}
+                 FROM d GROUP BY 1, 2
+               ), t AS (
+                 SELECT user_id, month, jsonb_object_agg(k, v) AS mcp_tool_calls FROM (
+                   SELECT d.user_id, date_trunc('month', d.date)::date AS month, e.k, sum(e.v::bigint) AS v
+                   FROM d CROSS JOIN LATERAL jsonb_each_text(d.mcp_tool_calls) AS e(k, v)
+                   GROUP BY 1, 2, 3
+                 ) s GROUP BY 1, 2
+               ), ins AS (
+                 INSERT INTO user_monthly_metrics AS r
+                   (user_id, month, days, searches, mcp_tool_calls, web_edit_days, last_date,
+                    state_date, #{Enum.join(@user_state, ", ")})
+                 SELECT g.user_id, g.month, g.days, g.searches, COALESCE(t.mcp_tool_calls, '{}'::jsonb),
+                        g.web_edit_days, g.last_date, g.state_date,
+                        #{Enum.map_join(@user_state, ", ", &"g.#{&1}")}
+                 FROM g LEFT JOIN t ON t.user_id = g.user_id AND t.month = g.month
+                 ON CONFLICT (user_id, month) DO UPDATE SET
+                   days = r.days + EXCLUDED.days,
+                   searches = r.searches + EXCLUDED.searches,
+                   web_edit_days = r.web_edit_days + EXCLUDED.web_edit_days,
+                   mcp_tool_calls = COALESCE((
+                     SELECT jsonb_object_agg(k, v) FROM (
+                       SELECT k, sum(v::bigint) AS v FROM (
+                         SELECT * FROM jsonb_each_text(r.mcp_tool_calls)
+                         UNION ALL SELECT * FROM jsonb_each_text(EXCLUDED.mcp_tool_calls)
+                       ) u(k, v) GROUP BY k
+                     ) s), '{}'::jsonb),
+                   #{@user_sets},
+                   state_date = GREATEST(r.state_date, EXCLUDED.state_date),
+                   last_date = GREATEST(r.last_date, EXCLUDED.last_date),
+                   updated_at = now()
+               )
+               SELECT count(*) FROM d
+               """
 
   # Vault rows are always captured: the state is the latest day's.
-  defp fold_batch(VaultDailyMetric, true, cutoff, _batch) do
-    cols = @vault_state
+  @vault_fold @vault_batch <>
+                """
+                , g AS (
+                  SELECT vault_id, date_trunc('month', date)::date AS month,
+                         (array_agg(user_id ORDER BY date DESC))[1] AS user_id,
+                         count(*) AS days, max(date) AS last_date,
+                         #{@vault_latest}
+                  FROM d GROUP BY 1, 2
+                ), ins AS (
+                  INSERT INTO vault_monthly_metrics AS r
+                    (vault_id, month, user_id, days, last_date, #{Enum.join(@vault_state, ", ")})
+                  SELECT vault_id, month, user_id, days, last_date, #{Enum.join(@vault_state, ", ")}
+                  FROM g
+                  ON CONFLICT (vault_id, month) DO UPDATE SET
+                    days = r.days + EXCLUDED.days,
+                    #{@vault_sets},
+                    last_date = GREATEST(r.last_date, EXCLUDED.last_date),
+                    updated_at = now()
+                )
+                SELECT count(*) FROM d
+                """
 
-    sets =
-      Enum.map_join(cols, ",\n", fn c ->
-        "#{c} = CASE WHEN EXCLUDED.last_date >= r.last_date THEN EXCLUDED.#{c} ELSE r.#{c} END"
-      end)
+  @user_delete @user_batch <> "SELECT count(*) FROM d"
+  @vault_delete @vault_batch <> "SELECT count(*) FROM d"
 
-    %{rows: [[n]]} =
-      Repo.query!(
-        @vault_batch <>
-          """
-          , g AS (
-            SELECT vault_id, date_trunc('month', date)::date AS month,
-                   (array_agg(user_id ORDER BY date DESC))[1] AS user_id,
-                   count(*) AS days, max(date) AS last_date,
-                   #{latest(cols, "")}
-            FROM d GROUP BY 1, 2
-          ), ins AS (
-            INSERT INTO vault_monthly_metrics AS r
-              (vault_id, month, user_id, days, last_date, #{Enum.join(cols, ", ")})
-            SELECT vault_id, month, user_id, days, last_date, #{Enum.join(cols, ", ")} FROM g
-            ON CONFLICT (vault_id, month) DO UPDATE SET
-              days = r.days + EXCLUDED.days,
-              #{sets},
-              last_date = GREATEST(r.last_date, EXCLUDED.last_date),
-              updated_at = now()
-          )
-          SELECT count(*) FROM d
-          """,
-        [cutoff]
-      )
+  # One clause per statement, each a compile-time constant.
+  defp fold_batch(UserDailyMetric, true, cutoff, _batch),
+    do: count(Repo.query!(@user_fold, [cutoff]))
 
-    n
-  end
+  defp fold_batch(VaultDailyMetric, true, cutoff, _batch),
+    do: count(Repo.query!(@vault_fold, [cutoff]))
 
-  # Each state column's value on the group's latest (filtered) day.
-  defp latest(cols, filter) do
-    Enum.map_join(cols, ",\n", &"(array_agg(#{&1} ORDER BY date DESC) #{filter})[1] AS #{&1}")
-  end
+  defp fold_batch(UserDailyMetric, false, cutoff, _batch),
+    do: count(Repo.query!(@user_delete, [cutoff]))
 
-  # `col = <latest captured day's col>`, for each user state column.
-  defp state_sets(cols) do
-    Enum.map_join(cols, "\n", fn c ->
-      "    #{c} = CASE WHEN EXCLUDED.state_date IS NOT NULL AND " <>
-        "(r.state_date IS NULL OR EXCLUDED.state_date >= r.state_date) " <>
-        "THEN EXCLUDED.#{c} ELSE r.#{c} END,"
-    end)
-  end
+  defp fold_batch(VaultDailyMetric, false, cutoff, _batch),
+    do: count(Repo.query!(@vault_delete, [cutoff]))
+
+  defp count(%{rows: [[n]]}), do: n
 
   # The LIMIT stays a literal (`@batch`, not the loop's argument): a bound
   # LIMIT flips the cron's generic plan off the BRIN (`Engram.Maintenance.Prune`,
