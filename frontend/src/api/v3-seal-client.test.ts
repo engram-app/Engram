@@ -9,7 +9,13 @@ import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import type { PlannedPart } from "./direct-transfer-core/core";
 import { SealedLengthChanged } from "./direct-transfer-core/segments";
 import { runSeal } from "./v3-seal";
-import { sealedLensOff, sealPartOff, setSealWorkerFactory } from "./v3-seal-client";
+import {
+	STALL_BASE_MS,
+	STALL_MIN_BYTES_PER_MS,
+	sealedLensOff,
+	sealPartOff,
+	setSealWorkerFactory,
+} from "./v3-seal-client";
 import { FakeSealWorker } from "./v3-seal-worker.test-support";
 
 const { warns } = vi.hoisted(() => ({ warns: [] as string[] }));
@@ -254,6 +260,37 @@ describe("on the page when a worker cannot run", () => {
 		expect(await sealedLensOff(core, new Blob([text(1000)]))).toHaveLength(1);
 		expect(w!.terminated).toBe(true);
 		expect(warns).toEqual([expect.stringMatching(/reason=post.*DataCloneError/)]);
+	});
+
+	test("a worker that dies without a word: the page seals once its budget runs out", async () => {
+		// A browser can kill a worker (out of memory) without an error event.
+		const made = installWorker(() => new Promise(() => {}));
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const file = new Blob([text(1000)]);
+		let done: number[] | undefined;
+		const pending = sealedLensOff(core, file).then((v) => {
+			done = v;
+		});
+		await vi.advanceTimersByTimeAsync(STALL_BASE_MS - 1);
+		expect(done).toBeUndefined();
+		expect(made[0]!.terminated).toBe(false);
+		await vi.advanceTimersByTimeAsync(1 + Math.ceil(file.size / STALL_MIN_BYTES_PER_MS));
+		await pending;
+		expect(done).toHaveLength(1);
+		expect(made[0]!.terminated).toBe(true);
+		expect(warns).toEqual([expect.stringMatching(/reason=stalled/)]);
+		// Later requests skip the dead worker.
+		expect(await sealedLensOff(core, file)).toHaveLength(1);
+		expect(made).toHaveLength(1);
+	});
+
+	test("a big request gets a budget that grows with its bytes", async () => {
+		const made = installWorker(() => new Promise(() => {}));
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const file = new Blob([new Uint8Array(64 * MiB)]);
+		sealedLensOff(core, file).catch(() => {});
+		await vi.advanceTimersByTimeAsync(STALL_BASE_MS + (64 * MiB) / STALL_MIN_BYTES_PER_MS - 1);
+		expect(made[0]!.terminated).toBe(false);
 	});
 
 	test("a reply that cannot be read back: the held request seals on the page", async () => {
