@@ -640,7 +640,18 @@ describe("verify_pending retry", () => {
 		const err = await p;
 		expect(err).toBeInstanceOf(ApiError);
 		expect(err.status).toBe(503);
-		expect(getBlob).toHaveBeenCalledTimes(4);
+		expect(getBlob).toHaveBeenCalledTimes(7);
+	});
+
+	test("the server's 5 s retry-after still gets the full 30 s budget", async () => {
+		// 12 files of 100 MiB on 4 verify slots: the last verdict lands ~19 s in.
+		for (let i = 0; i < 5; i++) {
+			getBlob.mockRejectedValueOnce(pending(5));
+		}
+		const p = fetchAttachmentBlob("a.bin");
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect(await (await p).text()).toBe("server");
+		expect(getBlob).toHaveBeenCalledTimes(6);
 	});
 
 	test("a huge retryAfterS is clamped, total wait stays bounded", async () => {
