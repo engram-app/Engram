@@ -319,8 +319,20 @@ A daily job needs to create and drop partitions, so:
   pattern as `engram_maintenance`). It owns the partitioned
   `analytics_events`, legacy and every partition. It gets `CREATE` on
   schema `public` (to create leaves); no `REFERENCES` (no FK on new
-  leaves, section 3). `prepare_database` grants it to the migrator role so
-  future migrations can still alter the table.
+  leaves, section 3). `prepare_database` grants it to the migrator role
+  `WITH INHERIT TRUE, SET TRUE` so future migrations can still alter the
+  table. This grant is boot-critical, not a convenience: on PG 16+ a
+  CREATEROLE user that creates a role gets only ADMIN on it (no INHERIT,
+  no SET) unless `createrole_self_grant` says otherwise, and
+  `prepare_database` runs `GRANT ... ON ALL TABLES IN SCHEMA public TO
+  engram_maintenance` through `repo.query!` on every boot
+  (`lib/engram/release.ex`, `@engram_maintenance_grants_sql`). Once the
+  analytics tables belong to `engram_analytics_owner`, a migrator holding
+  no privilege on them makes that GRANT fail outright, which raises and
+  crash-loops every task. So the membership grant runs in
+  `prepare_database` before the grant list, and a test runs
+  `prepare_database` twice on a partitioned schema as a non-superuser
+  migrator.
 - Two SQL functions, both SECURITY DEFINER, owned by
   `engram_analytics_owner`, `EXECUTE` revoked from `PUBLIC` in the same
   transaction that creates them and granted to `engram_maintenance` only:
@@ -415,8 +427,9 @@ function, which:
   partition (the kept leaf). Leaves carry no FK, so a drop locks no
   `users` table (section 3, fact 4).
 
-The row prune (`AnalyticsEventsPrune`) stays, scoped to legacy only: P2
-adds `inserted_at < B` (B read once per run from legacy's partition bound
+The row prune (`AnalyticsEventsPrune`) stays, scoped to legacy only: P1
+adds `inserted_at < B` (in P1, not P2, so P1 is a safe rollback target
+after B + 90 days, section 6) (B read once per run from legacy's partition bound
 in the catalog, the one source of truth) to both the 90-day and the
 two-year sweeps when the table is partitioned. Legacy never grows after B,
 so the per-event cap is enough: its raw rows are gone 90 days after B and
@@ -479,24 +492,39 @@ goes in one statement whatever its row count (3.8M rows a day or 30).
 
 No release switches reads and stops writes: reads and writes keep the one
 name `analytics_events` throughout; the shape under it changes in P2, the
-row prune is narrowed in P2 and the DROP retention starts in P3.
+row prune is narrowed to legacy in P1 and the DROP retention starts in P3.
 
 | Step | Release | What | Gate before the next step | Rollback | Todd yes + snapshot |
 |---|---|---|---|---|---|
-| 1 | P1 | Migration: role `engram_analytics_owner`, the create function (no-op while unpartitioned), grants. Code: `AnalyticsPartitions` worker (create only, no-op while unpartitioned); explicit analytics delete in the user delete (section 5); prune's outer DELETE adds `inserted_at < cutoff` (partition-safe, harmless today); `EventLog` logs the SQLSTATE; `rls_coverage_test` inventory fix | 48 h clean | redeploy previous; `down` drops the function (role stays, owned by `prepare_database`). Rollback to a pre-P1 release after the swap leaves no create-ahead (three months of runway): the floor is raised to P1 with the swap | release only |
-| 2 | P2 | Code: `AnalyticsPartitionSwap` and `AnalyticsPartitionUnswap` boot steps, prune scoped to `inserted_at < B` when partitioned, alert. Prod flags: `analytics_partition_swap: false` merged first | P2 live 48 h with the swap off | redeploy P1 | release only |
+| 1 | P1 | Migration: role `engram_analytics_owner`, the create function (no-op while unpartitioned), grants. Code: `AnalyticsPartitions` worker (create only, no-op while unpartitioned); explicit analytics delete in the user delete (section 5); prune's outer DELETE adds `inserted_at < cutoff` and, when partitioned, `inserted_at < B` (legacy only; harmless today); `EventLog` logs the SQLSTATE; `rls_coverage_test` inventory fix | 48 h clean | redeploy previous; `down` drops the function (role stays, owned by `prepare_database`). Rollback to a pre-P1 release after the swap leaves no create-ahead (three months of runway): the floor is raised to P1 with the swap | release only |
+| 2 | P2 | Code: `AnalyticsPartitionSwap` and `AnalyticsPartitionUnswap` boot steps, alert. Prod flags: `analytics_partition_swap: false` merged first | P2 live 48 h with the swap off | redeploy P1 | release only |
 | 3 | P2 (flag) | Prod swap: flip `analytics_partition_swap` to true, force a new deployment in the 23:00-04:00 UTC window | 48 h clean, then B passes and new rows land in month B (count by leaf), then 48 h | before B: flip `analytics_partition_unswap` (pre-built flags PR) and redeploy. After B: code-only rollback to P1 or later; the shape stays | **yes + manual RDS snapshot** |
 | 4 | P3 | Migration: the drop function (new, not a replace). Code: the worker calls it when `analytics_partition_drop` (default on) is true, `events_since` in reports. Prod flags: `analytics_partition_drop: false` until step 5 | P3 live 48 h | redeploy P2 (drops stop) | release only |
 | 5 | P3 (flag) | Prod: flip `analytics_partition_drop` to true in the week the first raw leaf qualifies (B = 2027-02-01 gives about 2027-05-30) and before it, so the 90-day bound holds | first drop logged with the expected leaf; 48 h | flag off stops further drops; dropped leaves come back only from the snapshot or PITR (7 days) | **yes + manual RDS snapshot** |
 | 6 | P4 | Cleanup once legacy is dropped (B + 730 days, about 2029-02) or when D5 replaces the table: delete the legacy row-prune code and the swap/unswap steps | none | redeploy P3 | release only |
 
-Rollback floor. A release older than P1 runs an unscoped row prune whose
-outer `id IN (...)` probe would read month leaves with no `id` index. At
-today's volume that is slow but correct; at scale it is not. Recommend
-raising the floor to P1 when the swap flag flips (Todd's call, asked with
-step 3). P1 and later are safe rollback targets in every state: P1's prune
-only reaches rows older than 90 days, which are in legacy until B + 90 days,
-by when P2 is long live.
+Rollback floor (today `priv/release_floor` = `release-v0.111.0`). A release
+older than P1 runs an unscoped row prune: the raw sweep's outer
+`id = ANY(ARRAY(...))` and the two-year sweep's `id IN (subquery)` carry no
+time predicate, so every batch reads every month leaf, and month leaves
+have no `id` index. Today a month leaf holds about 650k rows, so up to 20
+batches an hour each scan about 650k rows (slow, correct). At 1M users a
+raw month leaf holds about 234M rows (7.8M a day x 30), so each batch scans
+hundreds of millions of rows, 20 times an hour; pre-P1 releases also lack
+create-ahead (three months of runway). So the floor must be at P1 or later
+before the swap flag flips: S3 is gated on the floor raise being merged,
+not merely asked with it.
+
+P1 must then be safe in every state, including after B + 90 days. Adding
+only `inserted_at < cutoff` to the outer DELETE is not enough: from
+B + 90 days on, rows older than 90 days sit in month raw leaves for up to
+31 days before their leaf is dropped, so a P1 prune without legacy scoping
+would scan that overhang (up to a whole raw leaf, about 234M rows at 1M
+users) on every batch, and row-delete rows the DROP path owns. So the
+legacy scoping (`inserted_at < B`, B read from legacy's bound in the
+catalog, no extra predicate while unpartitioned) ships in P1, not P2. With
+it, P1's prune only ever touches legacy, which keeps its `(id)` pkey, and
+P1 is a safe rollback target in every state.
 
 Self-host (latest release only, decision 15 of the phase 2 plan): a
 self-hoster on P2 or later gets steps 1-3 on the first boot with no flags
@@ -556,6 +584,12 @@ both pool setups.
     finds no leaf name in `lib/`.
 11. **Monitor:** the worker emits `months_ahead`; an insert into a range
     with no partition logs SQLSTATE 23514.
+12. **Boot grants after the swap:** `prepare_database` runs twice on a
+    partitioned schema as a non-superuser migrator without error (red if
+    the migrator's membership in `engram_analytics_owner` lacks INHERIT).
+13. **Legacy-scoped P1 prune:** with rows older than 90 days in a month
+    raw leaf, one prune run deletes none of them and `EXPLAIN` of each
+    batch shows no month leaf scanned.
 
 The default test database runs the swap step in the test bootstrap, so the
 whole suite runs on prod's partitioned shape (phase 2 G3 rule); the swap
@@ -572,9 +606,18 @@ schema before P2 merges.
   30 bytes a row less (est), about 650 KB a day today, about 420 MB a day at
   1M users (est). Steady state at 1M users: raw rows kept about 90-121 days
   instead of growing past the cap without bound.
+- **Steady-state footprint (est, not verified; audit F1 mix scaled
+  linearly, about 351 bytes a row without the id index):** today about
+  8 MB a day, a few GB at two years. At 1M users: raw (56% of 14M, about
+  7.8M rows a day) x about 105 days average age = about 290 GB; kept (44%,
+  about 6.2M rows a day, 29 points of it the two rollups) x up to 723 days
+  = about 1.5 TB. Partitioning bounds the raw side; it does not shrink the
+  kept side, which is policy retention. That kept figure is what makes D5
+  (product events to PostHog) due before 1M users, and the RDS storage
+  alarm and allocated storage need to plan for it.
 - **WAL:** the swap is catalog-only (kilobytes); the VALIDATE scan reads
   and writes no WAL. DROP retention removes the delete path's WAL: at 1M
-  users about 8.4M raw rows a day deleted one by one, plus the vacuum that
+  users about 7.8M raw rows a day (56% of 14M) deleted one by one, plus the vacuum that
   follows, roughly 0.5-1 GB of WAL a day (est, not measured), becomes a few
   kilobytes per month.
 - **Vacuum:** dropped leaves leave no dead rows. Old months stop changing,
@@ -616,3 +659,21 @@ schema before P2 merges.
   leaf with an FK to a scratch referenced table and read `pg_locks`. The
   design drops the FK either way; this only confirms the reason.
 - The delete-path WAL figure at scale (section 8 is an estimate).
+- The steady-state footprint at 1M users (section 8 scales today's mix
+  linearly; rollups are per user per day and may not).
+
+## 10. Verification query per step (run as the migrator, read-only)
+
+| Step | Query | Expect |
+|---|---|---|
+| P1 live | `SELECT m.inherit_option, m.set_option FROM pg_auth_members m WHERE m.roleid = 'engram_analytics_owner'::regrole AND m.member = current_user::regrole` | `t, t` (else the next boot after the swap crash-loops, section 4) |
+| P1 live | `SELECT has_function_privilege('engram_app', 'analytics_events_create_partitions(int,text[])', 'EXECUTE'), has_function_privilege('engram_maintenance', 'analytics_events_create_partitions(int,text[])', 'EXECUTE')` | `f, t` |
+| Before S3 | `SELECT count(*) FROM pg_constraint WHERE conname = 'analytics_events_before_cutover'`; save `SELECT grantee, privilege_type FROM information_schema.role_table_grants WHERE table_name = 'analytics_events' ORDER BY 1, 2` | 0; grant list kept for the after-S3 diff |
+| After S3 | `SELECT c.relname, pg_get_expr(c.relpartbound, c.oid), c.relkind FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'public.analytics_events'::regclass ORDER BY 1` | legacy `FROM (MINVALUE) TO ('B 00:00:00+00')` plus months B..B+2, relkind `p` |
+| After S3 | `SELECT relname FROM pg_class WHERE relname LIKE 'analytics_events%' AND relkind IN ('r','p') AND relowner <> 'engram_analytics_owner'::regrole` | 0 rows |
+| After S3 | `SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.analytics_events'::regclass AND contype = 'f'` and `SELECT x.indexrelid::regclass FROM pg_index x JOIN pg_inherits i ON i.inhrelid = x.indexrelid WHERE x.indrelid = 'public.analytics_events_legacy'::regclass` | 0 (no parent FK); legacy's three non-pkey indexes listed (adopted) |
+| After S3 | the grant query from "Before S3" | identical list |
+| After B | `SELECT tableoid::regclass, count(*) FROM analytics_events WHERE inserted_at >= now() - interval '1 day' GROUP BY 1` | rows only in month B's `_raw` and `_kept`, none in legacy |
+| Daily | `months_ahead` metric and `SELECT count(*) FROM pg_inherits WHERE inhparent = 'public.analytics_events'::regclass` | `months_ahead >= 2`; count grows by one a month until drops start |
+| After S5 | `SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_inherits j ON j.inhparent = i.inhrelid JOIN pg_class c ON c.oid = j.inhrelid WHERE i.inhparent = 'public.analytics_events'::regclass AND c.relname LIKE '%\_raw' ORDER BY 1 LIMIT 1` | the oldest raw leaf's month ended less than `raw_days` + 1 day ago |
+| Every step | `SELECT count(*) FROM analytics_events WHERE inserted_at >= now() - interval '1 hour'` | non-zero (writes still landing); 0 Loki lines with 23514 |

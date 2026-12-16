@@ -27,30 +27,31 @@ own yes._
 |---|---|---|---|
 | P1a owner role, create function, worker | `engram_analytics_owner` (NOLOGIN) in `prepare_database/0` and a role-guarded migration; `CREATE` on `public`, membership for the migrator; function `analytics_events_create_partitions(ahead, raw_events)` SECURITY DEFINER, `search_path = ''`, `TimeZone = 'UTC'`, every name qualified, partitions found via `pg_inherits`, `EXECUTE` to `engram_maintenance` only; returns zeros while unpartitioned; `Engram.Workers.AnalyticsPartitions` daily cron plus boot run, `ahead = 3`, telemetry `months_ahead` (no-op until the swap, so every rollback target keeps creating months) | migration + release code + worker | function boundary test (spec 7.7): app role denied, maintenance allowed, bad input raises, temp-table and `public.format` shadowing ignored |
 | P1d explicit erasure | The `users` row delete in `Accounts.Lifecycle` also deletes the user's `analytics_events` rows, plus a one-minute Oban follow-up (the parent will carry no FK, spec section 5) | code | spec 7.8 on a fixture whose `analytics_events` has no FK |
-| P1b partition-safe prune and logging | `AnalyticsEventsPrune`: outer DELETE in both sweeps adds `inserted_at < cutoff`; `EventLog.insert/1` logs the SQLSTATE in `analytics events not stored` | code | prune deletes only rows past the cutoff when the outer predicate is checked on a partitioned fixture; insert into an unpartitioned range logs 23514 |
+| P1b legacy-scoped prune and logging | `AnalyticsEventsPrune`: outer DELETE in both sweeps adds `inserted_at < cutoff` and, when partitioned, `inserted_at < B` (B read from legacy's bound; in P1, not P2, so P1 stays a safe rollback target after B + 90 days, spec section 6); `PrunePlansTest`, `AnalyticsEventsBrinPlanTest` pin the new plans; `EventLog.insert/1` logs the SQLSTATE in `analytics events not stored` | code | on a partitioned fixture with rows older than 90 days in a month leaf, the prune deletes none of them and its plan reads no month leaf; insert into an unpartitioned range logs 23514 |
 | P1c inventory | `rls_coverage_test` reads relkind `r` and `p` and skips `relispartition`; grep test: no leaf name in `lib/` | test infra | red on a test DB with one attached leaf |
 
 Staging check (before P1 ships to prod): the RDS master creates the role,
-grants itself SET and INHERIT, and can `ALTER TABLE ... OWNER TO
+grants itself SET and INHERIT (in `prepare_database`, before its
+`GRANT ... ON ALL TABLES` list, or every boot crash-loops once the table
+changes owner: spec section 4), and can `ALTER TABLE ... OWNER TO
 engram_analytics_owner` on a scratch table (spec section 9).
 
 Rollback: to the previous release, safe (nothing reads the function).
 Gate to P2: 48 h clean.
 
-## P2: the swap and create-ahead (no floor raise in code; floor question with the flip)
+## P2: the swap (floor raise to P1 merged before the flip)
 
 | PR | Items | Kind | Failing-first test |
 |---|---|---|---|
 | P2a swap boot steps | `AnalyticsPartitionSwap` (kill switch `analytics_partition_swap`, default on; its CHECK cleanup runs whatever the switch says) and `AnalyticsPartitionUnswap` (`analytics_partition_unswap`, default off), spec section 3; parent has no FK; test bootstrap runs the swap so the suite is on prod's shape | boot steps | spec 7.3 (no scan, indexes adopted, no `users` lock), 7.4 (old statement across the swap, routing), 7.5 (CHECK never left behind, also with the switch off), 7.6 (unswap before and after B) |
 | P2b monitor | Grafana alert `months_ahead < 2` for 24 h or no success in 48 h; Loki alert on SQLSTATE 23514 | alert | creates exactly 3 months once partitioned, idempotent; emits `months_ahead` |
-| P2c legacy-scoped row prune | When partitioned, both sweeps add `inserted_at < B` (B read from legacy's bound); `PrunePlansTest`, `AnalyticsEventsBrinPlanTest` pin the new plans | code | the prune never deletes a row in a month leaf; plan tests |
-| P2d rollback-compat | `ci/rollback-compat/analytics-partitions`: P1's `EventLog`, Insights reports and prune against the partitioned schema | CI | the pair fails if a P1 path breaks on the new shape |
+| P2c rollback-compat | `ci/rollback-compat/analytics-partitions`: P1's `EventLog`, Insights reports and prune against the partitioned schema, including month leaves holding rows older than 90 days | CI | the pair fails if a P1 path breaks or P1's prune reads a month leaf |
 
 | S step | When | Needs Todd |
 |---|---|---|
 | S1: `analytics_partition_swap: false` in prod flags | merged before P2 deploys | no (god merges) |
 | S2: `analytics_partition_unswap: true` in prod flags, opened green, not merged | with S3 | only if used |
-| S3: `analytics_partition_swap: true`, then force a new ECS deployment in 23:00-04:00 UTC | P2 live 48 h | **yes + manual RDS snapshot** (verified `available`) |
+| S3: `analytics_partition_swap: true`, then force a new ECS deployment in 23:00-04:00 UTC | P2 live 48 h; `priv/release_floor` raise to P1 or later merged; spec section 10 "Before S3" queries pass | **yes + manual RDS snapshot** (verified `available`) |
 
 Staging run (before S3): swap on a staging copy at prod size; VALIDATE
 must take at most 5 s cold so two lock attempts fit the shared 15 s boot
@@ -59,14 +60,15 @@ across the swap with no error; unswap and re-swap once.
 
 Watch after S3: `analytics_partition_swap done` logged once; `months_ahead =
 3`; 0 lines with 23514; operator reports unchanged. Then B passes: rows
-appear in month B's leaves (count by leaf, raw share about 40%), legacy
+appear in month B's leaves (count by leaf, raw share about 56% by the audit F1 mix, not verified for today's mix; spec section 10 queries), legacy
 stops growing.
 
 Rollback:
 - before B: merge S2 and redeploy (catalog-only undo);
-- after B: code-only rollback to P1 or later, shape stays. Recommend
-  raising the floor to P1 with S3 so no older release (with the unscoped
-  prune) can come back.
+- after B: code-only rollback to P1 or later, shape stays. The floor
+  raise to P1 is a precondition of S3: older releases run the unscoped
+  prune (every batch reads every month leaf, no `id` index there) and have
+  no create-ahead (spec section 6).
 
 Gate to P3: 48 h clean after B.
 
@@ -100,7 +102,7 @@ pair. Release only.
 |---|---|---|---|---|
 | P1 | role, function, safe prune, logging, inventory | none beyond a migration | none | release only |
 | P2 | swap and create-ahead code, flag off | none | none | release only |
-| P2 + S3 | prod swap | ACCESS EXCLUSIVE, catalog only, 5 s cap x3 | none (B is in the future) | **yes + snapshot**; floor to P1 [yes] |
+| P2 + S3 | prod swap | ACCESS EXCLUSIVE, catalog only, 5 s cap x3 | none (B is in the future) | **yes + snapshot**; floor to P1 merged first [yes] |
 | P3 | drop code, flag off | none | none | release only |
 | P3 + S5 | prod DROP retention on | 2 s cap per drop, daily | raw leaves past 90 days, months past 730 | **yes + snapshot** |
 | P4 | cleanup | none | none | release only |
@@ -108,6 +110,6 @@ pair. Release only.
 ## Decisions Todd must make (one line each, recommended default in brackets)
 
 1. Run the prod swap (S3) in a 23:00-04:00 UTC window after P2 is live 48 h, with a snapshot first [yes, early January so B = 2027-02-01].
-2. Raise the rollback floor to P1 with the swap [yes].
+2. Raise the rollback floor to P1 before the swap; S3 does not run without it [yes].
 3. Turn on DROP retention (S5) before the first raw month expires, with a snapshot first [yes, week of 2027-05-24].
 4. Monthly raw leaves (raw rows kept 90 to about 121 days) rather than weekly (90 to 97 days, four times the partitions) [monthly].
