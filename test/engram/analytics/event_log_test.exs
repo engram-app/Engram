@@ -309,6 +309,72 @@ defmodule Engram.Analytics.EventLogTest do
       assert Repo.aggregate(UserMonthlyMetric, :sum, :days) == 2
     end
 
+    # A healed day (`captured_at` NULL, `Insights.Snapshot`) has no account
+    # state. As the month's latest day it must not blank the state the last
+    # captured day recorded.
+    test "a healed day folded last keeps the captured day's state" do
+      alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
+
+      user = insert(:user)
+      d1 = Date.utc_today() |> Date.add(-120) |> Date.beginning_of_month()
+      captured = DateTime.utc_now()
+
+      Repo.insert!(%UserDailyMetric{
+        user_id: user.id,
+        date: d1,
+        captured_at: captured,
+        plan: "pro",
+        notes: 7,
+        searches: 1
+      })
+
+      Repo.insert!(%UserDailyMetric{user_id: user.id, date: Date.add(d1, 1), searches: 2})
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+
+      assert [%{days: 2, searches: 3, plan: "pro", notes: 7, state_date: ^d1}] =
+               Repo.all(from(m in UserMonthlyMetric, where: m.user_id == ^user.id))
+
+      # Folded in separate runs (the healed day after the captured one), too.
+      Repo.delete_all(UserMonthlyMetric)
+
+      Repo.insert!(%UserDailyMetric{
+        user_id: user.id,
+        date: d1,
+        captured_at: captured,
+        plan: "pro",
+        notes: 7
+      })
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      Repo.insert!(%UserDailyMetric{user_id: user.id, date: Date.add(d1, 1)})
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+
+      assert [%{days: 2, plan: "pro", notes: 7}] =
+               Repo.all(from(m in UserMonthlyMetric, where: m.user_id == ^user.id))
+    end
+
+    # Each statement folds and deletes one bounded batch, oldest first, so a
+    # run never holds a whole day (a million rows at 1M users) in one
+    # transaction, and a backlog spanning months folds into each month.
+    test "a backlog across months folds each day once, oldest first" do
+      alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
+
+      users = for _ <- 1..3, do: insert(:user)
+      start = Date.utc_today() |> Date.add(-160) |> Date.beginning_of_month()
+      days = for n <- 0..44, do: Date.add(start, n)
+
+      for u <- users, d <- days do
+        Repo.insert!(%UserDailyMetric{user_id: u.id, date: d, searches: 1})
+      end
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+      assert Repo.aggregate(UserDailyMetric, :count) == 0
+      assert Repo.aggregate(UserMonthlyMetric, :sum, :days) == 3 * 45
+      assert Repo.aggregate(UserMonthlyMetric, :sum, :searches) == 3 * 45
+      assert Repo.aggregate(UserMonthlyMetric, :count) == 3 * 2
+    end
+
     test "folds vault daily metrics into the month before deleting past 90 days" do
       alias Engram.Insights.{VaultDailyMetric, VaultMonthlyMetric}
 
