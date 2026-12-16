@@ -12,6 +12,7 @@ defmodule Engram.EmbedSpendLabelsTest do
 
   alias Engram.Embedders.UsageLabels
   alias Engram.Notes.ContentCommit
+  alias Engram.Notes.CrdtBridge
   alias Engram.ServiceConfig
   alias Engram.Workers.{EmbedNote, NoteCommitted}
 
@@ -174,11 +175,11 @@ defmodule Engram.EmbedSpendLabelsTest do
 
       {:ok, raw} = Repo.with_tenant(ctx.user.id, fn -> Engram.Fixtures.raw_note!(note.id) end)
       {:ok, state} = Engram.Crypto.decrypt_crdt_state(raw, ctx.user)
-      {:ok, doc} = Engram.Notes.CrdtBridge.doc_from_state(state)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
 
       :ok =
-        Engram.Notes.CrdtBridge.diff_into_text(
-          Yex.Doc.get_text(doc, Engram.Notes.CrdtBridge.text_name()),
+        CrdtBridge.diff_into_text(
+          Yex.Doc.get_text(doc, CrdtBridge.text_name()),
           "typed"
         )
 
