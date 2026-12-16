@@ -127,6 +127,34 @@ pub fn seal_v3<B: DerefMut<Target = [u8]>>(
     )
 }
 
+/// A v3 segment around ANY body (`codec || payload`, not checked): for
+/// hostile-segment tests only (bombs, swapped codecs), in this crate, the
+/// NIF's test hooks and the wasm tests. Never call it to write real data:
+/// `seal_v3` is the sealer.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn seal_body_v3_unchecked<B: DerefMut<Target = [u8]>>(
+    body: &[u8],
+    key: &[u8],
+    upload_id: &[u8; UPLOAD_ID],
+    index: u32,
+    count: u32,
+    plain_len: u64,
+    nonce: [u8; NONCE],
+    alloc: impl FnOnce(usize) -> Option<B>,
+) -> Result<B, Error> {
+    let aad = aad_v3(upload_id, index, count, plain_len)?;
+    envelope::seal_parts(
+        &envelope::cipher(key)?,
+        nonce,
+        &aad,
+        &nonce,
+        &[],
+        body,
+        alloc,
+    )
+}
+
 /// A decrypted segment body (`codec || payload`) as exactly `plain_len`
 /// plaintext bytes, or `Error`: empty body, unknown codec, a raw payload of
 /// any other length, or a zstd frame that does not decode to exactly
@@ -403,6 +431,15 @@ impl ReaderV3 {
     /// Segment `i`'s `(sealed_offset, sealed_len)` in the object.
     pub fn range(&self, i: u32) -> Option<(u64, u64)> {
         self.index.range(i)
+    }
+
+    /// Segment `i`'s plaintext length, from the layout.
+    pub fn plain_len(&self, i: u32) -> Option<u64> {
+        self.layout.plain_len(i)
+    }
+
+    pub fn count(&self) -> u32 {
+        self.layout.count()
     }
 
     /// `Ok` if sealed segment `i` of `sealed_len` bytes may be decrypted

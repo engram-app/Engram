@@ -15,8 +15,8 @@ and no WASI. Reads the import section by hand; no wasm toolchain needed.
 import sys
 
 ALLOWED = set()  # (module, name) pairs; none today.
-# One per engram_core module a client links: envelope, then segment.
-EXPORTS = ("guard_roundtrip", "guard_segment_roundtrip")
+# One per engram_core module a client links: envelope, segment v2, segment v3.
+EXPORTS = ("guard_roundtrip", "guard_segment_roundtrip", "guard_segment_v3_roundtrip")
 
 
 def leb(b, i):

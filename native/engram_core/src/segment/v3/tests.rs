@@ -115,9 +115,7 @@ fn open(sealed: &[u8], index: u32, count: u32, plain_len: u64) -> Result<Vec<u8>
 /// A v3 segment around any body (codec byte included), authenticated under
 /// the right key and AAD: what only a key holder could write.
 fn seal_body(body: &[u8], index: u32, count: u32, plain_len: u64) -> Vec<u8> {
-    let aad = aad_v3(&UP, index, count, plain_len).unwrap();
-    let c = envelope::cipher(&KEY).unwrap();
-    envelope::seal_parts(&c, NONCE_A, &aad, &NONCE_A, &[], body, vec).unwrap()
+    seal_body_v3_unchecked(body, &KEY, &UP, index, count, plain_len, NONCE_A, vec).unwrap()
 }
 
 /// Opens `sealed` with no length precheck beyond the floor, so a hostile
