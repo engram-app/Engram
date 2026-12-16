@@ -788,6 +788,10 @@ defmodule Engram.Notes.CrdtCheckpoint do
             user.id,
             EmbedNote.write_opts(note, checkpoint_lane(note, vault_id)) ++
               [
+                # Only the user's own CRDT clients reach a checkpoint (the
+                # "sync" history actor below). It runs off a timer or a job,
+                # so it cannot tell the web editor from the plugin.
+                embed_actor: Engram.Embedders.UsageLabels.actor_for(actor: "sync"),
                 finalize?:
                   finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
               ]

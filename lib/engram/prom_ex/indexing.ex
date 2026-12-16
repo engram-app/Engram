@@ -69,7 +69,7 @@ defmodule Engram.PromEx.Indexing do
       pass (its dense bill follows at settle), `"false"` an immediate pass.
       An estimate: counts cache hits and undone renames, misses a rename
       made after another edit in the same settle window. PromQL: `docs/context/embed-cost-metrics.md`.
-    * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger}`: one per
+    * `engram_prom_ex_indexing_embed_passes_total{outcome, trigger, actor, merged}`: one per
       committed `EmbedNote` pass. `outcome`: `embedded` (sent Voyage tokens),
       `deferred` (a typed edit's keyword-only pass, dense waits for the note
       to settle) or `none` (nothing to send, or the budget refused it).
@@ -384,8 +384,10 @@ defmodule Engram.PromEx.Indexing do
           description:
             "Committed EmbedNote passes, by outcome (embedded: sent Voyage tokens; deferred: " <>
               "keyword-only, dense waits for the note to settle; none: nothing to send or refused) " <>
-              "and trigger (edit, settle, max_wait, rebuild, upgrade, retry, reconcile).",
-          tags: [:outcome, :trigger]
+              "and trigger (edit, settle, max_wait, rebuild, upgrade, retry, reconcile, or a priority-9 " <>
+              "reason: first_sync, budget_wake, restore, dek_guard, poison_retry), actor (mcp, plugin, " <>
+              "web, rest, system) and merged (the pass sent a merged chunk group).",
+          tags: [:outcome, :trigger, :actor, :merged]
         ),
         sum(
           metric_prefix ++ [:frontmatter_keys_skipped, :total],

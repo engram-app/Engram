@@ -136,14 +136,19 @@ defmodule Engram.Indexing do
     # The labels Voyage's token telemetry carries (`Embedders.UsageLabels`).
     tier = if Billing.tier(user) == :free, do: :free, else: :paid
 
-    UsageLabels.with_labels(tier, Keyword.get(opts, :embed_trigger, :edit), fn ->
-      with_pass_model(user, opts, fn ->
-        case index_once(note, vault, user, opts) do
-          {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
-          other -> other
-        end
-      end)
-    end)
+    UsageLabels.with_labels(
+      tier,
+      Keyword.get(opts, :embed_trigger, :edit),
+      [actor: Keyword.get(opts, :embed_actor, :system)],
+      fn ->
+        with_pass_model(user, opts, fn ->
+          case index_once(note, vault, user, opts) do
+            {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
+            other -> other
+          end
+        end)
+      end
+    )
   end
 
   @pass_model_key {__MODULE__, :pass_model}
@@ -361,6 +366,7 @@ defmodule Engram.Indexing do
            rebuild_sources(note, dense?, plan, retained, content_key, opts),
          :ok = collect_garbage(n),
          texts = embed_texts(plan),
+         :ok = UsageLabels.set_merged(sent_merged?(plan)),
          {:ok, vectors} <- paid_once(note, retained, dense?, plan, texts, opts),
          :ok <- ensure_one_vector_per_text(vectors, texts, note),
          :ok = collect_garbage(n),
@@ -397,6 +403,7 @@ defmodule Engram.Indexing do
          write_first: true,
          retain: if(dense?, do: retention(note, plan, texts, vectors)),
          chunk_count: chunk_count,
+         merged?: sent_merged?(plan),
          held_model: held_model(plan.entries, dense?)
        })}
     else
@@ -449,6 +456,14 @@ defmodule Engram.Indexing do
   defp stamp_okf_timestamp(_prepared), do: :ok
 
   @floor_tiers Note.index_tiers()
+
+  # Whether a text this pass sends to the embedder is a merged chunk group.
+  defp sent_merged?(plan) do
+    Enum.any?(plan.entries, fn
+      {:embed, chunk} -> Map.get(chunk, :merged, false) and sent?(chunk, plan.dense?)
+      _ -> false
+    end)
+  end
 
   defp merged?(plan), do: Enum.any?(plan.entries, &Map.get(entry_chunk(&1), :merged, false))
 
@@ -1172,6 +1187,7 @@ defmodule Engram.Indexing do
     %{
       index_tier: Map.get(prepared, :index_tier),
       held_model: Map.get(prepared, :held_model),
+      merged?: Map.get(prepared, :merged?, false),
       deferred_tokens: Map.get(prepared, :deferred_tokens, 0),
       next_deferred_tokens: Map.get(prepared, :next_deferred_tokens),
       # Points kept in place: they keep the vectors they were built with,
