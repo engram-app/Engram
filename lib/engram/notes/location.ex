@@ -854,8 +854,11 @@ defmodule Engram.Notes.Location do
   (`put_paths/3`). For batch readers that tolerate a bad row: search hits
   and the kwsearch bulk load.
   """
-  @spec decrypt_located(map(), [struct()], :keyless | {:shown, [map()] | nil | :read}) ::
-          [{:ok, struct()} | term()]
+  @spec decrypt_located(
+          Engram.Accounts.User.t(),
+          [Engram.Notes.Note.t()],
+          :keyless | {:shown, [map()] | nil | :read}
+        ) :: [{:ok, Engram.Notes.Note.t()} | term()]
   def decrypt_located(user, notes, mode) do
     results = Crypto.decrypt_notes_batch(notes, user)
     plain = for {:ok, note} <- results, do: note
