@@ -4,7 +4,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   gate; spec `docs/superpowers/specs/2026-12-12-sql-phase2-db-cleanup-perf-design.md`
   section 3). For every live note it derives the text from the stored CRDT
   state (`Engram.Notes.CrdtText`, one native call) and compares it with the
-  decrypted `content_ct`. Pass: 0 mismatches. An unexplained mismatch is a
+  decrypted `content_ct`. Each mismatch is classified by
+  `Engram.Notes.BodyDrift.classify/3` (the classifier the B1 read-path
+  shadow uses too). Pass: `unexplained` is 0. An unexplained mismatch is a
   fail, root-caused before B2.
 
   Counted, never printed: no content, title or path leaves this module, and
@@ -17,16 +19,19 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `kinds`: live notes and stored text bytes per kind (`:text` markdown,
       `:canvas`, `:other` for non-projectable paths, which keep `content_ct`).
     * `compared` / `matched` / `mismatched`: projectable notes with a state
-      and no tail. `mismatches` breaks the misses down by kind and size bucket.
+      and no tail. `classes` counts the mismatches by class
+      (`:frontmatter_format_only`, `:canvas_blank`, `:canvas_blank_with_body`,
+      `:unexplained`).
+    * `unexplained`: the gate metric, mismatches no known cause explains.
+      `mismatches` breaks them down by kind and size bucket and
+      `mismatch_ids` lists the first #{100} as HMAC digests.
     * `tail`: notes with state AND update-log rows. The stored body lags the
-      tail by design, so these compare the state-only text and count apart.
+      tail by design, so these compare the state-only text and count apart
+      (`matched`, `mismatched`, `unexplained`).
     * `tail_only`: no state, tail rows (genesis inserts, #1339): nothing to
       compare until a checkpoint.
     * `null_state_with_content`: live projectable notes with no state, no
       tail and a non-empty body. Must be 0 before the read switch (item 6).
-    * `canvas_blank_with_body`: canvas docs that project to an empty board
-      while the row holds a body; today's read keeps the stored body there
-      (`Notes.doc_text/3`), so they are a known shape, not drift.
     * `errors`: reason => count (`:decrypt`, `:unsafe`, `:undecodable`,
       `:owner_missing`, `:error` for a raise).
     * `decode`: per size bucket, derive time p50/p99/max (log2 bins, so the
@@ -50,7 +55,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtText, CrdtUpdateLog, Location, Note}
+  alias Engram.Notes.{BodyDrift, BodyShadow, CrdtText, CrdtUpdateLog, Location, Note}
   alias Engram.Notes.{NoteBody, NoteScan}
   alias Engram.Repo
 
@@ -80,6 +85,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   @spec run(keyword()) :: {:ok, map()} | {:error, :no_maintenance_repo}
   def run(opts \\ []) do
     with :ok <- NoteScan.guard() do
+      # Every note is compared here; its reads are not shadow samples.
+      :ok = BodyShadow.skip_in_this_process()
       handler = {__MODULE__, self()}
       me = self()
 
@@ -112,12 +119,13 @@ defmodule Engram.Notes.BodyDriftAudit do
       compared: 0,
       matched: 0,
       mismatched: 0,
+      unexplained: 0,
+      classes: %{},
       mismatches: %{},
       mismatch_ids: [],
-      tail: %{matched: 0, mismatched: 0},
+      tail: %{matched: 0, mismatched: 0, unexplained: 0},
       tail_only: 0,
       null_state_with_content: 0,
-      canvas_blank_with_body: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{},
@@ -228,7 +236,7 @@ defmodule Engram.Notes.BodyDriftAudit do
         bucket: size_bucket(byte_size(content))
       }
 
-      compare(base, kind, state, tail?, content)
+      compare(base, kind, state, tail?, content, note_id)
     else
       nil -> {:error, :not_found}
       {:error, _} = err -> err
@@ -238,38 +246,27 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp decrypt({:ok, value}), do: {:ok, value}
   defp decrypt(_), do: {:error, :decrypt}
 
-  defp compare(base, nil, _state, _tail?, _content), do: {:ok, Map.put(base, :class, :other)}
+  defp compare(base, nil, _state, _tail?, _content, _id), do: {:ok, Map.put(base, :class, :other)}
 
-  defp compare(base, _kind, nil, true, _content), do: {:ok, Map.put(base, :class, :tail_only)}
+  defp compare(base, _kind, nil, true, _content, _id),
+    do: {:ok, Map.put(base, :class, :tail_only)}
 
-  defp compare(base, _kind, nil, false, ""), do: {:ok, Map.put(base, :class, :empty)}
+  defp compare(base, _kind, nil, false, "", _id), do: {:ok, Map.put(base, :class, :empty)}
 
-  defp compare(base, _kind, nil, false, _content),
+  defp compare(base, _kind, nil, false, _content, _id),
     do: {:ok, Map.put(base, :class, :null_state_with_content)}
 
-  defp compare(base, kind, state, tail?, content) do
+  defp compare(base, kind, state, tail?, content, note_id) do
     Process.delete({__MODULE__, :peak})
     t0 = System.monotonic_time(:microsecond)
 
-    with {:ok, text, clients} <- CrdtText.derive(state, [], kind) do
+    with {:ok, text, clients} <- CrdtText.derive(state, [], kind, note_id: note_id) do
       us = System.monotonic_time(:microsecond) - t0
       peak = Process.get({__MODULE__, :peak}, 0)
-
-      class =
-        cond do
-          text == content -> :match
-          kind == :canvas and text == blank_canvas() -> :canvas_blank_with_body
-          true -> :mismatch
-        end
+      class = BodyDrift.classify(text, content, kind)
 
       {:ok, Map.merge(base, %{class: class, tail?: tail?, us: us, peak: peak, clients: clients})}
     end
-  end
-
-  # The projection of a doc with no board: what an empty canvas state derives to.
-  defp blank_canvas do
-    {:ok, doc} = CrdtBridge.doc_from_state(nil)
-    CanvasCodec.project(doc)
   end
 
   defp record(acc, %{kind: kind, bytes: bytes} = o, note_id) do
@@ -288,26 +285,42 @@ defmodule Engram.Notes.BodyDriftAudit do
       :null_state_with_content ->
         %{acc | null_state_with_content: acc.null_state_with_content + 1}
 
-      :canvas_blank_with_body ->
-        %{acc | canvas_blank_with_body: acc.canvas_blank_with_body + 1}
-
       c ->
         acc |> timing(o) |> outcome(c, o, note_id)
     end
   end
 
   defp outcome(acc, class, %{tail?: true}, _note_id) do
-    key = if class == :match, do: :matched, else: :mismatched
-    %{acc | tail: Map.update!(acc.tail, key, &(&1 + 1))}
+    tail =
+      case class do
+        :match -> Map.update!(acc.tail, :matched, &(&1 + 1))
+        :unexplained -> acc.tail |> bump(:mismatched) |> bump(:unexplained)
+        _explained -> bump(acc.tail, :mismatched)
+      end
+
+    %{acc | tail: tail}
   end
 
   defp outcome(acc, :match, _o, _note_id),
     do: %{acc | compared: acc.compared + 1, matched: acc.matched + 1}
 
-  defp outcome(acc, :mismatch, o, note_id) do
+  defp outcome(acc, class, o, note_id) do
+    acc = %{
+      acc
+      | compared: acc.compared + 1,
+        mismatched: acc.mismatched + 1,
+        classes: Map.update(acc.classes, class, 1, &(&1 + 1))
+    }
+
+    if class == :unexplained, do: unexplained(acc, o, note_id), else: acc
+  end
+
+  defp bump(map, key), do: Map.update!(map, key, &(&1 + 1))
+
+  defp unexplained(acc, o, note_id) do
     hashed = HMAC.hash_id(note_id)
 
-    if acc.mismatched < @max_mismatch_ids do
+    if acc.unexplained < @max_mismatch_ids do
       Logger.warning(
         "body drift audit mismatch",
         Metadata.with_category(:warning, :data,
@@ -321,11 +334,10 @@ defmodule Engram.Notes.BodyDriftAudit do
 
     %{
       acc
-      | compared: acc.compared + 1,
-        mismatched: acc.mismatched + 1,
+      | unexplained: acc.unexplained + 1,
         mismatches: Map.update(acc.mismatches, {o.kind, o.bucket}, 1, &(&1 + 1)),
         mismatch_ids:
-          if(acc.mismatched < @max_mismatch_ids,
+          if(acc.unexplained < @max_mismatch_ids,
             do: [hashed | acc.mismatch_ids],
             else: acc.mismatch_ids
           )
@@ -425,6 +437,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       scanned: acc.scanned,
       compared: acc.compared,
       mismatched: acc.mismatched,
+      unexplained: acc.unexplained,
       tail_mismatched: acc.tail.mismatched,
       null_state: acc.null_state_with_content,
       unreadable: Enum.sum(Map.values(acc.errors)),

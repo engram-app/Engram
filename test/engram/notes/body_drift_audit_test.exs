@@ -46,6 +46,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
              compared: 2,
              matched: 2,
              mismatched: 0,
+             unexplained: 0,
              null_state_with_content: 0,
              errors: errors,
              kinds: %{text: %{notes: 2}, other: %{notes: 1}},
@@ -55,7 +56,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     assert errors == %{}
   end
 
-  test "a drifted body is a mismatch: counted, its id only as an HMAC, no text logged",
+  test "a drifted body is unexplained: counted, its id only as an HMAC, no text logged",
        %{user: user, vault: vault} do
     n = note(user, vault, "B/Drift.md", "the real body\n")
     note(user, vault, "B/Fine.md", "fine\n")
@@ -64,7 +65,8 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     log =
       capture_log(fn ->
         assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
-        assert %{compared: 2, matched: 1, mismatched: 1} = result
+        assert %{compared: 2, matched: 1, mismatched: 1, unexplained: 1} = result
+        assert result.classes == %{unexplained: 1}
         assert result.mismatches == %{{:text, "<4KB"} => 1}
         assert result.mismatch_ids == [HMAC.hash_id(n.id)]
       end)
@@ -73,6 +75,29 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     refute log =~ "SECRET"
     refute log =~ "real body"
     refute log =~ "Drift.md"
+  end
+
+  # The staging shapes (12-16): each is a mismatch with a known cause, so
+  # the gate metric `unexplained` stays 0 and no id is logged.
+  test "root-caused shapes are classified, not unexplained", %{user: user, vault: vault} do
+    dup = note(user, vault, "G/Dup.md", "---\ntitle: Hi\nreviewed: true\n---\nbody\n")
+    drift!(user, dup.id, "---\ntitle: Hi\nreviewed: true\ntitle: Hi\nreviewed: true\n---\nbody\n")
+    flow = note(user, vault, "G/Flow.md", "---\ntags:\n  - a\n  - b\n---\nbody\n")
+    drift!(user, flow.id, "---\ntags: [a, b]\n---\nbody\n")
+    board = note(user, vault, "G/Board.canvas", ~s({"nodes":[],"edges":[]}))
+    drift!(user, board.id, "{}")
+
+    log =
+      capture_log(fn ->
+        assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+        assert %{mismatched: mismatched, unexplained: 0, mismatch_ids: []} = result
+
+        # The canvas write may store the blank board byte for byte (a match).
+        assert result.classes[:frontmatter_format_only] == 2
+        assert mismatched == 2 + Map.get(result.classes, :canvas_blank, 0)
+      end)
+
+    refute log =~ "body drift audit mismatch"
   end
 
   test "a live note with no state, no tail and a body is the read-switch blocker",
