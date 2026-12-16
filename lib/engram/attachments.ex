@@ -992,7 +992,7 @@ defmodule Engram.Attachments do
   Seconds a client should wait before retrying a `:verify_pending` answer.
   Both read routes (raw fetch, download targets) send this value.
   """
-  @spec verify_retry_after_s() :: pos_integer()
+  @spec verify_retry_after_s() :: 5
   def verify_retry_after_s, do: @verify_retry_after_s
 
   @doc """
