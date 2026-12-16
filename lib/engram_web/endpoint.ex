@@ -214,4 +214,13 @@ defmodule EngramWeb.Endpoint do
   @doc "Whether the request was a HEAD before `Plug.Head` rewrote it."
   @spec head_request?(Plug.Conn.t()) :: boolean()
   def head_request?(conn), do: conn.private[:engram_head_request] == true
+
+  # Runs before socket dispatch, the first plug, so a plug can't do this.
+  # Defined last so the `.sobelow-skips` socket line numbers stay put.
+  def call(conn, opts) do
+    case EngramWeb.SocketAuthHeader.refuse_malformed(conn) do
+      %Plug.Conn{halted: true} = refused -> refused
+      conn -> super(conn, opts)
+    end
+  end
 end
