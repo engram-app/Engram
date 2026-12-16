@@ -96,6 +96,16 @@ defmodule Engram.Jobs do
     Engram.Workers.DeleteNoteIndex => [keys: [:note_id], period: :infinity, states: :incomplete],
     Engram.Workers.DataMigrationsRunner => [period: 3000, states: :incomplete],
     Engram.Workers.DrainStrandedTails => [period: 600, states: :incomplete],
+    # A trashed note whose strip raised inside the TrashPurge batch: one job
+    # per note while it is live or discarded, so the batch hands a note off
+    # once and Oban's attempts, backoff and discard are its only bookkeeping.
+    # A discarded job holds the note until the Pruner deletes it (a day), then
+    # the next run tries it again.
+    Engram.Workers.TrashPurgeNote => [
+      keys: [:note_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable, :discarded]
+    ],
     # One trim chain: each run schedules the next 5 min out, the hourly cron
     # restarts a lost one.
     Engram.Workers.TrimKeywordFeed => [period: 240, states: [:available, :scheduled]],
@@ -506,6 +516,34 @@ defmodule Engram.Jobs do
       |> MapSet.new()
 
     Enum.reject(note_ids, &MapSet.member?(pending, to_string(&1)))
+  end
+
+  @doc """
+  `note_ids` minus those with a `worker` job that is pending, running or
+  discarded and not yet pruned: `reject_pending/3` plus the `discarded`
+  rows, for a worker whose `unique` policy also dedupes on `:discarded`
+  (`Engram.Workers.TrashPurgeNote`). Order kept.
+  """
+  @spec reject_held(module(), [term()]) :: [term()]
+  def reject_held(worker, note_ids) do
+    case reject_pending(worker, note_ids) do
+      [] ->
+        []
+
+      left ->
+        wanted = Enum.map(left, &to_string/1)
+
+        discarded =
+          from(j in Oban.Job,
+            where: j.worker == ^inspect(worker) and j.state == "discarded",
+            where: fragment("? ->> 'note_id'", j.args) in ^wanted,
+            select: fragment("? ->> 'note_id'", j.args)
+          )
+          |> Repo.all()
+          |> MapSet.new()
+
+        Enum.reject(left, &MapSet.member?(discarded, to_string(&1)))
+    end
   end
 
   @doc """
