@@ -20,8 +20,8 @@ starve other accounts.
 |---|---|---|
 | D1 | Per-segment zstd inside GCM: one independent zstd frame per 8 MiB plaintext segment, codec byte per segment inside the ciphertext, choice made by the envelope's existing `:auto` rule, level 3, plus a **ratio cap `R_MAX = 32`**: a segment that would compress past 32x is raw-sealed. No dictionaries. | 4 |
 | D2 | **The server plans the parts.** The client's first pass learns every segment's sealed length and sends the list at start; the server alone packs it into parts, signs exact part lengths, and seals the list (the segment index) under the file key. The client follows the plan it is given and never runs a packer, so the packing is not a wire contract. Offsets come from the index on the row. | 5 |
-| D3 | Every reader decodes into exactly the layout's plaintext length (at most 8 MiB) with the envelope's window cap, one segment at a time; verify streams the digest per segment. Server inflate is bounded by the ratio cap, a cluster-wide per-user hourly v3 budget, a separate one-slot v3 verify queue, and a per-node read gate with per-user fairness, a wait cap and a 503. Per-node memory ceiling stated. Quota stays on plaintext `size_bytes`. | 6 |
-| D4 | The length side channel is stated with its real exposure and accepted; no padding, no opt-out by default (Todd question 2); sealed sizes are never served. | 7 |
+| D3 | Every reader decodes into exactly the layout's plaintext length (at most 8 MiB) with the envelope's window cap, one segment at a time; verify streams the digest per segment. Server inflate is bounded by the ratio cap, a cluster-wide per-user hourly v3 budget, a separate v3 verify queue with start-time backpressure (busy queue: the client seals v2), and a per-node, per-segment inflate gate in the one shared v3 reader (wait briefly, never hold a slot across a network send). Per-node memory ceiling stated. Quota stays on plaintext `size_bytes`. | 6 |
+| D4 | The length side channel is stated with its real exposure and accepted; no padding, no opt-out by default (Todd question 2, section 14); sealed sizes are never served. | 7 |
 | D5 | Format 3 has its own AAD domain and binds the plaintext length; every format branch, explicit or implicit, is enumerated and routed through one format module that fails closed on an unknown version; v1, v2 and v3 are read forever. | 8 |
 | D6 | Two flags: `attachments_v3` (write) and `attachments_v3_direct_read` (read-side kill switch). Direct uploads only; server-route writes stay v2. PR 1 ships at least one prod release before the write flag, which sets a rollback floor. | 9 |
 | D7 | No re-pack of existing v2 blobs in this initiative. | 10 |
@@ -46,7 +46,10 @@ not a quota change for users (section 6).
 | G11 | `attachment_verify: 4` per node, no per-user partition; Oban OSS has no partitioned queues. Verify timeout is 2 min + 15 s per started GB. Oban counts every snooze in `meta["snoozed"]`; the worker errors at 10. | `config.exs:251`, `verify_attachment.ex:24-66` |
 | G12 | Client sealing and opening live in two diverged `attachment-segments.ts` copies (web and plugin); `direct-transfer-core/core.ts` (vendored, header-hashed) holds only decision rules. | `frontend/src/lib/`, `plugin/src/` |
 | G13 | Prod rollback to an older image is a supported lever (`rewritten_by_older_release?/1`, rollback carry-ins). | `attachments.ex:1013-1048` |
-| G14 | `?raw=1` already answers 503 `verify_pending` with Retry-After; the plugin's direct download maps it to the same error, and `backoff.ts` honours a 503 Retry-After. Whether every shipped build retries a 503 pull, rather than dropping it, is **not verified** (the v2 spec says live-upsert pulls are dropped on failure). | `attachments.ex:1005-1011`, `plugin/src/attachment-transfer.ts:488-492`, `plugin/src/backoff.ts:29` |
+| G14 | Shipped plugins retry exactly one 503: `{code: "verify_pending"}`. `isVerifyPending` keys on that code only, and its comment says any other 503 with Retry-After "is load shedding and stays an error"; `applyAttachmentChange` rewinds the replay cursor only for it, and any other error is counted failed and the cursor moves on, so the file stays missing until the next full `reconcile()`. `getAttachment` does not retry 503s. Checked in code (plugin main 12cc860d). | `plugin/src/issue-store.ts:253-254`, `plugin/src/sync.ts:14794-14808, 11053-11062`, `plugin/src/api.ts:986-1010` |
+| G15 | Every server read of an attachment's bytes goes through `get_attachment` (`attachments.ex:926`, whole stream at :1083) or `segment_stream` (:1177): `?raw=1` with and without Range (`attachments_controller.ex:763, 854`), the legacy base64 JSON route `show_json` (:916-940, used by plugin builds without `rawAttachmentDownload`), MCP reads and export. | those lines |
+| G16 | The verify unique policy (`Engram.Jobs`, `jobs.ex:204-208`) sets `keys` but not `fields`, so Oban's default fields include `:queue`. The oldest-pending gauge `attachment_verify_oldest_pending_age_seconds` alerts at 75 minutes and is format-blind. | `jobs.ex:204-208`, `prom_ex/reliability.ex:46`, `verify.ex:46` |
+| G17 | The prod image is the `sha-<7>` default in `engram-infra/main/envs/prod/variables.tf:25`, rewritten by `deploy-prod.yml` per `release-v*` tag; infra CI already resolves engram tags (`ci.yml:912-941`). No rollback runbook file exists in `engram-infra/docs/`. | those files |
 
 ## 3. Design overview
 
@@ -286,16 +289,37 @@ never reads a codec byte or checks a length:
   "4 windows, about 64 MiB" was false for v3 (an 8 MiB window of 32x
   segments decodes to 256 MiB). v2 jobs get the same shape, so their peak
   drops to about 40 MiB.
-- **Own queue: `attachment_verify_v3: 1` per node.** Verify jobs for v3 rows
-  go there; v2 rows stay on `attachment_verify: 4`. One function,
-  `Verify.queue_for/1`, picks the queue from the row's format for complete,
-  the re-enqueue cron and `reverify`, and the unique policy in
-  `Engram.Jobs` covers both. Why a queue rather than draft 2's per-user
-  lease: no new lock, no new snooze counter, and v3 load can never delay a
-  v2 verify (the heal path and the bulk of rows). Within the v3 lane jobs
-  run in insert order; one user's share of it is bounded by the budget
-  below. No gate on verify: its concurrency is the queue's, and nothing
-  else can make it wait, so its timeouts are not inducible by other users.
+- **Own queue: `attachment_verify_v3`, limit a runtime setting** (env
+  `ATTACHMENT_VERIFY_V3_LIMIT`, read in `config/runtime.exs`, default 1 per
+  node; changing it is a task-definition change, no release). Verify jobs
+  for v3 rows go there; v2 rows stay on `attachment_verify: 4`. One
+  function, `Verify.queue_for/1`, picks the queue from the row's format for
+  complete, the re-enqueue cron and `reverify`. The `VerifyAttachment`
+  unique policy sets `fields: [:worker, :args]` with the existing `keys`,
+  so it dedupes across both queues (G16): a v3 job wrongly inserted on the
+  v2 queue still conflicts with its v3 copy, and the sweep never counts
+  both. Why a queue rather than draft 2's per-user lease: no new lock, no
+  new snooze counter, and v3 load never delays a v2 verify (the heal path
+  and the bulk of rows). Verify takes no read-gate slot (below): its
+  concurrency is the queue's.
+- **Backpressure at start.** The per-user budget alone does not bound the
+  lane's aggregate: about 18 accounts at full budget fill one slot per
+  node, and a free account can reach its budget by re-uploading changed
+  files (quota nets an overwrite). So start also asks whether the v3 lane
+  is behind: the oldest pending v3 row's `verify_requested_at` older than
+  `v3_backpressure_age` (default 10 minutes), or the pending v3
+  `size_bytes` sum above `v3_backpressure_bytes` (default 200 GiB), both
+  `ServiceConfig` runtime values. Either way, start answers the file
+  `format_unsupported` and the client seals it v2 (4-slot lane, verify cost
+  equal to upload cost). The lane state is cross-tenant, so start does not
+  query it under RLS: each node refreshes it every 30 s with one
+  maintenance-pool query on the existing `verify_requested_at` partial index
+  (plus `encryption_version = 3`) and caches it in the node's
+  `Engram.Cache`. Pending v3 rows still drain; only new v3 inflow stops.
+- **v3 stale-verify alert.** The oldest-pending gauge is tagged by format;
+  a v3 alert fires at 20 minutes (backpressure starts at 10, so it pages
+  only if backpressure fails to drain the lane), next to the existing
+  format-blind 75-minute alert.
 - **Budget: `V3_HOURLY_PLAINTEXT_BYTES = 20 GiB` per user per rolling hour**
   (one constant in `Engram.Attachments.Direct`). Stored in Postgres, so it
   is cluster-wide: it is a term in the start batch's existing capacity
@@ -309,53 +333,79 @@ never reads a codec byte or checks a length:
   hour, so the sum cannot be emptied by the sweep. Over budget, start
   answers that file `format_unsupported` and the client seals it v2. A
   start retry of an existing session matches the session first and is never
-  charged or refused. Retries of a verify are not charged: they come only
-  from S3 errors or genuine slowness, which other users cannot induce now
-  that verify shares no gate.
+  charged or refused. Retries of a verify are not charged: they come from
+  S3 errors or slowness. Other users can slow a verify only through the
+  shared dirty scheduler (G10), by tens of milliseconds per segment, far
+  inside the timeout's margin (2 min + 15 s per GB against about 10 s per
+  GB), so they cannot realistically force timeouts.
 - Throughput (estimate, not measured): about 10 s of verify per GB of
-  plaintext, so the one v3 slot per node handles a few hundred GB an hour;
-  a single user's budget is at most about 200 s of it per hour.
+  plaintext, so one v3 slot per node handles about 360 GB an hour, about 18
+  full budgets; backpressure covers anything beyond that.
 - A decode failure is `verified = false`, `verify_failure = open_failed`.
   Timeout stays 2 min + 15 s per GB of `size_bytes`.
 
-### Server reads of v3 rows (`?raw=1`, MCP reads, export)
+### Server reads of v3 rows: a per-segment inflate gate
 
-These inflate on request, in any number, so they pass a node-local
-`Engram.Attachments.ReadGate`:
+Server reads inflate on request, in any number, and shipped plugins drop
+any 503 except `verify_pending` (G14). So the gate limits inflate work, not
+connections, and it waits rather than refuses:
 
-- At most **4 v3 read streams** inflating per node, and at most **1 per
-  user** of them; a user's further requests wait, at most 2 waiting per
-  user. A stream takes its slot **before** fetching any bytes and holds it
-  to the end, so waiters hold no memory, and the 503 decision is made before
-  any header is sent.
-- Wait cap 20 s (HTTP callers). Past it, or with the user's 2 waiting
-  places full, `?raw=1` and MCP reads answer `503 {code: "read_busy"}` with
-  `Retry-After: 10`, the shape of the existing `verify_pending` 503 (G14).
-  Export, a background job, waits without the cap.
-- Fairness: the per-user cap means one account holds at most 1 of 4 slots
-  per node, so it can never block other users.
-- Shipped builds and the 503: the plugin honours a 503 Retry-After in its
-  request layer (G14, deduced). The staging matrix checks a shipped build
-  retries a `read_busy` pull; if it drops it instead, the wait cap is raised
-  toward 50 s (under the 60 s load balancer idle timeout) before the prod
-  flag, and the adoption gate (section 9) keeps shipped builds a minority.
+- **One place.** The v3 branch of the shared stream constructor
+  (`Format.reader/2`, behind `get_attachment` and `segment_stream`) is the
+  only server code that opens a v3 segment, and it always goes through
+  `Engram.Attachments.InflateGate`. So every caller in G15 is gated with no
+  per-caller code: `?raw=1` with and without Range, the base64 JSON route,
+  MCP reads and export. Verify is the one other caller of the v3 opener and
+  is bounded by its own queue instead. A unit test pins that
+  `segment_open_v3` and `ReaderV3` are called only from `Format` and
+  `Verify`.
+- **Per segment.** A slot covers one segment's S3 fetch, decrypt and
+  inflate (about 50 to 150 ms, estimate) and is released **before** that
+  segment's plaintext is written to the socket. A slow client therefore
+  never holds a slot; it holds only the plaintext it is being sent, one
+  segment, exactly as a v2 `?raw=1` stream does today.
+- **Size and fairness.** 4 slots per node (one constant). Waiters queue per
+  user and slots are handed out round robin across users, so a user with
+  many streams waits behind their own streams, never in front of others'.
+  A waiter holds no bytes (the fetch is inside the slot).
+- **Bounded wait, no refusal after headers.** With round robin, a waiter's
+  wait is at most (users waiting / 4) x one segment's slot time: about 12 s
+  with 1,000 users waiting on one node (estimate). The first segment's slot
+  is taken before any header is sent; a later segment waits without a cap
+  (the stream is already committed, and the bound above holds).
+- **The one refusal.** A user may have at most 8 concurrent v3 server reads
+  per node. A ninth, or a first-segment wait past 30 s, answers **`503
+  {code: "verify_pending"}` with `Retry-After: 5`** before any header. That
+  is the only 503 shipped plugins retry: they rewind the replay cursor and
+  fetch the file again on the next replay (G14), so nothing is dropped. The
+  code's name is imprecise for this case; the `reason: "read_busy"` field
+  says why, for logs only, and clients keep branching on `code`. The
+  plugin PR (PR 2) and the web reader treat it the same way, so no new
+  client behaviour is needed.
+- Export, a background job, waits without a first-segment cap.
 
 ### Per-node memory ceiling (against the 2 GiB prod task)
+
+Measured as binaries (segment payloads are refc binaries off the process
+heap): the tests use `:erlang.memory(:binary)` deltas, not heap size.
 
 | Consumer | Bound |
 |---|---|
 | v2 verify, 4 jobs x about 40 MiB | about 160 MiB (was about 256 MiB) |
-| v3 verify, 1 job | about 48 MiB |
-| v3 server reads, 4 streams x (8 MiB sealed + 8 MiB plaintext + 8 MiB window) | about 96 MiB |
-| v3 total added | about 144 MiB |
+| v3 verify, `ATTACHMENT_VERIFY_V3_LIMIT` jobs x about 48 MiB | about 48 MiB at the default 1 |
+| v3 inflate gate, 4 slots x (8 MiB sealed + 8 MiB plaintext + 8 MiB window) | about 96 MiB |
+| v3 added in total | about 144 MiB at the defaults |
 
-v2 `?raw=1` streams and the app's baseline are unchanged and not restated
-(not measured). The verify bound is checked by a test (section 12).
+Plus one plaintext segment per open server read stream while it is being
+sent, the same per-stream figure as v2 `?raw=1` today, bounded by the same
+connection limits as today (v3 does not change it). The app baseline is
+not measured.
 
 ### Dirty scheduler, honestly
 
 v3 adds at most 5 concurrent inflates per node to the dirty CPU scheduler
-(1 verify, 4 read streams), each about 10 ms per 8 MiB segment (estimate).
+at the defaults (1 verify, 4 gate slots), each about 10 ms per 8 MiB segment
+(estimate).
 The scheduler is also used, ungated, by v2 segment opens, server-route
 seals and keyword encodes (G10). So v3 adds at most about 50 ms to a
 keyword encode's wait in the worst case, on top of whatever v2 work is
@@ -389,7 +439,7 @@ The attack needs all of: attacker bytes and a secret in one segment of one
 file, adaptive control of those bytes, and repeated observation of that
 user's traffic or bucket.
 
-Decision: accept, no padding, no opt-out by default (Todd question 2):
+Decision: accept, no padding, no opt-out by default (Todd question 2, section 14):
 
 - MCP agents write only through the server route (v2) and cannot call
   `download-targets`; an agent that reads the vault needs no oracle.
@@ -414,8 +464,8 @@ older image.
 
 | Site | v3 behaviour |
 |---|---|
-| `attachments.ex:1083` whole-file read | `Format.reader`: unwrap, stream through `ReaderV3` with the index. |
-| `attachments.ex:1177` `segment_stream` | ranges from `Format.layout`, through the read gate. |
+| `attachments.ex:1083` whole-file read (`?raw=1`, base64 JSON route, MCP, export) | `Format.reader`: unwrap, stream through `ReaderV3` with the index; every v3 segment open passes the inflate gate inside `Format.reader`. |
+| `attachments.ex:1177` `segment_stream` (Range reads) | ranges from `Format.layout`, opened through the same `Format.reader` path, so gated the same way. |
 | `attachments.ex:1745` `content_format/1` (tombstones) | copies the key columns, `upload_id`, `segment_size`, `segment_count`, `segment_index`, `sealed_size`. |
 | `attachments.ex:3555` `v2_row_attrs/3` | server route stays v2 and clears `segment_index` and `sealed_size`; the direct v3 commit builds attrs through the same function with a format argument. |
 | `attachment.ex:179`, `:196` changeset | inclusion `[1, 2, 3]`; 3 requires `segment_index` and `sealed_size`, 1 and 2 require them null. |
@@ -427,10 +477,11 @@ older image.
 | `attachment_direct_controller.ex:221-222` target fields | built by `Format` (v3 adds `segment_index`, never `sealed_size`). |
 
 Lint (`test/lint/`): fails when any module other than `Format` and
-`Attachment` compares or matches `encryption_version` against a literal, or
+`Attachment` compares or matches `encryption_version` against a literal,
 calls the v2 stride helpers (`SegmentedCipher.segment_range`, `slices`,
-`Layout` stride math) directly. So an implicit v2 assumption like G7 cannot
-be added again without going through `Format`.
+`Layout` stride math) directly, or calls `segment_open_v3` or `ReaderV3`
+outside `Format` and `Verify`. So an implicit v2 assumption like G7, or an
+ungated v3 inflate, cannot be added again without going through `Format`.
 
 ### Negotiation
 
@@ -459,15 +510,21 @@ be added again without going through `Format`.
   format and client version is the canary.
 - **Rollback floor.** PR 1 (readers, `Format`, the verify changes, the
   guard) ships to prod **at least one release before** the write flag goes
-  on there, so a one-step image rollback still lands on a release that
-  reads v3. Once the write flag has been on in prod, prod never runs a
-  release older than PR 1's: that floor is recorded in `docs/deployment.md`
-  and the engram-infra rollback runbook, and is a checklist item on the
-  flag-on PR. Releases before PR 1 have no `Format` guard and would write
-  wrong verdicts and v1 tombstones on v3 rows. A code revert of PR 1 is
-  likewise forbidden once any v3 row exists; the prod revert is always a
-  flags PR (write off, and read off if a client reader is at fault), each
-  shipped with its pre-built green revert PR.
+  on there, so a one-step image rollback (including the ECS circuit
+  breaker's automatic one, which returns to the last steady task
+  definition) still lands on a release that reads v3. Once the write flag
+  has been on in prod, prod never runs a release older than PR 1's.
+  Releases before PR 1 have no `Format` guard and would write wrong
+  verdicts and v1 tombstones on v3 rows. **Enforced, not remembered:** PR 4
+  adds `main/envs/prod/release_floor` to engram-infra holding PR 1's
+  engram commit, and a job in infra `ci.yml` (next to the existing
+  `release-v*` resolution, G17) fails any PR whose prod image `sha-<7>` is
+  not a descendant of the floor (`git merge-base --is-ancestor` against
+  the engram repo). A revert PR to an older image goes red. The floor is
+  also stated in workspace `docs/deployment.md`. A code revert of PR 1 is
+  forbidden once any v3 row exists; the prod revert is always a flags PR
+  (write off, and read off if a client reader is at fault), each shipped
+  with its pre-built green revert PR. The procedure is section 13 (rollback runbook).
 - **Order:** PR 1 merged, both flags at defaults (write off) -> staging write
   on and the matrix -> PR 1 released to prod (flag still off) -> PR 2
   (plugin) released -> prod write on once at least 80% of active plugin
@@ -488,10 +545,13 @@ be added again without going through `Format`.
 | File changed mid-upload, same length | verify F `hash_mismatch` |
 | Zero-filled file | raw-sealed past 32x; a hand-built segment under its floor refused at start and by the reader |
 | Zstd bomb segment (declares `plain_len + 1`, or window 2^24) | verify F `open_failed` |
-| Verify of a 32x file of 64 segments | process memory high-water under 64 MiB |
-| Account A uploads 20 GiB of 32x v3 files while B uploads small v2 and v3 files | B's v2 verifies unaffected; B's v3 verifies done within their timeouts; A's next v3 start past 20 GiB in the hour is `format_unsupported` and goes v2 |
-| 50 concurrent `?raw=1` of one 32x file from one account, while another account reads and verifies | the 50 get 1 slot, then `read_busy` 503s; the other account's reads and its 1 GiB v3 verify finish within their timeouts |
-| Shipped plugin build gets `read_busy` on a pull | retries after Retry-After and lands the file (else raise the wait cap before prod) |
+| Verify of a 32x file of 64 segments | binary memory delta under 64 MiB |
+| Account A uploads 20 GiB of 32x v3 files while B uploads small v2 and v3 files | B's v2 verifies unaffected; A's next v3 start past 20 GiB in the hour is `format_unsupported` and goes v2 |
+| 20 accounts each at budget, then a 21st account's small file | the 21st is either sealed v2 by backpressure or its v3 verify finishes within 10 minutes; no v3 row pending past 20 minutes |
+| `v3_backpressure_age` lowered at runtime | the next start answers `format_unsupported` within 30 s (cache refresh), no deploy |
+| 4 clients reading large v3 files at 10 KB/s through `?raw=1` on one node, plus a fifth user's `?raw=1`, Range read and base64 JSON read of v3 files | the fifth user's reads complete without any 503; gate slots never held during a send |
+| 50 concurrent `?raw=1` of one 32x file from one account | 8 stream; the rest get `503 verify_pending` (`reason: read_busy`) before headers; another account's reads are unaffected |
+| Shipped plugin build gets that 503 on a pull | rewinds and lands the file on the next replay |
 | Inline-sized sealed segment with an 8 MiB `plain_len` | dirty variant (telemetry `dirty: true`) |
 | Ranged GET of a middle segment, and a run of tiny segments | correct plaintext; one GET per run under 8 MiB |
 | Overwrite during a download | pinned version finishes, then the new one |
@@ -499,6 +559,7 @@ be added again without going through `Format`.
 | DEK rotation with v3 rows | keys rewrapped, no recrypt, every v3 row opens |
 | Server-route write over a v3 row | v2 row, index and `sealed_size` null; opens |
 | Image rolled back one release after PR 1, with v3 rows present | v3 rows still read and verify (the release before the flag reads v3) |
+| Infra PR setting the prod image below `release_floor` | infra CI red |
 | A row with `encryption_version = 4` (test fixture) | reads fail, tombstone and verify write nothing |
 | Tenant isolation: foreign path, upload id or index | 404 with no URL, key or index; 409 on start |
 | v2 and v3 of the same file | same `content_hash`; the second adopts |
@@ -541,13 +602,15 @@ Measuring without reading content or decrypting paths:
 2. **After launch:** counters tagged only by format and mime class (image,
    video, audio, pdf, office, text, other), no user, no path: plaintext and
    sealed bytes at each v3 complete; plaintext bytes served through
-   `?raw=1` by row format; `read_busy` 503 count.
+   `?raw=1` by row format; busy refusals (`reason: read_busy`); start
+   answers sent `format_unsupported` by budget and by backpressure.
 
 Cost notes: storage and egress fall by the saving; S3 requests fall for
 compressible files; old clients reading v3 through `?raw=1` add server
 inflate CPU and Phoenix egress until they update (hence the adoption gate);
 clients compress compressible data twice; one extra request per v3 start
-batch; the wasm module grows by the zstd code (budget asserted in PR 1).
+batch; one maintenance query per node every 30 s for backpressure; the
+wasm module grows by the zstd code (budget asserted in PR 1).
 
 ## 12. Work breakdown (one initiative, one PR per repo)
 
@@ -578,24 +641,38 @@ Server (`lib/engram/...`):
   `sealed_size`, `segment_index`, partial index `(user_id, inserted_at)
   WHERE format = 3`; on `attachments` `segment_index`, `sealed_size`.
 - `Engram.Attachments.Format` and every site in section 8 moved onto it;
-  the lint test.
-- `Native.segment_open_v3` dirty by `plain_len`; `ReadGate`.
-- `Direct`: start with `sealed_lens`, budget term, plan, index sealing;
-  `part-urls` from the plan; complete with P and `missing_parts`;
-  `download-targets` with `formats`, the read flag and the 1 MiB cap.
-- `Verify`: shared streaming `read_back_digest`, `attachment_verify_v3: 1`
-  queue (with an `ObanQueueConfigTest` tripwire), `queue_for/1`.
-- Flags, socket `attachment_formats`, section 11 counters.
+  the lint test (literal version matches, stride helpers, v3 opener
+  callers).
+- `Native.segment_open_v3` dirty by `plain_len`; `InflateGate` inside
+  `Format.reader/2`.
+- `Direct`: start with `sealed_lens`, budget and backpressure terms, plan,
+  index sealing; `part-urls` from the plan; complete with P and
+  `missing_parts`; `download-targets` with `formats`, the read flag and the
+  1 MiB cap.
+- `Verify`: shared streaming `read_back_digest`; `attachment_verify_v3`
+  queue with its limit from `ATTACHMENT_VERIFY_V3_LIMIT` (and an
+  `ObanQueueConfigTest` tripwire on the default); `queue_for/1`; unique
+  policy with `fields: [:worker, :args]`; format-tagged oldest-pending
+  gauge and the 20-minute v3 alert.
+- Flags, `v3_backpressure_age` and `v3_backpressure_bytes` overrides,
+  socket `attachment_formats`, section 11 counters.
 - Tests first: rename then restore a v3 file; rotate with a v3 row;
   server-route write over v3 clears the index; changeset rules; a format 4
   fixture fails closed in read, tombstone copy, rotation and verify; plan
   refusals and `409` on mismatched retry; `missing_parts` retry; exact
   signed lengths; budget sum across two nodes' starts (it is SQL) and
   `format_unsupported` past it; a start retry is not charged; completed
-  sessions are not deleted within an hour; v3 jobs land on the v3 queue
-  from complete, cron and `reverify`; verify memory high-water for a 32x
-  file under 64 MiB; read gate: per-user cap 1, 2 waiters, `read_busy` 503
-  with Retry-After before any header, export waits; dirty variant for an
+  sessions are not deleted within an hour; backpressure by age and by
+  bytes answers `format_unsupported` and a runtime change takes effect
+  without restart; v3 jobs land on the v3 queue from complete, cron and
+  `reverify`; a v3 job inserted on the v2 queue conflicts with its v3 copy
+  (unique across queues); verify of a 32x file stays under 64 MiB of
+  `:erlang.memory(:binary)` delta; inflate gate: never more than 4 slots,
+  round robin across users, slot released before the socket write (a
+  stalled reader holds no slot), 8 concurrent reads per user, the ninth
+  and a first-segment wait past 30 s answer `503 verify_pending` with
+  `reason: read_busy` before any header; the base64 JSON route and Range
+  reads go through the gate; export waits; dirty variant for an
   inline-sized input with 8 MiB `plain_len`; `via: server` without 3 and
   with the read flag off; `?raw=1`, MCP read and export open v3; verify of
   a bomb and of a shifted index is F `open_failed`, a good v3 row V; v2/v3
@@ -606,31 +683,60 @@ Web (`frontend/`):
 - `direct-transfer-core/segments.ts` (moved from
   `frontend/src/lib/attachment-segments.ts`, header-hashed) with v2 and v3
   through wasm; two passes; plan-driven parts and resume; ranged reads by
-  index; `formats`; `format_unsupported` re-seal; `read_busy` honoured. The
-  plugin drift job goes red until PR 2, called out in the PR.
-- Tests first: core verdicts for `format_unsupported`, `missing_parts`,
-  `read_busy` and v3 targets; seal-then-open through the real wasm for a
-  mixed-codec file; resume re-PUTs only missing parts; a pass-2 length
-  mismatch restarts; UI thread not blocked longer than one segment.
+  index; `formats`; `format_unsupported` re-seal. The plugin drift job goes
+  red until PR 2, called out in the PR.
+- Tests first: core verdicts for `format_unsupported`, `missing_parts` and
+  v3 targets; seal-then-open through the real wasm for a mixed-codec file;
+  resume re-PUTs only missing parts; a pass-2 length mismatch restarts; UI
+  thread not blocked longer than one segment.
 
 ### PR 2: plugin repo (`engram-app/Engram-obsidian`)
 
 - Bump the pinned `engram_core` dep to PR 1's merge commit; vendor
   `core.ts` and `segments.ts`; delete `plugin/src/attachment-segments.ts`;
   `Sealer.seal(n)` through the plan; advertise `formats: [2, 3]`.
+- No new retry code is needed for server reads: the busy refusal reuses
+  `verify_pending`, which every shipped build already rewinds on (G14).
 - Tests first: vendored-hash check; round trip with the real wasm on
   desktop and mobile builds; resume after a lost part re-PUTs only it; a
   length mismatch after a plugin update restarts the file; temp-file rule
-  (v2 spec section 6) on a failed inflate; `read_busy` retried.
+  (v2 spec section 6) on a failed inflate; a `503 verify_pending` with
+  `reason: read_busy` rewinds and lands the file on the next replay.
 
 ### PR 3 and 4: infra (`engram-infra`)
 
 - PR 3: `attachments_v3 = true` on staging, then the matrix.
-- PR 4: prod write flag on, after PR 1's release, the adoption gate and the
-  recorded rollback floor; with its pre-built green revert PR. Needs Todd's
-  yes.
+- PR 4: `main/envs/prod/release_floor` (PR 1's engram commit), the CI job
+  that refuses a prod image below it, and the prod write flag on, after
+  PR 1's release and the adoption gate; with its pre-built green revert PR
+  (flag off only; the floor stays). Needs Todd's yes.
 
-## 13. Open questions for Todd
+## 13. Rollback runbook (v3)
+
+Written here because engram-infra has no rollback runbook file (G17); PR 4
+links this section from workspace `docs/deployment.md`.
+
+1. **A client v3 reader is wrong** (download failures or wrong bytes from
+   web or plugin builds on v3 rows): merge the flags PR turning
+   `attachments_v3_direct_read` off. Every v3 target becomes `via: server`;
+   clients read through `?raw=1`. No deploy.
+2. **The v3 writer is wrong** (v3 verify failures by client version, or
+   `open_failed` spikes on format 3): merge the pre-built revert PR turning
+   `attachments_v3` off. New uploads seal v2; open v3 sessions finish;
+   rows already F heal through the server route (v2 spec). Then run
+   `reverify` per the v2 spec only for give-up reasons.
+3. **The v3 verify lane is behind**: lower `v3_backpressure_age` (runtime)
+   so new uploads go v2, or raise `ATTACHMENT_VERIFY_V3_LIMIT` (task
+   definition) if memory allows (section 6 table). Pending rows drain.
+4. **The server release itself is bad**: roll back the image only to a
+   release at or above `release_floor`; infra CI refuses anything older.
+   Below the floor, v3 rows would get wrong verdicts and v1 tombstones.
+   If the bad code is PR 1's own, fix forward; turning both flags off
+   first limits new exposure to the server reader.
+5. Never revert PR 1's code, and never lower `release_floor`, while any v3
+   row exists in that environment.
+
+## 14. Open questions for Todd
 
 1. Quota stays on the file's real size, so users get no extra space from
    compression; the saving is ours. Default: yes.
@@ -640,32 +746,42 @@ Web (`frontend/`):
 3. Run the one read-only, content-free prod aggregate (bytes by file type)
    before PR 1 lands, to size the saving. Default: yes.
 
-## 14. Review responses
+## 15. Review responses
 
 Review 1 (7c7c6ad24, 3 blocker, 6 major, 6 minor):
 
 - B1 accepted: `content_format/1` copies the index; `Format` module, lint, rename-restore test.
 - B2 accepted: rotation on `segmented?`, rotation test.
-- B3 accepted, mechanism revised in delta round (below): ratio cap, Postgres budget, separate v3 verify queue, read gate.
+- B3 accepted, mechanism revised in later rounds: ratio cap, Postgres budget, separate v3 verify queue with backpressure, per-segment inflate gate.
 - M1 accepted: server-owned plan from start; the client follows it.
 - M2 accepted: P from the plan, retryable `missing_parts` over `1..P`.
 - M3 accepted: exact signed lengths, parked bytes 1.0x.
-- M4 accepted: dirty by `plain_len`; latency claim restated in the delta round.
+- M4 accepted: dirty by `plain_len`; latency claim restated in round 2.
 - M5 accepted: one vendored `segments.ts`, wasm reader, no TS codec logic.
 - M6 accepted: `attachments_v3_direct_read`; flags-only prod revert.
 - m1 to m6 and the `pick_codec` note accepted (sections 4, 5, 7, 9, 11).
 
 Delta check (955ea3c67, 1 blocker, 6 major, 5 minor):
 
-- N1 accepted: one streaming `read_back_digest` for v2 and v3, sealed bytes in flight capped at 32 MiB, one plaintext at a time; per-job and per-node memory table; memory test.
-- N2 accepted: `ReadGate` with per-user cap, waiter cap, 20 s wait cap, `read_busy` 503 with Retry-After before headers, slot taken before fetch; verify needs no gate (own queue); latency claim restated (N2c). Shipped-build retry of the 503 is unverified and is a matrix gate.
-- N3 accepted by removal: the per-user lease is replaced by the `attachment_verify_v3: 1` queue, so no lease scope, crash expiry or snooze accounting exists to define, and v2 rows are never serialized.
-- N4 accepted with a simpler store: the budget is a term in start's existing capacity query over session rows (Postgres, cluster-wide), not a new ledger; retries are never re-charged; verify retries are not chargeable because they are no longer inducible.
-- N5 accepted by removal: the client no longer runs a packer; the plan is server-only and returned at start, so it is not a wire contract (golden vectors kept for review visibility).
-- N6 accepted: PR 1 ships one prod release before the write flag; rollback floor recorded in `docs/deployment.md` and the runbook; `Format` fails closed on unknown versions for future formats.
-- N7 accepted: implicit sites added to the section 8 table, `stored_object/1` carries the format, `read_back_digest` dispatches once, lint covers stride helpers.
+- N1 accepted: one streaming `read_back_digest` for v2 and v3, sealed bytes in flight capped at 32 MiB, one plaintext at a time; memory table and test.
+- N2 accepted, gate redesigned in round 3 (D1 below); verify needs no gate (own queue); latency claim restated (N2c).
+- N3 accepted by removal: the per-user lease is replaced by the separate v3 verify queue, so no lease scope, crash expiry or snooze accounting exists, and v2 rows are never serialized.
+- N4 accepted with a simpler store: a term in start's existing capacity query over session rows (Postgres, cluster-wide), not a new ledger; retries never re-charged.
+- N5 accepted by removal: the client no longer runs a packer; the plan is server-only and returned at start.
+- N6 accepted: PR 1 ships one prod release before the write flag; rollback floor enforced by infra CI (round 3); `Format` fails closed on unknown versions.
+- N7 accepted: implicit sites in the section 8 table, `stored_object/1` carries the format, `read_back_digest` dispatches once, lint covers stride helpers.
 - n1 accepted: retries compare `format` and `sealed_lens`.
-- n2 accepted by removal: `core_build` is dropped; resume correctness rests on length equality, and any build change that alters lengths restarts the file (web reload included).
-- n3 accepted: v3 start calls carry at most 256 MiB of plaintext; pass 1 is not persisted (worst case redoes one file).
-- n4 accepted: the digest is over the bytes sealed in pass 2; same-length changes end `hash_mismatch` at verify.
+- n2 accepted by removal: `core_build` dropped; resume rests on length equality, and a build change that alters lengths restarts the file.
+- n3 accepted: v3 start calls carry at most 256 MiB of plaintext; pass 1 not persisted.
+- n4 accepted: the digest is over the bytes sealed in pass 2; same-length changes end `hash_mismatch`.
 - n5 accepted: "at complete" dropped from the ratio-cap enforcement points.
+
+Delta check 2 (4aafc51dc, 1 blocker, 2 major, 4 minor):
+
+- D1 accepted: the gate covers one segment's fetch, decrypt and inflate and is released before the socket write; round robin across users; the only refusal is `503 verify_pending` (`reason: read_busy`), the one 503 shipped plugins rewind on (checked in code, G14), sent only before headers.
+- D2 accepted: start-time backpressure (lane age or pending bytes, runtime `ServiceConfig` values, node-cached maintenance query) sends new files to v2; queue limit from env; format-tagged gauge with a 20-minute v3 alert.
+- D3 accepted: the gate lives in `Format.reader/2`, the only v3 opener besides verify, so `?raw=1`, Range reads, the base64 JSON route, MCP and export are all gated; lint and matrix rows added.
+- m1 accepted: unique policy `fields: [:worker, :args]`, cross-queue test.
+- m2 accepted: memory measured as `:erlang.memory(:binary)` deltas.
+- m3 accepted: `release_floor` file plus an infra CI ancestry check; the runbook is section 13 instead of a cited file that does not exist.
+- m4 accepted: wording corrected (other users can slow verify via the shared dirty scheduler, within the timeout margin).
