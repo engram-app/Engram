@@ -279,6 +279,28 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                      %{outcome: :sparse, reason: ":timeout"}}
   end
 
+  # A saturated kwsearch connection pool: Finch RAISES, it returns no error.
+  # Run in the caller, that raise left the leg and `Search.Gate.pool_busy/2`
+  # read it as a busy vector store: a 429 `search_busy`, sparse store up.
+  test "keyword mode, kwsearch pool saturated: answers from the sparse store",
+       %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+    ServiceConfig.put_override(:kwsearch_req_options,
+      adapter: fn _req ->
+        raise "Finch was unable to provide a connection within the timeout due to " <>
+                "excess queuing for connections."
+      end
+    )
+
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: ":kwsearch_crashed"}}
+  end
+
   describe "sparse writes stopped (after the cutover)" do
     setup do
       ServiceConfig.put_override(:keyword_sparse_write, false)
