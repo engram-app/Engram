@@ -43,7 +43,7 @@ defmodule Engram.Repo.Migrations.IndexNotesTrashedUserDeletedAtExpand do
          "ON notes (user_id, deleted_at) " <>
            "WHERE deleted_at IS NOT NULL AND kind = 'note' AND content_hash <> ''"}
       ],
-      lock_key: 20_261_216_120_000,
+      lock_key: 20_261_216_112_300,
       label: "index_notes_trashed_user_deleted_at"
     )
 
