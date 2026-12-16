@@ -75,7 +75,7 @@ defmodule EngramWeb.LargeFrame do
   def collect_after(_bytes), do: :ok
 
   # Phoenix >= 1.8.19 decodes a message over a 16th of `:max_parse_heap_size`
-  # (250 KB by default) in a short-lived worker, so the serializer runs in an
+  # (625 KB with the endpoint's 10_000_000 words) in a short-lived worker, so the serializer runs in an
   # unlabelled child of the socket transport. The transport is the process
   # that holds the frame, so the collection goes to the worker's parent.
   defp target do

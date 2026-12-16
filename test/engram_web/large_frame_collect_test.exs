@@ -17,25 +17,22 @@ defmodule EngramWeb.LargeFrameCollectTest do
   use Engram.DataCase, async: false
 
   import Engram.ApiEntitlementHelpers, only: [lift_api_rps_cap!: 1]
+  import EngramWeb.WsTestClient, only: [send_text: 2, recv_text: 1]
 
-  @frame_bytes 600_000
+  alias EngramWeb.WsTestClient
+
+  # Over the 625 KB (max_parse_heap_size / 16) at which Phoenix decodes in a
+  # worker, so this covers the worker path, not only the in-transport decode.
+  @frame_bytes 1_000_000
 
   setup do
     user = lift_api_rps_cap!(insert(:user))
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "large-frame")
-
-    bandit =
-      start_supervised!(
-        {Bandit, plug: EngramWeb.Endpoint, port: 0, ip: :loopback, startup_log: false},
-        id: make_ref()
-      )
-
-    {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
-    %{port: port, token: api_key}
+    %{port: WsTestClient.start_bandit!(), token: api_key}
   end
 
   test "a connection releases a large frame right after handling it", ctx do
-    {sock, conn} = ws_connect(ctx.port, ctx.token)
+    {sock, conn} = WsTestClient.connect(ctx.port, ctx.token)
 
     # An unjoined topic: the transport decodes the whole frame, then replies
     # "unmatched topic". The bytes only ever lived in the connection.
@@ -49,7 +46,7 @@ defmodule EngramWeb.LargeFrameCollectTest do
   end
 
   test "a small frame does not force a collection", ctx do
-    {sock, conn} = ws_connect(ctx.port, ctx.token)
+    {sock, conn} = WsTestClient.connect(ctx.port, ctx.token)
     {:garbage_collection_info, before} = Process.info(conn, :garbage_collection_info)
 
     send_text(sock, big_frame(10_000))
@@ -61,79 +58,10 @@ defmodule EngramWeb.LargeFrameCollectTest do
            "a 10 KB frame forced a full collection"
   end
 
-  # ----- a minimal RFC 6455 client -----
-
-  defp ws_connect(port, token) do
-    before = transports()
-    {:ok, sock} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
-    key = Base.encode64(:crypto.strong_rand_bytes(16))
-
-    :ok =
-      :gen_tcp.send(sock, [
-        "GET /socket/websocket?vsn=2.0.0&token=#{token} HTTP/1.1\r\n",
-        "Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n",
-        "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-      ])
-
-    assert {:ok, "HTTP/1.1 101" <> _} = recv_headers(sock, "")
-    [conn] = await_new_transport(before)
-    {sock, conn}
-  end
-
-  defp recv_headers(sock, acc) do
-    {:ok, data} = :gen_tcp.recv(sock, 0, 5_000)
-    acc = acc <> data
-    if String.contains?(acc, "\r\n\r\n"), do: {:ok, acc}, else: recv_headers(sock, acc)
-  end
-
-  defp transports do
-    for pid <- Process.list(),
-        match?({Phoenix.Socket, EngramWeb.UserSocket, _}, :proc_lib.get_label(pid)),
-        into: MapSet.new(),
-        do: pid
-  end
-
-  defp await_new_transport(before, tries \\ 100) do
-    case MapSet.difference(transports(), before) |> MapSet.to_list() do
-      [] when tries > 0 -> Process.sleep(10) && await_new_transport(before, tries - 1)
-      new -> new
-    end
-  end
-
   # A V2 push to a topic nobody joined, padded to `bytes`.
   defp big_frame(bytes) do
     pad = String.duplicate("A", bytes)
     Jason.encode!([nil, "1", "crdt:none", "crdt_msg", %{"b64" => pad}])
-  end
-
-  defp send_text(sock, payload) do
-    mask = :crypto.strong_rand_bytes(4)
-    len = byte_size(payload)
-    keystream = mask |> :binary.copy(div(len, 4) + 1) |> binary_part(0, len)
-
-    header =
-      cond do
-        len < 126 -> <<1::1, 0::3, 1::4, 1::1, len::7>>
-        len < 65_536 -> <<1::1, 0::3, 1::4, 1::1, 126::7, len::16>>
-        true -> <<1::1, 0::3, 1::4, 1::1, 127::7, len::64>>
-      end
-
-    :ok = :gen_tcp.send(sock, [header, mask, :crypto.exor(payload, keystream)])
-  end
-
-  # One unmasked server text frame (replies here are small).
-  defp recv_text(sock) do
-    {:ok, <<_fin_op, len7>>} = :gen_tcp.recv(sock, 2, 5_000)
-
-    len =
-      case len7 do
-        126 -> with {:ok, <<n::16>>} <- :gen_tcp.recv(sock, 2, 5_000), do: n
-        127 -> with {:ok, <<n::64>>} <- :gen_tcp.recv(sock, 8, 5_000), do: n
-        n -> n
-      end
-
-    {:ok, payload} = :gen_tcp.recv(sock, len, 5_000)
-    payload
   end
 
   # ----- residency -----
