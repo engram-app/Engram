@@ -80,6 +80,14 @@ defmodule EngramWeb.AttachmentRefusal do
 
   def reply(_user, :upload_id_conflict), do: {409, %{error: "upload_id_conflict"}, []}
 
+  # Attachments v3 (spec 2026-12-16 sections 5 and 8): a `sealed_lens` list
+  # the server's plan refuses, and a v3 file the write flag, the verify
+  # lane or the hourly budget sends back to v2 (`why` is for metrics only).
+  def reply(_user, :bad_segment_plan), do: {400, %{error: "bad_segment_plan"}, []}
+
+  def reply(_user, {:format_unsupported, _why}),
+    do: {409, %{error: "format_unsupported", formats: [2]}, []}
+
   def reply(_user, {:not_open, assembled?}),
     do: {409, %{error: "upload_not_open", assembled: assembled?}, []}
 

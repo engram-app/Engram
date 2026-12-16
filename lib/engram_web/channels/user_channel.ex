@@ -12,6 +12,7 @@ defmodule EngramWeb.UserChannel do
 
   use Phoenix.Channel
 
+  alias Engram.Attachments.Direct
   alias Engram.Permissions
   alias EngramWeb.ChannelGate
 
@@ -63,7 +64,11 @@ defmodule EngramWeb.UserChannel do
       blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
       # Direct-to-S3 client-sealed transfer (#2896): the service flag and a
       # store that presigns. `features/1` withholds it from an OAuth grant.
-      direct_attachments: Engram.Attachments.Direct.enabled?()
+      direct_attachments: Direct.enabled?(),
+      # The attachment formats a client may seal for direct upload (spec
+      # 2026-12-16 section 8). `features/1` adds 3 for a credential the
+      # direct routes accept, with the `attachments_v3` write flag on.
+      attachment_formats: [2]
     }
 
     if Engram.Storage.adapter().multipart?() do
@@ -78,14 +83,16 @@ defmodule EngramWeb.UserChannel do
 
   @doc """
   `features/0` for the socket whose `assigns` asked: `direct_attachments`
-  only where the direct routes accept its credential (not an OAuth grant).
+  only where the direct routes accept its credential (not an OAuth grant),
+  and `attachment_formats` `[2, 3]` only there with the v3 write flag on.
   """
   def features(assigns) do
-    Map.put(
-      features(),
-      :direct_attachments,
-      Engram.Attachments.Direct.advertised?(assigns[:oauth_claims])
-    )
+    claims = assigns[:oauth_claims]
+
+    Map.merge(features(), %{
+      direct_attachments: Direct.advertised?(claims),
+      attachment_formats: Direct.formats(claims)
+    })
   end
 
   @impl true
