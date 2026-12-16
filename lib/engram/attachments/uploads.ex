@@ -303,8 +303,9 @@ defmodule Engram.Attachments.Uploads do
 
   Idempotent: the commit marks the session completed instead of deleting it,
   so a client whose first complete timed out after the commit gets the same
-  attachment from a retry. `:not_found` once that attachment was deleted or
-  overwritten since.
+  attachment from a retry, or `:upload_superseded` once that attachment was
+  deleted or overwritten since (done: the bytes were committed, a later write
+  replaced them). `:not_found` is only ever a session that never committed.
 
   `opts[:base_hash]` is the compare-and-swap guard of
   `Attachments.commit_row/8`: a stale one refuses with `{:stale_base, live}`
@@ -324,7 +325,7 @@ defmodule Engram.Attachments.Uploads do
 
     case fetch(user, vault, upload_id) do
       {:ok, %Upload{completed_at: %DateTime{}} = up} ->
-        committed(user, vault, up)
+        replayed(user, vault, up)
 
       {:ok, up} ->
         case complete_session(user, vault, up, opts) do
@@ -350,8 +351,23 @@ defmodule Engram.Attachments.Uploads do
   # abort got there first).
   defp lost_race(user, vault, upload_id, err) do
     case fetch(user, vault, upload_id) do
-      {:ok, %Upload{completed_at: %DateTime{}} = up} -> committed(user, vault, up)
+      {:ok, %Upload{completed_at: %DateTime{}} = up} -> replayed(user, vault, up)
       _ -> err
+    end
+  end
+
+  @doc """
+  A completed session's answer to a replayed complete (either route): its
+  committed row, or `:upload_superseded` once a later write replaced or
+  deleted it. Unlike `:not_found` (no session, e.g. one a terminal refusal
+  dropped), that one proves these bytes were committed, so the client counts
+  it as done and never writes the file over the newer one.
+  """
+  @spec replayed(map(), map(), Upload.t()) :: {:ok, Attachment.t()} | {:error, term()}
+  def replayed(user, vault, %Upload{completed_at: %DateTime{}} = up) do
+    case committed(user, vault, up) do
+      {:error, :not_found} -> {:error, :upload_superseded}
+      other -> other
     end
   end
 
