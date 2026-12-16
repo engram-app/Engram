@@ -531,15 +531,11 @@ defmodule Engram.Jobs do
         []
 
       left ->
-        wanted = Enum.map(left, &to_string/1)
-
         discarded =
-          from(j in Oban.Job,
-            where: j.worker == ^inspect(worker) and j.state == "discarded",
-            where: fragment("? ->> 'note_id'", j.args) in ^wanted,
-            select: fragment("? ->> 'note_id'", j.args)
-          )
-          |> Repo.all()
+          left
+          |> Enum.map(&to_string/1)
+          |> Enum.chunk_every(@chunk)
+          |> Enum.flat_map(&pending_ids(discarded_query(inspect(worker), &1), nil))
           |> MapSet.new()
 
         Enum.reject(left, &MapSet.member?(discarded, to_string(&1)))
@@ -609,18 +605,21 @@ defmodule Engram.Jobs do
   def pending_query_for_test(worker, wanted, executing?),
     do: pending_query(worker, wanted, executing?)
 
-  defp pending_query(worker, wanted, true) do
-    from(j in Oban.Job,
-      where: j.worker == ^worker,
-      where: j.state in @pending_or_executing,
-      where: fragment("? ->> 'note_id'", j.args) in ^wanted
-    )
-  end
+  # The states stay literals in each clause (not a parameter), so the planner
+  # can match `oban_jobs_pending_note_id_index`'s partial predicate.
+  defp pending_query(worker, wanted, true),
+    do: where(note_jobs_query(worker, wanted), [j], j.state in @pending_or_executing)
 
-  defp pending_query(worker, wanted, false) do
+  defp pending_query(worker, wanted, false),
+    do: where(note_jobs_query(worker, wanted), [j], j.state in @pending_states)
+
+  defp discarded_query(worker, wanted),
+    do: where(note_jobs_query(worker, wanted), [j], j.state == "discarded")
+
+  # `worker`'s jobs whose `args.note_id` is in `wanted`, any state.
+  defp note_jobs_query(worker, wanted) do
     from(j in Oban.Job,
       where: j.worker == ^worker,
-      where: j.state in @pending_states,
       where: fragment("? ->> 'note_id'", j.args) in ^wanted
     )
   end
