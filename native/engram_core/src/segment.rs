@@ -24,6 +24,9 @@ use crate::envelope::{self, Error, OpenKey, Opened, NONCE, TAG};
 use ring::digest::{Context, SHA256, SHA256_OUTPUT_LEN};
 use std::ops::DerefMut;
 
+mod v3;
+pub use v3::*;
+
 /// Bytes a sealed segment adds to its plaintext.
 pub const OVERHEAD: usize = NONCE + TAG;
 /// The upload part size the part-size rule picks today (8 MiB: above S3's
@@ -244,18 +247,76 @@ fn open_with<B: DerefMut<Target = [u8]>>(
     }
 }
 
-/// Opens a whole file's segments and enforces the reader rules: each index
-/// in range and opened once, the final segment last and nothing after it,
-/// each segment exactly its layout length, and (`finish`) none missing.
-/// The first failure is sticky.
-pub struct Reader {
-    key: OpenKey,
-    upload_id: [u8; UPLOAD_ID],
-    layout: Layout,
+/// The reader rules both formats share, as a sticky state machine: each
+/// index in range and opened once, the final segment last and nothing after
+/// it, and (`finish`) none missing. AAD alone does not enforce these: it
+/// binds a segment to its index, not to the set. Used by `Reader` (v2, with
+/// the key), `PlainReader` (v2, AES-GCM done by the caller) and `ReaderV3`.
+#[derive(Debug)]
+pub(crate) struct Order {
+    count: u32,
     seen: Vec<u64>,
     opened: u32,
     ended: bool,
     failed: bool,
+}
+
+impl Order {
+    pub(crate) fn new(count: u32) -> Self {
+        Self {
+            count,
+            seen: vec![0; (count as usize).div_ceil(64)],
+            opened: 0,
+            ended: false,
+            failed: false,
+        }
+    }
+
+    fn bit(index: u32) -> (usize, u64) {
+        (index as usize / 64, 1u64 << (index % 64))
+    }
+
+    /// `Ok` if segment `index` may be opened next. Does not mark it.
+    pub(crate) fn check(&self, index: u32) -> Result<(), Error> {
+        if self.failed || self.ended || index >= self.count {
+            return Err(Error);
+        }
+        let (word, bit) = Self::bit(index);
+        if self.seen[word] & bit != 0 {
+            return Err(Error);
+        }
+        Ok(())
+    }
+
+    /// Segment `index` opened (after `check`).
+    pub(crate) fn mark(&mut self, index: u32) {
+        let (word, bit) = Self::bit(index);
+        self.seen[word] |= bit;
+        self.opened += 1;
+        self.ended = index == self.count - 1;
+    }
+
+    /// Records `out`'s failure, if any: every later call fails too.
+    pub(crate) fn sticky<T>(&mut self, out: Result<T, Error>) -> Result<T, Error> {
+        self.failed |= out.is_err();
+        out
+    }
+
+    pub(crate) fn finish(&self) -> Result<(), Error> {
+        if self.failed || self.opened != self.count {
+            return Err(Error);
+        }
+        Ok(())
+    }
+}
+
+/// Opens a whole file's segments and enforces the reader rules (`Order`),
+/// each segment exactly its layout length. The first failure is sticky.
+pub struct Reader {
+    key: OpenKey,
+    upload_id: [u8; UPLOAD_ID],
+    layout: Layout,
+    order: Order,
 }
 
 impl Reader {
@@ -264,10 +325,7 @@ impl Reader {
             key: OpenKey::new(key)?,
             upload_id,
             layout,
-            seen: vec![0; (layout.count as usize).div_ceil(64)],
-            opened: 0,
-            ended: false,
-            failed: false,
+            order: Order::new(layout.count),
         })
     }
 
@@ -279,8 +337,7 @@ impl Reader {
         alloc: impl FnOnce(usize) -> Option<B>,
     ) -> Result<B, Error> {
         let out = self.try_open(index, sealed, alloc);
-        self.failed |= out.is_err();
-        out
+        self.order.sticky(out)
     }
 
     fn try_open<B: DerefMut<Target = [u8]>>(
@@ -289,30 +346,68 @@ impl Reader {
         sealed: &[u8],
         alloc: impl FnOnce(usize) -> Option<B>,
     ) -> Result<B, Error> {
-        if self.failed || self.ended {
-            return Err(Error);
-        }
+        self.order.check(index)?;
         if self.layout.sealed_len(index) != Some(sealed.len() as u64) {
-            return Err(Error);
-        }
-        let (word, bit) = (index as usize / 64, 1u64 << (index % 64));
-        if self.seen[word] & bit != 0 {
             return Err(Error);
         }
         let count = self.layout.count;
         let plain = open_with(&self.key, sealed, &self.upload_id, index, count, alloc)?;
-        self.seen[word] |= bit;
-        self.opened += 1;
-        self.ended = index == count - 1;
+        self.order.mark(index);
         Ok(plain)
     }
 
     /// `Ok` once every segment opened and nothing failed.
     pub fn finish(self) -> Result<(), Error> {
-        if self.failed || self.opened != self.layout.count {
-            return Err(Error);
+        self.order.finish()
+    }
+}
+
+/// `Reader` for a caller that runs AES-GCM itself (the web app, in
+/// WebCrypto): `admit` a sealed segment's index and length before
+/// decrypting it, then hand over its plaintext with `accept`. Same rules,
+/// same stickiness; no key here.
+#[derive(Debug)]
+pub struct PlainReader {
+    layout: Layout,
+    order: Order,
+    pending: Option<u32>,
+}
+
+impl PlainReader {
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            order: Order::new(layout.count),
+            pending: None,
         }
-        Ok(())
+    }
+
+    /// `Ok` if sealed segment `index` of `sealed_len` bytes may be decrypted
+    /// next.
+    pub fn admit(&mut self, index: u32, sealed_len: u64) -> Result<(), Error> {
+        let out = self.order.check(index).and_then(|()| {
+            (self.layout.sealed_len(index) == Some(sealed_len))
+                .then_some(())
+                .ok_or(Error)
+        });
+        self.pending = out.is_ok().then_some(index);
+        self.order.sticky(out)
+    }
+
+    /// Segment `index`'s decrypted plaintext, which must be the admitted
+    /// segment's and exactly its layout length.
+    pub fn accept(&mut self, index: u32, plain: &[u8]) -> Result<(), Error> {
+        let ok = self.pending.take() == Some(index)
+            && self.layout.plain_len(index) == Some(plain.len() as u64);
+        let out = ok.then_some(()).ok_or(Error);
+        if out.is_ok() {
+            self.order.mark(index);
+        }
+        self.order.sticky(out)
+    }
+
+    pub fn finish(&self) -> Result<(), Error> {
+        self.order.finish()
     }
 }
 
