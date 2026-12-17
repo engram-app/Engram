@@ -105,6 +105,20 @@ defmodule Engram.Search.MMRTest do
     assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
   end
 
+  # Grouped search hands MMR `Search.collapse_to_notes/1` output, which is in
+  # map-key (path) order, not score order. A vectorless pool there (a failed
+  # vector retrieve) must still come back by relevance, as the NIF picks it,
+  # not as the first `limit` paths alphabetically.
+  test "a pool with no dense vector comes back by score, not pool order" do
+    n = fn score, path -> %{score: score, vector: nil, source_path: path, vault_id: 1} end
+    a = n.(0.1, "A.md")
+    b = n.(0.9, "B.md")
+    c = n.(0.5, "C.md")
+    d = n.(0.9, "D.md")
+
+    assert MMR.rerank([a, b, c, d], 3, 0.3) == [b, d, c]
+  end
+
   test "a non-positive limit picks nothing" do
     cands = [c(0.9, [1.0, 0.0]), c(0.8, [0.0, 1.0])]
     assert MMR.rerank(cands, 0, 0.5) == []
