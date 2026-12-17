@@ -1401,8 +1401,11 @@ impl Shard {
         };
         let w = q.weight(EnableScoring::enabled_from_statistics_provider(&stats, &s))?;
         let vaults: Vec<(u64, u64)> = vaults.iter().map(Uuid::as_u64_pair).collect();
+        let user_avg = tokens as Score / n.max(1) as Score;
         let mut top = TopK::new(limit);
         for (ord, seg) in s.segment_readers().iter().enumerate() {
+            let slack = block_max_slack(seg, f.t, user_avg)?;
+            let bar = |t: Score| if t > 0.0 { t / slack } else { t };
             let ff = seg.fast_fields();
             let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
             let alive = seg.alive_bitset();
@@ -1410,7 +1413,7 @@ impl Shard {
             let exc = (!exclude.is_empty())
                 .then(|| note_docs(seg, f.note, exclude))
                 .transpose()?;
-            let start = top.threshold();
+            let start = bar(top.threshold());
             let mut cb = |doc: DocId, score: Score| -> Score {
                 #[cfg(test)]
                 self.scored
@@ -1425,7 +1428,7 @@ impl Shard {
                 if keep {
                     top.push(score, ord as u32, doc);
                 }
-                top.threshold()
+                bar(top.threshold())
             };
             w.for_each_pruning(start, seg, &mut cb)?;
         }
@@ -1550,6 +1553,42 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
         );
     });
     out
+}
+
+/// Tantivy's BM25 constants (private in `tantivy::query::bm25`; the test
+/// `bm25_constants_match_tantivy` fails if an upgrade changes them).
+pub(crate) const BM25_K1: Score = 1.2;
+pub(crate) const BM25_B: Score = 0.75;
+
+/// How far a block's stored max score can undershoot its real max for this
+/// search, as a factor (>= 1) to divide the Block-WAND bar by.
+///
+/// Tantivy stores per block the (length, tf) pair that maximises BM25 under
+/// the segment's own average length (its tokens over its max_doc), and
+/// rescores only that pair at query time. Our scorer uses the user's
+/// average length, so another doc of the block can outscore the stored
+/// pair and Block-WAND skips it (query x019 in the 200-filler eval lost
+/// its rank-40 doc). With m = K1 * (1 - B + B * len / avg) / tf, a doc's
+/// tf factor is 1 / (1 + m). Changing avg from the segment's to the user's
+/// (a = segment avg / user avg) moves m by at most K1 * (1 - B) * |1 - a|
+/// against the stored pair (tf >= 1), so every doc of the block scores at
+/// most (1 + K1 * (1 - B) * |1 - a|) times the stored pair's score: at most
+/// 1.3 while the user's docs are longer than the segment's average. The
+/// bound holds per term, so it holds for their sum. The small extra margin
+/// covers f32 rounding in Tantivy's argmax.
+fn block_max_slack(seg: &SegmentReader, field: Field, user_avg: Score) -> tantivy::Result<Score> {
+    let docs = seg.max_doc();
+    if docs == 0 {
+        return Ok(1.0);
+    }
+    // Exactly the average `FieldSerializer::create` computed at write time.
+    let seg_avg = seg.inverted_index(field)?.total_num_tokens() as Score / docs as Score;
+    let slack = (1.0 + BM25_K1 * (1.0 - BM25_B) * (1.0 - seg_avg / user_avg).abs()) * 1.0001;
+    Ok(if slack.is_finite() {
+        slack
+    } else {
+        Score::INFINITY
+    })
 }
 
 /// The docs holding any of `ids` in `field`.
