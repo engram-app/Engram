@@ -2481,8 +2481,8 @@ fn up(
 // dropped a doc scoring 3.57845 for one scoring 3.57581. Tantivy keeps per
 // block the (length, tf) pair that maximises BM25 under the segment's
 // average length; the server scores with the user's. Here the segment's
-// average is about 1 (a filler tenant's 1-token docs) and the user's about
-// 370, so block 1's stored pair is a 1-token doc while its 400-token doc
+// average is about 1.1 (a filler tenant's 1-token docs) and the user's
+// about 146, so block 1's stored pair is a 1-token doc while its 400-token doc
 // with tf 20 scores higher. Block 0's medium doc raised the bar above the
 // stored pair and Block-WAND skipped block 1. Docs of the same user in
 // another vault, scoring higher still, sit in block 0: the filter rejects
@@ -2493,25 +2493,27 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
     let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (a, b) = (u(1), u(2));
     let (va, vo, vb) = (u(3), u(4), u(5));
-    // One note per doc: a note never spans two vaults.
-    let note = |i: u64| Uuid::from_u64_pair(60, i);
+    // The user: one note per doc, so a note never spans two vaults. The
+    // filler: 100 docs a note, to keep note markers few.
+    let note =
+        |user: Uuid, i: u64| Uuid::from_u64_pair(60, if user == a { i } else { 1 << 40 | i / 100 });
     let point = |i: u64| Uuid::from_u64_pair(61, i);
     let t = |pairs: &[(u32, u32)]| pairs.iter().copied().collect::<BTreeMap<_, _>>();
     let (mut seq, mut i) = (0i64, 0u64);
     let mut row = |user: Uuid, vault: Uuid, terms: BTreeMap<u32, u32>| {
         seq += 1;
         i += 1;
-        up(seq, user, vault, note(i), point(i), &terms)
+        up(seq, user, vault, note(user, i), point(i), &terms)
     };
     // Segment 1: the user's long docs (no query term) set the user's
     // average length; filler docs of another tenant.
-    let mut seg1: Vec<Row> = (0..60).map(|_| row(a, va, t(&[(1, 2000)]))).collect();
-    seg1.extend((0..5000).map(|_| row(b, vb, t(&[(0, 1)]))));
+    let mut seg1: Vec<Row> = (0..20).map(|_| row(a, va, t(&[(1, 2000)]))).collect();
+    seg1.extend((0..2000).map(|_| row(b, vb, t(&[(0, 1)]))));
     // Segment 2: block 0 (128 docs of term 0): the medium doc first, 3
     // other-vault docs, 1-token docs; block 1: 1-token docs around the best
-    // doc; a partial block 2; then 30k 1-token filler docs.
+    // doc; a partial block 2; then 10k 1-token filler docs.
     let short = t(&[(0, 1)]);
-    let mut seg2 = vec![row(a, va, t(&[(0, 4), (2, 36)]))];
+    let mut seg2 = vec![row(a, va, t(&[(0, 3), (2, 37)]))];
     seg2.extend((0..3).map(|_| row(a, vo, t(&[(0, 30), (3, 370)]))));
     seg2.extend((0..124).map(|_| row(a, va, short.clone())));
     seg2.extend((0..64).map(|_| row(a, va, short.clone())));
@@ -2519,16 +2521,30 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
     let best = top.point.unwrap();
     seg2.push(top);
     seg2.extend((0..63 + 10).map(|_| row(a, va, short.clone())));
-    seg2.extend((0..30_000).map(|_| row(b, vb, t(&[(0, 1)]))));
-    apply_all(&s, &seg1);
-    apply_all(&s, &seg2);
-    assert!(s.segment_stats().0 >= 2, "a multi-segment shard");
-    let want = s.search_reference(&a, &[va], &[0], None, &[], 5).unwrap();
+    // A second query term, only in a doc the vault filter rejects: a
+    // two-term union (x019 had two terms) runs the multi-term Block-WAND.
+    seg2.push(row(a, vo, t(&[(9, 1)])));
+    seg2.extend((0..10_000).map(|_| row(b, vb, t(&[(0, 1)]))));
+    // One segment per batch: the default budget never flushes these early,
+    // and two segments of similar size with no deletes are not merged.
+    let apply = |rows: &[Row]| {
+        let refs: Vec<&Row> = rows.iter().collect();
+        s.apply(&refs, WriterBudget::DEFAULT, NOW).unwrap();
+        let last = rows.iter().map(|r| (r.xid, r.seq)).max().unwrap();
+        s.commit(last, 0, NOW, TTL).unwrap();
+        s.segment_stats().0
+    };
+    let after1 = apply(&seg1);
+    let after2 = apply(&seg2);
+    assert!(after2 >= 2, "a multi-segment shard: {after1} then {after2}");
+    let want = s
+        .search_reference(&a, &[va], &[0, 9], None, &[], 5)
+        .unwrap();
     assert_eq!(want[0].0, best, "the 400-token doc is the true top hit");
     for limit in 1..=5 {
-        let got = s.search(&a, &[va], &[0], None, &[], limit).unwrap();
+        let got = s.search(&a, &[va], &[0, 9], None, &[], limit).unwrap();
         let want = s
-            .search_reference(&a, &[va], &[0], None, &[], limit)
+            .search_reference(&a, &[va], &[0, 9], None, &[], limit)
             .unwrap();
         assert_same_hits(&got, &want, &format!("limit {limit}"));
     }
@@ -2540,33 +2556,61 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
 // each segment's (the block-max undershoot goes both ways).
 #[test]
 fn pruned_top_k_matches_exhaustive_on_random_shards() {
-    for seed in 0..24u64 {
+    // KW_PROP_SEEDS widens the run (FastRaid: 10k seeds, Engram#3028).
+    let seeds: u64 = std::env::var("KW_PROP_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
+    for seed in 0..seeds {
         let mut rng = StdRng::seed_from_u64(1000 + seed);
         let dir = tmp();
         let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+        // 0: the searched tenant, short docs and 100-800 token docs; 1: a
+        // filler of 1-4 token docs; 2: a filler of 500-1500 token docs. Each segment
+        // mixes them in random amounts, so its average length lands above
+        // or below tenant 0's.
         let users: Vec<Uuid> = (0..3).map(|k| u(100 + k)).collect();
         let vaults: Vec<Uuid> = (0..3).map(|k| Uuid::from_u64_pair(70, k)).collect();
         let notes: Vec<Uuid> = (0..80).map(|k| Uuid::from_u64_pair(71, k)).collect();
-        // Per user a length scale: short (1-3 tokens of padding) or long.
-        let scale: Vec<u32> = users
-            .iter()
-            .map(|_| if rng.random_bool(0.5) { 3 } else { 400 })
-            .collect();
         let mut seq = 0i64;
         let mut live: Vec<(Uuid, Uuid, Uuid, Uuid)> = Vec::new();
-        let segments = rng.random_range(2..6);
+        let segments = rng.random_range(2..5);
         for _ in 0..segments {
-            let docs = rng.random_range(300..1500);
+            let counts = [
+                rng.random_range(200..700),
+                rng.random_range(0..3000),
+                rng.random_range(0..300),
+            ];
+            let mut order: Vec<usize> = (0..3).flat_map(|k| vec![k; counts[k]]).collect();
+            for x in (1..order.len()).rev() {
+                order.swap(x, rng.random_range(0..=x));
+            }
             let mut rows = Vec::new();
-            for _ in 0..docs {
-                let k = rng.random_range(0..users.len());
+            for k in order {
+                // Short docs hold a query term once or twice, long docs many
+                // times: the user's average length ranks the long ones first,
+                // a short segment average the short ones.
+                let long = match k {
+                    0 => rng.random_bool(0.3),
+                    1 => false,
+                    _ => true,
+                };
                 let mut terms = BTreeMap::new();
-                for _ in 0..rng.random_range(1..5) {
+                for _ in 0..rng.random_range(1..3) {
                     let x: f64 = rng.random_range(0.0..1.0);
-                    let dim = (30f64.powf(x) - 1.0) as u32;
-                    *terms.entry(dim).or_insert(0) += rng.random_range(1..20);
+                    let dim = (10f64.powf(x) - 1.0) as u32;
+                    let tf = if long {
+                        rng.random_range(5..60)
+                    } else {
+                        rng.random_range(1..3)
+                    };
+                    *terms.entry(dim).or_insert(0) += tf;
                 }
-                let pad = rng.random_range(0..=scale[k]);
+                let pad = match (k, long) {
+                    (0, true) => rng.random_range(100..800),
+                    (_, true) => rng.random_range(500..1500),
+                    _ => rng.random_range(0..2),
+                };
                 if pad > 0 {
                     terms.insert(500, pad);
                 }
@@ -2609,7 +2653,11 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
             }
         }
         for _ in 0..60 {
-            let user = users[rng.random_range(0..users.len())];
+            let user = users[if rng.random_bool(0.8) {
+                0
+            } else {
+                rng.random_range(1..3)
+            }];
             let vs: Vec<Uuid> = vaults
                 .iter()
                 .filter(|_| rng.random_bool(0.6))
@@ -2629,9 +2677,9 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                 Vec::new()
             };
             let q: Vec<u32> = (0..rng.random_range(1..4))
-                .map(|_| rng.random_range(0..12))
+                .map(|_| rng.random_range(0..10))
                 .collect();
-            let limit = [1, 3, 10, 40][rng.random_range(0..4)];
+            let limit = [1, 2, 3, 5, 10, 40][rng.random_range(0..6)];
             let what = format!(
                 "seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit}",
                 vs.len(),
