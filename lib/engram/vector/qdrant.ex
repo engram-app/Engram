@@ -1998,18 +1998,35 @@ defmodule Engram.Vector.Qdrant do
       |> first.()
       |> Enum.take(limit)
 
-    with {:ok, points} <- fused_points(col || collection(), Enum.map(fused, & &1.id), search_opts) do
-      by_id = Map.new(points, &{&1.qdrant_id, &1})
+    hits = for %{id: id, score: score} <- fused, do: %{qdrant_id: id, score: score}
 
-      # A fused id the retrieve did not return keeps its place with no dense
-      # vector: a keyword hit from a store outside this collection may have
-      # no point here (MMR scores a nil vector by relevance alone), and a
-      # point deleted since the legs has no chunk row either, so search
-      # drops it there.
-      {:ok,
-       for %{id: id, score: score} <- fused do
-         by_id |> Map.get(id, %{qdrant_id: id, vector: nil}) |> Map.put(:score, score)
-       end}
+    # With nothing to fetch, the fused ids are the result: a point deleted
+    # since the legs has no chunk row either, and search drops it there.
+    if Keyword.get(search_opts, :with_vector, false),
+      do: do_attach_vectors(col || collection(), hits),
+      else: {:ok, hits}
+  end
+
+  @doc """
+  `hits` (each with a `:qdrant_id`), in order, each given its point's dense
+  `:vector` by one retrieve. A hit the retrieve does not return, or whose
+  point has no dense vector, keeps its place with `vector: nil`: a keyword
+  hit from a store outside this collection may have no point here (MMR
+  scores a nil vector by relevance alone), and a point deleted since the
+  search has no chunk row either, so search drops it there. Shared by
+  `fuse/4` and a keyword store that ranks outside this service
+  (`Engram.KeywordStore.Tantivy`).
+  """
+  @spec attach_vectors(String.t() | nil, [map()]) :: {:ok, [map()]} | {:error, term()}
+  def attach_vectors(col \\ nil, hits),
+    do: instrument(:retrieve, fn -> do_attach_vectors(col || collection(), hits) end)
+
+  defp do_attach_vectors(_col, []), do: {:ok, []}
+
+  defp do_attach_vectors(col, hits) do
+    with {:ok, points} <- do_retrieve(col, Enum.map(hits, & &1.qdrant_id), with_vector: true) do
+      vectors = Map.new(points, &{&1.qdrant_id, Map.get(&1, :vector)})
+      {:ok, Enum.map(hits, &Map.put(&1, :vector, Map.get(vectors, &1.qdrant_id)))}
     end
   end
 
@@ -2028,14 +2045,6 @@ defmodule Engram.Vector.Qdrant do
   """
   @spec fallback_payload() :: [String.t()]
   def fallback_payload, do: @fallback_payload
-
-  # With nothing to fetch, the fused ids are the result: a point deleted
-  # since the legs has no chunk row either, and search drops it there.
-  defp fused_points(col, ids, search_opts) do
-    if Keyword.get(search_opts, :with_vector, false),
-      do: do_retrieve(col, ids, with_vector: true),
-      else: {:ok, Enum.map(ids, &%{qdrant_id: &1})}
-  end
 
   @doc """
   The given points, as search results without scores: `:with_payload` an

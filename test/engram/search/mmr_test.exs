@@ -64,6 +64,61 @@ defmodule Engram.Search.MMRTest do
     assert MMR.rerank([a, other, fm, z], 2, 0.5) == [a, other]
   end
 
+  # A hybrid pool where note X's matches are all sparse-only chunks
+  # (frontmatter, data, canvas) and its prose ranked out of the pool. With
+  # no penalty between them, X's three chunks took three of four slots
+  # ahead of the dense notes B and C, which do pay a penalty.
+  test "a note's vectorless chunks penalise each other with no dense sibling in the pool" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    a = n.(1.0, [1.0, 0.0], "A.md")
+    x1 = n.(0.9, nil, "X.md")
+    x2 = n.(0.85, nil, "X.md")
+    x3 = n.(0.84, nil, "X.md")
+    b = n.(0.8, [0.6, 0.8], "B.md")
+    c = n.(0.75, [0.0, 1.0], "C.md")
+    z = n.(0.0, [1.0, 0.0], "Z.md")
+
+    assert MMR.rerank([a, x1, x2, x3, b, c, z], 4, 0.3) == [a, x1, c, b]
+  end
+
+  # A pool with no dense vector at all (a keyword-only page from a store
+  # that returned no vectors, or a failed vector retrieve) carries no
+  # similarity information. The same-note rule then treated every chunk of
+  # a note as identical and collapsed the page to one chunk per note.
+  test "a pool with no dense vector keeps relevance order" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    x1 = n.(1.0, nil, "X.md")
+    x2 = n.(0.95, nil, "X.md")
+    y = n.(0.9, nil, "Y.md")
+    z = n.(0.0, nil, "Z.md")
+
+    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
+  end
+
+  test "zero vectors count as no dense vector for the whole-pool rule" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    x1 = n.(1.0, [0.0, 0.0], "X.md")
+    x2 = n.(0.95, nil, "X.md")
+    y = n.(0.9, nil, "Y.md")
+    z = n.(0.0, [0, 0], "Z.md")
+
+    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
+  end
+
+  # Grouped search hands MMR `Search.collapse_to_notes/1` output, which is in
+  # map-key (path) order, not score order. A vectorless pool there (a failed
+  # vector retrieve) must still come back by relevance, as the NIF picks it,
+  # not as the first `limit` paths alphabetically.
+  test "a pool with no dense vector comes back by score, not pool order" do
+    n = fn score, path -> %{score: score, vector: nil, source_path: path, vault_id: 1} end
+    a = n.(0.1, "A.md")
+    b = n.(0.9, "B.md")
+    c = n.(0.5, "C.md")
+    d = n.(0.9, "D.md")
+
+    assert MMR.rerank([a, b, c, d], 3, 0.3) == [b, d, c]
+  end
+
   test "a non-positive limit picks nothing" do
     cands = [c(0.9, [1.0, 0.0]), c(0.8, [0.0, 1.0])]
     assert MMR.rerank(cands, 0, 0.5) == []
