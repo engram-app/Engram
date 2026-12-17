@@ -408,12 +408,16 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       record_dense(dense, [a])
       kwsearch(kw, 200, %{"hits" => [[m, 9.0], [a, 5.0]]})
 
-      assert {:ok, [%{qdrant_id: ^m, vector: nil}, %{qdrant_id: ^a, vector: [1.0, 0.0]}]} =
+      # Compared with ==, not matched: a 0.0 in a pattern is a compile
+      # warning (it matches only +0.0), fatal under --warnings-as-errors.
+      assert {:ok, hits} =
                Tantivy.search(%{indices: [1], values: [1.0]},
                  user_id: to_string(user.id),
                  limit: 5,
                  with_vector: true
                )
+
+      assert Enum.map(hits, &{&1.qdrant_id, &1.vector}) == [{m, nil}, {a, [1.0, 0.0]}]
     end
 
     test "a failed retrieve still answers the keyword hits, vectorless",
