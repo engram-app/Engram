@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.117.1](https://github.com/engram-app/Engram/compare/0.117.0...0.117.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* flatten iodata texts before keyword feed NIF ([#3033](https://github.com/engram-app/Engram/issues/3033)) ([7185f1a](https://github.com/engram-app/Engram/commit/7185f1a9275e3bba7fab552f89a815d21cb2f5fd))
+* kwsearch Block-WAND skips true top docs ([#3028](https://github.com/engram-app/Engram/issues/3028)) ([7a146ab](https://github.com/engram-app/Engram/commit/7a146ab671c0e214bad15b0169adacd735ced4cf))
+
 ## [0.117.0](https://github.com/engram-app/Engram/compare/0.116.0...0.117.0) (2026-12-17)
 
 
