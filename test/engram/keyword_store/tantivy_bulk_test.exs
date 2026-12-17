@@ -92,6 +92,10 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
         "/bulk" when status != 200 ->
           json(conn, status, %{"error" => "too_large"})
 
+        # `:bad_count`: a count the push cannot add (a run that raises).
+        "/bulk" when bulk_reply == :bad_count ->
+          json(conn, 200, %{"applied" => "1"})
+
         "/bulk" ->
           send(test_pid, {:bulk, token, body})
           notes = length(body["notes"])
@@ -509,6 +513,72 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert %{"skipped" => 1} = Cursor.get("keyword_reconcile")
       # Not straight again (it waits a day), then a full walk.
       assert ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_100) == :idle
+    end
+
+    # Engram#3021: staging's walk crashed every hour (`Path.extname(nil)`) on
+    # two live notes with no stored path (release N's keyless shape), so it
+    # never said rebuilt. Such a note is pushed at its derived path.
+    test "a keyless note (no stored path) is pushed whole and the walk says rebuilt", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      :ok = Engram.KeylessNotes.install_shape!()
+      keyed = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+
+      note =
+        indexed_note!(user, vault, "Labs/Iron.md", "# Iron\n\nFerritin is low.\n\n## B\n\nB12.")
+
+      :ok = Engram.KeylessNotes.keyless!(note.id)
+
+      assert %{rows: [[nil]]} =
+               Repo.query!("SELECT path_ciphertext FROM notes WHERE id = $1", [
+                 Ecto.UUID.dump!(note.id)
+               ])
+
+      kwsearch(kw)
+      assert ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_000) == :done
+      assert_received {:rebuilt, "e1"}
+      assert %{"skipped" => 0} = Cursor.get("keyword_reconcile")
+
+      pushed = Map.new(pushed_notes(), &{&1["note"], &1})
+      assert Enum.sort(Map.keys(pushed)) == Enum.sort([keyed.id, note.id])
+      n = pushed[note.id]
+      assert Enum.sort(keep(n)) == chunk_points(note)
+      assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(note)
+    end
+
+    test "a keyless note whose path does not derive is skipped, and the walk never says rebuilt",
+         %{kw: kw, user: user, vault: vault} do
+      :ok = Engram.KeylessNotes.install_shape!()
+      note = indexed_note!(user, vault, "Labs/Iron.md", "# Iron\n\nFerritin is low.")
+      :ok = Engram.KeylessNotes.keyless!(note.id)
+      # A stale name stamp: the name is not trusted, so no path derives.
+      Repo.query!("UPDATE notes SET name_stamp = '\\x00'::bytea WHERE id = $1", [
+        Ecto.UUID.dump!(note.id)
+      ])
+
+      kwsearch(kw)
+      assert ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_000) == :done
+      refute_received {:rebuilt, _}
+      assert %{"skipped" => 1} = Cursor.get("keyword_reconcile")
+      refute Enum.any?(pushed_notes(), &(&1["note"] == note.id))
+    end
+
+    test "a reconcile run that raises is counted as crashed before it re-raises", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      _ = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      kwsearch(kw, [], %{"epoch" => "e1", "rebuilding" => true}, 200, 200, :bad_count)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_reconcile, :run]])
+
+      assert_raise ArithmeticError, fn ->
+        ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_000)
+      end
+
+      assert_received {[:engram, :keyword_reconcile, :run], ^ref, _, %{outcome: :crashed}}
     end
 
     test "a page resumes mid user once the job budget is spent (H2)", %{

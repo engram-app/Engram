@@ -233,9 +233,10 @@ defmodule Engram.PromEx.Search do
           tags: [:outcome]
         ),
         # The kwsearch reconcile (`ReconcileKeywordIndex`): runs by outcome
-        # (`halted` is a walk stopped on an error, rotation or kwsearch), and
-        # notes pushed and skipped. A walk that skips notes never tells
-        # kwsearch it is rebuilt: alert on skipped > 0 and on halted runs.
+        # (`halted` is a walk stopped on an error, rotation or kwsearch;
+        # `crashed` a run that raised, its job discarded), and notes pushed
+        # and skipped. A walk that skips notes never tells kwsearch it is
+        # rebuilt: alert on skipped > 0 and on halted or crashed runs.
         counter(
           metric_prefix ++ [:keyword_reconcile_runs, :total],
           event_name: @keyword_reconcile_event,

@@ -151,7 +151,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @doc """
   One run against kwsearch at `epoch` (`Client.epoch/0`): `:more` while the
   walk has work left, `:done` when this run finished it, `:idle` when there
-  was nothing due, `:halted` when it stopped on an error.
+  was nothing due, `:halted` when it stopped on an error. A run that raises
+  emits a `crashed` run event, then raises.
   """
   @spec run(%{id: String.t(), rebuilding: boolean()}, integer()) ::
           :more | :done | :idle | :halted | :rebuilt_failed
@@ -162,8 +163,20 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     case walk(cursor, target, epoch, now) do
       :idle -> :idle
       :retry_rebuilt -> retry_rebuilt(cursor, epoch)
-      walk -> step(walk, epoch, now)
+      walk -> counted_step(walk, epoch, now)
     end
+  end
+
+  # A raise discards the job (max_attempts 1) with no run event, which hid
+  # staging's hourly crash for days (Engram#3021): count it as `crashed`
+  # (`keyword_reconcile_runs_total`), then let it raise as before.
+  defp counted_step(walk, epoch, now) do
+    step(walk, epoch, now)
+  rescue
+    e ->
+      run_event(%{pushed: 0, skipped: 0}, :crashed, walk["mode"])
+
+      reraise e, __STACKTRACE__
   end
 
   # The last walk finished but its `rebuilt` failed: say it once more before
@@ -173,10 +186,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     result = rebuilt(epoch)
     :ok = Cursor.put(@cursor, Map.delete(cursor, "rebuilt_failed"))
 
-    :telemetry.execute([:engram, :keyword_reconcile, :run], %{pushed: 0, skipped: 0}, %{
-      outcome: result,
-      mode: "rebuilt"
-    })
+    run_event(%{pushed: 0, skipped: 0}, result, "rebuilt")
 
     result
   end
@@ -235,13 +245,17 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
           other
       end
 
-    :telemetry.execute([:engram, :keyword_reconcile, :run], stats, %{
-      outcome: result,
-      mode: walk["mode"]
-    })
-
+    run_event(stats, result, walk["mode"])
     result
   end
+
+  # The one run event (`keyword_reconcile_runs_total` and its sums).
+  defp run_event(stats, outcome, mode),
+    do:
+      :telemetry.execute([:engram, :keyword_reconcile, :run], stats, %{
+        outcome: outcome,
+        mode: mode
+      })
 
   # Users in id order; inside one, its notes in pages from `walk["note"]`.
   defp advance(walk, budget, stats) do

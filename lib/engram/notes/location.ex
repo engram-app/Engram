@@ -846,6 +846,34 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
+  `notes` (distinct encrypted `%Note{}` rows of one user) decrypted in one
+  batch (`Crypto.decrypt_notes_batch/2`), in order: each `{:ok, note}`
+  located, or its own decrypt error, so one bad row never fails the batch.
+  `:keyless` fills only a missing path (`with_paths/2`), as the index
+  workers read a note; `{:shown, chains}` puts every note where it is shown
+  (`put_paths/3`). For batch readers that tolerate a bad row: search hits
+  and the kwsearch bulk load.
+  """
+  @spec decrypt_located(
+          Engram.Accounts.User.t(),
+          [Engram.Notes.Note.t()],
+          :keyless | {:shown, [map()] | nil | :read}
+        ) :: [{:ok, Engram.Notes.Note.t()} | term()]
+  def decrypt_located(user, notes, mode) do
+    results = Crypto.decrypt_notes_batch(notes, user)
+    plain = for {:ok, note} <- results, do: note
+
+    located =
+      case mode do
+        :keyless -> with_paths(user, plain)
+        {:shown, chains} -> put_paths(user, plain, chains)
+      end
+
+    by_id = Map.new(located, &{&1.id, {:ok, &1}})
+    Enum.zip_with(notes, results, &Map.get(by_id, &1.id, &2))
+  end
+
+  @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
   where `shown/4` puts them (`chains/1`'s result, read with the notes;
   `:read` reads it here). A note that falls back keeps its stored path.

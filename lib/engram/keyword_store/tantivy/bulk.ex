@@ -31,13 +31,13 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
-  alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.Logger.Metadata
   alias Engram.Notes
+  alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Repo
 
@@ -70,6 +70,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     user_id = to_string(user.id)
     read_at = System.monotonic_time(:millisecond)
     read = read(user_id, note_ids)
+    read = %{read | notes: decrypted(user, read.notes)}
 
     {notes, skipped} =
       Enum.reduce(note_ids, {[], 0}, fn id, {acc, skipped} ->
@@ -142,20 +143,32 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     base = %{note: id, stamp: Map.fetch!(read.stamps, id), xmax: read.xmax}
 
     case Map.fetch(read.notes, id) do
-      {:ok, note} -> live(user, note, Map.get(read.rows, id, []), base)
+      {:ok, decrypted} -> live(user, id, decrypted, Map.get(read.rows, id, []), base)
       # Gone or trashed: its docs go, if kwsearch says where they are.
       :error -> gone(Map.get(vaults, id), base)
     end
   end
 
+  # The batch's live notes decrypted, `%{id => {:ok, note} | error}`. A note
+  # with no stored path (release N's keyless shape) gets its derived path
+  # (`Location.decrypt_located/3`, one chain read for the batch), as the
+  # index workers read it: its chunks are parsed by that path (Engram#3021).
+  defp decrypted(user, notes) do
+    rows = Map.values(notes)
+
+    rows
+    |> Enum.zip(Location.decrypt_located(user, rows, :keyless))
+    |> Map.new(fn {note, result} -> {note.id, result} end)
+  end
+
   defp gone(nil, _base), do: :skip
   defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
 
-  defp live(user, note, rows, base) do
+  defp live(user, id, decrypted, rows, base) do
     keep = Enum.map(rows, &elem(&1, 1))
 
-    with {:ok, note} <- Crypto.maybe_decrypt_note_fields(note, user),
-         {:ok, docs, key} <- Indexing.keyword_docs(note, user, rows) do
+    with {:ok, note} <- decrypted,
+         {:ok, docs, key} <- docs(note, user, rows) do
       {:ok,
        Map.merge(base, %{
          vault: note.vault_id,
@@ -169,7 +182,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
           "keyword bulk: note skipped",
           Metadata.with_category(:warning, :search,
             user_id: user.id,
-            note_id: note.id,
+            note_id: id,
             reason: Metadata.safe_reason(other)
           )
         )
@@ -177,6 +190,15 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         :skip
     end
   end
+
+  # A note with no chunk rows has no docs, whatever its content: nothing
+  # to parse. One whose path did not derive (a broken folder chain) cannot
+  # be chunked the way its rows were, so it is skipped and counted, never a
+  # crash of the whole walk: a skipped walk never says rebuilt, and the next
+  # one retries it.
+  defp docs(_note, _user, []), do: {:ok, [], nil}
+  defp docs(%{path: nil}, _user, _rows), do: {:error, :no_path}
+  defp docs(note, user, rows), do: Indexing.keyword_docs(note, user, rows)
 
   # A note as request parts at one stamp: the first names the full point
   # set, the rest (`cont`) only add docs on top of it, so a huge note's point
