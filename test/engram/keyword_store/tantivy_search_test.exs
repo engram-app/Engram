@@ -343,7 +343,8 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
   defp record_dense(dense, ids) do
     for {id, i} <- Enum.with_index(ids) do
-      vec = if rem(i, 2) == 0, do: [1.0, 0.0], else: [0.0, 1.0]
+      # One distinct vector per id, so a hit given another hit's vector fails.
+      vec = [1.0, i / 1]
       :ets.insert(QdrantStub, {{dense.port, id}, %{"id" => id, "vector" => %{"dense" => vec}}})
     end
   end
@@ -366,9 +367,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                )
 
       assert Enum.map(hits, &{&1.qdrant_id, &1.score, &1.vector}) == [
-               {z, 9.0, [1.0, 0.0]},
-               {a, 5.0, [0.0, 1.0]},
-               {m, 1.0, [1.0, 0.0]}
+               {z, 9.0, [1.0, 2.0]},
+               {a, 5.0, [1.0, 0.0]},
+               {m, 1.0, [1.0, 1.0]}
              ]
 
       assert %{"ids" => [^z, ^a, ^m], "with_vector" => ["dense"]} =
