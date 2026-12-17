@@ -52,10 +52,17 @@ defmodule Engram.Native do
 
   @doc """
   `keyword_feed_terms_nif/3` (a dirty CPU NIF) with `language` normalized:
-  a stemmer code as an atom or string, or nil.
+  a stemmer code as an atom or string, or nil. Each text may be iodata (a
+  merged chunk's `context_text`): the NIF takes binaries only, so it is
+  flattened here, once for every caller (the bulk walk and `Tantivy.upsert/3`).
   """
   def keyword_feed_terms(texts, filter_key, language),
-    do: keyword_feed_terms_nif(texts, filter_key, Engram.KeywordIndex.Tokenizer.lang(language))
+    do:
+      keyword_feed_terms_nif(
+        Enum.map(texts, &IO.iodata_to_binary/1),
+        filter_key,
+        Engram.KeywordIndex.Tokenizer.lang(language)
+      )
 
   @doc """
   Per text, how many of `phrases` it holds as a run of consecutive words
