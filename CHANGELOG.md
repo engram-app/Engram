@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.117.0](https://github.com/engram-app/Engram/compare/0.116.0...0.117.0) (2026-12-17)
+
+
+### Features
+
+* B1 body-once shadow compare + drift classes ([#3019](https://github.com/engram-app/Engram/issues/3019)) ([106a33e](https://github.com/engram-app/Engram/commit/106a33e972a58a5f051b088fd0e8c675948c78b7))
+* circuit breaker for kwsearch search legs ([#3025](https://github.com/engram-app/Engram/issues/3025)) ([53c32d3](https://github.com/engram-app/Engram/commit/53c32d3b89f9046fa6ea1a27d597880954b0e358))
+
+
+### Bug Fixes
+
+* keyword-only MMR with vectorless hits ([#3026](https://github.com/engram-app/Engram/issues/3026)) ([7d7fb38](https://github.com/engram-app/Engram/commit/7d7fb38b65412f5436eabc35895cc22d9cb470b2))
+* kwsearch walk derives keyless note paths ([#3022](https://github.com/engram-app/Engram/issues/3022)) ([c4391f6](https://github.com/engram-app/Engram/commit/c4391f63f1cdadb0e4e34bbc9ebd890e529ec309))
+* reconcile run lock on its own session ([#3023](https://github.com/engram-app/Engram/issues/3023)) ([60a747c](https://github.com/engram-app/Engram/commit/60a747cf4226eb47e2a978c06fddd916de8897ce))
+
 ## [0.116.0](https://github.com/engram-app/Engram/compare/0.115.1...0.116.0) (2026-12-16)
 
 
