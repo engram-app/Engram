@@ -37,6 +37,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       timeout_ms: 5_000
     )
 
+    # Bypass ports are reused across tests; the breaker is keyed by URL.
+    :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
 
@@ -137,6 +140,36 @@ defmodule Engram.KeywordStore.TantivySearchTest do
              )
 
     refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+  end
+
+  test "a no-vault search drawn as the half-open probe never closes the breaker",
+       %{kw: kw, user: user} do
+    ServiceConfig.put_override(
+      :kwsearch,
+      Keyword.merge(ServiceConfig.get(:kwsearch), breaker_failures: 1, breaker_open_ms: 1)
+    )
+
+    Bypass.down(kw)
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_breaker]])
+    sparse = %{indices: [1], values: [1.0]}
+    real = [user_id: to_string(user.id), limit: 5]
+    lonely = [user_id: to_string(insert(:user).id), limit: 5]
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+      assert_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :open}}
+      Process.sleep(5)
+
+      # It asked kwsearch nothing, so it proves nothing about kwsearch.
+      assert {:ok, []} = Tantivy.search(sparse, lonely)
+      refute_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :closed}}
+
+      # Its probe slot is free again: the next real leg probes at once.
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+    end)
+
+    assert_received {[:engram, :search, :keyword_breaker], ^ref, _,
+                     %{state: :open, reason: "probe_failed"}}
   end
 
   test "kwsearch down: hybrid is dense-only and counts a fallback",
@@ -304,6 +337,84 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
     assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                      %{outcome: :sparse, reason: ":kwsearch_crashed"}}
+  end
+
+  # Circuit breaker (`Tantivy.Breaker`): a hung kwsearch costs each search
+  # its full leg timeout. After `breaker_failures` slow legs in a row the
+  # next search must not call kwsearch nor wait for it at all.
+  describe "kwsearch breaker open" do
+    setup %{kw: kw, dense: dense} do
+      test_pid = self()
+
+      ServiceConfig.put_override(:kwsearch,
+        url: "http://localhost:#{kw.port}",
+        allow_http: true,
+        token_keys: [@key],
+        timeout_ms: 300,
+        breaker_failures: 2,
+        breaker_open_ms: 60_000
+      )
+
+      Bypass.stub(kw, "POST", "/search", fn conn ->
+        send(test_pid, :kwsearch_called)
+        Process.sleep(1_000)
+        reply(conn, 200, %{"hits" => []})
+      end)
+
+      # The client gives up first; see the slow-kwsearch test above.
+      Bypass.pass(kw)
+
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+        reply(conn, 200, %{"result" => %{"points" => []}})
+      end)
+
+      :ok
+    end
+
+    defp trip(user, vault) do
+      for _ <- 1..2 do
+        {{:ok, _}, _ref} = keyword_search(user, vault)
+        assert_received :kwsearch_called
+      end
+    end
+
+    test "keyword mode skips kwsearch and its timeout, straight to the sparse store",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+
+      {us, {result, ref}} = :timer.tc(fn -> keyword_search(user, vault) end)
+
+      assert {:ok, _} = result
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: "breaker_open"}}
+    end
+
+    test "hybrid skips the kwsearch leg: dense-only at once",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+      stub(Engram.MockEmbedder, :embed_texts, fn ["ferritin"], _ -> {:ok, [[0.1, 0.2]]} end)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
+
+      {us, _} =
+        :timer.tc(fn ->
+          ExUnit.CaptureLog.capture_log(fn ->
+            send(
+              self(),
+              {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)}
+            )
+          end)
+        end)
+
+      assert_received {:r, {:ok, _}}
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :dense_only, reason: "breaker_open"}}
+    end
   end
 
   describe "sparse writes stopped (after the cutover)" do

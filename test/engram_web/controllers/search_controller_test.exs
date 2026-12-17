@@ -73,6 +73,9 @@ defmodule EngramWeb.SearchControllerTest do
         timeout_ms: 5_000
       )
 
+      # Bypass ports are reused across tests; the breaker is keyed by URL.
+      :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
       %{kw: kw}
     end
 

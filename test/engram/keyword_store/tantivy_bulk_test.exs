@@ -44,6 +44,9 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       timeout_ms: 5_000
     )
 
+    # Bypass ports are reused across tests; the breaker is keyed by URL.
+    :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
     Bypass.stub(qdrant, :any, :any, fn conn ->
       {:ok, _body, conn} = Plug.Conn.read_body(conn, length: 10_000_000)
 
@@ -912,6 +915,31 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       assert_received {:shadow, %{overlap: +0.0}, %{outcome: :error}}
       refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+    end
+  end
+
+  describe "shadow compare with the kwsearch breaker open" do
+    test "the compare is skipped: no kwsearch call, no sparse leg", %{kw: kw, user: user} do
+      ServiceConfig.put_override(
+        :kwsearch,
+        Keyword.put(ServiceConfig.get(:kwsearch), :breaker_failures, 1)
+      )
+
+      Bypass.down(kw)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_shadow]])
+      opts = [user_id: user.id, limit: 5, vault_id: Ecto.UUID.generate()]
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = Shadow.compare(%{indices: [1], values: [1.0]}, opts)
+      end)
+
+      assert_received {[:engram, :search, :keyword_shadow], ^ref, _, %{outcome: :error}}
+      assert Engram.KeywordStore.Tantivy.Breaker.open?()
+
+      :ok = Shadow.compare(%{indices: [1], values: [1.0]}, opts)
+
+      assert_received {[:engram, :search, :keyword_shadow], ^ref, %{tantivy_ms: +0.0},
+                       %{outcome: :skipped}}
     end
   end
 
