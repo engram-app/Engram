@@ -113,6 +113,25 @@ defmodule Engram.KeywordStore.Tantivy.BreakerTest do
     assert {:ok, :probe} = Breaker.acquire(61_000)
   end
 
+  test "half-open: a probe that sent no request frees the slot, still open", %{ref: ref} do
+    for t <- 0..2, do: fail(t)
+    {:ok, :probe} = Breaker.acquire(30_002)
+
+    :ok = Breaker.release(:probe, :no_request, 30_003)
+
+    refute_received {@event, ^ref, _, %{state: :closed}}
+    assert {:ok, :probe} = Breaker.acquire(30_004)
+  end
+
+  test "closed: a leg that sent no request neither resets nor adds to the run" do
+    fail(0)
+    fail(1)
+    {:ok, :closed} = Breaker.acquire(2)
+    :ok = Breaker.release(:closed, :no_request, 2)
+    fail(3)
+    assert Breaker.acquire(4) == :open
+  end
+
   test "a probe never released (its caller died) frees after the leg timeout" do
     for t <- 0..2, do: fail(t)
     {:ok, :probe} = Breaker.acquire(30_002)

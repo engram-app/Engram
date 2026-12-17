@@ -139,6 +139,36 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
   end
 
+  test "a no-vault search drawn as the half-open probe never closes the breaker",
+       %{kw: kw, user: user} do
+    ServiceConfig.put_override(
+      :kwsearch,
+      Keyword.merge(ServiceConfig.get(:kwsearch), breaker_failures: 1, breaker_open_ms: 1)
+    )
+
+    Bypass.down(kw)
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_breaker]])
+    sparse = %{indices: [1], values: [1.0]}
+    real = [user_id: to_string(user.id), limit: 5]
+    lonely = [user_id: to_string(insert(:user).id), limit: 5]
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+      assert_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :open}}
+      Process.sleep(5)
+
+      # It asked kwsearch nothing, so it proves nothing about kwsearch.
+      assert {:ok, []} = Tantivy.search(sparse, lonely)
+      refute_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :closed}}
+
+      # Its probe slot is free again: the next real leg probes at once.
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+    end)
+
+    assert_received {[:engram, :search, :keyword_breaker], ^ref, _,
+                     %{state: :open, reason: "probe_failed"}}
+  end
+
   test "kwsearch down: hybrid is dense-only and counts a fallback",
        %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
     embed_ok()
