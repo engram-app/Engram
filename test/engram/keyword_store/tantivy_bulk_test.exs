@@ -631,8 +631,10 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       send(holder.pid, :release)
       assert Task.await(holder) == :done
 
-      assert_raise RuntimeError, fn -> ReconcileKeywordIndex.with_lock(fn -> raise "boom" end) end
-      assert ReconcileKeywordIndex.with_lock(fn -> :ran end) == :ran
+      # A closed session's backend ends asynchronously, so the next run may
+      # briefly still see the old holder: retry while busy.
+      assert_raise RuntimeError, fn -> with_lock_once_free(fn -> raise "boom" end) end
+      assert with_lock_once_free(fn -> :ran end) == :ran
     end
 
     test "one queued walk at a time, whatever its args (M7)" do
@@ -968,4 +970,15 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
   end
 
   defp assert_received_nothing_else, do: refute_received({:bulk, _, _})
+
+  defp with_lock_once_free(fun, tries \\ 50) do
+    case ReconcileKeywordIndex.with_lock(fun) do
+      :busy when tries > 0 ->
+        Process.sleep(100)
+        with_lock_once_free(fun, tries - 1)
+
+      result ->
+        result
+    end
+  end
 end
