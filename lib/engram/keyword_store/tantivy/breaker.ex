@@ -30,6 +30,7 @@ defmodule Engram.KeywordStore.Tantivy.Breaker do
   `probe` / `healthy`).
   """
 
+  alias Engram.KeywordStore.Tantivy.Client
   alias Engram.Logger.Metadata
   alias Engram.PersistentAtomics
   alias Engram.ServiceConfig
@@ -111,9 +112,19 @@ defmodule Engram.KeywordStore.Tantivy.Breaker do
 
     case {ticket, unhealthy(result)} do
       {_ticket, nil} -> close(ref)
-      {:probe, _reason} -> reopen(ref, now)
+      {:probe, reason} -> reopen(ref, reason, now)
       {:closed, reason} -> count_failure(ref, reason, now)
     end
+  end
+
+  @doc false
+  # Tests only: Bypass ports are reused across tests, so each test that
+  # points kwsearch at one starts from a closed breaker.
+  @spec reset() :: :ok
+  def reset do
+    ref = ref()
+    for slot <- [@fails, @open_until, @probe_until], do: :atomics.put(ref, slot, 0)
+    :ok
   end
 
   @doc "True while legs are refused (open and no probe due)."
@@ -139,10 +150,17 @@ defmodule Engram.KeywordStore.Tantivy.Breaker do
     :ok
   end
 
-  defp reopen(ref, now) do
-    :atomics.put(ref, @open_until, now + config().open_ms)
-    :atomics.put(ref, @probe_until, 0)
-    emit(:open, "probe_failed")
+  # A probe outliving its hold (`probe_ms`) can fail after a newer probe
+  # already closed the breaker: then it is one more failure in the run, not
+  # a full open window against a kwsearch that is answering again.
+  defp reopen(ref, reason, now) do
+    if :atomics.get(ref, @open_until) == 0 do
+      count_failure(ref, reason, now)
+    else
+      :atomics.put(ref, @open_until, now + config().open_ms)
+      :atomics.put(ref, @probe_until, 0)
+      emit(:open, "probe_failed")
+    end
   end
 
   defp count_failure(ref, reason, now) do
@@ -159,11 +177,15 @@ defmodule Engram.KeywordStore.Tantivy.Breaker do
 
   # nil when kwsearch answered (any 2xx-4xx, a bad body, a refused config);
   # else the bounded label of the outage.
-  defp unhealthy({:ok, _}), do: nil
-  defp unhealthy({:error, {:kwsearch_status, s}}) when s >= 500 or s == 429, do: "status_#{s}"
-  defp unhealthy({:error, {:kwsearch_transport, mod}}), do: Metadata.safe_reason(mod)
-  defp unhealthy({:error, r}) when r in [:timeout, :kwsearch_crashed], do: Metadata.safe_reason(r)
-  defp unhealthy({:error, _answered}), do: nil
+  defp unhealthy({:error, {:kwsearch_status, s} = r}) when s >= 500 or s == 429,
+    do: Client.reason_label(r)
+
+  defp unhealthy({:error, {:kwsearch_transport, _mod} = r}), do: Client.reason_label(r)
+
+  defp unhealthy({:error, r}) when r in [:timeout, :kwsearch_crashed],
+    do: Client.reason_label(r)
+
+  defp unhealthy(_answered), do: nil
 
   defp emit(state, reason) do
     level = if state == :open, do: :warning, else: :info

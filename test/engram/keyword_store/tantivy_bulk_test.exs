@@ -44,6 +44,9 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       timeout_ms: 5_000
     )
 
+    # Bypass ports are reused across tests; the breaker is keyed by URL.
+    :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
     Bypass.stub(qdrant, :any, :any, fn conn ->
       {:ok, _body, conn} = Plug.Conn.read_body(conn, length: 10_000_000)
 

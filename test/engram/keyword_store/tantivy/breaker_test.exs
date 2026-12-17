@@ -140,6 +140,29 @@ defmodule Engram.KeywordStore.Tantivy.BreakerTest do
     assert {:ok, :probe} = Breaker.acquire(30_002 + 1_000 + 1_001)
   end
 
+  test "a stale probe failing after a newer probe closed it does not reopen it" do
+    for t <- 0..2, do: fail(t)
+    {:ok, :probe} = Breaker.acquire(30_002)
+    {:ok, :probe} = Breaker.acquire(32_003)
+    :ok = Breaker.release(:probe, {:ok, []}, 32_010)
+
+    :ok = Breaker.release(:probe, {:error, :timeout}, 32_100)
+
+    assert {:ok, :closed} = Breaker.acquire(32_101)
+  end
+
+  test "reset/0 clears this URL's breaker (tests reuse Bypass ports)" do
+    for t <- 0..2, do: fail(t)
+    assert Breaker.acquire(3) == :open
+
+    :ok = Breaker.reset()
+
+    assert {:ok, :closed} = Breaker.acquire(4)
+    fail(5)
+    fail(6)
+    assert {:ok, :closed} = Breaker.acquire(7)
+  end
+
   test "breakers of two kwsearch URLs are independent" do
     for t <- 0..2, do: fail(t)
     assert Breaker.acquire(3) == :open

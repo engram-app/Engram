@@ -20,6 +20,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   """
 
   alias Engram.KeywordStore.Tantivy.Token
+  alias Engram.Logger.Metadata
   alias Engram.ServiceConfig
 
   @gen 1
@@ -37,6 +38,18 @@ defmodule Engram.KeywordStore.Tantivy.Client do
       req |> Req.post(url: "/search", json: body, auth: {:bearer, token}) |> hits()
     end
   end
+
+  @doc """
+  The bounded label of a search error (`Metadata.safe_reason`, never a
+  response body): the `reason` of the live fallback counter
+  (`Engram.KeywordStore.Tantivy`) and of the breaker
+  (`Engram.KeywordStore.Tantivy.Breaker`), one vocabulary.
+  """
+  @spec reason_label(term()) :: String.t()
+  def reason_label({:kwsearch_status, status}), do: "status_#{status}"
+  def reason_label({:kwsearch_transport, mod}), do: Metadata.safe_reason(mod)
+  def reason_label(:breaker_open), do: "breaker_open"
+  def reason_label(reason), do: Metadata.safe_reason(reason)
 
   defp hits(response) do
     case response do

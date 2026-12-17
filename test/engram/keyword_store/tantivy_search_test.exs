@@ -37,6 +37,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       timeout_ms: 5_000
     )
 
+    # Bypass ports are reused across tests; the breaker is keyed by URL.
+    :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
 

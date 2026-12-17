@@ -228,10 +228,10 @@ defmodule Engram.KeywordStore.Tantivy do
   defp reason({:exit, _}), do: :kwsearch_crashed
   defp reason(nil), do: :timeout
 
-  # Bounded reason only (`Metadata.safe_reason`), never a response body. A
+  # Bounded reason only (`Client.reason_label/1`), never a response body. A
   # leg the open breaker refused logs nothing: the breaker logged opening.
   defp fallback(reason, outcome) do
-    label = reason_label(reason)
+    label = Client.reason_label(reason)
 
     if reason != :breaker_open do
       Logger.warning(
@@ -247,11 +247,6 @@ defmodule Engram.KeywordStore.Tantivy do
 
     {:error, :keyword_degraded}
   end
-
-  defp reason_label({:kwsearch_status, status}), do: "status_#{status}"
-  defp reason_label({:kwsearch_transport, mod}), do: Metadata.safe_reason(mod)
-  defp reason_label(:breaker_open), do: "breaker_open"
-  defp reason_label(reason), do: Metadata.safe_reason(reason)
 
   defp timeout, do: Keyword.get(Engram.ServiceConfig.get(:kwsearch, []), :timeout_ms, 1_000)
 
