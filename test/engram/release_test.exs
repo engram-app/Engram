@@ -88,6 +88,41 @@ defmodule Engram.ReleaseTest do
 
   # #2128: web and worker boot migrators ran one CONCURRENTLY migration at
   # the same time and deadlocked. The lock must make a second migrator wait.
+  # A lock session that lost its backend (network drop, RDS failover,
+  # pg_terminate_backend) has lost its advisory lock. It must not reconnect
+  # silently and let the holder run on unguarded (a second reconcile walk or
+  # migrator would start beside it): the holder dies with it.
+  describe "with_lock_session/2" do
+    test "a holder whose session backend dies is killed, never left running unlocked" do
+      parent = self()
+
+      {holder, ref} =
+        spawn_monitor(fn ->
+          Release.with_lock_session(Repo.config(), fn conn ->
+            %{rows: [[pid]]} = Postgrex.query!(conn, "SELECT pg_backend_pid()", [])
+            send(parent, {:backend, pid})
+            receive do: (:never -> :ok)
+          end)
+        end)
+
+      assert_receive {:backend, backend}, 5_000
+
+      Release.with_lock_session(Repo.config(), fn conn ->
+        Postgrex.query!(conn, "SELECT pg_terminate_backend($1)", [backend])
+      end)
+
+      assert_receive {:DOWN, ^ref, :process, ^holder, _reason}, 5_000
+    end
+
+    test "returns the function's result and closes the session after a raise" do
+      assert Release.with_lock_session(Repo.config(), fn _conn -> :ok end) == :ok
+
+      assert_raise RuntimeError, fn ->
+        Release.with_lock_session(Repo.config(), fn _conn -> raise "boom" end)
+      end
+    end
+  end
+
   describe "with_migration_lock/3" do
     test "a second caller waits until the first one finishes" do
       parent = self()

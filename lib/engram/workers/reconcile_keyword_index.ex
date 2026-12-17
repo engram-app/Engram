@@ -135,20 +135,17 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   # run that kept one pool connection for its walk hit the pool's 15 s
   # checkout limit and was disconnected mid walk (staging job 575454,
   # 2026-12-17). Closing the session releases the lock, even after a raise
-  # or a killed job.
+  # or a killed job; a session that loses its backend kills the job rather
+  # than walk on unlocked.
   @doc false
   @spec with_lock((-> result)) :: result | :busy when result: term()
   def with_lock(fun) do
-    {:ok, conn} = Engram.Release.lock_session(Repo.config())
-
-    try do
+    Engram.Release.with_lock_session(Repo.config(), fn conn ->
       %{rows: [[got?]]} =
         Postgrex.query!(conn, "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", [@lock])
 
       if got?, do: fun.(), else: :busy
-    after
-      GenServer.stop(conn)
-    end
+    end)
   end
 
   @doc """

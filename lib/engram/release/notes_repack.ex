@@ -579,9 +579,7 @@ defmodule Engram.Release.NotesRepack do
   @spec exclude_run(keyword(), (-> boolean()), (boolean() -> result)) :: result
         when result: term()
   def exclude_run(config, pending?, fun) do
-    {:ok, conn} = Engram.Release.lock_session(config)
-
-    try do
+    Engram.Release.with_lock_session(config, fn conn ->
       held =
         match?(
           %{rows: [[true]]},
@@ -598,9 +596,7 @@ defmodule Engram.Release.NotesRepack do
       end
 
       fun.(held)
-    after
-      GenServer.stop(conn)
-    end
+    end)
   end
 
   # `true`, `false`, `:absent` or `:unreadable`.

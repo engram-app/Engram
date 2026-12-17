@@ -376,26 +376,39 @@ defmodule Engram.Release do
   @doc false
   @spec with_migration_lock(keyword(), (-> result), pos_integer()) :: result when result: term()
   def with_migration_lock(config, fun, retry_ms \\ 2_000) do
+    with_lock_session(config, fn conn ->
+      await_migration_lock(conn, retry_ms, true)
+      fun.()
+    end)
+  end
+
+  @doc false
+  # Runs `fun` with a dedicated session (`lock_session/1`) for a session
+  # advisory lock held across a run (`with_migration_lock/3`,
+  # `NotesRepack.exclude_run/3`, `Workers.ReconcileKeywordIndex.with_lock/1`).
+  # Closing it releases the lock even if `fun` raised.
+  @spec with_lock_session(keyword(), (pid() -> result)) :: result when result: term()
+  def with_lock_session(config, fun) do
     {:ok, conn} = lock_session(config)
 
     try do
-      await_migration_lock(conn, retry_ms, true)
-      fun.()
+      fun.(conn)
     after
-      # Closing the session releases the lock, even if `fun` raised.
       GenServer.stop(conn)
     end
   end
 
   @doc false
-  # One dedicated session for a session advisory lock held across a run
-  # (also `Engram.Release.NotesRepack.exclude_run/3`). Closing it releases
-  # the lock even if the holder raised.
+  # One dedicated session, linked to the caller. A lost backend (network
+  # drop, RDS failover, pg_terminate_backend) has lost its advisory locks, so
+  # the session never reconnects (`backoff_type: :stop`, `max_restarts: 0`):
+  # the pool goes down and takes the linked holder with it, instead of the
+  # holder running on unguarded beside a second run.
   @spec lock_session(keyword()) :: GenServer.on_start()
   def lock_session(config) do
     config
-    |> Keyword.drop([:pool, :pool_size, :parameters, :max_lifetime])
-    |> Keyword.put(:pool_size, 1)
+    |> Keyword.drop([:pool, :pool_size, :parameters, :max_lifetime, :backoff_type, :max_restarts])
+    |> Keyword.merge(pool_size: 1, backoff_type: :stop, max_restarts: 0)
     |> Postgrex.start_link()
   end
 
