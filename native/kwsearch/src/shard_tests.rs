@@ -2495,8 +2495,10 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
     let (va, vo, vb) = (u(3), u(4), u(5));
     // The user: one note per doc, so a note never spans two vaults. The
     // filler: 100 docs a note, to keep note markers few.
-    let note =
-        |user: Uuid, i: u64| Uuid::from_u64_pair(60, if user == a { i } else { 1 << 40 | i / 100 });
+    let note = |user: Uuid, i: u64| {
+        let lo = if user == a { i } else { (1 << 40) | (i / 100) };
+        Uuid::from_u64_pair(60, lo)
+    };
     let point = |i: u64| Uuid::from_u64_pair(61, i);
     let t = |pairs: &[(u32, u32)]| pairs.iter().copied().collect::<BTreeMap<_, _>>();
     let (mut seq, mut i) = (0i64, 0u64);
