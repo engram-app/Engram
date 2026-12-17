@@ -41,15 +41,5 @@ defmodule Engram.BoundedTask do
     :busy
   end
 
-  defp slots(key) do
-    case :persistent_term.get({__MODULE__, key}, nil) do
-      nil ->
-        ref = :atomics.new(1, [])
-        :persistent_term.put({__MODULE__, key}, ref)
-        ref
-
-      ref ->
-        ref
-    end
-  end
+  defp slots(key), do: Engram.PersistentAtomics.get({__MODULE__, key}, 1)
 end

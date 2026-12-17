@@ -258,6 +258,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # closure but holds no data itself. No Logger call, never touches
     # content, a path, a title or a query.
     "lib/engram/bounded_task.ex",
+    # Node-wide atomics arrays kept in `:persistent_term`
+    # (`Engram.PersistentAtomics`): integers only. No Logger call, never
+    # touches content, a path, a title or a query.
+    "lib/engram/persistent_atomics.ex",
     # Persisted sweep cursors (row ids) and the shared batched-delete loop: no
     # Logger call, never touches content, a path, a title or a query.
     "lib/engram/maintenance/",
