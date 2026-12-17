@@ -89,6 +89,23 @@ defmodule Engram.Search.MMRTest do
     assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
   end
 
+  # A hybrid pool where note X's matches are all sparse-only chunks
+  # (frontmatter, data, canvas) and its prose ranked out of the pool. With
+  # no penalty between them, X's three chunks took three of four slots
+  # ahead of the dense notes B and C, which do pay a penalty.
+  test "a note's vectorless chunks penalise each other with no dense sibling in the pool" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    a = n.(1.0, [1.0, 0.0], "A.md")
+    x1 = n.(0.9, nil, "X.md")
+    x2 = n.(0.85, nil, "X.md")
+    x3 = n.(0.84, nil, "X.md")
+    b = n.(0.8, [0.6, 0.8], "B.md")
+    c = n.(0.75, [0.0, 1.0], "C.md")
+    z = n.(0.0, [1.0, 0.0], "Z.md")
+
+    assert MMR.rerank([a, x1, x2, x3, b, c, z], 4, 0.3) == [a, x1, c, b]
+  end
+
   test "a non-positive limit picks nothing" do
     cands = [c(0.9, [1.0, 0.0]), c(0.8, [0.0, 1.0])]
     assert MMR.rerank(cands, 0, 0.5) == []
