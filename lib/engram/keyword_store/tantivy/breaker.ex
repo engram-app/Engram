@@ -90,9 +90,23 @@ defmodule Engram.KeywordStore.Tantivy.Breaker do
     end
   end
 
-  @doc "Records the leg run under `ticket`: healthy closes, unhealthy counts."
-  @spec release(ticket(), {:ok, term()} | {:error, term()}, integer()) :: :ok
-  def release(ticket, result, now \\ now_ms()) do
+  @doc """
+  Records the leg run under `ticket`: healthy closes, unhealthy counts.
+  `:no_request` (the leg had nothing to ask, e.g. a user with no vault)
+  says nothing about kwsearch: no state change, and a probe frees its slot
+  so the next leg probes.
+  """
+  @spec release(ticket(), {:ok, term()} | {:error, term()} | :no_request, integer()) :: :ok
+  def release(ticket, result, now \\ now_ms())
+
+  def release(:closed, :no_request, _now), do: :ok
+
+  def release(:probe, :no_request, _now) do
+    :atomics.put(ref(), @probe_until, 0)
+    :ok
+  end
+
+  def release(ticket, result, now) do
     ref = ref()
 
     case {ticket, unhealthy(result)} do

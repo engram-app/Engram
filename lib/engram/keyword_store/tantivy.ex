@@ -179,14 +179,15 @@ defmodule Engram.KeywordStore.Tantivy do
   defp await_leg(:breaker_open), do: {:error, :breaker_open}
 
   defp await_leg({ticket, task}) do
-    result =
+    leg =
       case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
+        {:ok, :no_request} -> :no_request
         {:ok, {:ok, _hits} = ok} -> ok
         other -> {:error, reason(other)}
       end
 
-    :ok = Breaker.release(ticket, result)
-    result
+    :ok = Breaker.release(ticket, leg)
+    answer(leg)
   end
 
   @doc """
@@ -199,24 +200,29 @@ defmodule Engram.KeywordStore.Tantivy do
   def keyword_hits(sparse, search_opts) do
     case Breaker.acquire() do
       {:ok, ticket} ->
-        result = keyword_leg(sparse, search_opts)
-        :ok = Breaker.release(ticket, result)
-        result
+        leg = keyword_leg(sparse, search_opts)
+        :ok = Breaker.release(ticket, leg)
+        answer(leg)
 
       :open ->
         {:error, :breaker_open}
     end
   end
 
+  # No active vault: nothing to read, so no request (kwsearch would answer
+  # 400 to an empty list, counted as a fallback). `:no_request`, not an
+  # empty answer, so the breaker never reads it as kwsearch being healthy.
   defp keyword_leg(sparse, search_opts) do
     user_id = Keyword.fetch!(search_opts, :user_id)
-    # No active vault: nothing to read, so no request (kwsearch would answer
-    # 400 to an empty list, counted as a fallback).
+
     case vault_ids(to_string(user_id), Keyword.get(search_opts, :vault_id)) do
-      [] -> {:ok, []}
+      [] -> :no_request
       vaults -> Client.search(to_string(user_id), vaults, sparse.indices, search_opts)
     end
   end
+
+  defp answer(:no_request), do: {:ok, []}
+  defp answer(result), do: result
 
   defp reason({:ok, {:error, reason}}), do: reason
   defp reason({:exit, _}), do: :kwsearch_crashed
