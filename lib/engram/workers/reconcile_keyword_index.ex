@@ -114,7 +114,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   def perform(%Oban.Job{}) do
     with true <- KeywordStore.feed?() and enabled?(),
          {:ok, epoch} <- Client.epoch() do
-      case locked(fn -> run(epoch, System.system_time(:second)) end) do
+      case with_lock(fn -> run(epoch, System.system_time(:second)) end) do
         :busy ->
           :ok
 
@@ -129,23 +129,26 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     end
   end
 
-  # A session advisory lock on one checked-out connection for the whole
-  # run: a second job (the cron landing on a running walk) gets `:busy`.
-  defp locked(fun) do
-    Repo.checkout(fn ->
-      %{rows: [[got?]]} =
-        Repo.query!("SELECT pg_try_advisory_lock(hashtextextended($1, 0))", [@lock])
+  # A session advisory lock held for the whole run, so a second job (the
+  # cron landing on a running walk) gets `:busy`. It sits on a session of
+  # its own (`Engram.Release.lock_session/1`), never a pooled checkout: a
+  # run that kept one pool connection for its walk hit the pool's 15 s
+  # checkout limit and was disconnected mid walk (staging job 575454,
+  # 2026-12-17). Closing the session releases the lock, even after a raise
+  # or a killed job.
+  @doc false
+  @spec with_lock((-> result)) :: result | :busy when result: term()
+  def with_lock(fun) do
+    {:ok, conn} = Engram.Release.lock_session(Repo.config())
 
-      if got? do
-        try do
-          fun.()
-        after
-          Repo.query!("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [@lock])
-        end
-      else
-        :busy
-      end
-    end)
+    try do
+      %{rows: [[got?]]} =
+        Postgrex.query!(conn, "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", [@lock])
+
+      if got?, do: fun.(), else: :busy
+    after
+      GenServer.stop(conn)
+    end
   end
 
   @doc """

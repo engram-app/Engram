@@ -606,6 +606,35 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Enum.sort(Enum.map(pushed_notes(), & &1["note"])) == rest
     end
 
+    # Staging 2026-12-17 (job 575454): the run held one pooled connection
+    # (`Repo.checkout`) for its whole walk to keep a session lock, so the
+    # pool's 15 s checkout limit disconnected it mid walk. The lock now sits
+    # on a session of its own: the walk holds no pool connection between
+    # its queries.
+    test "the run lock holds no pool connection while the walk runs" do
+      assert ReconcileKeywordIndex.with_lock(fn -> Repo.checked_out?() end) == false
+    end
+
+    test "the run lock: a second run is busy while one holds it, free after a raise" do
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          ReconcileKeywordIndex.with_lock(fn ->
+            send(parent, :held)
+            receive do: (:release -> :done)
+          end)
+        end)
+
+      assert_receive :held, 5_000
+      assert ReconcileKeywordIndex.with_lock(fn -> :ran end) == :busy
+      send(holder.pid, :release)
+      assert Task.await(holder) == :done
+
+      assert_raise RuntimeError, fn -> ReconcileKeywordIndex.with_lock(fn -> raise "boom" end) end
+      assert ReconcileKeywordIndex.with_lock(fn -> :ran end) == :ran
+    end
+
     test "one queued walk at a time, whatever its args (M7)" do
       assert {:ok, %Oban.Job{conflict?: false}} = Oban.insert(ReconcileKeywordIndex.new(%{}))
 
