@@ -535,12 +535,17 @@ fn burst() {
 /// SAME shard, each a KW_FILLER_CHUNKS sample of the corpus re-keyed per
 /// tenant (term ids remapped by a per-tenant hash, as a different HMAC key
 /// would). KW_TRUTH=1 also writes truth rows, so `verify` can check the
-/// index afterwards (mixed, bigtenant).
+/// index afterwards (mixed, bigtenant). KW_SHORT_FILLER=<n>: the first
+/// filler (the one `bench` searches as with KW_BENCH_FILLER=1) instead
+/// holds n chunks cut to their 8 most common terms at tf 1, a short-doc
+/// tenant among long ones: the worst case for the Block-WAND bound's slack
+/// (Engram#3028).
 fn load_eval() {
     let corpus = env("KW_CORPUS", "/secrets/corpus.jsonl");
     let reps = env_n("KW_REPS", 1);
     let fillers = env_n("KW_FILLERS", 0);
     let filler_chunks = env_n("KW_FILLER_CHUNKS", 800);
+    let short = env_n("KW_SHORT_FILLER", 0);
     let truth = env("KW_TRUTH", "0") == "1";
     let user: Uuid = env("KW_EVAL_USER", "00000000-0000-4000-8000-00000000e7a1")
         .parse()
@@ -595,6 +600,14 @@ fn load_eval() {
         });
         write(&mut c, &user, &vault, &mut it);
     }
+    let mut df: HashMap<u32, u32> = HashMap::new();
+    if short > 0 {
+        for (_, _, terms) in &rows {
+            for (t, _) in kwfeed::unpack(terms).unwrap() {
+                *df.entry(t).or_insert(0) += 1;
+            }
+        }
+    }
     let target = shard_of(&user);
     let mut rng = StdRng::seed_from_u64(11);
     let mut placed = 0;
@@ -607,9 +620,17 @@ fn load_eval() {
         }
         placed += 1;
         let v = Uuid::from_u64_pair(fnv(u.as_bytes()), 0);
-        let mut it = (0..filler_chunks).map(|_| {
+        let cut = placed == 1 && short > 0;
+        let n = if cut { short } else { filler_chunks };
+        let mut it = (0..n).map(|_| {
             let (_, note, terms) = &rows[rng.random_range(0..rows.len())];
-            let remapped = kwfeed::unpack(terms).unwrap().into_iter().map(|(t, n)| {
+            let mut terms = kwfeed::unpack(terms).unwrap();
+            if cut {
+                terms.sort_by_key(|(t, _)| std::cmp::Reverse((df[t], *t)));
+                terms.truncate(8);
+                terms.iter_mut().for_each(|p| p.1 = 1);
+            }
+            let remapped = terms.into_iter().map(|(t, n)| {
                 (
                     fnv(&[u.as_bytes().as_slice(), &t.to_le_bytes()].concat()) as u32,
                     n,
