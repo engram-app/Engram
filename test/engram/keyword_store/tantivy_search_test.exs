@@ -341,6 +341,117 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
   end
 
+  defp record_dense(dense, ids) do
+    for {id, i} <- Enum.with_index(ids) do
+      vec = if rem(i, 2) == 0, do: [1.0, 0.0], else: [0.0, 1.0]
+      :ets.insert(QdrantStub, {{dense.port, id}, %{"id" => id, "vector" => %{"dense" => vec}}})
+    end
+  end
+
+  # kwsearch returns ids and scores only. Keyword-only search with
+  # diversity on (the default) runs MMR, which needs each hit's dense
+  # vector: the sparse store returned it with the hits, so the Tantivy
+  # leg attaches it with ONE batched retrieve by point id.
+  describe "dense vectors on keyword-only hits" do
+    test "with_vector: one batched retrieve attaches each hit's dense vector",
+         %{dense: dense, kw: kw, user: user, ids: {a, m, z}} do
+      record_dense(dense, [a, m, z])
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [m, 1.0]]})
+
+      assert {:ok, hits} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 20,
+                 with_vector: true
+               )
+
+      assert Enum.map(hits, &{&1.qdrant_id, &1.score, &1.vector}) == [
+               {z, 9.0, [1.0, 0.0]},
+               {a, 5.0, [0.0, 1.0]},
+               {m, 1.0, [1.0, 0.0]}
+             ]
+
+      assert %{"ids" => [^z, ^a, ^m], "with_vector" => ["dense"]} =
+               QdrantStub.last_retrieve(dense)
+    end
+
+    test "without with_vector no retrieve is made",
+         %{dense: dense, kw: kw, user: user, ids: {a, _m, _z}} do
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      assert {:ok, [hit]} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5
+               )
+
+      refute Map.has_key?(hit, :vector)
+      assert QdrantStub.last_retrieve(dense) == nil
+    end
+
+    test "no hits: no retrieve", %{dense: dense, kw: kw, user: user} do
+      kwsearch(kw, 200, %{"hits" => []})
+
+      assert {:ok, []} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5,
+                 with_vector: true
+               )
+
+      assert QdrantStub.last_retrieve(dense) == nil
+    end
+
+    test "a hit the vector service does not return keeps its place with no vector",
+         %{dense: dense, kw: kw, user: user, ids: {a, m, _z}} do
+      record_dense(dense, [a])
+      kwsearch(kw, 200, %{"hits" => [[m, 9.0], [a, 5.0]]})
+
+      assert {:ok, [%{qdrant_id: ^m, vector: nil}, %{qdrant_id: ^a, vector: [1.0, 0.0]}]} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5,
+                 with_vector: true
+               )
+    end
+
+    test "a failed retrieve still answers the keyword hits, vectorless",
+         %{dense: dense, kw: kw, user: user, ids: {a, _m, _z}} do
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points", fn conn ->
+        reply(conn, 500, %{"status" => "error"})
+      end)
+
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(
+            self(),
+            {:r,
+             Tantivy.search(%{indices: [1], values: [1.0]},
+               user_id: to_string(user.id),
+               limit: 5,
+               with_vector: true
+             )}
+          )
+        end)
+
+      assert_received {:r, {:ok, [%{qdrant_id: ^a, score: 5.0, vector: nil}]}}
+      assert log =~ "keyword hits without dense vectors"
+    end
+
+    test "keyword mode at the default diversity searches with the hits' vectors",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, z}} do
+      record_dense(dense, [a, m, z])
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [m, 1.0]]})
+
+      assert {:ok, results} = Search.search(user, vault, "ferritin", mode: :keyword)
+      assert Enum.map(results, & &1.title) |> Enum.sort() == ~w(alpha mid zulu)
+      assert %{"ids" => ids, "with_vector" => ["dense"]} = QdrantStub.last_retrieve(dense)
+      assert Enum.sort(ids) == Enum.sort([a, m, z])
+    end
+  end
+
   test "note id lists go as base64 of the raw 16-byte ids", %{kw: kw} do
     kwsearch(kw, 200, %{"hits" => []})
     ids = Enum.take(@ids, 2)
