@@ -64,31 +64,6 @@ defmodule Engram.Search.MMRTest do
     assert MMR.rerank([a, other, fm, z], 2, 0.5) == [a, other]
   end
 
-  # A pool with no dense vector at all (a keyword-only page whose store
-  # returned no vectors) carries no similarity information. Treating every
-  # vectorless chunk of a note as identical to the others collapsed the page
-  # to one chunk per note, dropping a note's second-best chunk below a much
-  # weaker chunk of another note.
-  test "vectorless chunks of a note with no dense chunk are not penalised as identical" do
-    n = fn score, path -> %{score: score, vector: nil, source_path: path, vault_id: 1} end
-    x1 = n.(1.0, "X.md")
-    x2 = n.(0.95, "X.md")
-    y = n.(0.9, "Y.md")
-    z = n.(0.0, "Z.md")
-
-    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
-  end
-
-  test "a zero vector counts as no vector for the same-note rule" do
-    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
-    x1 = n.(1.0, [0.0, 0.0], "X.md")
-    x2 = n.(0.95, nil, "X.md")
-    y = n.(0.9, nil, "Y.md")
-    z = n.(0.0, nil, "Z.md")
-
-    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
-  end
-
   # A hybrid pool where note X's matches are all sparse-only chunks
   # (frontmatter, data, canvas) and its prose ranked out of the pool. With
   # no penalty between them, X's three chunks took three of four slots

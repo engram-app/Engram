@@ -46,41 +46,16 @@ defmodule Engram.Search.MMR do
   end
 
   # One integer per note. A candidate without a source_path is its own group.
-  # So is a vectorless candidate whose note has no dense chunk in the pool:
-  # the same-note rule (similarity 1.0) exists so a sparse-only chunk cannot
-  # dodge the penalty against its note's prose. With no prose vector in the
-  # pool there is nothing to compare with, and grouping would treat every
-  # chunk of the note as identical (a vectorless keyword page collapsed to
-  # one chunk per note). Solo, it has no direction: similarity 0.0.
   defp note_groups(candidates) do
-    note = fn c -> {Map.get(c, :vault_id), c.source_path} end
-
-    dense_notes =
-      for %{source_path: path} = c when is_binary(path) <- candidates,
-          dense?(Map.get(c, :vector)),
-          into: MapSet.new(),
-          do: note.(c)
-
     keys =
       candidates
       |> Enum.with_index()
-      |> Enum.map(fn {c, i} ->
-        cond do
-          not is_binary(Map.get(c, :source_path)) -> {:solo, i}
-          MapSet.member?(dense_notes, note.(c)) -> note.(c)
-          true -> {:solo, i}
-        end
+      |> Enum.map(fn
+        {%{source_path: path} = c, _i} when is_binary(path) -> {Map.get(c, :vault_id), path}
+        {_c, i} -> {:solo, i}
       end)
 
     ids = keys |> Enum.uniq() |> Enum.with_index() |> Map.new()
     Enum.map(keys, &Map.fetch!(ids, &1))
   end
-
-  # A vector the NIF would use: a list with a non-zero component (a zero
-  # vector has no direction there either). Anything else, including a value
-  # the NIF refuses, is not dense here; the NIF still validates it.
-  # Hand-rolled so an improper list reaches the NIF's ArgumentError rather
-  # than raising here.
-  defp dense?([x | rest]), do: (is_number(x) and x != 0) or dense?(rest)
-  defp dense?(_v), do: false
 end
