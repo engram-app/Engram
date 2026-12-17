@@ -234,23 +234,26 @@ fn encode(
 /// Per text, its `keyword_feed.terms` column (kwfeed codec: raw counts per
 /// HMAC dim, no BM25 weighting; kwsearch scores at query time). Same
 /// tokenizer and dims as `encode`, through the same `count_terms` pass.
+/// With the call's native peak bytes, for `[:engram, :nif, :call, :stop]`.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn keyword_feed_terms_nif<'a>(
     env: Env<'a>,
     texts: Vec<Binary<'a>>,
     key: Binary<'a>,
     lang: Option<String>,
-) -> Vec<Binary<'a>> {
-    let keyed = keyed(key.as_slice());
-    let (mut memo, mut buf) = (HashMap::new(), String::new());
-    texts
-        .iter()
-        .map(|t| {
-            let text = String::from_utf8_lossy(t.as_slice());
-            let (counts, _) = count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf);
-            to_binary(env, &kwfeed::pack(counts))
-        })
-        .collect()
+) -> (Vec<Binary<'a>>, usize) {
+    memory::measured(|| {
+        let keyed = keyed(key.as_slice());
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        texts
+            .iter()
+            .map(|t| {
+                let text = String::from_utf8_lossy(t.as_slice());
+                let (counts, _) = count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf);
+                to_binary(env, &kwfeed::pack(counts))
+            })
+            .collect()
+    })
 }
 
 fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {

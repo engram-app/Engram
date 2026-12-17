@@ -15,6 +15,7 @@ defmodule Engram.KeywordIndex.QdrantSparse do
   @behaviour Engram.KeywordIndex
 
   alias Engram.Crypto
+  alias Engram.KeywordIndex.Batches
   alias Engram.KeywordIndex.Tokenizer
 
   @doc """
@@ -39,17 +40,6 @@ defmodule Engram.KeywordIndex.QdrantSparse do
     {unpack(packed), doc_len}
   end
 
-  # Bounded NIF calls. Each call runs on a dirty CPU scheduler, which cannot
-  # be preempted and is shared with lang_detect and md_outline (prod has ONE). 256
-  # chunks of at most 2 KB keeps a call well under a second; the token -> dim
-  # memo just restarts per batch.
-  @docs_per_call 256
-  # And this many bytes of text: the encoder's token -> dim memo spans the
-  # call, so a call over merged (30 KB) or floor (1 MiB) documents held every
-  # term of all of them at once. 256 KiB keeps one call, which holds the one
-  # dirty scheduler, a quarter of the old 1 MiB; a text over it still goes
-  # alone (one call, never split).
-  @bytes_per_call 262_144
   # A query's keyword leg reads this many characters. Search input is
   # otherwise bounded only by the request body limit, and NIF memory and
   # time scale with it.
@@ -89,11 +79,11 @@ defmodule Engram.KeywordIndex.QdrantSparse do
     feed = Keyword.get(opts, :feed, false)
 
     texts
-    |> calls()
+    |> Batches.binaries()
     |> Enum.flat_map(fn batch ->
       for encoded <-
             Engram.Native.encode_documents(
-              Enum.map(batch, &IO.iodata_to_binary/1),
+              batch,
               filter_key,
               avgdl / 1,
               lang,
@@ -109,27 +99,6 @@ defmodule Engram.KeywordIndex.QdrantSparse do
 
   defp packed({indices, values, doc_len, terms}),
     do: {%{indices: indices, values: values}, doc_len, terms}
-
-  # Batches of at most `@docs_per_call` texts and `@bytes_per_call` bytes;
-  # a text over the byte budget goes alone.
-  defp calls(texts) do
-    Enum.chunk_while(
-      texts,
-      {[], 0, 0},
-      fn text, {batch, count, bytes} ->
-        size = IO.iodata_length(text)
-
-        if batch != [] and
-             (count == @docs_per_call or bytes + size > @bytes_per_call),
-           do: {:cont, Enum.reverse(batch), {[text], 1, size}},
-           else: {:cont, {[text | batch], count + 1, bytes + size}}
-      end,
-      fn
-        {[], _, _} -> {:cont, {[], 0, 0}}
-        {batch, _, _} -> {:cont, Enum.reverse(batch), {[], 0, 0}}
-      end
-    )
-  end
 
   # Quoted phrases add nothing here: word order is checked at query time
   # (`Engram.Search.PhraseCheck`), so a quoted query encodes as its words.
