@@ -130,17 +130,17 @@ defmodule Engram.KeywordStore.Tantivy do
   # kwsearch answers ids and scores. A keyword-only search that diversifies
   # (`with_vector: true`, set by `Engram.Search` when MMR runs) needs each
   # hit's dense vector, which the sparse store returns with its hits: one
-  # batched retrieve by point id. A hit the vector service lacks, or a failed
-  # retrieve, leaves `vector: nil`; MMR scores such a hit by relevance alone
+  # batched retrieve by point id (`Qdrant.attach_vectors/2`, as hybrid
+  # fusion does). A hit the vector service lacks, or a failed retrieve,
+  # leaves `vector: nil`; MMR scores such a hit by relevance alone
   # (`Engram.Search.MMR`), so the page still answers.
   defp with_vectors([], _search_opts), do: []
 
   defp with_vectors(hits, search_opts) do
     if Keyword.get(search_opts, :with_vector, false) do
-      case Qdrant.retrieve(nil, Enum.map(hits, & &1.qdrant_id), with_vector: true) do
-        {:ok, points} ->
-          vectors = Map.new(points, &{&1.qdrant_id, Map.get(&1, :vector)})
-          Enum.map(hits, &Map.put(&1, :vector, Map.get(vectors, &1.qdrant_id)))
+      case Qdrant.attach_vectors(nil, hits) do
+        {:ok, hits} ->
+          hits
 
         {:error, reason} ->
           Logger.warning(
