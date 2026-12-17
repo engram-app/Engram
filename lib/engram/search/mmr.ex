@@ -32,6 +32,18 @@ defmodule Engram.Search.MMR do
 
   def rerank(candidates, limit, diversity)
       when is_list(candidates) and is_number(diversity) do
+    if Enum.all?(candidates, &no_direction?(Map.get(&1, :vector))),
+      do: Enum.take(candidates, limit),
+      else: select(candidates, limit, diversity)
+  end
+
+  # A pool with no dense vector at all (a keyword-only page from a store
+  # that returned none, or a failed vector retrieve) carries no similarity
+  # information: relevance order. Through the NIF the same-note rule below
+  # would treat every chunk of a note as identical and collapse the page to
+  # one chunk per note. A pool with any dense vector keeps that rule, so a
+  # note of only sparse chunks cannot flood a mixed page.
+  defp select(candidates, limit, diversity) do
     pool = List.to_tuple(candidates)
 
     candidates
@@ -44,6 +56,17 @@ defmodule Engram.Search.MMR do
     )
     |> Enum.map(&elem(pool, &1))
   end
+
+  # nil, or a proper list of numbers that are all zero (no direction in the
+  # NIF either). Anything else, including a value the NIF refuses, goes to
+  # the NIF, which validates it.
+  defp no_direction?(nil), do: true
+  defp no_direction?(v) when is_list(v), do: zero_list?(v)
+  defp no_direction?(_v), do: false
+
+  defp zero_list?([]), do: true
+  defp zero_list?([x | rest]) when is_number(x) and x == 0, do: zero_list?(rest)
+  defp zero_list?(_), do: false
 
   # One integer per note. A candidate without a source_path is its own group.
   defp note_groups(candidates) do
