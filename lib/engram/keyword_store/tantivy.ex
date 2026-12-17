@@ -16,7 +16,9 @@ defmodule Engram.KeywordStore.Tantivy do
   `[:engram, :search, :keyword_fallback]`; `search/3` (keyword mode) reads
   its `on_down` store instead (the sparse store, while it is written:
   `Engram.KeywordStore.search/2`), or with none returns
-  `{:error, :keyword_degraded}`, never an empty list.
+  `{:error, :keyword_degraded}`, never an empty list. While the kwsearch
+  circuit breaker is open (`Tantivy.Breaker`) no leg starts: the same
+  fallback runs at once, counted with reason `breaker_open`.
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
@@ -25,6 +27,7 @@ defmodule Engram.KeywordStore.Tantivy do
   """
 
   alias Engram.KeywordStore.FeedKey
+  alias Engram.KeywordStore.Tantivy.Breaker
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Logger.Metadata
@@ -156,26 +159,54 @@ defmodule Engram.KeywordStore.Tantivy do
   # unlinked task bounded by the client timeout, so a raise (Finch raises on
   # a saturated pool), a crash or a hang is a failed leg the caller falls
   # back from, never the search's own error (`Search.Gate.pool_busy/2` would
-  # read that pool raise as a busy vector store).
-  defp start_leg(sparse, search_opts),
-    do:
-      Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
-        keyword_leg(sparse, search_opts)
-      end)
+  # read that pool raise as a busy vector store). With the breaker open no
+  # task starts and the leg is a failure at once (no timeout to wait out).
+  defp start_leg(sparse, search_opts) do
+    case Breaker.acquire() do
+      {:ok, ticket} ->
+        task =
+          Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
+            keyword_leg(sparse, search_opts)
+          end)
 
-  defp await_leg(task) do
-    case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, _hits} = ok} -> ok
-      other -> {:error, reason(other)}
+        {ticket, task}
+
+      :open ->
+        :breaker_open
     end
+  end
+
+  defp await_leg(:breaker_open), do: {:error, :breaker_open}
+
+  defp await_leg({ticket, task}) do
+    result =
+      case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
+        {:ok, {:ok, _hits} = ok} -> ok
+        other -> {:error, reason(other)}
+      end
+
+    :ok = Breaker.release(ticket, result)
+    result
   end
 
   @doc """
   The keyword leg alone, with no fallback accounting: the shadow compare's
   read (`Engram.KeywordStore.Shadow`), whose failures are its own metric.
+  Behind the same breaker as live legs: `{:error, :breaker_open}` while it
+  is open, and its failures count toward opening it.
   """
   @spec keyword_hits(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def keyword_hits(sparse, search_opts), do: keyword_leg(sparse, search_opts)
+  def keyword_hits(sparse, search_opts) do
+    case Breaker.acquire() do
+      {:ok, ticket} ->
+        result = keyword_leg(sparse, search_opts)
+        :ok = Breaker.release(ticket, result)
+        result
+
+      :open ->
+        {:error, :breaker_open}
+    end
+  end
 
   defp keyword_leg(sparse, search_opts) do
     user_id = Keyword.fetch!(search_opts, :user_id)
@@ -191,14 +222,17 @@ defmodule Engram.KeywordStore.Tantivy do
   defp reason({:exit, _}), do: :kwsearch_crashed
   defp reason(nil), do: :timeout
 
-  # Bounded reason only (`Metadata.safe_reason`), never a response body.
+  # Bounded reason only (`Metadata.safe_reason`), never a response body. A
+  # leg the open breaker refused logs nothing: the breaker logged opening.
   defp fallback(reason, outcome) do
     label = reason_label(reason)
 
-    Logger.warning(
-      "keyword leg failed: #{outcome}",
-      Metadata.with_category(:warning, :search, reason: label)
-    )
+    if reason != :breaker_open do
+      Logger.warning(
+        "keyword leg failed: #{outcome}",
+        Metadata.with_category(:warning, :search, reason: label)
+      )
+    end
 
     :telemetry.execute([:engram, :search, :keyword_fallback], %{count: 1}, %{
       outcome: outcome,
@@ -210,6 +244,7 @@ defmodule Engram.KeywordStore.Tantivy do
 
   defp reason_label({:kwsearch_status, status}), do: "status_#{status}"
   defp reason_label({:kwsearch_transport, mod}), do: Metadata.safe_reason(mod)
+  defp reason_label(:breaker_open), do: "breaker_open"
   defp reason_label(reason), do: Metadata.safe_reason(reason)
 
   defp timeout, do: Keyword.get(Engram.ServiceConfig.get(:kwsearch, []), :timeout_ms, 1_000)

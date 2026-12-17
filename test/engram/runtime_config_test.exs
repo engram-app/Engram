@@ -22,6 +22,22 @@ defmodule Engram.RuntimeConfigTest do
       assert cfg[:keyword_shadow_permille] == 0, "the shadow compare is off by default"
     end
 
+    test "KWSEARCH_BREAKER_*: passed through when set, else the breaker's defaults" do
+      on = Map.put(@kw, "KEYWORD_FEED", "on")
+      unset = RuntimeConfig.keyword_store(getenv(on))[:kwsearch]
+      refute Keyword.has_key?(unset, :breaker_failures)
+      refute Keyword.has_key?(unset, :breaker_open_ms)
+
+      set =
+        on
+        |> Map.merge(%{"KWSEARCH_BREAKER_FAILURES" => "8", "KWSEARCH_BREAKER_OPEN_MS" => "10000"})
+        |> getenv()
+        |> RuntimeConfig.keyword_store()
+
+      assert set[:kwsearch][:breaker_failures] == 8
+      assert set[:kwsearch][:breaker_open_ms] == 10_000
+    end
+
     test "KEYWORD_SHADOW_RATE: a share from 0 to 1, anything else refuses to boot" do
       on = Map.put(@kw, "KEYWORD_FEED", "on")
       cfg = RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_SHADOW_RATE", "0.05")))

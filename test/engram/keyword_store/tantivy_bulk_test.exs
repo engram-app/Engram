@@ -915,6 +915,31 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
     end
   end
 
+  describe "shadow compare with the kwsearch breaker open" do
+    test "the compare is skipped: no kwsearch call, no sparse leg", %{kw: kw, user: user} do
+      ServiceConfig.put_override(
+        :kwsearch,
+        Keyword.put(ServiceConfig.get(:kwsearch), :breaker_failures, 1)
+      )
+
+      Bypass.down(kw)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_shadow]])
+      opts = [user_id: user.id, limit: 5, vault_id: Ecto.UUID.generate()]
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = Shadow.compare(%{indices: [1], values: [1.0]}, opts)
+      end)
+
+      assert_received {[:engram, :search, :keyword_shadow], ^ref, _, %{outcome: :error}}
+      assert Engram.KeywordStore.Tantivy.Breaker.open?()
+
+      :ok = Shadow.compare(%{indices: [1], values: [1.0]}, opts)
+
+      assert_received {[:engram, :search, :keyword_shadow], ^ref, %{tantivy_ms: +0.0},
+                       %{outcome: :skipped}}
+    end
+  end
+
   describe "shadow compare beside live searches (delta N1)" do
     setup %{kw: kw, user: user} do
       # kwsearch's leg errors; only the sparse leg's slot is under test.

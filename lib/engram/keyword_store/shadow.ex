@@ -19,8 +19,10 @@ defmodule Engram.KeywordStore.Shadow do
   sparse top 10 that kwsearch also returned, 1.0 when both are empty; also
   as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`),
   `tantivy_ms` and `sparse_ms`, tagged `outcome`: `ok`, `busy` (the sparse
-  leg was refused by the gate), or `error` when either leg failed (kwsearch down or rebuilding counts here, not in the
-  live fallback counter).
+  leg was refused by the gate), `skipped` while the kwsearch circuit
+  breaker is open (`Tantivy.Breaker`: no kwsearch call, no sparse leg), or
+  `error` when either leg failed (kwsearch down or rebuilding counts here,
+  not in the live fallback counter).
   """
 
   alias Engram.BoundedTask
@@ -55,8 +57,14 @@ defmodule Engram.KeywordStore.Shadow do
   @spec compare(map(), keyword()) :: :ok
   def compare(sparse, search_opts) do
     opts = Keyword.put(search_opts, :limit, @top)
-    {t_us, tantivy} = :timer.tc(fn -> Tantivy.keyword_hits(sparse, opts) end)
 
+    case :timer.tc(fn -> Tantivy.keyword_hits(sparse, opts) end) do
+      {_us, {:error, :breaker_open}} -> emit(:skipped, 0.0, 0, 0)
+      {t_us, tantivy} -> compare_sparse(sparse, opts, tantivy, t_us)
+    end
+  end
+
+  defp compare_sparse(sparse, opts, tantivy, t_us) do
     {s_us, sparse_hits} =
       :timer.tc(fn ->
         Gate.try_run(fn ->
@@ -71,6 +79,10 @@ defmodule Engram.KeywordStore.Shadow do
         _ -> {:error, 0.0}
       end
 
+    emit(outcome, overlap, t_us, s_us)
+  end
+
+  defp emit(outcome, overlap, t_us, s_us) do
     :telemetry.execute(
       [:engram, :search, :keyword_shadow],
       %{

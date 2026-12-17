@@ -306,6 +306,84 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                      %{outcome: :sparse, reason: ":kwsearch_crashed"}}
   end
 
+  # Circuit breaker (`Tantivy.Breaker`): a hung kwsearch costs each search
+  # its full leg timeout. After `breaker_failures` slow legs in a row the
+  # next search must not call kwsearch nor wait for it at all.
+  describe "kwsearch breaker open" do
+    setup %{kw: kw, dense: dense} do
+      test_pid = self()
+
+      ServiceConfig.put_override(:kwsearch,
+        url: "http://localhost:#{kw.port}",
+        allow_http: true,
+        token_keys: [@key],
+        timeout_ms: 300,
+        breaker_failures: 2,
+        breaker_open_ms: 60_000
+      )
+
+      Bypass.stub(kw, "POST", "/search", fn conn ->
+        send(test_pid, :kwsearch_called)
+        Process.sleep(1_000)
+        reply(conn, 200, %{"hits" => []})
+      end)
+
+      # The client gives up first; see the slow-kwsearch test above.
+      Bypass.pass(kw)
+
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+        reply(conn, 200, %{"result" => %{"points" => []}})
+      end)
+
+      :ok
+    end
+
+    defp trip(user, vault) do
+      for _ <- 1..2 do
+        {{:ok, _}, _ref} = keyword_search(user, vault)
+        assert_received :kwsearch_called
+      end
+    end
+
+    test "keyword mode skips kwsearch and its timeout, straight to the sparse store",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+
+      {us, {result, ref}} = :timer.tc(fn -> keyword_search(user, vault) end)
+
+      assert {:ok, _} = result
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: "breaker_open"}}
+    end
+
+    test "hybrid skips the kwsearch leg: dense-only at once",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+      stub(Engram.MockEmbedder, :embed_texts, fn ["ferritin"], _ -> {:ok, [[0.1, 0.2]]} end)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
+
+      {us, _} =
+        :timer.tc(fn ->
+          ExUnit.CaptureLog.capture_log(fn ->
+            send(
+              self(),
+              {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)}
+            )
+          end)
+        end)
+
+      assert_received {:r, {:ok, _}}
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :dense_only, reason: "breaker_open"}}
+    end
+  end
+
   describe "sparse writes stopped (after the cutover)" do
     setup do
       ServiceConfig.put_override(:keyword_sparse_write, false)
