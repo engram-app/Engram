@@ -81,6 +81,30 @@ defmodule Engram.Search.MMRTest do
     assert MMR.rerank([a, x1, x2, x3, b, c, z], 4, 0.3) == [a, x1, c, b]
   end
 
+  # A pool with no dense vector at all (a keyword-only page from a store
+  # that returned no vectors, or a failed vector retrieve) carries no
+  # similarity information. The same-note rule then treated every chunk of
+  # a note as identical and collapsed the page to one chunk per note.
+  test "a pool with no dense vector keeps relevance order" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    x1 = n.(1.0, nil, "X.md")
+    x2 = n.(0.95, nil, "X.md")
+    y = n.(0.9, nil, "Y.md")
+    z = n.(0.0, nil, "Z.md")
+
+    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
+  end
+
+  test "zero vectors count as no dense vector for the whole-pool rule" do
+    n = fn score, vec, path -> %{score: score, vector: vec, source_path: path, vault_id: 1} end
+    x1 = n.(1.0, [0.0, 0.0], "X.md")
+    x2 = n.(0.95, nil, "X.md")
+    y = n.(0.9, nil, "Y.md")
+    z = n.(0.0, [0, 0], "Z.md")
+
+    assert MMR.rerank([x1, x2, y, z], 2, 0.3) == [x1, x2]
+  end
+
   test "a non-positive limit picks nothing" do
     cands = [c(0.9, [1.0, 0.0]), c(0.8, [0.0, 1.0])]
     assert MMR.rerank(cands, 0, 0.5) == []
