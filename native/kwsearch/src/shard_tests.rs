@@ -2709,7 +2709,12 @@ fn bm25_constants_match_tantivy() {
     let w = tantivy::query::Bm25Weight::for_one_term(df as u64, n as u64, 20.0);
     let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
     let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
-    assert!(near(w.max_score(), idf * (1.0 + BM25_K1)), "K1");
+    // `max_score` is `score(255, 2_013_265_944)` and fieldnorm id 255 is
+    // that same length, so the length term does not vanish: tf factor
+    // L / (L + K1 (1 - B + B L / avg)), about 0.957 at avg 20.
+    let l = 2_013_265_944u32 as f32;
+    let max = idf * (1.0 + BM25_K1) * l / (l + BM25_K1 * (1.0 - BM25_B + BM25_B * l / 20.0));
+    assert!(near(w.max_score(), max), "K1 and B at max_score");
     // Fieldnorm id 0 is length 0: tf / (tf + K1 (1 - B)).
     for tf in [1u32, 3, 9] {
         let t = tf as f32;
