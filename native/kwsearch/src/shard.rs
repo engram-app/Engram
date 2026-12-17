@@ -1555,9 +1555,10 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
     out
 }
 
-/// Tantivy's BM25 constants (private in `tantivy::query::bm25`).
-const BM25_K1: Score = 1.2;
-const BM25_B: Score = 0.75;
+/// Tantivy's BM25 constants (private in `tantivy::query::bm25`; the test
+/// `bm25_constants_match_tantivy` fails if an upgrade changes them).
+pub(crate) const BM25_K1: Score = 1.2;
+pub(crate) const BM25_B: Score = 0.75;
 
 /// How far a block's stored max score can undershoot its real max for this
 /// search, as a factor (>= 1) to divide the Block-WAND bar by.

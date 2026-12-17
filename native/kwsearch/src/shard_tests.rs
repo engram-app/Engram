@@ -2698,3 +2698,22 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
         }
     }
 }
+
+// The Block-WAND slack copies Tantivy's private BM25 constants: a Tantivy
+// upgrade that changes them fails here instead of silently voiding the
+// bound (review of Engram#3028).
+#[test]
+fn bm25_constants_match_tantivy() {
+    use crate::shard::{BM25_B, BM25_K1};
+    let (df, n) = (10.0f32, 100.0f32);
+    let w = tantivy::query::Bm25Weight::for_one_term(df as u64, n as u64, 20.0);
+    let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    assert!(near(w.max_score(), idf * (1.0 + BM25_K1)), "K1");
+    // Fieldnorm id 0 is length 0: tf / (tf + K1 (1 - B)).
+    for tf in [1u32, 3, 9] {
+        let t = tf as f32;
+        let want = idf * (1.0 + BM25_K1) * t / (t + BM25_K1 * (1.0 - BM25_B));
+        assert!(near(w.score(0, tf), want), "B at tf {tf}");
+    }
+}
