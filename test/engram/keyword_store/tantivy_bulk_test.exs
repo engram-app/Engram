@@ -551,6 +551,41 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(note)
     end
 
+    # Prod's walk was discarded on every run (ArgumentError in
+    # `keyword_feed_terms_nif/3`): a note merged over its points cap keeps
+    # its merged chunk's keyword text as iodata, and the NIF takes binaries.
+    test "a note merged over its points cap (iodata keyword text) is pushed whole", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      insert(:user_limit_override, user: user, key: "note_points_cap", value: %{"v" => 2})
+      pad = String.duplicate("lorem ipsum dolor ", 30)
+
+      content =
+        "# Big\n\n" <>
+          Enum.map_join(1..6, "\n\n", &"## S#{&1}\n\nsection#{&1} ferritin body. #{pad}")
+
+      note = indexed_note!(user, vault, "Big.md", content)
+
+      assert %{rows: [[merged]]} =
+               Repo.query!(
+                 "SELECT count(*) FROM chunk_points WHERE note_id = $1 AND member_fps IS NOT NULL",
+                 [Ecto.UUID.dump!(note.id)]
+               )
+
+      assert merged > 0, "precondition: the note holds a merged point"
+
+      kwsearch(kw)
+      assert ReconcileKeywordIndex.run(%{id: "e1", rebuilding: true}, 1_000) == :done
+      assert %{"skipped" => 0} = Cursor.get("keyword_reconcile")
+
+      [n] = pushed_notes()
+      assert n["note"] == note.id
+      assert Enum.sort(Enum.map(n["docs"], & &1["point"])) == chunk_points(note)
+      assert Enum.all?(n["docs"], &(byte_size(Base.decode64!(&1["terms_b64"])) > 0))
+    end
+
     test "a keyless note whose path does not derive is skipped, and the walk never says rebuilt",
          %{kw: kw, user: user, vault: vault} do
       :ok = Engram.KeylessNotes.install_shape!()
