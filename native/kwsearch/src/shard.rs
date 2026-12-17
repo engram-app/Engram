@@ -1532,6 +1532,41 @@ impl Shard {
         out
     }
 
+    /// Live chunk docs of every user in the shard (their stats docs'
+    /// `sdocs` summed) for /metrics: one read per user, not per chunk.
+    pub fn live_docs(&self) -> u64 {
+        use tantivy::{DocSet, TERMINATED};
+        let s = self.reader.searcher();
+        let mut n = 0;
+        for seg in s.segment_readers() {
+            let (Ok(inv), Ok(sdocs)) = (
+                seg.inverted_index(self.f.suser),
+                seg.fast_fields().u64("sdocs"),
+            ) else {
+                continue;
+            };
+            let Ok(mut users) = inv.terms().stream() else {
+                continue;
+            };
+            let alive = seg.alive_bitset();
+            while users.advance() {
+                let Ok(mut p) =
+                    inv.read_postings_from_terminfo(users.value(), IndexRecordOption::Basic)
+                else {
+                    continue;
+                };
+                let mut doc = p.doc();
+                while doc != TERMINATED {
+                    if alive.is_none_or(|a| a.is_alive(doc)) {
+                        n += sdocs.first(doc).unwrap_or(0);
+                    }
+                    doc = p.advance();
+                }
+            }
+        }
+        n
+    }
+
     /// (segments, deleted docs) for /metrics.
     pub fn segment_stats(&self) -> (usize, u64) {
         let s = self.reader.searcher();
