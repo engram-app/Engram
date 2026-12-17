@@ -45,17 +45,33 @@ defmodule Engram.Native do
   @doc """
   Per text, its `keyword_feed.terms` column for the Tantivy keyword service
   (kwsearch): `(u32 LE dim, u32 LE count)` pairs ascending, the same dims as
-  `encode_query_nif/3` and the BM25 encoder (kwfeed codec, native/kwfeed).
+  `encode_query_nif/3` and the BM25 encoder (kwfeed codec, native/kwfeed),
+  with the call's native peak bytes: `{terms, peak}`.
   """
   def keyword_feed_terms_nif(_texts, _filter_key, _language),
     do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   `keyword_feed_terms_nif/3` (a dirty CPU NIF) with `language` normalized:
-  a stemmer code as an atom or string, or nil.
+  a stemmer code as an atom or string, or nil. Each text may be iodata (a
+  merged chunk's `context_text`): the NIF takes binaries only. Texts go in
+  the sparse encode's bounded batches (`Engram.KeywordIndex.Batches`), each
+  flattened only when reached, so a whole note is neither copied at once nor
+  held on the one dirty CPU scheduler in one call. Every caller (the bulk
+  walk, the index pass and `Tantivy.upsert/3`) comes through here.
+  Emits `[:engram, :nif, :call, :stop]` per batch.
   """
-  def keyword_feed_terms(texts, filter_key, language),
-    do: keyword_feed_terms_nif(texts, filter_key, Engram.KeywordIndex.Tokenizer.lang(language))
+  def keyword_feed_terms(texts, filter_key, language) do
+    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+
+    texts
+    |> Engram.KeywordIndex.Batches.binaries()
+    |> Enum.flat_map(fn batch ->
+      call(:keyword_feed, batch, %{dirty: true}, fn ->
+        keyword_feed_terms_nif(batch, filter_key, lang)
+      end)
+    end)
+  end
 
   @doc """
   Per text, how many of `phrases` it holds as a run of consecutive words
