@@ -323,13 +323,17 @@ defmodule Engram.Release do
   @doc """
   The one ordered list of owner-run boot steps: release K's folder path hash
   drop, release L's `notes.path_*` expand steps, release P's contract, then
-  release R5's `chunks` drop.
+  release R5's `chunks` drop, then T2a's index contract.
   """
   @spec boot_steps() :: [Engram.Release.BootStep.t()]
   def boot_steps,
     do:
       [Engram.Release.FolderHashDrop.step() | Engram.Release.NotesPathExpand.steps()] ++
-        [Engram.Release.NotesPathContract.step(), Engram.Release.ChunksContract.step()]
+        [
+        Engram.Release.NotesPathContract.step(),
+        Engram.Release.ChunksContract.step(),
+        Engram.Release.IndexContract.step()
+      ]
 
   @doc """
   The `kwsearch_feed` role, its grants and its SELECT policies, when the

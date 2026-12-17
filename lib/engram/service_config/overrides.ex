@@ -178,6 +178,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # Release R5's owner-run boot drop of the `chunks` table
     # (`Engram.Release.ChunksContract`), default on. Flag-owned the same way.
     chunks_contract: :boolean,
+    # SQL phase 2 T2a's owner-run boot step (`Engram.Release.IndexContract`):
+    # old index drops and the `name_terms`/`chunk_points` key swaps, default on.
+    index_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
@@ -253,6 +256,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
+    index_contract: :flags_only,
     notes_repack: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
