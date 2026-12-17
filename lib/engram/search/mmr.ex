@@ -33,13 +33,15 @@ defmodule Engram.Search.MMR do
   def rerank(candidates, limit, diversity)
       when is_list(candidates) and is_number(diversity) do
     if Enum.all?(candidates, &no_direction?(Map.get(&1, :vector))),
-      do: Enum.take(candidates, limit),
+      do: candidates |> Enum.sort_by(& &1.score, :desc) |> Enum.take(limit),
       else: select(candidates, limit, diversity)
   end
 
   # A pool with no dense vector at all (a keyword-only page from a store
   # that returned none, or a failed vector retrieve) carries no similarity
-  # information: relevance order. Through the NIF the same-note rule below
+  # information: relevance order, sorted here (stable, so ties keep pool
+  # order as in the NIF) because a grouped pool (`Search.collapse_to_notes/1`)
+  # arrives in path order. Through the NIF the same-note rule below
   # would treat every chunk of a note as identical and collapse the page to
   # one chunk per note. A pool with any dense vector keeps that rule, so a
   # note of only sparse chunks cannot flood a mixed page.
