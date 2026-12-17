@@ -69,8 +69,8 @@ pub fn proc_stat(text: &str) -> Option<(u64, u64)> {
     Some((n(11)? + n(12)?, n(17)?))
 }
 
-/// `/proc/meminfo` value in bytes (the file says kB).
-pub fn meminfo(text: &str, key: &str) -> Option<u64> {
+/// A `Key:  N kB` line in bytes (`/proc/meminfo`, `/proc/self/status`).
+pub fn kb_field(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| {
         let v = l.strip_prefix(key)?.strip_prefix(':')?;
         Some(v.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
@@ -247,11 +247,13 @@ mod tests {
     }
 
     #[test]
-    fn meminfo_in_bytes() {
+    fn kb_fields_in_bytes() {
         let t = "MemTotal:        1000 kB\nMemFree:  10 kB\nMemAvailable:     600 kB\n";
-        assert_eq!(meminfo(t, "MemTotal"), Some(1_024_000));
-        assert_eq!(meminfo(t, "MemAvailable"), Some(614_400));
-        assert_eq!(meminfo(t, "Mem"), None);
+        assert_eq!(kb_field(t, "MemTotal"), Some(1_024_000));
+        assert_eq!(kb_field(t, "MemAvailable"), Some(614_400));
+        assert_eq!(kb_field(t, "Mem"), None);
+        let status = "Name:\tkwsearch\nVmRSS:\t  2048 kB\nThreads:\t9\n";
+        assert_eq!(kb_field(status, "VmRSS"), Some(2_097_152));
     }
 
     #[test]

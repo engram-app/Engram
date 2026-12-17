@@ -22,9 +22,11 @@ pub const BUCKETS: [f64; 12] = [
 
 /// A fixed-bucket latency histogram (lock-free).
 pub struct Hist {
-    /// Per bucket, not cumulative; the render accumulates.
-    counts: [AtomicU64; BUCKETS.len()],
-    count: AtomicU64,
+    /// Per bucket, not cumulative; the render accumulates. The last slot
+    /// holds what is past every bound. The count is their sum, never a
+    /// separate counter: read while an `observe` runs, a separate count
+    /// could lag its bucket and put `+Inf` below `le="10"`.
+    counts: [AtomicU64; BUCKETS.len() + 1],
     sum_us: AtomicU64,
 }
 
@@ -32,7 +34,6 @@ impl Default for Hist {
     fn default() -> Self {
         Hist {
             counts: std::array::from_fn(|_| AtomicU64::new(0)),
-            count: AtomicU64::new(0),
             sum_us: AtomicU64::new(0),
         }
     }
@@ -41,10 +42,11 @@ impl Default for Hist {
 impl Hist {
     pub fn observe(&self, d: Duration) {
         let s = d.as_secs_f64();
-        if let Some(i) = BUCKETS.iter().position(|b| s <= *b) {
-            self.counts[i].fetch_add(1, Relaxed);
-        }
-        self.count.fetch_add(1, Relaxed);
+        let i = BUCKETS
+            .iter()
+            .position(|b| s <= *b)
+            .unwrap_or(BUCKETS.len());
+        self.counts[i].fetch_add(1, Relaxed);
         self.sum_us.fetch_add(d.as_micros() as u64, Relaxed);
     }
 
@@ -55,7 +57,7 @@ impl Hist {
             acc += c.load(Relaxed);
             let _ = writeln!(o, "{name}_bucket{{{labels}le=\"{b}\"}} {acc}");
         }
-        let count = self.count.load(Relaxed);
+        let count = acc + self.counts[BUCKETS.len()].load(Relaxed);
         let _ = writeln!(o, "{name}_bucket{{{labels}le=\"+Inf\"}} {count}");
         let labels = labels.trim_end_matches(',');
         let labels = if labels.is_empty() {
@@ -102,20 +104,46 @@ impl Http {
     }
 }
 
-/// Counts a request in flight until dropped, so a request whose client
-/// went away (its future dropped mid-handler) still leaves the gauge.
-pub struct InFlight<'a>(&'a Http);
+/// Status recorded for a request whose client went away before the
+/// response (nginx's convention): it is counted, not lost.
+pub const CLIENT_CLOSED: u16 = 499;
+
+/// One request from arrival to its response: holds the in-flight gauge and
+/// records the route, status and latency once. When the client goes away
+/// mid-handler (its future dropped), the drop still leaves the gauge and
+/// records `CLIENT_CLOSED` with the time spent, so the slowest requests (the
+/// ones a caller timed out on) stay in the latency histogram.
+pub struct InFlight<'a> {
+    http: &'a Http,
+    route: usize,
+    started: Instant,
+    done: bool,
+}
 
 impl<'a> InFlight<'a> {
-    pub fn new(h: &'a Http) -> Self {
-        h.in_flight.fetch_add(1, Relaxed);
-        InFlight(h)
+    pub fn new(http: &'a Http, route: usize) -> Self {
+        http.in_flight.fetch_add(1, Relaxed);
+        InFlight {
+            http,
+            route,
+            started: Instant::now(),
+            done: false,
+        }
+    }
+
+    pub fn finish(mut self, status: u16) {
+        self.done = true;
+        self.http.record(self.route, status, self.started.elapsed());
     }
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Relaxed);
+        self.http.in_flight.fetch_sub(1, Relaxed);
+        if !self.done {
+            self.http
+                .record(self.route, CLIENT_CLOSED, self.started.elapsed());
+        }
     }
 }
 
@@ -595,14 +623,14 @@ fn render_process(o: &mut String, dir: &std::path::Path) {
         "host_memory_bytes",
         "gauge",
         "Host memory total",
-        mi.as_deref().and_then(|t| sys::meminfo(t, "MemTotal")),
+        mi.as_deref().and_then(|t| sys::kb_field(t, "MemTotal")),
     );
     one(
         o,
         "host_memory_available_bytes",
         "gauge",
         "Host memory available without swapping",
-        mi.as_deref().and_then(|t| sys::meminfo(t, "MemAvailable")),
+        mi.as_deref().and_then(|t| sys::kb_field(t, "MemAvailable")),
     );
     one(
         o,
@@ -656,14 +684,9 @@ fn render_process(o: &mut String, dir: &std::path::Path) {
 }
 
 fn rss_bytes() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
-        })
-        .map_or(0, |kb| kb * 1024)
+    sys::read("/proc/self/status")
+        .and_then(|t| sys::kb_field(&t, "VmRSS"))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -709,11 +732,48 @@ mod tests {
     #[test]
     fn in_flight_drops_back_even_when_abandoned() {
         let h = Http::default();
+        let search = route("/search");
         {
-            let _a = InFlight::new(&h);
-            let _b = InFlight::new(&h);
+            let a = InFlight::new(&h, search);
+            let _b = InFlight::new(&h, search);
             assert_eq!(h.in_flight.load(Relaxed), 2);
+            a.finish(200);
+            assert_eq!(h.in_flight.load(Relaxed), 1);
         }
         assert_eq!(h.in_flight.load(Relaxed), 0);
+    }
+
+    // A request whose client went away (the backend timed out on it) is the
+    // slowest kind: it must still count, under its own status, in both the
+    // request counter and the latency histogram, exactly once.
+    #[test]
+    fn abandoned_requests_are_counted_once() {
+        let s = Stats::default();
+        let search = route("/search");
+        InFlight::new(&s.http, search).finish(200);
+        drop(InFlight::new(&s.http, search));
+        let mut o = String::new();
+        render_http(&mut o, &s);
+        assert!(o.contains("kwsearch_http_requests_total{route=\"search\",code=\"200\"} 1\n"));
+        assert!(o.contains("kwsearch_http_requests_total{route=\"search\",code=\"499\"} 1\n"));
+        assert!(o.contains("kwsearch_http_request_seconds_count{route=\"search\"} 2\n"));
+    }
+
+    // Read while an observe runs (its bucket counted, nothing else yet),
+    // the histogram stays valid: +Inf and _count are never below a bucket.
+    #[test]
+    fn a_histogram_read_mid_observe_stays_cumulative() {
+        let h = Hist::default();
+        h.counts[0].fetch_add(1, Relaxed);
+        let mut o = String::new();
+        h.lines(&mut o, "x", "");
+        let v = |p: &str| {
+            o.lines()
+                .find_map(|l| l.strip_prefix(p)?.strip_prefix(' ')?.parse::<u64>().ok())
+                .unwrap()
+        };
+        assert_eq!(v("x_bucket{le=\"10\"}"), 1);
+        assert_eq!(v("x_bucket{le=\"+Inf\"}"), 1);
+        assert_eq!(v("x_count"), 1);
     }
 }

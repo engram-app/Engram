@@ -441,12 +441,9 @@ async fn track(
     next: axum::middleware::Next,
 ) -> Response {
     let route = crate::metrics::route(req.uri().path());
-    let t = std::time::Instant::now();
-    let _held = crate::metrics::InFlight::new(&app.stats.http);
+    let held = crate::metrics::InFlight::new(&app.stats.http, route);
     let res = next.run(req).await;
-    app.stats
-        .http
-        .record(route, res.status().as_u16(), t.elapsed());
+    held.finish(res.status().as_u16());
     res
 }
 
