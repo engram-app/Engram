@@ -101,6 +101,23 @@ defmodule EngramWeb.AttachmentRefusal do
   # later write: done, the client never writes the file over it.
   def reply(_user, :upload_superseded), do: {404, %{error: "upload_superseded"}, []}
 
+  # Staged (MCP) uploads (spec 2026-12-18 section 7): refused for now, use
+  # the parts protocol (`use`). `reason`: `disabled` (flag off, no staging
+  # bucket, v3 or direct writes off), `busy` (the v3 lane is behind),
+  # `budget` (the hourly v3 budget is spent), `too_large` (past it).
+  def reply(_user, {:staged_unavailable, reason}),
+    do:
+      {409,
+       %{
+         error: "staged_unavailable",
+         reason: Atom.to_string(reason),
+         use: "/api/attachment-uploads"
+       }, []}
+
+  # Up to the single-request limit a file takes one raw `POST
+  # /api/attachments` (spec section 8).
+  def reply(_user, :use_single_request), do: {400, %{error: "use_single_request"}, []}
+
   def reply(_user, reason) when reason in [:too_many_files, :batch_too_large, :too_many_parts],
     do: {413, %{error: Atom.to_string(reason)}, []}
 
