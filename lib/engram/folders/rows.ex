@@ -613,9 +613,8 @@ defmodule Engram.Folders.Rows do
     |> Enum.uniq()
   end
 
-  # A cycle in `parent_id` (never written by this module, but a bad row from any
-  # path must not pin a connection in an endless recursion) is cut at this depth.
-  @max_depth 512
+  # A cycle in `parent_id` is cut at this depth (`WalkSql.max_depth/0`).
+  @max_depth WalkSql.max_depth()
 
   @doc """
   `%{path => id}` for the live rows at `paths`, read only (`ensure_all/3`

@@ -22,7 +22,7 @@ defmodule Engram.DataMigrations.NotePathBlank do
     * `name_key` set and `name_hmac` present (found by name; the
       `notes_kind_shape_v5_check` keyless arm);
     * its `folder_ref_id` chain is live up to a parentless row in the same
-      vault within 512 steps (`Engram.Folders.Rows` `@max_depth`): a keyless
+      vault within `Engram.Folders.WalkSql.max_depth/0` steps: a keyless
       note whose chain does not open has no path, and the manifest and the
       vault tree raise on it. A broken chain stays keyed;
     * its owner's `users` row is readable and not mid DEK rotation
@@ -65,9 +65,9 @@ defmodule Engram.DataMigrations.NotePathBlank do
 
   @batch 200
   @max_fixed 10_000
-  # `Engram.Folders.Rows` `@max_depth`: a chain longer than this never
-  # reaches a parentless row (a cycle), so it does not open.
-  @max_depth 512
+  # A chain longer than this never reaches a parentless row (a cycle), so
+  # it does not open. The one cap every chain walk uses.
+  @max_depth Engram.Folders.WalkSql.max_depth()
 
   # The rows a window would blank, re-checked on `n` itself so the locking
   # read sees the latest version of each row (a writer that re-keyed,
