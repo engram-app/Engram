@@ -81,15 +81,11 @@ defmodule Engram.Repo.Migrations.CreateUploadLinksExpand do
     execute "ALTER TABLE upload_links ENABLE ROW LEVEL SECURITY"
     execute "ALTER TABLE upload_links FORCE ROW LEVEL SECURITY"
 
-    execute "DROP POLICY IF EXISTS tenant_isolation_upload_links ON upload_links"
-
     execute """
     CREATE POLICY tenant_isolation_upload_links ON upload_links
       USING (user_id = (SELECT NULLIF((SELECT current_setting('app.current_tenant', true)), '')::uuid))
       WITH CHECK (user_id = (SELECT NULLIF((SELECT current_setting('app.current_tenant', true)), '')::uuid))
     """
-
-    execute "DROP POLICY IF EXISTS maintenance_all ON upload_links"
 
     execute """
     CREATE POLICY maintenance_all ON upload_links TO engram_maintenance
