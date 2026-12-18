@@ -517,8 +517,8 @@ defmodule Engram.IndexingHugeNotesTest do
   end
 
   defp job_bytes(pid) do
-    case Process.info(pid, [:memory, :binary]) do
-      [memory: m, binary: bins] -> m + Enum.sum(for {_id, size, _refc} <- bins, do: size)
+    case Process.info(pid, :memory) do
+      {:memory, m} -> m + Engram.Test.HeldBinaries.bytes(pid)
       nil -> 0
     end
   end

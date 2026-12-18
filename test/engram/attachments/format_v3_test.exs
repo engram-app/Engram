@@ -24,6 +24,7 @@ defmodule Engram.Attachments.FormatV3Test do
   alias Engram.Repo
   alias Engram.Storage.InMemory
   alias Engram.Test.AttachmentsV3, as: V3
+  alias Engram.Test.HeldBinaries
   alias Engram.Test.InflateGateHolders, as: Holders
   alias Engram.Workers.VerifyAttachment
 
@@ -293,16 +294,19 @@ defmodule Engram.Attachments.FormatV3Test do
       att = V3.v3_row!(user, seed, nil, size: size, plain_fun: seg) |> pending!()
       assert att.sealed_size < div(size, 20)
 
-      :erlang.garbage_collect()
-      base = :erlang.memory(:binary)
-      sampler = sample_peak(self())
+      # The stored object already lives in storage; the job's ranged reads
+      # are slices of it, not new memory, so it is excluded by identity.
+      object = Attachments.stored_object(att)
+      {:ok, held} = Engram.Storage.read_range(object.storage_key, object.version_id, 0, 1)
 
-      assert :ok = run_verify(att)
-      send(sampler, :stop)
-      assert_receive {:peak, peak}, 5_000
+      {result, peak} =
+        HeldBinaries.peak(fn -> run_verify(att) end, skip: HeldBinaries.ids(self()))
+
+      assert :ok = result
+      _ = byte_size(held)
 
       assert %{verified: true} = raw(att.id)
-      assert peak - base < 64 * @mib, "binary delta #{div(peak - base, @mib)} MiB"
+      assert peak < 64 * @mib, "job binary peak #{div(peak, @mib)} MiB"
     end
   end
 
@@ -313,18 +317,6 @@ defmodule Engram.Attachments.FormatV3Test do
 
     for _ <- 1..div(len, 4096), into: <<>> do
       <<:rand.bytes(150)::binary, 0::size(3946 * 8)>>
-    end
-  end
-
-  defp sample_peak(parent) do
-    spawn_link(fn -> sample_loop(parent, :erlang.memory(:binary)) end)
-  end
-
-  defp sample_loop(parent, peak) do
-    receive do
-      :stop -> send(parent, {:peak, peak})
-    after
-      1 -> sample_loop(parent, max(peak, :erlang.memory(:binary)))
     end
   end
 

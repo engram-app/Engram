@@ -566,6 +566,71 @@ fn deletes_are_scoped_by_user() {
     assert_eq!(s.user_stats(&a), (1, len_of(&terms_of(&pa))));
 }
 
+// /metrics reads every shard's live doc count on each scrape: it must be a
+// maintained number, not a walk of every user's stats doc (O(users) per
+// scrape, ~1M term and postings reads at 1M users). It stays exact through
+// edits, a user delete, a vault delete and a reopen.
+#[test]
+fn live_docs_is_maintained_not_walked_per_read() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let walks = s.live_walks.load(Relaxed);
+    let (a, b, va, vb, na, nb) = (u(1), u(2), u(3), u(4), u(5), u(6));
+    let (pa1, pa2, pb) = (u(7), u(8), u(9));
+    let mut r = Rows::new();
+    for p in [pa1, pa2] {
+        r.push(
+            1,
+            2,
+            a,
+            kwfeed::UPSERT,
+            Some(va),
+            Some(na),
+            Some(p),
+            1,
+            None,
+        );
+    }
+    r.push(
+        1,
+        2,
+        b,
+        kwfeed::UPSERT,
+        Some(vb),
+        Some(nb),
+        Some(pb),
+        1,
+        None,
+    );
+    apply_all(&s, &r.out);
+    for _ in 0..3 {
+        assert_eq!(s.live_docs(), 3);
+    }
+    let mut r = Rows {
+        seq: 10,
+        out: vec![],
+    };
+    r.push(3, 4, b, kwfeed::DELETE_USER, None, None, None, 0, None);
+    apply_all(&s, &r.out);
+    assert_eq!(s.live_docs(), 2);
+    let mut r = Rows {
+        seq: 20,
+        out: vec![],
+    };
+    r.push(5, 6, a, kwfeed::DELETE_VAULT, Some(va), None, None, 0, None);
+    apply_all(&s, &r.out);
+    assert_eq!(s.live_docs(), 0);
+    assert_eq!(
+        s.live_walks.load(Relaxed),
+        walks,
+        "a live_docs read walked every user's stats doc"
+    );
+    drop(s);
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    assert_eq!(s.live_docs(), 0);
+}
+
 // A late upsert (higher xid, committed before the delete) never brings a
 // deleted user or vault back, also after a reopen; tombstones expire after
 // their TTL (F12).
@@ -1228,6 +1293,7 @@ fn run_property(seed: u64) {
             }
             s.bulk(&user, 1, &[n], MB, NOW, || true).unwrap();
             s.commit_here(NOW, TTL).unwrap();
+            assert_eq!(s.live_docs(), s.walk_live_docs(), "after a bulk push");
         }
     };
     let dir = tmp();
@@ -1285,6 +1351,11 @@ fn run_property(seed: u64) {
         }
         let last = rows[at + n - 1].clone();
         s.commit((last.xid, last.seq), last.xid, NOW, TTL).unwrap();
+        assert_eq!(
+            s.live_docs(),
+            s.walk_live_docs(),
+            "seed {seed}: the maintained live doc count drifted"
+        );
         if trace {
             let mut v: Vec<u16> = s
                 .dump()
