@@ -245,6 +245,78 @@
     "block": "title: T\nraw: [a, b\ntags:\n  - a\n"
   },
   {
+    "name": "carriage returns stay in a literal block, a lone one is escaped",
+    "order": [
+      "a",
+      "b",
+      "c"
+    ],
+    "values": {
+      "a": "\"a\\r\\nb\"",
+      "b": "\"a\\rb\"",
+      "c": "\"line\\r\\n\""
+    },
+    "block": "a: |-\n  a\r\n  b\nb: \"a\\rb\"\nc: |\n  line\r\n"
+  },
+  {
+    "name": "a BOM is plain, other invisible chars are escaped",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d"
+    ],
+    "values": {
+      "a": "\"\\ufefftitle\"",
+      "b": "\"nbsp\\u00a0x\"",
+      "c": "\"nel\\u0085x\"",
+      "d": "\"ls\\u2028x\""
+    },
+    "block": "a: ﻿title\nb: \"nbsp\\_x\"\nc: \"nel\\Nx\"\nd: \"ls\\Lx\"\n"
+  },
+  {
+    "name": "dates, datetimes and times stay plain",
+    "order": [
+      "a",
+      "b",
+      "c"
+    ],
+    "values": {
+      "a": "\"2024-01-15T10:00:00Z\"",
+      "b": "\"10:30\"",
+      "c": "\"2026-09-02T17:00\""
+    },
+    "block": "a: 2024-01-15T10:00:00Z\nb: 10:30\nc: 2026-09-02T17:00\n"
+  },
+  {
+    "name": "keys YAML would misread are quoted",
+    "order": [
+      "yes",
+      "a: b",
+      "#x",
+      "1.5",
+      "﻿k"
+    ],
+    "values": {
+      "#x": "1",
+      "1.5": "1",
+      "a: b": "1",
+      "yes": "1",
+      "﻿k": "1"
+    },
+    "block": "'yes': 1\n'a: b': 1\n'#x': 1\n'1.5': 1\n﻿k: 1\n"
+  },
+  {
+    "name": "lists of maps and nested lists",
+    "order": [
+      "k"
+    ],
+    "values": {
+      "k": "[{\"b\":1,\"a\":[1,2]},[[\"x\"]],{}]"
+    },
+    "block": "k:\n  - a:\n      - 1\n      - 2\n    b: 1\n  - - - x\n  - {}\n"
+  },
+  {
     "name": "a key with no value or raw is dropped",
     "order": [
       "title",

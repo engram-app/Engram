@@ -12,7 +12,10 @@
 //! - any other key is rendered by Ymlr 5.1's rules (`Ymlr.Encode`), ported
 //!   rule for rule: lists as a dash list indented two spaces (what
 //!   Obsidian's Properties editor writes), quoting only where YAML needs it;
-//! - LF only, one trailing newline, "" when nothing is left.
+//! - LF between lines, one trailing newline, "" when nothing is left. A CR
+//!   inside a multi-line value stays in its literal block, as Ymlr writes
+//!   it (YAML readers fold it, so the value reads back with LF); a lone CR
+//!   is escaped.
 //!
 //! The value JSON is decoded as `Jason.decode/1` would (first of a repeated
 //! object key wins, `-0` is the integer 0, a float that overflows is not
@@ -836,6 +839,55 @@ mod tests {
                     ("tags", r#"["a"]"#),
                 ]),
                 m(&[("raw", "raw: [a, b")]),
+            ),
+            (
+                "carriage returns stay in a literal block, a lone one is escaped",
+                s(&["a", "b", "c"]),
+                m(&[
+                    ("a", r#""a\r\nb""#),
+                    ("b", r#""a\rb""#),
+                    ("c", r#""line\r\n""#),
+                ]),
+                none(),
+            ),
+            (
+                "a BOM is plain, other invisible chars are escaped",
+                s(&["a", "b", "c", "d"]),
+                m(&[
+                    ("a", r#""\ufefftitle""#),
+                    ("b", r#""nbsp\u00a0x""#),
+                    ("c", r#""nel\u0085x""#),
+                    ("d", r#""ls\u2028x""#),
+                ]),
+                none(),
+            ),
+            (
+                "dates, datetimes and times stay plain",
+                s(&["a", "b", "c"]),
+                m(&[
+                    ("a", r#""2024-01-15T10:00:00Z""#),
+                    ("b", r#""10:30""#),
+                    ("c", r#""2026-09-02T17:00""#),
+                ]),
+                none(),
+            ),
+            (
+                "keys YAML would misread are quoted",
+                s(&["yes", "a: b", "#x", "1.5", "\u{feff}k"]),
+                m(&[
+                    ("yes", "1"),
+                    ("a: b", "1"),
+                    ("#x", "1"),
+                    ("1.5", "1"),
+                    ("\u{feff}k", "1"),
+                ]),
+                none(),
+            ),
+            (
+                "lists of maps and nested lists",
+                s(&["k"]),
+                m(&[("k", r#"[{"b":1,"a":[1,2]},[["x"]],{}]"#)]),
+                none(),
             ),
             (
                 "a key with no value or raw is dropped",
