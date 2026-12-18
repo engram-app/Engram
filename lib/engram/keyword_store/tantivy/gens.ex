@@ -37,6 +37,14 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
     |> Enum.map(&String.to_integer(String.trim(&1)))
   end
 
+  @doc """
+  Whether generation `gen` is index vnext (gen 2 on): token changes (the
+  script-only stemmer, `LangDetect.for_gen/2`) apply there and never to
+  gen 1 or the sparse store, so a rollback to gen 1 reads today's index.
+  """
+  @spec vnext?(pos_integer()) :: boolean()
+  def vnext?(gen), do: gen >= 2
+
   @spec read_gen() :: pos_integer()
   def read_gen, do: ServiceConfig.get(:kwsearch_read_gen, 1)
 

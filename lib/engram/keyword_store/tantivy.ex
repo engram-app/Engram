@@ -38,20 +38,59 @@ defmodule Engram.KeywordStore.Tantivy do
 
   require Logger
 
-  @doc "Term counts per new chunk (before the transaction); `in_commit/3` writes them."
-  @spec feed_terms([map()], FeedKey.t()) :: [{String.t(), binary()}]
+  @doc """
+  Term counts per new chunk (before the transaction); `in_commit/3` writes
+  them. Each chunk's terms are one binary when every generation the key
+  names tokenizes with one stemmer, else a map of generation to its column
+  (`Feed` writes each generation its own): a note with no language while
+  gen 2 is written gets gen 1's raw column, byte for byte as before, and
+  gen 2's script-stemmed one (`FeedKey.language/2`).
+  """
+  @spec feed_terms([map()], FeedKey.t()) :: [
+          {String.t(), binary() | %{pos_integer() => binary()}}
+        ]
   def feed_terms([], _key), do: []
-  # An entry the sparse encode already counted carries `:terms` (one
-  # tokenizing pass, review #13); only the rest are tokenized here. A seed
-  # section's entry carries empty terms (security F3, `Engram.Indexing`):
-  # a doc with no terms, so kwsearch's point set still equals the chunk
-  # rows (the reconcile's digest, `Tantivy.Digest`).
-  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}) do
-    {counted, todo} = Enum.split_with(entries, &Map.has_key?(&1, :terms))
-    texts = Enum.map(todo, &Map.fetch!(&1, :text))
-    packed = if texts == [], do: [], else: Native.keyword_feed_terms(texts, filter_key, language)
-    Enum.map(counted, &{&1.id, &1.terms}) ++ Enum.zip_with(todo, packed, &{&1.id, &2})
+
+  def feed_terms(entries, %FeedKey{gens: gens} = key) do
+    ids = Enum.map(entries, & &1.id)
+
+    case gens |> Enum.group_by(&FeedKey.language(key, &1)) |> Map.to_list() do
+      [{language, _gens}] ->
+        Enum.zip(ids, columns(entries, key, language))
+
+      groups ->
+        per_gen =
+          for {language, gens} <- groups,
+              columns = columns(entries, key, language),
+              gen <- gens,
+              do: Enum.map(columns, &{gen, &1})
+
+        per_gen |> Enum.zip_with(&Map.new/1) |> then(&Enum.zip(ids, &1))
+    end
   end
+
+  # One column per entry for `language`, in entry order. An entry the
+  # sparse encode already counted carries `:terms` (one tokenizing pass,
+  # review #13) for the key's own language; any other language tokenizes
+  # its text (`Indexing` then counts none, `FeedKey.one_language?/1`). A
+  # seed section's entry carries empty terms in every generation (security
+  # F3, `Engram.Indexing`): a doc with no terms, so kwsearch's point set
+  # still equals the chunk rows (the reconcile's digest, `Tantivy.Digest`).
+  defp columns(entries, %FeedKey{filter_key: filter_key} = key, language) do
+    texts = for e <- entries, not reuse?(e, key, language), do: Map.fetch!(e, :text)
+    packed = if texts == [], do: [], else: Native.keyword_feed_terms(texts, filter_key, language)
+
+    {columns, []} =
+      Enum.map_reduce(entries, packed, fn e, rest ->
+        if reuse?(e, key, language), do: {e.terms, rest}, else: {hd(rest), tl(rest)}
+      end)
+
+    columns
+  end
+
+  defp reuse?(%{terms: <<>>}, _key, _language), do: true
+  defp reuse?(%{terms: _}, %FeedKey{language: language}, language), do: true
+  defp reuse?(%{text: _}, _key, _language), do: false
 
   @doc "The index pass's rows, in its chunk-row transaction: `keep` is authoritative."
   @spec in_commit(map(), [String.t()], [{String.t(), binary()}]) :: :ok

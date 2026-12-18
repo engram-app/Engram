@@ -124,6 +124,13 @@ fn script_lang<'a>(token: &str, lang: &'a str) -> &'a str {
     }
 }
 
+/// The stemmer code kwsearch index vnext (gen 2, `LangDetect.for_gen/2`)
+/// gives a note with no detected language. It names no Snowball algorithm,
+/// so a Latin token stays raw, while a Cyrillic, Greek or Arabic token
+/// stems by its script (`script_lang`), as a query's token always does (a
+/// query's language is never unset). Never in `LANGUAGES`.
+pub const SCRIPT_ONLY: &str = "script";
+
 pub fn stem(token: &str, lang: &str) -> String {
     let lang = if token.is_ascii() {
         lang
@@ -258,6 +265,40 @@ mod tests {
             let full = re!(r"(\p{Latin})\p{Mn}+").replace_all(&full, "$1");
             let mut buf = String::new();
             assert_eq!(super::normalize(&text, &mut buf), full, "{text:?}");
+        }
+    }
+
+    // Gen 2's script-only rule: Cyrillic, Greek and Arabic tokens get the
+    // stem a query's would (a query always has a language), Latin and CJK
+    // tokens stay exactly as with no language.
+    #[test]
+    fn script_only_stems_by_script_and_nothing_else() {
+        use super::{stem_of, tokenize, LANGUAGES, SCRIPT_ONLY};
+        assert!(super::algorithm(SCRIPT_ONLY).is_none());
+        assert!(!LANGUAGES.contains(&SCRIPT_ONLY));
+        for (word, want) in [
+            ("библиотеки", "библиотек"),
+            ("المكتبات", "مكتب"),
+            ("βιβλιοθήκες", "βιβλιοθηκ"),
+        ] {
+            assert_eq!(
+                stem_of(word, Some(SCRIPT_ONLY)).as_deref(),
+                Some(want),
+                "{word}"
+            );
+            assert_eq!(
+                stem_of(word, Some(SCRIPT_ONLY)),
+                stem_of(word, Some("en")),
+                "{word}"
+            );
+            assert_eq!(stem_of(word, None), None);
+        }
+        for text in ["running shoes café", "foo_bar(baz) naïve", "東京都庁 abc"] {
+            assert_eq!(
+                tokenize(text, Some(SCRIPT_ONLY)),
+                tokenize(text, None),
+                "{text}"
+            );
         }
     }
 

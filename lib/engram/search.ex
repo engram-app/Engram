@@ -1414,7 +1414,7 @@ defmodule Engram.Search do
     end
   end
 
-  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.detect(query) || :en
+  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.for_query(query)
 
   # A concrete vault narrows to one id; `vault_ids` narrows to a set (a
   # multi-vault OAuth grant or a subset-restricted API key); neither means an

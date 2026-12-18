@@ -3413,7 +3413,11 @@ defmodule Engram.Indexing do
   # for each chunk's feed terms from the same tokenizing pass (review #13):
   # the elements are then `{sparse, doc_len, terms}`.
   defp encode_sparse(chunks, filter_key, avgdl, language, key) do
-    feed = if match?(%FeedKey{}, key), do: [feed: true], else: []
+    # A key whose generations tokenize with different stemmers (gen 2's
+    # script stems for a note with no language) leaves the feed's columns
+    # to `Tantivy.feed_terms/2`, from the text.
+    feed =
+      if match?(%FeedKey{}, key) and FeedKey.one_language?(key), do: [feed: true], else: []
 
     chunks
     |> Enum.with_index()

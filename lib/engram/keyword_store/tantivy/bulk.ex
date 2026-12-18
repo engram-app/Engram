@@ -75,7 +75,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
 
     {notes, skipped} =
       Enum.reduce(note_ids, {[], 0}, fn id, {acc, skipped} ->
-        case note(user, read, id, vaults) do
+        case note(user, read, id, vaults, gen) do
           {:ok, n} -> {[n | acc], skipped}
           :skip -> {acc, skipped + 1}
         end
@@ -140,11 +140,11 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     read
   end
 
-  defp note(user, read, id, vaults) do
+  defp note(user, read, id, vaults, gen) do
     base = %{note: id, stamp: Map.fetch!(read.stamps, id), xmax: read.xmax}
 
     case Map.fetch(read.notes, id) do
-      {:ok, decrypted} -> live(user, id, decrypted, Map.get(read.rows, id, []), base)
+      {:ok, decrypted} -> live(user, id, decrypted, Map.get(read.rows, id, []), base, gen)
       # Gone or trashed: its docs go, if kwsearch says where they are.
       :error -> gone(Map.get(vaults, id), base)
     end
@@ -165,7 +165,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   defp gone(nil, _base), do: :skip
   defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
 
-  defp live(user, id, decrypted, rows, base) do
+  defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
 
     with {:ok, note} <- decrypted,
@@ -174,7 +174,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
-         docs: Tantivy.feed_terms(docs, key)
+         docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else
       other ->
@@ -191,6 +191,12 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         :skip
     end
   end
+
+  # The batch fills one generation, so its docs carry that generation's
+  # tokens alone (`Tantivy.feed_terms/2`): gen 1's as they always were
+  # (rollback depends on it), gen 2's with its script stems.
+  defp for_gen(nil, _gen), do: nil
+  defp for_gen(key, gen), do: %{key | gens: [gen]}
 
   # A note with no chunk rows has no docs, whatever its content: nothing
   # to parse. One whose path did not derive (a broken folder chain) cannot

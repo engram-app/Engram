@@ -172,6 +172,48 @@ defmodule Engram.KeywordStore.TantivyGensTest do
       assert stamp1 == stamp2
     end
 
+    test "an indexed Russian note: gen 1 keeps raw terms, gen 2 gets the script stems, and a bulk load of gen 2 too",
+         %{kw: kw, user: user, vault: vault} do
+      ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
+      text = "Московские библиотеки открылись после ремонта"
+      note = indexed_note!(user, vault, "Р.md", text)
+      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+
+      dims = fn terms ->
+        for <<d::little-32, _::little-32 <- terms>>, into: MapSet.new(), do: d
+      end
+
+      [stem] =
+        Engram.KeywordIndex.QdrantSparse.encode_query("библиотек", filter_key, :ru).indices
+
+      upserts =
+        for [gen, op, _, _, terms] <- feed_rows_unscoped(note.id),
+            op == @ops.upsert,
+            do: {gen, dims.(terms)}
+
+      by_gen = Enum.group_by(upserts, &elem(&1, 0), &elem(&1, 1))
+      assert Enum.any?(by_gen[2], &(stem in &1))
+      refute Enum.any?(by_gen[1], &(stem in &1)), "gen 1 must keep today's raw tokens"
+
+      kwsearch(kw)
+      test_pid = self()
+
+      Bypass.stub(kw, "POST", "/bulk", fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn, length: 20_000_000)
+        body = Jason.decode!(raw)
+        docs = for n <- body["notes"], d <- n["docs"] || [], do: Base.decode64!(d["terms_b64"])
+        send(test_pid, {:bulk_docs, body["gen"], docs})
+        json(conn, 200, %{"applied" => 1, "stale" => 0, "tomb" => 0, "malformed" => 0})
+      end)
+
+      for gen <- [1, 2] do
+        {:ok, _} = Engram.KeywordStore.Tantivy.Bulk.push(user, [note.id], %{}, gen)
+        assert_receive {:bulk_docs, ^gen, docs}
+        assert docs != []
+        assert Enum.any?(docs, &(stem in dims.(&1))) == (gen == 2), "gen #{gen}"
+      end
+    end
+
     test "by default only gen 1 is written, deletes included", %{user: user, vault: vault} do
       note = Ecto.UUID.generate()
       :ok = Feed.delete_note(%{user_id: user.id, vault_id: vault.id, note_id: note})
