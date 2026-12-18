@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# ci/bin/ghcr-image: prints the release image's GHCR name,
+# ghcr.io/<owner, lowercased>/engram. The one spelling: the amd64 half
+# (verify.yml build-and-publish-image) and the arm64 half
+# (.github/actions/arm64-image) push by digest into it, and
+# ci/bin/assemble-release-index joins both digests from it.
+#
+# Env: GITHUB_REPOSITORY_OWNER (set on every Actions runner).
+set -euo pipefail
+
+owner="${GITHUB_REPOSITORY_OWNER:?}"
+echo "ghcr.io/${owner,,}/engram"

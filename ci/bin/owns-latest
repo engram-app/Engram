@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# ci/bin/owns-latest: does this commit still own GHCR `latest`?
+#
+# bump-staging runs this after the rewrite, right before it opens the bump
+# PR. The join's is_latest (ci/bin/assemble-release-index) is decided at join
+# time and goes stale: "Re-run failed jobs" on bump-staging reuses it after
+# newer commits moved latest, and an older join that won can still reach
+# its bump after a newer commit's. The bump PR is one branch, so a stale
+# bump pins staging backwards. `latest` only moves forward, so "latest
+# carries this commit's RELEASE_SHA" is the current answer.
+#
+# Env: GHCR_IMAGE GITHUB_SHA. Output: owns=true|false to $GITHUB_OUTPUT.
+# Fails (no output) when latest is unreadable or carries no RELEASE_SHA:
+# a rerun then re-checks, instead of guessing either way.
+set -euo pipefail
+
+: "${GHCR_IMAGE:?}" "${GITHUB_SHA:?}" "${GITHUB_OUTPUT:?}"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+if ! current=$(bash "$here/latest-release-sha" "${GHCR_IMAGE}:latest"); then
+  echo "::error::cannot read ${GHCR_IMAGE}:latest; not bumping staging blind. Rerun when GHCR is healthy." >&2
+  exit 1
+fi
+if [ -z "$current" ]; then
+  echo "::error::${GHCR_IMAGE}:latest carries no RELEASE_SHA; cannot tell whether ${GITHUB_SHA} is newest" >&2
+  exit 1
+fi
+if [ "$current" = "$GITHUB_SHA" ]; then
+  echo "owns=true" >> "$GITHUB_OUTPUT"
+else
+  echo "::notice::latest is now ${current}, not ${GITHUB_SHA}: a newer commit owns staging; skipping the bump"
+  echo "owns=false" >> "$GITHUB_OUTPUT"
+fi

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# ci/bin/image-publish-verdict BUILD ARM64 MIRROR
+#
+# Has main CI finished putting this commit's release image in ECR? Each
+# argument is a verify.yml job's "<status>/<conclusion>" (empty when the job
+# has not been created yet or does not exist in that run):
+#   BUILD   build-and-publish-image  (amd64 to GHCR, or decides it exists)
+#   ARM64   publish-image-arm64      (arm64 manifest by digest)
+#   MIRROR  mirror-image-to-ecr      (amd64+arm64 index, GHCR -> ECR)
+# Prints one word: ok, fail or wait. Caller: deploy-prod.yml.
+#
+# The trap: mirror-image-to-ecr reports `skipped` both for a CI/docs-only
+# merge (decision skip, no new image) and when publish-image-arm64
+# failed (ECR has nothing). A reuse (sha tag already published) still
+# mirrors. A skipped mirror therefore
+# counts only when the arm leg succeeded. Runs from before
+# publish-image-arm64 existed have no such job and keep the old rule (a
+# skipped mirror there meant the image already existed).
+set -euo pipefail
+
+build="${1:-}"
+arm="${2:-}"
+mirror="${3:-}"
+
+done_() { [ "${1%%/*}" = completed ]; }
+
+if [ "$build" != completed/success ]; then
+  if done_ "$build"; then echo fail; else echo wait; fi
+  exit 0
+fi
+
+case "$mirror" in
+  completed/success) echo ok ;;
+  completed/skipped)
+    if [ "$arm" = completed/success ] || [ -z "$arm" ]; then echo ok
+    elif done_ "$arm"; then echo fail
+    else echo wait
+    fi
+    ;;
+  completed/*) echo fail ;;
+  *) echo wait ;;
+esac
