@@ -63,6 +63,18 @@ defmodule Engram.PromEx.Reliability do
       `..._attachment_direct_complete_sealed_bytes_total`, tags `[:format,
       :mime_class]`: the v3 saving by mime class (spec section 11). No user,
       no path; `mime_class` is one of 7 values.
+    * `[:engram, :attachments, :staged_seal]` →
+      `..._attachment_staged_seal_total` (and `_plaintext_bytes_total`,
+      `_sealed_bytes_total`), tags `[:result, :mime_class]`: each staged
+      (MCP) upload's seal outcome (`committed`, `adopted`, `superseded`,
+      `hash_mismatch`, `staging_expired`, `failed`, ...); spec 2026-12-18
+      section 11. `[:engram, :attachments, :staged_cleanup_failed]` →
+      `..._attachment_staged_cleanup_failed_total`, tags `[:step]`: a staging
+      plaintext delete failed; alert on any increase.
+      `[:engram, :attachments, :staged_plaintext_age]` →
+      `..._attachment_staged_plaintext_age_seconds`: the oldest session whose
+      plaintext may still be in the staging bucket, set by the hourly expiry
+      sweep; alert past 7200 s (2 h), the plaintext-exposure alarm.
     * `[:engram, :abuse, :inactivity_sweep_failed]` →
       `..._inactivity_sweep_failed_total`, tags `[:step, :kind]` — one user's
       step in the daily inactivity sweep raised, exited, threw or returned an
@@ -108,8 +120,10 @@ defmodule Engram.PromEx.Reliability do
 
   use PromEx.Plugin
 
+  alias Engram.Attachments.Seal
   alias Engram.PromEx.Buckets
   alias Engram.PromEx.Reliability.{UploadBytesBuckets, UploadMsBuckets}
+  alias Engram.Workers.AttachmentUploadExpiry
 
   @fanout_drain_event [:engram, :fanout_pacer, :drain]
 
@@ -127,7 +141,7 @@ defmodule Engram.PromEx.Reliability do
           event_name: Engram.Attachments.VerifyLane.gauge_event(),
           measurement: :wait_s,
           description:
-            "Wait of the oldest available v3 verify job, seconds. Same DB value on every node: max."
+            "Wait of the oldest available v3 verify or seal job, seconds. Same DB value on every node: max."
         )
       ]
     )
@@ -271,8 +285,47 @@ defmodule Engram.PromEx.Reliability do
         counter(
           metric_prefix ++ [:attachment_direct_start, :files, :total],
           event_name: [:engram, :attachments, :direct_start],
-          description: "Direct upload start answers per file, by format, mime class and result.",
-          tags: [:format, :mime_class, :result]
+          description:
+            "Direct upload start answers per file, by format, mime class, result and kind " <>
+              "(client-sealed or staged).",
+          tags: [:format, :mime_class, :result, :kind]
+        ),
+        counter(
+          metric_prefix ++ [:attachment_staged_seal, :total],
+          event_name: Seal.event(),
+          description: "Staged upload seal outcomes, by result and mime class.",
+          tags: [:result, :mime_class]
+        ),
+        sum(
+          metric_prefix ++ [:attachment_staged_seal, :plaintext_bytes, :total],
+          event_name: Seal.event(),
+          measurement: :plaintext_bytes,
+          description:
+            "Plaintext bytes of staged upload seal outcomes, by result and mime class.",
+          tags: [:result, :mime_class]
+        ),
+        sum(
+          metric_prefix ++ [:attachment_staged_seal, :sealed_bytes, :total],
+          event_name: Seal.event(),
+          measurement: :sealed_bytes,
+          description: "Sealed bytes of staged upload seal outcomes, by result and mime class.",
+          tags: [:result, :mime_class]
+        ),
+        counter(
+          metric_prefix ++ [:attachment_staged_cleanup_failed, :total],
+          event_name: [:engram, :attachments, :staged_cleanup_failed],
+          description:
+            "Staged upload plaintext deletes that failed (row kept for retry, or inside a " <>
+              "vault or account delete), by step. Alert on any increase.",
+          tags: [:step]
+        ),
+        last_value(
+          metric_prefix ++ [:attachment_staged_plaintext_age_seconds],
+          event_name: AttachmentUploadExpiry.gauge_event(),
+          measurement: :age_s,
+          description:
+            "Age of the oldest staged session whose plaintext may still be in the staging " <>
+              "bucket, seconds (hourly). Alert past 7200."
         ),
         sum(
           metric_prefix ++ [:attachment_direct_complete, :plaintext_bytes, :total],

@@ -7,6 +7,14 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   (kept so a retried complete gets its attachment) loses only its row, 24h
   after it completed: its blob is the attachment's. Storage failures are
   logged and skipped; the bucket lifecycle rule is the backstop.
+
+  A second paged pass covers staged (MCP) sessions whose plaintext may
+  still be in the staging bucket (`staging_key` set; spec 2026-12-18
+  section 10), by start time whatever their `updated_at`: open at
+  #{12} h, not committed at #{24} h, or already ended with bytes left (a
+  failed delete to retry). Storage first: the row keeps its pointer until
+  the staging delete succeeds. It also reports the age of the oldest such
+  session, the plaintext-exposure gauge (alert at 2 h).
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
@@ -21,6 +29,12 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
 
   @cutoff_hours 24
   @batch 100
+  @staged_open_hours 12
+  @staged_uncommitted_hours 24
+  @gauge_event [:engram, :attachments, :staged_plaintext_age]
+
+  @doc "The plaintext-exposure gauge event (`%{age_s: seconds}`, 0 when none)."
+  def gauge_event, do: @gauge_event
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(10)
@@ -31,8 +45,77 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
     Repo.maintenance_only(
       "attachment_upload_expiry",
       "RLS is enforced and no maintenance pool is configured",
-      fn -> sweep(DateTime.add(DateTime.utc_now(), -@cutoff_hours * 3600, :second)) end
+      fn ->
+        now = DateTime.utc_now()
+        :ok = sweep(DateTime.add(now, -@cutoff_hours * 3600, :second))
+        :ok = sweep_staged(now)
+        staged_gauge(now)
+      end
     )
+  end
+
+  # Staged sessions with staging bytes (the `staging_key IS NOT NULL`
+  # partial index on `inserted_at`), paged by start time. Each is ended and
+  # cleaned (`Uploads.expire_staged/1`) when it is open past 12 h, not
+  # committed past 24 h, or already ended; a sealing one under 24 h is left
+  # to its job. Terminates: a row is visited once per run (`seen`).
+  defp sweep_staged(now, seen \\ [], after_at \\ nil) do
+    repo = Repo.maintenance()
+    open_cut = DateTime.add(now, -@staged_open_hours * 3600, :second)
+    sealing_cut = DateTime.add(now, -@staged_uncommitted_hours * 3600, :second)
+
+    batch =
+      Repo.cross_tenant(fn ->
+        repo.all(
+          from(u in Upload,
+            where: not is_nil(u.staging_key) and u.id not in ^seen,
+            where: ^if(after_at, do: dynamic([u], u.inserted_at >= ^after_at), else: true),
+            order_by: u.inserted_at,
+            limit: @batch
+          )
+        )
+      end)
+
+    if batch == [] do
+      :ok
+    else
+      for up <- batch do
+        case staged_due(up, open_cut, sealing_cut) do
+          # Kept for the status route; the idle pass deletes the row later.
+          :retry_delete -> _ = Uploads.release_staging(up)
+          :expire -> expire(up)
+          :wait -> :ok
+        end
+      end
+
+      sweep_staged(now, seen ++ Enum.map(batch, & &1.id), List.last(batch).inserted_at)
+    end
+  end
+
+  defp staged_due(up, open_cut, sealing_cut) do
+    ended? = up.completed_at != nil or up.superseded_at != nil or up.seal_error != nil
+    cut = if up.sealing_at == nil, do: open_cut, else: sealing_cut
+
+    cond do
+      ended? -> :retry_delete
+      DateTime.compare(up.inserted_at, cut) == :lt -> :expire
+      true -> :wait
+    end
+  end
+
+  # The age of the oldest session whose plaintext may still be in the
+  # staging bucket (the pointer index's minimum).
+  defp staged_gauge(now) do
+    repo = Repo.maintenance()
+
+    oldest =
+      Repo.cross_tenant(fn ->
+        repo.one(from(u in Upload, where: not is_nil(u.staging_key), select: min(u.inserted_at)))
+      end)
+
+    age = if oldest, do: max(DateTime.diff(now, oldest, :second), 0), else: 0
+    :telemetry.execute(@gauge_event, %{age_s: age}, %{})
+    :ok
   end
 
   # Pages until a scan finds nothing. Terminates: expire/1 removes the row even
