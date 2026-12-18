@@ -69,9 +69,13 @@ defmodule Engram.Telemetry.ObanDiscardHandler do
     # `Engram.Telemetry.error_kind/1` — the exception module or leading error
     # atom — so operators get the root-cause class without the secret payload.
     error_kind = Engram.Telemetry.error_kind(metadata[:reason])
+    error_message = safe_error_message(metadata[:kind], metadata[:reason])
+    # Module.function/arity only. Never `Exception.format_stacktrace/1`: it
+    # inspects the failing call's argument values (user content, secrets).
+    location = Metadata.format_location(metadata[:stacktrace])
 
     Logger.warning(
-      "Oban job discarded after max_attempts: worker=#{worker} queue=#{inspect(queue)} job_id=#{inspect(Map.get(job, :id))} attempt=#{inspect(Map.get(job, :attempt))}/#{inspect(Map.get(job, :max_attempts))} error_kind=#{error_kind}",
+      "Oban job discarded after max_attempts: worker=#{worker} queue=#{inspect(queue)} job_id=#{inspect(Map.get(job, :id))} attempt=#{inspect(Map.get(job, :attempt))}/#{inspect(Map.get(job, :max_attempts))} error_kind=#{error_kind} error=#{error_message} at=#{location}",
       Metadata.with_category(:warning, :oban,
         worker: worker,
         queue: queue,
@@ -79,6 +83,8 @@ defmodule Engram.Telemetry.ObanDiscardHandler do
         attempt: Map.get(job, :attempt),
         max_attempts: Map.get(job, :max_attempts),
         error_kind: error_kind,
+        error_message: error_message,
+        location: location,
         reason_label: :oban_discarded
       )
     )
