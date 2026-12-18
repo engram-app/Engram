@@ -136,6 +136,12 @@ defmodule Engram.ServiceConfig.Overrides do
     attachments_v3_direct_read: :boolean,
     v3_backpressure_age: {:integer, 1..86_400},
     v3_backpressure_bytes: {:integer, 0..17_592_186_044_416},
+    # MCP staged direct uploads (spec 2026-12-18 section 12), default OFF
+    # (`Engram.Attachments.Direct.staged_enabled?/0`): off, the MCP tool
+    # offers no staged section and staged start answers
+    # `staged_unavailable/disabled`; open staged sessions still complete and
+    # seal. Also off while `STORAGE_STAGING_BUCKET` is unset.
+    mcp_staged_uploads: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -237,6 +243,9 @@ defmodule Engram.ServiceConfig.Overrides do
     attachments_v3_direct_read: :db_fallback,
     v3_backpressure_age: :db_fallback,
     v3_backpressure_bytes: :db_fallback,
+    # MCP staged uploads: a reviewed flags PR (with its revert PR) on prod
+    # and staging, a DB row on self-host.
+    mcp_staged_uploads: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
