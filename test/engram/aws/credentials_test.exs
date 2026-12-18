@@ -40,9 +40,14 @@ defmodule Engram.Aws.CredentialsTest do
       assert Credentials.source(:s3, env(@ecs)) == :task_role
     end
 
-    test "the full-URI container endpoint also counts as a task role" do
+    test "the full-URI endpoint counts only with its token file (ex_aws Pod Identity)" do
       full = %{"AWS_CONTAINER_CREDENTIALS_FULL_URI" => "http://127.0.0.1/creds"}
-      assert Credentials.source(:s3, env(full)) == :task_role
+      # ex_aws reads FULL_URI only through Pod Identity, which also needs the
+      # token file; without it ex_aws falls through to EC2 IMDS, not a role.
+      assert Credentials.source(:s3, env(full)) == :none
+
+      pod = Map.put(full, "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/var/run/token")
+      assert Credentials.source(:s3, env(pod)) == :task_role
     end
 
     test "a static key in the process env wins over the task role (ex_aws default chain)" do
@@ -68,6 +73,35 @@ defmodule Engram.Aws.CredentialsTest do
     test "empty strings are not keys" do
       e = Map.merge(@ecs, %{"AWS_ACCESS_KEY_ID" => ""})
       assert Credentials.source(:kms, env(e)) == :task_role
+    end
+  end
+
+  describe "ex_aws_chain/1" do
+    # With Pod Identity unconfigured, ex_aws's :pod_identity link caches
+    # nothing, so it is a GenServer.call into ExAws.Config.AuthCache on every
+    # credential lookup (two per AWS request), queued behind that process's
+    # task-role refresh HTTP call.
+    test "drops Pod Identity from the chain when it is not configured" do
+      chain = Credentials.ex_aws_chain(env(@ecs))
+      assert chain[:access_key_id] == [{:system, "AWS_ACCESS_KEY_ID"}, :instance_role]
+      assert chain[:secret_access_key] == [{:system, "AWS_SECRET_ACCESS_KEY"}, :instance_role]
+    end
+
+    test "keeps Pod Identity, ahead of the task role, when it is configured" do
+      pod = %{
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI" => "http://169.254.170.23/v1/credentials",
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" => "/var/run/token"
+      }
+
+      assert Credentials.ex_aws_chain(env(pod))[:access_key_id] ==
+               [{:system, "AWS_ACCESS_KEY_ID"}, :pod_identity, :instance_role]
+    end
+
+    test "runtime.exs installs the chain before any static key can override it" do
+      src = File.read!(Path.expand("../../../config/runtime.exs", __DIR__))
+      {chain_at, _} = :binary.match(src, "Engram.Aws.Credentials.ex_aws_chain(")
+      {static_at, _} = :binary.match(src, ~s|System.fetch_env!("STORAGE_ACCESS_KEY_ID")|)
+      assert chain_at < static_at
     end
   end
 
