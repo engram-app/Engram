@@ -1058,23 +1058,12 @@ defmodule Engram.Attachments.Uploads do
           delete_object(up.storage_key)
         else
           # Belt and braces: a live row never shares a dropped session's key.
-          unless referenced?(user, vault, up.storage_key), do: delete_object(up.storage_key)
+          unless Attachments.blob_referenced?(user, vault, up.storage_key),
+            do: delete_object(up.storage_key)
         end
       end
 
     :ok
-  end
-
-  defp referenced?(user, vault, storage_key) do
-    {:ok, found?} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.exists?(
-          from(a in Attachments.scoped(user, vault), where: a.storage_key == ^storage_key)
-        )
-      end)
-      |> unwrap()
-
-    found?
   end
 
   # `{:error, :not_found}` when another caller already completed or dropped
