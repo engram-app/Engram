@@ -152,6 +152,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # switch and pace. Names-only reads wait on it (`Location.names_only?/0`).
     note_name_key: :boolean,
     note_name_key_max_fixed: {:integer, 1..1_000_000},
+    # T2d: the live-note path blanking ledger (`DataMigrations.NotePathBlank`),
+    # kill switch (ships off) and pace.
+    note_path_blank: :boolean,
+    note_path_blank_max_fixed: {:integer, 1..1_000_000},
     # S6 step 1b: the root folder reference fill (`DataMigrations.RootRefs`).
     root_refs: :boolean,
     # S6 step 6 phase 2: folder renames leave attachments in place (kill switch).
@@ -238,6 +242,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
     note_name_key: :db_fallback,
+    note_path_blank: :db_fallback,
     folder_table_backfill: :db_fallback,
     name_terms_backfill: :db_fallback,
     note_meta_backfill: :db_fallback,
