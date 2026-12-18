@@ -14,12 +14,14 @@ defmodule Engram.Release.IndexContractTest do
   import Engram.ServiceFlagsHelpers, only: [use_source: 1]
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.Release.BootStep
   alias Engram.Release.IndexContract
   alias Engram.Repo
 
-  @dropped ~w(notes_reconcile_due_v2 chunk_points_note_id_position_index attachments_name_key_live)
+  @dropped ~w(notes_reconcile_due_v2 chunk_points_note_id_position_index)
   @covers ~w(name_terms_key_cover chunk_points_point_id_cover)
   @kept ~w(notes_reconcile_due_v3 chunk_points_note_position_cover attachments_folder_ref_live
+           attachments_name_key_live
            note_links_link_keys_stale_index attachments_link_keys_stale_index
            vault_daily_metrics_user_id_index notes_user_id_vault_id_folder_hmac_index)
   @tables ~w(name_terms chunk_points)
@@ -62,7 +64,7 @@ defmodule Engram.Release.IndexContractTest do
         ).rows
       end)
 
-    assert length(defs) == 6, "test DB lacks the T1a indexes: #{inspect(defs)}"
+    assert length(defs) == 5, "test DB lacks the T1a indexes: #{inspect(defs)}"
 
     on_exit(fn ->
       unboxed(fn ->
@@ -97,7 +99,18 @@ defmodule Engram.Release.IndexContractTest do
     :ok
   end
 
-  defp run, do: unboxed(fn -> IndexContract.run(Repo) end)
+  defp run do
+    [{_, result}] = unboxed(fn -> BootStep.run_all(Repo, [IndexContract.step()]) end)
+    result
+  end
+
+  defp reopen_ledger do
+    unboxed(fn ->
+      Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
+    end)
+
+    Engram.DataMigrations.reset_cache()
+  end
 
   test "before the step: the old indexes and plain keys are present" do
     assert indexes(@dropped) |> Enum.sort() == Enum.sort(@dropped)
@@ -128,6 +141,96 @@ defmodule Engram.Release.IndexContractTest do
                "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'chunk_points'::regclass AND attname = 'point_id'"
              ).rows
            end) == [[true]]
+  end
+
+  # `Engram.Folders.WalkSql.attachment_name_match/0` (the by-path lookup in
+  # a vault with a folder moved without a cascade) probes it by
+  # `(vault_id, name_key)`; `Engram.Attachments.LocationRlsPlanTest` pins
+  # the plan. Dropping it makes that lookup read the vault's attachments.
+  test "attachments_name_key_live survives: the moved-folder by-name lookup reads it" do
+    assert run() == :done
+    assert indexes(["attachments_name_key_live"]) == ["attachments_name_key_live"]
+  end
+
+  test "an INVALID leftover of a failed REINDEX CONCURRENTLY is dropped" do
+    leftover = "note_links_link_keys_stale_index_ccnew"
+
+    on_exit(fn ->
+      unboxed(fn -> Repo.query!("DROP TABLE IF EXISTS index_contract_scratch") end)
+    end)
+
+    # A failed CONCURRENTLY build leaves its index INVALID, as a timed-out
+    # REINDEX leaves `<index>_ccnew`; writes keep maintaining it.
+    invalid =
+      unboxed(fn ->
+        Repo.query!("CREATE TABLE index_contract_scratch (x int)")
+        Repo.query!("INSERT INTO index_contract_scratch VALUES (1), (1)")
+
+        assert {:error, _} =
+                 Repo.query(
+                   "CREATE UNIQUE INDEX CONCURRENTLY #{leftover} ON index_contract_scratch (x)"
+                 )
+
+        Repo.query!("SELECT indisvalid FROM pg_index WHERE indexrelid = $1::regclass", [leftover]).rows
+      end)
+
+    assert invalid == [[false]]
+
+    assert run() == :done
+    assert indexes([leftover]) == []
+  end
+
+  test "a check left by a deferred run is dropped on the rerun after the swap" do
+    assert run() == :done
+
+    unboxed(fn ->
+      Repo.query!(
+        "ALTER TABLE name_terms ADD CONSTRAINT name_terms_key_not_null CHECK (vault_id IS NOT NULL) NOT VALID"
+      )
+    end)
+
+    reopen_ledger()
+    assert run() == :done
+
+    assert unboxed(fn ->
+             Repo.query!(
+               "SELECT conname FROM pg_constraint WHERE conname = 'name_terms_key_not_null'"
+             ).rows
+           end) == []
+  end
+
+  # ADD/DROP CONSTRAINT CHECK take ACCESS EXCLUSIVE: while one waits, every
+  # read of the table queues behind it, so the wait is the 1 s hot-table
+  # bound (3 attempts, about 4 s), not the 5 s default (about 16 s, the
+  # whole boot budget).
+  test "a busy name_terms defers the swap within the short lock wait" do
+    parent = self()
+
+    blocker =
+      Task.async(fn ->
+        unboxed(fn ->
+          Repo.transaction(fn ->
+            Repo.query!("LOCK TABLE name_terms IN ACCESS SHARE MODE")
+            send(parent, :locked)
+
+            receive do
+              :release -> :ok
+            after
+              30_000 -> :ok
+            end
+          end)
+        end)
+      end)
+
+    assert_receive :locked, 5_000
+
+    {us, result} = :timer.tc(fn -> run() end)
+    send(blocker.pid, :release)
+    Task.await(blocker, 35_000)
+
+    assert result == :deferred
+    assert {"name_terms_pkey", false} = key_index("name_terms")
+    assert div(us, 1000) < 8_000, "waited #{div(us, 1000)} ms for the name_terms lock"
   end
 
   test "(note_id, position) stays unique after the old index is dropped" do

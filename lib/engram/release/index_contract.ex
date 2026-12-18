@@ -5,14 +5,17 @@ defmodule Engram.Release.IndexContract do
   `index_contract` v1, flag `index_contract`, default on, never fails boot:
   `Engram.Release.BootStep`). In order:
 
-    1. The three drops of migration 20261217120000 (`DROP INDEX
+    1. The two drops of migration 20261217120000 (`DROP INDEX
        CONCURRENTLY`, no table lock). `notes_reconcile_due_v2` and
        `chunk_points_note_id_position_index` go only while their replacement
        (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`) is
        valid; otherwise the step defers.
     2. `REINDEX INDEX CONCURRENTLY` of the two `*_link_keys_stale_index`es
        when over 1 MB (21.6 MB for 0 entries on prod). They are not dropped:
-       the bookkeeping drain probes are served by them.
+       the bookkeeping drain probes are served by them. A REINDEX that fails
+       or times out leaves an INVALID `<index>_ccnew<n>` (or `_ccold<n>`) copy that every
+       write still maintains; it is dropped at once, and any left by an
+       earlier boot before the next attempt (as `BootStep.build_index/3`).
     3. The primary key swap of `name_terms` and `chunk_points` onto the T1a
        covering unique indexes, one table at a time: a combined
        `CHECK (key IS NOT NULL) NOT VALID`, then `VALIDATE` (no exclusive
@@ -20,7 +23,10 @@ defmodule Engram.Release.IndexContract do
        scan the heap under ACCESS EXCLUSIVE (`chunk_points.point_id` is NOT
        NULL only through its key, which the swap drops). Then `DROP CONSTRAINT`
        plus `ADD CONSTRAINT <same name> PRIMARY KEY USING INDEX <cover>` in
-       one `ALTER` (`BootStep.exclusive/5`, a 1 s lock wait: the table is hot).
+       one `ALTER`. Adding and dropping the check take ACCESS EXCLUSIVE too,
+       so all three run under `BootStep.exclusive/5` with a 1 s lock wait
+       (the tables are hot: search reads `chunk_points`, name lookups
+       `name_terms`; a 5 s wait queues every one of them behind it).
        The covering index takes the key's name, so `name_terms_key_cover` and
        `chunk_points_point_id_cover` no longer exist afterwards. Nothing
        references either key (no foreign keys).
@@ -122,18 +128,62 @@ defmodule Engram.Release.IndexContract do
 
   defp reindex(session) do
     Enum.reduce_while(@reindex, :ok, fn index, :ok ->
-      sql = "SELECT COALESCE(pg_relation_size(to_regclass($1)) > $2, false)"
-
-      case one(session, sql, [index, @reindex_over_bytes]) do
-        true -> halt_unless_ok(BootStep.exec(session, ["REINDEX INDEX CONCURRENTLY #{index}"]))
-        false -> {:cont, :ok}
-        {:defer, _} = defer -> {:halt, defer}
+      # An earlier boot's leftover goes first, whatever the size now.
+      with :ok <- drop_ccnew(session, index, []),
+           :ok <- reindex_if_large(session, index) do
+        {:cont, :ok}
+      else
+        defer -> {:halt, defer}
       end
     end)
   end
 
-  defp halt_unless_ok(:ok), do: {:cont, :ok}
-  defp halt_unless_ok(defer), do: {:halt, defer}
+  defp reindex_if_large(session, index) do
+    sql = "SELECT COALESCE(pg_relation_size(to_regclass($1)) > $2, false)"
+
+    case one(session, sql, [index, @reindex_over_bytes]) do
+      true -> reindex_one(session, index)
+      false -> :ok
+      {:defer, _} = defer -> defer
+    end
+  end
+
+  defp reindex_one(session, index) do
+    case BootStep.exec(session, ["REINDEX INDEX CONCURRENTLY #{index}"]) do
+      :ok ->
+        :ok
+
+      defer ->
+        _ = drop_ccnew(session, index, cleanup: true)
+        defer
+    end
+  end
+
+  # The INVALID copies a failed `REINDEX CONCURRENTLY` of `index` leaves
+  # (`<index>_ccnew`, `<index>_ccnew1`, ..., or `_ccold` when it failed
+  # after the swap): writes keep maintaining them.
+  defp drop_ccnew(session, index, opts) do
+    case BootStep.query(
+           session,
+           """
+           SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND NOT i.indisvalid AND c.relname ~ $1
+           """,
+           ["^" <> index <> "_cc(new|old)[0-9]*$"],
+           opts
+         ) do
+      {:ok, %{rows: rows}} ->
+        BootStep.exec(
+          session,
+          Enum.map(rows, fn [n] -> "DROP INDEX CONCURRENTLY IF EXISTS #{n}" end),
+          opts
+        )
+
+      {:error, e} ->
+        {:defer, e}
+    end
+  end
 
   defp swap(session, %{table: t, key: key, cover: cover} = swap) do
     case one(
@@ -146,7 +196,7 @@ defmodule Engram.Release.IndexContract do
            [t, key]
          ) do
       true ->
-        :ok
+        drop_check(session, swap)
 
       nil ->
         {:defer, {:no_primary_key, key}}
@@ -162,28 +212,45 @@ defmodule Engram.Release.IndexContract do
   end
 
   defp do_swap(session, swap) do
-    [add_check, validate, alter, drop_check] = swap_statements(swap)
+    [add_check, validate, alter, _drop_check] = swap_statements(swap)
 
     with :ok <- unless_check(session, swap, add_check),
          :ok <- BootStep.exec(session, [validate]),
-         :ok <-
-           BootStep.short_lock_wait(session, fn ->
-             BootStep.exclusive(session, alter, name(), "swap #{swap.table}")
-           end) do
-      BootStep.exclusive(session, drop_check, name(), "drop check #{swap.table}")
+         :ok <- hot_exclusive(session, alter, "swap #{swap.table}") do
+      drop_check(session, swap)
+    end
+  end
+
+  # After the swap, and on a rerun whose swap is already done: a check a
+  # deferred earlier run left behind (the drop timed out) is dropped too.
+  defp drop_check(session, %{table: t} = swap) do
+    case check?(session, t) do
+      true -> hot_exclusive(session, List.last(swap_statements(swap)), "drop check #{t}")
+      false -> :ok
+      {:defer, _} = defer -> defer
     end
   end
 
   defp unless_check(session, %{table: t}, add_check) do
-    sql =
-      "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass($1) AND conname = $2)"
-
-    case one(session, sql, [t, "#{t}_key_not_null"]) do
+    case check?(session, t) do
       true -> :ok
-      false -> BootStep.exclusive(session, add_check, name(), "add check #{t}")
+      false -> hot_exclusive(session, add_check, "add check #{t}")
       {:defer, _} = defer -> defer
     end
   end
+
+  defp check?(session, t) do
+    sql =
+      "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass($1) AND conname = $2)"
+
+    one(session, sql, [t, "#{t}_key_not_null"])
+  end
+
+  # ACCESS EXCLUSIVE on a hot table: a 1 s lock wait, so a busy table costs
+  # a deferral, not a 5 s stall of every read queued behind the wait.
+  defp hot_exclusive(session, sql, what),
+    do:
+      BootStep.short_lock_wait(session, fn -> BootStep.exclusive(session, sql, name(), what) end)
 
   defp exists?(session, index), do: one(session, "SELECT to_regclass($1) IS NOT NULL", [index])
 

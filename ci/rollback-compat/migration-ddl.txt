@@ -140,14 +140,13 @@
 
 # index_contract_drops (SQL phase 2 T2a, Engram#3045): `up` is a no-op; the
 # DDL is Engram.Release.IndexContract's boot step, run on the migrator right
-# after the migrations: three DROP INDEX CONCURRENTLY, then per table
+# after the migrations: two DROP INDEX CONCURRENTLY, then per table
 # (name_terms, chunk_points) four ALTER TABLE (add the NOT NULL check, validate
 # it, swap the primary key onto the covering index, drop the check). The
 # REINDEX of the two link-key indexes is skipped under 1 MB (a fresh
 # rollback-compat database). Object identities NOT yet confirmed by a run.
 20261217120000 DROP index public.notes_reconcile_due_v2
 20261217120000 DROP index public.chunk_points_note_id_position_index
-20261217120000 DROP index public.attachments_name_key_live
 20261217120000 ALTER TABLE public.name_terms
 20261217120000 ALTER TABLE public.name_terms
 20261217120000 ALTER TABLE public.name_terms
