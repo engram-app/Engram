@@ -4524,14 +4524,26 @@ defmodule Engram.Indexing do
     end)
   end
 
-  # Replaces the notes' rows: one DELETE for the whole list, then the insert.
   # Not `ON CONFLICT DO NOTHING`: before T3 a trash keeps the rows, and a
   # resurrect can bring new frontmatter, so an existing row may be stale
   # (an old value at the same `key_id`/`ord`, or a key the new text dropped).
-  defp write_attr_rows(_user_id, notes, rows_by_note) do
+  defp write_attr_rows(_user_id, notes, rows_by_note), do: replace_note_attrs(notes, rows_by_note)
+
+  @doc """
+  Replaces the `note_attrs` of `notes` with `rows_by_note` (note id => rows;
+  a missing id leaves that note with none): one DELETE for the whole list,
+  then the inserts in `@insert_batch` chunks, so the cost is constant in the
+  list's length. Evicts the field catalog of each touched vault when a row
+  changed. Runs in the caller's tenant transaction. Shared by revivals and
+  DEK rotation.
+  """
+  @spec replace_note_attrs([map()], %{optional(Ecto.UUID.t()) => [map()]}) :: :ok
+  def replace_note_attrs([], _rows_by_note), do: :ok
+
+  def replace_note_attrs(notes, rows_by_note) do
     ids = Enum.map(notes, & &1.id)
     {deleted, _} = Repo.delete_all(from(a in NoteAttr, where: a.note_id in ^ids))
-    rows = Enum.flat_map(notes, &rows_by_note[&1.id])
+    rows = Enum.flat_map(notes, &Map.get(rows_by_note, &1.id, []))
 
     inserted =
       rows

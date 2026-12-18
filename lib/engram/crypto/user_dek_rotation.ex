@@ -45,7 +45,6 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Logger.Metadata
   alias Engram.Notes.CrdtLineageArchive
   alias Engram.Notes.CrdtUpdateLog
-  alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
   alias Engram.Notes.IndexState
@@ -1280,21 +1279,18 @@ defmodule Engram.Crypto.UserDekRotation do
 
   # `note_attrs` HMACs are under the old key, so the rows are rebuilt from
   # the decrypted frontmatter under the new one.
+  # The seq does not move here, so the shared replace evicts the catalogs
+  # built on the old rows.
   defp rewrite_note_attrs(user_id, notes, flats) do
-    ids = Enum.map(notes, & &1.id)
+    rows_by_note =
+      for note <- notes,
+          flat = flats[note.id],
+          flat != nil,
+          into: %{},
+          do: {note.id, FlatFields.attr_rows(flat, note)}
 
-    {:ok, _} =
-      Repo.with_tenant(user_id, fn ->
-        Repo.delete_all(from(a in Engram.Notes.NoteAttr, where: a.note_id in ^ids))
-
-        _inserted =
-          for note <- notes, flat = flats[note.id], flat != nil do
-            Repo.insert_all(Engram.Notes.NoteAttr, FlatFields.attr_rows(flat, note))
-          end
-
-        # The seq does not move here: drop catalogs built on the old rows.
-        notes |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1)
-      end)
+    {:ok, :ok} =
+      Repo.with_tenant(user_id, fn -> Indexing.replace_note_attrs(notes, rows_by_note) end)
 
     :ok
   end
