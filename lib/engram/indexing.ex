@@ -1345,8 +1345,10 @@ defmodule Engram.Indexing do
               Map.get(prepared, :keyword_pending)
             )
 
-          with {:ok, tier} <- Map.fetch(prepared, :index_tier),
-               do: stamp_index_tier(note, tier, Map.get(prepared, :chunk_count))
+          case Map.fetch(prepared, :index_tier) do
+            {:ok, tier} -> :ok = stamp_index_tier(note, tier, Map.get(prepared, :chunk_count))
+            :error -> :ok
+          end
 
           # The version only when every point was written this pass (none
           # reused): a reused point may predate `n`, and is the backfill's.
@@ -1542,9 +1544,12 @@ defmodule Engram.Indexing do
         :ok
 
       {^expected, _} ->
-        IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
-          set: [index_tier: tier, chunk_count: chunk_count]
-        )
+        {_, _} =
+          IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
+            set: [index_tier: tier, chunk_count: chunk_count]
+          )
+
+        :ok
 
       nil ->
         :ok
@@ -4534,10 +4539,10 @@ defmodule Engram.Indexing do
       end)
       |> Enum.sum()
 
-    if inserted > 0 do
-      for vault_id <- notes |> Enum.map(& &1.vault_id) |> Enum.uniq(),
-          do: FieldCatalog.evict(vault_id)
-    end
+    :ok =
+      if inserted > 0,
+        do: notes |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1),
+        else: :ok
 
     :ok
   end

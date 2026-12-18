@@ -1421,16 +1421,16 @@ defmodule Engram.Workers.EmbedNote do
         |> Repo.update_all([])
       end)
 
-    if count > 0 do
-      {:ok, _} = Repo.with_tenant(note.user_id, fn -> IndexState.sync!([note.id]) end)
-    end
-
-    if count == 0 do
-      Logger.debug(
-        "embed_hash stamp skipped (concurrent edit)",
-        Metadata.with_category(:debug, :search, note_id: note.id)
-      )
-    end
+    :ok =
+      if count > 0 do
+        {:ok, :ok} = Repo.with_tenant(note.user_id, fn -> IndexState.sync!([note.id]) end)
+        :ok
+      else
+        Logger.debug(
+          "embed_hash stamp skipped (concurrent edit)",
+          Metadata.with_category(:debug, :search, note_id: note.id)
+        )
+      end
 
     parked? = count > 0 and Keyword.get(set, :embed_budget_parked) == true
     if parked?, do: :ok = back_off_stale_park(note, stamped)
