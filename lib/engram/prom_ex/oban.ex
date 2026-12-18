@@ -19,6 +19,13 @@ defmodule Engram.PromEx.Oban do
   `completed`, `discarded` and `cancelled` are no longer published: counting
   them is the full-table read this module exists to avoid.
 
+  Queue-time histograms (`job.queue.time`, `job.exception.queue.time`) are
+  widened to 300 s. PromEx hardcodes `[10 .. 20_000]` ms for every job
+  histogram, and embed queue wait sat past that top bucket for over 5% of jobs,
+  so the p95 read as "20 s or more". The old boundaries stay, so existing
+  `le` series and alerts keep their values; the module also owns the compiled
+  calculator (`Engram.PromEx.Buckets`). Job duration is left as shipped.
+
   The group keeps the name `:oban_queue_poll_metrics`, so the web-role drop in
   `Engram.PromEx.drop_metrics_groups/1` and config/runtime.exs still applies.
   The poll honours `:poll_rate` and `:metric_prefix`; it always polls the
@@ -35,8 +42,39 @@ defmodule Engram.PromEx.Oban do
   # the state-leading index.
   @pending_states ~w(suspended scheduled available executing retryable)
 
+  defmodule QueueTimeBuckets do
+    @moduledoc false
+    use Engram.PromEx.Buckets, [10, 100, 500, 1_000, 5_000, 20_000, 60_000, 120_000, 300_000]
+  end
+
+  @queue_time_names [
+    [:engram, :prom_ex, :oban, :job, :queue, :time, :milliseconds],
+    [:engram, :prom_ex, :oban, :job, :exception, :queue, :time, :milliseconds]
+  ]
+
   @impl true
-  defdelegate event_metrics(opts), to: PromEx.Plugins.Oban
+  def event_metrics(opts) do
+    opts
+    |> PromEx.Plugins.Oban.event_metrics()
+    |> Enum.map(&widen_queue_time/1)
+  end
+
+  # PromEx.Plugins.Oban takes no bucket option; rewrite the two queue-time
+  # distributions it returns rather than fork it.
+  defp widen_queue_time(%PromEx.MetricTypes.Event{} = group) do
+    metrics =
+      Enum.map(group.metrics, fn
+        %Telemetry.Metrics.Distribution{name: name} = dist when name in @queue_time_names ->
+          %{dist | reporter_options: Engram.PromEx.Buckets.opts(QueueTimeBuckets)}
+
+        other ->
+          other
+      end)
+
+    %{group | metrics: metrics}
+  end
+
+  defp widen_queue_time(other), do: other
 
   @impl true
   def polling_metrics(opts) do

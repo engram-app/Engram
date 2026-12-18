@@ -281,6 +281,19 @@ defmodule Engram.Jobs do
   @spec unique_keys() :: [term()]
   def unique_keys, do: Map.keys(@unique)
 
+  # `Oban.Plugins.Lifeline` puts a job still `executing` after this long back
+  # to `available`. It must outlast the slowest worker's `timeout/1` (60 min:
+  # AccountExport, CleanupVault, RotateUserMasterKey, RotateUserDek,
+  # MigrateUserProvider, BackfillCrdtState, BackfillCrdtHead), or a run that
+  # uses its whole budget is rescued while still running and started twice.
+  # Oban's default is 60 min, equal to those timeouts. ObanLifelineTest holds
+  # this above every worker's timeout, so a new slower worker fails CI.
+  @lifeline_rescue_after :timer.minutes(90)
+
+  @doc "Milliseconds `Oban.Plugins.Lifeline` waits before rescuing an `executing` job."
+  @spec lifeline_rescue_after() :: pos_integer()
+  def lifeline_rescue_after, do: @lifeline_rescue_after
+
   @doc "Seconds a finished job is kept before the Pruner deletes it."
   # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
   # `contract_supertype` (as `Rebuild.build_versions/0`).
@@ -336,8 +349,9 @@ defmodule Engram.Jobs do
 
   @doc """
   `conf` (the `:engram, Oban` env) with the oban_jobs table plugins added:
-  the Pruner (`retention_seconds/0`) and the Reindexer (`reindexer/0`).
-  A node with `plugins: false` (web) gets neither.
+  the Pruner (`retention_seconds/0`) and the Reindexer (`reindexer/0`), and
+  Lifeline given its `rescue_after` (`lifeline_rescue_after/0`).
+  A node with `plugins: false` (web) gets none of them.
   """
   @spec oban_config(keyword()) :: keyword()
   def oban_config(conf) do
@@ -348,12 +362,22 @@ defmodule Engram.Jobs do
           {Oban.Reindexer, reindexer()}
         ]
 
+        plugins = Enum.map(plugins, &lifeline_with_rescue_after/1)
+
         Keyword.put(conf, :plugins, plugins ++ table_plugins)
 
       _false ->
         conf
     end
   end
+
+  defp lifeline_with_rescue_after(Oban.Plugins.Lifeline),
+    do: {Oban.Plugins.Lifeline, rescue_after: @lifeline_rescue_after}
+
+  defp lifeline_with_rescue_after({Oban.Plugins.Lifeline, opts}),
+    do: {Oban.Plugins.Lifeline, Keyword.put_new(opts, :rescue_after, @lifeline_rescue_after)}
+
+  defp lifeline_with_rescue_after(other), do: other
 
   @doc """
   Parks a copy of `job` as `suspended`, tagged `meta.held = tag`, and returns

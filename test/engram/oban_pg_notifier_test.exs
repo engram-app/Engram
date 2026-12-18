@@ -6,7 +6,7 @@ defmodule Engram.ObanPgNotifierTest do
   # delivers on commit. PG costs no connection but sends at once, so a job
   # inserted inside `Repo.with_tenant/2` (most enqueues: `Notes.ContentCommit`
   # and friends) wakes a producer that cannot see the row yet; it would then
-  # wait for the leader's next stager tick (5s). `Engram.Oban.SafeEngine`
+  # wait for the leader's next stager tick (1s). `Engram.Oban.SafeEngine`
   # re-sends the insert notification after commit. Nothing is lost either
   # way: the job is a row, and the stager notifies every queue with available
   # jobs on each tick.

@@ -161,12 +161,25 @@ defmodule Engram.ObanQueueConfigTest do
   # is safe (peak ≈ 560 MB under the then 1024 MB task; now `memory_mib`
   # in engram-infra main/envs/prod/ecs.tf). This ceiling just stops the
   # value being cranked into a new memory problem without a fresh measurement.
+  # Prod 7d to 2026-12-18 (0.27 jobs/s average, 17/s peak): embed queue wait
+  # p50 3.3 s, p95 at or past the 20 s top bucket, with no Voyage 429s (15
+  # retries in 40,753 calls). Bursts overflowed 5 slots, not the upstream.
+  # A debounced embed is a `scheduled` job, and only the leader's stager
+  # promotes it, once per tick: a 5 s tick added 0-5 s to every one.
+  test "the stager promotes scheduled jobs every second" do
+    assert Application.fetch_env!(:engram, Oban)[:stage_interval] == :timer.seconds(1)
+  end
+
+  test "embed runs 10 at a time" do
+    assert configured_queue_limit(:embed) == 10
+  end
+
   test "embed queue concurrency stays within a memory-safe ceiling" do
     embed_limit = configured_queue_limit(:embed)
 
-    assert is_integer(embed_limit) and embed_limit >= 1 and embed_limit <= 8,
-           "embed queue concurrency should be 1..8 (got #{inspect(embed_limit)}).\n" <>
-             "Above ~8, re-measure the per-node indexing footprint (Lingua models +\n" <>
+    assert is_integer(embed_limit) and embed_limit >= 1 and embed_limit <= 10,
+           "embed queue concurrency should be 1..10 (got #{inspect(embed_limit)}).\n" <>
+             "Above ~10, re-measure the per-node indexing footprint (Lingua models +\n" <>
              "embed working set) against the ECS task memory before raising further —\n" <>
              "see docs/context/lingua-language-detection-memory.md."
   end

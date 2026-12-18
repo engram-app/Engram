@@ -140,10 +140,13 @@ config :engram, Oban,
   # Staging poll cadence (default 1s). Fresh inserts dispatch instantly via the
   # notifier (pg_notify through the shared DB; Oban.Notifiers.PG when clustered,
   # see config/runtime.exs), so this poll only paces promotion of
-  # scheduled/retry jobs and acts as a missed-notify safety net. 5s trims ~80%
-  # of the source-less BEGIN/COMMIT/SELECT staging churn with no fresh-insert
-  # latency cost.
-  stage_interval: :timer.seconds(5),
+  # scheduled/retry jobs and acts as a missed-notify safety net. A debounced
+  # embed is a `scheduled` job, so every tick of this interval adds 0..tick to
+  # its wait: 5s added up to 5s to every embed. 1s is Oban's default; the
+  # source-less BEGIN/SELECT/COMMIT staging churn runs on the leader only (web
+  # runs no plugins) and returns to about 5x its 5s rate: once a second, on one
+  # node. Not measured on prod; re-check pg_stat_statements if it matters.
+  stage_interval: :timer.seconds(1),
   # How long Oban waits for executing jobs to finish after SIGTERM before it
   # stops the producers out from under them. Oban's default is 15s, which was
   # survivable when every node ran queues and a replacement was rare. With the
@@ -171,7 +174,12 @@ config :engram, Oban,
     # With that bounded, embed concurrency is back to 5 (peak ≈ 560 MB, safe under
     # the then 1024 MB task; now `memory_mib` in engram-infra
     # main/envs/prod/ecs.tf). ObanQueueConfigTest keeps a sane ceiling as a tripwire.
-    embed: 5,
+    # 10 since 2026-12-18: prod 7d showed embed queue wait p50 3.3 s and p95 at
+    # or past the 20 s top bucket with NO Voyage throttling (15 retries in
+    # 40,753 calls, zero 429s), so bursts overflowed 5 slots, not the upstream.
+    # An embed job holds no DB connection across its Voyage call (EmbedNote
+    # keeps that call outside any transaction).
+    embed: 10,
     # A note whose embed killed the node once re-runs here ALONE, so a second
     # death is its own and not a neighbour's (EmbedNote.CrashGuard).
     embed_isolated: 1,

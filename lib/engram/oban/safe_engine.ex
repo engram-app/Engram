@@ -15,7 +15,7 @@ defmodule Engram.Oban.SafeEngine do
   (clustered nodes, config/runtime.exs). PG delivers at once, unlike the
   Postgres notifier's on-commit NOTIFY, so Oban's own notification reaches a
   producer before the row is visible and the job would wait for the leader's
-  next stager tick (`stage_interval`, 5s). Most enqueues happen inside a write
+  next stager tick (`stage_interval`, 1s). Most enqueues happen inside a write
   transaction (`Notes.ContentCommit`). A rolled-back insert is not re-sent.
   The re-send rides `Engram.Repo.after_commit/1`, so a transaction that does
   not own that queue (a bare `Repo.transaction/1`) gets it immediately: no
