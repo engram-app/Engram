@@ -159,4 +159,56 @@ defmodule Engram.Notes.IndexStateDualWriteTest do
     attrs = Repo.all(from(a in NoteAttr, where: a.note_id == ^n.id), skip_tenant_check: true)
     assert attrs != []
   end
+
+  describe "rebuild_note_attrs batching" do
+    defp revived(user, vault, count) do
+      for i <- 1..count do
+        content = "---\nstatus: draft\nteam: t#{i}\nkey#{i}: v#{i}\n---\n# N#{i}\n\nbody"
+        {:ok, n} = put(user, vault, "Q/n#{i}.md", content)
+        n.id |> Engram.Fixtures.raw_note!() |> Map.put(:content, content)
+      end
+    end
+
+    defp rebuild_queries(user, notes) do
+      {:ok, {_res, queries}} =
+        Repo.with_tenant(user.id, fn ->
+          Engram.QueryRecorder.record(fn -> Engram.Indexing.rebuild_note_attrs(user, notes) end)
+        end)
+
+      length(queries)
+    end
+
+    defp measure(u, notes, cold?) do
+      Repo.delete_all(NoteAttr, skip_tenant_check: true)
+      if cold?, do: Repo.delete_all(Engram.Notes.FrontmatterKey, skip_tenant_check: true)
+      rebuild_queries(u, notes)
+    end
+
+    for cold? <- [false, true] do
+      test "the query count does not grow with the notes (cold keys: #{cold?})", %{
+        user: u,
+        vault: v
+      } do
+        one = revived(u, v, 1)
+        many = revived(u, v, 20)
+        # Warm the dictionary so the warm case starts with every key present.
+        rebuild_queries(u, many)
+
+        q1 = measure(u, one, unquote(cold?))
+        q20 = measure(u, many, unquote(cold?))
+
+        assert q20 == q1
+        assert Repo.aggregate(NoteAttr, :count, skip_tenant_check: true) > 20
+      end
+    end
+
+    test "a key the reaper deleted drops that value, not the chunk", %{user: u} do
+      gone = Engram.Notes.FrontmatterKeys.first_user_id() + 500
+      rows = %{"n1" => [%{key_id: 1}, %{key_id: gone}], "n2" => [%{key_id: 1}]}
+
+      {:ok, kept} = Repo.with_tenant(u.id, fn -> Engram.Indexing.held_attr_rows(u.id, rows) end)
+
+      assert kept == %{"n1" => [%{key_id: 1}], "n2" => [%{key_id: 1}]}
+    end
+  end
 end

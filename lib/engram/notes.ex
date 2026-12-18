@@ -3261,6 +3261,9 @@ defmodule Engram.Notes do
     # statement below is skipped.
     {free_slot?, opts} = Keyword.pop(opts, :free_slot, true)
     {outbox?, opts} = Keyword.pop(opts, :outbox, true)
+    # `rebuild_attrs: false`: the caller rebuilds the revived notes' attrs
+    # for its whole batch (a trash restore chunk).
+    {rebuild_attrs?, opts} = Keyword.pop(opts, :rebuild_attrs, true)
     # `check:` a probe run under the vault seq lock, right after `next_seq!`:
     # `:conflict` refuses the write, `{:ok, moved?}` frees a stale key too
     # when the vault turned out to hold a moved folder (a resurrect).
@@ -3346,7 +3349,7 @@ defmodule Engram.Notes do
 
           {:ok, moved_now?} ->
             write_moved(
-              {prior, phase_b, crdt, job, queue?, was_tombstoned},
+              {prior, phase_b, crdt, job, queue?, {was_tombstoned, rebuild_attrs?}},
               {seq, refs, user, folder, sanitized_path, free_slot? or moved_now?},
               {actor, recording, db_opts}
             )
@@ -3356,7 +3359,7 @@ defmodule Engram.Notes do
   end
 
   defp write_moved(
-         {prior, phase_b, crdt, job, queue?, was_tombstoned},
+         {prior, phase_b, crdt, job, queue?, {was_tombstoned, rebuild_attrs?}},
          {seq, refs, user, folder, sanitized_path, free_slot?},
          {actor, recording, db_opts}
        ) do
@@ -3405,10 +3408,11 @@ defmodule Engram.Notes do
             # rebuilds them here rather than leave filters blind until the
             # re-embed. No key (`{:error, _}`): that pass does it.
             _ =
-              Engram.Indexing.rebuild_note_attrs(
-                user,
-                Map.put(updated, :content, crdt.merged_text)
-              )
+              if rebuild_attrs? do
+                Engram.Indexing.rebuild_note_attrs(user, [
+                  Map.put(updated, :content, crdt.merged_text)
+                ])
+              end
           end
 
         # #1710. AFTER the fenced write, same transaction: a lost fence
@@ -11342,6 +11346,7 @@ defmodule Engram.Notes do
           moved? = Enum.any?(rows, fn {_n, %{moved__: m}} -> m == true end)
           rows |> Enum.map(&elem(&1, 0)) |> restore_rows(user, vault, moved?)
         end)
+        |> tap(&rebuild_restored_attrs(user, &1))
         |> tap(&enqueue_restored_jobs(user, &1))
       end)
 
@@ -11361,6 +11366,14 @@ defmodule Engram.Notes do
   defp skip_reason(nil), do: :changed
   defp skip_reason({:ok, _note}), do: nil
   defp skip_reason({:skip, reason}), do: reason
+
+  # E-F5: a trash drops the note's `note_attrs` (T3), so the chunk's restored
+  # notes get them rebuilt in the chunk's own transaction, in one batch
+  # (`Indexing.rebuild_note_attrs/2`), not per note.
+  defp rebuild_restored_attrs(user, results) do
+    _ = Engram.Indexing.rebuild_note_attrs(user, for({_id, {:ok, note}} <- results, do: note))
+    :ok
+  end
 
   # The delete cleared embed_hash and dropped the points, so every restored
   # note re-embeds. One bulk insert for the chunk (#2169), inside its
@@ -11432,7 +11445,8 @@ defmodule Engram.Notes do
            # shown-path rule), so the free re-paths its holder first.
            free_slot: moved?,
            # restore_notes queues every restored note's jobs in one bulk insert.
-           outbox: false
+           outbox: false,
+           rebuild_attrs: false
          ) do
       {:ok, {:moved, _prev_hash, updated, _merged_text, _content_hash}} ->
         {:ok, decrypt_or_raise!(updated, user)}

@@ -4437,21 +4437,115 @@ defmodule Engram.Indexing do
   defp stamp_flat_fields(_prepared), do: :ok
 
   @doc """
-  Rebuilds `note_attrs` of a restored note from its decrypted `content`, in the
-  caller's tenant transaction (E-F5). Trashing a note drops its attrs (SQL
-  phase 2, T3), so a restore must not wait for the re-embed pass: filters
-  would miss the note until then. Same extraction and write as an index pass
-  (`stamp_flat_fields/1`), so a pass that follows finds the rows equal and
-  writes nothing. `{:error, :no_dek}` leaves the pass to do it.
+  Rebuilds `note_attrs` of revived notes (a restore chunk, a resurrect) from
+  their decrypted `content`, in the caller's tenant transaction (E-F5).
+  Trashing a note drops its attrs (SQL phase 2, T3), so a revival must not
+  wait for the re-embed pass: filters would miss the note until then.
+
+  Same extraction as an index pass, batched: the frontmatter keys are
+  resolved, locked and the old rows read once for the whole list, and the
+  changed notes' rows are written in one delete and one insert, so the cost
+  is constant in the list's length. A pass that follows finds the rows equal.
+  A key the daily reaper deleted since it was resolved drops only that
+  value from that note (logged by note id) instead of rolling the chunk back;
+  the re-embed pass writes it. `{:error, _}` (no DEK) leaves all to the pass.
   """
-  @spec rebuild_note_attrs(Engram.Accounts.User.t(), map()) :: :ok | {:error, term()}
-  def rebuild_note_attrs(%Engram.Accounts.User{} = user, %{content: content} = note)
-      when is_binary(content) do
-    with {:ok, dek} <- Crypto.get_dek(user),
-         {:ok, filter_key} <- Crypto.dek_filter_key(user) do
-      flat = content |> FlatFields.extract(filter_key) |> with_key_ids(note, dek)
-      stamp_flat_fields(%{note: note, attr_rows: FlatFields.attr_rows(flat, note)})
+  @spec rebuild_note_attrs(Engram.Accounts.User.t(), [map()]) :: :ok | {:error, term()}
+  def rebuild_note_attrs(user, notes) when is_list(notes) do
+    notes = Enum.filter(notes, &is_binary(Map.get(&1, :content)))
+
+    if notes == [] do
+      :ok
+    else
+      with {:ok, dek} <- Crypto.get_dek(user),
+           {:ok, filter_key} <- Crypto.dek_filter_key(user) do
+        flats = Enum.map(notes, &{&1, FlatFields.extract(&1.content, filter_key)})
+        names = Enum.reduce(flats, %{}, fn {_, flat}, acc -> Map.merge(acc, flat.names) end)
+        {key_ids, _skipped} = FrontmatterKeys.resolve(user.id, dek, names)
+
+        rows_by_note =
+          Map.new(flats, fn {note, flat} ->
+            {note.id, FlatFields.attr_rows(FlatFields.put_key_ids(flat, key_ids), note)}
+          end)
+
+        write_attr_rows(user.id, notes, held_attr_rows(user.id, rows_by_note))
+      end
     end
+  end
+
+  # Locks every user key the rows name (one statement) and drops the rows of
+  # a key that is gone.
+  @doc false
+  def held_attr_rows(user_id, rows_by_note) do
+    ids =
+      for(
+        {_, rows} <- rows_by_note,
+        %{key_id: id} <- rows,
+        id >= FrontmatterKeys.first_user_id(),
+        uniq: true,
+        do: id
+      )
+      |> Enum.sort()
+
+    held =
+      if ids == [],
+        do: MapSet.new(),
+        else:
+          from(k in Engram.Notes.FrontmatterKey,
+            where: k.user_id == ^user_id and k.key_id in ^ids,
+            order_by: k.key_id,
+            select: k.key_id,
+            lock: "FOR KEY SHARE"
+          )
+          |> Repo.all()
+          |> MapSet.new()
+
+    Map.new(rows_by_note, fn {note_id, rows} ->
+      {kept, gone} =
+        Enum.split_with(rows, &(&1.key_id < FrontmatterKeys.first_user_id() or &1.key_id in held))
+
+      if gone != [] do
+        Logger.warning(
+          "restore attrs: frontmatter key gone, value skipped",
+          Metadata.with_category(:warning, :search,
+            user_id: user_id,
+            note_id: note_id,
+            skipped: length(gone)
+          )
+        )
+      end
+
+      {note_id, kept}
+    end)
+  end
+
+  defp write_attr_rows(_user_id, notes, rows_by_note) do
+    old =
+      from(a in NoteAttr,
+        where: a.note_id in ^Enum.map(notes, & &1.id),
+        select: {a.note_id, {a.key_id, a.ord, a.h, a.n, a.d}}
+      )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    changed =
+      Enum.filter(notes, fn n ->
+        MapSet.new(Map.get(old, n.id, [])) !=
+          MapSet.new(rows_by_note[n.id], &{&1.key_id, &1.ord, &1.h, &1.n, &1.d})
+      end)
+
+    if changed != [] do
+      _ = Repo.delete_all(from(a in NoteAttr, where: a.note_id in ^Enum.map(changed, & &1.id)))
+
+      changed
+      |> Enum.flat_map(&rows_by_note[&1.id])
+      |> Enum.chunk_every(@insert_batch)
+      |> Enum.each(&Repo.insert_all(NoteAttr, &1))
+
+      changed |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1)
+    end
+
+    :ok
   end
 
   # The stored dates follow the frontmatter this pass indexed. A date
