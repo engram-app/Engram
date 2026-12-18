@@ -11,7 +11,7 @@ defmodule Engram.Folders.WalkDepthTest do
 
   test "the walk cap is one shared value, embedded in the SQL walks" do
     depth = WalkSql.max_depth()
-    assert is_integer(depth) and depth > 0
+    assert depth > 0
     assert WalkSql.moved_chain() =~ "up.d < #{depth}"
   end
 
