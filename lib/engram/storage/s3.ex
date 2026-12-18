@@ -208,9 +208,7 @@ defmodule Engram.Storage.S3 do
   def restore_version(key, version_id) do
     source =
       "/" <>
-        Enum.map_join([bucket() | String.split(key, "/")], "/", fn segment ->
-          URI.encode(segment, &URI.char_unreserved?/1)
-        end) <>
+        Engram.Notes.PathSanitizer.url_encode(bucket() <> "/" <> key) <>
         "?versionId=" <> URI.encode_www_form(version_id)
 
     %ExAws.Operation.S3{
