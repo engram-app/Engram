@@ -47,6 +47,9 @@ defmodule Engram.Indexing do
   # single statement.
   @id_query_batch 5_000
 
+  # A path the chunker can read (`with_path/2`): nil or "" is derived first.
+  defguardp is_path(path) when is_binary(path) and path != ""
+
   defp collection, do: Qdrant.collection_name()
   defp embedder, do: Application.get_env(:engram, :embedder, Engram.Embedders.Voyage)
 
@@ -297,7 +300,7 @@ defmodule Engram.Indexing do
     # loads the owner only where the pass needs it (below).
     owner =
       user ||
-        if(match?(%{path: p} when is_binary(p) and p != "", note),
+        if(match?(%{path: p} when is_path(p), note),
           do: nil,
           else: Engram.Accounts.get_user_with_subscription!(note.user_id)
         )
@@ -4340,7 +4343,7 @@ defmodule Engram.Indexing do
   docs, rekey) goes through this. `user` nil: no derive.
   """
   @spec with_path(map(), map() | nil) :: {:ok, map()} | {:error, :no_derivable_path}
-  def with_path(%{path: path} = note, _user) when is_binary(path) and path != "",
+  def with_path(%{path: path} = note, _user) when is_path(path),
     do: {:ok, note}
 
   def with_path(note, user) do
@@ -4348,7 +4351,7 @@ defmodule Engram.Indexing do
       if user, do: Engram.Notes.Location.with_keyless_path(user, %{note | path: nil}), else: note
 
     case note.path do
-      path when is_binary(path) and path != "" -> {:ok, note}
+      path when is_path(path) -> {:ok, note}
       _ -> {:error, :no_derivable_path}
     end
   end
