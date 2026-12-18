@@ -88,7 +88,11 @@ defmodule Engram.Vaults.WelcomeNoteTest do
     # and add the new hash here; never drop one. A forgotten template's
     # sections stop being `seed_chunk?/1`, so their known words get keyword
     # terms in every vault seeded from it (security F3).
-    @seeded ["60190ba4d7cd4cf94e9d4d816ce9d10a2f69e6a4574929420c19ea4e887be2a1"]
+    @seeded [
+      "60190ba4d7cd4cf94e9d4d816ce9d10a2f69e6a4574929420c19ea4e887be2a1",
+      # #3036: tags as a dash list (canonical frontmatter).
+      "0ed5ba3059d9ea293d90b32b33e2400d29b50fccb546321c258d802a84e405f0"
+    ]
 
     test "every template ever seeded is still recognised" do
       hashes =
@@ -111,7 +115,8 @@ defmodule Engram.Vaults.WelcomeNoteTest do
       for content <- [
             seed,
             String.replace(seed, "done: false", "done: true"),
-            String.replace(seed, "tags: [example]", "tags:\n  - example"),
+            # A welcome note seeded before #3036 holds the flow form.
+            String.replace(seed, "tags:\n  - example", "tags: [example]"),
             String.replace(WelcomeNote.content(~D[2031-12-31]), "done: false", "done: true")
           ] do
         [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(content, "A.md"), do: c
@@ -120,7 +125,7 @@ defmodule Engram.Vaults.WelcomeNoteTest do
 
       for other <- [
             String.replace(seed, "done: false", "done: false\nmood: happy"),
-            String.replace(seed, "tags: [example]", "tags: [mine]")
+            String.replace(seed, "tags:\n  - example", "tags:\n  - mine")
           ] do
         [fm] = for %{kind: "frontmatter"} = c <- Markdown.parse(other, "A.md"), do: c
         refute WelcomeNote.seed_chunk?(fm), other
@@ -209,7 +214,8 @@ defmodule Engram.Vaults.WelcomeNoteTest do
       lines = WelcomeNote.content(~D[2026-01-15]) |> String.split("\n")
 
       assert List.first(lines) == "---"
-      assert Enum.any?(lines, &(&1 == "tags: [example]"))
+      # Canonical (#3036): a dash list, as Obsidian writes it.
+      assert Enum.chunk_every(lines, 2, 1) |> Enum.member?(["tags:", "  - example"])
       assert Enum.any?(lines, &(&1 == "done: false"))
     end
 

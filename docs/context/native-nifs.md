@@ -28,9 +28,8 @@ costs about that), or code that needs to call back into the BEAM.
 
 ### Next candidates (measured or observed, highest value first)
 
-| Code | Why | Evidence |
-|---|---|---|
-| `Engram.Notes.Frontmatter.emit/3` (Ymlr) | Ported and NOT shipped (2026-10-06, #1877): byte-identical on 200k pairs but only 2-3x (10 keys 32 -> 14 us), and any drift shifts `content_hash` and re-embeds notes. Code on branch `perf/sync-audit-yaml` (`6959fd4b`) | revisit only if emit shows up in a profile |
+None open (the last one, the frontmatter emit, shipped in #3036). Add a row
+with its measurement when a profile shows one.
 
 Measured on the chunker (`chunk`, `frontmatter_split`, 2026-10-04,
 `Markdown.parse/2` end to end, best of 3; "Elixir" is chunker v2 on `main`,
@@ -83,6 +82,28 @@ read before any chunk is emitted. Rules:
   the new over the 809 golden notes and generated ones).
 - `parse_once_bench` (CI's Rust step) and `bench/parse_once.exs` (end to
   end) measure it.
+
+### Canonical frontmatter emit (`frontmatter_emit`, 2026-12-17, #3036)
+
+`Frontmatter.emit/3` (every checkpoint and REST write, `CrdtText.derive`)
+renders in Rust (`engram_core/src/frontmatter_emit.rs`, so the plugin can
+share it as wasm32). It was ported in October (#1877) and not shipped for
+a 2-3x win alone; it ships now because it is the one serializer for every
+writer (`canonical-frontmatter.md`). Ymlr is test-only, the live oracle:
+byte-identical on generated keys and values and on floats across every
+magnitude (Erlang's short format, ties to the even digit), except the
+three choices the canonical form makes (sorted keys past 32, depth 64,
+multi-line keys). `bench/frontmatter_emit.exs` (us per block, min of 5 x
+2,000, shared dev box, load about 6):
+
+| Block | Ymlr | Rust |
+|---|---|---|
+| 3 keys | 12.5 | 9.9 |
+| 10 keys | 48.2 | 21.0 |
+| 50 keys | 384.4 | 85.1 |
+
+Inline up to 16 KB, dirty above; peak and leak tests in
+`frontmatter_canonical_test.exs`.
 
 ### Vector cache digests (`cache_digests`, 2026-12-04)
 

@@ -1042,6 +1042,43 @@ fn frontmatter_parse(block: &str) -> (Option<Vec<(String, String)>>, usize) {
 
 sized_nif!(frontmatter_parse, frontmatter_parse_nif, frontmatter_parse_dirty_nif, (block: &str) [block] -> (Option<Vec<(String, String)>>, usize));
 
+/// `Frontmatter.emit/3`: the canonical YAML block
+/// (`engram_core::frontmatter_emit`) for the key order, the good keys' JSON
+/// values and the degraded keys' raw spans, and the native peak. Invalid
+/// UTF-8 is read lossily (one U+FFFD per bad sequence): CRDT strings are
+/// valid by construction, so only a hand-built term can carry it.
+fn frontmatter_emit<'a>(
+    _env: Env<'a>,
+    order: Vec<Binary<'a>>,
+    values: Vec<(Binary<'a>, Binary<'a>)>,
+    raws: Vec<(Binary<'a>, Binary<'a>)>,
+) -> (String, usize) {
+    use std::borrow::Cow;
+    use std::collections::HashMap;
+
+    fn text<'b>(b: &'b Binary) -> Cow<'b, str> {
+        String::from_utf8_lossy(b.as_slice())
+    }
+
+    // Ymlr's input was an Elixir map: one value per key.
+    fn by_key<'b>(list: &'b [(Binary, Binary)]) -> HashMap<Cow<'b, str>, Cow<'b, str>> {
+        list.iter().map(|(k, v)| (text(k), text(v))).collect()
+    }
+
+    memory::measured(|| {
+        let order: Vec<Cow<str>> = order.iter().map(text).collect();
+        let order: Vec<&str> = order.iter().map(|k| k.as_ref()).collect();
+        let (values, raws) = (by_key(&values), by_key(&raws));
+        engram_core::frontmatter_emit::emit(
+            &order,
+            |k| values.get(k).map(|v| v.as_ref()),
+            |k| raws.get(k).map(|v| v.as_ref()),
+        )
+    })
+}
+
+sized_nif!(frontmatter_emit, frontmatter_emit_nif, frontmatter_emit_dirty_nif, <'a>(env, order: Vec<Binary<'a>>, values: Vec<(Binary<'a>, Binary<'a>)>, raws: Vec<(Binary<'a>, Binary<'a>)>) [order, values, raws] -> (String, usize));
+
 /// `CrdtBridge.diff_into_text/2`'s span, and the peak (zero: no allocation).
 fn text_diff(current: &str, incoming: &str) -> ((usize, usize, usize, usize), usize) {
     memory::measured(|| text_diff::diff(current, incoming))
