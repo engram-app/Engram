@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.118.0](https://github.com/engram-app/Engram/compare/0.117.1...0.118.0) (2026-12-18)
+
+
+### Features
+
+* analytics partition role and create function ([#3070](https://github.com/engram-app/Engram/issues/3070)) ([de6a20d](https://github.com/engram-app/Engram/commit/de6a20d81874c93669945bcea26b64ce2e27cb50))
+* boot and sign on the ECS task role ([#3071](https://github.com/engram-app/Engram/issues/3071)) ([209d32d](https://github.com/engram-app/Engram/commit/209d32d08e16855e9c58912e36af07b72a780e7b))
+* **kwsearch:** host, disk, request and doc metrics ([#3034](https://github.com/engram-app/Engram/issues/3034)) ([a2a5014](https://github.com/engram-app/Engram/commit/a2a501477e7f9d3c71c17fa01509d9263b8e82aa))
+* log stack location on Oban discard ([#3069](https://github.com/engram-app/Engram/issues/3069)) ([d397757](https://github.com/engram-app/Engram/commit/d397757b98618e10584b7f82649d3d2164ad576a))
+* one canonical frontmatter serializer in Rust ([#3074](https://github.com/engram-app/Engram/issues/3074)) ([a52ae80](https://github.com/engram-app/Engram/commit/a52ae80e7921f0b1230ced840c8ae58224762b62))
+* shadow compare quality and open ranks ([#3075](https://github.com/engram-app/Engram/issues/3075)) ([072965a](https://github.com/engram-app/Engram/commit/072965a8de8a9f6f5f592986924022899137c1f6))
+* T2d move folder readers, blank live paths (off) ([#3073](https://github.com/engram-app/Engram/issues/3073)) ([07b92a5](https://github.com/engram-app/Engram/commit/07b92a54edc414abd0425c28f36712f992446b8f))
+
+
+### Bug Fixes
+
+* **kwsearch:** keep live doc count, no scrape walk ([#3072](https://github.com/engram-app/Engram/issues/3072)) ([113749d](https://github.com/engram-app/Engram/commit/113749d021e6e18c88dbe0cae8c4f043d99e62a8))
+
 ## [0.117.1](https://github.com/engram-app/Engram/compare/0.117.0...0.117.1) (2026-12-17)
 
 
