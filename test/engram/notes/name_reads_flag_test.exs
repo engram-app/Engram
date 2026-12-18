@@ -71,6 +71,12 @@ defmodule Engram.Notes.NameReadsFlagTest do
   # statement), so the query count is L's: M's count minus its chain reads.
   describe "names off serves a keyed note as release L does" do
     setup %{user: u} do
+      # The `service_overrides` cache (TTL 200 ms in the suite, 15 s in prod)
+      # reloads with one SELECT whenever it lapsed, so whether that SELECT
+      # lands in a counted window depended on timing and seed. The counts
+      # here are the names reads, not the override refresh: read none.
+      Engram.ServiceConfig.put_override(:service_overrides_enabled, false)
+
       v = insert(:vault, user: u)
 
       {:ok, n} =
