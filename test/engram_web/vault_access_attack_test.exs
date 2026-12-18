@@ -575,6 +575,9 @@ defmodule EngramWeb.VaultAccessAttackTest do
       "get_attachment_download_target" ->
         %{"vault_id" => v, "path" => "f.txt"}
 
+      "create_upload_link" ->
+        %{"vault_id" => v, "folder" => "Inbox"}
+
       "get_notes" ->
         %{"vault_id" => v, "paths" => ["Dir/a.md"], "include_links" => true}
 
