@@ -12,6 +12,7 @@ mod row;
 mod shard;
 #[cfg(test)]
 mod shard_tests;
+mod sys;
 mod token;
 #[cfg(feature = "harness")]
 mod tools;
@@ -54,6 +55,7 @@ pub fn trim_heap() {
 const DAY: u64 = 86_400;
 
 fn serve() {
+    metrics::mark_start();
     let dir = PathBuf::from(env("KW_DATA", "/data/kw"));
     let gens: Vec<i16> = env("KW_GENERATIONS", "1")
         .split(',')

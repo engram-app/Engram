@@ -1532,6 +1532,33 @@ impl Shard {
         out
     }
 
+    /// Live chunk docs of every user in the shard (their stats docs'
+    /// `sdocs` summed) for /metrics: one read per user, not per chunk.
+    pub fn live_docs(&self) -> u64 {
+        let s = self.reader.searcher();
+        let mut n = 0;
+        for seg in s.segment_readers() {
+            let (Ok(inv), Ok(sdocs)) = (
+                seg.inverted_index(self.f.suser),
+                seg.fast_fields().u64("sdocs"),
+            ) else {
+                continue;
+            };
+            let Ok(mut users) = inv.terms().stream() else {
+                continue;
+            };
+            while users.advance() {
+                let Ok(p) =
+                    inv.read_postings_from_terminfo(users.value(), IndexRecordOption::Basic)
+                else {
+                    continue;
+                };
+                each_alive(seg, p, &mut |_, doc| n += sdocs.first(doc).unwrap_or(0));
+            }
+        }
+        n
+    }
+
     /// (segments, deleted docs) for /metrics.
     pub fn segment_stats(&self) -> (usize, u64) {
         let s = self.reader.searcher();
@@ -1728,22 +1755,32 @@ impl TopK {
 
 /// Calls `f` for every live doc holding `term`.
 fn for_each_doc(s: &Searcher, term: &Term, mut f: impl FnMut(&SegmentReader, DocId)) {
-    use tantivy::{DocSet, TERMINATED};
     for seg in s.segment_readers() {
         let Ok(inv) = seg.inverted_index(term.field()) else {
             continue;
         };
-        let Ok(Some(mut p)) = inv.read_postings(term, IndexRecordOption::Basic) else {
+        let Ok(Some(p)) = inv.read_postings(term, IndexRecordOption::Basic) else {
             continue;
         };
-        let alive = seg.alive_bitset();
-        let mut doc = p.doc();
-        while doc != TERMINATED {
-            if alive.is_none_or(|a| a.is_alive(doc)) {
-                f(seg, doc);
-            }
-            doc = p.advance();
+        each_alive(seg, p, &mut f);
+    }
+}
+
+/// Calls `f` for every doc of one postings list in `seg` that is not
+/// deleted: the walk `for_each_doc` and `Shard::live_docs` share.
+fn each_alive(
+    seg: &SegmentReader,
+    mut p: tantivy::postings::SegmentPostings,
+    f: &mut impl FnMut(&SegmentReader, DocId),
+) {
+    use tantivy::{DocSet, TERMINATED};
+    let alive = seg.alive_bitset();
+    let mut doc = p.doc();
+    while doc != TERMINATED {
+        if alive.is_none_or(|a| a.is_alive(doc)) {
+            f(seg, doc);
         }
+        doc = p.advance();
     }
 }
 

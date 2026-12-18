@@ -279,13 +279,17 @@ async fn bulk(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -> 
         });
     }
     let index = app.index.clone();
+    let stats = app.stats.clone();
     let ttl = app.tomb_ttl_s;
     let res = tokio::task::spawn_blocking(move || {
         let s = index.gens[&r.gen].of(&user);
         let Some(a) = s.bulk(&user, r.gen, &notes, app.writer, now, fresh)? else {
             return Ok(None);
         };
-        s.commit_here(now, ttl)?;
+        let t = std::time::Instant::now();
+        if s.commit_here(now, ttl)? {
+            stats.commit_time.observe(t.elapsed());
+        }
         Ok::<_, tantivy::TantivyError>(Some(a))
     })
     .await;
@@ -430,6 +434,19 @@ async fn metrics(State(app): State<App>, h: HeaderMap) -> Response {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response()
 }
 
+/// Every request: its route, status and latency, and the in-flight gauge.
+async fn track(
+    State(app): State<App>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let route = crate::metrics::route(req.uri().path());
+    let held = crate::metrics::InFlight::new(&app.stats.http, route);
+    let res = next.run(req).await;
+    held.finish(res.status().as_u16());
+    res
+}
+
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/search", post(search))
@@ -444,6 +461,7 @@ pub fn router(app: App) -> Router {
             "/bulk",
             post(bulk).layer(axum::extract::DefaultBodyLimit::max(MAX_BULK_BYTES)),
         )
+        .layer(axum::middleware::from_fn_with_state(app.clone(), track))
         .with_state(app)
 }
 
@@ -648,6 +666,113 @@ mod tests {
             json!(true),
             "a new index starts rebuilding"
         );
+    }
+
+    /// The value of one series line, `name` with its labels as written.
+    fn sample(text: &str, name: &str) -> Option<f64> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+    }
+
+    // The node reports what an operator needs without shell access: docs,
+    // bytes on disk, request rates, codes and latency by route, epoch, and
+    // the process, cgroup and host it runs in. Every series still names no
+    // user, and each HELP appears once (a valid exposition).
+    #[tokio::test]
+    async fn metrics_report_docs_disk_requests_and_process() {
+        let dir = crate::shard_tests::tmp();
+        let (a, r) = app(dir.path());
+        let (ua, _, va, _) = seed(&a);
+        let t = tok(json!({"s": "search", "u": ua, "v": [va]}));
+        let body = json!({"terms": [7], "limit": 10});
+        // Not ready: a 503, then served: a 200.
+        assert_eq!(
+            call(&r, search_req(Some(&t), body.clone())).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        a.stats.ready.store(true, Relaxed);
+        assert_eq!(call(&r, search_req(Some(&t), body)).await.0, StatusCode::OK);
+        let metrics = || {
+            Request::get("/metrics")
+                .header("authorization", format!("Bearer {METRICS}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (code, text) = call(&r, metrics()).await;
+        assert_eq!(code, StatusCode::OK);
+        let v = |name: &str| sample(&text, name).unwrap_or_else(|| panic!("no {name}\n{text}"));
+        assert_eq!(v("kwsearch_docs{gen=\"1\"}"), 2.0);
+        assert!(v("kwsearch_index_bytes") > 0.0);
+        assert_eq!(
+            v("kwsearch_http_requests_total{route=\"search\",code=\"503\"}"),
+            1.0
+        );
+        assert_eq!(
+            v("kwsearch_http_requests_total{route=\"search\",code=\"200\"}"),
+            1.0
+        );
+        assert_eq!(
+            v("kwsearch_http_request_seconds_bucket{route=\"search\",le=\"+Inf\"}"),
+            2.0
+        );
+        assert_eq!(
+            v("kwsearch_http_request_seconds_count{route=\"search\"}"),
+            2.0
+        );
+        // The scrape in flight is the one being answered.
+        assert_eq!(v("kwsearch_http_in_flight"), 1.0);
+        let epoch = u64::from_str_radix(&a.index.epoch().id, 16).unwrap() / 1_000_000_000;
+        assert_eq!(v("kwsearch_epoch_started_seconds"), epoch as f64);
+        assert!(v("kwsearch_disk_size_bytes") >= v("kwsearch_disk_avail_bytes"));
+        assert!(v("kwsearch_disk_inodes") > 0.0);
+        assert!(v("kwsearch_process_open_fds") > 0.0);
+        assert!(v("kwsearch_host_memory_bytes") > 0.0);
+        assert!(text.contains("kwsearch_host_cpu_seconds_total{mode=\"idle\"}"));
+        assert!(text.contains("# TYPE kwsearch_commit_seconds histogram"));
+        // seed() committed straight on the shards, outside the timed paths.
+        assert_eq!(v("kwsearch_commit_seconds_count"), 0.0);
+        // The earlier scrape is now counted under its own route.
+        let (_, text) = call(&r, metrics()).await;
+        assert_eq!(
+            sample(
+                &text,
+                "kwsearch_http_requests_total{route=\"metrics\",code=\"200\"}"
+            ),
+            Some(1.0)
+        );
+        let mut helps: Vec<&str> = text.lines().filter(|l| l.starts_with("# HELP ")).collect();
+        let n = helps.len();
+        helps.sort();
+        helps.dedup();
+        assert_eq!(helps.len(), n, "a metric family is declared twice");
+        for u in [ua.to_string(), ua.simple().to_string(), va.to_string()] {
+            assert!(!text.contains(&u), "a metric names a user or vault");
+        }
+    }
+
+    // A path outside the API is counted as `other`, so a scanner cannot
+    // grow the label set.
+    #[tokio::test]
+    async fn unknown_paths_share_one_route_label() {
+        let dir = crate::shard_tests::tmp();
+        let (a, r) = app(dir.path());
+        for p in ["/nope", "/search/x", "/.env"] {
+            assert_eq!(
+                call(&r, Request::get(p).body(Body::empty()).unwrap())
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let text = crate::metrics::render(&a.index, &a.stats);
+        assert_eq!(
+            sample(
+                &text,
+                "kwsearch_http_requests_total{route=\"other\",code=\"404\"}"
+            ),
+            Some(3.0)
+        );
+        assert!(!text.contains("nope") && !text.contains(".env"));
     }
 
     // RUSTSEC-2026-0650: with serde_json's `raw_value` feature (on in this
