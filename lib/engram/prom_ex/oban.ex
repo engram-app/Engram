@@ -47,25 +47,30 @@ defmodule Engram.PromEx.Oban do
     use Engram.PromEx.Buckets, [10, 100, 500, 1_000, 5_000, 20_000, 60_000, 120_000, 300_000]
   end
 
-  @queue_time_names [
-    [:engram, :prom_ex, :oban, :job, :queue, :time, :milliseconds],
-    [:engram, :prom_ex, :oban, :job, :exception, :queue, :time, :milliseconds]
+  # After the metric prefix, as PromEx.Plugins.Oban names them.
+  @queue_time_suffixes [
+    [:job, :queue, :time, :milliseconds],
+    [:job, :exception, :queue, :time, :milliseconds]
   ]
 
   @impl true
   def event_metrics(opts) do
+    names = for suffix <- @queue_time_suffixes, do: metric_prefix(opts) ++ suffix
+
     opts
     |> PromEx.Plugins.Oban.event_metrics()
-    |> Enum.map(&widen_queue_time/1)
+    |> Enum.map(&widen_queue_time(&1, names))
   end
 
   # PromEx.Plugins.Oban takes no bucket option; rewrite the two queue-time
   # distributions it returns rather than fork it.
-  defp widen_queue_time(%PromEx.MetricTypes.Event{} = group) do
+  defp widen_queue_time(%PromEx.MetricTypes.Event{} = group, names) do
     metrics =
       Enum.map(group.metrics, fn
-        %Telemetry.Metrics.Distribution{name: name} = dist when name in @queue_time_names ->
-          %{dist | reporter_options: Engram.PromEx.Buckets.opts(QueueTimeBuckets)}
+        %Telemetry.Metrics.Distribution{name: name} = dist ->
+          if name in names,
+            do: %{dist | reporter_options: Engram.PromEx.Buckets.opts(QueueTimeBuckets)},
+            else: dist
 
         other ->
           other
@@ -74,20 +79,25 @@ defmodule Engram.PromEx.Oban do
     %{group | metrics: metrics}
   end
 
-  defp widen_queue_time(other), do: other
+  defp widen_queue_time(other, _names), do: other
+
+  # The prefix PromEx.Plugins.Oban uses, so the poll and the bucket override
+  # name the same series it does.
+  defp metric_prefix(opts),
+    do:
+      Keyword.get_lazy(opts, :metric_prefix, fn ->
+        PromEx.metric_prefix(Keyword.fetch!(opts, :otp_app), :oban)
+      end)
 
   @impl true
   def polling_metrics(opts) do
-    otp_app = Keyword.fetch!(opts, :otp_app)
-
     Polling.build(
       :oban_queue_poll_metrics,
       Keyword.get(opts, :poll_rate, 5_000),
       {__MODULE__, :execute_queue_metrics, []},
       [
         last_value(
-          Keyword.get(opts, :metric_prefix, PromEx.metric_prefix(otp_app, :oban)) ++
-            [:queue, :length, :count],
+          metric_prefix(opts) ++ [:queue, :length, :count],
           event_name: @event,
           description: "Jobs in the queue in the designated (non-terminal) state",
           measurement: :count,

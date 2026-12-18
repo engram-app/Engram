@@ -46,6 +46,22 @@ defmodule Engram.PromEx.ObanQueueTimeBucketsTest do
     assert calc.upper_bound(calc.bucket_for(301_000, %{}), %{}) == "+Inf"
   end
 
+  # PromEx names these `metric_prefix ++ [...]`, and this module honours
+  # `:metric_prefix` for its poll; the override must follow it too.
+  test "queue-time histograms are widened under a custom metric_prefix" do
+    {groups, _stderr} =
+      with_io(:stderr, fn ->
+        Engram.PromEx.Oban.event_metrics(otp_app: :engram, metric_prefix: [:custom, :oban])
+      end)
+
+    %{metrics: metrics} = Enum.find(groups, &(&1.group_name == :oban_job_event_metrics))
+
+    %Distribution{reporter_options: opts} =
+      Enum.find(metrics, &(&1.name == [:custom, :oban, :job, :queue, :time, :milliseconds]))
+
+    assert Enum.max(Keyword.fetch!(opts, :buckets)) == 300_000
+  end
+
   test "job duration histograms are left as PromEx ships them" do
     d = Map.fetch!(distributions(), "engram_prom_ex_oban_job_processing_duration_milliseconds")
     assert Keyword.fetch!(d.reporter_options, :buckets) == [10, 100, 500, 1_000, 5_000, 20_000]
