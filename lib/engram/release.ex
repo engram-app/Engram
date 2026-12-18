@@ -354,6 +354,30 @@ defmodule Engram.Release do
     :ok
   end
 
+  @doc """
+  Runs `steps` once, by hand, on the owner credential (`bin/engram eval`,
+  never `rpc`: a running node holds the app role). Same lock and session
+  as `migrate/0`; returns `[{step name, result}]`. `opts` as
+  `Engram.Release.BootStep.run_all/3`.
+  """
+  @spec run_owner_steps([Engram.Release.BootStep.t()], keyword()) :: [{String.t(), atom()}]
+  def run_owner_steps(steps, opts \\ []) do
+    _ = load_app()
+
+    Enum.flat_map(repos(), fn repo ->
+      :ok = use_migrator_session(repo)
+
+      {:ok, results, _} =
+        Ecto.Migrator.with_repo(repo, fn repo ->
+          with_migration_lock(repo.config(), fn ->
+            Engram.Release.BootStep.run_all(repo, steps, opts)
+          end)
+        end)
+
+      results
+    end)
+  end
+
   def migrate do
     _ = load_app()
 
@@ -406,13 +430,17 @@ defmodule Engram.Release do
   @doc """
   The one ordered list of owner-run boot steps: release K's folder path hash
   drop, release L's `notes.path_*` expand steps, release P's contract, then
-  release R5's `chunks` drop.
+  release R5's `chunks` drop, then T2a's index contract.
   """
   @spec boot_steps() :: [Engram.Release.BootStep.t()]
   def boot_steps,
     do:
       [Engram.Release.FolderHashDrop.step() | Engram.Release.NotesPathExpand.steps()] ++
-        [Engram.Release.NotesPathContract.step(), Engram.Release.ChunksContract.step()]
+        [
+          Engram.Release.NotesPathContract.step(),
+          Engram.Release.ChunksContract.step(),
+          Engram.Release.IndexContract.step()
+        ]
 
   @doc """
   The `kwsearch_feed` role, its grants and its SELECT policies, when the
