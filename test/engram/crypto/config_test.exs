@@ -140,8 +140,9 @@ defmodule Engram.Crypto.ConfigTest do
       Application.delete_env(:ex_aws, :access_key_id)
       Application.put_env(:ex_aws, :secret_access_key, "secret_test")
 
+      # Empty env: a runner's own AWS_* vars would satisfy the ex_aws chain.
       assert_raise RuntimeError, ~r/AWS_ACCESS_KEY_ID/, fn ->
-        Config.validate!()
+        Config.validate!(fn _ -> nil end)
       end
     end
 
@@ -152,7 +153,28 @@ defmodule Engram.Crypto.ConfigTest do
       Application.delete_env(:ex_aws, :secret_access_key)
 
       assert_raise RuntimeError, ~r/AWS_SECRET_ACCESS_KEY/, fn ->
-        Config.validate!()
+        Config.validate!(fn _ -> nil end)
+      end
+    end
+
+    test "passes with no static key when an ECS task role supplies credentials" do
+      Application.put_env(:engram, :aws_kms_key_id, "alias/engram")
+      Application.put_env(:engram, :aws_kms_region, "us-east-1")
+      Application.delete_env(:ex_aws, :access_key_id)
+      Application.delete_env(:ex_aws, :secret_access_key)
+
+      ecs = %{"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" => "/v2/credentials/x"}
+      assert :ok = Config.validate!(&Map.get(ecs, &1))
+    end
+
+    test "raises with no static key and no task role" do
+      Application.put_env(:engram, :aws_kms_key_id, "alias/engram")
+      Application.put_env(:engram, :aws_kms_region, "us-east-1")
+      Application.delete_env(:ex_aws, :access_key_id)
+      Application.delete_env(:ex_aws, :secret_access_key)
+
+      assert_raise RuntimeError, ~r/AWS_ACCESS_KEY_ID/, fn ->
+        Config.validate!(fn _ -> nil end)
       end
     end
 

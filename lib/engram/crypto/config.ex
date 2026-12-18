@@ -4,14 +4,16 @@ defmodule Engram.Crypto.Config do
   Raises with actionable messages if misconfigured.
   """
 
+  alias Engram.Aws.Credentials
+
   @valid_providers [
     Engram.Crypto.KeyProvider.Local,
     Engram.Crypto.KeyProvider.AwsKms
     # Future: Engram.Crypto.KeyProvider.Passphrase
   ]
 
-  @spec validate!() :: :ok
-  def validate! do
+  @spec validate!((String.t() -> String.t() | nil)) :: :ok
+  def validate!(getenv \\ &System.get_env/1) do
     provider = Application.get_env(:engram, :key_provider)
 
     cond do
@@ -30,7 +32,7 @@ defmodule Engram.Crypto.Config do
     end
 
     if provider == Engram.Crypto.KeyProvider.AwsKms do
-      validate_aws_kms!()
+      validate_aws_kms!(getenv)
     end
 
     :ok
@@ -77,11 +79,13 @@ defmodule Engram.Crypto.Config do
     :ok
   end
 
-  defp validate_aws_kms! do
+  # Credentials: a static key pair (self-host, staging, prod until
+  # engram-infra#65) or, with no static key anywhere ex_aws looks, the ECS
+  # task role. A static key id without its secret is a broken half-config.
+  defp validate_aws_kms!(getenv) do
     key_id = Application.get_env(:engram, :aws_kms_key_id)
     region = Application.get_env(:engram, :aws_kms_region)
-    access = Application.get_env(:ex_aws, :access_key_id)
-    secret = Application.get_env(:ex_aws, :secret_access_key)
+    source = Credentials.source(:kms, getenv)
 
     cond do
       is_nil(key_id) or key_id == "" ->
@@ -93,10 +97,11 @@ defmodule Engram.Crypto.Config do
       is_nil(region) or region == "" ->
         raise "AWS_REGION is required when KEY_PROVIDER=aws_kms"
 
-      is_nil(access) or access == "" ->
-        raise "AWS_ACCESS_KEY_ID is required when KEY_PROVIDER=aws_kms"
+      source == :none ->
+        raise "AWS_ACCESS_KEY_ID is required when KEY_PROVIDER=aws_kms " <>
+                "unless an ECS task role supplies credentials"
 
-      is_nil(secret) or secret == "" ->
+      source == :static and not Credentials.static_secret?(:kms, getenv) ->
         raise "AWS_SECRET_ACCESS_KEY is required when KEY_PROVIDER=aws_kms"
 
       true ->

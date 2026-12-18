@@ -27,6 +27,11 @@ end
 #
 # Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
 # script that automatically sets the env var above.
+# ex_aws credential chain for every service with no static key (the ECS
+# task role on AWS). Static keys set below (STORAGE_*, the :kms scope)
+# replace it. See Engram.Aws.Credentials.ex_aws_chain/1.
+config :ex_aws, Engram.Aws.Credentials.ex_aws_chain(&System.get_env/1)
+
 if System.get_env("PHX_SERVER") do
   config :engram, EngramWeb.Endpoint, server: true
 end
