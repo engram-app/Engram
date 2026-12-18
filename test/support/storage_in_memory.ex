@@ -60,8 +60,31 @@ defmodule Engram.Storage.InMemory do
   end
 
   @impl true
-  def get_range(key, offset, length) do
-    with {:ok, binary} <- get(key), do: slice(binary, offset, length)
+  def get_range(key, offset, length, opts \\ []) do
+    with {:ok, binary} <- get(ns(key, opts)), do: slice(binary, offset, length)
+  end
+
+  @doc """
+  The ETS key of `key` in `opts[:bucket]`: another bucket than the
+  attachments one (the staging bucket) is its own namespace, `"@<bucket>/"`,
+  so a test sees a staging key that reached the wrong bucket. Never a UUID,
+  so `list_user_prefixes/0` skips it.
+  """
+  def ns(key, opts) do
+    case opts[:bucket] do
+      nil -> key
+      bucket -> "@" <> bucket <> "/" <> key
+    end
+  end
+
+  @doc "Whether the staging bucket holds `key` (test inspection)."
+  def staged?(key), do: exists?(ns(key, Engram.Storage.staging_opts()))
+
+  @doc "Whether any multipart upload is open on `key` in `opts[:bucket]` (test inspection)."
+  def multipart_open?(key, opts \\ []) do
+    ensure_multipart_table()
+    k = ns(key, opts)
+    :ets.match(:engram_test_storage_in_memory_multipart, {{:multipart, k, :_}, :_}) != []
   end
 
   defp slice(binary, offset, length) do
@@ -87,7 +110,11 @@ defmodule Engram.Storage.InMemory do
   end
 
   @impl true
-  def delete(key) do
+  def delete(key, opts \\ [])
+
+  def delete(key, [_ | _] = opts), do: delete(ns(key, opts), [])
+
+  def delete(key, []) do
     ensure_table()
     :ets.delete(@table, key)
     add_version(key, :delete_marker)
@@ -183,8 +210,9 @@ defmodule Engram.Storage.InMemory do
   end
 
   @impl true
-  def delete_prefix(prefix) do
+  def delete_prefix(prefix, opts \\ []) do
     ensure_table()
+    prefix = ns(prefix, opts)
 
     keys =
       :ets.foldl(
@@ -209,6 +237,8 @@ defmodule Engram.Storage.InMemory do
   # enforce the signed headers as S3 does.
   @impl true
   def sign_url(key, opts) do
+    key = ns(key, opts)
+
     params =
       [
         {"method", opts |> Keyword.get(:method, :get) |> Atom.to_string()},
@@ -315,7 +345,8 @@ defmodule Engram.Storage.InMemory do
   def start_multipart(key) when is_binary(key), do: start_multipart(key, [])
 
   @impl true
-  def start_multipart(key, _opts) when is_binary(key) do
+  def start_multipart(key, opts) when is_binary(key) do
+    key = ns(key, opts)
     ensure_multipart_table()
     upload_id = "in-memory-upload-" <> Base.encode16(:crypto.strong_rand_bytes(8))
     :ets.insert(@multipart_table, {{:multipart, key, upload_id}, %{}})
@@ -327,7 +358,7 @@ defmodule Engram.Storage.InMemory do
   @impl true
   def list_parts(key, upload_id, opts) do
     ensure_multipart_table()
-    handle = {:multipart, key, upload_id}
+    handle = {:multipart, ns(key, opts), upload_id}
     max = Keyword.get(opts, :max_parts, 1_000)
     after_n = Keyword.get(opts, :marker) || 0
 
@@ -359,14 +390,28 @@ defmodule Engram.Storage.InMemory do
   defp part_etag(chunk),
     do: "\"" <> Base.encode16(:crypto.hash(:md5, chunk), case: :lower) <> "\""
 
+  # `checksum_sha256:` is checked as S3 does (400 BadDigest on a mismatch).
   @impl true
-  def upload_part(key, upload_id, part_number, chunk)
+  def upload_part(key, upload_id, part_number, chunk, opts \\ [])
       when is_binary(key) and is_binary(upload_id) and is_integer(part_number) and
              part_number > 0 and is_binary(chunk) do
     ensure_multipart_table()
-    handle = {:multipart, key, upload_id}
+    handle = {:multipart, ns(key, opts), upload_id}
+    sum = opts[:checksum_sha256]
 
     case :ets.lookup(@multipart_table, handle) do
+      [{^handle, _parts}] when is_binary(sum) and sum != "" ->
+        if sum == Base.encode64(:crypto.hash(:sha256, chunk)),
+          do:
+            upload_part(
+              key,
+              upload_id,
+              part_number,
+              chunk,
+              Keyword.delete(opts, :checksum_sha256)
+            ),
+          else: {:error, :bad_digest}
+
       [{^handle, parts}] ->
         :ets.insert(@multipart_table, {handle, Map.put(parts, part_number, chunk)})
         {:ok, part_etag(chunk)}
@@ -377,8 +422,9 @@ defmodule Engram.Storage.InMemory do
   end
 
   @impl true
-  def complete_multipart_upload(key, upload_id, parts)
+  def complete_multipart_upload(key, upload_id, parts, opts \\ [])
       when is_binary(key) and is_binary(upload_id) and is_list(parts) do
+    key = ns(key, opts)
     ensure_multipart_table()
     handle = {:multipart, key, upload_id}
 
@@ -419,6 +465,23 @@ defmodule Engram.Storage.InMemory do
     ensure_multipart_table()
     :ets.delete(@multipart_table, {:multipart, key, upload_id})
     :ok
+  end
+
+  # With a `bucket:` (the staging bucket) like S3: an upload that no longer
+  # exists is `{:error, :no_such_upload}`, which the staging cleanup maps to
+  # done. The two-argument form keeps its lenient answer for older tests.
+  @impl true
+  def abort_multipart_upload(key, upload_id, opts)
+      when is_binary(key) and is_binary(upload_id) do
+    ensure_multipart_table()
+    handle = {:multipart, ns(key, opts), upload_id}
+
+    if :ets.member(@multipart_table, handle) do
+      :ets.delete(@multipart_table, handle)
+      :ok
+    else
+      {:error, :no_such_upload}
+    end
   end
 
   @impl true

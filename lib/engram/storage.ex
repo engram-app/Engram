@@ -29,6 +29,21 @@ defmodule Engram.Storage do
               {:ok, binary()} | {:error, :not_found | term()}
 
   @doc """
+  `get_range/3` with options: `bucket:` reads another bucket than the
+  attachments one (the staged-upload staging bucket, `staging_opts/0`).
+  The same `bucket:` option is taken by `delete/2`, `delete_prefix/2`,
+  `start_multipart/2`, `sign_url/2`, `list_parts/3`, `upload_part/5`,
+  `complete_multipart_upload/4` and `abort_multipart_upload/3`; omitted, it
+  is the attachments bucket. One adapter, not a second one per bucket.
+  """
+  @callback get_range(
+              key :: String.t(),
+              offset :: non_neg_integer(),
+              length :: pos_integer(),
+              opts :: keyword()
+            ) :: {:ok, binary()} | {:error, :not_found | term()}
+
+  @doc """
   `get_range/3` of one object version (`GetObject` with `versionId`), so a
   reader pinned to the version a row recorded never reads a newer write.
   An adapter without versions ignores `version_id`.
@@ -42,6 +57,9 @@ defmodule Engram.Storage do
 
   @callback delete(key :: String.t()) ::
               :ok | {:error, term()}
+
+  @doc "`delete/1` with options (`bucket:`, see `get_range/4`). A missing key is `:ok`."
+  @callback delete(key :: String.t(), opts :: keyword()) :: :ok | {:error, term()}
 
   @doc """
   Deletes many objects in one backend round trip where the backend supports
@@ -88,6 +106,10 @@ defmodule Engram.Storage do
               :ok | {:error, :unsupported | term()}
 
   @callback delete_prefix(prefix :: String.t()) ::
+              {:ok, non_neg_integer()} | {:error, term()}
+
+  @doc "`delete_prefix/1` with options (`bucket:`, see `get_range/4`)."
+  @callback delete_prefix(prefix :: String.t(), opts :: keyword()) ::
               {:ok, non_neg_integer()} | {:error, term()}
 
   @doc """
@@ -177,14 +199,52 @@ defmodule Engram.Storage do
               chunk :: binary()
             ) :: {:ok, etag :: String.t()} | {:error, term()}
 
+  @doc """
+  `upload_part/4` with options: `checksum_sha256:` (base64) sends the
+  part's SHA-256, which an upload started with `checksum: :sha256`
+  requires; `bucket:` as in `get_range/4`.
+  """
+  @callback upload_part(
+              key :: String.t(),
+              upload_id :: String.t(),
+              part_number :: pos_integer(),
+              chunk :: binary(),
+              opts :: keyword()
+            ) :: {:ok, etag :: String.t()} | {:error, term()}
+
   @callback complete_multipart_upload(
               key :: String.t(),
               upload_id :: String.t(),
               parts :: [map()]
             ) :: :ok | {:ok, version_id :: String.t() | nil} | {:error, term()}
 
+  @doc "`complete_multipart_upload/3` with options (`bucket:`, see `get_range/4`)."
+  @callback complete_multipart_upload(
+              key :: String.t(),
+              upload_id :: String.t(),
+              parts :: [map()],
+              opts :: keyword()
+            ) :: :ok | {:ok, version_id :: String.t() | nil} | {:error, term()}
+
   @callback abort_multipart_upload(key :: String.t(), upload_id :: String.t()) ::
               :ok | {:error, term()}
+
+  @doc """
+  `abort_multipart_upload/2` with options (`bucket:`, see `get_range/4`).
+  `{:error, :no_such_upload}` for an upload that no longer exists.
+  """
+  @callback abort_multipart_upload(key :: String.t(), upload_id :: String.t(), opts :: keyword()) ::
+              :ok | {:error, term()}
+
+  # The per-bucket arities: only adapters that can host the staging bucket
+  # (S3, and the test adapter) implement them; `staging_bucket/0` is nil
+  # elsewhere, so nothing calls them there.
+  @optional_callbacks get_range: 4,
+                      delete: 2,
+                      delete_prefix: 2,
+                      upload_part: 5,
+                      complete_multipart_upload: 4,
+                      abort_multipart_upload: 3
 
   @doc """
   Whether this adapter supports the multipart calls above. Gates the chunked
@@ -216,6 +276,44 @@ defmodule Engram.Storage do
 
   def read_range(key, version_id, offset, length, adapter),
     do: adapter.get_range_version(key, version_id, offset, length)
+
+  @doc """
+  The private staging bucket staged (MCP) uploads PUT plaintext into, or nil
+  when `STORAGE_STAGING_BUCKET` is unset (self-host, local adapters): then
+  staged uploads are off entirely (spec 2026-12-18 section 9). Never in
+  `user_prefixes/1`, which lists the attachments bucket's roots.
+  """
+  @spec staging_bucket() :: String.t() | nil
+  def staging_bucket do
+    case Application.get_env(:engram, :storage_staging_bucket) do
+      b when is_binary(b) and b != "" -> b
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The staging bucket's key for one staged session: `<user_id>/<upload_id>`,
+  UUID segments only (no names in keys, URLs or access logs).
+  """
+  @spec staging_key(String.t(), String.t()) :: String.t()
+  def staging_key(user_id, upload_id) do
+    {:ok, user_id} = Ecto.UUID.cast(user_id)
+    {:ok, upload_id} = Ecto.UUID.cast(upload_id)
+    "#{user_id}/#{upload_id}"
+  end
+
+  @doc """
+  The adapter options every staging-bucket call carries (`bucket:`). Raises
+  when no staging bucket is configured: a staging key must never reach the
+  attachments bucket.
+  """
+  @spec staging_opts() :: keyword()
+  def staging_opts do
+    case staging_bucket() do
+      nil -> raise ArgumentError, "no staging bucket configured"
+      b -> [bucket: b]
+    end
+  end
 
   @doc "Returns the configured storage adapter module."
   def adapter, do: Application.get_env(:engram, :storage, __MODULE__.S3)
