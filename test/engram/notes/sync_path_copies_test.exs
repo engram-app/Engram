@@ -17,6 +17,7 @@ defmodule Engram.Notes.SyncPathCopiesTest do
 
   alias Engram.{Crypto, Notes, QueryRecorder, Repo, Vaults}
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, CrdtRegistry, CrdtRoom}
+  alias Engram.Test.HeldBinaries
 
   @size 1_000_000
 
@@ -31,26 +32,6 @@ defmodule Engram.Notes.SyncPathCopiesTest do
   defp body(n) do
     line = "Lorem ipsum dolor sit amet, \"quoted\" [[Link]] #tag\n"
     binary_part(String.duplicate(line, div(n, byte_size(line)) + 1), 0, n)
-  end
-
-  # Off-heap binary bytes `pid` still references (each binary once).
-  defp held(pid) do
-    {:binary, bins} = :erlang.process_info(pid, :binary)
-    bins |> Enum.uniq_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-  end
-
-  # Polls until `pid` holds less than `bound` bytes; returns the last reading.
-  defp held_settles_below(pid, bound, deadline_ms \\ 3_000) do
-    stop = System.monotonic_time(:millisecond) + deadline_ms
-
-    Stream.repeatedly(fn -> held(pid) end)
-    |> Enum.reduce_while(nil, fn bytes, _ ->
-      cond do
-        bytes < bound -> {:halt, bytes}
-        System.monotonic_time(:millisecond) > stop -> {:halt, bytes}
-        true -> Process.sleep(25) && {:cont, bytes}
-      end
-    end)
   end
 
   defp room_pid(note_id) do
@@ -195,7 +176,7 @@ defmodule Engram.Notes.SyncPathCopiesTest do
       assert CrdtBridge.text_of(client) == content
 
       room = room_pid(note.id)
-      bytes = held_settles_below(room, div(@size, 4))
+      bytes = HeldBinaries.settles_below(room, div(@size, 4), 3_000)
       assert bytes < div(@size, 4), "idle room still holds #{bytes} bytes of a #{@size}-byte note"
     end
 
@@ -223,7 +204,7 @@ defmodule Engram.Notes.SyncPathCopiesTest do
       # The row is visible before the timer finishes its post-commit work;
       # a call is answered only once the tick handler has returned.
       _ = :sys.get_state(timer)
-      bytes = held_settles_below(timer, div(@size, 4))
+      bytes = HeldBinaries.settles_below(timer, div(@size, 4), 3_000)
       assert stored_content(ctx.user, ctx.vault, "t.md") == edited
       assert bytes < div(@size, 4), "timer still holds #{bytes} bytes after checkpointing"
     end
