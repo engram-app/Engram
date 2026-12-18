@@ -1269,7 +1269,9 @@ defmodule Engram.Attachments do
   @spec read_back_digest(map(), <<_::256>>, keyword()) ::
           {:ok, <<_::256>>}
           | {:ok, <<_::256>>, term()}
-          | {:error, :segment_corrupt | {:storage, term()}}
+          # `term()`: an `:each` callback's own `{:error, reason}` stops the
+          # read and is returned as is (the seal's `:hash_mismatch`).
+          | {:error, term()}
   def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
     with {:ok, layout} <- read_back_layout(object, file_key) do
       state = SegmentedCipher.digest_new()
