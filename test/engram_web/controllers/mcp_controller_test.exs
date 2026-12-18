@@ -121,12 +121,12 @@ defmodule EngramWeb.McpControllerTest do
       assert resp["result"]["capabilities"]["tools"]
     end
 
-    test "tools/list returns 21 tools", %{conn: conn} do
+    test "tools/list returns 22 tools", %{conn: conn} do
       conn = jsonrpc(conn, "tools/list")
       resp = json_response(conn, 200)
 
       tools = resp["result"]["tools"]
-      assert length(tools) == 21
+      assert length(tools) == 22
 
       names = Enum.map(tools, & &1["name"])
       assert "list_vaults" in names
@@ -141,6 +141,7 @@ defmodule EngramWeb.McpControllerTest do
       assert "create_folder" in names
       assert "move_attachment" in names
       assert "get_attachment_upload_target" in names
+      assert "get_attachment_download_target" in names
 
       # Retired names (Task 3.1): still callable, no longer listed.
       refute "set_vault" in names

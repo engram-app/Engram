@@ -187,6 +187,35 @@ defmodule EngramWeb.McpReadScopeTest do
       assert body["error"]["message"] =~ "read-only"
     end
 
+    # It hands out where to READ an attachment, and the download it names
+    # is a read: both work under mcp:read, with the same token.
+    test "get_attachment_download_target and its download work under mcp:read", %{
+      user: u,
+      vault: v,
+      client: c
+    } do
+      {:ok, _} = Engram.Attachments.upsert_attachment(u, v, %{path: "f.txt", content: "hi"})
+      token = grant(u, c, "mcp:read")
+      assert "get_attachment_download_target" in (build_conn() |> bearer(token) |> tool_names())
+
+      body =
+        build_conn()
+        |> bearer(token)
+        |> call_tool("get_attachment_download_target", %{"path" => "f.txt"})
+        |> json_response(200)
+
+      refute body["error"]
+      %{"url" => url} = body["result"]["structuredContent"]
+
+      conn =
+        build_conn()
+        |> bearer(token)
+        |> put_req_header("x-vault-id", v.id)
+        |> get(URI.parse(url) |> then(&"#{&1.path}?#{&1.query}"))
+
+      assert response(conn, 200) == "hi"
+    end
+
     # send_feedback is not read-only (it sends something), but it changes no
     # note and no vault: it reaches the Engram team. A read-only grant still
     # may tell us something is wrong.

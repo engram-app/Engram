@@ -6,7 +6,8 @@ defmodule EngramWeb.OAuthAudienceTest do
   A token minted at `/oauth/token` is for the MCP server. It works at
   `/api/mcp`, and on `POST /api/attachments` because the
   `get_attachment_upload_target` tool tells the client to upload there with
-  the same token. Everywhere else, REST and the sync socket, it is refused, so
+  the same token, and on `GET /api/attachments/*path`, the read
+  `get_attachment_download_target` points at. Everywhere else, REST and the sync socket, it is refused, so
   a token leaked from a connector's logs no longer reaches notes CRUD.
 
   Device-flow tokens (the Obsidian plugin) and every token minted before this
@@ -100,6 +101,65 @@ defmodule EngramWeb.OAuthAudienceTest do
       |> post("/api/attachments", %{"path" => "a.txt", "content_base64" => Base.encode64("hi")})
 
     assert conn.status in 200..299, conn.resp_body
+  end
+
+  # The download tool's contract: same token, GET /api/attachments/<path>?raw=1.
+  test "it is accepted for attachment download, raw and JSON", %{user: user, vault: vault} do
+    {:ok, _} =
+      Engram.Attachments.upsert_attachment(user, vault, %{path: "d/a.txt", content: "hi"})
+
+    token = oauth_access_token(user)
+
+    raw =
+      token
+      |> bearer()
+      |> put_req_header("x-vault-id", vault.id)
+      |> get("/api/attachments/d/a.txt?raw=1")
+
+    assert response(raw, 200) == "hi"
+
+    json =
+      token
+      |> bearer()
+      |> put_req_header("x-vault-id", vault.id)
+      |> get("/api/attachments/d/a.txt")
+
+    assert Base.decode64!(json_response(json, 200)["content_base64"]) == "hi"
+  end
+
+  # A compressed+encrypted (format 3) file is opened by the server route, so an
+  # agent gets plaintext with the MCP token, whole and by Range.
+  test "it downloads a v3 attachment as plaintext", %{user: user, vault: vault} do
+    plain = Engram.Test.AttachmentsV3.text(20_000)
+    {:ok, att} = Engram.Attachments.upsert_attachment(user, vault, %{path: "n.txt", content: "s"})
+
+    Engram.Test.AttachmentsV3.v3_row!(
+      user,
+      Engram.Repo.get!(Engram.Attachments.Attachment, att.id, skip_tenant_check: true),
+      plain
+    )
+
+    conn = user |> oauth_access_token() |> bearer() |> put_req_header("x-vault-id", vault.id)
+    assert conn |> get("/api/attachments/n.txt?raw=1") |> response(200) == plain
+
+    ranged =
+      conn |> put_req_header("range", "bytes=100-199") |> get("/api/attachments/n.txt?raw=1")
+
+    assert response(ranged, 206) == binary_part(plain, 100, 100)
+  end
+
+  # Read only: the delete and rename beside it stay off the MCP surface.
+  test "it is refused on attachment delete and rename", %{user: user, vault: vault} do
+    {:ok, _} = Engram.Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "hi"})
+    conn = user |> oauth_access_token() |> bearer() |> put_req_header("x-vault-id", vault.id)
+
+    assert conn |> delete("/api/attachments/a.txt") |> json_response(401)
+
+    assert conn
+           |> post("/api/attachments/rename", %{"old_path" => "a.txt", "new_path" => "b.txt"})
+           |> json_response(401)
+
+    assert {:ok, %{}} = Engram.Fixtures.get_attachment(user, vault, "a.txt")
   end
 
   test "it is refused on the sync socket", %{user: user} do

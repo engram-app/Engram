@@ -120,12 +120,7 @@ defmodule Engram.MCP.Resources do
     do: %{"contents" => [%{"uri" => uri, "mimeType" => @mime, "text" => note.content || ""}]}
 
   def uri(vault, path) do
-    encoded =
-      path
-      |> String.split("/")
-      |> Enum.map_join("/", fn seg -> URI.encode(seg, &URI.char_unreserved?/1) end)
-
-    @scheme <> vault.slug <> "/" <> encoded
+    @scheme <> vault.slug <> "/" <> Notes.PathSanitizer.url_encode(path)
   end
 
   @doc """

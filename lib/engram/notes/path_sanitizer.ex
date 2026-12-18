@@ -160,6 +160,18 @@ defmodule Engram.Notes.PathSanitizer do
     end
   end
 
+  @doc """
+  `path` as a URL path: each `/`-separated segment percent-encoded on its
+  own (everything but RFC 3986 unreserved characters), the slashes kept. The
+  one encoding for a vault path or storage key placed in a URL.
+  """
+  @spec url_encode(String.t()) :: String.t()
+  def url_encode(path) when is_binary(path) do
+    path
+    |> String.split("/")
+    |> Enum.map_join("/", &URI.encode(&1, fn c -> URI.char_unreserved?(c) end))
+  end
+
   @doc "Largest stored path, in bytes."
   # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
   # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
