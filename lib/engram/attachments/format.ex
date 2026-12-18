@@ -252,7 +252,6 @@ defmodule Engram.Attachments.Format do
   offset. Only `Engram.Attachments.Seal` reads one, through
   `Engram.Attachments.read_back_digest/3`; no row ever has this layout.
   """
-  @spec plain_layout(map()) :: map()
   def plain_layout(%{size_bytes: size, segment_size: part, segment_count: count} = object) do
     ranges =
       for(

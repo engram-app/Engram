@@ -178,7 +178,7 @@ defmodule Engram.Attachments.Direct do
   end
 
   @doc "The smallest file a staged start accepts: one past the single-request limit."
-  @spec staged_min_bytes() :: pos_integer()
+  # No @spec: literal body (dialyzer overspecs), as `Envelope.tag_bytes/0`.
   def staged_min_bytes, do: EngramWeb.BodyLimits.max_bytes() + 1
 
   @doc """
@@ -1657,6 +1657,7 @@ defmodule Engram.Attachments.Direct do
             )
 
           {:ok, _job} = Oban.insert(Seal.job(up))
+          :ok
         end
 
         n == 1

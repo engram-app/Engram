@@ -1263,7 +1263,9 @@ defmodule Engram.Attachments do
   storage could not answer.
   """
   @spec read_back_digest(map(), <<_::256>>, keyword()) ::
-          {:ok, <<_::256>>} | {:error, :segment_corrupt | {:storage, term()}}
+          {:ok, <<_::256>>}
+          | {:ok, <<_::256>>, term()}
+          | {:error, :segment_corrupt | {:storage, term()}}
   def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
     with {:ok, layout} <- read_back_layout(object, file_key) do
       state = SegmentedCipher.digest_new()

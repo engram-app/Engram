@@ -43,7 +43,7 @@ defmodule Engram.Attachments.Uploads do
   @max_open_sessions 4
 
   @doc "Open server-route sessions (staged ones included) one user may hold."
-  @spec max_open_sessions() :: pos_integer()
+  # No @spec: literal body (dialyzer overspecs).
   def max_open_sessions, do: @max_open_sessions
 
   @doc "The part size new uploads use, advertised to clients."
@@ -572,21 +572,22 @@ defmodule Engram.Attachments.Uploads do
     if is_nil(up.completed_at) and is_nil(up.superseded_at) and is_nil(up.seal_error),
       do: _ = mark_terminal(elem(owner, 0), elem(owner, 1), up, :seal_error, "expired")
 
-    with :ok <- release_staging(up) do
-      {:ok, _} =
-        Repo.with_tenant(up.user_id, fn ->
-          Repo.delete_all(
-            from(u in Upload,
-              where:
-                u.id == ^up.id and is_nil(u.staging_key) and
-                  (not is_nil(u.completed_at) or not is_nil(u.superseded_at) or
-                     not is_nil(u.seal_error))
+    _ =
+      with :ok <- release_staging(up) do
+        {:ok, _} =
+          Repo.with_tenant(up.user_id, fn ->
+            Repo.delete_all(
+              from(u in Upload,
+                where:
+                  u.id == ^up.id and is_nil(u.staging_key) and
+                    (not is_nil(u.completed_at) or not is_nil(u.superseded_at) or
+                       not is_nil(u.seal_error))
+              )
             )
-          )
-        end)
+          end)
 
-      :ok
-    end
+        :ok
+      end
 
     :ok
   end

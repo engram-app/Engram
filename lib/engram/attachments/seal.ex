@@ -60,7 +60,7 @@ defmodule Engram.Attachments.Seal do
   @spec seal_part_sums([<<_::256>>], <<_::256>>, Ecto.UUID.t()) :: binary()
   def seal_part_sums(sums, <<_::256>> = file_key, upload_id) do
     {ct, nonce} = Native.envelope_seal(IO.iodata_to_binary(sums), file_key, aad(upload_id), :none)
-    <<0, nonce::binary, ct::binary>>
+    Envelope.merge(nonce, ct)
   end
 
   @doc """
@@ -95,7 +95,8 @@ defmodule Engram.Attachments.Seal do
   @spec part_sums(Upload.t(), <<_::256>>) :: {:ok, [<<_::256>>]} | {:error, :no_part_sums}
   def part_sums(%Upload{part_sums_ct: ct, part_count: count} = up, <<_::256>> = file_key)
       when is_binary(ct) do
-    with {:ok, plain} <- Envelope.decrypt(ct, nil, file_key, aad(up.id)),
+    with {:ok, body, nonce} <- Envelope.split_merged(ct),
+         {:ok, plain} <- Envelope.decrypt(body, nonce, file_key, aad(up.id)),
          true <- byte_size(plain) == count * 32 do
       {:ok, for(<<sum::binary-32 <- plain>>, do: sum)}
     else
@@ -130,7 +131,8 @@ defmodule Engram.Attachments.Seal do
   on a storage error (the job retries from segment 0, or from the commit
   when the sealed object was already assembled).
   """
-  @spec run(map()) :: :ok | {:snooze, atom()} | {:error, term()}
+  # No @spec: dialyzer's overspecs check flags any wider return type than
+  # the exact atoms it infers, and those follow every storage error shape.
   def run(%{"upload_id" => id, "user_id" => user_id} = args) do
     case load(user_id, id) do
       nil ->
@@ -154,11 +156,12 @@ defmodule Engram.Attachments.Seal do
   """
   @spec give_up(map()) :: :ok
   def give_up(%{"upload_id" => id, "user_id" => user_id} = args) do
-    case load(user_id, id) do
-      %Upload{server_seal: true, completed_at: nil} = up -> fail(up, "failed", nil)
-      %Upload{} = up -> finish(up)
-      nil -> gone(args, nil)
-    end
+    _ =
+      case load(user_id, id) do
+        %Upload{server_seal: true, completed_at: nil} = up -> fail(up, "failed", nil)
+        %Upload{} = up -> finish(up)
+        nil -> gone(args, nil)
+      end
 
     :ok
   end
@@ -282,7 +285,7 @@ defmodule Engram.Attachments.Seal do
 
           acc = %{
             acc
-            | buf: [acc.buf | sealed],
+            | buf: [acc.buf, sealed],
               buf_len: len,
               lens: [byte_size(sealed) | acc.lens]
           }
@@ -490,7 +493,7 @@ defmodule Engram.Attachments.Seal do
   # goes, then the staging object, then the pointer. A failed storage call
   # retries the job (which only deletes).
   defp finish(%Upload{} = up) do
-    if up.superseded_at || up.seal_error, do: _ = cleanup_final(final_of(up))
+    _ = if up.superseded_at || up.seal_error, do: cleanup_final(final_of(up))
 
     case Uploads.release_staging(up, :seal) do
       :ok -> :ok

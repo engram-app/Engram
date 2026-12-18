@@ -80,12 +80,13 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
       :ok
     else
       for up <- batch do
-        case staged_due(up, open_cut, sealing_cut) do
-          # Kept for the status route; the idle pass deletes the row later.
-          :retry_delete -> _ = Uploads.release_staging(up)
-          :expire -> expire(up)
-          :wait -> :ok
-        end
+        _ =
+          case staged_due(up, open_cut, sealing_cut) do
+            # Kept for the status route; the idle pass deletes the row later.
+            :retry_delete -> _ = Uploads.release_staging(up)
+            :expire -> expire(up)
+            :wait -> :ok
+          end
       end
 
       sweep_staged(now, seen ++ Enum.map(batch, & &1.id), List.last(batch).inserted_at)
