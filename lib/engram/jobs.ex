@@ -301,11 +301,11 @@ defmodule Engram.Jobs do
   @longest_timeout :timer.minutes(55)
 
   @doc "The longest `timeout/1` any worker may return, in milliseconds."
-  @spec longest_timeout() :: pos_integer()
+  # No `@spec` on these two: constant bodies make pos_integer() a dialyzer
+  # `contract_supertype` (as `retention_seconds/0`).
   def longest_timeout, do: @longest_timeout
 
   @doc "Milliseconds `Oban.Plugins.Lifeline` waits before rescuing an `executing` job."
-  @spec lifeline_rescue_after() :: pos_integer()
   def lifeline_rescue_after, do: @lifeline_rescue_after
 
   @doc "Seconds a finished job is kept before the Pruner deletes it."
