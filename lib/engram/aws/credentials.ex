@@ -21,15 +21,37 @@ defmodule Engram.Aws.Credentials do
 
   @type source :: :static | :task_role | :none
 
-  # Set by ECS (relative) or a container credential provider (full URI).
-  @container_envs ~w(AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI)
+  # ex_aws reads the ECS task role from the relative URI (ExAws.InstanceMeta)
+  # and the full URI only through EKS Pod Identity, which also needs the token
+  # file (ExAws.PodIdentity.available?/0). A full URI alone falls through to
+  # EC2 IMDS, so it is not a task role.
+  @ecs_env "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"
+  @pod_identity_envs ~w(AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE)
+
+  @doc """
+  The ex_aws default credential chain, minus Pod Identity when it is not
+  configured. ex_aws caches nothing for an unconfigured `:pod_identity`
+  link, so each lookup through it is a `GenServer.call` into
+  `ExAws.Config.AuthCache` (two per AWS request), serialized node-wide and
+  queued behind that process's task-role refresh HTTP call. A static key
+  set later in `config/runtime.exs` still replaces this.
+  """
+  @spec ex_aws_chain((String.t() -> String.t() | nil)) :: keyword()
+  def ex_aws_chain(getenv) do
+    roles = if pod_identity?(getenv), do: [:pod_identity, :instance_role], else: [:instance_role]
+
+    [
+      access_key_id: [{:system, "AWS_ACCESS_KEY_ID"} | roles],
+      secret_access_key: [{:system, "AWS_SECRET_ACCESS_KEY"} | roles]
+    ]
+  end
 
   @doc "Credential source ex_aws uses for `service` (`:s3`, `:kms`)."
   @spec source(atom(), (String.t() -> String.t() | nil)) :: source()
   def source(service, getenv \\ &System.get_env/1) do
     cond do
       static?(service, :access_key_id, "AWS_ACCESS_KEY_ID", getenv) -> :static
-      Enum.any?(@container_envs, &present?(getenv.(&1))) -> :task_role
+      present?(getenv.(@ecs_env)) or pod_identity?(getenv) -> :task_role
       true -> :none
     end
   end
@@ -59,6 +81,8 @@ defmodule Engram.Aws.Credentials do
     present?(scoped[key]) or present?(Application.get_env(:ex_aws, key)) or
       present?(getenv.(env))
   end
+
+  defp pod_identity?(getenv), do: Enum.all?(@pod_identity_envs, &present?(getenv.(&1)))
 
   defp present?(v), do: is_binary(v) and v != ""
 end
