@@ -32,6 +32,25 @@ export function captureServerFeatures(resp: unknown): void {
 	}
 }
 
+/** Set the features from an upload-link redeem reply, which has no sync
+ *  channel to carry them: direct on, the reply's formats and part size. Goes
+ *  through captureServerFeatures so there is one parser. */
+export function setLinkServerFeatures(link: {
+	formats: unknown;
+	part_size: unknown;
+	blocked_extensions?: unknown;
+}): void {
+	captureServerFeatures({
+		features: {
+			direct_attachments: true,
+			chunked_attachment_upload: true,
+			attachment_part_size: link.part_size,
+			attachment_formats: link.formats,
+			blocked_extensions: link.blocked_extensions,
+		},
+	});
+}
+
 /** Part size when attachments can be uploaded in parts, else null. */
 export function attachmentPartSize(): number | null {
 	return partSize;
