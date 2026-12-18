@@ -777,13 +777,7 @@ defmodule Engram.MCP.Handlers do
 
     {:ok,
      """
-     Attachments are uploaded over the REST API, not through this tool: the bytes
-     never pass through the model. Send the file yourself using the credential
-     already authorizing this MCP connection.
-
-     headers (every request below):
-       authorization: Bearer <the same token this MCP connection uses>
-       x-vault-id: #{vault.id}
+     #{rest_transfer_preamble("uploaded", "Send", vault)}
 
      SMALL FILES (up to #{Endpoint.max_body_bytes()} bytes): one raw request.
        POST #{base}/api/attachments?path=<vault-relative path>&mtime=<unix seconds>
@@ -817,19 +811,19 @@ defmodule Engram.MCP.Handlers do
 
   def handle("get_attachment_download_target", user, vault, args) do
     with path when path != "" <- Notes.PathSanitizer.sanitize(args["path"] || ""),
-         {:ok, %{} = att} <- Engram.Attachments.get_attachment_meta(user, vault, path) do
+         {:ok, %{} = att} <- Engram.Attachments.get_attachment_meta(user, vault, path),
+         # The route answers a failed verify 410 blob_missing: no dead URL.
+         # A pending one (`:verify_pending`) keeps its URL; the route says
+         # when to retry.
+         false <- Engram.Attachments.servable(att) == {:error, :unverified} do
       url =
         "#{attachment_api_base_url()}/api/attachments/#{Notes.PathSanitizer.url_encode(path)}?raw=1"
 
       {:ok,
        """
-       Attachments are downloaded over the REST API, not through this tool: the
-       bytes never pass through the model. Fetch the file yourself using the
-       credential already authorizing this MCP connection.
+       #{rest_transfer_preamble("downloaded", "Fetch", vault)}
 
          GET #{url}
-         authorization: Bearer <the same token this MCP connection uses>
-         x-vault-id: #{vault.id}
 
        The response body is the original file (size_bytes: #{att.size_bytes},
        mime_type: #{att.mime_type || "unknown"}). A Range header (bytes=N- or
@@ -850,6 +844,12 @@ defmodule Engram.MCP.Handlers do
 
       {:ok, nil} ->
         ToolError.error(:attachment_not_found, "Attachment not found: #{args["path"]}")
+
+      true ->
+        ToolError.error(
+          :attachment_not_found,
+          "Attachment content missing (its upload failed verification): #{args["path"]}"
+        )
 
       {:error, reason} ->
         log_and_error(
@@ -2384,6 +2384,22 @@ defmodule Engram.MCP.Handlers do
   #
   # Self-host sets no rewrite and serves everything canonically, so the
   # endpoint URL is correct there. One code path, every deployment shape.
+  # The one statement of how an agent moves attachment bytes itself: over
+  # REST, with the MCP connection's own token and the vault header. Shared by
+  # the upload and download target tools so the credential contract has one
+  # wording.
+  defp rest_transfer_preamble(done, verb, vault) do
+    """
+    Attachments are #{done} over the REST API, not through this tool: the bytes
+    never pass through the model. #{verb} the file yourself using the credential
+    already authorizing this MCP connection.
+
+    headers (every request below):
+      authorization: Bearer <the same token this MCP connection uses>
+      x-vault-id: #{vault.id}\
+    """
+  end
+
   defp attachment_api_base_url do
     canonical = EngramWeb.Endpoint.url()
 
