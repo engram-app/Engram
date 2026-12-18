@@ -122,7 +122,10 @@ defmodule Engram.MCP.Tools do
     # restores nothing more. Writes vault data, so not read-only.
     "restore_deleted" => {"Restore Deleted", false, false, true},
     # Not read-only: it hands out where to UPLOAD with this credential (#174).
-    "get_attachment_upload_target" => {"Get Attachment Upload Target", false, false, true}
+    "get_attachment_upload_target" => {"Get Attachment Upload Target", false, false, true},
+    # Read-only: it hands out where to READ a file with this credential, and
+    # that route (`GET /api/attachments/*path`) is a read, open to mcp:read.
+    "get_attachment_download_target" => {"Get Attachment Download Target", true, false, true}
   }
 
   @doc "Whether `name` is a tool annotated `readOnlyHint`. Unknown names are not."
@@ -168,6 +171,7 @@ defmodule Engram.MCP.Tools do
       delete_attachment_def(),
       restore_deleted_def(),
       get_attachment_upload_target_def(),
+      get_attachment_download_target_def(),
       send_feedback_def()
     ]
     |> Enum.map(&(&1 |> with_vault_id() |> with_annotations()))
@@ -1546,6 +1550,40 @@ defmodule Engram.MCP.Tools do
         "required" => ["url", "method", "vault_id", "all_types"]
       },
       handler: &Handlers.handle("get_attachment_upload_target", &1, &2, &3)
+    }
+  end
+
+  defp get_attachment_download_target_def do
+    %{
+      name: "get_attachment_download_target",
+      description:
+        "Get the URL to download an attachment (image, PDF, or other file) by its " <>
+          "vault path, with its size and type. Returns how to fetch the file yourself " <>
+          "using the credential already authorizing this connection; the server " <>
+          "returns the original bytes. The bytes do not pass through this tool.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{
+            "type" => "string",
+            "description" => "Vault-relative path of the attachment, e.g. Pics/photo.png"
+          }
+        },
+        "required" => ["path"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "url" => %{"type" => "string", "description" => "GET this; streams the raw bytes"},
+          "method" => %{"type" => "string"},
+          "path" => %{"type" => "string"},
+          "vault_id" => %{"type" => "string", "description" => "Send as the x-vault-id header"},
+          "size_bytes" => %{"type" => "integer"},
+          "mime_type" => %{"type" => ["string", "null"]}
+        },
+        "required" => ["url", "method", "path", "vault_id", "size_bytes"]
+      },
+      handler: &Handlers.handle("get_attachment_download_target", &1, &2, &3)
     }
   end
 

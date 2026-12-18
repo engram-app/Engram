@@ -32,7 +32,7 @@ defmodule EngramWeb.Plugs.OAuthScopeEnforce do
   (`/api/feedback`, `/api/telemetry/spans`) stay allowed for such a
   credential, as `send_feedback` is on MCP (`ReadOnlyRoutes` lists them). The MCP access token also
   authenticates the REST API (`get_attachment_upload_target` tells the model
-  to POST there with it), so "read only" would be a lie if only the MCP tool
+  to POST there with it, `get_attachment_download_target` to GET), so "read only" would be a lie if only the MCP tool
   list enforced it.
 
   The claim shapes are normalized by `Engram.Permissions.scope_ids_from_claims/1`,

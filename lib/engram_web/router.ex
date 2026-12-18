@@ -804,7 +804,10 @@ defmodule EngramWeb.Router do
     # which `GET /attachments/*path` can then not fetch. Same class as
     # `/attachments/changes` above; accepted as vanishingly unlikely.
     get "/attachments/by-id/:id/backlinks", AttachmentsController, :backlinks
-    get "/attachments/*path", AttachmentsController, :show
+    # `token_surface: :mcp`: an MCP OAuth token may read (download) here, as
+    # the `get_attachment_download_target` tool instructs. Delete and rename
+    # stay off the MCP surface.
+    get "/attachments/*path", AttachmentsController, :show, private: %{token_surface: :mcp}
     delete "/attachments/*path", AttachmentsController, :delete
 
     # Chunked uploads. Own prefix: under /attachments/ they would shadow the

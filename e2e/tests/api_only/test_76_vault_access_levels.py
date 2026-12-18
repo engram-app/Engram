@@ -12,9 +12,10 @@ counted across the session-scoped shared vault
 (docs/context/e2e-session-vault-scoping-trap.md).
 
 An OAuth access token is bound to the MCP server (#1997): it reaches
-`POST /api/mcp` and the attachment upload `get_attachment_upload_target` hands
-out, and gets 401 on every other REST route. So OAuth levels are checked
-through MCP tools and the upload; API keys keep the REST checks.
+`POST /api/mcp`, the attachment upload `get_attachment_upload_target` hands
+out and the download `get_attachment_download_target` hands out, and gets 401
+on every other REST route. So OAuth levels are checked through MCP tools and
+the attachment routes; API keys keep the REST checks.
 
 A `none` vault and an unknown vault are refused the same way so the response
 is not an existence oracle; that status is moving (403 -> 404), so a none

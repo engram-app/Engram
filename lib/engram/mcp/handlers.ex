@@ -815,6 +815,51 @@ defmodule Engram.MCP.Handlers do
      )}
   end
 
+  def handle("get_attachment_download_target", user, vault, args) do
+    with path when path != "" <- Notes.PathSanitizer.sanitize(args["path"] || ""),
+         {:ok, %{} = att} <- Engram.Attachments.get_attachment_meta(user, vault, path) do
+      url =
+        "#{attachment_api_base_url()}/api/attachments/#{Notes.PathSanitizer.url_encode(path)}?raw=1"
+
+      {:ok,
+       """
+       Attachments are downloaded over the REST API, not through this tool: the
+       bytes never pass through the model. Fetch the file yourself using the
+       credential already authorizing this MCP connection.
+
+         GET #{url}
+         authorization: Bearer <the same token this MCP connection uses>
+         x-vault-id: #{vault.id}
+
+       The response body is the original file (size_bytes: #{att.size_bytes},
+       mime_type: #{att.mime_type || "unknown"}). A Range header (bytes=N- or
+       bytes=N-M) fetches part of it. A 503 verify_pending means the file is
+       still being checked: retry after the Retry-After seconds.
+       """,
+       %{
+         "url" => url,
+         "method" => "GET",
+         "path" => path,
+         "vault_id" => to_string(vault.id),
+         "size_bytes" => att.size_bytes,
+         "mime_type" => att.mime_type
+       }}
+    else
+      "" ->
+        {:error, "path is required"}
+
+      {:ok, nil} ->
+        ToolError.error(:attachment_not_found, "Attachment not found: #{args["path"]}")
+
+      {:error, reason} ->
+        log_and_error(
+          "get_attachment_download_target",
+          reason,
+          "Could not look up attachment: #{args["path"]}"
+        )
+    end
+  end
+
   defp create_markdown_note(user, vault, args, title) do
     content = args["content"] || ""
 

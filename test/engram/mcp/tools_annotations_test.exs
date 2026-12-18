@@ -8,9 +8,10 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
 
   # `get_attachment_upload_target` is NOT here: it hands out the endpoint and
   # limits for a WRITE (an upload with this connection's credential), so a
-  # read-only grant must neither list nor call it (#174).
+  # read-only grant must neither list nor call it (#174). Its download twin is
+  # here: it hands out where to READ a file, which a read grant may do.
   @read_only ~w(list_vaults set_vault search_notes list_tags list_fields list_folders list_folder
-                suggest_folder get_note get_notes)
+                suggest_folder get_note get_notes get_attachment_download_target)
 
   # Overwrites or removes content the user wrote.
   @destructive ~w(write_note edit_note patch_note update_section delete_note delete_folder

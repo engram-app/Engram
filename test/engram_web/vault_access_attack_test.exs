@@ -217,6 +217,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
   # REST routes an MCP OAuth token may reach (`token_surface: :mcp`).
   @mcp_rest_routes [
     {:post, "/api/attachments"},
+    {:get, "/api/attachments/*path"},
     {:post, "/api/attachment-uploads"},
     {:get, "/api/attachment-uploads/:id"},
     {:put, "/api/attachment-uploads/:id/parts/:n"},
@@ -555,6 +556,9 @@ defmodule EngramWeb.VaultAccessAttackTest do
       "get_attachment_upload_target" ->
         %{"vault_id" => v}
 
+      "get_attachment_download_target" ->
+        %{"vault_id" => v, "path" => "f.txt"}
+
       "get_notes" ->
         %{"vault_id" => v, "paths" => ["Dir/a.md"], "include_links" => true}
 
@@ -722,7 +726,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     # writes, refused on every route but the upload.
     for scope <- ["mcp", "mcp:read"] do
       @scope scope
-      test "a live #{scope} token gets 401 on every REST route but the upload", ctx do
+      test "a live #{scope} token gets 401 on every REST route but the attachment ones", ctx do
         token = oauth_grant(ctx, levels(ctx), @scope)["access_token"]
 
         routes =
@@ -767,6 +771,35 @@ defmodule EngramWeb.VaultAccessAttackTest do
       assert real.status == 404
       assert {real.status, real.resp_body} == {fake.status, fake.resp_body}
       refute attachment?(ctx, ctx.n)
+    end
+
+    # The download `get_attachment_download_target` hands out: a read, so W and
+    # R serve it to mcp and mcp:read alike, and N answers exactly like a
+    # vault that does not exist.
+    for scope <- ["mcp", "mcp:read"] do
+      @scope scope
+      test "#{scope} download honours the levels: W and R read, N is 404 like a random vault",
+           ctx do
+        for v <- [ctx.w, ctx.r, ctx.n] do
+          {:ok, _} =
+            Engram.Attachments.upsert_attachment(ctx.user, v, %{
+              path: "f.txt",
+              content: "bytes of #{v.name}"
+            })
+        end
+
+        token = oauth_grant(ctx, levels(ctx), @scope)["access_token"]
+        get_f = fn vault -> token |> in_vault(vault) |> get("/api/attachments/f.txt?raw=1") end
+
+        assert response(get_f.(ctx.w), 200) == "bytes of Writable"
+        assert response(get_f.(ctx.r), 200) == "bytes of Readable"
+
+        real = get_f.(ctx.n)
+        fake = get_f.(%{id: Ecto.UUID.generate()})
+        assert real.status == 404
+        assert {real.status, real.resp_body} == {fake.status, fake.resp_body}
+        refute real.resp_body =~ "Hidden"
+      end
     end
 
     test "upload without X-Vault-ID honours the default vault's level", ctx do

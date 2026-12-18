@@ -1741,6 +1741,70 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get Attachment Download Target"
+      },
+      "description": "Get the URL to download an attachment (image, PDF, or other file) by its vault path, with its size and type. Returns how to fetch the file yourself using the credential already authorizing this connection; the server returns the original bytes. The bytes do not pass through this tool.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Vault-relative path of the attachment, e.g. Pics/photo.png",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "get_attachment_download_target",
+      "outputSchema": {
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "url": {
+            "description": "GET this; streams the raw bytes",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Send as the x-vault-id header",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "method",
+          "path",
+          "vault_id",
+          "size_bytes"
+        ],
+        "type": "object"
+      },
+      "title": "Get Attachment Download Target"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false,
