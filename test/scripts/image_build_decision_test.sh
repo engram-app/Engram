@@ -107,4 +107,22 @@ else
   echo "ok   no GHCR tag writes in verify.yml"
 fi
 
+# One source for the GHCR image name: the amd64 and arm64 halves push by
+# digest into it and the join reads both digests back from it, so two
+# spellings that drift apart break every release join.
+ACTION="$ROOT/.github/actions/arm64-image/action.yml"
+got=$(GITHUB_REPOSITORY_OWNER=Engram-App bash "$ROOT/ci/bin/ghcr-image" 2>/dev/null || true)
+if [ "$got" = "ghcr.io/engram-app/engram" ]; then
+  echo "ok   ci/bin/ghcr-image lowercases the owner"
+else
+  echo "FAIL ci/bin/ghcr-image printed '$got', want ghcr.io/engram-app/engram"; fail=1
+fi
+if grep -nE 'ghcr\.io/\$' "$WF" "$ACTION"; then
+  echo "FAIL GHCR image name spelled inline; use ci/bin/ghcr-image"; fail=1
+elif grep -q 'ci/bin/ghcr-image' <<<"$build_job" && grep -q 'ci/bin/ghcr-image' "$ACTION"; then
+  echo "ok   both image halves name GHCR via ci/bin/ghcr-image"
+else
+  echo "FAIL build-and-publish-image and the arm64 action must both call ci/bin/ghcr-image"; fail=1
+fi
+
 exit "$fail"

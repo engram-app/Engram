@@ -56,7 +56,7 @@ runs:
       id: name
       if: inputs.push == 'true'
       shell: bash
-      run: echo "ghcr_image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/engram" >> "$GITHUB_OUTPUT"
+      run: echo "ghcr_image=$(bash ci/bin/ghcr-image)" >> "$GITHUB_OUTPUT"
 
     - name: Login to GHCR
       if: inputs.push == 'true'
