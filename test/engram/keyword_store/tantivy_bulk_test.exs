@@ -941,7 +941,7 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       # kwsearch: A, A again (a second chunk), B. Sparse: B, then A.
       Bypass.stub(kw, "POST", "/search", fn conn ->
-        json(conn, 200, [[a1, 3.0], [a2, 2.0], [b1, 1.0]])
+        json(conn, 200, %{"hits" => [[a1, 3.0], [a2, 2.0], [b1, 1.0]]})
       end)
 
       Bypass.stub(qdrant, "POST", "/collections/engram_notes/points/query", fn conn ->
