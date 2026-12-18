@@ -37,6 +37,33 @@ defmodule Engram.ObanLifelineTest do
     assert lifeline_opts() == [rescue_after: Jobs.lifeline_rescue_after()]
   end
 
+  # The live config, not a hand-built list: Oban 2.24 deprecates
+  # `Oban.Plugins.Lifeline` for `Oban.Lifeline`, and a config that moves to
+  # the new name must still get the longer rescue_after.
+  test "the configured Lifeline gets that value" do
+    opts =
+      :engram
+      |> Application.fetch_env!(Oban)
+      |> Jobs.oban_config()
+      |> Keyword.fetch!(:plugins)
+      |> Enum.find_value(fn
+        {mod, opts} when mod in [Oban.Plugins.Lifeline, Oban.Lifeline] -> opts
+        _ -> nil
+      end)
+
+    assert opts[:rescue_after] == Jobs.lifeline_rescue_after()
+  end
+
+  for plugin <- [Oban.Lifeline, {Oban.Lifeline, []}] do
+    test "Oban.Lifeline (#{inspect(plugin)}) gets that value too" do
+      assert [plugins: [{Oban.Lifeline, opts} | _]] =
+               Jobs.oban_config(plugins: [unquote(Macro.escape(plugin))])
+               |> Keyword.take([:plugins])
+
+      assert opts[:rescue_after] == Jobs.lifeline_rescue_after()
+    end
+  end
+
   test "a node with plugins: false is left alone" do
     assert Jobs.oban_config(plugins: false) == [plugins: false]
   end

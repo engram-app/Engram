@@ -371,11 +371,15 @@ defmodule Engram.Jobs do
     end
   end
 
-  defp lifeline_with_rescue_after(Oban.Plugins.Lifeline),
-    do: {Oban.Plugins.Lifeline, rescue_after: @lifeline_rescue_after}
+  # Both names: Oban 2.24 deprecates `Oban.Plugins.Lifeline` for
+  # `Oban.Lifeline`, and a config moved to the new name must keep the value.
+  @lifelines [Oban.Plugins.Lifeline, Oban.Lifeline]
 
-  defp lifeline_with_rescue_after({Oban.Plugins.Lifeline, opts}),
-    do: {Oban.Plugins.Lifeline, Keyword.put_new(opts, :rescue_after, @lifeline_rescue_after)}
+  defp lifeline_with_rescue_after(mod) when mod in @lifelines,
+    do: {mod, rescue_after: @lifeline_rescue_after}
+
+  defp lifeline_with_rescue_after({mod, opts}) when mod in @lifelines,
+    do: {mod, Keyword.put_new(opts, :rescue_after, @lifeline_rescue_after)}
 
   defp lifeline_with_rescue_after(other), do: other
 
