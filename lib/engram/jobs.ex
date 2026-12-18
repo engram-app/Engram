@@ -58,6 +58,8 @@ defmodule Engram.Jobs do
     Engram.Billing.Workers.OverrideExpirySweep => [period: 60, fields: [:worker]],
     Engram.Billing.Workers.PaddleReconcile => [period: 60, fields: [:worker, :args]],
     Engram.Workers.AccountExport => [fields: [:args], period: :infinity],
+    # One run a day; the boot insert and the daily cron share it.
+    Engram.Workers.AnalyticsPartitions => [period: 86_400, fields: [:worker]],
     Engram.Workers.BackfillLinkKeys => [
       keys: [:user_id],
       period: :infinity,
