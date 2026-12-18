@@ -15,7 +15,7 @@ defmodule Engram.Migrations.FileTimesFillTest do
   @mod "Elixir.Engram.Repo.Migrations.FileTimesFillMigrate"
 
   setup_all do
-    Code.require_file("priv/repo/migrations/20261118100100_file_times_fill_migrate.exs")
+    Engram.MigrationFile.load!("20261118100100_file_times_fill_migrate.exs")
     :ok
   end
 

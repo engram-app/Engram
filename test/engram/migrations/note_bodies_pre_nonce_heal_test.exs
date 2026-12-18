@@ -16,9 +16,7 @@ defmodule Engram.Migrations.NoteBodiesPreNonceHealTest do
   @mod "Elixir.Engram.Repo.Migrations.NoteBodiesPreNonceHealMigrate"
 
   setup_all do
-    Code.require_file(
-      "priv/repo/migrations/20261110130000_note_bodies_pre_nonce_heal_migrate.exs"
-    )
+    Engram.MigrationFile.load!("20261110130000_note_bodies_pre_nonce_heal_migrate.exs")
 
     :ok
   end

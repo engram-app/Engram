@@ -28,12 +28,8 @@ defmodule Engram.Release.ChunksContractTest do
   # `mix test` migrates in its own VM, so the migration module is not loaded
   # here: load it for its `restore_statements/0`.
   setup_all do
-    name = "Elixir.Engram.Repo.Migrations.DropChunksTableDrops"
-
-    unless loaded?(name),
-      do: Code.require_file("priv/repo/migrations/20261210130000_drop_chunks_table_drops.exs")
-
-    %{restore: String.to_existing_atom(name).restore_statements()}
+    mod = Engram.MigrationFile.load!("20261210130000_drop_chunks_table_drops.exs")
+    %{restore: mod.restore_statements()}
   end
 
   setup %{restore: restore} do
@@ -57,12 +53,6 @@ defmodule Engram.Release.ChunksContractTest do
     end)
 
     :ok
-  end
-
-  defp loaded?(name) do
-    Code.ensure_loaded?(String.to_existing_atom(name))
-  rescue
-    ArgumentError -> false
   end
 
   defp done_ledgers do

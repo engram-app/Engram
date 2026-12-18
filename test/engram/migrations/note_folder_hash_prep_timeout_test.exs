@@ -22,13 +22,9 @@ defmodule Engram.Migrations.NoteFolderHashPrepTimeoutTest do
   end
 
   setup_all do
-    Code.require_file(
-      "priv/repo/migrations/20261107130100_note_folder_hash_nullable_prep_expand.exs"
-    )
+    Engram.MigrationFile.load!("20261107130100_note_folder_hash_nullable_prep_expand.exs")
 
-    Code.require_file(
-      "priv/repo/migrations/20261107130000_note_folder_hash_drop_not_null_expand.exs"
-    )
+    Engram.MigrationFile.load!("20261107130000_note_folder_hash_drop_not_null_expand.exs")
 
     :ok
   end

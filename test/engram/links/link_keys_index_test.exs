@@ -41,14 +41,11 @@ defmodule Engram.Links.LinkKeysIndexTest do
   # reads and drain probes match only the 15.1 predicates: `down/0` must put
   # every one back, or each probe scans attachments and note_links.
   test "the rebuild migration's down restores all four 15.1 indexes" do
-    # Bound to a variable: the migration module is loaded at runtime.
-    migration = Engram.Repo.Migrations.RebuildLinkKeysStaleIndexesExpand
-
-    unless Code.ensure_loaded?(migration),
-      do:
-        Code.require_file(
-          "priv/repo/migrations/20261204120000_rebuild_link_keys_stale_indexes_expand.exs"
-        )
+    # A runtime value, not the module literal: Elixir 1.20 type-checks a
+    # literal's remote call at compile time and warns when the migration is
+    # not loaded yet, which --warnings-as-errors turns into a failed run.
+    migration =
+      Engram.MigrationFile.load!("20261204120000_rebuild_link_keys_stale_indexes_expand.exs")
 
     restored = migration.restored()
 

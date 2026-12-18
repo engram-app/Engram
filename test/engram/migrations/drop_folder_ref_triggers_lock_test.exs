@@ -9,9 +9,7 @@ defmodule Engram.Migrations.DropFolderRefTriggersLockTest do
   alias Engram.LockTimeoutRepo
 
   setup_all do
-    Code.require_file(
-      "priv/repo/migrations/20261111000000_drop_notes_set_folder_ref_triggers_contract.exs"
-    )
+    Engram.MigrationFile.load!("20261111000000_drop_notes_set_folder_ref_triggers_contract.exs")
 
     :ok
   end
