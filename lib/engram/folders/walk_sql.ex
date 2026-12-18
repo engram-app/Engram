@@ -101,7 +101,7 @@ defmodule Engram.Folders.WalkSql do
   max_depth_sql = Integer.to_string(@max_depth)
 
   @doc "The deepest folder chain a walk follows (a cycle is cut there)."
-  @spec max_depth() :: pos_integer()
+  @spec max_depth() :: 512
   def max_depth, do: @max_depth
 
   # S5: whether a folder on the chain of `ref` (a folder id: a column or a
