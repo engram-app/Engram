@@ -257,7 +257,7 @@ defmodule Engram.Release.IndexContract do
   defp valid?(session, index) do
     one(
       session,
-      "SELECT COALESCE((SELECT indisvalid AND indisready AND indisunique FROM pg_index WHERE indexrelid = to_regclass($1)), false)",
+      "SELECT COALESCE((SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid = to_regclass($1)), false)",
       [index]
     ) == true
   end

@@ -194,7 +194,7 @@ defmodule Engram.Release.NotesPathExpandTest do
 
   test "the release runs one step list: K's drop, L's three, P's contract, then R5's drop" do
     assert Enum.map(Release.boot_steps(), & &1.name) ==
-             ["folder_path_hash_drop" | @names] ++ ["notes_path_contract", "chunks_contract"]
+             ["folder_path_hash_drop" | @names] ++ ["notes_path_contract", "chunks_contract", "index_contract"]
   end
 
   describe "notes_shape_relax" do
