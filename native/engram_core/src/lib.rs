@@ -5,6 +5,7 @@
 
 pub mod envelope;
 pub mod frontmatter;
+pub mod frontmatter_emit;
 pub mod segment;
 
 #[cfg(test)]

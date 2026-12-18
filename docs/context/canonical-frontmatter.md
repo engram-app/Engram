@@ -1,0 +1,27 @@
+# The canonical frontmatter block: one Rust serializer
+
+_Last verified: 2026-12-17 (#3036)_
+
+## Where it lives
+- `native/engram_core/src/frontmatter_emit.rs`: `emit(order, value, raw)`, `emit_key`, `unique_keys`, `erlang_float`. Pure, no deps, so the plugin can run it as wasm32.
+- Backend: `Engram.Notes.Frontmatter.emit/3` (NIF `frontmatter_emit`), so `project/4`, `CrdtBridge.project` and `CrdtText.derive` all render through it. Ymlr is a test-only dependency, kept as the oracle.
+- The contract: `native/engram_core/fixtures/frontmatter_canonical.json`, GENERATED from the Rust module (`ENGRAM_REGEN_FIXTURES=1 cargo test -p engram_core frontmatter_emit`, then review the diff). The Rust test fails when the file is stale; `test/engram/native/frontmatter_canonical_test.exs` asserts the backend against it; the plugin (WASM) and the web app (a thin TS copy, no WASM because of CSP, see `frontmatter-fence-rule.md`) must assert the same file.
+
+## The form
+- Each key once, at its FIRST position in the order (the CRDT order array can hold a key twice after concurrent lifts).
+- A degraded key's raw span is copied verbatim and wins over a value.
+- Everything else is Ymlr 5.1's render: dash lists indented two spaces (what Obsidian's Properties editor writes), quoting only where YAML needs it, Erlang float format, LF, one trailing newline.
+- Where Ymlr followed the BEAM rather than a rule, the canonical form chooses: object keys always in bytewise order (Ymlr used hash order past 32 keys), and JSON deeper than 64 levels is written as a plain string.
+
+## Why byte-identical to Ymlr
+`content_hash` is taken over the projected text. Any byte the new emit changes moves the hash of every note it touches and gives each one an indexing pass, and the clients (plugin `yaml`, web `yaml`) disagree with the server until they switch. The oracle test diffs generated keys and values (floats over every magnitude included) against Ymlr; anything outside the two choices above is a bug.
+
+## Repeated keys in a block
+Repeated top-level keys keep the FIRST value and position: YamlElixir (yamerl) does this, and the Rust fast-path parser (`engram_native/src/yaml.rs`) now does too. Before #3036 the fast path returned None for them, so `chunker.rs` `props()` read no values and a properties-only note with duplicated keys was embedded on its head alone.
+
+## Cost of a format-only change
+A pass over a note whose text changed only in frontmatter format sends nothing to Voyage: body chunk fingerprints exclude byte offsets, and the raw frontmatter chunk is keyword-only (BM25, computed locally). The properties-only dense chunk reads parsed values, so it is unchanged too. Pinned by "a frontmatter format-only change" in `test/engram/indexing_chunk_reuse_test.exs`.
+
+## Not yet
+- Plugin and web still render with the `yaml` npm package until they switch (#3036 PR B and C).
+- Stored `content_ct` written under older rules (keys written twice in August 2026, verbatim flow lists) is rewritten by the off-peak normalization pass, #3065, gated on the plugin release.
