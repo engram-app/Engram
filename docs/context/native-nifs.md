@@ -807,6 +807,32 @@ work either way. Small opens pay `sized/3`'s telemetry event (the envelope
 pair skips it inline); a segment is at most one per 8 MiB of file, so that
 stays.
 
+### Staged seal helpers (`segment_digest_of_chunk_hashes`, `segment_part_closes_v3`, 2026-12-18)
+
+The staged (MCP) upload seal (spec `docs/superpowers/specs/2026-12-18-mcp-direct-uploads.md`)
+needs two rules that already live in engram_core, so it calls them instead
+of restating them in Elixir: the v2 plaintext digest from per-part SHA-256
+values (`segment::of_chunk_hashes`, the golden-tested digest the clients
+use) at complete, and the v3 part-close rule (`Packer::closes`, the same
+function `Packer::plan` uses, pinned by `packer_closes_streamed_equals_plan`)
+once per segment while the job streams. Single source of truth is the
+reason; neither is a speed port.
+
+`bench/staged_seal_nifs.exs` (shared dev box, one run; "elixir" is the same
+math written inline, which the code never had):
+
+| Call | Elixir | NIF |
+|---|---|---|
+| digest, 3 parts | 1.35 us | 1.37 us |
+| digest, 128 parts (1 GiB) | 18 us | 24 us |
+| digest, 2560 parts (20 GiB) | 418 us | 797 us |
+| part close | 0.07 us | 0.35 us |
+
+The NIF loses on marshaling the hash list; it runs once per file (under
+1 ms at the 20 GiB cap) and the close check once per 8 MiB segment, both
+noise next to the segment's zstd and AES work. Kept for the one-rule
+guarantee.
+
 ## The memory standard
 
 BEAM tooling (`:erlang.memory/0`, `max_heap_size`, recon_alloc) cannot see a

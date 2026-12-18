@@ -154,7 +154,9 @@ defmodule Engram.Native do
     segment_plan_v3_nif: 2,
     segment_index_seal_nif: 4,
     segment_index_open_nif: 4,
-    segment_limits_v3_nif: 0
+    segment_limits_v3_nif: 0,
+    segment_digest_of_chunk_hashes_nif: 1,
+    segment_part_closes_v3_nif: 2
   ]
 
   # Test hooks, built only with the crate's `test-hooks` feature, which
@@ -807,6 +809,19 @@ defmodule Engram.Native do
 
   def segment_digest_finish(state), do: segment_digest_finish_nif(state)
 
+  @doc """
+  The v2 plaintext digest (32 bytes) from its chunks' SHA-256s in order
+  (`segment::of_chunk_hashes`): what `segment_digest/1` returns over the
+  same bytes. `:error` when a hash is not 32 bytes. A staged upload's parts
+  are its digest chunks, so the server derives the digest from the part
+  checksums S3 reports.
+  """
+  def segment_digest_of_chunk_hashes(hashes) when is_list(hashes) do
+    if Enum.all?(hashes, &(is_binary(&1) and byte_size(&1) == 32)),
+      do: segment_digest_of_chunk_hashes_nif(hashes) || :error,
+      else: :error
+  end
+
   # Attachment format v3 (native/engram_core/src/segment/v3.rs): format v2's
   # segments, each compressed (zstd, ratio cap 32x) inside AES-GCM, plus a
   # sealed segment index and the server's part plan. Server code calls the
@@ -884,6 +899,16 @@ defmodule Engram.Native do
   end
 
   def segment_index_open(_sealed_index, _key, _upload_id, _size), do: :error
+
+  @doc """
+  The server's v3 packing rule, streamed (`segment::Packer::closes`): whether
+  a part holding `len` sealed bytes closes after its latest segment;
+  `last?` marks the file's last segment. Over the same lengths it packs
+  exactly as `segment_plan_v3/2`.
+  """
+  def segment_part_closes_v3(len, last?)
+      when is_integer(len) and len >= 0 and len <= @u64_max and is_boolean(last?),
+      do: segment_part_closes_v3_nif(len, last?)
 
   @doc "Format v3's limits: overhead per segment, ratio cap, part sizes, most segments."
   def segment_limits_v3 do

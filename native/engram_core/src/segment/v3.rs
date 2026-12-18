@@ -385,7 +385,7 @@ impl Packer {
         for (i, &seg) in index.lens().iter().enumerate() {
             len += u64::from(seg);
             let i = i as u32;
-            if len >= PART_MIN || i + 1 == index.count() {
+            if Self::closes(len, i + 1 == index.count()) {
                 parts.push(Part {
                     n: parts.len() as u32 + 1,
                     first,
@@ -397,6 +397,15 @@ impl Packer {
         }
         debug_assert!(parts.len() <= MAX_PARTS as usize);
         parts
+    }
+
+    /// The packing rule, streamed: whether a part holding `len` sealed
+    /// bytes (its segments so far, the latest included) closes after that
+    /// segment. `plan` is built on it, so a sealer that sees one segment
+    /// at a time (the server's staged-upload seal) packs exactly as `plan`
+    /// would over the same lengths.
+    pub fn closes(len: u64, is_last: bool) -> bool {
+        len >= PART_MIN || is_last
     }
 }
 
