@@ -14,6 +14,10 @@ defmodule Engram.Telemetry.ObanDiscardHandlerTest do
     def perform(_job), do: {:error, :boom}
   end
 
+  # Raises with the secret as an argument: BEAM puts args in the top frame of a
+  # FunctionClauseError, which is what makes raw stacktrace formatting unsafe.
+  def only_matches_atom(:ok, _secret), do: :ok
+
   setup do
     ObanDiscardHandler.attach()
     # Capture the test pid at attach time — `self()` inside on_exit is the
@@ -114,6 +118,36 @@ defmodule Engram.Telemetry.ObanDiscardHandlerTest do
   end
 
   describe "handle_event/4 — discarded jobs" do
+    test "logs the top stack frames and never an argument value" do
+      secret = "sk-live-SECRET-ARGUMENT-do-not-leak"
+
+      {kind, reason, stack} =
+        try do
+          apply(__MODULE__, :only_matches_atom, [:nope, secret])
+        catch
+          kind, reason -> {kind, reason, __STACKTRACE__}
+        end
+
+      metadata = %{
+        state: :discard,
+        worker: "Engram.Workers.ReconcileKeywordIndex",
+        queue: :indexing,
+        job: %{id: 1, args: %{}, attempt: 3, max_attempts: 3},
+        kind: kind,
+        reason: reason,
+        stacktrace: stack
+      }
+
+      logs =
+        capture_log(fn ->
+          :telemetry.execute([:oban, :job, :exception], %{duration: 1}, metadata)
+          Process.sleep(10)
+        end)
+
+      assert logs =~ "Engram.Telemetry.ObanDiscardHandlerTest.only_matches_atom/2"
+      refute logs =~ secret
+    end
+
     test "logs a warning and re-emits [:engram, :oban, :discarded] when state is :discarded" do
       measurements = %{duration: 1_000, queue_time: 0}
 
