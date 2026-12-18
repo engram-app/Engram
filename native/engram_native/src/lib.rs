@@ -256,6 +256,47 @@ fn keyword_feed_terms_nif<'a>(
     })
 }
 
+/// Per chunk, its kwfeed v2 column (generation 2 and later): `(body,
+/// body_is_terms, heads, merged)`. `body` is either the v1 column the sparse
+/// encode already counted (`body_is_terms`) or the keyword text to count;
+/// `heads` is the heading text below the title. Same tokenizer and dims as
+/// `keyword_feed_terms_nif`. A ragged v1 body raises `badarg`. With the
+/// call's native peak bytes.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn keyword_feed_v2_nif<'a>(
+    env: Env<'a>,
+    docs: Vec<(Binary<'a>, bool, Binary<'a>, bool)>,
+    key: Binary<'a>,
+    lang: Option<String>,
+) -> NifResult<(Vec<Binary<'a>>, usize)> {
+    let (out, peak) = memory::measured(|| {
+        let keyed = keyed(key.as_slice());
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        let mut count = |b: &Binary| {
+            let text = String::from_utf8_lossy(b.as_slice());
+            count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf).0
+        };
+        docs.iter()
+            .map(|(body, is_terms, heads, merged)| {
+                let body = if *is_terms {
+                    kwfeed::unpack(body.as_slice())?
+                } else {
+                    count(body)
+                };
+                let doc = kwfeed::Doc {
+                    body,
+                    heads: count(heads),
+                    pairs: Vec::new(),
+                    merged: *merged,
+                };
+                Some(kwfeed::pack_v2(&doc))
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    let out = out.ok_or(rustler::Error::BadArg)?;
+    Ok((out.iter().map(|b| to_binary(env, b)).collect(), peak))
+}
+
 fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
     let mut b = NewBinary::new(env, bytes.len());
     b.as_mut_slice().copy_from_slice(bytes);

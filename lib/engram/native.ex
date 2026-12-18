@@ -74,6 +74,44 @@ defmodule Engram.Native do
   end
 
   @doc """
+  Per chunk, its kwfeed v2 `keyword_feed.terms` column (generation 2 and
+  later): `{body, body_is_terms, heads, merged}` in, the column out, with
+  the call's native peak bytes. Raises on a ragged v1 body.
+  """
+  def keyword_feed_v2_nif(_docs, _filter_key, _language),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @docs_per_v2_call 256
+
+  @doc """
+  `keyword_feed_v2_nif/3` (a dirty CPU NIF) in batches of
+  #{@docs_per_v2_call}, `language` normalized as in `keyword_feed_terms/3`.
+  Each doc is `{{:terms, v1_column} | {:text, iodata}, heads, merged?}`:
+  the body as the sparse encode counted it, or its keyword text.
+  """
+  @spec keyword_feed_v2([{{:terms | :text, iodata()}, iodata(), boolean()}], binary(), term()) ::
+          [binary()]
+  def keyword_feed_v2(docs, filter_key, language) do
+    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+
+    docs
+    |> Stream.chunk_every(@docs_per_v2_call)
+    |> Enum.flat_map(fn batch ->
+      args =
+        for {{kind, body}, heads, merged?} <- batch,
+            do:
+              {IO.iodata_to_binary(body), kind == :terms, IO.iodata_to_binary(heads),
+               merged? == true}
+
+      size = Enum.reduce(args, 0, fn {b, _, h, _}, acc -> acc + byte_size(b) + byte_size(h) end)
+
+      call(:keyword_feed_v2, size, %{dirty: true}, fn ->
+        keyword_feed_v2_nif(args, filter_key, lang)
+      end)
+    end)
+  end
+
+  @doc """
   Per text, how many of `phrases` it holds as a run of consecutive words
   (stemmed per `language`), reading at most `max_bytes` of each text.
   """

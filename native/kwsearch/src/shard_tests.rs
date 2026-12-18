@@ -6,7 +6,8 @@ use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{
-    fnv, id, point_digest, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S,
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Format, Rank, Shard, BULK_MAX_AGE_S,
+    MARKER_HOLD_S,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -2629,6 +2630,19 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
 // each segment's (the block-max undershoot goes both ways).
 #[test]
 fn pruned_top_k_matches_exhaustive_on_random_shards() {
+    pruned_top_k_property(Format::V1);
+}
+
+// The same over V2 shards: a third of the docs merged (body in `tm`,
+// normalized against `m` x the user's average), most with heading terms
+// (`th`, weighted), and a random `m` and heading weight per query. The
+// per-field slack must keep every pruned answer exact.
+#[test]
+fn pruned_top_k_matches_exhaustive_with_merged_and_heading_fields() {
+    pruned_top_k_property(Format::V2);
+}
+
+fn pruned_top_k_property(format: Format) {
     // KW_PROP_SEEDS widens the run (FastRaid: 10k seeds, Engram#3028).
     let seeds: u64 = std::env::var("KW_PROP_SEEDS")
         .ok()
@@ -2637,7 +2651,7 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
     for seed in 0..seeds {
         let mut rng = StdRng::seed_from_u64(1000 + seed);
         let dir = tmp();
-        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+        let s = Shard::open_as(dir.path(), WriterPool::unbounded(), format).unwrap();
         // 0: the searched tenant, short docs and 100-800 token docs; 1: a
         // filler of 1-4 token docs; 2: a filler of 500-1500 token docs. Each segment
         // mixes them in random amounts, so its average length lands above
@@ -2693,7 +2707,19 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                     notes[rng.random_range(0..notes.len())],
                 );
                 let p = Uuid::from_u64_pair(72, seq as u64);
-                rows.push(up(seq, users[k], v, n, p, &terms));
+                let mut row = up(seq, users[k], v, n, p, &terms);
+                if format == Format::V2 {
+                    let heads: BTreeMap<u32, u32> = (0..rng.random_range(0..4))
+                        .map(|_| (rng.random_range(0..10), rng.random_range(1..3)))
+                        .collect();
+                    row.terms = Some(kwfeed::pack_v2(&kwfeed::Doc {
+                        body: terms.into_iter().collect(),
+                        heads: heads.into_iter().collect(),
+                        pairs: Vec::new(),
+                        merged: rng.random_bool(0.3),
+                    }));
+                }
+                rows.push(row);
                 live.push((users[k], v, n, p));
             }
             apply_all(&s, &rows);
@@ -2753,17 +2779,24 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                 .map(|_| rng.random_range(0..10))
                 .collect();
             let limit = [1, 2, 3, 5, 10, 40][rng.random_range(0..6)];
+            let rank = match format {
+                Format::V1 => Rank::default(),
+                Format::V2 => Rank {
+                    m: [1.0, 1.3, 2.0, 4.0][rng.random_range(0..4)],
+                    w_heading: [0.0, 0.25, 0.5, 4.0][rng.random_range(0..4)],
+                },
+            };
             let what = format!(
-                "seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit}",
+                "{format:?} seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit} {rank:?}",
                 vs.len(),
                 inc.as_ref().map(Vec::len),
                 exc.len()
             );
             let got = s
-                .search(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .search_ranked(&user, &vs, &q, inc.as_deref(), &exc, limit, rank)
                 .unwrap();
             let want = s
-                .search_reference(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .search_reference_ranked(&user, &vs, &q, inc.as_deref(), &exc, limit, rank)
                 .unwrap();
             assert_same_hits(&got, &want, &what);
         }
@@ -2792,4 +2825,179 @@ fn bm25_constants_match_tantivy() {
         let want = idf * (1.0 + BM25_K1) * t / (t + BM25_K1 * (1.0 - BM25_B));
         assert!(near(w.score(0, tf), want), "B at tf {tf}");
     }
+}
+
+/// A V2 upsert row carrying `doc` (kwfeed v2 column).
+fn up_v2(seq: i64, user: Uuid, vault: Uuid, point: Uuid, doc: kwfeed::Doc) -> Row {
+    let mut r = up(seq, user, vault, Uuid::from_u64_pair(80, seq as u64), point, &BTreeMap::new());
+    r.terms = Some(kwfeed::pack_v2(&doc));
+    r
+}
+
+fn v2_shard() -> (tempfile::TempDir, Shard) {
+    let dir = tmp();
+    let s = Shard::open_as(dir.path(), WriterPool::unbounded(), Format::V2).unwrap();
+    (dir, s)
+}
+
+/// Tantivy's BM25 of one term at an exactly representable length (fieldnorm
+/// ids are exact below 40 tokens), from the constants the slack mirrors.
+fn bm25(df: u64, n: u64, tf: u32, len: u32, avg: f32) -> f32 {
+    use crate::shard::{BM25_B, BM25_K1};
+    let idf = (1.0 + ((n - df) as f32 + 0.5) / (df as f32 + 0.5)).ln();
+    let tf = tf as f32;
+    idf * (1.0 + BM25_K1) * tf / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * len as f32 / avg))
+}
+
+fn score_of(hits: &[(Uuid, f32)], p: Uuid) -> f32 {
+    hits.iter().find(|h| h.0 == p).map(|h| h.1).unwrap()
+}
+
+// Index vnext, merged chunks: a merged chunk's body lands in `tm`, shares
+// the body IDF with `t` (df counts both fields), and normalizes against the
+// user's average length stretched by `m`; an unmerged chunk keeps the
+// shipped normalization. `m` = 1 is today's ranking exactly.
+#[test]
+fn a_merged_chunk_normalizes_against_m_times_the_average() {
+    let (_d, s) = v2_shard();
+    let (a, v) = (u(1), u(2));
+    let (plain, merged, filler) = (u(10), u(11), u(12));
+    let body = vec![(1, 2), (9, 8)];
+    let doc = |merged: bool, body: Vec<(u32, u32)>| kwfeed::Doc {
+        body,
+        merged,
+        ..kwfeed::Doc::default()
+    };
+    apply_all(
+        &s,
+        &[
+            up_v2(1, a, v, plain, doc(false, body.clone())),
+            up_v2(2, a, v, merged, doc(true, body)),
+            up_v2(3, a, v, filler, doc(false, vec![(5, 30)])),
+        ],
+    );
+    // N 3, 50 body tokens over both fields, term 1 in two docs (one per field).
+    assert_eq!(s.user_stats(&a), (3, 50));
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    let run = |m: f32| {
+        let rank = Rank { m, w_heading: 0.0 };
+        s.search_ranked(&a, &[v], &[1], None, &[], 10, rank).unwrap()
+    };
+    let today = run(1.0);
+    let avg = 50.0 / 3.0;
+    assert!(near(score_of(&today, plain), bm25(2, 3, 2, 10, avg)));
+    assert!(near(score_of(&today, merged), score_of(&today, plain)), "m 1 is today");
+    let m2 = run(2.0);
+    assert!(near(score_of(&m2, plain), bm25(2, 3, 2, 10, avg)), "unmerged unchanged");
+    assert!(near(score_of(&m2, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)), "m x avg");
+    assert!(score_of(&m2, merged) > score_of(&m2, plain), "lighter length penalty");
+    // V1 (generation 1) never splits: the same column is not even valid there.
+    let dir = tmp();
+    let v1 = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let applied = v1
+        .apply(&[&up_v2(1, a, v, merged, doc(true, vec![(1, 1)]))], MB, NOW)
+        .unwrap();
+    assert_eq!(applied.skipped_malformed, 1);
+}
+
+// Index vnext, headings: heading terms score in their own field `th`,
+// normalized by the user's heading token total, weighted by `w_heading`
+// and added to the body score; weight 0 is today's ranking. The heading
+// total is maintained on add and delete like the body's.
+#[test]
+fn heading_terms_add_their_weighted_score() {
+    let (_d, s) = v2_shard();
+    let (a, v) = (u(1), u(2));
+    let (with, without) = (u(10), u(11));
+    let body = vec![(1, 1), (2, 5)];
+    apply_all(
+        &s,
+        &[
+            up_v2(
+                1,
+                a,
+                v,
+                with,
+                kwfeed::Doc {
+                    body: body.clone(),
+                    heads: vec![(1, 1)],
+                    ..kwfeed::Doc::default()
+                },
+            ),
+            up_v2(
+                2,
+                a,
+                v,
+                without,
+                kwfeed::Doc {
+                    body,
+                    ..kwfeed::Doc::default()
+                },
+            ),
+        ],
+    );
+    assert_eq!(s.user_stats(&a), (2, 12));
+    assert_eq!(s.user_head_tokens(&a), 1);
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    let run = |w: f32| {
+        let rank = Rank { m: 1.0, w_heading: w };
+        s.search_ranked(&a, &[v], &[1], None, &[], 10, rank).unwrap()
+    };
+    let off = run(0.0);
+    assert!(near(score_of(&off, with), score_of(&off, without)), "w 0 is today");
+    let on = run(0.5);
+    let body_score = bm25(2, 2, 1, 6, 6.0);
+    assert!(near(score_of(&on, without), body_score));
+    // Heading average: 1 heading token over N 2.
+    assert!(near(score_of(&on, with), body_score + 0.5 * bm25(1, 2, 1, 1, 0.5)));
+    let mut del = up_v2(3, a, v, with, kwfeed::Doc::default());
+    del.op = kwfeed::DELETE_POINTS;
+    del.stamp = 2;
+    del.note = Some(Uuid::from_u64_pair(80, 1));
+    del.terms = None;
+    apply_all(&s, &[del]);
+    assert_eq!(s.user_head_tokens(&a), 0, "heading total follows deletes");
+    assert_eq!(s.user_stats(&a), (1, 6));
+}
+
+// Index vnext rollout: opening generations 1 and 2 leaves the index root's
+// `schema` file at the frozen v1 value, so a kwsearch binary from before
+// v2, rolled back onto the same disk, runs its unchanged root check and
+// keeps generation 1 (same schema, same docs, same epoch). Generation 2
+// versions its own dir and resets alone.
+#[test]
+fn rolling_back_to_a_pre_v2_binary_keeps_generation_1() {
+    use crate::feed::Index;
+    use crate::shard::{GEN_SCHEMA_VERSION, SCHEMA_VERSION};
+    let dir = tmp();
+    let d = dir.path();
+    let (a, v, p) = (u(1), u(2), u(3));
+    let e = {
+        let idx = Index::open(d, &[1, 2], 32).unwrap();
+        let g1 = idx.gens[&1].of(&a);
+        let r = up(1, a, v, u(4), p, &BTreeMap::from([(7, 2)]));
+        g1.apply(&[&r], MB, NOW).unwrap();
+        g1.commit((1, 1), 0, NOW, TTL).unwrap();
+        idx.epoch()
+    };
+    assert_eq!(std::fs::read_to_string(d.join("schema")).unwrap(), SCHEMA_VERSION.to_string());
+    assert_eq!(
+        std::fs::read_to_string(d.join("g2/schema")).unwrap(),
+        GEN_SCHEMA_VERSION.to_string()
+    );
+    assert!(!d.join("g1/schema").exists(), "generation 1 dir is as a pre-v2 binary left it");
+    // What the pre-v2 binary runs on start: the root check, then generation
+    // 1 only, with the V1 schema (an open with any other schema fails).
+    let old = Index::open(d, &[1], 32).unwrap();
+    assert_eq!(old.epoch(), e, "no rebuild");
+    let hits = old.gens[&1].of(&a).search(&a, &[v], &[7], None, &[], 5).unwrap();
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), vec![p]);
+    drop(old);
+    // A stale generation 2 resets alone.
+    std::fs::write(d.join("g2/schema"), "2").unwrap();
+    std::fs::write(d.join("g2/s000/stale"), b"x").unwrap();
+    let again = Index::open(d, &[1, 2], 32).unwrap();
+    assert!(!d.join("g2/s000/stale").exists());
+    assert_eq!(again.epoch(), e);
+    assert_eq!(again.gens[&1].of(&a).search(&a, &[v], &[7], None, &[], 5).unwrap().len(), 1);
 }

@@ -38,15 +38,32 @@ defmodule Engram.KeywordStore.Tantivy do
 
   require Logger
 
-  @doc "Term counts per new chunk (before the transaction); `in_commit/3` writes them."
-  @spec feed_terms([map()], FeedKey.t()) :: [{String.t(), binary()}]
-  def feed_terms([], _key), do: []
+  @doc """
+  Term counts per new chunk (before the transaction); `in_commit/3` writes
+  them. `format` is the generation's feed codec: 1 (generation 1) the v1
+  column, body only; 2 (generation 2 and later) the kwfeed v2 column, which
+  adds each entry's `:heads` and `:merged` (`Engram.Indexing`).
+  """
+  @spec feed_terms([map()], FeedKey.t(), 1 | 2) :: [{String.t(), binary()}]
+  def feed_terms(entries, key, format \\ 1)
+  def feed_terms([], _key, _format), do: []
+
+  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}, 2) do
+    docs =
+      for e <- entries do
+        body = if Map.has_key?(e, :terms), do: {:terms, e.terms}, else: {:text, e.text}
+        {body, Map.get(e, :heads, ""), Map.get(e, :merged, false)}
+      end
+
+    Enum.zip_with(entries, Native.keyword_feed_v2(docs, filter_key, language), &{&1.id, &2})
+  end
+
   # An entry the sparse encode already counted carries `:terms` (one
   # tokenizing pass, review #13); only the rest are tokenized here. A seed
   # section's entry carries empty terms (security F3, `Engram.Indexing`):
   # a doc with no terms, so kwsearch's point set still equals the chunk
   # rows (the reconcile's digest, `Tantivy.Digest`).
-  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}) do
+  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}, 1) do
     {counted, todo} = Enum.split_with(entries, &Map.has_key?(&1, :terms))
     texts = Enum.map(todo, &Map.fetch!(&1, :text))
     packed = if texts == [], do: [], else: Native.keyword_feed_terms(texts, filter_key, language)

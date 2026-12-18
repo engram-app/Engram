@@ -11,7 +11,9 @@
 use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
-use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS};
+use crate::shard::{
+    format_of, shard_of, Format, Shard, GEN_SCHEMA_VERSION, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS,
+};
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::BTreeMap;
@@ -131,18 +133,26 @@ pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Clie
 /// now, the 2x one beside it in P3).
 pub struct Shards {
     pub shards: Vec<Arc<Shard>>,
+    pub format: Format,
 }
 
 impl Shards {
-    pub fn open(dir: &Path, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
+    pub fn open(dir: &Path, pool: &Arc<WriterPool>, format: Format) -> tantivy::Result<Shards> {
+        if format == Format::V2 {
+            check_gen_schema(dir)?;
+        }
         let shards = (0..SHARDS)
             .map(|i| {
-                let s = Arc::new(Shard::open(&dir.join(format!("s{i:03}")), pool.clone())?);
+                let s = Arc::new(Shard::open_as(
+                    &dir.join(format!("s{i:03}")),
+                    pool.clone(),
+                    format,
+                )?);
                 pool.register(&s);
                 Ok::<_, tantivy::TantivyError>(s)
             })
             .collect::<tantivy::Result<_>>()?;
-        Ok(Shards { shards })
+        Ok(Shards { shards, format })
     }
 
     pub fn of(&self, user: &Uuid) -> &Shard {
@@ -177,7 +187,10 @@ impl Index {
         let pool = WriterPool::new(max_writers);
         let gens = gens
             .iter()
-            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")), &pool)?)))
+            .map(|g| {
+                let shards = Shards::open(&dir.join(format!("g{g}")), &pool, format_of(*g))?;
+                Ok((*g, shards))
+            })
             .collect::<tantivy::Result<_>>()?;
         let epoch = match std::fs::read_to_string(dir.join("epoch")) {
             Ok(s) => serde_json::from_str(&s).map_err(|e| {
@@ -276,6 +289,34 @@ fn check_schema(dir: &Path) -> std::io::Result<()> {
             std::fs::remove_file(entry.path())?;
         }
     }
+    save_file(dir, "schema", &want)
+}
+
+/// A v2 generation dir written under another `GEN_SCHEMA_VERSION` (or
+/// none) loses its shard dirs, and only those: the root `schema` file and
+/// every other generation are untouched, so a binary from before v2 rolled
+/// back onto this index still finds root `schema` at `SCHEMA_VERSION` and
+/// keeps generation 1. The version file is written last, as in
+/// `check_schema`. A reset generation is empty until it is reloaded.
+pub(crate) fn check_gen_schema(dir: &Path) -> std::io::Result<()> {
+    let want = GEN_SCHEMA_VERSION.to_string();
+    match std::fs::read_to_string(dir.join("schema")) {
+        Ok(v) if v.trim() == want => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let shard_dir = name.strip_prefix('s').is_some_and(|i| i.parse::<u16>().is_ok());
+        if shard_dir && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    eprintln!("kwsearch: {dir:?} reset: generation schema is not v{want}");
     save_file(dir, "schema", &want)
 }
 

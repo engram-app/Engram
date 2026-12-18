@@ -1,0 +1,87 @@
+defmodule Engram.KeywordStore.TantivyFeedV2Test do
+  # Index vnext: what a v2 generation's feed column carries (kwfeed v2,
+  # `native/kwfeed`): the body exactly as v1 counts it, the heading terms
+  # below the title, and the merged flag, from the one entry rule
+  # (`Engram.Indexing.keyword_entry/3`). Generation 1's column is unchanged.
+  use ExUnit.Case, async: true
+
+  alias Engram.Indexing
+  alias Engram.KeywordStore.FeedKey
+  alias Engram.KeywordStore.Tantivy
+  alias Engram.KeywordStore.Tantivy.Ranking
+  alias Engram.Native
+  alias Engram.Parsers.Markdown
+
+  @key :binary.copy(<<7>>, 32)
+
+  defp key, do: FeedKey.new(@key, nil)
+
+  # Test-side reader of the v2 layout: version, flags, then three counted
+  # sections of (u32 term, u32 count).
+  defp decode(<<2, flags, rest::binary>>) do
+    {body, rest} = section(rest)
+    {heads, rest} = section(rest)
+    {pairs, ""} = section(rest)
+    %{merged: flags == 1, body: body, heads: heads, pairs: pairs}
+  end
+
+  defp section(<<n::little-32, rest::binary>>) do
+    <<sec::binary-size(n * 8), rest::binary>> = rest
+    {sec, rest}
+  end
+
+  defp v1(text), do: hd(Native.keyword_feed_terms([text], @key, nil))
+
+  test "a v2 column holds the v1 body, the heading terms and the merged flag" do
+    entries = [
+      %{id: "a", text: "alpha beta beta", heads: "Setup Notes", merged: true},
+      %{id: "b", terms: v1("gamma"), heads: "", merged: false},
+      %{id: "c", text: "delta"}
+    ]
+
+    [{"a", a}, {"b", b}, {"c", c}] = Tantivy.feed_terms(entries, key(), 2)
+
+    assert decode(a) == %{
+             merged: true,
+             body: v1("alpha beta beta"),
+             heads: v1("Setup Notes"),
+             pairs: ""
+           }
+
+    assert decode(b) == %{merged: false, body: v1("gamma"), heads: "", pairs: ""}
+    assert decode(c).body == v1("delta")
+  end
+
+  test "an empty unmerged entry is no bytes (a seed section, F3)" do
+    assert [{"w", ""}] = Tantivy.feed_terms([%{id: "w", terms: <<>>}], key(), 2)
+  end
+
+  test "generation 1's column ignores heads and merged" do
+    entries = [%{id: "a", text: "alpha beta", heads: "Setup", merged: true}]
+    assert Tantivy.feed_terms(entries, key()) == [{"a", v1("alpha beta")}]
+  end
+
+  test "headings below the title only: the title is NameTerms' leg" do
+    md = "# My Title\n\nlead text\n\n## Setup Notes\n\n" <> String.duplicate("body words ", 80)
+    texts = md |> Markdown.parse("n.md") |> Enum.map(&Indexing.heading_text/1)
+    assert "Setup Notes" in texts
+    refute Enum.any?(texts, &String.contains?(&1, "My Title"))
+    assert Indexing.heading_text(%{headings: nil}) == ""
+    assert Indexing.heading_text(%{headings: ["T", "", "A", "B"]}) == "A B"
+  end
+
+  test "merged covers multi-section chunks and capped or floor groups" do
+    assert Indexing.merged_chunk?(%{section_count: 2})
+    assert Indexing.merged_chunk?(%{section_count: 1, merged: true})
+    assert Indexing.merged_chunk?(%{floor: true})
+    refute Indexing.merged_chunk?(%{section_count: 1})
+    refute Indexing.merged_chunk?(%{})
+  end
+
+  test "ranking knobs go to v2 generations only, inside kwsearch's bounds" do
+    assert Ranking.params(1) == %{}
+    %{w_heading: w, m: m} = Ranking.params(2)
+    assert w >= 0 and w <= 4
+    assert m >= 1 and m <= 4
+  end
+end

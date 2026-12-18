@@ -8,7 +8,7 @@
 
 use crate::budget::WriterBudget;
 use crate::feed::{now, Index, Stats};
-use crate::shard::{BulkNote, BULK_MAX_AGE_S};
+use crate::shard::{BulkNote, Format, Rank, BULK_MAX_AGE_S};
 use crate::token::{Claims, Keys};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -60,6 +60,13 @@ pub struct SearchReq {
     include_b64: Option<String>,
     #[serde(default)]
     exclude_b64: Option<String>,
+    /// Ranking knobs of a v2 generation (`shard::Rank`), sent by the app,
+    /// which owns their values; absent means neutral. Out of `Rank`'s
+    /// bounds, or sent to a v1 generation, is a bad request.
+    #[serde(default)]
+    w_heading: Option<f32>,
+    #[serde(default)]
+    m: Option<f32>,
 }
 
 fn one() -> i16 {
@@ -187,18 +194,28 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
     let Some(gen) = app.index.gens.contains_key(&r.gen).then_some(r.gen) else {
         return err(StatusCode::BAD_REQUEST, "bad_request");
     };
+    let neutral = Rank::default();
+    let rank = Rank {
+        m: r.m.unwrap_or(neutral.m),
+        w_heading: r.w_heading.unwrap_or(neutral.w_heading),
+    };
+    let tuned = r.m.is_some() || r.w_heading.is_some();
+    if !rank.valid() || (tuned && app.index.gens[&gen].format == Format::V1) {
+        return err(StatusCode::BAD_REQUEST, "bad_request");
+    }
     if r.terms.is_empty() {
         return Json(json!({ "hits": [] })).into_response();
     }
     let index = app.index.clone();
     let res = tokio::task::spawn_blocking(move || {
-        index.gens[&gen].of(&user).search(
+        index.gens[&gen].of(&user).search_ranked(
             &user,
             &vaults,
             &r.terms,
             include.as_deref(),
             &exclude,
             r.limit,
+            rank,
         )
     })
     .await;
@@ -481,7 +498,11 @@ mod tests {
     }
 
     fn app(dir: &std::path::Path) -> (App, Router) {
-        let index = Arc::new(Index::open(dir, &[1], 32).unwrap());
+        app_gens(dir, &[1])
+    }
+
+    fn app_gens(dir: &std::path::Path, gens: &[i16]) -> (App, Router) {
+        let index = Arc::new(Index::open(dir, gens, 32).unwrap());
         let a = App {
             index,
             stats: Arc::new(Stats::default()),
@@ -604,6 +625,32 @@ mod tests {
                 call(&r, search_req(Some(&t), body)).await,
                 (StatusCode::BAD_REQUEST, r#"{"error":"bad_request"}"#.into())
             );
+        }
+    }
+
+    // Index vnext: the app's ranking knobs reach a v2 generation, bounded;
+    // a v1 generation (rollback target) refuses them rather than ignore them.
+    #[tokio::test]
+    async fn ranking_knobs_are_bounded_and_v2_only() {
+        let dir = crate::shard_tests::tmp();
+        let (a, r) = app_gens(dir.path(), &[1, 2]);
+        a.stats.ready.store(true, Relaxed);
+        let t = tok(json!({"s": "search", "u": uid(1), "v": [uid(3)]}));
+        let ok = (StatusCode::OK, r#"{"hits":[]}"#.to_string());
+        let bad = (StatusCode::BAD_REQUEST, r#"{"error":"bad_request"}"#.to_string());
+        for (body, want) in [
+            (json!({"terms": [1], "limit": 5, "gen": 2, "m": 1.3, "w_heading": 0.5}), &ok),
+            (json!({"terms": [1], "limit": 5, "gen": 2}), &ok),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "m": 0.5}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "m": 9.0}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": -1.0}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": 5.0}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 1, "m": 1.3}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 1, "w_heading": 0.5}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 1}), &ok),
+        ] {
+            let what = body.to_string();
+            assert_eq!(&call(&r, search_req(Some(&t), body)).await, want, "{what}");
         }
     }
 
