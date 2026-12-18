@@ -68,6 +68,35 @@ defmodule Engram.MCP.HandlersDownloadTargetTest do
                call(ctx, "Pics/nope.png")
     end
 
+    # The route answers 410 blob_missing for a row whose verify failed, so a
+    # URL for it is a dead link: the tool says so instead.
+    test "a failed-verify attachment is a not-found tool error, not a URL", ctx do
+      import Ecto.Query
+
+      Engram.Repo.update_all(
+        from(a in Engram.Attachments.Attachment, where: a.vault_id == ^ctx.vault.id),
+        [set: [verified: false, verify_failure: :hash_mismatch]],
+        skip_tenant_check: true
+      )
+
+      assert {:error, {:attachment_not_found, msg}} = call(ctx, "Pics/my photo #1.png")
+      assert msg =~ "content missing"
+    end
+
+    # A pending row still gets its URL: the route answers 503 verify_pending
+    # with Retry-After, which the tool text tells the agent to honour.
+    test "a verify-pending attachment still gets its URL", ctx do
+      import Ecto.Query
+
+      Engram.Repo.update_all(
+        from(a in Engram.Attachments.Attachment, where: a.vault_id == ^ctx.vault.id),
+        [set: [verified: nil]],
+        skip_tenant_check: true
+      )
+
+      assert {:ok, _, %{"url" => _}} = call(ctx, "Pics/my photo #1.png")
+    end
+
     test "a missing path is refused", ctx do
       assert {:error, "path is required"} = call(ctx, "")
     end
