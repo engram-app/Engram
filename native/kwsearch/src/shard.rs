@@ -47,11 +47,47 @@ use uuid::Uuid;
 
 pub const SHARDS: usize = 256;
 
-/// Version of `schema()`. Bump it on any schema change: `feed::Index::open`
-/// drops an index built under another version and starts a new epoch, which
-/// the reconcile reloads from Postgres. There is no migration path.
+/// Version of `schema()` for every generation but gen 1. Bump it on any
+/// schema change: `feed::Index::open` drops a generation built under another
+/// version and starts it as a new epoch, which the reconcile reloads from
+/// Postgres. There is no migration path; a new format builds as a new
+/// generation beside the served one.
 /// 2: `unote` (review I2 on #2717).
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// Gen 1's schema version, frozen: gen 1 keeps the format it was built in
+/// for as long as it exists. Its version file sits at the top of the data
+/// dir, where binaries from before per-generation versions compare it to
+/// their own `SCHEMA_VERSION` (2) and wipe every generation on a mismatch,
+/// so it must never take a newer generation's number.
+pub const GEN1_SCHEMA_VERSION: u32 = 2;
+
+/// The schema version `gen` is built and kept under.
+pub fn schema_version(gen: i16) -> u32 {
+    if gen == 1 {
+        GEN1_SCHEMA_VERSION
+    } else {
+        version_override().unwrap_or(SCHEMA_VERSION)
+    }
+}
+
+#[cfg(test)]
+fn version_override() -> Option<u32> {
+    TEST_SCHEMA_VERSION.with(|v| v.get())
+}
+
+#[cfg(not(test))]
+fn version_override() -> Option<u32> {
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: the version new generations get, to stand in for a
+    /// format bump without changing `SCHEMA_VERSION`.
+    pub static TEST_SCHEMA_VERSION: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// Merge a segment once a tenth of its docs are deleted (Tantivy's default
 /// is 1.0: a deleted doc's bytes could stay on disk forever, security F1).
