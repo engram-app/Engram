@@ -31,7 +31,10 @@ defmodule Engram.Attachments.Upload do
     :format,
     :part_plan,
     :sealed_size,
-    :segment_index
+    :segment_index,
+    :server_seal,
+    :staging_key,
+    :part_sums_ct
   ]
 
   # Format 3's session fields: required for 3, null for 2 (whose own is
@@ -80,6 +83,31 @@ defmodule Engram.Attachments.Upload do
     # v3: the sealed segment index (under the file key), copied onto the
     # attachment row at commit. Never logged.
     field :segment_index, :binary
+    # A staged session (MCP direct uploads, spec 2026-12-18): the agent PUTs
+    # plaintext parts into the private staging bucket and
+    # `Engram.Workers.SealAttachment` seals them to format v3. Its
+    # `storage_key` / `s3_upload_id` name the staging object and MPU (NOT
+    # NULL columns); the row it commits points at `sealed_key`.
+    field :server_seal, :boolean, default: false
+    # Set while plaintext may still exist in the staging bucket; cleared
+    # only after the storage delete succeeded.
+    field :staging_key, :string
+    # The per-part SHA-256 values S3 reported at complete, sealed under the
+    # file key. Opened only by `Engram.Attachments.Seal`. Never logged.
+    field :part_sums_ct, :binary
+    # The sealed object the seal job writes into the attachments bucket.
+    field :sealed_key, :string
+    field :sealed_upload_id, :string
+    field :sealed_version_id, :string
+    # The live row at the path when complete ran (`{id, storage_key}`, both
+    # nil for none): the seal commit's compare-and-set base.
+    field :seal_base_id, Ecto.UUID
+    field :seal_base_storage_key, :string
+    field :sealing_at, :utc_datetime
+    # Terminal staged states: a newer write won the path, or the seal failed
+    # (`seal_error` names why, `aborted` for a DELETE).
+    field :superseded_at, :utc_datetime
+    field :seal_error, :string
 
     belongs_to :user, Engram.Accounts.User
     belongs_to :vault, Engram.Vaults.Vault
@@ -90,7 +118,10 @@ defmodule Engram.Attachments.Upload do
   def changeset(upload, attrs) do
     upload
     |> cast(attrs, @fields)
-    |> validate_required(@fields -- ([:mtime, :direct, :format] ++ @v3_fields))
+    |> validate_required(
+      @fields --
+        ([:mtime, :direct, :format, :server_seal, :staging_key, :part_sums_ct] ++ @v3_fields)
+    )
     |> validate_inclusion(:format, [2, 3])
     |> validate_format_fields()
     |> FileTime.put_at(:mtime, :mtime_at)
@@ -100,15 +131,26 @@ defmodule Engram.Attachments.Upload do
   # A v3 session holds its plan, sealed size and index, and its plaintext
   # segment size as `part_size`; a v2 session no v3 field (spec 2026-12-16
   # section 5).
+  # A staged session (`server_seal`) is format 3 with no plan, index or
+  # sealed size until the seal job writes them, plus its staging key.
   defp validate_format_fields(changeset) do
-    case get_field(changeset, :format) do
-      3 ->
+    case {get_field(changeset, :format), get_field(changeset, :server_seal)} do
+      {3, true} ->
+        changeset
+        |> validate_v3_null()
+        |> validate_required([:staging_key])
+        |> validate_plain_part_size()
+
+      {_format, true} ->
+        add_error(changeset, :format, "must be 3 for a staged session")
+
+      {3, _} ->
         changeset
         |> validate_required(@v3_fields)
         |> validate_plain_part_size()
 
       _ ->
-        validate_v3_null(changeset)
+        validate_v3_null(changeset, "must be null for 2")
     end
   end
 
@@ -124,9 +166,9 @@ defmodule Engram.Attachments.Upload do
     end
   end
 
-  defp validate_v3_null(changeset) do
+  defp validate_v3_null(changeset, message \\ "must be null until sealed") do
     Enum.reduce(@v3_fields, changeset, fn field, cs ->
-      if get_field(cs, field) == nil, do: cs, else: add_error(cs, field, "must be null for 2")
+      if get_field(cs, field) == nil, do: cs, else: add_error(cs, field, message)
     end)
   end
 
