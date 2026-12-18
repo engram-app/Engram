@@ -1301,6 +1301,32 @@ export default {
 	"Theme: light": "Tema: açık",
 	"Theme: dark": "Tema: koyu",
 	"Theme: system": "Tema: sistem",
+	"Opening your upload link...": "Yükleme bağlantınız açılıyor...",
+	"Link unavailable": "Bağlantı kullanılamıyor",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Bu bağlantı zaten kullanılmış veya süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"This browser cannot prepare uploads.": "Bu tarayıcı yüklemeleri hazırlayamaz.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Bu bağlantıdan yapılan yüklemeler durduruldu. Asistanınızdan tekrar isteyin.",
+	"A file with this name and five numbered copies already exist.":
+		"Bu ada sahip ve numaralandırılmış beş kopya zaten mevcut.",
+	"Over the limit for this account.": "Bu hesap için sınır aşıldı.",
+	"This link expired. Ask the assistant for a new one.":
+		"Bu bağlantının süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"Upload failed.": "Yükleme başarısız oldu.",
+	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
+	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"{vault} / {folder} adresine yükleniyor (sahibi {owner})",
+	"Uploading to {vault} (owner {owner})": "{vault} üzerine yükleniyor (sahibi {owner})",
+	"Drop files here or choose files": "Dosyaları buraya sürükleyin veya dosyaları seçin",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} dosya ve {bytes} kalan. Bağlantı {when} içinde geçerli.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "{folder} klasörüne {count} dosya eklendi. Bu sekmesini kapatabilir ve asistana bilgi verebilirsiniz.",
+		other:
+			"{folder} klasörüne {count} dosya eklendi. Bu sekmesini kapatabilir ve asistana bilgi verebilirsiniz.",
+	},
 	"Click to rename": "Yeniden adlandırmak için tıklayın",
 	"File details": "Dosya bilgileri",
 	Size: "Boyut",

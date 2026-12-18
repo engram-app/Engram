@@ -1351,6 +1351,33 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: oscuro",
 	"Theme: system": "Tema: sistema",
+	"Opening your upload link...": "Abriendo tu enlace de subida...",
+	"Link unavailable": "Enlace no disponible",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Este enlace ya se usó o ha expirado. Pídele al asistente uno nuevo.",
+	"This browser cannot prepare uploads.": "Este navegador no puede preparar las subidas.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Las subidas desde este enlace se detuvieron. Pídele al asistente que lo intente de nuevo.",
+	"A file with this name and five numbered copies already exist.":
+		"Ya existe un archivo con este nombre y cinco copias numeradas.",
+	"Over the limit for this account.": "Has superado el límite para esta cuenta.",
+	"This link expired. Ask the assistant for a new one.":
+		"Este enlace ha expirado. Pídele al asistente uno nuevo.",
+	"Upload failed.": "La subida falló.",
+	"{name}: this file type is not allowed.": "{name}: este tipo de archivo no está permitido.",
+	"{name}: over this link's limit.": "{name}: has superado el límite de este enlace.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Subiendo a {vault} / {folder} (propietario {owner})",
+	"Uploading to {vault} (owner {owner})": "Subiendo a {vault} (propietario {owner})",
+	"Drop files here or choose files": "Arrastra archivos aquí o elige archivos",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} archivos y {bytes} restantes. El enlace expira en {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "{count} archivo añadido a {folder}. Puedes cerrar esta pestaña y avisar al asistente.",
+		many: "{count} archivos añadidos a {folder}. Puedes cerrar esta pestaña y avisar al asistente.",
+		other:
+			"Se añadieron {count} archivos a {folder}. Puedes cerrar esta pestaña y avisar al asistente.",
+	},
 	"Click to rename": "Haz clic para renombrar",
 	"File details": "Detalles del archivo",
 	Size: "Tamaño",

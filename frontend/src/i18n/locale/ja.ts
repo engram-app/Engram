@@ -1295,6 +1295,31 @@ export default {
 	"Theme: light": "テーマ: 明るい",
 	"Theme: dark": "テーマ: 濃い",
 	"Theme: system": "テーマ: システム",
+	"Opening your upload link...": "アップロードリンクを開いています...",
+	"Link unavailable": "リンクが利用できません",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"このリンクは既に使用済み、または期限切れです。アシスタントに新しいものを依頼してください。",
+	"This browser cannot prepare uploads.": "このブラウザではアップロードができません。",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"このリンクからのアップロードは停止しました。アシスタントに再度依頼してください。",
+	"A file with this name and five numbered copies already exist.":
+		"同じ名前のファイルが5つ既に存在します。",
+	"Over the limit for this account.": "このアカウントの制限を超えています。",
+	"This link expired. Ask the assistant for a new one.":
+		"このリンクは期限切れです。アシスタントに新しいものを依頼してください。",
+	"Upload failed.": "アップロードに失敗しました。",
+	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
+	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"{vault} / {folder} にアップロード中 (所有者: {owner})",
+	"Uploading to {vault} (owner {owner})": "{vault} へのアップロード中 (所有者: {owner})",
+	"Drop files here or choose files": "ここにファイルをドラッグするか、ファイルを選択してください",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} 個のファイルが残っており、{bytes} 個が残っています。リンクの有効期限は {when} です。",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other:
+			"{folder} に {count} 個のファイルが追加されました。このタブを閉じ、アシスタントに指示してください。",
+	},
 	"Click to rename": "名前を変更するにはクリック",
 	"File details": "ファイルの詳細",
 	Size: "サイズ",

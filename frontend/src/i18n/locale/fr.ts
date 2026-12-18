@@ -1348,6 +1348,33 @@ export default {
 	"Theme: light": "Thème : clair",
 	"Theme: dark": "Thème : sombre",
 	"Theme: system": "Thème : système",
+	"Opening your upload link...": "Ouverture de ton lien de téléchargement...",
+	"Link unavailable": "Lien indisponible",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Ce lien a déjà été utilisé ou a expiré. Demande un nouveau lien à l'assistant.",
+	"This browser cannot prepare uploads.": "Ce navigateur ne peut pas préparer les téléchargements.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Les téléchargements via ce lien sont terminés. Redemande à l'assistant.",
+	"A file with this name and five numbered copies already exist.":
+		"Un fichier avec ce nom et cinq copies numérotées existent déjà.",
+	"Over the limit for this account.": "Dépassement de la limite pour ce compte.",
+	"This link expired. Ask the assistant for a new one.":
+		"Ce lien a expiré. Demande un nouveau lien à l'assistant.",
+	"Upload failed.": "Téléchargement échoué.",
+	"{name}: this file type is not allowed.": "{name}: ce type de fichier n'est pas autorisé.",
+	"{name}: over this link's limit.": "{name}: dépassement de la limite de ce lien.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Téléchargement vers {vault} / {folder} (propriétaire {owner})",
+	"Uploading to {vault} (owner {owner})": "Téléchargement vers {vault} (propriétaire {owner})",
+	"Drop files here or choose files": "Glisse tes fichiers ici ou choisis-les",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} fichiers et {bytes} restants. Le lien expire dans {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "{count} fichier ajouté à {folder}. Tu peux fermer cet onglet et demander à l'assistant.",
+		many: "{count} de fichiers ajoutés à {folder}. Tu peux fermer cet onglet et informer l'assistant.",
+		other:
+			"{count} fichiers ajoutés à {folder}. Tu peux fermer cet onglet et demander à l'assistant.",
+	},
 	"Click to rename": "Clique pour renommer",
 	"File details": "Détails du fichier",
 	Size: "Taille",

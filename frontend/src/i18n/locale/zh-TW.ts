@@ -1235,6 +1235,29 @@ export default {
 	"Theme: light": "主題：淺色",
 	"Theme: dark": "主題：深色",
 	"Theme: system": "主題：系統",
+	"Opening your upload link...": "正在開啟上傳連結...",
+	"Link unavailable": "連結無效",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"此連結已使用過或已過期。請向助理詢問新的連結。",
+	"This browser cannot prepare uploads.": "此瀏覽器無法準備上傳。",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"來自此連結的上傳已停止。請再次詢問助理。",
+	"A file with this name and five numbered copies already exist.":
+		"已存在同名檔案，且有五個編號副本。",
+	"Over the limit for this account.": "已超過此帳戶的限制。",
+	"This link expired. Ask the assistant for a new one.": "此連結已過期。請向助理詢問新的連結。",
+	"Upload failed.": "上傳失敗。",
+	"{name}: this file type is not allowed.": "{name}: 此檔案類型不受支援。",
+	"{name}: over this link's limit.": "{name}: 已超過此連結的限制。",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"正在上傳至 {vault} / {folder} (擁有者 {owner})",
+	"Uploading to {vault} (owner {owner})": "上傳至 {vault} (擁有者 {owner})",
+	"Drop files here or choose files": "拖放檔案或選擇檔案",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"剩餘 {files} 個檔案，{bytes} 個名額。連結將於 {when} 到期。",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other: "{count} 個檔案已新增至 {folder}。您可以關閉此分頁並告知助理。",
+	},
 	"Click to rename": "點擊重新命名",
 	"File details": "檔案資訊",
 	Size: "檔案大小",

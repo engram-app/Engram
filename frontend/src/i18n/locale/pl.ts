@@ -1384,6 +1384,34 @@ export default {
 	"Theme: light": "Motyw: jasny",
 	"Theme: dark": "Motyw: ciemny",
 	"Theme: system": "Motyw: systemowy",
+	"Opening your upload link...": "Otwieranie linku do przesyłania...",
+	"Link unavailable": "Link niedostępny",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Ten link został już użyty lub wygasł. Poproś asystenta o nowy.",
+	"This browser cannot prepare uploads.": "Ta przeglądarka nie może przygotować przesyłań.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta ponownie.",
+	"A file with this name and five numbered copies already exist.":
+		"Plik o tej nazwie i pięciu numerowanych kopiach już istnieje.",
+	"Over the limit for this account.": "Osiągnięto limit dla tego konta.",
+	"This link expired. Ask the assistant for a new one.":
+		"Ten link wygasł. Poproś asystenta o nowy.",
+	"Upload failed.": "Przesyłanie nie powiodło się.",
+	"{name}: this file type is not allowed.": "{name}: ten typ pliku nie jest dozwolony.",
+	"{name}: over this link's limit.": "{name}: przekroczono limit tego linku.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Przesyłanie do {vault} / {folder} (właściciel {owner})",
+	"Uploading to {vault} (owner {owner})": "Wgrywanie do {vault} (właściciel {owner})",
+	"Drop files here or choose files": "Przeciągnij pliki tutaj lub wybierz je",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} plików i {bytes} pozostało. Link wygasa {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "Dodano {count} plik do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+		few: "Dodano {count} pliki do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+		many: "Dodano {count} plików do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+		other:
+			"Dodano {count} plików do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+	},
 	"Click to rename": "Kliknij, aby zmienić nazwę",
 	"File details": "Szczegóły pliku",
 	Size: "Rozmiar",

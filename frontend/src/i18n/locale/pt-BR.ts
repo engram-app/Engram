@@ -1342,6 +1342,33 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: escuro",
 	"Theme: system": "Tema: sistema",
+	"Opening your upload link...": "Abrindo seu link de upload...",
+	"Link unavailable": "Link indisponível",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Este link já foi usado ou expirou. Peça ao assistente um novo.",
+	"This browser cannot prepare uploads.": "Este navegador não consegue preparar uploads.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Os uploads deste link foram interrompidos. Peça ao assistente novamente.",
+	"A file with this name and five numbered copies already exist.":
+		"Um arquivo com este nome e cinco cópias numeradas já existe.",
+	"Over the limit for this account.": "Ultrapassou o limite para esta conta.",
+	"This link expired. Ask the assistant for a new one.":
+		"Este link expirou. Peça ao assistente um novo.",
+	"Upload failed.": "Upload falhou.",
+	"{name}: this file type is not allowed.": "{name}: este tipo de arquivo não é permitido.",
+	"{name}: over this link's limit.": "{name}: ultrapassou o limite deste link.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Enviando para {vault} / {folder} (dono {owner})",
+	"Uploading to {vault} (owner {owner})": "Enviando para {vault} (dono {owner})",
+	"Drop files here or choose files": "Arraste arquivos aqui ou escolha arquivos",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} arquivos e {bytes} restantes. O link expira em {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "{count} arquivo adicionado a {folder}. Você pode fechar esta aba e avisar o assistente.",
+		many: "{count} arquivos adicionados a {folder}. Você pode fechar esta aba e avisar o assistente.",
+		other:
+			"{count} arquivos adicionados a {folder}. Você pode fechar esta aba e avisar o assistente.",
+	},
 	"Click to rename": "Clique para renomear",
 	"File details": "Detalhes do arquivo",
 	Size: "Tamanho",

@@ -1293,6 +1293,31 @@ export default {
 	"Theme: light": "Chủ đề: sáng",
 	"Theme: dark": "Chủ đề: tối",
 	"Theme: system": "Chủ đề: hệ thống",
+	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
+	"Link unavailable": "Liên kết không khả dụng",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Liên kết này đã được sử dụng hoặc đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"This browser cannot prepare uploads.": "Trình duyệt này không thể chuẩn bị để tải lên.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Việc tải lên từ liên kết này đã dừng lại. Hãy hỏi trợ lý lại.",
+	"A file with this name and five numbered copies already exist.":
+		"Đã có một tệp với tên này và năm bản sao được đánh số.",
+	"Over the limit for this account.": "Vượt quá giới hạn cho tài khoản này.",
+	"This link expired. Ask the assistant for a new one.":
+		"Liên kết này đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Upload failed.": "Tải lên thất bại.",
+	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
+	"{name}: over this link's limit.": "{name}: vượt quá giới hạn của liên kết này.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Đang tải lên {vault} / {folder} (chủ sở hữu {owner})",
+	"Uploading to {vault} (owner {owner})": "Đang tải lên {vault} (chủ sở hữu {owner})",
+	"Drop files here or choose files": "Kéo thả tệp vào đây hoặc chọn tệp",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"Còn {files} tệp và {bytes} dung lượng. Liên kết hết hạn sau {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other:
+			"{count} tệp đã được thêm vào {folder}. Bạn có thể đóng tab này và thông báo cho trợ lý.",
+	},
 	"Click to rename": "Nhấp để đổi tên",
 	"File details": "Chi tiết tệp",
 	Size: "Kích thước",

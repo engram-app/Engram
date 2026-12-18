@@ -1294,6 +1294,31 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
+	"Opening your upload link...": "Membuka tautan unggah Anda...",
+	"Link unavailable": "Tautan tidak tersedia",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Tautan ini sudah digunakan atau telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"This browser cannot prepare uploads.": "Browser ini tidak dapat menyiapkan unggahan.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Unggahan dari tautan ini telah dihentikan. Minta asisten lagi.",
+	"A file with this name and five numbered copies already exist.":
+		"File dengan nama ini dan lima salinan bernomor sudah ada.",
+	"Over the limit for this account.": "Melebihi batas untuk akun ini.",
+	"This link expired. Ask the assistant for a new one.":
+		"Tautan ini telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"Upload failed.": "Unggahan gagal.",
+	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
+	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Mengunggah ke {vault} / {folder} (pemilik {owner})",
+	"Uploading to {vault} (owner {owner})": "Mengunggah ke {vault} (pemilik {owner})",
+	"Drop files here or choose files": "Seret file di sini atau pilih file",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} file dan {bytes} tersisa. Tautan kedaluwarsa dalam {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other:
+			"{count} berkas ditambahkan ke {folder}. Anda dapat menutup tab ini dan memberi tahu asisten.",
+	},
 	"Click to rename": "Klik untuk mengganti nama",
 	"File details": "Detail file",
 	Size: "Ukuran",

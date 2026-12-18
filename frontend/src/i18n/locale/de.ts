@@ -1331,6 +1331,32 @@ export default {
 	"Theme: light": "Design: hell",
 	"Theme: dark": "Design: dunkel",
 	"Theme: system": "Design: System",
+	"Opening your upload link...": "Öffne deinen Upload-Link...",
+	"Link unavailable": "Link nicht verfügbar",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Dieser Link wurde bereits verwendet oder ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
+	"This browser cannot prepare uploads.": "Dieser Browser kann keine Uploads vorbereiten.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Uploads von diesem Link wurden gestoppt. Frage den Assistenten erneut.",
+	"A file with this name and five numbered copies already exist.":
+		"Eine Datei mit diesem Namen und fünf nummerierten Kopien existiert bereits.",
+	"Over the limit for this account.": "Limit für dieses Konto überschritten.",
+	"This link expired. Ask the assistant for a new one.":
+		"Dieser Link ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
+	"Upload failed.": "Upload fehlgeschlagen.",
+	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
+	"{name}: over this link's limit.": "{name}: Limit für diesen Link überschritten.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Hochladen nach {vault} / {folder} (Eigentümer {owner})",
+	"Uploading to {vault} (owner {owner})": "Hochladen nach {vault} (Eigentümer: {owner})",
+	"Drop files here or choose files": "Hier Dateien per Drag & Drop ablegen oder Dateien auswählen",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} Dateien und {bytes} Slots verbleibend. Link läuft ab in {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "{count} Datei zu {folder} hinzugefügt. Du kannst diesen Tab schließen und dem Assistenten Bescheid geben.",
+		other:
+			"{count} Dateien zu {folder} hinzugefügt. Du kannst diesen Tab schließen und dem Assistenten Bescheid geben.",
+	},
 	"Click to rename": "Zum Umbenennen anklicken",
 	"File details": "Dateiinformationen",
 	Size: "Größe",
