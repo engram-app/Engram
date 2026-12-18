@@ -1,7 +1,7 @@
 // First, before React renders: see the module for why.
 import "./lib/dom-translation-guard";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Component, lazy, type ReactNode, StrictMode, Suspense, use } from "react";
+import { Component, Fragment, lazy, type ReactNode, StrictMode, Suspense, use } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router";
 import { initAnalytics } from "./analytics/init";
@@ -14,6 +14,7 @@ import { reportLanguageDemand } from "./i18n/browser-language";
 import { LocaleProvider } from "./i18n/locale-provider";
 import LoadingScreen from "./layout/loading-screen";
 import { appRouterFor } from "./router";
+import { ROUTES } from "./routes";
 import { captureError } from "./sentry";
 import { ThemeProvider } from "./theme/theme-provider";
 import "./main.css";
@@ -105,7 +106,14 @@ function AppShell({ config }: { config: EngramConfig }) {
 		throw new Error("Intentional crash (?boom) — testing ErrorFallback");
 	}
 
-	const AuthProvider = config.authProvider === "clerk" ? ClerkAuthProvider : LocalAuthProvider;
+	// /upload is an anonymous upload-link session: the auth provider would install
+	// its own token getter over the link's and could redirect a signed-out tab.
+	const AuthProvider =
+		window.location.pathname === ROUTES.UPLOAD
+			? Fragment
+			: config.authProvider === "clerk"
+				? ClerkAuthProvider
+				: LocalAuthProvider;
 	// Not useMemo: StrictMode runs the memo twice in dev and keeps one result,
 	// so installing inside it left Clerk navigating the discarded router.
 	const router = appRouterFor(config);

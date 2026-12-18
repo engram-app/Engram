@@ -54,6 +54,7 @@ const LegacyNoteRedirect = lazy(() => whenLoaded(import("./viewer/legacy-note-re
 // Wikilink hrefs name notes by path/title; this resolves them to /v/:slug/:id.
 const PayPage = lazy(() => whenLoaded(import("./billing/pay-page")));
 const ResetPasswordPage = lazy(() => whenLoaded(import("./features/auth/ResetPasswordPage")));
+const UploadLinkPage = lazy(() => whenLoaded(import("./upload-link/upload-page")));
 const DeviceLinkPage = lazy(() => whenLoaded(import("./device/device-link-page")));
 const OAuthAuthorizePage = lazy(() => whenLoaded(import("./oauth/oauth-authorize-page")));
 // Dev-only (see the guarded route below). The `lazy()` MUST live inside the
@@ -162,6 +163,9 @@ export function createAppRouter(_config: EngramConfig): AppRouter {
 				{ path: ROUTES.SIGN_UP, element: <SignUpPage /> },
 				// Public reset — the one-time token IS the credential.
 				{ path: ROUTES.RESET_PASSWORD, element: suspended(<ResetPasswordPage />) },
+				// Public: MCP upload link. The fragment token is the credential and the
+				// page runs without the auth provider (see main.tsx).
+				{ path: ROUTES.UPLOAD, element: suspended(<UploadLinkPage />) },
 				// Public: Paddle email links (`?_ptxn=`) land in logged-out tabs.
 				{ path: ROUTES.PAY, element: suspended(<PayPage />) },
 				// Dev-only connector QC gallery — spreads into nothing in production.

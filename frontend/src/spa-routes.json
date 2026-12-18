@@ -9,6 +9,7 @@
 		"/reset-password",
 		"/pay",
 		"/link",
+		"/upload",
 		"/oauth/consent",
 		"/onboard",
 		"/onboard/agreement",
