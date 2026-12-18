@@ -140,8 +140,9 @@ defmodule Engram.Crypto.ConfigTest do
       Application.delete_env(:ex_aws, :access_key_id)
       Application.put_env(:ex_aws, :secret_access_key, "secret_test")
 
+      # Empty env: a runner's own AWS_* vars would satisfy the ex_aws chain.
       assert_raise RuntimeError, ~r/AWS_ACCESS_KEY_ID/, fn ->
-        Config.validate!()
+        Config.validate!(fn _ -> nil end)
       end
     end
 
@@ -152,7 +153,7 @@ defmodule Engram.Crypto.ConfigTest do
       Application.delete_env(:ex_aws, :secret_access_key)
 
       assert_raise RuntimeError, ~r/AWS_SECRET_ACCESS_KEY/, fn ->
-        Config.validate!()
+        Config.validate!(fn _ -> nil end)
       end
     end
 
