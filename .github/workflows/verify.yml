@@ -2754,11 +2754,11 @@ jobs:
       - name: Start postgres and qdrant
         run: |
           test "$(uname -m)" = aarch64
-          ci/bin/ci-postgres-run -d --name pg-e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
+          ci/bin/ci-postgres-run -d --name pg -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test -p 127.0.0.1:5432:5432 \
             --tmpfs /var/lib/postgresql \
             postgres:18.4 -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          ci/bin/ci-docker-run-retry -d --name qdrant-p 127.0.0.1:6333:6333 \
+          ci/bin/ci-docker-run-retry -d --name qdrant -p 127.0.0.1:6333:6333 \
             --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
             "$CI_QDRANT_IMAGE"
           for i in $(seq 1 60); do
@@ -6386,6 +6386,7 @@ jobs:
     needs: [build-and-publish-image, mirror-image-to-ecr]
     if: always() && needs.mirror-image-to-ecr.result == 'success' && needs.mirror-image-to-ecr.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
+    environment: release  # release credentials; admits main + release-v* only
     permissions:
       contents: read
       packages: read   # re-read GHCR `latest` before opening the bump PR
