@@ -9,7 +9,14 @@
 //! single- or double-quoted scalar, a one-line flow list of such scalars, or
 //! empty (null, or a block list of one-line scalars below it); blank and
 //! comment lines. Everything else (nested maps, block or multi-line scalars,
-//! anchors, tags, floats, directives, tabs, CR, duplicate keys) is None.
+//! anchors, tags, floats, directives, tabs, CR) is None.
+//!
+//! A repeated key keeps its first value and position, as YamlElixir does
+//! (yamerl keeps the first) and as the canonical emit dedupes the key order
+//! (`engram_core::frontmatter_emit::unique_keys`). Before #3036 a repeated
+//! key made the block None here, so a properties-only note with duplicated
+//! keys lost its property values from its dense input (`chunker.rs`
+//! `props`).
 //!
 //! Output: `(key, value as JSON)` in source order, the JSON exactly as
 //! `Jason.encode/1` prints the YamlElixir term.
@@ -48,10 +55,11 @@ pub fn parse(block: &str) -> Option<Vec<(String, String)>> {
             i += 1;
             scalar_or_list(value)?
         };
-        if !seen.insert(key) {
-            return None;
+        // The later value of a repeated key is parsed (it must still be a
+        // shape these rules read) and dropped: the first one wins.
+        if seen.insert(key) {
+            out.push((key.to_string(), json));
         }
-        out.push((key.to_string(), json));
     }
     Some(out)
 }
@@ -362,13 +370,22 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_key_keeps_its_first_value_and_place() {
+        assert_eq!(
+            parse("tags: [a, b]\nreviewed: true\ntags:\n  - c\nreviewed: false\n"),
+            kv(&[("tags", "[\"a\",\"b\"]"), ("reviewed", "true")])
+        );
+        // The later value must still be a shape these rules read.
+        assert_eq!(parse("a: 1\na:\n  b: c\n"), None);
+    }
+
+    #[test]
     fn unsure_shapes_fall_back() {
         for b in [
             "a:\n  b: c\n",
             "a: |\n  x\n",
             "a: 1.5\n",
             "a: &x 1\n",
-            "a: 1\na: 2\n",
             "a:\tb\n",
             "a: b\r\n",
             "- a\n",
