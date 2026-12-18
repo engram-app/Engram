@@ -125,7 +125,11 @@ defmodule Engram.MCP.Tools do
     "get_attachment_upload_target" => {"Get Attachment Upload Target", false, false, true},
     # Read-only: it hands out where to READ a file with this credential, and
     # that route (`GET /api/attachments/*path`) is a read, open to mcp:read.
-    "get_attachment_download_target" => {"Get Attachment Download Target", true, false, true}
+    "get_attachment_download_target" => {"Get Attachment Download Target", true, false, true},
+    # Not read-only: it hands out a one-time link that writes files into the
+    # vault (spec 2026-12-18 section 4.2), so read-only grants and vaults
+    # are refused it. Not idempotent: each call mints a new link.
+    "create_upload_link" => {"Create Upload Link", false, false, false}
   }
 
   @doc "Whether `name` is a tool annotated `readOnlyHint`. Unknown names are not."
@@ -172,6 +176,7 @@ defmodule Engram.MCP.Tools do
       restore_deleted_def(),
       get_attachment_upload_target_def(),
       get_attachment_download_target_def(),
+      create_upload_link_def(),
       send_feedback_def()
     ]
     |> Enum.map(&(&1 |> with_vault_id() |> with_annotations()))
@@ -208,8 +213,18 @@ defmodule Engram.MCP.Tools do
   cannot drift.
   """
   @spec wire_list() :: [map()]
-  def wire_list do
-    Enum.map(list(), fn t ->
+  def wire_list, do: wire_list(&listed?/1)
+
+  @doc """
+  `wire_list/0` over the tools whose name `listed?` accepts. The snapshot
+  (`mix engram.mcp.tools_json`) passes `&(not dark?(&1))`: it cannot read
+  runtime flags, and a dark tool must not reach a published listing.
+  """
+  @spec wire_list((String.t() -> boolean())) :: [map()]
+  def wire_list(listed?) do
+    list()
+    |> Enum.filter(&listed?.(&1.name))
+    |> Enum.map(fn t ->
       base = %{
         "name" => t.name,
         "title" => t.title,
@@ -226,6 +241,17 @@ defmodule Engram.MCP.Tools do
       end
     end)
   end
+
+  # Tools behind a default-off flag: unlisted while it is off (their handler
+  # refuses a direct call too).
+  @dark ~w(create_upload_link)
+
+  @doc "Whether `name` is listed only while its feature flag is on."
+  @spec dark?(String.t()) :: boolean()
+  def dark?(name), do: name in @dark
+
+  defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
+  defp listed?(_name), do: true
 
   defp with_annotations(%{name: name} = tool) do
     {title, read_only, destructive, idempotent} = Map.fetch!(@annotations, name)
@@ -1602,6 +1628,61 @@ defmodule Engram.MCP.Tools do
         "required" => ["url", "method", "path", "vault_id", "size_bytes"]
       },
       handler: &Handlers.handle("get_attachment_download_target", &1, &2, &3)
+    }
+  end
+
+  defp create_upload_link_def do
+    %{
+      name: "create_upload_link",
+      description:
+        "Create a one-time link the user opens in any browser, on any device, to add " <>
+          "files (images, PDFs, documents, any type except executables) to one folder of " <>
+          "this vault. Useful when the files are on the user's side and you cannot send " <>
+          "them yourself; other upload routes may suit better when the files are already " <>
+          "available to you. Give the user the returned url. It works once, expires in 15 " <>
+          "minutes if unopened, only adds files to the folder (it never reads, lists or " <>
+          "replaces anything) and counts against the plan's limits. Afterwards, " <>
+          "list_folder shows the new files.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "folder" => %{
+            "type" => "string",
+            "description" =>
+              "Vault folder the files go into, e.g. \"Inbox/Scans\". An empty string " <>
+                "means the vault root."
+          },
+          "max_files" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "maximum" => 50,
+            "description" => "Most files the link accepts (default 20)."
+          },
+          "max_total_bytes" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "description" =>
+              "Most bytes in total (default 1 GiB, at most 10 GiB and the plan's remaining " <>
+                "storage)."
+          }
+        },
+        "required" => ["folder"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "url" => %{"type" => "string", "description" => "Give this to the user to open"},
+          "expires_at" => %{
+            "type" => "string",
+            "description" => "ISO 8601 UTC; the link must be opened before then"
+          },
+          "folder" => %{"type" => "string", "description" => "Folder the files go into"},
+          "max_files" => %{"type" => "integer"},
+          "max_bytes" => %{"type" => "integer"}
+        },
+        "required" => ["url", "expires_at", "folder", "max_files", "max_bytes"]
+      },
+      handler: &Handlers.handle("create_upload_link", &1, &2, &3)
     }
   end
 
