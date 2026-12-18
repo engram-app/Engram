@@ -307,7 +307,7 @@ config :engram, Oban,
         {"58 * * * *", Engram.Workers.AnalyticsEventsPrune},
         # analytics_events monthly partitions, created ahead of time (no-op
         # while the table is unpartitioned).
-        {"20 10 * * *", Engram.Workers.AnalyticsPartitions},
+        {"40 9 * * *", Engram.Workers.AnalyticsPartitions},
         # Hard delete of notes trashed > 30 days ago, a small paced batch
         # per run; a no-op until the `trash_purge` flag is on.
         {"22 * * * *", Engram.Workers.TrashPurge},

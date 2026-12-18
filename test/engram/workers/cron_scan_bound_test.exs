@@ -44,6 +44,8 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.IdempotencyPrune => "batched deletes by expiry",
     Engram.Workers.VectorCachePrune => "batched deletes by age",
     Engram.Workers.AnalyticsEventsPrune => "batched deletes by age",
+    Engram.Workers.AnalyticsPartitions =>
+      "catalog only: the parent's pg_inherits rows (pg_inherits_parent_index, about 30 at steady state), at most 12 months created per run; no table rows read",
     Engram.Workers.TrashPurge =>
       "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 20 due rows for each of 50 served owners; 50 purged per run, 10 per tenant; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
     Engram.Workers.CrdtCompact =>
