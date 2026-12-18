@@ -58,7 +58,7 @@ defmodule Engram.Release.IndexContractTest do
           """
           SELECT ci.relname, i.indnatts > i.indnkeyatts FROM pg_constraint c
           JOIN pg_index i ON i.indexrelid = c.conindid JOIN pg_class ci ON ci.oid = i.indexrelid
-          WHERE c.conrelid = $1::regclass AND c.contype = 'p'
+          WHERE c.conrelid = $1::text::regclass AND c.contype = 'p'
           """,
           [table]
         )
@@ -210,7 +210,9 @@ defmodule Engram.Release.IndexContractTest do
                    "CREATE UNIQUE INDEX CONCURRENTLY #{leftover} ON index_contract_scratch (x)"
                  )
 
-        Repo.query!("SELECT indisvalid FROM pg_index WHERE indexrelid = $1::regclass", [leftover]).rows
+        Repo.query!("SELECT indisvalid FROM pg_index WHERE indexrelid = $1::text::regclass", [
+          leftover
+        ]).rows
       end)
 
     assert invalid == [[false]]
