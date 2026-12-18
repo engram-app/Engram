@@ -47,12 +47,48 @@ use uuid::Uuid;
 
 pub const SHARDS: usize = 256;
 
-/// Version of `schema()`. Bump it on any schema change: `feed::Index::open`
-/// drops an index built under another version and starts a new epoch, which
-/// the reconcile reloads from Postgres. There is no migration path.
+/// Version of `schema()` for every generation but gen 1. Bump it on any
+/// schema change: `feed::Index::open` drops a generation built under another
+/// version and starts it as a new epoch, which the reconcile reloads from
+/// Postgres. There is no migration path; a new format builds as a new
+/// generation beside the served one.
 /// 2: `unote` (review I2 on #2717). 3: word pairs (`tp`, `lenp`,
-/// `stokens_p`, index vnext).
+/// `stokens_p`, index vnext; never gen 1, whose schema stays v2).
 pub const SCHEMA_VERSION: u32 = 3;
+
+/// Gen 1's schema version, frozen: gen 1 keeps the format it was built in
+/// for as long as it exists. Its version file sits at the top of the data
+/// dir, where binaries from before per-generation versions compare it to
+/// their own `SCHEMA_VERSION` (2) and wipe every generation on a mismatch,
+/// so it must never take a newer generation's number.
+pub const GEN1_SCHEMA_VERSION: u32 = 2;
+
+/// The schema version `gen` is built and kept under.
+pub fn schema_version(gen: i16) -> u32 {
+    if gen == 1 {
+        GEN1_SCHEMA_VERSION
+    } else {
+        version_override().unwrap_or(SCHEMA_VERSION)
+    }
+}
+
+#[cfg(test)]
+fn version_override() -> Option<u32> {
+    TEST_SCHEMA_VERSION.with(|v| v.get())
+}
+
+#[cfg(not(test))]
+fn version_override() -> Option<u32> {
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: the version new generations get, to stand in for a
+    /// format bump without changing `SCHEMA_VERSION`.
+    pub static TEST_SCHEMA_VERSION: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// Merge a segment once a tenth of its docs are deleted (Tantivy's default
 /// is 1.0: a deleted doc's bytes could stay on disk forever, security F1).
@@ -177,7 +213,9 @@ pub fn unote(user: &Uuid, note: &Uuid) -> [u8; 32] {
 #[derive(Clone, Copy)]
 pub struct F {
     pub t: Field,
-    pub tp: Field,
+    /// Word pairs, `lenp` and `stokens_p` (index vnext): only in generations
+    /// from `kwfeed::V2_FROM_GEN` on. Gen 1 keeps its schema byte for byte.
+    pub tp: Option<Field>,
     pub point: Field,
     pub note: Field,
     pub vault: Field,
@@ -186,7 +224,7 @@ pub struct F {
     pub ph: Field,
     pub pl: Field,
     pub len: Field,
-    pub lenp: Field,
+    pub lenp: Option<Field>,
     pub crc: Field,
     pub vh: Field,
     pub vl: Field,
@@ -201,47 +239,92 @@ pub struct F {
     pub suser: Field,
     pub sdocs: Field,
     pub stokens: Field,
-    pub stokens_p: Field,
+    pub stokens_p: Option<Field>,
 }
 
+/// The newest generation's schema (`schema_for`).
 pub fn schema() -> (Schema, F) {
+    schema_for(kwfeed::V2_FROM_GEN)
+}
+
+/// The schema generation `gen` is created with. Gen 1's is exactly the
+/// schema it was built in (field set and order), so a rollback binary opens
+/// it; the pair fields come last and only from `kwfeed::V2_FROM_GEN` on.
+pub fn schema_for(gen: i16) -> (Schema, F) {
     let mut s = Schema::builder();
     let freqs = TextOptions::default().set_indexing_options(
         TextFieldIndexing::default()
             .set_tokenizer("raw")
             .set_index_option(IndexRecordOption::WithFreqs),
     );
-    let f = F {
-        t: s.add_text_field("t", freqs.clone()),
-        // Word pairs (index vnext): their own field, so the body's BM25
-        // length norms and stats are exactly what they were without them.
-        tp: s.add_text_field("tp", freqs),
-        point: s.add_text_field("point", STRING),
-        note: s.add_text_field("note", STRING),
-        vault: s.add_text_field("vault", STRING),
-        user: s.add_text_field("user", STRING),
-        unote: s.add_bytes_field("unote", INDEXED),
-        ph: s.add_u64_field("ph", FAST),
-        pl: s.add_u64_field("pl", FAST),
-        len: s.add_u64_field("len", FAST),
-        lenp: s.add_u64_field("lenp", FAST),
-        crc: s.add_u64_field("crc", FAST),
-        vh: s.add_u64_field("vh", FAST),
-        vl: s.add_u64_field("vl", FAST),
-        mnote: s.add_text_field("mnote", STRING),
-        muser: s.add_text_field("muser", STRING),
-        mvault: s.add_text_field("mvault", STRING),
-        stamp: s.add_u64_field("stamp", FAST),
-        mhaskeep: s.add_u64_field("mhaskeep", FAST),
-        mkeep: s.add_text_field("mkeep", STRING),
-        mexp: s.add_u64_field("mexp", INDEXED | FAST),
-        mat: s.add_u64_field("mat", INDEXED | FAST),
-        suser: s.add_text_field("suser", STRING),
-        sdocs: s.add_u64_field("sdocs", FAST),
-        stokens: s.add_u64_field("stokens", FAST),
-        stokens_p: s.add_u64_field("stokens_p", FAST),
-    };
-    (s.build(), f)
+    s.add_text_field("t", freqs.clone());
+    s.add_text_field("point", STRING);
+    s.add_text_field("note", STRING);
+    s.add_text_field("vault", STRING);
+    s.add_text_field("user", STRING);
+    s.add_bytes_field("unote", INDEXED);
+    s.add_u64_field("ph", FAST);
+    s.add_u64_field("pl", FAST);
+    s.add_u64_field("len", FAST);
+    s.add_u64_field("crc", FAST);
+    s.add_u64_field("vh", FAST);
+    s.add_u64_field("vl", FAST);
+    s.add_text_field("mnote", STRING);
+    s.add_text_field("muser", STRING);
+    s.add_text_field("mvault", STRING);
+    s.add_u64_field("stamp", FAST);
+    s.add_u64_field("mhaskeep", FAST);
+    s.add_text_field("mkeep", STRING);
+    s.add_u64_field("mexp", INDEXED | FAST);
+    s.add_u64_field("mat", INDEXED | FAST);
+    s.add_text_field("suser", STRING);
+    s.add_u64_field("sdocs", FAST);
+    s.add_u64_field("stokens", FAST);
+    if gen >= kwfeed::V2_FROM_GEN {
+        // Their own field, so the body's BM25 length norms and stats are
+        // exactly what they were without pairs.
+        s.add_text_field("tp", freqs);
+        s.add_u64_field("lenp", FAST);
+        s.add_u64_field("stokens_p", FAST);
+    }
+    let schema = s.build();
+    let f = fields(&schema).expect("schema_for names every field");
+    (schema, f)
+}
+
+/// The fields of a shard's own schema (the one on disk for an existing
+/// index): the pair fields are optional, every other one required.
+fn fields(s: &Schema) -> tantivy::Result<F> {
+    let req = |name: &str| s.get_field(name);
+    let opt = |name: &str| s.get_field(name).ok();
+    Ok(F {
+        t: req("t")?,
+        tp: opt("tp"),
+        point: req("point")?,
+        note: req("note")?,
+        vault: req("vault")?,
+        user: req("user")?,
+        unote: req("unote")?,
+        ph: req("ph")?,
+        pl: req("pl")?,
+        len: req("len")?,
+        lenp: opt("lenp"),
+        crc: req("crc")?,
+        vh: req("vh")?,
+        vl: req("vl")?,
+        mnote: req("mnote")?,
+        muser: req("muser")?,
+        mvault: req("mvault")?,
+        stamp: req("stamp")?,
+        mhaskeep: req("mhaskeep")?,
+        mkeep: req("mkeep")?,
+        mexp: req("mexp")?,
+        mat: req("mat")?,
+        suser: req("suser")?,
+        sdocs: req("sdocs")?,
+        stokens: req("stokens")?,
+        stokens_p: opt("stokens_p"),
+    })
 }
 
 /// Commit payload.
@@ -425,10 +508,23 @@ fn drop_writer(st: &mut State) -> tantivy::Result<bool> {
 }
 
 impl Shard {
+    /// A shard of the newest generation's schema (an existing index keeps
+    /// its own).
     pub fn open(dir: &Path, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
+        Self::open_gen(dir, kwfeed::V2_FROM_GEN, pool)
+    }
+
+    /// A shard of generation `gen`: a new index is created with
+    /// `schema_for(gen)`, an existing one opens with the schema it holds.
+    pub fn open_gen(dir: &Path, gen: i16, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
         std::fs::create_dir_all(dir)?;
-        let (schema, f) = schema();
-        let index = Index::open_or_create(MmapDirectory::open(dir)?, schema)?;
+        let mdir = MmapDirectory::open(dir)?;
+        let index = if Index::exists(&mdir)? {
+            Index::open(mdir)?
+        } else {
+            Index::create(mdir, schema_for(gen).0, Default::default())?
+        };
+        let f = fields(&index.schema())?;
         // No payload: a shard never committed. An unreadable one fails the
         // open: defaulting would reset the cursor and drop every tombstone,
         // so deleted users and vaults could come back (review #11).
@@ -801,7 +897,11 @@ impl Shard {
             if st.gone.insert((*user, Uuid::from_u64_pair(hi, lo))) {
                 free(Lens {
                     t: ff.u64("len")?.first(a.doc_id).unwrap_or(0),
-                    p: ff.u64("lenp")?.first(a.doc_id).unwrap_or(0),
+                    p: ff
+                        .u64("lenp")
+                        .ok()
+                        .and_then(|c| c.first(a.doc_id))
+                        .unwrap_or(0),
                 });
             }
         }
@@ -874,7 +974,9 @@ impl Shard {
             p: pairs.len() as u64,
         };
         let mut d = TantivyDocument::default();
-        for (field, tokens) in [(f.t, body), (f.tp, pairs)] {
+        // A gen 1 shard has no pair field (and a v1 row no pairs).
+        let pair_field = f.tp.map(|tp| (tp, pairs));
+        for (field, tokens) in std::iter::once((f.t, body)).chain(pair_field) {
             d.add_pre_tokenized_text(
                 field,
                 PreTokenizedString {
@@ -892,7 +994,9 @@ impl Shard {
         d.add_u64(f.ph, hi);
         d.add_u64(f.pl, lo);
         d.add_u64(f.len, len.t);
-        d.add_u64(f.lenp, len.p);
+        if let Some(lenp) = f.lenp {
+            d.add_u64(lenp, len.p);
+        }
         d.add_u64(f.crc, fnv(raw));
         let (vh, vl) = vault.as_u64_pair();
         d.add_u64(f.vh, vh);
@@ -962,7 +1066,9 @@ impl Shard {
             d.add_text(f.suser, id(&user));
             d.add_u64(f.sdocs, docs as u64);
             d.add_u64(f.stokens, (t as i64 + dt).max(0) as u64);
-            d.add_u64(f.stokens_p, (pairs as i64 + dp).max(0) as u64);
+            if let Some(sp) = f.stokens_p {
+                d.add_u64(sp, (pairs as i64 + dp).max(0) as u64);
+            }
             w.add_document(d)?;
         }
         let held = now.saturating_sub(MARKER_HOLD_S);
@@ -1539,7 +1645,9 @@ impl Shard {
             // for the sum.
             let mut slack = block_max_slack(seg, f.t, user_avg)?;
             if with_pairs {
-                slack = slack.max(block_max_slack(seg, f.tp, pair_avg)?);
+                if let Some(tp) = f.tp {
+                    slack = slack.max(block_max_slack(seg, tp, pair_avg)?);
+                }
             }
             let bar = |t: Score| if t > 0.0 { t / slack } else { t };
             let ff = seg.fast_fields();
@@ -1724,7 +1832,8 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> UserTotals {
     let mut out = UserTotals::default();
     for_each_doc(s, &Term::from_field_text(f.suser, &id(user)), |seg, doc| {
         let ff = seg.fast_fields();
-        let get = |name: &str| ff.u64(name).unwrap().first(doc).unwrap_or(0);
+        // A gen 1 shard has no `stokens_p`: 0.
+        let get = |name: &str| ff.u64(name).ok().and_then(|c| c.first(doc)).unwrap_or(0);
         out = UserTotals {
             n: get("sdocs"),
             tokens: get("stokens"),
@@ -1753,9 +1862,15 @@ fn should_clauses(
         ))
     };
     let body = terms.iter().map(|t| (Occur::Should, term(f.t, *t)));
-    let pairs = pairs.clauses().into_iter().map(|(t, w)| {
-        let q: Box<dyn Query> = Box::new(BoostQuery::new(term(f.tp, t), w));
-        (Occur::Should, q)
+    // A gen 1 shard has no pair field: its search is the body terms alone.
+    let clauses = if f.tp.is_some() {
+        pairs.clauses()
+    } else {
+        Vec::new()
+    };
+    let pairs = clauses.into_iter().filter_map(|(t, w)| {
+        let q: Box<dyn Query> = Box::new(BoostQuery::new(term(f.tp?, t), w));
+        Some((Occur::Should, q))
     });
     body.chain(pairs).collect()
 }
@@ -1976,7 +2091,7 @@ struct UserStats<'a> {
 
 impl Bm25StatisticsProvider for UserStats<'_> {
     fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
-        Ok(if field == self.f.tp {
+        Ok(if Some(field) == self.f.tp {
             self.totals.pairs
         } else {
             self.totals.tokens

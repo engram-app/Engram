@@ -66,6 +66,13 @@ fn serve() {
         })
         .collect();
     let max_writers = env_n("KW_MAX_WRITERS", 32);
+    let read_gen: i16 = env("KW_READ_GEN", "1")
+        .parse()
+        .expect("KW_READ_GEN: an index set number");
+    assert!(
+        gens.contains(&read_gen),
+        "KW_READ_GEN must be one of KW_GENERATIONS"
+    );
     let index = Arc::new(feed::Index::open(&dir, &gens, max_writers).expect("open index"));
     let stats = Arc::new(feed::Stats::default());
     let snapshot_days = env_n("KW_SNAPSHOT_RETENTION_DAYS", 30) as u64;
@@ -120,6 +127,7 @@ fn serve() {
         writer: cfg.writer,
         tomb_ttl_s: cfg.tomb_ttl_s,
         read_only,
+        read_gen,
     };
     if read_only {
         stats

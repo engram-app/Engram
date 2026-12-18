@@ -27,6 +27,10 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     QdrantStub.stub_retrieve(dense)
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{dense.port}")
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
+    # Equal leg weights: this file pins fusion mechanics (ties, fuse-once,
+    # scope); the tuned weights are covered in search/fusion_test.exs.
+    ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+    ServiceConfig.put_override(:fusion_exact_keyword_weight_pct, 100)
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:keyword_read, :tantivy)
 

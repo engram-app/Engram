@@ -15,6 +15,7 @@ defmodule Engram.Search do
   alias Engram.Logger.Metadata
   alias Engram.Notes.Helpers
   alias Engram.Search.FieldFilters
+  alias Engram.Search.Fusion
   alias Engram.Search.Gate
   alias Engram.Search.MMR
   alias Engram.Search.NameTerms
@@ -1152,6 +1153,8 @@ defmodule Engram.Search do
   # down/rate-limited) degrades to keyword-only rather than failing a search
   # the keyword leg could still serve.
   defp run_legs(:hybrid, user, query, search_opts, profile) do
+    search_opts = Keyword.put(search_opts, :fusion_shape, Fusion.shape(query))
+
     case query_embedding(query, search_opts, profile) do
       {:ok, [vector]} ->
         case sparse_query(user, query) do

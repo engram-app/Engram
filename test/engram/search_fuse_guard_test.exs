@@ -21,6 +21,10 @@ defmodule Engram.SearchFuseGuardTest do
     bypass = Bypass.open()
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
+    # Equal leg weights: this file pins fusion mechanics (ties, fuse-once,
+    # scope); the tuned weights are covered in search/fusion_test.exs.
+    ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+    ServiceConfig.put_override(:fusion_exact_keyword_weight_pct, 100)
 
     QdrantStub.stub_healthy(bypass, "engram_notes",
       payload_schema: fn -> %{"n" => %{"data_type" => "uuid"}} end

@@ -11,7 +11,7 @@
 use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
-use crate::shard::{shard_of, Shard, REKEY_SETTLE_S, SCHEMA_VERSION, SHARDS};
+use crate::shard::{schema_version, shard_of, Shard, REKEY_SETTLE_S, SHARDS};
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::BTreeMap;
@@ -127,35 +127,80 @@ pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Clie
         .map_err(|e| e.to_string())
 }
 
-/// One generation's 256 shards (generation = index set: the 1x chunk set
-/// now, the 2x one beside it in P3).
+/// One generation's 256 shards. A generation is one index set: gen 1 is the
+/// served format today, a new format builds beside it as gen 2 (P3's 2x
+/// chunk set becomes gen 3). Each has its own schema version and its own
+/// epoch, so a generation that is loading never takes another off the air:
+/// the old one keeps serving and keeps applying the feed while the new one
+/// fills, and the app moves reads with one setting (`:kwsearch_read_gen`).
 pub struct Shards {
     pub shards: Vec<Arc<Shard>>,
+    /// Where this generation's `schema` and `epoch` files live (`state_dir`).
+    state: PathBuf,
+    epoch: Mutex<Epoch>,
 }
 
 impl Shards {
-    pub fn open(dir: &Path, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
+    pub fn open(dir: &Path, gen: i16, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
+        let g = gen_dir(dir, gen);
         let shards = (0..SHARDS)
             .map(|i| {
-                let s = Arc::new(Shard::open(&dir.join(format!("s{i:03}")), pool.clone())?);
+                let s = Arc::new(Shard::open_gen(
+                    &g.join(format!("s{i:03}")),
+                    gen,
+                    pool.clone(),
+                )?);
                 pool.register(&s);
                 Ok::<_, tantivy::TantivyError>(s)
             })
             .collect::<tantivy::Result<_>>()?;
-        Ok(Shards { shards })
+        let state = state_dir(dir, gen);
+        let epoch = Mutex::new(load_epoch(&state)?);
+        Ok(Shards {
+            shards,
+            state,
+            epoch,
+        })
     }
 
     pub fn of(&self, user: &Uuid) -> &Shard {
         &self.shards[shard_of(user)]
     }
+
+    pub fn epoch(&self) -> Epoch {
+        self.epoch.lock().unwrap().clone()
+    }
+
+    fn begin_rebuild(&self) -> std::io::Result<Epoch> {
+        let mut e = self.epoch.lock().unwrap();
+        let next = new_epoch();
+        save_epoch(&self.state, &next)?;
+        *e = next.clone();
+        Ok(next)
+    }
+
+    fn finish_rebuild(&self, id: &str) -> std::io::Result<bool> {
+        let mut e = self.epoch.lock().unwrap();
+        if e.id != id {
+            return Ok(false);
+        }
+        let done = Epoch {
+            id: e.id.clone(),
+            rebuilding: false,
+        };
+        save_epoch(&self.state, &done)?;
+        *e = done;
+        Ok(true)
+    }
 }
 
-/// Which copy of the index this is. A new epoch starts with an empty index
-/// and after a feed gap: either way rows the feed no longer holds are
-/// missing, so the node is `rebuilding` (not ready) until the app's
-/// reconcile has pushed every user through the bulk endpoint for THIS epoch
-/// and said so (`POST /rebuilt`). The app keys its "loaded" state by epoch,
-/// so a new epoch is a full reload with no operator step.
+/// Which copy of a generation this is. A new epoch starts with an empty
+/// generation and after a feed gap: either way rows the feed no longer holds
+/// are missing, so the generation is `rebuilding` (not served) until the
+/// app's reconcile has pushed every user through the bulk endpoint for THIS
+/// epoch and said so (`POST /rebuilt`). The app keys its "loaded" state by
+/// generation and epoch, so a new epoch is a full reload with no operator
+/// step.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Epoch {
     pub id: String,
@@ -165,7 +210,6 @@ pub struct Epoch {
 pub struct Index {
     pub dir: PathBuf,
     pub gens: BTreeMap<i16, Shards>,
-    pub epoch: Mutex<Epoch>,
     /// At most `max_writers` (`KW_MAX_WRITERS`) shard writers open at once,
     /// over every generation and every path that writes.
     pub pool: Arc<WriterPool>,
@@ -173,58 +217,63 @@ pub struct Index {
 
 impl Index {
     pub fn open(dir: &Path, gens: &[i16], max_writers: usize) -> tantivy::Result<Index> {
-        check_schema(dir)?;
+        std::fs::create_dir_all(dir)?;
+        let mut reset = 0;
+        for g in gens {
+            reset += check_schema(dir, *g)? as usize;
+        }
+        // Every generation starts empty: replay from the feed's start, as a
+        // new index always has. With one generation kept, the round cursor
+        // stays: the fresh one loads what lies below it through the bulk
+        // walk, and dropping the cursor would replay into a feed gap that
+        // rebuilds the kept generation too.
+        if reset == gens.len() {
+            remove_if_present(&dir.join("round"))?;
+        }
         let pool = WriterPool::new(max_writers);
         let gens = gens
             .iter()
-            .map(|g| Ok((*g, Shards::open(&dir.join(format!("g{g}")), &pool)?)))
+            .map(|g| Ok((*g, Shards::open(dir, *g, &pool)?)))
             .collect::<tantivy::Result<_>>()?;
-        let epoch = match std::fs::read_to_string(dir.join("epoch")) {
-            Ok(s) => serde_json::from_str(&s).map_err(|e| {
-                tantivy::TantivyError::InvalidArgument(format!("unreadable epoch file: {e}"))
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let e = new_epoch();
-                save_epoch(dir, &e)?;
-                e
-            }
-            Err(e) => return Err(e.into()),
-        };
         Ok(Index {
             dir: dir.to_path_buf(),
             gens,
-            epoch: Mutex::new(epoch),
             pool,
         })
     }
 
-    pub fn epoch(&self) -> Epoch {
-        self.epoch.lock().unwrap().clone()
+    /// `gen`'s epoch. Callers check `gens.contains_key(&gen)` first.
+    pub fn epoch(&self, gen: i16) -> Epoch {
+        self.gens[&gen].epoch()
     }
 
-    /// A feed gap: data is missing, so a new epoch, rebuilding.
-    pub fn begin_rebuild(&self) -> std::io::Result<Epoch> {
-        let mut e = self.epoch.lock().unwrap();
-        let next = new_epoch();
-        save_epoch(&self.dir, &next)?;
-        *e = next.clone();
-        Ok(next)
+    /// May `gen` answer searches: the feed is caught up with no gap
+    /// (`Stats::ready`) and `gen` is loaded for its epoch.
+    pub fn serving(&self, gen: i16, stats: &Stats) -> bool {
+        stats.ready.load(Relaxed) && self.gens.get(&gen).is_some_and(|s| !s.epoch().rebuilding)
     }
 
-    /// The reconcile finished a full load of `id`. False when `id` is not
-    /// the current epoch (a load that began before a newer gap).
-    pub fn finish_rebuild(&self, id: &str) -> std::io::Result<bool> {
-        let mut e = self.epoch.lock().unwrap();
-        if e.id != id {
-            return Ok(false);
+    /// A feed gap: data is missing in every generation (they share the
+    /// cursor), so each starts a new epoch, rebuilding.
+    pub fn begin_rebuild(&self) -> std::io::Result<Vec<(i16, Epoch)>> {
+        self.gens
+            .iter()
+            .map(|(g, s)| Ok((*g, s.begin_rebuild()?)))
+            .collect()
+    }
+
+    /// The reconcile finished a full load of `gen` at `id`. False when `id`
+    /// is not `gen`'s current epoch (a load that began before a newer gap)
+    /// or `gen` is not held.
+    pub fn finish_rebuild(&self, gen: i16, id: &str) -> std::io::Result<bool> {
+        match self.gens.get(&gen) {
+            Some(s) => s.finish_rebuild(id),
+            None => Ok(false),
         }
-        let done = Epoch {
-            id: e.id.clone(),
-            rebuilding: false,
-        };
-        save_epoch(&self.dir, &done)?;
-        *e = done;
-        Ok(true)
+    }
+
+    pub fn any_rebuilding(&self) -> bool {
+        self.gens.values().any(|s| s.epoch().rebuilding)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Shard> {
@@ -248,44 +297,87 @@ impl Index {
     }
 }
 
-/// An index written under another `SCHEMA_VERSION` (or before the version
-/// file existed) is dropped: its shard dirs, epoch and round go, so the open
-/// starts a new, rebuilding epoch and the reconcile reloads it. Only those
-/// known entries are removed. The version file is written last, so a crash
-/// mid-reset resets again on the next start.
-fn check_schema(dir: &Path) -> std::io::Result<()> {
-    let want = SCHEMA_VERSION.to_string();
-    match std::fs::read_to_string(dir.join("schema")) {
-        Ok(v) if v.trim() == want => return Ok(()),
+pub fn gen_dir(dir: &Path, gen: i16) -> PathBuf {
+    dir.join(format!("g{gen}"))
+}
+
+/// Where `gen` keeps its `schema` and `epoch` files. Gen 1's stay at the top
+/// of the data dir, where binaries from before per-generation state read
+/// them: a rollback to such a binary (with `KW_GENERATIONS=1`) finds gen 1's
+/// own version and epoch and opens it as it is, never wiping it for a newer
+/// generation's version. Every other generation keeps them in its `g<N>`
+/// dir, which those binaries never look inside.
+fn state_dir(dir: &Path, gen: i16) -> PathBuf {
+    if gen == 1 {
+        dir.to_path_buf()
+    } else {
+        gen_dir(dir, gen)
+    }
+}
+
+/// A generation written under another schema version than
+/// `shard::schema_version(gen)` (or before the version file existed) is
+/// dropped: its shard dir and epoch go, so the open starts it as a new,
+/// rebuilding epoch and the reconcile reloads it. Only that generation:
+/// the others keep serving. The version file is written last, so a crash
+/// mid-reset resets again on the next start. True when it reset.
+fn check_schema(dir: &Path, gen: i16) -> std::io::Result<bool> {
+    let want = schema_version(gen).to_string();
+    let state = state_dir(dir, gen);
+    match std::fs::read_to_string(state.join("schema")) {
+        Ok(v) if v.trim() == want => return Ok(false),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    std::fs::create_dir_all(dir)?;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let gen_dir = name
-            .strip_prefix('g')
-            .is_some_and(|g| g.parse::<i16>().is_ok());
-        if gen_dir && entry.file_type()?.is_dir() {
-            eprintln!("kwsearch: dropping {name}: index schema is not v{want}");
-            std::fs::remove_dir_all(entry.path())?;
-        } else if name == "epoch" || name == "round" {
-            std::fs::remove_file(entry.path())?;
-        }
+    let g = gen_dir(dir, gen);
+    if g.is_dir() {
+        eprintln!("kwsearch: dropping g{gen}: index schema is not v{want}");
+        std::fs::remove_dir_all(&g)?;
     }
-    save_file(dir, "schema", &want)
+    if gen == 1 {
+        remove_if_present(&dir.join("epoch"))?;
+    }
+    std::fs::create_dir_all(&state)?;
+    save_file(&state, "schema", &want)?;
+    Ok(true)
+}
+
+fn remove_if_present(p: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn load_epoch(state: &Path) -> tantivy::Result<Epoch> {
+    match std::fs::read_to_string(state.join("epoch")) {
+        Ok(s) => serde_json::from_str(&s).map_err(|e| {
+            tantivy::TantivyError::InvalidArgument(format!("unreadable epoch file: {e}"))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let e = new_epoch();
+            save_epoch(state, &e)?;
+            Ok(e)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn new_epoch() -> Epoch {
+    // Unique per call: two generations opened in the same nanosecond (a
+    // coarse clock) must not share an id, or a `/rebuilt` for one would
+    // read as the other's.
+    static LAST: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_nanos();
+        .as_nanos() as u64;
+    let n = LAST
+        .fetch_update(Relaxed, Relaxed, |l| Some(nanos.max(l + 1)))
+        .map_or(nanos, |l| nanos.max(l + 1));
     Epoch {
-        id: format!("{nanos:x}"),
+        id: format!("{n:x}"),
         rebuilding: true,
     }
 }
@@ -305,7 +397,8 @@ fn save_file(dir: &Path, name: &str, body: &str) -> std::io::Result<()> {
 
 #[derive(Default)]
 pub struct Stats {
-    /// Boot restore done and no feed gap: /search may answer.
+    /// Boot restore done, the feed drained once and no feed gap: a
+    /// generation loaded for its epoch may answer (`Index::serving`).
     pub ready: AtomicBool,
     /// The feed trim deleted rows this node never applied (max age): the
     /// index is missing data until a rebuild.
@@ -326,6 +419,12 @@ pub struct Stats {
     pub purges: AtomicU64,
     pub restored_deletes: AtomicU64,
     pub searches: AtomicU64,
+    /// Searches answered per generation: a read switch shows as traffic
+    /// moving from one gen to the other.
+    pub gen_searches: Mutex<BTreeMap<i16, u64>>,
+    /// `POST /rebuilt` accepted per generation (a generation finished
+    /// loading and went live for reads).
+    pub gen_rebuilt: Mutex<BTreeMap<i16, u64>>,
     pub search_errors: AtomicU64,
     pub unauthorized: AtomicU64,
     pub window: AtomicU64,
@@ -341,6 +440,10 @@ pub struct Stats {
 impl Stats {
     pub fn lag_s(&self) -> u64 {
         now().saturating_sub(self.drained_at.load(Relaxed))
+    }
+
+    pub fn count(map: &Mutex<BTreeMap<i16, u64>>, gen: i16) {
+        *map.lock().unwrap().entry(gen).or_default() += 1;
     }
 }
 
@@ -498,8 +601,11 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         let n = stats.rounds.fetch_add(1, Relaxed) + 1;
         if drained {
             stats.drained_at.store(now(), Relaxed);
-            if !index.epoch().rebuilding && !stats.ready.swap(true, Relaxed) {
-                eprintln!("feed caught up: serving");
+            // Caught up. Each generation serves once it is also loaded for
+            // its epoch (`Index::serving`): one still loading stays dark
+            // without taking the others down.
+            if !stats.ready.swap(true, Relaxed) {
+                eprintln!("feed caught up: serving loaded generations");
             }
         }
         if let Some(c) = check_horizon(&mut db, &index, &cfg, cursor, &stats) {
@@ -519,7 +625,7 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
     }
 }
 
-fn apply_round(
+pub(crate) fn apply_round(
     index: &Index,
     cfg: &Cfg,
     stats: &Stats,
@@ -641,8 +747,7 @@ fn check_horizon(
     stats.ready.store(false, Relaxed);
     let e = index.begin_rebuild().expect("save epoch");
     eprintln!(
-        "feed gap: rows up to {h:?} were trimmed before this node applied them; rebuilding as epoch {}",
-        e.id
+        "feed gap: rows up to {h:?} were trimmed before this node applied them; rebuilding every generation (gen, epoch): {e:?}"
     );
     let n = restore(db, index, cfg, stats).expect("deletion log restore");
     eprintln!("{n} deletion-log deletes applied");

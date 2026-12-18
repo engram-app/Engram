@@ -2067,7 +2067,7 @@ fn an_index_from_another_schema_version_rebuilds() {
     std::fs::write(d.join("round"), "[9,9]").unwrap();
     std::fs::write(d.join("keep.me"), b"not ours").unwrap();
     let a = Index::open(d, &[1], 32).unwrap();
-    let e = a.epoch();
+    let e = a.epoch(1);
     assert!(e.rebuilding && e.id != "old");
     assert!(!d.join("g1/s000/stale").exists());
     assert!(d.join("keep.me").exists());
@@ -2077,7 +2077,185 @@ fn an_index_from_another_schema_version_rebuilds() {
         crate::shard::SCHEMA_VERSION.to_string()
     );
     drop(a);
-    assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(), e);
+    assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(1), e);
+}
+
+/// What a binary from before per-generation versions does at open (its
+/// `check_schema`, verbatim from main at 560d8a3b0): a top-level `schema`
+/// file other than its own "2" drops every `g<N>` dir, the epoch and the
+/// round.
+fn old_binary_check_schema(dir: &Path) -> std::io::Result<()> {
+    let want = "2".to_string();
+    match std::fs::read_to_string(dir.join("schema")) {
+        Ok(v) if v.trim() == want => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let gen_dir = name
+            .strip_prefix('g')
+            .is_some_and(|g| g.parse::<i16>().is_ok());
+        if gen_dir && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else if name == "epoch" || name == "round" {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    std::fs::write(dir.join("schema"), want)
+}
+
+/// One committed upsert of `point` for `user` into `gen`'s shard.
+fn put_doc(index: &crate::feed::Index, gen: i16, user: Uuid, vault: Uuid, point: Uuid, xid: u64) {
+    let mut rows = Rows::new();
+    rows.push(
+        xid,
+        xid + 1,
+        user,
+        kwfeed::UPSERT,
+        Some(vault),
+        Some(u(50)),
+        Some(point),
+        xid as i64,
+        None,
+    );
+    for r in &mut rows.out {
+        r.gen = gen;
+    }
+    apply_all(index.gens[&gen].of(&user), &rows.out);
+}
+
+/// Sets the version new generations get for the rest of this test thread.
+struct NextFormat;
+
+impl NextFormat {
+    fn set(v: u32) -> NextFormat {
+        crate::shard::TEST_SCHEMA_VERSION.with(|c| c.set(Some(v)));
+        NextFormat
+    }
+}
+
+impl Drop for NextFormat {
+    fn drop(&mut self) {
+        crate::shard::TEST_SCHEMA_VERSION.with(|c| c.set(None));
+    }
+}
+
+// Rollback trap: a new format built as gen 2 must never make an older
+// binary (one with a single, top-level schema version) wipe gen 1. The new
+// binary keeps gen 1's version and epoch where the old one reads them and
+// gen 2's inside `g2`, so the old open (with KW_GENERATIONS=1) finds gen 1
+// at its own version, served, with every doc.
+#[test]
+fn an_old_binary_started_on_a_dir_with_gen2_keeps_gen1() {
+    use crate::feed::Index;
+    let _next = NextFormat::set(3);
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault, p) = (u(1), u(2), u(3));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, p, 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    let served = a.epoch(1);
+    assert!(!served.rebuilding);
+    put_doc(&a, 2, user, vault, u(4), 6);
+    drop(a);
+    assert_eq!(std::fs::read_to_string(d.join("schema")).unwrap(), "2");
+    assert_eq!(std::fs::read_to_string(d.join("g2/schema")).unwrap(), "3");
+
+    old_binary_check_schema(d).unwrap();
+    assert!(d.join("g1").is_dir(), "the old binary wiped gen 1");
+    let old_epoch: crate::feed::Epoch =
+        serde_json::from_str(&std::fs::read_to_string(d.join("epoch")).unwrap()).unwrap();
+    assert_eq!(old_epoch.id, served.id);
+    assert!(
+        !old_epoch.rebuilding,
+        "the old binary would not serve gen 1"
+    );
+    let b = Index::open(d, &[1], 32).unwrap();
+    assert_eq!(points(b.gens[&1].of(&user)), HashSet::from([p]));
+    assert_eq!(b.epoch(1), served);
+}
+
+// A format change resets only the generation built under it: gen 2 at an
+// older version is dropped and reloads as a new epoch, gen 1 keeps its docs,
+// its epoch and its served state, and the round cursor stays (dropping it
+// would replay into a feed gap and rebuild gen 1 too).
+#[test]
+fn a_new_format_resets_only_its_own_generation() {
+    use crate::feed::Index;
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault) = (u(1), u(2));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, u(3), 5);
+    put_doc(&a, 2, user, vault, u(4), 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    let served = a.epoch(1);
+    assert!(!served.rebuilding);
+    let old2 = a.epoch(2);
+    a.save_round((5, 1)).unwrap();
+    drop(a);
+    std::fs::write(d.join("g2/schema"), "999").unwrap();
+    let b = Index::open(d, &[1, 2], 32).unwrap();
+    assert_eq!(b.epoch(1), served);
+    assert_eq!(points(b.gens[&1].of(&user)), HashSet::from([u(3)]));
+    assert!(points(b.gens[&2].of(&user)).is_empty());
+    let e2 = b.epoch(2);
+    assert!(e2.rebuilding && e2.id != old2.id);
+    assert_eq!(b.resume(), (5, 1));
+}
+
+// A crash in the middle of a gen 2 load: gen 1 comes back served with its
+// docs; gen 2 comes back at the SAME epoch, still loading, with what it
+// committed (the reconcile's walk, keyed by gen and epoch, resumes where it
+// stopped rather than starting over), and nothing it had not committed.
+#[test]
+fn a_crash_mid_build_leaves_gen1_serving_and_gen2_resuming() {
+    use crate::feed::{Index, Stats};
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault) = (u(1), u(2));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, u(3), 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    let loading = a.epoch(2);
+    put_doc(&a, 2, user, vault, u(4), 6);
+    let mut rows = Rows::new();
+    rows.push(
+        7,
+        8,
+        user,
+        kwfeed::UPSERT,
+        Some(vault),
+        Some(u(51)),
+        Some(u(5)),
+        7,
+        None,
+    );
+    for r in &mut rows.out {
+        r.gen = 2;
+    }
+    let s2 = a.gens[&2].of(&user);
+    s2.apply(&rows.out.iter().collect::<Vec<_>>(), MB, NOW)
+        .unwrap();
+    s2.crash();
+    drop(a);
+
+    let b = Index::open(d, &[1, 2], 32).unwrap();
+    let stats = Stats::default();
+    stats
+        .ready
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(b.serving(1, &stats), "gen 1 went dark after a gen 2 crash");
+    assert!(!b.serving(2, &stats));
+    assert_eq!(b.epoch(2), loading);
+    assert_eq!(points(b.gens[&1].of(&user)), HashSet::from([u(3)]));
+    assert_eq!(points(b.gens[&2].of(&user)), HashSet::from([u(4)]));
 }
 
 /// 300 tokens: 150 dims at frequency 2, about 30 KiB once built into a doc.
@@ -3026,4 +3204,55 @@ fn the_codec_follows_the_row_generation() {
     apply_all(&s, &[up_v2(2, user, vault, u(11), &[(1, 1)], &[(100, 1)])]);
     assert_eq!(points(&s), HashSet::from([u(11)]));
     assert_eq!(s.user_pair_tokens(&user), 1);
+}
+
+// Gen 1 keeps today's schema byte for byte (rollback opens it with the
+// pre-pairs binary): no pair field, v1 rows, and pairs in a search change
+// nothing. An existing index always opens with the schema it holds.
+#[test]
+fn gen_1_keeps_its_schema_and_ignores_pairs() {
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 1, WriterPool::unbounded()).unwrap();
+    let body: BTreeMap<u32, u32> = BTreeMap::from([(1, 1), (2, 1)]);
+    apply_all(&s, &[up(1, u(1), u(2), u(3), u(10), &body)]);
+    let terms = [1, 2];
+    let ask = |s: &Shard, pairs| {
+        s.search(
+            &u(1),
+            &[u(2)],
+            SearchTerms::terms(&terms).with_pairs(pairs),
+            None,
+            &[],
+            10,
+        )
+        .unwrap()
+    };
+    let plain = ask(&s, Pairs::default());
+    assert_eq!(plain.len(), 1);
+    assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
+    s.close_writer();
+    drop(s);
+    let names = |schema: &tantivy::schema::Schema| {
+        schema
+            .fields()
+            .map(|(_, e)| e.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    let on_disk = tantivy::Index::open_in_dir(dir.path()).unwrap().schema();
+    assert_eq!(
+        names(&on_disk),
+        [
+            "t", "point", "note", "vault", "user", "unote", "ph", "pl", "len", "crc", "vh", "vl",
+            "mnote", "muser", "mvault", "stamp", "mhaskeep", "mkeep", "mexp", "mat", "suser",
+            "sdocs", "stokens"
+        ]
+    );
+    assert_eq!(on_disk, crate::shard::schema_for(1).0);
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
+    // A new gen 2 index has the pair fields, last.
+    assert_eq!(
+        names(&crate::shard::schema_for(2).0)[23..],
+        ["tp", "lenp", "stokens_p"]
+    );
 }

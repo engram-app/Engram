@@ -71,5 +71,11 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
   generation, never by sniffing.
   """
   @spec v1_of(binary()) :: binary()
+  def v1_of(v2_column)
+
   def v1_of(<<2, _flags, n::little-32, body::binary-size(n * 8), _::binary>>), do: body
+
+  @doc "A v2 doc with no terms at all (kwfeed `pack_v2(false, [], [], [])`)."
+  @spec empty_v2() :: binary()
+  def empty_v2, do: <<2, 0, 0::little-32, 0::little-32, 0::little-32>>
 end

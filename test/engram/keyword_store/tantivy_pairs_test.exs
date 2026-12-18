@@ -63,13 +63,30 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       Engram.ServiceConfig.put_override(:keyword_feed, true)
 
       key = FeedKey.new(@key, :en)
-      refute key.v2
+      assert key.gens == [1]
+      refute FeedKey.v2?(key)
       assert FeedKey.feed_mode(key) == true
       [{"p", col}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], key)
       assert [col] == Native.keyword_feed_terms([@doc_text], @key, :en)
+    end
 
-      [{"p", v2}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], %{key | v2: true})
-      assert sections(v2).pairs != []
+    test "gens 1 and 2: one encode, gen 1 today's bytes, gen 2 v2 with pairs" do
+      key = %FeedKey{filter_key: @key, language: :en, gens: [1, 2]}
+      assert FeedKey.feed_mode(key) == :v2
+      [v1] = Native.keyword_feed_terms([@doc_text], @key, :en)
+
+      [{"p", %{1 => ^v1, 2 => v2}}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], key)
+      assert length(sections(v2).pairs) == 7
+
+      # A column the sparse encode already counted (v2) splits the same way.
+      [{"q", %{1 => ^v1, 2 => ^v2}}] = Tantivy.feed_terms([%{id: "q", terms: v2}], key)
+
+      # A seed section's empty terms: empty v1, an empty v2 doc.
+      assert [{"s", %{1 => "", 2 => empty}}] = Tantivy.feed_terms([%{id: "s", terms: ""}], key)
+      assert sections(empty) == %{flags: 0, body: [], headings: [], pairs: []}
+
+      # One generation named (a bulk load): that format alone.
+      [{"p", ^v2}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], %{key | gens: [2]})
     end
   end
 
@@ -94,10 +111,14 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       assert Native.keyword_query_pairs("one", @key, :en, []) == %{quoted: [], adjacent: []}
     end
 
-    test "a gen 1 read adds no pairs to the query" do
+    test "a gen 1 read adds no pairs to the query; a gen 2 read does" do
       sparse = %{indices: [1], values: [1.0]}
-      assert Client.gen() == 1
       assert Tantivy.with_query_pairs(sparse, "two words", @key, :en) == sparse
+
+      Engram.ServiceConfig.put_override(:kwsearch_read_gen, 2)
+
+      assert %{pairs: %{quoted: [], adjacent: [_]}} =
+               Tantivy.with_query_pairs(sparse, "two words", @key, :en)
     end
   end
 
@@ -152,6 +173,29 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
 
       assert_received {:body, body}
       assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "terms"]
+
+      # Reading gen 2: the pair fields at their weights.
+      Engram.ServiceConfig.put_override(:kwsearch_read_gen, 2)
+
+      search = fn ->
+        Client.search(
+          "00000000-0000-4000-8000-000000000001",
+          ["00000000-0000-4000-8000-000000000002"],
+          [1], pairs: @pairs)
+      end
+
+      assert {:ok, []} = search.()
+      assert_received {:body, body}
+
+      assert body == %{
+               "gen" => 2,
+               "terms" => [1],
+               "limit" => 5,
+               "pairs_quoted" => [7],
+               "w_quoted" => 2.0,
+               "pairs_adjacent" => [8, 9],
+               "w_adjacent" => 0.3
+             }
     end
   end
 end

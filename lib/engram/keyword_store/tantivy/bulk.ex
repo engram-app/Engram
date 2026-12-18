@@ -58,15 +58,16 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   @doc """
   Reads `note_ids` of `user` under their locks and pushes them. `vaults`
   maps a note id to its vault for notes that may be gone from Postgres (from
-  kwsearch's listing), so their docs can be removed.
+  kwsearch's listing), so their docs can be removed. `gen`: the kwsearch
+  index generation the batches load (`Engram.KeywordStore.Tantivy.Gens`).
   """
-  @spec push(map(), [String.t()], %{String.t() => String.t()}) ::
+  @spec push(map(), [String.t()], %{String.t() => String.t()}, pos_integer()) ::
           {:ok, counts()} | {:error, term()}
-  def push(user, note_ids, vaults \\ %{})
+  def push(user, note_ids, vaults \\ %{}, gen \\ 1)
 
-  def push(_user, [], _vaults), do: {:ok, %{applied: 0, stale: 0, tomb: 0, skipped: 0}}
+  def push(_user, [], _vaults, _gen), do: {:ok, %{applied: 0, stale: 0, tomb: 0, skipped: 0}}
 
-  def push(user, note_ids, vaults) do
+  def push(user, note_ids, vaults, gen) do
     user_id = to_string(user.id)
     read_at = System.monotonic_time(:millisecond)
     read = read(user_id, note_ids)
@@ -74,7 +75,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
 
     {notes, skipped} =
       Enum.reduce(note_ids, {[], 0}, fn id, {acc, skipped} ->
-        case note(user, read, id, vaults) do
+        case note(user, read, id, vaults, gen) do
           {:ok, n} -> {[n | acc], skipped}
           :skip -> {acc, skipped + 1}
         end
@@ -86,7 +87,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     |> batches()
     |> Enum.reduce_while({:ok, %{applied: 0, stale: 0, tomb: 0, skipped: skipped}}, fn batch,
                                                                                        {:ok, acc} ->
-      case Client.bulk(user_id, System.monotonic_time(:millisecond) - read_at, batch) do
+      case Client.bulk(user_id, System.monotonic_time(:millisecond) - read_at, batch, gen) do
         {:ok, got} ->
           {:cont, {:ok, add(acc, got)}}
 
@@ -139,11 +140,11 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     read
   end
 
-  defp note(user, read, id, vaults) do
+  defp note(user, read, id, vaults, gen) do
     base = %{note: id, stamp: Map.fetch!(read.stamps, id), xmax: read.xmax}
 
     case Map.fetch(read.notes, id) do
-      {:ok, decrypted} -> live(user, id, decrypted, Map.get(read.rows, id, []), base)
+      {:ok, decrypted} -> live(user, id, decrypted, Map.get(read.rows, id, []), base, gen)
       # Gone or trashed: its docs go, if kwsearch says where they are.
       :error -> gone(Map.get(vaults, id), base)
     end
@@ -164,7 +165,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   defp gone(nil, _base), do: :skip
   defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
 
-  defp live(user, id, decrypted, rows, base) do
+  defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
 
     with {:ok, note} <- decrypted,
@@ -173,7 +174,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
-         docs: Tantivy.feed_terms(docs, key)
+         docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else
       other ->
@@ -190,6 +191,12 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         :skip
     end
   end
+
+  # The batch fills one generation, so its docs carry that generation's
+  # format alone: today's v1 column for gen 1 (rollback depends on it), v2
+  # with word pairs from gen 2 on (`Tantivy.feed_terms/2`).
+  defp for_gen(nil, _gen), do: nil
+  defp for_gen(key, gen), do: %{key | gens: [gen]}
 
   # A note with no chunk rows has no docs, whatever its content: nothing
   # to parse. One whose path did not derive (a broken folder chain) cannot
