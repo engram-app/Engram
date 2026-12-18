@@ -52,6 +52,17 @@ defmodule Engram.KeywordStore.ShadowOpensTest do
       assert one_empty.jaccard_pct == 0
     end
 
+    test "top-k overlap is symmetric when one leg returns fewer than k" do
+      # kwsearch top 3 {a, b, c}, sparse found only {a}: 1 shared of 3, not
+      # 100 because the shorter list happens to be sparse's.
+      assert Shadow.quality(~w(a b c), ~w(a)).overlap_top3_pct == 33
+      assert Shadow.quality(~w(a), ~w(a b c)).overlap_top3_pct == 33
+      assert Shadow.quality(~w(a b c d e), ~w(a b)).overlap_top5_pct == 40
+      assert Shadow.quality(~w(a b), ~w(a b c d e)).overlap_top5_pct == 40
+      # Two equal short lists still agree fully.
+      assert Shadow.quality(~w(a b), ~w(a b)).overlap_top3_pct == 100
+    end
+
     test "identical lists are 100 everywhere" do
       l = ~w(a b c d e f g h i j)
       q = Shadow.quality(l, l)
