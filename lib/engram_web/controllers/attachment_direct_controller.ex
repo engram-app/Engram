@@ -76,12 +76,14 @@ defmodule EngramWeb.AttachmentDirectController do
   def start(conn, %{"uploads" => items}) when is_list(items) do
     user = conn.assigns.current_user
 
-    with {:ok, results} <- Direct.start(user, conn.assigns.current_vault, items, link: link(conn)) do
-      json(conn, %{
-        uploads: zip(conn, items, results, "client_upload_id", &start_item(conn, &1))
-      })
-    else
-      {:error, reason} -> refuse(conn, reason)
+    case Direct.start(user, conn.assigns.current_vault, items, link: link(conn)) do
+      {:ok, results} ->
+        json(conn, %{
+          uploads: zip(conn, items, results, "client_upload_id", &start_item(conn, &1))
+        })
+
+      {:error, reason} ->
+        refuse(conn, reason)
     end
   end
 
