@@ -1402,11 +1402,15 @@ defmodule Engram.Search do
   defp sparse_query(user, query) do
     case Engram.Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
-        language = detect_query_language(query)
+        {language, _vnext} = languages = Engram.KeywordIndex.LangDetect.for_query_gens(query)
 
         case KeywordIndex.module().encode_query(query, filter_key, language) do
-          %{indices: []} -> :no_vault
-          sparse -> {:ok, sparse}
+          %{indices: []} ->
+            :no_vault
+
+          sparse ->
+            {:ok,
+             Engram.KeywordStore.Tantivy.with_query_pairs(sparse, query, filter_key, languages)}
         end
 
       {:error, :no_dek} ->
@@ -1414,7 +1418,7 @@ defmodule Engram.Search do
     end
   end
 
-  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.detect(query) || :en
+  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.for_query(query)
 
   # A concrete vault narrows to one id; `vault_ids` narrows to a set (a
   # multi-vault OAuth grant or a subset-restricted API key); neither means an

@@ -35,7 +35,6 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Client
-  alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
@@ -175,7 +174,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
-         docs: Tantivy.feed_terms(docs, key, Gens.format(gen))
+         docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else
       other ->
@@ -192,6 +191,13 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         :skip
     end
   end
+
+  # The batch fills one generation, so its docs carry that generation's
+  # tokens and format alone (`Tantivy.feed_terms/2`): today's v1 column for
+  # gen 1 (rollback depends on it), v2 with word pairs and its script stems
+  # from gen 2 on.
+  defp for_gen(nil, _gen), do: nil
+  defp for_gen(key, gen), do: %{key | gens: [gen]}
 
   # A note with no chunk rows has no docs, whatever its content: nothing
   # to parse. One whose path did not derive (a broken folder chain) cannot

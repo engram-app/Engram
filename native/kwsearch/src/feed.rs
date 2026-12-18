@@ -11,7 +11,7 @@
 use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
-use crate::shard::{format_of, schema_version, shard_of, Format, Shard, REKEY_SETTLE_S, SHARDS};
+use crate::shard::{schema_version, shard_of, Shard, REKEY_SETTLE_S, SHARDS};
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::BTreeMap;
@@ -135,8 +135,6 @@ pub fn connect(url: &str, password: Option<&str>, ca_file: &Path) -> Result<Clie
 /// fills, and the app moves reads with one setting (`:kwsearch_read_gen`).
 pub struct Shards {
     pub shards: Vec<Arc<Shard>>,
-    /// Fields and feed codec of this generation (`shard::format_of`).
-    pub format: Format,
     /// Where this generation's `schema` and `epoch` files live (`state_dir`).
     state: PathBuf,
     epoch: Mutex<Epoch>,
@@ -145,10 +143,13 @@ pub struct Shards {
 impl Shards {
     pub fn open(dir: &Path, gen: i16, pool: &Arc<WriterPool>) -> tantivy::Result<Shards> {
         let g = gen_dir(dir, gen);
-        let format = format_of(gen);
         let shards = (0..SHARDS)
             .map(|i| {
-                let s = Arc::new(Shard::open_as(&g.join(format!("s{i:03}")), pool.clone(), format)?);
+                let s = Arc::new(Shard::open_gen(
+                    &g.join(format!("s{i:03}")),
+                    gen,
+                    pool.clone(),
+                )?);
                 pool.register(&s);
                 Ok::<_, tantivy::TantivyError>(s)
             })
@@ -157,7 +158,6 @@ impl Shards {
         let epoch = Mutex::new(load_epoch(&state)?);
         Ok(Shards {
             shards,
-            format,
             state,
             epoch,
         })

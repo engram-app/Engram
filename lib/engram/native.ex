@@ -48,65 +48,77 @@ defmodule Engram.Native do
   `encode_query_nif/3` and the BM25 encoder (kwfeed codec, native/kwfeed),
   with the call's native peak bytes: `{terms, peak}`.
   """
-  def keyword_feed_terms_nif(_texts, _filter_key, _language),
+  def keyword_feed_terms_nif(_texts, _filter_key, _language, _v2),
     do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  `keyword_feed_terms_nif/3` (a dirty CPU NIF) with `language` normalized:
+  The word-pair term ids of a search for kwsearch index vnext:
+  `{quoted, adjacent}`, quoted from `phrases`, adjacent from the rest of
+  `query`, distinct, at most kwfeed `MAX_QUERY_PAIRS` (16) together.
+  """
+  def keyword_query_pairs_nif(_query, _filter_key, _language, _phrases),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "`keyword_query_pairs_nif/4` with `language` normalized, as a map."
+  def keyword_query_pairs(query, filter_key, language, phrases) do
+    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+    {quoted, adjacent} = keyword_query_pairs_nif(query, filter_key, lang, phrases)
+    %{quoted: quoted, adjacent: adjacent}
+  end
+
+  @doc """
+  `keyword_feed_terms_nif/4` (a dirty CPU NIF) with `language` normalized:
   a stemmer code as an atom or string, or nil. Each text may be iodata (a
   merged chunk's `context_text`): the NIF takes binaries only. Texts go in
   the sparse encode's bounded batches (`Engram.KeywordIndex.Batches`), each
   flattened only when reached, so a whole note is neither copied at once nor
   held on the one dirty CPU scheduler in one call. Every caller (the bulk
   walk, the index pass and `Tantivy.upsert/3`) comes through here.
-  Emits `[:engram, :nif, :call, :stop]` per batch.
+  Emits `[:engram, :nif, :call, :stop]` per batch. `v2: true` makes kwfeed
+  v2 columns with the word pairs (kwsearch generation 2 and up).
   """
-  def keyword_feed_terms(texts, filter_key, language) do
+  def keyword_feed_terms(texts, filter_key, language, opts \\ []) do
+    v2 = Keyword.get(opts, :v2, false) == true
     lang = Engram.KeywordIndex.Tokenizer.lang(language)
 
     texts
     |> Engram.KeywordIndex.Batches.binaries()
     |> Enum.flat_map(fn batch ->
       call(:keyword_feed, batch, %{dirty: true}, fn ->
-        keyword_feed_terms_nif(batch, filter_key, lang)
+        keyword_feed_terms_nif(batch, filter_key, lang, v2)
       end)
     end)
   end
 
   @doc """
-  Per chunk, its kwfeed v2 `keyword_feed.terms` column (generation 2 and
-  later): `{body, body_is_terms, heads, merged}` in, the column out, with
-  the call's native peak bytes. Raises on a ragged v1 body.
+  Per chunk, its kwfeed v2 column with the heading terms and the merged
+  flag set: `{v2_column, heads, merged?}` in, the column out, with the
+  call's native peak bytes. Raises on a column that is not v2.
   """
-  def keyword_feed_v2_nif(_docs, _filter_key, _language),
+  def keyword_feed_fields_nif(_docs, _filter_key, _language),
     do: :erlang.nif_error(:nif_not_loaded)
 
-  @docs_per_v2_call 256
+  @docs_per_fields_call 256
 
   @doc """
-  `keyword_feed_v2_nif/3` (a dirty CPU NIF) in batches of
-  #{@docs_per_v2_call}, `language` normalized as in `keyword_feed_terms/3`.
-  Each doc is `{{:terms, v1_column} | {:text, iodata}, heads, merged?}`:
-  the body as the sparse encode counted it, or its keyword text.
+  `keyword_feed_fields_nif/3` (a dirty CPU NIF) in batches of
+  #{@docs_per_fields_call}, `language` normalized as in
+  `keyword_feed_terms/4`. Each doc is `{v2_column, heads, merged?}`:
+  the column the body and pair pass made, and the heading text below the
+  title (`Engram.Indexing.heading_text/1`).
   """
-  @spec keyword_feed_v2([{{:terms | :text, iodata()}, iodata(), boolean()}], binary(), term()) ::
-          [binary()]
-  def keyword_feed_v2(docs, filter_key, language) do
+  @spec keyword_feed_fields([{binary(), iodata(), boolean()}], binary(), term()) :: [binary()]
+  def keyword_feed_fields(docs, filter_key, language) do
     lang = Engram.KeywordIndex.Tokenizer.lang(language)
 
     docs
-    |> Stream.chunk_every(@docs_per_v2_call)
+    |> Stream.chunk_every(@docs_per_fields_call)
     |> Enum.flat_map(fn batch ->
-      args =
-        for {{kind, body}, heads, merged?} <- batch,
-            do:
-              {IO.iodata_to_binary(body), kind == :terms, IO.iodata_to_binary(heads),
-               merged? == true}
+      args = for {column, heads, merged?} <- batch, do: {column, IO.iodata_to_binary(heads), merged? == true}
+      size = Enum.reduce(args, 0, fn {c, h, _}, acc -> acc + byte_size(c) + byte_size(h) end)
 
-      size = Enum.reduce(args, 0, fn {b, _, h, _}, acc -> acc + byte_size(b) + byte_size(h) end)
-
-      call(:keyword_feed_v2, size, %{dirty: true}, fn ->
-        keyword_feed_v2_nif(args, filter_key, lang)
+      call(:keyword_feed_fields, size, %{dirty: true}, fn ->
+        keyword_feed_fields_nif(args, filter_key, lang)
       end)
     end)
   end
@@ -380,9 +392,24 @@ defmodule Engram.Native do
   confidence is under 0.40. Always on a dirty scheduler.
   """
   def lang_detect(text) when is_binary(text) do
+    {code, confidence, _vnext} = lang_detect_call(text)
+    {code, confidence}
+  end
+
+  @doc """
+  `{stemmer_code | nil, gen_2_stemmer_code}` from the same one detection
+  as `lang_detect/1`: the second is kwsearch index vnext's (lang_detect.rs
+  `vnext`), never nil.
+  """
+  def lang_detect_gens(text) when is_binary(text) do
+    {code, _confidence, vnext} = lang_detect_call(text)
+    {code, vnext}
+  end
+
+  defp lang_detect_call(text) do
     call(:lang_detect, byte_size(text), %{dirty: true}, fn ->
-      {code, confidence, peak} = lang_detect_nif(text)
-      {{code, confidence}, peak}
+      {code, confidence, vnext, peak} = lang_detect_nif(text)
+      {{code, confidence, vnext}, peak}
     end)
   end
 
@@ -521,7 +548,8 @@ defmodule Engram.Native do
   ascending. With `feed: true` each element also carries the document's
   `keyword_feed.terms` column from the same tokenizing pass,
   `{indices, values, doc_len, terms}` (review #13: a pass writing the sparse
-  store and the kwsearch feed tokenizes once).
+  store and the kwsearch feed tokenizes once). `feed: :v2` makes that
+  column kwfeed v2 with the word pairs; the sparse vector is unchanged.
   Emits `[:engram, :nif, :call, :stop]`.
 
   Options: `:b` BM25 length weight (default 0.75), `:cap` score each
@@ -542,7 +570,13 @@ defmodule Engram.Native do
 
     b = b / 1
     cap = cap && cap / 1
-    feed = Keyword.get(opts, :feed, false) == true
+
+    feed =
+      case Keyword.get(opts, :feed, false) do
+        :v2 -> :v2
+        true -> true
+        _ -> false
+      end
 
     # Worker threads for the batch: the dirty CPU schedulers online, which
     # rel/env.sh.eex sizes from the real CPU quota (1 on prod's 0.5 vCPU
@@ -554,7 +588,9 @@ defmodule Engram.Native do
         encode_documents_nif(texts, filter_key, avgdl, language, {b, cap, workers, feed})
       end)
 
-    if feed, do: encoded, else: Enum.map(encoded, fn {i, v, n, nil} -> {i, v, n} end)
+    if feed != false,
+      do: encoded,
+      else: Enum.map(encoded, fn {i, v, n, nil} -> {i, v, n} end)
   end
 
   @doc """

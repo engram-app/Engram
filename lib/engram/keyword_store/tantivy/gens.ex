@@ -37,14 +37,18 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
     |> Enum.map(&String.to_integer(String.trim(&1)))
   end
 
+  # kwfeed `V2_FROM_GEN`: the first generation whose rows and requests are v2.
+  @v2_from_gen 2
+
   @doc """
-  The feed codec of generation `gen`: 1 for generation 1 (the v1 column,
-  byte for byte), 2 for every later one (kwfeed v2). Mirrors kwsearch's
-  `shard::format_of`.
+  Whether generation `gen` is index vnext (kwfeed v2, gen 2 on): v2 rows
+  and requests with word pairs (`Ranking`), and the vnext token changes
+  (`LangDetect.detect_gens/1`: script stems, Malay as Indonesian). None of it
+  reaches gen 1 or the sparse store, so a rollback to gen 1 reads today's
+  index. The one place that says which generations are vnext.
   """
-  @spec format(pos_integer()) :: 1 | 2
-  def format(gen) when gen <= 1, do: 1
-  def format(_gen), do: 2
+  @spec v2?(integer()) :: boolean()
+  def v2?(gen), do: gen >= @v2_from_gen
 
   @spec read_gen() :: pos_integer()
   def read_gen, do: ServiceConfig.get(:kwsearch_read_gen, 1)

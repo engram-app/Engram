@@ -90,10 +90,25 @@ fn keyed(key: &[u8]) -> Hmac<Sha256> {
 
 /// A token's sparse dim: the first 4 bytes of its HMAC, big-endian.
 fn dim(keyed: &Hmac<Sha256>, token: &str) -> u32 {
+    dim_parts(keyed, &[token.as_bytes()])
+}
+
+fn dim_parts(keyed: &Hmac<Sha256>, parts: &[&[u8]]) -> u32 {
     let mut mac = keyed.clone();
-    mac.update(token.as_bytes());
+    for p in parts {
+        mac.update(p);
+    }
     let out = mac.finalize().into_bytes();
     u32::from_be_bytes([out[0], out[1], out[2], out[3]])
+}
+
+/// Term id of the adjacent word pair `a b` (phrase forms, kwsearch index
+/// vnext): the HMAC of "\x01bg " a " " b, #2147's preimage under the same
+/// per-user key. A unigram is one word run, which never holds \x01 or a
+/// space, so no unigram has this preimage. Pair ids go to kwsearch's own
+/// pair field only, never to the sparse vectors (#2281).
+fn pair_dim(keyed: &Hmac<Sha256>, a: &str, b: &str) -> u32 {
+    dim_parts(keyed, &[b"\x01bg ", a.as_bytes(), b" ", b.as_bytes()])
 }
 
 /// BM25 length options. `b` is the length weight (0.75 for every v3 point);
@@ -102,13 +117,16 @@ fn dim(keyed: &Hmac<Sha256>, token: &str) -> u32 {
 ///
 /// `feed`: also return the document's `keyword_feed.terms` column (kwfeed
 /// codec) from the same counting pass, so a pass that writes both the sparse
-/// store and the kwsearch feed tokenizes once (review #13).
+/// store and the kwsearch feed tokenizes once (review #13). `v2`: that
+/// column is kwfeed v2 (gen 2 and up) and carries the word pairs too; the
+/// sparse vector never does.
 #[derive(Clone, Copy)]
 struct Bm25 {
     avgdl: f64,
     b: f64,
     cap: Option<f64>,
     feed: bool,
+    v2: bool,
 }
 
 /// One chunk's tokens as `(dim, occurrences)`, one entry per distinct TOKEN in
@@ -119,12 +137,18 @@ struct Bm25 {
 /// Work is per DISTINCT word, not per occurrence: each word slice of the
 /// normalized text is looked up once per occurrence, and only the first
 /// sight of it stems and interns its tokens.
+///
+/// `pairs`, when given, also gets the adjacent word pairs as
+/// `(pair_dim, occurrences)` from the same walk, over each word's phrase
+/// form (its stem token when it has one, else its raw token; the rule is
+/// `tokenizer::Adjacent`, the same one queries use).
 fn count_terms(
     text: &str,
     keyed: &Hmac<Sha256>,
     lang: Option<&str>,
     memo: &mut HashMap<String, u32>,
     buf: &mut String,
+    pairs: Option<&mut Vec<(u32, u32)>>,
 ) -> (Vec<(u32, u32)>, usize) {
     let norm = tokenizer::normalize(text, buf);
     // token -> id, and id -> occurrences (tf).
@@ -133,6 +157,9 @@ fn count_terms(
     // raw word -> (its token id, its stem's token id when it has one).
     let mut words: HashMap<&str, (u32, Option<u32>)> = HashMap::new();
     let mut doc_len = 0;
+    let want_pairs = pairs.is_some();
+    let mut adj = tokenizer::Adjacent::default();
+    let mut pair_tf: HashMap<(u32, u32), u32> = HashMap::new();
     tokenizer::for_each_raw(&norm, |word, stemmable| {
         doc_len += 1;
         let (raw, stem) = *words.entry(word).or_insert_with(|| {
@@ -153,6 +180,11 @@ fn count_terms(
         tf[raw as usize] += 1;
         if let Some(s) = stem {
             tf[s as usize] += 1;
+        }
+        if want_pairs {
+            if let Some(p) = adj.next(stem.unwrap_or(raw), stemmable) {
+                *pair_tf.entry(p).or_insert(0) += 1;
+            }
         }
     });
     let mut tokens: Vec<&str> = vec![""; tf.len()];
@@ -176,7 +208,29 @@ fn count_terms(
             (d, n)
         })
         .collect();
+    if let Some(out) = pairs {
+        out.extend(
+            pair_tf
+                .into_iter()
+                .map(|((a, b), n)| (pair_dim(keyed, tokens[a as usize], tokens[b as usize]), n)),
+        );
+    }
     (counts, doc_len)
+}
+
+/// A chunk's feed column from its counting pass: v1 (`kwfeed::pack`), or
+/// v2 with its word pairs (headings and the merged flag are filled by
+/// their own owners; empty and unset here).
+fn feed_column(
+    counts: impl IntoIterator<Item = (u32, u32)>,
+    pairs: Vec<(u32, u32)>,
+    v2: bool,
+) -> Vec<u8> {
+    if v2 {
+        kwfeed::pack_v2(false, counts, [], pairs)
+    } else {
+        kwfeed::pack(counts)
+    }
 }
 
 /// One chunk -> (u32 LE indices sorted ascending, f64 LE values, raw doc_len).
@@ -193,8 +247,12 @@ fn encode(
     memo: &mut HashMap<String, u32>,
     buf: &mut String,
 ) -> Encoded {
-    let (counts, doc_len) = count_terms(text, keyed, lang, memo, buf);
-    let feed = bm25.feed.then(|| kwfeed::pack(counts.iter().copied()));
+    let mut pairs = Vec::new();
+    let want = (bm25.feed && bm25.v2).then_some(&mut pairs);
+    let (counts, doc_len) = count_terms(text, keyed, lang, memo, buf, want);
+    let feed = bm25
+        .feed
+        .then(|| feed_column(counts.iter().copied(), pairs, bm25.v2));
 
     // Uncapped, this is the exact expression the encoder always used, so a
     // b 0.75 uncapped vector is bit-identical to before the options existed.
@@ -234,6 +292,7 @@ fn encode(
 /// Per text, its `keyword_feed.terms` column (kwfeed codec: raw counts per
 /// HMAC dim, no BM25 weighting; kwsearch scores at query time). Same
 /// tokenizer and dims as `encode`, through the same `count_terms` pass.
+/// `v2`: kwfeed v2 columns with the word pairs (gen 2 and up).
 /// With the call's native peak bytes, for `[:engram, :nif, :call, :stop]`.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn keyword_feed_terms_nif<'a>(
@@ -241,6 +300,7 @@ fn keyword_feed_terms_nif<'a>(
     texts: Vec<Binary<'a>>,
     key: Binary<'a>,
     lang: Option<String>,
+    v2: bool,
 ) -> (Vec<Binary<'a>>, usize) {
     memory::measured(|| {
         let keyed = keyed(key.as_slice());
@@ -249,51 +309,43 @@ fn keyword_feed_terms_nif<'a>(
             .iter()
             .map(|t| {
                 let text = String::from_utf8_lossy(t.as_slice());
-                let (counts, _) = count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf);
-                to_binary(env, &kwfeed::pack(counts))
+                let mut pairs = Vec::new();
+                let want = v2.then_some(&mut pairs);
+                let (counts, _) =
+                    count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf, want);
+                to_binary(env, &feed_column(counts, pairs, v2))
             })
             .collect()
     })
 }
 
-/// Per chunk, its kwfeed v2 column (generation 2 and later): `(body,
-/// body_is_terms, heads, merged)`. `body` is either the v1 column the sparse
-/// encode already counted (`body_is_terms`) or the keyword text to count;
-/// `heads` is the heading text below the title. Same tokenizer and dims as
-/// `keyword_feed_terms_nif`. A ragged v1 body raises `badarg`. With the
-/// call's native peak bytes.
+/// Per chunk, its kwfeed v2 column (generation 2 and later) with the
+/// heading terms and the merged flag set: `(column, heads, merged)`, where
+/// `column` is the v2 column the body and pair pass made and `heads` the
+/// heading text below the title. Same tokenizer and dims as
+/// `keyword_feed_terms_nif`. A column that is not v2 raises `badarg`. With
+/// the call's native peak bytes.
 #[rustler::nif(schedule = "DirtyCpu")]
-fn keyword_feed_v2_nif<'a>(
+fn keyword_feed_fields_nif<'a>(
     env: Env<'a>,
-    docs: Vec<(Binary<'a>, bool, Binary<'a>, bool)>,
+    docs: Vec<(Binary<'a>, Binary<'a>, bool)>,
     key: Binary<'a>,
     lang: Option<String>,
 ) -> NifResult<(Vec<Binary<'a>>, usize)> {
     let (out, peak) = memory::measured(|| {
         let keyed = keyed(key.as_slice());
         let (mut memo, mut buf) = (HashMap::new(), String::new());
-        let mut count = |b: &Binary| {
-            let text = String::from_utf8_lossy(b.as_slice());
-            count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf).0
-        };
         docs.iter()
-            .map(|(body, is_terms, heads, merged)| {
-                let body = if *is_terms {
-                    kwfeed::unpack(body.as_slice())?
-                } else {
-                    count(body)
-                };
-                let doc = kwfeed::Doc {
-                    body,
-                    heads: count(heads),
-                    pairs: Vec::new(),
-                    merged: *merged,
-                };
-                Some(kwfeed::pack_v2(&doc))
+            .map(|(column, heads, merged)| {
+                let doc = kwfeed::unpack_v2(column.as_slice())?;
+                let text = String::from_utf8_lossy(heads.as_slice());
+                let (headings, _) =
+                    count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf, None);
+                Some(kwfeed::pack_v2(*merged, doc.body, headings, doc.pairs))
             })
             .collect::<Option<Vec<_>>>()
     });
-    let out = out.ok_or(rustler::Error::BadArg)?;
+    let out = out.ok_or(Error::BadArg)?;
     Ok((out.iter().map(|b| to_binary(env, b)).collect(), peak))
 }
 
@@ -451,14 +503,21 @@ fn encode_documents_nif<'a>(
     avgdl: f64,
     lang: Option<String>,
     // `{b, cap, workers, feed}`: BM25 length weight and cap, worker threads,
-    // and whether to return each document's feed terms too.
-    (b, cap, workers, feed): (f64, Option<f64>, usize, bool),
-) -> (Vec<EncodedTerm<'a>>, usize) {
+    // and whether to return each document's feed terms too: `false`, `true`
+    // (a v1 column) or `:v2` (a v2 column with word pairs).
+    (b, cap, workers, feed): (f64, Option<f64>, usize, Term<'a>),
+) -> NifResult<(Vec<EncodedTerm<'a>>, usize)> {
+    let (feed, is_v2) = match feed.decode::<bool>() {
+        Ok(on) => (on, false),
+        Err(_) if feed.decode::<Atom>()? == v2() => (true, true),
+        Err(_) => return Err(Error::BadArg),
+    };
     let bm25 = Bm25 {
         avgdl,
         b,
         cap,
         feed,
+        v2: is_v2,
     };
     let lang = lang.as_deref();
     let bytes: usize = texts.iter().map(|t| t.len()).sum();
@@ -490,7 +549,7 @@ fn encode_documents_nif<'a>(
             (out, 0)
         }
     });
-    (out, peak + worker_peak)
+    Ok((out, peak + worker_peak))
 }
 
 /// Query vector: distinct tokens, value 1.0 each (Qdrant applies IDF).
@@ -505,6 +564,49 @@ fn encode_query_nif(query: &str, key: Binary, lang: Option<String>) -> (Vec<u32>
     dims.dedup();
     let values = vec![1.0; dims.len()];
     (dims, values)
+}
+
+/// Word-pair term ids of a search (kwsearch index vnext): `quoted` from each
+/// double-quoted phrase, `adjacent` from the whole query minus those, each
+/// in query order and distinct, at most `kwfeed::MAX_QUERY_PAIRS` together
+/// with quoted first (the constant-time cap: a long query adds at most that
+/// many posting lists). Same pair rule and phrase forms as the documents
+/// (`tokenizer::phrase_pairs`, `count_terms`).
+fn query_pairs(
+    query: &str,
+    keyed: &Hmac<Sha256>,
+    lang: Option<&str>,
+    phrases: &[String],
+) -> (Vec<u32>, Vec<u32>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut take = |text: &str, out: &mut Vec<u32>, room: usize| {
+        for (a, b) in tokenizer::phrase_pairs(text, lang) {
+            if out.len() >= room {
+                break;
+            }
+            let d = pair_dim(keyed, &a, &b);
+            if seen.insert(d) {
+                out.push(d);
+            }
+        }
+    };
+    let (mut quoted, mut adjacent) = (Vec::new(), Vec::new());
+    for p in phrases {
+        take(p, &mut quoted, kwfeed::MAX_QUERY_PAIRS);
+    }
+    take(query, &mut adjacent, kwfeed::MAX_QUERY_PAIRS - quoted.len());
+    (quoted, adjacent)
+}
+
+/// `{quoted, adjacent}` pair term ids of a query (`query_pairs`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn keyword_query_pairs_nif(
+    query: &str,
+    key: Binary,
+    lang: Option<String>,
+    phrases: Vec<String>,
+) -> (Vec<u32>, Vec<u32>) {
+    query_pairs(query, &keyed(key.as_slice()), lang.as_deref(), &phrases)
 }
 
 /// Per text, how many of `phrases` it holds as a contiguous run of words,
@@ -1137,14 +1239,16 @@ fn utf16_offsets(text: &str, at: Vec<usize>) -> NifResult<(Vec<usize>, usize)> {
 sized_nif!(utf16_offsets, utf16_offsets_nif, utf16_offsets_dirty_nif, (text: &str, at: Vec<usize>) [text, at] -> NifResult<(Vec<usize>, usize)>);
 
 /// `Engram.KeywordIndex.LangDetect`: `{stemmer code or nil, top
-/// confidence}` for a note or query (lang_detect.rs reads at most its first
-/// `SAMPLE_CHARS` characters), and the peak. Always dirty: a sample takes
+/// confidence, gen 2 stemmer code}` for a note or query (lang_detect.rs
+/// `detect_gens`, reading at most its first `SAMPLE_CHARS` characters), and
+/// the peak. Always dirty: a sample takes
 /// up to milliseconds, and the first call loads the models (tens of MB).
 #[rustler::nif(schedule = "DirtyCpu")]
-fn lang_detect_nif(env: Env, text: Binary) -> NifResult<(Option<Atom>, f64, usize)> {
-    let ((code, confidence), peak) = memory::measured(|| lang_detect::detect(text.as_slice()));
+fn lang_detect_nif(env: Env, text: Binary) -> NifResult<(Option<Atom>, f64, Atom, usize)> {
+    let (((code, confidence), vnext), peak) =
+        memory::measured(|| lang_detect::detect_gens(text.as_slice()));
     let code = code.map(|c| Atom::from_str(env, c)).transpose()?;
-    Ok((code, confidence, peak))
+    Ok((code, confidence, Atom::from_str(env, vnext)?, peak))
 }
 
 /// `Engram.MCP.Sections`' view of a note, from the note as stored:
@@ -1261,7 +1365,7 @@ fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize, 
 
 sized_nif!(crdt_text_of, crdt_text_nif, crdt_text_dirty_nif, (state: Option<Binary>, tail: Vec<Binary>) [state, tail] -> ((CrdtText, usize, usize), usize));
 
-rustler::atoms! { none, zstd, auto, reschedule, derive }
+rustler::atoms! { none, zstd, auto, reschedule, derive, v2 }
 
 fn envelope_mode(mode: Atom) -> NifResult<envelope::Mode> {
     match mode {
@@ -1985,6 +2089,7 @@ mod tests {
                     b: 0.75,
                     cap: None,
                     feed: false,
+                    v2: false,
                 },
             ),
             (
@@ -1994,6 +2099,7 @@ mod tests {
                     b: 0.4,
                     cap: Some(3.0),
                     feed: false,
+                    v2: false,
                 },
             ),
         ]
@@ -2189,11 +2295,12 @@ mod tests {
             b: 0.75,
             cap: None,
             feed: true,
+            v2: false,
         };
         for text in corpus() {
             let (idx, val, doc_len, one_pass) =
                 encode(&text, &k, bm25, Some("en"), &mut memo, &mut buf);
-            let (counts, n) = count_terms(&text, &k, Some("en"), &mut memo, &mut buf);
+            let (counts, n) = count_terms(&text, &k, Some("en"), &mut memo, &mut buf, None);
             assert_eq!(n, doc_len);
             // Review #13: the feed column from the sparse encode's own pass is
             // the one the feed NIF makes, and asking for it moves no sparse byte.
@@ -2223,6 +2330,77 @@ mod tests {
             assert_eq!(feed.iter().map(|p| p.1).sum::<u32>(), total);
             assert!(total as usize >= doc_len);
         }
+    }
+
+    // Word pairs ride the v2 feed column only: the sparse vector is byte-
+    // identical with or without them, the v1 column is the v2 body section,
+    // and every pair id is one a query for that phrase sends.
+    #[test]
+    fn v2_feed_carries_query_matching_pairs_and_moves_no_sparse_byte() {
+        let k = keyed(&KEY);
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        let v1 = Bm25 {
+            avgdl: 50.0,
+            b: 0.75,
+            cap: None,
+            feed: true,
+            v2: false,
+        };
+        let v2 = Bm25 { v2: true, ..v1 };
+        for text in corpus() {
+            let a = encode(&text, &k, v1, Some("en"), &mut memo, &mut buf);
+            let b = encode(&text, &k, v2, Some("en"), &mut memo, &mut buf);
+            assert_eq!((&a.0, &a.1, a.2), (&b.0, &b.1, b.2), "{text:?}");
+            let col = b.3.unwrap();
+            assert_eq!(kwfeed::v1_of(&col), a.3.as_deref());
+            let doc = kwfeed::decode(2, &col).unwrap();
+            let want: Vec<(u32, u32)> = {
+                let found = tokenizer::phrase_pairs(&text, Some("en"));
+                let ids = found.iter().map(|(x, y)| (pair_dim(&k, x, y), 1));
+                kwfeed::unpack(&kwfeed::pack(ids)).unwrap()
+            };
+            assert_eq!(doc.pairs, want, "{text:?}");
+            assert!(doc.headings.is_empty() && !doc.merged);
+        }
+        let (_, _, _, col) = encode(
+            "Running shoes for trail running",
+            &k,
+            v2,
+            Some("en"),
+            &mut memo,
+            &mut buf,
+        );
+        let doc = kwfeed::decode(2, &col.unwrap()).unwrap();
+        let (quoted, adjacent) = query_pairs(
+            "\"run shoes\" for",
+            &k,
+            Some("en"),
+            &["run shoes".to_string()],
+        );
+        assert_eq!(quoted, vec![pair_dim(&k, "run", "shoe")]);
+        assert_eq!(adjacent, vec![pair_dim(&k, "shoe", "for")]);
+        assert!(doc.pairs.iter().any(|p| p.0 == quoted[0]));
+        assert!(doc.pairs.iter().any(|p| p.0 == adjacent[0]));
+    }
+
+    // A query adds at most MAX_QUERY_PAIRS pair clauses, quoted first, each
+    // once; one word or none adds nothing.
+    #[test]
+    fn query_pairs_are_capped_distinct_and_quoted_first() {
+        let k = keyed(&KEY);
+        let long: String = (0..100).map(|i| format!("w{i} ")).collect();
+        let (q, a) = query_pairs(&long, &k, None, &["x y".to_string()]);
+        assert_eq!(q, vec![pair_dim(&k, "x", "y")]);
+        assert_eq!(q.len() + a.len(), kwfeed::MAX_QUERY_PAIRS);
+        assert_eq!(a[0], pair_dim(&k, "w0", "w1"));
+        let (q, a) = query_pairs("a b a b", &k, None, &[]);
+        assert!(q.is_empty());
+        assert_eq!(a, vec![pair_dim(&k, "a", "b"), pair_dim(&k, "b", "a")]);
+        let (q, a) = query_pairs("one", &k, None, &["one".to_string()]);
+        assert!(q.is_empty() && a.is_empty());
+        // A quoted pair is not sent again as adjacent.
+        let (q, a) = query_pairs("\"a b\"", &k, None, &["a b".to_string()]);
+        assert_eq!((q.len(), a.len()), (1, 0));
     }
 
     // A cloned keyed state gives the HMAC a fresh key setup gives, for

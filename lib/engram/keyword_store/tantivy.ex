@@ -31,6 +31,7 @@ defmodule Engram.KeywordStore.Tantivy do
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.KeywordStore.Tantivy.Gens
+  alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.Logger.Metadata
   alias Engram.Native
   alias Engram.Vaults
@@ -41,56 +42,102 @@ defmodule Engram.KeywordStore.Tantivy do
 
   @doc """
   Term counts per new chunk (before the transaction); `in_commit/3` writes
-  them. `format` is the generation's feed codec: 1 (generation 1) the v1
-  column, body only; 2 (generation 2 and later) the kwfeed v2 column, which
-  adds each entry's `:heads` and `:merged` (`Engram.Indexing`).
+  them. Each chunk's terms are one binary when the key names one
+  generation, else a map of generation to its column (`Feed` writes each
+  generation its own). Gen 1 always gets today's v1 column, byte for byte;
+  gen 2 on the v2 column with word pairs. One encode makes both (gen 1 is
+  the v2 column's body section) when every generation tokenizes with one
+  stemmer; a note with no language while gen 2 is written tokenizes gen 1
+  raw and gen 2 with its script stems (`FeedKey.language/2`), one encode
+  each.
   """
-  @spec feed_terms([map()], FeedKey.t(), 1 | 2) :: [{String.t(), binary()}]
-  def feed_terms(entries, key, format \\ 1)
-  def feed_terms([], _key, _format), do: []
+  @spec feed_terms([map()], FeedKey.t()) :: [
+          {String.t(), binary() | %{pos_integer() => binary()}}
+        ]
+  def feed_terms([], _key), do: []
 
-  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}, 2) do
-    docs =
-      for e <- entries do
-        body = if Map.has_key?(e, :terms), do: {:terms, e.terms}, else: {:text, e.text}
-        {body, Map.get(e, :heads, ""), Map.get(e, :merged, false)}
+  def feed_terms(entries, %FeedKey{gens: gens} = key) do
+    per_language =
+      for {language, gens} <- Enum.group_by(gens, &FeedKey.language(key, &1)) do
+        v2 = Enum.any?(gens, &Gens.v2?/1)
+        {gens, v2, entries |> columns(key, language, v2) |> with_fields(entries, key, language, v2)}
       end
 
-    Enum.zip_with(entries, Native.keyword_feed_v2(docs, filter_key, language), &{&1.id, &2})
+    entries
+    |> Enum.with_index()
+    |> Enum.map(fn {%{id: id}, i} ->
+      by_gen =
+        for {gens, v2, columns} <- per_language,
+            terms = elem(columns, i),
+            gen <- gens,
+            do: {gen, column(terms, v2, gen)}
+
+      case by_gen do
+        [{_gen, terms}] -> {id, terms}
+        by_gen -> {id, Map.new(by_gen)}
+      end
+    end)
   end
 
-  # An entry the sparse encode already counted carries `:terms` (one
-  # tokenizing pass, review #13); only the rest are tokenized here. A seed
-  # section's entry carries empty terms (security F3, `Engram.Indexing`):
-  # a doc with no terms, so kwsearch's point set still equals the chunk
-  # rows (the reconcile's digest, `Tantivy.Digest`).
-  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}, 1) do
-    {counted, todo} = Enum.split_with(entries, &Map.has_key?(&1, :terms))
-    texts = Enum.map(todo, &Map.fetch!(&1, :text))
-    packed = if texts == [], do: [], else: Native.keyword_feed_terms(texts, filter_key, language)
-    Enum.map(counted, &{&1.id, &1.terms}) ++ Enum.zip_with(todo, packed, &{&1.id, &2})
+  # One column per entry for `language` (v1, or v2 with word pairs), as a
+  # tuple in entry order. An entry the sparse encode already counted carries
+  # `:terms` (one tokenizing pass, review #13) in the key's own language and
+  # format; any other language tokenizes its text (`Indexing` then counts
+  # none, `FeedKey.one_language?/1`). A seed section's entry carries empty
+  # terms (security F3, `Engram.Indexing`): a doc with no terms, so
+  # kwsearch's point set still equals the chunk rows (the reconcile's
+  # digest, `Tantivy.Digest`).
+  defp columns(entries, %FeedKey{filter_key: filter_key} = key, language, v2) do
+    texts = for e <- entries, not reuse?(e, key, language), do: Map.fetch!(e, :text)
+
+    packed =
+      if texts == [],
+        do: [],
+        else: Native.keyword_feed_terms(texts, filter_key, language, v2: v2)
+
+    {columns, []} =
+      Enum.map_reduce(entries, packed, fn e, rest ->
+        if reuse?(e, key, language), do: {e.terms, rest}, else: {hd(rest), tl(rest)}
+      end)
+
+    List.to_tuple(columns)
   end
 
-  @doc """
-  `feed_terms/3` for every written generation (`Gens.write_gens/0`): one
-  binary per entry while they share a format, else a map of generation to
-  that generation's column (`Feed.note_pass/3` writes each its own).
-  """
-  @spec written_terms([map()], FeedKey.t()) :: [{String.t(), binary() | %{integer() => binary()}}]
-  def written_terms(entries, key) do
-    gens = Gens.write_gens()
+  # A v2 column also carries the chunk's heading terms and merged flag
+  # (`:heads`, `:merged`, from `Engram.Indexing.keyword_entry/3`), set on
+  # the body and pair column in one more native pass over just those
+  # entries. A v1 column carries neither; a seed section has neither.
+  defp with_fields(columns, _entries, _key, _language, false), do: columns
 
-    case gens |> Enum.map(&Gens.format/1) |> Enum.uniq() do
-      [format] ->
-        feed_terms(entries, key, format)
+  defp with_fields(columns, entries, %FeedKey{filter_key: filter_key}, language, true) do
+    todo =
+      for {e, i} <- Enum.with_index(entries),
+          elem(columns, i) != <<>>,
+          Map.get(e, :heads, "") != "" or Map.get(e, :merged, false),
+          do: {i, {elem(columns, i), Map.get(e, :heads, ""), Map.get(e, :merged, false)}}
 
-      formats ->
-        by_format = Map.new(formats, &{&1, Map.new(feed_terms(entries, key, &1))})
+    if todo == [] do
+      columns
+    else
+      done = Native.keyword_feed_fields(Enum.map(todo, &elem(&1, 1)), filter_key, language)
 
-        for %{id: id} <- entries,
-            do: {id, Map.new(gens, &{&1, by_format |> Map.fetch!(Gens.format(&1)) |> Map.fetch!(id)})}
+      todo
+      |> Enum.zip(done)
+      |> Enum.reduce(columns, fn {{i, _}, column}, acc -> put_elem(acc, i, column) end)
     end
   end
+
+  defp reuse?(%{terms: <<>>}, _key, _language), do: true
+  defp reuse?(%{terms: _}, %FeedKey{language: language}, language), do: true
+  defp reuse?(%{text: _}, _key, _language), do: false
+
+  # Generation `gen`'s column from one encoded `v2` or v1: a v2 column's
+  # body section (today's v1 bytes) for gen 1. Empty terms (a seed
+  # section, security F3) are an empty v1 column, an empty v2 doc from gen
+  # 2 on.
+  defp column(<<>>, _v2, gen), do: if(Gens.v2?(gen), do: Ranking.empty_v2(), else: <<>>)
+  defp column(terms, true, gen), do: if(Gens.v2?(gen), do: terms, else: Ranking.v1_of(terms))
+  defp column(terms, false, _gen), do: terms
 
   @doc "The index pass's rows, in its chunk-row transaction: `keep` is authoritative."
   @spec in_commit(map(), [String.t()], [{String.t(), binary()}]) :: :ok
@@ -104,7 +151,7 @@ defmodule Engram.KeywordStore.Tantivy do
   """
   @spec upsert(map(), [map()], FeedKey.t()) :: :ok
   def upsert(scope, entries, key),
-    do: Feed.note_pass(scope, :current, written_terms(entries, key))
+    do: Feed.note_pass(scope, :current, feed_terms(entries, key))
 
   # No tenant: OrphanSweep's tenant-less point pass. kwsearch's own orphan
   # pass covers those (roadmap P2 task 3), so this names no shard.
@@ -283,8 +330,13 @@ defmodule Engram.KeywordStore.Tantivy do
     user_id = Keyword.fetch!(search_opts, :user_id)
 
     case vault_ids(to_string(user_id), Keyword.get(search_opts, :vault_id)) do
-      [] -> :no_request
-      vaults -> Client.search(to_string(user_id), vaults, sparse.indices, search_opts)
+      [] ->
+        :no_request
+
+      vaults ->
+        opts = Keyword.put(search_opts, :pairs, Map.get(sparse, :pairs))
+        indices = Map.get(sparse, :vnext_indices, sparse.indices)
+        Client.search(to_string(user_id), vaults, indices, opts)
     end
   end
 
@@ -313,6 +365,36 @@ defmodule Engram.KeywordStore.Tantivy do
     })
 
     {:error, :keyword_degraded}
+  end
+
+  @doc """
+  `sparse` for the generation the keyword leg reads: from gen 2 on
+  (`Gens.v2?/1`) with the query's word pairs (`:pairs`), and, when the
+  query's gen 2 stemmer differs from its gen 1 one (`languages`,
+  `LangDetect.for_query_gens/1`: confident Malay as `:id`), its gen 2
+  terms (`:vnext_indices`), the stems a gen 2 note has. Unchanged for a
+  gen 1 read, which pays no extra tokenizing. Only the kwsearch leg reads
+  those keys; the sparse store reads `indices` and `values` alone.
+  """
+  @spec with_query_pairs(map(), String.t(), binary(), {atom(), atom()}) :: map()
+  def with_query_pairs(sparse, query, filter_key, {language, vnext}) do
+    if Gens.v2?(Gens.read_gen()) do
+      query = String.slice(query, 0, Engram.KeywordIndex.QdrantSparse.query_chars())
+      phrases = Engram.KeywordIndex.quoted_phrases(query)
+      pairs = Native.keyword_query_pairs(query, filter_key, vnext, phrases)
+      sparse = Map.put(sparse, :pairs, pairs)
+
+      if vnext == language,
+        do: sparse,
+        else:
+          Map.put(
+            sparse,
+            :vnext_indices,
+            Engram.KeywordIndex.QdrantSparse.encode_query(query, filter_key, vnext).indices
+          )
+    else
+      sparse
+    end
   end
 
   defp timeout, do: Keyword.get(Engram.ServiceConfig.get(:kwsearch, []), :timeout_ms, 1_000)
