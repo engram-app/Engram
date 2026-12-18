@@ -52,6 +52,7 @@ defmodule Engram.Workers.RefreshKeywordVectors do
   alias Engram.Crypto.RotationGate
   alias Engram.Indexing
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Vector.Qdrant
@@ -116,7 +117,7 @@ defmodule Engram.Workers.RefreshKeywordVectors do
   defp stamp_keyword_version(note) do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(
+        IndexState.update_all(
           from(n in Note,
             where:
               n.kind == "note" and n.id == ^note.id and n.content_hash == ^note.content_hash and

@@ -57,8 +57,50 @@ defmodule Engram.Notes.IndexStateDualWriteTest do
     end
 
     before = xmin.()
-    assert 0 == Repo.with_tenant!(n.user_id, fn -> IndexState.sync!([n.id]) end)
+    assert :ok == Repo.with_tenant!(n.user_id, fn -> IndexState.sync!([n.id]) end)
     assert before == xmin.()
+  end
+
+  # Review: the sync is the trigger's own upsert, so a note whose state row
+  # is missing (a pre-backfill note) gets one, as the trigger would give it.
+  test "sync! creates a missing state row", %{note: n} do
+    Repo.delete_all(from(s in NoteIndexState, where: s.note_id == ^n.id), skip_tenant_check: true)
+    assert is_nil(state(n.id))
+
+    Repo.with_tenant!(n.user_id, fn ->
+      IndexState.update_all(from(x in Note, where: x.id == ^n.id), set: [embed_model: "m"])
+    end)
+
+    assert %{embed_model: "m"} = state(n.id)
+    assert_mirrors(n.id)
+  end
+
+  # Review: the maintenance-pool writers (`flag_notes_for_rebuild/2` from the
+  # orphan sweep) run outside any transaction. The notes write and its state
+  # copy must still commit together: a copy that fails leaves notes as it was.
+  test "a failed state copy rolls back the notes write outside a transaction", %{note: n} do
+    Repo.with_tenant!(n.user_id, fn ->
+      IndexState.update_all(from(x in Note, where: x.id == ^n.id),
+        set: [embed_hash: "h", dense_indexed_hash: "h"]
+      )
+    end)
+
+    Repo.query!("""
+    CREATE FUNCTION review_fail_state() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'state copy failed'; END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER review_fail_state BEFORE UPDATE ON note_index_state
+      FOR EACH ROW EXECUTE FUNCTION review_fail_state()
+    """)
+
+    assert_raise Postgrex.Error, ~r/state copy failed/, fn ->
+      Engram.Indexing.flag_notes_for_rebuild([n.id], Repo)
+    end
+
+    assert %{embed_hash: "h"} = Engram.Fixtures.raw_note!(n.id)
+    assert %{embed_hash: "h"} = state(n.id)
   end
 
   test "the crash guard's stamp, release and clear write both", %{note: n} do
