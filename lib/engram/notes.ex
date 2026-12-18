@@ -3400,6 +3400,15 @@ defmodule Engram.Notes do
         _ =
           if was_tombstoned do
             :ok = UsageMeters.inc_notes_count(user.id, 1)
+            # E-F5: a trash drops the note's `note_attrs` (T3), so every
+            # revival (trash restore, resurrect-by-id, resurrect-rename)
+            # rebuilds them here rather than leave filters blind until the
+            # re-embed. No key (`{:error, _}`): that pass does it.
+            _ =
+              Engram.Indexing.rebuild_note_attrs(
+                user,
+                Map.put(updated, :content, crdt.merged_text)
+              )
           end
 
         # #1710. AFTER the fenced write, same transaction: a lost fence
@@ -11333,7 +11342,6 @@ defmodule Engram.Notes do
           moved? = Enum.any?(rows, fn {_n, %{moved__: m}} -> m == true end)
           rows |> Enum.map(&elem(&1, 0)) |> restore_rows(user, vault, moved?)
         end)
-        |> tap(&rebuild_restored_attrs(user, &1))
         |> tap(&enqueue_restored_jobs(user, &1))
       end)
 
@@ -11353,20 +11361,6 @@ defmodule Engram.Notes do
   defp skip_reason(nil), do: :changed
   defp skip_reason({:ok, _note}), do: nil
   defp skip_reason({:skip, reason}), do: reason
-
-  # E-F5: a trash drops the note's `note_attrs` (T3), so the restore rebuilds
-  # them in its own transaction rather than leaving filters blind until the
-  # re-embed below runs. A note whose key is gone is left to that pass.
-  defp rebuild_restored_attrs(user, results) do
-    for {_id, {:ok, note}} <- results do
-      case Indexing.rebuild_note_attrs(user, note) do
-        :ok -> :ok
-        {:error, _} -> :ok
-      end
-    end
-
-    :ok
-  end
 
   # The delete cleared embed_hash and dropped the points, so every restored
   # note re-embeds. One bulk insert for the chunk (#2169), inside its

@@ -296,7 +296,9 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
   defp update_count(note, set) do
     {:ok, {count, _}} =
       Repo.with_tenant(note.user_id, fn ->
-        IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"), set: set)
+        IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
+          set: set
+        )
       end)
 
     count

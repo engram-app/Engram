@@ -4444,8 +4444,9 @@ defmodule Engram.Indexing do
   (`stamp_flat_fields/1`), so a pass that follows finds the rows equal and
   writes nothing. `{:error, :no_dek}` leaves the pass to do it.
   """
-  @spec rebuild_note_attrs(User.t(), map()) :: :ok | {:error, term()}
-  def rebuild_note_attrs(%User{} = user, %{content: content} = note) when is_binary(content) do
+  @spec rebuild_note_attrs(Engram.Accounts.User.t(), map()) :: :ok | {:error, term()}
+  def rebuild_note_attrs(%Engram.Accounts.User{} = user, %{content: content} = note)
+      when is_binary(content) do
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
       flat = content |> FlatFields.extract(filter_key) |> with_key_ids(note, dek)

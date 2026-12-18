@@ -356,18 +356,19 @@ defmodule Engram.Workers.ReconcileNotePayloads do
 
     {:ok, _} =
       Repo.with_tenant(user_id, fn ->
-        r = from(n in Note,
-          join:
-            h in fragment(
-              "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS h(id, hash)",
-              ^ids,
-              ^hashes
-            ),
-          on: n.id == h.id,
-          where: n.kind == "note" and is_nil(n.payload_hash),
-          update: [set: [payload_hash: h.hash]]
-        )
-        |> Repo.update_all([])
+        r =
+          from(n in Note,
+            join:
+              h in fragment(
+                "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS h(id, hash)",
+                ^ids,
+                ^hashes
+              ),
+            on: n.id == h.id,
+            where: n.kind == "note" and is_nil(n.payload_hash),
+            update: [set: [payload_hash: h.hash]]
+          )
+          |> Repo.update_all([])
 
         _ = IndexState.sync!(Enum.map(notes, & &1.id))
         r

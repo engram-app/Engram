@@ -123,7 +123,7 @@ defmodule Engram.Notes.IndexStateDualWriteTest do
     end)
 
     assert %{embed_hash: "h"} = state(n.id)
-    assert {:ok, _} = Notes.delete_note(u, v, "A.md")
+    assert :ok = Notes.delete_note(u, v, "A.md")
     assert %{embed_hash: nil, dense_indexed_hash: nil, note_live: false} = state(n.id)
     assert_mirrors(n.id)
   end
@@ -137,6 +137,25 @@ defmodule Engram.Notes.IndexStateDualWriteTest do
     {:ok, plan} = Notes.plan_restore(u, v, op, DateTime.add(DateTime.utc_now(), -1, :day))
     assert {:ok, %{restored: [_]}} = Notes.restore_notes(u, v, op, plan.notes)
 
+    attrs = Repo.all(from(a in NoteAttr, where: a.note_id == ^n.id), skip_tenant_check: true)
+    assert attrs != []
+  end
+
+  test "an upsert over a tombstone (resurrect-rename) rebuilds note_attrs", %{user: u, vault: v} do
+    {:ok, n} = put(u, v, "B.md", "---\nstatus: draft\n---\n# B\n\nbody")
+    assert :ok = Notes.delete_note(u, v, "B.md")
+    Repo.delete_all(from(a in NoteAttr, where: a.note_id == ^n.id), skip_tenant_check: true)
+
+    # Same client id re-pushed at a different path: revives the tombstone.
+    {:ok, back} =
+      Notes.upsert_note(
+        u,
+        v,
+        %{"id" => n.id, "path" => "C.md", "content" => "---\nstatus: draft\n---\n# B\n\nbody"},
+        actor: "api"
+      )
+
+    assert back.id == n.id
     attrs = Repo.all(from(a in NoteAttr, where: a.note_id == ^n.id), skip_tenant_check: true)
     assert attrs != []
   end
