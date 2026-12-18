@@ -78,7 +78,8 @@ defmodule Engram.Release.IndexContract do
   def swaps, do: @swaps
 
   @doc "The statements that swap `swap`'s key onto its covering index, in order."
-  @spec swap_statements(map()) :: [String.t(), ...]
+  @spec swap_statements(%{table: String.t(), key: String.t(), cover: String.t(), cols: [String.t()]}) ::
+          [String.t(), ...]
   def swap_statements(%{table: t, key: key, cover: cover, cols: cols}) do
     check = "#{t}_key_not_null"
     not_null = Enum.map_join(cols, " AND ", &"#{&1} IS NOT NULL")
