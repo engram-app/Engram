@@ -451,7 +451,12 @@ fn packer_closes_streamed_equals_plan() {
                 let i = i as u32;
                 len += u64::from(seg);
                 if Packer::closes(len, i + 1 == count) {
-                    streamed.push(Part { n: streamed.len() as u32 + 1, first, last: i, len });
+                    streamed.push(Part {
+                        n: streamed.len() as u32 + 1,
+                        first,
+                        last: i,
+                        len,
+                    });
                     (first, len) = (i + 1, 0);
                 }
             }
