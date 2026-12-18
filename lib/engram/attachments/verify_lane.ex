@@ -1,8 +1,11 @@
 defmodule Engram.Attachments.VerifyLane do
   @moduledoc """
-  Backpressure for the v3 verify lane (spec
+  Backpressure for the v3 verify and seal lane (spec
   `docs/superpowers/specs/2026-12-16-attachments-v3-compression.md`
-  section 6). The per-user hourly budget alone does not bound the lane's
+  section 6). Staged (MCP) upload seal jobs (`Engram.Workers.SealAttachment`,
+  spec 2026-12-18 section 7) run on the same queue with the same
+  `size_bytes` arg, so their backlog is summed here too, unweighted (a known
+  launch limit: a seal costs about twice a verify per byte). The per-user hourly budget alone does not bound the lane's
   aggregate, so direct start also asks whether the lane is behind, measured
   on the lane itself: the `available` jobs in queue `attachment_verify_v3`,
   their oldest `scheduled_at` and their summed `size_bytes` (a job arg the

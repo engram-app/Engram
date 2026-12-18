@@ -42,6 +42,10 @@ defmodule Engram.Attachments.Uploads do
   # storage before complete counts them, and a re-PUT keeps it from expiring.
   @max_open_sessions 4
 
+  @doc "Open server-route sessions (staged ones included) one user may hold."
+  @spec max_open_sessions() :: pos_integer()
+  def max_open_sessions, do: @max_open_sessions
+
   @doc "The part size new uploads use, advertised to clients."
   @spec part_size() :: pos_integer()
   def part_size, do: SegmentedCipher.part_size()
@@ -198,7 +202,10 @@ defmodule Engram.Attachments.Uploads do
   @doc """
   The user's open (not completed) sessions: how many of each kind (server
   route and client-sealed `direct`, which have separate caps) and the bytes
-  they declared, which count against the quota whatever the kind.
+  they declared, which count against the quota whatever the kind. A staged
+  session (`server_seal`, spec 2026-12-18 section 7) is `direct` for its
+  pending commit but counts under the server cap, and stays open (pending
+  bytes) through sealing; a superseded or failed one counts nowhere here.
 
   `v3_hour: true` adds `v3_hour_bytes`, the plaintext bytes of the format 3
   sessions the user started in the last hour, completed or not (the hourly
@@ -228,7 +235,8 @@ defmodule Engram.Attachments.Uploads do
   defp open_query(user, true) do
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
+        {filter(count(u.id), not u.direct or u.server_seal),
+         filter(count(u.id), u.direct and not u.server_seal),
          type(coalesce(sum(u.size_bytes), 0), :integer),
          type(
            fragment(
@@ -243,13 +251,21 @@ defmodule Engram.Attachments.Uploads do
   defp open_query(user, _v3_hour) do
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct), filter(count(u.id), u.direct),
+        {filter(count(u.id), not u.direct or u.server_seal),
+         filter(count(u.id), u.direct and not u.server_seal),
          type(coalesce(sum(u.size_bytes), 0), :integer)}
     )
   end
 
+  # Terminal staged sessions (superseded, failed) leave the counts; the
+  # hourly v3 budget's subquery above still counts them.
   defp open_rows(user),
-    do: from(u in Upload, where: u.user_id == ^user.id and is_nil(u.completed_at))
+    do:
+      from(u in Upload,
+        where:
+          u.user_id == ^user.id and is_nil(u.completed_at) and is_nil(u.superseded_at) and
+            is_nil(u.seal_error)
+      )
 
   @doc """
   Seals and stores part `n` (1-based). Its size must be exactly `part_size`,
@@ -316,15 +332,51 @@ defmodule Engram.Attachments.Uploads do
            }}
           | {:error, :not_found}
   def status(user, vault, upload_id) do
-    with {:ok, up} <- fetch(user, vault, upload_id) do
-      {:ok,
-       %{
-         done: done(up),
-         part_count: up.part_count,
-         part_size: up.part_size,
-         completed: not is_nil(up.completed_at)
-       }}
+    case fetch(user, vault, upload_id, :any) do
+      {:ok, %Upload{server_seal: true} = up} ->
+        {:ok, staged_status(up)}
+
+      {:ok, %Upload{direct: false} = up} ->
+        {:ok,
+         %{
+           done: done(up),
+           part_count: up.part_count,
+           part_size: up.part_size,
+           completed: not is_nil(up.completed_at)
+         }}
+
+      _ ->
+        {:error, :not_found}
     end
+  end
+
+  @doc """
+  A staged session's state for the status route (spec 2026-12-18 section
+  4): `open` (parts may still be PUT), `sealing` (complete ran, the seal
+  job has not committed), `committed`, `superseded` (a newer write won the
+  path) or `failed` (with `seal_error`). `completed` mirrors the chunked
+  status shape, so the chunked part PUT refuses a staged session.
+  """
+  @spec staged_status(Upload.t()) :: map()
+  def staged_status(%Upload{} = up) do
+    state =
+      cond do
+        up.completed_at -> "committed"
+        up.superseded_at -> "superseded"
+        up.seal_error -> "failed"
+        up.sealing_at -> "sealing"
+        true -> "open"
+      end
+
+    %{
+      upload_id: up.id,
+      status: state,
+      part_count: up.part_count,
+      part_size: up.part_size,
+      completed: state != "open"
+    }
+    |> then(&if(up.seal_error, do: Map.put(&1, :seal_error, up.seal_error), else: &1))
+    |> then(&if(state == "sealing", do: Map.put(&1, :retry_after, 5), else: &1))
   end
 
   @doc """
@@ -463,9 +515,21 @@ defmodule Engram.Attachments.Uploads do
   @spec abort(map(), map(), Ecto.UUID.t()) :: :ok
   def abort(user, vault, upload_id) do
     case fetch(user, vault, upload_id, :any) do
+      {:ok, %Upload{server_seal: true} = up} -> abort_staged(user, vault, up)
       {:ok, up} -> drop(user, vault, up)
       {:error, :not_found} -> :ok
     end
+  end
+
+  # DELETE of a staged session (spec 2026-12-18 section 6): `seal_error =
+  # aborted` first, so a running seal's commit claim fails, then the staging
+  # bytes, then the pointer. The row stays (terminal, out of the counts) for
+  # the status route; the idle pass deletes it. A committed one is left
+  # alone, as for every kind.
+  defp abort_staged(user, vault, %Upload{} = up) do
+    _ = mark_terminal(user, vault, up, :seal_error, "aborted")
+    _ = release_staging(up)
+    :ok
   end
 
   @doc """
@@ -474,6 +538,8 @@ defmodule Engram.Attachments.Uploads do
   """
   @spec expire(Upload.t()) :: :ok
   # A completed session's blob is the committed attachment's: the row only.
+  def expire(%Upload{server_seal: true} = up), do: expire_staged(up)
+
   def expire(%Upload{completed_at: %DateTime{}} = up) do
     {:ok, _} =
       Repo.with_tenant(up.user_id, fn ->
@@ -484,6 +550,173 @@ defmodule Engram.Attachments.Uploads do
   end
 
   def expire(%Upload{} = up), do: drop(%{id: up.user_id}, %{id: up.vault_id}, up)
+
+  # ── Staged sessions (spec 2026-12-18 section 10) ───────────────────
+  #
+  # Storage first, then the row: the staging bucket holds plaintext, so a
+  # staged terminal path deletes the staging object (or aborts the staging
+  # MPU) and only on success clears `staging_key`, the pointer meaning
+  # "plaintext may still exist" (and, where the path removes the row,
+  # removes it). On failure the row stays, terminal and out of the open
+  # counts, with `staging_key` set; the failure counter alerts and the
+  # hourly sweep retries. "Already gone" is success, so retries converge.
+
+  @doc false
+  # The idle and staged sweep entry for a staged session: an open or
+  # sealing one is ended (`seal_error = expired`, so a late seal commit
+  # fails its claim); its staging bytes go first, then the pointer; the row
+  # goes only once no staging bytes remain.
+  def expire_staged(%Upload{} = up) do
+    owner = {%{id: up.user_id}, %{id: up.vault_id}}
+
+    if is_nil(up.completed_at) and is_nil(up.superseded_at) and is_nil(up.seal_error),
+      do: _ = mark_terminal(elem(owner, 0), elem(owner, 1), up, :seal_error, "expired")
+
+    with :ok <- release_staging(up) do
+      {:ok, _} =
+        Repo.with_tenant(up.user_id, fn ->
+          Repo.delete_all(
+            from(u in Upload,
+              where:
+                u.id == ^up.id and is_nil(u.staging_key) and
+                  (not is_nil(u.completed_at) or not is_nil(u.superseded_at) or
+                     not is_nil(u.seal_error))
+            )
+          )
+        end)
+
+      :ok
+    end
+
+    :ok
+  end
+
+  @doc """
+  The one staging cleanup both delete paths call (vault purge, account
+  delete): for each of `user`'s sessions with staging bytes (`staging_key`
+  set; `vault_or_all` a vault, or `:all`), aborts the staging MPU and
+  deletes the staging object, storage first. Never blocks the delete: a
+  failure is counted and logged, and the bucket lifecycle bounds the bytes.
+  Served by the `staging_key IS NOT NULL` partial index on `user_id`.
+  """
+  @spec drop_staged(map(), map() | :all) :: :ok
+  def drop_staged(user, vault_or_all) do
+    if Storage.staging_bucket() do
+      {:ok, rows} =
+        Repo.with_tenant(user.id, fn ->
+          from(u in Upload, where: u.user_id == ^user.id and not is_nil(u.staging_key))
+          |> then(fn q ->
+            case vault_or_all do
+              :all -> q
+              %{id: vault_id} -> where(q, [u], u.vault_id == ^vault_id)
+            end
+          end)
+          |> Repo.all()
+        end)
+
+      Enum.each(rows, &release_staging(&1, :delete))
+    end
+
+    :ok
+  end
+
+  @doc false
+  # Deletes `up`'s staging bytes (aborts its staging MPU, deletes its
+  # staging object; both "already gone" count as done) and on success
+  # clears `staging_key`, guarded on the key so a stale struct cannot clear
+  # a newer pointer. `:ok`, or `{:error, reason}` with the row kept.
+  @spec release_staging(Upload.t(), atom()) :: :ok | {:error, term()}
+  def release_staging(up, step \\ :cleanup)
+
+  # Already released: storage was cleaned before the pointer was cleared.
+  def release_staging(%Upload{staging_key: nil}, _step), do: :ok
+
+  def release_staging(%Upload{} = up, step) do
+    case clear_staging(up) do
+      :ok ->
+        {:ok, _} =
+          RotationGate.ungated(fn ->
+            Repo.with_tenant(up.user_id, fn ->
+              Repo.update_all(
+                from(u in Upload, where: u.id == ^up.id and u.staging_key == ^up.staging_key),
+                set: [staging_key: nil, updated_at: DateTime.utc_now(:second)]
+              )
+            end)
+          end)
+
+        :ok
+
+      {:error, reason} = err ->
+        staged_cleanup_failed(step, up, reason)
+        err
+    end
+  end
+
+  # The storage half: both calls, every time (an MPU that S3 completed is
+  # NoSuchUpload, an object never assembled is a no-op delete).
+  defp clear_staging(%Upload{staging_key: nil}), do: :ok
+
+  defp clear_staging(%Upload{staging_key: key, s3_upload_id: s3_id}) do
+    opts = Storage.staging_opts()
+    adapter = Storage.adapter()
+
+    with :ok <- staging_ok(adapter.abort_multipart_upload(key, s3_id, opts)),
+         do: staging_ok(adapter.delete(key, opts))
+  end
+
+  defp staging_ok(:ok), do: :ok
+  defp staging_ok({:error, :no_such_upload}), do: :ok
+  defp staging_ok({:error, {:http_error, 404, _}}), do: :ok
+  defp staging_ok({:error, _} = err), do: err
+
+  @doc """
+  The staged storage-cleanup failure counter (section 11): any non-zero
+  hour alerts. Tags: the step only (no user, no key).
+  """
+  @spec staged_cleanup_failed(atom(), Upload.t() | nil, term()) :: :ok
+  def staged_cleanup_failed(step, up, reason) do
+    :telemetry.execute([:engram, :attachments, :staged_cleanup_failed], %{count: 1}, %{
+      step: step
+    })
+
+    Logger.error(
+      "attachment staged cleanup failed",
+      Metadata.with_category(:error, :sync,
+        upload_id: up && up.id,
+        step: step,
+        reason: Metadata.safe_reason(reason)
+      )
+    )
+
+    :ok
+  end
+
+  @doc false
+  # Marks a staged session terminal (`:superseded_at` now, or `:seal_error`
+  # with a reason), column-scoped and only while it is still neither
+  # committed nor terminal. `true` when this call ended it.
+  @spec mark_terminal(map(), map(), Upload.t(), :superseded_at | :seal_error, String.t() | nil) ::
+          boolean()
+  def mark_terminal(user, vault, %Upload{id: id}, field, reason) do
+    now = DateTime.utc_now(:second)
+    value = if field == :superseded_at, do: now, else: reason
+
+    {:ok, {n, _}} =
+      RotationGate.ungated(fn ->
+        Repo.with_tenant(user.id, fn ->
+          Repo.update_all(
+            from(u in scoped(user, vault),
+              where:
+                u.id == ^id and u.server_seal and is_nil(u.completed_at) and
+                  is_nil(u.superseded_at) and is_nil(u.seal_error)
+            ),
+            set: [{field, value}, {:updated_at, now}]
+          )
+        end)
+      end)
+
+    n == 1
+  end
 
   # -- Private --
 
@@ -628,6 +861,7 @@ defmodule Engram.Attachments.Uploads do
 
   defp commit_attachment(user, vault, up, path, {dek, filter_key}, file_key, hash, opts) do
     basename_hmac = Crypto.hmac_field(filter_key, Links.basename_key(path))
+    {seal_base, opts} = Keyword.pop(opts, :seal_base, :none)
 
     Attachments.commit_row(
       user,
@@ -643,7 +877,8 @@ defmodule Engram.Attachments.Uploads do
           # Marked completed first, in the same transaction as the row write: a
           # duplicate concurrent complete (or an abort that got there first)
           # finds no open session and rolls back.
-          with :ok <- mark_completed(user, vault, up, id) do
+          with :ok <- mark_completed(user, vault, up, id),
+               :ok <- same_base(seal_base, existing) do
             # A different row won the path since start (a single-request upload,
             # or the claimed row was deleted): bind the file key to the winner's
             # id. A 32-byte rewrap, not a re-encrypt.
@@ -673,6 +908,16 @@ defmodule Engram.Attachments.Uploads do
       if(up.direct, do: [{:direct, true} | opts], else: opts)
     )
   end
+
+  # The staged seal commit's compare-and-set (spec 2026-12-18 section 6),
+  # under the path lock and after the claim: the live row at the path must
+  # still be the base complete recorded, `{id, storage_key}` (a content
+  # write always moves `storage_key`; a verdict, a move or a touch moves
+  # only `seq`), or none for none. Else a newer write won: `:superseded`.
+  defp same_base(:none, _existing), do: :ok
+  defp same_base({nil, nil}, nil), do: :ok
+  defp same_base({id, key}, %Attachment{id: id, storage_key: key}), do: :ok
+  defp same_base(_base, _existing), do: {:error, :superseded}
 
   # The row's segment layout, by the session's format. v2: one segment per
   # part. v3 (spec 2026-12-16 section 5): the plaintext layout (8 MiB
@@ -706,6 +951,34 @@ defmodule Engram.Attachments.Uploads do
   # session's own blob is dropped. If another caller completed or dropped the
   # session first, it answers as a lost race and the blob is theirs.
   @doc false
+  # A staged session (spec 2026-12-18 section 10): its staging bytes go
+  # first; the session completes onto the live row either way (it is done),
+  # keeping `staging_key` when the delete failed so the sweep retries it.
+  def adopt(user, vault, %Upload{server_seal: true, id: id} = up, %Attachment{} = att) do
+    now = DateTime.utc_now(:second)
+    cleared? = clear_staging(up) == :ok
+
+    if not cleared?, do: staged_cleanup_failed(:adopt, up, :storage)
+
+    Repo.with_tenant(user.id, fn ->
+      Repo.update_all(
+        from(u in scoped(user, vault), where: u.id == ^id and is_nil(u.completed_at)),
+        set:
+          [
+            completed_at: now,
+            attachment_id: att.id,
+            storage_key: att.storage_key,
+            updated_at: now
+          ] ++ if(cleared?, do: [staging_key: nil], else: [])
+      )
+    end)
+    |> unwrap()
+    |> case do
+      {:ok, {1, _}} -> {:ok, att}
+      {:ok, {0, _}} -> {:error, :not_found}
+    end
+  end
+
   def adopt(user, vault, %Upload{id: id} = up, %Attachment{} = att) do
     now = DateTime.utc_now(:second)
 
@@ -766,6 +1039,14 @@ defmodule Engram.Attachments.Uploads do
   # row (never a completed one): a stale duplicate must not delete a blob a
   # committed row now uses.
   @doc false
+  # A staged session's terminal refusal (quota, a failed live row, a part
+  # of the wrong size): ended, then its staging bytes, then its pointer and
+  # row, storage first (spec 2026-12-18 section 10).
+  def drop(user, vault, %Upload{server_seal: true} = up) do
+    _ = mark_terminal(user, vault, up, :seal_error, "refused")
+    expire_staged(%{up | seal_error: up.seal_error || "refused"})
+  end
+
   def drop(user, vault, %Upload{} = up) do
     # Storage cleanup is best-effort and logs its own failures; a session
     # another caller dropped is theirs to clean up.
@@ -797,13 +1078,26 @@ defmodule Engram.Attachments.Uploads do
 
   # `{:error, :not_found}` when another caller already completed or dropped
   # the session, so a duplicate complete rolls back instead of committing twice.
-  defp mark_completed(user, vault, %Upload{id: id}, attachment_id) do
+  # A staged session's claim also needs it not superseded, aborted or failed
+  # (spec 2026-12-18 section 6), and moves its `storage_key` onto the
+  # sealed object the row now points at (a replayed complete matches the
+  # row on it, `committed/3`).
+  defp mark_completed(user, vault, %Upload{id: id} = up, attachment_id) do
     now = DateTime.utc_now(:second)
 
     Repo.with_tenant(user.id, fn ->
       Repo.update_all(
-        from(u in scoped(user, vault), where: u.id == ^id and is_nil(u.completed_at)),
-        set: [completed_at: now, attachment_id: attachment_id, updated_at: now]
+        from(u in scoped(user, vault),
+          where:
+            u.id == ^id and is_nil(u.completed_at) and is_nil(u.superseded_at) and
+              is_nil(u.seal_error)
+        ),
+        set: [
+          completed_at: now,
+          attachment_id: attachment_id,
+          storage_key: up.storage_key,
+          updated_at: now
+        ]
       )
     end)
     |> unwrap()
@@ -891,8 +1185,17 @@ defmodule Engram.Attachments.Uploads do
   # Best-effort cleanup: a failure leaves an unreferenced blob or multipart
   # upload (storage cost, not data loss), so it is logged, not raised.
   @doc false
-  def abort_storage(storage_key, s3_upload_id) do
+  def abort_storage(storage_key, s3_upload_id, opts \\ [])
+
+  def abort_storage(storage_key, s3_upload_id, []) do
     case Storage.adapter().abort_multipart_upload(storage_key, s3_upload_id) do
+      :ok -> :ok
+      {:error, reason} -> storage_error("abort", storage_key, reason)
+    end
+  end
+
+  def abort_storage(storage_key, s3_upload_id, opts) do
+    case Storage.adapter().abort_multipart_upload(storage_key, s3_upload_id, opts) do
       :ok -> :ok
       {:error, reason} -> storage_error("abort", storage_key, reason)
     end

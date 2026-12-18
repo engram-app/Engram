@@ -226,6 +226,17 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable]
     ],
+    # One seal per staged session (spec 2026-12-18 section 5), as the verify
+    # policy: no time window and `executing` included, so a seal that runs
+    # for minutes is never duplicated; `completed` excluded, so a retried
+    # staged complete never re-enqueues (it answers the session's status
+    # before any insert).
+    Engram.Workers.SealAttachment => [
+      fields: [:worker, :args],
+      keys: [:upload_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ],
     # One sweep chain: each run schedules the next 5 min out, the hourly
     # cron restarts a lost one.
     Engram.Workers.VerifyAttachmentSweep => [period: 240, states: [:available, :scheduled]],

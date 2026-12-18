@@ -245,6 +245,25 @@ defmodule Engram.Attachments.Format do
 
   defp v3_layout(_object, _file_key), do: :error
 
+  @doc """
+  The layout of a staged upload's PLAINTEXT object in the staging bucket
+  (spec 2026-12-18 section 5): v2's plaintext segmentation (8 MiB parts,
+  which are the digest chunks), each segment stored raw at its plaintext
+  offset. Only `Engram.Attachments.Seal` reads one, through
+  `Engram.Attachments.read_back_digest/3`; no row ever has this layout.
+  """
+  @spec plain_layout(map()) :: map()
+  def plain_layout(%{size_bytes: size, segment_size: part, segment_count: count} = object) do
+    ranges =
+      for(
+        i <- 0..(count - 1)//1,
+        do: {i * part, plain_len(size, part, i), plain_len(size, part, i)}
+      )
+      |> List.to_tuple()
+
+    %{format: :plain, object: object, count: count, ranges: ranges}
+  end
+
   defp plain_len(size, part, i), do: SegmentedCipher.segment_range(size, part, i) |> elem(2)
 
   @doc """
@@ -266,6 +285,7 @@ defmodule Engram.Attachments.Format do
     do: SegmentedCipher.segment_range(o.size_bytes, o.segment_size, i)
 
   def range(%{format: 3, ranges: ranges}, i), do: elem(ranges, i)
+  def range(%{format: :plain, ranges: ranges}, i), do: elem(ranges, i)
 
   @doc "The sealed byte just past the last segment (the index total for v3)."
   @spec sealed_end(layout()) :: pos_integer()
@@ -284,6 +304,10 @@ defmodule Engram.Attachments.Format do
   @spec open(map(), <<_::256>>, non_neg_integer(), binary()) :: {:ok, binary()} | :error
   def open(%{format: 2, object: o, count: count}, file_key, i, sealed),
     do: SegmentedCipher.open_segment(sealed, file_key, o.upload_id, i, count)
+
+  # A staged plaintext segment is stored raw: its bytes are the plaintext
+  # (the seal checks each against its part's SHA-256).
+  def open(%{format: :plain}, _file_key, _i, plain), do: {:ok, plain}
 
   def open(%{format: 3, object: o, count: count} = layout, file_key, i, sealed) do
     {_offset, len, plain} = range(layout, i)
