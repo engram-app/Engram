@@ -9050,7 +9050,7 @@ defmodule Engram.Notes do
   # below it is marked failed silently, so a bad row with K children logs once.
   defp folder_row_path_uncached(id, by_id, dek, memo, depth) do
     with %{} = row <- Map.get(by_id, id),
-         true <- depth < 512 do
+         true <- depth < WalkSql.max_depth() do
       case parent_path(row, by_id, dek, memo, depth) do
         {:ok, parent_path, memo} ->
           case Envelope.decrypt(row.ct, row.nonce, dek, row_aad(:folders, :name, id, row.dv)) do

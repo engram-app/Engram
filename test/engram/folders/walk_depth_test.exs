@@ -15,14 +15,19 @@ defmodule Engram.Folders.WalkDepthTest do
     assert WalkSql.moved_chain() =~ "up.d < #{depth}"
   end
 
+  # `Engram.Search.NameTerms` caps a search scope's descendant walk at 32
+  # levels on purpose (a breadth budget, not a cycle cut), so it keeps its own.
+  @own_cap ~w(lib/engram/folders/walk_sql.ex lib/engram/search/name_terms.ex)
+
   test "no chain walk in lib/ hard-codes its own depth" do
-    files = Path.wildcard("lib/engram/{folders,data_migrations}/**/*.ex")
+    files = Path.wildcard("lib/**/*.ex")
     assert "lib/engram/data_migrations/note_path_blank.ex" in files
+    assert "lib/engram/notes.ex" in files
 
     for file <- files,
-        file != "lib/engram/folders/walk_sql.ex",
+        file not in @own_cap,
         text = File.read!(file),
-        text =~ ~r/\b(up\.)?d < \d+|@max_depth \d+/ do
+        text =~ ~r/\b(up\.)?d(epth)?\s*[<>]=?\s*\d+|@max_depth\s+\d+/ do
       flunk("#{file} hard-codes a folder walk depth; use WalkSql.max_depth/0")
     end
   end

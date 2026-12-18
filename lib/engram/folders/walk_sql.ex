@@ -96,7 +96,7 @@ defmodule Engram.Folders.WalkSql do
   # written, but a bad row must not pin a connection in an endless
   # recursion) is cut here. The one source for every chain walk, in SQL
   # (here, `Engram.DataMigrations.NotePathBlank`, `FolderTable`) and in
-  # Elixir (`Engram.Folders.Rows`).
+  # Elixir (`Engram.Folders.Rows`, `Engram.Notes` folder paths).
   @max_depth 512
   max_depth_sql = Integer.to_string(@max_depth)
 
