@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tantivy::collector::DocSetCollector;
@@ -230,6 +232,9 @@ pub struct State {
     /// Per-user (docs, tokens) change this round, folded into the stats doc
     /// on commit.
     delta: HashMap<Uuid, (i64, i64)>,
+    /// Users whose stats doc `drop_user` deleted this round: the commit
+    /// takes their committed docs off `Shard::live`.
+    dropped: HashSet<Uuid>,
     /// A delete_user / delete_vault ran: purge right after the commit (F1).
     pub purge_now: bool,
     /// Unix seconds of the apply in progress (stamped on markers).
@@ -270,6 +275,9 @@ pub struct Shard {
     pub state: Mutex<State>,
     /// The writer cap this shard shares with every other shard of the node.
     pool: Arc<WriterPool>,
+    /// Committed live chunk docs (every stats doc's `sdocs` summed): walked
+    /// once at open, then moved by each commit, so /metrics reads it in O(1).
+    live: AtomicI64,
     /// Test hook: runs inside `commit`, after the commit and before the
     /// reader reload (the window review H1 found).
     #[cfg(test)]
@@ -283,6 +291,9 @@ pub struct Shard {
     /// Test counter: docs `search` scored (offered to its top k).
     #[cfg(test)]
     pub scored: std::sync::atomic::AtomicU64,
+    /// Test counter: full walks of every user's stats doc.
+    #[cfg(test)]
+    pub live_walks: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -350,11 +361,11 @@ impl Shard {
                 ))
             })?,
         };
-        let reader = index
+        let reader: IndexReader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
-        Ok(Shard {
+        let shard = Shard {
             index,
             reader,
             f,
@@ -366,11 +377,13 @@ impl Shard {
                 pending: HashMap::new(),
                 gone: HashSet::new(),
                 delta: HashMap::new(),
+                dropped: HashSet::new(),
                 purge_now: false,
                 now: 0,
                 queued_tokens: 0,
             }),
             pool,
+            live: AtomicI64::new(0),
             #[cfg(test)]
             after_commit: Mutex::new(None),
             #[cfg(test)]
@@ -379,7 +392,11 @@ impl Shard {
             notes_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             scored: std::sync::atomic::AtomicU64::new(0),
-        })
+            #[cfg(test)]
+            live_walks: std::sync::atomic::AtomicU64::new(0),
+        };
+        shard.live.store(shard.walk_live() as i64, Relaxed);
+        Ok(shard)
     }
 
     #[cfg(test)]
@@ -733,6 +750,7 @@ impl Shard {
         // apply a stale pass as fresh. The deleted user's are never read again
         // (every later row for the user or vault is tombstoned).
         st.delta.remove(user);
+        st.dropped.insert(*user);
         Ok(())
     }
 
@@ -822,15 +840,26 @@ impl Shard {
         let f = self.f;
         let s = self.reader.searcher();
         let w = &st.writer.as_ref().expect("dirty shard without writer").w;
+        // The change to `live` this commit makes, read off the committed
+        // searcher: a dropped user's stats doc is gone unless a later op of
+        // this round writes it again (then the loop below counts it).
+        let mut live = 0i64;
+        for user in std::mem::take(&mut st.dropped) {
+            if st.delta.get(&user).is_none_or(|d| *d == (0, 0)) {
+                live -= stats_of(&s, f, &user).0 as i64;
+            }
+        }
         for (user, (dn, dt)) in st.delta.drain() {
             if dn == 0 && dt == 0 {
                 continue;
             }
             let (n, t) = stats_of(&s, f, &user);
             w.delete_term(Term::from_field_text(f.suser, &id(&user)));
+            let docs = (n as i64 + dn).max(0);
+            live += docs - n as i64;
             let mut d = TantivyDocument::default();
             d.add_text(f.suser, id(&user));
-            d.add_u64(f.sdocs, (n as i64 + dn).max(0) as u64);
+            d.add_u64(f.sdocs, docs as u64);
             d.add_u64(f.stokens, (t as i64 + dt).max(0) as u64);
             w.add_document(d)?;
         }
@@ -859,6 +888,7 @@ impl Shard {
         let mut prepared = w.w.prepare_commit()?;
         prepared.set_payload(&payload);
         prepared.commit()?;
+        self.live.fetch_add(live, Relaxed);
         w.used = Instant::now();
         #[cfg(test)]
         self.hook();
@@ -1533,15 +1563,29 @@ impl Shard {
     }
 
     /// Live chunk docs of every user in the shard (their stats docs'
-    /// `sdocs` summed) for /metrics: one read per user, not per chunk.
+    /// `sdocs` summed) for /metrics: the maintained count, no index read.
     pub fn live_docs(&self) -> u64 {
-        let s = self.reader.searcher();
+        self.live.load(Relaxed).max(0) as u64
+    }
+
+    /// `live_docs` the slow way, for tests: one walk of every stats doc.
+    #[cfg(test)]
+    pub fn walk_live_docs(&self) -> u64 {
+        self.walk_live()
+    }
+
+    /// Every user's stats doc `sdocs` summed: one read per user, so only at
+    /// open (`Shard::live` keeps it from there). The one walk: the test
+    /// counter sits here so any caller that walks per read is seen.
+    fn walk_live(&self) -> u64 {
+        #[cfg(test)]
+        self.live_walks.fetch_add(1, Relaxed);
+        let (s, f) = (self.reader.searcher(), self.f);
         let mut n = 0;
         for seg in s.segment_readers() {
-            let (Ok(inv), Ok(sdocs)) = (
-                seg.inverted_index(self.f.suser),
-                seg.fast_fields().u64("sdocs"),
-            ) else {
+            let (Ok(inv), Ok(sdocs)) =
+                (seg.inverted_index(f.suser), seg.fast_fields().u64("sdocs"))
+            else {
                 continue;
             };
             let Ok(mut users) = inv.terms().stream() else {
@@ -1767,7 +1811,7 @@ fn for_each_doc(s: &Searcher, term: &Term, mut f: impl FnMut(&SegmentReader, Doc
 }
 
 /// Calls `f` for every doc of one postings list in `seg` that is not
-/// deleted: the walk `for_each_doc` and `Shard::live_docs` share.
+/// deleted: the walk `for_each_doc` and `Shard::walk_live` share.
 fn each_alive(
     seg: &SegmentReader,
     mut p: tantivy::postings::SegmentPostings,
