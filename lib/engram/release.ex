@@ -330,10 +330,10 @@ defmodule Engram.Release do
     do:
       [Engram.Release.FolderHashDrop.step() | Engram.Release.NotesPathExpand.steps()] ++
         [
-        Engram.Release.NotesPathContract.step(),
-        Engram.Release.ChunksContract.step(),
-        Engram.Release.IndexContract.step()
-      ]
+          Engram.Release.NotesPathContract.step(),
+          Engram.Release.ChunksContract.step(),
+            Engram.Release.IndexContract.step()
+        ]
 
   @doc """
   The `kwsearch_feed` role, its grants and its SELECT policies, when the
