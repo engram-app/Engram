@@ -271,6 +271,30 @@ defmodule Engram.Release do
     :ok
   end
 
+  @doc """
+  Runs `steps` once, by hand, on the owner credential (`bin/engram eval`,
+  never `rpc`: a running node holds the app role). Same lock and session
+  as `migrate/0`; returns `[{step name, result}]`. `opts` as
+  `Engram.Release.BootStep.run_all/3`.
+  """
+  @spec run_owner_steps([Engram.Release.BootStep.t()], keyword()) :: [{String.t(), atom()}]
+  def run_owner_steps(steps, opts \\ []) do
+    _ = load_app()
+
+    Enum.flat_map(repos(), fn repo ->
+      :ok = use_migrator_session(repo)
+
+      {:ok, results, _} =
+        Ecto.Migrator.with_repo(repo, fn repo ->
+          with_migration_lock(repo.config(), fn ->
+            Engram.Release.BootStep.run_all(repo, steps, opts)
+          end)
+        end)
+
+      results
+    end)
+  end
+
   def migrate do
     _ = load_app()
 

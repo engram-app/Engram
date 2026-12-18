@@ -1,7 +1,7 @@
 defmodule Engram.Release.IndexContract do
   @moduledoc """
   SQL phase 2 T2a's owner-run boot step (Engram#3045), the contract of the
-  T1a indexes. `Engram.Release.migrate/0` runs it after the migrations (ledger
+  T1a indexes (the drops and the reindex; the key swap is `swap_keys/0`). `Engram.Release.migrate/0` runs it after the migrations (ledger
   `index_contract` v1, flag `index_contract`, default on, never fails boot:
   `Engram.Release.BootStep`). In order:
 
@@ -16,23 +16,26 @@ defmodule Engram.Release.IndexContract do
        or times out leaves an INVALID `<index>_ccnew<n>` (or `_ccold<n>`) copy that every
        write still maintains; it is dropped at once, and any left by an
        earlier boot before the next attempt (as `BootStep.build_index/3`).
-    3. The primary key swap of `name_terms` and `chunk_points` onto the T1a
-       covering unique indexes, one table at a time: a combined
-       `CHECK (key IS NOT NULL) NOT VALID`, then `VALIDATE` (no exclusive
-       lock), so the swap's `SET NOT NULL` is proven by the check and does not
-       scan the heap under ACCESS EXCLUSIVE (`chunk_points.point_id` is NOT
-       NULL only through its key, which the swap drops). Then `DROP CONSTRAINT`
-       plus `ADD CONSTRAINT <same name> PRIMARY KEY USING INDEX <cover>` in
-       one `ALTER`. Adding and dropping the check take ACCESS EXCLUSIVE too,
-       so all three run under `BootStep.exclusive/5` with a 1 s lock wait
-       (the tables are hot: search reads `chunk_points`, name lookups
-       `name_terms`; a 5 s wait queues every one of them behind it).
-       The covering index takes the key's name, so `name_terms_key_cover` and
-       `chunk_points_point_id_cover` no longer exist afterwards. Nothing
-       references either key (no foreign keys).
 
-  Every statement is idempotent or guarded, so a deferred step resumes from
-  any point. A rollback to T1 reads through the same indexes; below T1 plans
+  The primary key swap of `name_terms` and `chunk_points` onto the T1a
+  covering unique indexes is NOT a boot step: `swap_keys/0` runs it by hand
+  in the quiet window (`bin/engram eval "Engram.Release.IndexContract.swap_keys()"`,
+  eval not rpc: it needs the owner credential), as its own ledger
+  `index_key_swap` v1 with a 120 s statement timeout, because the validation
+  scans the heap (an estimated 4 to 12 s on prod, too close to the boot cap).
+  Per table: a combined `CHECK (key IS NOT NULL) NOT VALID`, then `VALIDATE`
+  (no exclusive lock), so the swap's `SET NOT NULL` is proven by the check
+  and does not scan under ACCESS EXCLUSIVE (`chunk_points.point_id` is NOT
+  NULL only through its key, which the swap drops). Then `DROP CONSTRAINT`
+  plus `ADD CONSTRAINT <same name> PRIMARY KEY USING INDEX <cover>` in one
+  `ALTER`, then the check is dropped. Adding and dropping the check and the
+  swap take ACCESS EXCLUSIVE, so each runs under `BootStep.exclusive/5` with
+  a 1 s lock wait (the tables are hot). The covering index takes the key's
+  name, so `name_terms_key_cover` and `chunk_points_point_id_cover` no longer
+  exist afterwards. Nothing references either key (no foreign keys).
+
+  Every statement is idempotent or guarded, so a deferred step (either one)
+  resumes from any point. A rollback to T1 reads through the same indexes; below T1 plans
   are slower but correct.
   """
 
@@ -70,6 +73,40 @@ defmodule Engram.Release.IndexContract do
   @spec step() :: BootStep.t()
   def step, do: %BootStep{name: name(), version: 1, flag: :index_contract, apply: &contract/1}
 
+  @swap_statement_ms 120_000
+  @swap_budget_ms 300_000
+
+  @doc "The key swap step (ledger `index_key_swap`), run by `swap_keys/0`."
+  @spec swap_step() :: BootStep.t()
+  def swap_step do
+    %BootStep{
+      name: "index_key_swap",
+      version: 1,
+      flag: :index_contract,
+      apply: &swap_all/1,
+      max_statement_ms: @swap_statement_ms
+    }
+  end
+
+  @doc """
+  The one-off key swap, for the quiet window: `bin/engram eval
+  "Engram.Release.IndexContract.swap_keys()"`. Returns `[{"index_key_swap",
+  :done | :deferred | :skipped | :disabled | :busy}]`; a deferred run is safe
+  to repeat (it resumes). Needs the T1a covering indexes (run after the
+  release's boot has built them).
+  """
+  @spec swap_keys() :: [{String.t(), BootStep.result()}]
+  def swap_keys, do: Engram.Release.run_owner_steps([swap_step()], budget_ms: @swap_budget_ms)
+
+  @doc """
+  `swap_keys/0` on `repo` (a migrator-credential repo), for tests.
+  """
+  @spec swap_keys(module()) :: BootStep.result()
+  def swap_keys(repo) do
+    [{_, result}] = BootStep.run_all(repo, [swap_step()], budget_ms: @swap_budget_ms)
+    result
+  end
+
   @doc "The migration's `@statements`, in order."
   @spec statements() :: [String.t(), ...]
   def statements, do: BootStep.migration_statements(@migration_file)
@@ -78,7 +115,12 @@ defmodule Engram.Release.IndexContract do
   def swaps, do: @swaps
 
   @doc "The statements that swap `swap`'s key onto its covering index, in order."
-  @spec swap_statements(%{table: String.t(), key: String.t(), cover: String.t(), cols: [String.t()]}) ::
+  @spec swap_statements(%{
+          table: String.t(),
+          key: String.t(),
+          cover: String.t(),
+          cols: [String.t()]
+        }) ::
           [String.t(), ...]
   def swap_statements(%{table: t, key: key, cover: cover, cols: cols}) do
     check = "#{t}_key_not_null"
@@ -93,15 +135,16 @@ defmodule Engram.Release.IndexContract do
   end
 
   defp contract(session) do
-    with :ok <- drop_old(session),
-         :ok <- reindex(session) do
-      Enum.reduce_while(@swaps, :ok, fn swap, :ok ->
-        case swap(session, swap) do
-          :ok -> {:cont, :ok}
-          defer -> {:halt, defer}
-        end
-      end)
-    end
+    with :ok <- drop_old(session), do: reindex(session)
+  end
+
+  defp swap_all(session) do
+    Enum.reduce_while(@swaps, :ok, fn swap, :ok ->
+      case swap(session, swap) do
+        :ok -> {:cont, :ok}
+        defer -> {:halt, defer}
+      end
+    end)
   end
 
   defp drop_old(session) do

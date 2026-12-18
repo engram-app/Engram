@@ -25,8 +25,8 @@ defmodule Engram.Repo.Migrations.IndexContractDrops do
 
   `up` is a no-op guard. The SQL is `@statements`, run after the migrations
   by `Engram.Release.IndexContract` (never fails or blocks boot, ledger
-  `index_contract`), which also swaps the `name_terms` and `chunk_points`
-  primary keys onto their covering indexes. The step parses this file and
+  `index_contract`; the `name_terms` and `chunk_points` primary key swaps are a separate
+  by-hand call, `IndexContract.swap_keys/0`). The step parses this file and
   never loads it.
 
   `down` recreates the two indexes (a schema restore for a code rollback

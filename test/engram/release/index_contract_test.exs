@@ -56,7 +56,9 @@ defmodule Engram.Release.IndexContractTest do
 
     defs =
       unboxed(fn ->
-        Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
+        Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [
+          [IndexContract.name(), "index_key_swap"]
+        ])
 
         Repo.query!(
           "SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = indexname)",
@@ -104,10 +106,10 @@ defmodule Engram.Release.IndexContractTest do
     result
   end
 
-  defp reopen_ledger do
-    unboxed(fn ->
-      Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
-    end)
+  defp swap, do: unboxed(fn -> IndexContract.swap_keys(Repo) end)
+
+  defp reopen_ledger(name \\ IndexContract.name()) do
+    unboxed(fn -> Repo.query!("DELETE FROM data_migrations WHERE name = $1", [name]) end)
 
     Engram.DataMigrations.reset_cache()
   end
@@ -118,8 +120,17 @@ defmodule Engram.Release.IndexContractTest do
     assert {"chunk_points_pkey", false} = key_index("chunk_points")
   end
 
+  test "the boot step drops and reindexes but no longer swaps the keys" do
+    assert run() == :done
+    assert indexes(@dropped) == []
+    assert indexes(@covers) |> Enum.sort() == Enum.sort(@covers)
+    assert {"name_terms_pkey", false} = key_index("name_terms")
+    assert {"chunk_points_pkey", false} = key_index("chunk_points")
+  end
+
   test "post-state: old indexes gone, kept ones kept, keys on the covering indexes" do
     assert run() == :done
+    assert swap() == :done
 
     assert indexes(@dropped) == []
     assert indexes(@kept) |> Enum.sort() == Enum.sort(@kept)
@@ -181,7 +192,7 @@ defmodule Engram.Release.IndexContractTest do
   end
 
   test "a check left by a deferred run is dropped on the rerun after the swap" do
-    assert run() == :done
+    assert swap() == :done
 
     unboxed(fn ->
       Repo.query!(
@@ -189,8 +200,8 @@ defmodule Engram.Release.IndexContractTest do
       )
     end)
 
-    reopen_ledger()
-    assert run() == :done
+    reopen_ledger("index_key_swap")
+    assert swap() == :done
 
     assert unboxed(fn ->
              Repo.query!(
@@ -224,7 +235,7 @@ defmodule Engram.Release.IndexContractTest do
 
     assert_receive :locked, 5_000
 
-    {us, result} = :timer.tc(fn -> run() end)
+    {us, result} = :timer.tc(fn -> swap() end)
     send(blocker.pid, :release)
     Task.await(blocker, 35_000)
 
@@ -248,6 +259,32 @@ defmodule Engram.Release.IndexContractTest do
   test "a second run is a no-op (ledger done)" do
     assert run() == :done
     assert run() == :skipped
+  end
+
+  test "swap_keys is idempotent and resumes after a deferred check drop" do
+    assert swap() == :done
+    assert swap() == :skipped
+
+    # A run that swapped but timed out dropping the check: the ledger is open,
+    # the keys are swapped, the check remains. The rerun finishes the drop.
+    unboxed(fn ->
+      Repo.query!(
+        "ALTER TABLE chunk_points ADD CONSTRAINT chunk_points_key_not_null CHECK (point_id IS NOT NULL) NOT VALID"
+      )
+    end)
+
+    reopen_ledger("index_key_swap")
+    assert swap() == :done
+    assert {"chunk_points_pkey", true} = key_index("chunk_points")
+
+    assert unboxed(fn ->
+             Repo.query!("SELECT conname FROM pg_constraint WHERE conname LIKE '%_key_not_null'").rows
+           end) == []
+  end
+
+  test "swap_keys runs its statements under a 120 s cap, not the boot cap" do
+    assert IndexContract.swap_step().max_statement_ms == 120_000
+    assert IndexContract.step().max_statement_ms == nil
   end
 
   test "defers, and drops nothing, while a replacement index is missing" do

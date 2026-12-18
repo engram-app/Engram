@@ -44,7 +44,7 @@ defmodule Engram.Release.BootStep do
   require Logger
 
   @enforce_keys [:name, :version, :flag, :apply]
-  defstruct @enforce_keys ++ [default: true]
+  defstruct @enforce_keys ++ [default: true, max_statement_ms: nil]
 
   @typedoc """
   `apply` runs the step in its session (`t:session/0`): `:ok` (done, the
@@ -56,11 +56,16 @@ defmodule Engram.Release.BootStep do
           version: pos_integer(),
           flag: atom(),
           apply: (session() -> :ok | {:defer, term()}),
-          default: boolean()
+          default: boolean(),
+          max_statement_ms: pos_integer() | nil
         }
 
   @typedoc "A step's pinned connection and the boot's deadline (monotonic ms)."
-  @type session :: %{repo: module(), deadline: integer()}
+  @type session :: %{
+          required(:repo) => module(),
+          required(:deadline) => integer(),
+          optional(:max_statement_ms) => pos_integer()
+        }
 
   @type result :: :skipped | :disabled | :done | :deferred | :busy
 
@@ -132,7 +137,11 @@ defmodule Engram.Release.BootStep do
   defp apply_step(repo, step, deadline) do
     started = now()
 
-    case in_session(repo, step, %{repo: repo, deadline: deadline}) do
+    case in_session(repo, step, %{
+           repo: repo,
+           deadline: deadline,
+           max_statement_ms: step.max_statement_ms || @max_statement_ms
+         }) do
       :ok ->
         :ok = DataMigrations.mark_done(step.name, step.version)
 
@@ -394,7 +403,8 @@ defmodule Engram.Release.BootStep do
   boot budget, at most #{@max_statement_ms} ms.
   """
   @spec statement_ms(session()) :: number()
-  def statement_ms(session), do: min(session.deadline - now(), @max_statement_ms)
+  def statement_ms(session),
+    do: min(session.deadline - now(), Map.get(session, :max_statement_ms, @max_statement_ms))
 
   @doc """
   `:valid`, `:invalid` (a failed or killed CONCURRENTLY build: never done)
