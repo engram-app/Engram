@@ -185,13 +185,16 @@ optional prefix) is minted at six sites today: `password_reset.ex:39`,
 `invites.ex:15`, `accounts.ex:605` (refresh token), `accounts.ex:1169`
 (API keys), `device_flow.ex:510` (refresh token) and `oauth.ex:2408`
 (`mint_token/1`: client secret, auth code, refresh token).
-`setup_token.ex:148` mints the same raw form without a prefix. Five of
-those hash it as plain `Engram.Crypto.sha256_hex/1` under their own
-private name (`invites.ex:120`, `accounts.ex:796`, `device_flow.ex:534`,
-`oauth.ex:2413`, plus `PasswordReset`'s).
+`setup_token.ex:148` mints the same encoding without a prefix but from
+24 bytes (`@token_bytes 24`, 32 characters, documented as copy-pasteable).
+Five of those hash it as plain `Engram.Crypto.sha256_hex/1` under their own
+name (`invites.ex:120`, `accounts.ex:796`, `device_flow.ex:534`,
+`oauth.ex:2413`, plus `PasswordReset`'s). `accounts.ex:796`
+(`hash_refresh_token/1`) is public and also called from
+`local_auth_controller.ex:236`; that caller is repointed too.
 
 The P0 PR extracts `Engram.Crypto.OneTimeToken` with two functions:
-`raw/0,1` (the random part, optional prefix) and `hash/1` (=
+`raw/0,1` (the random part; opts `prefix:` and `bytes:`, default 32) and `hash/1` (=
 `Engram.Crypto.sha256_hex/1`). It deliberately does not return
 `{raw, hash}` as one call, because two callers hash differently and must
 keep doing so:
@@ -203,14 +206,18 @@ keep doing so:
   change would fail auth. API keys repoint `raw/1` only and keep
   `hash_api_key/1`.
 - Setup token: `setup_token.ex:155` normalizes before hashing. It repoints
-  `raw/0` only.
+  `raw(bytes: 24)` only, so its token stays 32 characters (the default 32
+  bytes would silently lengthen it to 43 and contradict its moduledoc and
+  `docs/context/self-host-setup-token.md`).
 
 Every other site repoints both, and the `oauth.ex:2400-2406` comment that
 says the minter is deliberately not shared is deleted. Stored hashes stay
 valid: every repointed hash is byte-identical to today's (plain
 `sha256_hex` of the same raw string). Test: one existing token of each
 kind (invite, reset, refresh, device refresh, OAuth code, legacy and
-leveled API key) minted before the change still resolves after it.
+leveled API key) minted before the change still resolves after it, and
+each site's new raw value keeps today's length (43 characters plus prefix;
+32 for the setup token).
 
 ### 4.4 The session credential reaches three routes
 
@@ -255,7 +262,12 @@ future caller (L3 included) inherits it:
   set). The check lives once, in `Attachments.commit_row/8`, as a
   `no_replace: true` opt: its `commit_txn` already takes the path lock and
   re-reads `existing` (`attachments.ex:363-364`), and a live row there
-  refuses `:exists`. Every commit path already goes through it: direct and
+  refuses `:exists`. The check sits after `own_write/2`, on its `:write`
+  branch only: a live row holding the same bytes stays the existing
+  `:unchanged` no-op, so an import job or session that retries after its
+  own commit (an Oban retry, a lost response) reads success, not
+  `:exists` for its own file. Without `no_replace` the opt is absent and
+  nothing changes for REST, plugin or web overwrites. Every commit path already goes through it: direct and
   chunked `complete` via `Uploads.commit` (`uploads.ex:632`), the staged
   seal's commit, and `upsert_attachment/3` (L3's server route). `Uploads`
   passes the opt from the session row and ends the session `:exists`,
@@ -505,7 +517,15 @@ source URL's expiry (a file not yet started by then cannot start) and by
 deletes only past `purge_after`) and the 7.2 re-run path recovers it. The
 job re-reads `results` on every run, so files a re-run resets while the
 job is snoozed are picked up by that same job (the re-enqueue is a no-op
-under the `link_id` unique).
+under the `link_id` unique). The same bound holds inside one run, not
+only at snooze: one run walks up to 20 files, each with its own deadline
+(Pro's 500 MB is 30 + 524 s), so a run that starts just before
+`purge_after - 1 h` could still be fetching hours later, after the sweep
+deleted the row. So the job starts a file only while `now + that file's
+deadline < purge_after - 60 s`; otherwise it records the file
+`source_expired` and stops. The per-file deadline is clamped to 55 min so
+one file always fits the 1 h margin (only a hand override above about
+3.3 GB at 1 MB/s reaches the clamp).
 
 **Interface source.** Step 7 uses the staged spec's "interface other specs
 may rely on" (branch `docs/mcp-direct-uploads-spec` @ 071b7ad0f, section
@@ -749,6 +769,13 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
   `Content-Encoding: gzip` answer is refused. A body that starts before
   the URL's expiry and is still flowing after it completes (fails if the
   deadline is capped at the URL's expiry).
+- A run that would start a file whose deadline crosses
+  `purge_after - 60 s` records it `source_expired` instead (fails if the
+  job starts it and the sweep deletes the row mid-fetch).
+- A link session whose commit is retried after it already committed reads
+  `:unchanged`, not `:exists`; a REST upload over a live row still
+  replaces it (fails if `no_replace` runs before `own_write/2` or defaults
+  on).
 - A file still `waiting` at `purge_after - 1 h` ends `source_expired` and
   that result is readable; a re-run raises `purge_after` (fails if the
   sweep can delete the row under a snoozed job).
