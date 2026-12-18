@@ -1,14 +1,14 @@
-// Attachment content formats v2 and v3 from the backend's own Rust core:
-// native/engram_core, built to wasm32 by native/engram_wasm (path dependency,
+// The backend's own Rust core in the browser: attachment content formats v2
+// and v3, and the canonical frontmatter block. native/engram_core, built to wasm32 by native/engram_wasm (path dependency,
 // so the server and this app run the same source) and committed as
-// src/wasm/engram_core.wasm. The app holds no copy of the formats' rules:
+// src/wasm/engram_core.wasm. The app holds no copy of these rules:
 // AES-GCM and SHA-256 run in WebCrypto, and everything else (AAD, layout,
 // digest framing, v3 codec choice and framing, the segment index, the reader
 // rules) comes from here, behind the shared `SegmentCore` interface
 // (api/direct-transfer-core/segments.ts).
 // Optional by design: if WebAssembly is missing, a CSP blocks it, or the
-// self-check fails, direct transfer is off and attachments take the server
-// routes.
+// self-check fails, direct transfer is off (attachments take the server
+// routes) and the raw frontmatter editor says it cannot open.
 import type {
 	Bytes,
 	SegmentCore,
@@ -51,12 +51,66 @@ interface Exports {
 	rd_body(h: number, i: number, len: number): number;
 	rd_finish(h: number): number;
 	rd_free(h: number): void;
+	fm_emit(len: number): number;
 }
 
 const HASH_LEN = 32;
 const UPLOAD_ID = 16;
 
-let loading: Promise<SegmentCore> | undefined;
+/** The canonical frontmatter block for `order` (no fences), "" when nothing
+ *  is left: each key once at its first position, a degraded key's raw span
+ *  verbatim over its value. The rule is engram_core's `frontmatter_emit`. */
+export type FrontmatterEmit = (
+	order: readonly string[],
+	values: Record<string, string>,
+	raws?: Record<string, string>,
+) => string;
+
+// A record's kind in `fm_emit`'s input (engram_wasm's FM_* constants).
+const FM_VALUE = 0;
+const FM_RAW = 1;
+const FM_ABSENT = 2;
+
+/** `fm_emit`'s input: per key `len | key | kind | len | payload`. */
+function frontmatterRecords(
+	order: readonly string[],
+	values: Record<string, string>,
+	raws: Record<string, string>,
+): Uint8Array {
+	const utf8 = new TextEncoder();
+	const parts: Uint8Array[] = [];
+	const str = (s: string) => {
+		const bytes = utf8.encode(s);
+		const len = new Uint8Array(4);
+		new DataView(len.buffer).setUint32(0, bytes.length);
+		parts.push(len, bytes);
+	};
+	const own = (rec: Record<string, string>, key: string) =>
+		Object.hasOwn(rec, key) ? rec[key] : undefined;
+	for (const key of order) {
+		const raw = own(raws, key);
+		const value = own(values, key);
+		str(key);
+		parts.push(
+			Uint8Array.of(raw !== undefined ? FM_RAW : value !== undefined ? FM_VALUE : FM_ABSENT),
+		);
+		str(raw ?? value ?? "");
+	}
+	const input = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+	let at = 0;
+	for (const p of parts) {
+		input.set(p, at);
+		at += p.length;
+	}
+	return input;
+}
+
+interface Core {
+	segments: SegmentCore;
+	emitFrontmatter: FrontmatterEmit;
+}
+
+let loading: Promise<Core> | undefined;
 
 const NAMES = [
 	"in_ptr",
@@ -91,6 +145,7 @@ const NAMES = [
 	"rd_body",
 	"rd_finish",
 	"rd_free",
+	"fm_emit",
 ] as const;
 
 /** The module exports every function this file calls, and its memory. */
@@ -106,7 +161,7 @@ async function fetchModule(): Promise<ArrayBuffer> {
 	return res.arrayBuffer();
 }
 
-async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
+async function instantiate(bytes: BufferSource): Promise<Core> {
 	// Async: Chromium refuses synchronous compiles over 4 KB on the main thread.
 	const { instance } = await WebAssembly.instantiate(bytes);
 	const ex = instance.exports;
@@ -153,12 +208,12 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 	const data = (chunk: Uint8Array): number => {
 		const ptr = ex.data_ptr(chunk.length);
 		if (ptr === 0) {
-			throw new RangeError("attachment format refuses this segment size");
+			throw new RangeError("engram_core.wasm refuses an input this large");
 		}
 		new Uint8Array(ex.memory.buffer, ptr, chunk.length).set(chunk);
 		return chunk.length;
 	};
-	/** A copy of BODY's first `len` bytes after `v3_frame` or `rd_body`. */
+	/** A copy of BODY's first `len` bytes after `v3_frame`, `rd_body` or `fm_emit`. */
 	const body = (len: number): Bytes => new Uint8Array(ex.memory.buffer, ex.body_ptr(), len).slice();
 	const reader = (h: number): SegmentReader | null => {
 		if (h < 0) {
@@ -245,25 +300,36 @@ async function instantiate(bytes: BufferSource): Promise<SegmentCore> {
 	) {
 		throw new Error("engram_core.wasm failed its self-check");
 	}
-	return core;
+	const emitFrontmatter: FrontmatterEmit = (order, values, raws = {}) => {
+		const len = size(ex.fm_emit(data(frontmatterRecords(order, values, raws))), "these properties");
+		return new TextDecoder("utf-8", { ignoreBOM: true }).decode(body(len));
+	};
+	return { segments: core, emitFrontmatter };
 }
 
 /** The wasm core could not load (no WebAssembly, a CSP, a failed self-check,
- *  a module without the v3 exports): no client-sealed format can run, so the caller takes the server route. */
+ *  a module missing an export): no client-sealed format can run, so the caller takes the server route. */
 export class SegmentCoreUnavailable extends Error {
 	constructor() {
-		super("attachment format core unavailable");
+		super("engram_core.wasm unavailable");
 		this.name = "SegmentCoreUnavailable";
 	}
 }
 
-/** The core, loaded once per page. Rejects with SegmentCoreUnavailable. */
-export function segmentCore(): Promise<SegmentCore> {
+/** The module, loaded once per page. Rejects with SegmentCoreUnavailable. */
+function loadCore(): Promise<Core> {
 	loading ??= fetchModule().then(instantiate);
 	return loading.catch(() => {
 		throw new SegmentCoreUnavailable();
 	});
 }
+
+/** The attachment formats' core. Rejects with SegmentCoreUnavailable. */
+export const segmentCore = (): Promise<SegmentCore> => loadCore().then((c) => c.segments);
+
+/** The canonical frontmatter writer. Rejects with SegmentCoreUnavailable. */
+export const frontmatterEmitter = (): Promise<FrontmatterEmit> =>
+	loadCore().then((c) => c.emitFrontmatter);
 
 /** Test seam: load from these bytes (or forget the core with none). */
 export function setSegmentCoreBytes(bytes?: Uint8Array<ArrayBuffer>): void {

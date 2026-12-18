@@ -1,6 +1,6 @@
 //! The canonical frontmatter block: the one serializer every Engram writer
-//! uses (backend NIF, `CrdtText.derive`, the plugin as wasm32, and the web
-//! app's TS copy, pinned by `fixtures/frontmatter_canonical.json`).
+//! uses (backend NIF, `CrdtText.derive`, and the plugin and web app as
+//! wasm32, pinned by `fixtures/frontmatter_canonical.json`).
 //!
 //! Input is what the CRDT stores: the key order (a Y.Array that may hold a
 //! key twice after concurrent lifts), each good key's value as a JSON

@@ -1,9 +1,23 @@
 import { EditorView } from "@codemirror/view";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { readRows } from "../../crdt/frontmatter-doc";
+import { frontmatterEmitter, setSegmentCoreBytes } from "../../lib/engram-core";
+import { wasmBytes } from "../../lib/engram-core-wasm.test-support";
 import { commitYaml, RawFrontmatterEditor } from "./raw-frontmatter-editor";
+
+beforeAll(async () => {
+	setSegmentCoreBytes(wasmBytes());
+	await frontmatterEmitter();
+});
+
+/** Mounts and lets the (already loaded) emitter reach the editor. */
+async function mount(doc: Y.Doc) {
+	const view = render(<RawFrontmatterEditor doc={doc} />);
+	await act(async () => {});
+	return view;
+}
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -43,25 +57,25 @@ describe("commitYaml", () => {
 });
 
 describe("RawFrontmatterEditor", () => {
-	test("seeds the CodeMirror editor from the Y.Map on mount", () => {
+	test("seeds the CodeMirror editor from the Y.Map on mount", async () => {
 		const doc = new Y.Doc();
 		doc.transact(() => {
 			doc.getMap<string>("frontmatter").set("title", JSON.stringify("Old"));
 			doc.getArray<string>("frontmatter_order").insert(0, ["title"]);
 		});
-		const { container } = render(<RawFrontmatterEditor doc={doc} />);
+		const { container } = await mount(doc);
 		const editor = container.querySelector(".cm-content");
 		expect(editor?.textContent).toContain("title: Old");
 	});
 
-	test("a real keystroke, after the debounce, commits to the Y.Map (and the marker clears on a subsequent valid edit)", () => {
+	test("a real keystroke, after the debounce, commits to the Y.Map (and the marker clears on a subsequent valid edit)", async () => {
 		vi.useFakeTimers();
 		const doc = new Y.Doc();
 		doc.transact(() => {
 			doc.getMap<string>("frontmatter").set("title", JSON.stringify("Old"));
 			doc.getArray<string>("frontmatter_order").insert(0, ["title"]);
 		});
-		const { container } = render(<RawFrontmatterEditor doc={doc} />);
+		const { container } = await mount(doc);
 		const editorDom = container.querySelector(".cm-editor") as HTMLElement;
 		const view = EditorView.findFromDOM(editorDom);
 		expect(view).not.toBeNull();
@@ -94,5 +108,13 @@ describe("RawFrontmatterEditor", () => {
 
 		expect(readRows(doc)).toEqual([{ key: "title", value: "New", typeOverride: null }]);
 		expect(container.querySelector('[class*="text-destructive"]')).not.toBeNull();
+	});
+
+	test("says it cannot open when the wasm core is refused", async () => {
+		setSegmentCoreBytes(new Uint8Array([0]));
+		const { container, findByText } = render(<RawFrontmatterEditor doc={new Y.Doc()} />);
+		expect(await findByText("Something went wrong")).toBeTruthy();
+		expect(container.querySelector(".cm-editor")).toBeNull();
+		setSegmentCoreBytes(wasmBytes());
 	});
 });

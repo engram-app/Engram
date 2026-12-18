@@ -1,11 +1,18 @@
-import { describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
+import { type FrontmatterEmit, frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import {
-	emitFrontmatter,
 	parseFrontmatter,
 	projectNote,
 	splitFrontmatter,
 } from "./frontmatter-codec";
 import { VECTORS } from "./frontmatter-codec.vectors";
+
+let emit: FrontmatterEmit;
+beforeAll(async () => {
+	setSegmentCoreBytes(wasmBytes());
+	emit = await frontmatterEmitter();
+});
 
 describe("frontmatter-codec vectors", () => {
 	for (const v of VECTORS) {
@@ -22,7 +29,7 @@ describe("frontmatter-codec vectors", () => {
 			const { fmBlock, body } = splitFrontmatter(v.markdown);
 			const parsed = fmBlock === null ? { order: [], values: {} } : parseFrontmatter(fmBlock);
 			expect(parsed).not.toBeNull();
-			const projected = projectNote(parsed!.order, parsed!.values, body);
+			const projected = projectNote(parsed!.order, parsed!.values, body, emit);
 			// Re-splitting the projection yields the same structured form (idempotent).
 			const again = splitFrontmatter(projected);
 			const reparsed =
@@ -33,8 +40,8 @@ describe("frontmatter-codec vectors", () => {
 		});
 	}
 
-	test("emitFrontmatter re-renders a degraded key verbatim from raws", () => {
-		const out = emitFrontmatter(
+	test("the emitter re-renders a degraded key verbatim from raws", () => {
+		const out = emit(
 			["good", "bad"],
 			{ good: JSON.stringify("x") },
 			{ bad: "bad: [unclosed\n" },

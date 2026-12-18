@@ -5,7 +5,8 @@ import type { MsgKey } from "@/i18n/ui-text";
 import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
 import { coerceValue, type PropertyType } from "../viewer/property-types";
-import { emitFrontmatter, uniqueKeys } from "./frontmatter-codec";
+import type { FrontmatterEmit } from "../lib/engram-core";
+import { uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
 	text: "",
@@ -22,7 +23,7 @@ const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
  * Checking `values` alone is NOT enough: a DEGRADED key — one whose YAML we
  * could not model, kept verbatim — lives in `order` and the raw map and
  * deliberately never appears in `values`. Waving one of those through puts the
- * name in `order` twice, and since `emitFrontmatter` gives raws precedence the
+ * name in `order` twice, and since the emitter gives raws precedence the
  * other property's value stops being emitted at all. That corruption then
  * materialises and syncs out to the vault.
  */
@@ -370,13 +371,13 @@ export function readRaws(doc: Y.Doc): Record<string, string> {
 }
 
 /** Emit the frontmatter block (inner YAML, no fences) from the live maps. */
-export function emitFrontmatterText(doc: Y.Doc): string {
+export function emitFrontmatterText(doc: Y.Doc, emit: FrontmatterEmit): string {
 	const { values } = frontmatterMaps(doc);
 	const valuesRec: Record<string, string> = {};
 	values.forEach((v, k) => {
 		valuesRec[k] = v;
 	});
-	return emitFrontmatter(keyOrder(doc), valuesRec, readRaws(doc));
+	return emit(keyOrder(doc), valuesRec, readRaws(doc));
 }
 
 /**

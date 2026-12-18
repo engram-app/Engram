@@ -1,10 +1,18 @@
 // Mirrors the backend Elixir Engram.Notes.Frontmatter. Keep byte-compatible:
-// a divergence corrupts notes across web/plugin/backend. Shared vectors in
-// frontmatter-codec.vectors.ts pin the contract. splitFrontmatter is a TS copy
+// a divergence corrupts notes across web/plugin/backend. The block is written
+// by the Rust serializer itself, through engram_core.wasm
+// (`frontmatterEmitter`, lib/engram-core.ts); shared vectors in
+// frontmatter-codec.vectors.ts pin the parse side. splitFrontmatter is a TS copy
 // of the Rust fence rule (native/engram_core/src/frontmatter.rs); the fixture
 // table native/engram_core/fixtures/frontmatter_fence.json pins both. (The
 // plugin's copy still opens only on LF: a follow-up there.)
-import { parse as yamlParse, stringify as yamlStringify } from "yaml";
+import { parse as yamlParse } from "yaml";
+import type { FrontmatterEmit } from "../lib/engram-core";
+
+/** The order with each key once, at its first position (as the emitter does). */
+export function uniqueKeys(order: readonly string[]): string[] {
+	return [...new Set(order)];
+}
 
 const FENCE = "---";
 const CLOSE_MID = /\n---[ \t]*\r?\n/;
@@ -38,18 +46,6 @@ function topLevelKeyOrder(block: string, map: Record<string, unknown>): string[]
 		}
 	}
 	return order;
-}
-
-function ensureTrailingNewline(s: string): string {
-	if (s === "") {
-		return "";
-	}
-	return s.endsWith("\n") ? s : `${s}\n`;
-}
-
-function emitKey(key: string, valueJson: string): string {
-	const value: unknown = JSON.parse(valueJson);
-	return ensureTrailingNewline(yamlStringify({ [key]: value }));
 }
 
 // Length of an opening fence (`---` then LF or CRLF) at the start of `s`, else 0.
@@ -111,40 +107,13 @@ export function parseFrontmatter(
 	return { order, values };
 }
 
-/**
- * The key order with each key once, at its FIRST position. Concurrent lifts of
- * one fence each append to `frontmatter_order` and the CRDT keeps both, so every
- * reader of the order goes through this (the backend's
- * `Frontmatter.unique_order/1` does the same; the Obsidian plugin only once
- * Engram-obsidian#697 ships).
- */
-export function uniqueKeys(order: readonly string[]): string[] {
-	return [...new Set(order)];
-}
-
-export function emitFrontmatter(
-	order: string[],
-	values: Record<string, string>,
-	raws: Record<string, string> = {},
-): string {
-	const has = (m: Record<string, string>, k: string) => Object.hasOwn(m, k);
-	const present = uniqueKeys(order).filter((k) => has(raws, k) || has(values, k));
-	if (present.length === 0) {
-		return "";
-	}
-	let out = "";
-	for (const key of present) {
-		out += has(raws, key) ? ensureTrailingNewline(raws[key]!) : emitKey(key, values[key]!);
-	}
-	return ensureTrailingNewline(out);
-}
-
 export function projectNote(
 	order: string[],
 	values: Record<string, string>,
 	body: string,
+	emit: FrontmatterEmit,
 	raws: Record<string, string> = {},
 ): string {
-	const block = emitFrontmatter(order, values, raws);
+	const block = emit(order, values, raws);
 	return block === "" ? body : `${FENCE}\n${block}${FENCE}\n${body}`;
 }

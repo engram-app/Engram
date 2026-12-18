@@ -11,6 +11,7 @@ import {
 	emitFrontmatterText,
 	frontmatterMaps,
 } from "../../crdt/frontmatter-doc";
+import { type FrontmatterEmit, frontmatterEmitter } from "../../lib/engram-core";
 
 export const COMMIT_DEBOUNCE_MS = 400;
 
@@ -35,17 +36,31 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 	const hostRef = useRef<HTMLDivElement>(null);
 	const viewRef = useRef<EditorView | null>(null);
 	const [invalid, setInvalid] = useState(false);
+	// The writer is engram_core.wasm: it loads once per page, and may be refused
+	// (no WebAssembly, e.g. iOS Lockdown Mode).
+	const [emit, setEmit] = useState<FrontmatterEmit | "unavailable" | null>(null);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
+		let live = true;
+		frontmatterEmitter().then(
+			(loaded) => live && setEmit(() => loaded),
+			() => live && setEmit("unavailable"),
+		);
+		return () => {
+			live = false;
+		};
+	}, []);
+
+	useEffect(() => {
 		const parent = hostRef.current;
-		if (!parent) {
+		if (!parent || typeof emit !== "function") {
 			return;
 		}
 
 		const view = new EditorView({
 			state: EditorState.create({
-				doc: emitFrontmatterText(doc),
+				doc: emitFrontmatterText(doc, emit),
 				extensions: [
 					yaml(),
 					keymap.of(defaultKeymap),
@@ -76,7 +91,7 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 			if (!current || current.hasFocus) {
 				return;
 			}
-			const next = emitFrontmatterText(doc);
+			const next = emitFrontmatterText(doc, emit);
 			if (next !== current.state.doc.toString()) {
 				current.dispatch({
 					changes: { from: 0, to: current.state.doc.length, insert: next },
@@ -95,13 +110,16 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 			view.destroy();
 			viewRef.current = null;
 		};
-	}, [doc]);
+	}, [doc, emit]);
 
 	return (
 		<section aria-label={t("Frontmatter (raw YAML)")}>
 			<div className="select-none px-3 pt-2 font-mono text-muted-foreground text-xs">---</div>
 			<div ref={hostRef} className="px-1" />
 			<div className="select-none px-3 pb-2 font-mono text-muted-foreground text-xs">---</div>
+			{emit === "unavailable" ? (
+				<p className="px-3 pb-1 text-destructive text-xs">{t("Something went wrong")}</p>
+			) : null}
 			{invalid ? (
 				<p className="px-3 pb-1 text-destructive text-xs">{t("Invalid YAML — not saved yet")}</p>
 			) : null}
