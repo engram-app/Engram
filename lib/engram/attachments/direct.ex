@@ -977,15 +977,15 @@ defmodule Engram.Attachments.Direct do
     # Best-effort; abort_storage logs its own failure.
     for r <- rs,
         not keep?.(r),
-        do: _ = Uploads.abort_storage(r.storage_key, r.s3_upload_id, bucket_opts(r))
+        do: _ = Uploads.abort_storage(r.storage_key, r.s3_upload_id, staging_opts_for(r))
 
     :ok
   end
 
   # The staging bucket for a staged session's storage calls, else the
   # attachments bucket.
-  defp bucket_opts(%{server_seal: true}), do: Storage.staging_opts()
-  defp bucket_opts(_r), do: []
+  defp staging_opts_for(%{server_seal: true}), do: Storage.staging_opts()
+  defp staging_opts_for(_r), do: []
 
   defp not_draining(user) do
     if RotationLock.draining?(user.id), do: {:error, :rotation_draining}, else: :ok
@@ -1121,10 +1121,10 @@ defmodule Engram.Attachments.Direct do
     }
   end
 
-  # A staged part: an UploadPart PUT on the staging bucket, pinned to its
-  # key, number, MPU id, plaintext length and SHA-256 (the only presign the
-  # app ever makes on the staging bucket; `test/lint` holds it to that).
-  defp part_url(%Upload{server_seal: true} = up, n, sum) do
+  # One part's UploadPart PUT, pinned to its key, number, MPU id, stored
+  # length and SHA-256. A staged session's goes to the staging bucket (the
+  # only presign the app ever makes there; `test/lint` holds it to that).
+  defp part_url(%Upload{} = up, n, sum) do
     Storage.adapter().sign_url(
       up.storage_key,
       [
@@ -1135,19 +1135,7 @@ defmodule Engram.Attachments.Direct do
           {"content-length", Integer.to_string(sealed_len(up, n))},
           {"x-amz-checksum-sha256", Base.encode64(sum)}
         ]
-      ] ++ Storage.staging_opts()
-    )
-  end
-
-  defp part_url(%Upload{} = up, n, sum) do
-    Storage.adapter().sign_url(up.storage_key,
-      ttl: @url_ttl_s,
-      method: :put,
-      query: [{"partNumber", Integer.to_string(n)}, {"uploadId", up.s3_upload_id}],
-      headers: [
-        {"content-length", Integer.to_string(sealed_len(up, n))},
-        {"x-amz-checksum-sha256", Base.encode64(sum)}
-      ]
+      ] ++ staging_opts_for(up)
     )
   end
 
