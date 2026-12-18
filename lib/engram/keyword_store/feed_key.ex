@@ -7,10 +7,13 @@ defmodule Engram.KeywordStore.FeedKey do
   error cannot carry it.
 
   `gens`: the kwsearch generations the columns are for (the written ones,
-  `Tantivy.Gens.write_gens/0`, or the one a bulk load fills). A generation
-  may tokenize with another stemmer than `language` (`language/2`).
+  `Tantivy.Gens.write_gens/0`, or the one a bulk load fills). Any from 2 on
+  reads kwfeed v2, so the encode makes v2 columns with the word pairs, and
+  may tokenize with another stemmer than `language` (`language/2`). Gen 1
+  gets today's v1 column, byte for byte (`Tantivy.feed_terms/2`).
   """
   alias Engram.KeywordIndex.LangDetect
+  alias Engram.KeywordStore.Tantivy.Gens
 
   @derive {Inspect, only: [:language, :gens]}
   @enforce_keys [:filter_key]
@@ -29,7 +32,7 @@ defmodule Engram.KeywordStore.FeedKey do
       do: %__MODULE__{
         filter_key: filter_key,
         language: language,
-        gens: Engram.KeywordStore.Tantivy.Gens.write_gens()
+        gens: Gens.write_gens()
       },
       else: nil
   end
@@ -47,4 +50,13 @@ defmodule Engram.KeywordStore.FeedKey do
   @spec one_language?(t()) :: boolean()
   def one_language?(%__MODULE__{gens: gens} = key),
     do: Enum.all?(gens, &(language(key, &1) == key.language))
+
+  @doc "Whether this key's columns are encoded as kwfeed v2 (any generation from 2 on)."
+  @spec v2?(t()) :: boolean()
+  def v2?(%__MODULE__{gens: gens}),
+    do: Enum.any?(gens, &Gens.v2?/1)
+
+  @doc "The encoder's `feed:` option for this key: `:v2` (with word pairs) or `true`."
+  @spec feed_mode(t()) :: true | :v2
+  def feed_mode(key), do: if(v2?(key), do: :v2, else: true)
 end

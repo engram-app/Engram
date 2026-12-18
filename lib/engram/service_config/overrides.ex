@@ -104,6 +104,10 @@ defmodule Engram.ServiceConfig.Overrides do
     name_terms_title_weight_pct: {:integer, 0..1_000},
     name_terms_folder_weight_pct: {:integer, 0..1_000},
     name_terms_folder_slots: {:integer, 0..1_000},
+    # kwsearch word-pair weights in percent, 0 = off (kwsearch refuses over
+    # 400): `Engram.KeywordStore.Tantivy.Ranking.weights/0`.
+    kwsearch_w_quoted_pct: {:integer, 0..400},
+    kwsearch_w_adjacent_pct: {:integer, 0..400},
     # Hybrid fusion (`Engram.Search.Fusion`): the RRF k every fusion uses and
     # the keyword leg's weight (percent of the dense leg's) per query shape.
     fusion_rrf_k: {:integer, 1..1_000},

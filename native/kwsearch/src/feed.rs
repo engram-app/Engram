@@ -145,7 +145,11 @@ impl Shards {
         let g = gen_dir(dir, gen);
         let shards = (0..SHARDS)
             .map(|i| {
-                let s = Arc::new(Shard::open(&g.join(format!("s{i:03}")), pool.clone())?);
+                let s = Arc::new(Shard::open_gen(
+                    &g.join(format!("s{i:03}")),
+                    gen,
+                    pool.clone(),
+                )?);
                 pool.register(&s);
                 Ok::<_, tantivy::TantivyError>(s)
             })

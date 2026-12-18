@@ -128,8 +128,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
-    if KeywordStore.feed?() and enabled?() do
-      case with_lock(fn -> run_gens(Gens.walk_order(), System.system_time(:second)) end) do
+    # The epochs are read before the lock, as before generations: a
+    # kwsearch that answers for no generation (unreachable, off) never
+    # takes the lock, and a run that finds the lock held reads nothing past
+    # `/cursor` (review M7).
+    with true <- KeywordStore.feed?() and enabled?(),
+         [_ | _] = epochs <- epochs(Gens.walk_order()) do
+      case with_lock(fn -> run_gens(epochs, System.system_time(:second)) end) do
         :busy ->
           :ok
 
@@ -140,19 +145,22 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
           {:ok, result}
       end
     else
-      :ok
+      _off_or_unreachable -> :ok
     end
   end
 
+  # Each walked generation kwsearch reports, with its gen; one it cannot
+  # report (unreachable, or not held) is left out.
+  defp epochs(gens) do
+    for gen <- gens, {:ok, epoch} <- [Client.epoch(gen)], do: Map.put(epoch, :gen, gen)
+  end
+
   # The first generation with work due runs; the rest wait for a later run.
-  # A generation kwsearch cannot report (unreachable, or not held) is passed.
-  defp run_gens(gens, now) do
-    Enum.reduce_while(gens, :idle, fn gen, idle ->
-      with {:ok, epoch} <- Client.epoch(gen),
-           result when result != :idle <- run(Map.put(epoch, :gen, gen), now) do
-        {:halt, result}
-      else
-        _idle_or_unreachable -> {:cont, idle}
+  defp run_gens(epochs, now) do
+    Enum.reduce_while(epochs, :idle, fn epoch, idle ->
+      case run(epoch, now) do
+        :idle -> {:cont, idle}
+        result -> {:halt, result}
       end
     end)
   end

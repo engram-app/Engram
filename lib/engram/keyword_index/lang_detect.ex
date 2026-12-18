@@ -33,7 +33,7 @@ defmodule Engram.KeywordIndex.LangDetect do
   its script (`ru`, `el`, `ar`) whenever some language is set. A note with
   no Latin-script language is nil, so in kwsearch gen 1 and the sparse
   store its tokens stay raw while a query's get stems: they never meet.
-  From gen 2 on (`Tantivy.Gens.vnext?/1`) such a note is fed with
+  From gen 2 on (`Tantivy.Gens.v2?/1`) such a note is fed with
   `:script` (`for_gen/2`, tokenizer.rs `SCRIPT_ONLY`): Cyrillic, Greek and Arabic tokens stemmed by
   their script, every other token raw, the same stems a query makes. A rule
   on the script, not more lingua models: it costs no memory, and a query is
@@ -57,7 +57,7 @@ defmodule Engram.KeywordIndex.LangDetect do
   `:script` (tokenizer.rs `SCRIPT_ONLY`).
   """
   @spec for_gen(atom() | nil, pos_integer()) :: atom() | nil
-  def for_gen(nil, gen), do: if(Gens.vnext?(gen), do: :script, else: nil)
+  def for_gen(nil, gen), do: if(Gens.v2?(gen), do: :script, else: nil)
   def for_gen(language, _gen), do: language
 
   @doc """

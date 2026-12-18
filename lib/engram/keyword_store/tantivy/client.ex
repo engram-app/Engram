@@ -19,6 +19,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   reasons; a response body is never returned or logged (F15).
   """
 
+  alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.KeywordStore.Tantivy.Token
   alias Engram.Logger.Metadata
@@ -27,8 +28,11 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   @spec search(String.t(), [String.t()], [non_neg_integer()], keyword()) ::
           {:ok, [%{qdrant_id: String.t(), score: float()}]} | {:error, term()}
   def search(user_id, vault_ids, terms, search_opts) do
+    gen = Gens.read_gen()
+
     body =
-      %{gen: Gens.read_gen(), terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
+      %{gen: gen, terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
+      |> Map.merge(Ranking.pair_fields(Keyword.get(search_opts, :pairs), gen))
       |> put_scope(Keyword.get(search_opts, :note_scope))
 
     token = Token.search(user_id, vault_ids, signing_key())

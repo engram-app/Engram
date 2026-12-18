@@ -6,7 +6,8 @@ use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{
-    fnv, id, point_digest, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S,
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Pairs, SearchTerms, Shard, BULK_MAX_AGE_S,
+    MARKER_HOLD_S,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -37,6 +38,25 @@ fn u(n: u64) -> Uuid {
 fn terms_of(p: &Uuid) -> Vec<u8> {
     let h = fnv(p.as_bytes());
     kwfeed::pack((0..3 + h % 5).map(|i| ((h >> (i * 3)) as u32 % 40, 1 + (i as u32 % 3))))
+}
+
+/// A feed column in generation `gen`'s format (kwfeed v1 for gen 1, v2
+/// from `kwfeed::V2_FROM_GEN` on) holding `entries` as body terms.
+pub fn col(gen: i16, entries: &[(u32, u32)]) -> Vec<u8> {
+    if gen < kwfeed::V2_FROM_GEN {
+        kwfeed::pack(entries.iter().copied())
+    } else {
+        kwfeed::pack_v2(false, entries.iter().copied(), [], [])
+    }
+}
+
+/// `r` as a row of generation `gen`, its terms in that generation's format.
+fn to_gen(r: &mut Row, gen: i16) {
+    r.gen = gen;
+    r.terms = r
+        .terms
+        .take()
+        .map(|t| col(gen, &kwfeed::unpack(&t).unwrap()));
 }
 
 fn len_of(terms: &[u8]) -> u64 {
@@ -107,7 +127,8 @@ fn points(s: &Shard) -> HashSet<Uuid> {
 }
 
 fn hits(s: &Shard, user: &Uuid, vault: &Uuid, terms: &[u32]) -> Vec<(Uuid, f32)> {
-    s.search(user, &[*vault], terms, None, &[], 100).unwrap()
+    s.search(user, &[*vault], SearchTerms::terms(terms), None, &[], 100)
+        .unwrap()
 }
 
 // Task 4a: the exact 2-point-loss sequence from the POC crash run. Pass A
@@ -2072,7 +2093,7 @@ fn an_index_from_another_schema_version_rebuilds() {
     assert_eq!(a.resume(), (0, 0));
     assert_eq!(
         std::fs::read_to_string(d.join("schema")).unwrap(),
-        crate::shard::SCHEMA_VERSION.to_string()
+        crate::shard::GEN1_SCHEMA_VERSION.to_string()
     );
     drop(a);
     assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(1), e);
@@ -2122,7 +2143,7 @@ fn put_doc(index: &crate::feed::Index, gen: i16, user: Uuid, vault: Uuid, point:
         None,
     );
     for r in &mut rows.out {
-        r.gen = gen;
+        to_gen(r, gen);
     }
     apply_all(index.gens[&gen].of(&user), &rows.out);
 }
@@ -2236,7 +2257,7 @@ fn a_crash_mid_build_leaves_gen1_serving_and_gen2_resuming() {
         None,
     );
     for r in &mut rows.out {
-        r.gen = 2;
+        to_gen(r, 2);
     }
     let s2 = a.gens[&2].of(&user);
     s2.apply(&rows.out.iter().collect::<Vec<_>>(), MB, NOW)
@@ -2519,8 +2540,12 @@ fn search_matches_the_reference_query_under_every_filter() {
                             inc.map(|i| i.len()),
                             exc.len()
                         );
-                        let got = c.s.search(&a, vs, q, *inc, exc, limit).unwrap();
-                        let want = c.s.search_reference(&a, vs, q, *inc, exc, limit).unwrap();
+                        let got =
+                            c.s.search(&a, vs, SearchTerms::terms(q), *inc, exc, limit)
+                                .unwrap();
+                        let want =
+                            c.s.search_reference(&a, vs, SearchTerms::terms(q), *inc, exc, limit)
+                                .unwrap();
                         assert_same_hits(&got, &want, &what);
                     }
                 }
@@ -2529,11 +2554,18 @@ fn search_matches_the_reference_query_under_every_filter() {
     }
     // The other user sees only its own docs, never u(1)'s on shared dims.
     let mine: HashSet<Uuid> =
-        c.s.search(&u(2), &[other], &[0, 1, 2], None, &[], 1000)
-            .unwrap()
-            .into_iter()
-            .map(|h| h.0)
-            .collect();
+        c.s.search(
+            &u(2),
+            &[other],
+            SearchTerms::terms(&[0, 1, 2]),
+            None,
+            &[],
+            1000,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|h| h.0)
+        .collect();
     assert!(!mine.is_empty() && mine.iter().all(|p| p.as_u64_pair().0 == 41));
 }
 
@@ -2548,11 +2580,13 @@ fn top_k_search_skips_docs_that_cannot_reach_the_top() {
     let (a, v) = (u(1), &c.vaults);
     let q = [0, 1, 2, 3];
     let matching =
-        c.s.search_reference(&a, v, &q, None, &[], 100_000)
+        c.s.search_reference(&a, v, SearchTerms::terms(&q), None, &[], 100_000)
             .unwrap()
             .len() as u64;
     c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
-    let got = c.s.search(&a, v, &q, None, &[], 10).unwrap();
+    let got =
+        c.s.search(&a, v, SearchTerms::terms(&q), None, &[], 10)
+            .unwrap();
     let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(got.len(), 10);
     assert!(
@@ -2572,10 +2606,12 @@ fn a_narrow_scope_scores_only_its_own_docs() {
     let q = [0, 1, 2, 3];
     let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
     c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
-    let got = c.s.search(&a, &c.vaults, &q, Some(&few), &[], 100).unwrap();
+    let got =
+        c.s.search(&a, &c.vaults, SearchTerms::terms(&q), Some(&few), &[], 100)
+            .unwrap();
     let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
     let want =
-        c.s.search_reference(&a, &c.vaults, &q, Some(&few), &[], 100)
+        c.s.search_reference(&a, &c.vaults, SearchTerms::terms(&q), Some(&few), &[], 100)
             .unwrap();
     assert_same_hits(&got, &want, "include of 4 notes");
     assert!(scored <= 40, "scored {scored} docs for a 40-chunk include");
@@ -2599,10 +2635,12 @@ fn a_narrow_scope_scores_only_its_own_docs() {
         .collect();
     apply_all(&c.s, &rows);
     c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
-    let got = c.s.search(&a, &[small], &q, None, &[], 10).unwrap();
+    let got =
+        c.s.search(&a, &[small], SearchTerms::terms(&q), None, &[], 10)
+            .unwrap();
     let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
     let want =
-        c.s.search_reference(&a, &[small], &q, None, &[], 10)
+        c.s.search_reference(&a, &[small], SearchTerms::terms(&q), None, &[], 10)
             .unwrap();
     assert_same_hits(&got, &want, "5-doc vault");
     assert_eq!(got.len(), 5);
@@ -2630,9 +2668,11 @@ fn a_wide_include_keeps_block_wand() {
         "a {}-note include (5% of the tenant) keeps Block-WAND",
         wide.len()
     );
-    let got = c.s.search(&a, &c.vaults, &q, Some(&wide), &[], 10).unwrap();
+    let got =
+        c.s.search(&a, &c.vaults, SearchTerms::terms(&q), Some(&wide), &[], 10)
+            .unwrap();
     let want =
-        c.s.search_reference(&a, &c.vaults, &q, Some(&wide), &[], 10)
+        c.s.search_reference(&a, &c.vaults, SearchTerms::terms(&q), Some(&wide), &[], 10)
             .unwrap();
     assert_same_hits(&got, &want, "include of 5% of the notes");
 }
@@ -2789,13 +2829,15 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
     let after2 = apply(&seg2);
     assert!(after2 >= 2, "a multi-segment shard: {after1} then {after2}");
     let want = s
-        .search_reference(&a, &[va], &[0, 9], None, &[], 5)
+        .search_reference(&a, &[va], SearchTerms::terms(&[0, 9]), None, &[], 5)
         .unwrap();
     assert_eq!(want[0].0, best, "the 400-token doc is the true top hit");
     for limit in 1..=5 {
-        let got = s.search(&a, &[va], &[0, 9], None, &[], limit).unwrap();
+        let got = s
+            .search(&a, &[va], SearchTerms::terms(&[0, 9]), None, &[], limit)
+            .unwrap();
         let want = s
-            .search_reference(&a, &[va], &[0, 9], None, &[], limit)
+            .search_reference(&a, &[va], SearchTerms::terms(&[0, 9]), None, &[], limit)
             .unwrap();
         assert_same_hits(&got, &want, &format!("limit {limit}"));
     }
@@ -2938,10 +2980,24 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                 exc.len()
             );
             let got = s
-                .search(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .search(
+                    &user,
+                    &vs,
+                    SearchTerms::terms(&q),
+                    inc.as_deref(),
+                    &exc,
+                    limit,
+                )
                 .unwrap();
             let want = s
-                .search_reference(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .search_reference(
+                    &user,
+                    &vs,
+                    SearchTerms::terms(&q),
+                    inc.as_deref(),
+                    &exc,
+                    limit,
+                )
                 .unwrap();
             assert_same_hits(&got, &want, &what);
         }
@@ -2970,4 +3026,252 @@ fn bm25_constants_match_tantivy() {
         let want = idf * (1.0 + BM25_K1) * t / (t + BM25_K1 * (1.0 - BM25_B));
         assert!(near(w.score(0, tf), want), "B at tf {tf}");
     }
+}
+
+/// A gen 2 (kwfeed v2) upsert: body terms and word pairs.
+fn up_v2(
+    seq: i64,
+    user: Uuid,
+    vault: Uuid,
+    point: Uuid,
+    body: &[(u32, u32)],
+    pairs: &[(u32, u32)],
+) -> Row {
+    Row {
+        gen: 2,
+        terms: Some(kwfeed::pack_v2(false, body.to_vec(), [], pairs.to_vec())),
+        ..up(
+            seq,
+            user,
+            vault,
+            Uuid::from_u64_pair(70, seq as u64),
+            point,
+            &BTreeMap::new(),
+        )
+    }
+}
+
+fn quoted(terms: &[u32], w: f32) -> Pairs<'_> {
+    Pairs {
+        quoted: terms,
+        w_quoted: w,
+        ..Pairs::default()
+    }
+}
+
+// Index vnext word pairs: two docs with the same body terms and lengths
+// tie on a plain query; the one holding the query's pair ranks first once
+// the pair is sent, by a bounded boost, and the other doc's score does not
+// move (pairs live in `tp`, so body norms and stats are untouched).
+#[test]
+fn a_pair_ranks_the_exact_pair_higher_and_moves_no_body_score() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let (hit, other) = (u(10), u(11));
+    let body = [(1, 1), (2, 1), (3, 4)];
+    let mut rows = vec![
+        up_v2(1, user, vault, hit, &body, &[(100, 1), (101, 1)]),
+        up_v2(2, user, vault, other, &body, &[(102, 1), (103, 1)]),
+    ];
+    // Filler docs so the pair and body idfs are realistic.
+    for i in 0..50 {
+        rows.push(up_v2(
+            10 + i,
+            user,
+            vault,
+            u(100 + i as u64),
+            &[(3, 2), (9, 1)],
+            &[(104, 1)],
+        ));
+    }
+    apply_all(&s, &rows);
+    let plain = s
+        .search(&user, &[vault], SearchTerms::terms(&[1, 2]), None, &[], 10)
+        .unwrap();
+    assert_eq!(plain.len(), 2);
+    assert_eq!(plain[0].1, plain[1].1, "same body, same score: {plain:?}");
+    let boosted = s
+        .search(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[1, 2]).with_pairs(quoted(&[100], 2.0)),
+            None,
+            &[],
+            10,
+        )
+        .unwrap();
+    assert_eq!(boosted[0].0, hit);
+    let other_score = boosted.iter().find(|h| h.0 == other).unwrap().1;
+    assert_eq!(
+        other_score, plain[0].1,
+        "a doc without the pair keeps its score"
+    );
+    // Bounded: a pair adds at most w * idf * (K1 + 1), never unbounded tf.
+    let n = 52.0f32;
+    let idf_max = (1.0 + (n - 1.0 + 0.5) / (1.0 + 0.5)).ln();
+    let lift = boosted[0].1 - plain[0].1;
+    assert!(
+        lift > 0.0 && lift <= 2.0 * idf_max * 2.2 * 1.001,
+        "lift {lift}"
+    );
+    // The low adjacent weight lifts less than the quoted one; 0 sends nothing.
+    let adjacent = |w| Pairs {
+        adjacent: &[100],
+        w_adjacent: w,
+        ..Pairs::default()
+    };
+    let low = s
+        .search(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[1, 2]).with_pairs(adjacent(0.3)),
+            None,
+            &[],
+            10,
+        )
+        .unwrap();
+    assert_eq!(low[0].0, hit);
+    assert!(low[0].1 - plain[0].1 < lift);
+    let off = s
+        .search(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[1, 2]).with_pairs(adjacent(0.0)),
+            None,
+            &[],
+            10,
+        )
+        .unwrap();
+    assert_eq!(off, plain);
+    // Pruned search equals the unpruned reference with pairs on.
+    let want = s
+        .search_reference(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[1, 2, 3]).with_pairs(quoted(&[100, 104], 2.0)),
+            None,
+            &[],
+            5,
+        )
+        .unwrap();
+    let got = s
+        .search(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[1, 2, 3]).with_pairs(quoted(&[100, 104], 2.0)),
+            None,
+            &[],
+            5,
+        )
+        .unwrap();
+    assert_same_hits(&got, &want, "pairs");
+}
+
+// Pair tokens are their own user total: added on upsert, taken off on
+// delete, and never counted in the body token total.
+#[test]
+fn pair_tokens_keep_their_own_user_total() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    apply_all(
+        &s,
+        &[up_v2(
+            1,
+            user,
+            vault,
+            u(10),
+            &[(1, 2), (2, 1)],
+            &[(100, 3), (101, 1)],
+        )],
+    );
+    assert_eq!(s.user_stats(&user), (1, 3));
+    assert_eq!(s.user_pair_tokens(&user), 4);
+    let mut del = up(
+        2,
+        user,
+        vault,
+        Uuid::from_u64_pair(70, 1),
+        u(10),
+        &BTreeMap::new(),
+    );
+    del.op = kwfeed::DELETE_POINTS;
+    del.note = None;
+    del.terms = None;
+    apply_all(&s, &[del]);
+    assert_eq!(s.user_stats(&user), (0, 0));
+    assert_eq!(s.user_pair_tokens(&user), 0);
+}
+
+// A gen 1 row is v1 (no pairs, a v2 column there is malformed) and a gen 2
+// row is v2: kwsearch picks the codec by the row's generation.
+#[test]
+fn the_codec_follows_the_row_generation() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let mut bad = up_v2(1, user, vault, u(10), &[(1, 1)], &[(100, 1)]);
+    bad.gen = 1;
+    let refs = [&bad];
+    let a = s.apply(&refs, MB, NOW).unwrap();
+    s.commit((1, 1), 0, NOW, TTL).unwrap();
+    assert!(
+        points(&s).is_empty(),
+        "v2 bytes on a gen 1 row are refused: {a:?}"
+    );
+    apply_all(&s, &[up_v2(2, user, vault, u(11), &[(1, 1)], &[(100, 1)])]);
+    assert_eq!(points(&s), HashSet::from([u(11)]));
+    assert_eq!(s.user_pair_tokens(&user), 1);
+}
+
+// Gen 1 keeps today's schema byte for byte (rollback opens it with the
+// pre-pairs binary): no pair field, v1 rows, and pairs in a search change
+// nothing. An existing index always opens with the schema it holds.
+#[test]
+fn gen_1_keeps_its_schema_and_ignores_pairs() {
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 1, WriterPool::unbounded()).unwrap();
+    let body: BTreeMap<u32, u32> = BTreeMap::from([(1, 1), (2, 1)]);
+    apply_all(&s, &[up(1, u(1), u(2), u(3), u(10), &body)]);
+    let terms = [1, 2];
+    let ask = |s: &Shard, pairs| {
+        s.search(
+            &u(1),
+            &[u(2)],
+            SearchTerms::terms(&terms).with_pairs(pairs),
+            None,
+            &[],
+            10,
+        )
+        .unwrap()
+    };
+    let plain = ask(&s, Pairs::default());
+    assert_eq!(plain.len(), 1);
+    assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
+    s.close_writer();
+    drop(s);
+    let names = |schema: &tantivy::schema::Schema| {
+        schema
+            .fields()
+            .map(|(_, e)| e.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    let on_disk = tantivy::Index::open_in_dir(dir.path()).unwrap().schema();
+    assert_eq!(
+        names(&on_disk),
+        [
+            "t", "point", "note", "vault", "user", "unote", "ph", "pl", "len", "crc", "vh", "vl",
+            "mnote", "muser", "mvault", "stamp", "mhaskeep", "mkeep", "mexp", "mat", "suser",
+            "sdocs", "stokens"
+        ]
+    );
+    assert_eq!(on_disk, crate::shard::schema_for(1).0);
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
+    // A new gen 2 index has the pair fields, last.
+    assert_eq!(
+        names(&crate::shard::schema_for(2).0)[23..],
+        ["tp", "lenp", "stokens_p"]
+    );
 }

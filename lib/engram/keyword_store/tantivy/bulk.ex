@@ -193,8 +193,9 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   end
 
   # The batch fills one generation, so its docs carry that generation's
-  # tokens alone (`Tantivy.feed_terms/2`): gen 1's as they always were
-  # (rollback depends on it), gen 2's with its script stems.
+  # tokens and format alone (`Tantivy.feed_terms/2`): today's v1 column for
+  # gen 1 (rollback depends on it), v2 with word pairs and its script stems
+  # from gen 2 on.
   defp for_gen(nil, _gen), do: nil
   defp for_gen(key, gen), do: %{key | gens: [gen]}
 

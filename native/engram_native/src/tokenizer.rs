@@ -217,6 +217,54 @@ pub fn for_each_raw<'s>(norm: &'s str, mut f: impl FnMut(&'s str, bool)) {
     }
 }
 
+/// The one rule for word pairs (kwsearch index vnext), shared by documents
+/// and queries: fed each raw token in order (`for_each_raw`) as its phrase
+/// form (`phrase_seq`'s: the stem where the language has one, else the
+/// word), it yields each adjacent pair. A CJK token breaks the chain (its
+/// runs are already char bigrams), so no pair holds one. Generic so the
+/// counting pass can pair interned token ids instead of strings.
+pub struct Adjacent<T> {
+    prev: Option<T>,
+}
+
+impl<T: Copy> Default for Adjacent<T> {
+    fn default() -> Self {
+        Adjacent { prev: None }
+    }
+}
+
+impl<T: Copy> Adjacent<T> {
+    pub fn next(&mut self, form: T, stemmable: bool) -> Option<(T, T)> {
+        let prev = std::mem::replace(&mut self.prev, stemmable.then_some(form));
+        prev.filter(|_| stemmable).map(|p| (p, form))
+    }
+}
+
+/// A raw token's phrase form: its stem when it has one, else itself.
+pub fn phrase_form<'s>(token: &'s str, stemmable: bool, lang: Option<&str>) -> Cow<'s, str> {
+    match stemmable.then(|| stem_of(token, lang)).flatten() {
+        Some(s) => Cow::Owned(s),
+        None => Cow::Borrowed(token),
+    }
+}
+
+/// Each adjacent word pair of `text` in phrase form, in order (`Adjacent`).
+pub fn phrase_pairs(text: &str, lang: Option<&str>) -> Vec<(String, String)> {
+    let mut buf = String::new();
+    let norm = normalize(text, &mut buf);
+    let mut forms: Vec<(String, bool)> = Vec::new();
+    for_each_raw(&norm, |token, stemmable| {
+        forms.push((phrase_form(token, stemmable, lang).into_owned(), stemmable));
+    });
+    let mut adj = Adjacent::default();
+    forms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, stemmable))| adj.next(i, *stemmable))
+        .map(|(a, b)| (forms[a].0.clone(), forms[b].0.clone()))
+        .collect()
+}
+
 /// `{tokens, raw_len}` exactly as `Tokenizer.tokens_with_len/2`.
 pub fn tokens_with_len(text: &str, lang: Option<&str>) -> (Vec<String>, usize) {
     let (out, raw) = tokenize(text, lang);
@@ -327,5 +375,45 @@ mod tests {
                 "{text:?} {lang:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::phrase_pairs;
+
+    fn p(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    #[test]
+    fn adjacent_words_pair_in_phrase_form() {
+        // Stemmed where the language has a stemmer, so inflections meet.
+        assert_eq!(
+            phrase_pairs("Running shoes, fast!", Some("en")),
+            vec![p("run", "shoe"), p("shoe", "fast")]
+        );
+        assert_eq!(
+            phrase_pairs("run shoe fast", Some("en")),
+            phrase_pairs("Running shoes, fast!", Some("en"))
+        );
+        // No language: raw words.
+        assert_eq!(
+            phrase_pairs("Running shoes", None),
+            vec![p("running", "shoes")]
+        );
+        assert_eq!(phrase_pairs("one", Some("en")), vec![]);
+        assert_eq!(phrase_pairs("", None), vec![]);
+        // A repeated pair is yielded each time (the feed counts it).
+        assert_eq!(phrase_pairs("a b a b", None).len(), 3);
+    }
+
+    #[test]
+    fn a_cjk_run_breaks_the_chain_and_never_pairs() {
+        assert_eq!(
+            phrase_pairs("abc 東京都 def ghi", None),
+            vec![p("def", "ghi")]
+        );
+        assert_eq!(phrase_pairs("東京都庁", None), vec![]);
     }
 }

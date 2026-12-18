@@ -1405,8 +1405,12 @@ defmodule Engram.Search do
         language = detect_query_language(query)
 
         case KeywordIndex.module().encode_query(query, filter_key, language) do
-          %{indices: []} -> :no_vault
-          sparse -> {:ok, sparse}
+          %{indices: []} ->
+            :no_vault
+
+          sparse ->
+            {:ok,
+             Engram.KeywordStore.Tantivy.with_query_pairs(sparse, query, filter_key, language)}
         end
 
       {:error, :no_dek} ->
