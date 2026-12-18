@@ -25,10 +25,10 @@ defmodule Engram.ObanWorkerTimeoutTest do
   # catch that.
   use ExUnit.Case, async: true
 
-  # The longest any single job may run. Above this a job is not slow, it is
-  # stuck: `Lifeline`'s own `rescue_after` default is 60 minutes, so a timeout
-  # beyond it would be dead code.
-  @ceiling :timer.minutes(60)
+  # The longest any single job may run (`Jobs.longest_timeout/0`, 55 min).
+  # Above this a job is not slow, it is stuck, and at Lifeline's 60 min
+  # `rescue_after` a still-running job would be rescued and started twice.
+  @ceiling Engram.Jobs.longest_timeout()
 
   defp oban_workers, do: Engram.Test.ObanWorkers.all()
 

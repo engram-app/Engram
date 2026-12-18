@@ -282,13 +282,27 @@ defmodule Engram.Jobs do
   def unique_keys, do: Map.keys(@unique)
 
   # `Oban.Plugins.Lifeline` puts a job still `executing` after this long back
-  # to `available`. It must outlast the slowest worker's `timeout/1` (60 min:
-  # AccountExport, CleanupVault, RotateUserMasterKey, RotateUserDek,
-  # MigrateUserProvider, BackfillCrdtState, BackfillCrdtHead), or a run that
+  # to `available`. It must outlast every worker's `timeout/1`, or a run that
   # uses its whole budget is rescued while still running and started twice.
-  # Oban's default is 60 min, equal to those timeouts. ObanLifelineTest holds
-  # this above every worker's timeout, so a new slower worker fails CI.
-  @lifeline_rescue_after :timer.minutes(90)
+  # Seven workers used to sit at exactly 60 min, equal to this (AccountExport,
+  # CleanupVault, RotateUserMasterKey, RotateUserDek, MigrateUserProvider,
+  # BackfillCrdtState, BackfillCrdtHead); they now take `longest_timeout/0`.
+  #
+  # Kept at Oban's 60 min, not raised: it is also how long a job a deploy or
+  # an OOM kill cut stays `executing`. Attachment verify calls a row stuck at
+  # 75 min (`Verify.stuck_after_seconds/0`, and the prod Grafana alert at
+  # 4500 s), so a later rescue pages on every deploy that cuts a verify, and
+  # an orphaned embed waits that much longer for its vectors.
+  # ObanLifelineTest holds both bounds.
+  @lifeline_rescue_after :timer.minutes(60)
+
+  # The longest `timeout/1` a worker may have: under the rescue by more than
+  # Lifeline's 1 min interval plus the kill's ack.
+  @longest_timeout :timer.minutes(55)
+
+  @doc "The longest `timeout/1` any worker may return, in milliseconds."
+  @spec longest_timeout() :: pos_integer()
+  def longest_timeout, do: @longest_timeout
 
   @doc "Milliseconds `Oban.Plugins.Lifeline` waits before rescuing an `executing` job."
   @spec lifeline_rescue_after() :: pos_integer()

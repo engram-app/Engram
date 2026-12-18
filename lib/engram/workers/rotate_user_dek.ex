@@ -36,7 +36,7 @@ defmodule Engram.Workers.RotateUserDek do
 
   alias Engram.Crypto.UserDekRotation
 
-  # 60 min, the Lifeline `rescue_after` ceiling — the longest value that is
+  # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after` — the longest value that is
   # not dead code. Generous because this queue is operator-triggered and
   # not user-facing, so a held slot costs little.
   #
@@ -53,7 +53,7 @@ defmodule Engram.Workers.RotateUserDek do
   # than that is already unprotected regardless of this timeout. See
   # #1496 for the timeout and #1507 for that gap.
   @impl Oban.Worker
-  def timeout(_job), do: :timer.minutes(60)
+  def timeout(_job), do: Engram.Jobs.longest_timeout()
 
   # While the v5 rebuild is `on`, a rotation would re-encrypt payloads the
   # pass is rewriting: wait it out, writing nothing (Task 16.4).
