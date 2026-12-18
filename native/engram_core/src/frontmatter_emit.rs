@@ -697,12 +697,15 @@ mod tests {
     }
 
     /// The inputs. `block` is computed by `emit`, then reviewed in the diff.
-    fn inputs() -> Vec<(
+    /// A fixture row's inputs: name, order, values, raws.
+    type Input = (
         &'static str,
         Vec<String>,
         BTreeMap<String, String>,
         BTreeMap<String, String>,
-    )> {
+    );
+
+    fn inputs() -> Vec<Input> {
         let none = BTreeMap::new;
         vec![
             ("empty order", s(&[]), m(&[]), none()),
