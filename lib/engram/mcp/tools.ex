@@ -1513,7 +1513,8 @@ defmodule Engram.MCP.Tools do
         "Get the endpoints and this account's limits for uploading an attachment " <>
           "(any file type except executables). Returns how to send the file yourself " <>
           "using the credential already authorizing this connection: one raw request " <>
-          "for small files, a resumable parts protocol above max_body_bytes. The bytes " <>
+          "for small files, a resumable parts protocol above max_body_bytes, and " <>
+          "direct-to-storage for large files when offered. The bytes " <>
           "do not pass through this tool. Call before uploading to learn the size cap " <>
           "and which file types the plan allows.",
       inputSchema: %{
@@ -1533,6 +1534,23 @@ defmodule Engram.MCP.Tools do
           "max_body_bytes" => %{
             "type" => "integer",
             "description" => "Largest file a single raw POST accepts"
+          },
+          "staged_uploads_url" => %{
+            "type" => "string",
+            "description" =>
+              "When offered: start URL of direct-to-storage uploads for large files"
+          },
+          "staged_part_size" => %{
+            "type" => "integer",
+            "description" => "Plaintext part size of a direct-to-storage upload"
+          },
+          "staged_min_bytes" => %{
+            "type" => "integer",
+            "description" => "Smallest file a direct-to-storage upload accepts"
+          },
+          "staged_max_bytes" => %{
+            "type" => "integer",
+            "description" => "Largest file a direct-to-storage upload accepts"
           },
           "vault_id" => %{"type" => "string", "description" => "Send as the x-vault-id header"},
           # Null means uncapped. The prose renders that as "unlimited"; a
