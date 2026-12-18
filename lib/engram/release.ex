@@ -332,7 +332,7 @@ defmodule Engram.Release do
         [
           Engram.Release.NotesPathContract.step(),
           Engram.Release.ChunksContract.step(),
-            Engram.Release.IndexContract.step()
+          Engram.Release.IndexContract.step()
         ]
 
   @doc """
