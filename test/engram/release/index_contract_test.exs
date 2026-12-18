@@ -26,6 +26,22 @@ defmodule Engram.Release.IndexContractTest do
            vault_daily_metrics_user_id_index notes_user_id_vault_id_folder_hmac_index)
   @tables ~w(name_terms chunk_points)
 
+  # `mix test` builds the DB through `Engram.Release.migrate/0`, which runs
+  # the boot step: the test DB starts in the POST state, without these two.
+  # Each test puts them back (as the migrations' `down` does) and exit
+  # returns the DB to the post state, the way ChunksContractTest does.
+  @old_indexes [
+    {"notes_reconcile_due_v2",
+     """
+     CREATE INDEX notes_reconcile_due_v2 ON notes (updated_at)
+       WHERE kind = 'note' AND deleted_at IS NULL
+         AND (embed_hash IS NULL OR embed_hash <> content_hash OR dense_indexed_hash IS NULL)
+         AND (embed_budget_parked IS NOT TRUE OR embed_hash IS DISTINCT FROM content_hash)
+     """},
+    {"chunk_points_note_id_position_index",
+     "CREATE UNIQUE INDEX chunk_points_note_id_position_index ON chunk_points (note_id, position)"}
+  ]
+
   defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
 
   defp indexes(names) do
@@ -62,11 +78,18 @@ defmodule Engram.Release.IndexContractTest do
 
         Repo.query!(
           "SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = indexname)",
-          [@dropped ++ @covers ++ ["notes_reconcile_due_v3"]]
+          [@covers ++ ["notes_reconcile_due_v3"]]
         ).rows
       end)
 
-    assert length(defs) == 5, "test DB lacks the T1a indexes: #{inspect(defs)}"
+    unboxed(fn ->
+      for {name, ddl} <- @old_indexes do
+        Repo.query!("DROP INDEX IF EXISTS #{name}")
+        Repo.query!(ddl)
+      end
+    end)
+
+    assert length(defs) == 3, "test DB lacks the T1a indexes: #{inspect(defs)}"
 
     on_exit(fn ->
       unboxed(fn ->
@@ -92,10 +115,15 @@ defmodule Engram.Release.IndexContractTest do
           Repo.query!(ddl)
         end
 
-        Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
+        for {name, _} <- @old_indexes, do: Repo.query!("DROP INDEX IF EXISTS #{name}")
+
+        Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [
+          [IndexContract.name(), "index_key_swap"]
+        ])
       end)
 
       Engram.DataMigrations.reset_cache()
+      :ok = unboxed(fn -> Engram.DataMigrations.mark_done(IndexContract.name(), 1) end)
     end)
 
     :ok
