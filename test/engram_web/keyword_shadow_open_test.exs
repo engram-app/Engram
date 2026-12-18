@@ -53,6 +53,33 @@ defmodule EngramWeb.KeywordShadowOpenTest do
     assert_received {@open_event, ^ref, %{tantivy_rank: 1}, %{found_by: :tantivy}}
   end
 
+  # A note get_notes leaves out for the call's byte budget was not opened:
+  # only the note whose content came back is ranked.
+  test "MCP get_notes: a note cut for the byte budget is not an open",
+       %{user: user, vault: vault, ref: ref} do
+    big = String.duplicate("x", div(Engram.MCP.Handlers.get_notes_budget(), 2) + 1)
+
+    [b1, b2] =
+      for p <- ["B1.md", "B2.md"] do
+        {:ok, n} =
+          Engram.Notes.upsert_note(user, vault, %{"path" => p, "content" => big}, actor: "api")
+
+        n
+      end
+
+    :ok = Opens.record(user.id, [b1.id, b2.id], [])
+
+    assert {:ok, _text, %{"notes" => [first, second]}} =
+             Engram.MCP.Handlers.handle("get_notes", user, vault, %{
+               "paths" => ["B1.md", "B2.md"]
+             })
+
+    assert first["content"] == big
+    refute Map.has_key?(second, "content")
+    assert_received {@open_event, ^ref, %{tantivy_rank: 1}, _}
+    refute_received {@open_event, ^ref, _, _}
+  end
+
   test "no recent compare: the read is served and nothing is emitted",
        %{conn: conn, note: note, ref: ref} do
     assert %{"id" => _} = conn |> get(~p"/api/notes/by-id/#{note.id}") |> json_response(200)

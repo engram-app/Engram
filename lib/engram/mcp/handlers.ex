@@ -2592,11 +2592,12 @@ defmodule Engram.MCP.Handlers do
             {{text, payload, nil}, spent}
 
           note ->
-            # A read the keyword shadow compare may rank (`Shadow.Opens`).
-            :ok = Opens.opened(user.id, note.id)
             size = if outline?, do: 0, else: byte_size(note.content || "")
 
             if spent == 0 or spent + size <= @get_notes_budget do
+              # A read the keyword shadow compare may rank (`Shadow.Opens`);
+              # a note cut for the budget below was not opened.
+              :ok = Opens.opened(user.id, note.id)
               {text, payload} = render_note(note, outline?, gate, mode)
               {{text, payload, link_source(note, links)}, spent + size}
             else
