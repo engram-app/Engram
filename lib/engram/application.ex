@@ -57,15 +57,20 @@ defmodule Engram.Application do
   # it must never stop the boot, and the cron is the backstop.
   defp maybe_enqueue_analytics_partitions do
     if Application.get_env(:engram, :analytics_partitions_on_boot, true) do
-      try do
-        Oban.insert(Engram.Workers.AnalyticsPartitions.new(%{}))
-      rescue
-        e ->
-          require Logger
-          Logger.warning("analytics_partitions boot enqueue failed: #{Exception.message(e)}")
+      case Oban.insert(Engram.Workers.AnalyticsPartitions.new(%{})) do
+        {:ok, _job} -> :ok
+        {:error, reason} -> log_analytics_partitions_enqueue_failure(inspect(reason))
       end
     end
 
+    :ok
+  rescue
+    e -> log_analytics_partitions_enqueue_failure(Exception.message(e))
+  end
+
+  defp log_analytics_partitions_enqueue_failure(why) do
+    require Logger
+    Logger.warning("analytics_partitions boot enqueue failed: #{why}")
     :ok
   end
 
