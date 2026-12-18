@@ -305,6 +305,9 @@ config :engram, Oban,
         {"28 * * * *", Engram.Workers.InstallPingsPruner},
         # analytics_events: two-year retention.
         {"58 * * * *", Engram.Workers.AnalyticsEventsPrune},
+        # analytics_events monthly partitions, created ahead of time (no-op
+        # while the table is unpartitioned).
+        {"40 9 * * *", Engram.Workers.AnalyticsPartitions},
         # Hard delete of notes trashed > 30 days ago, a small paced batch
         # per run; a no-op until the `trash_purge` flag is on.
         {"22 * * * *", Engram.Workers.TrashPurge},
@@ -721,6 +724,15 @@ config :engram, :user_code_rate_limit, limit: 20, period_ms: 60_000
 # body-less (HEAD) responses natively, so no shim is needed for HEAD requests.
 config :ex_aws, :http_client, Engram.Aws.ReqClient
 config :ex_aws, :req_opts, receive_timeout: 30_000
+
+# A presigned URL stops working when the credentials that signed it expire.
+# With static keys that never happens; with ECS task-role credentials ex_aws
+# keeps signing with its cached set until this long before it expires
+# (default 5 min). 15 min outlives the 10 min direct-attachment URLs
+# (Engram.Attachments.Direct.url_ttl_seconds/0) with 5 min to spare; the
+# test in test/engram/aws/credentials_test.exs holds that. Compile-time in
+# ex_aws (Application.compile_env), so it must live here, not runtime.exs.
+config :ex_aws, :auth_refresh_lead_time, 15 * 60 * 1000
 
 # joken_jwks drives its Tesla client with Erlang's built-in httpc adapter, so
 # the JWKS verification path needs no hackney. dev.exs and test.exs set this

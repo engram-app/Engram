@@ -52,6 +52,9 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   @doc false
   def batch, do: @batch
 
+  @doc "The high-volume raw event names (the partition job puts them in each month's raw leaf)."
+  def raw_events, do: @raw_events
+
   @doc "Days the high-volume raw events are kept (Insights clamps its raw reads to it)."
   def raw_retention_days, do: @raw_retention_days
 

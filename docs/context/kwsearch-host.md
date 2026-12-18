@@ -38,3 +38,7 @@ The heap is a ceiling, not an allocation: a writer's segment arena exists only w
 ## Backend side
 
 The backend trusts the kwsearch listener cert via `KWSEARCH_CA_PEM` (inline PEM, wins) or `KWSEARCH_CA_FILE`; see `docs/context/environment-variables.md`.
+
+## Metrics (GET /metrics, bearer `KW_METRICS_TOKEN_FILE`)
+
+kwsearch reports its own host view, so no node_exporter or cAdvisor runs beside it (`native/kwsearch/src/sys.rs`): `kwsearch_cgroup_*` is the systemd unit (prod, `MemoryMax=700M`) or the container (staging); `kwsearch_disk_*` is the filesystem and block device under `KW_DATA` (staging's btrfs pool has no block device, so no `disk_reads_total` there); `kwsearch_host_*` is the machine (in a container, FastRaid itself). Index series: `kwsearch_docs{gen}` (live chunk docs, from the per-user stats docs, not a scan), `kwsearch_index_bytes`, `kwsearch_shard_segments`, `kwsearch_commit_seconds` / `kwsearch_purge_seconds` histograms, `kwsearch_epoch_started_seconds`. Requests: `kwsearch_http_requests_total{route,code}` (route is a fixed set, unknown paths are `other`), `kwsearch_http_request_seconds{route}`, `kwsearch_http_in_flight`. A source that cannot be read is left out, never reported as 0.

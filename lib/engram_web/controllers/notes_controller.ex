@@ -6,6 +6,7 @@ defmodule EngramWeb.NotesController do
   alias Engram.Batch
   alias Engram.Crypto
   alias Engram.FileTime
+  alias Engram.KeywordStore.Shadow.Opens
   alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes
@@ -395,7 +396,10 @@ defmodule EngramWeb.NotesController do
 
     result =
       Repo.with_tenant!(user.id, fn ->
-        with {:ok, note} <- Notes.get_note(user, vault, path), do: {:ok, note_json(note, user)}
+        with {:ok, note} <- Notes.get_note(user, vault, path) do
+          :ok = Opens.opened(user.id, note.id)
+          {:ok, note_json(note, user)}
+        end
       end)
 
     case result do
@@ -515,6 +519,7 @@ defmodule EngramWeb.NotesController do
 
     with {:ok, id} <- Ecto.UUID.cast(id_str),
          {:ok, note} <- Notes.get_note_by_id(user, vault, id) do
+      :ok = Opens.opened(user.id, note.id)
       LargeJson.send(conn, note_json(note, user))
     else
       :error -> conn |> put_status(400) |> json(%{error: "invalid id"})

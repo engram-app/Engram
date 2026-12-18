@@ -16,8 +16,8 @@ defmodule Engram.Notes.CrdtText do
   state and tail:
 
     * markdown (`:text`): Rust decodes the doc and reads the body and
-      frontmatter parts; `Frontmatter.project/4` emits the YAML here, as
-      today (a Rust YAML emit was ported and not shipped, #1877).
+      frontmatter parts; `Frontmatter.project/4` emits the YAML through
+      the canonical Rust emit (`frontmatter_emit` NIF, #3036).
     * `:fallback` (a frontmatter value or order entry that is not a string)
       and canvas (`:canvas`, Jason's number formatting) project through Yex,
       exactly the code reads run today.

@@ -331,6 +331,11 @@ pub struct Stats {
     pub window: AtomicU64,
     /// Notes applied through POST /bulk.
     pub bulk_notes: AtomicU64,
+    /// Shard commits that wrote (feed and bulk), and purge merges.
+    pub commit_time: crate::metrics::Hist,
+    pub purge_time: crate::metrics::Hist,
+    /// Requests by route and status, latency, in flight.
+    pub http: crate::metrics::Http,
 }
 
 impl Stats {
@@ -540,10 +545,12 @@ fn apply_round(
                     .skipped_malformed
                     .fetch_add(a.skipped_malformed, Relaxed);
             }
+            let t = Instant::now();
             if shard
                 .commit(cursor, watermark, now, cfg.tomb_ttl_s)
                 .expect("commit")
             {
+                stats.commit_time.observe(t.elapsed());
                 let n = stats.commits.fetch_add(1, Relaxed) + 1;
                 if n == crash_at {
                     eprintln!(
@@ -556,10 +563,12 @@ fn apply_round(
             // Whatever `commit` returned: a bulk `commit_here` may already
             // have committed this round's rows, leaving nothing dirty here
             // (review L1).
+            let t = Instant::now();
             if shard.state.lock().unwrap().purge_now && shard.purge(cfg.writer).expect("purge") {
                 shard
                     .commit(cursor, watermark, now, cfg.tomb_ttl_s)
                     .expect("commit after purge");
+                stats.purge_time.observe(t.elapsed());
                 stats.purges.fetch_add(1, Relaxed);
             }
         }
@@ -581,10 +590,12 @@ pub fn purge_old(index: &Index, cfg: &Cfg, stats: &Stats) {
     for s in index.all() {
         let due = s.first_delete_at().is_some_and(|t| t <= cutoff)
             || s.rekey_at().is_some_and(|t| t <= rekeyed);
+        let t = Instant::now();
         if due && s.purge(cfg.writer).expect("purge") {
             let c = s.cursor();
             s.commit(c, 0, now(), cfg.tomb_ttl_s)
                 .expect("commit after purge");
+            stats.purge_time.observe(t.elapsed());
             stats.purges.fetch_add(1, Relaxed);
             s.close_writer();
         }

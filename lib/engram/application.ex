@@ -32,6 +32,7 @@ defmodule Engram.Application do
     :ok = Engram.Rebuild.attach()
     Engram.Telemetry.Heartbeat.log_boot_notice()
     Engram.TLS.log_status()
+    log_aws_credentials()
     Engram.Workers.EmbedNote.CrashGuard.init()
 
     if Engram.Observability.Otel.enabled?(), do: Engram.Observability.Otel.attach_handlers()
@@ -44,11 +45,34 @@ defmodule Engram.Application do
       {:ok, pid} ->
         maybe_seed_legal()
         maybe_warm_lang_models()
+        maybe_enqueue_analytics_partitions()
         {:ok, pid}
 
       other ->
         other
     end
+  end
+
+  # One partition-creation run per boot (unique per day), so a fresh release
+  # tops up the months ahead without waiting for the daily cron. Best effort:
+  # it must never stop the boot, and the cron is the backstop.
+  defp maybe_enqueue_analytics_partitions do
+    if Application.get_env(:engram, :analytics_partitions_on_boot, true) do
+      case Oban.insert(Engram.Workers.AnalyticsPartitions.new(%{})) do
+        {:ok, _job} -> :ok
+        {:error, reason} -> log_analytics_partitions_enqueue_failure(inspect(reason))
+      end
+    end
+
+    :ok
+  rescue
+    e -> log_analytics_partitions_enqueue_failure(Exception.message(e))
+  end
+
+  defp log_analytics_partitions_enqueue_failure(why) do
+    require Logger
+    Logger.warning("analytics_partitions boot enqueue failed: #{why}")
+    :ok
   end
 
   # Pull the language n-gram models into the NIF's process-global cache at boot.
@@ -421,6 +445,10 @@ defmodule Engram.Application do
       # Bounds concurrent MCP markdown parses (dirty-CPU NIF). Its tasks run
       # under Engram.TaskSupervisor, so it starts after it.
       Engram.MCP.ParseGate,
+      # Owns the keyword shadow compare's in-memory open records (ETS, TTL
+      # sweep). Note reads look them up without calling it; with it down
+      # they find no table and do nothing.
+      Engram.KeywordStore.Shadow.Opens,
       # Bounds concurrent searches per user and per node: whole searches
       # (admission), and each Qdrant request inside one (Qdrant's search pool).
       {Engram.Search.Gate, kind: :admission},
@@ -557,5 +585,18 @@ defmodule Engram.Application do
   def config_change(changed, _new, removed) do
     EngramWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # The prod canary for the ECS task-role move (engram-infra#65): which
+  # credentials the AWS services this node uses actually sign with.
+  defp log_aws_credentials do
+    services =
+      for {service, true} <- [
+            s3: Engram.Storage.adapter() == Engram.Storage.S3,
+            kms: Application.get_env(:engram, :key_provider) == Engram.Crypto.KeyProvider.AwsKms
+          ],
+          do: service
+
+    if services != [], do: Engram.Aws.Credentials.log_status(services)
   end
 end

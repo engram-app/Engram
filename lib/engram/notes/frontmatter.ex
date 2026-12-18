@@ -247,7 +247,7 @@ defmodule Engram.Notes.Frontmatter do
         Map.new(bounds, fn {{i, key}, next} ->
           # Strip only the single structural newline the trailing "" split
           # element added, so an intentional blank line inside the value
-          # survives. emit/2 re-adds exactly one via ensure_trailing_newline/1.
+          # survives. emit/3 (the Rust emit) re-adds exactly one.
           raw =
             lines
             |> Enum.slice(i, next - i)
@@ -357,27 +357,28 @@ defmodule Engram.Notes.Frontmatter do
   @doc """
   The key order with each key once, at its FIRST position. Concurrent lifts of
   one fence each append to the `frontmatter_order` Y.Array and the CRDT keeps
-  both inserts, so every reader of the order goes through this (the web app's
-  `uniqueKeys` does the same) and the backend and web show and write the key
-  once, in the same place. The Obsidian plugin dedupes only once
-  Engram-obsidian#697 ships; until then it writes a duplicated key twice.
+  both inserts, so every reader of the order dedupes it. The rule is
+  `unique_keys` in `native/engram_core/src/frontmatter_emit.rs`, which
+  `emit/3` applies itself; this copy is for the CRDT readers that need the
+  list (a NIF call would cost more than `Enum.uniq/1`), and
+  `frontmatter_canonical_test.exs` holds it to the Rust rule.
   """
   @spec unique_order([String.t()]) :: [String.t()]
   def unique_order(order) when is_list(order), do: Enum.uniq(order)
 
   @doc """
-  Render ordered keys and JSON-encoded values into a YAML block (no fences).
-  Empty inputs yield "". Output parses back to the same values (self-idempotent).
+  The canonical YAML block (no fences) for ordered keys, JSON-encoded values
+  and degraded keys' verbatim spans; "" when nothing is left. One serializer
+  for every writer: `native/engram_core/src/frontmatter_emit.rs` (each key
+  once at its first position, Ymlr 5.1's rules, dash lists, LF), pinned by
+  `native/engram_core/fixtures/frontmatter_canonical.json`, which the
+  plugin and the web app assert too.
 
-  Each value in `values` is a JSON string (as produced by `parse/1`); it is
-  decoded before handing to the YAML emitter so the output is canonical YAML,
-  not a string-of-JSON-literal.
-
-  Y.Map values are client-controlled: a buggy or hostile peer can store a value
-  that cannot be YAML-serialized (e.g. a Yex container-ref struct). This function
-  degrades gracefully rather than raising, keeping emit/2 total — every checkpoint
-  and REST write projects through emit, so a single unserializable value would
-  otherwise brick the note.
+  Y.Map values are client-controlled: a value that is not a binary is
+  JSON-encoded first, and one that cannot be is written as its inspected
+  form rather than raising, keeping emit total. Every checkpoint and REST
+  write projects through here, so one unserializable value must not brick
+  the note.
   """
   @spec emit([String.t()], %{String.t() => term()}, %{String.t() => String.t()}) :: String.t()
   def emit(order, values, raws \\ %{})
@@ -386,53 +387,31 @@ defmodule Engram.Notes.Frontmatter do
 
   def emit(order, values, raws)
       when is_list(order) and is_map(values) and is_map(raws) do
-    order
-    |> unique_order()
-    |> Enum.filter(fn k -> Map.has_key?(raws, k) or Map.has_key?(values, k) end)
-    |> Enum.map_join("", fn key ->
-      case Map.fetch(raws, key) do
-        # A degraded key is re-rendered from its verbatim out-of-band source
-        # span (never via Ymlr, which would canonicalize/lose it).
-        {:ok, raw} -> ensure_trailing_newline(raw)
-        :error -> emit_key(key, values[key])
-      end
-    end)
-    |> ensure_trailing_newline()
+    order = Enum.filter(order, &is_binary/1)
+
+    {good, raws} =
+      Enum.reduce(values, {[], raws}, fn {key, value}, {good, raws} ->
+        case json_value(value) do
+          {:ok, json} when is_binary(key) ->
+            {[{key, json} | good], raws}
+
+          _ when is_binary(key) and not is_map_key(raws, key) ->
+            {good, Map.put(raws, key, "#{key}: #{inspect(value)}")}
+
+          _ ->
+            {good, raws}
+        end
+      end)
+
+    Engram.Native.frontmatter_emit(order, good, Map.to_list(raws))
   end
 
-  # A good key is decoded then emitted as canonical YAML. Raw passthrough is
-  # handled out of band in emit/3 (the `raws` map), so a normal value here is
-  # NEVER mistaken for a marker: this path only ever sees real values.
-  defp emit_key(key, value) do
-    decoded = decode_value(value)
+  defp json_value(value) when is_binary(value), do: {:ok, value}
 
-    try do
-      Ymlr.document!(%{key => decoded}, sort_maps: false)
-      |> String.replace_prefix("---\n", "")
-    rescue
-      # Last resort for values Ymlr cannot serialize (e.g. Yex container
-      # refs): degrade to the inspected form rather than bricking the note.
-      _ -> "#{key}: #{inspect(decoded)}\n"
-    end
-  end
-
-  # Y.Map values are client-controlled: a buggy or hostile peer can store a
-  # non-JSON string (or a non-string). Degrading to the raw value keeps emit/2
-  # total — a decode raise here would brick the note (every checkpoint and REST
-  # write projects through emit).
-  defp decode_value(v) when is_binary(v) do
-    case Jason.decode(v) do
-      {:ok, decoded} -> decoded
-      {:error, _} -> v
-    end
-  end
-
-  defp decode_value(v), do: v
-
-  defp ensure_trailing_newline(""), do: ""
-
-  defp ensure_trailing_newline(s) do
-    if String.ends_with?(s, "\n"), do: s, else: s <> "\n"
+  defp json_value(value) do
+    Jason.encode(value)
+  rescue
+    _ -> :error
   end
 
   @doc """

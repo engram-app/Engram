@@ -753,16 +753,18 @@ defmodule Engram.Crypto do
   defp decrypt_phase_b_note_fields(%Engram.Notes.Note{path_ciphertext: nil} = note, _dek),
     do: {:ok, note}
 
+  # The folder is the path's (T2d, #2523 C7): the `folder_ciphertext`
+  # envelope is never read, so a writer may stop writing it (T3). A keyless
+  # note's path and folder come from `Engram.Notes.Location` the same way.
   defp decrypt_phase_b_note_fields(%Engram.Notes.Note{} = note, dek) do
     path_aad = row_aad(note, :notes, :path)
-    folder_aad = row_aad(note, :notes, :folder)
 
-    with {:ok, path} <- Envelope.decrypt(note.path_ciphertext, note.path_nonce, dek, path_aad),
-         {:ok, folder} <-
-           Envelope.decrypt(note.folder_ciphertext, note.folder_nonce, dek, folder_aad) do
-      {:ok, %{note | path: path, folder: folder}}
-    else
-      :error -> {:error, :decrypt_failed}
+    case Envelope.decrypt(note.path_ciphertext, note.path_nonce, dek, path_aad) do
+      {:ok, path} ->
+        {:ok, %{note | path: path, folder: Engram.Notes.Helpers.extract_folder(path)}}
+
+      :error ->
+        {:error, :decrypt_failed}
     end
   end
 

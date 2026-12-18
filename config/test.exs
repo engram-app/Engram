@@ -71,6 +71,9 @@ config :engram, :pre_auth_rate_limit_override, 10_000
 # cover BootCanary directly via Engram.Crypto.BootCanaryTest.
 config :engram, :boot_canary_enabled, false
 
+# No boot-time Oban insert under the SQL sandbox; tests drive the worker.
+config :engram, :analytics_partitions_on_boot, false
+
 # `Oban.Testing.perform_job/2` runs `perform/1` in the CALLING test process, so
 # a `:low` demote inside a worker would strand the test process at `:low` for
 # the rest of that test rather than dying with a job process. Keep background

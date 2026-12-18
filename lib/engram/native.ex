@@ -100,6 +100,7 @@ defmodule Engram.Native do
     {:chunk, :chunk_nif, :chunk_dirty_nif, 6},
     {:frontmatter_split, :frontmatter_split_nif, :frontmatter_split_dirty_nif, 1},
     {:frontmatter_parse, :frontmatter_parse_nif, :frontmatter_parse_dirty_nif, 1},
+    {:frontmatter_emit, :frontmatter_emit_nif, :frontmatter_emit_dirty_nif, 3},
     {:text_diff, :text_diff_nif, :text_diff_dirty_nif, 2},
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
@@ -274,6 +275,24 @@ defmodule Engram.Native do
   Valid UTF-8 only.
   """
   def frontmatter_parse(block), do: sized(:frontmatter_parse, block, [block])
+
+  @doc """
+  The canonical frontmatter block (no fences) for `order`, the good keys'
+  JSON values and the degraded keys' raw spans, both as `[{key, binary}]`
+  (`native/engram_core/src/frontmatter_emit.rs`). Each key once, at its
+  first position; a raw span wins over a value; "" when nothing is left.
+  """
+  def frontmatter_emit(order, values, raws)
+      when is_list(order) and is_list(values) and is_list(raws) do
+    bytes =
+      :erlang.iolist_size([
+        order,
+        Enum.map(values, &Tuple.to_list/1),
+        Enum.map(raws, &Tuple.to_list/1)
+      ])
+
+    sized(:frontmatter_emit, bytes, [order, values, raws])
+  end
 
   @doc """
   Frontmatter `title:`, else the first H1 outside code, else nil. Any bytes:

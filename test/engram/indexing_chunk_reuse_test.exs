@@ -693,4 +693,76 @@ defmodule Engram.IndexingChunkReuseTest do
       assert upserts(ctx.recorder) == []
     end
   end
+
+  # #3036: stored text can differ from the CRDT rebuild in frontmatter
+  # formatting alone (keys written twice, `tags: [a, b]` vs a dash list).
+  # When the read switches to the canonical text, content_hash moves and the
+  # note gets an indexing pass. That pass must send nothing to the embedder.
+  describe "a frontmatter format-only change" do
+    @dup_flow """
+    ---
+    tags: [health, iron]
+    reviewed: true
+    tags: [health, iron]
+    reviewed: true
+    ---
+    """
+
+    @canonical """
+    ---
+    tags:
+      - health
+      - iron
+    reviewed: true
+    ---
+    """
+
+    @body """
+    # Iron Panel
+
+    Intro paragraph. #{@pad}
+
+    ## Ferritin
+
+    Ferritin levels are low. #{@pad}
+    """
+
+    # The same note as stored before the switch, then as rebuilt after it.
+    defp index_both(ctx, path, before, after_text) do
+      note = put_raw(ctx.user, ctx.vault, path, before)
+      stub_embedder(self())
+      assert {:ok, _} = Indexing.index_note(%{note | content: before}, ctx.vault)
+      first = embedded_texts()
+      reset(ctx.recorder)
+
+      assert {:ok, _} = Indexing.index_note(%{note | content: after_text}, ctx.vault)
+      {first, embedded_texts()}
+    end
+
+    test "a note with a body sends no chunk to the embedder", ctx do
+      {first, again} =
+        index_both(ctx, "Health/Format.md", @dup_flow <> @body, @canonical <> @body)
+
+      assert first != [], "fixture must embed its body on the first pass"
+      assert again == [], "a format-only change must not re-embed a chunk"
+    end
+
+    test "a properties-only note with duplicated keys sends nothing either", ctx do
+      props = "topic: Ferritin and transferrin saturation\n"
+
+      {first, again} =
+        index_both(
+          ctx,
+          "Health/Props.md",
+          "---\ntags: [labs]\n" <> props <> props <> "---\n",
+          "---\ntags:\n  - labs\n" <> props <> "---\n"
+        )
+
+      # Its one dense input is the property values: a block with a key
+      # written twice must read them like the deduped block does.
+      assert [input] = first
+      assert input =~ "Ferritin and transferrin"
+      assert again == [], "a format-only change must not re-embed the properties chunk"
+    end
+  end
 end

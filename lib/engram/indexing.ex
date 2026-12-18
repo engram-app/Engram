@@ -47,6 +47,9 @@ defmodule Engram.Indexing do
   # single statement.
   @id_query_batch 5_000
 
+  # A path the chunker can read (`with_path/2`): nil or "" is derived first.
+  defguardp is_path(path) when is_binary(path) and path != ""
+
   defp collection, do: Qdrant.collection_name()
   defp embedder, do: Application.get_env(:engram, :embedder, Engram.Embedders.Voyage)
 
@@ -290,7 +293,25 @@ defmodule Engram.Indexing do
     * `{:ok, prepared}` — ready to hand to `commit_index/1`
     * `{:error, reason}` — embed failed, encryption failed, etc.
   """
-  def prepare_index(note, %Engram.Vaults.Vault{} = _vault, user \\ nil, opts \\ []) do
+  def prepare_index(note, vault, user \\ nil, opts \\ [])
+
+  def prepare_index(note, %Engram.Vaults.Vault{} = vault, user, opts) do
+    # A keyless note needs its owner to derive its path; any other note
+    # loads the owner only where the pass needs it (below).
+    owner =
+      user ||
+        if(match?(%{path: p} when is_path(p), note),
+          do: nil,
+          else: Engram.Accounts.get_user_with_subscription!(note.user_id)
+        )
+
+    case with_path(note, owner) do
+      {:ok, note} -> prepare_located(note, vault, user, opts)
+      error -> error
+    end
+  end
+
+  defp prepare_located(note, _vault, user, opts) do
     # The frontmatter is split and parsed ONCE for the chunk lead, the
     # timestamp heal and the filter fields (`build_prepared/6`); each used to
     # parse it again.
@@ -3479,7 +3500,8 @@ defmodule Engram.Indexing do
     }
 
     # The owner's plan model: the reuse fingerprints name it, as in the pass.
-    with {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
+    with {:ok, note} <- with_path(note, user),
+         {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
       case Markdown.parse(note.content || "", note.path) do
         [] ->
           {:ok, zero}
@@ -3668,9 +3690,11 @@ defmodule Engram.Indexing do
   it; an edited note is EmbedNote's.
   """
   def resparse_note(note, user) do
-    chunks = Markdown.parse(note.content || "", note.path)
+    with {:ok, note} <- with_path(note, user) do
+      chunks = Markdown.parse(note.content || "", note.path)
 
-    if floor_tier(note), do: refloor(note, user, chunks), else: resparse(note, user, chunks)
+      if floor_tier(note), do: refloor(note, user, chunks), else: resparse(note, user, chunks)
+    end
   end
 
   # A floor point matches no chunk fingerprint, and on a one-section note it
@@ -3752,6 +3776,10 @@ defmodule Engram.Indexing do
            ], FeedKey.t() | nil}
           | {:error, term()}
   def keyword_docs(note, user, rows) do
+    with {:ok, note} <- with_path(note, user), do: located_keyword_docs(note, user, rows)
+  end
+
+  defp located_keyword_docs(note, user, rows) do
     chunks = Markdown.parse(note.content || "", note.path)
 
     {chunks, language} =
@@ -4302,6 +4330,32 @@ defmodule Engram.Indexing do
     {built, rest}
   end
 
+  @doc """
+  `note` with the path the chunker reads (T2d, Engram#3047). The chunker
+  picks data-file and canvas chunking by the extension
+  (`Markdown.parse/3`, and `metric_kind/2` from the same note), so a note
+  with no stored path (release N's keyless shape, or one `NotePathBlank`
+  blanked) gets its derived path (`Location.with_keyless_path/3`). A note
+  whose path still cannot be derived is `{:error, :no_derivable_path}`:
+  a nil path crashed the parse (Engram#3021), and "" would chunk a
+  `.canvas` or data note as markdown (other chunks, a paid re-embed).
+  Every public index entry point (prepare, estimate, resparse, keyword
+  docs, rekey) goes through this. `user` nil: no derive.
+  """
+  @spec with_path(map(), map() | nil) :: {:ok, map()} | {:error, :no_derivable_path}
+  def with_path(%{path: path} = note, _user) when is_path(path),
+    do: {:ok, note}
+
+  def with_path(note, user) do
+    note =
+      if user, do: Engram.Notes.Location.with_keyless_path(user, %{note | path: nil}), else: note
+
+    case note.path do
+      path when is_path(path) -> {:ok, note}
+      _ -> {:error, :no_derivable_path}
+    end
+  end
+
   # Canvas and base chunks are "data" to the chunker; the metric wants them
   # apart so each embed-less lever can be sized on its own. Closed enum.
   defp metric_kind(path, kind) do
@@ -4343,6 +4397,15 @@ defmodule Engram.Indexing do
   """
   @spec rekey_fingerprints(Note.t(), binary(), binary()) :: %{String.t() => String.t()}
   def rekey_fingerprints(note, old_key, new_key) do
+    # The caller derives a keyless note's path first (the DEK rotation,
+    # under its new key); chunking one without a path would rekey the
+    # wrong chunks.
+    note =
+      case with_path(note, nil) do
+        {:ok, note} -> note
+        {:error, reason} -> raise ArgumentError, "rekey_fingerprints #{note.id}: #{reason}"
+      end
+
     case Markdown.parse(note.content || "", note.path) do
       [] ->
         %{}

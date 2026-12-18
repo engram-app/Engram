@@ -42,6 +42,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Making a route edge-cacheable, or adding a host/path to the Cloudflare Cache Rule (headers that vary by request poison a shared entry; `Vary` is ignored) → `docs/context/edge-cache-request-varying-headers.md`
 
 **Sync & CRDT**
+- Changing how frontmatter is WRITTEN (YAML quoting, list style, key order or dedupe, float format, Ymlr), or the plugin/web/backend render a property differently, or a format-only change re-embeds → `docs/context/canonical-frontmatter.md`
 - Changing the frontmatter fence rule (`---` open/close, BOM, CRLF), or web/backend/Obsidian disagree on what is frontmatter (Rust copy, TS copy, shared fixture table) → `docs/context/frontmatter-fence-rule.md`
 - Writing a delete/rename tombstone, broadcast or old path built from a note's stored `path_*` after folders can move without cascading (folder write stop, issue 2523 stage S5): use `Location.shown_path/3`, because the plugin applies catch-up deletes BY PATH and a stale path trashes an unrelated note → `docs/context/tombstone-shown-path-plugin-deletes-by-path.md`
 - Server-side sync protocol: seq change-log, `crdt_catchup_since` page builder, manifest, realtime channel (start here for sync work) → `docs/context/sync-protocol.md`
@@ -88,6 +89,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Search probes or a before/after search baseline return different results with no code or vault change (keyword leg IDF is per COLLECTION, so any other account's writes shift your ranking; deleting them does not undo it; CI uses its own collections) → `docs/context/search-baseline-drift-collection-idf.md`
 - Touching the kwsearch writer or its feed read (`native/kwsearch`): an unaliased `xid::text` sorts the feed as TEXT and skips rows, background Tantivy merges resurrect deletes, clearing all note markers applies stale passes, "drained" means the applied cursor, not lag_s → `docs/context/kwsearch-writer-traps.md`
 - Deploying or sizing the kwsearch host (arm64 systemd binary from S3, RDS CA bundle for the feed reader, `KW_WRITER_THREADS`/`KW_WRITER_HEAP_MB` memory knobs, backend `KWSEARCH_CA_PEM`) → `docs/context/kwsearch-host.md`
+- Reading the kwsearch vs sparse keyword shadow compare (overlap, top-k, Jaccard, top-1, "is Tantivy better" from opened-note ranks, PromQL, plugin/multi-node blind spots, `Shadow.Opens` in-memory records) → `docs/context/keyword-shadow-quality.md`
 - Running voyage-4-nano in Ollama for staging/dev (official GGUF only, purpose prompts, NFC, dims, num_ctx, per-plan env, why self-host default stays nomic 768) → `docs/context/voyage-4-nano-ollama.md`
 - An edit re-embeds far more chunks than it changed, or you are about to change how `split_text/2` packs chunks (boundaries cascade to the end of the heading section; paragraph-granularity looks like a free fix and is not) → `docs/context/chunk-boundary-stability.md`
 - Measuring chunk reuse (repeated synthetic paragraphs + `MapSet` gives a wrong answer — match with multiplicity) → `docs/context/chunk-boundary-stability.md`
