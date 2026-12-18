@@ -3,7 +3,7 @@
 _2026-12-18. Spec only, no production code. Issue engram-app/Engram#3082,
 layers 1 to 3 of the agreed split (the issue's last comment is
 authoritative). Layer 4 (REST and presigned uploads for shell agents) stays
-in the MCP direct uploads spec, branch `docs/mcp-direct-uploads-spec`,
+in the MCP direct uploads spec, branch `docs/mcp-direct-uploads-spec` @ 071b7ad0f (its interface is final),
 `docs/superpowers/specs/2026-12-18-mcp-direct-uploads.md` ("the staged
 spec"). Builds on the direct-to-S3 spec
 (`docs/superpowers/specs/2026-12-09-direct-s3-attachments.md`, "the direct
@@ -31,7 +31,7 @@ fallback for the one above it:
 | D4 | **No new crypto and no DEK in the browser.** L1 and L2 reuse the existing client-sealed flow: the browser generates the per-file key, seals, PUTs to S3; the server wraps the key under the vault DEK at start, as today (`direct.ex:363, 719`). Nothing plaintext reaches S3. | 5 |
 | D5 | **Link uploads never overwrite.** A path that already holds a live attachment is refused `exists`; the page renames to `name (1).ext` and retries. A leaked link can add files, never replace or read them. | 4.5 |
 | D6 | **L2 is the L1 page in a different shell**, one Vite entry built twice (page and single-file widget). The widget's CORS origins are honoured only on the four link routes, never API-wide. If the host blocks WebAssembly or the CORS preflight fails, the widget shows the L1 link. | 6 |
-| D7 | **L3 pulls in an Oban job through the existing SSRF guard** (`Engram.Http.SsrfGuard`, https, port 443, public addresses, IP pinning), with a host allowlist on top, no off-list redirects, a streamed size cap, and `download_url` stored only encrypted. Files up to `BodyLimits.max_bytes` take the server route; larger ones a staged session sealed by `SealAttachment`. The staged interface is provisional. | 7 |
+| D7 | **L3 pulls in an Oban job through the existing SSRF guard** (`Engram.Http.SsrfGuard`, https, port 443, public addresses, IP pinning), with a host allowlist on top, no off-list redirects, a streamed size cap, and `download_url` stored only encrypted. Files up to `BodyLimits.max_bytes` take the server route; larger ones a staged session sealed by `SealAttachment`, on the staged spec's final interface (071b7ad0f). L3 is off wherever staged uploads are off, self-host included. | 7 |
 | D8 | **Plan caps re-checked on every file, server side,** by the code that already enforces them (`Direct.start/4` gates and `capacity/2`; `Uploads` and `Attachments.upsert_attachment/3` for L3). The link's own limits only narrow them. | 8.6 |
 | D9 | **Three default-off flags, one per layer**, each flipped by a flags PR with a pre-built revert PR. | 10 |
 
@@ -382,20 +382,43 @@ The allowlist (7.3) is seeded from it.
    already use; server-sealed, all gates, no plaintext in S3). With the
    link's folder and no-overwrite rule applied through the same
    `UploadLinks` check (D1).
-7. Larger: a staged session per the staged spec: start with `seal:
-   :server` and `link:` opts, then the server itself calls `UploadPart`
-   per 8 MiB part with its `x-amz-checksum-sha256` (the same pin the
-   agent's presigned PUT would carry), complete, which enqueues
-   `Engram.Workers.SealAttachment`. At most one part in memory.
+7. Larger: a staged session on the staged spec's final interface:
+   `Direct.start/4` with `seal: :server` and `link:` opts opens the
+   session in the **staging bucket** (`Storage.staging_bucket/0`, its own
+   unversioned bucket, `STORAGE_STAGING_BUCKET`) at key
+   `Storage.staging_key/2` = `<user_id>/<upload_id>`. The server itself
+   calls the S3 adapter's `upload_part` with `Storage.staging_opts/0` and
+   the new `checksum_sha256` option per 8 MiB part (the same pin the
+   agent's presigned PUT carries), then `Direct.complete/3`, which reads
+   ListParts, stores the per-part sums and moves the session to `staged`,
+   then enqueues `Engram.Workers.SealAttachment` (queue
+   `attachment_verify_v3`, unique on `upload_id`, args `%{"upload_id",
+   "user_id", "vault_id", "size_bytes"}`, all four required). At most one
+   part in memory. **L3 never reads or writes `part_sums_ct`**: that
+   column is sealed under the file key and opened only through
+   `Engram.Attachments.Seal`; L3 only uploads parts and calls complete,
+   and the sums come from S3's ListParts, never from L3's own hashing.
 8. Record the per-file result (`committed`, `sealing` with upload id, or an
    error code). When all files are terminal, null `sources_ct`.
 
-**Provisional interface.** Step 7 depends on names from the staged spec
-(`Direct.start/4` `seal: :server` mode, the staged complete, the
-`SealAttachment` worker and `staging/<user_id>/<uuid>` keys), which is not
-merged. If it changes, only step 7 changes; L3 ships after the staged spec's
-backend PR. Until then L3 can ship for files up to 11 MB only (open
-question 6).
+**Interface source.** Step 7 uses the staged spec's "interface other specs
+may rely on" (branch `docs/mcp-direct-uploads-spec` @ 071b7ad0f, section
+13): staging bucket and key, state `staged`, `part_sums_ct` behind
+`Engram.Attachments.Seal`, `SealAttachment` args and queue, flag
+`mcp_staged_uploads`. L3 large files ship after that spec's backend PR.
+Until then L3 can ship for files up to 11 MB only (open question 6).
+
+**Off when staged uploads are off.** Staged uploads are off when
+`STORAGE_STAGING_BUCKET` is unset (`Storage.staging_bucket/0` returns nil),
+which is every self-host and local-adapter install. L3 is then off as a
+whole, small files included: `import_chat_files` is not listed and a call
+answers a tool error pointing to `create_upload_link` (or, where that is
+off too, `get_attachment_upload_target`). One predicate,
+`RemoteImport.enabled?/0` = `mcp_file_params` flag and
+`Storage.staging_bucket/0 != nil`, gates the listing, the handler and the
+job (which re-checks it and ends `disabled`). Large files additionally need
+`mcp_staged_uploads`; with it off, files over 11 MB end `too_large_for_import`
+with a pointer to the upload link.
 
 ChatGPT URLs are short-lived (lifetime from the probe). A queue wait past
 it ends the file as `source_expired`; the user re-runs the tool.
@@ -502,7 +525,7 @@ revert PR.
 | P3 | Widget build, `ui://` resource, CORS path scoping, probe widget on staging, then `MCP_APP_ORIGINS` + S3 CORS infra PR (staging) | `mcp_upload_widget` off | flag off drops `_meta.ui` from the tool and `resources/read` refuses `ui://`; infra revert PR removes origins |
 | P4 | Prod L2 per host, as each matrix row passes (infra PR touches prod CORS: Todd's yes) | `mcp_upload_widget` | same |
 | P5 | L3 probe tool on staging (no storage) | `mcp_file_params` off | flag off unlists the probe |
-| P6 | L3 import, small files only; then large files after the staged spec ships | `mcp_file_params` (large files additionally need `mcp_staged_uploads`) | flag off: tool refused, queued jobs finish nothing new (they re-check the flag and end `disabled`, nulling sources) |
+| P6 | L3 import, small files only; then large files after the staged spec ships | `mcp_file_params`, effective only with `STORAGE_STAGING_BUCKET` set (large files additionally need `mcp_staged_uploads`) | flag off: tool refused, queued jobs finish nothing new (they re-check the flag and end `disabled`, nulling sources) |
 
 `mcp_upload_widget` and `mcp_file_params` require `mcp_upload_links` (one
 check in `UploadLinks.enabled?/1`), so one flag turns everything off.
@@ -560,7 +583,12 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 - `download_url` absent from `oban_jobs.args`, logs and Sentry (capture).
 - Same `file_id`s twice: one import, second call returns status.
 - 5 MB file lands via the server route; 40 MB file lands via staged +
-  `SealAttachment` (after the staged spec).
+  `SealAttachment` (after the staged spec); L3 never touches
+  `part_sums_ct` (a lint or grep test: no reference outside
+  `Engram.Attachments.Seal`); `SealAttachment` enqueued with all four args.
+- Staging bucket unset (self-host config): `import_chat_files` unlisted,
+  a direct call refused, a queued job ends `disabled`, even with
+  `mcp_file_params` on (fails without the `staging_bucket` term).
 
 ## 12. Module plan and reuse
 
@@ -599,7 +627,8 @@ has no current home), the import queue, the sniff check.
 4. Three keys in `service_flags/schema.json` and the env files.
 
 No new bucket, prefix, IAM statement, task or KMS key for L1/L2. L3's large
-files use the staged spec's infra.
+files use the staged spec's infra (its own unversioned staging bucket and
+`STORAGE_STAGING_BUCKET` on the task); nothing extra here.
 
 ## 14. Cost
 
