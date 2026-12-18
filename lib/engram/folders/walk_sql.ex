@@ -92,6 +92,18 @@ defmodule Engram.Folders.WalkSql do
   # it. Params: the flag, vault id x3.
   @named_probe "(CASE WHEN ? THEN " <> @moved <> " ELSE " <> @named <> " END)"
 
+  # The deepest folder chain any walk follows: a cycle in `parent_id` (never
+  # written, but a bad row must not pin a connection in an endless
+  # recursion) is cut here. The one source for every chain walk, in SQL
+  # (here, `Engram.DataMigrations.NotePathBlank`, `FolderTable`) and in
+  # Elixir (`Engram.Folders.Rows`, `Engram.Notes` folder paths).
+  @max_depth 512
+  max_depth_sql = Integer.to_string(@max_depth)
+
+  @doc "The deepest folder chain a walk follows (a cycle is cut there)."
+  @spec max_depth() :: 512
+  def max_depth, do: @max_depth
+
   # S5: whether a folder on the chain of `ref` (a folder id: a column or a
   # `?`) was renamed without a cascade, walking UP `parent_id` from it on the
   # primary key, O(depth), stopping at the first such folder. A note under
@@ -104,7 +116,8 @@ defmodule Engram.Folders.WalkSql do
       ref <>
       " AND f.deleted_at IS NULL" <>
       " UNION ALL SELECT f.parent_id, NOT f.notes_cascaded, up.d + 1 FROM folders f " <>
-      "JOIN up ON f.id = up.parent_id WHERE NOT up.moved AND up.d < 512" <>
+      "JOIN up ON f.id = up.parent_id WHERE NOT up.moved AND up.d < " <>
+      max_depth_sql <>
       " AND f.deleted_at IS NULL" <>
       ") SELECT 1 FROM up WHERE up.moved)"
   end
@@ -152,14 +165,14 @@ defmodule Engram.Folders.WalkSql do
   # `Engram.Crypto.NameKeys.stamp/1`'s version byte as a bytea literal, built
   # from that module at compile time (one source of truth; a fragment takes
   # only a compile-time string, so it cannot be a bound parameter here).
-  @stamp_version "'\\x" <>
-                   Base.encode16(Engram.Crypto.NameKeys.version(), case: :lower) <> "'::bytea"
+  @stamp_version "'\\x" <> Base.encode16(Engram.Crypto.NameKeys.version(), case: :lower) <> "'"
 
   # A holder whose own chain moved holds only a stale key (above), unless its
   # name stamp is not current: then it is still at its stored path
   # (`Engram.Notes.Location.here/0`).
-  @here "AND (p.folder_ref_id IS NULL OR p.name_stamp IS DISTINCT FROM (p.path_nonce || " <>
-          @stamp_version <> ") OR NOT " <> moved_chain.("p.folder_ref_id") <> ")"
+  @here "AND (p.folder_ref_id IS NULL OR p.name_stamp IS DISTINCT FROM " <>
+          Engram.Crypto.NameKeys.stamp_sql("p.path_nonce", @stamp_version) <>
+          " OR NOT " <> moved_chain.("p.folder_ref_id") <> ")"
 
   @holder_by_id "SELECT 1 FROM notes p WHERE p.vault_id = ? AND p.path_id = ? " <>
                   "AND p.deleted_at IS NULL AND NOT p.is_folder " <> @here

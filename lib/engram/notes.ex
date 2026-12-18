@@ -8690,10 +8690,12 @@ defmodule Engram.Notes do
   intentionally excluded — this is the "where do notes live" view.
   Root ("") is excluded — only non-root parents are returned.
 
-  Folder paths are encrypted at rest (Phase B.3), so this takes one note per
-  folder row (`folder_ref_id`) and decrypts its folder envelope, plus the
-  drift notes (`drift_note_folders/3`). Batch-grade — intended for backfill
-  workflows (`Notes.Materialization`), not per-request paths.
+  Each distinct folder row (`folder_ref_id`) is placed by its chain
+  (`Rows.paths_by_ids/3`), never by a note's folder envelope (T2d, #2523
+  C7): a row whose chain does not open (a dead ancestor, a name that does
+  not decrypt) is left out. Plus the drift notes (`drift_note_folders/3`).
+  Batch-grade: intended for backfill workflows (`Notes.Materialization`),
+  not per-request paths.
   """
   @spec list_folders_implied_by_notes(map(), map()) :: {:ok, [String.t()]}
   def list_folders_implied_by_notes(user, vault) do
@@ -8702,11 +8704,11 @@ defmodule Engram.Notes do
         # One snapshot (`Repo.with_tenant_snapshot!/2`); the drift first all
         # the same, so a heal between the two reads is seen at READ COMMITTED
         # too (a caller already in a transaction).
-        {{rows, current}, {drift, _undecryptable}} =
+        {{refs, current}, {drift, _undecryptable}} =
           Repo.with_tenant_snapshot!(user.id, fn ->
             drift = drift_note_folders(user, vault, dek)
 
-            rows =
+            refs =
               Repo.all(
                 from(n in scoped_live(user, vault),
                   # Not the root row's notes (`Rows.root_id/1`): the root is
@@ -8715,24 +8717,14 @@ defmodule Engram.Notes do
                     n.kind == "note" and not is_nil(n.folder_ref_id) and
                       n.folder_ref_id != ^Rows.root_id(vault.id),
                   distinct: n.folder_ref_id,
-                  select:
-                    {n.id, n.dek_version, n.folder_ciphertext, n.folder_nonce, n.folder_ref_id}
+                  select: n.folder_ref_id
                 )
               )
 
-            # A folder moved without a cascade leaves its notes' envelope
-            # stale: the folder row's chain is the truth, the envelope only
-            # the fallback for a chain that does not open.
-            current = Rows.paths_by_ids(dek, vault.id, Enum.map(rows, &elem(&1, 4)))
-            {{rows, current}, drift}
+            {{refs, Rows.paths_by_ids(dek, vault.id, refs)}, drift}
           end)
 
-        folders =
-          Enum.map(rows, fn {id, dv, ct, nonce, ref} ->
-            Map.get_lazy(current, ref, fn ->
-              decrypt_envelope!(ct, nonce, dek, row_aad(:notes, :folder, id, dv))
-            end)
-          end)
+        folders = for ref <- refs, path = current[ref], is_binary(path), do: path
 
         {:ok, Enum.uniq(folders ++ Enum.map(drift, &elem(&1, 1)))}
 
@@ -9058,7 +9050,7 @@ defmodule Engram.Notes do
   # below it is marked failed silently, so a bad row with K children logs once.
   defp folder_row_path_uncached(id, by_id, dek, memo, depth) do
     with %{} = row <- Map.get(by_id, id),
-         true <- depth < 512 do
+         true <- depth < WalkSql.max_depth() do
       case parent_path(row, by_id, dek, memo, depth) do
         {:ok, parent_path, memo} ->
           case Envelope.decrypt(row.ct, row.nonce, dek, row_aad(:folders, :name, id, row.dv)) do

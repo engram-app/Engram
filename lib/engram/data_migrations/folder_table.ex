@@ -469,7 +469,7 @@ defmodule Engram.DataMigrations.FolderTable do
           UNION ALL
           SELECT f.id, f.parent_id, f.notes_cascaded, up.d + 1 FROM folders f
           JOIN up ON f.id = up.parent_id
-          WHERE f.vault_id = $1 AND f.deleted_at IS NULL AND up.d < 512
+          WHERE f.vault_id = $1 AND f.deleted_at IS NULL AND up.d < #{Engram.Folders.WalkSql.max_depth()}
         )
         SELECT coalesce(bool_or(NOT cascaded), false) FROM up
         """,
