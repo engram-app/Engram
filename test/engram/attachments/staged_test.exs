@@ -559,6 +559,32 @@ defmodule Engram.Attachments.StagedTest do
                Uploads.status(user, vault, id)
     end
 
+    # The digest compare alone would also end this hash_mismatch, but only
+    # after sealing and uploading every segment; this pins the per-part
+    # check (fail fast, before any sealed byte leaves the worker).
+    test "a tampered first part fails before any segment is sealed and uploaded",
+         %{user: user, vault: vault} do
+      HookedStorage.install()
+      bytes = big()
+      id = stage!(user, vault, bytes, "a.csv")
+      key = InMemory.ns(staged_key(user, id), bucket: @bucket)
+      <<b, rest::binary>> = bytes
+      {:ok, _} = InMemory.put(key, <<Bitwise.bxor(b, 1), rest::binary>>)
+
+      test_pid = self()
+
+      HookedStorage.hook({:upload_part, 5}, fn [_key, _mpu, n | _] ->
+        send(test_pid, {:final_part, n})
+        :pass
+      end)
+
+      assert :ok = seal(id)
+      HookedStorage.unhook({:upload_part, 5})
+
+      assert session(id).seal_error == "hash_mismatch"
+      refute_received {:final_part, _}
+    end
+
     test "a staging object gone under a sealing session ends staging_expired",
          %{user: user, vault: vault} do
       id = stage!(user, vault, big(), "a.csv")
