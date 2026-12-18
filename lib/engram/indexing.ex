@@ -4448,9 +4448,9 @@ defmodule Engram.Indexing do
   wait for the re-embed pass: filters would miss the note until then.
 
   Same extraction as an index pass, batched: the frontmatter keys are
-  resolved and locked once for the whole list and every missing row is
-  written in one insert (`ON CONFLICT DO NOTHING`, no read), so the cost is
-  constant in the list's length. A pass that follows finds the rows equal.
+  resolved and locked once for the whole list, and the notes' rows are
+  replaced with one delete and one insert, so the cost is constant in the
+  list's length. A pass that follows finds the rows equal.
   A key the daily reaper deleted since it was resolved drops only that
   value from that note (logged by note id) instead of rolling the chunk back;
   the re-embed pass writes it. `{:error, _}` (no DEK) leaves all to the pass.
@@ -4524,23 +4524,23 @@ defmodule Engram.Indexing do
     end)
   end
 
-  # One INSERT ... ON CONFLICT DO NOTHING for the whole list, no read: a
-  # revived note was immutable while trashed, so rows that exist are already
-  # right and only missing ones are added. No statement at all when there are
-  # no rows.
+  # Replaces the notes' rows: one DELETE for the whole list, then the insert.
+  # Not `ON CONFLICT DO NOTHING`: before T3 a trash keeps the rows, and a
+  # resurrect can bring new frontmatter, so an existing row may be stale
+  # (an old value at the same `key_id`/`ord`, or a key the new text dropped).
   defp write_attr_rows(_user_id, notes, rows_by_note) do
+    ids = Enum.map(notes, & &1.id)
+    {deleted, _} = Repo.delete_all(from(a in NoteAttr, where: a.note_id in ^ids))
     rows = Enum.flat_map(notes, &rows_by_note[&1.id])
 
     inserted =
       rows
       |> Enum.chunk_every(@insert_batch)
-      |> Enum.map(fn chunk ->
-        elem(Repo.insert_all(NoteAttr, chunk, on_conflict: :nothing), 0)
-      end)
+      |> Enum.map(fn chunk -> elem(Repo.insert_all(NoteAttr, chunk), 0) end)
       |> Enum.sum()
 
     :ok =
-      if inserted > 0,
+      if deleted + inserted > 0,
         do: notes |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1),
         else: :ok
 
