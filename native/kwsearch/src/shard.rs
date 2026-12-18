@@ -47,7 +47,7 @@ use uuid::Uuid;
 
 pub const SHARDS: usize = 256;
 
-/// Version of `schema()` for every generation but gen 1. Bump it on any
+/// Version of `schema_for(gen)` for every generation but gen 1. Bump it on any
 /// schema change: `feed::Index::open` drops a generation built under another
 /// version and starts it as a new epoch, which the reconcile reloads from
 /// Postgres. There is no migration path; a new format builds as a new
@@ -240,11 +240,6 @@ pub struct F {
     pub sdocs: Field,
     pub stokens: Field,
     pub stokens_p: Option<Field>,
-}
-
-/// The newest generation's schema (`schema_for`).
-pub fn schema() -> (Schema, F) {
-    schema_for(kwfeed::V2_FROM_GEN)
 }
 
 /// The schema generation `gen` is created with. Gen 1's is exactly the
@@ -509,7 +504,8 @@ fn drop_writer(st: &mut State) -> tantivy::Result<bool> {
 
 impl Shard {
     /// A shard of the newest generation's schema (an existing index keeps
-    /// its own).
+    /// its own). Tests and the harness; the service opens by generation.
+    #[cfg(any(test, feature = "harness"))]
     pub fn open(dir: &Path, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
         Self::open_gen(dir, kwfeed::V2_FROM_GEN, pool)
     }
@@ -1322,7 +1318,7 @@ impl Shard {
                 out.skipped_tomb += 1;
                 continue;
             }
-            if n.stamp <= 0 || n.docs.iter().any(|d| kwfeed::unpack(&d.1).is_none()) {
+            if n.stamp <= 0 || n.docs.iter().any(|d| kwfeed::decode(gen, &d.1).is_none()) {
                 out.skipped_malformed += 1;
                 continue;
             }

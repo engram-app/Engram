@@ -40,6 +40,25 @@ fn terms_of(p: &Uuid) -> Vec<u8> {
     kwfeed::pack((0..3 + h % 5).map(|i| ((h >> (i * 3)) as u32 % 40, 1 + (i as u32 % 3))))
 }
 
+/// A feed column in generation `gen`'s format (kwfeed v1 for gen 1, v2
+/// from `kwfeed::V2_FROM_GEN` on) holding `entries` as body terms.
+pub fn col(gen: i16, entries: &[(u32, u32)]) -> Vec<u8> {
+    if gen < kwfeed::V2_FROM_GEN {
+        kwfeed::pack(entries.iter().copied())
+    } else {
+        kwfeed::pack_v2(false, entries.iter().copied(), [], [])
+    }
+}
+
+/// `r` as a row of generation `gen`, its terms in that generation's format.
+fn to_gen(r: &mut Row, gen: i16) {
+    r.gen = gen;
+    r.terms = r
+        .terms
+        .take()
+        .map(|t| col(gen, &kwfeed::unpack(&t).unwrap()));
+}
+
 fn len_of(terms: &[u8]) -> u64 {
     kwfeed::unpack(terms)
         .unwrap()
@@ -2074,7 +2093,7 @@ fn an_index_from_another_schema_version_rebuilds() {
     assert_eq!(a.resume(), (0, 0));
     assert_eq!(
         std::fs::read_to_string(d.join("schema")).unwrap(),
-        crate::shard::SCHEMA_VERSION.to_string()
+        crate::shard::GEN1_SCHEMA_VERSION.to_string()
     );
     drop(a);
     assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(1), e);
@@ -2124,7 +2143,7 @@ fn put_doc(index: &crate::feed::Index, gen: i16, user: Uuid, vault: Uuid, point:
         None,
     );
     for r in &mut rows.out {
-        r.gen = gen;
+        to_gen(r, gen);
     }
     apply_all(index.gens[&gen].of(&user), &rows.out);
 }
@@ -2238,7 +2257,7 @@ fn a_crash_mid_build_leaves_gen1_serving_and_gen2_resuming() {
         None,
     );
     for r in &mut rows.out {
-        r.gen = 2;
+        to_gen(r, 2);
     }
     let s2 = a.gens[&2].of(&user);
     s2.apply(&rows.out.iter().collect::<Vec<_>>(), MB, NOW)

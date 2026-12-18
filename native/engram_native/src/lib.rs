@@ -2323,9 +2323,8 @@ mod tests {
             assert_eq!(kwfeed::v1_of(&col), a.3.as_deref());
             let doc = kwfeed::decode(2, &col).unwrap();
             let want: Vec<(u32, u32)> = {
-                let ids = tokenizer::phrase_pairs(&text, Some("en"))
-                    .iter()
-                    .map(|(x, y)| (pair_dim(&k, x, y), 1));
+                let found = tokenizer::phrase_pairs(&text, Some("en"));
+                let ids = found.iter().map(|(x, y)| (pair_dim(&k, x, y), 1));
                 kwfeed::unpack(&kwfeed::pack(ids)).unwrap()
             };
             assert_eq!(doc.pairs, want, "{text:?}");

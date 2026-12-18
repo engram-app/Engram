@@ -1123,7 +1123,7 @@ mod tests {
                 seq: rows.len() as i64 + 1,
                 op: kwfeed::UPSERT,
                 point: Some(after),
-                terms: Some(kwfeed::pack([(8, 1)])),
+                terms: Some(crate::shard_tests::col(gen, &[(8, 1)])),
                 ..base
             });
         }
@@ -1145,6 +1145,8 @@ mod tests {
         let bulk = tok(json!({"s": "bulk", "u": ua}));
         let mut walk = bulk_body(1_000, va, note, before);
         walk["gen"] = json!(2);
+        walk["notes"][0]["docs"][0]["terms_b64"] =
+            json!(b64(&crate::shard_tests::col(2, &[(7, 1)])));
         let (code, out) = call(&r, post("/bulk", &bulk, walk)).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(
