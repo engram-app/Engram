@@ -65,20 +65,36 @@ defmodule Engram.Notes.IndexState do
   end
 
   @doc """
-  `repo.update_all(query, set: set)` on `Note` plus `sync!/2` of the rows it
-  touched, in one transaction (`mirror/3`), when `set` names a bookkeeping
-  column. Takes `Repo.update_all/2`'s argument shape, so a writer swaps the
-  module name. Returns `{count, ids}` (callers that matched `{n, _}` keep
-  working).
+  `repo.update_all(query, set: set)` on `Note`, and when `set` names a
+  bookkeeping column the state row's copy in the SAME statement: a
+  data-modifying CTE whose RETURNING row (the whole `notes` row, written
+  values included) goes through the same `note_index_state_sync` function.
+  One round trip, atomic, so a writer keeps its query count. Takes
+  `Repo.update_all/2`'s argument shape, so a writer swaps the module name.
+  Returns `{count, ids}` (callers that matched `{n, _}` keep working).
   """
   @spec update_all(Ecto.Queryable.t(), [set: keyword()], module()) ::
           {non_neg_integer(), [Ecto.UUID.t()]}
   def update_all(query, [set: set], repo \\ Repo) do
-    write = fn -> repo.update_all(select(query, [n], n.id), set: set) end
-    mirrored = columns()
+    if Enum.any?(Keyword.keys(set), &(&1 in columns())),
+      do: cte_update(query, set, repo),
+      else: repo.update_all(select(query, [n], n.id), set: set)
+  end
 
-    if Enum.any?(Keyword.keys(set), &(&1 in mirrored)),
-      do: mirror(repo, write, &elem(&1, 1)),
-      else: write.()
+  defp cte_update(query, set, repo) do
+    {sql, params} = repo.to_sql(:update_all, query |> select([n], n.id) |> update([n], set: ^set))
+    returning = ~s(RETURNING n0."id")
+    true = String.ends_with?(sql, returning)
+    update_sql = String.replace_suffix(sql, returning, "RETURNING n0.*")
+
+    wrapped =
+      "WITH u AS (" <>
+        update_sql <>
+        ") SELECT u.id FROM u LEFT JOIN LATERAL " <>
+        "(SELECT note_index_state_sync(ROW(u.*)::public.notes, true) WHERE u.kind = 'note') f ON true"
+
+    %{rows: rows} = repo.query!(wrapped, params)
+    ids = Enum.map(rows, fn [id] -> Ecto.UUID.load!(id) end)
+    {length(ids), ids}
   end
 end

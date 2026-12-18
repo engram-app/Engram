@@ -8,7 +8,6 @@ defmodule Engram.Indexing do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.DataMigrations.NoteIndexState, as: NoteIndexStateLedger
@@ -27,6 +26,7 @@ defmodule Engram.Indexing do
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Notes.NoteAttr
   alias Engram.Notes.OkfFields
@@ -4443,9 +4443,9 @@ defmodule Engram.Indexing do
   wait for the re-embed pass: filters would miss the note until then.
 
   Same extraction as an index pass, batched: the frontmatter keys are
-  resolved, locked and the old rows read once for the whole list, and the
-  changed notes' rows are written in one delete and one insert, so the cost
-  is constant in the list's length. A pass that follows finds the rows equal.
+  resolved and locked once for the whole list and every missing row is
+  written in one insert (`ON CONFLICT DO NOTHING`, no read), so the cost is
+  constant in the list's length. A pass that follows finds the rows equal.
   A key the daily reaper deleted since it was resolved drops only that
   value from that note (logged by note id) instead of rolling the chunk back;
   the re-embed pass writes it. `{:error, _}` (no DEK) leaves all to the pass.
@@ -4519,30 +4519,24 @@ defmodule Engram.Indexing do
     end)
   end
 
+  # One INSERT ... ON CONFLICT DO NOTHING for the whole list, no read: a
+  # revived note was immutable while trashed, so rows that exist are already
+  # right and only missing ones are added. No statement at all when there are
+  # no rows.
   defp write_attr_rows(_user_id, notes, rows_by_note) do
-    old =
-      from(a in NoteAttr,
-        where: a.note_id in ^Enum.map(notes, & &1.id),
-        select: {a.note_id, {a.key_id, a.ord, a.h, a.n, a.d}}
-      )
-      |> Repo.all()
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    rows = Enum.flat_map(notes, &rows_by_note[&1.id])
 
-    changed =
-      Enum.filter(notes, fn n ->
-        MapSet.new(Map.get(old, n.id, [])) !=
-          MapSet.new(rows_by_note[n.id], &{&1.key_id, &1.ord, &1.h, &1.n, &1.d})
-      end)
-
-    if changed != [] do
-      _ = Repo.delete_all(from(a in NoteAttr, where: a.note_id in ^Enum.map(changed, & &1.id)))
-
-      changed
-      |> Enum.flat_map(&rows_by_note[&1.id])
+    inserted =
+      rows
       |> Enum.chunk_every(@insert_batch)
-      |> Enum.each(&Repo.insert_all(NoteAttr, &1))
+      |> Enum.map(fn chunk ->
+        elem(Repo.insert_all(NoteAttr, chunk, on_conflict: :nothing), 0)
+      end)
+      |> Enum.sum()
 
-      changed |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1)
+    if inserted > 0 do
+      for vault_id <- notes |> Enum.map(& &1.vault_id) |> Enum.uniq(),
+          do: FieldCatalog.evict(vault_id)
     end
 
     :ok

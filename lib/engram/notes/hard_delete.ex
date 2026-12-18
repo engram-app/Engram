@@ -26,10 +26,10 @@ defmodule Engram.Notes.HardDelete do
   """
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.{Note, NoteBody, Revision}
   alias Engram.Repo
   alias Engram.Search.NameTerms

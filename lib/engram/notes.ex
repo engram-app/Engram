@@ -7,7 +7,6 @@ defmodule Engram.Notes do
   import Ecto.Query
   import Engram.Pager, only: [keyset_gt: 4]
 
-  alias Engram.Notes.IndexState
   alias Engram.Backfill.IdWindows
   alias Engram.Batch
   alias Engram.Billing
@@ -22,6 +21,7 @@ defmodule Engram.Notes do
   alias Engram.Links
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
 
   alias Engram.Notes.{
     BulkRename,

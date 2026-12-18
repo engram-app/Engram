@@ -39,7 +39,6 @@ defmodule Engram.Workers.EmbedNote do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Accounts
   alias Engram.Accounts.User
   alias Engram.Billing
@@ -52,6 +51,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Jobs
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Rebuild
   alias Engram.Repo

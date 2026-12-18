@@ -59,7 +59,6 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Backfill.IdWindows
   alias Engram.Backfill.TenantScan
   alias Engram.Batch
@@ -70,6 +69,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Indexing
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
+  alias Engram.Notes.IndexState
   alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo

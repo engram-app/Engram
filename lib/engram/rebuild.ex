@@ -62,7 +62,6 @@ defmodule Engram.Rebuild do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Accounts
   alias Engram.Backfill.TenantScan
   alias Engram.Billing
@@ -70,6 +69,7 @@ defmodule Engram.Rebuild do
   alias Engram.EmbedModels
   alias Engram.KeywordIndex
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.Rebuild.{Manifest, ManifestVault}

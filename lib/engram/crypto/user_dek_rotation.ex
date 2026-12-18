@@ -31,7 +31,6 @@ defmodule Engram.Crypto.UserDekRotation do
 
   import Ecto.Query, only: [dynamic: 2, from: 2, select: 3, where: 3]
 
-  alias Engram.Notes.IndexState
   alias Engram.Accounts.User
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
@@ -49,6 +48,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Location
   alias Engram.Notes.Name
   alias Engram.Notes.NoteBody

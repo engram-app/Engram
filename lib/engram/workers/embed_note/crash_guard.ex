@@ -26,8 +26,8 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Repo
 

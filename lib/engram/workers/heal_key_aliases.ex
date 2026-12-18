@@ -28,13 +28,13 @@ defmodule Engram.Workers.HealKeyAliases do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Accounts.User
   alias Engram.Backfill.TenantScan
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.DataMigrations.IndexVersions
   alias Engram.Notes
+  alias Engram.Notes.IndexState
 
   alias Engram.Notes.{
     FlatFields,

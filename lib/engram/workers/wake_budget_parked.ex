@@ -43,10 +43,10 @@ defmodule Engram.Workers.WakeBudgetParked do
 
   import Ecto.Query
 
-  alias Engram.Notes.IndexState
   alias Engram.Billing
   alias Engram.DataMigrations.IndexVersions
   alias Engram.EmbedCeiling
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.UsageMeters
