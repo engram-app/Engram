@@ -99,6 +99,10 @@ defmodule Engram.ServiceConfig.Overrides do
     name_terms_title_weight_pct: {:integer, 0..1_000},
     name_terms_folder_weight_pct: {:integer, 0..1_000},
     name_terms_folder_slots: {:integer, 0..1_000},
+    # kwsearch word-pair weights in percent, 0 = off (kwsearch refuses over
+    # 400): `Engram.KeywordStore.Tantivy.Ranking.weights/0`.
+    kwsearch_w_quoted_pct: {:integer, 0..400},
+    kwsearch_w_adjacent_pct: {:integer, 0..400},
     # A search's folder scope past this many notes (and 1/8 of the vault)
     # post-filters instead of sending its ids (`NoteFilter.post_filter_ids/0`,
     # default 1,024). At `Qdrant.max_note_ids/0` (10,240) or more: off.

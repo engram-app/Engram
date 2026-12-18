@@ -12,8 +12,8 @@
 //!   arrive out of order (roadmap P2 task 4a, 4g) and for `MARKER_HOLD_S`
 //!   after they were applied, so a bulk batch read before the op is
 //!   recognised as older (`bulk`);
-//! * user stats (`suser`, `sdocs`, `stokens`): the user's live chunk count
-//!   (docs with at least one term) and token total, maintained on apply and read in O(1) at search time
+//! * user stats (`suser`, `sdocs`, `stokens`, `stokens_p`): the user's live chunk count
+//!   (docs with at least one term), token total and word-pair total, maintained on apply and read in O(1) at search time
 //!   (P2 task 4). The POC scanned them per search: ~166 ms at 193k chunks,
 //!   and the cache died on every commit of the shard.
 
@@ -32,8 +32,8 @@ use tantivy::collector::DocSetCollector;
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::{LogMergePolicy, MergePolicy, NoMergePolicy};
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, ConstScoreQuery, EnableScoring, Occur, Query, RangeQuery,
-    TermQuery, TermSetQuery,
+    Bm25StatisticsProvider, BooleanQuery, BoostQuery, ConstScoreQuery, EnableScoring, Occur, Query,
+    RangeQuery, TermQuery, TermSetQuery,
 };
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, FAST, INDEXED, STRING,
@@ -50,8 +50,9 @@ pub const SHARDS: usize = 256;
 /// Version of `schema()`. Bump it on any schema change: `feed::Index::open`
 /// drops an index built under another version and starts a new epoch, which
 /// the reconcile reloads from Postgres. There is no migration path.
-/// 2: `unote` (review I2 on #2717).
-pub const SCHEMA_VERSION: u32 = 2;
+/// 2: `unote` (review I2 on #2717). 3: word pairs (`tp`, `lenp`,
+/// `stokens_p`, index vnext).
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Merge a segment once a tenth of its docs are deleted (Tantivy's default
 /// is 1.0: a deleted doc's bytes could stay on disk forever, security F1).
@@ -107,6 +108,58 @@ pub fn tok(user: &Uuid, term: u32) -> String {
     format!("{}{:08x}", user.simple(), term)
 }
 
+/// The search's word-pair clauses (index vnext): pair term ids in `tp`,
+/// quoted-phrase pairs at `w_quoted`, other adjacent query pairs at
+/// `w_adjacent`. A weight of 0 sends no clause. Pairs only add to a doc's
+/// score: the exact phrase check stays in the app (`PhraseCheck`).
+#[derive(Clone, Copy, Default)]
+pub struct Pairs<'a> {
+    pub quoted: &'a [u32],
+    pub adjacent: &'a [u32],
+    pub w_quoted: Score,
+    pub w_adjacent: Score,
+}
+
+/// What a search scores: body term ids (`t`) and its word pairs (`tp`).
+#[derive(Clone, Copy)]
+pub struct SearchTerms<'a> {
+    pub terms: &'a [u32],
+    pub pairs: Pairs<'a>,
+}
+
+impl<'a> SearchTerms<'a> {
+    /// Body terms alone, no pair clause.
+    pub fn terms(terms: &'a [u32]) -> Self {
+        SearchTerms {
+            terms,
+            pairs: Pairs::default(),
+        }
+    }
+
+    pub fn with_pairs(self, pairs: Pairs<'a>) -> Self {
+        SearchTerms { pairs, ..self }
+    }
+}
+
+impl Pairs<'_> {
+    /// (term, boost) of every pair clause sent, quoted first, each term
+    /// once (a term both quoted and adjacent keeps its quoted weight).
+    fn clauses(&self) -> Vec<(u32, Score)> {
+        let mut out: Vec<(u32, Score)> = Vec::new();
+        for (terms, w) in [
+            (self.quoted, self.w_quoted),
+            (self.adjacent, self.w_adjacent),
+        ] {
+            for t in terms.iter().filter(|_| w > 0.0) {
+                if !out.iter().any(|(x, _)| x == t) {
+                    out.push((*t, w));
+                }
+            }
+        }
+        out
+    }
+}
+
 pub fn id(u: &Uuid) -> String {
     u.simple().to_string()
 }
@@ -124,6 +177,7 @@ pub fn unote(user: &Uuid, note: &Uuid) -> [u8; 32] {
 #[derive(Clone, Copy)]
 pub struct F {
     pub t: Field,
+    pub tp: Field,
     pub point: Field,
     pub note: Field,
     pub vault: Field,
@@ -132,6 +186,7 @@ pub struct F {
     pub ph: Field,
     pub pl: Field,
     pub len: Field,
+    pub lenp: Field,
     pub crc: Field,
     pub vh: Field,
     pub vl: Field,
@@ -146,6 +201,7 @@ pub struct F {
     pub suser: Field,
     pub sdocs: Field,
     pub stokens: Field,
+    pub stokens_p: Field,
 }
 
 pub fn schema() -> (Schema, F) {
@@ -156,7 +212,10 @@ pub fn schema() -> (Schema, F) {
             .set_index_option(IndexRecordOption::WithFreqs),
     );
     let f = F {
-        t: s.add_text_field("t", freqs),
+        t: s.add_text_field("t", freqs.clone()),
+        // Word pairs (index vnext): their own field, so the body's BM25
+        // length norms and stats are exactly what they were without them.
+        tp: s.add_text_field("tp", freqs),
         point: s.add_text_field("point", STRING),
         note: s.add_text_field("note", STRING),
         vault: s.add_text_field("vault", STRING),
@@ -165,6 +224,7 @@ pub fn schema() -> (Schema, F) {
         ph: s.add_u64_field("ph", FAST),
         pl: s.add_u64_field("pl", FAST),
         len: s.add_u64_field("len", FAST),
+        lenp: s.add_u64_field("lenp", FAST),
         crc: s.add_u64_field("crc", FAST),
         vh: s.add_u64_field("vh", FAST),
         vl: s.add_u64_field("vl", FAST),
@@ -179,6 +239,7 @@ pub fn schema() -> (Schema, F) {
         suser: s.add_text_field("suser", STRING),
         sdocs: s.add_u64_field("sdocs", FAST),
         stokens: s.add_u64_field("stokens", FAST),
+        stokens_p: s.add_u64_field("stokens_p", FAST),
     };
     (s.build(), f)
 }
@@ -214,7 +275,25 @@ struct Pending {
     user: Uuid,
     note: Uuid,
     vault: Uuid,
-    len: u64,
+    len: Lens,
+}
+
+/// A chunk doc's token counts: body (`len`) and word pairs (`lenp`).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Lens {
+    t: u64,
+    p: u64,
+}
+
+/// Per-user change this round: (docs, body tokens, pair tokens).
+type Delta = (i64, i64, i64);
+
+impl Lens {
+    /// This doc's share of its user's stats: a doc with no body term is not
+    /// in N (it holds no term and must not lower avgdl).
+    fn delta(self) -> Delta {
+        ((self.t > 0) as i64, self.t as i64, self.p as i64)
+    }
 }
 
 pub struct State {
@@ -231,7 +310,7 @@ pub struct State {
     gone: HashSet<(Uuid, Uuid)>,
     /// Per-user (docs, tokens) change this round, folded into the stats doc
     /// on commit.
-    delta: HashMap<Uuid, (i64, i64)>,
+    delta: HashMap<Uuid, Delta>,
     /// Users whose stats doc `drop_user` deleted this round: the commit
     /// takes their committed docs off `Shard::live`.
     dropped: HashSet<Uuid>,
@@ -505,7 +584,8 @@ impl Shard {
                     };
                     if op == kwfeed::UPSERT
                         && (r.point.is_none()
-                            || kwfeed::unpack(r.terms.as_deref().unwrap_or_default()).is_none())
+                            || kwfeed::decode(r.gen, r.terms.as_deref().unwrap_or_default())
+                                .is_none())
                     {
                         out.malformed(r);
                         continue;
@@ -660,7 +740,7 @@ impl Shard {
         let doc = self.doc(r, p, vault)?;
         let len = doc.1;
         st.writer.as_ref().unwrap().w.add_document(doc.0)?;
-        st.queued_tokens += len as usize;
+        st.queued_tokens += (len.t + len.p) as usize;
         // Dirty with every doc, not only at the end of an op: a mid-note
         // `drain_queue` commit leaves the rest of the note to commit.
         st.dirty = true;
@@ -674,11 +754,13 @@ impl Shard {
             },
         );
         // A doc with no terms (the unedited Welcome note, security F3) is
-        // not in the user's BM25 N: it holds no term and must not lower
-        // avgdl. `remove` reads the doc's own len, so both sides agree.
+        // not in the user's BM25 N (`Lens::delta`). `remove` reads the doc's
+        // own lens, so both sides agree.
+        let (dn, dt, dp) = len.delta();
         let d = st.delta.entry(r.user).or_default();
-        d.0 += (len > 0) as i64;
-        d.1 += len as i64;
+        d.0 += dn;
+        d.1 += dt;
+        d.2 += dp;
         Ok(())
     }
 
@@ -707,15 +789,20 @@ impl Shard {
         }
         let q = BooleanQuery::new(q);
         let s = self.reader.searcher();
-        let mut freed = (0i64, 0i64);
+        let mut freed: Delta = (0, 0, 0);
+        let mut free = |l: Lens| {
+            let (n, t, p) = l.delta();
+            freed = (freed.0 + n, freed.1 + t, freed.2 + p);
+        };
         for a in s.search(&q, &DocSetCollector)? {
             let ff = s.segment_reader(a.segment_ord).fast_fields();
             let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
             let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
             if st.gone.insert((*user, Uuid::from_u64_pair(hi, lo))) {
-                let len = ff.u64("len")?.first(a.doc_id).unwrap_or(0);
-                freed.0 += (len > 0) as i64;
-                freed.1 += len as i64;
+                free(Lens {
+                    t: ff.u64("len")?.first(a.doc_id).unwrap_or(0),
+                    p: ff.u64("lenp")?.first(a.doc_id).unwrap_or(0),
+                });
             }
         }
         st.pending.retain(|(_, p), d| {
@@ -726,14 +813,14 @@ impl Shard {
                     Scope::Vault(v) => d.vault == *v,
                 };
             if hit {
-                freed.0 += (d.len > 0) as i64;
-                freed.1 += d.len as i64;
+                free(d.len);
             }
             !hit
         });
         let d = st.delta.entry(*user).or_default();
         d.0 -= freed.0;
         d.1 -= freed.1;
+        d.2 -= freed.2;
         st.writer.as_ref().unwrap().w.delete_query(Box::new(q))?;
         Ok(())
     }
@@ -762,31 +849,40 @@ impl Shard {
         Ok(())
     }
 
-    fn doc(&self, r: &Row, p: &Uuid, vault: Uuid) -> tantivy::Result<(TantivyDocument, u64)> {
+    fn doc(&self, r: &Row, p: &Uuid, vault: Uuid) -> tantivy::Result<(TantivyDocument, Lens)> {
         let f = self.f;
         let raw = r.terms.as_deref().unwrap_or_default();
-        let pairs = kwfeed::unpack(raw)
+        let parsed = kwfeed::decode(r.gen, raw)
             .ok_or_else(|| tantivy::TantivyError::InvalidArgument("ragged terms".into()))?;
-        let mut tokens = Vec::new();
-        for (term, n) in pairs {
-            let text = tok(&r.user, term);
-            for _ in 0..n {
-                tokens.push(Token {
-                    position: tokens.len(),
-                    text: text.clone(),
-                    ..Token::default()
-                });
+        let tokens_of = |entries: &[(u32, u32)]| {
+            let mut tokens = Vec::new();
+            for &(term, n) in entries {
+                let text = tok(&r.user, term);
+                for _ in 0..n {
+                    tokens.push(Token {
+                        position: tokens.len(),
+                        text: text.clone(),
+                        ..Token::default()
+                    });
+                }
             }
-        }
-        let len = tokens.len() as u64;
+            tokens
+        };
+        let (body, pairs) = (tokens_of(&parsed.body), tokens_of(&parsed.pairs));
+        let len = Lens {
+            t: body.len() as u64,
+            p: pairs.len() as u64,
+        };
         let mut d = TantivyDocument::default();
-        d.add_pre_tokenized_text(
-            f.t,
-            PreTokenizedString {
-                text: String::new(),
-                tokens,
-            },
-        );
+        for (field, tokens) in [(f.t, body), (f.tp, pairs)] {
+            d.add_pre_tokenized_text(
+                field,
+                PreTokenizedString {
+                    text: String::new(),
+                    tokens,
+                },
+            );
+        }
         d.add_text(f.point, id(p));
         d.add_text(f.note, id(&r.note.unwrap()));
         d.add_text(f.vault, id(&vault));
@@ -795,7 +891,8 @@ impl Shard {
         let (hi, lo) = p.as_u64_pair();
         d.add_u64(f.ph, hi);
         d.add_u64(f.pl, lo);
-        d.add_u64(f.len, len);
+        d.add_u64(f.len, len.t);
+        d.add_u64(f.lenp, len.p);
         d.add_u64(f.crc, fnv(raw));
         let (vh, vl) = vault.as_u64_pair();
         d.add_u64(f.vh, vh);
@@ -845,15 +942,19 @@ impl Shard {
         // this round writes it again (then the loop below counts it).
         let mut live = 0i64;
         for user in std::mem::take(&mut st.dropped) {
-            if st.delta.get(&user).is_none_or(|d| *d == (0, 0)) {
-                live -= stats_of(&s, f, &user).0 as i64;
+            if st.delta.get(&user).is_none_or(|d| *d == (0, 0, 0)) {
+                live -= stats_of(&s, f, &user).n as i64;
             }
         }
-        for (user, (dn, dt)) in st.delta.drain() {
-            if dn == 0 && dt == 0 {
+        for (user, (dn, dt, dp)) in st.delta.drain() {
+            if (dn, dt, dp) == (0, 0, 0) {
                 continue;
             }
-            let (n, t) = stats_of(&s, f, &user);
+            let UserTotals {
+                n,
+                tokens: t,
+                pairs,
+            } = stats_of(&s, f, &user);
             w.delete_term(Term::from_field_text(f.suser, &id(&user)));
             let docs = (n as i64 + dn).max(0);
             live += docs - n as i64;
@@ -861,6 +962,7 @@ impl Shard {
             d.add_text(f.suser, id(&user));
             d.add_u64(f.sdocs, docs as u64);
             d.add_u64(f.stokens, (t as i64 + dt).max(0) as u64);
+            d.add_u64(f.stokens_p, (pairs as i64 + dp).max(0) as u64);
             w.add_document(d)?;
         }
         let held = now.saturating_sub(MARKER_HOLD_S);
@@ -1371,14 +1473,21 @@ impl Shard {
     /// Committed (docs, tokens) of a user: one term lookup.
     #[cfg(any(test, feature = "harness"))]
     pub fn user_stats(&self, user: &Uuid) -> (u64, u64) {
-        stats_of(&self.reader.searcher(), self.f, user)
+        let t = stats_of(&self.reader.searcher(), self.f, user);
+        (t.n, t.tokens)
+    }
+
+    /// Committed word-pair token total of a user.
+    #[cfg(test)]
+    pub fn user_pair_tokens(&self, user: &Uuid) -> u64 {
+        stats_of(&self.reader.searcher(), self.f, user).pairs
     }
 
     /// Does a narrow scope drive this search (see `narrow_scope`)?
     #[cfg(test)]
     pub fn scope_drives(&self, user: &Uuid, vaults: &[Uuid], include: Option<&[Uuid]>) -> bool {
         let s = self.reader.searcher();
-        let (n, _) = stats_of(&s, self.f, user);
+        let n = stats_of(&s, self.f, user).n;
         narrow_scope(&s, self.f, include, vaults, n)
             .unwrap()
             .is_some()
@@ -1388,7 +1497,7 @@ impl Shard {
         &self,
         user: &Uuid,
         vaults: &[Uuid],
-        terms: &[u32],
+        q: SearchTerms<'_>,
         include: Option<&[Uuid]>,
         exclude: &[Uuid],
         limit: usize,
@@ -1405,23 +1514,15 @@ impl Shard {
         // clauses they turned the union into an intersection (no pruning,
         // every matching doc scored) and rebuilt a bitset of the whole vault
         // per segment per search, O(tenant size) on a 2M-chunk tenant.
-        let mut terms = terms.to_vec();
-        terms.sort_unstable();
-        terms.dedup();
-        let union = BooleanQuery::new(
-            terms
-                .iter()
-                .map(|t| {
-                    let q: Box<dyn Query> = Box::new(TermQuery::new(
-                        Term::from_field_text(f.t, &tok(user, *t)),
-                        IndexRecordOption::WithFreqs,
-                    ));
-                    (Occur::Should, q)
-                })
-                .collect(),
-        );
-        let (n, tokens) = stats_of(&s, f, user);
-        let stats = UserStats { s: &s, n, tokens };
+        let SearchTerms { terms, pairs } = q;
+        let union = BooleanQuery::new(should_clauses(f, user, terms, pairs));
+        let totals = stats_of(&s, f, user);
+        let (n, tokens) = (totals.n, totals.tokens);
+        let stats = UserStats { s: &s, f, totals };
+        // A user with no pair tokens has no `tp` postings to score, and
+        // a zero pair average would make the slack infinite (no pruning).
+        let with_pairs = totals.pairs > 0 && !pairs.clauses().is_empty();
+        let pair_avg = totals.pairs as Score / n.max(1) as Score;
         let q: Box<dyn Query> = match narrow_scope(&s, f, include, vaults, n)? {
             Some(scope) => Box::new(BooleanQuery::new(vec![
                 (Occur::Must, Box::new(union) as Box<dyn Query>),
@@ -1434,7 +1535,12 @@ impl Shard {
         let user_avg = tokens as Score / n.max(1) as Score;
         let mut top = TopK::new(limit);
         for (ord, seg) in s.segment_readers().iter().enumerate() {
-            let slack = block_max_slack(seg, f.t, user_avg)?;
+            // The bound holds per term, so the larger field's bound holds
+            // for the sum.
+            let mut slack = block_max_slack(seg, f.t, user_avg)?;
+            if with_pairs {
+                slack = slack.max(block_max_slack(seg, f.tp, pair_avg)?);
+            }
             let bar = |t: Score| if t > 0.0 { t / slack } else { t };
             let ff = seg.fast_fields();
             let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
@@ -1480,26 +1586,14 @@ impl Shard {
         &self,
         user: &Uuid,
         vaults: &[Uuid],
-        terms: &[u32],
+        q: SearchTerms<'_>,
         include: Option<&[Uuid]>,
         exclude: &[Uuid],
         limit: usize,
     ) -> tantivy::Result<Vec<(Uuid, f32)>> {
         let f = self.f;
         let s = self.reader.searcher();
-        let mut terms = terms.to_vec();
-        terms.sort_unstable();
-        terms.dedup();
-        let should: Vec<(Occur, Box<dyn Query>)> = terms
-            .iter()
-            .map(|t| {
-                let q: Box<dyn Query> = Box::new(TermQuery::new(
-                    Term::from_field_text(f.t, &tok(user, *t)),
-                    IndexRecordOption::WithFreqs,
-                ));
-                (Occur::Should, q)
-            })
-            .collect();
+        let should = should_clauses(f, user, q.terms, q.pairs);
         let set = id_set;
         let zero = |q: Box<dyn Query>| -> Box<dyn Query> { Box::new(ConstScoreQuery::new(q, 0.0)) };
         // The user-prefixed terms already scope the search to one user; the
@@ -1521,8 +1615,12 @@ impl Shard {
         }
         let q = BooleanQuery::new(clauses);
         let top = tantivy::collector::TopDocs::with_limit(limit).order_by_score();
-        let (n, tokens) = stats_of(&s, f, user);
-        let hits = s.search_with_statistics_provider(&q, &top, &UserStats { s: &s, n, tokens })?;
+        let stats = UserStats {
+            s: &s,
+            f,
+            totals: stats_of(&s, f, user),
+        };
+        let hits = s.search_with_statistics_provider(&q, &top, &stats)?;
         hits.into_iter()
             .map(|(score, a)| {
                 let ff = s.segment_reader(a.segment_ord).fast_fields();
@@ -1614,16 +1712,52 @@ impl Shard {
     }
 }
 
-fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
-    let mut out = (0, 0);
+/// A user's committed stats doc: live docs (N), body tokens, pair tokens.
+#[derive(Clone, Copy, Default)]
+struct UserTotals {
+    n: u64,
+    tokens: u64,
+    pairs: u64,
+}
+
+fn stats_of(s: &Searcher, f: F, user: &Uuid) -> UserTotals {
+    let mut out = UserTotals::default();
     for_each_doc(s, &Term::from_field_text(f.suser, &id(user)), |seg, doc| {
         let ff = seg.fast_fields();
-        out = (
-            ff.u64("sdocs").unwrap().first(doc).unwrap_or(0),
-            ff.u64("stokens").unwrap().first(doc).unwrap_or(0),
-        );
+        let get = |name: &str| ff.u64(name).unwrap().first(doc).unwrap_or(0);
+        out = UserTotals {
+            n: get("sdocs"),
+            tokens: get("stokens"),
+            pairs: get("stokens_p"),
+        };
     });
     out
+}
+
+/// The scored Should clauses of a search: each distinct body term in `t`,
+/// then each pair clause in `tp` boosted by its weight. Every clause is a
+/// `TermQuery` (a boost keeps it one), so Block-WAND still prunes the union.
+fn should_clauses(
+    f: F,
+    user: &Uuid,
+    terms: &[u32],
+    pairs: Pairs<'_>,
+) -> Vec<(Occur, Box<dyn Query>)> {
+    let mut terms = terms.to_vec();
+    terms.sort_unstable();
+    terms.dedup();
+    let term = |field: Field, t: u32| -> Box<dyn Query> {
+        Box::new(TermQuery::new(
+            Term::from_field_text(field, &tok(user, t)),
+            IndexRecordOption::WithFreqs,
+        ))
+    };
+    let body = terms.iter().map(|t| (Occur::Should, term(f.t, *t)));
+    let pairs = pairs.clauses().into_iter().map(|(t, w)| {
+        let q: Box<dyn Query> = Box::new(BoostQuery::new(term(f.tp, t), w));
+        (Occur::Should, q)
+    });
+    body.chain(pairs).collect()
 }
 
 /// Tantivy's BM25 constants (private in `tantivy::query::bm25`; the test
@@ -1832,20 +1966,26 @@ fn each_alive(
 /// from the user's stats doc, document frequency from the user-prefixed
 /// term. Tantivy's `doc_freq` still counts deleted docs until their segment
 /// merges, so it is clamped to N (an idf over a df above N would go NaN).
+/// The pair field `tp` averages the user's pair tokens per doc, the body
+/// field its body tokens.
 struct UserStats<'a> {
     s: &'a Searcher,
-    n: u64,
-    tokens: u64,
+    f: F,
+    totals: UserTotals,
 }
 
 impl Bm25StatisticsProvider for UserStats<'_> {
-    fn total_num_tokens(&self, _field: Field) -> tantivy::Result<u64> {
-        Ok(self.tokens)
+    fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
+        Ok(if field == self.f.tp {
+            self.totals.pairs
+        } else {
+            self.totals.tokens
+        })
     }
     fn total_num_docs(&self) -> tantivy::Result<u64> {
-        Ok(self.n.max(1))
+        Ok(self.totals.n.max(1))
     }
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
-        Ok(self.s.doc_freq(term)?.min(self.n.max(1)))
+        Ok(self.s.doc_freq(term)?.min(self.totals.n.max(1)))
     }
 }

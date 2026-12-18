@@ -36,6 +36,10 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   # The live index generation (1x chunks). P3 builds a second beside it.
   @index_set 1
 
+  @doc "The generation the feed writes (kwfeed v1 below 2, v2 from 2: `Tantivy.Ranking`)."
+  @spec index_set() :: pos_integer()
+  def index_set, do: @index_set
+
   @doc false
   def ops,
     do: %{

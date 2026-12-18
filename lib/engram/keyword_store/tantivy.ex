@@ -30,6 +30,7 @@ defmodule Engram.KeywordStore.Tantivy do
   alias Engram.KeywordStore.Tantivy.Breaker
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Feed
+  alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.Logger.Metadata
   alias Engram.Native
   alias Engram.Vaults
@@ -46,10 +47,16 @@ defmodule Engram.KeywordStore.Tantivy do
   # section's entry carries empty terms (security F3, `Engram.Indexing`):
   # a doc with no terms, so kwsearch's point set still equals the chunk
   # rows (the reconcile's digest, `Tantivy.Digest`).
-  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}) do
+  # A v2 key (`FeedKey.v2`) makes v2 columns, word pairs included.
+  def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language, v2: v2}) do
     {counted, todo} = Enum.split_with(entries, &Map.has_key?(&1, :terms))
     texts = Enum.map(todo, &Map.fetch!(&1, :text))
-    packed = if texts == [], do: [], else: Native.keyword_feed_terms(texts, filter_key, language)
+
+    packed =
+      if texts == [],
+        do: [],
+        else: Native.keyword_feed_terms(texts, filter_key, language, v2: v2)
+
     Enum.map(counted, &{&1.id, &1.terms}) ++ Enum.zip_with(todo, packed, &{&1.id, &2})
   end
 
@@ -244,8 +251,12 @@ defmodule Engram.KeywordStore.Tantivy do
     user_id = Keyword.fetch!(search_opts, :user_id)
 
     case vault_ids(to_string(user_id), Keyword.get(search_opts, :vault_id)) do
-      [] -> :no_request
-      vaults -> Client.search(to_string(user_id), vaults, sparse.indices, search_opts)
+      [] ->
+        :no_request
+
+      vaults ->
+        opts = Keyword.put(search_opts, :pairs, Map.get(sparse, :pairs))
+        Client.search(to_string(user_id), vaults, sparse.indices, opts)
     end
   end
 
@@ -274,6 +285,23 @@ defmodule Engram.KeywordStore.Tantivy do
     })
 
     {:error, :keyword_degraded}
+  end
+
+  @doc """
+  `sparse` with the query's word pairs (`:pairs`) when the generation the
+  keyword leg reads takes them (`Ranking.v2?/1`); unchanged otherwise, so a
+  gen 1 read pays no extra tokenizing. Only the kwsearch leg reads `:pairs`;
+  the sparse store reads `indices` and `values` alone.
+  """
+  @spec with_query_pairs(map(), String.t(), binary(), atom() | nil) :: map()
+  def with_query_pairs(sparse, query, filter_key, language) do
+    if Ranking.v2?(Client.gen()) do
+      query = String.slice(query, 0, Engram.KeywordIndex.QdrantSparse.query_chars())
+      phrases = Engram.KeywordIndex.quoted_phrases(query)
+      Map.put(sparse, :pairs, Native.keyword_query_pairs(query, filter_key, language, phrases))
+    else
+      sparse
+    end
   end
 
   defp timeout, do: Keyword.get(Engram.ServiceConfig.get(:kwsearch, []), :timeout_ms, 1_000)

@@ -8,7 +8,7 @@
 
 use crate::budget::WriterBudget;
 use crate::feed::{now, Index, Stats};
-use crate::shard::{BulkNote, BULK_MAX_AGE_S};
+use crate::shard::{BulkNote, Pairs, SearchTerms, BULK_MAX_AGE_S};
 use crate::token::{Claims, Keys};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -28,6 +28,8 @@ pub const MAX_IDS: usize = 10_240;
 pub const MAX_LIMIT: usize = 4_096;
 /// Query terms per search (a query is a handful of words; this bounds work).
 pub const MAX_TERMS: usize = 1_024;
+/// A pair weight above this is refused: a pair is a boost, not a term.
+pub const MAX_PAIR_WEIGHT: f32 = 4.0;
 /// Notes per bulk request, and per `/notes` page.
 pub const MAX_BULK_NOTES: usize = 1_000;
 pub const MAX_NOTES_PAGE: usize = 10_000;
@@ -55,6 +57,17 @@ pub struct SearchReq {
     gen: i16,
     terms: Vec<u32>,
     limit: usize,
+    /// Word pairs (index vnext): quoted-phrase and other adjacent pair term
+    /// ids, each at its weight (`MAX_PAIR_WEIGHT` at most, 0 = off), at
+    /// most `kwfeed::MAX_QUERY_PAIRS` together. The app owns the weights.
+    #[serde(default)]
+    pairs_quoted: Vec<u32>,
+    #[serde(default)]
+    pairs_adjacent: Vec<u32>,
+    #[serde(default)]
+    w_quoted: f32,
+    #[serde(default)]
+    w_adjacent: f32,
     /// Note-id filters: base64 of the concatenated raw 16-byte ids.
     #[serde(default)]
     include_b64: Option<String>,
@@ -181,7 +194,16 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
         Some(None) => return err(StatusCode::BAD_REQUEST, "bad_request"),
         other => other.flatten().unwrap_or_default(),
     };
-    if vaults.is_empty() || r.limit == 0 || r.limit > MAX_LIMIT || r.terms.len() > MAX_TERMS {
+    let pairs = r.pairs_quoted.len() + r.pairs_adjacent.len();
+    let weight_ok = |w: f32| (0.0..=MAX_PAIR_WEIGHT).contains(&w);
+    if vaults.is_empty()
+        || r.limit == 0
+        || r.limit > MAX_LIMIT
+        || r.terms.len() + pairs > MAX_TERMS
+        || pairs > kwfeed::MAX_QUERY_PAIRS
+        || !weight_ok(r.w_quoted)
+        || !weight_ok(r.w_adjacent)
+    {
         return err(StatusCode::BAD_REQUEST, "bad_request");
     }
     let Some(gen) = app.index.gens.contains_key(&r.gen).then_some(r.gen) else {
@@ -192,10 +214,16 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
     }
     let index = app.index.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let pairs = Pairs {
+            quoted: &r.pairs_quoted,
+            adjacent: &r.pairs_adjacent,
+            w_quoted: r.w_quoted,
+            w_adjacent: r.w_adjacent,
+        };
         index.gens[&gen].of(&user).search(
             &user,
             &vaults,
-            &r.terms,
+            SearchTerms::terms(&r.terms).with_pairs(pairs),
             include.as_deref(),
             &exclude,
             r.limit,
@@ -599,12 +627,23 @@ mod tests {
             json!({"terms": [1], "limit": 5, "include_b64": "%%%"}),
             json!({"terms": [1], "limit": 5, "exclude_b64": "AAAA"}),
             json!({"terms": [1], "limit": 5, "gen": 2}),
+            // Pairs: over the clause cap, a weight past the boost cap, or a
+            // negative / non-number weight.
+            json!({"terms": [1], "limit": 5, "pairs_adjacent": (0..17).collect::<Vec<u32>>(), "w_adjacent": 0.3}),
+            json!({"terms": [1], "limit": 5, "pairs_quoted": [9], "pairs_adjacent": (0..8).collect::<Vec<u32>>(), "pairs_extra": [1]}),
+            json!({"terms": [1], "limit": 5, "pairs_quoted": [9], "w_quoted": 4.5}),
+            json!({"terms": [1], "limit": 5, "pairs_quoted": [9], "w_quoted": -1.0}),
+            json!({"terms": [1], "limit": 5, "w_adjacent": "high"}),
         ] {
             assert_eq!(
                 call(&r, search_req(Some(&t), body)).await,
                 (StatusCode::BAD_REQUEST, r#"{"error":"bad_request"}"#.into())
             );
         }
+        // At the caps exactly: accepted.
+        let full = json!({"terms": [1], "limit": 5, "pairs_quoted": (0..8).collect::<Vec<u32>>(),
+            "pairs_adjacent": (8..16).collect::<Vec<u32>>(), "w_quoted": 4.0, "w_adjacent": 0.0});
+        assert_eq!(call(&r, search_req(Some(&t), full)).await.0, StatusCode::OK);
     }
 
     // F15: /health holds exactly two fields; /metrics needs its token and

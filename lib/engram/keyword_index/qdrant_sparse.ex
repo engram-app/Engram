@@ -45,6 +45,10 @@ defmodule Engram.KeywordIndex.QdrantSparse do
   # time scale with it.
   @query_chars 4096
 
+  @doc "Characters of a query the keyword leg reads (word pairs too)."
+  @spec query_chars() :: pos_integer()
+  def query_chars, do: @query_chars
+
   # A capped document is scored as if it were at most `@cap_len_avgdls` x
   # avgdl long (review M3): capped at avgdl it had no length penalty at all,
   # so a 1 MB floor point beat a short exact chunk on tf saturation alone.

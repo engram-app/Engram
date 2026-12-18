@@ -3413,7 +3413,7 @@ defmodule Engram.Indexing do
   # for each chunk's feed terms from the same tokenizing pass (review #13):
   # the elements are then `{sparse, doc_len, terms}`.
   defp encode_sparse(chunks, filter_key, avgdl, language, key) do
-    feed = if match?(%FeedKey{}, key), do: [feed: true], else: []
+    feed = if match?(%FeedKey{}, key), do: [feed: FeedKey.feed_mode(key)], else: []
 
     chunks
     |> Enum.with_index()
