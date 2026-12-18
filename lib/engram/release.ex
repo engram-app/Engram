@@ -144,6 +144,31 @@ defmodule Engram.Release do
     """
   ]
 
+  # Owner of the analytics_events partitions (spec 2026-12-16, section 4). It
+  # owns the two SECURITY DEFINER partition functions, so a bug or misuse in
+  # them can touch nothing but analytics tables. NOLOGIN, no attributes; CREATE
+  # on `public` is for creating month leaves.
+  #
+  # The membership grant is boot-critical, not a convenience: once the
+  # analytics tables belong to this role, a migrator that holds no privilege on
+  # them fails `GRANT ... ON ALL TABLES` above on every boot. Hence INHERIT TRUE
+  # (PG16+ gives a CREATEROLE creator ADMIN only, no INHERIT/SET), and it runs
+  # before the maintenance grant list. Migrations that reference the role also
+  # create it if missing (n1-compat).
+  @engram_analytics_owner_sql [
+    """
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'engram_analytics_owner') THEN
+        CREATE ROLE engram_analytics_owner NOLOGIN;
+      END IF;
+    END
+    $$;
+    """,
+    "GRANT CREATE ON SCHEMA public TO engram_analytics_owner;",
+    "GRANT engram_analytics_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;"
+  ]
+
   # The role `Accounts.validate_api_key/1` switches to for its tenant-less
   # key_hash lookup (#1867). The #1867 contract migration scopes
   # `api_keys_discovery` TO it, so plain engram_app with no tenant sees zero
@@ -674,6 +699,8 @@ defmodule Engram.Release do
     repo.query!(@grant_schema_usage_sql, [])
     repo.query!(@default_priv_tables_sql, [])
     repo.query!(@default_priv_sequences_sql, [])
+
+    Enum.each(@engram_analytics_owner_sql, &repo.query!(&1, []))
 
     repo.query!(@create_engram_maintenance_role_sql, [])
     set_engram_maintenance_password(repo)

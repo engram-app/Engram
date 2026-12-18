@@ -45,11 +45,34 @@ defmodule Engram.Application do
       {:ok, pid} ->
         maybe_seed_legal()
         maybe_warm_lang_models()
+        maybe_enqueue_analytics_partitions()
         {:ok, pid}
 
       other ->
         other
     end
+  end
+
+  # One partition-creation run per boot (unique per day), so a fresh release
+  # tops up the months ahead without waiting for the daily cron. Best effort:
+  # it must never stop the boot, and the cron is the backstop.
+  defp maybe_enqueue_analytics_partitions do
+    if Application.get_env(:engram, :analytics_partitions_on_boot, true) do
+      case Oban.insert(Engram.Workers.AnalyticsPartitions.new(%{})) do
+        {:ok, _job} -> :ok
+        {:error, reason} -> log_analytics_partitions_enqueue_failure(inspect(reason))
+      end
+    end
+
+    :ok
+  rescue
+    e -> log_analytics_partitions_enqueue_failure(Exception.message(e))
+  end
+
+  defp log_analytics_partitions_enqueue_failure(why) do
+    require Logger
+    Logger.warning("analytics_partitions boot enqueue failed: #{why}")
+    :ok
   end
 
   # Pull the language n-gram models into the NIF's process-global cache at boot.
