@@ -739,6 +739,26 @@ the `.cjs` beside it), and a differential check that every truncation or
 single-byte mutation the walk accepts, yrs decodes. Sized (inline up to 16
 KB, dirty above).
 
+### Note text from the CRDT state (`crdt_text`, 2026-12-16, SQL phase 2 B0)
+
+`Engram.Notes.CrdtText.derive/3` reads a note's text off its stored state
+plus its update-log tail in one call (`crdt_text.rs`), the decode half of
+storing each body once (spec `2026-12-12-sql-phase2-db-cleanup-perf-design.md`
+section 3). Every input passes `yjs_bounds::update_ok` first, so tail rows
+(client bytes) are safe. Rust returns the whole text for a doc with no
+frontmatter order, else the body plus order/values/raws for
+`Frontmatter.project/4` (the YAML emit stays in Elixir, see the Ymlr row
+above), else `:fallback` (a non-string frontmatter value: Yex projects it).
+Canvas still projects through Yex (`CanvasCodec.project/1`, Jason number
+formatting). No read path calls it yet (B1 adds it behind
+`body_from_state`). Pinned by `test/engram/notes/crdt_text_golden_test.exs`
+(the 809 golden notes seeded and edited, plus unicode, frontmatter, large,
+tombstone-heavy, tail and canvas cases: derive == stored text == Yex
+projection). `crdt_text_bench` (CI's Rust step) prints p50/p99 per size
+bucket against today's `content_ct` open, and the native peak.
+`Engram.Notes.BodyDriftAudit` is the staging/prod drift audit (counts only,
+HMAC'd ids). Sized (inline up to 16 KB of state plus tail, dirty above).
+
 ### Attachment segments (`segment_*`, 2026-12-09, #2896)
 
 Format v2 (framing `nonce || ct || tag`, the 45-byte fixed-width segment AAD,

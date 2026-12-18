@@ -46,6 +46,23 @@ defmodule Engram.PromEx.Reliability do
       `..._attachment_verify_oldest_pending_age_seconds` — the oldest live
       row still waiting on its read-back, set by each verify sweep. Past
       4500 s (75 min) the verify chain is stuck.
+    * `[:engram, :attachments, :verify_v3_lane]` (polled every 30 s,
+      `Engram.Attachments.VerifyLane.refresh/0`) →
+      `..._attachment_verify_v3_lane_wait_seconds`: how long the oldest
+      `available` job in queue `attachment_verify_v3` has waited (0 when
+      none). Past 1200 s (20 min) start's backpressure failed to drain the
+      lane (attachments v3 spec section 6); an `executing` or backing-off
+      job never counts. Every node reports the same DB value: aggregate
+      with `max`.
+    * `[:engram, :attachments, :direct_start]` →
+      `..._attachment_direct_start_files_total`, tags `[:format, :mime_class,
+      :result]` (`result`: `ok`, `refused`, or why a v3 file was sent back
+      to v2: `flag`, `backpressure`, `budget`); and
+      `[:engram, :attachments, :direct_complete]` →
+      `..._attachment_direct_complete_plaintext_bytes_total` and
+      `..._attachment_direct_complete_sealed_bytes_total`, tags `[:format,
+      :mime_class]`: the v3 saving by mime class (spec section 11). No user,
+      no path; `mime_class` is one of 7 values.
     * `[:engram, :abuse, :inactivity_sweep_failed]` →
       `..._inactivity_sweep_failed_total`, tags `[:step, :kind]` — one user's
       step in the daily inactivity sweep raised, exited, threw or returned an
@@ -95,6 +112,41 @@ defmodule Engram.PromEx.Reliability do
   alias Engram.PromEx.Reliability.{UploadBytesBuckets, UploadMsBuckets}
 
   @fanout_drain_event [:engram, :fanout_pacer, :drain]
+
+  @impl true
+  def polling_metrics(opts) do
+    metric_prefix = PromEx.metric_prefix(Keyword.fetch!(opts, :otp_app), :reliability)
+
+    Polling.build(
+      :engram_reliability_polling_metrics,
+      Keyword.get(opts, :verify_lane_poll_rate, 30_000),
+      {__MODULE__, :execute_verify_lane_metrics, []},
+      [
+        last_value(
+          metric_prefix ++ [:attachment_verify_v3_lane_wait_seconds],
+          event_name: Engram.Attachments.VerifyLane.gauge_event(),
+          measurement: :wait_s,
+          description:
+            "Wait of the oldest available v3 verify job, seconds. Same DB value on every node: max."
+        )
+      ]
+    )
+  end
+
+  @doc """
+  Polled: refreshes this node's v3 verify lane reading (start's
+  backpressure) and emits its wait gauge. Off where `:verify_lane_poll` is
+  false (the test suite: no sandbox owner for a poller's query).
+  """
+  @spec execute_verify_lane_metrics() :: :ok
+  def execute_verify_lane_metrics do
+    _ =
+      if Application.get_env(:engram, :verify_lane_poll, true) do
+        Engram.PromEx.SafePoll.run("verify_v3_lane", &Engram.Attachments.VerifyLane.refresh/0)
+      end
+
+    :ok
+  end
 
   @impl true
   def event_metrics(opts) do
@@ -215,6 +267,26 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :attachments, :verify_failed],
           description: "Attachment read-backs that ended the row unverified, by reason.",
           tags: [:reason]
+        ),
+        counter(
+          metric_prefix ++ [:attachment_direct_start, :files, :total],
+          event_name: [:engram, :attachments, :direct_start],
+          description: "Direct upload start answers per file, by format, mime class and result.",
+          tags: [:format, :mime_class, :result]
+        ),
+        sum(
+          metric_prefix ++ [:attachment_direct_complete, :plaintext_bytes, :total],
+          event_name: [:engram, :attachments, :direct_complete],
+          measurement: :plaintext_bytes,
+          description: "Plaintext bytes of committed direct uploads, by format and mime class.",
+          tags: [:format, :mime_class]
+        ),
+        sum(
+          metric_prefix ++ [:attachment_direct_complete, :sealed_bytes, :total],
+          event_name: [:engram, :attachments, :direct_complete],
+          measurement: :sealed_bytes,
+          description: "Sealed bytes of committed direct uploads, by format and mime class.",
+          tags: [:format, :mime_class]
         ),
         last_value(
           metric_prefix ++ [:attachment_verify_oldest_pending_age_seconds],

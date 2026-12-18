@@ -41,3 +41,40 @@ plugin({
 		build.module("obsidian", () => ({ exports: require(shimPath), loader: "object" }));
 	},
 });
+
+// (4) The web app's modules, for direct_attachments.ts's web client
+// (ENGRAM_WEB_SRC = <backend checkout>/frontend, with its node_modules):
+// Vite's `@/` alias and `?url` asset imports, plus the two browser globals
+// its API client reads (localStorage, navigator.onLine).
+const WEB_SRC = process.env.ENGRAM_WEB_SRC;
+if (WEB_SRC) {
+	const store = new Map<string, string>();
+	const gl = globalThis as unknown as Record<string, unknown>;
+	gl.localStorage ??= {
+		getItem: (k: string) => store.get(k) ?? null,
+		setItem: (k: string, v: string) => void store.set(k, String(v)),
+		removeItem: (k: string) => void store.delete(k),
+		clear: () => store.clear(),
+	};
+	if (typeof navigator !== "undefined" && !("onLine" in navigator)) {
+		Object.defineProperty(navigator, "onLine", { value: true });
+	}
+	plugin({
+		name: "web-alias",
+		setup(build) {
+			build.onResolve({ filter: /^@\// }, (a) => ({
+				path: require.resolve(path.join(WEB_SRC, "src", a.path.slice(2))),
+			}));
+			// `?url` yields the asset's path; the matrix hands the wasm bytes
+			// over itself (setSegmentCoreBytes), so the URL is never fetched.
+			build.onResolve({ filter: /\?url$/ }, (a) => ({
+				path: path.resolve(path.dirname(a.importer), a.path.replace(/\?url$/, "")),
+			}));
+			const esc = WEB_SRC.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			build.onLoad({ filter: new RegExp(`^${esc}/.*\\.wasm$`) }, (a) => ({
+				exports: { default: a.path },
+				loader: "object",
+			}));
+		},
+	});
+}

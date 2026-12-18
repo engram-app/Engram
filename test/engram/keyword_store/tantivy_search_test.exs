@@ -37,6 +37,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       timeout_ms: 5_000
     )
 
+    # Bypass ports are reused across tests; the breaker is keyed by URL.
+    :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
 
@@ -139,6 +142,36 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
   end
 
+  test "a no-vault search drawn as the half-open probe never closes the breaker",
+       %{kw: kw, user: user} do
+    ServiceConfig.put_override(
+      :kwsearch,
+      Keyword.merge(ServiceConfig.get(:kwsearch), breaker_failures: 1, breaker_open_ms: 1)
+    )
+
+    Bypass.down(kw)
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_breaker]])
+    sparse = %{indices: [1], values: [1.0]}
+    real = [user_id: to_string(user.id), limit: 5]
+    lonely = [user_id: to_string(insert(:user).id), limit: 5]
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+      assert_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :open}}
+      Process.sleep(5)
+
+      # It asked kwsearch nothing, so it proves nothing about kwsearch.
+      assert {:ok, []} = Tantivy.search(sparse, lonely)
+      refute_received {[:engram, :search, :keyword_breaker], ^ref, _, %{state: :closed}}
+
+      # Its probe slot is free again: the next real leg probes at once.
+      assert {:error, :keyword_degraded} = Tantivy.search(sparse, real)
+    end)
+
+    assert_received {[:engram, :search, :keyword_breaker], ^ref, _,
+                     %{state: :open, reason: "probe_failed"}}
+  end
+
   test "kwsearch down: hybrid is dense-only and counts a fallback",
        %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
     embed_ok()
@@ -176,15 +209,363 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     assert_received {:results, [%{title: "alpha"}]}
   end
 
-  test "keyword mode returns an explicit degraded error, not an empty list",
-       %{kw: kw, user: user, vault: vault} do
-    kwsearch(kw, 500, %{"error" => "internal"})
+  # The sparse store is still written (until the cutover stops it), so a
+  # kwsearch that is down, slow or rebuilding (503 `not_ready`) must not
+  # fail a keyword search: it reads the sparse store instead and counts it.
+  defp sparse_leg(dense, hits) do
+    test_pid = self()
+
+    Bypass.expect_once(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:sparse_query, Jason.decode!(raw)})
+      reply(conn, 200, %{"result" => %{"points" => hits}})
+    end)
+  end
+
+  defp keyword_search(user, vault) do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
 
     ExUnit.CaptureLog.capture_log(fn ->
       send(self(), {:r, Search.search(user, vault, "ferritin", mode: :keyword, diversity: 0)})
     end)
 
-    assert_received {:r, {:error, :keyword_degraded}}
+    assert_received {:r, result}
+    {result, ref}
+  end
+
+  for {name, status, error} <- [
+        {"rebuilding (503 not_ready)", 503, "not_ready"},
+        {"failing (500)", 500, "internal"}
+      ] do
+    test "keyword mode, kwsearch #{name}: answers from the sparse store",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+      kwsearch(kw, unquote(status), %{"error" => unquote(error)})
+      sparse_leg(dense, [%{"id" => z, "score" => 3.0}, %{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, results} = result
+      assert Enum.map(results, & &1.title) == ["zulu", "alpha"]
+      assert_received {:sparse_query, %{"using" => "keyword"}}
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: unquote("status_#{status}")}}
+    end
+  end
+
+  # A 200 whose body is not the hit list kwsearch promises must not raise in
+  # the request process (the keyword-only leg runs unsupervised): a 500.
+  for {name, body} <- [
+        {"a non-numeric score", %{"hits" => [["x", "high"]]}},
+        {"hits not a list", %{"hits" => "oops"}},
+        {"a hit that is not a pair", %{"hits" => [["x"]]}}
+      ] do
+    test "keyword mode, kwsearch 200 with #{name}: answers from the sparse store",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+      kwsearch(kw, 200, unquote(Macro.escape(body)))
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: ":kwsearch_bad_body"}}
+    end
+  end
+
+  test "keyword mode, kwsearch unreachable: answers from the sparse store",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+    Bypass.down(kw)
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: "Req.TransportError"}}
+  end
+
+  test "keyword mode, kwsearch slower than its timeout: answers from the sparse store",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: [@key],
+      timeout_ms: 50
+    )
+
+    Bypass.stub(kw, "POST", "/search", fn conn ->
+      Process.sleep(500)
+      reply(conn, 200, %{"hits" => []})
+    end)
+
+    # The client gives up at 50 ms and closes the socket, so cowboy shuts the
+    # sleeping handler down; without `pass` Bypass re-raises that `:shutdown`
+    # at teardown (CI run 49768196511), which is the timeout working.
+    Bypass.pass(kw)
+
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    # The same label as the hybrid leg's Task timeout, so one alert covers both.
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: ":timeout"}}
+  end
+
+  # A saturated kwsearch connection pool: Finch RAISES, it returns no error.
+  # Run in the caller, that raise left the leg and `Search.Gate.pool_busy/2`
+  # read it as a busy vector store: a 429 `search_busy`, sparse store up.
+  test "keyword mode, kwsearch pool saturated: answers from the sparse store",
+       %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+    ServiceConfig.put_override(:kwsearch_req_options,
+      adapter: fn _req ->
+        raise "Finch was unable to provide a connection within the timeout due to " <>
+                "excess queuing for connections."
+      end
+    )
+
+    sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+    {result, ref} = keyword_search(user, vault)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :sparse, reason: ":kwsearch_crashed"}}
+  end
+
+  # Circuit breaker (`Tantivy.Breaker`): a hung kwsearch costs each search
+  # its full leg timeout. After `breaker_failures` slow legs in a row the
+  # next search must not call kwsearch nor wait for it at all.
+  describe "kwsearch breaker open" do
+    setup %{kw: kw, dense: dense} do
+      test_pid = self()
+
+      ServiceConfig.put_override(:kwsearch,
+        url: "http://localhost:#{kw.port}",
+        allow_http: true,
+        token_keys: [@key],
+        timeout_ms: 300,
+        breaker_failures: 2,
+        breaker_open_ms: 60_000
+      )
+
+      Bypass.stub(kw, "POST", "/search", fn conn ->
+        send(test_pid, :kwsearch_called)
+        Process.sleep(1_000)
+        reply(conn, 200, %{"hits" => []})
+      end)
+
+      # The client gives up first; see the slow-kwsearch test above.
+      Bypass.pass(kw)
+
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+        reply(conn, 200, %{"result" => %{"points" => []}})
+      end)
+
+      :ok
+    end
+
+    defp trip(user, vault) do
+      for _ <- 1..2 do
+        {{:ok, _}, _ref} = keyword_search(user, vault)
+        assert_received :kwsearch_called
+      end
+    end
+
+    test "keyword mode skips kwsearch and its timeout, straight to the sparse store",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+
+      {us, {result, ref}} = :timer.tc(fn -> keyword_search(user, vault) end)
+
+      assert {:ok, _} = result
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: "breaker_open"}}
+    end
+
+    test "hybrid skips the kwsearch leg: dense-only at once",
+         %{user: user, vault: vault} do
+      trip(user, vault)
+      stub(Engram.MockEmbedder, :embed_texts, fn ["ferritin"], _ -> {:ok, [[0.1, 0.2]]} end)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
+
+      {us, _} =
+        :timer.tc(fn ->
+          ExUnit.CaptureLog.capture_log(fn ->
+            send(
+              self(),
+              {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)}
+            )
+          end)
+        end)
+
+      assert_received {:r, {:ok, _}}
+      refute_received :kwsearch_called
+      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :dense_only, reason: "breaker_open"}}
+    end
+  end
+
+  describe "sparse writes stopped (after the cutover)" do
+    setup do
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      :ok
+    end
+
+    test "keyword mode, kwsearch down: an explicit unavailable error, no sparse read",
+         %{kw: kw, user: user, vault: vault} do
+      # No sparse expectation on the vector service: a sparse read would 500
+      # there and fail the test (the store is no longer written).
+      kwsearch(kw, 503, %{"error" => "not_ready"})
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert result == {:error, :keyword_degraded}
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :keyword_degraded, reason: "status_503"}}
+    end
+
+    test "hybrid, kwsearch down: dense-only, never an error",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
+      embed_ok()
+      dense_leg(dense, [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}])
+      kwsearch(kw, 503, %{"error" => "not_ready"})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(self(), {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)})
+      end)
+
+      assert_received {:r, {:ok, results}}
+      assert Enum.map(results, & &1.title) == ["mid", "alpha"]
+    end
+  end
+
+  defp record_dense(dense, ids) do
+    for {id, i} <- Enum.with_index(ids) do
+      # One distinct vector per id, so a hit given another hit's vector fails.
+      vec = [1.0, i / 1]
+      :ets.insert(QdrantStub, {{dense.port, id}, %{"id" => id, "vector" => %{"dense" => vec}}})
+    end
+  end
+
+  # kwsearch returns ids and scores only. Keyword-only search with
+  # diversity on (the default) runs MMR, which needs each hit's dense
+  # vector: the sparse store returned it with the hits, so the Tantivy
+  # leg attaches it with ONE batched retrieve by point id.
+  describe "dense vectors on keyword-only hits" do
+    test "with_vector: one batched retrieve attaches each hit's dense vector",
+         %{dense: dense, kw: kw, user: user, ids: {a, m, z}} do
+      record_dense(dense, [a, m, z])
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [m, 1.0]]})
+
+      assert {:ok, hits} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 20,
+                 with_vector: true
+               )
+
+      assert Enum.map(hits, &{&1.qdrant_id, &1.score, &1.vector}) == [
+               {z, 9.0, [1.0, 2.0]},
+               {a, 5.0, [1.0, 0.0]},
+               {m, 1.0, [1.0, 1.0]}
+             ]
+
+      assert %{"ids" => [^z, ^a, ^m], "with_vector" => ["dense"]} =
+               QdrantStub.last_retrieve(dense)
+    end
+
+    test "without with_vector no retrieve is made",
+         %{dense: dense, kw: kw, user: user, ids: {a, _m, _z}} do
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      assert {:ok, [hit]} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5
+               )
+
+      refute Map.has_key?(hit, :vector)
+      assert QdrantStub.last_retrieve(dense) == nil
+    end
+
+    test "no hits: no retrieve", %{dense: dense, kw: kw, user: user} do
+      kwsearch(kw, 200, %{"hits" => []})
+
+      assert {:ok, []} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5,
+                 with_vector: true
+               )
+
+      assert QdrantStub.last_retrieve(dense) == nil
+    end
+
+    test "a hit the vector service does not return keeps its place with no vector",
+         %{dense: dense, kw: kw, user: user, ids: {a, m, _z}} do
+      record_dense(dense, [a])
+      kwsearch(kw, 200, %{"hits" => [[m, 9.0], [a, 5.0]]})
+
+      # Compared with ==, not matched: a 0.0 in a pattern is a compile
+      # warning (it matches only +0.0), fatal under --warnings-as-errors.
+      assert {:ok, hits} =
+               Tantivy.search(%{indices: [1], values: [1.0]},
+                 user_id: to_string(user.id),
+                 limit: 5,
+                 with_vector: true
+               )
+
+      assert Enum.map(hits, &{&1.qdrant_id, &1.vector}) == [{m, nil}, {a, [1.0, 0.0]}]
+    end
+
+    test "a failed retrieve still answers the keyword hits, vectorless",
+         %{dense: dense, kw: kw, user: user, ids: {a, _m, _z}} do
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points", fn conn ->
+        reply(conn, 500, %{"status" => "error"})
+      end)
+
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(
+            self(),
+            {:r,
+             Tantivy.search(%{indices: [1], values: [1.0]},
+               user_id: to_string(user.id),
+               limit: 5,
+               with_vector: true
+             )}
+          )
+        end)
+
+      assert_received {:r, {:ok, [%{qdrant_id: ^a, score: 5.0, vector: nil}]}}
+      assert log =~ "keyword hits without dense vectors"
+    end
+
+    test "keyword mode at the default diversity searches with the hits' vectors",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, z}} do
+      record_dense(dense, [a, m, z])
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [m, 1.0]]})
+
+      assert {:ok, results} = Search.search(user, vault, "ferritin", mode: :keyword)
+      assert Enum.map(results, & &1.title) |> Enum.sort() == ~w(alpha mid zulu)
+      assert %{"ids" => ids, "with_vector" => ["dense"]} = QdrantStub.last_retrieve(dense)
+      assert Enum.sort(ids) == Enum.sort([a, m, z])
+    end
   end
 
   test "note id lists go as base64 of the raw 16-byte ids", %{kw: kw} do

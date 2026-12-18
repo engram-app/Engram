@@ -11,7 +11,9 @@ defmodule Engram.Vaults.WelcomeNote do
   `usage_meters.notes_count` start at 1 for a "fresh" vault, which several tests
   correctly assert is 0.
 
-  The prose is not load-bearing — edit it freely. What IS pinned by
+  The prose is not load-bearing — edit it freely, but move the old
+  `@template` into `@retired_templates` (the keyword index still has to
+  recognise notes seeded from it). What IS pinned by
   `Engram.Vaults.WelcomeNoteTest`: the frontmatter block (the properties widget
   parses it), the absence of an H1 (the SPA's inline title already renders the
   filename as one), and the absence of markdown the web viewer does not render.
@@ -100,6 +102,17 @@ defmodule Engram.Vaults.WelcomeNote do
   Delete this note whenever — it's only markdown.
   """
 
+  # Every template a vault was seeded with before `@template`, newest
+  # first, each verbatim. Changing the prose? Move the old `@template` here
+  # and never drop one: a forgotten template's sections stop being
+  # `seed_chunk?/1`, so their known words get keyword terms in every vault
+  # seeded from it (security F3). `WelcomeNoteTest` pins each one's hash.
+  @retired_templates []
+
+  @doc false
+  @spec templates() :: [String.t(), ...]
+  def templates, do: [@template | @retired_templates]
+
   @doc "Path of the seeded note, relative to the vault root."
   @spec path() :: String.t()
   def path, do: @path
@@ -147,27 +160,91 @@ defmodule Engram.Vaults.WelcomeNote do
   end
 
   @doc """
-  True for the seeded note while its body is the seed's: its path, and the
-  text after its frontmatter (the store rewrites the frontmatter block, and
-  a ticked property is not the user's own words). The body is public (this
-  file), so its keyword fingerprints in every vault would line up per user
-  with known words (security F3); the keyword index leaves it out until the
-  user edits it.
+  True for a chunk whose keyword input is one of a seed template's sections.
+  Security F3: seed (Welcome template) sections never carry keyword terms
+  (the text is public, so its keyword fingerprints would line up per user
+  with known words). Such a chunk is fed to the keyword index
+  with no terms, at any path and whatever the rest of its note holds
+  (`Engram.Indexing`); every other chunk gets its terms. The rule reads only
+  the chunk's own text, so a point reused for the same text (an edit
+  elsewhere, a rename, a move) never needs a re-feed.
+
+  A frontmatter chunk matches with its `created` date, its `done` checkbox
+  and the store's block form of `tags` normalised (none is the user's own
+  words); any other property makes it the user's. A body chunk matches
+  with its task boxes ticked (`- [x]`): the note asks the user to tick
+  one, and a tick is not the user's words either. The seed's inputs are
+  parsed once per node, and a chunk is compared only against seed texts
+  of its own byte size (a tick keeps the size), so only a chunk of a seed
+  text's size is ever unticked.
   """
-  @spec unedited?(%{path: String.t() | nil, content: String.t() | nil}) :: boolean()
-  def unedited?(%{path: @path, content: content}) when is_binary(content),
-    do: body(content) == body(@template)
+  @spec seed_chunk?(%{context_text: iodata()}) :: boolean()
+  def seed_chunk?(%{kind: "frontmatter", context_text: text}),
+    do: seed_text?(normalise_frontmatter(IO.iodata_to_binary(text)))
 
-  def unedited?(_note), do: false
+  def seed_chunk?(%{context_text: text}), do: seed_text?(text)
 
-  defp body("---\n" <> rest) do
-    case String.split(rest, "\n---\n", parts: 2) do
-      [_frontmatter, body] -> body
-      _ -> nil
+  defp seed_text?(text) do
+    case Map.get(seed_texts(), IO.iodata_length(text)) do
+      nil -> false
+      texts -> MapSet.member?(texts, untick(IO.iodata_to_binary(text)))
     end
   end
 
-  defp body(_content), do: nil
+  # Every task box back to `[ ]`. One byte for one byte (no `u` flag), so a
+  # chunk keeps its byte size and its `seed_texts/0` bucket.
+  defp untick(text), do: String.replace(text, ~r/^(\s*[-*+] )\[[^\]\s]\]/m, "\\1[ ]")
+
+  # An open task box at the start of a line (`tick_variants/1`).
+  defp box, do: ~r/^(\s*[-*+] )\[ \]/
+
+  defp seed_texts do
+    with nil <- :persistent_term.get({__MODULE__, :seed_texts}, nil) do
+      by_size =
+        for(
+          template <- templates(),
+          seeded = String.replace(template, "{{created}}", "2000-01-01"),
+          variant <- tick_variants(seeded),
+          %{context_text: text} = chunk <- Engram.Parsers.Markdown.parse(variant, @path),
+          do: if(chunk.kind == "frontmatter", do: normalise_frontmatter(text), else: text)
+        )
+        |> Enum.map(&untick(IO.iodata_to_binary(&1)))
+        |> Enum.group_by(&byte_size/1)
+        |> Map.new(fn {size, texts} -> {size, MapSet.new(texts)} end)
+
+      :persistent_term.put({__MODULE__, :seed_texts}, by_size)
+      by_size
+    end
+  end
+
+  # The seed plus copies with its boxes ticked: each box alone, and the
+  # first 1..n together. A tick changes a section's bytes and so can flip
+  # its content-defined merge boundary (1 text in 4), which joins or
+  # splits chunks; `untick/1` makes the copies' texts equal. A section's
+  # boundary reads only its own text, so with every box in one section
+  # (today's template) reaching both of its states covers every layout.
+  # Boxes in two or more sections can need joint states these copies miss;
+  # the welcome_note_test that ticks every subset of boxes is the guard.
+  # 2n + 1 parses (about 13 ms), once per node.
+  defp tick_variants(seeded) do
+    lines = String.split(seeded, "\n")
+    boxes = for {l, i} <- Enum.with_index(lines), Regex.match?(box(), l), do: i
+    tick = fn ids -> Enum.map_join(Enum.with_index(lines), "\n", &tick_line(&1, ids)) end
+
+    singles = for i <- boxes, do: tick.([i])
+    prefixes = for n <- 2..length(boxes)//1, do: tick.(Enum.take(boxes, n))
+    Enum.uniq([seeded | singles ++ prefixes])
+  end
+
+  defp tick_line({line, i}, ids),
+    do: if(i in ids, do: String.replace(line, box(), "\\1[x]"), else: line)
+
+  defp normalise_frontmatter(text) do
+    text
+    |> String.replace(~r/^created: \d{4}-\d{2}-\d{2}$/m, "created: D")
+    |> String.replace(~r/^done: (?:true|false)$/m, "done: B")
+    |> String.replace(~r/^tags:\n  - example$/m, "tags: [example]")
+  end
 
   @doc """
   Writes the welcome note into `vault`.

@@ -484,6 +484,7 @@
 			"includes": [
 				"**/*.test.ts",
 				"**/*.test.tsx",
+				"**/*.test-support.ts",
 				"src/test-setup.ts",
 				"**/__mocks__/**",
 				"e2e/**"

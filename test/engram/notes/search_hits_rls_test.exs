@@ -2,7 +2,7 @@ defmodule Engram.Notes.SearchHitsRlsTest do
   @moduledoc """
   `Notes.search_hits_by_qdrant_points/2` (Task 11.3) under enforced RLS, as
   `engram_app` (see `docs/context/rls-enforcement-testing-traps.md`). The
-  query reads `chunk_points` (FORCE RLS) for each hit's encrypted text.
+  query reads `chunk_points` and `note_bodies` (FORCE RLS) for each hit.
   Unscoped it
   returns zero rows, every hit reads as stale and is dropped: a search that
   silently finds nothing. The control proves the role drop engages, so the
@@ -12,7 +12,7 @@ defmodule Engram.Notes.SearchHitsRlsTest do
 
   import Engram.RlsCase
 
-  alias Engram.{Crypto, Notes}
+  alias Engram.Notes
   alias Engram.Notes.ChunkPoint
 
   setup do
@@ -29,19 +29,10 @@ defmodule Engram.Notes.SearchHitsRlsTest do
     {:ok, user: user, mine: mine, theirs: theirs}
   end
 
-  defp seed_chunk!(user, note, text) do
-    point_id = Ecto.UUID.generate()
-    {:ok, dek} = Crypto.get_dek(user)
-
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        %ChunkPoint{point_id: point_id, note_id: note.id, user_id: user.id, position: 0}
-        |> struct(Crypto.encrypt_chunk_text(text, "H", dek, point_id))
-        |> Repo.insert!()
-      end)
-
-    point_id
-  end
+  # The note's content becomes `text`, the row holds its checksum: the hit's
+  # text is sliced from `note_bodies` (FORCE RLS too), under the same role.
+  defp seed_chunk!(user, note, text),
+    do: Engram.Fixtures.insert_chunk!(user, note, Ecto.UUID.generate(), text: text)
 
   # CONTROL. Without this a green file is ambiguous between "correctly
   # scoped" and "the role drop never engaged".

@@ -1510,6 +1510,10 @@ defmodule Engram.MCP.Handlers do
 
   def render_search({:error, :search_busy}, _names), do: search_busy_error()
 
+  # kwsearch down with no sparse store to fall back to (`KeywordStore`).
+  def render_search({:error, :keyword_degraded}, _names),
+    do: {:error, Search.keyword_unavailable_message()}
+
   # Was `{:ok, "Search unavailable."}` — an outage reported as success, which
   # no client could distinguish from a genuine zero-hit search, and which a
   # retry loop would never retry.

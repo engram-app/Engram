@@ -53,7 +53,7 @@ defmodule Engram.Notes.LineageAudit do
   alias Engram.Crypto
   alias Engram.Logger.Metadata
   alias Engram.Native
-  alias Engram.Notes.{CrdtBridge, CrdtPersistence, CrdtUpdateLog, Note, NoteBody}
+  alias Engram.Notes.{CrdtBridge, CrdtPersistence, CrdtUpdateLog, Note, NoteBody, NoteScan}
   alias Engram.Repo
   alias Engram.Vaults.Vault
 
@@ -91,9 +91,7 @@ defmodule Engram.Notes.LineageAudit do
   """
   @spec run(keyword()) :: {:ok, result} | {:error, :no_maintenance_repo | :scanned_nothing}
   def run(opts \\ []) do
-    if Repo.maintenance() == Repo and Engram.Repo.TenancyGuard.enforced?() do
-      {:error, :no_maintenance_repo}
-    else
+    with :ok <- NoteScan.guard() do
       acc = %{
         scanned: 0,
         rivals: [],
@@ -103,13 +101,7 @@ defmodule Engram.Notes.LineageAudit do
         last_id: nil
       }
 
-      # A non-positive interval would raise in rem/2 outside safe_scan and kill
-      # the whole run; fall back to the default instead.
-      every =
-        case Keyword.get(opts, :progress_every, @progress_every) do
-          n when is_integer(n) and n > 0 -> n
-          _ -> @progress_every
-        end
+      every = NoteScan.positive(opts, :progress_every, @progress_every)
 
       scan = Keyword.get(opts, :scan, &scan_note/3)
       result = opts |> targets() |> Enum.reduce(acc, &tally(&1, &2, scan, every))
@@ -227,8 +219,9 @@ defmodule Engram.Notes.LineageAudit do
   end
 
   defp tally({user, vault, note_id}, acc, scan, every) do
+    # A raise is recorded against this note in `unreadable`, as `:error`.
     acc =
-      case safe_scan(scan, user, vault, note_id) do
+      case NoteScan.safe(fn -> scan.(user, vault, note_id) end) do
         {:ok, %{live_root_count: live} = f} when live >= 2 -> %{acc | rivals: [f | acc.rivals]}
         {:ok, %{root_count: n} = f} when n >= 2 -> %{acc | suspects: [f | acc.suspects]}
         {:ok, _} -> acc
@@ -238,16 +231,6 @@ defmodule Engram.Notes.LineageAudit do
     acc = %{acc | scanned: acc.scanned + 1, last_id: note_id}
     if rem(acc.scanned, every) == 0, do: progress(acc)
     acc
-  end
-
-  # Not swallowing: the raise is recorded against this note in `unreadable`,
-  # as `:error`. One malformed note must not end a fleet-wide run, and the
-  # exception (its module and message can carry decrypted bytes) stays out of
-  # the result and the logs.
-  defp safe_scan(scan, user, vault, note_id) do
-    scan.(user, vault, note_id)
-  rescue
-    _ -> {:error, :error}
   end
 
   defp unreadable(acc, note_id, reason) do
@@ -272,13 +255,10 @@ defmodule Engram.Notes.LineageAudit do
     )
   end
 
-  # Ids off the maintenance pool (RLS would hide other tenants), then each
-  # user's and vault's struct once, in two batched reads. A note counts when it
-  # has a snapshot OR update-log rows: a never-checkpointed note lives only in
-  # the log.
+  # Ids and owners off the maintenance pool (`NoteScan.owned/1`). A note counts
+  # when it has a snapshot OR update-log rows: a never-checkpointed note lives
+  # only in the log.
   defp targets(opts) do
-    repo = Repo.maintenance()
-
     # The snapshot as every read sees it (`NoteBody.null?/1`).
     has_state =
       dynamic(
@@ -296,34 +276,14 @@ defmodule Engram.Notes.LineageAudit do
         select: {n.user_id, n.vault_id, n.id}
       )
 
-    query =
-      Enum.reduce(opts, query, fn
-        {:user_id, user_id}, q -> where(q, [n], n.user_id == ^user_id)
-        {:after_id, id}, q -> where(q, [n], n.id > ^id)
-        {:limit, limit}, q -> limit(q, ^limit)
-        # :progress_every, :scan
-        _, q -> q
-      end)
-
-    # `cross_tenant/1` is a no-op on the maintenance pool and load-bearing on
-    # the `Repo` fallback (RLS not enforced), as in `OrphanSweep`.
-    {rows, owners} =
-      Repo.cross_tenant(fn ->
-        rows = repo.all(query)
-        user_ids = rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
-        vault_ids = rows |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
-
-        {rows,
-         %{
-           users: Map.new(repo.all(from(u in User, where: u.id in ^user_ids)), &{&1.id, &1}),
-           vaults: Map.new(repo.all(from(v in Vault, where: v.id in ^vault_ids)), &{&1.id, &1})
-         }}
-      end)
-
-    # A user or vault gone mid-run is nil here: scan_note/3 reports it
-    # :owner_missing rather than raising.
-    Enum.map(rows, fn {user_id, vault_id, note_id} ->
-      {owners.users[user_id], owners.vaults[vault_id], note_id}
+    opts
+    |> Enum.reduce(query, fn
+      {:user_id, user_id}, q -> where(q, [n], n.user_id == ^user_id)
+      {:after_id, id}, q -> where(q, [n], n.id > ^id)
+      {:limit, limit}, q -> limit(q, ^limit)
+      # :progress_every, :scan
+      _, q -> q
     end)
+    |> NoteScan.owned()
   end
 end

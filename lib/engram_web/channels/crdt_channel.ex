@@ -37,6 +37,7 @@ defmodule EngramWeb.CrdtChannel do
   alias Engram.Notes.PathSanitizer
   alias Engram.Notes.PathUniques
   alias EngramWeb.ChannelGate
+  alias EngramWeb.LargeFrame
   alias EngramWeb.SyncRateLimit
   alias Yex.Sync.SharedDoc
 
@@ -2298,6 +2299,18 @@ defmodule EngramWeb.CrdtChannel do
     end
   end
 
+  # Queued by `EngramWeb.LargeFrame.collect_after/1` after a frame over 256 KB
+  # (a decoded b64 here, or a large reply or push encoded here). Runs after
+  # that frame's work, so its bytes are dead: collect them now rather than at
+  # the 15 s idle hibernate a busy channel never reaches. The transport holds
+  # a large reply after writing it, so it collects too; this message reaches
+  # it after the reply did (one sender, ordered).
+  def handle_info(:collect_large_frame, socket) do
+    :erlang.garbage_collect()
+    send(socket.transport_pid, :garbage_collect)
+    {:noreply, socket}
+  end
+
   # Trailing catch-all. Phoenix injects no fallback `handle_info/2`
   # (`__before_compile__` defines only `__intercepts__`, and `Channel.Server`
   # calls the module's callback directly), so ONE unmatched message raises
@@ -2809,9 +2822,16 @@ defmodule EngramWeb.CrdtChannel do
     end
   end
 
-  defp decode_frame(b64) when byte_size(b64) > @max_b64_bytes, do: {:error, :frame_too_large}
-
+  # Every inbound b64 frame is decoded here, so this is where a large one
+  # queues its collection (`EngramWeb.LargeFrame`), oversized ones included.
   defp decode_frame(b64) do
+    LargeFrame.collect_after(byte_size(b64))
+    do_decode_frame(b64)
+  end
+
+  defp do_decode_frame(b64) when byte_size(b64) > @max_b64_bytes, do: {:error, :frame_too_large}
+
+  defp do_decode_frame(b64) do
     case Engram.Native.decode64(b64) do
       {:ok, frame} when byte_size(frame) > @max_frame_bytes -> {:error, :frame_too_large}
       {:ok, frame} -> {:ok, frame}

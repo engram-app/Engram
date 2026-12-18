@@ -13,32 +13,33 @@
 //!   after they were applied, so a bulk batch read before the op is
 //!   recognised as older (`bulk`);
 //! * user stats (`suser`, `sdocs`, `stokens`): the user's live chunk count
-//!   and token total, maintained on apply and read in O(1) at search time
+//!   (docs with at least one term) and token total, maintained on apply and read in O(1) at search time
 //!   (P2 task 4). The POC scanned them per search: ~166 ms at 193k chunks,
 //!   and the cache died on every commit of the shard.
 
 use crate::budget::WriterBudget;
+use crate::pool::{Slot, WriterPool};
 use crate::row::Row;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::collector::DocSetCollector;
 use tantivy::directory::MmapDirectory;
 use tantivy::indexer::{LogMergePolicy, MergePolicy, NoMergePolicy};
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, ConstScoreQuery, Occur, Query, RangeQuery, TermQuery,
-    TermSetQuery,
+    Bm25StatisticsProvider, BooleanQuery, ConstScoreQuery, EnableScoring, Occur, Query, RangeQuery,
+    TermQuery, TermSetQuery,
 };
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, FAST, INDEXED, STRING,
 };
 use tantivy::tokenizer::{PreTokenizedString, Token};
 use tantivy::{
-    DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, SegmentReader, TantivyDocument,
-    Term,
+    BitSet, DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, Searcher, SegmentReader,
+    TantivyDocument, Term,
 };
 use uuid::Uuid;
 
@@ -65,6 +66,13 @@ pub const BULK_MAX_AGE_S: u64 = 3_600;
 /// op applied after its read still has its marker here.
 pub const MARKER_HOLD_S: u64 = BULK_MAX_AGE_S + 600;
 
+/// Heap one queued token takes in a built doc (a `Token`: 56 B, plus its
+/// 40-char text). Tantivy queues up to 10,000 built docs for its indexing
+/// thread outside the writer's heap budget: ~30 KiB each for a 150-term
+/// chunk, so ~300 MiB when a feed round or a bulk batch runs ahead of the
+/// thread (FastRaid bigtenant, #2927). `queue_full` bounds it.
+pub const QUEUED_BYTES_PER_TOKEN: usize = 104;
+
 /// Re-keyed upserts (same point, other terms: a DEK rotation or a tokenizer
 /// change) purge the shard once none has arrived for this long (F5).
 pub const REKEY_SETTLE_S: u64 = 600;
@@ -75,6 +83,15 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// A point's share of the reconcile checksum: its id's two 64-bit halves
+/// XORed. A note's digest is the wrapping sum over its live docs, a user's
+/// the same over all of theirs (order-independent; the app computes the
+/// same sum over its chunk rows, `Engram.KeywordStore.Tantivy.Digest`).
+pub fn point_digest(p: &Uuid) -> u64 {
+    let (hi, lo) = p.as_u64_pair();
+    hi ^ lo
 }
 
 pub fn shard_of(user: &Uuid) -> usize {
@@ -186,6 +203,8 @@ pub struct Meta {
 pub struct Writer {
     pub w: IndexWriter,
     pub used: Instant,
+    /// After `w`: the slot goes back to the pool once the writer has dropped.
+    _slot: Slot,
 }
 
 /// A chunk doc added since the last commit (not visible to the searcher).
@@ -215,6 +234,8 @@ pub struct State {
     pub purge_now: bool,
     /// Unix seconds of the apply in progress (stamped on markers).
     now: u64,
+    /// Tokens of the docs added since the last commit (`queue_full`).
+    queued_tokens: usize,
 }
 
 /// A note's highest applied index stamp and, if the op that set it named
@@ -247,6 +268,8 @@ pub struct Shard {
     pub reader: IndexReader,
     pub f: F,
     pub state: Mutex<State>,
+    /// The writer cap this shard shares with every other shard of the node.
+    pool: Arc<WriterPool>,
     /// Test hook: runs inside `commit`, after the commit and before the
     /// reader reload (the window review H1 found).
     #[cfg(test)]
@@ -257,6 +280,9 @@ pub struct Shard {
     /// Test counter: index entries (terms and postings) `notes` read.
     #[cfg(test)]
     pub notes_reads: std::sync::atomic::AtomicU64,
+    /// Test counter: docs `search` scored (offered to its top k).
+    #[cfg(test)]
+    pub scored: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -295,8 +321,21 @@ fn must(f: Field, v: &Uuid) -> (Occur, Box<dyn Query>) {
     )
 }
 
+/// Closes the open writer once its merge threads are done; its pool slot
+/// goes back with it. False when none was open. The one close path for
+/// `close_writer`, `purge` and pool eviction.
+fn drop_writer(st: &mut State) -> tantivy::Result<bool> {
+    match st.writer.take() {
+        Some(w) => {
+            w.w.wait_merging_threads()?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 impl Shard {
-    pub fn open(dir: &Path) -> tantivy::Result<Shard> {
+    pub fn open(dir: &Path, pool: Arc<WriterPool>) -> tantivy::Result<Shard> {
         std::fs::create_dir_all(dir)?;
         let (schema, f) = schema();
         let index = Index::open_or_create(MmapDirectory::open(dir)?, schema)?;
@@ -329,13 +368,17 @@ impl Shard {
                 delta: HashMap::new(),
                 purge_now: false,
                 now: 0,
+                queued_tokens: 0,
             }),
+            pool,
             #[cfg(test)]
             after_commit: Mutex::new(None),
             #[cfg(test)]
             fail_marker_lookup: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             notes_reads: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            scored: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -360,6 +403,8 @@ impl Shard {
 
     fn ensure_writer(&self, st: &mut State, writer: WriterBudget) -> tantivy::Result<()> {
         if st.writer.is_none() {
+            // The slot first: at the cap this evicts another shard's writer.
+            let slot = self.pool.acquire(self)?;
             let w: IndexWriter = self
                 .index
                 .writer_with_num_threads(writer.threads, writer.heap_bytes)?;
@@ -376,6 +421,7 @@ impl Shard {
             st.writer = Some(Writer {
                 w,
                 used: Instant::now(),
+                _slot: slot,
             });
         }
         Ok(())
@@ -392,6 +438,7 @@ impl Shard {
             if (r.xid, r.seq) <= st.meta.cursor {
                 continue;
             }
+            self.drain_queue(st, writer)?;
             if !(kwfeed::UPSERT..=kwfeed::DELETE_NOTE_EXCEPT).contains(&r.op) {
                 out.skipped_stale += 1; // unknown op code from a newer writer
                 continue;
@@ -596,6 +643,10 @@ impl Shard {
         let doc = self.doc(r, p, vault)?;
         let len = doc.1;
         st.writer.as_ref().unwrap().w.add_document(doc.0)?;
+        st.queued_tokens += len as usize;
+        // Dirty with every doc, not only at the end of an op: a mid-note
+        // `drain_queue` commit leaves the rest of the note to commit.
+        st.dirty = true;
         st.pending.insert(
             (r.user, *p),
             Pending {
@@ -605,8 +656,11 @@ impl Shard {
                 len,
             },
         );
+        // A doc with no terms (the unedited Welcome note, security F3) is
+        // not in the user's BM25 N: it holds no term and must not lower
+        // avgdl. `remove` reads the doc's own len, so both sides agree.
         let d = st.delta.entry(r.user).or_default();
-        d.0 += 1;
+        d.0 += (len > 0) as i64;
         d.1 += len as i64;
         Ok(())
     }
@@ -642,8 +696,9 @@ impl Shard {
             let hi = ff.u64("ph")?.first(a.doc_id).unwrap_or(0);
             let lo = ff.u64("pl")?.first(a.doc_id).unwrap_or(0);
             if st.gone.insert((*user, Uuid::from_u64_pair(hi, lo))) {
-                freed.0 += 1;
-                freed.1 += ff.u64("len")?.first(a.doc_id).unwrap_or(0) as i64;
+                let len = ff.u64("len")?.first(a.doc_id).unwrap_or(0);
+                freed.0 += (len > 0) as i64;
+                freed.1 += len as i64;
             }
         }
         st.pending.retain(|(_, p), d| {
@@ -654,7 +709,7 @@ impl Shard {
                     Scope::Vault(v) => d.vault == *v,
                 };
             if hit {
-                freed.0 += 1;
+                freed.0 += (d.len > 0) as i64;
                 freed.1 += d.len as i64;
             }
             !hit
@@ -743,8 +798,24 @@ impl Shard {
         tomb_ttl_s: u64,
     ) -> tantivy::Result<bool> {
         let mut guard = self.state.lock().unwrap();
-        let st = &mut *guard;
-        st.meta.cursor = cursor;
+        guard.meta.cursor = cursor;
+        if !self.commit_held(&mut guard, watermark, now, tomb_ttl_s)? {
+            return Ok(false);
+        }
+        drop(guard);
+        self.compact()?;
+        Ok(true)
+    }
+
+    /// `commit` on a held lock, at `st.meta.cursor`, without the compaction.
+    /// False when there was nothing to commit.
+    fn commit_held(
+        &self,
+        st: &mut State,
+        watermark: u64,
+        now: u64,
+        tomb_ttl_s: u64,
+    ) -> tantivy::Result<bool> {
         if !st.dirty {
             return Ok(false);
         }
@@ -799,9 +870,21 @@ impl Shard {
         st.markers.clear();
         st.pending.clear();
         st.gone.clear();
-        drop(guard);
-        self.compact()?;
+        st.queued_tokens = 0;
         Ok(true)
+    }
+
+    /// The docs added since the last commit fill the writer's heap budget:
+    /// commit them (at the shard's own cursor, no marker or tombstone
+    /// expiry, as an eviction does) so the indexing queue never holds more
+    /// than the budget. A crash after it replays the round on top: every op
+    /// is idempotent (review L1). True when it committed.
+    fn drain_queue(&self, st: &mut State, writer: WriterBudget) -> tantivy::Result<bool> {
+        if st.queued_tokens * QUEUED_BYTES_PER_TOKEN < writer.heap_bytes {
+            return Ok(false);
+        }
+        let now = st.now;
+        self.commit_held(st, 0, now, u64::MAX)
     }
 
     /// Log merges (Tantivy's default shape) plus any segment with a tenth
@@ -817,11 +900,11 @@ impl Shard {
         if guard.dirty {
             return Ok(());
         }
-        let w = &mut guard
-            .writer
-            .as_mut()
-            .expect("committed shard without writer")
-            .w;
+        // The pool may have evicted the writer since the commit let go of
+        // the lock: the next commit compacts.
+        let Some(w) = guard.writer.as_mut().map(|w| &mut w.w) else {
+            return Ok(());
+        };
         for c in candidates {
             w.merge(&c.0).wait()?;
         }
@@ -844,8 +927,7 @@ impl Shard {
         st.purge_now = false;
         // Let any merge the policy already started finish first: merging a
         // segment that is in a merge fails. Then merge what still holds deletes.
-        if let Some(w) = st.writer.take() {
-            w.w.wait_merging_threads()?;
+        if drop_writer(st)? {
             self.reader.reload()?;
         }
         let ids: Vec<_> = self
@@ -886,13 +968,33 @@ impl Shard {
         if st.dirty {
             return false;
         }
-        match st.writer.take() {
-            Some(w) => {
-                let _ = w.w.wait_merging_threads();
-                true
-            }
-            None => false,
+        // A merge-thread error still closed it.
+        drop_writer(&mut st).unwrap_or(true)
+    }
+
+    /// When the open writer was last used, if this shard has one and its
+    /// lock is free right now (the pool's eviction order).
+    pub fn writer_used(&self) -> Option<Instant> {
+        let st = self.state.try_lock().ok()?;
+        st.writer.as_ref().map(|w| w.used)
+    }
+
+    /// Pool eviction: closes this shard's writer if its lock is free right
+    /// now, never waiting for it. Uncommitted ops (another call's apply or
+    /// bulk, before its own commit) are committed first at the shard's own
+    /// cursor, as a bulk `commit_here` may (review L1): a replay above it is
+    /// idempotent. No marker or tombstone expiry here (watermark 0, no TTL):
+    /// that waits for the next regular commit.
+    pub fn try_evict(&self) -> tantivy::Result<bool> {
+        let Ok(mut st) = self.state.try_lock() else {
+            return Ok(false);
+        };
+        if st.writer.is_none() {
+            return Ok(false);
         }
+        self.commit_held(&mut st, 0, crate::feed::now(), u64::MAX)?;
+        drop_writer(&mut st)?;
+        Ok(true)
     }
 
     /// Test stand-in for kill -9: drops every uncommitted op and lets any
@@ -1019,6 +1121,12 @@ impl Shard {
                 self.remove(st, user, Scope::Note(n.note, Some(&keep)))?;
             }
             for (p, terms) in &n.docs {
+                if self.drain_queue(st, writer)? {
+                    // The commit dropped the in-memory markers; this note's
+                    // is on disk now.
+                    st.markers
+                        .insert(key, self.committed_marker(user, &n.note)?);
+                }
                 // Only points of the note's set at this stamp.
                 if !self.kept(&st.markers[&key], &key, p) {
                     out.skipped_stale += 1;
@@ -1068,6 +1176,10 @@ impl Shard {
     /// (review I2: a walk was (notes / page) x docs). A note a segment did
     /// not reach sorts after that segment's `limit` notes, so it is outside
     /// the page and its partial count is never returned.
+    ///
+    /// Test-only: the app reads `note_digests` (`/notes`); outside tests
+    /// this would be dead code under clippy `-D warnings`.
+    #[cfg(test)]
     pub fn notes(
         &self,
         user: &Uuid,
@@ -1075,10 +1187,26 @@ impl Shard {
         until: Option<Uuid>,
         limit: usize,
     ) -> tantivy::Result<Vec<(Uuid, Uuid, u64)>> {
+        Ok(self
+            .note_digests(user, after, until, limit)?
+            .into_iter()
+            .map(|(n, v, c, _)| (n, v, c))
+            .collect())
+    }
+
+    /// `notes` with each note's point digest (`point_digest`, summed over
+    /// its live docs): `(note, vault, docs, digest)`.
+    pub fn note_digests(
+        &self,
+        user: &Uuid,
+        after: Option<Uuid>,
+        until: Option<Uuid>,
+        limit: usize,
+    ) -> tantivy::Result<Vec<(Uuid, Uuid, u64, u64)>> {
         use tantivy::{DocSet, TERMINATED};
         let lo = unote(user, &after.unwrap_or(Uuid::nil()));
         let hi = unote(user, &until.unwrap_or(Uuid::max()));
-        let mut counts: BTreeMap<Uuid, (Uuid, u64)> = BTreeMap::new();
+        let mut counts: BTreeMap<Uuid, (Uuid, u64, u64)> = BTreeMap::new();
         let s = self.reader.searcher();
         for seg in s.segment_readers() {
             let inv = seg.inverted_index(self.f.unote)?;
@@ -1090,6 +1218,7 @@ impl Shard {
             let mut terms = range.into_stream()?;
             let ff = seg.fast_fields();
             let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
+            let (ph, pl) = (ff.u64("ph")?, ff.u64("pl")?);
             let alive = seg.alive_bitset();
             let mut found = 0;
             while found < limit && terms.advance() {
@@ -1100,7 +1229,7 @@ impl Shard {
                     .map_err(|e| tantivy::TantivyError::InternalError(e.to_string()))?;
                 let mut p =
                     inv.read_postings_from_terminfo(terms.value(), IndexRecordOption::Basic)?;
-                let (mut live, mut first) = (0, None);
+                let (mut live, mut first, mut digest) = (0, None, 0u64);
                 let mut doc = p.doc();
                 while doc != TERMINATED {
                     #[cfg(test)]
@@ -1109,6 +1238,11 @@ impl Shard {
                     if alive.is_none_or(|a| a.is_alive(doc)) {
                         live += 1;
                         first.get_or_insert(doc);
+                        // Every chunk doc has both (`doc`); a missing one
+                        // reads 0, a digest mismatch the reconcile repairs.
+                        let (h, l) = (ph.first(doc), pl.first(doc));
+                        let point = Uuid::from_u64_pair(h.unwrap_or(0), l.unwrap_or(0));
+                        digest = digest.wrapping_add(point_digest(&point));
                     }
                     doc = p.advance();
                 }
@@ -1117,15 +1251,28 @@ impl Shard {
                     (Some(h), Some(l)) => Uuid::from_u64_pair(h, l),
                     _ => continue,
                 };
-                counts.entry(note).or_insert((vault, 0)).1 += live;
+                let e = counts.entry(note).or_insert((vault, 0, 0));
+                e.1 += live;
+                e.2 = e.2.wrapping_add(digest);
                 found += 1;
             }
         }
         Ok(counts
             .into_iter()
             .take(limit)
-            .map(|(n, (v, c))| (n, v, c))
+            .map(|(n, (v, c, d))| (n, v, c, d))
             .collect())
+    }
+
+    /// The user's doc count and point digest over every note (the
+    /// reconcile skips a user whose digest equals the app's).
+    pub fn user_digest(&self, user: &Uuid) -> tantivy::Result<(u64, u64)> {
+        Ok(self
+            .note_digests(user, None, None, usize::MAX)?
+            .iter()
+            .fold((0, 0u64), |(c, d), (_, _, n, nd)| {
+                (c + n, d.wrapping_add(*nd))
+            }))
     }
 
     /// A failed lookup is an error, never "no marker": stamp 0 would let a
@@ -1197,7 +1344,109 @@ impl Shard {
         stats_of(&self.reader.searcher(), self.f, user)
     }
 
+    /// Does a narrow scope drive this search (see `narrow_scope`)?
+    #[cfg(test)]
+    pub fn scope_drives(&self, user: &Uuid, vaults: &[Uuid], include: Option<&[Uuid]>) -> bool {
+        let s = self.reader.searcher();
+        let (n, _) = stats_of(&s, self.f, user);
+        narrow_scope(&s, self.f, include, vaults, n)
+            .unwrap()
+            .is_some()
+    }
+
     pub fn search(
+        &self,
+        user: &Uuid,
+        vaults: &[Uuid],
+        terms: &[u32],
+        include: Option<&[Uuid]>,
+        exclude: &[Uuid],
+        limit: usize,
+    ) -> tantivy::Result<Vec<(Uuid, f32)>> {
+        let f = self.f;
+        let s = self.reader.searcher();
+        if limit == 0 || include.is_some_and(|i| i.is_empty()) {
+            return Ok(Vec::new());
+        }
+        // Only the user's own term postings are scored, as a pure union, so
+        // Block-WAND skips every block that cannot reach the top `limit`.
+        // The user-prefixed terms scope the search to one user. Vault, alive
+        // and note filters are checked per offered doc: as zero-score Must
+        // clauses they turned the union into an intersection (no pruning,
+        // every matching doc scored) and rebuilt a bitset of the whole vault
+        // per segment per search, O(tenant size) on a 2M-chunk tenant.
+        let mut terms = terms.to_vec();
+        terms.sort_unstable();
+        terms.dedup();
+        let union = BooleanQuery::new(
+            terms
+                .iter()
+                .map(|t| {
+                    let q: Box<dyn Query> = Box::new(TermQuery::new(
+                        Term::from_field_text(f.t, &tok(user, *t)),
+                        IndexRecordOption::WithFreqs,
+                    ));
+                    (Occur::Should, q)
+                })
+                .collect(),
+        );
+        let (n, tokens) = stats_of(&s, f, user);
+        let stats = UserStats { s: &s, n, tokens };
+        let q: Box<dyn Query> = match narrow_scope(&s, f, include, vaults, n)? {
+            Some(scope) => Box::new(BooleanQuery::new(vec![
+                (Occur::Must, Box::new(union) as Box<dyn Query>),
+                (Occur::Must, Box::new(ConstScoreQuery::new(scope, 0.0))),
+            ])),
+            None => Box::new(union),
+        };
+        let w = q.weight(EnableScoring::enabled_from_statistics_provider(&stats, &s))?;
+        let vaults: Vec<(u64, u64)> = vaults.iter().map(Uuid::as_u64_pair).collect();
+        let user_avg = tokens as Score / n.max(1) as Score;
+        let mut top = TopK::new(limit);
+        for (ord, seg) in s.segment_readers().iter().enumerate() {
+            let slack = block_max_slack(seg, f.t, user_avg)?;
+            let bar = |t: Score| if t > 0.0 { t / slack } else { t };
+            let ff = seg.fast_fields();
+            let (vh, vl) = (ff.u64("vh")?, ff.u64("vl")?);
+            let alive = seg.alive_bitset();
+            let inc = include.map(|ids| note_docs(seg, f.note, ids)).transpose()?;
+            let exc = (!exclude.is_empty())
+                .then(|| note_docs(seg, f.note, exclude))
+                .transpose()?;
+            let start = bar(top.threshold());
+            let mut cb = |doc: DocId, score: Score| -> Score {
+                #[cfg(test)]
+                self.scored
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let keep = alive.is_none_or(|a| a.is_alive(doc))
+                    && inc.as_ref().is_none_or(|b| b.contains(doc))
+                    && !exc.as_ref().is_some_and(|b| b.contains(doc))
+                    && vh
+                        .first(doc)
+                        .zip(vl.first(doc))
+                        .is_some_and(|v| vaults.contains(&v));
+                if keep {
+                    top.push(score, ord as u32, doc);
+                }
+                bar(top.threshold())
+            };
+            w.for_each_pruning(start, seg, &mut cb)?;
+        }
+        top.into_sorted()
+            .into_iter()
+            .map(|(score, ord, doc)| {
+                let ff = s.segment_reader(ord).fast_fields();
+                let hi = ff.u64("ph")?.first(doc).unwrap_or(0);
+                let lo = ff.u64("pl")?.first(doc).unwrap_or(0);
+                Ok((Uuid::from_u64_pair(hi, lo), score))
+            })
+            .collect()
+    }
+
+    /// The search as one BooleanQuery scored by `TopDocs` (no pruning): the
+    /// oracle `search` is tested against.
+    #[cfg(test)]
+    pub fn search_reference(
         &self,
         user: &Uuid,
         vaults: &[Uuid],
@@ -1221,11 +1470,7 @@ impl Shard {
                 (Occur::Should, q)
             })
             .collect();
-        let set = |field: Field, ids: &[Uuid]| -> Box<dyn Query> {
-            Box::new(TermSetQuery::new(
-                ids.iter().map(|u| Term::from_field_text(field, &id(u))),
-            ))
-        };
+        let set = id_set;
         let zero = |q: Box<dyn Query>| -> Box<dyn Query> { Box::new(ConstScoreQuery::new(q, 0.0)) };
         // The user-prefixed terms already scope the search to one user; the
         // zero-score user clause is a second guard if that prefix ever changes.
@@ -1245,7 +1490,7 @@ impl Shard {
             clauses.push((Occur::MustNot, set(f.note, exclude)));
         }
         let q = BooleanQuery::new(clauses);
-        let top = TopDocs::with_limit(limit).order_by_score();
+        let top = tantivy::collector::TopDocs::with_limit(limit).order_by_score();
         let (n, tokens) = stats_of(&s, f, user);
         let hits = s.search_with_statistics_provider(&q, &top, &UserStats { s: &s, n, tokens })?;
         hits.into_iter()
@@ -1308,6 +1553,177 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
         );
     });
     out
+}
+
+/// Tantivy's BM25 constants (private in `tantivy::query::bm25`; the test
+/// `bm25_constants_match_tantivy` fails if an upgrade changes them).
+pub(crate) const BM25_K1: Score = 1.2;
+pub(crate) const BM25_B: Score = 0.75;
+
+/// How far a block's stored max score can undershoot its real max for this
+/// search, as a factor (>= 1) to divide the Block-WAND bar by.
+///
+/// Tantivy stores per block the (length, tf) pair that maximises BM25 under
+/// the segment's own average length (its tokens over its max_doc), and
+/// rescores only that pair at query time. Our scorer uses the user's
+/// average length, so another doc of the block can outscore the stored
+/// pair and Block-WAND skips it (query x019 in the 200-filler eval lost
+/// its rank-40 doc). With m = K1 * (1 - B + B * len / avg) / tf, a doc's
+/// tf factor is 1 / (1 + m). Changing avg from the segment's to the user's
+/// (a = segment avg / user avg) moves m by at most K1 * (1 - B) * |1 - a|
+/// against the stored pair (tf >= 1), so every doc of the block scores at
+/// most (1 + K1 * (1 - B) * |1 - a|) times the stored pair's score: at most
+/// 1.3 while the user's docs are longer than the segment's average. The
+/// bound holds per term, so it holds for their sum. The small extra margin
+/// covers f32 rounding in Tantivy's argmax.
+fn block_max_slack(seg: &SegmentReader, field: Field, user_avg: Score) -> tantivy::Result<Score> {
+    let docs = seg.max_doc();
+    if docs == 0 {
+        return Ok(1.0);
+    }
+    // Exactly the average `FieldSerializer::create` computed at write time.
+    let seg_avg = seg.inverted_index(field)?.total_num_tokens() as Score / docs as Score;
+    let slack = (1.0 + BM25_K1 * (1.0 - BM25_B) * (1.0 - seg_avg / user_avg).abs()) * 1.0001;
+    Ok(if slack.is_finite() {
+        slack
+    } else {
+        Score::INFINITY
+    })
+}
+
+/// The docs holding any of `ids` in `field`.
+fn id_set(field: Field, ids: &[Uuid]) -> Box<dyn Query> {
+    Box::new(TermSetQuery::new(
+        ids.iter().map(|u| Term::from_field_text(field, &id(u))),
+    ))
+}
+
+/// The scope that drives a search, if it is narrow. Block-WAND's bar only
+/// rises from docs the filter keeps, so a narrow scope (a few notes, or a
+/// small vault of a big tenant) never raises it and the union scores every
+/// tenant doc holding a query term. There the scope drives the search
+/// instead: cost O(scope), not O(tenant). But the scope path scores every
+/// in-scope doc holding a term (no pruning), so a wider scope keeps
+/// Block-WAND. The per-doc checks in `search` still run on every doc.
+fn narrow_scope(
+    s: &Searcher,
+    f: F,
+    include: Option<&[Uuid]>,
+    vaults: &[Uuid],
+    n: u64,
+) -> tantivy::Result<Option<Box<dyn Query>>> {
+    Ok(match include {
+        Some(ids) if few_docs(s, f.note, ids, n)? => Some(id_set(f.note, ids)),
+        Some(_) => None,
+        None if few_docs(s, f.vault, vaults, n)? => Some(id_set(f.vault, vaults)),
+        None => None,
+    })
+}
+
+/// A scope drives the search only while it holds under 1 / NARROW_DIV of
+/// the user's docs (bigtenant A/B: a 4-note include scoped p95 111 -> 32 ms,
+/// a 10k-note include, 5% of the docs, scoped about 100 -> 159 ms).
+const NARROW_DIV: u64 = 64;
+
+/// Do the docs holding any of `ids` in `field` number under 1 / NARROW_DIV
+/// of the user's `n` docs? Deleted docs count until merged (a heuristic,
+/// not a filter); stops at the bar, so a long id list costs at most one
+/// term lookup per id per segment.
+fn few_docs(s: &Searcher, field: Field, ids: &[Uuid], n: u64) -> tantivy::Result<bool> {
+    let bar = n / NARROW_DIV;
+    let mut docs = 0u64;
+    for seg in s.segment_readers() {
+        let inv = seg.inverted_index(field)?;
+        for v in ids {
+            docs += u64::from(inv.doc_freq(&Term::from_field_text(field, &id(v)))?);
+            if docs >= bar {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The docs of `seg` in any of `notes` (cost: those notes' chunks, plus a
+/// zeroed bitset of max_doc / 8 bytes, as `TermSetQuery` also allocates).
+fn note_docs(seg: &SegmentReader, field: Field, notes: &[Uuid]) -> tantivy::Result<BitSet> {
+    use tantivy::{DocSet, TERMINATED};
+    let mut out = BitSet::with_max_value(seg.max_doc());
+    let inv = seg.inverted_index(field)?;
+    for n in notes {
+        let term = Term::from_field_text(field, &id(n));
+        if let Some(mut p) = inv.read_postings(&term, IndexRecordOption::Basic)? {
+            let mut doc = p.doc();
+            while doc != TERMINATED {
+                out.insert(doc);
+                doc = p.advance();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The best `k` (score, segment, doc) seen so far. Ties keep the lower doc
+/// address, as `TopDocs` does.
+struct TopK {
+    k: usize,
+    heap: std::collections::BinaryHeap<Worst>,
+}
+
+/// Heap order: the greatest entry is the worst hit (lowest score, then
+/// highest address), so the heap's top is the one to evict.
+#[derive(PartialEq)]
+struct Worst(Score, u32, DocId);
+
+impl Eq for Worst {}
+
+impl Ord for Worst {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        o.0.total_cmp(&self.0)
+            .then((self.1, self.2).cmp(&(o.1, o.2)))
+    }
+}
+
+impl PartialOrd for Worst {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl TopK {
+    fn new(k: usize) -> TopK {
+        TopK {
+            k,
+            heap: std::collections::BinaryHeap::with_capacity(k + 1),
+        }
+    }
+
+    fn push(&mut self, score: Score, ord: u32, doc: DocId) {
+        let e = Worst(score, ord, doc);
+        if self.heap.len() < self.k {
+            self.heap.push(e);
+        } else if self.heap.peek().is_some_and(|w| e < *w) {
+            self.heap.pop();
+            self.heap.push(e);
+        }
+    }
+
+    /// The score a doc must beat to enter (Block-WAND skips the rest).
+    fn threshold(&self) -> Score {
+        match self.heap.peek() {
+            Some(w) if self.heap.len() == self.k => w.0,
+            _ => Score::MIN,
+        }
+    }
+
+    /// Best first.
+    fn into_sorted(self) -> Vec<(Score, u32, DocId)> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|Worst(s, o, d)| (s, o, d))
+            .collect()
+    }
 }
 
 /// Calls `f` for every live doc holding `term`.

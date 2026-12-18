@@ -179,7 +179,8 @@ defmodule Engram.DataCase do
           :note_counts,
           :note_split,
           :note_name,
-          :explicit_folders
+          :explicit_folders,
+          :verify_lane
         ],
         do: Engram.Cache.clear_local(c)
 

@@ -134,6 +134,32 @@ defmodule Engram.Vector.QdrantHybridTest do
     assert first.vector == [1.0, 0.0]
   end
 
+  # The one vector-attach both fusion and the Tantivy keyword leg use: hit
+  # order and fields kept, a missing point or one without a dense vector
+  # (sparse-only) reads `vector: nil`.
+  test "attach_vectors keeps each hit in place and nils what it cannot find",
+       %{bypass: bypass} do
+    Bypass.expect_once(bypass, "POST", "/collections/c1/points", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      assert %{"ids" => ["p3", "p1", "p2"], "with_vector" => ["dense"]} = Jason.decode!(body)
+      points = [%{id: "p1", vector: %{dense: [0.0, 1.0]}}, %{id: "p2", vector: %{}}]
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, Jason.encode!(%{result: points}))
+    end)
+
+    hits = for {id, s} <- [{"p3", 3.0}, {"p1", 2.0}, {"p2", 1.0}], do: %{qdrant_id: id, score: s}
+
+    assert Qdrant.attach_vectors("c1", hits) ==
+             {:ok,
+              [
+                %{qdrant_id: "p3", score: 3.0, vector: nil},
+                %{qdrant_id: "p1", score: 2.0, vector: [0.0, 1.0]},
+                %{qdrant_id: "p2", score: 1.0, vector: nil}
+              ]}
+  end
+
   test "hybrid answers an error, not a crash, when the batch result is not a list",
        %{bypass: bypass} do
     Bypass.expect_once(bypass, "POST", "/collections/c1/points/query/batch", fn conn ->

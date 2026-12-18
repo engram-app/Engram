@@ -329,7 +329,19 @@ defmodule Engram.RuntimeConfig do
         timeout_ms: int.("KWSEARCH_TIMEOUT_MS", "1000"),
         feed_max_age_h: int.("KWSEARCH_FEED_MAX_AGE_H", "48"),
         snapshot_retention_days: int.("KWSEARCH_SNAPSHOT_RETENTION_DAYS", "30")
-      ]
+      ] ++ breaker(getenv)
+  end
+
+  # Circuit breaker tuning, only when set: the defaults live in
+  # `Engram.KeywordStore.Tantivy.Breaker`, one place.
+  defp breaker(getenv) do
+    for {key, var} <- [
+          breaker_failures: "KWSEARCH_BREAKER_FAILURES",
+          breaker_open_ms: "KWSEARCH_BREAKER_OPEN_MS"
+        ],
+        value = getenv.(var),
+        not blank?(value),
+        do: {key, String.to_integer(String.trim(value))}
   end
 
   # The CA the kwsearch listener must chain to: `KWSEARCH_CA_PEM` (inline

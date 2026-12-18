@@ -6,7 +6,7 @@ defmodule Engram.Folders.WriteStopTimingTest do
   # comparison. Prints one line of timings (the PR's numbers).
   use Engram.DataCase, async: false
 
-  alias Engram.{Crypto, Fixtures, Folders, Notes, QueryRecorder, Repo, ServiceConfig}
+  alias Engram.{Crypto, Fixtures, Folders, Notes, QueryRecorder, Repo}
   alias Engram.Folders.Rows
   alias Engram.Workers.BackfillNoteNames
 
@@ -16,7 +16,6 @@ defmodule Engram.Folders.WriteStopTimingTest do
   setup do
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)
-    ServiceConfig.put_override(:folder_ops, true)
 
     {:ok, _} = Repo.with_tenant(user.id, fn -> Rows.ensure_all(user, vault.id, ["Big"]) end)
     ids = Fixtures.insert_notes!(user, vault, for(i <- 1..@n, do: %{path: "Big/n#{i}.md"}))

@@ -154,7 +154,6 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
   # sits now. The same two proofs as above.
   describe "S5: a folder moved without a cascade" do
     setup do
-      ServiceConfig.put_override(:folder_ops, true)
       :ok
     end
 

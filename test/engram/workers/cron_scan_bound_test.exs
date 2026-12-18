@@ -23,13 +23,13 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.BookkeepingDrain =>
       "partial indexes *_envelope_legacy (note_bodies: trigger-kept flag), note_index_state_unstamped, notes_unresolved_folder, *_link_keys_stale; 100 users per probe",
     Engram.Workers.WarmCrdtHeads =>
-      "sync change feed (notes vault_id/seq index) since the last run, plus a 5,000-row note_bodies primary-key window",
+      "sync change feed (notes vault_id/seq index) since the last run, plus a 5,000-row note_bodies primary-key window; the jobs re-read only the cold ids by primary key (daily: a cursor walk per vault with a cold candidate)",
     Engram.Workers.CrdtBloatSweep =>
-      "reads note_index_state (narrow) once NoteSizes is done; one aggregate per hour; size refresh for the change feed plus a 20,000-row key window",
+      "reads note_index_state (narrow) once NoteSizes is done, a 50,000-row key window per hour from a persisted cursor; size refresh for the change feed plus a 20,000-row key window",
     Engram.Workers.DataMigrationsRunner =>
       "id windows (IdWindows.heal_pass) with a 240 s budget; daily re-verify only for reopening ledgers",
     Engram.Workers.ReconcileEmbeddings =>
-      "partial index notes_reconcile_due_v2, 1,000-row pages; daily budget sweep reads note_index_state",
+      "partial index notes_reconcile_due_v3, 1,000-row pages; daily budget sweep reads note_index_state",
     Engram.Workers.OrphanSweep =>
       "250 scroll pages and 250 chunk pages per run, plus one 1,000-row notes_path_tomb page of trashed notes (partial index, pinned: sorts off so no other plan serves the order), each resuming at a persisted cursor; tenants from one facet request",
     Engram.Workers.DailySnapshot =>
@@ -45,7 +45,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.VectorCachePrune => "batched deletes by age",
     Engram.Workers.AnalyticsEventsPrune => "batched deletes by age",
     Engram.Workers.TrashPurge =>
-      "trashed notes past 30 days, notes_trashed_deleted_at (partial, oldest first), 500-row LIMIT, 50 purged per run, 10 per tenant; off unless the trash_purge flag is on",
+      "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 20 due rows for each of 50 served owners; 50 purged per run, 10 per tenant; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
     Engram.Workers.CrdtCompact =>
       "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",

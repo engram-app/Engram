@@ -114,7 +114,12 @@ defmodule EngramWeb.AttachmentDirectControllerTest do
 
         assert %{
                  "targets" => [
-                   %{"status" => 503, "code" => "verify_pending", "path" => "img/a.png"}
+                   %{
+                     "status" => 503,
+                     "code" => "verify_pending",
+                     "path" => "img/a.png",
+                     "retry_after" => 5
+                   }
                  ]
                } =
                  json_response(resp, 200)

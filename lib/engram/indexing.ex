@@ -33,6 +33,7 @@ defmodule Engram.Indexing do
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.UsageMeters
+  alias Engram.Vaults.WelcomeNote
   alias Engram.Vector.FilterId
   alias Engram.Vector.PayloadKeys
   alias Engram.Vector.Qdrant
@@ -135,14 +136,19 @@ defmodule Engram.Indexing do
     # The labels Voyage's token telemetry carries (`Embedders.UsageLabels`).
     tier = if Billing.tier(user) == :free, do: :free, else: :paid
 
-    UsageLabels.with_labels(tier, Keyword.get(opts, :embed_trigger, :edit), fn ->
-      with_pass_model(user, opts, fn ->
-        case index_once(note, vault, user, opts) do
-          {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
-          other -> other
-        end
-      end)
-    end)
+    UsageLabels.with_labels(
+      tier,
+      Keyword.get(opts, :embed_trigger, :edit),
+      [actor: Keyword.get(opts, :embed_actor, :system)],
+      fn ->
+        with_pass_model(user, opts, fn ->
+          case index_once(note, vault, user, opts) do
+            {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
+            other -> other
+          end
+        end)
+      end
+    )
   end
 
   @pass_model_key {__MODULE__, :pass_model}
@@ -360,6 +366,7 @@ defmodule Engram.Indexing do
            rebuild_sources(note, dense?, plan, retained, content_key, opts),
          :ok = collect_garbage(n),
          texts = embed_texts(plan),
+         :ok = UsageLabels.set_merged(sent_merged?(plan)),
          {:ok, vectors} <- paid_once(note, retained, dense?, plan, texts, opts),
          :ok <- ensure_one_vector_per_text(vectors, texts, note),
          :ok = collect_garbage(n),
@@ -396,6 +403,7 @@ defmodule Engram.Indexing do
          write_first: true,
          retain: if(dense?, do: retention(note, plan, texts, vectors)),
          chunk_count: chunk_count,
+         merged?: sent_merged?(plan),
          held_model: held_model(plan.entries, dense?)
        })}
     else
@@ -448,6 +456,14 @@ defmodule Engram.Indexing do
   defp stamp_okf_timestamp(_prepared), do: :ok
 
   @floor_tiers Note.index_tiers()
+
+  # Whether a text this pass sends to the embedder is a merged chunk group.
+  defp sent_merged?(plan) do
+    Enum.any?(plan.entries, fn
+      {:embed, chunk} -> Map.get(chunk, :merged, false) and sent?(chunk, plan.dense?)
+      _ -> false
+    end)
+  end
 
   defp merged?(plan), do: Enum.any?(plan.entries, &Map.get(entry_chunk(&1), :merged, false))
 
@@ -1103,7 +1119,7 @@ defmodule Engram.Indexing do
       )
       |> Enum.with_index(fn members, position ->
         {:embed,
-         %{
+         floor_keyword_text(members, %{
            position: position,
            char_start: members |> Enum.map(& &1.char_start) |> Enum.min(),
            char_end: group_end(members),
@@ -1114,7 +1130,7 @@ defmodule Engram.Indexing do
            context_hmac: nil,
            kind: "prose",
            floor: true
-         }}
+         })}
       end)
 
     %{
@@ -1125,6 +1141,17 @@ defmodule Engram.Indexing do
       # The floor chunk has no text to detect a language from.
       language: note_language(chunks)
     }
+  end
+
+  # A floor point holding a Welcome template section (security F3) feeds
+  # the keyword index only its other members' text (`keyword_entry/3`);
+  # "" when every member is one. One `seed_chunk?/1` per member; a floor
+  # point holding none gets no key and feeds its whole text as before.
+  defp floor_keyword_text(members, point) do
+    case Enum.reject(members, &WelcomeNote.seed_chunk?/1) do
+      ^members -> point
+      own -> Map.put(point, :keyword_text, Enum.map_join(own, "\n\n", & &1.context_text))
+    end
   end
 
   # The body bytes a chunk covers, what `floor_points/1` counts. Not its
@@ -1160,6 +1187,7 @@ defmodule Engram.Indexing do
     %{
       index_tier: Map.get(prepared, :index_tier),
       held_model: Map.get(prepared, :held_model),
+      merged?: Map.get(prepared, :merged?, false),
       deferred_tokens: Map.get(prepared, :deferred_tokens, 0),
       next_deferred_tokens: Map.get(prepared, :next_deferred_tokens),
       # Points kept in place: they keep the vectors they were built with,
@@ -3364,7 +3392,7 @@ defmodule Engram.Indexing do
   # for each chunk's feed terms from the same tokenizing pass (review #13):
   # the elements are then `{sparse, doc_len, terms}`.
   defp encode_sparse(chunks, filter_key, avgdl, language, key) do
-    feed = if match?(%FeedKey{index?: true}, key), do: [feed: true], else: []
+    feed = if match?(%FeedKey{}, key), do: [feed: true], else: []
 
     chunks
     |> Enum.with_index()
@@ -3675,7 +3703,7 @@ defmodule Engram.Indexing do
         {matched, unmatched} ->
           avgdl = avgdl(note.user_id, note.vault_id)
           language = note_language(chunks)
-          key = FeedKey.for_note(note, filter_key, language)
+          key = FeedKey.new(filter_key, language)
 
           sparse =
             encode_sparse(Enum.map(matched, &elem(&1, 0)), filter_key, avgdl, language, key)
@@ -3710,10 +3738,19 @@ defmodule Engram.Indexing do
   `stored_rows/1`, read under the note's lock) the way `resparse_note/2`
   matches them; a floored note's rows by its floor plan's offsets. Returns
   `{:ok, docs, key}`: `[%{id: point_id, text: context_text}]` for every row
-  this content still matches, and the note's `FeedKey`. Writes nothing.
+  this content still matches (a seed section as `%{id, terms: ""}`,
+  `keyword_entry/3`), and the note's `FeedKey`. Writes nothing.
   """
   @spec keyword_docs(map(), map(), list()) ::
-          {:ok, [%{id: String.t(), text: iodata()}], FeedKey.t() | nil} | {:error, term()}
+          {:ok,
+           [
+             %{
+               required(:id) => String.t(),
+               optional(:text) => iodata(),
+               optional(:terms) => binary()
+             }
+           ], FeedKey.t() | nil}
+          | {:error, term()}
   def keyword_docs(note, user, rows) do
     chunks = Markdown.parse(note.content || "", note.path)
 
@@ -3730,8 +3767,8 @@ defmodule Engram.Indexing do
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
       {matched, _unmatched} = match_stored_points(rows, chunks, content_key, note)
 
-      {:ok, for({chunk, id} <- matched, do: %{id: id, text: chunk.context_text}),
-       FeedKey.for_note(note, filter_key, language)}
+      {:ok, for({chunk, id} <- matched, do: keyword_entry(%{id: id}, chunk, nil)),
+       FeedKey.new(filter_key, language)}
     end
   end
 
@@ -4042,7 +4079,7 @@ defmodule Engram.Indexing do
     # (dirty CPU scheduler) tokenizes all of it, unbounded by `@docs_per_call`.
     # Fine for notes of a few MB; split the text and merge term counts if a
     # floor encode ever shows up as a long dirty-scheduler hold.
-    key = FeedKey.for_note(note, filter_key, language)
+    key = FeedKey.new(filter_key, language)
 
     sparse =
       encode_sparse(
@@ -4088,13 +4125,27 @@ defmodule Engram.Indexing do
 
   # While the feed is written (`key` non-nil) an entry carries the chunk's
   # feed terms, from the sparse encode's own pass; the sparse store never
-  # sees them. Plaintext only where no pass made terms (the Welcome guard).
+  # sees them. Text only where no pass made its terms (`keyword_entry/3`).
   defp feed_entry(entry, _chunk, nil, _terms), do: entry
+  defp feed_entry(entry, chunk, _key, terms), do: keyword_entry(entry, chunk, terms)
 
-  defp feed_entry(entry, _chunk, _key, terms) when is_binary(terms),
-    do: Map.put(entry, :terms, terms)
+  # The one rule for what a chunk feeds to the keyword index, shared by the
+  # index pass, a resparse and a bulk load (`keyword_docs/3`). A Welcome
+  # template section is fed with EMPTY terms (security F3,
+  # `WelcomeNote.seed_chunk?/1`); a floor point holding one feeds only its
+  # other members' text (`floor_plan/2`); anything else feeds its terms
+  # (`terms`, already counted by the sparse encode) or its text. It reads
+  # only the chunk, so a reused point is never stale: no re-feed.
+  defp keyword_entry(entry, %{keyword_text: ""}, _terms), do: Map.put(entry, :terms, <<>>)
+  defp keyword_entry(entry, %{keyword_text: text}, _terms), do: Map.put(entry, :text, text)
 
-  defp feed_entry(entry, chunk, _key, nil), do: Map.put(entry, :text, chunk.context_text)
+  defp keyword_entry(entry, chunk, terms) do
+    cond do
+      WelcomeNote.seed_chunk?(chunk) -> Map.put(entry, :terms, <<>>)
+      is_binary(terms) -> Map.put(entry, :terms, terms)
+      true -> Map.put(entry, :text, chunk.context_text)
+    end
+  end
 
   defp with_terms({sparse, doc_len, terms}), do: {sparse, doc_len, terms}
   defp with_terms({sparse, doc_len}), do: {sparse, doc_len, nil}
@@ -4145,8 +4196,8 @@ defmodule Engram.Indexing do
   # chunk's display text; search derives the text from the note content
   # (`display_chunks/3`), for every note size. `display_ct` (a second
   # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
-  # written; search still opens rows that hold one until a later release
-  # stops reading it and a contract release drops the column.
+  # written or read for display (SQL phase 2, C1); a contract release drops
+  # the column.
   # ponytail: search re-chunks each distinct hit note serially over the
   # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
   # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per

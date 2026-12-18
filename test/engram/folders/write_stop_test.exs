@@ -6,7 +6,7 @@ defmodule Engram.Folders.WriteStopTest do
   use EngramWeb.ConnCase, async: true
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{Crypto, Folders, Notes, QueryRecorder, Repo, ServiceConfig}
+  alias Engram.{Crypto, Folders, Notes, QueryRecorder, Repo}
   alias Engram.Folders.{Folder, WriteStop}
   alias Engram.MCP.Handlers
 
@@ -16,7 +16,6 @@ defmodule Engram.Folders.WriteStopTest do
 
   setup %{user: user, vault: vault} do
     {:ok, user} = Crypto.ensure_user_dek(user)
-    ServiceConfig.put_override(:folder_ops, true)
 
     for i <- 1..@n, do: put!(user, vault, "A/n#{i}.md", "note #{i}")
     put!(user, vault, "A/sub/deep.md", "deep")
@@ -193,8 +192,7 @@ defmodule Engram.Folders.WriteStopTest do
   # Release Q2: no switch turns the write stop off, and what it cannot
   # serve is refused (`rename_refusal_test.exs` covers every reason).
   describe "no cascade fallback" do
-    test "folder_ops off: still one folder row", %{user: u, vault: v} do
-      ServiceConfig.put_override(:folder_ops, false)
+    test "still one folder row", %{user: u, vault: v} do
       before = note_rows(v)
       assert {:ok, _} = Folders.rename(u, v, "A", "B")
       assert note_rows(v) == before

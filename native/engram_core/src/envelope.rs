@@ -25,21 +25,21 @@ use zstd::zstd_safe::{self, DCtx, DParameter, InBuffer, OutBuffer, ResetDirectiv
 pub const TAG: usize = 16;
 pub const NONCE: usize = 12;
 const FORMAT_1: u8 = 1;
-const CODEC_RAW: u8 = 0;
-const CODEC_ZSTD: u8 = 1;
-const LEVEL: i32 = 3;
+pub(crate) const CODEC_RAW: u8 = 0;
+pub(crate) const CODEC_ZSTD: u8 = 1;
+pub(crate) const LEVEL: i32 = 3;
 // Decode refuses frames whose window exceeds 8 MB (zstd's default allows
 // 128 MB). Level 3 writes a window of at most 2^21, so only a crafted frame
 // sealed under a real key could ask for more. The cap bites when zstd
 // buffers (declared size past the output's room); a frame that fits the
 // output decodes straight into it and needs no separate window.
-const WINDOW_LOG_MAX: u32 = 23;
+pub(crate) const WINDOW_LOG_MAX: u32 = 23;
 // :auto compresses a sample first; incompressible media skips the full pass.
-const SAMPLE: usize = 64 * 1024;
+pub(crate) const SAMPLE: usize = 64 * 1024;
 // Plaintexts under this skip zstd: its frame overhead (~13 bytes with the
 // checksum and content size) ate any saving on real text below 64 bytes
 // (measured: 0 of 300 doc excerpts at 16-64 bytes compressed smaller).
-const MIN_ZSTD: usize = 64;
+pub(crate) const MIN_ZSTD: usize = 64;
 
 /// Seal or open failed: a bad key, an input that does not authenticate or
 /// decode, or a failed allocation. Deliberately says no more than that.
@@ -129,6 +129,42 @@ fn decompress(frame: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// One whole frame that decodes to exactly `len` bytes, or None. On top of
+/// `decompress`'s rules (window cap, no overrun, nothing trailing, a
+/// declared size), the declared size must equal `len` before any decoding,
+/// and the output must end at it. Attachment format v3 segments
+/// (`segment::open_body_v3`): `len` comes from the reader's own layout, so
+/// a frame can never make a reader allocate past it.
+pub(crate) fn inflate_exact(frame: &[u8], len: usize) -> Option<Vec<u8>> {
+    if declared_size(frame)? != len {
+        return None;
+    }
+    decompress(frame).filter(|out| out.len() == len)
+}
+
+/// The codec choice, shared by `seal` (notes) and attachment format v3
+/// (`segment::seal_v3`): the zstd frame to store, or None to store `plain`
+/// raw. Under `MIN_ZSTD` bytes: raw. `Auto` compresses a `SAMPLE` first and
+/// keeps zstd only if it saves 10%; zstd is kept only if strictly smaller.
+/// `Mode::None` is raw here; `seal` handles it (and empty input) before
+/// calling, as format 0, which is not a codec.
+pub(crate) fn pick_codec(plain: &[u8], mode: Mode) -> Option<Vec<u8>> {
+    if mode == Mode::None || plain.len() < MIN_ZSTD {
+        return None;
+    }
+    // :auto keeps zstd only if it saves 10%. Under SAMPLE the sample IS
+    // the input, so its compression is the result: compress once, not twice.
+    let worth = |z: &Vec<u8>, of: usize| z.len() * 10 <= of * 9;
+    let zipped = match mode {
+        Mode::Auto if plain.len() > SAMPLE => compress(&plain[..SAMPLE])
+            .filter(|z| worth(z, SAMPLE))
+            .and_then(|_| compress(plain)),
+        Mode::Auto => compress(plain).filter(|z| worth(z, plain.len())),
+        _ => compress(plain),
+    };
+    zipped.filter(|z| z.len() < plain.len())
+}
+
 pub(crate) fn cipher(key: &[u8]) -> Result<LessSafeKey, Error> {
     UnboundKey::new(&AES_256_GCM, key)
         .map(LessSafeKey::new)
@@ -191,23 +227,10 @@ pub fn seal<B: DerefMut<Target = [u8]>>(
         let ct = seal_parts(&c, nonce, aad, &[], &[], plain, alloc)?;
         return Ok((ct, nonce.to_vec()));
     }
-    let zipped = if plain.len() < MIN_ZSTD {
-        None
-    } else {
-        // :auto keeps zstd only if it saves 10%. Under SAMPLE the sample IS
-        // the input, so its compression is the result: compress once, not twice.
-        let worth = |z: &Vec<u8>, of: usize| z.len() * 10 <= of * 9;
-        match mode {
-            Mode::Auto if plain.len() > SAMPLE => compress(&plain[..SAMPLE])
-                .filter(|z| worth(z, SAMPLE))
-                .and_then(|_| compress(plain)),
-            Mode::Auto => compress(plain).filter(|z| worth(z, plain.len())),
-            _ => compress(plain),
-        }
-    };
+    let zipped = pick_codec(plain, mode);
     let (codec, payload) = match &zipped {
-        Some(z) if z.len() < plain.len() => (CODEC_ZSTD, z.as_slice()),
-        _ => (CODEC_RAW, plain),
+        Some(z) => (CODEC_ZSTD, z.as_slice()),
+        None => (CODEC_RAW, plain),
     };
     let ct = seal_parts(&c, nonce, &f1_aad(aad), &[], &[codec], payload, alloc)?;
 
@@ -641,6 +664,39 @@ mod tests {
     }
 
     #[test]
+    fn inflate_exact_takes_only_the_exact_declared_size() {
+        let plain = b"abc ".repeat(4096);
+        let frame = compress(&plain).unwrap();
+        assert_eq!(inflate_exact(&frame, plain.len()).unwrap(), plain);
+        // The caller's length is the truth: one byte either way refuses,
+        // before decoding.
+        assert!(inflate_exact(&frame, plain.len() - 1).is_none());
+        assert!(inflate_exact(&frame, plain.len() + 1).is_none());
+        // A frame declaring len but decoding past it, or short of it.
+        assert!(inflate_exact(&rle_frame(1024, 2), 1024).is_none());
+        assert!(inflate_exact(&raw_frame(10, b"hello"), 10).is_none());
+        // Truncated, trailing bytes, no declared size.
+        assert!(inflate_exact(&frame[..frame.len() - 1], plain.len()).is_none());
+        assert!(inflate_exact(&[&frame[..], &[0][..]].concat(), plain.len()).is_none());
+        let mut z = zstd::bulk::Compressor::new(LEVEL).unwrap();
+        z.include_contentsize(false).unwrap();
+        assert!(inflate_exact(&z.compress(&plain).unwrap(), plain.len()).is_none());
+    }
+
+    #[test]
+    fn pick_codec_is_seals_choice() {
+        let text = "repeat ".repeat(1_000);
+        let mut noise = vec![0u8; 4096];
+        fill_noise(&mut noise);
+        assert!(pick_codec(text.as_bytes(), Mode::None).is_none());
+        assert!(pick_codec(&[b'a'; MIN_ZSTD - 1], Mode::Zstd).is_none());
+        assert!(pick_codec(&noise, Mode::Auto).is_none());
+        assert!(pick_codec(&noise, Mode::Zstd).is_none(), "not smaller");
+        let z = pick_codec(text.as_bytes(), Mode::Auto).unwrap();
+        assert_eq!(decompress(&z).unwrap(), text.as_bytes());
+    }
+
+    #[test]
     fn decodes_past_the_starting_buffer() {
         // Highly compressible, so the output must grow many times over the
         // frame-sized start: exercises the reserve loop.
@@ -652,6 +708,76 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// SHA-256 of `b` in hex, to pin outputs too long to spell out.
+    fn sha(b: &[u8]) -> String {
+        hex(ring::digest::digest(&ring::digest::SHA256, b).as_ref())
+    }
+
+    /// Today's envelope output, pinned before the codec choice moved into
+    /// `pick_codec` (shared with attachment format v3): every branch of the
+    /// choice must keep sealing the same bytes. Format 0 empty, format 1
+    /// raw (tiny, incompressible under Auto, compressible but not by 10%
+    /// under Auto), format 1 zstd (Zstd mode, Auto past the sample).
+    #[test]
+    fn seal_output_is_pinned_across_the_codec_refactor() {
+        let text = "Some markdown with [[links]] and #tags.\n".repeat(4_000);
+        let mut noise = vec![0u8; 100_000];
+        fill_noise(&mut noise);
+        // Noise for the 64 KiB sample, then 35% zeros: the whole would
+        // compress, but Auto's sample refuses it, so it stays raw.
+        let mut mostly_noise = noise.clone();
+        mostly_noise[SAMPLE..].fill(0);
+        let cases: [(&[u8], Mode, &str, &str); 7] = [
+            (
+                b"",
+                Mode::Auto,
+                "050505050505050505050505",
+                "de8b7c1f0bd9a0981d9220493693102f057798a3fbd1f5aee97e8c526d5d149e",
+            ),
+            (
+                b"tiny",
+                Mode::Zstd,
+                "01050505050505050505050505",
+                "69663ba7d4750f07c6020a778b281d519e77e2a68f2737047ce0e0d6dd9ce5ef",
+            ),
+            (
+                text.as_bytes(),
+                Mode::None,
+                "050505050505050505050505",
+                "49ba3f5ce6337c406660c8533be74ccf492b8569d360c28f86715f08ab237b0d",
+            ),
+            (
+                text.as_bytes(),
+                Mode::Zstd,
+                "01050505050505050505050505",
+                "188fe826f84f38459844ced25c3325e25db8442e2d243449a8a7efb467ee2727",
+            ),
+            (
+                text.as_bytes(),
+                Mode::Auto,
+                "01050505050505050505050505",
+                "188fe826f84f38459844ced25c3325e25db8442e2d243449a8a7efb467ee2727",
+            ),
+            (
+                &noise,
+                Mode::Auto,
+                "01050505050505050505050505",
+                "a7a908e663e9653b1ca3f440746aa10cd93ed64fa1c0377352bc41ba64d50246",
+            ),
+            (
+                &mostly_noise,
+                Mode::Auto,
+                "01050505050505050505050505",
+                "10dddc18d73a52192f259591dd90c7cee4555dfa8185e149fe52855c0f87139c",
+            ),
+        ];
+        for (i, (plain, mode, nonce_hex, ct_sha)) in cases.iter().enumerate() {
+            let (ct, n) = seal(plain, &K, b"golden", *mode).unwrap();
+            assert_eq!(hex(&n), *nonce_hex, "case {i} nonce field");
+            assert_eq!(sha(&ct), *ct_sha, "case {i} ciphertext");
+        }
     }
 
     #[test]

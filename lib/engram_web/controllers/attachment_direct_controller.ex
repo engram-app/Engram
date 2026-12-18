@@ -45,11 +45,19 @@ defmodule EngramWeb.AttachmentDirectController do
     description:
       "Opens a multipart upload per file (up to 50, and 64 MiB of sealed parts to presign) " <>
         "and presigns one UploadPart URL per digest in `part_sha256`, with that part's " <>
-        "SHA-256 and exact sealed length signed in. Per file: a session, `{assembled: true}` " <>
+        "SHA-256 and exact sealed length signed in. A file with `format: 3` sends " <>
+        "`sealed_lens` (each segment's sealed length) instead of `part_sha256` (at most " <>
+        "256 MiB of v3 plaintext per call, a larger file alone, and 10,000 `sealed_lens` " <>
+        "entries); its session answers the server's plan, `parts` (`n`, `first_seg`, " <>
+        "`last_seg`, `len`), and no URL: get them from `part-urls`. 400 `bad_segment_plan` " <>
+        "for lengths the plan refuses; 409 `format_unsupported` (`formats: [2]`) when v3 " <>
+        "is off, the v3 verify lane is behind or the hourly v3 budget is spent: seal the " <>
+        "file as format 2. Per file: a session, `{assembled: true}` " <>
         "for a retried start whose parts storage already assembled (complete it), the " <>
         "committed attachment for a retried start of a completed session, `{via: \"server\"}` " <>
         "(direct transfer off: use the chunked routes), or a refusal with the status the " <>
-        "chunked start gives (402, 409 `upload_id_conflict` or `direct_refused_unverified`, " <>
+        "chunked start gives (402, 409 `upload_id_conflict` (a retry whose path, size, key, " <>
+        "format or `sealed_lens` differ) or `direct_refused_unverified`, " <>
         "415, 422, 429). A rotation drain answers 503 `reason: \"drain\"`: use the server " <>
         "routes. URLs live 10 minutes.",
     tags: ["Attachments"],
@@ -85,7 +93,7 @@ defmodule EngramWeb.AttachmentDirectController do
     summary: "Presign more parts of a client-sealed upload",
     description:
       "Presigns the listed parts (64 MiB of sealed parts per call) of an open session and " <>
-        "keeps it alive. 409 `upload_not_open` once storage assembled it or it completed, " <>
+        "keeps it alive; a format 3 part is signed for its planned length. 409 `upload_not_open` once storage assembled it or it completed, " <>
         "409 `upload_too_old` past 6 days (storage aborts it at 7). Open for sessions " <>
         "already started with direct transfer off or during a rotation drain.",
     tags: ["Attachments"],
@@ -120,11 +128,14 @@ defmodule EngramWeb.AttachmentDirectController do
       "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs " <>
         "every commit gate before storage assembles it, assembles it and commits the " <>
         "attachment, pending its read-back (`pending: true`; the read-back's verdict is " <>
-        "announced on the sync channel). Per file: the attachment, or a refusal. Retryable, " <>
+        "announced on the sync channel). A format 3 session is checked against its plan. " <>
+        "Per file: the attachment, or a refusal. Retryable, " <>
         "session kept: 409 `missing_parts` (PUT them, complete again), 503 " <>
         "`rotation_in_progress` (`assembled` says whether storage already holds the file: " <>
         "if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, " <>
-        "409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`.",
+        "409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed " <>
+        "complete of a committed session returns its attachment, or 404 `upload_superseded` " <>
+        "once a later write replaced it (done); 404 `not_found` means no such session.",
     tags: ["Attachments"],
     request_body:
       {"Sessions", "application/json", Schemas.AttachmentDirectCompleteRequest, required: true},
@@ -151,6 +162,10 @@ defmodule EngramWeb.AttachmentDirectController do
     description:
       "For up to 100 `paths` or `ids`: per client-sealed (v2) attachment a GET URL pinned to " <>
         "its stored version (10 minutes) with the file key and segment layout to open it; " <>
+        "`formats` lists the formats the client opens (default `[2]`): with 3 listed, a " <>
+        "format 3 attachment also carries `format: 3` and its sealed `segment_index`, and " <>
+        "items past 1 MiB of `segment_index` in one response answer `{retry: true}` (ask " <>
+        "again); without 3, or with the v3 read switch off, it answers `{via: \"server\"}`. " <>
         "`{via: \"server\"}` for older attachments or with direct transfer off (use " <>
         "`GET /api/attachments/{path}?raw=1`); 404 for an unknown, deleted or foreign item; " <>
         "410 `blob_missing` (`reason: \"unverified\"`, with `content_hash`) for a write whose " <>
@@ -175,7 +190,8 @@ defmodule EngramWeb.AttachmentDirectController do
     case Direct.download_targets(
            conn.assigns.current_user,
            conn.assigns.current_vault,
-           {kind, list}
+           {kind, list},
+           formats: params["formats"]
          ) do
       {:ok, results} ->
         targets =
@@ -209,7 +225,10 @@ defmodule EngramWeb.AttachmentDirectController do
 
   defp target_item(_conn, :via_server), do: %{via: "server"}
 
-  defp target_item(_conn, {:ok, %{att: att, url: url, file_key: key, expires_at: exp}}) do
+  # Past this response's segment index cap (v3): ask again.
+  defp target_item(_conn, :retry), do: %{retry: true}
+
+  defp target_item(_conn, {:ok, %{att: att, url: url, file_key: key, expires_at: exp} = t}) do
     %{
       status: 200,
       url: url,
@@ -221,6 +240,7 @@ defmodule EngramWeb.AttachmentDirectController do
       storage_version_id: att.storage_version_id
     }
     |> Map.merge(Map.delete(attachment(att), :path))
+    |> Map.merge(t.fields)
   end
 
   # The server read's 410 contract, so a client runs the same heal.
@@ -238,7 +258,7 @@ defmodule EngramWeb.AttachmentDirectController do
       status: 503,
       error: "attachment is being verified",
       code: "verify_pending",
-      retry_after: 30
+      retry_after: Engram.Attachments.verify_retry_after_s()
     }
 
   defp target_item(_conn, {:error, :blob_missing}),
@@ -279,6 +299,11 @@ defmodule EngramWeb.AttachmentDirectController do
       Map.put(answer, :upload_id, given || answer[:upload_id])
     end)
   end
+
+  # v2: `part_size` and `urls`. v3: `format` and, at start, the plan
+  # (`parts`, no URL) or, from part-urls, `urls`.
+  defp session(%{format: 3} = s),
+    do: Map.take(s, [:upload_id, :format, :part_count, :parts, :expires_at, :urls])
 
   defp session(s),
     do: %{

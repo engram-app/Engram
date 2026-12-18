@@ -75,7 +75,7 @@ defmodule EngramWeb.CSP do
     nonce_src = if nonce, do: %{"script-src" => ["'nonce-#{nonce}'"]}, else: %{}
 
     [clerk | @integrations]
-    |> Kernel.++([nonce_src])
+    |> Kernel.++([nonce_src, %{"connect-src" => storage_origin()}])
     |> Enum.reduce(base, &merge_directives/2)
     |> render()
   end
@@ -95,6 +95,16 @@ defmodule EngramWeb.CSP do
       end
     end)
     |> Enum.join("; ")
+  end
+
+  # Direct attachment transfer: the browser PUTs and GETs presigned storage
+  # URLs itself, so their origin is a `connect-src` (only when the store
+  # presigns; database storage has no such URLs).
+  defp storage_origin do
+    case Engram.Storage.adapter() do
+      Engram.Storage.S3 -> [Engram.Storage.S3.presign_origin()]
+      _other -> []
+    end
   end
 
   # Clerk Frontend API host, derived from `:engram, :clerk_issuer`, which

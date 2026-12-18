@@ -26,14 +26,7 @@ defmodule EngramWeb.HttpCompressionTest do
   defp served(env, accept) do
     http_options = RuntimeConfig.http_compression(fn key -> Map.get(env, key) end)
 
-    pid =
-      start_supervised!(
-        {Bandit,
-         plug: BodyPlug, port: 0, ip: :loopback, startup_log: false, http_options: http_options},
-        id: make_ref()
-      )
-
-    {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+    port = EngramWeb.TestBandit.start!(plug: BodyPlug, http_options: http_options)
 
     {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive)
     {:ok, conn, ref} = Mint.HTTP.request(conn, "GET", "/", [{"accept-encoding", accept}], nil)

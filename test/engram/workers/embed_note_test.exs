@@ -1981,6 +1981,39 @@ defmodule Engram.Workers.EmbedNoteTest do
       assert updated.embed_hash == updated.content_hash
       assert updated.dense_indexed_hash == updated.content_hash
     end
+
+    # #1509 (a): a note that parses to zero chunks is stored as done (its
+    # dense hash stamped), not inferred from a missing chunk row, so no sweep
+    # re-queues it and later deletes in its vault do not re-open it.
+    test "#1509: a zero-chunk note is not re-queued by reconcile or by deletes", %{
+      bypass: bypass,
+      user: user,
+      vault: vault
+    } do
+      empty =
+        Engram.Fixtures.insert_note!(user, vault, %{
+          path: "Empty/Front.md",
+          content: "---\ntags: [x]\n---\n"
+        })
+
+      gone = for i <- 1..3, do: "Gone/#{i}.md"
+      for path <- gone, do: Engram.Fixtures.insert_note!(user, vault, %{path: path, content: "x"})
+
+      stub_qdrant_optional(bypass)
+      assert :ok = perform_job(EmbedNote, %{note_id: empty.id, user_id: user.id})
+      assert Engram.Fixtures.raw_note!(empty.id).dense_indexed_hash == empty.content_hash
+
+      Repo.delete_all(Oban.Job)
+
+      # #1509 (b): N deletes for one user queue no per-delete cap backfill
+      # (the cap and its O(notes x cap) sweep were removed with #2004).
+      for path <- gone, do: assert(:deleted = Notes.delete_note_reporting(user, vault, path))
+      refute_enqueued(worker: Engram.Workers.IndexCapMaintenance)
+
+      assert :ok = perform_job(Engram.Workers.ReconcileEmbeddings, %{})
+      refute_enqueued(worker: EmbedNote, args: %{"note_id" => empty.id})
+      assert Engram.Fixtures.raw_note!(empty.id).dense_indexed_hash == empty.content_hash
+    end
   end
 
   describe "perform/1 — crash-loop guard (prod worker OOM, 2026-10-03)" do

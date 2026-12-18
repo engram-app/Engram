@@ -22,7 +22,6 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
-    ServiceConfig.put_override(:folder_ops, true)
     ServiceConfig.put_override(:attachment_name_key_ledger, :done)
 
     user =

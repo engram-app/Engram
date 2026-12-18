@@ -203,6 +203,16 @@ defmodule Engram.Search do
   defp too_many?(_tags, _max), do: false
 
   @doc """
+  The caller-facing copy for `{:error, :keyword_degraded}`: a keyword-mode
+  search while kwsearch is down and the sparse store is no longer written
+  (`Engram.KeywordStore`). REST sends it with a 503, MCP as the tool error.
+  """
+  @spec keyword_unavailable_message() :: String.t()
+  def keyword_unavailable_message,
+    do:
+      "Keyword search is temporarily unavailable. Try again shortly, or use hybrid or vector mode."
+
+  @doc """
   The caller-facing message for a `validate_input/2` refusal, `nil` for any
   other reason. `param` names the caller's field the query came from
   (MCP `suggest_folder` passes its `description`).
@@ -316,12 +326,18 @@ defmodule Engram.Search do
     # `cross_vault` here only selects the nil vault filter.
     vault = if cross_vault, do: nil, else: vault
     {filter, filter_tags} = resolve_filter(user, vault, opts)
+    # The mode the search actually runs (over the embed ceiling a dense
+    # search runs keyword-only), so the failure log names the right store.
+    opts = Keyword.put(opts, :mode, opts |> Keyword.get(:mode, :hybrid) |> ceiling_mode(user))
 
     result =
       do_search(user, vault, query, opts, filter)
       |> then(fn result ->
         phase(:build, fn -> result |> scrub_result_utf8() |> window_texts(query) end)
       end)
+
+    log_failure(result, opts, started_at)
+    result = unwrap_embed_failure(result)
 
     emit_search_performed(
       user,
@@ -764,7 +780,8 @@ defmodule Engram.Search do
     # owner's embed budget was spent has only the sparse leg, so a dense-only
     # default cannot find it. Hybrid reaches both, and already degrades to
     # keyword when the query embed fails.
-    mode = opts |> Keyword.get(:mode, :hybrid) |> ceiling_mode(user)
+    # Already past `ceiling_mode/2` (`do_search_instrumented/4`).
+    mode = Keyword.fetch!(opts, :mode)
     limit = opts |> Keyword.get(:limit, 5) |> clamp_limit()
 
     # On the grouped path `limit` is the NOTE count, not the chunk count.
@@ -1112,8 +1129,9 @@ defmodule Engram.Search do
 
   # Vector leg: embed query → dense Qdrant search (existing behavior preserved).
   defp run_legs(:vector, user, query, search_opts, profile) do
-    with {:ok, [vector]} <- query_embedding(query, search_opts, profile) do
-      qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+    case query_embedding(query, search_opts, profile) do
+      {:ok, [vector]} -> qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+      {:error, _} = err -> embed_failed(err)
     end
   end
 
@@ -1192,7 +1210,7 @@ defmodule Engram.Search do
             qdrant(user, fn -> KeywordStore.search(sparse, search_opts) end)
 
           :no_vault ->
-            err
+            embed_failed(err)
         end
     end
   end
@@ -1247,6 +1265,69 @@ defmodule Engram.Search do
   # budget token (`search/4` charges after the search), though the embed may
   # already have run.
   defp qdrant(user, fun), do: Gate.run(user.id, fn -> Gate.pool_busy(:qdrant, fun) end)
+
+  # One warn line and one counter event per failed request (#2184). A failed
+  # search is a 200 to the caller ("Search unavailable."), so without this an
+  # outage is invisible in Loki. Bounded fields only: store, reason label,
+  # error class and surface, never the query, ids or a response body. Not
+  # failures: caller mistakes (`input_error_message/1`), a busy refusal (load
+  # shedding `Engram.Search.Gate` already logs and counts) and
+  # `:keyword_degraded` (`KeywordStore.Tantivy.fallback/2` already logs it and
+  # counts it in `keyword_fallback_total`; counting it here would double-report).
+  defp log_failure({:error, :search_busy}, _opts, _started_at), do: :ok
+  defp log_failure({:error, :keyword_degraded}, _opts, _started_at), do: :ok
+
+  defp log_failure({:error, reason}, opts, started_at) do
+    if input_error_message(reason) == nil do
+      store = failure_store(Keyword.fetch!(opts, :mode), reason)
+      reason = unwrap_embed(reason)
+      label = error_label(reason)
+
+      Logger.warning(
+        "search failed",
+        Metadata.with_category(:warning, :search,
+          store: store,
+          reason: label,
+          error_class: error_class(reason),
+          surface: Keyword.get(opts, :surface),
+          duration_ms: System.monotonic_time(:millisecond) - started_at
+        )
+      )
+
+      :telemetry.execute([:engram, :search, :failed], %{count: 1}, %{store: store, reason: label})
+    end
+
+    :ok
+  end
+
+  defp log_failure(_result, _opts, _started_at), do: :ok
+
+  # The store the failure came from, by the mode the search ran (after
+  # `ceiling_mode/2`). Hybrid reads both legs together, so only a query
+  # embed failure names itself.
+  defp failure_store(_mode, {:embed, _reason}), do: :embed
+  defp failure_store(mode, _reason) when mode in [:vector, :similar], do: :dense
+  defp failure_store(:keyword, _reason), do: :sparse
+  defp failure_store(_hybrid, _reason), do: :hybrid
+
+  # A query embed failure that ends the search is tagged `{:embed, reason}`
+  # where it happens, so `log_failure/3` can tell Voyage from Qdrant; the
+  # tag is removed before `search/4` returns, so callers see the raw reason.
+  # A busy refusal stays untagged: callers match `{:error, :search_busy}`.
+  defp embed_failed({:error, :search_busy} = busy), do: busy
+  defp embed_failed({:error, reason}), do: {:error, {:embed, reason}}
+
+  defp unwrap_embed_failure({:error, reason}), do: {:error, unwrap_embed(reason)}
+  defp unwrap_embed_failure(result), do: result
+
+  defp unwrap_embed({:embed, reason}), do: reason
+  defp unwrap_embed(reason), do: reason
+
+  defp error_class(%mod{}), do: inspect(mod)
+  defp error_class({status, _body}) when is_integer(status), do: "http"
+  defp error_class(reason) when is_atom(reason), do: "atom"
+  defp error_class(reason) when is_tuple(reason), do: "tuple"
+  defp error_class(_reason), do: "other"
 
   # Bounded label for telemetry AND for the degradation log — the raw reason can
   # carry a whole provider response body, and metric tags must stay

@@ -179,22 +179,25 @@ defmodule Engram.Notes.HardDelete do
   end
 
   @doc """
-  Notes a user trashed before `cutoff`: the purge's predicate, and the
-  `notes_trashed_deleted_at` partial index's (keep the two in step).
-  `content_hash <> ''` leaves out the tombstone a rename mints for the old
-  path (`Notes.rename_note/5`, the folder rename cascade): a fresh row with
-  `content_hash: ""` that nobody trashed. A user delete is an UPDATE that
-  keeps the note's real hash. A NULL hash (a CRDT create whose content never
-  landed) is left out too: kept, never purged.
+  Notes a user trashed: the purge's predicate, and the partial predicate of
+  `notes_trashed_deleted_at` and `notes_trashed_user_deleted_at` (keep the
+  three in step). `content_hash <> ''` leaves out the tombstone a rename
+  mints for the old path (`Notes.rename_note/5`, the folder rename cascade):
+  a fresh row with `content_hash: ""` that nobody trashed. A user delete is
+  an UPDATE that keeps the note's real hash. A NULL hash (a CRDT create
+  whose content never landed) is left out too: kept, never purged.
   """
-  @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
-  def user_trashed(%DateTime{} = cutoff) do
+  @spec user_trashed() :: Ecto.Query.t()
+  def user_trashed do
     from(n in Note,
-      where:
-        not is_nil(n.deleted_at) and n.kind == "note" and n.content_hash != "" and
-          n.deleted_at < ^cutoff
+      where: not is_nil(n.deleted_at) and n.kind == "note" and n.content_hash != ""
     )
   end
+
+  @doc "`user_trashed/0` trashed before `cutoff`."
+  @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
+  def user_trashed(%DateTime{} = cutoff),
+    do: where(user_trashed(), [n], n.deleted_at < ^cutoff)
 
   defp id_query(ids) when is_list(ids),
     do: from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: n.id)

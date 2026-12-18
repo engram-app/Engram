@@ -23,19 +23,19 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
   describe "precedence" do
     test "no source (self-host): DB beats default" do
-      assert ServiceConfig.get(:folder_ops, :default) == :default
-      :ok = ServiceConfig.override(:folder_ops, false, by: "t")
-      assert ServiceConfig.get(:folder_ops, :default) == false
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == :default
+      :ok = ServiceConfig.override(:canvas_shape_heal, false, by: "t")
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == false
     end
 
     test "with a source: flag beats default and a DB row for a flag key is ignored" do
-      :ok = ServiceConfig.override(:folder_ops, false, by: "t")
+      :ok = ServiceConfig.override(:canvas_shape_heal, false, by: "t")
       :ok = ServiceConfig.override(:client_logs_stop_writes, true, by: "t")
       :ok = ServiceConfig.override(:tenant_idf, true, by: "t")
 
-      capture_log(fn -> start_flags(%{"folder_ops" => true}) end)
+      capture_log(fn -> start_flags(%{"canvas_shape_heal" => true}) end)
 
-      assert ServiceConfig.get(:folder_ops, :default) == true
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == true
       # Flag key absent from the file: the default, not the DB row.
       assert ServiceConfig.get(:client_logs_stop_writes, :default) == :default
       # A key the file does not own keeps its DB row.
@@ -57,39 +57,39 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
       log =
         capture_log(fn ->
-          start_flags(%{"folder_ops" => true, "index_rebuild" => "on"})
+          start_flags(%{"canvas_shape_heal" => true, "index_rebuild" => "on"})
         end)
 
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
       assert ServiceConfig.get(:index_rebuild, "off") == "dry_run"
       assert log =~ ~s(service flag rejected key="index_rebuild" (unknown key\))
     end
 
     test "a DB row under a flag key logs one warning per key while a source is configured" do
-      :ok = ServiceConfig.override(:folder_ops, false, by: "t")
+      :ok = ServiceConfig.override(:canvas_shape_heal, false, by: "t")
       :ok = ServiceConfig.override(:client_logs_stop_writes, true, by: "t")
       :ok = ServiceConfig.override(:tenant_idf, true, by: "t")
 
       log =
         capture_log(fn ->
           start_flags(%{})
-          ServiceConfig.get(:folder_ops, :default)
+          ServiceConfig.get(:canvas_shape_heal, :default)
           Cache.clear_local(:service_overrides)
           ServiceConfig.get(:tenant_idf, false)
         end)
 
       assert count(log, "db override ignored, managed by flags") == 2
-      assert log =~ "key=folder_ops"
+      assert log =~ "key=canvas_shape_heal"
       assert log =~ "key=client_logs_stop_writes"
       refute log =~ "key=tenant_idf"
     end
 
     test "effective/0 names the source of every key" do
       :ok = ServiceConfig.override(:tenant_idf, true, by: "t")
-      start_flags(%{"folder_ops" => true})
+      start_flags(%{"canvas_shape_heal" => true})
 
       eff = ServiceConfig.effective()
-      assert eff.folder_ops == %{value: true, source: :flags}
+      assert eff.canvas_shape_heal == %{value: true, source: :flags}
       assert eff.tenant_idf == %{value: true, source: :db}
       assert %{source: :env} = eff.index_rebuild
     end
@@ -97,7 +97,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
   describe "fail-safe" do
     test "an unreachable source keeps the last good value, one warning per state change" do
-      path = start_flags(%{"folder_ops" => true})
+      path = start_flags(%{"canvas_shape_heal" => true})
       File.rm!(path)
 
       log =
@@ -106,12 +106,12 @@ defmodule Engram.ServiceConfig.FlagsTest do
           poll()
         end)
 
-      assert ServiceConfig.get(:folder_ops, :default) == true
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == true
       assert count(log, "service flags source unreachable") == 1
     end
 
     test "boot with an unreachable source: defaults for flag keys, DB for the rest" do
-      :ok = ServiceConfig.override(:folder_ops, false, by: "t")
+      :ok = ServiceConfig.override(:canvas_shape_heal, false, by: "t")
       :ok = ServiceConfig.override(:tenant_idf, true, by: "t")
 
       capture_log(fn ->
@@ -119,7 +119,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
         start_supervised!({Flags, {:file, "/nonexistent/service_flags.json"}})
         :sys.get_state(Flags)
         assert Flags.current() == %{}
-        assert ServiceConfig.get(:folder_ops, :default) == :default
+        assert ServiceConfig.get(:canvas_shape_heal, :default) == :default
       end)
 
       assert ServiceConfig.get(:tenant_idf, false) == true
@@ -127,58 +127,72 @@ defmodule Engram.ServiceConfig.FlagsTest do
     end
 
     test "an unknown key is ignored and the others still apply" do
-      log = capture_log(fn -> start_flags(%{"no_such_flag" => 1, "folder_ops" => true}) end)
+      log =
+        capture_log(fn -> start_flags(%{"no_such_flag" => 1, "canvas_shape_heal" => true}) end)
 
-      assert ServiceConfig.get(:folder_ops, :default) == true
-      assert Flags.current() == %{folder_ops: true}
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == true
+      assert Flags.current() == %{canvas_shape_heal: true}
       assert log =~ "service flag rejected"
       assert log =~ "no_such_flag"
     end
 
+    # T1e retired `folder_ops`: a flags document (or an AppConfig version)
+    # that still carries it loads, the key is dropped, and the others apply.
+    test "the retired folder_ops key is dropped and the others still apply" do
+      log =
+        capture_log(fn -> start_flags(%{"folder_ops" => true, "canvas_shape_heal" => true}) end)
+
+      assert Flags.current() == %{canvas_shape_heal: true}
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == true
+      assert log =~ ~s[service flag rejected key="folder_ops" (unknown key)]
+    end
+
     test "a bad value is rejected and the old value is kept; other keys still apply" do
-      path = start_flags(%{"folder_ops" => true})
+      path = start_flags(%{"canvas_shape_heal" => true})
 
       log =
         capture_log(fn ->
-          write_flags(path, %{"folder_ops" => "yes", "client_logs_stop_writes" => true})
+          write_flags(path, %{"canvas_shape_heal" => "yes", "client_logs_stop_writes" => true})
         end)
 
-      assert ServiceConfig.get(:folder_ops, :default) == true
+      assert ServiceConfig.get(:canvas_shape_heal, :default) == true
       assert ServiceConfig.get(:client_logs_stop_writes, :default) == true
       assert count(log, "service flag rejected") == 1
     end
 
     test "duplicate JSON keys reject the whole document, at any depth" do
-      path = start_flags(%{"folder_ops" => true})
+      path = start_flags(%{"canvas_shape_heal" => true})
 
       for dup <- [
-            ~s({"folder_ops": false, "folder_ops": false}),
+            ~s({"canvas_shape_heal": false, "canvas_shape_heal": false}),
             ~s({"paused_accounts": [{"id": "a", "id": "b", "until": "x"}]})
           ] do
         log = capture_log(fn -> write_flags(path, dup) end)
         assert log =~ "service flags document invalid"
-        assert Flags.current() == %{folder_ops: true}
+        assert Flags.current() == %{canvas_shape_heal: true}
         # Back to a good document so the next case is a fresh state change.
-        write_flags(path, %{"folder_ops" => true})
+        write_flags(path, %{"canvas_shape_heal" => true})
       end
     end
 
     test "invalid JSON keeps the last good map" do
-      path = start_flags(%{"folder_ops" => true})
+      path = start_flags(%{"canvas_shape_heal" => true})
       capture_log(fn -> write_flags(path, "{not json") end)
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
     end
   end
 
   describe "the DB write path" do
     test "put and delete are refused for a managed key only when a source is configured" do
-      assert :ok = ServiceConfig.override(:folder_ops, true, by: "t")
-      assert :ok = ServiceConfig.clear(:folder_ops, by: "t")
+      assert :ok = ServiceConfig.override(:canvas_shape_heal, true, by: "t")
+      assert :ok = ServiceConfig.clear(:canvas_shape_heal, by: "t")
 
       use_source({:file, "/etc/engram/service_flags.json"})
 
-      assert {:error, :managed_by_flags} = ServiceConfig.override(:folder_ops, true, by: "t")
-      assert {:error, :managed_by_flags} = ServiceConfig.clear(:folder_ops, by: "t")
+      assert {:error, :managed_by_flags} =
+               ServiceConfig.override(:canvas_shape_heal, true, by: "t")
+
+      assert {:error, :managed_by_flags} = ServiceConfig.clear(:canvas_shape_heal, by: "t")
       # A key the flags file does not own keeps its DB path.
       assert :ok = ServiceConfig.override(:tenant_idf, true, by: "t")
     end
@@ -191,8 +205,8 @@ defmodule Engram.ServiceConfig.FlagsTest do
     test "self-host (no source): no reader, DB overrides read and write as before" do
       refute Flags.configured?()
       assert Process.whereis(Flags) == nil
-      assert :ok = ServiceConfig.override(:folder_ops, true, by: "t")
-      assert ServiceConfig.get(:folder_ops, false) == true
+      assert :ok = ServiceConfig.override(:canvas_shape_heal, true, by: "t")
+      assert ServiceConfig.get(:canvas_shape_heal, false) == true
       refute Flags.paused?(Ecto.UUID.generate())
     end
   end
@@ -204,7 +218,9 @@ defmodule Engram.ServiceConfig.FlagsTest do
       log =
         capture_log(fn ->
           path = start_flags(%{"paused_accounts" => [paused(id, -60)]})
-          write_flags(path, %{"paused_accounts" => [paused(id, -60)], "folder_ops" => true})
+
+          write_flags(path, %{"paused_accounts" => [paused(id, -60)], "canvas_shape_heal" => true})
+
           poll()
         end)
 
@@ -302,7 +318,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
       {path, log} =
         with_log([level: :info, metadata: [:category]], fn ->
-          start_flags(%{"folder_ops" => true})
+          start_flags(%{"canvas_shape_heal" => true})
         end)
 
       assert count(log, "service_flags_loaded") == 1
@@ -312,7 +328,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
       log =
         capture_log([level: :info], fn ->
           poll()
-          write_flags(path, %{"folder_ops" => true, "client_logs_stop_writes" => true})
+          write_flags(path, %{"canvas_shape_heal" => true, "client_logs_stop_writes" => true})
         end)
 
       assert count(log, "service_flags_loaded") == 1
@@ -367,8 +383,10 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
   describe "body cap" do
     test "a body over 256 KB is invalid: last good kept, one warning" do
-      path = start_flags(%{"folder_ops" => true})
-      big = Jason.encode!(%{"folder_ops" => false, "pad" => String.duplicate("x", 300_000)})
+      path = start_flags(%{"canvas_shape_heal" => true})
+
+      big =
+        Jason.encode!(%{"canvas_shape_heal" => false, "pad" => String.duplicate("x", 300_000)})
 
       log =
         capture_log(fn ->
@@ -376,7 +394,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
           poll()
         end)
 
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
       assert count(log, "service flags document invalid") == 1
     end
   end
@@ -411,14 +429,17 @@ defmodule Engram.ServiceConfig.FlagsTest do
   describe "change log" do
     test "one :data line per changed key with key, old, new and source; no raw user id" do
       id = Ecto.UUID.generate()
-      path = start_flags(%{"folder_ops" => false})
+      path = start_flags(%{"canvas_shape_heal" => false})
 
       log =
         capture_log([metadata: [:category]], fn ->
-          write_flags(path, %{"folder_ops" => true, "paused_accounts" => [paused(id, 3600)]})
+          write_flags(path, %{
+            "canvas_shape_heal" => true,
+            "paused_accounts" => [paused(id, 3600)]
+          })
         end)
 
-      assert log =~ "service flag changed key=folder_ops old=false new=true source=file"
+      assert log =~ "service flag changed key=canvas_shape_heal old=false new=true source=file"
       assert log =~ "service flag changed key=paused_accounts old=0 new=1"
       assert log =~ Engram.Crypto.HMAC.hash_user_id(id)
       assert log =~ "category=data"
@@ -442,7 +463,7 @@ defmodule Engram.ServiceConfig.FlagsTest do
       on_exit(fn -> :telemetry.detach("flags-no-repo-#{inspect(ref)}") end)
 
       id = Ecto.UUID.generate()
-      path = start_flags(%{"folder_ops" => true})
+      path = start_flags(%{"canvas_shape_heal" => true})
       pid = Process.whereis(Flags)
 
       capture_log(fn ->
@@ -519,17 +540,17 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
     test "starts a session, applies a body, treats an empty body as unchanged, re-sessions on BadRequest",
          %{source: source} do
-      agent = stub_appconfig([~s({"folder_ops": true}), "", {:status, 400}])
+      agent = stub_appconfig([~s({"canvas_shape_heal": true}), "", {:status, 400}])
 
       start_supervised!({Flags, source})
       :sys.get_state(Flags)
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
 
       poll()
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
 
       capture_log(fn -> poll() end)
-      assert Flags.current() == %{folder_ops: true}
+      assert Flags.current() == %{canvas_shape_heal: true}
 
       assert [{"POST", "/configurationsessions", _}, {"GET", "/configuration", q0} | rest] =
                requests(agent)

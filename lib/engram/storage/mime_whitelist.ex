@@ -81,6 +81,30 @@ defmodule Engram.Storage.MimeWhitelist do
     |> String.downcase()
   end
 
+  @office_mimes ~w(application/msword application/vnd.ms-excel application/vnd.ms-powerpoint
+                   application/rtf application/epub+zip)
+
+  @doc """
+  A bounded metric label for a mime type (attachments v3 spec section 11):
+  `image`, `video`, `audio`, `pdf`, `office`, `text` or `other`. Never the
+  type itself, so a metric cannot carry a user's file type verbatim.
+  """
+  @spec mime_class(String.t() | nil) :: :image | :video | :audio | :pdf | :office | :text | :other
+  def mime_class(mime) do
+    case normalize(mime) do
+      "image/" <> _ -> :image
+      "video/" <> _ -> :video
+      "audio/" <> _ -> :audio
+      "text/" <> _ -> :text
+      "application/pdf" -> :pdf
+      "application/json" -> :text
+      "application/vnd.openxmlformats-officedocument." <> _ -> :office
+      "application/vnd.oasis.opendocument." <> _ -> :office
+      m when m in @office_mimes -> :office
+      _ -> :other
+    end
+  end
+
   @doc """
   The `Content-Type` to serve for a stored `mime_type`: the stored string
   verbatim when it is one well-formed media type, else

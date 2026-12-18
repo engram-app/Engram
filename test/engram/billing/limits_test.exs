@@ -389,4 +389,50 @@ defmodule Engram.Billing.LimitsTest do
       assert Billing.effective_limit(user, :vaults_cap) == 999
     end
   end
+
+  # The batch form `TrashPurge` loads its owners' windows with: same answer
+  # per user as the one-user form, for a grant, an expired grant, a legacy
+  # key and no override at all.
+  describe "effective_limits/2" do
+    test "gives each user what effective_limit/2 gives" do
+      [plain, granted, expired, legacy] = for _ <- 1..4, do: insert(:user)
+
+      insert(:user_limit_override,
+        user: granted,
+        key: "trash_retention_days",
+        value: %{"v" => 365}
+      )
+
+      insert(:user_limit_override,
+        user: expired,
+        key: "trash_retention_days",
+        value: %{"v" => 365},
+        expires_at: DateTime.add(DateTime.utc_now(), -1, :day)
+      )
+
+      insert(:user_limit_override,
+        user: legacy,
+        key: "lifetime_embed_token_cap",
+        value: %{"v" => 7}
+      )
+
+      users =
+        Repo.cross_tenant(fn ->
+          Repo.preload([plain, granted, expired, legacy], :subscription)
+        end)
+
+      # Literal keys: the limit_keys lint refuses a dynamic one.
+      retention = Billing.effective_limits(users, :trash_retention_days)
+      bucket = Billing.effective_limits(users, :embed_token_bucket)
+
+      for user <- users do
+        assert retention[user.id] == Billing.effective_limit(user, :trash_retention_days)
+        assert bucket[user.id] == Billing.effective_limit(user, :embed_token_bucket)
+      end
+
+      assert retention[granted.id] == 365
+      assert bucket[legacy.id] == 7
+      assert Billing.trash_retention_days_by_user(users)[granted.id] == 365
+    end
+  end
 end

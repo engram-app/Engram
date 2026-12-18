@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useT } from "@/i18n/locale-provider";
-import { encodePathSegments } from "@/lib/path";
-import { ApiError, api, isNotFound } from "../api/client";
+import { fetchAttachmentBlob } from "../api/attachment-transfer";
+import { ApiError, isNotFound } from "../api/client";
 
 // 'missing' only for a real 404; a transient 5xx/network failure must NOT claim
 // the file is missing (the file exists, storage is just unreachable).
@@ -15,8 +15,9 @@ export default function AttachmentImg({ path, alt }: { path: string; alt?: strin
 	useEffect(() => {
 		let revoke: string | null = null;
 		let cancelled = false;
-		api
-			.getBlob(`/attachments/${encodePathSegments(path)}?raw=1`)
+		// Aborting stops a verify_pending retry wait once the image unmounts.
+		const abort = new AbortController();
+		fetchAttachmentBlob(path, { signal: abort.signal })
 			.then((blob) => {
 				if (cancelled) {
 					return;
@@ -38,6 +39,7 @@ export default function AttachmentImg({ path, alt }: { path: string; alt?: strin
 			});
 		return () => {
 			cancelled = true;
+			abort.abort();
 			if (revoke) {
 				URL.revokeObjectURL(revoke);
 			}

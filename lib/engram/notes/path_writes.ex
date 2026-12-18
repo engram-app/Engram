@@ -18,12 +18,8 @@ defmodule Engram.Notes.PathWrites do
       default on). Off, writes store paths again; rows already keyless stay
       keyless and every release from M on reads them, so nothing needs a
       repair. Once any keyless row exists, the rollback floor must never
-      drop below release M (0.99.0), whatever this flag says. Ignored once
-      the drop has run;
-    * the rollback floor is at or above `@reads_release`, the first release
-      that reads keyless rows (M), so no rollback lands on a release that
-      cannot. Compile-time; `:write_stop_floors, :assume` (test config only)
-      skips it, as for `Engram.Folders.WriteStop`;
+      drop below release M (0.99.0), whatever this flag says
+      (`Engram.Release.FloorTest` pins it). Ignored once the drop has run;
     * the database takes keyless rows (`db_ready?/0`, cached a minute per
       node): release L's name collision guard `notes_name_live` is VALID
       (without it two racing creates at one path both insert: a NULL
@@ -35,12 +31,9 @@ defmodule Engram.Notes.PathWrites do
   Cost: an ETS read per write; one catalog statement per node a minute.
   """
 
-  alias Engram.Release.{Floor, NotesPathExpand}
+  alias Engram.Release.NotesPathExpand
   alias Engram.Repo
   alias Engram.ServiceConfig
-
-  # Release M (Engram#2729), the first release that reads keyless notes.
-  @reads_release "release-v0.99.0"
 
   @ready_sql "SELECT coalesce((SELECT i.indisvalid FROM pg_index i " <>
                "JOIN pg_class c ON c.oid = i.indexrelid " <>
@@ -49,16 +42,10 @@ defmodule Engram.Notes.PathWrites do
                "AND NOT EXISTS (SELECT 1 FROM pg_constraint " <>
                "WHERE conname = 'notes_kind_shape_v4_check')"
 
-  @doc "The first release that reads keyless notes: the rollback floor must reach it."
-  @spec reads_release() :: String.t()
-  def reads_release, do: @reads_release
-
   @doc "Whether a live note write stores no path (see the moduledoc)."
   @spec stop?() :: boolean()
   def stop?,
-    do:
-      contracted?() or
-        (ServiceConfig.get(:path_write_stop, true) != false and floors?() and gate?())
+    do: contracted?() or (ServiceConfig.get(:path_write_stop, true) != false and gate?())
 
   # The columns gone, or the first index the drop removes (`notes_path_live`,
   # its first `DROP INDEX`) or the manifest's covering one: a drop whose
@@ -93,11 +80,6 @@ defmodule Engram.Notes.PathWrites do
     %{rows: [[gone]]} = Repo.query!(@contracted_sql, [], log: false)
     gone
   end
-
-  @doc "Whether the rollback floor covers the release that reads keyless notes."
-  @spec floors?(:assume | :enforce) :: boolean()
-  def floors?(mode \\ Application.get_env(:engram, :write_stop_floors, :enforce)),
-    do: mode == :assume or Floor.at_least?(@reads_release)
 
   # `:path_write_gate` is unset in prod (the catalog is read); test builds
   # set it (config/test.exs: false, so the suite writes paths unless a test

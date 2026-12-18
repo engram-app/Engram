@@ -96,6 +96,16 @@ defmodule Engram.Jobs do
     Engram.Workers.DeleteNoteIndex => [keys: [:note_id], period: :infinity, states: :incomplete],
     Engram.Workers.DataMigrationsRunner => [period: 3000, states: :incomplete],
     Engram.Workers.DrainStrandedTails => [period: 600, states: :incomplete],
+    # A trashed note whose strip raised inside the TrashPurge batch: one job
+    # per note while it is live or discarded, so the batch hands a note off
+    # once and Oban's attempts, backoff and discard are its only bookkeeping.
+    # A discarded job holds the note until the Pruner deletes it (a day), then
+    # the next run tries it again.
+    Engram.Workers.TrashPurgeNote => [
+      keys: [:note_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable, :discarded]
+    ],
     # One trim chain: each run schedules the next 5 min out, the hourly cron
     # restarts a lost one.
     Engram.Workers.TrimKeywordFeed => [period: 240, states: [:available, :scheduled]],
@@ -201,7 +211,15 @@ defmodule Engram.Jobs do
     # no time window and `executing` included: a verify that runs or
     # retries for over a minute must not be duplicated and counted by the
     # sweep, or a transient S3 outage could give up on correct bytes.
+    # Across BOTH verify queues (spec 2026-12-16 section 6): `fields` leaves
+    # out `queue`, so a v3 job wrongly inserted on `attachment_verify` still
+    # conflicts with its `attachment_verify_v3` copy (`cross_queue: true`,
+    # see `unique/2`). The check stays cheap without `queue`: its states
+    # exclude `completed`, so `state` alone narrows it to unfinished jobs,
+    # and `args @>` can use the GIN `oban_jobs_args_index`.
     Engram.Workers.VerifyAttachment => [
+      fields: [:worker, :args],
+      cross_queue: true,
       keys: [:attachment_id, :storage_key],
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable]
@@ -222,7 +240,8 @@ defmodule Engram.Jobs do
   `:none` for an insert that must never dedup), with `overrides` (a
   caller's runtime `period`) merged in.
 
-  A narrowed `fields:` always gets `:queue`. Oban's check is `WHERE state IN
+  A narrowed `fields:` always gets `:queue`, unless the policy sets
+  `cross_queue: true` (`cross_queue_keys/0`). Oban's check is `WHERE state IN
   (..) AND inserted_at >= .. AND <one predicate per field>`, and the only
   btree it can use is `(state, queue, ...)`: without `queue` it seq-scans
   oban_jobs (3.8 s per check in prod on 2026-11-03, planner cost 11,016
@@ -233,16 +252,28 @@ defmodule Engram.Jobs do
   def unique(:none, []), do: false
 
   def unique(key, overrides) do
-    opts = @unique |> Map.fetch!(key) |> Keyword.merge(overrides)
+    {cross_queue?, opts} =
+      @unique |> Map.fetch!(key) |> Keyword.merge(overrides) |> Keyword.pop(:cross_queue, false)
 
     case Keyword.fetch(opts, :fields) do
       {:ok, fields} ->
-        if :queue in fields, do: opts, else: Keyword.put(opts, :fields, fields ++ [:queue])
+        if :queue in fields or cross_queue?,
+          do: opts,
+          else: Keyword.put(opts, :fields, fields ++ [:queue])
 
       :error ->
         opts
     end
   end
+
+  @doc """
+  The unique policies that dedupe across queues on purpose (`cross_queue:
+  true`): their narrowed `fields` leave out `queue`. Each says why in
+  `@unique`, and why its check stays cheap without the queue btree.
+  """
+  @spec cross_queue_keys() :: [term()]
+  def cross_queue_keys,
+    do: for({key, opts} <- @unique, Keyword.get(opts, :cross_queue, false), do: key)
 
   @doc "Every unique policy key (ObanRetentionTest walks them)."
   @spec unique_keys() :: [term()]
@@ -267,9 +298,13 @@ defmodule Engram.Jobs do
       minute no cron uses (ObanReindexerTest).
     * `timeout`: per statement; Oban's 15 s default is short for the GIN.
 
-  Needs MAINTAIN on oban_jobs for the runtime role (migration
-  20261103200000). A run cut short leaves an invalid `*_ccnew` copy only the
-  table owner can drop: `docs/context/oban-jobs-reindex.md`.
+  The list ends with `extra_reindex/0`, indexes of other churn tables.
+
+  Needs MAINTAIN on every listed table for the runtime role (migrations
+  20261103200000, 20261216120000). A run cut short leaves an invalid
+  `*_ccnew` copy only the table owner can drop (Oban drops its own
+  `oban_jobs*` ones, never another table's):
+  `docs/context/oban-jobs-reindex.md`.
   """
   @spec reindexer() :: keyword()
   def reindexer do
@@ -285,9 +320,17 @@ defmodule Engram.Jobs do
         oban_jobs_state_discarded_at_index
         oban_jobs_embed_note_note_id_index
         oban_jobs_rewrite_note_links_old_basename_hmac_index
-      )
+      ) ++ extra_reindex()
     ]
   end
+
+  @doc """
+  Indexes outside oban_jobs the daily run also rebuilds (SQL phase 2, C6).
+  `embedding_cache` turns over every 72 h (prod 2026-12-12: 1.96M rows
+  churned for 15.5k live, a 47 MB pkey), so a one-off REINDEX would regrow.
+  """
+  @spec extra_reindex() :: [String.t()]
+  def extra_reindex, do: ~w(embedding_cache_pkey)
 
   @doc """
   `conf` (the `:engram, Oban` env) with the oban_jobs table plugins added:
@@ -509,6 +552,30 @@ defmodule Engram.Jobs do
   end
 
   @doc """
+  `note_ids` minus those with a `worker` job that is pending, running or
+  discarded and not yet pruned: `reject_pending/3` plus the `discarded`
+  rows, for a worker whose `unique` policy also dedupes on `:discarded`
+  (`Engram.Workers.TrashPurgeNote`). Order kept.
+  """
+  @spec reject_held(module(), [term()]) :: [term()]
+  def reject_held(worker, note_ids) do
+    case reject_pending(worker, note_ids) do
+      [] ->
+        []
+
+      left ->
+        discarded =
+          left
+          |> Enum.map(&to_string/1)
+          |> Enum.chunk_every(@chunk)
+          |> Enum.flat_map(&pending_ids(discarded_query(inspect(worker), &1), nil))
+          |> MapSet.new()
+
+        Enum.reject(left, &MapSet.member?(discarded, to_string(&1)))
+    end
+  end
+
+  @doc """
   Inserts `changesets` with `Oban.insert_all/1`, `Engram.Batch.insert_rows/0`
   per statement. Raises on a database error, so a caller inside a transaction
   rolls the jobs back with its other writes. Like `reject_pending/3`'s
@@ -571,18 +638,21 @@ defmodule Engram.Jobs do
   def pending_query_for_test(worker, wanted, executing?),
     do: pending_query(worker, wanted, executing?)
 
-  defp pending_query(worker, wanted, true) do
-    from(j in Oban.Job,
-      where: j.worker == ^worker,
-      where: j.state in @pending_or_executing,
-      where: fragment("? ->> 'note_id'", j.args) in ^wanted
-    )
-  end
+  # The states stay literals in each clause (not a parameter), so the planner
+  # can match `oban_jobs_pending_note_id_index`'s partial predicate.
+  defp pending_query(worker, wanted, true),
+    do: where(note_jobs_query(worker, wanted), [j], j.state in @pending_or_executing)
 
-  defp pending_query(worker, wanted, false) do
+  defp pending_query(worker, wanted, false),
+    do: where(note_jobs_query(worker, wanted), [j], j.state in @pending_states)
+
+  defp discarded_query(worker, wanted),
+    do: where(note_jobs_query(worker, wanted), [j], j.state == "discarded")
+
+  # `worker`'s jobs whose `args.note_id` is in `wanted`, any state.
+  defp note_jobs_query(worker, wanted) do
     from(j in Oban.Job,
       where: j.worker == ^worker,
-      where: j.state in @pending_states,
       where: fragment("? ->> 'note_id'", j.args) in ^wanted
     )
   end

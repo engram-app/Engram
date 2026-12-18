@@ -3,8 +3,11 @@
 //! marker expiry and the purge.
 
 use crate::budget::WriterBudget;
+use crate::pool::WriterPool;
 use crate::row::Row;
-use crate::shard::{fnv, id, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S};
+use crate::shard::{
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Shard, BULK_MAX_AGE_S, MARKER_HOLD_S,
+};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -115,7 +118,7 @@ fn hits(s: &Shard, user: &Uuid, vault: &Uuid, terms: &[u32]) -> Vec<(Uuid, f32)>
 #[test]
 fn stale_pass_fills_a_point_the_newer_pass_kept() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note) = (u(1), u(2), u(3));
     let (k, x, y) = (u(10), u(11), u(12));
     let mut r = Rows::new();
@@ -188,7 +191,7 @@ fn stale_pass_fills_a_point_the_newer_pass_kept() {
 #[test]
 fn a_vault_delete_between_passes_keeps_the_newer_marker() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, other_vault) = (u(1), u(2), u(3), u(4));
     let (old, a, b) = (u(10), u(11), u(12));
     let mut r = Rows::new();
@@ -285,7 +288,7 @@ fn a_vault_delete_between_passes_keeps_the_newer_marker() {
 #[test]
 fn an_upsert_outside_its_passs_keep_set_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, kept, stray) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     r.push(
@@ -349,7 +352,7 @@ fn an_upsert_outside_its_passs_keep_set_is_dropped() {
 fn an_unreadable_payload_fails_the_open() {
     let dir = tmp();
     {
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         r.push(1, 2, u(1), kwfeed::DELETE_USER, None, None, None, 0, None);
         apply_all(&s, &r.out);
@@ -359,7 +362,7 @@ fn an_unreadable_payload_fails_the_open() {
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["payload"] = serde_json::json!("{not json");
     std::fs::write(&meta, v.to_string()).unwrap();
-    assert!(Shard::open(dir.path()).is_err());
+    assert!(Shard::open(dir.path(), WriterPool::unbounded()).is_err());
 }
 
 // Review N2: a malformed row (ragged terms, a note op without its note) is
@@ -367,7 +370,7 @@ fn an_unreadable_payload_fails_the_open() {
 #[test]
 fn a_malformed_row_is_skipped_not_fatal() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault) = (u(1), u(2));
     let mut r = Rows::new();
     r.push(
@@ -432,7 +435,7 @@ fn colliding_dims_of_two_users_do_not_mix() {
         .find(|b| shard_of(b) == shard_of(&a))
         .unwrap();
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (va, vb) = (u(200), u(201));
     let mut r = Rows::new();
     for i in 0..5u64 {
@@ -494,7 +497,7 @@ fn colliding_dims_of_two_users_do_not_mix() {
 #[test]
 fn deletes_are_scoped_by_user() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (a, b, va, na, pa) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -571,7 +574,7 @@ fn tombstones_drop_late_upserts_and_expire() {
     let dir = tmp();
     let (a, va, vb) = (u(1), u(2), u(3));
     {
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         r.push(
             1,
@@ -599,7 +602,7 @@ fn tombstones_drop_late_upserts_and_expire() {
         r.push(4, 5, a, kwfeed::DELETE_USER, None, None, None, 0, None);
         apply_all(&s, &r.out);
     }
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let mut r = Rows {
         seq: 10,
         out: vec![],
@@ -646,7 +649,7 @@ fn tombstones_drop_late_upserts_and_expire() {
 #[test]
 fn markers_expire_once_the_watermark_passes() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let mut r = Rows::new();
     r.push(
         10,
@@ -735,7 +738,7 @@ fn markers_expire_once_the_watermark_passes() {
 /// Every term of every field in every live segment, as strings/bytes, and
 /// whether every segment file on disk belongs to a live segment.
 fn segment_terms_and_orphans(dir: &Path) -> (Vec<Vec<u8>>, Vec<String>) {
-    let s = Shard::open(dir).unwrap();
+    let s = Shard::open(dir, WriterPool::unbounded()).unwrap();
     let searcher = s.reader.searcher();
     let mut terms = Vec::new();
     let mut live = HashSet::new();
@@ -764,7 +767,7 @@ fn segment_terms_and_orphans(dir: &Path) -> (Vec<Vec<u8>>, Vec<String>) {
 #[test]
 fn purge_removes_a_deleted_users_terms_from_disk() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (gone, kept) = (u(1), u(2));
     for round in 0..3u64 {
         let mut r = Rows {
@@ -831,7 +834,7 @@ fn purge_removes_a_deleted_users_terms_from_disk() {
 #[test]
 fn deletion_log_applies_on_a_restored_shard() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (a, b, va, vb, n) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -902,7 +905,7 @@ fn deletion_log_applies_on_a_restored_shard() {
 fn per_user_stats_make_shared_and_alone_scores_equal() {
     let mk = |fillers: u64| {
         let dir = tmp();
-        let s = Shard::open(dir.path()).unwrap();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
         let mut r = Rows::new();
         for i in 0..30u64 {
             r.push(
@@ -1228,7 +1231,7 @@ fn run_property(seed: u64) {
         }
     };
     let dir = tmp();
-    let mut s = Shard::open(dir.path()).unwrap();
+    let mut s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     // KW_BIG: one batch per round, the way a catch-up applies thousands of rows.
     let big = std::env::var("KW_BIG").is_ok();
     let mut at = 0;
@@ -1255,7 +1258,7 @@ fn run_property(seed: u64) {
             // Crash before this batch commits: reopen, resume from disk.
             s.crash();
             drop(s);
-            s = Shard::open(dir.path()).unwrap();
+            s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
             if trace {
                 let segs: Vec<String> = s
                     .reader
@@ -1315,7 +1318,11 @@ fn run_property(seed: u64) {
                     .into_iter()
                     .filter(|d| owner.get(&d.0) == Some(user))
                     .collect();
-                let scan = (mine.len() as u64, mine.iter().map(|d| d.1).sum::<u64>());
+                // A doc with no terms is not in the stats (empty_docs_...).
+                let scan = (
+                    mine.iter().filter(|d| d.1 > 0).count() as u64,
+                    mine.iter().map(|d| d.1).sum::<u64>(),
+                );
                 if scan != s.user_stats(user) {
                     eprintln!(
                         "STATS DRIFT user {} after row {}: doc={:?} scan={scan:?}",
@@ -1367,7 +1374,10 @@ fn run_property(seed: u64) {
     assert_eq!(got, want, "seed {seed}: index differs from truth");
     for user in &users {
         let mine: Vec<&(Uuid, Uuid, Vec<u8>)> = truth.values().filter(|t| t.0 == *user).collect();
-        let want = (mine.len() as u64, mine.iter().map(|t| len_of(&t.2)).sum());
+        let want = (
+            mine.iter().filter(|t| len_of(&t.2) > 0).count() as u64,
+            mine.iter().map(|t| len_of(&t.2)).sum(),
+        );
         assert_eq!(s.user_stats(user), want, "seed {seed}: stats of {user}");
     }
 }
@@ -1442,7 +1452,7 @@ fn pass(
 #[test]
 fn a_bulk_batch_older_than_an_applied_edit_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 5, user, vault, note, 2, &[b], &[b]);
@@ -1458,7 +1468,7 @@ fn a_bulk_batch_older_than_an_applied_edit_is_dropped() {
 #[test]
 fn a_bulk_batch_older_than_a_note_delete_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a) = (u(1), u(2), u(3), u(10));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 1, &[a], &[a]);
@@ -1492,7 +1502,7 @@ fn a_bulk_batch_older_than_a_note_delete_is_dropped() {
 #[test]
 fn note_markers_outlive_the_watermark_for_the_bulk_window() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 1, &[a, b], &[a, b]);
@@ -1546,7 +1556,7 @@ fn note_markers_outlive_the_watermark_for_the_bulk_window() {
 #[test]
 fn a_bulk_batch_for_a_tombstoned_user_or_vault_is_dropped() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (gone_user, v1, kept_user, v2, v3) = (u(1), u(2), u(3), u(4), u(5));
     let mut r = Rows::new();
     r.push(
@@ -1593,7 +1603,7 @@ fn a_bulk_batch_for_a_tombstoned_user_or_vault_is_dropped() {
 #[test]
 fn late_feed_rows_older_than_a_bulk_batch_change_nothing() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b, c) = (u(1), u(2), u(3), u(10), u(11), u(12));
     push_bulk(&s, &user, &[bulk_note(vault, note, 2, &[b, c])], NOW);
     let mut r = Rows::new();
@@ -1618,7 +1628,7 @@ fn late_feed_rows_older_than_a_bulk_batch_change_nothing() {
 #[test]
 fn a_bulk_note_split_across_requests_lands_whole() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b, x) = (u(1), u(2), u(3), u(10), u(11), u(19));
     let mut first = bulk_note(vault, note, 4, &[a, b]);
     first.docs.truncate(1);
@@ -1643,7 +1653,7 @@ fn a_bulk_note_split_across_requests_lands_whole() {
 #[test]
 fn notes_lists_a_users_doc_counts_by_note_id_in_pages() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, other, vault) = (u(1), u(2), u(3));
     let (n1, n2) = (Uuid::from_u64_pair(1, 1), Uuid::from_u64_pair(1, 2));
     push_bulk(
@@ -1682,7 +1692,7 @@ fn notes_lists_a_users_doc_counts_by_note_id_in_pages() {
 fn a_notes_page_reads_only_its_own_notes() {
     use std::sync::atomic::Ordering::Relaxed;
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, below, above, vault) = (u(5), u(4), u(6), u(3));
     let note = |i: u64| Uuid::from_u64_pair(7, i);
     let pt = |owner: u64, i: u64, k: u64| Uuid::from_u64_pair(1_000 + owner, i * 4 + k);
@@ -1741,7 +1751,7 @@ fn a_notes_page_reads_only_its_own_notes() {
 #[test]
 fn a_rekey_purges_old_key_terms_from_disk() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, p) = (u(1), u(2), u(3), u(10));
     let row = |xid: u64, stamp: i64, terms: Vec<u8>| Row {
         seq: xid as i64,
@@ -1808,7 +1818,7 @@ fn a_bulk_call_in_the_commit_to_reload_gap_sees_the_new_marker() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
     let dir = tmp();
-    let s = Arc::new(Shard::open(dir.path()).unwrap());
+    let s = Arc::new(Shard::open(dir.path(), WriterPool::unbounded()).unwrap());
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 5, &[a, b], &[a, b]);
@@ -1858,7 +1868,7 @@ fn a_bulk_call_in_the_commit_to_reload_gap_sees_the_new_marker() {
 #[test]
 fn a_bulk_body_naming_another_users_note_touches_nothing_of_theirs() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (ua, ub, vault, note, a, c) = (u(1), u(2), u(3), u(4), u(10), u(12));
     let mut r = Rows::new();
     pass(&mut r, 4, ua, vault, note, 1, &[a], &[a]);
@@ -1883,7 +1893,7 @@ fn a_bulk_body_naming_another_users_note_touches_nothing_of_theirs() {
 #[test]
 fn a_batch_that_aged_out_before_the_lock_applies_nothing() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a) = (u(1), u(2), u(3), u(10));
     let got = s
         .bulk(
@@ -1906,7 +1916,7 @@ fn a_batch_that_aged_out_before_the_lock_applies_nothing() {
 #[test]
 fn a_bulk_body_naming_another_users_point_does_not_block_their_fill() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (ua, ub, vault, note, k, x) = (u(1), u(2), u(3), u(4), u(10), u(11));
     // A's newer pass (stamp 2) keeps K and X but upserts only X; K arrives
     // later from A's older pass (stamp 1), a stale fill.
@@ -1947,7 +1957,7 @@ fn a_bulk_body_naming_another_users_point_does_not_block_their_fill() {
 #[test]
 fn a_failed_marker_lookup_rejects_the_batch() {
     let dir = tmp();
-    let s = Shard::open(dir.path()).unwrap();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     let (user, vault, note, a, b) = (u(1), u(2), u(3), u(10), u(11));
     let mut r = Rows::new();
     pass(&mut r, 4, user, vault, note, 5, &[b], &[b]);
@@ -1983,7 +1993,7 @@ fn an_index_from_another_schema_version_rebuilds() {
     std::fs::write(d.join("epoch"), r#"{"id":"old","rebuilding":false}"#).unwrap();
     std::fs::write(d.join("round"), "[9,9]").unwrap();
     std::fs::write(d.join("keep.me"), b"not ours").unwrap();
-    let a = Index::open(d, &[1]).unwrap();
+    let a = Index::open(d, &[1], 32).unwrap();
     let e = a.epoch();
     assert!(e.rebuilding && e.id != "old");
     assert!(!d.join("g1/s000/stale").exists());
@@ -1994,5 +2004,721 @@ fn an_index_from_another_schema_version_rebuilds() {
         crate::shard::SCHEMA_VERSION.to_string()
     );
     drop(a);
-    assert_eq!(Index::open(d, &[1]).unwrap().epoch(), e);
+    assert_eq!(Index::open(d, &[1], 32).unwrap().epoch(), e);
+}
+
+/// 300 tokens: 150 dims at frequency 2, about 30 KiB once built into a doc.
+fn big_terms() -> Vec<u8> {
+    kwfeed::pack((0..150).map(|i| (i, 2)))
+}
+
+/// Docs the heap budget lets wait in Tantivy's queue (~104 B per token).
+fn budget_docs(b: WriterBudget) -> usize {
+    b.heap_bytes / 104 / 300
+}
+
+// FastRaid bigtenant (#2927): one feed round of ~14k big chunks queued
+// ~270 MiB of built docs in Tantivy's 10,000-doc indexing queue (anon 238
+// to 513 MiB). A shard commits once the docs queued since its last commit
+// reach the writer's heap budget; a crash after such a commit replays the
+// round on top of it with stats still exact.
+#[test]
+fn a_big_feed_round_commits_before_its_queue_passes_the_heap_budget() {
+    let dir = tmp();
+    let (user, vault) = (u(1), u(2));
+    let pts: Vec<Uuid> = (0..2000).map(|i| u(10_000 + i)).collect();
+    let mut r = Rows::new();
+    for (k, chunk) in pts.chunks(20).enumerate() {
+        let xid = 10 + k as u64;
+        let note = u(500 + k as u64);
+        r.push(
+            xid,
+            xid + 1,
+            user,
+            kwfeed::DELETE_NOTE_EXCEPT,
+            Some(vault),
+            Some(note),
+            None,
+            1,
+            Some(chunk.to_vec()),
+        );
+        for p in chunk {
+            r.push(
+                xid,
+                xid + 1,
+                user,
+                kwfeed::UPSERT,
+                Some(vault),
+                Some(note),
+                Some(*p),
+                1,
+                None,
+            );
+            r.out.last_mut().unwrap().terms = Some(big_terms());
+        }
+    }
+    let refs: Vec<&Row> = r.out.iter().collect();
+    let last = r.out.iter().map(|x| (x.xid, x.seq)).max().unwrap();
+    {
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+        s.apply(&refs, MB, NOW).unwrap();
+        let committed = s.dump().len();
+        assert!(
+            committed >= pts.len() - budget_docs(MB),
+            "{committed} of {} docs committed: the rest waited in the queue",
+            pts.len()
+        );
+        s.crash();
+    }
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    s.apply(&refs, MB, NOW).unwrap();
+    s.commit(last, 0, NOW, TTL).unwrap();
+    assert_eq!(points(&s), pts.iter().copied().collect());
+    assert_eq!(s.user_stats(&user), (2000, 2000 * 300));
+}
+
+#[test]
+fn a_big_bulk_note_commits_before_its_queue_passes_the_heap_budget() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let pts: Vec<Uuid> = (0..2000).map(|i| u(10_000 + i)).collect();
+    let mut n = bulk_note(vault, u(3), 5, &pts);
+    for d in &mut n.docs {
+        d.1 = big_terms();
+    }
+    s.bulk(&user, 1, &[n], MB, NOW, || true).unwrap().unwrap();
+    let committed = s.dump().len();
+    assert!(
+        committed >= pts.len() - budget_docs(MB),
+        "{committed} of {} docs committed: the rest waited in the queue",
+        pts.len()
+    );
+    s.commit_here(NOW, TTL).unwrap();
+    assert_eq!(points(&s), pts.iter().copied().collect());
+    assert_eq!(s.user_stats(&user), (2000, 2000 * 300));
+}
+
+/// A search corpus with skewed (Zipf-like) term use, as real text has:
+/// user `u(1)` with `docs` chunks over 3 vaults and docs/10 notes, user
+/// `u(2)` (same shard, same dims, its own vault) with docs/4, committed in 3
+/// rounds (several segments), then a round deleting every 7th point of
+/// `u(1)` (deleted docs left in their segments).
+struct SearchCorpus {
+    _dir: tempfile::TempDir,
+    s: Shard,
+    vaults: Vec<Uuid>,
+    notes: Vec<Uuid>,
+}
+
+fn zipf_terms(rng: &mut StdRng) -> Vec<u8> {
+    let n = rng.random_range(3..12);
+    let mut dims = BTreeMap::new();
+    for _ in 0..n {
+        // Inverse-CDF draw of a ~1/rank distribution over 400 dims.
+        let x: f64 = rng.random_range(0.0..1.0);
+        let dim = (400f64.powf(x) - 1.0) as u32;
+        *dims.entry(dim).or_insert(0u32) += rng.random_range(1..4);
+    }
+    kwfeed::pack(dims)
+}
+
+fn search_corpus(docs: u64) -> SearchCorpus {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let mut rng = StdRng::seed_from_u64(11);
+    let (a, b) = (u(1), u(2));
+    let vaults: Vec<Uuid> = (0..3).map(|i| Uuid::from_u64_pair(20, i)).collect();
+    let vb = Uuid::from_u64_pair(21, 0);
+    let notes: Vec<Uuid> = (0..docs / 10).map(|i| Uuid::from_u64_pair(30, i)).collect();
+    let row = |seq: i64, user: Uuid, op: i16, vault: Uuid, note: Uuid, point: Uuid, terms| Row {
+        seq,
+        xid: seq as u64,
+        xmax: seq as u64 + 1,
+        user,
+        gen: 1,
+        op,
+        vault: Some(vault),
+        note: Some(note),
+        point: Some(point),
+        stamp: 1,
+        terms,
+        keep: None,
+    };
+    let mut rows = Vec::new();
+    let mut seq = 0;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    for i in 0..docs {
+        let note = notes[(i / 10) as usize];
+        let p = Uuid::from_u64_pair(40, i);
+        rows.push(row(
+            next(),
+            a,
+            kwfeed::UPSERT,
+            vaults[((i / 10) % 3) as usize],
+            note,
+            p,
+            Some(zipf_terms(&mut rng)),
+        ));
+        if i % 4 == 0 {
+            let (nb, pb) = (Uuid::from_u64_pair(31, i / 40), Uuid::from_u64_pair(41, i));
+            rows.push(row(
+                next(),
+                b,
+                kwfeed::UPSERT,
+                vb,
+                nb,
+                pb,
+                Some(zipf_terms(&mut rng)),
+            ));
+        }
+    }
+    let third = rows.len() / 3 + 1;
+    for part in rows.chunks(third) {
+        apply_all(&s, part);
+    }
+    let dels: Vec<Row> = (0..docs)
+        .filter(|i| i % 7 == 0)
+        .map(|i| {
+            let (note, p) = (notes[(i / 10) as usize], Uuid::from_u64_pair(40, i));
+            row(
+                next(),
+                a,
+                kwfeed::DELETE_POINTS,
+                vaults[((i / 10) % 3) as usize],
+                note,
+                p,
+                None,
+            )
+        })
+        .collect();
+    apply_all(&s, &dels);
+    SearchCorpus {
+        _dir: dir,
+        s,
+        vaults,
+        notes,
+    }
+}
+
+/// Same hits as the reference (unpruned) query: same length, each hit's
+/// score equal to the reference's within float noise, and every hit
+/// strictly above the K-th score present in both (ties at the cut may pick
+/// different docs).
+fn assert_same_hits(got: &[(Uuid, f32)], want: &[(Uuid, f32)], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: hit count");
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-4 * x.abs().max(1.0);
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            near(g.1, w.1),
+            "{what}: score at rank {i}: {} vs {}",
+            g.1,
+            w.1
+        );
+    }
+    let Some(cut) = want.last().map(|w| w.1) else {
+        return;
+    };
+    let above = |h: &[(Uuid, f32)]| -> BTreeSet<Uuid> {
+        h.iter().filter(|x| !near(x.1, cut)).map(|x| x.0).collect()
+    };
+    assert_eq!(above(got), above(want), "{what}: hits above the cut");
+}
+
+// Bigtenant p95: search answers exactly what the one-BooleanQuery
+// reference did, for every vault set, include / exclude filter and limit,
+// over several segments with deleted docs and a second user on the same
+// dims.
+#[test]
+fn search_matches_the_reference_query_under_every_filter() {
+    let c = search_corpus(3000);
+    let (a, v) = (u(1), &c.vaults);
+    let other = Uuid::from_u64_pair(21, 0);
+    let vault_sets: Vec<Vec<Uuid>> = vec![
+        vec![v[0]],
+        vec![v[1], v[2]],
+        v.clone(),
+        vec![other],
+        vec![v[0], other],
+    ];
+    let some: Vec<Uuid> = c.notes.iter().step_by(3).copied().collect();
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    let unknown = vec![Uuid::from_u64_pair(99, 1)];
+    let includes: Vec<Option<&[Uuid]>> =
+        vec![None, Some(&some), Some(&few), Some(&unknown), Some(&[])];
+    let excludes: Vec<&[Uuid]> = vec![&[], &few, &some];
+    let queries: Vec<Vec<u32>> = vec![
+        vec![0],
+        vec![1, 0],
+        vec![5, 9, 33],
+        vec![0, 1, 2, 3, 4, 5, 6, 7],
+        vec![250, 399],
+        vec![7, 7, 7],
+        vec![12345],
+    ];
+    for q in &queries {
+        for vs in &vault_sets {
+            for inc in &includes {
+                for exc in &excludes {
+                    for limit in [1, 10, 100] {
+                        let what = format!(
+                            "q={q:?} vaults={} inc={:?} exc={} limit={limit}",
+                            vs.len(),
+                            inc.map(|i| i.len()),
+                            exc.len()
+                        );
+                        let got = c.s.search(&a, vs, q, *inc, exc, limit).unwrap();
+                        let want = c.s.search_reference(&a, vs, q, *inc, exc, limit).unwrap();
+                        assert_same_hits(&got, &want, &what);
+                    }
+                }
+            }
+        }
+    }
+    // The other user sees only its own docs, never u(1)'s on shared dims.
+    let mine: HashSet<Uuid> =
+        c.s.search(&u(2), &[other], &[0, 1, 2], None, &[], 1000)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+    assert!(!mine.is_empty() && mine.iter().all(|p| p.as_u64_pair().0 == 41));
+}
+
+// Bigtenant p95 root cause: top-k search scored every doc matching any
+// query term (and rebuilt a bitset of the whole vault per query). With
+// Block-WAND it skips blocks that cannot reach the top k: on a 30k-chunk
+// tenant a 10-hit search of common terms scores well under half of the
+// matching docs.
+#[test]
+fn top_k_search_skips_docs_that_cannot_reach_the_top() {
+    let c = search_corpus(30_000);
+    let (a, v) = (u(1), &c.vaults);
+    let q = [0, 1, 2, 3];
+    let matching =
+        c.s.search_reference(&a, v, &q, None, &[], 100_000)
+            .unwrap()
+            .len() as u64;
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, v, &q, None, &[], 10).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(got.len(), 10);
+    assert!(
+        scored > 0 && scored * 2 < matching,
+        "scored {scored} of {matching} matching docs for 10 hits"
+    );
+}
+
+// Bigtenant p95, narrow scopes: Block-WAND's bar only rises from docs the
+// filter keeps, so a 4-note include or a 5-doc vault of a 30k-chunk tenant
+// scored every tenant doc holding a query term. The scope now drives the
+// search: it scores only the scope's docs, with the reference's answer.
+#[test]
+fn a_narrow_scope_scores_only_its_own_docs() {
+    let c = search_corpus(30_000);
+    let a = u(1);
+    let q = [0, 1, 2, 3];
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, &c.vaults, &q, Some(&few), &[], 100).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    let want =
+        c.s.search_reference(&a, &c.vaults, &q, Some(&few), &[], 100)
+            .unwrap();
+    assert_same_hits(&got, &want, "include of 4 notes");
+    assert!(scored <= 40, "scored {scored} docs for a 40-chunk include");
+
+    let small = Uuid::from_u64_pair(22, 0);
+    let rows: Vec<Row> = (0..5)
+        .map(|i| Row {
+            seq: 1_000_000 + i,
+            xid: 1_000_000 + i as u64,
+            xmax: 1_000_001 + i as u64,
+            user: a,
+            gen: 1,
+            op: kwfeed::UPSERT,
+            vault: Some(small),
+            note: Some(Uuid::from_u64_pair(32, 0)),
+            point: Some(Uuid::from_u64_pair(42, i as u64)),
+            stamp: 1,
+            terms: Some(kwfeed::pack([(0, 1), (1, 1), (2, 1), (3, 1)])),
+            keep: None,
+        })
+        .collect();
+    apply_all(&c.s, &rows);
+    c.s.scored.store(0, std::sync::atomic::Ordering::Relaxed);
+    let got = c.s.search(&a, &[small], &q, None, &[], 10).unwrap();
+    let scored = c.s.scored.load(std::sync::atomic::Ordering::Relaxed);
+    let want =
+        c.s.search_reference(&a, &[small], &q, None, &[], 10)
+            .unwrap();
+    assert_same_hits(&got, &want, "5-doc vault");
+    assert_eq!(got.len(), 5);
+    assert!(scored <= 5, "scored {scored} docs for a 5-doc vault");
+}
+
+// Bigtenant A/B: a 10k-note include (5% of the tenant's docs) took the
+// narrow path, which turns Block-WAND off and scores every in-scope doc
+// holding a query term: p95 159 ms against about 100 ms with the filter
+// checked per doc. A 4-note include still drives the search; a 5% include
+// keeps Block-WAND, with the reference's answer.
+#[test]
+fn a_wide_include_keeps_block_wand() {
+    let c = search_corpus(30_000);
+    let a = u(1);
+    let q = [0, 1, 2, 3];
+    let few: Vec<Uuid> = c.notes.iter().take(4).copied().collect();
+    let wide: Vec<Uuid> = c.notes.iter().step_by(20).copied().collect();
+    assert!(
+        c.s.scope_drives(&a, &c.vaults, Some(&few)),
+        "a 4-note include drives the search"
+    );
+    assert!(
+        !c.s.scope_drives(&a, &c.vaults, Some(&wide)),
+        "a {}-note include (5% of the tenant) keeps Block-WAND",
+        wide.len()
+    );
+    let got = c.s.search(&a, &c.vaults, &q, Some(&wide), &[], 10).unwrap();
+    let want =
+        c.s.search_reference(&a, &c.vaults, &q, Some(&wide), &[], 10)
+            .unwrap();
+    assert_same_hits(&got, &want, "include of 5% of the notes");
+}
+
+// The reconcile's checksum (Engram#2873 follow-up): per note the wrapping
+// sum of `point_digest` over its live docs, per user the same over every
+// note plus the doc count. Embedded point ids are content-derived (v5 of the
+// chunk fingerprint), so a changed chunk changes the digest at an equal
+// count; floor point ids are not (Engram#2933).
+#[test]
+fn digests_sum_each_live_point_per_note_and_per_user() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, other, vault) = (u(1), u(2), u(3));
+    let (n1, n2) = (Uuid::from_u64_pair(1, 1), Uuid::from_u64_pair(1, 2));
+    let (a, b, c) = (u(10), u(11), u(12));
+    push_bulk(
+        &s,
+        &user,
+        &[
+            bulk_note(vault, n2, 1, &[a, b]),
+            bulk_note(vault, n1, 1, &[c]),
+        ],
+        NOW,
+    );
+    push_bulk(&s, &other, &[bulk_note(u(4), u(5), 1, &[u(13)])], NOW);
+    let d2 = point_digest(&a).wrapping_add(point_digest(&b));
+    assert_eq!(
+        s.note_digests(&user, None, None, 10).unwrap(),
+        vec![(n1, vault, 1, point_digest(&c)), (n2, vault, 2, d2)]
+    );
+    assert_eq!(
+        s.user_digest(&user).unwrap(),
+        (3, d2.wrapping_add(point_digest(&c)))
+    );
+    assert_eq!(s.user_digest(&u(9)).unwrap(), (0, 0), "no docs: zero");
+    // Same count, another point (the chunk's text changed): another digest.
+    push_bulk(&s, &user, &[bulk_note(vault, n1, 2, &[u(14)])], NOW);
+    assert_eq!(
+        s.note_digests(&user, None, None, 1).unwrap(),
+        vec![(n1, vault, 1, point_digest(&u(14)))]
+    );
+    assert_eq!(point_digest(&Uuid::from_u64_pair(6, 3)), 5, "hi XOR lo");
+}
+
+// The unedited Welcome note's points are docs with no terms (security F3;
+// the reconcile's digest needs the point set). They hold no term, so they
+// must not count toward the user's BM25 stats either: N and total length
+// equal a user holding only the real doc, on add and on delete.
+#[test]
+fn empty_docs_do_not_count_toward_user_stats() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (user, vault, welcome, note, real) = (u(1), u(2), u(3), u(4), u(10));
+    let empty = [u(20), u(21), u(22)];
+    let mut seed = bulk_note(vault, welcome, 1, &empty);
+    seed.docs = empty.iter().map(|p| (*p, Vec::new())).collect();
+    push_bulk(&s, &user, &[seed, bulk_note(vault, note, 1, &[real])], NOW);
+    let one = (1, len_of(&terms_of(&real)));
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on add");
+    assert_eq!(s.note_digests(&user, None, None, 10).unwrap()[0].2, 3);
+    // The Welcome note's empty docs go (gone note: empty keep set).
+    let mut gone = bulk_note(vault, welcome, 2, &[]);
+    gone.docs = Vec::new();
+    push_bulk(&s, &user, &[gone], NOW);
+    assert_eq!(s.user_stats(&user), one, "empty docs counted on delete");
+}
+
+/// An upsert row of `terms` (dim -> tf) for the exactness tests.
+fn up(
+    seq: i64,
+    user: Uuid,
+    vault: Uuid,
+    note: Uuid,
+    point: Uuid,
+    terms: &BTreeMap<u32, u32>,
+) -> Row {
+    Row {
+        seq,
+        xid: seq as u64,
+        xmax: seq as u64 + 1,
+        user,
+        gen: 1,
+        op: kwfeed::UPSERT,
+        vault: Some(vault),
+        note: Some(note),
+        point: Some(point),
+        stamp: 1,
+        terms: Some(kwfeed::pack(terms.iter().map(|(d, n)| (*d, *n)))),
+        keep: None,
+    }
+}
+
+// Quality eval 2026-12-16, query x019 in a shard with 200 fillers: top-40
+// dropped a doc scoring 3.57845 for one scoring 3.57581. Tantivy keeps per
+// block the (length, tf) pair that maximises BM25 under the segment's
+// average length; the server scores with the user's. Here the segment's
+// average is about 1.1 (a filler tenant's 1-token docs) and the user's
+// about 146, so block 1's stored pair is a 1-token doc while its 400-token doc
+// with tf 20 scores higher. Block 0's medium doc raised the bar above the
+// stored pair and Block-WAND skipped block 1. Docs of the same user in
+// another vault, scoring higher still, sit in block 0: the filter rejects
+// them and they must not raise the bar either.
+#[test]
+fn block_wand_finds_a_doc_the_segment_block_max_misses() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (a, b) = (u(1), u(2));
+    let (va, vo, vb) = (u(3), u(4), u(5));
+    // The user: one note per doc, so a note never spans two vaults. The
+    // filler: 100 docs a note, to keep note markers few.
+    let note = |user: Uuid, i: u64| {
+        let lo = if user == a { i } else { (1 << 40) | (i / 100) };
+        Uuid::from_u64_pair(60, lo)
+    };
+    let point = |i: u64| Uuid::from_u64_pair(61, i);
+    let t = |pairs: &[(u32, u32)]| pairs.iter().copied().collect::<BTreeMap<_, _>>();
+    let (mut seq, mut i) = (0i64, 0u64);
+    let mut row = |user: Uuid, vault: Uuid, terms: BTreeMap<u32, u32>| {
+        seq += 1;
+        i += 1;
+        up(seq, user, vault, note(user, i), point(i), &terms)
+    };
+    // Segment 1: the user's long docs (no query term) set the user's
+    // average length; filler docs of another tenant.
+    let mut seg1: Vec<Row> = (0..20).map(|_| row(a, va, t(&[(1, 2000)]))).collect();
+    seg1.extend((0..2000).map(|_| row(b, vb, t(&[(0, 1)]))));
+    // Segment 2: block 0 (128 docs of term 0): the medium doc first, 3
+    // other-vault docs, 1-token docs; block 1: 1-token docs around the best
+    // doc; a partial block 2; then 10k 1-token filler docs.
+    let short = t(&[(0, 1)]);
+    let mut seg2 = vec![row(a, va, t(&[(0, 3), (2, 37)]))];
+    seg2.extend((0..3).map(|_| row(a, vo, t(&[(0, 30), (3, 370)]))));
+    seg2.extend((0..124).map(|_| row(a, va, short.clone())));
+    seg2.extend((0..64).map(|_| row(a, va, short.clone())));
+    let top = row(a, va, t(&[(0, 20), (3, 380)]));
+    let best = top.point.unwrap();
+    seg2.push(top);
+    seg2.extend((0..63 + 10).map(|_| row(a, va, short.clone())));
+    // A second query term, only in a doc the vault filter rejects: a
+    // two-term union (x019 had two terms) runs the multi-term Block-WAND.
+    seg2.push(row(a, vo, t(&[(9, 1)])));
+    seg2.extend((0..10_000).map(|_| row(b, vb, t(&[(0, 1)]))));
+    // One segment per batch: the default budget never flushes these early,
+    // and two segments of similar size with no deletes are not merged.
+    let apply = |rows: &[Row]| {
+        let refs: Vec<&Row> = rows.iter().collect();
+        s.apply(&refs, WriterBudget::DEFAULT, NOW).unwrap();
+        let last = rows.iter().map(|r| (r.xid, r.seq)).max().unwrap();
+        s.commit(last, 0, NOW, TTL).unwrap();
+        s.segment_stats().0
+    };
+    let after1 = apply(&seg1);
+    let after2 = apply(&seg2);
+    assert!(after2 >= 2, "a multi-segment shard: {after1} then {after2}");
+    let want = s
+        .search_reference(&a, &[va], &[0, 9], None, &[], 5)
+        .unwrap();
+    assert_eq!(want[0].0, best, "the 400-token doc is the true top hit");
+    for limit in 1..=5 {
+        let got = s.search(&a, &[va], &[0, 9], None, &[], limit).unwrap();
+        let want = s
+            .search_reference(&a, &[va], &[0, 9], None, &[], limit)
+            .unwrap();
+        assert_same_hits(&got, &want, &format!("limit {limit}"));
+    }
+}
+
+// Pruned top-k equals the unpruned reference over random multi-segment,
+// multi-tenant shards with deletes, vault, include and exclude filters,
+// and doc lengths that put the user's average length both above and below
+// each segment's (the block-max undershoot goes both ways).
+#[test]
+fn pruned_top_k_matches_exhaustive_on_random_shards() {
+    // KW_PROP_SEEDS widens the run (FastRaid: 10k seeds, Engram#3028).
+    let seeds: u64 = std::env::var("KW_PROP_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
+    for seed in 0..seeds {
+        let mut rng = StdRng::seed_from_u64(1000 + seed);
+        let dir = tmp();
+        let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+        // 0: the searched tenant, short docs and 100-800 token docs; 1: a
+        // filler of 1-4 token docs; 2: a filler of 500-1500 token docs. Each segment
+        // mixes them in random amounts, so its average length lands above
+        // or below tenant 0's.
+        let users: Vec<Uuid> = (0..3).map(|k| u(100 + k)).collect();
+        let vaults: Vec<Uuid> = (0..3).map(|k| Uuid::from_u64_pair(70, k)).collect();
+        let notes: Vec<Uuid> = (0..80).map(|k| Uuid::from_u64_pair(71, k)).collect();
+        let mut seq = 0i64;
+        let mut live: Vec<(Uuid, Uuid, Uuid, Uuid)> = Vec::new();
+        let segments = rng.random_range(2..5);
+        for _ in 0..segments {
+            let counts = [
+                rng.random_range(200..700),
+                rng.random_range(0..3000),
+                rng.random_range(0..300),
+            ];
+            let mut order: Vec<usize> = (0..3).flat_map(|k| vec![k; counts[k]]).collect();
+            for x in (1..order.len()).rev() {
+                order.swap(x, rng.random_range(0..=x));
+            }
+            let mut rows = Vec::new();
+            for k in order {
+                // Short docs hold a query term once or twice, long docs many
+                // times: the user's average length ranks the long ones first,
+                // a short segment average the short ones.
+                let long = match k {
+                    0 => rng.random_bool(0.3),
+                    1 => false,
+                    _ => true,
+                };
+                let mut terms = BTreeMap::new();
+                for _ in 0..rng.random_range(1..3) {
+                    let x: f64 = rng.random_range(0.0..1.0);
+                    let dim = (10f64.powf(x) - 1.0) as u32;
+                    let tf = if long {
+                        rng.random_range(5..60)
+                    } else {
+                        rng.random_range(1..3)
+                    };
+                    *terms.entry(dim).or_insert(0) += tf;
+                }
+                let pad = match (k, long) {
+                    (0, true) => rng.random_range(100..800),
+                    (_, true) => rng.random_range(500..1500),
+                    _ => rng.random_range(0..2),
+                };
+                if pad > 0 {
+                    terms.insert(500, pad);
+                }
+                seq += 1;
+                let (v, n) = (
+                    vaults[rng.random_range(0..vaults.len())],
+                    notes[rng.random_range(0..notes.len())],
+                );
+                let p = Uuid::from_u64_pair(72, seq as u64);
+                rows.push(up(seq, users[k], v, n, p, &terms));
+                live.push((users[k], v, n, p));
+            }
+            apply_all(&s, &rows);
+            // Delete about a tenth of the live docs so far.
+            let mut dels = Vec::new();
+            live.retain(|&(user, v, n, p)| {
+                if rng.random_bool(0.1) {
+                    seq += 1;
+                    dels.push(Row {
+                        seq,
+                        xid: seq as u64,
+                        xmax: seq as u64 + 1,
+                        user,
+                        gen: 1,
+                        op: kwfeed::DELETE_POINTS,
+                        vault: Some(v),
+                        note: Some(n),
+                        point: Some(p),
+                        stamp: 1,
+                        terms: None,
+                        keep: None,
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
+            if !dels.is_empty() {
+                apply_all(&s, &dels);
+            }
+        }
+        for _ in 0..60 {
+            let user = users[if rng.random_bool(0.8) {
+                0
+            } else {
+                rng.random_range(1..3)
+            }];
+            let vs: Vec<Uuid> = vaults
+                .iter()
+                .filter(|_| rng.random_bool(0.6))
+                .copied()
+                .collect();
+            let pick = |rng: &mut StdRng, p: f64| -> Vec<Uuid> {
+                notes
+                    .iter()
+                    .filter(|_| rng.random_bool(p))
+                    .copied()
+                    .collect()
+            };
+            let inc = rng.random_bool(0.2).then(|| pick(&mut rng, 0.5));
+            let exc = if rng.random_bool(0.2) {
+                pick(&mut rng, 0.2)
+            } else {
+                Vec::new()
+            };
+            let q: Vec<u32> = (0..rng.random_range(1..4))
+                .map(|_| rng.random_range(0..10))
+                .collect();
+            let limit = [1, 2, 3, 5, 10, 40][rng.random_range(0..6)];
+            let what = format!(
+                "seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit}",
+                vs.len(),
+                inc.as_ref().map(Vec::len),
+                exc.len()
+            );
+            let got = s
+                .search(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .unwrap();
+            let want = s
+                .search_reference(&user, &vs, &q, inc.as_deref(), &exc, limit)
+                .unwrap();
+            assert_same_hits(&got, &want, &what);
+        }
+    }
+}
+
+// The Block-WAND slack copies Tantivy's private BM25 constants: a Tantivy
+// upgrade that changes them fails here instead of silently voiding the
+// bound (review of Engram#3028).
+#[test]
+fn bm25_constants_match_tantivy() {
+    use crate::shard::{BM25_B, BM25_K1};
+    let (df, n) = (10.0f32, 100.0f32);
+    let w = tantivy::query::Bm25Weight::for_one_term(df as u64, n as u64, 20.0);
+    let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    // `max_score` is `score(255, 2_013_265_944)` and fieldnorm id 255 is
+    // that same length, so the length term does not vanish: tf factor
+    // L / (L + K1 (1 - B + B L / avg)), about 0.957 at avg 20.
+    let l = 2_013_265_944u32 as f32;
+    let max = idf * (1.0 + BM25_K1) * l / (l + BM25_K1 * (1.0 - BM25_B + BM25_B * l / 20.0));
+    assert!(near(w.max_score(), max), "K1 and B at max_score");
+    // Fieldnorm id 0 is length 0: tf / (tf + K1 (1 - B)).
+    for tf in [1u32, 3, 9] {
+        let t = tf as f32;
+        let want = idf * (1.0 + BM25_K1) * t / (t + BM25_K1 * (1.0 - BM25_B));
+        assert!(near(w.score(0, tf), want), "B at tf {tf}");
+    }
 }

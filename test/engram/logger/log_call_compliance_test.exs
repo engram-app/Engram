@@ -93,6 +93,12 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Every WebSocket frame payload (note content, CRDT updates) passes
     # through it. No log calls today; in scope so a future one is scanned.
     "lib/engram_web/metered_serializer.ex",
+    # Runs inside every large frame's decode and encode (`EngramWeb.LargeFrame`).
+    # Sees only a byte count today; in scope so a future log call is scanned.
+    "lib/engram_web/large_frame.ex",
+    # Reads the socket credential header on every `/socket` upgrade. No log
+    # calls and no raising decode today; in scope so a future one is scanned.
+    "lib/engram_web/socket_auth_header.ex",
     # Added after review: each of these has note content, a path, a title or a
     # search query in scope, and each was outside the first list purely because
     # the list was written from the files that session had open. A scope list
@@ -247,6 +253,15 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # pids, monitor refs and the callers' opaque keys (a user id at most). No
     # Logger call, never touches content, a path, a title or a query.
     "lib/engram/concurrency_gate.ex",
+    # The capped fire-and-forget task runner (`Engram.BoundedTask`): an
+    # atomics counter and a Task.Supervisor child. It runs the caller's
+    # closure but holds no data itself. No Logger call, never touches
+    # content, a path, a title or a query.
+    "lib/engram/bounded_task.ex",
+    # Node-wide atomics arrays kept in `:persistent_term`
+    # (`Engram.PersistentAtomics`): integers only. No Logger call, never
+    # touches content, a path, a title or a query.
+    "lib/engram/persistent_atomics.ex",
     # Persisted sweep cursors (row ids) and the shared batched-delete loop: no
     # Logger call, never touches content, a path, a title or a query.
     "lib/engram/maintenance/",

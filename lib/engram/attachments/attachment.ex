@@ -76,6 +76,12 @@ defmodule Engram.Attachments.Attachment do
     field :upload_id, Ecto.UUID
     field :segment_size, :integer
     field :segment_count, :integer
+    # Format v3 only (spec 2026-12-16): the sealed segment index (`nonce ||
+    # ct || tag`, under the file key) and the stored object's size, for cost
+    # metrics only. Never served, never logged with an identifier. NULL on
+    # every v1 and v2 row (`validate_content_format/1`).
+    field :segment_index, :binary, redact: true
+    field :sealed_size, :integer
     # Direct-to-S3 uploads (Engram #2896, spec section 4). Three-state:
     # `true` served; `nil` a direct write whose `VerifyAttachment` read-back
     # is pending (503 `verify_pending`); `false` a failed read-back (410
@@ -157,6 +163,8 @@ defmodule Engram.Attachments.Attachment do
       :upload_id,
       :segment_size,
       :segment_count,
+      :segment_index,
+      :sealed_size,
       :verified,
       :verify_failure,
       :verify_requested_at,
@@ -176,7 +184,7 @@ defmodule Engram.Attachments.Attachment do
     ])
     |> validate_encrypted(:path, [:path_ciphertext, :path_nonce, :path_hmac])
     |> validate_content_format()
-    |> validate_inclusion(:encryption_version, [1, 2])
+    |> validate_inclusion(:encryption_version, [1, 2, 3])
     |> unique_constraint([:user_id, :vault_id, :path_hmac],
       name: :attachments_user_id_vault_id_path_hmac_index
     )
@@ -190,22 +198,46 @@ defmodule Engram.Attachments.Attachment do
     :segment_count
   ]
 
-  # v1 seals the whole object under the DEK (`content_nonce`); v2 is
-  # segmented and carries the wrapped file key instead, never both.
+  @v3_fields [:segment_index, :sealed_size]
+
+  # v1 seals the whole object under the DEK (`content_nonce`); v2 and v3 are
+  # segmented and carry the wrapped file key instead, never both. Only v3
+  # carries the sealed index and the sealed size; v1 and v2 never do, so a
+  # write that turns a v3 row into v2 must clear them. The one other module
+  # that names format numbers is `Engram.Attachments.Format`.
   defp validate_content_format(changeset) do
-    if get_field(changeset, :encryption_version) == 2 do
-      changeset
-      |> validate_encrypted(:content, @segmented_fields)
-      |> validate_number(:segment_size, greater_than: 0)
-      |> validate_number(:segment_count, greater_than: 0)
-      |> then(fn cs ->
-        if get_field(cs, :content_nonce) in [nil, ""],
-          do: cs,
-          else: add_error(cs, :content_nonce, "must be blank for segmented content")
-      end)
-    else
-      validate_encrypted(changeset, :content, [:content_nonce])
+    case get_field(changeset, :encryption_version) do
+      v when v in [2, 3] ->
+        changeset
+        |> validate_encrypted(:content, @segmented_fields)
+        |> validate_number(:segment_size, greater_than: 0)
+        |> validate_number(:segment_count, greater_than: 0)
+        |> then(fn cs ->
+          if get_field(cs, :content_nonce) in [nil, ""],
+            do: cs,
+            else: add_error(cs, :content_nonce, "must be blank for segmented content")
+        end)
+        |> validate_v3_fields(v == 3)
+
+      _ ->
+        changeset
+        |> validate_encrypted(:content, [:content_nonce])
+        |> validate_v3_fields(false)
     end
+  end
+
+  defp validate_v3_fields(changeset, true) do
+    changeset
+    |> validate_encrypted(:content, @v3_fields)
+    |> validate_number(:sealed_size, greater_than: 0)
+  end
+
+  defp validate_v3_fields(changeset, false) do
+    Enum.reduce(@v3_fields, changeset, fn field, cs ->
+      if get_field(cs, field) in [nil, ""],
+        do: cs,
+        else: add_error(cs, field, "must be blank below format 3")
+    end)
   end
 
   # Encryption invariant: the ciphertext columns for `public_field` must be

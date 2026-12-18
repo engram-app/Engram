@@ -15,8 +15,20 @@ defmodule Engram.Attachments.Direct do
   one-part files included, so a replayed part URL only replaces its part and
   an abandoned session leaves no object version.
 
-  Download: `download_targets/3` answers each v2 row with a GET presigned
+  Download: `download_targets/4` answers each v2 row with a GET presigned
   for its pinned object version and the row's file key.
+
+  Format 3 (spec `docs/superpowers/specs/2026-12-16-attachments-v3-compression.md`
+  sections 5 and 6): the client sends each segment's sealed length at
+  start, and the server alone packs them into parts (`Native.segment_plan_v3`),
+  seals the list under the file key (the segment index) and answers the
+  plan with no URLs; `part_urls/4` signs each part for its planned length.
+  A new v3 file is admitted only with the `attachments_v3` flag on, the v3
+  verify lane not behind (`Engram.Attachments.VerifyLane`) and the user
+  under 20 GiB of v3 plaintext started in the last hour; otherwise
+  it answers `format_unsupported` and the client seals it v2. A v3 row is
+  a direct download target for a client that lists format 3 while the
+  `attachments_v3_direct_read` flag is on, else it goes via the server.
 
   The `direct_attachments` service flag is the kill switch (`enabled?/0`):
   off, start refuses every file and download-targets every row with
@@ -33,14 +45,17 @@ defmodule Engram.Attachments.Direct do
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Format
   alias Engram.Attachments.Location
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
+  alias Engram.Attachments.VerifyLane
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
   alias Engram.Crypto.RotationLock
+  alias Engram.Native
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -70,6 +85,19 @@ defmodule Engram.Attachments.Direct do
   @s3_concurrency 8
   @complete_concurrency 4
   @list_page 1_000
+  # Format 3 (spec 2026-12-16 sections 5 and 6). Plaintext one start call
+  # may carry in v3 files (a file over it starts alone): bounds the
+  # client's first pass per call.
+  @max_v3_plain_bytes 256 * 1024 * 1024
+  # V3_HOURLY_PLAINTEXT_BYTES: v3 plaintext one user may start per rolling
+  # hour, cluster-wide (a term in start's capacity query, under the start
+  # lock). Past it a file answers `format_unsupported` and goes v2.
+  @v3_hourly_plaintext_bytes 20 * 1024 * 1024 * 1024
+  # Sealed segment index bytes (as served, base64) per download-targets
+  # response; v3 items past it answer `retry`.
+  @max_index_bytes 1024 * 1024
+  # A part plan entry: the part's last segment and its sealed length, u32 each.
+  @plan_entry 8
 
   @doc "Files per start or complete call."
   def max_files, do: @max_files
@@ -82,6 +110,39 @@ defmodule Engram.Attachments.Direct do
 
   @doc "Open client-sealed sessions per user."
   def max_open_sessions, do: @max_open
+
+  @doc "V3_HOURLY_PLAINTEXT_BYTES: v3 plaintext one user may start per rolling hour."
+  def v3_hourly_plaintext_bytes, do: @v3_hourly_plaintext_bytes
+
+  @doc "Plaintext one start call may carry in v3 files (a larger file starts alone)."
+  def max_v3_plain_bytes, do: @max_v3_plain_bytes
+
+  @doc "Sealed segment index bytes (base64) per download-targets response."
+  def max_index_bytes, do: @max_index_bytes
+
+  @doc """
+  Whether new direct sessions may be format 3: the `attachments_v3` write
+  flag (default off). Off, open v3 sessions still finish and v3 rows are
+  still served and verified.
+  """
+  @spec v3_enabled?() :: boolean()
+  def v3_enabled?, do: ServiceConfig.get(:attachments_v3, false) == true
+
+  @doc """
+  Whether a v3 row may be a direct download target: the
+  `attachments_v3_direct_read` read kill switch (default on). Off, every v3
+  row answers `via: "server"`.
+  """
+  @spec direct_read?() :: boolean()
+  def direct_read?, do: ServiceConfig.get(:attachments_v3_direct_read, true) == true
+
+  @doc """
+  The attachment formats a socket whose credential carries `claims` is told
+  it may seal (`attachment_formats`): `[2, 3]` only with the write flag on
+  and a credential the direct routes accept, else `[2]`.
+  """
+  @spec formats(map() | nil | term()) :: [2 | 3, ...]
+  def formats(claims), do: if(advertised?(claims) and v3_enabled?(), do: [2, 3], else: [2])
 
   @doc """
   Whether direct transfer is on: the `direct_attachments` service flag
@@ -118,7 +179,9 @@ defmodule Engram.Attachments.Direct do
     mtime: :float,
     mime_type: :string,
     file_key: :string,
-    part_sha256: {:array, :string}
+    part_sha256: {:array, :string},
+    format: :integer,
+    sealed_lens: {:array, :integer}
   }
 
   @doc """
@@ -126,15 +189,25 @@ defmodule Engram.Attachments.Direct do
   1), at most #{@max_files} per call and #{div(@max_sealed_bytes, 1_048_576)}
   MiB of sealed parts (`part_sha256`) to presign.
 
+  An item may ask for `format: 3` with `sealed_lens` (each segment's
+  sealed length, from the client's first pass) instead of `part_sha256`
+  (spec 2026-12-16 section 5); a call carries at most
+  #{div(@max_v3_plain_bytes, 1_048_576)} MiB of v3 plaintext (one larger file
+  starts alone) and 10,000 `sealed_lens` entries. `format` omitted is 2.
+
   Returns `{:ok, results}`, one per item in order:
 
     * `{:ok, session}`: `upload_id`, `part_size`, `part_count`,
-      `expires_at` and `urls` (`%{n, url}` per digest sent);
+      `expires_at` and `urls` (`%{n, url}` per digest sent); for format 3,
+      `upload_id`, `format`, `part_count` and the plan, `parts`
+      (`%{n, first_seg, last_seg, len}`), with no URLs;
     * `{:assembled, upload_id}`: a retried start whose parts S3 already
       assembled; complete it;
     * `{:committed, att}`: a retried start of a completed session;
     * `{:error, reason}`: this file refused (`:via_server` with the flag
-      off, `:direct_refused_unverified`, a plan or quota refusal, ...).
+      off, `:direct_refused_unverified`, a plan or quota refusal,
+      `:bad_segment_plan`, `{:format_unsupported, why}` for a new v3 file
+      the write flag, the verify lane or the hourly budget refuses, ...).
 
   `{:error, reason}` refuses the whole call (`:too_many_files`,
   `:batch_too_large`, `:rotation_in_progress`, `:rotation_draining`,
@@ -144,20 +217,46 @@ defmodule Engram.Attachments.Direct do
   `client_upload_id` (a client UUIDv4) becomes the session id, because the
   segments' AAD binds it and the client seals before it can PUT; the
   storage key is always a fresh server UUID. A retry with the same id, path,
-  size and key returns the same session; any other reuse is
+  size, key, format and (v3) `sealed_lens` returns the same session, never
+  charged against or refused by the v3 budget; any other reuse is
   `:upload_id_conflict`.
   """
   @spec start(map(), map(), [map()], keyword()) :: {:ok, [term()]} | {:error, term()}
   def start(user, vault, items, opts \\ []) when is_list(items) do
-    with :ok <- batch_size(items, @max_files) do
+    with :ok <- batch_size(items, @max_files),
+         :ok <- sealed_lens_bound(items) do
       parsed = mark_duplicates(Enum.map(items, &cast_start/1))
 
-      with :ok <- sealed_bound(for {:ok, r} <- parsed, do: {r, Enum.with_index(r.sums, 1)}) do
+      with :ok <- sealed_bound(for {:ok, r} <- parsed, do: {r, Enum.with_index(r.sums, 1)}),
+           :ok <- v3_plain_bound(parsed) do
         if enabled?(),
           do: start_enabled(user, vault, parsed, opts),
           else: {:ok, Enum.map(parsed, &refused(&1, :via_server))}
       end
     end
+  end
+
+  # At most `max_sealed_lens` (10,000) entries per call, counted on the raw
+  # request before anything is cast.
+  defp sealed_lens_bound(items) do
+    total =
+      Enum.reduce(items, 0, fn
+        %{"sealed_lens" => lens}, acc when is_list(lens) -> acc + length(lens)
+        _item, acc -> acc
+      end)
+
+    if total > Native.segment_limits_v3().max_sealed_lens,
+      do: {:error, :batch_too_large},
+      else: :ok
+  end
+
+  # The v3 plaintext one call carries: #{div(@max_v3_plain_bytes, 1_048_576)} MiB, or one file alone.
+  defp v3_plain_bound(parsed) do
+    v3 = for {:ok, %{format: 3} = r} <- parsed, do: r.size_bytes
+
+    if length(parsed) > 1 and Enum.sum(v3) > @max_v3_plain_bytes,
+      do: {:error, :batch_too_large},
+      else: :ok
   end
 
   defp refused({:ok, _r}, reason), do: {:error, reason}
@@ -181,15 +280,70 @@ defmodule Engram.Attachments.Direct do
         sessions = sessions_by_id(user, vault, Enum.map(valid, & &1.id))
 
         classified =
-          Enum.map(checked, fn
+          checked
+          |> Enum.map(fn
             {:ok, r} -> classify(user, vault, dek, r, sessions[r.id], existing[r.path_hmac])
             err -> err
           end)
+          |> admit_v3()
 
-        open_new(user, vault, {dek, dek_version}, classified)
+        with {:ok, results} <- open_new(user, vault, {dek, dek_version}, classified) do
+          :ok = start_telemetry(checked, results)
+          {:ok, results}
+        end
       end
     end
   end
+
+  # A new v3 file needs the write flag on and the v3 verify lane not behind
+  # (spec 2026-12-16 section 6); otherwise it answers `format_unsupported`
+  # and the client seals it v2. Retries of existing sessions were matched
+  # first (`classify/6`) and are never refused here: open sessions finish.
+  # The lane is read (from this node's cache) only when a new v3 file asks.
+  defp admit_v3(classified) do
+    if Enum.any?(classified, &match?({:new, %{format: 3}}, &1)) do
+      why =
+        cond do
+          not v3_enabled?() -> :flag
+          VerifyLane.behind?() -> :backpressure
+          true -> nil
+        end
+
+      Enum.map(classified, fn
+        {:new, %{format: 3}} when why != nil -> {:error, {:format_unsupported, why}}
+        other -> other
+      end)
+    else
+      classified
+    end
+  end
+
+  # Section 11's start counter: one event per file whose request cast, by
+  # format and mime class only (no user, no path).
+  defp start_telemetry(checked, results) do
+    _ =
+      Enum.zip_with(checked, results, fn
+        {:ok, r}, result ->
+          :telemetry.execute(
+            [:engram, :attachments, :direct_start],
+            %{count: 1, plaintext_bytes: r.size_bytes},
+            %{
+              format: r.format,
+              mime_class: MimeWhitelist.mime_class(r.mime_type),
+              result: start_result(result)
+            }
+          )
+
+        _err, _result ->
+          :ok
+      end)
+
+    :ok
+  end
+
+  defp start_result({:error, {:format_unsupported, why}}), do: why
+  defp start_result({:error, _}), do: :refused
+  defp start_result(_ok), do: :ok
 
   # One item's request fields, cast and decoded; nothing touches the DB.
   defp cast_start(%{} = item) do
@@ -209,19 +363,20 @@ defmodule Engram.Attachments.Direct do
          {:ok, key} <- decode32(req.file_key, :file_key),
          {:ok, sums} <- decode_sums(req[:part_sha256] || []),
          {:ok, part_size, count} <- layout(req.size_bytes),
-         :ok <- if(length(sums) <= count, do: :ok, else: {:error, {:invalid, :part_sha256}}) do
+         {:ok, shape} <- format_shape(req, sums, part_size, count) do
       {:ok,
-       %{
-         id: req.client_upload_id,
-         path: path,
-         size_bytes: req.size_bytes,
-         mime_type: req[:mime_type],
-         mtime: req[:mtime],
-         file_key: key,
-         sums: sums,
-         part_size: part_size,
-         part_count: count
-       }}
+       Map.merge(
+         %{
+           id: req.client_upload_id,
+           path: path,
+           size_bytes: req.size_bytes,
+           mime_type: req[:mime_type],
+           mtime: req[:mtime],
+           file_key: key,
+           sums: sums
+         },
+         shape
+       )}
     else
       {:error, %Ecto.Changeset{errors: [{field, _} | _]}} -> {:error, {:invalid, field}}
       {:error, _} = err -> err
@@ -229,6 +384,55 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp cast_start(_item), do: {:error, {:invalid, :upload}}
+
+  # The format's part shape. 2 (or omitted): fixed parts of `part_size`,
+  # digests for at most `count` of them. 3: no digests at start, and the
+  # server's plan over `sealed_lens`, checked by `Native.segment_plan_v3`
+  # (count equal to the layout's, every entry in `[floor(i), plain_len(i) +
+  # 29]`) before any S3 call: `:bad_segment_plan` otherwise.
+  defp format_shape(req, sums, part_size, count),
+    do: format_shape(req[:format] || 2, req, sums, part_size, count)
+
+  defp format_shape(3, req, sums, part_size, _count) do
+    lens = req[:sealed_lens]
+
+    cond do
+      sums != [] ->
+        {:error, {:invalid, :part_sha256}}
+
+      not is_list(lens) or not Enum.all?(lens, &(&1 in 0..0xFFFF_FFFF)) ->
+        {:error, {:invalid, :sealed_lens}}
+
+      true ->
+        case Native.segment_plan_v3(req.size_bytes, lens) do
+          {:ok, %{parts: [_ | _] = parts, sealed_size: sealed_size}} ->
+            {:ok,
+             %{
+               format: 3,
+               sealed_lens: lens,
+               plan: parts,
+               sealed_size: sealed_size,
+               # The plaintext segment size (NOT NULL column); never a
+               # sealed stride, the plan is.
+               part_size: part_size,
+               part_count: length(parts)
+             }}
+
+          :error ->
+            {:error, :bad_segment_plan}
+        end
+    end
+  end
+
+  defp format_shape(2, req, sums, part_size, count) do
+    cond do
+      req[:sealed_lens] != nil -> {:error, {:invalid, :sealed_lens}}
+      length(sums) > count -> {:error, {:invalid, :part_sha256}}
+      true -> {:ok, %{format: 2, part_size: part_size, part_count: count}}
+    end
+  end
+
+  defp format_shape(_format, _req, _sums, _part_size, _count), do: {:error, {:invalid, :format}}
 
   # The client boundary's file-time check (`Engram.FileTime`), before the
   # cast (which raises on an integer past the largest double).
@@ -321,12 +525,15 @@ defmodule Engram.Attachments.Direct do
       else: {:new, Map.put(r, :existing, existing)}
   end
 
-  # Same id, path, size and key (compared after unwrapping, in constant
-  # time): the same session. Never a URL once S3 assembled or the session
-  # committed: its key may now be the live row's object.
+  # Same id, path, size, format, key (compared after unwrapping, in
+  # constant time) and, for v3, sealed lengths (read back from the sealed
+  # index under that key; never stored in clear): the same session. Never a
+  # URL once S3 assembled or the session committed: its key may now be the
+  # live row's object. A v3 retry answers its stored plan; like every
+  # retry it is never charged against, or refused by, the v3 budget.
   defp replay(user, vault, dek, %Upload{} = up, r) do
     if up.direct and up.path_hmac == r.path_hmac and up.size_bytes == r.size_bytes and
-         same_key?(dek, up, r.file_key) do
+         up.format == r.format and same_key?(dek, up, r) do
       cond do
         up.completed_at ->
           case Uploads.committed(user, vault, up) do
@@ -341,19 +548,33 @@ defmodule Engram.Attachments.Direct do
           # The part-urls gate too: the bucket aborts the upload at 7 days.
           with :ok <- young?(up),
                :ok <- touch(user, vault, up),
-               do: {:ok, presigned(up, Enum.with_index(r.sums, 1))}
+               do: {:ok, session(up, r.sums)}
       end
     else
       {:error, :upload_id_conflict}
     end
   end
 
-  defp same_key?(dek, up, given) do
+  defp same_key?(dek, up, r) do
     case SegmentedCipher.unwrap_key(up.wrapped_file_key, up.file_key_nonce, dek, up.attachment_id) do
-      {:ok, key} -> Plug.Crypto.secure_compare(key, given)
+      {:ok, key} -> Plug.Crypto.secure_compare(key, r.file_key) and same_lens?(up, key, r)
       :error -> false
     end
   end
+
+  defp same_lens?(%Upload{format: 3} = up, key, r) do
+    case Native.segment_index_open(
+           up.segment_index,
+           key,
+           SegmentedCipher.upload_id_bytes(up.id),
+           up.size_bytes
+         ) do
+      {:ok, entries} -> Enum.map(entries, &elem(&1, 1)) == r.sealed_lens
+      :error -> false
+    end
+  end
+
+  defp same_lens?(%Upload{}, _key, _r), do: true
 
   # New sessions: capacity first (advisory, from one read), then their
   # multipart uploads concurrently, then one insert under the per-user start
@@ -393,24 +614,36 @@ defmodule Engram.Attachments.Direct do
   # Greedy, in request order: each file fits if the user's open direct
   # sessions stay under the cap and the quota holds every open session's
   # declared size (both kinds) plus the files accepted before it, net of the
-  # live file each replaces. `{fit, %{id => {:error, reason}}}`.
+  # live file each replaces. A v3 file also needs the user's v3 plaintext
+  # started in the last hour (from the same statement, SQL, so cluster-wide)
+  # plus the v3 files accepted before it to stay within the hourly budget,
+  # else `format_unsupported` (spec 2026-12-16 section 6).
+  # `{fit, %{id => {:error, reason}}}`.
   defp capacity(user, candidates) do
-    %{direct: open, pending_bytes: pending} = Uploads.open_sessions(user)
+    %{direct: open, pending_bytes: pending, v3_hour_bytes: v3_hour} =
+      Uploads.open_sessions(user, v3_hour: true)
+
     quota = quota_state(user)
 
     {fit, refusals, _acc} =
-      Enum.reduce(candidates, {[], %{}, {open, pending}}, fn r, {fit, refusals, {n, bytes}} ->
+      Enum.reduce(candidates, {[], %{}, {open, pending, v3_hour}}, fn r,
+                                                                      {fit, refusals,
+                                                                       {n, bytes, v3} = acc} ->
         delta = r.size_bytes - if(r.existing, do: r.existing.size_bytes, else: 0)
+        v3_delta = if r.format == 3, do: r.size_bytes, else: 0
 
         cond do
           n >= @max_open ->
-            {fit, Map.put(refusals, r.id, {:error, :too_many_uploads}), {n, bytes}}
+            {fit, Map.put(refusals, r.id, {:error, :too_many_uploads}), acc}
 
           over_quota?(quota, bytes + delta) ->
-            {fit, Map.put(refusals, r.id, {:error, quota_refusal(quota)}), {n, bytes}}
+            {fit, Map.put(refusals, r.id, {:error, quota_refusal(quota)}), acc}
+
+          v3 + v3_delta > @v3_hourly_plaintext_bytes ->
+            {fit, Map.put(refusals, r.id, {:error, {:format_unsupported, :budget}}), acc}
 
           true ->
-            {[r | fit], refusals, {n + 1, bytes + delta}}
+            {[r | fit], refusals, {n + 1, bytes + delta, v3 + v3_delta}}
         end
       end)
 
@@ -466,7 +699,7 @@ defmodule Engram.Attachments.Direct do
          Map.new(rs, fn r ->
            result =
              case by_id[r.id] do
-               %Upload{} = up -> {:ok, presigned(up, Enum.with_index(r.sums, 1))}
+               %Upload{} = up -> {:ok, session(up, r.sums)}
                nil -> refusals[r.id] || {:error, :upload_id_conflict}
              end
 
@@ -484,11 +717,11 @@ defmodule Engram.Attachments.Direct do
   defp session_row(user, vault, dek, dek_version, req) do
     att_id = if req.existing, do: req.existing.id, else: Ecto.UUID.generate()
     {wrapped, key_nonce} = SegmentedCipher.wrap_key(req.file_key, dek, att_id)
+    format_fields = format_fields(req)
     {path_ct, path_n} = Envelope.encrypt(req.path, dek, Uploads.path_aad(req.id))
     now = DateTime.utc_now(:second)
 
-    %Upload{id: req.id}
-    |> Upload.changeset(%{
+    attrs = %{
       user_id: user.id,
       vault_id: vault.id,
       attachment_id: att_id,
@@ -498,7 +731,6 @@ defmodule Engram.Attachments.Direct do
       mime_type: req.mime_type,
       size_bytes: req.size_bytes,
       mtime: req.mtime,
-      part_size: req.part_size,
       part_count: req.part_count,
       storage_key: req.storage_key,
       s3_upload_id: req.s3_upload_id,
@@ -506,10 +738,56 @@ defmodule Engram.Attachments.Direct do
       file_key_nonce: key_nonce,
       dek_version: dek_version,
       direct: true
-    })
+    }
+
+    %Upload{id: req.id}
+    |> Upload.changeset(Map.merge(attrs, format_fields))
     |> Ecto.Changeset.apply_action!(:insert)
     |> Map.take(Upload.__schema__(:fields))
     |> Map.merge(%{inserted_at: now, updated_at: now})
+  end
+
+  # The session's format fields. v3: the plan (`encode_plan/1`), the sealed
+  # size and the segment index, sealed here, right after the file key was
+  # wrapped, while the server holds the plaintext key (spec 2026-12-16
+  # section 5). `sealed_lens` were validated by the same NIF's plan, so a
+  # seal error is a bug, not a client input.
+  defp format_fields(%{format: 3} = req) do
+    index =
+      Native.segment_index_seal(
+        req.sealed_lens,
+        req.file_key,
+        SegmentedCipher.upload_id_bytes(req.id),
+        req.size_bytes
+      )
+
+    if index == :error, do: raise(ArgumentError, "segment index seal refused a planned session")
+
+    %{
+      format: 3,
+      part_size: req.part_size,
+      part_plan: encode_plan(req.plan),
+      sealed_size: req.sealed_size,
+      segment_index: index
+    }
+  end
+
+  defp format_fields(req), do: %{format: 2, part_size: req.part_size}
+
+  # The plan as stored: per part, its last segment and sealed length (u32
+  # each). The first segment is the previous part's last + 1.
+  defp encode_plan(parts),
+    do: for({_n, _first, last, len} <- parts, into: <<>>, do: <<last::32, len::32>>)
+
+  defp plan_parts(%Upload{part_plan: plan}) do
+    {parts, _next} =
+      for(<<last::32, len::32 <- plan>>, do: {last, len})
+      |> Enum.with_index(1)
+      |> Enum.map_reduce(0, fn {{last, len}, n}, first ->
+        {%{n: n, first_seg: first, last_seg: last, len: len}, last + 1}
+      end)
+
+    parts
   end
 
   defp abort_unless(rs, keep?) do
@@ -529,7 +807,8 @@ defmodule Engram.Attachments.Direct do
   `parts` is `[%{"n" => n, "sha256" => base64}]`, the same
   #{div(@max_sealed_bytes, 1_048_576)} MiB bound as start. Bumps the
   session's `updated_at`, which is what keeps a long upload from the 24 h
-  sweep (its PUTs go to S3). Refused for a session that is not open
+  sweep (its PUTs go to S3). A v3 part is signed for its planned length
+  (spec 2026-12-16 section 5), so `n` must be in the plan. Refused for a session that is not open
   (`{:not_open, assembled?}`), or older than 6 days (`:upload_too_old`: the
   bucket aborts it at 7).
 
@@ -592,9 +871,26 @@ defmodule Engram.Attachments.Direct do
     :ok
   end
 
+  # A start's answer for its session: v2, the URLs for the digests sent; v3,
+  # the plan and no URL (the client seals a part, then asks `part_urls/4`).
+  defp session(%Upload{format: 3} = up, _sums),
+    do: %{upload_id: up.id, format: 3, part_count: up.part_count, parts: plan_parts(up)}
+
+  defp session(%Upload{} = up, sums), do: presigned(up, Enum.with_index(sums, 1))
+
   # One UploadPart URL per `{sha256, n}`, with that part's ciphertext SHA-256
   # and its exact sealed length signed in: S3 refuses any other body, so a
   # client cannot declare 1 KB and store 5 GiB (spec section 5 step 2).
+  defp presigned(%Upload{format: 3} = up, numbered) do
+    %{
+      upload_id: up.id,
+      format: 3,
+      part_count: up.part_count,
+      expires_at: DateTime.add(DateTime.utc_now(:second), @url_ttl_s),
+      urls: Enum.map(numbered, fn {sum, n} -> %{n: n, url: part_url(up, n, sum)} end)
+    }
+  end
+
   defp presigned(%Upload{} = up, numbered) do
     %{
       upload_id: up.id,
@@ -617,11 +913,20 @@ defmodule Engram.Attachments.Direct do
     )
   end
 
+  # Part n's exact sealed length: v3 from the plan, v2 from the stride.
+  defp sealed_len(%{format: 3, part_plan: plan}, n) do
+    skip = (n - 1) * @plan_entry
+    <<_::binary-size(^skip), _last::32, len::32, _::binary>> = plan
+    len
+  end
+
   defp sealed_len(%{size_bytes: size, part_size: ps}, n),
-    do: size |> SegmentedCipher.segment_range(ps, n - 1) |> elem(1)
+    do: size |> Format.v2_stride_range(ps, n - 1) |> elem(1)
+
+  defp sealed_total(%Upload{format: 3, sealed_size: sealed_size}), do: sealed_size
 
   defp sealed_total(%Upload{part_count: count} = up) do
-    {offset, len, _plain} = SegmentedCipher.segment_range(up.size_bytes, up.part_size, count - 1)
+    {offset, len, _plain} = Format.v2_stride_range(up.size_bytes, up.part_size, count - 1)
     offset + len
   end
 
@@ -650,7 +955,8 @@ defmodule Engram.Attachments.Direct do
   (`:too_many_parts`, before any S3 call).
 
   Per upload, in order: `ListParts` (every part present and exactly its
-  sealed length), every commit gate before S3 assembles (quota, the
+  sealed length; for v3 the plan's P parts and lengths, spec 2026-12-16
+  section 5), every commit gate before S3 assembles (quota, the
   rotation gate, a live row whose read-back failed, then the identical
   check, which completes the session onto a live row already holding these
   bytes and aborts the multipart upload), `CompleteMultipartUpload` with
@@ -663,7 +969,10 @@ defmodule Engram.Attachments.Direct do
   session (`{:storage_cap_reached, _, _}`, `:direct_refused_unverified`,
   `:bad_part_size`, `:upload_gone`); retryable ones keep it
   (`{:missing_parts, ns}`, `{:rotation_in_progress, assembled?}`,
-  `{:storage, _}`).
+  `{:storage, _}`). A replayed complete of a committed session returns its
+  row, or `:upload_superseded` once a later write replaced it: unlike
+  `:not_found` (no session, e.g. one a terminal refusal dropped), that one
+  proves these bytes were committed.
   """
   @spec complete(map(), map(), term()) :: {:ok, [term()]} | {:error, term()}
   def complete(user, vault, items) do
@@ -721,7 +1030,7 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp complete_one(user, vault, %Upload{completed_at: %DateTime{}} = up, _digest),
-    do: Uploads.committed(user, vault, up)
+    do: Uploads.replayed(user, vault, up)
 
   defp complete_one(user, vault, %Upload{} = up, digest) do
     with :ok <- rotation_gate(user, up),
@@ -867,6 +1176,7 @@ defmodule Engram.Attachments.Direct do
   defp commit(user, vault, up, file_key, hash) do
     case Uploads.commit(user, vault, up, file_key, hash, []) do
       {:ok, att} ->
+        :ok = complete_telemetry(up)
         {:ok, att}
 
       {:unchanged, att} ->
@@ -884,13 +1194,24 @@ defmodule Engram.Attachments.Direct do
       # Another complete of this session committed first.
       {:error, :not_found} = err ->
         case Uploads.fetch(user, vault, up.id, true) do
-          {:ok, %Upload{completed_at: %DateTime{}} = done} -> Uploads.committed(user, vault, done)
+          {:ok, %Upload{completed_at: %DateTime{}} = done} -> Uploads.replayed(user, vault, done)
           _ -> err
         end
 
       {:error, _} = err ->
         err
     end
+  end
+
+  # Section 11's complete counter: plaintext and sealed bytes of each
+  # committed session, by format and mime class only (no user, no path,
+  # nothing per file).
+  defp complete_telemetry(%Upload{} = up) do
+    :telemetry.execute(
+      [:engram, :attachments, :direct_complete],
+      %{count: 1, plaintext_bytes: up.size_bytes, sealed_bytes: sealed_total(up)},
+      %{format: up.format, mime_class: MimeWhitelist.mime_class(up.mime_type)}
+    )
   end
 
   # A refusal no retry can change: the session and its storage go
@@ -907,12 +1228,20 @@ defmodule Engram.Attachments.Direct do
 
   @doc """
   Where to download each of `paths` (or `ids`), at most #{@max_targets}
-  (spec section 6). Per item, in order:
+  (spec section 6). `opts[:formats]` lists the formats the client opens
+  (default `[2]`). Per item, in order:
 
-    * `{:ok, target}`: a v2 row: `url` (a GET presigned for #{@url_ttl_s} s,
-      pinned to the row's object version), `expires_at`, `file_key` (raw
-      32 bytes) and the row (`att`) for its segment layout and metadata;
-    * `:via_server`: a v1 row, or every item with the flag off;
+    * `{:ok, target}`: a v2 row, or a v3 row for a client listing 3 while
+      `attachments_v3_direct_read` is on: `url` (a GET presigned for
+      #{@url_ttl_s} s, pinned to the row's object version), `expires_at`,
+      `file_key` (raw 32 bytes), the row (`att`) for its segment layout and
+      metadata, and `fields`, the format's own target fields
+      (`Format.target_fields/1` for v3: its sealed segment index, never its
+      sealed size; none for v2);
+    * `:via_server`: a v1 row, a v3 row the client cannot or may not open
+      directly, or every item with the flag off;
+    * `:retry`: a v3 row past this response's #{div(@max_index_bytes, 1024)} KiB of segment
+      index; ask again;
     * `{:error, :not_found}`: no live row (deleted, foreign, unknown);
     * `{:error, {:unverified, att}}`: its read-back failed (410
       `blob_missing`, carrying H);
@@ -923,30 +1252,45 @@ defmodule Engram.Attachments.Direct do
   belong to its key (written before the column, or rewritten by an older
   release) gets one HEAD, and the answer is saved.
   """
-  @spec download_targets(map(), map(), {:paths | :ids, [term()]}) ::
+  @spec download_targets(map(), map(), {:paths | :ids, [term()]} | term(), keyword()) ::
           {:ok, [term()]} | {:error, term()}
-  def download_targets(user, vault, {kind, list}) when kind in [:paths, :ids] do
+  def download_targets(user, vault, request, opts \\ [])
+
+  def download_targets(user, vault, {kind, list}, opts) when kind in [:paths, :ids] do
     with :ok <- batch_size(list, @max_targets),
-         :ok <- if(Enum.all?(list, &is_binary/1), do: :ok, else: {:error, {:invalid, kind}}) do
+         :ok <- if(Enum.all?(list, &is_binary/1), do: :ok, else: {:error, {:invalid, kind}}),
+         {:ok, formats} <- cast_formats(Keyword.get(opts, :formats)) do
       if enabled?() do
         user = Crypto.fresh_user(user)
-        targets(user, vault, kind, list)
+        targets(user, vault, kind, list, 3 in formats and direct_read?())
       else
         {:ok, Enum.map(list, fn _ -> :via_server end)}
       end
     end
   end
 
-  def download_targets(_user, _vault, _request), do: {:error, {:invalid, :paths}}
+  def download_targets(_user, _vault, _request, _opts), do: {:error, {:invalid, :paths}}
 
-  defp targets(user, vault, kind, list) do
+  # The formats a client opens: omitted is `[2]` (every shipped build).
+  defp cast_formats(nil), do: {:ok, [2]}
+
+  defp cast_formats(formats) when is_list(formats) do
+    if Enum.all?(formats, &is_integer/1),
+      do: {:ok, formats},
+      else: {:error, {:invalid, :formats}}
+  end
+
+  defp cast_formats(_formats), do: {:error, {:invalid, :formats}}
+
+  defp targets(user, vault, kind, list, v3?) do
     rows = live_rows(user, vault, kind, list)
+    {routes, _index_bytes} = Enum.map_reduce(list, 0, &route(rows[key(kind, &1)], v3?, &2))
 
     # A user with no DEK has no rows: every item is a 404, not a 500.
     with {:ok, dek} <- if(rows == %{}, do: {:ok, nil}, else: Crypto.get_dek(user)) do
       results =
-        list
-        |> Task.async_stream(&target(user, dek, rows[key(kind, &1)]),
+        routes
+        |> Task.async_stream(&target(user, dek, &1),
           max_concurrency: @s3_concurrency,
           ordered: true,
           timeout: 30_000
@@ -956,6 +1300,33 @@ defmodule Engram.Attachments.Direct do
       {:ok, results}
     end
   end
+
+  # How an item is answered, before any S3 call or key unwrap. The format
+  # comes from `Format` (an unknown one raises: fail closed). A v3 row is a
+  # direct target only for a client that opens v3 with the read flag on,
+  # and only while this response's segment index stays within
+  # #{div(@max_index_bytes, 1024)} KiB as served; a later one answers `:retry`. Rows that will
+  # not be served (pending, failed) carry no index and cost nothing.
+  defp route(nil, _v3?, used), do: {{:error, :not_found}, used}
+
+  defp route(%Attachment{} = att, v3?, used) do
+    case Format.version!(att) do
+      2 -> {{:direct, att}, used}
+      3 when v3? -> index_budget(att, used)
+      _other -> {:via_server, used}
+    end
+  end
+
+  defp index_budget(att, used) do
+    n =
+      if Attachments.verified_state(att) == true,
+        do: att.segment_index |> byte_size() |> base64_len(),
+        else: 0
+
+    if used + n > @max_index_bytes, do: {:retry, used}, else: {{:direct, att}, used + n}
+  end
+
+  defp base64_len(n), do: div(n + 2, 3) * 4
 
   defp key(:paths, path), do: PathSanitizer.sanitize(path)
 
@@ -1003,11 +1374,7 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp target(_user, _dek, nil), do: {:error, :not_found}
-
-  defp target(_user, _dek, %Attachment{encryption_version: v}) when v != 2, do: :via_server
-
-  defp target(user, dek, %Attachment{} = att) do
+  defp target(user, dek, {:direct, %Attachment{} = att}) do
     case Attachments.verified_state(att) do
       false ->
         {:error, {:unverified, att}}
@@ -1021,6 +1388,7 @@ defmodule Engram.Attachments.Direct do
           {:ok,
            %{
              att: %{att | storage_version_id: version},
+             fields: Format.target_fields(att),
              file_key: file_key,
              url:
                Storage.adapter().sign_url(att.storage_key, ttl: @url_ttl_s, version_id: version),
@@ -1029,6 +1397,8 @@ defmodule Engram.Attachments.Direct do
         end
     end
   end
+
+  defp target(_user, _dek, answer), do: answer
 
   defp unwrap(att, dek) do
     case SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do

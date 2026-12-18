@@ -44,6 +44,10 @@ defmodule Engram.Insights do
   @list_price %{"starter" => 7, "pro" => 14}
 
   @recent_days 30
+
+  # Days after signup a `surface_active` counts as a day-N return.
+  @return_after %{"day2_return" => 1, "day7_return" => 7}
+
   @churn_window_days 14
 
   @default_days 180
@@ -154,8 +158,9 @@ defmodule Engram.Insights do
 
   # One row per user who signed up since `start`: who they are and the first
   # time they reached each funnel step. Aggregated in SQL (one row per user,
-  # whatever the event count).
-  defp step_rows(repo, start) do
+  # whatever the event count). `unknown` lists the day-N returns that fall
+  # before `activity_since` (`unknown_returns/2`); those steps read nil.
+  defp step_rows(repo, start, activity_since) do
     evs =
       from(e in Event,
         join: u in User,
@@ -195,9 +200,10 @@ defmodule Engram.Insights do
               min(e.inserted_at),
               e.event == "surface_active" and
                 fragment(
-                  "? - ? >= 1",
+                  "? - ? >= ?",
                   utc_date(e.inserted_at),
-                  utc_date(u.created_at)
+                  utc_date(u.created_at),
+                  ^@return_after["day2_return"]
                 )
             ),
           day7:
@@ -205,9 +211,10 @@ defmodule Engram.Insights do
               min(e.inserted_at),
               e.event == "surface_active" and
                 fragment(
-                  "? - ? >= 7",
+                  "? - ? >= ?",
                   utc_date(e.inserted_at),
-                  utc_date(u.created_at)
+                  utc_date(u.created_at),
+                  ^@return_after["day7_return"]
                 )
             ),
           paywall: filter(min(e.inserted_at), e.event == "paywall_shown"),
@@ -260,10 +267,10 @@ defmodule Engram.Insights do
       }
     )
     |> repo.all()
-    |> Enum.map(&with_steps/1)
+    |> Enum.map(&with_steps(&1, activity_since))
   end
 
-  defp with_steps(%{e: e} = row) do
+  defp with_steps(%{e: e} = row, activity_since) do
     e = e || %{}
     signup = Utc.to_utc(row.created_at)
 
@@ -282,7 +289,17 @@ defmodule Engram.Insights do
       "paid" => Utc.to_utc(e[:paid])
     }
 
-    %{id: row.id, created_at: signup, signup_source: row.signup_source, steps: steps}
+    # A retained return event proves the step whatever the bound: only a
+    # step with no event seen can have been pruned.
+    unknown = Enum.filter(unknown_returns(signup, activity_since), &(steps[&1] == nil))
+
+    %{
+      id: row.id,
+      created_at: signup,
+      signup_source: row.signup_source,
+      steps: Map.merge(steps, Map.new(unknown, &{&1, nil})),
+      unknown: unknown
+    }
   end
 
   defp earliest(times) do
@@ -337,32 +354,48 @@ defmodule Engram.Insights do
 
   defp since(days), do: DateTime.add(DateTime.utc_now(), -days, :day)
 
-  # Tool events are read no further back than raw `mcp_tool_called` is kept
-  # (`AnalyticsEventsPrune.raw_retention_days/0`): past it only the rollup
-  # remainders are left, which would undercount. Reports return it as
-  # `tools_since`.
-  defp tools_since(start), do: later(start, since(AnalyticsEventsPrune.raw_retention_days()))
+  # Raw tool events and `surface_active` are read no further back than
+  # they are kept (`AnalyticsEventsPrune.raw_retention_days/0`): past it only
+  # the rollup remainders are left, which would undercount. Reports return it
+  # as `tools_since` / `activity_since`. Not gated on the
+  # `analytics_raw_retention` flag: turning it off does not bring back the
+  # rows already pruned.
+  defp raw_since(start), do: later(start, since(AnalyticsEventsPrune.raw_retention_days()))
+
+  # A day-N return is unknown when day N starts before `activity_since`:
+  # the first return may have been pruned.
+  defp unknown_returns(signup, activity_since) do
+    for {step, n} <- @return_after,
+        signup
+        |> DateTime.to_date()
+        |> Date.add(n)
+        |> DateTime.new!(~T[00:00:00], "Etc/UTC")
+        |> DateTime.compare(activity_since) == :lt,
+        do: step
+  end
 
   defp later(a, b), do: if(DateTime.compare(a, b) == :gt, do: a, else: b)
 
   # ── Reports ───────────────────────────────────────────────────
 
   defp build("funnel", repo, start) do
-    users = step_rows(repo, start)
+    activity_since = raw_since(start)
+    users = step_rows(repo, start, activity_since)
     sources = attribution(repo, start)
 
     %{
-      steps: funnel_steps(Enum.map(users, & &1.steps)),
+      activity_since: activity_since,
+      steps: funnel_steps(users),
       by_week:
         users
         |> Enum.group_by(&week(&1.created_at))
         |> Enum.sort_by(&elem(&1, 0), Date)
-        |> Enum.map(fn {week, us} -> %{week: week, counts: step_counts(us)} end),
+        |> Enum.map(fn {week, us} -> Map.put(step_counts(us), :week, week) end),
       by_source:
         users
         |> Enum.group_by(&source(&1, sources[&1.id]))
         |> Enum.sort()
-        |> Enum.map(fn {src, us} -> %{source: src, counts: step_counts(us)} end)
+        |> Enum.map(fn {src, us} -> Map.put(step_counts(us), :source, src) end)
     }
   end
 
@@ -374,7 +407,7 @@ defmodule Engram.Insights do
   # Postgres. Fine at thousands of users; precompute per-user daily states
   # when payers x users outgrows a request.
   defp build("converters", repo, start) do
-    tools_since = tools_since(start)
+    bound = raw_since(start)
 
     rows =
       sql(
@@ -418,7 +451,7 @@ defmodule Engram.Insights do
                 FILTER (WHERE e.event = ANY($3) AND e.inserted_at >= $4) AS tools_used,
               count(*) FILTER (WHERE e.event = 'limit_hit') AS limits_hit,
               count(DISTINCT (e.inserted_at AT TIME ZONE 'UTC')::date)
-                FILTER (WHERE e.event = 'surface_active') AS days_active
+                FILTER (WHERE e.event = 'surface_active' AND e.inserted_at >= $4) AS days_active
             FROM analytics_events e
             WHERE e.user_id = s.user_id AND e.inserted_at >= $2 AND e.inserted_at < s.cutoff
               AND (e.event = ANY($3) OR e.event IN ('limit_hit', 'surface_active'))
@@ -444,13 +477,14 @@ defmodule Engram.Insights do
         GROUP BY y.payer_id, y.tenure, y.paid_at
         ORDER BY y.paid_at
         """,
-        [since_param(start), start, @tool_events, tools_since]
+        [since_param(start), start, @tool_events, bound]
       )
 
     keys = ~w(notes vault_count obsidian_devices ai_apps tools_used limits_hit days_active)a
 
     %{
-      tools_since: tools_since,
+      tools_since: bound,
+      activity_since: bound,
       converters:
         Enum.map(rows, fn r ->
           %{
@@ -465,9 +499,12 @@ defmodule Engram.Insights do
   end
 
   defp build("path_to_paid", repo, start) do
+    activity_since = raw_since(start)
+
     %{
+      activity_since: activity_since,
       paths:
-        for %{steps: %{"paid" => paid_at} = steps} = u <- step_rows(repo, start),
+        for %{steps: %{"paid" => paid_at} = steps} = u <- step_rows(repo, start, activity_since),
             paid_at != nil do
           path =
             steps
@@ -476,7 +513,12 @@ defmodule Engram.Insights do
             |> Enum.sort_by(&elem(&1, 1), DateTime)
             |> Enum.map(fn {step, at} -> %{step: step, at: at} end)
 
-          %{user_id: u.id, paid_at: paid_at, steps: path ++ [%{step: "paid", at: paid_at}]}
+          %{
+            user_id: u.id,
+            paid_at: paid_at,
+            steps: path ++ [%{step: "paid", at: paid_at}],
+            unknown: u.unknown
+          }
         end
     }
   end
@@ -575,7 +617,7 @@ defmodule Engram.Insights do
   end
 
   defp build("ai_apps", repo, start) do
-    tools_since = tools_since(start)
+    tools_since = raw_since(start)
     included = "JOIN users u ON u.id = e.user_id WHERE #{@included_sql} AND e.inserted_at >= $1"
 
     clients =
@@ -696,7 +738,8 @@ defmodule Engram.Insights do
   end
 
   defp build("retention", repo, start) do
-    users = step_rows(repo, start)
+    activity_since = raw_since(start)
+    users = step_rows(repo, start, activity_since)
 
     first_surface =
       sql(
@@ -708,7 +751,7 @@ defmodule Engram.Insights do
           AND e.event = 'surface_active'
         ORDER BY e.user_id, e.inserted_at
         """,
-        [since_param(start), start]
+        [since_param(start), activity_since]
       )
       |> Map.new(&{Ecto.UUID.cast!(&1["user_id"]), &1["surface"]})
 
@@ -723,17 +766,18 @@ defmodule Engram.Insights do
         WHERE #{@included_sql} AND u.created_at >= $1 AND e.inserted_at >= $2
           AND e.event = 'surface_active'
         """,
-        [since_param(start), start]
+        [since_param(start), activity_since]
       )
       |> Enum.group_by(&Ecto.UUID.cast!(&1["user_id"]), & &1["week"])
 
     splits = [
       {"all", fn _u -> "all" end},
-      {"first_surface", &(first_surface[&1.id] || "none")},
+      {"first_surface", &first_surface(&1, first_surface, activity_since)},
       {"ai_connected", &if(&1.steps["ai_connected"], do: "yes", else: "no")}
     ]
 
     %{
+      activity_since: activity_since,
       cohorts:
         for {split, key_fun} <- splits,
             {{value, cohort}, members} <-
@@ -743,7 +787,7 @@ defmodule Engram.Insights do
             value: value,
             cohort: cohort,
             size: length(members),
-            weeks: retention_weeks(cohort, members, weeks_active)
+            weeks: retention_weeks(cohort, members, weeks_active, activity_since)
           }
         end
         |> Enum.sort_by(&{&1.split, &1.value, Date.to_iso8601(&1.cohort)})
@@ -866,13 +910,14 @@ defmodule Engram.Insights do
 
   # The gap to a step is from the last earlier step the same user reached,
   # so a skipped step (no survey, say) does not drop the user from it.
-  defp funnel_steps(all_times) do
-    signups = length(all_times)
-
+  # A user whose step is unknown (`unknown_returns/2`) is left out of that
+  # step's share and counted in its `unknown`.
+  defp funnel_steps(users) do
     @steps
     |> Enum.with_index()
     |> Enum.map(fn {step, i} ->
-      reached = Enum.filter(all_times, & &1[step])
+      known = for u <- users, step not in u.unknown, do: u.steps
+      reached = Enum.filter(known, & &1[step])
       earlier = Enum.take(@steps, i)
 
       gaps =
@@ -884,14 +929,20 @@ defmodule Engram.Insights do
       %{
         step: step,
         users: length(reached),
-        pct: pct(length(reached), signups),
+        unknown: length(users) - length(known),
+        pct: pct(length(reached), length(known)),
         median_hours_from_previous: median(gaps)
       }
     end)
   end
 
+  # Unknown steps read nil, so `counts` holds only the users known to reach
+  # them; `unknown` the users per step who cannot be told.
   defp step_counts(users) do
-    Map.new(@steps, fn step -> {step, Enum.count(users, & &1.steps[step])} end)
+    %{
+      counts: Map.new(@steps, fn step -> {step, Enum.count(users, & &1.steps[step])} end),
+      unknown: users |> Enum.flat_map(& &1.unknown) |> Enum.frequencies()
+    }
   end
 
   # Median (Postgres `percentile_cont`), p90 (the value at index
@@ -915,15 +966,31 @@ defmodule Engram.Insights do
   end
 
   # Share of the cohort active in each week since signup, up to this week.
-  defp retention_weeks(cohort, members, weeks_active) do
+  # nil for a week that starts before `activity_since`: its raw
+  # `surface_active` rows may be pruned.
+  defp retention_weeks(cohort, members, weeks_active, activity_since) do
     this_week = Date.beginning_of_week(Date.utc_today())
     n = div(Date.diff(this_week, cohort), 7)
+    known_from = DateTime.to_date(activity_since)
 
     for offset <- 0..min(n, 12) do
       week = Date.add(cohort, offset * 7)
-      active = Enum.count(members, &(week in Map.get(weeks_active, &1.id, [])))
-      pct(active, length(members))
+
+      if Date.before?(week, known_from) do
+        nil
+      else
+        active = Enum.count(members, &(week in Map.get(weeks_active, &1.id, [])))
+        pct(active, length(members))
+      end
     end
+  end
+
+  # The first surface is unknown for a user who signed up before
+  # `activity_since`: their first `surface_active` may be pruned.
+  defp first_surface(user, first_surface, activity_since) do
+    if DateTime.before?(user.created_at, activity_since),
+      do: "unknown",
+      else: first_surface[user.id] || "none"
   end
 
   defp churn_signals(r) do

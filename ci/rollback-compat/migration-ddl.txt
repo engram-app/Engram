@@ -93,3 +93,47 @@
 # add_attachment_storage_key_fp_expand (direct-to-S3 part 2, Engram#2896):
 # one ADD COLUMN through LockTimeoutRetry.
 20261212120000 ALTER TABLE public.attachments
+
+# SQL phase 2 T1a perf indexes (spec A1, A3, A4, A5, A8): four indexes built
+# CONCURRENTLY (BoundedIndexBuild, BoundedIndexBuildV2 for the UNIQUE ones),
+# nothing to drop on a fresh build, then one ALTER TABLE ... SET (fillfactor)
+# through LockTimeoutRetry.
+20261212130000 CREATE INDEX public.notes_reconcile_due_v3
+20261212130100 CREATE INDEX public.chunk_points_note_position_cover
+20261212130200 CREATE INDEX public.chunk_points_point_id_cover
+20261212130300 CREATE INDEX public.name_terms_key_cover
+20261212130400 ALTER TABLE public.notes
+
+# scope_subscriptions_discovery_to_sub_lookup_contract (Engram#2916): one
+# ALTER POLICY, logged with the policy's "<name> on <table>" identity.
+20261212150000 ALTER POLICY subscriptions_discovery on public.subscriptions
+
+# create_monthly_metrics_rollups_expand (D4): two tables, each with its
+# primary key index and foreign keys (ALTER TABLE), plus the user_id index.
+20261216110000 CREATE TABLE public.user_monthly_metrics
+20261216110000 CREATE INDEX public.user_monthly_metrics_pkey
+20261216110000 ALTER TABLE public.user_monthly_metrics
+20261216110000 CREATE TABLE public.vault_monthly_metrics
+20261216110000 CREATE INDEX public.vault_monthly_metrics_pkey
+20261216110000 ALTER TABLE public.vault_monthly_metrics
+20261216110000 ALTER TABLE public.vault_monthly_metrics
+20261216110000 CREATE INDEX public.vault_monthly_metrics_user_id_index
+
+# embedding_cache_maintain_expand (SQL phase 2 C6): one GRANT MAINTAIN on
+# Postgres 17+ (the rollback-compat server), logged with no object identity.
+20261216120000 GRANT -
+
+# Attachment format v3 (Engram#3001): the session columns (four ADD COLUMN,
+# one line each); the budget's partial index; two nullable attachments
+# columns.
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150000 ALTER TABLE public.attachment_uploads
+20261216150100 CREATE INDEX public.attachment_uploads_v3_budget
+20261216151000 ALTER TABLE public.attachments
+20261216151000 ALTER TABLE public.attachments
+
+# index_notes_trashed_user_deleted_at_expand (Engram#2996): one partial index
+# built CONCURRENTLY (BoundedIndexBuildV2), nothing to drop on a fresh build.
+20261216160000 CREATE INDEX public.notes_trashed_user_deleted_at

@@ -147,6 +147,8 @@ defmodule Engram.PromEx.CrdtTest do
 
     for key <- [
           :measured_at_unix,
+          :last_run_at_unix,
+          :cycle_rows_read,
           :notes,
           :notes_with_state,
           :notes_measured,

@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { type Channel, Socket } from "phoenix";
+import type { Channel, Socket } from "phoenix";
 import type { Translate } from "@/i18n/translate";
 import { notify } from "@/lib/notify";
 import { buildGenesisFrame } from "../crdt/genesis";
@@ -23,7 +23,6 @@ import {
 import { uuid7 } from "../crdt/uuid7";
 import { createCoalescer } from "../lib/coalesce";
 import { rlog } from "../observability/remote-log";
-import { getWsBase, joinWsUrl } from "./base";
 import {
 	CrdtOpError,
 	isPermanentJoinRefusal,
@@ -36,6 +35,7 @@ import {
 } from "./crdt-ops";
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
 import { captureServerFeatures } from "./server-features";
+import { createUserSocket } from "./user-socket";
 import type { AttachmentEvent, FolderMarkerEvent, NoteEvent } from "./vault-tree-patch";
 
 // phoenix.js's own default reconnect steps — kept for the 2nd+ attempt. Only
@@ -99,7 +99,7 @@ let latestToken: string | null = null;
 // (focus/online/visibility) demonstrably don't fire on an unattended tab (prod
 // 2026-07-15: one tab replayed a single frozen token for 8h at ~7s cadence).
 // socket.onError fires on every failed attempt, so the token refreshes THERE:
-// the next retry (phoenix backoff caps at 5s) reads params() and self-heals.
+// the next retry (phoenix backoff caps at 5s) reads authToken() and self-heals.
 let latestGetToken: ConnectOptions["getToken"] | null = null;
 let tokenRefreshInFlight = false;
 
@@ -652,11 +652,11 @@ export async function connectChannel({
 	latestToken = token ?? "";
 	latestGetToken = getToken;
 	lastForcedMintAt = Number.NEGATIVE_INFINITY;
-	socket = new Socket(joinWsUrl(getWsBase(), "/socket"), {
+	socket = createUserSocket(() => latestToken ?? "", {
 		// `caps=name_taken`: this bundle reads `id_conflict` as a taken name
 		// (`isNameTaken`), so the backend may send it. An older bundle sends no
 		// caps and keeps `create_failed`, the reply its name bump keys on.
-		params: () => ({ token: latestToken ?? "", caps: "name_taken" }),
+		params: () => ({ caps: "name_taken" }),
 		reconnectAfterMs: (tries: number) => computeReconnectMs(tries, serverJitterMs),
 	});
 

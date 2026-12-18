@@ -37,5 +37,20 @@ defmodule Engram.Release.Floor do
   @spec at_least?(String.t()) :: boolean()
   def at_least?(tag), do: Version.compare(version(), to_version(tag)) != :lt
 
+  @doc """
+  The boot-time contracts' shared floor step (`ChunksContract`,
+  `NotesPathContract`): `:ok`, or `defer.("floor_held")` while the test-only
+  `:contract_floors` lever is `:hold` (config/test.exs: `mix test`'s
+  pre-suite migrate never contracts the shared test DB). `:assume` is for
+  tests that run the drop itself; prod and any unset value proceed.
+  """
+  @spec contract_step((String.t() -> result)) :: :ok | result when result: term()
+  def contract_step(defer) when is_function(defer, 1) do
+    case Application.get_env(:engram, :contract_floors, :enforce) do
+      :hold -> defer.("floor_held")
+      _assume_or_enforce -> :ok
+    end
+  end
+
   defp to_version("release-v" <> v), do: Version.parse!(v)
 end

@@ -223,11 +223,10 @@ defmodule Engram.Folders.ExplicitReadsTest do
       assert {:ok, :not_found} = Notes.delete_folder_marker(u, v, "Stale")
     end
 
-    # With the rollback floor at the marker stop's release (D, #2674), only
-    # the FolderTable ledger gates (the reconcile is retired in release J).
+    # With the rollback floor above the marker stop's release (D, #2674),
+    # only the FolderTable ledger gates (the reconcile is retired in release J).
     test "the gate waits for the FolderTable ledger", %{user: _u} do
       Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
-      assert Engram.Folders.MarkerStop.floors?(:enforce)
       Engram.DataCase.clear_request_caches()
       refute Rows.explicit_reads?()
 

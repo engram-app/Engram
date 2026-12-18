@@ -86,6 +86,61 @@ defmodule Engram.ReleaseTest do
     end
   end
 
+  # A lock session that lost its backend (network drop, RDS failover,
+  # pg_terminate_backend) has lost its advisory lock. It must not reconnect
+  # silently and let the holder run on unguarded (a second reconcile walk or
+  # migrator would start beside it): the holder dies with it.
+  describe "with_lock_session/2" do
+    test "a holder whose session backend dies is killed, never left running unlocked" do
+      parent = self()
+
+      {holder, ref} =
+        spawn_monitor(fn ->
+          Release.with_lock_session(Repo.config(), fn conn ->
+            %{rows: [[pid]]} = Postgrex.query!(conn, "SELECT pg_backend_pid()", [])
+            send(parent, {:backend, pid})
+            receive do: (:never -> :ok)
+          end)
+        end)
+
+      assert_receive {:backend, backend}, 5_000
+
+      Release.with_lock_session(Repo.config(), fn conn ->
+        Postgrex.query!(conn, "SELECT pg_terminate_backend($1)", [backend])
+      end)
+
+      assert_receive {:DOWN, ^ref, :process, ^holder, _reason}, 5_000
+    end
+
+    test "returns the function's result and closes the session after a raise" do
+      key = 2_128_000_099
+      lock = &Postgrex.query!(&1, "SELECT pg_try_advisory_lock($1)", [key]).rows
+
+      # The server ends a closed session's backend asynchronously, so a
+      # fresh session may briefly still see the old holder: poll.
+      taken? = fn ->
+        Enum.any?(1..50, fn _ ->
+          Release.with_lock_session(Repo.config(), fn conn -> lock.(conn) end) == [[true]] or
+            (Process.sleep(100) && false)
+        end)
+      end
+
+      assert taken?.()
+
+      assert_raise RuntimeError, fn ->
+        Release.with_lock_session(Repo.config(), fn conn ->
+          Enum.find(1..50, fn _ -> lock.(conn) == [[true]] or (Process.sleep(100) && false) end) ||
+            flunk("lock never free")
+
+          raise "boom"
+        end)
+      end
+
+      # The raised holder's session is closed, so its lock is free again.
+      assert taken?.()
+    end
+  end
+
   # #2128: web and worker boot migrators ran one CONCURRENTLY migration at
   # the same time and deadlocked. The lock must make a second migrator wait.
   describe "with_migration_lock/3" do

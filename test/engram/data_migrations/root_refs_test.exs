@@ -141,12 +141,9 @@ defmodule Engram.DataMigrations.RootRefsTest do
       assert FolderRows.ref("notes", a.id) == nil
     end
 
-    # The floor is at the readers' release (release D), so under `:enforce`
-    # (prod) the writers and the ledger run.
-    test "at the rollback floor: writers and the ledger run", %{user: u, vault: v} do
-      Application.put_env(:engram, :root_refs_floor, :enforce)
-      on_exit(fn -> Application.put_env(:engram, :root_refs_floor, :assume) end)
-
+    # The floor is above the readers' release (release D), so the writers
+    # and the ledger run with no floor check.
+    test "writers and the ledger run", %{user: u, vault: v} do
       a = note!(u, v, "a.md")
       assert FolderRows.ref("notes", a.id) == v.id
       old_release!(a)

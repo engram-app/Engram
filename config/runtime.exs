@@ -1134,6 +1134,20 @@ if config_env() == :prod do
   # static and no amount of retrying fixes it, so failing the boot is the only
   # way the operator finds out. Matches how this file already treats a missing
   # DATABASE_URL.
+  # The v3 verify lane's per-node limit (spec 2026-12-16 section 6), set by
+  # the task definition. Before the node-role case below: a web node's
+  # `queues: false` then replaces the whole list, this entry included
+  # (a deep merge happens only between two keyword lists).
+  if limit = System.get_env("ATTACHMENT_VERIFY_V3_LIMIT") do
+    case Integer.parse(String.trim(limit)) do
+      {n, ""} when n >= 1 ->
+        config :engram, Oban, queues: [attachment_verify_v3: n]
+
+      _ ->
+        raise "ATTACHMENT_VERIFY_V3_LIMIT must be a positive integer, got: #{inspect(limit)}"
+    end
+  end
+
   case System.get_env("ENGRAM_NODE_ROLE") do
     nil ->
       :ok

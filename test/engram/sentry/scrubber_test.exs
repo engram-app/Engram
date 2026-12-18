@@ -114,6 +114,26 @@ defmodule Engram.Sentry.ScrubberTest do
     end
   end
 
+  describe "scrub/1: attachments v3 lengths" do
+    test "drops sealed_lens, segment_index and sealed_size wherever they sit" do
+      e =
+        event(%{
+          extra: %{
+            "sealed_lens" => [123_456, 7_890],
+            segment_index: "c2VhbGVk",
+            nested: %{sealed_size: 131_346}
+          },
+          breadcrumbs: [breadcrumb(data: %{"sealed_lens" => [123_456]})]
+        })
+        |> Scrubber.scrub()
+
+      dump = inspect(e, limit: :infinity, printable_limit: :infinity)
+      refute dump =~ "123456"
+      refute dump =~ "c2VhbGVk"
+      refute dump =~ "131346"
+    end
+  end
+
   describe "scrub/1 — user/tags/contexts" do
     test "redacts PII in event.user" do
       e = event(%{user: %{email: "u@example.com", id: "user_1"}})

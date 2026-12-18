@@ -645,25 +645,31 @@ defmodule Engram.Vector.Qdrant do
     if String.ends_with?(host, ".cloud.qdrant.io"), do: :cloud, else: :self_host
   end
 
-  # Boot only (this runs once per node). A guard the server does not honour
-  # is not applied, so say which, rather than imply a write cap that is not
-  # there. The app-side preflight still reads disk pressure where it can.
-  defp log_missing_guards(nil), do: :ok
+  # Boot only (this runs once per node), after the reconcile. A guard the
+  # server does not enforce is not there, so say which, rather than imply a
+  # write cap that is missing. `quotas` is this boot's `reconcile_quotas/2`
+  # result: the `/quotas` guards count only when it succeeded (read back and
+  # in shape, or PUT), so a refused PUT or an unreadable `/quotas` warns even
+  # with QDRANT_MANAGE_QUOTAS=true. Unmanaged servers are not read (no extra
+  # request) and warn. The app-side preflight still reads disk pressure.
+  defp log_missing_guards(nil, _quotas), do: :ok
 
-  defp log_missing_guards(version) do
-    supported = QdrantLayout.guard_kinds(version) ++ managed_quota_kinds(version)
+  defp log_missing_guards(version, quotas) do
+    present = QdrantLayout.guard_kinds(version) ++ enforced_quota_kinds(version, quotas)
 
-    for {kind, name} <- [disk: "disk", heap: "memory"], kind not in supported do
+    for {kind, name} <- [disk: "disk", heap: "memory"], kind not in present do
       Logger.warning("qdrant #{name} write guard unavailable on #{version}")
     end
 
     :ok
   end
 
+  defp enforced_quota_kinds(version, {:ok, _}), do: managed_quota_kinds(version)
+  defp enforced_quota_kinds(_version, _error), do: []
+
   defp do_reconcile_config(col) do
     with {:ok, info} <- collection_info(col) do
       version = server_version()
-      log_missing_guards(version)
 
       Logger.info("qdrant strict profile #{deployment(base_url())} (#{deployment_source()})")
 
@@ -685,15 +691,19 @@ defmodule Engram.Vector.Qdrant do
       {on_disk, optimizers} = Map.split(rest, QdrantLayout.on_disk_keys())
 
       # Strict mode first, so the guards are live before anything rebuilds.
+      strict_result = patch_collection(col, strict)
+      quotas = reconcile_quotas(version, limits)
+
       results = [
-        {strict, patch_collection(col, strict)},
-        quotas_group(reconcile_quotas(version, limits)),
+        {strict, strict_result},
+        quotas_group(quotas),
         {optimizers, patch_collection(col, optimizers)},
         on_disk_group(col, on_disk)
       ]
 
       applied = for {body, :ok} <- results, key <- Map.keys(body), do: key
       if applied != [], do: report_reconciled(applied)
+      log_missing_guards(version, quotas)
 
       case for({_body, {:error, _} = e} <- results, do: e) do
         [] -> {:ok, applied}
@@ -1988,18 +1998,35 @@ defmodule Engram.Vector.Qdrant do
       |> first.()
       |> Enum.take(limit)
 
-    with {:ok, points} <- fused_points(col || collection(), Enum.map(fused, & &1.id), search_opts) do
-      by_id = Map.new(points, &{&1.qdrant_id, &1})
+    hits = for %{id: id, score: score} <- fused, do: %{qdrant_id: id, score: score}
 
-      # A fused id the retrieve did not return keeps its place with no dense
-      # vector: a keyword hit from a store outside this collection may have
-      # no point here (MMR scores a nil vector by relevance alone), and a
-      # point deleted since the legs has no chunk row either, so search
-      # drops it there.
-      {:ok,
-       for %{id: id, score: score} <- fused do
-         by_id |> Map.get(id, %{qdrant_id: id, vector: nil}) |> Map.put(:score, score)
-       end}
+    # With nothing to fetch, the fused ids are the result: a point deleted
+    # since the legs has no chunk row either, and search drops it there.
+    if Keyword.get(search_opts, :with_vector, false),
+      do: do_attach_vectors(col || collection(), hits),
+      else: {:ok, hits}
+  end
+
+  @doc """
+  `hits` (each with a `:qdrant_id`), in order, each given its point's dense
+  `:vector` by one retrieve. A hit the retrieve does not return, or whose
+  point has no dense vector, keeps its place with `vector: nil`: a keyword
+  hit from a store outside this collection may have no point here (MMR
+  scores a nil vector by relevance alone), and a point deleted since the
+  search has no chunk row either, so search drops it there. Shared by
+  `fuse/4` and a keyword store that ranks outside this service
+  (`Engram.KeywordStore.Tantivy`).
+  """
+  @spec attach_vectors(String.t() | nil, [map()]) :: {:ok, [map()]} | {:error, term()}
+  def attach_vectors(col \\ nil, hits),
+    do: instrument(:retrieve, fn -> do_attach_vectors(col || collection(), hits) end)
+
+  defp do_attach_vectors(_col, []), do: {:ok, []}
+
+  defp do_attach_vectors(col, hits) do
+    with {:ok, points} <- do_retrieve(col, Enum.map(hits, & &1.qdrant_id), with_vector: true) do
+      vectors = Map.new(points, &{&1.qdrant_id, Map.get(&1, :vector)})
+      {:ok, Enum.map(hits, &Map.put(&1, :vector, Map.get(vectors, &1.qdrant_id)))}
     end
   end
 
@@ -2018,14 +2045,6 @@ defmodule Engram.Vector.Qdrant do
   """
   @spec fallback_payload() :: [String.t()]
   def fallback_payload, do: @fallback_payload
-
-  # With nothing to fetch, the fused ids are the result: a point deleted
-  # since the legs has no chunk row either, and search drops it there.
-  defp fused_points(col, ids, search_opts) do
-    if Keyword.get(search_opts, :with_vector, false),
-      do: do_retrieve(col, ids, with_vector: true),
-      else: {:ok, Enum.map(ids, &%{qdrant_id: &1})}
-  end
 
   @doc """
   The given points, as search results without scores: `:with_payload` an

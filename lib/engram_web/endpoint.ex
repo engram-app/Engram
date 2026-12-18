@@ -10,11 +10,6 @@ defmodule EngramWeb.Endpoint do
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
       connect_info: [:user_agent],
-      # Phoenix 1.8 `authToken`: the client sends its credential in the
-      # `sec-websocket-protocol` header instead of the URL, so it never lands
-      # in an access log that records URLs. `UserSocket.connect/3` prefers it
-      # and still accepts the `token` query param from older clients.
-      auth_token: true,
       # Frame meter (message rate + wire bytes). V1 kept so old clients still
       # negotiate, matching Phoenix's default list.
       serializer: [
@@ -34,6 +29,19 @@ defmodule EngramWeb.Endpoint do
       max_frame_size: 8_000_000
     ],
     longpoll: false,
+    # Phoenix 1.8 `authToken`: the credential rides `sec-websocket-protocol`, not
+    # the URL, so URL access logs never hold it. `UserSocket.connect/3` still
+    # takes the `token` query param from older clients. Top-level only: Phoenix
+    # overwrites a `websocket:` level `auth_token` with this value (nil if unset).
+    auth_token: true,
+    # Phoenix 1.8.19+ decodes each frame over max_parse_heap_size/16 bytes in a
+    # worker whose heap is capped at this many words, and CLOSES THE SOCKET if
+    # the decode needs more. The default (4_000_000 words = 32 MB) is below what
+    # a frame at max_frame_size can legitimately need: 7.7 MB of note-sized
+    # JSON maps peaks at ~35 MB of decode heap (ParseHeapLimitTest). 10_000_000
+    # words (80 MB) keeps 2x headroom over that; a base64 CRDT frame is one
+    # off-heap binary and needs almost none. Before 1.8.19 there was no cap.
+    max_parse_heap_size: 10_000_000,
     drainer: [batch_size: 1_000, batch_interval: 2_000, shutdown: 25_000]
 
   # Device flow — no auth by necessity: the plugin has no token until the
@@ -214,4 +222,13 @@ defmodule EngramWeb.Endpoint do
   @doc "Whether the request was a HEAD before `Plug.Head` rewrote it."
   @spec head_request?(Plug.Conn.t()) :: boolean()
   def head_request?(conn), do: conn.private[:engram_head_request] == true
+
+  # Runs before socket dispatch, the first plug, so a plug can't do this.
+  # Defined last so the `.sobelow-skips` socket line numbers stay put.
+  def call(conn, opts) do
+    case EngramWeb.SocketAuthHeader.refuse_malformed(conn) do
+      %Plug.Conn{halted: true} = refused -> refused
+      conn -> super(conn, opts)
+    end
+  end
 end

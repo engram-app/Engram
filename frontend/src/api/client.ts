@@ -294,22 +294,13 @@ async function authFetch(
 			accountConflictHandler?.();
 		}
 		if (response.status === 402) {
-			const reason = body.reason ?? "unknown";
-			if (upgradeHandler) {
-				upgradeHandler(reason);
-			}
-			throw new LimitExceededError(
-				reason,
-				body.limit_key ?? null,
-				body.limit ?? null,
-				body.current ?? null,
-				body.upgrade_url ?? null,
-			);
+			throw limitExceeded(body);
 		}
 		const error = new ApiError(
 			response.status,
 			body.error ?? firstValidationError(body.errors) ?? response.statusText,
 			parseRetryAfter(response),
+			typeof body.code === "string" ? body.code : undefined,
 		);
 		if (safeToResend && error.retryAfterS !== undefined && response.status === 429) {
 			busyRetried.add(error);
@@ -392,6 +383,7 @@ export class ApiError extends Error {
 		public status: number,
 		message: string,
 		public retryAfterS?: number,
+		public code?: string,
 	) {
 		super(message);
 		this.name = "ApiError";
@@ -422,6 +414,27 @@ export class LimitExceededError extends Error {
 	) {
 		super(`Engram limit: ${reason}`);
 	}
+}
+
+/** A 402 `limit_exceeded` body as the error every caller expects, opening the
+ *  upgrade dialog as it goes. Also for a 402 inside a batch reply's per-item
+ *  answer (direct attachment uploads), so both reach the user the same way. */
+export function limitExceeded(body: {
+	reason?: string;
+	limit_key?: string | null;
+	limit?: number | boolean | null;
+	current?: number | null;
+	upgrade_url?: string | null;
+}): LimitExceededError {
+	const reason = body.reason ?? "unknown";
+	upgradeHandler?.(reason);
+	return new LimitExceededError(
+		reason,
+		body.limit_key ?? null,
+		body.limit ?? null,
+		body.current ?? null,
+		body.upgrade_url ?? null,
+	);
 }
 
 export const api = {

@@ -60,6 +60,55 @@ defmodule EngramWeb.SearchControllerTest do
     send(holder, :go)
   end
 
+  describe "keyword mode on kwsearch" do
+    setup do
+      kw = Bypass.open()
+      Engram.ServiceConfig.put_override(:keyword_feed, true)
+      Engram.ServiceConfig.put_override(:keyword_read, :tantivy)
+
+      Engram.ServiceConfig.put_override(:kwsearch,
+        url: "http://localhost:#{kw.port}",
+        allow_http: true,
+        token_keys: ["test-token-key-0123456789abcdef01234567"],
+        timeout_ms: 5_000
+      )
+
+      # Bypass ports are reused across tests; the breaker is keyed by URL.
+      :ok = Engram.KeywordStore.Tantivy.Breaker.reset()
+
+      %{kw: kw}
+    end
+
+    # Was a 500 `search_failed`: once the sparse store is no longer written
+    # there is nothing to fall back to, and an outage of one optional store
+    # is a retryable 503, not a server error.
+    test "kwsearch down with sparse writes stopped: 503 keyword_search_unavailable", %{
+      conn: conn,
+      kw: kw
+    } do
+      Engram.ServiceConfig.put_override(:keyword_sparse_write, false)
+
+      Bypass.expect_once(kw, "POST", "/search", fn c ->
+        c
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(503, ~s({"error":"not_ready"}))
+      end)
+
+      {conn, _log} =
+        with_log(fn ->
+          post(conn, ~p"/api/search", %{"query" => "ferritin", "mode" => "keyword"})
+        end)
+
+      assert json_response(conn, 503) == %{
+               "error" =>
+                 "Keyword search is temporarily unavailable. Try again shortly, or use hybrid or vector mode.",
+               "code" => "keyword_search_unavailable"
+             }
+
+      assert get_resp_header(conn, "retry-after") != []
+    end
+  end
+
   describe "input limits" do
     test "an over-long query is a 422 naming the limit", %{conn: conn} do
       long = String.duplicate("a", Engram.Search.max_query_bytes() + 1)
@@ -454,11 +503,16 @@ defmodule EngramWeb.SearchControllerTest do
       # Three top hits all point at the same note plus one different note —
       # Search.collapse_to_notes groups them by {vault_id, source_path} and
       # keeps the best chunk's score as the representative, with match_count.
+      # A text replaces the note's content, so the best chunk (position 0)
+      # is written last; the other two rows find no chunk of their own.
+      tibc = chunk(user, iron, 0.91, "TIBC section.", 1)
+      saturation = chunk(user, iron, 0.88, "Notes on saturation.", 2)
+
       qdrant_result = %{
         "result" => [
           chunk(user, iron, 0.95, "Ferritin section.", 0),
-          chunk(user, iron, 0.91, "TIBC section.", 1),
-          chunk(user, iron, 0.88, "Notes on saturation.", 2),
+          tibc,
+          saturation,
           chunk(user, vitd, 0.80, "Levels by season.")
         ]
       }
@@ -599,7 +653,7 @@ defmodule EngramWeb.SearchControllerTest do
 
       result = %{
         "result" => [
-          chunk(user, note!(user, vault, "Big.md", "Big"), 0.9, merged_text("quixotic"))
+          merged_hit(user, note!(user, vault, "Big.md", "Big"), 0.9, "quixotic")
         ]
       }
 
@@ -904,12 +958,17 @@ defmodule EngramWeb.SearchControllerTest do
     %{"id" => id, "score" => score}
   end
 
-  # ~30 KB of filler paragraphs with `word` in one near the end.
-  defp merged_text(word) do
-    Enum.map_join(1..600, "\n\n", fn
-      550 -> "Paragraph 550 holds the #{word} finale."
-      i -> "Paragraph #{i} of ordinary filler text."
-    end)
+  # A hit on `note`'s merged point holding `word`: the content is ~24 KB of
+  # filler paragraphs with `word` in one near the end, so the merged chunk
+  # search slices from it is longer than the window.
+  defp merged_hit(user, note, score, word) do
+    text =
+      Enum.map_join(1..600, "\n\n", fn
+        550 -> "Paragraph 550 holds the #{word} finale."
+        i -> "Paragraph #{i} of ordinary filler text."
+      end)
+
+    %{"id" => Engram.Fixtures.insert_merged_hit!(user, note, text, word), "score" => score}
   end
 
   # A payload point with a dense vector so the MMR path can run

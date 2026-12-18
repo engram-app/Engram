@@ -60,6 +60,21 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     n
   end
 
+  # Forwards every sweep event's measurements to the test as `{:sweep, meas}`.
+  defp attach_sweep do
+    test_pid = self()
+    id = "bloat-sweep-narrow-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :crdt, :state_sweep],
+      fn _e, meas, _meta, _ -> send(test_pid, {:sweep, meas}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
   test "the trigger keeps the stored sizes of a write and a soft delete", %{notes: [n | _]} do
     ct = Engram.Fixtures.raw_note!(n.id).content_ciphertext
 
@@ -250,8 +265,133 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     refute Enum.any?(queries, &(&1.sql =~ "octet_length(n."))
 
     # The second run also has a save-rate baseline; compare the gauges both report.
-    keys = Map.keys(old) -- [:measured_at_unix]
+    keys = Map.keys(old) -- [:measured_at_unix, :last_run_at_unix]
     assert Map.take(new, keys) == Map.take(old, keys)
+  end
+
+  # 12-03 audit F7: the hourly aggregate read every note_index_state row
+  # (1.6 to 2.5 s in prod). Now each run reads one key window and a reading
+  # is published only once a whole cycle has been read. Red before: the first
+  # run reported every note at once, with no window and no cycle.
+  describe "a rolling key window" do
+    setup %{user: user, vault: vault} do
+      for i <- 4..5 do
+        {:ok, _} =
+          Notes.upsert_note(user, vault, %{"path" => "n#{i}.md", "content" => "body #{i}"},
+            actor: "api"
+          )
+      end
+
+      assert :done = DataMigrationsRunner.run(NoteSizes)
+      whole = CrdtBloatSweep.measure_and_emit()
+      assert whole.notes == 5
+
+      Application.put_env(:engram, :crdt_bloat_window_rows, 2)
+      on_exit(fn -> Application.delete_env(:engram, :crdt_bloat_window_rows) end)
+      Engram.Maintenance.Cursor.reset("crdt_bloat_sweep:cycle")
+      %{whole: whole}
+    end
+
+    test "publishes a cycle only once every window is read", %{whole: whole} do
+      keys =
+        [:notes, :notes_with_state, :notes_measured, :state_bytes_total] ++
+          [:content_bytes_total, :notes_over_threshold, :bloat_ratio_max]
+
+      {first, queries} = Engram.QueryRecorder.record(&CrdtBloatSweep.measure_and_emit/0)
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+
+      assert Enum.any?(queries, &(&1.sql =~ "FROM note_index_state" and &1.sql =~ "LIMIT $8")),
+             "the sweep did not read a key window"
+
+      # 5 or more rows at 2 per window: at least one more partial run, then
+      # a short window completes the cycle.
+      {partials, [done, next | _]} =
+        1..10
+        |> Enum.map(fn _ -> CrdtBloatSweep.measure_and_emit() end)
+        |> Enum.split_while(&(not Map.has_key?(&1, :notes)))
+
+      assert partials != []
+      # Every additive key matches one whole-table read.
+      assert Map.take(done, keys) == Map.take(whole, keys)
+
+      # The next run starts a new cycle and re-publishes the completed one.
+      assert Map.take(next, keys) == Map.take(whole, keys)
+      assert next.measured_at_unix == done.measured_at_unix
+    end
+
+    # Peep records 1 for a measurement key ABSENT from the event
+    # (Engram.PromEx.StorageTest). A partial run that omitted the reading
+    # keys published notes = 1, p99 = 1 and measured_at_unix = 1 (the
+    # freshness panel reads 1970) for every run until the first cycle
+    # completed: ~6 hourly runs on prod after the deploy. Red before: the
+    # partial run's event had no :notes key at all.
+    test "a run before the first cycle sends every gauge as nil, never absent" do
+      attach_sweep()
+
+      first = CrdtBloatSweep.measure_and_emit()
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+      assert_receive {:sweep, emitted}
+
+      gauges =
+        [otp_app: :engram]
+        |> then(&Engram.Test.PromExMetrics.of(Engram.PromEx.Crdt, &1))
+        |> List.wrap()
+        |> Enum.flat_map(& &1.metrics)
+        |> Enum.filter(&(&1.event_name == [:engram, :crdt, :state_sweep]))
+        |> Enum.map(& &1.measurement)
+
+      assert :notes in gauges and :measured_at_unix in gauges
+
+      for key <- gauges do
+        assert Map.has_key?(emitted, key), "gauge #{key} absent from the event: Peep records 1"
+      end
+
+      assert emitted.notes == nil
+      assert emitted.measured_at_unix == nil
+      assert emitted.bloat_ratio_p99 == nil
+    end
+
+    # `measured_at_unix` ages by a whole cycle (~6 hourly runs at 300k rows),
+    # so a broken sweep took a cycle to show (engram-infra#2205 review). Every
+    # run now sends a heartbeat and the rows read so far in the open cycle; a
+    # completed cycle resets the count. Red before: a partial run sent neither.
+    test "every run sends a heartbeat and the cycle's rows so far" do
+      attach_sweep()
+
+      started = System.system_time(:second)
+      first = CrdtBloatSweep.measure_and_emit()
+      refute Map.has_key?(first, :notes), "a partial cycle was published: #{inspect(first)}"
+      assert_receive {:sweep, emitted}
+      assert emitted.last_run_at_unix >= started
+      assert emitted.cycle_rows_read == 2
+
+      {partials, [done, next | _]} =
+        1..10
+        |> Enum.map(fn _ -> CrdtBloatSweep.measure_and_emit() end)
+        |> Enum.split_while(&(not Map.has_key?(&1, :notes)))
+
+      assert partials != []
+      counts = Enum.map(partials, & &1.cycle_rows_read)
+      assert counts == Enum.map(1..length(partials), &(2 + 2 * &1))
+      assert Enum.all?(partials, &(&1.last_run_at_unix >= started))
+
+      # The completing run resets the count; the next starts a new cycle.
+      assert done.cycle_rows_read == 0
+      assert done.last_run_at_unix == done.measured_at_unix
+      assert next.cycle_rows_read == 2
+      assert next.last_run_at_unix >= next.measured_at_unix
+    end
+  end
+
+  test "hist_percentile reads the bucket holding the rank, capped at the max" do
+    # 1.01^b buckets: ratio 1.0 is bucket 0, ratio ~2.0 is bucket 69.
+    hist = %{"z" => 1, "0" => 7, "69" => 2}
+
+    assert CrdtBloatSweep.hist_percentile(hist, 0.5, 1.99) == :math.pow(1.01, 0.5)
+    assert CrdtBloatSweep.hist_percentile(hist, 0.0, 1.99) == 0.0
+    # Bucket 69's middle (1.01^69.5, about 1.997) is above the max seen.
+    assert CrdtBloatSweep.hist_percentile(hist, 0.99, 1.99) == 1.99
+    assert CrdtBloatSweep.hist_percentile(%{}, 0.5, 0.0) == 0.0
   end
 
   test "a note with no state row keeps the ledger open", %{notes: [n | _]} do

@@ -1,5 +1,107 @@
 # Changelog
 
+## [0.117.1](https://github.com/engram-app/Engram/compare/0.117.0...0.117.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* flatten iodata texts before keyword feed NIF ([#3033](https://github.com/engram-app/Engram/issues/3033)) ([7185f1a](https://github.com/engram-app/Engram/commit/7185f1a9275e3bba7fab552f89a815d21cb2f5fd))
+* kwsearch Block-WAND skips true top docs ([#3028](https://github.com/engram-app/Engram/issues/3028)) ([7a146ab](https://github.com/engram-app/Engram/commit/7a146ab671c0e214bad15b0169adacd735ced4cf))
+
+## [0.117.0](https://github.com/engram-app/Engram/compare/0.116.0...0.117.0) (2026-12-17)
+
+
+### Features
+
+* B1 body-once shadow compare + drift classes ([#3019](https://github.com/engram-app/Engram/issues/3019)) ([106a33e](https://github.com/engram-app/Engram/commit/106a33e972a58a5f051b088fd0e8c675948c78b7))
+* circuit breaker for kwsearch search legs ([#3025](https://github.com/engram-app/Engram/issues/3025)) ([53c32d3](https://github.com/engram-app/Engram/commit/53c32d3b89f9046fa6ea1a27d597880954b0e358))
+
+
+### Bug Fixes
+
+* keyword-only MMR with vectorless hits ([#3026](https://github.com/engram-app/Engram/issues/3026)) ([7d7fb38](https://github.com/engram-app/Engram/commit/7d7fb38b65412f5436eabc35895cc22d9cb470b2))
+* kwsearch walk derives keyless note paths ([#3022](https://github.com/engram-app/Engram/issues/3022)) ([c4391f6](https://github.com/engram-app/Engram/commit/c4391f63f1cdadb0e4e34bbc9ebd890e529ec309))
+* reconcile run lock on its own session ([#3023](https://github.com/engram-app/Engram/issues/3023)) ([60a747c](https://github.com/engram-app/Engram/commit/60a747cf4226eb47e2a978c06fddd916de8897ce))
+
+## [0.116.0](https://github.com/engram-app/Engram/compare/0.115.1...0.116.0) (2026-12-16)
+
+
+### Features
+
+* 90-day retention for surface_active and metrics ([#2995](https://github.com/engram-app/Engram/issues/2995)) ([2491218](https://github.com/engram-app/Engram/commit/24912188c8eb3d600dde481c4dabd3ef7e5bc50a))
+* attachment format v3 compression ([#3001](https://github.com/engram-app/Engram/issues/3001)) ([994490e](https://github.com/engram-app/Engram/commit/994490e3d65facda8eeb139e0882a5d168c62ddc))
+* B0 crdt_text NIF, golden tests, drift audit ([#3009](https://github.com/engram-app/Engram/issues/3009)) ([5a9ca9c](https://github.com/engram-app/Engram/commit/5a9ca9c3bdcb18193ef4d7157b48e26376abaf53))
+* label embed spend by actor and merged ([#2997](https://github.com/engram-app/Engram/issues/2997)) ([49e7abc](https://github.com/engram-app/Engram/commit/49e7abccf5cff1d511f097ae28087df9b2bf8496))
+* seal attachment v3 in a web worker ([#3015](https://github.com/engram-app/Engram/issues/3015)) ([4ed51ab](https://github.com/engram-app/Engram/commit/4ed51abf771bb988f8e45cd97b9eadb816288a2f))
+
+
+### Bug Fixes
+
+* clamp insights surface_active to 90d ([#3016](https://github.com/engram-app/Engram/issues/3016)) ([7094a95](https://github.com/engram-app/Engram/commit/7094a95c0376bfbd9dd6188115ecd7dc0c8ac958))
+* deterministic inflate gate tests ([#3011](https://github.com/engram-app/Engram/issues/3011)) ([de010af](https://github.com/engram-app/Engram/commit/de010af108775295db7d17eabb20e265584571ba)), closes [#3010](https://github.com/engram-app/Engram/issues/3010)
+* kwsearch down falls back, never 500s ([#2992](https://github.com/engram-app/Engram/issues/2992)) ([0709187](https://github.com/engram-app/Engram/commit/070918783a735c787fe2a0e657e0dbed2a295b6f))
+* log and count failed searches ([#3003](https://github.com/engram-app/Engram/issues/3003)) ([4b26bc8](https://github.com/engram-app/Engram/commit/4b26bc8529cb2ccfba6a9900325a655033c6ce24))
+* share the v3 digest rule, 0 bytes ([#3014](https://github.com/engram-app/Engram/issues/3014)) ([7c6b066](https://github.com/engram-app/Engram/commit/7c6b066f8ea0dd4c9b6e9f29bc9dfaff0436e1e3))
+* T1c trash purge isolation and fair discovery ([#2993](https://github.com/engram-app/Engram/issues/2993)) ([2601e6f](https://github.com/engram-app/Engram/commit/2601e6f19d5e2ba0ae52107602cac0a5e49486ce))
+* warn only when the write guard is missing ([#2998](https://github.com/engram-app/Engram/issues/2998)) ([06e17f0](https://github.com/engram-app/Engram/commit/06e17f00c227f89f5d161f68718863df41db768c))
+
+
+### Performance Improvements
+
+* bound TrashPurge discovery per owner ([#3004](https://github.com/engram-app/Engram/issues/3004)) ([746d3f8](https://github.com/engram-app/Engram/commit/746d3f850e173f92e15def9c650127b753ac92c7))
+
+## [0.115.1](https://github.com/engram-app/Engram/compare/0.115.0...0.115.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* retry attachment fetch while verify pending ([#2986](https://github.com/engram-app/Engram/issues/2986)) ([b630fa9](https://github.com/engram-app/Engram/commit/b630fa9a8f39f5309632f797e0d172d6b1375a2e))
+* verify_pending Retry-After 30 to 5 s ([#2990](https://github.com/engram-app/Engram/issues/2990)) ([d66fd49](https://github.com/engram-app/Engram/commit/d66fd497eb83027b6c5fe269455023a625ede41d))
+
+## [0.115.0](https://github.com/engram-app/Engram/compare/0.114.1...0.115.0) (2026-12-16)
+
+
+### Features
+
+* shared direct-transfer protocol core ([#2978](https://github.com/engram-app/Engram/issues/2978)) ([2943e1b](https://github.com/engram-app/Engram/commit/2943e1b1901cbfa192fc3ae1287115672ef875ea))
+
+
+### Bug Fixes
+
+* **kwsearch:** reconcile page reads one page ([#2931](https://github.com/engram-app/Engram/issues/2931)) ([e894255](https://github.com/engram-app/Engram/commit/e8942555ea2c131f0b70bd516545da087ebf00c6))
+
+## [0.114.1](https://github.com/engram-app/Engram/compare/0.114.0...0.114.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* refuse malformed socket auth header ([#2969](https://github.com/engram-app/Engram/issues/2969)) ([268e5ef](https://github.com/engram-app/Engram/commit/268e5efcfc5acaa98aba45a24b57247829aff22f))
+
+
+### Performance Improvements
+
+* phase 2 T1b query shape (A2, A6) ([#2961](https://github.com/engram-app/Engram/issues/2961)) ([36dbc77](https://github.com/engram-app/Engram/commit/36dbc77ed6a87af2b37cc8829afc04868660b9c2))
+
+## [0.114.0](https://github.com/engram-app/Engram/compare/0.113.1...0.114.0) (2026-12-13)
+
+
+### Features
+
+* attribute binary memory, collect after big frames ([#2959](https://github.com/engram-app/Engram/issues/2959)) ([884ad15](https://github.com/engram-app/Engram/commit/884ad15c95536cd3c9c75c384297a3e7e9c6874d))
+* web direct-to-S3 attachment client ([#2963](https://github.com/engram-app/Engram/issues/2963)) ([66d5dc1](https://github.com/engram-app/Engram/commit/66d5dc1a1a763f79a6b1f7da0fcd2b72865e994e))
+
+
+### Bug Fixes
+
+* harden CI credentials ([#2904](https://github.com/engram-app/Engram/issues/2904)) ([516c26f](https://github.com/engram-app/Engram/commit/516c26f9095080909dce961b98b8beea3caf461d))
+* **rls:** scope subscriptions_discovery to lookup ([#2966](https://github.com/engram-app/Engram/issues/2966)) ([fc54c5d](https://github.com/engram-app/Engram/commit/fc54c5df90235395312f274f43d1784af72c5ec7))
+* send socket auth in a header ([#2967](https://github.com/engram-app/Engram/issues/2967)) ([acc8bba](https://github.com/engram-app/Engram/commit/acc8bbada78f0344e5f42e9f442773f7ae3532f2))
+
+
+### Performance Improvements
+
+* SQL phase 2 T1a covering and partial indexes ([#2960](https://github.com/engram-app/Engram/issues/2960)) ([704f328](https://github.com/engram-app/Engram/commit/704f328c1bbd11d7f680c01aa11868219e4d7f28))
+
 ## [0.113.1](https://github.com/engram-app/Engram/compare/0.113.0...0.113.1) (2026-12-13)
 
 

@@ -47,7 +47,7 @@
   # any edit ABOVE it in this module shifts it — each break costing a full CI
   # round-trip. `embed_note.ex` has exactly one contract_supertype, so scoping
   # to (file, warning_type) stays narrow while surviving unrelated edits.
-  {"lib/engram/workers/embed_note.ex", :contract_supertype}
+  {"lib/engram/workers/embed_note.ex", :contract_supertype},
 
   # NOTE: the `Links.live_basename_count/3` `missing_range` pin was REMOVED
   # here, not re-pointed. It existed because the function summed two
@@ -61,4 +61,13 @@
   # spec and the warning stopped firing. Dialyzer reported it as an unnecessary
   # skip. Left as a comment rather than silently deleted, because the reasoning
   # is worth having if the shape ever comes back.
+
+  # `InflateGate.slots/0` and `max_reads_per_user/0` are specced as
+  # `pos_integer()` rather than the literals dialyzer infers (4, 8): the spec
+  # is the contract, not today's cap (spec 2026-12-16 section 7). Same pattern
+  # as `Links.backlinks_limit/0` above; no line numbers, for the same reason.
+  {"lib/engram/attachments/inflate_gate.ex",
+   "Type specification for slots is a supertype of the success typing."},
+  {"lib/engram/attachments/inflate_gate.ex",
+   "Type specification for max_reads_per_user is a supertype of the success typing."}
 ]

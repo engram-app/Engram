@@ -106,6 +106,16 @@ defmodule Engram.Repo.TenancyGuardTest do
              ]) == :bypassed
     end
 
+    # The discovery policies read across tenants when no tenant is set, so
+    # they must stay scoped TO their lookup roles (#1867, #2916).
+    test "a discovery policy re-opened to every role is a bypass" do
+      assert as_app([
+               "ALTER POLICY subscriptions_discovery ON subscriptions TO PUBLIC"
+             ]) == :bypassed
+
+      assert as_app(["ALTER POLICY api_keys_discovery ON api_keys TO PUBLIC"]) == :bypassed
+    end
+
     test "a table with no tenant policy is a bypass" do
       assert as_app([
                "DROP POLICY tenant_isolation_rebuild_manifest_vaults ON rebuild_manifest_vaults"

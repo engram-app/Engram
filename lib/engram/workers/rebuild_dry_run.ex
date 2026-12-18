@@ -64,7 +64,7 @@ defmodule Engram.Workers.RebuildDryRun do
 
   defp coordinate(self_id) do
     queued = MapSet.new(planner_user_ids())
-    missing = Enum.reject(TenantScan.user_ids(), &MapSet.member?(queued, &1))
+    missing = Enum.reject(TenantScan.stream_user_ids(), &MapSet.member?(queued, &1))
 
     _ =
       missing

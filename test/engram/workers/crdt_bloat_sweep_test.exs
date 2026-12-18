@@ -380,11 +380,12 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
 
       attach()
 
-      # No baseline on the first run: the keys are absent, not a fake 0.
+      # No baseline on the first run: the keys are nil, not a fake 0 (and
+      # not absent: Peep records 1 for an absent key, Engram.PromEx.StorageTest).
       assert :ok = perform_job(CrdtBloatSweep, %{})
       assert_receive {:sweep, first, _}
-      refute Map.has_key?(first, :save_rate_max_per_hour)
-      refute Map.has_key?(first, :notes_save_rate_over_threshold)
+      assert Map.fetch!(first, :save_rate_max_per_hour) == nil
+      assert Map.fetch!(first, :notes_save_rate_over_threshold) == nil
 
       bump_version!(user, looping, 200)
       bump_version!(user, steady, 50)

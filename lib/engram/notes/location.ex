@@ -102,10 +102,11 @@ defmodule Engram.Notes.Location do
   writes next to, deletes and restores notes under a folder moved without
   a cascade correctly; 2 also serves such a move to plugins older than S4
   (the moved-folder feed, `Engram.Notes.list_moved_changes/4`, the manifest's
-  moved seq, shown-path announces). The S5 writer moves folders that way
-  only while every node answers at least `Engram.Folders.WriteStop`'s level
-  (`Engram.Cluster.Readiness.peers_report/4`); an older build has no such
-  function, or a lower level, and counts as behind.
+  moved seq, shown-path announces). This build no longer asks peers for it,
+  but every release from the rollback floor up to T1e does (over `:erpc`,
+  `Engram.Cluster.Readiness.peers_report/4`, which counts a missing function
+  as behind and falls back to the cascade), so it stays until the floor
+  passes the first release without the asking side.
   """
   @spec s5_reads() :: 2
   def s5_reads, do: 2
@@ -842,6 +843,34 @@ defmodule Engram.Notes.Location do
         shown = Map.new(put_paths(user, bare), &{&1.id, &1})
         Enum.map(notes, &Map.get(shown, &1.id, &1))
     end
+  end
+
+  @doc """
+  `notes` (distinct encrypted `%Note{}` rows of one user) decrypted in one
+  batch (`Crypto.decrypt_notes_batch/2`), in order: each `{:ok, note}`
+  located, or its own decrypt error, so one bad row never fails the batch.
+  `:keyless` fills only a missing path (`with_paths/2`), as the index
+  workers read a note; `{:shown, chains}` puts every note where it is shown
+  (`put_paths/3`). For batch readers that tolerate a bad row: search hits
+  and the kwsearch bulk load.
+  """
+  @spec decrypt_located(
+          Engram.Accounts.User.t(),
+          [Engram.Notes.Note.t()],
+          :keyless | {:shown, [map()] | nil | :read}
+        ) :: [{:ok, Engram.Notes.Note.t()} | term()]
+  def decrypt_located(user, notes, mode) do
+    results = Crypto.decrypt_notes_batch(notes, user)
+    plain = for {:ok, note} <- results, do: note
+
+    located =
+      case mode do
+        :keyless -> with_paths(user, plain)
+        {:shown, chains} -> put_paths(user, plain, chains)
+      end
+
+    by_id = Map.new(located, &{&1.id, {:ok, &1}})
+    Enum.zip_with(notes, results, &Map.get(by_id, &1.id, &2))
   end
 
   @doc """

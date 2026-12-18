@@ -108,12 +108,7 @@ defmodule EngramWeb.Plugs.SettleUnreadBodyTest do
     setup do
       test = self()
 
-      {:ok, pid} =
-        start_supervised(
-          {Bandit, plug: {Catcher, test}, port: 0, ip: :loopback, startup_log: false}
-        )
-
-      {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+      port = EngramWeb.TestBandit.start!(plug: {Catcher, test})
       id = "settle-#{inspect(make_ref())}"
 
       :telemetry.attach(

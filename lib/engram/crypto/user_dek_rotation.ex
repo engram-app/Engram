@@ -741,12 +741,15 @@ defmodule Engram.Crypto.UserDekRotation do
         end
       end)
 
-    if attachment.encryption_version == 2,
+    # Formats 2 and 3 seal under a per-file key (a v3 row's index is under
+    # that key too, so it is untouched); an unknown format raises here and
+    # the rotation transaction rolls back instead of recrypting it as v1.
+    if Engram.Attachments.Format.segmented?(attachment),
       do: rewrap_file_key(attachment, old_dek, new_dek, new_dek_version),
       else: recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version)
   end
 
-  # Format v2: the DEK wraps only the per-file key. Rewrapping those 32 bytes
+  # Formats v2 and v3: the DEK wraps only the per-file key. Rewrapping those 32 bytes
   # is the whole rotation; the blob is never read or written.
   defp rewrap_file_key(attachment, old_dek, new_dek, new_dek_version) do
     att_id = attachment.id
@@ -1750,7 +1753,10 @@ defmodule Engram.Crypto.UserDekRotation do
       Oban.insert_all(
         Enum.map(
           batch,
-          &EmbedNote.new_debounced(&1, user_id, priority: EmbedNote.backfill_priority())
+          &EmbedNote.new_debounced(&1, user_id,
+            priority: EmbedNote.backfill_priority(),
+            reason: :dek_guard
+          )
         )
       )
     end)

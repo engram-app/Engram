@@ -2,7 +2,9 @@
 export every name in EXPORTS (without them, the linker could drop the code
 under test and the import check would pass vacuously).
 
-Usage: python3 imports.py module.wasm
+Usage: python3 imports.py module.wasm [export ...]
+(the exports default to EXPORTS, wasm_guard's; the web app's module passes
+its own, see native/engram_wasm)
 
 The clients will run engram_core as wasm32 with nothing from their host but
 memory: callers draw nonces, so no entropy import (were ring's RNG to become
@@ -13,8 +15,8 @@ and no WASI. Reads the import section by hand; no wasm toolchain needed.
 import sys
 
 ALLOWED = set()  # (module, name) pairs; none today.
-# One per engram_core module a client links: envelope, then segment.
-EXPORTS = ("guard_roundtrip", "guard_segment_roundtrip")
+# One per engram_core module a client links: envelope, segment v2, segment v3.
+EXPORTS = ("guard_roundtrip", "guard_segment_roundtrip", "guard_segment_v3_roundtrip")
 
 
 def leb(b, i):
@@ -86,11 +88,12 @@ def imports(b):
 
 if __name__ == "__main__":
     wasm = open(sys.argv[1], "rb").read()
-    missing = [e for e in EXPORTS if e not in set(exports(wasm))]
+    wanted = sys.argv[2:] or EXPORTS
+    missing = [e for e in wanted if e not in set(exports(wasm))]
     if missing:
         sys.exit(f"::error::{sys.argv[1]} does not export {missing}")
     found = list(imports(wasm))
     bad = [imp for imp in found if imp not in ALLOWED]
-    print(f"exports {list(EXPORTS)}; {len(found)} import(s): {found}")
+    print(f"exports {list(wanted)}; {len(found)} import(s): {found}")
     if bad:
         sys.exit(f"::error::{sys.argv[1]} imports from its host: {bad}")

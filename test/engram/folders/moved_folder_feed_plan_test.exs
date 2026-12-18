@@ -12,7 +12,7 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
 
   import Ecto.Query
 
-  alias Engram.{Crypto, Folders, Notes, QueryPlan, Repo, ServiceConfig}
+  alias Engram.{Crypto, Folders, Notes, QueryPlan, Repo}
   alias Engram.Folders.Folder
   alias Engram.Notes.MovedFeedSql
 
@@ -20,7 +20,6 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
 
   setup %{user: user, vault: vault} do
     {:ok, user} = Crypto.ensure_user_dek(user)
-    ServiceConfig.put_override(:folder_ops, true)
 
     for f <- ~w(x y), i <- 1..4 do
       {:ok, _} =

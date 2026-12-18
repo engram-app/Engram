@@ -79,6 +79,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `STORAGE_HOST` | unset | Endpoint host override for MinIO / non-AWS S3. |
 | `STORAGE_SCHEME` | `https://` | Used only when `STORAGE_HOST` set. |
 | `STORAGE_PORT` | `443` | Used only when `STORAGE_HOST` set. |
+| `ATTACHMENT_VERIFY_V3_LIMIT` | `1` | Per-node concurrency of the `attachment_verify_v3` Oban queue (read-back verify of format-3, compressed attachments; about 48 MiB peak per job). A task-definition change, no release. Raise only if the node's memory allows (spec 2026-12-16-attachments-v3-compression.md section 6). Anything but a positive integer refuses to boot. |
 
 ## Embedding (Voyage / Ollama)
 
@@ -147,6 +148,8 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `KWSEARCH_CA_PEM` | unset | The same CA as inline PEM (for a secret injected as env, e.g. ECS `secrets`); wins over `KWSEARCH_CA_FILE`. A value holding no certificate refuses to boot. Public cert, not secret, but usually stored beside the token keys. |
 | `KWSEARCH_TOKEN_KEYS` |, (required with `KEYWORD_FEED=on`) | HMAC keys for the per-request kwsearch tokens: `current` or `current,next` during a rotation. Secret. |
 | `KWSEARCH_TIMEOUT_MS` | `1000` | kwsearch search receive timeout; past it hybrid search goes dense-only. |
+| `KWSEARCH_BREAKER_FAILURES` | `5` | kwsearch legs in a row that time out, 5xx, 429 or fail to connect before the circuit breaker opens (`KeywordStore.Tantivy.Breaker`). |
+| `KWSEARCH_BREAKER_OPEN_MS` | `30000` | How long the open breaker skips kwsearch (searches go straight to the fallback) before one probe leg. |
 | `KWSEARCH_FEED_MAX_AGE_H` | `48` | Hard maximum age of a `keyword_feed` row (`TrimKeywordFeed`). The F2 horizon, confirmed by Todd 2026-11-26 (applied rows go after 10 minutes). |
 | `KWSEARCH_SNAPSHOT_RETENTION_DAYS` | `30` | kwsearch snapshot retention; `keyword_deletions` rows are kept this plus 7 days. |
 | `KWSEARCH_FEED_DB_PASSWORD` | unset | Password of the `kwsearch_feed` reader role, applied as a SCRAM verifier on boot when the feed is on. Secret. |

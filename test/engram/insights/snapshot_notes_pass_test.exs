@@ -195,6 +195,23 @@ defmodule Engram.Insights.SnapshotNotesPassTest do
     assert Repo.get_by!(VaultDailyMetric, vault_id: vault.id, date: day).folders == 2
   end
 
+  # A count of a NOT NULL id reads the heap for each row; `count(*)` lets
+  # the per-vault index answer it alone (note_links, prod 2026-12-12: cost
+  # 1,760 vs 408, 4.5 s). Red before: links, folders and attachments were
+  # counted as `count(x."id")`.
+  test "the snapshot counts rows, never a column" do
+    fixtures()
+    {_, queries} = QueryRecorder.record(fn -> Snapshot.run() end)
+    me = self()
+    mine = for %{pid: ^me, sql: sql} <- queries, do: sql
+
+    assert Enum.any?(mine, &(&1 =~ "note_links" and &1 =~ "count(*)")),
+           "no note_links count recorded"
+
+    refute Enum.any?(mine, &(&1 =~ ~r/count\(\w+\."id"\)/)),
+           "a snapshot count reads a column:\n" <> QueryRecorder.format(queries)
+  end
+
   # Red before: the statement planned two scans of `notes`, one per subquery.
   test "the vault scan reads notes once" do
     fixtures()

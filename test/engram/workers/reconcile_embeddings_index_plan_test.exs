@@ -216,13 +216,18 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
   # backlog predicate (no dense vectors), so every sweep read and rejected it
   # (prod 2026-11-02: 1,662 entries, all parked). `notes_reconcile_due_v2`
   # leaves out a parked note whose content is unchanged, so a sweep reads the
-  # notes that can be due, not every parked one. On the 7th run, custom and
+  # notes that can be due, not every parked one. `notes_reconcile_due_v3`
+  # (SQL phase 2, A1) also leaves out a floor-tier (keyword-only) note: it
+  # is never densely indexed, so v2 held it forever and every sweep fetched
+  # and rejected it (prod 2026-12-12: 14,070 of v2's 32,945 entries in 3
+  # tenants). With floor notes seeded v3 is the smaller index, so the
+  # planner must pick it over v2. On the 7th run, custom and
   # generic plan alike, with seq scans off: the planner costs the sweep as
   # matching most of the table (`embed_hash <> content_hash` is a default
   # 0.995), so on a test-sized table a seq scan and sort can win, and did on
   # CI once `subscriptions` had been vacuumed or ANALYZEd while empty (its
   # EXISTS then costs 0). What is asserted is that v2 CAN serve the sweep.
-  test "the sweep reads notes_reconcile_due_v2, which holds no unchanged park" do
+  test "the sweep reads notes_reconcile_due_v3: no unchanged park, no floor note" do
     user = insert(:user)
     vault = insert(:vault, user: user)
     # An empty bucket: the sweep's backstop wake leaves the parks parked.
@@ -244,6 +249,17 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
         embed_budget_parked: true,
         embed_budget_parked_at: DateTime.utc_now(),
         embed_retry_after: EmbedNote.parked_until_edited()
+      )
+
+    # Floor-tier notes: content unchanged, no dense vectors by design. In v2,
+    # not in v3, and never due.
+    floors =
+      insert_list(@indexed, :note,
+        user: user,
+        vault: vault,
+        embed_hash: @done,
+        dense_indexed_hash: nil,
+        index_tier: "floor"
       )
 
     due = insert(:note, user: user, vault: vault, embed_hash: nil)
@@ -277,9 +293,11 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
     assert_enqueued(worker: EmbedNote, args: %{"note_id" => due.id})
 
     for plan <- [custom, generic] do
-      assert plan =~ "notes_reconcile_due_v2", plan
-      refute plan =~ ~r/notes_reconcile_due\b(?!_v2)/, plan
+      assert plan =~ "notes_reconcile_due_v3", plan
+      refute plan =~ ~r/notes_reconcile_due(_v2)?\b/, plan
     end
+
+    refute_enqueued(worker: EmbedNote, args: %{"note_id" => hd(floors).id})
 
     # The parks were never stamped: no sweep picked them.
     ids = Enum.map(parked, & &1.id)
@@ -300,7 +318,7 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
   # The index leaves a park out only while its content is unchanged: an
   # edited one stays in it, so a sweep still finds it when the edit's own
   # job was lost.
-  test "an edited park stays in notes_reconcile_due_v2 and is swept" do
+  test "an edited park stays in the reconcile index and is swept" do
     user = insert(:user)
     vault = insert(:vault, user: user)
     insert(:user_limit_override, user: user, key: "embed_token_bucket", value: %{"v" => 0})

@@ -81,8 +81,11 @@ defmodule Engram.PromEx.Search do
   @stop_event [:engram, :search, :request, :stop]
   @degraded_event [:engram, :search, :degraded]
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
+  @failed_event [:engram, :search, :failed]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
+  @keyword_breaker_event [:engram, :search, :keyword_breaker]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
+  @keyword_repair_event [:engram, :keyword_reconcile, :repair]
   @feed_trim_event [:engram, :keyword_feed, :trim]
   @hit_dropped_event [:engram, :search, :hit_dropped]
   @text_missing_event [:engram, :search, :text_missing]
@@ -201,19 +204,46 @@ defmodule Engram.PromEx.Search do
           description: "Searches that degraded to a single leg (embed failure).",
           tags: [:leg, :reason]
         ),
-        # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed or timed
-        # out: hybrid went dense-only (`outcome: :dense_only`) or a keyword
-        # search returned an error (`:keyword_degraded`). Bounded reasons.
+        # A search that returned an error (the caller sees "Search
+        # unavailable."), by the store it failed in and a bounded reason.
+        counter(
+          metric_prefix ++ [:failed, :total],
+          event_name: @failed_event,
+          description: "Searches that failed, by store and reason.",
+          tags: [:store, :reason]
+        ),
+        # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed, timed out
+        # or was rebuilding: hybrid went dense-only (`outcome: :dense_only`),
+        # a keyword search read the sparse store instead (`:sparse`), or,
+        # with sparse writes stopped, returned an error (`:keyword_degraded`,
+        # a 503 to the caller). Bounded reasons (`status_503`, `:timeout`).
         counter(
           metric_prefix ++ [:keyword_fallback, :total],
           event_name: @keyword_fallback_event,
           description: "Searches whose kwsearch keyword leg failed, by outcome and reason.",
           tags: [:outcome, :reason]
         ),
+        # The kwsearch circuit breaker (`KeywordStore.Tantivy.Breaker`):
+        # transitions by state (`open`, `half_open`, `closed`) and bounded
+        # reason, and this node's state (0 closed, 1 half-open, 2 open; a
+        # node that never tripped has no series). Alert on state 2.
+        counter(
+          metric_prefix ++ [:keyword_breaker_transitions, :total],
+          event_name: @keyword_breaker_event,
+          description: "kwsearch circuit breaker state changes, by state and reason.",
+          tags: [:state, :reason]
+        ),
+        last_value(
+          metric_prefix ++ [:keyword_breaker_state],
+          event_name: @keyword_breaker_event,
+          measurement: :state,
+          description: "kwsearch circuit breaker on this node: 0 closed, 1 half-open, 2 open."
+        ),
         # Shadow compare (roadmap P2 task 8, `KeywordStore.Shadow`): sampled
         # searches whose keyword leg also ran on kwsearch, never served. The
         # parity gate reads the overlap percent; outcome `error` counts a
-        # kwsearch that was down or rebuilding.
+        # kwsearch that was down or rebuilding, `skipped` one behind an open
+        # breaker.
         counter(
           metric_prefix ++ [:keyword_shadow, :total],
           event_name: @keyword_shadow_event,
@@ -221,9 +251,10 @@ defmodule Engram.PromEx.Search do
           tags: [:outcome]
         ),
         # The kwsearch reconcile (`ReconcileKeywordIndex`): runs by outcome
-        # (`halted` is a walk stopped on an error, rotation or kwsearch), and
-        # notes pushed and skipped. A walk that skips notes never tells
-        # kwsearch it is rebuilt: alert on skipped > 0 and on halted runs.
+        # (`halted` is a walk stopped on an error, rotation or kwsearch;
+        # `crashed` a run that raised, its job discarded), and notes pushed
+        # and skipped. A walk that skips notes never tells kwsearch it is
+        # rebuilt: alert on skipped > 0 and on halted or crashed runs.
         counter(
           metric_prefix ++ [:keyword_reconcile_runs, :total],
           event_name: @keyword_reconcile_event,
@@ -235,6 +266,16 @@ defmodule Engram.PromEx.Search do
           event_name: @keyword_reconcile_event,
           measurement: :pushed,
           description: "Notes the kwsearch reconcile pushed through /bulk."
+        ),
+        # Notes a diff walk pushed: each one a write the keyword feed should
+        # have made (a missing feed row or a race with one in flight).
+        # Alert on any increase.
+        sum(
+          metric_prefix ++ [:keyword_reconcile_repaired, :total],
+          event_name: @keyword_repair_event,
+          measurement: :notes,
+          description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
+          tags: [:mode]
         ),
         sum(
           metric_prefix ++ [:keyword_reconcile_skipped, :total],

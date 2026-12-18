@@ -330,6 +330,29 @@ describe("uploadInParts", () => {
 			expect(del).not.toHaveBeenCalled();
 		});
 
+		// The first complete committed, its answer was lost, and another write
+		// replaced the file before the retry: the server proves it with 404
+		// upload_superseded. Done (no row), not an error. Engram#2977.
+		it("a complete lost in transport, then 404 upload_superseded: done, no DELETE", async () => {
+			let completes = 0;
+			post.mockImplementation((path: string) => {
+				if (path === "/attachment-uploads") {
+					return Promise.resolve({ upload_id: "u1", part_size: PART, part_count: 1 });
+				}
+				completes += 1;
+				return completes === 1
+					? Promise.reject(new TypeError("network"))
+					: Promise.reject(new ApiError(404, "upload_superseded"));
+			});
+			get.mockResolvedValue({ done: [1], part_count: 1, part_size: PART, completed: true });
+
+			const out = await uploadInParts(bigFile(PART + 1), "big.bin", { backoffMs: 0 });
+
+			expect(out).toEqual({ attachment: null });
+			expect(putRaw).toHaveBeenCalledTimes(1);
+			expect(del).not.toHaveBeenCalled();
+		});
+
 		it("DELETEs after a definite terminal refusal on complete", async () => {
 			post.mockImplementation((path: string) =>
 				path === "/attachment-uploads"

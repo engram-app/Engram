@@ -36,18 +36,24 @@ defmodule Engram.Test.ObanWorkers do
   @doc "The configured Oban Cron crontab, as `{expression, worker}` pairs."
   @spec crontab() :: [{String.t(), module()}]
   def crontab do
+    # An entry may carry job opts (`{expr, worker, args: ...}`); the schedule
+    # checks only care about the expression and the worker.
+    raw_crontab()
+    |> Enum.map(fn
+      {expr, worker} -> {expr, worker}
+      {expr, worker, _opts} -> {expr, worker}
+    end)
+  end
+
+  @doc "The configured Oban Cron crontab as written, job opts included."
+  @spec raw_crontab() :: [{String.t(), module()} | {String.t(), module(), keyword()}]
+  def raw_crontab do
     :engram
     |> Application.get_env(Oban)
     |> Keyword.fetch!(:plugins)
     |> Enum.find_value(fn
       {Oban.Plugins.Cron, opts} -> Keyword.fetch!(opts, :crontab)
       _ -> nil
-    end)
-    # An entry may carry job opts (`{expr, worker, args: ...}`); the schedule
-    # checks only care about the expression and the worker.
-    |> Enum.map(fn
-      {expr, worker} -> {expr, worker}
-      {expr, worker, _opts} -> {expr, worker}
     end)
   end
 

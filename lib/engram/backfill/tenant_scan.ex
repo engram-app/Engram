@@ -41,6 +41,9 @@ defmodule Engram.Backfill.TenantScan do
 
   require Logger
 
+  # User ids per keyset page (`stream_user_ids/0`).
+  @user_page 1_000
+
   @doc """
   Call `fun` once per user id, inside that user's tenant context, and
   concatenate the lists it returns.
@@ -50,8 +53,6 @@ defmodule Engram.Backfill.TenantScan do
   """
   @spec flat_map_users((Ecto.UUID.t() -> list())) :: list()
   def flat_map_users(fun) when is_function(fun, 1) do
-    ids = user_ids()
-
     # Each user is its own committed transaction, so a failure midway leaves
     # real work already done. The old single-statement INSERT was all-or-
     # nothing; this is not, so the progress count is logged BEFORE re-raising —
@@ -59,7 +60,7 @@ defmodule Engram.Backfill.TenantScan do
     # run did nothing or almost everything. Every caller is idempotent, so
     # re-running from the top is safe; knowing how far it got is what decides
     # whether that is necessary.
-    ids
+    stream_user_ids()
     |> Enum.reduce({[], 0}, fn user_id, {acc, done} ->
       case Repo.with_tenant(user_id, fn -> fun.(user_id) end) do
         {:ok, rows} when is_list(rows) ->
@@ -70,7 +71,7 @@ defmodule Engram.Backfill.TenantScan do
 
         {:error, _} = err ->
           Logger.error(
-            "tenant scan aborted at user #{user_id} after #{done}/#{length(ids)} users " <>
+            "tenant scan aborted at user #{user_id} after #{done} users " <>
               "(work already committed is NOT rolled back; re-running is safe): #{Engram.Logger.Metadata.safe_reason(err)}"
           )
 
@@ -125,12 +126,42 @@ defmodule Engram.Backfill.TenantScan do
   end
 
   @doc """
-  Every user id. No tenant context needed: `users` is not a tenant table, so
-  no RLS policy applies and no `prepare_query/3` guard fires.
+  Every user id, as one list. Only for a caller that needs the whole list at
+  once (a shuffle); anything that walks users one by one takes
+  `stream_user_ids/0`, which never holds them all. No tenant context needed:
+  `users` is not a tenant table, so no RLS policy applies and no
+  `prepare_query/3` guard fires.
   """
   @spec user_ids() :: [Ecto.UUID.t()]
-  def user_ids do
-    from(u in User, select: u.id) |> Repo.all()
+  def user_ids, do: Enum.to_list(stream_user_ids())
+
+  @doc """
+  Every user id in key order, read lazily in keyset pages (`id > last ORDER
+  BY id LIMIT page`, the primary key), so a walk over every user holds one
+  page, not one list of every user (12-03 audit F7: 1M users would be a
+  1M-element list per hourly run). Each page is its own statement, read
+  when the walk reaches it.
+  """
+  @spec stream_user_ids() :: Enumerable.t()
+  def stream_user_ids do
+    page = Application.get_env(:engram, :tenant_scan_user_page, @user_page)
+
+    :start
+    |> Stream.unfold(fn
+      :done ->
+        nil
+
+      last ->
+        ids = user_id_page(last, page)
+        {ids, if(length(ids) == page, do: List.last(ids), else: :done)}
+    end)
+    |> Stream.flat_map(& &1)
+  end
+
+  defp user_id_page(last, page) do
+    query = from(u in User, order_by: u.id, select: u.id, limit: ^page)
+    query = if last == :start, do: query, else: where(query, [u], u.id > ^last)
+    Repo.all(query)
   end
 
   @doc """

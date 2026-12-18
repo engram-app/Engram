@@ -150,7 +150,7 @@ defmodule Engram.DataMigrations.NameTerms do
         probe.(repo, query)
 
       :per_user ->
-        TenantScan.user_ids()
+        TenantScan.stream_user_ids()
         |> Enum.any?(fn uid ->
           {:ok, found?} =
             Repo.with_tenant(uid, fn ->

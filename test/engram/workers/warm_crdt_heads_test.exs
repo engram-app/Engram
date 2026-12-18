@@ -5,8 +5,11 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   import Ecto.Query
 
   alias Engram.{Crypto, Notes, Vaults}
+  alias Engram.Test.ObanWorkers
   alias Engram.Vaults.Vault
   alias Engram.Workers.{BackfillCrdtHead, WarmCrdtHeads}
+
+  @start "00000000-0000-0000-0000-000000000000"
 
   setup do
     user = insert(:user)
@@ -40,10 +43,48 @@ defmodule Engram.Workers.WarmCrdtHeadsTest do
   end
 
   test "is an hourly cron on the maintenance queue" do
-    crontab = Engram.Test.ObanWorkers.crontab()
+    crontab = ObanWorkers.crontab()
 
     assert {"48 * * * *", WarmCrdtHeads} in crontab
     assert WarmCrdtHeads.__opts__()[:queue] == :maintenance
+  end
+
+  # Red before the change: one cron entry, and every run enqueued a vault walk.
+  test "runs the vault walk once a day, by its own cron entry" do
+    assert {"40 10 * * *", WarmCrdtHeads, args: %{"walk" => true}} in ObanWorkers.raw_crontab()
+  end
+
+  # The walk reads every note of each vault with a cold candidate: daily
+  # heavy work, so it runs in the 10:00-11:15 UTC window and stays out of
+  # the 00-03 UTC bulk-import hours (docs/context/oban-scheduling-model.md).
+  # Red at 03:37.
+  test "the daily vault walk runs in the off-peak heavy window" do
+    [walk] =
+      for {expr, WarmCrdtHeads, opts} <- ObanWorkers.raw_crontab(),
+          opts[:args] == %{"walk" => true},
+          do: Oban.Cron.Expression.parse!(expr)
+
+    [hour] = MapSet.to_list(walk.hours)
+    [minute] = MapSet.to_list(walk.minutes)
+    assert (hour * 60 + minute) in (10 * 60)..(11 * 60 + 15)
+  end
+
+  test "the hourly run names the cold notes", %{user: u, vault: v} do
+    assert :ok = perform_job(WarmCrdtHeads, %{})
+    assert [job] = all_enqueued(worker: BackfillCrdtHead)
+    assert %{"user_id" => uid, "vault_id" => vid, "note_ids" => [_]} = job.args
+    assert {uid, vid} == {u.id, v.id}
+  end
+
+  test "the daily run enqueues the vault walk", %{user: u, vault: v} do
+    assert :ok = perform_job(WarmCrdtHeads, %{"walk" => true})
+
+    assert_enqueued(
+      worker: BackfillCrdtHead,
+      args: %{"user_id" => u.id, "vault_id" => v.id, "cursor" => @start}
+    )
+
+    refute Enum.any?(all_enqueued(worker: BackfillCrdtHead), &Map.has_key?(&1.args, "note_ids"))
   end
 
   test "enqueues the head backfill when a NULL-head note exists", %{user: u, vault: v} do

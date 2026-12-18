@@ -13,8 +13,12 @@ defmodule Engram.KeywordStore.Tantivy do
   keyword leg (kwsearch) in parallel and fuses them by point id
   (`Engram.Vector.Qdrant.fuse/4`). A keyword leg that fails or times out
   leaves the search dense-only and counts
-  `[:engram, :search, :keyword_fallback]`; `search/2` (keyword mode) returns
-  `{:error, :keyword_degraded}` instead, never an empty list.
+  `[:engram, :search, :keyword_fallback]`; `search/3` (keyword mode) reads
+  its `on_down` store instead (the sparse store, while it is written:
+  `Engram.KeywordStore.search/2`), or with none returns
+  `{:error, :keyword_degraded}`, never an empty list. While the kwsearch
+  circuit breaker is open (`Tantivy.Breaker`) no leg starts: the same
+  fallback runs at once, counted with reason `breaker_open`.
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
@@ -23,6 +27,7 @@ defmodule Engram.KeywordStore.Tantivy do
   """
 
   alias Engram.KeywordStore.FeedKey
+  alias Engram.KeywordStore.Tantivy.Breaker
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Logger.Metadata
@@ -36,11 +41,11 @@ defmodule Engram.KeywordStore.Tantivy do
   @doc "Term counts per new chunk (before the transaction); `in_commit/3` writes them."
   @spec feed_terms([map()], FeedKey.t()) :: [{String.t(), binary()}]
   def feed_terms([], _key), do: []
-  # The unedited Welcome note (security F3): no terms.
-  def feed_terms(_entries, %FeedKey{index?: false}), do: []
-
   # An entry the sparse encode already counted carries `:terms` (one
-  # tokenizing pass, review #13); only the rest are tokenized here.
+  # tokenizing pass, review #13); only the rest are tokenized here. A seed
+  # section's entry carries empty terms (security F3, `Engram.Indexing`):
+  # a doc with no terms, so kwsearch's point set still equals the chunk
+  # rows (the reconcile's digest, `Tantivy.Digest`).
   def feed_terms(entries, %FeedKey{filter_key: filter_key, language: language}) do
     {counted, todo} = Enum.split_with(entries, &Map.has_key?(&1, :terms))
     texts = Enum.map(todo, &Map.fetch!(&1, :text))
@@ -104,11 +109,52 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  @spec search(map(), keyword()) :: {:ok, [map()]} | {:error, :keyword_degraded}
-  def search(sparse, search_opts) do
-    case keyword_leg(sparse, search_opts) do
-      {:ok, _hits} = ok -> ok
-      {:error, reason} -> fallback(reason, :keyword_degraded)
+  @doc """
+  Keyword-only search. A failed kwsearch leg (down, timed out, rebuilding,
+  or raised, as Finch does on a saturated pool) runs `on_down` and counts `outcome: :sparse`; with no `on_down` it
+  returns `{:error, :keyword_degraded}` and counts that outcome.
+  """
+  @spec search(map(), keyword(), (-> {:ok, [map()]} | {:error, term()}) | nil) ::
+          {:ok, [map()]} | {:error, term()}
+  def search(sparse, search_opts, on_down \\ nil) do
+    case sparse |> start_leg(search_opts) |> await_leg() do
+      {:ok, hits} ->
+        {:ok, with_vectors(hits, search_opts)}
+
+      {:error, reason} when is_function(on_down, 0) ->
+        _ = fallback(reason, :sparse)
+        on_down.()
+
+      {:error, reason} ->
+        fallback(reason, :keyword_degraded)
+    end
+  end
+
+  # kwsearch answers ids and scores. A keyword-only search that diversifies
+  # (`with_vector: true`, set by `Engram.Search` when MMR runs) needs each
+  # hit's dense vector, which the sparse store returns with its hits: one
+  # batched retrieve by point id (`Qdrant.attach_vectors/2`, as hybrid
+  # fusion does). A hit the vector service lacks, or a failed retrieve,
+  # leaves `vector: nil`; MMR scores such a hit by relevance alone
+  # (`Engram.Search.MMR`), so the page still answers.
+  defp with_vectors([], _search_opts), do: []
+
+  defp with_vectors(hits, search_opts) do
+    if Keyword.get(search_opts, :with_vector, false) do
+      case Qdrant.attach_vectors(nil, hits) do
+        {:ok, hits} ->
+          hits
+
+        {:error, reason} ->
+          Logger.warning(
+            "keyword hits without dense vectors",
+            Metadata.with_category(:warning, :search, reason: Metadata.safe_reason(reason))
+          )
+
+          Enum.map(hits, &Map.put(&1, :vector, nil))
+      end
+    else
+      hits
     end
   end
 
@@ -121,56 +167,106 @@ defmodule Engram.KeywordStore.Tantivy do
   @doc "`hybrid_search/3`'s legs (dense, then keyword unless it failed), unfused."
   @spec hybrid_legs(term(), map(), keyword()) :: {:ok, [[map()]]} | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts) do
-    # Unlinked: a crash in the keyword leg must leave the search dense-only.
-    keyword =
-      Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
-        keyword_leg(sparse, search_opts)
-      end)
-
+    keyword = start_leg(sparse, search_opts)
     dense_leg = Qdrant.search(nil, dense, Keyword.put(search_opts, :with_vector, false))
-    keyword = Task.yield(keyword, timeout() + 100) || Task.shutdown(keyword, :brutal_kill)
+    keyword = await_leg(keyword)
 
     with {:ok, dense_hits} <- dense_leg do
       case keyword do
-        {:ok, {:ok, hits}} ->
+        {:ok, hits} ->
           {:ok, [dense_hits, hits]}
 
-        other ->
-          _ = fallback(reason(other), :dense_only)
+        {:error, reason} ->
+          _ = fallback(reason, :dense_only)
           {:ok, [dense_hits]}
       end
     end
   end
 
+  # The kwsearch leg of a live search, keyword-only and hybrid alike: in an
+  # unlinked task bounded by the client timeout, so a raise (Finch raises on
+  # a saturated pool), a crash or a hang is a failed leg the caller falls
+  # back from, never the search's own error (`Search.Gate.pool_busy/2` would
+  # read that pool raise as a busy vector store). With the breaker open no
+  # task starts and the leg is a failure at once (no timeout to wait out).
+  defp start_leg(sparse, search_opts) do
+    case Breaker.acquire() do
+      {:ok, ticket} ->
+        task =
+          Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
+            keyword_leg(sparse, search_opts)
+          end)
+
+        {ticket, task}
+
+      :open ->
+        :breaker_open
+    end
+  end
+
+  defp await_leg(:breaker_open), do: {:error, :breaker_open}
+
+  defp await_leg({ticket, task}) do
+    leg =
+      case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
+        {:ok, :no_request} -> :no_request
+        {:ok, {:ok, _hits} = ok} -> ok
+        other -> {:error, reason(other)}
+      end
+
+    :ok = Breaker.release(ticket, leg)
+    answer(leg)
+  end
+
   @doc """
   The keyword leg alone, with no fallback accounting: the shadow compare's
   read (`Engram.KeywordStore.Shadow`), whose failures are its own metric.
+  Behind the same breaker as live legs: `{:error, :breaker_open}` while it
+  is open, and its failures count toward opening it.
   """
   @spec keyword_hits(map(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def keyword_hits(sparse, search_opts), do: keyword_leg(sparse, search_opts)
+  def keyword_hits(sparse, search_opts) do
+    case Breaker.acquire() do
+      {:ok, ticket} ->
+        leg = keyword_leg(sparse, search_opts)
+        :ok = Breaker.release(ticket, leg)
+        answer(leg)
 
+      :open ->
+        {:error, :breaker_open}
+    end
+  end
+
+  # No active vault: nothing to read, so no request (kwsearch would answer
+  # 400 to an empty list, counted as a fallback). `:no_request`, not an
+  # empty answer, so the breaker never reads it as kwsearch being healthy.
   defp keyword_leg(sparse, search_opts) do
     user_id = Keyword.fetch!(search_opts, :user_id)
-    # No active vault: nothing to read, so no request (kwsearch would answer
-    # 400 to an empty list, counted as a fallback).
+
     case vault_ids(to_string(user_id), Keyword.get(search_opts, :vault_id)) do
-      [] -> {:ok, []}
+      [] -> :no_request
       vaults -> Client.search(to_string(user_id), vaults, sparse.indices, search_opts)
     end
   end
+
+  defp answer(:no_request), do: {:ok, []}
+  defp answer(result), do: result
 
   defp reason({:ok, {:error, reason}}), do: reason
   defp reason({:exit, _}), do: :kwsearch_crashed
   defp reason(nil), do: :timeout
 
-  # Bounded reason only (`Metadata.safe_reason`), never a response body.
+  # Bounded reason only (`Client.reason_label/1`), never a response body. A
+  # leg the open breaker refused logs nothing: the breaker logged opening.
   defp fallback(reason, outcome) do
-    label = reason_label(reason)
+    label = Client.reason_label(reason)
 
-    Logger.warning(
-      "keyword leg failed: #{outcome}",
-      Metadata.with_category(:warning, :search, reason: label)
-    )
+    if reason != :breaker_open do
+      Logger.warning(
+        "keyword leg failed: #{outcome}",
+        Metadata.with_category(:warning, :search, reason: label)
+      )
+    end
 
     :telemetry.execute([:engram, :search, :keyword_fallback], %{count: 1}, %{
       outcome: outcome,
@@ -179,10 +275,6 @@ defmodule Engram.KeywordStore.Tantivy do
 
     {:error, :keyword_degraded}
   end
-
-  defp reason_label({:kwsearch_status, status}), do: "status_#{status}"
-  defp reason_label({:kwsearch_transport, mod}), do: Metadata.safe_reason(mod)
-  defp reason_label(reason), do: Metadata.safe_reason(reason)
 
   defp timeout, do: Keyword.get(Engram.ServiceConfig.get(:kwsearch, []), :timeout_ms, 1_000)
 

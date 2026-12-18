@@ -282,14 +282,14 @@ jobs:
         # against the public Engram-obsidian repo, which works fine for
         # Dependabot's low PR volume.
         if: github.actor != 'dependabot[bot]'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
           private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
           owner: engram-app
           repositories: Engram-obsidian
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Compute CI image tag
         id: image-tag
@@ -636,7 +636,7 @@ jobs:
     outputs:
       image: ${{ steps.tag.outputs.image }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Compute image tag
         id: tag
@@ -834,7 +834,7 @@ jobs:
       build-dev-restore: ${{ steps.keys.outputs.build-dev-restore }}
       build-test-restore: ${{ steps.keys.outputs.build-test-restore }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ + deps/ for incremental compile
           # Full history required: the source-mtimes step below runs
@@ -1077,7 +1077,7 @@ jobs:
     if: github.event_name == 'push' && github.ref != 'refs/heads/main' && github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Assert mix.exs version is valid semver
         # release-please now owns version bumps (mix.exs bumped by its Release
@@ -1175,7 +1175,7 @@ jobs:
         # BRANCH="main" — which is the right answer on a Dependabot PR regardless,
         # since no plugin branch is ever named `dependabot/...`.
         if: github.actor != 'dependabot[bot]'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
           private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
@@ -1207,7 +1207,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ and deps/ for incremental compilation
 
@@ -1491,7 +1491,7 @@ jobs:
       # so the API-only tier now needs node. The test ASSERTS npx is present
       # rather than skipping, so if this step is ever removed the gate fails
       # loudly instead of quietly reporting green.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
 
@@ -1706,7 +1706,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-debug-${{ github.sha }}
           path: ci-artifacts/
@@ -1811,7 +1811,7 @@ jobs:
         id: app-token
         # Skipped on Dependabot — see e2e-clerk's App-token step.
         if: github.actor != 'dependabot[bot]'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
           private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
@@ -1843,7 +1843,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ and deps/ for incremental compilation
 
@@ -2242,7 +2242,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-crdt-debug-${{ github.sha }}
           path: ci-artifacts/
@@ -2334,7 +2334,7 @@ jobs:
         id: app-token
         # Skipped on Dependabot — see e2e-clerk's App-token step.
         if: github.actor != 'dependabot[bot]'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
           private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
@@ -2345,7 +2345,7 @@ jobs:
         run: |
           docker compose -f ci/compose.yml -f ci/compose.local.yml -p "$CI_PROJECT" down -v --remove-orphans 2>/dev/null || true
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
 
@@ -2491,7 +2491,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (native/ NIFs)
         # rustup into the runner user's home, once per VM, at the version
@@ -2543,6 +2543,9 @@ jobs:
           cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
           # Reply gzip: time and size per level.
           cargo test -p engram_native --release --locked --all-features gzip_bench -- --ignored --nocapture
+          # Note text derived from the CRDT state (SQL phase 2 B0 gate): p50/p99
+          # per size bucket against today's content_ct read, and native peak.
+          cargo test -p engram_native --release --locked --all-features crdt_text_bench -- --ignored --nocapture
           # Language detection per call (built per call vs shared) and its
           # agreement with the replaced hex lingua NIF, per sample size.
           cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
@@ -2601,13 +2604,41 @@ jobs:
               export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
               "$CC_wasm32_unknown_unknown" --version | head -1
               export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
+              # Same remapped flags as engram_wasm/build.sh, so both wasm32
+              # builds share one fingerprint in the shared target dir.
+              export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
+              export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
               cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
               python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
+              # The web app runs native/engram_core through native/engram_wasm,
+              # committed as frontend/src/wasm/engram_core.wasm (bun-only
+              # builders need no Rust). Rebuild it byte-reproducibly, fail on
+              # any host import, and fail if the committed bytes differ.
+              engram_wasm/build.sh
+              # Kept for the upload step below: a stale-module failure then
+              # hands over the CI-built bytes, for boxes that cannot run a
+              # wasm32 release build themselves.
+              cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
+              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body
+              git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
+                || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
             ' "$SDK" || rc=$?
             [ "$rc" -eq 99 ] || exit "$rc"
           done
           # Three attempts all lost the SDK to a concurrent prune.
           exit 99
+
+      - name: Upload the CI-built engram_core.wasm
+        # Only when the step above failed (stale module or import check):
+        # download it, check it, commit it (native/engram_wasm/build.sh is
+        # the reproducible recipe; this is the same build).
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engram-core-wasm
+          path: ${{ runner.temp }}/engram_core.wasm
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: kwsearch arm64 release binary (native/kwsearch)
         # The prod keyword server runs this binary as a systemd service on an
@@ -2618,7 +2649,7 @@ jobs:
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
       - name: Upload kwsearch arm64 binary
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
           path: |
@@ -2652,7 +2683,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (native/ rust-toolchain.toml pin)
         working-directory: native
@@ -2707,7 +2738,7 @@ jobs:
       QDRANT_URL: http://127.0.0.1:6333
       DATABASE_URL: postgresql://engram:engram@127.0.0.1:5432/engram_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The SAME trixie/OpenSSL 3.5 builder image prebuild-mix pins (read from
       # that job, one source), arm64 variant, with Rust inside. A bare setup-beam
@@ -2805,7 +2836,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, isolated, heavy]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (aarch64 target)
         # Same install and lock as the `native` job's toolchain step.
@@ -2823,7 +2854,7 @@ jobs:
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
           path: |
@@ -2844,13 +2875,13 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: kwsearch-aarch64-linux-gnu
           path: out
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.KWSEARCH_S3_PUSH_ROLE_ARN }}
           aws-region: us-east-1
@@ -2904,7 +2935,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ and deps/ for incremental compilation
 
@@ -3309,7 +3340,7 @@ jobs:
     env:
       PG_CONTAINER: engram-huge-test-${{ github.run_id }}-${{ matrix.shard }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
 
@@ -3407,7 +3438,7 @@ jobs:
     env:
       PG_CONTAINER: engram-pg-repack-${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
 
@@ -3478,7 +3509,7 @@ jobs:
 
       - name: Upload pg_repack logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pg-repack-logs-${{ github.run_id }}
           path: |
@@ -3519,7 +3550,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
 
@@ -3669,7 +3700,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false  # Preserve _build/ and deps/ for incremental compilation
 
@@ -3789,7 +3820,7 @@ jobs:
               sys.exit(1)
           PY
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         # mcp-tdqs needs Node 22+. The e2e-clerk job pins 20 for its own
         # reasons; this job gets its own setup.
         with:
@@ -3950,7 +3981,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need history to diff against origin/main (migrations-immutable
           # check + the audit path-filter guard). depth=50 is plenty for
@@ -4009,6 +4040,16 @@ jobs:
           python3 scripts/lint_workflow_run_blocks.py .github/workflows/*.yml scripts/*.sh test/scripts/*.sh
           bash test/scripts/lint_workflow_run_blocks_test.sh
 
+      - name: Release credentials stay in the release environment
+        # Release credentials live in the `release` environment (main and
+        # release-v* tags only). Fails if a job reads one without declaring
+        # `environment: release`, or runs an unpinned third-party action
+        # next to them or next to an OIDC token.
+        run: |
+          python3 scripts/check_workflow_secret_env.py .github/workflows/*.yml
+          bash test/scripts/check_workflow_secret_env_test.sh
+          bash test/scripts/move_release_secrets_test.sh
+
       - name: Discord release-notes formatter self-check
         # Guards scripts/discord_release_notes.sh (section + scope filtering,
         # link stripping, the 2000-char cap). Its only caller is the
@@ -4055,8 +4096,7 @@ jobs:
         # judged 1 of 20 and passed), skips need a closed ledger row.
         # Also ddl_log_expect: exact boot DDL, including a NEW with none;
         # old_refs: the OLD targets one dispatch runs (latest-release follows
-        # each new release tag); chunks-removal: R4's rollback asserts go red
-        # when OLD serves a point only `chunks` holds; seed_old_flag_era:
+        # each new release tag); seed_old_flag_era:
         # phase 1 leaves names on, else NEW's folder moves are refused (503);
         # migration-ddl.txt lists every new migration's boot DDL, so a PR
         # adding one lists it instead of the first release run going red.
@@ -4064,7 +4104,6 @@ jobs:
           bash test/scripts/rollback_compat_judge_test.sh
           bash test/scripts/rollback_compat_ddl_expect_test.sh
           bash test/scripts/rollback_compat_old_refs_test.sh
-          bash test/scripts/rollback_compat_chunks_removal_test.sh
           bash test/scripts/rollback_compat_seed_old_test.sh
           bash test/scripts/rollback_compat_migration_ddl_test.sh
 
@@ -4297,7 +4336,7 @@ jobs:
       # flip is a rewrite. Killed headless-protocol on release 0.26.1 before
       # a single test ran. A private HOME installs into the job's own temp dir
       # and puts it first on PATH, so the shared binary is never written.
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         env:
           HOME: ${{ runner.temp }}
         with:
@@ -4365,22 +4404,28 @@ jobs:
 
           echo "Prod audit clean (critical/high)."
 
-      - name: Generate engram-marketing App installation token
+      # This job runs on every branch push, PR and merge_group, so it must
+      # not hold the infra App key; that lives in the `release` environment.
+      # The engram-ci App (already installed on engram-marketing) mints a
+      # token limited to reading that one repo. Dependabot runs get no
+      # secrets, hence the skip.
+      - name: Generate App token (marketing legal docs, read-only)
+        id: marketing-read-token
         if: github.actor != 'dependabot[bot]'
-        id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
+          private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
           owner: engram-app
           repositories: engram-marketing
+          permission-contents: read
 
       - name: Checkout engram-marketing legal docs
         if: github.actor != 'dependabot[bot]'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: engram-app/engram-marketing
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ steps.marketing-read-token.outputs.token }}
           ref: main
           path: _marketing
           persist-credentials: false
@@ -4445,7 +4490,7 @@ jobs:
       # would auto-reap but isn't available in a job-level env: block.)
       PREV_DIR: /tmp/prev-release-${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -4908,7 +4953,7 @@ jobs:
     # findings here, mostly style judgement calls in a harness that tolerates
     # partial failure on purpose. Widening is a separate decision per rule.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need history to diff against origin/main in the guard step.
           fetch-depth: 50
@@ -4961,7 +5006,7 @@ jobs:
     #     in no CI job at all.
     # Path-gated to frontend/ so backend-only pushes skip it.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need history to diff against origin/main in the guard step.
           fetch-depth: 50
@@ -4999,7 +5044,7 @@ jobs:
 
       # Private HOME: never rewrite the shared ~/.bun (see the first setup-bun
       # step in this file for the Text-file-busy race this prevents).
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.guard.outputs.skip != 'true'
         env:
           HOME: ${{ runner.temp }}
@@ -5156,7 +5201,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
 
@@ -5339,7 +5384,7 @@ jobs:
 
       - name: Upload Playwright artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-artifacts-${{ github.sha }}
           path: |
@@ -5418,7 +5463,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check required jobs
         run: |
@@ -5507,7 +5552,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}  # gh CLI can't infer repo from the LAN insteadOf-rewritten origin, see docs/context/gh-cli-runner-url-rewrite-and-release-repair.md
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: true
@@ -5747,7 +5792,7 @@ jobs:
     steps:
       - name: Generate App token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.ENGRAM_CI_CLIENT_ID }}
           private-key: ${{ secrets.ENGRAM_CI_APP_PRIVATE_KEY }}
@@ -5810,6 +5855,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
     # job-level here): don't cancel an in-flight push — every main commit
@@ -5851,7 +5897,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # need tags for `git describe --exact-match` (vtag)
 
@@ -5911,13 +5957,13 @@ jobs:
       # own push path, sidestepping the host daemon entirely.
       - name: Set up Docker Buildx
         if: steps.version.outputs.decision == 'build'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker-container
 
       - name: Login to GHCR
         if: steps.version.outputs.decision == 'build'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -5980,7 +6026,7 @@ jobs:
       - name: Build and push image
         id: build
         if: steps.version.outputs.decision == 'build'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           provenance: false
@@ -6125,7 +6171,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/arm64-image
 
   publish-image-arm64:
@@ -6144,7 +6190,7 @@ jobs:
     outputs:
       digest: ${{ steps.arm64.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: arm64
         uses: ./.github/actions/arm64-image
         with:
@@ -6219,12 +6265,12 @@ jobs:
       id-token: write   # OIDC for the ECR push role
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: ci/bin
 
       - name: Login to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -6245,11 +6291,11 @@ jobs:
 
       - name: Configure AWS credentials (OIDC)
         # The ecr_push role trusts on the OIDC `sub` claim only
-        # (repo:engram-app/Engram:ref:refs/heads/main | refs/tags/v*) with no
+        # (repo:engram-app/Engram:ref:refs/heads/main | environment:release) with no
         # aws:SourceIp condition, so a GitHub-hosted runner satisfies it
         # exactly as the self-hosted one did. Verified against
         # engram-infra main/envs/prod/ecr.tf before moving this leg.
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
           aws-region: us-east-1
@@ -6344,12 +6390,12 @@ jobs:
       contents: read
       packages: read   # re-read GHCR `latest` before opening the bump PR
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: ci/bin
 
       - name: Login to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -6357,7 +6403,7 @@ jobs:
 
       - name: Generate engram-infra App installation token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -6365,7 +6411,7 @@ jobs:
           repositories: engram-infra
 
       - name: Checkout engram-infra
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: engram-app/engram-infra
           token: ${{ steps.app-token.outputs.token }}
@@ -6467,7 +6513,7 @@ jobs:
       - name: Open / update PR in engram-infra
         id: open-pr
         if: steps.rewrite.outputs.bumped == 'true' && steps.owner.outputs.owns == 'true'
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           path: engram-infra
           token: ${{ steps.app-token.outputs.token }}
@@ -6554,7 +6600,7 @@ jobs:
             rm -rf .git
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need parent commit so the guard's HEAD~1 diff works.
           fetch-depth: 2
@@ -6579,7 +6625,7 @@ jobs:
 
       - name: Submit Hex SBOM to GitHub
         if: steps.guard.outputs.skip != 'true'
-        uses: erlef/mix-dependency-submission@v1
+        uses: erlef/mix-dependency-submission@c5bd30a0e18822272a914adb7fb153866d491baf # v1.3.5
         with:
           # install-deps=true ensures a complete transitive graph. Without
           # it, only direct deps appear — and most CVEs live in transitive
@@ -6600,14 +6646,15 @@ jobs:
   # Pre-cutover this targets the *.workers.dev URL only (no custom domain in
   # frontend/wrangler.jsonc yet), so it can't affect the live app.engram.page.
   #
-  # Repo config: secrets.CLOUDFLARE_API_TOKEN (Workers Scripts:Edit) +
-  # secrets.CLOUDFLARE_ACCOUNT_ID + secrets.VITE_CLERK_PUBLISHABLE_KEY.
+  # Config: `release` env secrets CLOUDFLARE_API_TOKEN (Workers Scripts:Edit) +
+  # CLOUDFLARE_ACCOUNT_ID, plus repo secret VITE_CLERK_PUBLISHABLE_KEY.
   deploy-frontend:
     name: Deploy frontend (Cloudflare Workers)
     needs: [ci, fingerprint]
     # Auto-deploy on every main push (unconditional — see comment above the
     # job); also manually triggerable via the "CI" workflow's "Run workflow"
-    # button (workflow_dispatch) for on-demand smoke / the Phase M cutover.
+    # button (workflow_dispatch) on main. Other refs skip: the `release`
+    # environment holding the Cloudflare/Sentry tokens only admits main.
     #
     # `ci` is SKIPPED (not success) when the fingerprint cache shows this exact
     # content already passed — so accept that case too, matching the
@@ -6616,14 +6663,15 @@ jobs:
       always() &&
       (needs.ci.result == 'success' ||
        (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true')) &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     concurrency:
       group: deploy-frontend-prod
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Pinned, unlike the lint jobs which resolve latest: this builds the
       # artifact that ships, so the bun version moves when we decide it does,
@@ -6634,7 +6682,7 @@ jobs:
       # exercise the bump before it deploys.
       # Private HOME: never rewrite the shared ~/.bun (see the first setup-bun
       # step in this file for the Text-file-busy race this prevents).
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         env:
           HOME: ${{ runner.temp }}
         with: { bun-version: 1.4.0 }

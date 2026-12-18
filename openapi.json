@@ -4087,6 +4087,75 @@
             "type": "string",
             "x-struct": null,
             "x-validate": null
+          },
+          "format": {
+            "description": "3 for a format 3 session or target",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "formats": {
+            "description": "`format_unsupported`: the formats to seal the file in instead",
+            "items": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "parts": {
+            "description": "Format 3 start: the server's plan. Part `n` holds segments `first_seg` to `last_seg` (0-based, inclusive) and is exactly `len` sealed bytes.",
+            "items": {
+              "properties": {
+                "first_seg": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "last_seg": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "len": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "n": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "n",
+                "first_seg",
+                "last_seg",
+                "len"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "retry": {
+            "description": "Download target past this response's segment index cap: ask again",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "segment_index": {
+            "description": "Format 3 target: the sealed segment index (opens under the file key)",
+            "format": "byte",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
           }
         },
         "title": "AttachmentDirectItem",
@@ -4179,7 +4248,8 @@
           "part_size": {
             "type": "integer",
             "x-struct": null,
-            "x-validate": null
+            "x-validate": null,
+            "description": "Format 2 only"
           },
           "upload_id": {
             "format": "uuid",
@@ -4194,11 +4264,19 @@
             "type": "array",
             "x-struct": null,
             "x-validate": null
+          },
+          "format": {
+            "description": "Present for format 3 only",
+            "enum": [
+              3
+            ],
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
           }
         },
         "required": [
           "upload_id",
-          "part_size",
           "part_count",
           "expires_at",
           "urls"
@@ -4255,7 +4333,7 @@
                   "x-validate": null
                 },
                 "part_sha256": {
-                  "description": "SHA-256 (base64) of each sealed part to presign now, from part 1. At most 64 MiB of sealed parts per call; the rest come from `part-urls`.",
+                  "description": "SHA-256 (base64) of each sealed part to presign now, from part 1. At most 64 MiB of sealed parts per call; the rest come from `part-urls`. Format 2 only.",
                   "items": {
                     "format": "byte",
                     "type": "string",
@@ -4274,6 +4352,29 @@
                 "size_bytes": {
                   "minimum": 0,
                   "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "format": {
+                  "description": "The attachment format the client seals: 2 (default) or 3 (compressed segments; only when the socket advertises it in `attachment_formats`).",
+                  "enum": [
+                    2,
+                    3
+                  ],
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "sealed_lens": {
+                  "description": "Format 3: each segment's sealed length, in order (one per 8 MiB of plaintext). The server packs them into parts and answers the plan.",
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer",
+                    "x-struct": null,
+                    "x-validate": null
+                  },
+                  "maxItems": 10000,
+                  "type": "array",
                   "x-struct": null,
                   "x-validate": null
                 }
@@ -4347,6 +4448,17 @@
               "x-validate": null
             },
             "maxItems": 100,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "formats": {
+            "description": "Attachment formats the client opens; default [2]. List 3 for format 3 targets.",
+            "items": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            },
             "type": "array",
             "x-struct": null,
             "x-validate": null
@@ -7292,6 +7404,16 @@
               }
             },
             "description": "Too many of your searches in flight at once (`search_busy`); retry after `retry-after` seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Keyword mode only: the keyword index is down (`code: keyword_search_unavailable`); retry after `retry-after` seconds, or use hybrid or vector mode"
           }
         },
         "summary": "Search notes (vector / keyword / hybrid)",
@@ -7612,7 +7734,7 @@
     "/api/attachment-uploads/{id}/complete": {
       "post": {
         "callbacks": {},
-        "description": "Assembles the parts into a live attachment and answers like `POST /api/attachments`. Returns 409 `missing_parts` (with the part numbers) while any part is missing, the session staying resumable, and 402 `attachments_quota_exceeded` when the file no longer fits the quota, the session then being dropped. Safe to retry: once committed, a repeat complete returns the same attachment (404 if it was since deleted or overwritten). An optional `base_hash` makes the commit compare-and-swap, as on `POST /api/attachments`: a stale one returns 409 `version_conflict`, the session staying open so a complete with the current hash commits it without re-uploading.",
+        "description": "Assembles the parts into a live attachment and answers like `POST /api/attachments`. Returns 409 `missing_parts` (with the part numbers) while any part is missing, the session staying resumable, and 402 `attachments_quota_exceeded` when the file no longer fits the quota, the session then being dropped. Safe to retry: once committed, a repeat complete returns the same attachment (404 `upload_superseded` if it was since deleted or overwritten: done, never re-send the file; a plain 404 `not_found` is a session that never committed). An optional `base_hash` makes the commit compare-and-swap, as on `POST /api/attachments`: a stale one returns 409 `version_conflict`, the session staying open so a complete with the current hash commits it without re-uploading.",
         "operationId": "attachment-uploads-complete",
         "parameters": [
           {
@@ -8237,7 +8359,7 @@
     "/api/attachment-uploads/complete": {
       "post": {
         "callbacks": {},
-        "description": "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs every commit gate before storage assembles it, assembles it and commits the attachment, pending its read-back (`pending: true`; the read-back's verdict is announced on the sync channel). Per file: the attachment, or a refusal. Retryable, session kept: 409 `missing_parts` (PUT them, complete again), 503 `rotation_in_progress` (`assembled` says whether storage already holds the file: if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, 409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`.",
+        "description": "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs every commit gate before storage assembles it, assembles it and commits the attachment, pending its read-back (`pending: true`; the read-back's verdict is announced on the sync channel). A format 3 session is checked against its plan. Per file: the attachment, or a refusal. Retryable, session kept: 409 `missing_parts` (PUT them, complete again), 503 `rotation_in_progress` (`assembled` says whether storage already holds the file: if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, 409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed complete of a committed session returns its attachment, or 404 `upload_superseded` once a later write replaced it (done); 404 `not_found` means no such session.",
         "operationId": "attachment-direct-complete",
         "parameters": [],
         "requestBody": {
@@ -8312,7 +8434,7 @@
     "/api/attachment-uploads/direct": {
       "post": {
         "callbacks": {},
-        "description": "Opens a multipart upload per file (up to 50, and 64 MiB of sealed parts to presign) and presigns one UploadPart URL per digest in `part_sha256`, with that part's SHA-256 and exact sealed length signed in. Per file: a session, `{assembled: true}` for a retried start whose parts storage already assembled (complete it), the committed attachment for a retried start of a completed session, `{via: \"server\"}` (direct transfer off: use the chunked routes), or a refusal with the status the chunked start gives (402, 409 `upload_id_conflict` or `direct_refused_unverified`, 415, 422, 429). A rotation drain answers 503 `reason: \"drain\"`: use the server routes. URLs live 10 minutes.",
+        "description": "Opens a multipart upload per file (up to 50, and 64 MiB of sealed parts to presign) and presigns one UploadPart URL per digest in `part_sha256`, with that part's SHA-256 and exact sealed length signed in. A file with `format: 3` sends `sealed_lens` (each segment's sealed length) instead of `part_sha256` (at most 256 MiB of v3 plaintext per call, a larger file alone, and 10,000 `sealed_lens` entries); its session answers the server's plan, `parts` (`n`, `first_seg`, `last_seg`, `len`), and no URL: get them from `part-urls`. 400 `bad_segment_plan` for lengths the plan refuses; 409 `format_unsupported` (`formats: [2]`) when v3 is off, the v3 verify lane is behind or the hourly v3 budget is spent: seal the file as format 2. Per file: a session, `{assembled: true}` for a retried start whose parts storage already assembled (complete it), the committed attachment for a retried start of a completed session, `{via: \"server\"}` (direct transfer off: use the chunked routes), or a refusal with the status the chunked start gives (402, 409 `upload_id_conflict` (a retry whose path, size, key, format or `sealed_lens` differ) or `direct_refused_unverified`, 415, 422, 429). A rotation drain answers 503 `reason: \"drain\"`: use the server routes. URLs live 10 minutes.",
         "operationId": "attachment-direct-start",
         "parameters": [],
         "requestBody": {
@@ -8397,7 +8519,7 @@
     "/api/attachment-uploads/{id}/part-urls": {
       "post": {
         "callbacks": {},
-        "description": "Presigns the listed parts (64 MiB of sealed parts per call) of an open session and keeps it alive. 409 `upload_not_open` once storage assembled it or it completed, 409 `upload_too_old` past 6 days (storage aborts it at 7). Open for sessions already started with direct transfer off or during a rotation drain.",
+        "description": "Presigns the listed parts (64 MiB of sealed parts per call) of an open session and keeps it alive; a format 3 part is signed for its planned length. 409 `upload_not_open` once storage assembled it or it completed, 409 `upload_too_old` past 6 days (storage aborts it at 7). Open for sessions already started with direct transfer off or during a rotation drain.",
         "operationId": "attachment-direct-part-urls",
         "parameters": [
           {
@@ -8514,7 +8636,7 @@
     "/api/attachments/download-targets": {
       "post": {
         "callbacks": {},
-        "description": "For up to 100 `paths` or `ids`: per client-sealed (v2) attachment a GET URL pinned to its stored version (10 minutes) with the file key and segment layout to open it; `{via: \"server\"}` for older attachments or with direct transfer off (use `GET /api/attachments/{path}?raw=1`); 404 for an unknown, deleted or foreign item; 410 `blob_missing` (`reason: \"unverified\"`, with `content_hash`) for a write whose read-back failed; 503 `verify_pending` while it runs. A read: allowed for a read-level credential and a read-only vault.",
+        "description": "For up to 100 `paths` or `ids`: per client-sealed (v2) attachment a GET URL pinned to its stored version (10 minutes) with the file key and segment layout to open it; `formats` lists the formats the client opens (default `[2]`): with 3 listed, a format 3 attachment also carries `format: 3` and its sealed `segment_index`, and items past 1 MiB of `segment_index` in one response answer `{retry: true}` (ask again); without 3, or with the v3 read switch off, it answers `{via: \"server\"}`. `{via: \"server\"}` for older attachments or with direct transfer off (use `GET /api/attachments/{path}?raw=1`); 404 for an unknown, deleted or foreign item; 410 `blob_missing` (`reason: \"unverified\"`, with `content_hash`) for a write whose read-back failed; 503 `verify_pending` while it runs. A read: allowed for a read-level credential and a read-only vault.",
         "operationId": "attachment-download-targets",
         "parameters": [],
         "requestBody": {

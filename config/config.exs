@@ -248,7 +248,12 @@ config :engram, Oban,
     # Per node. Each job holds at most 8 concurrent 8 MiB segment reads
     # (about 64 MiB), so 4 is about 256 MiB of the 2 GiB worker task, and a
     # large file cannot stall small ones. ObanQueueConfigTest pins it.
-    attachment_verify: 4
+    attachment_verify: 4,
+    # Format-3 read-backs (spec 2026-12-16 section 6), their own lane so v3
+    # inflate never delays a v2 verify. Per node, about 48 MiB a job. The
+    # default; ATTACHMENT_VERIFY_V3_LIMIT in config/runtime.exs overrides it
+    # (a task-definition change, no release). ObanQueueConfigTest pins it.
+    attachment_verify_v3: 1
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by
@@ -331,6 +336,9 @@ config :engram, Oban,
         # Every CRDT persist NULLs crdt_head; this re-warms them (a continuing
         # self-heal, never done; see docs/context/data-migrations-ledger.md).
         {"48 * * * *", Engram.Workers.WarmCrdtHeads},
+        # Daily: the same discovery, but a cursor walk per vault with a cold
+        # candidate (heals a split no discovery path names by id).
+        {"40 10 * * *", Engram.Workers.WarmCrdtHeads, args: %{"walk" => true}},
         {"5-59/15 * * * *", Engram.Workers.DrainStrandedTails},
         # Export archives past the 7-day download window (#859).
         {"53 * * * *", Engram.Workers.ExportExpirySweep},
@@ -439,6 +447,7 @@ config :logger, :default_formatter,
     :client_id,
     :client_version,
     :column,
+    :compared,
     :conn_id,
     :constraint,
     :content_type,
@@ -453,6 +462,7 @@ config :logger, :default_formatter,
     :effective_type,
     :elapsed_ms,
     :elapsed_ms_min,
+    :error_class,
     :error_code,
     :error_kind,
     :error_message,
@@ -476,11 +486,13 @@ config :logger, :default_formatter,
     :key_count,
     :kind,
     :last_id,
+    :last_id_hmac,
     :left,
     :loki_ship,
     :max_attempts,
     :message,
     :method,
+    :mismatched,
     :module,
     :mtls_clientcert_subject,
     :new_dek_version,
@@ -489,6 +501,8 @@ config :logger, :default_formatter,
     :not_derivable,
     :note_id,
     :note_ids,
+    :note_hmac,
+    :null_state,
     :os,
     :owner_user_id,
     :paddle_price_id,
@@ -522,22 +536,26 @@ config :logger, :default_formatter,
     :scanned,
     :seconds_since_revoked,
     :served_hash,
+    :size_bucket,
     :server_version,
     :ship,
     :span_id,
     :status,
     :step,
     :storage_key,
+    :store,
     :stored_hash,
     :surface,
     :suspects,
     :table,
+    :tail_mismatched,
     :tool,
     :topic,
     :total_count,
     :trace_id,
     :transaction_id,
     :trigger,
+    :unexplained,
     :unreadable,
     :upstream,
     :user_agent,
@@ -594,7 +612,11 @@ config :phoenix, :filter_parameters, [
   # Direct-to-S3 attachments (#2896): a client-generated file key (start)
   # and the unkeyed plaintext digest (complete, a fingerprint of the file).
   "file_key",
-  "plaintext_digest"
+  "plaintext_digest",
+  # Attachments v3: per-segment sealed lengths (start) and the sealed index
+  # (download targets), content fingerprints (spec 2026-12-16 section 7).
+  "sealed_len",
+  "segment_index"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

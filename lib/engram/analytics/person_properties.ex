@@ -169,7 +169,7 @@ defmodule Engram.Analytics.PersonProperties do
       from(a in Attachment,
         where: is_nil(a.deleted_at),
         group_by: a.vault_id,
-        select: %{vault_id: a.vault_id, n: count(a.id), bytes: sum(a.size_bytes)}
+        select: %{vault_id: a.vault_id, n: count(), bytes: sum(a.size_bytes)}
       )
 
     per_vault =
@@ -219,7 +219,7 @@ defmodule Engram.Analytics.PersonProperties do
         }
       )
 
-    keys = from(k in ApiKey, group_by: k.user_id, select: %{user_id: k.user_id, n: count(k.id)})
+    keys = from(k in ApiKey, group_by: k.user_id, select: %{user_id: k.user_id, n: count()})
 
     milestones =
       from(a in Action,

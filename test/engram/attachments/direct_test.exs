@@ -697,6 +697,22 @@ defmodule Engram.Attachments.DirectTest do
       assert id == att.id
     end
 
+    test "a replayed complete after a later write replaced the row is superseded, not missing",
+         %{user: user, vault: vault} do
+      {file, _att} = upload!(user, vault, "a.txt", "hello")
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "newer"})
+      assert {:error, :upload_superseded} = complete(user, vault, file)
+    end
+
+    test "a complete of a session a terminal refusal dropped is not found",
+         %{user: user, vault: vault} do
+      file = sealed("hello")
+      session = start!(user, vault, file, "a.txt")
+      :ok = put_all!(session, file)
+      :ok = Uploads.drop(user, vault, session(file.id))
+      assert {:error, :not_found} = complete(user, vault, file)
+    end
+
     test "the sweep drops an abandoned session: its multipart upload is aborted, no version",
          %{user: user, vault: vault} do
       file = sealed("hello")

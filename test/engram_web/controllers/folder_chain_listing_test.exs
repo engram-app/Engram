@@ -10,7 +10,7 @@ defmodule EngramWeb.FolderChainListingTest do
   # async: false: the name-reads gate is a node-wide cache entry.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.{FolderRows, Notes, QueryRecorder, Repo, ServiceConfig}
+  alias Engram.{FolderRows, Notes, QueryRecorder, Repo}
   alias Engram.Folders.Rows
 
   setup :authed_api_conn
@@ -41,9 +41,6 @@ defmodule EngramWeb.FolderChainListingTest do
 
   defp by_id(entries), do: Map.new(entries, &{&1["id"], &1})
 
-  # The S4 folder-op wire, always on since release Q2 (a no-op override).
-  defp wire_on!, do: ServiceConfig.put_override(:folder_ops, true)
-
   defp names_off!, do: Engram.Fixtures.names_off!()
 
   describe "while writers cascade (no moved folder)" do
@@ -56,7 +53,6 @@ defmodule EngramWeb.FolderChainListingTest do
       b = folder(u, v, "A/B")
       c = folder(u, v, "A/B/C")
       lower = folder(u, v, "A/b")
-      wire_on!()
 
       expected = %{
         ids["A/B/x.md"] => {"A/B/x.md", b, "x.md"},
@@ -89,7 +85,6 @@ defmodule EngramWeb.FolderChainListingTest do
       ids: ids
     } do
       other = folder(u, v, "A/b")
-      wire_on!()
 
       Repo.query!("UPDATE notes SET folder_ref_id = $2 WHERE id = $1", [
         Ecto.UUID.dump!(ids["A/B/x.md"]),
@@ -113,11 +108,10 @@ defmodule EngramWeb.FolderChainListingTest do
       assert [_, _] = for(%{sql: s, pid: ^me} <- queries, s =~ "NOT m.notes_cascaded", do: s)
     end
 
-    # Release Q2: the wire is always on, so `folder_ops` false is ignored.
-    test "names on, folder_ops false: both listings carry the folder fields", %{
+    # Release Q2: the wire is always on.
+    test "names on: both listings carry the folder fields", %{
       conn: conn
     } do
-      ServiceConfig.put_override(:folder_ops, false)
       m = manifest(conn)
       assert is_list(m["folders"])
       assert Enum.all?(m["notes"], &Map.has_key?(&1, "folder_id"))
@@ -206,7 +200,6 @@ defmodule EngramWeb.FolderChainListingTest do
       b: b
     } do
       c = folder(u, v, "A/Z/C")
-      wire_on!()
 
       for body <- [manifest(conn), tree(conn)] do
         notes = by_id(body["notes"])

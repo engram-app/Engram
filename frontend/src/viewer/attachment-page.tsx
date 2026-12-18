@@ -5,9 +5,9 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
 import { intlLocale } from "@/lib/intl-locale";
 import { notify } from "@/lib/notify";
-import { encodePathSegments } from "@/lib/path";
 import { whenLoaded } from "@/lib/when-loaded";
-import { ApiError, api, isNotFound } from "../api/client";
+import { fetchAttachmentBlob } from "../api/attachment-transfer";
+import { ApiError, isNotFound } from "../api/client";
 import { useAttachments } from "../api/queries";
 import { useRightToolSlot } from "../layout/right-tools-context";
 import { AttachmentDetails, AttachmentName } from "./attachment-details";
@@ -47,14 +47,13 @@ export default function AttachmentPage() {
 	const filename = path.split("/").pop() ?? path;
 	const mime = att?.mime_type ?? "";
 	const kind = att ? previewKind(path, mime) : null;
-	const rawPath = `/attachments/${encodePathSegments(path)}?raw=1`;
 	// The bytes are keyed by WHAT the file is, not where it lives: a rename or
 	// move changes the path but not the content, so it must not refetch them.
 	const contentKey = att ? `${att.id}:${att.size_bytes}:${att.mtime}` : "";
 	// Read in the fetch effect so a path change alone does not re-run it.
-	const rawPathRef = useRef(rawPath);
+	const pathRef = useRef(path);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. The fetch must use the CURRENT path but re-run only when the content changes.
-	rawPathRef.current = rawPath;
+	pathRef.current = path;
 
 	// Which name is in rename mode: the pinned header, or the title on the page.
 	// Tied to the file it was opened on, so moving to another file closes it
@@ -96,18 +95,17 @@ export default function AttachmentPage() {
 		// Text previews show only the head of the file, so only the head is read.
 		// One byte past the cap tells the preview the file was cut.
 		const capped = kind === "text" || kind === "csv" || kind === "excalidraw";
-		api
-			.getBlob(rawPathRef.current, {
-				signal: abort.signal,
-				maxBytes: capped ? TEXT_PREVIEW_MAX_BYTES + 1 : undefined,
-				onProgress: (n) => {
-					const now = performance.now();
-					if (!cancelled && now - shownAt >= PROGRESS_INTERVAL_MS) {
-						shownAt = now;
-						setReceived(n);
-					}
-				},
-			})
+		fetchAttachmentBlob(pathRef.current, {
+			signal: abort.signal,
+			maxBytes: capped ? TEXT_PREVIEW_MAX_BYTES + 1 : undefined,
+			onProgress: (n) => {
+				const now = performance.now();
+				if (!cancelled && now - shownAt >= PROGRESS_INTERVAL_MS) {
+					shownAt = now;
+					setReceived(n);
+				}
+			},
+		})
 			.then((fetched) => {
 				if (cancelled) {
 					return;
@@ -148,7 +146,7 @@ export default function AttachmentPage() {
 		if (!href) {
 			setDownloading(true);
 			try {
-				href = URL.createObjectURL(await api.getBlob(rawPath));
+				href = URL.createObjectURL(await fetchAttachmentBlob(path));
 			} catch (err) {
 				if (!(err instanceof ApiError)) {
 					console.error("attachment download failed", err);

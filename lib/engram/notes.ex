@@ -221,15 +221,17 @@ defmodule Engram.Notes do
   to the note; its row is the existence check), plus ONE notes query for
   the content of the hit notes that slice their text (below).
 
-  Display text (hybrid, notes-chunks-hyperopt 2.4b), from `chunk_points`:
-    * a row with `display_ct` (indexed before indexing stopped writing it) opens it;
-    * a row with only `slice_sum` re-derives its chunk from the note content,
+  Display text (notes-chunks-hyperopt 2.4b), from `chunk_points`:
+    * a row with `slice_sum` re-derives its chunk from the note content,
       decrypted once per note, chunked once per note
       (`Engram.Indexing.display_chunks/3`), at the row's position. The
       heading comes from the same re-derivation (rows store none). A chunk
       whose checksum differs (the note was edited since its index) still
       shows the current chunk at that position, counted
-      `[:engram, :search, :text_stale]`;
+      `[:engram, :search, :text_stale]`. `display_ct` (the old sealed copy
+      of big notes' chunks, no longer written) is never read: those rows
+      carry a `slice_sum` too and derive like every other row (SQL phase 2,
+      C1; a later contract release drops the column);
     * no `chunk_points` row (a v3/v4 point, indexed before chunk text moved
       to Postgres): `text` and `heading_path` are nil and the caller falls
       back to the payload.
@@ -266,7 +268,7 @@ defmodule Engram.Notes do
        |> Enum.zip(chunks)
        |> Map.new(fn {note, chunk} ->
          qid = to_string(chunk.qdrant_point_id)
-         {qid, search_hit(note, chunk, {dek, ck, derived})}
+         {qid, search_hit(note, chunk, {ck, derived})}
        end)
        |> tap(&emit_text_stale/1)}
     end
@@ -300,8 +302,7 @@ defmodule Engram.Notes do
            qdrant_point_id: p.point_id,
            note_id: p.note_id,
            position: p.position,
-           slice_sum: p.slice_sum,
-           display_ct: p.display_ct
+           slice_sum: p.slice_sum
          }, struct(n, @note_meta_fields)}
     )
   end
@@ -324,26 +325,20 @@ defmodule Engram.Notes do
   # each distinct note once and hand every hit its note's result.
   defp decrypt_per_note(notes, user, chains) do
     unique = Enum.uniq_by(notes, & &1.id)
-    results = Crypto.decrypt_notes_batch(unique, user)
 
     # A hit shows the note where its folder row and name put it.
-    located =
-      user
-      |> Location.put_paths(for({:ok, n} <- results, do: n), chains)
-      |> Map.new(&{&1.id, {:ok, &1}})
-
     by_id =
       unique
-      |> Enum.zip(results)
-      |> Map.new(fn {n, r} -> {n.id, Map.get(located, n.id, r)} end)
+      |> Enum.zip(Location.decrypt_located(user, unique, {:shown, chains}))
+      |> Map.new(fn {n, r} -> {n.id, r} end)
 
     Enum.map(notes, &Map.fetch!(by_id, &1.id))
   end
 
-  # The DEK only when a row holds an envelope or a (keyed) checksum; a failed
-  # load is the search's error.
+  # The DEK only when a row holds a (keyed) checksum; a failed load is the
+  # search's error.
   defp hits_dek(user, rows) do
-    if Enum.any?(rows, fn {c, _n} -> c.display_ct || c.slice_sum end) do
+    if Enum.any?(rows, fn {c, _n} -> c.slice_sum end) do
       case Crypto.get_dek(user) do
         {:ok, dek} -> {:ok, dek}
         {:error, _} -> {:error, :decrypt_failed}
@@ -353,12 +348,10 @@ defmodule Engram.Notes do
     end
   end
 
-  # Rows that slice their text: a checksum, no envelope, not a floor point
-  # (its display text is "" by construction, see `Indexing.floor_plan/2`).
-  defp slices?(%{display_ct: nil, slice_sum: sum}, ck),
+  # Rows that slice their text: a checksum, not a floor point (its display
+  # text is "" by construction, see `Indexing.floor_plan/2`).
+  defp slices?(%{slice_sum: sum}, ck),
     do: is_integer(sum) and sum != Engram.Indexing.text_sum(ck, "")
-
-  defp slices?(_chunk, _ck), do: false
 
   # note_id => %{position => chunk} | :error, for the hit notes whose rows
   # slice. One query: each note's content and its point-row count (the merge
@@ -415,7 +408,7 @@ defmodule Engram.Notes do
   defp search_hit({:ok, %{deleted_at: %DateTime{}}}, _chunk, _keys), do: :deleted
   defp search_hit({:error, _}, _chunk, _keys), do: :note_undecryptable
 
-  defp search_hit({:ok, note}, chunk, {dek, ck, derived}) do
+  defp search_hit({:ok, note}, chunk, {ck, derived}) do
     hit = %{
       vault_id: to_string(note.vault_id),
       note_id: note.id,
@@ -426,7 +419,7 @@ defmodule Engram.Notes do
       heading_path: nil
     }
 
-    case display_text(chunk, dek, ck, derived) do
+    case display_text(chunk, ck, derived) do
       {:ok, {text, heading}} ->
         %{hit | text: text, heading_path: heading}
 
@@ -441,12 +434,9 @@ defmodule Engram.Notes do
     end
   end
 
-  defp display_text(%{display_ct: ct} = chunk, dek, _ck, _derived) when is_binary(ct),
-    do: Crypto.decrypt_chunk_text(chunk, dek, to_string(chunk.qdrant_point_id))
+  defp display_text(%{slice_sum: nil}, _ck, _derived), do: :none
 
-  defp display_text(%{slice_sum: nil}, _dek, _ck, _derived), do: :none
-
-  defp display_text(chunk, _dek, ck, derived) do
+  defp display_text(chunk, ck, derived) do
     if slices?(chunk, ck) do
       case Map.fetch!(derived, chunk.note_id) do
         :error ->
@@ -3038,7 +3028,7 @@ defmodule Engram.Notes do
         do: [embed_priority: 0, embed_settle: :agent],
         else: EmbedNote.write_opts(note, opts[:lane])
 
-    [links_now?: links_now?] ++ embed
+    [links_now?: links_now?, embed_actor: Engram.Embedders.UsageLabels.actor_for(opts)] ++ embed
   end
 
   # Phase 0 stale-base gate: a writer that declares the content_hash it READ

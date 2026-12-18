@@ -102,7 +102,7 @@ defmodule Engram.PromEx.Voyage do
           measurement: :total_tokens,
           description:
             "Voyage embedding tokens billed, summed per request. Drives tokens/min and estimated-cost dashboard panels. Not per-tenant — see Engram.UsageMeters.",
-          tags: [:purpose, :model, :tier, :trigger]
+          tags: [:purpose, :model, :tier, :trigger, :actor, :merged]
         ),
         distribution(
           metric_prefix ++ [:embed, :tokens_per_chunk],

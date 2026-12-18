@@ -20,6 +20,14 @@ defmodule Engram.MCP.HandlersSearchModeTest do
     assert vault_id["description"] =~ "ALL your vaults"
   end
 
+  # A kwsearch outage with the sparse store no longer written: the same
+  # retryable copy as the REST 503, not the generic "Search unavailable."
+  test "render_search/2: keyword search down reads as temporarily unavailable" do
+    assert Handlers.render_search({:error, :keyword_degraded}, %{}) ==
+             {:error,
+              "Keyword search is temporarily unavailable. Try again shortly, or use hybrid or vector mode."}
+  end
+
   describe "render_search/2 vault attribution (cross-vault mode)" do
     test "labels each result with its vault when a names map is given" do
       results =

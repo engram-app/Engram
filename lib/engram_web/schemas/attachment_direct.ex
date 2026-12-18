@@ -41,7 +41,22 @@ defmodule EngramWeb.Schemas.AttachmentDirectStartRequest do
               items: %Schema{type: :string, format: :byte},
               description:
                 "SHA-256 (base64) of each sealed part to presign now, from part 1. At most " <>
-                  "64 MiB of sealed parts per call; the rest come from `part-urls`."
+                  "64 MiB of sealed parts per call; the rest come from `part-urls`. Format 2 only."
+            },
+            format: %Schema{
+              type: :integer,
+              enum: [2, 3],
+              description:
+                "The attachment format the client seals: 2 (default) or 3 (compressed " <>
+                  "segments; only when the socket advertises it in `attachment_formats`)."
+            },
+            sealed_lens: %Schema{
+              type: :array,
+              maxItems: 10_000,
+              items: %Schema{type: :integer, minimum: 0},
+              description:
+                "Format 3: each segment's sealed length, in order (one per 8 MiB of " <>
+                  "plaintext). The server packs them into parts and answers the plan."
             }
           },
           required: [:client_upload_id, :path, :size_bytes, :file_key]
@@ -66,7 +81,11 @@ defmodule EngramWeb.Schemas.AttachmentDirectPartUrl do
 end
 
 defmodule EngramWeb.Schemas.AttachmentDirectSession do
-  @moduledoc "An open client-sealed session and its presigned part URLs."
+  @moduledoc """
+  An open client-sealed session and its presigned part URLs. A format 3
+  session carries `format: 3` and no `part_size` (its parts follow the plan
+  start returned).
+  """
   alias EngramWeb.Schemas.AttachmentDirectPartUrl
   alias OpenApiSpex.Schema
   require OpenApiSpex
@@ -76,12 +95,13 @@ defmodule EngramWeb.Schemas.AttachmentDirectSession do
     type: :object,
     properties: %{
       upload_id: %Schema{type: :string, format: :uuid},
-      part_size: %Schema{type: :integer},
+      format: %Schema{type: :integer, enum: [3], description: "Present for format 3 only"},
+      part_size: %Schema{type: :integer, description: "Format 2 only"},
       part_count: %Schema{type: :integer},
       expires_at: %Schema{type: :string, format: :"date-time"},
       urls: %Schema{type: :array, items: AttachmentDirectPartUrl}
     },
-    required: [:upload_id, :part_size, :part_count, :expires_at, :urls]
+    required: [:upload_id, :part_count, :expires_at, :urls]
   })
 end
 
@@ -105,7 +125,38 @@ defmodule EngramWeb.Schemas.AttachmentDirectItem do
       via: %Schema{type: :string, enum: ["server"]},
       error: %Schema{type: :string},
       assembled: %Schema{type: :boolean},
-      retry_after: %Schema{type: :integer}
+      retry_after: %Schema{type: :integer},
+      format: %Schema{type: :integer, description: "3 for a format 3 session or target"},
+      parts: %Schema{
+        type: :array,
+        description:
+          "Format 3 start: the server's plan. Part `n` holds segments `first_seg` to " <>
+            "`last_seg` (0-based, inclusive) and is exactly `len` sealed bytes.",
+        items: %Schema{
+          type: :object,
+          properties: %{
+            n: %Schema{type: :integer},
+            first_seg: %Schema{type: :integer},
+            last_seg: %Schema{type: :integer},
+            len: %Schema{type: :integer}
+          },
+          required: [:n, :first_seg, :last_seg, :len]
+        }
+      },
+      formats: %Schema{
+        type: :array,
+        items: %Schema{type: :integer},
+        description: "`format_unsupported`: the formats to seal the file in instead"
+      },
+      segment_index: %Schema{
+        type: :string,
+        format: :byte,
+        description: "Format 3 target: the sealed segment index (opens under the file key)"
+      },
+      retry: %Schema{
+        type: :boolean,
+        description: "Download target past this response's segment index cap: ask again"
+      }
     }
   })
 end
@@ -199,7 +250,13 @@ defmodule EngramWeb.Schemas.AttachmentDownloadTargetsRequest do
     type: :object,
     properties: %{
       paths: %Schema{type: :array, maxItems: 100, items: %Schema{type: :string}},
-      ids: %Schema{type: :array, maxItems: 100, items: %Schema{type: :string, format: :uuid}}
+      ids: %Schema{type: :array, maxItems: 100, items: %Schema{type: :string, format: :uuid}},
+      formats: %Schema{
+        type: :array,
+        items: %Schema{type: :integer},
+        description:
+          "Attachment formats the client opens; default [2]. List 3 for format 3 targets."
+      }
     }
   })
 end

@@ -10,7 +10,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Writing raw DML in a migration on a tenant table (FORCE RLS makes it a silent 0-row success; dev/CI superuser hides it; `migration_rls_lint_test`) → `docs/context/migrations-force-rls-data-dml.md`
 - Adding or changing a cap on what one note costs (10 MB size, chunks, links, tags, outline, `get_notes` bytes), or a huge/hostile note blowing memory or CPU → `docs/context/document-bounds.md`
 - Writing or reading the `folders` table or `folder_ref_id`: the root row, which writers keep stored paths, explicit folders vs markers, when a reference or `name_stamp` is trustworthy → `docs/context/folder-rows-writers-and-reads.md`
-- Reshaping `notes`/`chunks` (table split, column types, indexes, round trips per hot path, size at 100k users); design-only research from 2026-10-20 → `docs/context/notes-chunks-hyperopt.md`
+- History of the 2026-10 `notes`/`chunks` reshape (table split, `note_bodies`, `chunk_points`; finished, archived) → `docs/context/archive/notes-chunks-hyperopt.md`
 - The daily recap re-queues the same over-cap notes, a recap or version rebuild returns `:over_budget`, `maintenance_refused_total`, or a user never gets budget-swept → `docs/context/index-version-self-heal.md` (refused keep-dense pass section)
 - Changing chunking, tokenizing or what the keyword leg encodes (version stamps, the reconcile sweep, why "run X per vault after deploy" is a defect) (also: why quoted-phrase pairs were dropped, the query-time phrase check, the disk-peak trap of the in-place rewrite) → `docs/context/index-version-self-heal.md`
 - Adding a backfill that must reach existing rows (`Engram.DataMigration`, completion ledger, `any_row?`, `:done` semantics, why not an operator command) → `docs/context/data-migrations-ledger.md`
@@ -54,7 +54,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - The per-vault index room (`filemeta_v0`): wire, projection onto `notes.path_*`, why it drains with no off switch → `docs/context/crdt-index-room.md`
 - Web tasks OOM-kill in a loop minutes after start, binary memory jumps to ~1 GB with flat heap (CRDT index room tail replay on bind; do not deploy during a bulk sync) → `docs/context/web-oom-index-room-tail-replay-2026-10-29.md`
 - A CRDT room won't go away, resident rooms climb, or tuning `CRDT_IDLE_EXIT_MS`/`CRDT_MAX_RESIDENT_ROOMS` → `docs/context/crdt-room-lifetime-and-drain.md`
-- Process memory or binary memory stays high after sync work, a room/timer/channel "holds" a note it no longer uses, or adding a long-lived process that touches whole notes (hibernate after; measure with `process_info(pid, :binary)`) → `docs/context/process-binary-residency.md`
+- Process memory or binary memory stays high after sync work, a room/timer/channel/connection "holds" a note or a large WebSocket frame it no longer uses, which process type holds it (`websocket_process_binary_*` gauges), collecting after a frame over 256 KB (`EngramWeb.LargeFrame`), or adding a long-lived process that touches whole notes (hibernate after; measure with `process_info(pid, :binary)`) → `docs/context/process-binary-residency.md`
 - Background worker processed stale note content (facade vs `authoritative_content`) → `docs/context/worker-reads-stale-content-facade.md`
 - Worker CPU pegged and "nothing alerted", or assuming a `severity=page` alert woke someone (CloudWatch twin did fire; `page` routes only to Discord) → `docs/context/worker-oom-regex-backtrack-2026-10-03.md`
 - Measuring CRDT doc bloat, or reading the engram-crdt dashboard (the checkpoint flatten was removed in 0.60.1 because it doubles bodies; never reintroduce a server reset) → `docs/context/crdt-bloat-measurement-traps.md`
@@ -145,14 +145,14 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Folder-tree `rebuildTree()` triggers, optimistic move/delete/duplicate → `docs/context/folder-tree-optimistic-rebuild.md`
 - The sidebar tree flashes empty every few minutes, or you are writing query options a caller reads via `getQueryData`/`fetchQuery` (no observer → `gcTime` deletes the entry, and `invalidateQueries` won't refetch it) → `docs/context/folder-tree-optimistic-rebuild.md`
 - Adding a cache that holds note/folder data, or wondering why a sidebar view has no key of its own (one `['vault-tree']` query, everything else is a `select` view of it) → `docs/context/folder-tree-optimistic-rebuild.md`
-- A web-app folder delete reverts ~1s later, or you are touching any folder route (a folder is EITHER a `kind="folder"` marker row OR derived from the paths of the notes/attachments inside it) → `docs/context/derived-vs-marker-folders.md`
-- Adding a `?flag=true` query param to a controller (nothing casts query params here; `type: :boolean` in the OpenAPI op silently no-ops `?flag=1`) → `docs/context/derived-vs-marker-folders.md`
+- History of marker vs derived folders (#1472, a web folder delete reverting; finished: folders are rows now, archived) → `docs/context/archive/derived-vs-marker-folders.md`
+- Adding a `?flag=true` query param to a controller (nothing casts query params here; `type: :boolean` in the OpenAPI op silently no-ops `?flag=1`) → `docs/context/archive/derived-vs-marker-folders.md` (Gotchas)
 - Mobile keyboard toolbar — why it hides on some phones, the decoy Yjs UndoManager, caret-after-insert → `docs/context/mobile-editor-toolbar.md`
 - Writing a CM6 live-preview decoration (lezer reads `[!type]` as a Link; one highlight tag serves many nodes; `syntaxTree` is lazy) → `docs/context/codemirror-live-preview-extensions.md`
 - A route guard or view acts on state that mutations definitely updated (user bounced back to a completed onboarding/wizard step; loop only a full page reload escapes) → `docs/context/bootstrap-seed-cache-dual-authority.md`
 - A mutation's caller navigates to a page that reads `gate_ok` (MCP-first signup lands on `/` instead of consent Approve; `invalidateQueries(["onboarding","status"])` must be AWAITED) → `docs/context/onboarding-status-refetch-race.md`
 - Adding a shadcn/Base UI component (popup untappable inside a Radix sheet on mobile, field unnamed while the list is open, SPA-wide 504 `Outdated Optimize Dep` after a `bun remove`, `fireEvent.click` won't open a combobox) → `docs/context/shadcn-combobox-adoption.md`
-- Moving web-app or plugin logic into Rust/WASM (which candidates win, which lose, and the build pattern) → `docs/context/frontend-wasm-candidate-audit.md`
+- Moving web-app or plugin logic into Rust/WASM (which candidates win, which lose, and the build pattern), or the web app's engram_core wasm module (`native/engram_wasm`, rebuild) → `docs/context/frontend-wasm-candidate-audit.md`
 
 **Issue tracker**
 - An old issue's description contradicts the code, or you are triaging a stale backlog (`Refs #N` drift + the detection recipe) → `docs/context/backlog-refs-drift.md`
@@ -207,6 +207,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Local Qdrant dies mid-upsert with `Req.TransportError: socket closed` while `docker inspect` still says healthy (SIGILL, not OOM — this host has no AVX2; read `RestartCount`, not `oom`) → `docs/context/local-qdrant-sigill-no-avx2.md`
 - PG18/UUIDv7 prod crash-loop root cause — in-place engine bump vs specced taint+recreate; `verify_schema_baseline/0` guard → `docs/context/pg18-uuidv7-prod-crashloop-2026-06-11.md`
 - A test fails or passes strangely on one branch right after another branch changed the Rust NIF (shared CARGO_TARGET_DIR loads the other branch's .so) → `docs/context/native-nifs.md`
+- Deriving note text from `crdt_ct` instead of `content_ct` (store body once, `crdt_text`, `CrdtText.derive/3`, `BodyDriftAudit`) → `docs/context/native-nifs.md` "Note text from the CRDT state"
 - Changing how a note's title or chunks are parsed (`note_title`, `chunk`, `{:derive, fallback}`, parse once, the title lookahead) → `docs/context/native-nifs.md` "Parse once"
 - A JSON reply carrying note bodies (MCP tool results, REST note reads) is slow or grows process heap, or Jason escape shows in a profile (`json_string`, `Engram.JsonStrings`) → `docs/context/native-nifs.md` "JSON string escape"
 - Adding a path that takes Yjs bytes from a client (channel frame, upload, state vector), or bumping yrs/y_ex (the bounds walk must match the decoder) → `docs/context/native-nifs.md` "Client Yjs bytes"

@@ -19,10 +19,13 @@ defmodule Engram.KeywordStore.Shadow do
   sparse top 10 that kwsearch also returned, 1.0 when both are empty; also
   as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`),
   `tantivy_ms` and `sparse_ms`, tagged `outcome`: `ok`, `busy` (the sparse
-  leg was refused by the gate), or `error` when either leg failed (kwsearch down or rebuilding counts here, not in the
-  live fallback counter).
+  leg was refused by the gate), `skipped` while the kwsearch circuit
+  breaker is open (`Tantivy.Breaker`: no kwsearch call, no sparse leg), or
+  `error` when either leg failed (kwsearch down or rebuilding counts here,
+  not in the live fallback counter).
   """
 
+  alias Engram.BoundedTask
   alias Engram.KeywordStore
   alias Engram.KeywordStore.Tantivy
   alias Engram.Search.Gate
@@ -30,7 +33,6 @@ defmodule Engram.KeywordStore.Shadow do
 
   @top 10
   @max_in_flight 1
-  @slots {__MODULE__, :in_flight}
 
   @doc "Starts a compare for this search when sampled; never blocks or fails it."
   @spec maybe_compare(map(), keyword()) :: :ok
@@ -43,54 +45,26 @@ defmodule Engram.KeywordStore.Shadow do
        else: :ok
   end
 
-  # A slot, then a supervised task that gives it back. No slot, or no task
-  # (the supervisor shutting down): the sample is dropped, never a raise
-  # inside the live search.
+  # A slot, then a supervised task that gives it back (`Engram.BoundedTask`).
+  # No slot, or no task: the sample is dropped, never a raise inside the
+  # live search.
   defp start(sparse, search_opts) do
-    slots = slots()
-
-    if :atomics.add_get(slots, 1, 1) <= @max_in_flight do
-      case Task.Supervisor.start_child(Engram.TaskSupervisor, fn ->
-             try do
-               compare(sparse, search_opts)
-             after
-               :atomics.sub(slots, 1, 1)
-             end
-           end) do
-        {:ok, _pid} -> :ok
-        _ -> release(slots)
-      end
-    else
-      release(slots)
-    end
-  catch
-    _kind, _reason -> :ok
-  end
-
-  defp release(slots) do
-    :atomics.sub(slots, 1, 1)
+    _ = BoundedTask.start(__MODULE__, @max_in_flight, fn -> compare(sparse, search_opts) end)
     :ok
-  end
-
-  @doc false
-  def slots do
-    case :persistent_term.get(@slots, nil) do
-      nil ->
-        ref = :atomics.new(1, [])
-        :persistent_term.put(@slots, ref)
-        ref
-
-      ref ->
-        ref
-    end
   end
 
   @doc "Runs both keyword legs for one search and emits the compare."
   @spec compare(map(), keyword()) :: :ok
   def compare(sparse, search_opts) do
     opts = Keyword.put(search_opts, :limit, @top)
-    {t_us, tantivy} = :timer.tc(fn -> Tantivy.keyword_hits(sparse, opts) end)
 
+    case :timer.tc(fn -> Tantivy.keyword_hits(sparse, opts) end) do
+      {_us, {:error, :breaker_open}} -> emit(:skipped, 0.0, 0, 0)
+      {t_us, tantivy} -> compare_sparse(sparse, opts, tantivy, t_us)
+    end
+  end
+
+  defp compare_sparse(sparse, opts, tantivy, t_us) do
     {s_us, sparse_hits} =
       :timer.tc(fn ->
         Gate.try_run(fn ->
@@ -105,6 +79,10 @@ defmodule Engram.KeywordStore.Shadow do
         _ -> {:error, 0.0}
       end
 
+    emit(outcome, overlap, t_us, s_us)
+  end
+
+  defp emit(outcome, overlap, t_us, s_us) do
     :telemetry.execute(
       [:engram, :search, :keyword_shadow],
       %{

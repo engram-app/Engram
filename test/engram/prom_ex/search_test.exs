@@ -100,6 +100,34 @@ defmodule Engram.PromEx.SearchTest do
       refute d.keep.(%{gate: :pool})
     end
 
+    # A note the reconcile's diff walk pushed is a write the keyword feed
+    # missed: alerted on any increase.
+    test "sums repaired notes from [:engram, :keyword_reconcile, :repair]" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Sum{tags: [:mode]} = m] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :repair]))
+
+      assert m.name == [:engram, :prom_ex, :search, :keyword_reconcile_repaired, :total]
+      assert m.measurement == :notes
+    end
+
+    # The kwsearch circuit breaker (`Tantivy.Breaker`): transitions by state
+    # and reason, and the per-node state gauge the breaker-open alert reads.
+    test "counts breaker transitions and gauges its state on [:engram, :search, :keyword_breaker]" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Counter{} = c, %Telemetry.Metrics.LastValue{} = g] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :search, :keyword_breaker]))
+
+      assert c.name == [:engram, :prom_ex, :search, :keyword_breaker_transitions, :total]
+      assert c.tags == [:state, :reason]
+      assert g.name == [:engram, :prom_ex, :search, :keyword_breaker_state]
+      assert g.measurement == :state and g.tags == []
+    end
+
     test "sums dropped hits from [:engram, :search, :hit_dropped]" do
       metrics =
         PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)

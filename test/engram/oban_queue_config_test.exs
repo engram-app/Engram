@@ -62,6 +62,26 @@ defmodule Engram.ObanQueueConfigTest do
     assert configured_queue_limit(:attachment_verify) == 4
   end
 
+  # Spec 2026-12-16 section 6: format-3 read-backs inflate, so they get
+  # their own lane, 1 per node by default (about 48 MiB a job), raised only
+  # by ATTACHMENT_VERIFY_V3_LIMIT in the task definition. The worker's static
+  # queue stays the v2 one; `Verify.job/2` picks the queue per row.
+  test "v3 attachment verifies run on their own queue of 1 by default" do
+    assert configured_queue_limit(:attachment_verify_v3) == 1
+    assert Engram.Attachments.Format.queue_for(3) == "attachment_verify_v3"
+    assert Engram.Attachments.Format.queue_for(2) == "attachment_verify"
+  end
+
+  # The env override must be read before the node-role case: a web node's
+  # `queues: false` has to replace it, not be merged into by it.
+  test "ATTACHMENT_VERIFY_V3_LIMIT is read in runtime.exs before the node role" do
+    runtime = File.read!(Path.expand("../../config/runtime.exs", __DIR__))
+    {env_at, _} = :binary.match(runtime, ~s[System.get_env("ATTACHMENT_VERIFY_V3_LIMIT")])
+    {role_at, _} = :binary.match(runtime, ~s[case System.get_env("ENGRAM_NODE_ROLE")])
+    assert env_at < role_at
+    assert runtime =~ "queues: [attachment_verify_v3: n]"
+  end
+
   test "the JWKS sweep runs on its own queue" do
     assert worker_queue(Engram.Workers.CimdJwksRefresh) == :cimd_refresh
   end

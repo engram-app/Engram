@@ -37,7 +37,11 @@ defmodule EngramWeb.SearchController do
       unprocessable_entity: {"Missing query", "application/json", Schemas.Error},
       too_many_requests:
         {"Too many of your searches in flight at once (`search_busy`); retry after " <>
-           "`retry-after` seconds", "application/json", Schemas.Error}
+           "`retry-after` seconds", "application/json", Schemas.Error},
+      service_unavailable:
+        {"Keyword mode only: the keyword index is down (`code: keyword_search_unavailable`); " <>
+           "retry after `retry-after` seconds, or use hybrid or vector mode", "application/json",
+         Schemas.MessageError}
     ]
   )
 
@@ -284,6 +288,17 @@ defmodule EngramWeb.SearchController do
         |> put_resp_header("retry-after", "2")
         |> put_status(429)
         |> json(%{error: "search_busy"})
+
+      # kwsearch down with no sparse store to fall back to
+      # (`Engram.KeywordStore`): retryable, never a 500. `EngramWeb.Plugs.
+      # RetryAfter` adds the `retry-after` every 503 carries.
+      {:error, :keyword_degraded} ->
+        conn
+        |> put_status(503)
+        |> json(%{
+          error: Search.keyword_unavailable_message(),
+          code: "keyword_search_unavailable"
+        })
 
       {:error, :feature_not_available} ->
         conn

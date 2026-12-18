@@ -87,12 +87,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # Every paced backfill chain's pressure gate (`Engram.Backfill.Throttle`).
     backfill_max_queue_ms: {:integer, 1..60_000},
     backfill_max_xact_s: {:integer, 1..86_400},
-    # RETIRED in release Q2: nothing reads it (the folder-op wire is always
-    # on, `Engram.Folders.Wire`). Kept so a flags file that still sets it
-    # (it must, while a rollback can land on a release before Q2, which
-    # reads it) loads without an unknown-key warning. Remove with the infra
-    # schema key once the rollback floor reaches Q2.
-    folder_ops: :boolean,
     # `name_terms` backfill kill switch and the search leg's (`Engram.Search.NameTerms`).
     name_terms_backfill: :boolean,
     name_terms_search: :boolean,
@@ -128,6 +122,20 @@ defmodule Engram.ServiceConfig.Overrides do
     # download-targets answers every row so; sessions already started still
     # finish. Turn on only once every node runs the direct routes.
     direct_attachments: :boolean,
+    # Attachment format v3 (spec 2026-12-16 sections 6 and 9).
+    # `attachments_v3`, the write flag, default OFF (`Direct.v3_enabled?/0`):
+    # off, no advert of 3 and start answers a v3 file `format_unsupported`;
+    # open v3 sessions finish and v3 rows are still served and verified.
+    # `attachments_v3_direct_read`, the read kill switch, default on
+    # (`Direct.direct_read?/0`): off, every v3 download target is
+    # `via: "server"`. The v3 verify lane's backpressure thresholds
+    # (`Engram.Attachments.VerifyLane`): the oldest available job's wait in
+    # seconds (default 600) and the available jobs' summed plaintext bytes
+    # (default 200 GiB); past either, a new v3 file goes v2.
+    attachments_v3: :boolean,
+    attachments_v3_direct_read: :boolean,
+    v3_backpressure_age: {:integer, 1..86_400},
+    v3_backpressure_bytes: {:integer, 0..17_592_186_044_416},
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -190,6 +198,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # the plugin floor admits only plugins that speak `gen`
     # (`Engram.Notes.CrdtGeneration.compaction_allowed?/1`).
     crdt_compaction: :boolean,
+    # SQL phase 2 B1 (`Engram.Notes.BodyShadow`): body reads sampled per
+    # 1,000 for the derived-text shadow compare. Default 0: off (the kill
+    # switch). Metrics only, never changes a read.
+    body_shadow_permille: {:integer, 0..1000},
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -203,7 +215,6 @@ defmodule Engram.ServiceConfig.Overrides do
   # `paused_accounts`, and the owner-run boot steps' kill switches
   # (`Engram.Release.BootStep`), which read the flags source only.
   @flags %{
-    folder_ops: :db_fallback,
     client_logs_stop_writes: :db_fallback,
     plugin_floor_enabled: :db_fallback,
     plugin_floor: :db_fallback,
@@ -215,6 +226,13 @@ defmodule Engram.ServiceConfig.Overrides do
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
+    # Attachments v3's write flag, read kill switch and backpressure
+    # thresholds: a reviewed flags PR on prod and staging, a DB row on
+    # self-host.
+    attachments_v3: :db_fallback,
+    attachments_v3_direct_read: :db_fallback,
+    v3_backpressure_age: :db_fallback,
+    v3_backpressure_bytes: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
@@ -225,6 +243,9 @@ defmodule Engram.ServiceConfig.Overrides do
     note_meta_backfill: :db_fallback,
     note_name_backfill: :db_fallback,
     root_refs: :db_fallback,
+    # The B1 body shadow compare's sample rate and kill switch: a reviewed
+    # flags PR on prod and staging, a DB row on self-host.
+    body_shadow_permille: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

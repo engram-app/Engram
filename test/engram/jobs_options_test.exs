@@ -29,9 +29,20 @@ defmodule Engram.JobsOptionsTest do
   end
 
   test "every policy with narrowed fields includes :queue, once" do
-    for key <- Jobs.unique_keys(), fields = Jobs.unique(key)[:fields] do
+    for key <- Jobs.unique_keys() -- Jobs.cross_queue_keys(),
+        fields = Jobs.unique(key)[:fields] do
       assert Enum.count(fields, &(&1 == :queue)) == 1, inspect(key)
     end
+  end
+
+  # The one exception (spec 2026-12-16 section 6): attachment verifies dedupe
+  # across `attachment_verify` and `attachment_verify_v3`. Any new
+  # cross-queue policy must be added here on purpose, with its reason in
+  # `Engram.Jobs`.
+  test "only the attachment verify dedupes across queues, on worker and args" do
+    assert Jobs.cross_queue_keys() == [Engram.Workers.VerifyAttachment]
+    assert Jobs.unique(Engram.Workers.VerifyAttachment)[:fields] == [:worker, :args]
+    refute Keyword.has_key?(Jobs.unique(Engram.Workers.VerifyAttachment), :cross_queue)
   end
 
   # A row for a deleted worker is dead config (R3b removed `RepathNoteIndex`

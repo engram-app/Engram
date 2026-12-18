@@ -39,6 +39,7 @@ macro_rules! re {
 
 mod cache_key;
 mod chunker;
+mod crdt_text;
 mod frontmatter;
 #[cfg(test)]
 mod fuzz;
@@ -233,23 +234,26 @@ fn encode(
 /// Per text, its `keyword_feed.terms` column (kwfeed codec: raw counts per
 /// HMAC dim, no BM25 weighting; kwsearch scores at query time). Same
 /// tokenizer and dims as `encode`, through the same `count_terms` pass.
+/// With the call's native peak bytes, for `[:engram, :nif, :call, :stop]`.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn keyword_feed_terms_nif<'a>(
     env: Env<'a>,
     texts: Vec<Binary<'a>>,
     key: Binary<'a>,
     lang: Option<String>,
-) -> Vec<Binary<'a>> {
-    let keyed = keyed(key.as_slice());
-    let (mut memo, mut buf) = (HashMap::new(), String::new());
-    texts
-        .iter()
-        .map(|t| {
-            let text = String::from_utf8_lossy(t.as_slice());
-            let (counts, _) = count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf);
-            to_binary(env, &kwfeed::pack(counts))
-        })
-        .collect()
+) -> (Vec<Binary<'a>>, usize) {
+    memory::measured(|| {
+        let keyed = keyed(key.as_slice());
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        texts
+            .iter()
+            .map(|t| {
+                let text = String::from_utf8_lossy(t.as_slice());
+                let (counts, _) = count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf);
+                to_binary(env, &kwfeed::pack(counts))
+            })
+            .collect()
+    })
 }
 
 fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
@@ -1130,6 +1134,55 @@ fn yjs_sv_ok(sv: Binary) -> (bool, usize) {
 
 sized_nif!(yjs_sv_ok, yjs_sv_ok_nif, yjs_sv_ok_dirty_nif, (sv: Binary) [sv] -> (bool, usize));
 
+/// `Engram.Native.crdt_text/2`'s answer (see crdt_text.rs): `{:text, text}`,
+/// `{:parts, body, order, values, raws}`, `:fallback` (project through Yex),
+/// or `:unsafe` / `:undecodable` (no doc was built).
+#[derive(rustler::NifTaggedEnum)]
+enum CrdtText {
+    Text(String),
+    Parts(
+        String,
+        Vec<String>,
+        HashMap<String, String>,
+        HashMap<String, String>,
+    ),
+    Fallback,
+    Unsafe,
+    Undecodable,
+}
+
+/// The text of a stored CRDT state plus its update-log tail, the doc's
+/// client count, the count of skipped tail rows, and the peak. Every input is bounds-walked first, so tail
+/// rows (client bytes) are safe here. O(state + tail).
+fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize, usize), usize) {
+    memory::measured(|| {
+        let tail: Vec<&[u8]> = tail.iter().map(|b| b.as_slice()).collect();
+        match crdt_text::derive(state.as_ref().map(|b| b.as_slice()), &tail) {
+            Ok(crdt_text::Decoded {
+                derived,
+                clients,
+                skipped,
+            }) => {
+                let out = match derived {
+                    crdt_text::Derived::Text(t) => CrdtText::Text(t),
+                    crdt_text::Derived::Parts {
+                        body,
+                        order,
+                        values,
+                        raws,
+                    } => CrdtText::Parts(body, order, values, raws),
+                    crdt_text::Derived::Fallback => CrdtText::Fallback,
+                };
+                (out, clients, skipped)
+            }
+            Err(crdt_text::Refused::Unsafe) => (CrdtText::Unsafe, 0, 0),
+            Err(crdt_text::Refused::Undecodable) => (CrdtText::Undecodable, 0, 0),
+        }
+    })
+}
+
+sized_nif!(crdt_text_of, crdt_text_nif, crdt_text_dirty_nif, (state: Option<Binary>, tail: Vec<Binary>) [state, tail] -> ((CrdtText, usize, usize), usize));
+
 rustler::atoms! { none, zstd, auto, reschedule, derive }
 
 fn envelope_mode(mode: Atom) -> NifResult<envelope::Mode> {
@@ -1585,6 +1638,208 @@ fn segment_digest_finish_nif<'a>(
     let d = state.0.lock().ok()?.take()?;
     let out = d.finish().ok()?;
     Some(to_binary(env, &out))
+}
+
+// ---- Attachment format v3 (native/engram_core/src/segment/v3.rs) ----
+
+/// `Engram.Native.segment_seal_v3/5`'s engine: segment `index` of `count`,
+/// compressed (the envelope's codec choice and the ratio cap) and sealed as
+/// `nonce || ct || tag`, or `:error`. The server writes no v3 objects in
+/// production (direct uploads seal on the client); tests and tools do.
+fn segment_seal_v3<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+) -> NifResult<(Term<'a>, usize)> {
+    let upload = upload_id(&upload)?;
+    count_envelope(0, plain.len());
+    let (out, peak) = memory::measured(|| {
+        let mut nonce = [0u8; envelope::NONCE];
+        getrandom::fill(&mut nonce).map_err(|_| envelope::Error)?;
+        segment::seal_v3(&plain, &key, &upload, index, count, nonce, OwnedBinary::new)
+    });
+    Ok((released(env, out), peak))
+}
+
+sized_nif!(segment_seal_v3, segment_seal_v3_nif, segment_seal_v3_dirty_nif, <'a>(env, plain: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32) [plain, key, upload, index, count] -> NifResult<(Term<'a>, usize)>);
+
+/// Test hook: `segment_seal_v3` with a caller-chosen nonce, for byte parity
+/// with the golden vectors.
+#[cfg(feature = "test-hooks")]
+#[rustler::nif(schedule = "DirtyCpu")]
+fn segment_seal_v3_with_nonce_nif<'a>(
+    env: Env<'a>,
+    plain: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+    nonce: Binary<'a>,
+) -> NifResult<Term<'a>> {
+    let upload = upload_id(&upload)?;
+    let nonce: [u8; envelope::NONCE] = nonce.as_slice().try_into().map_err(|_| Error::BadArg)?;
+    let out = segment::seal_v3(&plain, &key, &upload, index, count, nonce, OwnedBinary::new);
+    Ok(released(env, out))
+}
+
+/// Test hook: a v3 segment around ANY body (`codec || payload`, unchecked)
+/// under the right key and AAD, for hostile-segment tests (bombs, swapped
+/// codecs): what only a key holder could write.
+#[cfg(feature = "test-hooks")]
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(clippy::too_many_arguments)]
+fn segment_seal_v3_body_nif<'a>(
+    env: Env<'a>,
+    body: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+    plain_len: u64,
+    nonce: Binary<'a>,
+) -> NifResult<Term<'a>> {
+    let upload = upload_id(&upload)?;
+    let nonce: [u8; envelope::NONCE] = nonce.as_slice().try_into().map_err(|_| Error::BadArg)?;
+    let out = segment::seal_body_v3_unchecked(
+        &body,
+        &key,
+        &upload,
+        index,
+        count,
+        plain_len,
+        nonce,
+        OwnedBinary::new,
+    );
+    Ok(released(env, out))
+}
+
+/// `Engram.Native.segment_open_v3/7`'s engine: segment `index` of `count`'s
+/// plaintext, exactly `plain_len` bytes, or `:error`. `sealed_len` is the
+/// segment index's entry: any other length, or one under the ratio-cap
+/// floor, is refused before decrypting. Never raises on input bytes.
+/// `lens` is `{plain_len, sealed_len}` (one tuple keeps the NIF at 7 args).
+fn segment_open_v3<'a>(
+    env: Env<'a>,
+    sealed: Binary<'a>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    index: u32,
+    count: u32,
+    lens: (u64, u64),
+) -> NifResult<(Term<'a>, usize)> {
+    let (plain_len, sealed_len) = lens;
+    let upload = upload_id(&upload)?;
+    count_envelope(2, sealed.len());
+    let (out, peak) = memory::measured(|| {
+        segment::open_v3(
+            &sealed,
+            &key,
+            &upload,
+            index,
+            count,
+            plain_len,
+            sealed_len,
+            OwnedBinary::new,
+        )
+    });
+    // Raw segments decrypt in their BEAM binary and skip the codec byte as a
+    // sub-binary, not a copy; zstd ones inflate to exactly plain_len.
+    let error = || rustler::types::atom::error().encode(env);
+    let term = match out {
+        Ok(envelope::Opened::InPlace(buf, skip)) => {
+            let buf = buf.release(env);
+            match buf.make_subbinary(skip, buf.len() - skip) {
+                Ok(sub) => sub.encode(env),
+                Err(_) => error(),
+            }
+        }
+        Ok(envelope::Opened::Inflated(v)) => to_binary(env, &v).encode(env),
+        Ok(envelope::Opened::OverBudget) | Err(envelope::Error) => error(),
+    };
+    Ok((term, peak))
+}
+
+sized_nif!(segment_open_v3, segment_open_v3_nif, segment_open_v3_dirty_nif, <'a>(env, sealed: Binary<'a>, key: Binary<'a>, upload: Binary<'a>, index: u32, count: u32, lens: (u64, u64)) [sealed, key, upload, index, count, lens] -> NifResult<(Term<'a>, usize)>);
+
+/// The checked segment index of a new v3 upload of `size` bytes, or None:
+/// one entry per segment of the plaintext layout, each between its floor
+/// and its raw ceiling.
+fn v3_index(size: u64, lens: Vec<u32>) -> Option<segment::Index> {
+    let layout = segment::Layout::for_size(size).ok()?;
+    segment::Index::new(&layout, lens).ok()
+}
+
+/// `{[{n, first_seg, last_seg, len}], sealed_size}`: the server's part plan
+/// for a v3 upload of `size` bytes with these sealed segment lengths, or
+/// nil if they do not fit the layout. Linear in the count (at most
+/// `MAX_PARTS`).
+type PlanV3 = (Vec<(u32, u32, u32, u64)>, u64);
+
+#[rustler::nif]
+fn segment_plan_v3_nif(size: u64, lens: Vec<u32>) -> Option<PlanV3> {
+    let index = v3_index(size, lens)?;
+    let parts = segment::Packer::plan(&index)
+        .into_iter()
+        .map(|p| (p.n, p.first, p.last, p.len))
+        .collect();
+    Some((parts, index.total()))
+}
+
+/// The sealed segment index (`nonce || ct || tag`) of a v3 upload, under
+/// the file key, or `:error` (lengths that do not fit, bad key, no entropy).
+#[rustler::nif]
+fn segment_index_seal_nif<'a>(
+    env: Env<'a>,
+    lens: Vec<u32>,
+    key: Binary<'a>,
+    upload: Binary<'a>,
+    size: u64,
+) -> NifResult<Term<'a>> {
+    let upload = upload_id(&upload)?;
+    let out = (|| {
+        let index = v3_index(size, lens).ok_or(envelope::Error)?;
+        let mut nonce = [0u8; envelope::NONCE];
+        getrandom::fill(&mut nonce).map_err(|_| envelope::Error)?;
+        index.seal(&key, &upload, nonce)
+    })();
+    Ok(match out {
+        Ok(sealed) => to_binary(env, &sealed).encode(env),
+        Err(_) => rustler::types::atom::error().encode(env),
+    })
+}
+
+/// A sealed segment index's `[{sealed_offset, sealed_len}]`, one per
+/// segment of a `size`-byte file, or nil. Its length is checked before
+/// decrypting and its entries against the layout after.
+#[rustler::nif]
+fn segment_index_open_nif(
+    sealed: Binary,
+    key: Binary,
+    upload: Binary,
+    size: u64,
+) -> NifResult<Option<Vec<(u64, u64)>>> {
+    let upload = upload_id(&upload)?;
+    let Ok(layout) = segment::Layout::for_size(size) else {
+        return Ok(None);
+    };
+    Ok(segment::Index::open(&layout, &sealed, &key, &upload)
+        .ok()
+        .map(|index| (0..index.count()).filter_map(|i| index.range(i)).collect()))
+}
+
+/// `{overhead, r_max, part_min, part_max, max_segments}` of format v3.
+#[rustler::nif]
+fn segment_limits_v3_nif() -> (usize, u64, u64, u64, u32) {
+    (
+        segment::OVERHEAD_V3,
+        segment::R_MAX,
+        segment::PART_MIN,
+        segment::PART_MAX,
+        segment::MAX_PARTS,
+    )
 }
 
 rustler::init!("Elixir.Engram.Native");

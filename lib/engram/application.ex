@@ -399,6 +399,9 @@ defmodule Engram.Application do
       # Bounds concurrent inline unbind checkpoints (self-healing via monitors);
       # must start before any CRDT room can terminate and call unbind/3.
       Engram.Notes.CheckpointGate,
+      # Per-node gate on server reads of format-3 attachments (slots per
+      # segment, per-user read cap; self-healing via monitors).
+      Engram.Attachments.InflateGate,
       # Owns the resident-room ETS table (#1152). Must start before any CRDT
       # room, since a drain-enabled room's timer touches it on init.
       Engram.Notes.CrdtRoomLru,
