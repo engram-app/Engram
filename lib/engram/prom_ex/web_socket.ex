@@ -124,10 +124,7 @@ defmodule Engram.PromEx.WebSocket do
           # builds a Peep bucket module from `buckets:` for event metrics only,
           # so without it Peep falls back to its exponential default and the
           # configured `le` boundaries never render.
-          reporter_options: [
-            buckets: ChannelMemoryBuckets.buckets(),
-            peep_bucket_calculator: ChannelMemoryBuckets
-          ]
+          reporter_options: Engram.PromEx.Buckets.opts(ChannelMemoryBuckets)
         )
       ]
     )
@@ -138,9 +135,6 @@ defmodule Engram.PromEx.WebSocket.ChannelMemoryBuckets do
   @moduledoc false
   # Peep bucket calculator for the polled channel-memory histogram (see the
   # metric in Engram.PromEx.WebSocket for why it is explicit).
-  use Peep.Buckets.Custom,
-    buckets: [16_384, 65_536, 262_144, 1_048_576, 4_194_304, 16_777_216, 67_108_864]
-
-  @doc "The boundaries, also passed as `buckets:` for the Core reporter."
-  def buckets, do: [16_384, 65_536, 262_144, 1_048_576, 4_194_304, 16_777_216, 67_108_864]
+  use Engram.PromEx.Buckets,
+      [16_384, 65_536, 262_144, 1_048_576, 4_194_304, 16_777_216, 67_108_864]
 end
