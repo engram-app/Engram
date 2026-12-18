@@ -633,6 +633,13 @@ defmodule Engram.Attachments.StagedTest do
       assert %{server: 0, pending_bytes: 0} = Uploads.open_sessions(user)
     end
 
+    # One abort helper for every session kind and the seal's final upload:
+    # an upload that is already gone is done, not a logged storage error.
+    test "aborting a multipart upload that is already gone is done", %{user: user} do
+      key = Storage.staging_key(user.id, Ecto.UUID.generate())
+      assert :ok = Uploads.abort_storage(key, "gone", Storage.staging_opts())
+    end
+
     test "an S3 delete error keeps the row and its pointer; the sweep retries",
          %{user: user, vault: vault} do
       HookedStorage.install()

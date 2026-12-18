@@ -209,7 +209,13 @@ defmodule Engram.Attachments.Seal do
 
     case Storage.adapter().start_multipart(key, checksum: :sha256) do
       {:ok, mpu} ->
-        final = %{user_id: up.user_id, key: key, mpu: mpu, assembled?: false}
+        final = %{
+          user_id: up.user_id,
+          vault_id: up.vault_id,
+          key: key,
+          mpu: mpu,
+          assembled?: false
+        }
 
         if record_final(up, final),
           do: stream(user, up, file_key, sums, final, started),
@@ -549,6 +555,7 @@ defmodule Engram.Attachments.Seal do
   defp final_of(%Upload{} = up),
     do: %{
       user_id: up.user_id,
+      vault_id: up.vault_id,
       key: up.sealed_key,
       mpu: up.sealed_upload_id,
       assembled?: up.assembled_at != nil
@@ -568,39 +575,16 @@ defmodule Engram.Attachments.Seal do
   # (unless a row points at it: a duplicate run's commit).
   defp cleanup_final(nil), do: :ok
 
-  defp cleanup_final(%{key: key, mpu: mpu, assembled?: false}) do
-    case Storage.adapter().abort_multipart_upload(key, mpu) do
-      :ok -> :ok
-      {:error, :no_such_upload} -> :ok
-      {:error, reason} -> Uploads.storage_error("seal abort", key, reason)
-    end
-  end
+  defp cleanup_final(%{key: key, mpu: mpu, assembled?: false}),
+    do: Uploads.abort_storage(key, mpu)
 
   defp cleanup_final(%{key: key, assembled?: true} = final) do
-    if referenced?(final.user_id, key) do
-      :ok
-    else
-      case Storage.adapter().delete(key) do
-        :ok -> :ok
-        {:error, reason} -> Uploads.storage_error("seal delete", key, reason)
-      end
-    end
+    if Attachments.blob_referenced?(%{id: final.user_id}, final.vault_id, key),
+      do: :ok,
+      else: Uploads.delete_object(key)
   end
 
   defp delete_sealed(%Upload{} = up), do: cleanup_final(final_of(up))
-
-  defp referenced?(user_id, key) do
-    {:ok, found?} =
-      Repo.with_tenant(user_id, fn ->
-        Repo.exists?(
-          from(a in Attachments.Attachment,
-            where: a.user_id == ^user_id and a.storage_key == ^key
-          )
-        )
-      end)
-
-    found?
-  end
 
   # Section 11's outcome event: bytes, duration and result (`committed`,
   # `adopted`, `superseded`, or the failure: `hash_mismatch`,

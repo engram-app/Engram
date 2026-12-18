@@ -1184,25 +1184,29 @@ defmodule Engram.Attachments.Uploads do
   end
 
   # Best-effort cleanup: a failure leaves an unreferenced blob or multipart
-  # upload (storage cost, not data loss), so it is logged, not raised.
+  # upload (storage cost, not data loss), so it is logged, not raised. An
+  # upload that no longer exists is done (`:no_such_upload`), so a retried
+  # cleanup never logs a false failure. The one abort helper for every
+  # session kind and the seal job's final upload (`Seal`).
   @doc false
-  def abort_storage(storage_key, s3_upload_id, opts \\ [])
+  def abort_storage(storage_key, s3_upload_id, opts \\ []) do
+    adapter = Storage.adapter()
 
-  def abort_storage(storage_key, s3_upload_id, []) do
-    case Storage.adapter().abort_multipart_upload(storage_key, s3_upload_id) do
+    result =
+      if opts == [],
+        do: adapter.abort_multipart_upload(storage_key, s3_upload_id),
+        else: adapter.abort_multipart_upload(storage_key, s3_upload_id, opts)
+
+    case result do
       :ok -> :ok
+      {:error, :no_such_upload} -> :ok
       {:error, reason} -> storage_error("abort", storage_key, reason)
     end
   end
 
-  def abort_storage(storage_key, s3_upload_id, opts) do
-    case Storage.adapter().abort_multipart_upload(storage_key, s3_upload_id, opts) do
-      :ok -> :ok
-      {:error, reason} -> storage_error("abort", storage_key, reason)
-    end
-  end
-
-  defp delete_object(storage_key) do
+  @doc false
+  # Deletes one attachments-bucket object; a failure is logged, not raised.
+  def delete_object(storage_key) do
     case Storage.adapter().delete(storage_key) do
       :ok -> :ok
       {:error, reason} -> storage_error("delete", storage_key, reason)

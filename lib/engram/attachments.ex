@@ -238,7 +238,11 @@ defmodule Engram.Attachments do
       reraise e, __STACKTRACE__
   end
 
-  defp blob_referenced?(user, vault, key) do
+  @doc false
+  # Whether any row of `user` in `vault` (tombstones included: they keep
+  # their blob for restore) points at `key`. Also the seal job's guard
+  # before it deletes its sealed object (`Engram.Attachments.Seal`).
+  def blob_referenced?(user, vault, key) do
     Repo.with_tenant!(user.id, fn ->
       Repo.exists?(from(a in scoped(user, vault), where: a.storage_key == ^key))
     end)
