@@ -32,7 +32,7 @@ fallback for the one above it:
 | D5 | **Link uploads never overwrite.** A path that already holds a live attachment is refused `exists`; the page renames to `name (1).ext` and retries. A leaked link can add files, never replace or read them. | 4.5 |
 | D6 | **L2 is the L1 page in a different shell**, one Vite entry built twice (page and single-file widget). The widget's CORS origins are honoured only on the four link routes, never API-wide. If the host blocks WebAssembly or the CORS preflight fails, the widget shows the L1 link. | 6 |
 | D7 | **L3 pulls in an Oban job through the existing SSRF guard** (`Engram.Http.SsrfGuard`, https, port 443, public addresses, IP pinning), with a host allowlist on top, no off-list redirects, a streamed size cap, and `download_url` stored only encrypted. Files up to `BodyLimits.max_bytes` take the server route; larger ones a staged session sealed by `SealAttachment`, on the staged spec's final interface (071b7ad0f). L3 is off wherever staged uploads are off, self-host included. | 7 |
-| D8 | **Plan caps re-checked on every file, server side,** by the code that already enforces them (`Direct.start/4` gates and `capacity/2`; `Uploads` and `Attachments.upsert_attachment/3` for L3). The link's own limits only narrow them. | 8.6 |
+| D8 | **Plan caps re-checked on every file, server side,** by the code that already enforces them (`Direct.start/4` gates and `capacity/2`; `Uploads` and `Attachments.upsert_attachment/3` for L3), after the text-only and attachments-enabled gates move from the controllers into those functions (today they are controller-only, so a worker caller would skip them). The link's own limits only narrow them. | 8.6 |
 | D9 | **Three default-off flags, one per layer**, each flipped by a flags PR with a pre-built revert PR. | 10 |
 
 What this is not: zero-click import on claude.ai (needs a Connectors
@@ -105,14 +105,27 @@ tenant table):
 | `redeemed_at`, `session_expires_at`, `last_used_at` | session absolute cap and idle cap |
 | `grant_id` or `api_key_id` | the issuing credential (one of them); a revoked issuer kills the link |
 | `sources_ct`, `sources_nonce`, `results` | `import` only: sealed source list, per-file status map (codes and attachment ids, no names) |
+| `files_key` text, nullable | `import` only: `sha256_hex` of the sorted `file_id`s (the idempotency key, 7.2) |
+| `purge_after` | when the row may be deleted: `expires_at` at mint, raised to `session_expires_at` at redeem; for `import`, mint + `@import_max_s` (24 h), and every 7.2 re-run that resets a file raises it to now + `@import_max_s` in the same update. The job never snoozes past `purge_after - 1 h` (7.3), so the row outlives its job and the job can always record its last result |
 | `inserted_at` | |
 
+Indexes: unique `token_hash`, unique `session_hash`, `(purge_after)` for the
+sweep, `(user_id) WHERE redeemed_at IS NULL AND kind = 'page'` for the
+unredeemed-link cap (4.2), unique `(user_id, files_key) WHERE kind =
+'import'`. `attachment_uploads.upload_link_id` references `upload_links`
+`ON DELETE SET NULL` (a purged link's leftover sessions match no link
+credential and expire on the existing idle pass).
+
 Constants live once, in `UploadLinks`: `@link_ttl_s 900`, `@session_idle_s
-1800`, `@session_max_s 21_600` (6 h, open question 3), `@max_files =
-Direct.max_files()` (50, reused, not copied), `@max_bytes_default 1 GiB`,
-`@max_bytes_ceiling 10 GiB`. Expired rows are deleted by the existing hourly
-`AttachmentUploadExpiry` sweep (one more paged delete on an `expires_at`
-index), not a new cron job.
+1800`, `@session_max_s 21_600` (6 h, open question 3), `@import_max_s
+86_400`, `@max_files = Direct.max_files()` (50, reused, not copied),
+`@max_bytes_default 1 GiB`, `@max_bytes_ceiling 10 GiB`. Dead rows are
+deleted by the existing hourly `AttachmentUploadExpiry` sweep (one more
+paged delete on the `purge_after` index), not a new cron job. The sweep
+never keys on `expires_at`: that is the 15-minute redeem deadline, and a
+delete on it would drop a redeemed 6 h session (or a queued import) at the
+next hourly pass, so the page's next part-urls call would answer 401
+mid-upload.
 
 ### 4.2 Minting: `create_upload_link` tool
 
@@ -157,7 +170,7 @@ In one transaction, by `token_hash` with `FOR UPDATE` (F8's shape):
    {error: "link_unavailable"}`: used, expired, revoked and unknown are
    indistinguishable.
 2. Set `redeemed_at`, `session_hash`, `session_expires_at = now +
-   @session_max_s`.
+   @session_max_s`, and `purge_after = session_expires_at`.
 3. Answer `{session_token, vault: {id, name}, owner_hint, folder,
    max_files, max_bytes, used_files, used_bytes, formats:
    Direct.formats(nil), part_size, session_expires_at}`. `owner_hint` is
@@ -165,6 +178,46 @@ In one transaction, by `token_hash` with `FOR UPDATE` (F8's shape):
    8.5.
 
 Session tokens are `eul_` plus 32 random bytes, URL-safe, stored hashed.
+
+Both secrets come from one shared helper, not a seventh and eighth copy.
+The same random part (32 bytes, `Base.url_encode64(padding: false)`, an
+optional prefix) is minted at six sites today: `password_reset.ex:39`,
+`invites.ex:15`, `accounts.ex:605` (refresh token), `accounts.ex:1169`
+(API keys), `device_flow.ex:510` (refresh token) and `oauth.ex:2408`
+(`mint_token/1`: client secret, auth code, refresh token).
+`setup_token.ex:148` mints the same encoding without a prefix but from
+24 bytes (`@token_bytes 24`, 32 characters, documented as copy-pasteable).
+Five of those hash it as plain `Engram.Crypto.sha256_hex/1` under their own
+name (`invites.ex:120`, `accounts.ex:796`, `device_flow.ex:534`,
+`oauth.ex:2413`, plus `PasswordReset`'s). `accounts.ex:796`
+(`hash_refresh_token/1`) is public and also called from
+`local_auth_controller.ex:236`; that caller is repointed too.
+
+The P0 PR extracts `Engram.Crypto.OneTimeToken` with two functions:
+`raw/0,1` (the random part; opts `prefix:` and `bytes:`, default 32) and `hash/1` (=
+`Engram.Crypto.sha256_hex/1`). It deliberately does not return
+`{raw, hash}` as one call, because two callers hash differently and must
+keep doing so:
+
+- API keys: `Accounts.hash_api_key/1` (`accounts.ex:1172-1176`) hashes an
+  `engram_lk_` key as `sha256_hex("leveled:" <> raw)`. A combined
+  `mint/1` returning the plain hash would store a hash that the lookup at
+  `accounts.ex:966` never matches, so every leveled key minted after the
+  change would fail auth. API keys repoint `raw/1` only and keep
+  `hash_api_key/1`.
+- Setup token: `setup_token.ex:155` normalizes before hashing. It repoints
+  `raw(bytes: 24)` only, so its token stays 32 characters (the default 32
+  bytes would silently lengthen it to 43 and contradict its moduledoc and
+  `docs/context/self-host-setup-token.md`).
+
+Every other site repoints both, and the `oauth.ex:2400-2406` comment that
+says the minter is deliberately not shared is deleted. Stored hashes stay
+valid: every repointed hash is byte-identical to today's (plain
+`sha256_hex` of the same raw string). Test: one existing token of each
+kind (invite, reset, refresh, device refresh, OAuth code, legacy and
+leveled API key) minted before the change still resolves after it, and
+each site's new raw value keeps today's length (43 characters plus prefix;
+32 for the setup token).
 
 ### 4.4 The session credential reaches three routes
 
@@ -199,7 +252,28 @@ future caller (L3 included) inherits it:
 - **No overwrite (D5)**: with `opts[:link]`, a live row at the path refuses
   `:exists` (409) before any session opens. A retried start of the same
   `client_upload_id` still returns its session (F6's idempotency runs
-  first).
+  first), and only when the stored session's `upload_link_id` equals the
+  link's; otherwise `:upload_id_conflict`, so a replay can never hand a
+  link credential a session it did not open.
+- **No overwrite at commit too**: the start check alone races. A link
+  session starts on an empty path, the owner's plugin then writes that path,
+  and `complete` would replace the owner's file within the 6 h session. The
+  session row carries `no_replace: true` (set when `upload_link_id` is
+  set). The check lives once, in `Attachments.commit_row/8`, as a
+  `no_replace: true` opt: its `commit_txn` already takes the path lock and
+  re-reads `existing` (`attachments.ex:363-364`), and a live row there
+  refuses `:exists`. The check sits after `own_write/2`, on its `:write`
+  branch only: a live row holding the same bytes stays the existing
+  `:unchanged` no-op, so an import job or session that retries after its
+  own commit (an Oban retry, a lost response) reads success, not
+  `:exists` for its own file. Without `no_replace` the opt is absent and
+  nothing changes for REST, plugin or web overwrites. Every commit path already goes through it: direct and
+  chunked `complete` via `Uploads.commit` (`uploads.ex:632`), the staged
+  seal's commit, and `upsert_attachment/3` (L3's server route). `Uploads`
+  passes the opt from the session row and ends the session `:exists`,
+  aborting its object; `upsert_attachment/3` passes it from a
+  `no_replace: true` attr. No per-caller copy, and no check-then-write in
+  `RemoteImport`.
 - **Counters**: inside the existing locked insert transaction, `UPDATE
   upload_links SET used_bytes = used_bytes + $b, used_files = used_files +
   $f WHERE id = $id AND used_bytes + $b <= max_bytes AND used_files + $f <=
@@ -210,7 +284,8 @@ future caller (L3 included) inherits it:
   a link credential, `part_urls` and `complete` see only sessions whose
   `upload_link_id` matches. A link session cannot finish a session the
   user's web app opened, or the reverse.
-- All plan gates of F6 still run first; the link only narrows (D8).
+- All plan gates of F6 still run first; the link only narrows (D8). Two of
+  them do not live in `Direct` today (8.6): this spec moves them in first.
 
 ## 5. Layer 1: the upload page
 
@@ -269,8 +344,10 @@ future caller (L3 included) inherits it:
 - **API**: new env `MCP_APP_ORIGINS` (exact or `https://*.domain`). The
   CORS plug echoes such an Origin **only** on `/api/upload-links/redeem`
   and the three `:upload_link` routes; everywhere else they get the
-  existing first-allowlist answer, so a widget origin cannot read any
-  other API response even with a stolen token. The `*.domain` matcher is
+  existing first-allowlist answer. This is hygiene, not the control: CORS
+  only binds browsers, and a stolen bearer token works from `curl`. The
+  control is the resolver (4.4): an `eul_` token resolves on the three
+  `:upload_link` routes only. The `*.domain` matcher is
   extracted from `McpOriginGuard.gateway_match?/2` into a shared
   `EngramWeb.OriginMatch` and both plugs call it. `null` is never accepted
   (an opaque-origin sandbox falls back to L1).
@@ -330,7 +407,10 @@ are measured, not guessed.
 Before code: one staging tool that echoes the argument shape it receives
 (field names only, with `download_url` replaced by its scheme and host) and
 logs nothing else. This fixes F17: the object fields, the `download_url`
-host or hosts, the URL lifetime, and whether a name and mime type arrive.
+host or hosts, the URL lifetime, the URL length (`SsrfGuard` refuses URLs
+over 2048 bytes, `ssrf_guard.ex:46, 216`; signed URLs can exceed that, and
+the cap is raised for this caller only if the probe shows it), and whether
+a name and mime type arrive.
 The allowlist (7.3) is seeded from it.
 
 ### 7.2 Tool and job
@@ -349,11 +429,17 @@ The allowlist (7.3) is seeded from it.
   user's DEK (envelope seal, AAD `"upload_links\0sources\0" || id`), and
   enqueues `Engram.Workers.ImportRemoteAttachments` with args `{link_id,
   user_id}` only. No URL ever goes into job args, logs or telemetry.
-- Idempotency: the row is keyed by `(user_id, sha256 of sorted file_ids)`;
-  a repeat call within the link's life returns the existing row's status
-  instead of a second import. That is also how ChatGPT polls: the tool
-  answers after up to 20 s with per-file results, or "still importing,
-  call again with the same files".
+- Idempotency: the row is keyed by `(user_id, files_key)` (sha256 of the
+  sorted `file_id`s, unique index, 4.1); a repeat call within the row's
+  life returns the existing row's status instead of a second import. That
+  is also how ChatGPT polls: the tool answers after up to 20 s with
+  per-file results, or "still importing, call again with the same files".
+  A repeat call carries fresh `download_url`s: for every file whose status
+  is retryable (`source_expired`, a transport error), the handler re-seals
+  the new URLs into `sources_ct`, resets those files to pending and
+  re-enqueues the job (unique on `link_id`). Without this, the advertised
+  recovery ("the user re-runs the tool") would return the stale
+  `source_expired` until the row is purged.
 - New queue `attachment_import` (limit 2 per worker node, worker role
   only). Not the v3 lane: pulls are network-bound and would starve seals.
   Memory per job is bounded below.
@@ -366,7 +452,19 @@ The allowlist (7.3) is seeded from it.
 2. Open a pinned Mint connection (the connect and TLS code extracted from
    `Cimd.HttpFetcher` into `Engram.Http.PinnedFetch`, shared by both; CIMD
    keeps its 64 KiB buffered cap, import uses the streaming form). 10 s
-   connect budget, 60 s idle read timeout.
+   connect budget, 60 s idle read timeout, and an absolute per-file
+   deadline (as the CIMD fetcher's hard budget, a killed task): `30 s +
+   cap / 1 MB/s`, counted from the request. The URL's expiry gates only
+   the start of the request, never the transfer: a signed URL is checked
+   when the request arrives, and a body already flowing finishes after it.
+   Capping the transfer at expiry would kill a 1 GB file at 2 MB/s (about
+   500 s) on a URL with 5 minutes left, and every re-run would fail the
+   same way, so that file could never import. With idle
+   alone, a host sending one byte every 59 s holds one of the queue's 2
+   slots per node for days. The request sends `Accept-Encoding: identity`
+   and refuses a response whose `Content-Encoding` is anything else (Mint
+   does not decode, so a gzip body would otherwise be stored as the file,
+   and a decoding client would open a decompression bomb past the cap).
 3. Redirects: at most 2, each `Location` must itself pass step 1 (https,
    allowlisted host, public pinned address); anything else is
    `redirect_refused`.
@@ -379,9 +477,14 @@ The allowlist (7.3) is seeded from it.
    bytes are sniffed (8.3) before anything is stored.
 6. Up to `BodyLimits.max_bytes` (11,000,000): buffer, then
    `Attachments.upsert_attachment/3` (the server route REST and MCP
-   already use; server-sealed, all gates, no plaintext in S3). With the
-   link's folder and no-overwrite rule applied through the same
-   `UploadLinks` check (D1).
+   already use; server-sealed, all gates once 8.6 moves them in, no
+   plaintext in S3). The folder check goes through the same `UploadLinks`
+   check (D1); no-overwrite is the `no_replace` attr, checked once in
+   `commit_row/8` under the path lock (4.5). This is not a second
+   seal path: it is the staged spec's own small-file rule (E5 and section
+   8: staged start refuses files up to `BodyLimits.max_bytes` with
+   `use_single_request`, and they keep the single-request route). L3 adds
+   no seal code; the size split is the staged spec's, one threshold.
 7. Larger: a staged session on the staged spec's final interface:
    `Direct.start/4` with `seal: :server` and `link:` opts opens the
    session in the **staging bucket** (`Storage.staging_bucket/0`, its own
@@ -401,12 +504,37 @@ The allowlist (7.3) is seeded from it.
 8. Record the per-file result (`committed`, `sealing` with upload id, or an
    error code). When all files are terminal, null `sources_ct`.
 
+Files go one at a time. Staged sessions count toward the server route's cap
+of 4 open sessions per user until they commit, sealing included (staged
+spec section 7, `Uploads` `@max_open_sessions`). A Library import of 20
+MP4s would otherwise end files 5 to 20 refused while files 1 to 4 wait in
+the seal lane. So a staged start refused for the open cap, the v3 hourly
+budget or a busy lane (`staged_unavailable/busy`) is not terminal: the job
+records the file as `waiting` and returns `{:snooze, 30}`, bounded by the
+source URL's expiry (a file not yet started by then cannot start) and by
+`purge_after - 1 h`, whichever comes first; at that bound the file ends
+`source_expired` (written while the row still exists, since the sweep
+deletes only past `purge_after`) and the 7.2 re-run path recovers it. The
+job re-reads `results` on every run, so files a re-run resets while the
+job is snoozed are picked up by that same job (the re-enqueue is a no-op
+under the `link_id` unique). The same bound holds inside one run, not
+only at snooze: one run walks up to 20 files, each with its own deadline
+(Pro's 500 MB is 30 + 524 s), so a run that starts just before
+`purge_after - 1 h` could still be fetching hours later, after the sweep
+deleted the row. So the job starts a file only while `now + that file's
+deadline < purge_after - 60 s`; otherwise it records the file
+`source_expired` and stops. The per-file deadline is clamped to 55 min so
+one file always fits the 1 h margin (only a hand override above about
+3.3 GB at 1 MB/s reaches the clamp).
+
 **Interface source.** Step 7 uses the staged spec's "interface other specs
 may rely on" (branch `docs/mcp-direct-uploads-spec` @ 071b7ad0f, section
 13): staging bucket and key, state `staged`, `part_sums_ct` behind
 `Engram.Attachments.Seal`, `SealAttachment` args and queue, flag
-`mcp_staged_uploads`. L3 large files ship after that spec's backend PR.
-Until then L3 can ship for files up to 11 MB only (open question 6).
+`mcp_staged_uploads`. L3 ships, small and large files together, after
+that spec's backend PR: L3's own gate below needs `Storage.staging_bucket/0`,
+which that PR adds, so an earlier small-files-only release is not possible
+as specified (open question 6).
 
 **Off when staged uploads are off.** Staged uploads are off when
 `STORAGE_STAGING_BUCKET` is unset (`Storage.staging_bucket/0` returns nil),
@@ -458,7 +586,8 @@ buffer or one 8 MiB part plus Mint buffers.
 - The extension blocklist (`MimeWhitelist`) still applies to the name.
 - On text-only plans (`attachments_all_types?` false), the sniffed type
   must be text (valid UTF-8 in the first 8 KiB, no NUL), not merely a
-  claimed `text/*`.
+  claimed `text/*`. The decision is the shared `Attachments.plan_gate/2`
+  (8.6) applied to the sniffed type, not a separate check here.
 - Stored mime: inferred from the extension, as the server route does; a
   sniff that contradicts it (image bytes under `.txt`) is stored as the
   sniffed type.
@@ -495,10 +624,50 @@ buffer or one 8 MiB part plus Mint buffers.
 Every file, every layer: `Billing.cap(user, :max_file_bytes)`,
 `attachments_all_types?` (`allow_mime`), quota against
 `:attachment_bytes_cap` net of nothing (no overwrite), the v3 hourly budget,
-open-session caps, executable blocklist. All of it is the existing gate code
-in `Direct.start/4`, `Uploads` and `Attachments.upsert_attachment/3`; this
-spec adds no second copy. A downgrade between mint and upload is seen at the
-next start.
+open-session caps, executable blocklist. A downgrade between mint and upload
+is seen at the next start.
+
+**Two gates are controller-only today and must move first (P0).** The
+text-only plan gate and the attachments-enabled gate are not in the domain
+functions L3 calls:
+
+- `Direct.start/4` defaults `allow_mime` to accept everything
+  (`direct.ex:494`, `Keyword.get(opts, :allow_mime, fn _ -> true end)`); only
+  `AttachmentDirectController` passes the real predicate
+  (`attachment_direct_controller.ex:78, 322-326`).
+- `Attachments.upsert_attachment/3` checks path, blocklist and size
+  (`attachments.ex:72-90`) but not the text gate, which sits in
+  `AttachmentsController.do_upload_gated/4` (`attachments_controller.ex:140`)
+  and again in `AttachmentUploadsController` (`:231`).
+- `AttachmentsController.attachments_feature/1` (`:1190`) runs only in the
+  three controllers.
+
+So a worker calling `upsert_attachment/3` or `Direct.start/4` directly, as
+L3 does, would let a free text-only account import an MP4, exactly the
+reports in the issue. Fix once, in the shared functions (F14): one
+`Attachments.plan_gate(user, mime)` (text gate plus attachments-enabled,
+built on `Billing.attachments_all_types?/1` and the existing `text_mime?/1`)
+called inside `upsert_attachment/3`, `Uploads.start` and `Direct.start/4`;
+`Direct` derives the predicate from `user` and no longer takes `allow_mime`
+from callers (fail closed). The three controller copies are deleted, keeping
+their 402 response shapes through `AttachmentRefusal`; that includes the
+server route's own `attachments_enabled` check (`attachments_controller.ex:109`),
+a fourth copy. `text_only?/1` and `text_mime?/1` move from
+`AttachmentsController` into `Attachments` (the domain must not call a
+controller). `plan_gate/2` runs before `MimeWhitelist.check` in each
+function, keeping today's order (`attachments_controller.ex:136-139`: a
+text-only user sending `.exe` gets the 402 upgrade answer, not 415).
+Existing callers are unaffected: each of the three functions has exactly
+one caller today (`attachments_controller.ex:329`,
+`attachment_direct_controller.ex:80`, `attachment_uploads_controller.ex:67`),
+which already ran the same gates first, so REST, plugin and web answers do
+not change. L3's sniff (8.3)
+feeds the sniffed type into that same gate instead of a third text check.
+Test: an L3 import and a direct `upsert_attachment/3` call of a PDF for a
+text-only user both refuse `attachment_must_be_text` (fails today).
+
+With that move, all of it is gate code in `Direct.start/4`, `Uploads` and
+`Attachments.upsert_attachment/3`; this spec adds no second copy.
 
 ## 9. Observability
 
@@ -525,7 +694,7 @@ revert PR.
 | P3 | Widget build, `ui://` resource, CORS path scoping, probe widget on staging, then `MCP_APP_ORIGINS` + S3 CORS infra PR (staging) | `mcp_upload_widget` off | flag off drops `_meta.ui` from the tool and `resources/read` refuses `ui://`; infra revert PR removes origins |
 | P4 | Prod L2 per host, as each matrix row passes (infra PR touches prod CORS: Todd's yes) | `mcp_upload_widget` | same |
 | P5 | L3 probe tool on staging (no storage) | `mcp_file_params` off | flag off unlists the probe |
-| P6 | L3 import, small files only; then large files after the staged spec ships | `mcp_file_params`, effective only with `STORAGE_STAGING_BUCKET` set (large files additionally need `mcp_staged_uploads`) | flag off: tool refused, queued jobs finish nothing new (they re-check the flag and end `disabled`, nulling sources) |
+| P6 | L3 import, all sizes, after the staged spec's backend PR and staging bucket ship | `mcp_file_params`, effective only with `STORAGE_STAGING_BUCKET` set (large files additionally need `mcp_staged_uploads`) | flag off: tool refused, queued jobs finish nothing new (they re-check the flag and end `disabled`, nulling sources) |
 
 `mcp_upload_widget` and `mcp_file_params` require `mcp_upload_links` (one
 check in `UploadLinks.enabled?/1`), so one flag turns everything off.
@@ -543,6 +712,14 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 - Wrong `X-Vault-ID` `403`; path outside folder `403
   outside_link_folder`; `a/b` link refuses `a/bc/x`; `..` refused.
 - Existing path `409 exists`, nothing written, existing row unchanged.
+- Path empty at start, written by the owner before `complete`: the link
+  session ends `exists`, the owner's row is unchanged (fails with a
+  start-only check).
+- A link session replaying another session's `client_upload_id` gets
+  `upload_id_conflict`, never that session.
+- A redeemed link survives an `AttachmentUploadExpiry` run 20 minutes after
+  mint (fails if the sweep keys on `expires_at`); a row past `purge_after`
+  is deleted.
 - 21st file on a 20-file link `402 link_files`; bytes over `link_bytes`;
   two concurrent starts cannot both pass the last slot (counter race test).
 - Link session cannot `complete` a session opened by a Clerk session, and
@@ -581,7 +758,27 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
   refused; UTF-8 text accepted on text-only; PNG named `.txt` stored as
   image.
 - `download_url` absent from `oban_jobs.args`, logs and Sentry (capture).
-- Same `file_id`s twice: one import, second call returns status.
+- Same `file_id`s twice: one import, second call returns status. After a
+  file ends `source_expired`, a third call with fresh URLs imports it.
+- Text-only user: a PDF by L3 (server route and staged) refuses
+  `attachment_must_be_text` via the shared gate (fails today: the gate is
+  controller-only).
+- Six files over 11 MB with the open-session cap at 4: all six commit
+  (files 5 and 6 snooze, none end refused).
+- A body trickled under the idle timeout ends at the absolute deadline; a
+  `Content-Encoding: gzip` answer is refused. A body that starts before
+  the URL's expiry and is still flowing after it completes (fails if the
+  deadline is capped at the URL's expiry).
+- A run that would start a file whose deadline crosses
+  `purge_after - 60 s` records it `source_expired` instead (fails if the
+  job starts it and the sweep deletes the row mid-fetch).
+- A link session whose commit is retried after it already committed reads
+  `:unchanged`, not `:exists`; a REST upload over a live row still
+  replaces it (fails if `no_replace` runs before `own_write/2` or defaults
+  on).
+- A file still `waiting` at `purge_after - 1 h` ends `source_expired` and
+  that result is readable; a re-run raises `purge_after` (fails if the
+  sweep can delete the row under a snoozed job).
 - 5 MB file lands via the server route; 40 MB file lands via staged +
   `SealAttachment` (after the staged spec); L3 never touches
   `part_sums_ct` (a lint or grep test: no reference outside
@@ -597,7 +794,9 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 | `Engram.Attachments.UploadLinks` (new) | owns the link: mint, redeem, session check, scope check, counters, constants |
 | `Engram.Auth.TokenResolver` | `eul_` clause on `:upload_link` only |
 | `EngramWeb.Plugs.Auth`, `Permissions`, `RequireSession` | assign link; vault scope from link; `allow_upload_link` |
-| `Engram.Attachments.Direct` | `opts[:link]` in `start/4`, `part_urls/4`, `complete/3`; `:exists`, `:outside_link_folder`, `:link_limit` refusals |
+| `Engram.Attachments.Direct` | `opts[:link]` in `start/4`, `part_urls/4`, `complete/3`; `:exists`, `:outside_link_folder`, `:link_limit` refusals; `Uploads` passes the session's `no_replace` to `commit_row/8`; the plan gate derived from `user` instead of a caller-passed `allow_mime` |
+| `Engram.Attachments` | `plan_gate/2` (text-only and attachments-enabled, moved out of three controllers) called in `upsert_attachment/3`; `text_only?/1` and `text_mime?/1` moved in from the controller; `no_replace` opt checked once in `commit_row/8` under the path lock |
+| `Engram.Crypto.OneTimeToken` (extracted) | `raw/0,1` and `hash/1` for random secrets; `PasswordReset`, `Invites`, `Accounts` refresh tokens, `DeviceFlow`, `OAuth` and `UploadLinks` repoint both; `Accounts` API keys and `SetupToken` repoint `raw` only (their own hash) |
 | `AttachmentRefusal` | three new codes, existing 402/403/409 shapes |
 | `AttachmentDirectController` | passes `link:`; no logic |
 | `UploadLinksController` (new, thin) | redeem |
@@ -607,7 +806,7 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 | `Engram.Http.PinnedFetch` (extracted from `Cimd.HttpFetcher`) | pinned Mint connect, streaming body |
 | `Engram.Attachments.RemoteImport`, `Engram.Workers.ImportRemoteAttachments` (new) | L3 pull |
 | `engram_core` | `sniff_executable`, `sniff_text` with goldens |
-| `AttachmentUploadExpiry` | also deletes expired links |
+| `AttachmentUploadExpiry` | also deletes links past `purge_after` |
 | Frontend | `/upload` entry, widget build target, one `server-features` setter |
 | Migration | `upload_links`; `attachment_uploads.upload_link_id` |
 
@@ -653,7 +852,14 @@ always-on resources. Volume unknown; the counters in section 9 measure it.
    Default: yes, revisit if refusals show up in the counter.
 5. **Prod CORS for chat host sandbox origins** (API on four routes, S3
    bucket), added per host as its matrix row passes. Default: yes.
-6. **Ship L3 for files up to 11 MB before the staged spec lands**, large
-   files after. Default: yes.
+6. **L3 ships in one phase, after the staged spec's backend PR** (all
+   sizes together), not as an earlier 11 MB-only release. Why: L3's gate
+   (`RemoteImport.enabled?/0`) needs `Storage.staging_bucket/0`, which only
+   that PR adds, so an early release would need a second gate or a
+   self-host carve-out of its own; and the small-file route is the staged
+   spec's own rule (E5), so tying the two releases keeps one size split
+   and one seal entrypoint per size, never an L3-only path. Cost: ChatGPT
+   import of small files waits for the staged backend PR. Default: yes,
+   one phase.
 7. **New Oban queue `attachment_import`, limit 2 per worker node.**
    Default: yes.
