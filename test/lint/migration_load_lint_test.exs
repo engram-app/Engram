@@ -55,7 +55,7 @@ defmodule Engram.Lint.MigrationLoadLintTest do
           path != Path.relative_to_cwd(__ENV__.file),
           calls = unloaded_calls(File.read!(path), mods),
           calls != [],
-          do: "#{path}: #{Enum.map_join(calls, ", ", &inspect/1)}"
+          do: "#{path}: #{Enum.join(calls, ", ")}"
 
     assert offenders == [],
            "load the migration with a module-body Engram.MigrationFile.load!/1 and call it " <>
@@ -64,7 +64,7 @@ defmodule Engram.Lint.MigrationLoadLintTest do
   end
 
   test "the call lint sees a literal, an alias and a bound variable" do
-    mods = %{"1_x.exs" => Engram.Repo.Migrations.LintFixtureX}
+    mods = %{"1_x.exs" => "Engram.Repo.Migrations.LintFixtureX"}
 
     bound = """
     defmodule T do
@@ -111,9 +111,9 @@ defmodule Engram.Lint.MigrationLoadLintTest do
     end
     """
 
-    assert unloaded_calls(bound, mods) == [Engram.Repo.Migrations.LintFixtureX]
-    assert unloaded_calls(literal, mods) == [Engram.Repo.Migrations.LintFixtureX]
-    assert unloaded_calls(aliased, mods) == [Engram.Repo.Migrations.LintFixtureX]
+    assert unloaded_calls(bound, mods) == ["Engram.Repo.Migrations.LintFixtureX"]
+    assert unloaded_calls(literal, mods) == ["Engram.Repo.Migrations.LintFixtureX"]
+    assert unloaded_calls(aliased, mods) == ["Engram.Repo.Migrations.LintFixtureX"]
     assert unloaded_calls(body_loaded, mods) == []
     assert unloaded_calls(runtime, mods) == []
   end
@@ -123,7 +123,7 @@ defmodule Engram.Lint.MigrationLoadLintTest do
     for path <- Path.wildcard("priv/repo/migrations/*.exs"),
         [_, name] <- [Regex.run(~r/^\s*defmodule\s+([\w.]+)/m, File.read!(path))],
         into: %{},
-        do: {Path.basename(path), Module.concat([name])}
+        do: {Path.basename(path), name}
   end
 
   # Migration modules `source` calls remotely, through a literal, an alias or
@@ -196,8 +196,8 @@ defmodule Engram.Lint.MigrationLoadLintTest do
 
   defp expand([head | rest] = parts, aliases) when is_atom(head) do
     case aliases do
-      %{^head => mod} -> Module.concat([mod | rest])
-      _ -> Module.concat(parts)
+      %{^head => mod} -> Enum.join([mod | Enum.map(rest, &Atom.to_string/1)], ".")
+      _ -> Enum.map_join(parts, ".", &Atom.to_string/1)
     end
   end
 
