@@ -5,6 +5,7 @@ defmodule Engram.MCP.Handlers do
   """
 
   alias Engram.JsonStrings
+  alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
   alias Engram.Notes.{Frontmatter, TitleHeading}
@@ -2591,6 +2592,8 @@ defmodule Engram.MCP.Handlers do
             {{text, payload, nil}, spent}
 
           note ->
+            # A read the keyword shadow compare may rank (`Shadow.Opens`).
+            :ok = Opens.opened(user.id, note.id)
             size = if outline?, do: 0, else: byte_size(note.content || "")
 
             if spent == 0 or spent + size <= @get_notes_budget do

@@ -421,6 +421,10 @@ defmodule Engram.Application do
       # Bounds concurrent MCP markdown parses (dirty-CPU NIF). Its tasks run
       # under Engram.TaskSupervisor, so it starts after it.
       Engram.MCP.ParseGate,
+      # Owns the keyword shadow compare's in-memory open records (ETS, TTL
+      # sweep). Note reads look them up without calling it; with it down
+      # they find no table and do nothing.
+      Engram.KeywordStore.Shadow.Opens,
       # Bounds concurrent searches per user and per node: whole searches
       # (admission), and each Qdrant request inside one (Qdrant's search pool).
       {Engram.Search.Gate, kind: :admission},

@@ -932,6 +932,40 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Shadow.overlap(set.(~w(a)), set.([])) == 0.0
     end
 
+    test "an ok compare emits its quality and keeps the ranked notes for the next open",
+         %{kw: kw, qdrant: qdrant, user: user, vault: vault, opts: opts} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.\n\n## Two\n\nMagnesium.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nZinc.")
+      [a1, a2 | _] = chunk_points(a)
+      [b1 | _] = chunk_points(b)
+
+      # kwsearch: A, A again (a second chunk), B. Sparse: B, then A.
+      Bypass.stub(kw, "POST", "/search", fn conn ->
+        json(conn, 200, [[a1, 3.0], [a2, 2.0], [b1, 1.0]])
+      end)
+
+      Bypass.stub(qdrant, "POST", "/collections/engram_notes/points/query", fn conn ->
+        points = [%{"id" => b1, "score" => 2.0}, %{"id" => a1, "score" => 1.0}]
+        json(conn, 200, %{"result" => %{"points" => points}})
+      end)
+
+      open = [:engram, :search, :keyword_shadow_open]
+      ref = :telemetry_test.attach_event_handlers(self(), [open])
+
+      :ok =
+        Shadow.compare(%{indices: [1], values: [1.0]}, Keyword.put(opts, :vault_id, vault.id))
+
+      assert_received {:shadow, m, %{outcome: :ok, top1: :different} = meta}
+      assert Map.keys(meta) |> Enum.sort() == [:outcome, :top1]
+      # Sparse top 10 {b1, a1}, kwsearch {a1, a2, b1}: both found, 2 of 3 overall.
+      assert %{overlap_pct: 100, overlap_top3_pct: 100, jaccard_pct: 67} = m
+      assert is_float(m.sparse_ms)
+      refute inspect({m, meta}) =~ a1
+
+      :ok = Engram.KeywordStore.Shadow.Opens.opened(user.id, a.id)
+      assert_received {^open, ^ref, %{tantivy_rank: 1, sparse_rank: 2}, %{found_by: :both}}
+    end
+
     test "off by default: no compare runs, the search is unchanged", %{opts: opts} do
       assert ServiceConfig.get(:keyword_shadow_permille, 0) == 0
       assert :ok = Shadow.maybe_compare(%{indices: [1], values: [1.0]}, opts)

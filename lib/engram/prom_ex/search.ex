@@ -75,7 +75,9 @@ defmodule Engram.PromEx.Search do
     FilterResolveBuckets,
     GateWaitBuckets,
     OverlapBuckets,
-    PhaseBuckets
+    PhaseBuckets,
+    RankBuckets,
+    ShareBuckets
   }
 
   @stop_event [:engram, :search, :request, :stop]
@@ -83,6 +85,7 @@ defmodule Engram.PromEx.Search do
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
   @failed_event [:engram, :search, :failed]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
+  @keyword_shadow_open_event [:engram, :search, :keyword_shadow_open]
   @keyword_breaker_event [:engram, :search, :keyword_breaker]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
@@ -299,6 +302,73 @@ defmodule Engram.PromEx.Search do
           reporter_options: Buckets.opts(FilterResolveBuckets),
           keep: &(&1[:outcome] == :ok)
         ),
+        distribution(
+          metric_prefix ++ [:keyword_shadow_sparse, :milliseconds],
+          event_name: @keyword_shadow_event,
+          measurement: :sparse_ms,
+          description: "Sparse store keyword leg latency in shadow compares.",
+          reporter_options: Buckets.opts(FilterResolveBuckets),
+          keep: &(&1[:outcome] == :ok)
+        ),
+        # Shadow quality (`KeywordStore.Shadow`, docs/context/
+        # keyword-shadow-quality.md). Agreement of the two top 10s on an ok
+        # compare: the top 3 / top 5 overlap, the symmetric Jaccard, and
+        # whether the first hit is the same.
+        distribution(
+          metric_prefix ++ [:keyword_shadow_overlap_top3, :percent],
+          event_name: @keyword_shadow_event,
+          measurement: :overlap_top3_pct,
+          description: "Share of the sparse top 3 in the kwsearch top 3, percent.",
+          reporter_options: Buckets.opts(ShareBuckets),
+          keep: &(&1[:outcome] == :ok)
+        ),
+        distribution(
+          metric_prefix ++ [:keyword_shadow_overlap_top5, :percent],
+          event_name: @keyword_shadow_event,
+          measurement: :overlap_top5_pct,
+          description: "Share of the sparse top 5 in the kwsearch top 5, percent.",
+          reporter_options: Buckets.opts(ShareBuckets),
+          keep: &(&1[:outcome] == :ok)
+        ),
+        distribution(
+          metric_prefix ++ [:keyword_shadow_jaccard, :percent],
+          event_name: @keyword_shadow_event,
+          measurement: :jaccard_pct,
+          description: "Shared over the union of the two top 10s (Jaccard), percent.",
+          reporter_options: Buckets.opts(ShareBuckets),
+          keep: &(&1[:outcome] == :ok)
+        ),
+        counter(
+          metric_prefix ++ [:keyword_shadow_top1, :total],
+          event_name: @keyword_shadow_event,
+          description: "Ok shadow compares by whether both legs ranked the same first hit.",
+          tags: [:top1],
+          keep: &(&1[:outcome] == :ok)
+        ),
+        # Implied relevance (`Shadow.Opens`): the note a user opened soon
+        # after an ok compare, ranked in each leg (11 = that leg missed it,
+        # lands in +Inf), and which leg(s) found it. Lower mean rank and more
+        # tantivy-only finds mean kwsearch ranks better.
+        distribution(
+          metric_prefix ++ [:keyword_shadow_open_tantivy, :rank],
+          event_name: @keyword_shadow_open_event,
+          measurement: :tantivy_rank,
+          description: "kwsearch rank of a note opened after a shadow compare (11 = absent).",
+          reporter_options: Buckets.opts(RankBuckets)
+        ),
+        distribution(
+          metric_prefix ++ [:keyword_shadow_open_sparse, :rank],
+          event_name: @keyword_shadow_open_event,
+          measurement: :sparse_rank,
+          description: "Sparse rank of a note opened after a shadow compare (11 = absent).",
+          reporter_options: Buckets.opts(RankBuckets)
+        ),
+        counter(
+          metric_prefix ++ [:keyword_shadow_open, :total],
+          event_name: @keyword_shadow_open_event,
+          description: "Notes opened after a shadow compare, by the leg(s) that returned them.",
+          tags: [:found_by]
+        ),
         # keyword_feed trim (security F2): rows trimmed, those trimmed before
         # kwsearch applied them (a gap the index must rebuild past), and the
         # oldest row's age. Alert on the age at half `:feed_max_age_h`.
@@ -429,4 +499,14 @@ end
 defmodule Engram.PromEx.Search.PhaseBuckets do
   @moduledoc false
   use Engram.PromEx.Buckets, [5, 25, 50, 100, 250, 1_000]
+end
+
+defmodule Engram.PromEx.Search.ShareBuckets do
+  @moduledoc "Shadow compare agreement percents (top 3, top 5, Jaccard): 0 to 100."
+  use Engram.PromEx.Buckets, [0, 10, 25, 50, 75, 90, 99, 100]
+end
+
+defmodule Engram.PromEx.Search.RankBuckets do
+  @moduledoc "Rank of an opened note in a shadow compare leg: 1 to 10, absent (11) in +Inf."
+  use Engram.PromEx.Buckets, [1, 2, 3, 5, 10]
 end

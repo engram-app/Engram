@@ -17,22 +17,44 @@ defmodule Engram.KeywordStore.Shadow do
 
   Emits `[:engram, :search, :keyword_shadow]` with `overlap` (share of the
   sparse top 10 that kwsearch also returned, 1.0 when both are empty; also
-  as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`),
-  `tantivy_ms` and `sparse_ms`, tagged `outcome`: `ok`, `busy` (the sparse
-  leg was refused by the gate), `skipped` while the kwsearch circuit
-  breaker is open (`Tantivy.Breaker`: no kwsearch call, no sparse leg), or
-  `error` when either leg failed (kwsearch down or rebuilding counts here,
-  not in the live fallback counter).
+  as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`), the same
+  share over each leg's top 3 and top 5 (`overlap_top3_pct`,
+  `overlap_top5_pct`), the symmetric `jaccard_pct` (shared over the union
+  of the two top 10s), `tantivy_ms` and `sparse_ms`, tagged `outcome`:
+  `ok`, `busy` (the sparse leg was refused by the gate), `skipped` while
+  the kwsearch circuit breaker is open (`Tantivy.Breaker`: no kwsearch
+  call, no sparse leg), or `error` when either leg failed (kwsearch down or
+  rebuilding counts here, not in the live fallback counter); and `top1`,
+  `same` or `different` first hit (`none` unless ok). All on point (chunk)
+  ids.
+
+  An ok compare then folds both lists to ranked note ids (one Postgres
+  read, in this task) for `Shadow.Opens`, which ranks the note the user
+  opens next in each leg: the "is Tantivy better" signal. How to read both:
+  `docs/context/keyword-shadow-quality.md`.
   """
 
+  alias Engram.Accounts.User
   alias Engram.BoundedTask
   alias Engram.KeywordStore
+  alias Engram.KeywordStore.Shadow.Opens
   alias Engram.KeywordStore.Tantivy
+  alias Engram.Notes
   alias Engram.Search.Gate
   alias Engram.ServiceConfig
 
   @top 10
   @max_in_flight 1
+
+  # What a compare that did not get both lists reports.
+  @no_quality %{
+    overlap: 0.0,
+    overlap_pct: 0,
+    overlap_top3_pct: 0,
+    overlap_top5_pct: 0,
+    jaccard_pct: 0,
+    top1: :none
+  }
 
   @doc "Starts a compare for this search when sampled; never blocks or fails it."
   @spec maybe_compare(map(), keyword()) :: :ok
@@ -59,7 +81,7 @@ defmodule Engram.KeywordStore.Shadow do
     opts = Keyword.put(search_opts, :limit, @top)
 
     case :timer.tc(fn -> Tantivy.keyword_hits(sparse, opts) end) do
-      {_us, {:error, :breaker_open}} -> emit(:skipped, 0.0, 0, 0)
+      {_us, {:error, :breaker_open}} -> emit(:skipped, @no_quality, 0, 0)
       {t_us, tantivy} -> compare_sparse(sparse, opts, tantivy, t_us)
     end
   end
@@ -72,27 +94,61 @@ defmodule Engram.KeywordStore.Shadow do
         end)
       end)
 
-    {outcome, overlap} =
-      case {tantivy, sparse_hits} do
-        {{:ok, t}, {:ok, q}} -> {:ok, overlap(ids(t), ids(q))}
-        {_, {:error, :search_busy}} -> {:busy, 0.0}
-        _ -> {:error, 0.0}
-      end
+    case {tantivy, sparse_hits} do
+      {{:ok, t}, {:ok, s}} ->
+        {t, s} = {Enum.take(t, @top), Enum.take(s, @top)}
+        :ok = emit(:ok, quality(point_ids(t), point_ids(s)), t_us, s_us)
+        remember(Keyword.fetch!(opts, :user_id), t, s)
 
-    emit(outcome, overlap, t_us, s_us)
+      {_, {:error, :search_busy}} ->
+        emit(:busy, @no_quality, t_us, s_us)
+
+      _ ->
+        emit(:error, @no_quality, t_us, s_us)
+    end
   end
 
-  defp emit(outcome, overlap, t_us, s_us) do
+  # Both lists as ranked note ids, for the user's next open (`Opens`).
+  # One read of the points' notes, after the compare was emitted.
+  defp remember(user_id, tantivy, sparse) do
+    points = Enum.uniq(point_ids(tantivy) ++ point_ids(sparse))
+    notes = Notes.note_ids_by_qdrant_points(%User{id: to_string(user_id)}, points)
+    Opens.record(user_id, note_ranks(tantivy, notes), note_ranks(sparse, notes))
+  end
+
+  defp emit(outcome, quality, t_us, s_us) do
+    measurements =
+      quality
+      |> Map.delete(:top1)
+      |> Map.merge(%{tantivy_ms: t_us / 1000, sparse_ms: s_us / 1000})
+
     :telemetry.execute(
       [:engram, :search, :keyword_shadow],
-      %{
-        overlap: overlap,
-        overlap_pct: round(overlap * 100),
-        tantivy_ms: t_us / 1000,
-        sparse_ms: s_us / 1000
-      },
-      %{outcome: outcome}
+      measurements,
+      %{outcome: outcome, top1: quality.top1}
     )
+  end
+
+  @doc """
+  How two ranked id lists (kwsearch's, then the sparse store's) agree:
+  `overlap` (and `overlap_pct`) over the whole lists, `overlap_top3_pct`
+  and `overlap_top5_pct` over each leg's first 3 and 5, the symmetric
+  `jaccard_pct`, and `top1` (`:same` or `:different`). Two empty lists
+  agree fully.
+  """
+  @spec quality([String.t()], [String.t()]) :: map()
+  def quality(tantivy, sparse) do
+    {t, s} = {MapSet.new(tantivy), MapSet.new(sparse)}
+    overlap = overlap(t, s)
+
+    %{
+      overlap: overlap,
+      overlap_pct: pct(overlap),
+      overlap_top3_pct: pct(top_overlap(tantivy, sparse, 3)),
+      overlap_top5_pct: pct(top_overlap(tantivy, sparse, 5)),
+      jaccard_pct: pct(jaccard(t, s)),
+      top1: if(List.first(tantivy) == List.first(sparse), do: :same, else: :different)
+    }
   end
 
   @doc false
@@ -103,5 +159,29 @@ defmodule Engram.KeywordStore.Shadow do
     end
   end
 
-  defp ids(hits), do: hits |> Enum.take(@top) |> MapSet.new(&to_string(&1.qdrant_id))
+  defp top_overlap(tantivy, sparse, k),
+    do: overlap(MapSet.new(Enum.take(tantivy, k)), MapSet.new(Enum.take(sparse, k)))
+
+  defp jaccard(tantivy, sparse) do
+    case MapSet.size(MapSet.union(tantivy, sparse)) do
+      0 -> 1.0
+      n -> MapSet.size(MapSet.intersection(tantivy, sparse)) / n
+    end
+  end
+
+  defp pct(share), do: round(share * 100)
+
+  @doc """
+  Hits folded to their notes in rank order: a note's first chunk ranks it,
+  its later chunks are dropped, and so are points with no note in `notes`
+  (`%{point_id => note_id}`).
+  """
+  @spec note_ranks([map()], %{String.t() => String.t()}) :: [String.t()]
+  def note_ranks(hits, notes) do
+    hits
+    |> Enum.flat_map(&List.wrap(notes[to_string(&1.qdrant_id)]))
+    |> Enum.uniq()
+  end
+
+  defp point_ids(hits), do: hits |> Enum.map(&to_string(&1.qdrant_id)) |> Enum.uniq()
 end

@@ -183,6 +183,42 @@ defmodule Engram.PromEx.FixedBucketsTest do
       2_500
     ],
     "engram_prom_ex_search_keyword_shadow_overlap_percent" => [50, 80, 90, 95, 99, 100],
+    # New with the shadow quality metrics, not a re-pin.
+    "engram_prom_ex_search_keyword_shadow_overlap_top3_percent" => [
+      0,
+      10,
+      25,
+      50,
+      75,
+      90,
+      99,
+      100
+    ],
+    "engram_prom_ex_search_keyword_shadow_overlap_top5_percent" => [
+      0,
+      10,
+      25,
+      50,
+      75,
+      90,
+      99,
+      100
+    ],
+    "engram_prom_ex_search_keyword_shadow_jaccard_percent" => [0, 10, 25, 50, 75, 90, 99, 100],
+    "engram_prom_ex_search_keyword_shadow_sparse_milliseconds" => [
+      1,
+      5,
+      10,
+      25,
+      50,
+      100,
+      250,
+      500,
+      1_000,
+      2_500
+    ],
+    "engram_prom_ex_search_keyword_shadow_open_tantivy_rank" => [1, 2, 3, 5, 10],
+    "engram_prom_ex_search_keyword_shadow_open_sparse_rank" => [1, 2, 3, 5, 10],
     "engram_prom_ex_search_keyword_shadow_tantivy_milliseconds" => [
       1,
       5,
@@ -298,14 +334,15 @@ defmodule Engram.PromEx.FixedBucketsTest do
       les = for i <- 0..length(buckets), do: calc.upper_bound(i, %{})
       assert les == Enum.map(buckets, &to_string(&1 * 1.0)) ++ ["+Inf"], name
 
-      # A sample lands in the first bucket whose boundary is above it, as in
-      # the PromEx-generated modules (both are Peep.Buckets.Custom).
+      # A sample lands in the first bucket whose boundary is at or above it:
+      # Prometheus `le` is inclusive. Peep.Buckets.Custom's `<` put a sample
+      # equal to a boundary one bucket up (a 100% overlap in +Inf).
       samples =
         Enum.flat_map(buckets, fn b -> [b - 1, b, b + 1, b * 1.0, b - 0.5] end) ++
           [0, 0.0, -1, 10 * List.last(buckets)]
 
       for v <- samples do
-        assert calc.bucket_for(v, %{}) == Enum.count(buckets, &(&1 <= v)),
+        assert calc.bucket_for(v, %{}) == Enum.count(buckets, &(&1 < v)),
                "#{name} bucket_for(#{v})"
       end
     end
