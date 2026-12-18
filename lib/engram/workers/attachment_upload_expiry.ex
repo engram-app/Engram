@@ -58,8 +58,9 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   # partial index on `inserted_at`), paged by start time. Each is ended and
   # cleaned (`Uploads.expire_staged/1`) when it is open past 12 h, not
   # committed past 24 h, or already ended; a sealing one under 24 h is left
-  # to its job. Terminates: a row is visited once per run (`seen`).
-  defp sweep_staged(now, seen \\ [], after_at \\ nil) do
+  # to its job. Keyset paging on `(inserted_at, id)`: each page costs the
+  # same however many rows came before, and a row is visited once per run.
+  defp sweep_staged(now, last \\ nil) do
     repo = Repo.maintenance()
     open_cut = DateTime.add(now, -@staged_open_hours * 3600, :second)
     sealing_cut = DateTime.add(now, -@staged_uncommitted_hours * 3600, :second)
@@ -68,9 +69,9 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
       Repo.cross_tenant(fn ->
         repo.all(
           from(u in Upload,
-            where: not is_nil(u.staging_key) and u.id not in ^seen,
-            where: ^if(after_at, do: dynamic([u], u.inserted_at >= ^after_at), else: true),
-            order_by: u.inserted_at,
+            where: not is_nil(u.staging_key),
+            where: ^after_page(last),
+            order_by: [asc: u.inserted_at, asc: u.id],
             limit: @batch
           )
         )
@@ -89,9 +90,15 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
           end
       end
 
-      sweep_staged(now, seen ++ Enum.map(batch, & &1.id), List.last(batch).inserted_at)
+      tail = List.last(batch)
+      sweep_staged(now, {tail.inserted_at, tail.id})
     end
   end
+
+  defp after_page(nil), do: true
+
+  defp after_page({at, id}),
+    do: dynamic([u], u.inserted_at > ^at or (u.inserted_at == ^at and u.id > ^id))
 
   defp staged_due(up, open_cut, sealing_cut) do
     ended? = up.completed_at != nil or up.superseded_at != nil or up.seal_error != nil
