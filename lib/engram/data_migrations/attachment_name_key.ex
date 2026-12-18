@@ -83,11 +83,13 @@ defmodule Engram.DataMigrations.AttachmentNameKey do
     end
   end
 
+  @stamp_on_path NameKeys.stamp_sql("a.path_nonce", "$2")
+
   # A live row the trigger would key but has not ($2: `NameKeys.version/0`).
   @keyable """
   a.id = ANY($1) AND a.deleted_at IS NULL AND a.name_key IS NULL
     AND a.folder_ref_id IS NOT NULL AND a.name_ci_hmac IS NOT NULL
-    AND a.folder_ref_stamp = a.path_nonce AND a.name_stamp = a.path_nonce || $2::bytea
+    AND a.folder_ref_stamp = a.path_nonce AND a.name_stamp = #{@stamp_on_path}
   """
 
   @key_sql """

@@ -47,11 +47,20 @@ defmodule Engram.Crypto.NameKeys do
   # `fragment/1` takes only a compile-time string (`require` this module).
   # Params: the stamp column, the source nonce column, `version/0`.
 
+  @doc """
+  SQL: `stamp/1` of the `nonce` column, `version` the SQL for `version/0`
+  (a bound parameter such as `$2` or `?`, or a bytea literal). The one
+  spelling every SQL stamp is built from: the fragment macros below, the
+  raw-SQL ledgers and `Engram.Folders.WalkSql`.
+  """
+  @spec stamp_sql(String.t(), String.t()) :: String.t()
+  def stamp_sql(nonce, version), do: "(" <> nonce <> " || " <> version <> "::bytea)"
+
   @doc "SQL: the stamp column is `stamp(nonce)` (keys current)."
-  defmacro current_sql, do: "? = (? || ?::bytea)"
+  defmacro current_sql, do: "? = " <> stamp_sql("?", "?")
 
   @doc "SQL: the stamp column is not `stamp(nonce)` (keys stale or parked)."
-  defmacro not_current_sql, do: "? IS DISTINCT FROM (? || ?::bytea)"
+  defmacro not_current_sql, do: "? IS DISTINCT FROM " <> stamp_sql("?", "?")
 
   @doc "SQL: the stamp column is not `unreadable(stamp(nonce))` (not parked)."
   defmacro not_parked_sql, do: "? IS DISTINCT FROM ('\\x00'::bytea || ? || ?::bytea)"

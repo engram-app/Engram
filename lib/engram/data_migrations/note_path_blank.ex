@@ -68,6 +68,9 @@ defmodule Engram.DataMigrations.NotePathBlank do
   # A chain longer than this never reaches a parentless row (a cycle), so
   # it does not open. The one cap every chain walk uses.
   @max_depth Engram.Folders.WalkSql.max_depth()
+  # A name stamp on `nonce` at the version bound as $2 (`NameKeys.stamp_sql/2`).
+  @stamp_on_path NameKeys.stamp_sql("n.path_nonce", "$2")
+  @stamp_on_name NameKeys.stamp_sql("n.name_nonce", "$2")
 
   # The rows a window would blank, re-checked on `n` itself so the locking
   # read sees the latest version of each row (a writer that re-keyed,
@@ -79,7 +82,7 @@ defmodule Engram.DataMigrations.NotePathBlank do
     AND n.name_ciphertext IS NOT NULL AND n.name_nonce IS NOT NULL
     AND n.name_hmac IS NOT NULL AND n.name_key IS NOT NULL
     AND n.folder_ref_id IS NOT NULL
-    AND n.name_stamp = n.path_nonce || $2::bytea
+    AND n.name_stamp = #{@stamp_on_path}
   """
 
   # cand: the window's blankable rows (snapshot), so `left` counts the rows
@@ -113,7 +116,7 @@ defmodule Engram.DataMigrations.NotePathBlank do
   done AS (
     UPDATE notes AS n
     SET path_ciphertext = NULL, path_nonce = NULL, path_hmac = NULL,
-        link_keys_stamp = NULL, name_stamp = n.name_nonce || $2::bytea
+        link_keys_stamp = NULL, name_stamp = #{@stamp_on_name}
     FROM locked AS l
     WHERE n.id = l.id
       AND EXISTS (SELECT 1 FROM opens AS o

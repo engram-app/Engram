@@ -89,12 +89,15 @@ defmodule Engram.Notes.Name do
     ]
   end
 
+  @stamp_on_path NameKeys.stamp_sql("n.path_nonce", "$2")
+  @stamp_on_name NameKeys.stamp_sql("n.name_nonce", "$2")
+
   # A live note the `notes_set_name_key` trigger would key but has not ($2:
   # `NameKeys.version/0`): the trigger's own conditions (20261127100000).
   @keyable """
   n.id = ANY($1) AND n.deleted_at IS NULL AND n.kind = 'note' AND n.name_key IS NULL
     AND n.folder_ref_id IS NOT NULL AND n.name_ci_hmac IS NOT NULL
-    AND (n.name_stamp = n.path_nonce || $2::bytea OR n.name_stamp = n.name_nonce || $2::bytea)
+    AND (n.name_stamp = #{@stamp_on_path} OR n.name_stamp = #{@stamp_on_name})
   """
 
   @fill_keys_sql """

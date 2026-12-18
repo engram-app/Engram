@@ -23,11 +23,13 @@ defmodule Engram.Crypto.NameKeysSqlTest do
 
   test "no module in lib/ spells the name stamp by hand" do
     files = Path.wildcard("lib/**/*.ex")
+    # SQL only: `nonce || $2`, `|| ?`, `|| '\\x01'`, or a string spliced on.
+    by_hand = ~r/nonce\s*\|\|\s*(\$\d|\?|'|"|$)/
     assert "lib/engram/data_migrations/note_path_blank.ex" in files
 
     for file <- files, file != @owner do
       for line <- String.split(File.read!(file), "\n"),
-          line =~ ~r/name_stamp|@stamp_version/ and line =~ ~r/nonce\s*\|\|/ do
+          line =~ ~r/name_stamp|@stamp_version/ and line =~ by_hand do
         flunk("#{file} spells the name stamp by hand: #{String.trim(line)}")
       end
     end
