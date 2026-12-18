@@ -4507,7 +4507,15 @@
         "title": "AttachmentStagedPartUrlsRequest",
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedPartUrlsRequest",
-        "x-validate": null
+        "x-validate": null,
+        "example": {
+          "parts": [
+            {
+              "n": 2,
+              "sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+            }
+          ]
+        }
       },
       "AttachmentStagedSession": {
         "properties": {

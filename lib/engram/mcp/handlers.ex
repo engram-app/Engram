@@ -760,7 +760,7 @@ defmodule Engram.MCP.Handlers do
         """
         LARGE FILES (over #{Endpoint.max_body_bytes()} bytes), preferred: direct to storage.
           1. POST #{base}/api/attachment-uploads/staged
-             (json: path, size_bytes, mtime, optional mime_type, client_upload_id,
+             (json: path, size_bytes, optional mime_type, client_upload_id,
               part_sha256: base64 SHA-256 of each 8 MiB part, first parts only)
              -> 201 {upload_id, part_size, part_count, urls}
           2. PUT each url with exactly that part's bytes, headers

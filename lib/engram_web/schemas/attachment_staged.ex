@@ -71,6 +71,7 @@ defmodule EngramWeb.Schemas.AttachmentStagedPartUrlsRequest do
 
   OpenApiSpex.schema(%{
     title: "AttachmentStagedPartUrlsRequest",
+    example: %{parts: [%{n: 2, sha256: "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="}]},
     type: :object,
     required: [:parts],
     properties: %{

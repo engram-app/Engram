@@ -132,7 +132,7 @@ defmodule Engram.PromEx.ReliabilityTest do
   describe "registration" do
     # Attachments v3 spec section 11: tags are format and mime class only.
     test "counts direct starts and sums direct complete bytes by format and mime class" do
-      assert %{tags: [:format, :mime_class, :result]} =
+      assert %{tags: [:format, :mime_class, :result, :kind]} =
                counter_for([:engram, :attachments, :direct_start])
 
       sums =

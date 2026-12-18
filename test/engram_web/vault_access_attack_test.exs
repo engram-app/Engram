@@ -180,7 +180,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
       {:post, "/api/attachments/batch-move", %{"paths" => ["f.png"], "target_folder" => "X"}},
       {:post, "/api/attachments/batch-delete", %{"paths" => ["f.png"]}},
       {:post, "/api/logs", %{"logs" => [%{"level" => "info", "message" => "m"}]}}
-    ] ++ upload_routes(ctx, vault) ++ direct_upload_routes()
+    ] ++ upload_routes(ctx, vault) ++ direct_upload_routes() ++ staged_upload_routes()
   end
 
   # The direct-to-S3 client-sealed upload (#2896): first-party credentials
@@ -193,6 +193,19 @@ defmodule EngramWeb.VaultAccessAttackTest do
       {:post, "#{base}/direct", %{"uploads" => []}},
       {:post, "#{base}/complete", %{"uploads" => []}},
       {:post, "#{base}/#{Ecto.UUID.generate()}/part-urls", %{"parts" => []}}
+    ]
+  end
+
+  # The staged (MCP) direct upload (spec 2026-12-18): on the MCP token
+  # surface like the chunked protocol, and every route writes.
+  defp staged_upload_routes do
+    base = "/api/attachment-uploads/staged"
+    id = Ecto.UUID.generate()
+
+    [
+      {:post, base, %{"path" => "big.png", "size_bytes" => 2}},
+      {:post, "#{base}/#{id}/part-urls", %{"parts" => []}},
+      {:post, "#{base}/#{id}/complete", %{}}
     ]
   end
 
@@ -221,7 +234,10 @@ defmodule EngramWeb.VaultAccessAttackTest do
     {:get, "/api/attachment-uploads/:id"},
     {:put, "/api/attachment-uploads/:id/parts/:n"},
     {:post, "/api/attachment-uploads/:id/complete"},
-    {:delete, "/api/attachment-uploads/:id"}
+    {:delete, "/api/attachment-uploads/:id"},
+    {:post, "/api/attachment-uploads/staged"},
+    {:post, "/api/attachment-uploads/staged/:id/part-urls"},
+    {:post, "/api/attachment-uploads/staged/:id/complete"}
   ]
 
   defp send_req(conn, :post, path, body),
@@ -790,7 +806,8 @@ defmodule EngramWeb.VaultAccessAttackTest do
     test "an mcp:read token is refused on every chunked upload route", ctx do
       token = oauth_grant(ctx, levels(ctx), "mcp:read")["access_token"]
 
-      for vault <- [ctx.w, ctx.r], {verb, path, body} <- upload_routes(ctx, vault) do
+      for vault <- [ctx.w, ctx.r],
+          {verb, path, body} <- upload_routes(ctx, vault) ++ staged_upload_routes() do
         conn = token |> in_vault(vault) |> send_req(verb, path, body)
 
         assert json_response(conn, 403) == %{"error" => "read_only_grant"},

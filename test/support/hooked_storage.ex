@@ -16,7 +16,7 @@ defmodule Engram.Test.HookedStorage do
 
   alias Engram.Storage.InMemory
 
-  @key {__MODULE__, :hooks}
+  @key :hooked_storage_hooks
 
   @doc "Makes this the storage adapter for the calling test (restored on exit)."
   def install do
