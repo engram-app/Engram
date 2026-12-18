@@ -56,7 +56,7 @@ defmodule EngramWeb.KeywordShadowOpenTest do
   # A note get_notes leaves out for the call's byte budget was not opened:
   # only the note whose content came back is ranked.
   test "MCP get_notes: a note cut for the byte budget is not an open",
-       %{user: user, vault: vault, ref: ref} do
+       %{conn: conn, user: user, vault: vault, ref: ref} do
     big = String.duplicate("x", div(Engram.MCP.Handlers.get_notes_budget(), 2) + 1)
 
     [b1, b2] =
@@ -69,10 +69,14 @@ defmodule EngramWeb.KeywordShadowOpenTest do
 
     :ok = Opens.record(user.id, [b1.id, b2.id], [])
 
-    assert {:ok, _text, %{"notes" => [first, second]}} =
-             Engram.MCP.Handlers.handle("get_notes", user, vault, %{
-               "paths" => ["B1.md", "B2.md"]
-             })
+    # Over the wire: the conn loads the user with the DEK the upserts made
+    # (the setup's `user` struct predates it, so a direct handler call finds
+    # no note). "x" compresses, so the stored-size cut keeps both and the
+    # render loop's plaintext budget is what leaves B2 out.
+    body =
+      conn |> call_tool("get_notes", %{"paths" => ["B1.md", "B2.md"]}) |> json_response(200)
+
+    assert %{"notes" => [first, second]} = body["result"]["structuredContent"], inspect(body)
 
     assert first["content"] == big
     refute Map.has_key?(second, "content")
