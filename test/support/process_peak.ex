@@ -34,8 +34,7 @@ defmodule Engram.ProcessPeak do
         result = fun.()
         us = System.monotonic_time(:microsecond) - t0
         {:total_heap_size, words} = Process.info(self(), :total_heap_size)
-        {:binary, bins} = Process.info(self(), :binary)
-        bin_bytes = bins |> Enum.uniq_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+        bin_bytes = Engram.Test.HeldBinaries.bytes(self())
         send(parent, {ref, :done, result, words * @word, bin_bytes, us})
       end)
 

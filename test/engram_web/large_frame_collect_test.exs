@@ -19,6 +19,7 @@ defmodule EngramWeb.LargeFrameCollectTest do
   import Engram.ApiEntitlementHelpers, only: [lift_api_rps_cap!: 1]
   import EngramWeb.WsTestClient, only: [send_text: 2, recv_text: 1]
 
+  alias Engram.Test.HeldBinaries
   alias EngramWeb.WsTestClient
 
   # Over the 625 KB (max_parse_heap_size / 16) at which Phoenix decodes in a
@@ -39,7 +40,8 @@ defmodule EngramWeb.LargeFrameCollectTest do
     send_text(sock, big_frame(@frame_bytes))
     assert recv_text(sock) =~ "unmatched topic"
 
-    bytes = held_settles_below(conn, div(@frame_bytes, 4))
+    # Well inside Bandit's 15 s hibernate.
+    bytes = HeldBinaries.settles_below(conn, div(@frame_bytes, 4), 2_000)
 
     assert bytes < div(@frame_bytes, 4),
            "connection still holds #{bytes} bytes of a #{@frame_bytes}-byte frame"
@@ -62,28 +64,5 @@ defmodule EngramWeb.LargeFrameCollectTest do
   defp big_frame(bytes) do
     pad = String.duplicate("A", bytes)
     Jason.encode!([nil, "1", "crdt:none", "crdt_msg", %{"b64" => pad}])
-  end
-
-  # ----- residency -----
-
-  # Off-heap binary bytes `pid` still references (each binary once).
-  defp held(pid) do
-    {:binary, bins} = :erlang.process_info(pid, :binary)
-    bins |> Enum.uniq_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-  end
-
-  # Polls until `pid` holds less than `bound` bytes, well inside Bandit's
-  # 15 s hibernate; returns the last reading.
-  defp held_settles_below(pid, bound, deadline_ms \\ 2_000) do
-    stop = System.monotonic_time(:millisecond) + deadline_ms
-
-    Stream.repeatedly(fn -> held(pid) end)
-    |> Enum.reduce_while(nil, fn bytes, _ ->
-      cond do
-        bytes < bound -> {:halt, bytes}
-        System.monotonic_time(:millisecond) > stop -> {:halt, bytes}
-        true -> Process.sleep(25) && {:cont, bytes}
-      end
-    end)
   end
 end
