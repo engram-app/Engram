@@ -160,6 +160,70 @@ defmodule Engram.Notes.IndexStateDualWriteTest do
     assert attrs != []
   end
 
+  # Pre-T3 a trash keeps `note_attrs`, so a resurrect that brings NEW
+  # frontmatter finds the old rows: they must be replaced, not kept.
+  test "a resurrect with new frontmatter replaces the old note_attrs", %{user: u, vault: v} do
+    old = "---\nstatus: draft\nauthor: ann\n---\n# B\n\nbody"
+    new = "---\nstatus: done\n---\n# B\n\nbody"
+    {:ok, n} = put(u, v, "B.md", old)
+    seed_attrs(u, n.id, old)
+    before = attrs(n.id)
+    assert :ok = Notes.delete_note(u, v, "B.md")
+
+    {:ok, back} =
+      Notes.upsert_note(u, v, %{"id" => n.id, "path" => "C.md", "content" => new}, actor: "api")
+
+    assert back.id == n.id
+
+    revived = attrs(n.id)
+    Repo.delete_all(from(a in NoteAttr, where: a.note_id == ^n.id), skip_tenant_check: true)
+    seed_attrs(u, n.id, back.content)
+
+    assert revived == attrs(n.id)
+    refute revived == before
+  end
+
+  test "a trash restore rebuilds attrs in a constant number of queries", %{user: u, vault: v} do
+    assert attr_queries_on_restore(u, v, "R1", 1) == attr_queries_on_restore(u, v, "R20", 20)
+  end
+
+  defp seed_attrs(user, id, content) do
+    note = id |> Engram.Fixtures.raw_note!() |> Map.put(:content, content)
+
+    {:ok, :ok} =
+      Repo.with_tenant(user.id, fn -> Engram.Indexing.rebuild_note_attrs(user, [note]) end)
+  end
+
+  defp attrs(id) do
+    from(a in NoteAttr,
+      where: a.note_id == ^id,
+      order_by: [a.key_id, a.ord],
+      select: {a.key_id, a.ord, a.h, a.n, a.d}
+    )
+    |> Repo.all(skip_tenant_check: true)
+  end
+
+  # Queries the restore sends to `note_attrs` / `frontmatter_keys`: the old
+  # per-note rebuild sent several per restored note.
+  defp attr_queries_on_restore(user, vault, folder, count) do
+    for i <- 1..count,
+        do: {:ok, _} = put(user, vault, "#{folder}/n#{i}.md", "---\nk#{i}: v#{i}\n---\n# N")
+
+    op = Ecto.UUID.generate()
+    assert {:ok, _} = Folders.delete(user, vault, folder, recursive: true, op_id: op)
+    {:ok, plan} = Notes.plan_restore(user, vault, op, DateTime.add(DateTime.utc_now(), -1, :day))
+    me = self()
+
+    {{:ok, %{restored: restored}}, queries} =
+      Engram.QueryRecorder.record(fn -> Notes.restore_notes(user, vault, op, plan.notes) end)
+
+    assert length(restored) == count
+
+    Enum.count(queries, fn q ->
+      q.pid == me and q.sql =~ ~r/"?(note_attrs|frontmatter_keys)"?/
+    end)
+  end
+
   describe "rebuild_note_attrs batching" do
     defp revived(user, vault, count) do
       for i <- 1..count do
