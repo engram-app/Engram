@@ -1,7 +1,7 @@
 import { getApiBase, joinApiUrl } from "../api/base";
 
 /** The reply of `POST /api/upload-links/redeem`. */
-export interface LinkSession {
+interface LinkSession {
 	session_token: string;
 	vault: { id: string; name: string };
 	owner_hint: string;
@@ -15,33 +15,33 @@ export interface LinkSession {
 	session_expires_at: string;
 }
 
-export type Redeemed = { ok: true; session: LinkSession } | { ok: false };
+type Redeemed = { ok: true; session: LinkSession } | { ok: false };
+
+const STRING_FIELDS = ["session_token", "owner_hint", "folder", "session_expires_at"];
+const NUMBER_FIELDS = ["max_files", "max_bytes", "used_files", "used_bytes", "part_size"];
+
+function isObject(v: unknown): v is object {
+	return typeof v === "object" && v !== null;
+}
 
 function isLinkSession(v: unknown): v is LinkSession {
-	if (typeof v !== "object" || v === null) {
+	if (!isObject(v)) {
 		return false;
 	}
-	const r = v as Record<string, unknown>;
-	const vault = r.vault as Record<string, unknown> | null | undefined;
+	const vault: unknown = Reflect.get(v, "vault");
 	return (
-		typeof r.session_token === "string" &&
-		typeof vault?.id === "string" &&
-		typeof vault?.name === "string" &&
-		typeof r.owner_hint === "string" &&
-		typeof r.folder === "string" &&
-		typeof r.max_files === "number" &&
-		typeof r.max_bytes === "number" &&
-		typeof r.used_files === "number" &&
-		typeof r.used_bytes === "number" &&
-		Array.isArray(r.formats) &&
-		typeof r.part_size === "number" &&
-		typeof r.session_expires_at === "string"
+		isObject(vault) &&
+		typeof Reflect.get(vault, "id") === "string" &&
+		typeof Reflect.get(vault, "name") === "string" &&
+		STRING_FIELDS.every((k) => typeof Reflect.get(v, k) === "string") &&
+		NUMBER_FIELDS.every((k) => typeof Reflect.get(v, k) === "number") &&
+		Array.isArray(Reflect.get(v, "formats"))
 	);
 }
 
 /** The link token from the URL fragment, which is then cleared from the
  *  address bar (history, Referer, error reports) before anything else runs. */
-export function takeLinkToken(): string {
+function takeLinkToken(): string {
 	const token = window.location.hash.replace(/^#/u, "");
 	window.history.replaceState(null, "", window.location.pathname + window.location.search);
 	return token;
@@ -75,12 +75,15 @@ async function redeem(token: string): Promise<Redeemed> {
 let started: Promise<Redeemed> | null = null;
 
 /** Redeem the link in this page's URL, once. */
-export function redeemFromLocation(): Promise<Redeemed> {
+function redeemFromLocation(): Promise<Redeemed> {
 	started ??= redeem(takeLinkToken());
 	return started;
 }
 
 /** Test seam. */
-export function resetRedeem(): void {
+function resetRedeem(): void {
 	started = null;
 }
+
+export type { LinkSession, Redeemed };
+export { redeemFromLocation, resetRedeem, takeLinkToken };

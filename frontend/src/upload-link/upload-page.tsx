@@ -1,6 +1,6 @@
-import { type DragEvent, type FormEvent, useEffect, useState } from "react";
-import { DirectFallback } from "@/api/attachment-transfer";
+import { useEffect, useRef, useState } from "react";
 import { setTransientActiveVaultId } from "@/api/active-vault";
+import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError, setTokenGetter } from "@/api/client";
 import { isBlockedFileName, setLinkServerFeatures } from "@/api/server-features";
 import { useT } from "@/i18n/locale-provider";
@@ -54,7 +54,7 @@ function useLinkSession(): Load {
 	return load;
 }
 
-export default function UploadPage() {
+function UploadPage() {
 	const { t } = useT();
 	const load = useLinkSession();
 
@@ -90,7 +90,7 @@ function Uploader({ session }: { session: LinkSession }) {
 	const doneBytes = done.reduce((sum, r) => sum + r.file.size, 0);
 	const remainingFiles = Math.max(0, session.max_files - session.used_files - done.length);
 	const remainingBytes = Math.max(0, session.max_bytes - session.used_bytes - doneBytes);
-	const folder = session.folder;
+	const { folder } = session;
 	const vault = session.vault.name;
 	const expires = new Date(session.session_expires_at).toLocaleString();
 
@@ -107,7 +107,10 @@ function Uploader({ session }: { session: LinkSession }) {
 				: { text: t("Uploads from this link stopped. Ask the assistant again."), stop: true };
 		}
 		if (isExists(e)) {
-			return { text: t("A file with this name and five numbered copies already exist."), stop: false };
+			return {
+				text: t("A file with this name and five numbered copies already exist."),
+				stop: false,
+			};
 		}
 		if (e instanceof LimitExceededError) {
 			return { text: t("Over the limit for this account."), stop: false };
@@ -142,7 +145,8 @@ function Uploader({ session }: { session: LinkSession }) {
 
 	function accept(files: File[]) {
 		const bad: string[] = [];
-		let filesLeft = remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
+		let filesLeft =
+			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
 		const good: Row[] = [];
 		for (const file of files) {
@@ -153,7 +157,13 @@ function Uploader({ session }: { session: LinkSession }) {
 			} else {
 				filesLeft -= 1;
 				bytesLeft -= file.size;
-				good.push({ id: rows.length + good.length, file, state: "queued", sent: 0, name: file.name });
+				good.push({
+					id: rows.length + good.length,
+					file,
+					state: "queued",
+					sent: 0,
+					name: file.name,
+				});
 			}
 		}
 		setRejected(bad);
@@ -161,19 +171,34 @@ function Uploader({ session }: { session: LinkSession }) {
 			return;
 		}
 		setRows((all) => [...all, ...good]);
-		void run(good);
+		// run() reports every failure on its row; nothing reaches this catch.
+		run(good).catch(() => undefined);
 	}
 
-	function onSubmit(e: FormEvent<HTMLFormElement>) {
-		e.preventDefault();
-	}
-
-	function onDrop(e: DragEvent<HTMLFormElement>) {
-		e.preventDefault();
-		if (!(busy || stopped)) {
-			accept(Array.from(e.dataTransfer.files));
-		}
-	}
+	// The whole page is the drop zone: a file dropped anywhere is taken (or
+	// ignored while busy) instead of the browser navigating to it, which would
+	// lose this single-use session.
+	const onDrop = useRef<(files: File[]) => void>(() => undefined);
+	useEffect(() => {
+		onDrop.current = (files) => {
+			if (!(busy || stopped)) {
+				accept(files);
+			}
+		};
+	});
+	useEffect(() => {
+		const over = (e: globalThis.DragEvent) => e.preventDefault();
+		const drop = (e: globalThis.DragEvent) => {
+			e.preventDefault();
+			onDrop.current(Array.from(e.dataTransfer?.files ?? []));
+		};
+		window.addEventListener("dragover", over);
+		window.addEventListener("drop", drop);
+		return () => {
+			window.removeEventListener("dragover", over);
+			window.removeEventListener("drop", drop);
+		};
+	}, []);
 
 	const title = folder
 		? t("Uploading to {vault} / {folder} (owner {owner})", {
@@ -192,35 +217,29 @@ function Uploader({ session }: { session: LinkSession }) {
 					{tn(
 						{
 							one: "{count} file added to {folder}. You can close this tab and tell the assistant.",
-							other: "{count} files added to {folder}. You can close this tab and tell the assistant.",
+							other:
+								"{count} files added to {folder}. You can close this tab and tell the assistant.",
 						},
 						done.length,
 						{ count: done.length, folder: folder || vault },
 					)}
 				</p>
 			) : (
-				<form
-					onSubmit={onSubmit}
-					onDragOver={(e) => e.preventDefault()}
-					onDrop={onDrop}
-					className="space-y-3 rounded-lg border border-dashed p-6"
-				>
-					<label className="block cursor-pointer text-sm">
-						{t("Drop files here or choose files")}
-						<input
-							type="file"
-							multiple
-							className="mt-2 block w-full"
-							disabled={busy || stopped}
-							onChange={(e) => {
-								accept(Array.from(e.target.files ?? []));
-								e.target.value = "";
-							}}
-						/>
-					</label>
-				</form>
+				<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
+					{t("Drop files here or choose files")}
+					<input
+						type="file"
+						multiple
+						className="mt-2 block w-full"
+						disabled={busy || stopped}
+						onChange={(e) => {
+							accept(Array.from(e.target.files ?? []));
+							e.target.value = "";
+						}}
+					/>
+				</label>
 			)}
-			{notice && <p role="alert">{notice}</p>}
+			{notice ? <p role="alert">{notice}</p> : null}
 			{rejected.length > 0 && (
 				<ul role="alert">
 					{rejected.map((r) => (
@@ -245,7 +264,7 @@ function Uploader({ session }: { session: LinkSession }) {
 									{r.sent}
 								</progress>
 							</label>
-							{r.error && <span role="alert">{r.error}</span>}
+							{r.error ? <span role="alert">{r.error}</span> : null}
 						</li>
 					))}
 				</ol>
@@ -253,3 +272,5 @@ function Uploader({ session }: { session: LinkSession }) {
 		</main>
 	);
 }
+
+export default UploadPage;

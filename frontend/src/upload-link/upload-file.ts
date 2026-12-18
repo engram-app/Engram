@@ -1,10 +1,12 @@
-import { ApiError } from "../api/client";
 import { directUpload, type UploadOpts } from "../api/attachment-transfer";
+import { ApiError } from "../api/client";
 import { linkPath, MAX_SUFFIX, suffixedName } from "./names";
 
 /** The server refused the path because a file is already there. */
 export function isExists(e: unknown): boolean {
-	return e instanceof ApiError && e.status === 409 && (e.code === "exists" || e.message === "exists");
+	return (
+		e instanceof ApiError && e.status === 409 && (e.code === "exists" || e.message === "exists")
+	);
 }
 
 /** The path a file ended up at. */
