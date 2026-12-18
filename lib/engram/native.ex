@@ -359,9 +359,24 @@ defmodule Engram.Native do
   confidence is under 0.40. Always on a dirty scheduler.
   """
   def lang_detect(text) when is_binary(text) do
+    {code, confidence, _vnext} = lang_detect_call(text)
+    {code, confidence}
+  end
+
+  @doc """
+  `{stemmer_code | nil, gen_2_stemmer_code}` from the same one detection
+  as `lang_detect/1`: the second is kwsearch index vnext's (lang_detect.rs
+  `vnext`), never nil.
+  """
+  def lang_detect_gens(text) when is_binary(text) do
+    {code, _confidence, vnext} = lang_detect_call(text)
+    {code, vnext}
+  end
+
+  defp lang_detect_call(text) do
     call(:lang_detect, byte_size(text), %{dirty: true}, fn ->
-      {code, confidence, peak} = lang_detect_nif(text)
-      {{code, confidence}, peak}
+      {code, confidence, vnext, peak} = lang_detect_nif(text)
+      {{code, confidence, vnext}, peak}
     end)
   end
 

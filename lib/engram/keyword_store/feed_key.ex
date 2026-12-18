@@ -9,37 +9,46 @@ defmodule Engram.KeywordStore.FeedKey do
   `gens`: the kwsearch generations the columns are for (the written ones,
   `Tantivy.Gens.write_gens/0`, or the one a bulk load fills). Any from 2 on
   reads kwfeed v2, so the encode makes v2 columns with the word pairs, and
-  may tokenize with another stemmer than `language` (`language/2`). Gen 1
-  gets today's v1 column, byte for byte (`Tantivy.feed_terms/2`).
+  tokenize with `vnext_language` instead of `language` (`language/2`). Gen
+  1 gets today's v1 column, byte for byte (`Tantivy.feed_terms/2`).
+
+  `language` and `vnext_language` are a note's `LangDetect.detect_gens/1`;
+  a nil `vnext_language` means `language` in every generation.
   """
-  alias Engram.KeywordIndex.LangDetect
   alias Engram.KeywordStore.Tantivy.Gens
 
-  @derive {Inspect, only: [:language, :gens]}
+  @derive {Inspect, only: [:language, :vnext_language, :gens]}
   @enforce_keys [:filter_key]
-  defstruct [:filter_key, :language, gens: [1]]
+  defstruct [:filter_key, :language, :vnext_language, gens: [1]]
 
+  @type language :: String.t() | atom() | nil
   @type t :: %__MODULE__{
           filter_key: binary(),
-          language: String.t() | atom() | nil,
+          language: language(),
+          vnext_language: language(),
           gens: [pos_integer()]
         }
 
-  @doc "A key for the feed, or nil while it is off (callers build nothing then)."
-  @spec new(binary(), String.t() | atom() | nil) :: t() | nil
-  def new(filter_key, language) do
+  @doc """
+  A key for the feed, or nil while it is off (callers build nothing then).
+  `languages`: the note's `{gen 1, gen 2}` stemmers (`LangDetect.detect_gens/1`).
+  """
+  @spec new(binary(), {language(), language()}) :: t() | nil
+  def new(filter_key, {language, vnext_language}) do
     if Engram.KeywordStore.feed?(),
       do: %__MODULE__{
         filter_key: filter_key,
         language: language,
+        vnext_language: vnext_language,
         gens: Gens.write_gens()
       },
       else: nil
   end
 
-  @doc "The stemmer generation `gen`'s column is tokenized with (`LangDetect.for_gen/2`)."
-  @spec language(t(), pos_integer()) :: String.t() | atom() | nil
-  def language(%__MODULE__{language: language}, gen), do: LangDetect.for_gen(language, gen)
+  @doc "The stemmer generation `gen`'s column is tokenized with."
+  @spec language(t(), pos_integer()) :: language()
+  def language(%__MODULE__{language: language, vnext_language: vnext}, gen),
+    do: if(vnext && Gens.v2?(gen), do: vnext, else: language)
 
   @doc """
   Whether every generation tokenizes with `language`, so the sparse

@@ -416,4 +416,20 @@ mod pair_tests {
         );
         assert_eq!(phrase_pairs("東京都庁", None), vec![]);
     }
+
+    // A no-language note's gen 2 pairs (SCRIPT_ONLY) are a query's (`en`,
+    // the query fallback): Cyrillic and Arabic words pair as their stems.
+    #[test]
+    fn script_only_pairs_meet_a_querys() {
+        use super::SCRIPT_ONLY;
+        for text in ["библиотеки открылись", "المكتبات العامة"] {
+            let doc = phrase_pairs(text, Some(SCRIPT_ONLY));
+            assert_eq!(doc, phrase_pairs(text, Some("en")), "{text}");
+            assert_ne!(doc, phrase_pairs(text, None), "{text}");
+        }
+        assert_eq!(
+            phrase_pairs("библиотека открылась", Some("en")),
+            phrase_pairs("библиотеки открылись", Some(SCRIPT_ONLY))
+        );
+    }
 }

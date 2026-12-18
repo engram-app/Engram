@@ -1209,14 +1209,16 @@ fn utf16_offsets(text: &str, at: Vec<usize>) -> NifResult<(Vec<usize>, usize)> {
 sized_nif!(utf16_offsets, utf16_offsets_nif, utf16_offsets_dirty_nif, (text: &str, at: Vec<usize>) [text, at] -> NifResult<(Vec<usize>, usize)>);
 
 /// `Engram.KeywordIndex.LangDetect`: `{stemmer code or nil, top
-/// confidence}` for a note or query (lang_detect.rs reads at most its first
-/// `SAMPLE_CHARS` characters), and the peak. Always dirty: a sample takes
+/// confidence, gen 2 stemmer code}` for a note or query (lang_detect.rs
+/// `detect_gens`, reading at most its first `SAMPLE_CHARS` characters), and
+/// the peak. Always dirty: a sample takes
 /// up to milliseconds, and the first call loads the models (tens of MB).
 #[rustler::nif(schedule = "DirtyCpu")]
-fn lang_detect_nif(env: Env, text: Binary) -> NifResult<(Option<Atom>, f64, usize)> {
-    let ((code, confidence), peak) = memory::measured(|| lang_detect::detect(text.as_slice()));
+fn lang_detect_nif(env: Env, text: Binary) -> NifResult<(Option<Atom>, f64, Atom, usize)> {
+    let (((code, confidence), vnext), peak) =
+        memory::measured(|| lang_detect::detect_gens(text.as_slice()));
     let code = code.map(|c| Atom::from_str(env, c)).transpose()?;
-    Ok((code, confidence, peak))
+    Ok((code, confidence, Atom::from_str(env, vnext)?, peak))
 }
 
 /// `Engram.MCP.Sections`' view of a note, from the note as stored:

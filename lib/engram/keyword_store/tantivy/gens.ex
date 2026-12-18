@@ -43,7 +43,7 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
   @doc """
   Whether generation `gen` is index vnext (kwfeed v2, gen 2 on): v2 rows
   and requests with word pairs (`Ranking`), and the vnext token changes
-  (`LangDetect.for_gen/2`: script stems, Malay as Indonesian). None of it
+  (`LangDetect.detect_gens/1`: script stems, Malay as Indonesian). None of it
   reaches gen 1 or the sparse store, so a rollback to gen 1 reads today's
   index. The one place that says which generations are vnext.
   """

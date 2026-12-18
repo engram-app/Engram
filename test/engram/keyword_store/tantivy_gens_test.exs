@@ -179,8 +179,10 @@ defmodule Engram.KeywordStore.TantivyGensTest do
       note = indexed_note!(user, vault, "Р.md", text)
       {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
 
-      dims = fn terms ->
-        for <<d::little-32, _::little-32 <- terms>>, into: MapSet.new(), do: d
+      # Gen 2 rows are kwfeed v2: their body section holds the terms.
+      dims = fn gen, terms ->
+        body = if gen == 2, do: Engram.KeywordStore.Tantivy.Ranking.v1_of(terms), else: terms
+        for <<d::little-32, _::little-32 <- body>>, into: MapSet.new(), do: d
       end
 
       [stem] =
@@ -189,7 +191,7 @@ defmodule Engram.KeywordStore.TantivyGensTest do
       upserts =
         for [gen, op, _, _, terms] <- feed_rows_unscoped(note.id),
             op == @ops.upsert,
-            do: {gen, dims.(terms)}
+            do: {gen, dims.(gen, terms)}
 
       by_gen = Enum.group_by(upserts, &elem(&1, 0), &elem(&1, 1))
       assert Enum.any?(by_gen[2], &(stem in &1))
@@ -210,7 +212,7 @@ defmodule Engram.KeywordStore.TantivyGensTest do
         {:ok, _} = Engram.KeywordStore.Tantivy.Bulk.push(user, [note.id], %{}, gen)
         assert_receive {:bulk_docs, ^gen, docs}
         assert docs != []
-        assert Enum.any?(docs, &(stem in dims.(&1))) == (gen == 2), "gen #{gen}"
+        assert Enum.any?(docs, &(stem in dims.(gen, &1))) == (gen == 2), "gen #{gen}"
       end
     end
 

@@ -311,7 +311,8 @@ defmodule Engram.KeywordStore.Tantivy do
 
       vaults ->
         opts = Keyword.put(search_opts, :pairs, Map.get(sparse, :pairs))
-        Client.search(to_string(user_id), vaults, sparse.indices, opts)
+        indices = Map.get(sparse, :vnext_indices, sparse.indices)
+        Client.search(to_string(user_id), vaults, indices, opts)
     end
   end
 
@@ -343,17 +344,30 @@ defmodule Engram.KeywordStore.Tantivy do
   end
 
   @doc """
-  `sparse` with the query's word pairs (`:pairs`) when the generation the
-  keyword leg reads takes them (`Gens.v2?/1`); unchanged otherwise, so a
-  gen 1 read pays no extra tokenizing. Only the kwsearch leg reads `:pairs`;
-  the sparse store reads `indices` and `values` alone.
+  `sparse` for the generation the keyword leg reads: from gen 2 on
+  (`Gens.v2?/1`) with the query's word pairs (`:pairs`), and, when the
+  query's gen 2 stemmer differs from its gen 1 one (`languages`,
+  `LangDetect.for_query_gens/1`: confident Malay as `:id`), its gen 2
+  terms (`:vnext_indices`), the stems a gen 2 note has. Unchanged for a
+  gen 1 read, which pays no extra tokenizing. Only the kwsearch leg reads
+  those keys; the sparse store reads `indices` and `values` alone.
   """
-  @spec with_query_pairs(map(), String.t(), binary(), atom() | nil) :: map()
-  def with_query_pairs(sparse, query, filter_key, language) do
+  @spec with_query_pairs(map(), String.t(), binary(), {atom(), atom()}) :: map()
+  def with_query_pairs(sparse, query, filter_key, {language, vnext}) do
     if Gens.v2?(Gens.read_gen()) do
       query = String.slice(query, 0, Engram.KeywordIndex.QdrantSparse.query_chars())
       phrases = Engram.KeywordIndex.quoted_phrases(query)
-      Map.put(sparse, :pairs, Native.keyword_query_pairs(query, filter_key, language, phrases))
+      pairs = Native.keyword_query_pairs(query, filter_key, vnext, phrases)
+      sparse = Map.put(sparse, :pairs, pairs)
+
+      if vnext == language,
+        do: sparse,
+        else:
+          Map.put(
+            sparse,
+            :vnext_indices,
+            Engram.KeywordIndex.QdrantSparse.encode_query(query, filter_key, vnext).indices
+          )
     else
       sparse
     end

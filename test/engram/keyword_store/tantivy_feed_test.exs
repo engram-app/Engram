@@ -251,7 +251,7 @@ defmodule Engram.KeywordStore.TantivyFeedTest do
       note = insert(:note, user: a, vault: va)
       refute KeywordStore.feed?()
       assert KeywordStore.read() == :sparse
-      assert FeedKey.new(<<0::256>>, "en") == nil
+      assert FeedKey.new(<<0::256>>, {"en", "en"}) == nil
 
       :ok = KeywordStore.delete_user(a.id, :purge)
       :ok = KeywordStore.delete_note(a.id, va.id, note.id, [], :deleted)
