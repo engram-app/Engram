@@ -85,6 +85,18 @@ WF="$ROOT/.github/workflows/verify.yml"
 check_mirror "$WF" || fail "verify.yml SKIP_INTENDED drifted from the gates' if:"
 echo "ok: SKIP_INTENDED mirrors every gate's if:"
 
+# Prod web and worker run arm64 (engram-infra#2128): every arm64 check of the
+# code itself must gate the merge, not report on the side.
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY' || fail "an arm64 check is not a ci gate"
+import sys, yaml
+from verify_wf import gate_args
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+missing = {"native-arm64", "image-arm64", "arm64-exunit"} - set(dict(gate_args(jobs)))
+print(f"not gated: {sorted(missing)}" if missing else "", end="")
+sys.exit(1 if missing else 0)
+PY
+echo "ok: every arm64 check is a ci gate"
+
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mutant() { # mutant <label> <python replace-expr on s>
   python3 -c "import sys; s=open(sys.argv[1]).read(); n=$2; assert n!=s, 'mutation did not apply'; open(sys.argv[2],'w').write(n)" "$WF" "$TMP/m.yml"

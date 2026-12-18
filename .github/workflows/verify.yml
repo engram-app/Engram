@@ -2721,9 +2721,9 @@ jobs:
   # GitHub-hosted runner cannot reach the LAN), and no Qdrant 1.18.3
   # self-host pin pass (version-blind to the CPU; x86 covers it).
   #
-  # NOT in `ci` needs: report-only until it has a track record on cold and
-  # warm caches. Visible as its own PR check. To promote: add it to `ci` needs
-  # and check-gates, mirroring native-arm64's skip rule.
+  # A `ci` gate (needs + check-gates, same skip rule as image-arm64): prod web
+  # and worker move to arm64 Fargate (engram-infra#2128), so an arm-only
+  # ExUnit break must block the merge, not surface in prod.
   arm64-exunit:
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && github.event_name != 'schedule' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
@@ -5451,7 +5451,7 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, arm64-exunit, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
     runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
@@ -5525,6 +5525,7 @@ jobs:
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
             "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "arm64-exunit:${{ needs.arm64-exunit.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
