@@ -67,14 +67,7 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
 
     batch =
       Repo.cross_tenant(fn ->
-        repo.all(
-          from(u in Upload,
-            where: not is_nil(u.staging_key),
-            where: ^after_page(last),
-            order_by: [asc: u.inserted_at, asc: u.id],
-            limit: @batch
-          )
-        )
+        repo.all(staged_page_query(last))
       end)
 
     if batch == [] do
@@ -95,10 +88,23 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
     end
   end
 
+  @doc false
+  # One page of the staged sweep after the `{inserted_at, id}` cursor. The
+  # bare `inserted_at >= at` is what lets the `inserted_at` index start the
+  # scan at the cursor; the OR alone is a filter, read from the index start.
+  def staged_page_query(last) do
+    from(u in Upload,
+      where: not is_nil(u.staging_key),
+      where: ^after_page(last),
+      order_by: [asc: u.inserted_at, asc: u.id],
+      limit: @batch
+    )
+  end
+
   defp after_page(nil), do: true
 
   defp after_page({at, id}),
-    do: dynamic([u], u.inserted_at > ^at or (u.inserted_at == ^at and u.id > ^id))
+    do: dynamic([u], u.inserted_at >= ^at and (u.inserted_at > ^at or u.id > ^id))
 
   defp staged_due(up, open_cut, sealing_cut) do
     ended? = up.completed_at != nil or up.superseded_at != nil or up.seal_error != nil
