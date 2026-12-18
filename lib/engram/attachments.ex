@@ -99,7 +99,7 @@ defmodule Engram.Attachments do
   # answer, so this gate cannot disagree with the `plan_state/1` payload the
   # plugin pre-gates on (see `Billing.attachments_all_types?/1`).
   @doc "Whether `user`'s plan stores text attachments only."
-  @spec text_only?(map()) :: boolean()
+  @spec text_only?(Engram.Accounts.User.t()) :: boolean()
   def text_only?(user), do: not Billing.attachments_all_types?(user)
 
   @doc """

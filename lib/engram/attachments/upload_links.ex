@@ -102,7 +102,7 @@ defmodule Engram.Attachments.UploadLinks do
   """
   @spec mint(User.t(), map(), term(), keyword()) :: {:ok, map()} | {:error, term()}
   def mint(%User{} = user, vault, folder, opts \\ []) do
-    with true <- enabled?() || {:error, :disabled},
+    with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
          {:ok, folder} <- clean_folder(folder),
          {:ok, max_files} <- max_files_opt(opts[:max_files]),
          {:ok, max_bytes} <- max_bytes_opt(user, opts[:max_total_bytes]),
@@ -130,7 +130,8 @@ defmodule Engram.Attachments.UploadLinks do
           purge_after: expires
         })
 
-      Repo.with_tenant(user.id, fn ->
+      user.id
+      |> Repo.with_tenant(fn ->
         # The per-user cap, under the user's start lock so two mints cannot
         # both take the last slot.
         :ok = Uploads.lock_starts!(user)
@@ -142,7 +143,10 @@ defmodule Engram.Attachments.UploadLinks do
           {:ok, %{token: token, link: link, folder: folder}}
         end
       end)
-      |> unwrap()
+      |> case do
+        {:ok, result} -> result
+        {:error, _} = err -> err
+      end
     end
   end
 
@@ -213,7 +217,22 @@ defmodule Engram.Attachments.UploadLinks do
   for every failure (used, expired, revoked, unknown, flag off): one
   answer, so they are indistinguishable.
   """
-  @spec redeem(term()) :: {:ok, map()} | {:error, :link_unavailable}
+  @type redeem_reply :: %{
+          session_token: String.t(),
+          vault: map(),
+          owner_hint: String.t(),
+          folder: String.t(),
+          max_files: pos_integer(),
+          max_bytes: pos_integer(),
+          used_files: non_neg_integer(),
+          used_bytes: non_neg_integer(),
+          formats: [pos_integer(), ...],
+          part_size: pos_integer(),
+          blocked_extensions: [String.t()],
+          session_expires_at: DateTime.t()
+        }
+
+  @spec redeem(term()) :: {:ok, redeem_reply()} | {:error, :link_unavailable}
   def redeem(token) do
     with true <- enabled?(),
          {:ok, user} <- owner(@link_prefix, token),
@@ -275,7 +294,10 @@ defmodule Engram.Attachments.UploadLinks do
         {:error, :link_unavailable}
       end
     end)
-    |> unwrap()
+    |> case do
+      {:ok, result} -> result
+      {:error, _} -> {:error, :link_unavailable}
+    end
   end
 
   # ── Session ────────────────────────────────────────────────────────
@@ -444,9 +466,4 @@ defmodule Engram.Attachments.UploadLinks do
   end
 
   defp mask_email(_email), do: "***"
-
-  defp unwrap({:ok, {:ok, _} = ok}), do: ok
-  defp unwrap({:ok, {:ok, _, _} = ok}), do: ok
-  defp unwrap({:ok, {:error, _} = err}), do: err
-  defp unwrap({:error, _} = err), do: err
 end
