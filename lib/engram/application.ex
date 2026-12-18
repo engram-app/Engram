@@ -32,6 +32,7 @@ defmodule Engram.Application do
     :ok = Engram.Rebuild.attach()
     Engram.Telemetry.Heartbeat.log_boot_notice()
     Engram.TLS.log_status()
+    log_aws_credentials()
     Engram.Workers.EmbedNote.CrashGuard.init()
 
     if Engram.Observability.Otel.enabled?(), do: Engram.Observability.Otel.attach_handlers()
@@ -557,5 +558,18 @@ defmodule Engram.Application do
   def config_change(changed, _new, removed) do
     EngramWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # The prod canary for the ECS task-role move (engram-infra#65): which
+  # credentials the AWS services this node uses actually sign with.
+  defp log_aws_credentials do
+    services =
+      for {service, true} <- [
+            s3: Engram.Storage.adapter() == Engram.Storage.S3,
+            kms: Application.get_env(:engram, :key_provider) == Engram.Crypto.KeyProvider.AwsKms
+          ],
+          do: service
+
+    if services != [], do: Engram.Aws.Credentials.log_status(services)
   end
 end
