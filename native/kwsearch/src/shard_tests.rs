@@ -2957,11 +2957,16 @@ fn pruned_top_k_property(format: Format) {
                 .map(|_| rng.random_range(0..10))
                 .collect();
             let limit = [1, 2, 3, 5, 10, 40][rng.random_range(0..6)];
+            let m_body = [1.0, 1.5, 3.0][rng.random_range(0..3)];
             let rank = match format {
-                Format::V1 => Rank::default(),
+                Format::V1 => Rank {
+                    m_body,
+                    ..Rank::default()
+                },
                 Format::V2 => Rank {
                     m: [1.0, 1.3, 2.0, 4.0][rng.random_range(0..4)],
                     w_heading: [0.0, 0.25, 0.5, 4.0][rng.random_range(0..4)],
+                    m_body,
                 },
             };
             let what = format!(
@@ -3058,7 +3063,10 @@ fn a_merged_chunk_normalizes_against_m_times_the_average() {
     assert_eq!(s.user_stats(&a), (3, 50));
     let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
     let run = |m: f32| {
-        let rank = Rank { m, w_heading: 0.0 };
+        let rank = Rank {
+            m,
+            ..Rank::default()
+        };
         s.search_ranked(&a, &[v], &[1], None, &[], 10, rank).unwrap()
     };
     let today = run(1.0);
@@ -3069,6 +3077,25 @@ fn a_merged_chunk_normalizes_against_m_times_the_average() {
     assert!(near(score_of(&m2, plain), bm25(2, 3, 2, 10, avg)), "unmerged unchanged");
     assert!(near(score_of(&m2, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)), "m x avg");
     assert!(score_of(&m2, merged) > score_of(&m2, plain), "lighter length penalty");
+    // The unmerged body has its own stretch, any format: m_body 3 puts the
+    // plain chunk on 3 x avg and leaves the merged one on m x avg.
+    let both = s
+        .search_ranked(
+            &a,
+            &[v],
+            &[1],
+            None,
+            &[],
+            10,
+            Rank {
+                m: 2.0,
+                m_body: 3.0,
+                w_heading: 0.0,
+            },
+        )
+        .unwrap();
+    assert!(near(score_of(&both, plain), bm25(2, 3, 2, 10, 50.0)), "m_body x avg");
+    assert!(near(score_of(&both, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)));
     // V1 (generation 1) never splits: the same column is not even valid there.
     let dir = tmp();
     let v1 = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
@@ -3076,6 +3103,20 @@ fn a_merged_chunk_normalizes_against_m_times_the_average() {
         .apply(&[&up_v2(1, a, v, merged, doc(true, vec![(1, 1)]))], MB, NOW)
         .unwrap();
     assert_eq!(applied.skipped_malformed, 1);
+    // The body stretch works on V1 too (generation 1 serves prod).
+    apply_all(
+        &v1,
+        &[
+            up(2, a, v, u(20), plain, &BTreeMap::from([(1, 2), (9, 8)])),
+            up(3, a, v, u(21), filler, &BTreeMap::from([(5, 30)])),
+        ],
+    );
+    let stretch = Rank {
+        m_body: 2.0,
+        ..Rank::default()
+    };
+    let hits = v1.search_ranked(&a, &[v], &[1], None, &[], 10, stretch).unwrap();
+    assert!(near(score_of(&hits, plain), bm25(1, 2, 2, 10, 40.0 / 2.0 * 2.0)));
 }
 
 // Index vnext, headings: heading terms score in their own field `th`,
@@ -3118,7 +3159,10 @@ fn heading_terms_add_their_weighted_score() {
     assert_eq!(s.user_head_tokens(&a), 1);
     let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
     let run = |w: f32| {
-        let rank = Rank { m: 1.0, w_heading: w };
+        let rank = Rank {
+            w_heading: w,
+            ..Rank::default()
+        };
         s.search_ranked(&a, &[v], &[1], None, &[], 10, rank).unwrap()
     };
     let off = run(0.0);

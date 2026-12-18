@@ -110,10 +110,12 @@ pub fn format_of(gen: i16) -> Format {
     }
 }
 
-/// Query-time ranking knobs of a V2 shard. The app owns their values
+/// Query-time ranking knobs. The app owns their values
 /// (`Engram.KeywordStore.Tantivy.Ranking`, sent per search), so retuning
 /// needs neither a deploy nor a rebuild; kwsearch only bounds them. The
-/// default is neutral: today's ranking exactly.
+/// default is neutral: today's ranking exactly. `m_body` applies to every
+/// format (it only changes a query-time average); `m` and `w_heading` need
+/// V2's fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rank {
     /// A merged chunk's length term is `1 - B + B * len / (m * avg)`: BM25
@@ -121,6 +123,11 @@ pub struct Rank {
     pub m: Score,
     /// Weight of the heading field's BM25 score, added to the body's.
     pub w_heading: Score,
+    /// The same stretch for an unmerged chunk's body (`t`): its length term
+    /// is `1 - B + B * len / (m_body * avg)`. A lighter length penalty for
+    /// every chunk (the multilingual eval), not literally a lower b: see
+    /// `UserStats::tokens_of`.
+    pub m_body: Score,
 }
 
 impl Default for Rank {
@@ -128,6 +135,7 @@ impl Default for Rank {
         Rank {
             m: 1.0,
             w_heading: 0.0,
+            m_body: 1.0,
         }
     }
 }
@@ -137,7 +145,9 @@ impl Rank {
     pub const W_HEADING: std::ops::RangeInclusive<Score> = 0.0..=4.0;
 
     pub fn valid(&self) -> bool {
-        Rank::M.contains(&self.m) && Rank::W_HEADING.contains(&self.w_heading)
+        Rank::M.contains(&self.m)
+            && Rank::W_HEADING.contains(&self.w_heading)
+            && Rank::M.contains(&self.m_body)
     }
 }
 
@@ -2099,13 +2109,19 @@ impl UserStats<'_> {
             .collect()
     }
 
+    /// A stretch `s` of the average turns the length term into
+    /// `(1 - B) + (B / s) * len / avg`: the slope of b = B / s, but the
+    /// intercept stays 1 - B. Exactly a lower b would also need K1 scaled by
+    /// (1 - b) / (1 - B), and Tantivy's K1 is private. `m` (merged, `tm`)
+    /// and `m_body` (unmerged, `t`) both stretch the user's real average.
     fn tokens_of(&self, field: Field) -> u64 {
+        let stretched = |s: Score| (self.totals.tokens as f64 * s as f64).ceil() as u64;
         if Some(field) == self.f.tm {
-            (self.totals.tokens as f64 * self.rank.m as f64).ceil() as u64
+            stretched(self.rank.m)
         } else if Some(field) == self.f.th {
             self.totals.heads
         } else {
-            self.totals.tokens
+            stretched(self.rank.m_body)
         }
     }
 }

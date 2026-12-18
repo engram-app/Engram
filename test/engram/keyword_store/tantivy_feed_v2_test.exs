@@ -100,8 +100,15 @@ defmodule Engram.KeywordStore.TantivyFeedV2Test do
 
   test "ranking knobs go to v2 generations only, inside kwsearch's bounds" do
     assert Ranking.params(1) == %{}
-    %{w_heading: w, m: m} = Ranking.params(2)
+    assert %{w_heading: w, m: m} = Ranking.params(2)
+    refute Map.has_key?(Ranking.params(2), :m_body)
     assert w >= 0 and w <= 4
     assert m >= 1 and m <= 4
+  end
+
+  test "the body stretch reaches every generation once it leaves neutral" do
+    Engram.ServiceConfig.put_override(:kwsearch_body_avg_pct, 200)
+    assert Ranking.params(1) == %{m_body: 2.0}
+    assert %{m_body: 2.0, m: _, w_heading: _} = Ranking.params(2)
   end
 end

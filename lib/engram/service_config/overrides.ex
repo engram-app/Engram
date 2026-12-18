@@ -113,6 +113,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # percent; the ranges are kwsearch's own bounds (`shard::Rank`).
     kwsearch_heading_weight_pct: {:integer, 0..400},
     kwsearch_merged_avg_pct: {:integer, 100..400},
+    kwsearch_body_avg_pct: {:integer, 100..400},
     # A search's folder scope past this many notes (and 1/8 of the vault)
     # post-filters instead of sending its ids (`NoteFilter.post_filter_ids/0`,
     # default 1,024). At `Qdrant.max_note_ids/0` (10,240) or more: off.

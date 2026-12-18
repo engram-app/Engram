@@ -71,6 +71,9 @@ pub struct SearchReq {
     w_heading: Option<f32>,
     #[serde(default)]
     m: Option<f32>,
+    /// Unmerged body stretch (`Rank::m_body`), any generation.
+    #[serde(default)]
+    m_body: Option<f32>,
 }
 
 fn one() -> i16 {
@@ -220,6 +223,7 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
     let rank = Rank {
         m: r.m.unwrap_or(neutral.m),
         w_heading: r.w_heading.unwrap_or(neutral.w_heading),
+        m_body: r.m_body.unwrap_or(neutral.m_body),
     };
     let tuned = r.m.is_some() || r.w_heading.is_some();
     if !rank.valid() || (tuned && app.index.gens[&gen].format == Format::V1) {
@@ -686,7 +690,8 @@ mod tests {
     }
 
     // Index vnext: the app's ranking knobs reach a v2 generation, bounded;
-    // a v1 generation (rollback target) refuses them rather than ignore them.
+    // a v1 generation refuses the v2-field knobs rather than ignore them,
+    // and takes the body stretch, which needs no field.
     #[tokio::test]
     async fn ranking_knobs_are_bounded_and_v2_only() {
         let dir = crate::shard_tests::tmp();
@@ -707,6 +712,10 @@ mod tests {
             (json!({"terms": [1], "limit": 5, "gen": 1, "m": 1.3}), &bad),
             (json!({"terms": [1], "limit": 5, "gen": 1, "w_heading": 0.5}), &bad),
             (json!({"terms": [1], "limit": 5, "gen": 1}), &ok),
+            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 2.0}), &ok),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "m_body": 2.0}), &ok),
+            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 0.9}), &bad),
+            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 4.5}), &bad),
         ] {
             let what = body.to_string();
             assert_eq!(&call(&r, search_req(Some(&t), body)).await, want, "{what}");
