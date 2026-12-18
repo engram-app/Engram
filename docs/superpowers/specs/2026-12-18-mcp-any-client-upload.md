@@ -106,7 +106,7 @@ tenant table):
 | `grant_id` or `api_key_id` | the issuing credential (one of them); a revoked issuer kills the link |
 | `sources_ct`, `sources_nonce`, `results` | `import` only: sealed source list, per-file status map (codes and attachment ids, no names) |
 | `files_key` text, nullable | `import` only: `sha256_hex` of the sorted `file_id`s (the idempotency key, 7.2) |
-| `purge_after` | when the row may be deleted: `expires_at` at mint, raised to `session_expires_at` at redeem, and for `import` to mint + `@import_max_s` (24 h) while any file is not terminal |
+| `purge_after` | when the row may be deleted: `expires_at` at mint, raised to `session_expires_at` at redeem; for `import`, mint + `@import_max_s` (24 h), and every 7.2 re-run that resets a file raises it to now + `@import_max_s` in the same update. The job never snoozes past `purge_after - 1 h` (7.3), so the row outlives its job and the job can always record its last result |
 | `inserted_at` | |
 
 Indexes: unique `token_hash`, unique `session_hash`, `(purge_after)` for the
@@ -179,14 +179,38 @@ In one transaction, by `token_hash` with `FOR UPDATE` (F8's shape):
 
 Session tokens are `eul_` plus 32 random bytes, URL-safe, stored hashed.
 
-Both secrets come from one shared helper, not a fifth and sixth copy. The
-mint-and-hash shape is already written out four times
-(`password_reset.ex:39`, `invites.ex:15` with its own `hash_token/1` at
-`:120`, `accounts.ex:605`, `accounts.ex:1169` for the `engram_` key prefix;
-`device_flow.ex:534` repeats `hash_token/1`). The P0 PR extracts
-`Engram.Crypto.OneTimeToken` (`mint/0,1` returning `{raw, hash}` with an
-optional prefix, `hash/1` = `Engram.Crypto.sha256_hex/1`) and repoints every
-one of those callers plus `UploadLinks` in the same change.
+Both secrets come from one shared helper, not a seventh and eighth copy.
+The same random part (32 bytes, `Base.url_encode64(padding: false)`, an
+optional prefix) is minted at six sites today: `password_reset.ex:39`,
+`invites.ex:15`, `accounts.ex:605` (refresh token), `accounts.ex:1169`
+(API keys), `device_flow.ex:510` (refresh token) and `oauth.ex:2408`
+(`mint_token/1`: client secret, auth code, refresh token).
+`setup_token.ex:148` mints the same raw form without a prefix. Five of
+those hash it as plain `Engram.Crypto.sha256_hex/1` under their own
+private name (`invites.ex:120`, `accounts.ex:796`, `device_flow.ex:534`,
+`oauth.ex:2413`, plus `PasswordReset`'s).
+
+The P0 PR extracts `Engram.Crypto.OneTimeToken` with two functions:
+`raw/0,1` (the random part, optional prefix) and `hash/1` (=
+`Engram.Crypto.sha256_hex/1`). It deliberately does not return
+`{raw, hash}` as one call, because two callers hash differently and must
+keep doing so:
+
+- API keys: `Accounts.hash_api_key/1` (`accounts.ex:1172-1176`) hashes an
+  `engram_lk_` key as `sha256_hex("leveled:" <> raw)`. A combined
+  `mint/1` returning the plain hash would store a hash that the lookup at
+  `accounts.ex:966` never matches, so every leveled key minted after the
+  change would fail auth. API keys repoint `raw/1` only and keep
+  `hash_api_key/1`.
+- Setup token: `setup_token.ex:155` normalizes before hashing. It repoints
+  `raw/0` only.
+
+Every other site repoints both, and the `oauth.ex:2400-2406` comment that
+says the minter is deliberately not shared is deleted. Stored hashes stay
+valid: every repointed hash is byte-identical to today's (plain
+`sha256_hex` of the same raw string). Test: one existing token of each
+kind (invite, reset, refresh, device refresh, OAuth code, legacy and
+leveled API key) minted before the change still resolves after it.
 
 ### 4.4 The session credential reaches three routes
 
@@ -228,12 +252,16 @@ future caller (L3 included) inherits it:
   session starts on an empty path, the owner's plugin then writes that path,
   and `complete` would replace the owner's file within the 6 h session. The
   session row carries `no_replace: true` (set when `upload_link_id` is
-  set), and the existing commit re-checks it under the path lock it already
-  takes: a live row at the path ends the session `:exists` and aborts its
-  object. L3's server route gets the same check inside
-  `Attachments.upsert_attachment/3`'s locked transaction (it already
-  re-reads `existing` there) through a `no_replace: true` attr, not as a
-  check-then-write in `RemoteImport`.
+  set). The check lives once, in `Attachments.commit_row/8`, as a
+  `no_replace: true` opt: its `commit_txn` already takes the path lock and
+  re-reads `existing` (`attachments.ex:363-364`), and a live row there
+  refuses `:exists`. Every commit path already goes through it: direct and
+  chunked `complete` via `Uploads.commit` (`uploads.ex:632`), the staged
+  seal's commit, and `upsert_attachment/3` (L3's server route). `Uploads`
+  passes the opt from the session row and ends the session `:exists`,
+  aborting its object; `upsert_attachment/3` passes it from a
+  `no_replace: true` attr. No per-caller copy, and no check-then-write in
+  `RemoteImport`.
 - **Counters**: inside the existing locked insert transaction, `UPDATE
   upload_links SET used_bytes = used_bytes + $b, used_files = used_files +
   $f WHERE id = $id AND used_bytes + $b <= max_bytes AND used_files + $f <=
@@ -414,7 +442,12 @@ The allowlist (7.3) is seeded from it.
    keeps its 64 KiB buffered cap, import uses the streaming form). 10 s
    connect budget, 60 s idle read timeout, and an absolute per-file
    deadline (as the CIMD fetcher's hard budget, a killed task): `30 s +
-   cap / 1 MB/s`, never past the URL's expiry from the probe. With idle
+   cap / 1 MB/s`, counted from the request. The URL's expiry gates only
+   the start of the request, never the transfer: a signed URL is checked
+   when the request arrives, and a body already flowing finishes after it.
+   Capping the transfer at expiry would kill a 1 GB file at 2 MB/s (about
+   500 s) on a URL with 5 minutes left, and every re-run would fail the
+   same way, so that file could never import. With idle
    alone, a host sending one byte every 59 s holds one of the queue's 2
    slots per node for days. The request sends `Accept-Encoding: identity`
    and refuses a response whose `Content-Encoding` is anything else (Mint
@@ -434,8 +467,8 @@ The allowlist (7.3) is seeded from it.
    `Attachments.upsert_attachment/3` (the server route REST and MCP
    already use; server-sealed, all gates once 8.6 moves them in, no
    plaintext in S3). The folder check goes through the same `UploadLinks`
-   check (D1); no-overwrite is the `no_replace` attr checked inside
-   `upsert_attachment/3`'s locked transaction (4.5). This is not a second
+   check (D1); no-overwrite is the `no_replace` attr, checked once in
+   `commit_row/8` under the path lock (4.5). This is not a second
    seal path: it is the staged spec's own small-file rule (E5 and section
    8: staged start refuses files up to `BodyLimits.max_bytes` with
    `use_single_request`, and they keep the single-request route). L3 adds
@@ -466,8 +499,13 @@ MP4s would otherwise end files 5 to 20 refused while files 1 to 4 wait in
 the seal lane. So a staged start refused for the open cap, the v3 hourly
 budget or a busy lane (`staged_unavailable/busy`) is not terminal: the job
 records the file as `waiting` and returns `{:snooze, 30}`, bounded by the
-row's `purge_after` (24 h) and by the source URL's expiry, after which the
-file ends `source_expired` and the 7.2 re-run path recovers it.
+source URL's expiry (a file not yet started by then cannot start) and by
+`purge_after - 1 h`, whichever comes first; at that bound the file ends
+`source_expired` (written while the row still exists, since the sweep
+deletes only past `purge_after`) and the 7.2 re-run path recovers it. The
+job re-reads `results` on every run, so files a re-run resets while the
+job is snoozed are picked up by that same job (the re-enqueue is a no-op
+under the `link_id` unique).
 
 **Interface source.** Step 7 uses the staged spec's "interface other specs
 may rely on" (branch `docs/mcp-direct-uploads-spec` @ 071b7ad0f, section
@@ -592,7 +630,18 @@ built on `Billing.attachments_all_types?/1` and the existing `text_mime?/1`)
 called inside `upsert_attachment/3`, `Uploads.start` and `Direct.start/4`;
 `Direct` derives the predicate from `user` and no longer takes `allow_mime`
 from callers (fail closed). The three controller copies are deleted, keeping
-their 402 response shapes through `AttachmentRefusal`. L3's sniff (8.3)
+their 402 response shapes through `AttachmentRefusal`; that includes the
+server route's own `attachments_enabled` check (`attachments_controller.ex:109`),
+a fourth copy. `text_only?/1` and `text_mime?/1` move from
+`AttachmentsController` into `Attachments` (the domain must not call a
+controller). `plan_gate/2` runs before `MimeWhitelist.check` in each
+function, keeping today's order (`attachments_controller.ex:136-139`: a
+text-only user sending `.exe` gets the 402 upgrade answer, not 415).
+Existing callers are unaffected: each of the three functions has exactly
+one caller today (`attachments_controller.ex:329`,
+`attachment_direct_controller.ex:80`, `attachment_uploads_controller.ex:67`),
+which already ran the same gates first, so REST, plugin and web answers do
+not change. L3's sniff (8.3)
 feeds the sniffed type into that same gate instead of a third text check.
 Test: an L3 import and a direct `upsert_attachment/3` call of a PDF for a
 text-only user both refuse `attachment_must_be_text` (fails today).
@@ -697,7 +746,12 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 - Six files over 11 MB with the open-session cap at 4: all six commit
   (files 5 and 6 snooze, none end refused).
 - A body trickled under the idle timeout ends at the absolute deadline; a
-  `Content-Encoding: gzip` answer is refused.
+  `Content-Encoding: gzip` answer is refused. A body that starts before
+  the URL's expiry and is still flowing after it completes (fails if the
+  deadline is capped at the URL's expiry).
+- A file still `waiting` at `purge_after - 1 h` ends `source_expired` and
+  that result is readable; a re-run raises `purge_after` (fails if the
+  sweep can delete the row under a snoozed job).
 - 5 MB file lands via the server route; 40 MB file lands via staged +
   `SealAttachment` (after the staged spec); L3 never touches
   `part_sums_ct` (a lint or grep test: no reference outside
@@ -713,9 +767,9 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 | `Engram.Attachments.UploadLinks` (new) | owns the link: mint, redeem, session check, scope check, counters, constants |
 | `Engram.Auth.TokenResolver` | `eul_` clause on `:upload_link` only |
 | `EngramWeb.Plugs.Auth`, `Permissions`, `RequireSession` | assign link; vault scope from link; `allow_upload_link` |
-| `Engram.Attachments.Direct` | `opts[:link]` in `start/4`, `part_urls/4`, `complete/3`; `:exists`, `:outside_link_folder`, `:link_limit` refusals; `no_replace` re-check at commit; the plan gate derived from `user` instead of a caller-passed `allow_mime` |
-| `Engram.Attachments` | `plan_gate/2` (text-only and attachments-enabled, moved out of three controllers) called in `upsert_attachment/3`; `no_replace` attr checked in its locked transaction |
-| `Engram.Crypto.OneTimeToken` (extracted) | mint and hash of single-use secrets; `PasswordReset`, `Invites`, `Accounts` (two sites), `DeviceFlow` and `UploadLinks` repointed |
+| `Engram.Attachments.Direct` | `opts[:link]` in `start/4`, `part_urls/4`, `complete/3`; `:exists`, `:outside_link_folder`, `:link_limit` refusals; `Uploads` passes the session's `no_replace` to `commit_row/8`; the plan gate derived from `user` instead of a caller-passed `allow_mime` |
+| `Engram.Attachments` | `plan_gate/2` (text-only and attachments-enabled, moved out of three controllers) called in `upsert_attachment/3`; `text_only?/1` and `text_mime?/1` moved in from the controller; `no_replace` opt checked once in `commit_row/8` under the path lock |
+| `Engram.Crypto.OneTimeToken` (extracted) | `raw/0,1` and `hash/1` for random secrets; `PasswordReset`, `Invites`, `Accounts` refresh tokens, `DeviceFlow`, `OAuth` and `UploadLinks` repoint both; `Accounts` API keys and `SetupToken` repoint `raw` only (their own hash) |
 | `AttachmentRefusal` | three new codes, existing 402/403/409 shapes |
 | `AttachmentDirectController` | passes `link:`; no logic |
 | `UploadLinksController` (new, thin) | redeem |
