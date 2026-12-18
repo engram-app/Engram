@@ -45,7 +45,7 @@ defmodule Engram.KeywordStore.Shadow.Opens do
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc "How long a compare stays matchable, in ms."
-  @spec ttl_ms() :: pos_integer()
+  @spec ttl_ms() :: 600_000
   def ttl_ms, do: @ttl_ms
 
   @doc """
@@ -100,12 +100,14 @@ defmodule Engram.KeywordStore.Shadow.Opens do
   """
   @spec opened(term(), term()) :: :ok
   def opened(user_id, note_id) do
-    with true <- :ets.whereis(@compares) != :undefined,
-         [{_key, _newest, compares}] <- :ets.lookup(@compares, to_string(user_id)),
-         {:ok, bin} <- dump(note_id) do
-      live = now() - @ttl_ms
-      for {_ref, at, _t, _s} = c <- compares, at > live, do: count(c, bin)
-    end
+    # No match (no table, no compares, a bad id) is the common case: nothing to do.
+    _ =
+      with true <- :ets.whereis(@compares) != :undefined,
+           [{_key, _newest, compares}] <- :ets.lookup(@compares, to_string(user_id)),
+           {:ok, bin} <- dump(note_id) do
+        live = now() - @ttl_ms
+        for {_ref, at, _t, _s} = c <- compares, at > live, do: count(c, bin)
+      end
 
     :ok
   rescue
