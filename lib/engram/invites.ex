@@ -1,9 +1,10 @@
 defmodule Engram.Invites do
   @moduledoc """
   Invite links for self-host registration. Tokens are 256-bit random, shown
-  once, stored as lowercase-hex SHA-256 hashes (mirrors `Accounts.hash_refresh_token/1`).
+  once, stored as lowercase-hex SHA-256 hashes (`Engram.Crypto.OneTimeToken`).
   """
   import Ecto.Query
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Invites.Invite
   alias Engram.Repo
 
@@ -12,7 +13,7 @@ defmodule Engram.Invites do
   (default 7; nil = never). Returns `{:ok, {raw_token, %Invite{}}}`.
   """
   def create_invite(%{id: user_id}, attrs \\ %{}) do
-    raw = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+    raw = OneTimeToken.raw()
     hash = hash_token(raw)
 
     expires_at =
@@ -117,5 +118,5 @@ defmodule Engram.Invites do
     )
   end
 
-  defp hash_token(raw), do: Engram.Crypto.sha256_hex(raw)
+  defp hash_token(raw), do: OneTimeToken.hash(raw)
 end

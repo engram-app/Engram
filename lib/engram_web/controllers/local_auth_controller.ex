@@ -233,7 +233,7 @@ defmodule EngramWeb.LocalAuthController do
         :ok
 
       raw_token ->
-        token_hash = Accounts.hash_refresh_token(raw_token)
+        token_hash = Engram.Crypto.OneTimeToken.hash(raw_token)
         Accounts.revoke_token_family(token_hash)
     end
 
