@@ -26,7 +26,8 @@ defmodule Engram.KeywordStore.Shadow.Opens do
 
   Cost on a read: `:ets.whereis/1`, one `:ets.lookup/2` of the user's at
   most three compares, map lookups, and an `:ets.insert_new/2` only on a
-  match. Never a process call, never a raise into the read.
+  match. Never a process call, never a raise into the read (a table that vanishes
+  mid-call, its owner restarting, is an `ArgumentError` caught here).
   """
   use GenServer
 
@@ -66,6 +67,9 @@ defmodule Engram.KeywordStore.Shadow.Opens do
     end
 
     :ok
+  rescue
+    # The tables went with their owner (crash or restart) mid-call.
+    ArgumentError -> :ok
   end
 
   # The user's compares still kept, or :full for a new user past the cap.
@@ -104,6 +108,10 @@ defmodule Engram.KeywordStore.Shadow.Opens do
     end
 
     :ok
+  rescue
+    # The tables went with their owner (crash or restart) between the
+    # `whereis` and a lookup or insert: the read goes on, the open is lost.
+    ArgumentError -> :ok
   end
 
   defp count({ref, at, tantivy, sparse}, bin) do

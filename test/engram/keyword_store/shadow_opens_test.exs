@@ -149,6 +149,34 @@ defmodule Engram.KeywordStore.ShadowOpensTest do
       refute_received {@open_event, ^ref, _, _}
     end
 
+    # The tables die with their owner: a crash or restart between the
+    # lookup of the user's compares and the counted-once insert must not
+    # raise into the note read that called `opened/2`.
+    test "a table vanishing mid-read never raises into the read", %{user: user} do
+      [n1] = ids(1)
+      :ok = Opens.record(user, [n1], [n1])
+      true = :ets.delete(:kw_shadow_open_seen)
+
+      # A fresh owner for the other tests: the app supervisor restarts it;
+      # with no supervisor (a bare run), start one unlinked.
+      on_exit(fn ->
+        :ok = GenServer.stop(Opens)
+
+        restarted? =
+          Enum.any?(1..50, fn _ ->
+            Process.sleep(10)
+            Process.whereis(Opens) != nil
+          end)
+
+        unless restarted?, do: {:ok, _} = GenServer.start(Opens, [], name: Opens)
+      end)
+
+      assert Opens.opened(user, n1) == :ok
+      true = :ets.delete(:kw_shadow_open_compares)
+      assert Opens.record(user, [n1], [n1]) == :ok
+      assert Opens.opened(user, n1) == :ok
+    end
+
     test "telemetry carries no note id, user id or query text", %{ref: ref, user: user} do
       [n1] = ids(1)
       :ok = Opens.record(user, [n1], [])
