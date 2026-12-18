@@ -47,23 +47,48 @@ use uuid::Uuid;
 
 pub const SHARDS: usize = 256;
 
-/// Version of `schema()`. Bump it on any schema change: `feed::Index::open`
-/// drops an index built under another version and starts a new epoch, which
-/// the reconcile reloads from Postgres. There is no migration path.
+/// Version of `schema()` for every generation but gen 1. Bump it on any
+/// schema change: `feed::Index::open` drops a generation built under another
+/// version and starts it as a new epoch, which the reconcile reloads from
+/// Postgres. There is no migration path; a new format builds as a new
+/// generation beside the served one.
 /// 2: `unote` (review I2 on #2717).
-///
-/// FROZEN at 2: it is the index root's `schema` file, which every kwsearch
-/// binary checks, and a mismatch wipes every generation. A binary from
-/// before v2 reading anything else would wipe the live generation 1 on a
-/// rollback. Generation 1 keeps this v1 schema; v2 generations carry their
-/// own version, `GEN_SCHEMA_VERSION`.
-pub const SCHEMA_VERSION: u32 = 2;
+/// 3: `Format::V2` (`tm`, `th`, `hlen`, `stokens_h`; the kwfeed v2 column).
+pub const SCHEMA_VERSION: u32 = 3;
 
-/// The keyword index format version of every v2 generation (the
-/// `g<N>/schema` file, `feed::check_gen_schema`). Bump it on any change to
-/// `schema(Format::V2)` or to how a v2 doc is built: only that generation
-/// is dropped and reloaded. 3: `tm`, `th`, `hlen`, `stokens_h`.
-pub const GEN_SCHEMA_VERSION: u32 = 3;
+/// Gen 1's schema version, frozen: gen 1 keeps the format it was built in
+/// for as long as it exists. Its version file sits at the top of the data
+/// dir, where binaries from before per-generation versions compare it to
+/// their own `SCHEMA_VERSION` (2) and wipe every generation on a mismatch,
+/// so it must never take a newer generation's number.
+pub const GEN1_SCHEMA_VERSION: u32 = 2;
+
+/// The schema version `gen` is built and kept under.
+pub fn schema_version(gen: i16) -> u32 {
+    if gen == 1 {
+        GEN1_SCHEMA_VERSION
+    } else {
+        version_override().unwrap_or(SCHEMA_VERSION)
+    }
+}
+
+#[cfg(test)]
+fn version_override() -> Option<u32> {
+    TEST_SCHEMA_VERSION.with(|v| v.get())
+}
+
+#[cfg(not(test))]
+fn version_override() -> Option<u32> {
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: the version new generations get, to stand in for a
+    /// format bump without changing `SCHEMA_VERSION`.
+    pub static TEST_SCHEMA_VERSION: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// The fields and feed codec of a shard. Generation 1 is V1 (one body
 /// field `t`, the kwfeed v1 column), untouched so it can keep serving and

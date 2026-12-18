@@ -30,6 +30,7 @@ defmodule Engram.KeywordStore.Tantivy do
   alias Engram.KeywordStore.Tantivy.Breaker
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Feed
+  alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.Logger.Metadata
   alias Engram.Native
   alias Engram.Vaults
@@ -70,6 +71,27 @@ defmodule Engram.KeywordStore.Tantivy do
     Enum.map(counted, &{&1.id, &1.terms}) ++ Enum.zip_with(todo, packed, &{&1.id, &2})
   end
 
+  @doc """
+  `feed_terms/3` for every written generation (`Gens.write_gens/0`): one
+  binary per entry while they share a format, else a map of generation to
+  that generation's column (`Feed.note_pass/3` writes each its own).
+  """
+  @spec written_terms([map()], FeedKey.t()) :: [{String.t(), binary() | %{integer() => binary()}}]
+  def written_terms(entries, key) do
+    gens = Gens.write_gens()
+
+    case gens |> Enum.map(&Gens.format/1) |> Enum.uniq() do
+      [format] ->
+        feed_terms(entries, key, format)
+
+      formats ->
+        by_format = Map.new(formats, &{&1, Map.new(feed_terms(entries, key, &1))})
+
+        for %{id: id} <- entries,
+            do: {id, Map.new(gens, &{&1, by_format |> Map.fetch!(Gens.format(&1)) |> Map.fetch!(id)})}
+    end
+  end
+
   @doc "The index pass's rows, in its chunk-row transaction: `keep` is authoritative."
   @spec in_commit(map(), [String.t()], [{String.t(), binary()}]) :: :ok
   def in_commit(scope, keep, upserts), do: Feed.note_pass(scope, {:given, keep}, upserts)
@@ -82,7 +104,7 @@ defmodule Engram.KeywordStore.Tantivy do
   """
   @spec upsert(map(), [map()], FeedKey.t()) :: :ok
   def upsert(scope, entries, key),
-    do: Feed.note_pass(scope, :current, feed_terms(entries, key))
+    do: Feed.note_pass(scope, :current, written_terms(entries, key))
 
   # No tenant: OrphanSweep's tenant-less point pass. kwsearch's own orphan
   # pass covers those (roadmap P2 task 3), so this names no shard.

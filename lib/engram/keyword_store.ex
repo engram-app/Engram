@@ -119,7 +119,7 @@ defmodule Engram.KeywordStore do
   @callback search(KeywordIndex.sparse(), search_opts :: keyword()) ::
               {:ok, [map()]} | {:error, term()}
 
-  @doc "Dense + keyword fused by point id (`Search.Fusion.rrf/2`)."
+  @doc "Dense + keyword fused by point id (`Search.Fusion.hybrid/2`)."
   @callback hybrid_search(dense :: term(), KeywordIndex.sparse(), search_opts :: keyword()) ::
               {:ok, [map()]} | {:error, term()}
 
@@ -159,7 +159,7 @@ defmodule Engram.KeywordStore do
           {:ok, %{point_id() => map()}, term()} | {:error, term()}
   def index(scope, entries, key) do
     with {:ok, vectors} <- if(entries == [], do: {:ok, %{}}, else: impl().index(scope, entries)) do
-      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries, key))}
+      {:ok, vectors, if(feed?(), do: Tantivy.written_terms(entries, key))}
     end
   end
 

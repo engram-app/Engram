@@ -161,15 +161,22 @@ fn head(o: &mut String, name: &str, kind: &str, help: &str) {
     );
 }
 
-pub fn render(index: &Index, s: &Stats) -> String {
+/// `read_gen`: the generation the unlabelled `up`, `rebuilding` and
+/// `epoch_started_seconds` describe (`KW_READ_GEN`), so an alert gated on
+/// `kwsearch_rebuilding` never fires or mutes for a generation that is only
+/// loading beside the served one. Every generation's own state is in the
+/// `gen`-labelled series.
+pub fn render(index: &Index, s: &Stats, read_gen: i16) -> String {
     let mut o = String::new();
-    render_index(&mut o, index, s);
+    render_index(&mut o, index, s, read_gen);
+    render_gens(&mut o, index, s);
     render_http(&mut o, s);
     render_process(&mut o, &index.dir);
     o
 }
 
-fn render_index(o: &mut String, index: &Index, s: &Stats) {
+fn render_index(o: &mut String, index: &Index, s: &Stats, read_gen: i16) {
+    let read = index.gens.get(&read_gen).map(|g| g.epoch());
     let mut put = |name: &str, kind: &str, help: &str, v: u64| {
         head(o, name, kind, help);
         let _ = writeln!(o, "kwsearch_{name} {v}");
@@ -177,8 +184,8 @@ fn render_index(o: &mut String, index: &Index, s: &Stats) {
     put(
         "up",
         "gauge",
-        "1 when the index serves searches",
-        s.ready.load(Relaxed) as u64,
+        "1 when the read generation (KW_READ_GEN) serves searches",
+        index.serving(read_gen, s) as u64,
     );
     put(
         "feed_gap",
@@ -213,8 +220,8 @@ fn render_index(o: &mut String, index: &Index, s: &Stats) {
     put(
         "rebuilding",
         "gauge",
-        "1 until the app has bulk-loaded every user for this index epoch",
-        index.epoch().rebuilding as u64,
+        "1 until the app has bulk-loaded every user of the read generation for its epoch",
+        read.as_ref().is_none_or(|e| e.rebuilding) as u64,
     );
     put(
         "bulk_notes_total",
@@ -302,12 +309,11 @@ fn render_index(o: &mut String, index: &Index, s: &Stats) {
         oldest.map_or(0, |t| now().saturating_sub(t)),
     );
     put("rss_bytes", "gauge", "Resident set size", rss_bytes());
-    let epoch = index.epoch();
     put(
         "epoch_started_seconds",
         "gauge",
-        "Unix seconds the current index epoch began (a new one is a full reload)",
-        u64::from_str_radix(&epoch.id, 16).map_or(0, |n| n / 1_000_000_000),
+        "Unix seconds the read generation's epoch began (a new one is a full reload)",
+        read.as_ref().map_or(0, epoch_started),
     );
     put(
         "index_bytes",
@@ -362,6 +368,57 @@ fn render_index(o: &mut String, index: &Index, s: &Stats) {
         "Purge merges (segments holding deletes)",
     );
     s.purge_time.lines(o, "kwsearch_purge_seconds", "");
+}
+
+fn epoch_started(e: &crate::feed::Epoch) -> u64 {
+    u64::from_str_radix(&e.id, 16).map_or(0, |n| n / 1_000_000_000)
+}
+
+/// Per generation: loading or served, since when, its bytes on disk, its
+/// searches and finished loads. A new format building beside the served
+/// one is `gen_rebuilding{gen="2"} 1` with `docs{gen="2"}` climbing toward
+/// `docs{gen="1"}` (the progress), and the read switch shows as
+/// `gen_searches_total` moving from one gen to the other.
+fn render_gens(o: &mut String, index: &Index, s: &Stats) {
+    let searches = s.gen_searches.lock().unwrap().clone();
+    let rebuilt = s.gen_rebuilt.lock().unwrap().clone();
+    let gens: Vec<i16> = index.gens.keys().copied().collect();
+    let mut put = |name: &str, kind: &str, help: &str, v: &dyn Fn(i16) -> u64| {
+        head(o, name, kind, help);
+        for g in &gens {
+            let _ = writeln!(o, "kwsearch_{name}{{gen=\"{g}\"}} {}", v(*g));
+        }
+    };
+    put(
+        "gen_rebuilding",
+        "gauge",
+        "1 while the generation loads for its epoch (not served)",
+        &|g| index.epoch(g).rebuilding as u64,
+    );
+    put(
+        "gen_epoch_started_seconds",
+        "gauge",
+        "Unix seconds the generation's epoch began",
+        &|g| epoch_started(&index.epoch(g)),
+    );
+    put(
+        "gen_bytes",
+        "gauge",
+        "Bytes of the generation's shard dir on disk",
+        &|g| sys::dir_bytes(&crate::feed::gen_dir(&index.dir, g)),
+    );
+    put(
+        "gen_searches_total",
+        "counter",
+        "Searches answered from the generation",
+        &|g| searches.get(&g).copied().unwrap_or(0),
+    );
+    put(
+        "gen_rebuilt_total",
+        "counter",
+        "Loads of the generation the app finished (POST /rebuilt accepted)",
+        &|g| rebuilt.get(&g).copied().unwrap_or(0),
+    );
 }
 
 fn render_http(o: &mut String, s: &Stats) {

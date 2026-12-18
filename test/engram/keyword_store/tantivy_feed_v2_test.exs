@@ -52,6 +52,26 @@ defmodule Engram.KeywordStore.TantivyFeedV2Test do
     assert decode(c).body == v1("delta")
   end
 
+  test "while generations 1 and 2 are written, each gets its own column" do
+    entries = [
+      %{id: "a", text: "alpha beta", heads: "Setup", merged: true},
+      %{id: "b", terms: v1("gamma"), heads: "", merged: false}
+    ]
+
+    assert Tantivy.written_terms(entries, key()) == Tantivy.feed_terms(entries, key(), 1)
+
+    Engram.ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
+    by_gen = Map.new(Tantivy.written_terms(entries, key()))
+    v2 = Map.new(Tantivy.feed_terms(entries, key(), 2))
+
+    # Generation 1 byte for byte as before; generation 2 the v2 column.
+    assert by_gen["a"] == %{1 => v1("alpha beta"), 2 => v2["a"]}
+    assert by_gen["b"] == %{1 => v1("gamma"), 2 => v2["b"]}
+
+    Engram.ServiceConfig.put_override(:kwsearch_write_gens, "2")
+    assert Tantivy.written_terms(entries, key()) == Tantivy.feed_terms(entries, key(), 2)
+  end
+
   test "an empty unmerged entry is no bytes (a seed section, F3)" do
     assert [{"w", ""}] = Tantivy.feed_terms([%{id: "w", terms: <<>>}], key(), 2)
   end

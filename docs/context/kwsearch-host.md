@@ -35,6 +35,10 @@ It is public (no secret). Bake it into the AMI or fetch it in the SSM deploy com
 
 The heap is a ceiling, not an allocation: a writer's segment arena exists only while it holds uncommitted docs, and the feed loop commits each shard right after applying it, so steady-state indexing memory is about one writer's heap (plus a concurrent `/bulk`).
 
+## Generations (a new format builds beside the served one)
+
+`KW_GENERATIONS` lists the index sets this node holds (`1`, or `1,2` while a new format loads). `KW_READ_GEN` (default 1, must be listed) is the generation `/health` and the unlabelled `kwsearch_up`, `kwsearch_rebuilding` and `kwsearch_epoch_started_seconds` describe, so the fallback-alert gate on `kwsearch_rebuilding` never mutes or fires for a generation that is only loading. `/health?gen=N` asks about one generation. Per generation: `kwsearch_gen_rebuilding{gen}`, `kwsearch_gen_epoch_started_seconds{gen}`, `kwsearch_gen_bytes{gen}` (disk), `kwsearch_gen_searches_total{gen}` (shows a read switch), `kwsearch_gen_rebuilt_total{gen}`; load progress is `kwsearch_docs{gen="2"}` against `kwsearch_docs{gen="1"}`. `GET /cursor` adds `gens` (each generation's epoch and state). The app side: `Engram.KeywordStore.Tantivy.Gens` (`:kwsearch_write_gens`, `:kwsearch_read_gen`). Both generations apply every feed round, so writer time per round and disk roughly double while two are held; page cache is shared, so the served generation's cache hit rate drops during a load (watch gen 1 p95).
+
 ## Backend side
 
 The backend trusts the kwsearch listener cert via `KWSEARCH_CA_PEM` (inline PEM, wins) or `KWSEARCH_CA_FILE`; see `docs/context/environment-variables.md`.
