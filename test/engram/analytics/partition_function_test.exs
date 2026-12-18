@@ -44,6 +44,14 @@ defmodule Engram.Analytics.PartitionFunctionTest do
     |> List.flatten()
   end
 
+  defp migrator_membership do
+    Repo.query!("""
+    SELECT m.inherit_option, m.set_option FROM pg_auth_members m
+    WHERE m.roleid = 'engram_analytics_owner'::regrole
+      AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+    """).rows
+  end
+
   defp as_role(role, fun) do
     Repo.transaction(fn ->
       Repo.query!("SET LOCAL ROLE #{role}")
@@ -72,12 +80,17 @@ defmodule Engram.Analytics.PartitionFunctionTest do
       end
     end
 
-    test "prepare_database is idempotent and keeps the migrator a member" do
+    # pg_has_role/3 is always true for the suite's superuser, so it cannot
+    # prove the boot-critical grant. Drop the membership row the migration
+    # made, then require prepare_database to put it back with INHERIT and SET.
+    test "prepare_database is idempotent and grants the migrator INHERIT, SET" do
+      Repo.query!("REVOKE engram_analytics_owner FROM CURRENT_USER")
+      assert [] = migrator_membership()
+
       assert :ok = Release.do_prepare_database(Repo)
       assert :ok = Release.do_prepare_database(Repo)
 
-      assert [[true]] =
-               Repo.query!("SELECT pg_has_role(current_user, 'engram_analytics_owner', 'USAGE')").rows
+      assert [[true, true]] = migrator_membership()
     end
 
     test "the app role is denied, the maintenance role may call it" do
