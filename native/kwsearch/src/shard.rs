@@ -365,8 +365,7 @@ impl Shard {
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
-        let live = AtomicI64::new(walk_live_docs(&reader.searcher(), f) as i64);
-        Ok(Shard {
+        let shard = Shard {
             index,
             reader,
             f,
@@ -384,7 +383,7 @@ impl Shard {
                 queued_tokens: 0,
             }),
             pool,
-            live,
+            live: AtomicI64::new(0),
             #[cfg(test)]
             after_commit: Mutex::new(None),
             #[cfg(test)]
@@ -395,7 +394,9 @@ impl Shard {
             scored: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             live_walks: std::sync::atomic::AtomicU64::new(0),
-        })
+        };
+        shard.live.store(shard.walk_live() as i64, Relaxed);
+        Ok(shard)
     }
 
     #[cfg(test)]
@@ -1570,9 +1571,36 @@ impl Shard {
     /// `live_docs` the slow way, for tests: one walk of every stats doc.
     #[cfg(test)]
     pub fn walk_live_docs(&self) -> u64 {
-        self.live_walks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        walk_live_docs(&self.reader.searcher(), self.f)
+        self.walk_live()
+    }
+
+    /// Every user's stats doc `sdocs` summed: one read per user, so only at
+    /// open (`Shard::live` keeps it from there). The one walk: the test
+    /// counter sits here so any caller that walks per read is seen.
+    fn walk_live(&self) -> u64 {
+        #[cfg(test)]
+        self.live_walks.fetch_add(1, Relaxed);
+        let (s, f) = (self.reader.searcher(), self.f);
+        let mut n = 0;
+        for seg in s.segment_readers() {
+            let (Ok(inv), Ok(sdocs)) =
+                (seg.inverted_index(f.suser), seg.fast_fields().u64("sdocs"))
+            else {
+                continue;
+            };
+            let Ok(mut users) = inv.terms().stream() else {
+                continue;
+            };
+            while users.advance() {
+                let Ok(p) =
+                    inv.read_postings_from_terminfo(users.value(), IndexRecordOption::Basic)
+                else {
+                    continue;
+                };
+                each_alive(seg, p, &mut |_, doc| n += sdocs.first(doc).unwrap_or(0));
+            }
+        }
+        n
     }
 
     /// (segments, deleted docs) for /metrics.
@@ -1584,29 +1612,6 @@ impl Shard {
             segs.iter().map(|x| x.num_deleted_docs() as u64).sum(),
         )
     }
-}
-
-/// Every user's stats doc `sdocs` summed: one read per user, so only at
-/// open (`Shard::live` keeps it from there).
-fn walk_live_docs(s: &Searcher, f: F) -> u64 {
-    let mut n = 0;
-    for seg in s.segment_readers() {
-        let (Ok(inv), Ok(sdocs)) = (seg.inverted_index(f.suser), seg.fast_fields().u64("sdocs"))
-        else {
-            continue;
-        };
-        let Ok(mut users) = inv.terms().stream() else {
-            continue;
-        };
-        while users.advance() {
-            let Ok(p) = inv.read_postings_from_terminfo(users.value(), IndexRecordOption::Basic)
-            else {
-                continue;
-            };
-            each_alive(seg, p, &mut |_, doc| n += sdocs.first(doc).unwrap_or(0));
-        }
-    }
-    n
 }
 
 fn stats_of(s: &Searcher, f: F, user: &Uuid) -> (u64, u64) {
@@ -1806,7 +1811,7 @@ fn for_each_doc(s: &Searcher, term: &Term, mut f: impl FnMut(&SegmentReader, Doc
 }
 
 /// Calls `f` for every doc of one postings list in `seg` that is not
-/// deleted: the walk `for_each_doc` and `Shard::live_docs` share.
+/// deleted: the walk `for_each_doc` and `Shard::walk_live` share.
 fn each_alive(
     seg: &SegmentReader,
     mut p: tantivy::postings::SegmentPostings,
