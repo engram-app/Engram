@@ -293,16 +293,19 @@ defmodule Engram.Attachments.FormatV3Test do
       att = V3.v3_row!(user, seed, nil, size: size, plain_fun: seg) |> pending!()
       assert att.sealed_size < div(size, 20)
 
-      :erlang.garbage_collect()
-      base = :erlang.memory(:binary)
-      sampler = sample_peak(self())
+      # The stored object already lives in storage; the job's ranged reads
+      # are slices of it, not new memory, so it is excluded by identity.
+      object = Attachments.stored_object(att)
+      {:ok, held} = Engram.Storage.read_range(object.storage_key, object.version_id, 0, 1)
+      before = MapSet.new(binary_ids(self()))
 
-      assert :ok = run_verify(att)
-      send(sampler, :stop)
-      assert_receive {:peak, peak}, 5_000
+      job = Task.async(fn -> run_verify(att) end)
+      peak = job_peak(job.pid, before, 0)
+      assert :ok = Task.await(job, :infinity)
+      _ = byte_size(held)
 
       assert %{verified: true} = raw(att.id)
-      assert peak - base < 64 * @mib, "binary delta #{div(peak - base, @mib)} MiB"
+      assert peak < 64 * @mib, "job binary peak #{div(peak, @mib)} MiB"
     end
   end
 
@@ -316,17 +319,45 @@ defmodule Engram.Attachments.FormatV3Test do
     end
   end
 
-  defp sample_peak(parent) do
-    spawn_link(fn -> sample_loop(parent, :erlang.memory(:binary)) end)
-  end
+  # Peak refc binary bytes held by the verify job alone: its process and
+  # the fetch tasks it links, each binary counted once. Measured per job,
+  # not with `:erlang.memory(:binary)`, which counts every process in the
+  # VM and read 104 MiB on a loaded CI runner (#3076).
+  defp job_peak(pid, before, peak) do
+    case job_binaries(pid, before) do
+      nil ->
+        peak
 
-  defp sample_loop(parent, peak) do
-    receive do
-      :stop -> send(parent, {:peak, peak})
-    after
-      1 -> sample_loop(parent, max(peak, :erlang.memory(:binary)))
+      bytes ->
+        Process.sleep(1)
+        job_peak(pid, before, max(peak, bytes))
     end
   end
+
+  defp job_binaries(pid, before) do
+    case Process.info(pid, :links) do
+      nil ->
+        nil
+
+      {:links, links} ->
+        procs = [pid | Enum.filter(links -- [self()], &is_pid/1)]
+
+        procs
+        |> Enum.flat_map(&binary_info/1)
+        |> Enum.uniq_by(fn {id, _size, _refc} -> id end)
+        |> Enum.reject(fn {id, _size, _refc} -> MapSet.member?(before, id) end)
+        |> Enum.reduce(0, fn {_id, size, _refc}, acc -> acc + size end)
+    end
+  end
+
+  defp binary_info(pid) do
+    case Process.info(pid, :binary) do
+      {:binary, bins} -> bins
+      nil -> []
+    end
+  end
+
+  defp binary_ids(pid), do: Enum.map(binary_info(pid), fn {id, _, _} -> id end)
 
   defp slice_of(plain, i, len), do: binary_part(plain, i * 8 * @mib, len)
 
