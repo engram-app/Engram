@@ -7,6 +7,7 @@ defmodule Engram.Notes do
   import Ecto.Query
   import Engram.Pager, only: [keyset_gt: 4]
 
+  alias Engram.Notes.IndexState
   alias Engram.Backfill.IdWindows
   alias Engram.Batch
   alias Engram.Billing
@@ -6386,7 +6387,7 @@ defmodule Engram.Notes do
 
     {updated, _} =
       from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
-      |> Repo.update_all(
+      |> IndexState.update_all(
         set:
           [
             deleted_at: now,
@@ -6704,7 +6705,7 @@ defmodule Engram.Notes do
 
     {updated, _} =
       from(n in Note, where: n.id in ^keyed_ids and is_nil(n.deleted_at))
-      |> Repo.update_all(set: tombstone)
+      |> IndexState.update_all(set: tombstone)
 
     # A keyless note: its shown path's columns in its tombstone statement
     # (one per such note, none before release N).
@@ -6714,7 +6715,7 @@ defmodule Engram.Notes do
 
         {n, _} =
           from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
-          |> Repo.update_all(set: tombstone ++ cols)
+          |> IndexState.update_all(set: tombstone ++ cols)
 
         {count + n, [Map.merge(note, Map.new(cols)) | acc]}
       end)
@@ -11034,6 +11035,7 @@ defmodule Engram.Notes do
                     ] ++ cols
                 )
 
+              _ = IndexState.sync!(returned_ids)
               MapSet.union(acc, MapSet.new(returned_ids))
             end)
 
@@ -11331,6 +11333,7 @@ defmodule Engram.Notes do
           moved? = Enum.any?(rows, fn {_n, %{moved__: m}} -> m == true end)
           rows |> Enum.map(&elem(&1, 0)) |> restore_rows(user, vault, moved?)
         end)
+        |> tap(&rebuild_restored_attrs(user, &1))
         |> tap(&enqueue_restored_jobs(user, &1))
       end)
 
@@ -11350,6 +11353,20 @@ defmodule Engram.Notes do
   defp skip_reason(nil), do: :changed
   defp skip_reason({:ok, _note}), do: nil
   defp skip_reason({:skip, reason}), do: reason
+
+  # E-F5: a trash drops the note's `note_attrs` (T3), so the restore rebuilds
+  # them in its own transaction rather than leaving filters blind until the
+  # re-embed below runs. A note whose key is gone is left to that pass.
+  defp rebuild_restored_attrs(user, results) do
+    for {_id, {:ok, note}} <- results do
+      case Indexing.rebuild_note_attrs(user, note) do
+        :ok -> :ok
+        {:error, _} -> :ok
+      end
+    end
+
+    :ok
+  end
 
   # The delete cleared embed_hash and dropped the points, so every restored
   # note re-embeds. One bulk insert for the chunk (#2169), inside its

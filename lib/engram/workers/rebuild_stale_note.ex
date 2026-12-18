@@ -40,6 +40,7 @@ defmodule Engram.Workers.RebuildStaleNote do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Rebuild
   alias Engram.Repo
@@ -95,7 +96,7 @@ defmodule Engram.Workers.RebuildStaleNote do
           # waits a window instead of rebuilding every tick, review M3).
           where: is_nil(n.embed_budget_parked) or not n.embed_budget_parked
         )
-        |> Repo.update_all(set: [embed_retry_after: nil])
+        |> IndexState.update_all(set: [embed_retry_after: nil])
       end)
 
     :ok

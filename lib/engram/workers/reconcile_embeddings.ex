@@ -59,6 +59,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Backfill.IdWindows
   alias Engram.Backfill.TenantScan
   alias Engram.Batch
@@ -470,6 +471,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
           )
           |> repo.update_all([])
 
+        _ = IndexState.sync!(Enum.map(rows, & &1.id), repo)
         :ok = clear_paid_parks(repo, rows)
         rows
       end
@@ -664,8 +666,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
       ids ->
         {_, _} =
-          repo.update_all(from(n in Note, where: n.kind == "note" and n.id in ^ids),
-            set: [embed_budget_parked: nil]
+          IndexState.update_all(
+            from(n in Note, where: n.kind == "note" and n.id in ^ids),
+            [set: [embed_budget_parked: nil]],
+            repo
           )
 
         :ok
@@ -743,6 +747,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
           |> select([n], {n.id, n.user_id})
           |> repo.update_all(set: [embed_retry_after: backoff_until])
 
+        _ = IndexState.sync!(Enum.map(found, &elem(&1, 0)), repo)
         found
       end
 
@@ -1262,6 +1267,8 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       )
       |> Repo.update_all([])
 
+    _ = IndexState.sync!(stamped)
+
     # Floor-tier notes still holding full rows: this tick's, and any whose
     # job was lost.
     unfloored =
@@ -1381,7 +1388,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     backoff_until = DateTime.add(DateTime.utc_now(), backoff_seconds(), :second)
 
     {_, _} =
-      Repo.update_all(from(n in Note, where: n.id in ^ids and n.kind == "note"),
+      IndexState.update_all(from(n in Note, where: n.id in ^ids and n.kind == "note"),
         set: [embed_retry_after: backoff_until]
       )
 
@@ -1813,6 +1820,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
         # filter otherwise, and every page would return it again.
         |> repo.update_all(set: [embed_retry_after: backoff_until, embed_budget_parked: nil])
 
+      _ = IndexState.sync!(Enum.map(found, &elem(&1, 0)), repo)
       found
     end
 

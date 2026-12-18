@@ -26,6 +26,7 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Logger.Metadata
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -148,7 +149,7 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
   def release(%Note{} = note, %DateTime{} = started_at) do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(
+        IndexState.update_all(
           from(n in Note,
             where: n.id == ^note.id and n.kind == "note" and n.embed_started_at == ^started_at
           ),
@@ -295,7 +296,7 @@ defmodule Engram.Workers.EmbedNote.CrashGuard do
   defp update_count(note, set) do
     {:ok, {count, _}} =
       Repo.with_tenant(note.user_id, fn ->
-        Repo.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"), set: set)
+        IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"), set: set)
       end)
 
     count

@@ -8,6 +8,7 @@ defmodule Engram.Indexing do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.DataMigrations.NoteIndexState, as: NoteIndexStateLedger
@@ -219,7 +220,7 @@ defmodule Engram.Indexing do
             with :ok <- purge_stale_index(note) do
               Repo.with_tenant!(note.user_id, fn ->
                 {_, _} =
-                  Repo.update_all(
+                  IndexState.update_all(
                     from(n in Note,
                       where:
                         n.id == ^note.id and n.kind == "note" and
@@ -1404,7 +1405,7 @@ defmodule Engram.Indexing do
   # matches nothing in the common case.
   defp clear_rebuild_paid(%{note: note}) do
     {_, _} =
-      Repo.update_all(
+      IndexState.update_all(
         from(n in Note,
           where: n.kind == "note" and n.id == ^note.id and not is_nil(n.rebuild_paid_at)
         ),
@@ -1420,7 +1421,7 @@ defmodule Engram.Indexing do
   # version only when every point was written this pass (`all_written?`).
   defp stamp_identity_hash(note, hash, all_written?) do
     {_, _} =
-      Repo.update_all(
+      IndexState.update_all(
         from(n in Note,
           where: n.kind == "note" and n.id == ^note.id,
           where: is_nil(n.payload_hash) or n.payload_hash != ^hash
@@ -1541,7 +1542,7 @@ defmodule Engram.Indexing do
         :ok
 
       {^expected, _} ->
-        Repo.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
+        IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
           set: [index_tier: tier, chunk_count: chunk_count]
         )
 
@@ -1925,7 +1926,7 @@ defmodule Engram.Indexing do
         {n, _} =
           Note
           |> where([n], n.id in ^batch)
-          |> repo.update_all(set: [embed_hash: nil])
+          |> IndexState.update_all([set: [embed_hash: nil]], repo)
 
         acc + n
       end)
@@ -2506,7 +2507,7 @@ defmodule Engram.Indexing do
         with {:ok, _vectors} = ok <- retained_or_embed(retained, dense?, plan, texts, opts) do
           {:ok, _} =
             Repo.with_tenant(note.user_id, fn ->
-              Repo.update_all(from(n in Note, where: n.kind == "note" and n.id == ^note.id),
+              IndexState.update_all(from(n in Note, where: n.kind == "note" and n.id == ^note.id),
                 set: [rebuild_paid_at: DateTime.utc_now()]
               )
             end)
@@ -4434,6 +4435,23 @@ defmodule Engram.Indexing do
   end
 
   defp stamp_flat_fields(_prepared), do: :ok
+
+  @doc """
+  Rebuilds `note_attrs` of a restored note from its decrypted `content`, in the
+  caller's tenant transaction (E-F5). Trashing a note drops its attrs (SQL
+  phase 2, T3), so a restore must not wait for the re-embed pass: filters
+  would miss the note until then. Same extraction and write as an index pass
+  (`stamp_flat_fields/1`), so a pass that follows finds the rows equal and
+  writes nothing. `{:error, :no_dek}` leaves the pass to do it.
+  """
+  @spec rebuild_note_attrs(User.t(), map()) :: :ok | {:error, term()}
+  def rebuild_note_attrs(%User{} = user, %{content: content} = note) when is_binary(content) do
+    with {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, filter_key} <- Crypto.dek_filter_key(user) do
+      flat = content |> FlatFields.extract(filter_key) |> with_key_ids(note, dek)
+      stamp_flat_fields(%{note: note, attr_rows: FlatFields.attr_rows(flat, note)})
+    end
+  end
 
   # The stored dates follow the frontmatter this pass indexed. A date
   # backfill that reached the note before its index pass (a previous

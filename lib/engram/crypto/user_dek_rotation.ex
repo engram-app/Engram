@@ -31,6 +31,7 @@ defmodule Engram.Crypto.UserDekRotation do
 
   import Ecto.Query, only: [dynamic: 2, from: 2, select: 3, where: 3]
 
+  alias Engram.Notes.IndexState
   alias Engram.Accounts.User
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
@@ -1737,6 +1738,7 @@ defmodule Engram.Crypto.UserDekRotation do
         notes = if note_ids == :all, do: notes, else: from(n in notes, where: n.id in ^note_ids)
 
         {_, ids} = Repo.update_all(from(n in notes, select: n.id), set: [chunker_version: nil])
+        _ = IndexState.sync!(ids)
 
         _ = ChunkRows.clear_fingerprints!({:notes, ids})
 
@@ -2579,7 +2581,7 @@ defmodule Engram.Crypto.UserDekRotation do
     {:ok, not_before} =
       Repo.with_tenant(user_id, fn ->
         notes = from(n in Engram.Notes.Note, where: n.user_id == ^user_id and n.kind == "note")
-        {_, _} = Repo.update_all(notes, set: [keyword_version: nil])
+        {_, _} = IndexState.update_all(notes, set: [keyword_version: nil])
 
         notes
         |> where(

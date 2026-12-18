@@ -61,6 +61,7 @@ defmodule Engram.Workers.ReconcileNotePayloads do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Accounts.User
   alias Engram.Backfill.IdWindows
   alias Engram.Backfill.TenantScan
@@ -353,9 +354,9 @@ defmodule Engram.Workers.ReconcileNotePayloads do
     ids = Enum.map(notes, &Ecto.UUID.dump!(&1.id))
     hashes = Enum.map(notes, &Indexing.identity_hash/1)
 
-    {:ok, {_, _}} =
+    {:ok, _} =
       Repo.with_tenant(user_id, fn ->
-        from(n in Note,
+        r = from(n in Note,
           join:
             h in fragment(
               "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS h(id, hash)",
@@ -367,6 +368,9 @@ defmodule Engram.Workers.ReconcileNotePayloads do
           update: [set: [payload_hash: h.hash]]
         )
         |> Repo.update_all([])
+
+        _ = IndexState.sync!(Enum.map(notes, & &1.id))
+        r
       end)
 
     :ok

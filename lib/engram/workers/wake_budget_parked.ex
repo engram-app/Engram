@@ -43,6 +43,7 @@ defmodule Engram.Workers.WakeBudgetParked do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Billing
   alias Engram.DataMigrations.IndexVersions
   alias Engram.EmbedCeiling
@@ -124,7 +125,7 @@ defmodule Engram.Workers.WakeBudgetParked do
 
         _ =
           if ids != [] do
-            Repo.update_all(from(n in Note, where: n.kind == "note" and n.id in ^ids),
+            IndexState.update_all(from(n in Note, where: n.kind == "note" and n.id in ^ids),
               set: [embed_budget_parked: nil, embed_retry_after: backoff_until]
             )
           end

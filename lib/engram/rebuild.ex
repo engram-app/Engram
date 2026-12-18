@@ -62,6 +62,7 @@ defmodule Engram.Rebuild do
 
   import Ecto.Query
 
+  alias Engram.Notes.IndexState
   alias Engram.Accounts
   alias Engram.Backfill.TenantScan
   alias Engram.Billing
@@ -734,7 +735,7 @@ defmodule Engram.Rebuild do
         Note
         |> where([n], n.kind == "note" and n.id == ^note.id)
         |> where(^same_content)
-        |> Repo.update_all(
+        |> IndexState.update_all(
           set: [embed_retry_after: Engram.Workers.EmbedNote.parked_until_edited()]
         )
       end)
