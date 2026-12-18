@@ -69,8 +69,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Indexing
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.IndexState
-  alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig

@@ -109,7 +109,11 @@ defmodule Engram.Indexing.NoteCountsTest do
     chunk_write =
       Enum.find_index(sqls, &(&1 =~ ~r/^(INSERT INTO|UPDATE|DELETE FROM) "?chunk_points"?/))
 
-    tier_stamp = Enum.find_index(sqls, &(&1 =~ ~r/^UPDATE "notes" .*"index_tier" = /s))
+    # The stamp is one statement: the `notes` UPDATE inside the CTE that also
+    # copies the state row (`IndexState.update_all/3`).
+    tier_stamp =
+      Enum.find_index(sqls, &(&1 =~ ~r/^WITH u AS \(UPDATE "notes" .*"index_tier" = /s))
+
     # The counter recount itself, not any statement that writes the state
     # row (`NoteBody.sync!/3` seeds a new note's sizes there too).
     recount = Enum.find_index(sqls, &(&1 =~ "UPDATE note_index_state s SET points ="))
