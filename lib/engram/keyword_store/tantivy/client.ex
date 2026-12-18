@@ -19,17 +19,16 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   reasons; a response body is never returned or logged (F15).
   """
 
+  alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.KeywordStore.Tantivy.Token
   alias Engram.Logger.Metadata
   alias Engram.ServiceConfig
-
-  @gen 1
 
   @spec search(String.t(), [String.t()], [non_neg_integer()], keyword()) ::
           {:ok, [%{qdrant_id: String.t(), score: float()}]} | {:error, term()}
   def search(user_id, vault_ids, terms, search_opts) do
     body =
-      %{gen: @gen, terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
+      %{gen: Gens.read_gen(), terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
       |> put_scope(Keyword.get(search_opts, :note_scope))
 
     token = Token.search(user_id, vault_ids, signing_key())
@@ -97,23 +96,38 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   end
 
   @doc """
-  The index epoch and whether it is still rebuilding (a new index, or one
-  after a feed gap): the reconcile's full-load target.
+  Generation `gen`'s epoch and whether it is still rebuilding (a new
+  generation, or one after a feed gap): the reconcile's full-load target.
+  `{:error, :kwsearch_no_gen}` when kwsearch does not hold `gen`. A
+  kwsearch from before per-generation epochs reports gen 1 only, at the
+  top level.
   """
-  @spec epoch() :: {:ok, %{id: String.t(), rebuilding: boolean()}} | {:error, term()}
-  def epoch do
+  @spec epoch(pos_integer()) ::
+          {:ok, %{id: String.t(), rebuilding: boolean()}} | {:error, term()}
+  def epoch(gen \\ 1) do
     case state() do
-      {:ok, %{"epoch" => id, "rebuilding" => rebuilding}}
-      when is_binary(id) and is_boolean(rebuilding) ->
-        {:ok, %{id: id, rebuilding: rebuilding}}
+      {:ok, %{"gens" => %{} = gens}} ->
+        case Map.get(gens, to_string(gen)) do
+          nil -> {:error, :kwsearch_no_gen}
+          e -> parse_epoch(e)
+        end
+
+      {:ok, e} when gen == 1 ->
+        parse_epoch(e)
 
       {:ok, _} ->
-        {:error, :kwsearch_bad_body}
+        {:error, :kwsearch_no_gen}
 
       error ->
         error
     end
   end
+
+  defp parse_epoch(%{"epoch" => id, "rebuilding" => rebuilding})
+       when is_binary(id) and is_boolean(rebuilding),
+       do: {:ok, %{id: id, rebuilding: rebuilding}}
+
+  defp parse_epoch(_), do: {:error, :kwsearch_bad_body}
 
   defp state do
     with :ok <- configured(),
@@ -128,14 +142,15 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   note locks; kwsearch refuses a batch older than an hour
   (`{:error, {:kwsearch_status, 409}}`).
   """
-  @spec bulk(String.t(), non_neg_integer(), [map()]) :: {:ok, map()} | {:error, term()}
-  def bulk(user_id, age_ms, notes) do
+  @spec bulk(String.t(), non_neg_integer(), [map()], pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def bulk(user_id, age_ms, notes, gen \\ 1) do
     with :ok <- configured(),
          {:ok, req} <- req() do
       req
       |> Req.post(
         url: "/bulk",
-        json: %{gen: @gen, age_ms: age_ms, notes: notes},
+        json: %{gen: gen, age_ms: age_ms, notes: notes},
         auth: {:bearer, Token.bulk(user_id, signing_key())},
         receive_timeout: 60_000
       )
@@ -150,12 +165,12 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   (`Engram.KeywordStore.Tantivy.Digest`), nil from a kwsearch that predates
   it.
   """
-  @spec notes(String.t(), String.t() | nil, String.t() | nil, pos_integer()) ::
+  @spec notes(String.t(), String.t() | nil, String.t() | nil, pos_integer(), pos_integer()) ::
           {:ok, [{String.t(), String.t(), non_neg_integer(), non_neg_integer() | nil}]}
           | {:error, term()}
-  def notes(user_id, after_id, until_id, limit) do
+  def notes(user_id, after_id, until_id, limit, gen \\ 1) do
     body =
-      %{gen: @gen, after: after_id, until: until_id, limit: limit}
+      %{gen: gen, after: after_id, until: until_id, limit: limit}
       |> Map.reject(fn {_k, v} -> is_nil(v) end)
 
     with :ok <- configured(),
@@ -191,16 +206,16 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   (`Engram.KeywordStore.Tantivy.Digest`). `{:error, {:kwsearch_status,
   404}}` from a kwsearch that predates it.
   """
-  @spec digest(String.t()) ::
+  @spec digest(String.t(), pos_integer()) ::
           {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, term()}
-  def digest(user_id) do
+  def digest(user_id, gen \\ 1) do
     with :ok <- configured(),
          {:ok, req} <- req(),
          {:ok, %{"docs" => docs, "sum" => sum}} when is_integer(docs) and is_integer(sum) <-
            req
            |> Req.post(
              url: "/digest",
-             json: %{gen: @gen},
+             json: %{gen: gen},
              auth: {:bearer, Token.bulk(user_id, signing_key())},
              receive_timeout: 30_000
            )
@@ -212,16 +227,16 @@ defmodule Engram.KeywordStore.Tantivy.Client do
     end
   end
 
-  @doc "Tells kwsearch every user is loaded for `epoch` (it may then serve)."
-  @spec rebuilt(String.t()) :: :ok | {:error, term()}
-  def rebuilt(epoch) do
+  @doc "Tells kwsearch every user of `gen` is loaded for `epoch` (it may then serve it)."
+  @spec rebuilt(String.t(), pos_integer()) :: :ok | {:error, term()}
+  def rebuilt(epoch, gen \\ 1) do
     with :ok <- configured(),
          {:ok, req} <- req(),
          {:ok, _} <-
            req
            |> Req.post(
              url: "/rebuilt",
-             json: %{epoch: epoch},
+             json: %{gen: gen, epoch: epoch},
              auth: {:bearer, Token.ops(signing_key())}
            )
            |> body(),

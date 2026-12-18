@@ -58,15 +58,16 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   @doc """
   Reads `note_ids` of `user` under their locks and pushes them. `vaults`
   maps a note id to its vault for notes that may be gone from Postgres (from
-  kwsearch's listing), so their docs can be removed.
+  kwsearch's listing), so their docs can be removed. `gen`: the kwsearch
+  index generation the batches load (`Engram.KeywordStore.Tantivy.Gens`).
   """
-  @spec push(map(), [String.t()], %{String.t() => String.t()}) ::
+  @spec push(map(), [String.t()], %{String.t() => String.t()}, pos_integer()) ::
           {:ok, counts()} | {:error, term()}
-  def push(user, note_ids, vaults \\ %{})
+  def push(user, note_ids, vaults \\ %{}, gen \\ 1)
 
-  def push(_user, [], _vaults), do: {:ok, %{applied: 0, stale: 0, tomb: 0, skipped: 0}}
+  def push(_user, [], _vaults, _gen), do: {:ok, %{applied: 0, stale: 0, tomb: 0, skipped: 0}}
 
-  def push(user, note_ids, vaults) do
+  def push(user, note_ids, vaults, gen) do
     user_id = to_string(user.id)
     read_at = System.monotonic_time(:millisecond)
     read = read(user_id, note_ids)
@@ -86,7 +87,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     |> batches()
     |> Enum.reduce_while({:ok, %{applied: 0, stale: 0, tomb: 0, skipped: skipped}}, fn batch,
                                                                                        {:ok, acc} ->
-      case Client.bulk(user_id, System.monotonic_time(:millisecond) - read_at, batch) do
+      case Client.bulk(user_id, System.monotonic_time(:millisecond) - read_at, batch, gen) do
         {:ok, got} ->
           {:cont, {:ok, add(acc, got)}}
 
