@@ -122,6 +122,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # download-targets answers every row so; sessions already started still
     # finish. Turn on only once every node runs the direct routes.
     direct_attachments: :boolean,
+    # MCP upload links (spec 2026-12-18, `Engram.Attachments.UploadLinks.enabled?/0`),
+    # default OFF: off, `create_upload_link` is unlisted and refused, redeem
+    # answers 410 and a live link session's next call 401.
+    mcp_upload_links: :boolean,
     # Attachment format v3 (spec 2026-12-16 sections 6 and 9).
     # `attachments_v3`, the write flag, default OFF (`Direct.v3_enabled?/0`):
     # off, no advert of 3 and start answers a v3 file `format_unsupported`;
@@ -236,6 +240,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
+    # MCP upload links' flag, default off: a reviewed flags PR on prod and
+    # staging, a DB row on self-host.
+    mcp_upload_links: :db_fallback,
     # Attachments v3's write flag, read kill switch and backpressure
     # thresholds: a reviewed flags PR on prod and staging, a DB row on
     # self-host.

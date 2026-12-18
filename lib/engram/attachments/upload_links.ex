@@ -1,0 +1,452 @@
+defmodule Engram.Attachments.UploadLinks do
+  @moduledoc """
+  Upload links (spec `docs/superpowers/specs/2026-12-18-mcp-any-client-upload.md`
+  section 4): the one scope primitive behind MCP attachment import on any
+  client. An MCP tool mints a link for one vault and folder; the user opens
+  `https://app.engram.page/upload#<link token>` and drops files.
+
+  Two secrets, never the OAuth token:
+
+    * the link token (`eup_`, in the URL fragment, so maybe in a chat
+      transcript) is single use: `redeem/1` takes it once, within
+      #{div(900, 60)} minutes of the mint;
+    * redeeming returns a session token (`eul_`) that lives only in the
+      page's memory and reaches exactly the three direct upload routes
+      (`EngramWeb.Router`, surface `:upload_link`), for #{div(21_600, 3600)} h
+      at most and #{div(1800, 60)} minutes idle.
+
+  Both carry their owner's user id (22 URL-safe characters) before 32
+  random bytes, so every lookup runs under that tenant (`upload_links` is
+  FORCE RLS) and needs no tenant-less discovery read. A forged owner
+  changes nothing: the hash must still match a row of that tenant. Only
+  hashes are stored (`Engram.Crypto.OneTimeToken`).
+
+  A link is write-only and never overwrites (`Engram.Attachments.Direct`
+  enforces the folder, the no-overwrite rule and these counters on every
+  file); the plan's own gates run first and the link only narrows them.
+  A revoked issuing grant or API key kills the link and its session.
+
+  Off unless the `mcp_upload_links` service flag is on and direct transfer
+  is enabled (`enabled?/0`).
+  """
+
+  import Ecto.Query
+
+  alias Engram.Accounts
+  alias Engram.Accounts.User
+  alias Engram.Attachments
+  alias Engram.Attachments.Direct
+  alias Engram.Attachments.UploadLink
+  alias Engram.Attachments.Uploads
+  alias Engram.Crypto
+  alias Engram.Crypto.Envelope
+  alias Engram.Crypto.OneTimeToken
+  alias Engram.Notes.PathSanitizer
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+
+  @link_ttl_s 900
+  @session_idle_s 1800
+  @session_max_s 21_600
+  @import_max_s 86_400
+  @max_files Direct.max_files()
+  @default_files 20
+  @max_bytes_default 1024 * 1024 * 1024
+  @max_bytes_ceiling 10 * 1024 * 1024 * 1024
+  @max_unredeemed 10
+  # `last_used_at` is bumped at most this often (the idle cap's clock).
+  @touch_every_s 60
+
+  @link_prefix "eup_"
+  @session_prefix "eul_"
+  @owner_chars 22
+  @random_chars 43
+
+  @doc "Seconds a minted link may wait to be redeemed."
+  def link_ttl_seconds, do: @link_ttl_s
+  @doc "Seconds a redeemed session may sit idle."
+  def session_idle_seconds, do: @session_idle_s
+  @doc "Seconds a redeemed session lives at most."
+  def session_max_seconds, do: @session_max_s
+  @doc "Seconds an import link lives (the later ChatGPT import layer)."
+  def import_max_seconds, do: @import_max_s
+  @doc "Most files one link may take."
+  def max_files, do: @max_files
+  @doc "Unredeemed live links one user may hold."
+  def max_unredeemed, do: @max_unredeemed
+
+  @doc "The session token prefix (`TokenResolver` routes it here)."
+  def session_prefix, do: @session_prefix
+
+  @doc """
+  Whether upload links are on: the `mcp_upload_links` flag (default off)
+  and direct transfer (`Direct.enabled?/0`). The later layers' flags each
+  require this one.
+  """
+  @spec enabled?() :: boolean()
+  def enabled?, do: ServiceConfig.get(:mcp_upload_links, false) == true and Direct.enabled?()
+
+  # ── Mint ───────────────────────────────────────────────────────────
+
+  @doc """
+  Mints a link into `vault`'s `folder` (cleaned like any folder target:
+  `../x` lands in `x`, `..` alone is refused; empty means the vault root).
+  `opts`: `max_files` (1 to #{@max_files}, default #{@default_files}),
+  `max_total_bytes` (default 1 GiB, at most 10 GiB, and never past the
+  plan's remaining attachment quota; advisory, every file re-checks the
+  quota), `issuer` (`{:grant, gid}`, `{:api_key, id}` or nil for the
+  user's own session).
+
+  `{:ok, %{token: raw, link: link, folder: folder}}`, or `{:error,
+  :disabled | :too_many_links | :invalid_path | {:invalid, field}}`.
+  """
+  @spec mint(User.t(), map(), term(), keyword()) :: {:ok, map()} | {:error, term()}
+  def mint(%User{} = user, vault, folder, opts \\ []) do
+    with true <- enabled?() || {:error, :disabled},
+         {:ok, folder} <- clean_folder(folder),
+         {:ok, max_files} <- max_files_opt(opts[:max_files]),
+         {:ok, max_bytes} <- max_bytes_opt(user, opts[:max_total_bytes]),
+         {:ok, issuer} <- issuer_fields(opts[:issuer]),
+         {:ok, user} <- Crypto.ensure_user_dek(user),
+         {:ok, dek} <- Crypto.get_dek(user) do
+      id = Ecto.UUID.generate()
+      token = OneTimeToken.raw(prefix: @link_prefix <> encode_owner(user.id))
+      {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad(id))
+      now = DateTime.utc_now(:second)
+      expires = DateTime.add(now, @link_ttl_s)
+
+      row =
+        Map.merge(issuer, %{
+          id: id,
+          user_id: user.id,
+          vault_id: vault.id,
+          kind: "page",
+          token_hash: OneTimeToken.hash(token),
+          folder_ciphertext: folder_ct,
+          folder_nonce: folder_n,
+          max_bytes: max_bytes,
+          max_files: max_files,
+          expires_at: expires,
+          purge_after: expires
+        })
+
+      Repo.with_tenant(user.id, fn ->
+        # The per-user cap, under the user's start lock so two mints cannot
+        # both take the last slot.
+        :ok = Uploads.lock_starts!(user)
+
+        if unredeemed_count(user, now) >= @max_unredeemed do
+          {:error, :too_many_links}
+        else
+          {1, [link]} = Repo.insert_all(UploadLink, [row], returning: true)
+          {:ok, %{token: token, link: link, folder: folder}}
+        end
+      end)
+      |> unwrap()
+    end
+  end
+
+  defp unredeemed_count(user, now) do
+    Repo.one(
+      from(l in UploadLink,
+        where:
+          l.user_id == ^user.id and l.kind == "page" and is_nil(l.redeemed_at) and
+            l.expires_at > ^now,
+        select: count()
+      )
+    )
+  end
+
+  @doc """
+  A link's folder, cleaned: `{:ok, ""}` for the vault root, `{:error,
+  :invalid_path}` for one that cleans to nothing or names a reserved
+  directory.
+  """
+  @spec clean_folder(term()) :: {:ok, String.t()} | {:error, :invalid_path}
+  def clean_folder(folder) when is_binary(folder), do: PathSanitizer.sanitize_target(folder)
+  def clean_folder(nil), do: {:ok, ""}
+  def clean_folder(_folder), do: {:error, :invalid_path}
+
+  defp max_files_opt(nil), do: {:ok, @default_files}
+  defp max_files_opt(n) when is_integer(n) and n >= 1 and n <= @max_files, do: {:ok, n}
+  defp max_files_opt(_n), do: {:error, {:invalid, :max_files}}
+
+  defp max_bytes_opt(user, requested)
+       when is_nil(requested) or (is_integer(requested) and requested > 0) do
+    {:ok,
+     [requested || @max_bytes_default, @max_bytes_ceiling, remaining_quota(user)]
+     |> Enum.reject(&is_nil/1)
+     |> Enum.min()}
+  end
+
+  defp max_bytes_opt(_user, _requested), do: {:error, {:invalid, :max_total_bytes}}
+
+  defp remaining_quota(user) do
+    case Engram.Billing.effective_limit(user, :attachment_bytes_cap) do
+      n when is_integer(n) and n >= 0 ->
+        {:ok, %{used_bytes: used}} = Attachments.storage_usage(user)
+        max(n - used, 0)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp issuer_fields({:grant, gid}) when is_binary(gid) do
+    case Ecto.UUID.cast(gid) do
+      {:ok, gid} -> {:ok, %{grant_id: gid}}
+      :error -> {:error, {:invalid, :issuer}}
+    end
+  end
+
+  defp issuer_fields({:api_key, id}) when is_binary(id), do: {:ok, %{api_key_id: id}}
+  defp issuer_fields(nil), do: {:ok, %{}}
+  defp issuer_fields(_issuer), do: {:error, {:invalid, :issuer}}
+
+  # ── Redeem ─────────────────────────────────────────────────────────
+
+  @doc """
+  Redeems a link token once (spec section 4.3): in one transaction, by its
+  hash under `FOR UPDATE`, a live unredeemed `page` link of a live account
+  whose issuer is still live becomes a session. `{:ok, reply}` with the
+  session token and what the page shows, or `{:error, :link_unavailable}`
+  for every failure (used, expired, revoked, unknown, flag off): one
+  answer, so they are indistinguishable.
+  """
+  @spec redeem(term()) :: {:ok, map()} | {:error, :link_unavailable}
+  def redeem(token) do
+    with true <- enabled?(),
+         {:ok, user} <- owner(@link_prefix, token),
+         {:ok, link, session} <- redeem_txn(user, token),
+         {:ok, vault} <- Engram.Vaults.get_vault(user, link.vault_id),
+         {:ok, folder} <- folder(user, link) do
+      {:ok,
+       %{
+         session_token: session,
+         vault: %{id: vault.id, name: vault.name},
+         owner_hint: mask_email(user.email),
+         folder: folder,
+         max_files: link.max_files,
+         max_bytes: link.max_bytes,
+         used_files: link.used_files,
+         used_bytes: link.used_bytes,
+         formats: Direct.formats(nil),
+         part_size: Uploads.part_size(),
+         blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
+         session_expires_at: link.session_expires_at
+       }}
+    else
+      _ -> {:error, :link_unavailable}
+    end
+  end
+
+  defp redeem_txn(user, token) do
+    hash = OneTimeToken.hash(token)
+    session = OneTimeToken.raw(prefix: @session_prefix <> encode_owner(user.id))
+    now = DateTime.utc_now(:second)
+    session_expires = DateTime.add(now, @session_max_s)
+
+    Repo.with_tenant(user.id, fn ->
+      link =
+        Repo.one(
+          from(l in UploadLink,
+            where: l.user_id == ^user.id and l.token_hash == ^hash and l.kind == "page",
+            lock: "FOR UPDATE"
+          )
+        )
+
+      if link != nil and is_nil(link.redeemed_at) and
+           DateTime.compare(link.expires_at, now) == :gt and
+           issuer_live?(link) do
+        {1, [link]} =
+          Repo.update_all(
+            from(l in UploadLink, where: l.id == ^link.id, select: l),
+            set: [
+              redeemed_at: now,
+              session_hash: OneTimeToken.hash(session),
+              session_expires_at: session_expires,
+              last_used_at: now,
+              purge_after: session_expires
+            ]
+          )
+
+        {:ok, link, session}
+      else
+        {:error, :link_unavailable}
+      end
+    end)
+    |> unwrap()
+  end
+
+  # ── Session ────────────────────────────────────────────────────────
+
+  @doc """
+  Resolves a session token (`TokenResolver`, surface `:upload_link` only):
+  `{:ok, user, link}` while the session is within its absolute and idle
+  caps, its issuer is live and the flag is on; `{:error, :invalid_token}`
+  otherwise. Bumps `last_used_at` at most once a minute.
+  """
+  @spec resolve_session(term()) :: {:ok, User.t(), UploadLink.t()} | {:error, :invalid_token}
+  def resolve_session(token) do
+    with true <- enabled?(),
+         {:ok, user} <- owner(@session_prefix, token),
+         %UploadLink{} = link <- by_session(user, OneTimeToken.hash(token)),
+         true <- live_session?(link, DateTime.utc_now()),
+         true <- issuer_live?(link) do
+      {:ok, user, touch(user, link)}
+    else
+      _ -> {:error, :invalid_token}
+    end
+  end
+
+  defp by_session(user, hash) do
+    {:ok, link} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.one(from(l in UploadLink, where: l.user_id == ^user.id and l.session_hash == ^hash))
+      end)
+
+    link
+  end
+
+  defp live_session?(%UploadLink{session_expires_at: %DateTime{} = cap} = link, now) do
+    idle_cap = DateTime.add(link.last_used_at || link.redeemed_at, @session_idle_s)
+    DateTime.compare(cap, now) == :gt and DateTime.compare(idle_cap, now) == :gt
+  end
+
+  defp live_session?(_link, _now), do: false
+
+  defp touch(user, %UploadLink{last_used_at: last} = link) do
+    now = DateTime.utc_now(:second)
+
+    if last && DateTime.diff(now, last) < @touch_every_s do
+      link
+    else
+      {:ok, _} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.update_all(from(l in UploadLink, where: l.id == ^link.id),
+            set: [last_used_at: now]
+          )
+        end)
+
+      %{link | last_used_at: now}
+    end
+  end
+
+  # A grant-minted link dies with the grant (the `:oauth_grant` cache every
+  # request reads); an API key's links are deleted with the key (foreign
+  # key cascade), so a row that exists has a live key.
+  defp issuer_live?(%UploadLink{grant_id: gid, user_id: user_id}) when is_binary(gid),
+    do: Engram.OAuth.grant_live?(gid, user_id)
+
+  defp issuer_live?(%UploadLink{}), do: true
+
+  # The token's owner, a live account (not deleted, not paused).
+  defp owner(prefix, token) when is_binary(token) do
+    with <<^prefix::binary-size(4), owner::binary-size(@owner_chars),
+           _random::binary-size(@random_chars)>> <- token,
+         {:ok, raw} <- Base.url_decode64(owner, padding: false),
+         {:ok, user_id} <- Ecto.UUID.load(raw),
+         %User{deleted_at: nil} = user <- Accounts.get_user(user_id),
+         :ok <- Engram.ClientGate.paused(user) do
+      {:ok, user}
+    else
+      _ -> :error
+    end
+  end
+
+  defp owner(_prefix, _token), do: :error
+
+  defp encode_owner(user_id), do: Base.url_encode64(Ecto.UUID.dump!(user_id), padding: false)
+
+  # ── Scope ──────────────────────────────────────────────────────────
+
+  @doc "The link's folder, decrypted (`\"\"` is the vault root)."
+  @spec folder(User.t(), UploadLink.t()) :: {:ok, String.t()} | {:error, :link_unavailable}
+  def folder(user, %UploadLink{} = link) do
+    with {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, folder} <-
+           Envelope.decrypt(link.folder_ciphertext, link.folder_nonce, dek, folder_aad(link.id)) do
+      {:ok, folder}
+    else
+      # A DEK rotation since the mint: the folder is under the retired key,
+      # and the link fails closed (it lives hours at most).
+      _ -> {:error, :link_unavailable}
+    end
+  end
+
+  @doc """
+  Whether a sanitized vault `path` sits under `folder`, segment-wise: a link
+  for `a/b` admits `a/b/x`, never `a/bc/x` or `a/b` itself.
+  """
+  @spec within?(String.t(), String.t()) :: boolean()
+  def within?("", path), do: path != ""
+  def within?(folder, path), do: String.starts_with?(path, folder <> "/")
+
+  @doc """
+  Reserves `bytes` and one file on the link, inside the caller's
+  transaction: one conditional update (the row lock serializes concurrent
+  starts, so two cannot both take the last slot). `{:error, {:link_limit,
+  :files | :bytes}}` when it would pass either limit. Aborted sessions do
+  not refund.
+  """
+  @spec reserve(UploadLink.t(), non_neg_integer()) ::
+          :ok | {:error, {:link_limit, :files | :bytes}}
+  def reserve(%UploadLink{id: id}, bytes) do
+    {n, _} =
+      Repo.update_all(
+        from(l in UploadLink,
+          where:
+            l.id == ^id and l.used_files + 1 <= l.max_files and
+              l.used_bytes + ^bytes <= l.max_bytes
+        ),
+        inc: [used_files: 1, used_bytes: bytes]
+      )
+
+    if n == 1 do
+      :ok
+    else
+      files_full? =
+        Repo.one(
+          from(l in UploadLink, where: l.id == ^id, select: l.used_files + 1 > l.max_files)
+        )
+
+      {:error, {:link_limit, if(files_full? == false, do: :bytes, else: :files)}}
+    end
+  end
+
+  # ── Sweep ──────────────────────────────────────────────────────────
+
+  @doc """
+  Deletes links past `purge_after`, at most `limit` per call, with `repo`
+  (the maintenance repo, cross-tenant). Never keyed on `expires_at`: that is
+  the 15-minute redeem deadline, and a redeemed session lives on to its own
+  cap. Returns how many rows went.
+  """
+  @spec purge_expired(module(), DateTime.t(), pos_integer()) :: non_neg_integer()
+  def purge_expired(repo, now \\ DateTime.utc_now(), limit \\ 1_000) do
+    ids = from(l in UploadLink, where: l.purge_after < ^now, select: l.id, limit: ^limit)
+
+    {n, _} =
+      Repo.cross_tenant(fn ->
+        repo.delete_all(from(l in UploadLink, where: l.id in subquery(ids)))
+      end)
+
+    n
+  end
+
+  defp folder_aad(id), do: Crypto.aad_for_row(:upload_links, :folder, id)
+
+  defp mask_email(email) when is_binary(email) do
+    case String.split(email, "@", parts: 2) do
+      [<<first::utf8, _::binary>>, domain] -> <<first::utf8>> <> "***@" <> domain
+      _ -> "***"
+    end
+  end
+
+  defp mask_email(_email), do: "***"
+
+  defp unwrap({:ok, {:ok, _} = ok}), do: ok
+  defp unwrap({:ok, {:ok, _, _} = ok}), do: ok
+  defp unwrap({:ok, {:error, _} = err}), do: err
+  defp unwrap({:error, _} = err), do: err
+end

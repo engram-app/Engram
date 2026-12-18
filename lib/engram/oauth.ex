@@ -1675,6 +1675,14 @@ defmodule Engram.OAuth do
   defp put_client_id(claims, grant),
     do: maybe_put(claims, "client_id", Map.get(grant, :client_id))
 
+  @doc """
+  Whether the OAuth grant (token family) `gid` is live and `user_id`'s: the
+  same `:oauth_grant` cache read every request's revocation check uses. An
+  upload link dies with the grant that minted it.
+  """
+  @spec grant_live?(term(), term()) :: boolean()
+  def grant_live?(gid, user_id), do: live_grant(%{"gid" => gid, "user_id" => user_id}) != nil
+
   # The grant behind `gid`, or nil when it is revoked, gone, or not the
   # token's user's. Ownership is checked on every read rather than keyed into
   # the cache: the grant's owner never changes, so one entry serves it.

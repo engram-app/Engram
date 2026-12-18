@@ -4,10 +4,11 @@ defmodule EngramWeb.AttachmentDirectController do
   `Engram.Attachments.Direct` (Engram #2896, spec 2026-12-09 sections 5 and
   6): batch start, more part URLs, batch complete, and download targets.
 
-  First-party credentials only (session, plugin device token, API key):
-  the router pipes these routes through `:require_session_allow_plugin`, so
-  an OAuth grant (an MCP agent, which cannot run the client crypto) is
-  refused 403.
+  First-party credentials only (session, plugin device token, API key) and,
+  on start, part-urls and complete, an upload-link session (surface
+  `:upload_link`, scoped by `Direct` to its link's folder and sessions): an
+  OAuth grant (an MCP agent, which cannot run the client crypto) is refused
+  403.
 
   Every response is `Cache-Control: no-store`: success bodies carry
   presigned URLs and file keys. Per-file answers come in a 200, each with
@@ -75,9 +76,7 @@ defmodule EngramWeb.AttachmentDirectController do
   def start(conn, %{"uploads" => items}) when is_list(items) do
     user = conn.assigns.current_user
 
-    with :ok <- AttachmentsController.attachments_feature(user),
-         {:ok, results} <-
-           Direct.start(user, conn.assigns.current_vault, items, allow_mime: allow_mime(user)) do
+    with {:ok, results} <- Direct.start(user, conn.assigns.current_vault, items, link: link(conn)) do
       json(conn, %{
         uploads: zip(conn, items, results, "client_upload_id", &start_item(conn, &1))
       })
@@ -114,7 +113,8 @@ defmodule EngramWeb.AttachmentDirectController do
            conn.assigns.current_user,
            conn.assigns.current_vault,
            id,
-           params["parts"]
+           params["parts"],
+           link: link(conn)
          ) do
       {:ok, session} -> json(conn, session(session))
       {:error, reason} -> refuse(conn, reason)
@@ -145,7 +145,9 @@ defmodule EngramWeb.AttachmentDirectController do
   )
 
   def complete(conn, %{"uploads" => items}) when is_list(items) do
-    case Direct.complete(conn.assigns.current_user, conn.assigns.current_vault, items) do
+    case Direct.complete(conn.assigns.current_user, conn.assigns.current_vault, items,
+           link: link(conn)
+         ) do
       {:ok, results} ->
         json(conn, %{uploads: zip(conn, items, results, "upload_id", &complete_item(conn, &1))})
 
@@ -318,12 +320,9 @@ defmodule EngramWeb.AttachmentDirectController do
 
   # ── Gates ──────────────────────────────────────────────────────────
 
-  # The text-only plan gate, per file (the chunked start's `text_gate/2`).
-  defp allow_mime(user) do
-    if AttachmentsController.text_only?(user),
-      do: &AttachmentsController.text_mime?/1,
-      else: fn _mime -> true end
-  end
+  # An upload-link session's link (`Plugs.Auth`), scoping every call in
+  # `Direct`; nil for any other credential.
+  defp link(conn), do: conn.assigns[:upload_link]
 
   defp refuse(conn, reason), do: AttachmentRefusal.send_refusal(conn, reason)
 

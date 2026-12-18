@@ -406,7 +406,7 @@ defmodule Engram.Attachments.StagedTest do
       req = [%{"n" => 1, "sha256" => b64sum(hd(parts(bytes)))}]
 
       assert {:error, :not_found} = Direct.part_urls(user, vault, session.upload_id, req)
-      assert {:ok, _} = Direct.part_urls(user, vault, session.upload_id, req, :staged)
+      assert {:ok, _} = Direct.part_urls(user, vault, session.upload_id, req, kind: :staged)
     end
 
     test "past 12 hours a session gets no part URL and no complete", %{user: user, vault: vault} do
@@ -417,7 +417,7 @@ defmodule Engram.Attachments.StagedTest do
       req = [%{"n" => 1, "sha256" => b64sum(hd(parts(bytes)))}]
 
       assert {:error, :upload_too_old} =
-               Direct.part_urls(user, vault, session.upload_id, req, :staged)
+               Direct.part_urls(user, vault, session.upload_id, req, kind: :staged)
 
       assert {:error, :upload_too_old} = Direct.complete_staged(user, vault, session.upload_id)
     end

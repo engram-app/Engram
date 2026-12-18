@@ -61,6 +61,7 @@ defmodule Engram.Attachments.Direct do
   alias Engram.Attachments.Seal
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
+  alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
   alias Engram.Attachments.VerifyLane
   alias Engram.Crypto
@@ -272,8 +273,8 @@ defmodule Engram.Attachments.Direct do
 
   `{:error, reason}` refuses the whole call (`:too_many_files`,
   `:batch_too_large`, `:rotation_in_progress`, `:rotation_draining`,
-  `:multipart_unsupported`). `opts[:allow_mime]` is a predicate a file's
-  mime type must pass (the text-only plan gate).
+  `:multipart_unsupported`, `:attachments_disabled`). Every file passes
+  the shared plan gate (`Attachments.plan_gate/2`), derived from `user`.
 
   `client_upload_id` (a client UUIDv4) becomes the session id, because the
   segments' AAD binds it and the client seals before it can PUT; the
@@ -286,7 +287,8 @@ defmodule Engram.Attachments.Direct do
   def start(user, vault, items, opts \\ []) when is_list(items) do
     staged? = opts[:seal] == :server
 
-    with :ok <- batch_size(items, if(staged?, do: 1, else: @max_files)),
+    with :ok <- Attachments.attachments_feature(user),
+         :ok <- batch_size(items, if(staged?, do: 1, else: @max_files)),
          :ok <- sealed_lens_bound(items) do
       parsed = mark_duplicates(Enum.map(items, &cast_start(&1, staged?)))
 
@@ -333,31 +335,37 @@ defmodule Engram.Attachments.Direct do
   defp refused(err, _reason), do: err
 
   defp start_enabled(user, vault, parsed, opts) do
+    link = opts[:link]
+
     with :ok <- Attachments.rotation_gate(user),
          :ok <- not_draining(user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          # Before any key is derived; re-checked at the insert.
          dek_version = RotationGate.dek_version(user.id),
          {:ok, filter_key} <- Crypto.dek_filter_key(user),
-         {:ok, dek} <- Crypto.get_dek(user) do
-      checked = Enum.map(parsed, &precheck(&1, user, filter_key, opts))
+         {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, scope} <- link_scope(user, link) do
+      checked = Enum.map(parsed, &precheck(&1, user, filter_key, scope))
       valid = for {:ok, r} <- checked, do: r
 
       with :ok <- Attachments.settle(user, vault, valid |> Enum.map(& &1.path) |> Enum.uniq()) do
         existing =
           Attachments.fetch_existing_many(user, vault.id, Enum.map(valid, & &1.path_hmac))
 
-        sessions = sessions_by_id(user, vault, Enum.map(valid, & &1.id))
+        sessions = sessions_by_id(user, vault, Enum.map(valid, & &1.id), link)
 
         classified =
           checked
           |> Enum.map(fn
-            {:ok, r} -> classify(user, vault, dek, r, sessions[r.id], existing[r.path_hmac])
-            err -> err
+            {:ok, r} ->
+              classify(user, vault, dek, r, sessions[r.id], existing[r.path_hmac], link)
+
+            err ->
+              err
           end)
           |> admit_v3()
 
-        with {:ok, results} <- open_new(user, vault, {dek, dek_version}, classified) do
+        with {:ok, results} <- open_new(user, vault, {dek, dek_version, link}, classified) do
           :ok = start_telemetry(checked, results)
           {:ok, results}
         end
@@ -613,41 +621,73 @@ defmodule Engram.Attachments.Direct do
     out
   end
 
-  # The plan gates that need no DB: mime, blocklist, size.
-  defp precheck({:ok, r}, user, filter_key, opts) do
+  # The per-file plan gates: the shared plan gate (derived from `user`,
+  # never from the caller, so it fails closed), blocklist, size; then an
+  # upload link's folder, which only narrows them.
+  defp precheck({:ok, r}, user, filter_key, scope) do
     mime = r.mime_type || MimeWhitelist.detect_mime(r.path)
-    allow? = Keyword.get(opts, :allow_mime, fn _ -> true end)
 
-    with :ok <- MimeWhitelist.check(mime, r.path),
-         :ok <- if(allow?.(mime), do: :ok, else: {:error, :attachment_must_be_text}),
-         :ok <- Attachments.validate_size(r.size_bytes, user) do
+    with :ok <- Attachments.plan_gate(user, mime),
+         :ok <- MimeWhitelist.check(mime, r.path),
+         :ok <- Attachments.validate_size(r.size_bytes, user),
+         :ok <- in_link_folder(scope, r.path) do
       {:ok, Map.merge(r, %{mime_type: mime, path_hmac: Crypto.hmac_field(filter_key, r.path)})}
     end
   end
 
-  defp precheck(err, _user, _filter_key, _opts), do: err
+  defp precheck(err, _user, _filter_key, _scope), do: err
 
-  defp sessions_by_id(_user, _vault, []), do: %{}
+  # An upload link's decrypted folder, or none (`:all`).
+  defp link_scope(_user, nil), do: {:ok, :all}
 
-  defp sessions_by_id(user, vault, ids) do
+  defp link_scope(user, link) do
+    with {:ok, folder} <- UploadLinks.folder(user, link), do: {:ok, {:folder, folder}}
+  end
+
+  defp in_link_folder(:all, _path), do: :ok
+
+  defp in_link_folder({:folder, folder}, path) do
+    if UploadLinks.within?(folder, path), do: :ok, else: {:error, :outside_link_folder}
+  end
+
+  defp sessions_by_id(_user, _vault, [], _link), do: %{}
+
+  defp sessions_by_id(user, vault, ids, link) do
     {:ok, rows} =
       Repo.with_tenant(user.id, fn ->
-        Repo.all(from(u in Uploads.scoped(user, vault), where: u.id in ^Enum.uniq(ids)))
+        Repo.all(from(u in owned(user, vault, link), where: u.id in ^Enum.uniq(ids)))
       end)
 
     Map.new(rows, &{&1.id, &1})
   end
 
+  # Sessions a credential may see (spec 2026-12-18 section 4.5): an upload
+  # link only its own; any other credential only those no link opened. A
+  # link session cannot finish one the web app opened, or the reverse.
+  defp owned(user, vault, nil),
+    do: from(u in Uploads.scoped(user, vault), where: is_nil(u.upload_link_id))
+
+  defp owned(user, vault, %{id: link_id}),
+    do: from(u in Uploads.scoped(user, vault), where: u.upload_link_id == ^link_id)
+
   # A retried id answers from its session; a path whose live row failed its
   # read-back is refused (spec section 4: it heals through the server route
-  # only); anything else is a new session.
-  defp classify(user, vault, dek, r, %Upload{} = up, _existing),
+  # only); with an upload link, a path holding a live file is refused
+  # `:exists` (a link never overwrites); anything else is a new session.
+  defp classify(user, vault, dek, r, %Upload{} = up, _existing, _link),
     do: replay(user, vault, dek, up, r)
 
-  defp classify(_user, _vault, _dek, r, nil, existing) do
-    if existing && Attachments.verified_state(existing) == false,
-      do: {:error, :direct_refused_unverified},
-      else: {:new, Map.put(r, :existing, existing)}
+  defp classify(_user, _vault, _dek, r, nil, existing, link) do
+    cond do
+      existing && Attachments.verified_state(existing) == false ->
+        {:error, :direct_refused_unverified}
+
+      existing && link ->
+        {:error, :exists}
+
+      true ->
+        {:new, Map.put(r, :existing, existing)}
+    end
   end
 
   # Same id, path, size, format, key (compared after unwrapping, in
@@ -860,14 +900,15 @@ defmodule Engram.Attachments.Direct do
   # not inserted, and answers `:upload_id_conflict`.
   defp insert_sessions(_user, _vault, _keys, []), do: {:ok, %{}}
 
-  defp insert_sessions(user, vault, {dek, dek_version}, rs) do
+  defp insert_sessions(user, vault, {dek, dek_version, link}, rs) do
     Repo.with_tenant(user.id, fn ->
       :ok = Uploads.lock_starts!(user)
 
       with :ok <- Attachments.rotation_gate(user, dek_version),
            :ok <- not_draining(user) do
         {fit, refusals} = capacity(user, rs)
-        rows = Enum.map(fit, &session_row(user, vault, dek, dek_version, &1))
+        {fit, refusals} = reserve_link(link, fit, refusals)
+        rows = Enum.map(fit, &session_row(user, vault, {dek, dek_version, link}, &1))
         {_n, inserted} = Repo.insert_all(Upload, rows, on_conflict: :nothing, returning: true)
         by_id = Map.new(inserted, &{&1.id, &1})
 
@@ -890,7 +931,23 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp session_row(user, vault, dek, dek_version, req) do
+  # An upload link's counters, per file in request order, under the same
+  # transaction as the insert (`UploadLinks.reserve/2`).
+  defp reserve_link(nil, fit, refusals), do: {fit, refusals}
+
+  defp reserve_link(link, fit, refusals) do
+    {kept, refusals} =
+      Enum.reduce(fit, {[], refusals}, fn r, {kept, refusals} ->
+        case UploadLinks.reserve(link, r.size_bytes) do
+          :ok -> {[r | kept], refusals}
+          {:error, _} = err -> {kept, Map.put(refusals, r.id, err)}
+        end
+      end)
+
+    {Enum.reverse(kept), refusals}
+  end
+
+  defp session_row(user, vault, {dek, dek_version, link}, req) do
     att_id = if req.existing, do: req.existing.id, else: Ecto.UUID.generate()
     {wrapped, key_nonce} = SegmentedCipher.wrap_key(req.file_key, dek, att_id)
     format_fields = format_fields(req)
@@ -913,7 +970,9 @@ defmodule Engram.Attachments.Direct do
       wrapped_file_key: wrapped,
       file_key_nonce: key_nonce,
       dek_version: dek_version,
-      direct: true
+      direct: true,
+      upload_link_id: link && link.id,
+      no_replace: link != nil
     }
 
     %Upload{id: req.id}
@@ -1006,11 +1065,13 @@ defmodule Engram.Attachments.Direct do
   Open with the flag off and during a rotation drain: a session already
   started may finish (spec M-2).
   """
-  @spec part_urls(map(), map(), term(), term(), :client | :staged) ::
-          {:ok, map()} | {:error, term()}
-  def part_urls(user, vault, upload_id, parts, kind \\ :client) do
+  @spec part_urls(map(), map(), term(), term(), keyword()) :: {:ok, map()} | {:error, term()}
+  def part_urls(user, vault, upload_id, parts, opts \\ []) do
+    staged? = Keyword.get(opts, :kind, :client) == :staged
+
     with {:ok, up} <- Uploads.fetch(user, vault, upload_id, true),
-         :ok <- if(up.server_seal == (kind == :staged), do: :ok, else: {:error, :not_found}),
+         :ok <- if(up.server_seal == staged?, do: :ok, else: {:error, :not_found}),
+         :ok <- owns?(up, opts[:link]),
          :ok <- open?(up),
          :ok <- young?(up),
          {:ok, numbered} <- cast_parts(parts, up),
@@ -1019,6 +1080,12 @@ defmodule Engram.Attachments.Direct do
       {:ok, presigned(up, numbered)}
     end
   end
+
+  # The `owned/3` rule for one fetched session: another credential's session
+  # is not found.
+  defp owns?(%Upload{upload_link_id: nil}, nil), do: :ok
+  defp owns?(%Upload{upload_link_id: id}, %{id: id}), do: :ok
+  defp owns?(%Upload{}, _link), do: {:error, :not_found}
 
   defp open?(%Upload{
          completed_at: nil,
@@ -1214,11 +1281,11 @@ defmodule Engram.Attachments.Direct do
   `:not_found` (no session, e.g. one a terminal refusal dropped), that one
   proves these bytes were committed.
   """
-  @spec complete(map(), map(), term()) :: {:ok, [term()]} | {:error, term()}
-  def complete(user, vault, items) do
+  @spec complete(map(), map(), term(), keyword()) :: {:ok, [term()]} | {:error, term()}
+  def complete(user, vault, items, opts \\ []) do
     with :ok <- batch_size(items, @max_files) do
       reqs = Enum.map(items, &cast_complete/1)
-      sessions = sessions_by_id(user, vault, for({:ok, {id, _}} <- reqs, do: id))
+      sessions = sessions_by_id(user, vault, for({:ok, {id, _}} <- reqs, do: id), opts[:link])
       direct = Map.filter(sessions, fn {_id, up} -> up.direct and not up.server_seal end)
 
       with :ok <- parts_bound(direct) do
@@ -1384,9 +1451,18 @@ defmodule Engram.Attachments.Direct do
         # The live row (pending or verified) already holds H: the session
         # completes onto it before S3 assembles a duplicate, so no version
         # is written and no job enqueued (its own job decides for both).
+        # An upload link's session over a different file written since its
+        # start is refused `:exists` here, before S3 assembles; the commit
+        # checks again under the path lock (`commit_row/8`).
         case Attachments.identical_or_changed(existing, hash, path, up.mime_type) do
-          {:ok, att} -> Uploads.adopt(user, vault, up, att)
-          :changed -> :changed
+          {:ok, att} ->
+            Uploads.adopt(user, vault, up, att)
+
+          :changed when existing != nil and up.no_replace ->
+            terminal(user, vault, up, {:error, :exists})
+
+          :changed ->
+            :changed
         end
       end
     end
@@ -1426,6 +1502,10 @@ defmodule Engram.Attachments.Direct do
         terminal(user, vault, up, err)
 
       {:error, :direct_refused_unverified} = err ->
+        terminal(user, vault, up, err)
+
+      # An upload link's session over a file written since start.
+      {:error, :exists} = err ->
         terminal(user, vault, up, err)
 
       {:error, :rotation_in_progress} ->

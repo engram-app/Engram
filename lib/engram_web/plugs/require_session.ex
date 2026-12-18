@@ -42,6 +42,9 @@ defmodule EngramWeb.Plugs.RequireSession do
     * `allow_device_token: true` — also let the plugin's device-flow token
       through. Only for writes a copied token could abuse no further than
       the plugin itself (the rate-limited feedback box).
+    * `allow_upload_link: true` — also let an upload-link session through
+      (`Engram.Attachments.UploadLinks`). Only on the three direct upload
+      routes; the resolver already refuses it everywhere else.
   """
 
   import Plug.Conn
@@ -58,6 +61,9 @@ defmodule EngramWeb.Plugs.RequireSession do
 
       conn.assigns[:device_token] && !Keyword.get(opts, :allow_device_token, false) ->
         reject(conn, "device_token_not_allowed")
+
+      conn.assigns[:upload_link] && !Keyword.get(opts, :allow_upload_link, false) ->
+        reject(conn, "upload_link_not_allowed")
 
       true ->
         conn

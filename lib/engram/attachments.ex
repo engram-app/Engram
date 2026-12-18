@@ -65,9 +65,62 @@ defmodule Engram.Attachments do
   @reprepare_attempts 2
 
   @doc """
+  Whether `user`'s plan has attachments at all: `{:error,
+  :attachments_disabled}` (the 402 `attachments_disabled`) when not.
+  """
+  @spec attachments_feature(map()) :: :ok | {:error, :attachments_disabled}
+  def attachments_feature(user) do
+    case Billing.check_feature(user, :attachments_enabled) do
+      :ok -> :ok
+      {:error, :feature_not_available} -> {:error, :attachments_disabled}
+    end
+  end
+
+  @doc """
+  The plan gates one attachment write of `mime` must pass, in every caller
+  (REST, plugin, web, MCP, workers): attachments on the plan, then the
+  text-only gate. Runs before `MimeWhitelist.check/2`, so a text-only user
+  sending `.exe` gets the upgrade answer (402), not the blocklist one (415).
+  Lives here, not in a controller or plug, so a worker calling
+  `upsert_attachment/3`, `Uploads.start/3` or `Direct.start/4` meets it too
+  (spec 2026-12-18 section 8.6).
+  """
+  @spec plan_gate(map(), String.t() | nil) ::
+          :ok | {:error, :attachments_disabled | :attachment_must_be_text}
+  def plan_gate(user, mime) do
+    with :ok <- attachments_feature(user) do
+      if text_only?(user) and not text_mime?(mime),
+        do: {:error, :attachment_must_be_text},
+        else: :ok
+    end
+  end
+
+  # Routes through the single source of truth rather than re-deriving the
+  # answer, so this gate cannot disagree with the `plan_state/1` payload the
+  # plugin pre-gates on (see `Billing.attachments_all_types?/1`).
+  @doc "Whether `user`'s plan stores text attachments only."
+  @spec text_only?(map()) :: boolean()
+  def text_only?(user), do: not Billing.attachments_all_types?(user)
+
+  @doc """
+  Whether `mime` is text for the text-only gate. Same normalizer as the
+  upload gate and `inline_safe?/1`, so `" text/plain"` is text here exactly
+  when `MimeWhitelist.check/2` considers it text.
+  """
+  @spec text_mime?(String.t() | nil) :: boolean()
+  def text_mime?(nil), do: false
+
+  def text_mime?(mime) when is_binary(mime),
+    do: String.starts_with?(MimeWhitelist.normalize(mime), "text/")
+
+  @doc """
   Upserts an attachment. Takes raw bytes under the atom key `:content`, or
   base64 under `content_base64`. Detects MIME type, computes hash.
   Returns {:ok, attachment} or {:error, reason}.
+
+  The plan gates (`plan_gate/2`), path, blocklist and size run here for
+  every caller. `no_replace: true` in `attrs` refuses `:exists` when the
+  path already holds a different live file (`commit_row/8`).
   """
   def upsert_attachment(user, vault, attrs) do
     path = (attrs["path"] || attrs[:path]) |> PathSanitizer.sanitize()
@@ -78,6 +131,7 @@ defmodule Engram.Attachments do
          # Security boundary: enforced HERE, not (only) in the controller —
          # MCP tools, Oban jobs, and console callers must hit the same gate.
          :ok <- PathSanitizer.check(path),
+         :ok <- plan_gate(user, explicit_mime || MimeWhitelist.detect_mime(path)),
          :ok <- MimeWhitelist.check(explicit_mime || MimeWhitelist.detect_mime(path), path),
          :ok <- validate_size(byte_size(plaintext), user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
@@ -183,10 +237,10 @@ defmodule Engram.Attachments do
               nil ->
                 {:ok, id, prepared_attrs}
             end,
-            Notes.put_base_hash_opt(
-              own_write_opts(existing0, content_hash, attrs0.mime_type),
-              attrs
-            )
+            existing0
+            |> own_write_opts(content_hash, attrs0.mime_type)
+            |> Notes.put_base_hash_opt(attrs)
+            |> Keyword.put(:no_replace, attrs[:no_replace] == true)
           )
         end
 
@@ -276,6 +330,10 @@ defmodule Engram.Attachments do
   # still on that key is written, not kept. Any other row is kept only once
   # its blob is confirmed present, probed outside the gate and the
   # transaction (`{:verify_blob, live}`, then one more commit).
+  #
+  # `opts[:no_replace]` (an upload link's write) refuses `{:error, :exists}`
+  # when the path holds a live row this write would replace; the
+  # `{:unchanged, live}` no-op above still wins for the same bytes.
   #
   # After commit: releases the replaced row's blob when the new write moved
   # the row to a different storage key, then broadcasts the upsert.
@@ -381,6 +439,10 @@ defmodule Engram.Attachments do
       with :ok <- rotation_gate(user, dek_version, false),
            :ok <- base_hash_gate(existing, path, opts[:base_hash], opts[:content_hash]),
            :write <- own_write(existing, opts),
+           # After `own_write/2`, on its `:write` branch only: a live row that
+           # already holds these bytes stays the `:unchanged` no-op, so a
+           # retry after its own commit reads success, not `:exists`.
+           :ok <- no_replace_gate(existing, opts),
            :ok <- quota_check(user, limit, existing, size),
            # The vault row BEFORE the users row (rotation_gate's FOR SHARE):
            # an account delete deletes vaults then users, so users-then-vault
@@ -503,6 +565,15 @@ defmodule Engram.Attachments do
   end
 
   defp own_write(_existing, _opts), do: :write
+
+  # `opts[:no_replace]` (an upload link's session, spec 2026-12-18 section
+  # 4.5): under the path lock, a live row at the path refuses the write.
+  # Absent, nothing changes for REST, plugin or web overwrites.
+  defp no_replace_gate(%Attachment{}, opts) do
+    if opts[:no_replace] == true, do: {:error, :exists}, else: :ok
+  end
+
+  defp no_replace_gate(nil, _opts), do: :ok
 
   @doc """
   `{:error, :rotation_in_progress}` while a DEK rotation holds the user (read

@@ -64,14 +64,10 @@ defmodule EngramWeb.AttachmentStagedController do
     user = conn.assigns.current_user
     item = Map.take(params, ~w(path size_bytes mtime mime_type client_upload_id part_sha256))
 
-    with :ok <- AttachmentsController.attachments_feature(user),
-         {:ok, [result]} <-
-           Direct.start(user, conn.assigns.current_vault, [item],
-             seal: :server,
-             allow_mime: allow_mime(user)
-           ) do
-      start_answer(conn, result)
-    else
+    # The plan gates (attachments on the plan, text-only) run in
+    # `Direct.start/4`, derived from `user` (`Attachments.plan_gate/2`).
+    case Direct.start(user, conn.assigns.current_vault, [item], seal: :server) do
+      {:ok, [result]} -> start_answer(conn, result)
       {:error, reason} -> refuse(conn, reason)
     end
   end
@@ -112,7 +108,7 @@ defmodule EngramWeb.AttachmentStagedController do
            conn.assigns.current_vault,
            id,
            params["parts"],
-           :staged
+           kind: :staged
          ) do
       {:ok, session} ->
         json(conn, Map.take(session, [:upload_id, :part_size, :part_count, :expires_at, :urls]))
@@ -161,13 +157,6 @@ defmodule EngramWeb.AttachmentStagedController do
       {:error, reason} ->
         refuse(conn, reason)
     end
-  end
-
-  # The text-only plan gate, as the chunked start's.
-  defp allow_mime(user) do
-    if AttachmentsController.text_only?(user),
-      do: &AttachmentsController.text_mime?/1,
-      else: fn _mime -> true end
   end
 
   # The admission refusals, as an agent can act on them (spec section 7).

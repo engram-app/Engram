@@ -9,7 +9,6 @@ defmodule EngramWeb.AttachmentUploadsController do
 
   alias Engram.Attachments.Uploads
   alias Engram.Notes
-  alias Engram.Storage.MimeWhitelist
   alias EngramWeb.AttachmentRefusal
   alias EngramWeb.AttachmentRefusalTelemetry
   alias EngramWeb.AttachmentsController
@@ -61,9 +60,7 @@ defmodule EngramWeb.AttachmentUploadsController do
   def start(conn, params) do
     user = conn.assigns.current_user
 
-    with :ok <- AttachmentsController.attachments_feature(user),
-         :ok <- text_gate(user, params),
-         :ok <- mtime_in_range(params),
+    with :ok <- mtime_in_range(params),
          {:ok, up} <- Uploads.start(user, conn.assigns.current_vault, params) do
       conn
       |> put_status(201)
@@ -221,19 +218,6 @@ defmodule EngramWeb.AttachmentUploadsController do
     :ok = Uploads.abort(conn.assigns.current_user, conn.assigns.current_vault, id)
     send_resp(conn, 204, "")
   end
-
-  # Same text-only gate as the single-request path, ahead of the context so
-  # it answers the upgrade 402 rather than a generic refusal.
-  defp text_gate(user, %{"path" => path} = params) when is_binary(path) do
-    mime = params["mime_type"]
-    mime = if is_binary(mime), do: mime, else: MimeWhitelist.detect_mime(path)
-
-    if AttachmentsController.text_only?(user) and not AttachmentsController.text_mime?(mime),
-      do: {:error, :attachment_must_be_text},
-      else: :ok
-  end
-
-  defp text_gate(_user, _params), do: :ok
 
   defp part_number(n) do
     case Integer.parse(n) do

@@ -57,7 +57,9 @@ defmodule Engram.Permissions do
   def vault_scope(%{assigns: assigns}), do: vault_scope(assigns)
 
   def vault_scope(assigns) when is_map(assigns) do
-    intersect(api_key_scope(assigns[:current_api_key]), oauth_part(assigns))
+    api_key_scope(assigns[:current_api_key])
+    |> intersect(oauth_part(assigns))
+    |> intersect(upload_link_part(assigns[:upload_link]))
   end
 
   @doc """
@@ -343,6 +345,10 @@ defmodule Engram.Permissions do
       %{vaults: _, default: _} = scope -> scope
     end
   end
+
+  # An upload-link session reaches its link's vault, write, and nothing else.
+  defp upload_link_part(nil), do: :all
+  defp upload_link_part(%{vault_id: id}), do: from_levels(%{to_string(id) => :write}, :none)
 
   # `oauth_access` is what `OAuthScopeEnforce` and `UserSocket` assign. A bare
   # `oauth_scope_vault_ids` (assigns built without either) is the pre-levels shape.

@@ -13,6 +13,7 @@ defmodule Engram.Auth.TokenResolver do
   alias Engram.Accounts
 
   @mcp_audience Engram.Token.mcp_audience()
+  @upload_session_prefix Engram.Attachments.UploadLinks.session_prefix()
 
   @spec resolve(any()) ::
           {:ok, Accounts.User.t()}
@@ -31,11 +32,26 @@ defmodule Engram.Auth.TokenResolver do
   The claim is read unverified, which is safe because it can only refuse: a
   forged token still fails verification on the surface that admits it.
   """
-  @spec resolve(any(), :rest | :mcp) ::
+  #
+  # `:upload_link` is `:rest` plus upload-link session tokens (`eul_`,
+  # `Engram.Attachments.UploadLinks`): such a token resolves ONLY there, to
+  # `{:ok, user, {:upload_link, link}}`; on `:rest` and `:mcp` it is
+  # `{:error, :invalid_token}`. Exactly three routes declare that surface.
+  @spec resolve(any(), :rest | :mcp | :upload_link) ::
           {:ok, Accounts.User.t()}
           | {:ok, Accounts.User.t(), Accounts.ApiKey.t()}
           | {:ok, Accounts.User.t(), :internal_jwt}
+          | {:ok, Accounts.User.t(), {:upload_link, Engram.Attachments.UploadLink.t()}}
           | {:error, atom() | keyword()}
+  def resolve(@upload_session_prefix <> _ = token, :upload_link) do
+    case Engram.Attachments.UploadLinks.resolve_session(token) do
+      {:ok, user, link} -> {:ok, user, {:upload_link, link}}
+      {:error, _} = err -> err
+    end
+  end
+
+  def resolve(token, :upload_link), do: resolve(token, :rest)
+
   def resolve(token, :mcp), do: resolve(token)
 
   def resolve(token, :rest) do
@@ -50,6 +66,9 @@ defmodule Engram.Auth.TokenResolver do
   end
 
   defp mcp_audience?(_), do: false
+
+  # An upload-link session token is never a credential outside its surface.
+  def resolve(@upload_session_prefix <> _), do: {:error, :invalid_token}
 
   def resolve("engram_" <> _ = raw_key) do
     case Accounts.validate_api_key(raw_key) do
