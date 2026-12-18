@@ -318,7 +318,7 @@ defmodule Engram.PromEx.Search do
           metric_prefix ++ [:keyword_shadow_overlap_top3, :percent],
           event_name: @keyword_shadow_event,
           measurement: :overlap_top3_pct,
-          description: "Share of the sparse top 3 in the kwsearch top 3, percent.",
+          description: "Shared hits over the longer of the two top 3s, percent.",
           reporter_options: Buckets.opts(ShareBuckets),
           keep: &(&1[:outcome] == :ok)
         ),
@@ -326,7 +326,7 @@ defmodule Engram.PromEx.Search do
           metric_prefix ++ [:keyword_shadow_overlap_top5, :percent],
           event_name: @keyword_shadow_event,
           measurement: :overlap_top5_pct,
-          description: "Share of the sparse top 5 in the kwsearch top 5, percent.",
+          description: "Shared hits over the longer of the two top 5s, percent.",
           reporter_options: Buckets.opts(ShareBuckets),
           keep: &(&1[:outcome] == :ok)
         ),

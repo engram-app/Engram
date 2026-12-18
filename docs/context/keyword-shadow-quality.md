@@ -14,19 +14,21 @@ Overlap figures are point (chunk) ids, top 10 of each leg.
 | Metric | Meaning |
 |---|---|
 | `engram_prom_ex_search_keyword_shadow_total{outcome}` | compares by outcome (`ok`, `busy`, `skipped`, `error`) |
-| `..._keyword_shadow_overlap_percent` | share of the sparse top 10 Tantivy also returned |
-| `..._keyword_shadow_overlap_top3_percent`, `_top5_percent` | same, top 3 / top 5 of each leg |
+| `..._keyword_shadow_overlap_percent` | share of the sparse top 10 Tantivy also returned (one-sided: a short sparse list fully inside Tantivy's reads 100) |
+| `..._keyword_shadow_overlap_top3_percent`, `_top5_percent` | symmetric: shared over the longer of the two top 3s / top 5s |
 | `..._keyword_shadow_jaccard_percent` | symmetric: shared / union of the two top 10s |
-| `..._keyword_shadow_top1_total{top1}` | `same` / `different` first hit |
+| `..._keyword_shadow_top1_total{top1}` | `same` / `different` first hit (two empty lists count as `same`) |
 | `..._keyword_shadow_tantivy_milliseconds`, `_sparse_milliseconds` | leg latency |
 
 ```promql
 # Median overlap and Jaccard over a day
 histogram_quantile(0.5, sum by (le) (increase(engram_prom_ex_search_keyword_shadow_overlap_percent_bucket[1d])))
 histogram_quantile(0.5, sum by (le) (increase(engram_prom_ex_search_keyword_shadow_jaccard_percent_bucket[1d])))
-# Share of compares whose top 10 matched fully (le="100" is inclusive since 2026-12-17)
-sum(increase(engram_prom_ex_search_keyword_shadow_overlap_percent_bucket{le="100"}[1d]))
-  - sum(increase(engram_prom_ex_search_keyword_shadow_overlap_percent_bucket{le="99"}[1d]))
+# Share of compares whose top 10s matched fully (Jaccard, so Tantivy extras count
+# against it; le="100" is inclusive since 2026-12-17)
+(sum(increase(engram_prom_ex_search_keyword_shadow_jaccard_percent_bucket{le="100"}[1d]))
+  - sum(increase(engram_prom_ex_search_keyword_shadow_jaccard_percent_bucket{le="99"}[1d])))
+  / sum(increase(engram_prom_ex_search_keyword_shadow_jaccard_percent_count[1d]))
 # Same first hit
 sum(increase(engram_prom_ex_search_keyword_shadow_top1_total{top1="same"}[1d]))
   / sum(increase(engram_prom_ex_search_keyword_shadow_top1_total[1d]))

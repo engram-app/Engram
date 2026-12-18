@@ -957,8 +957,9 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       assert_received {:shadow, m, %{outcome: :ok, top1: :different} = meta}
       assert Map.keys(meta) |> Enum.sort() == [:outcome, :top1]
-      # Sparse top 10 {b1, a1}, kwsearch {a1, a2, b1}: both found, 2 of 3 overall.
-      assert %{overlap_pct: 100, overlap_top3_pct: 100, jaccard_pct: 67} = m
+      # Sparse top 10 {b1, a1}, kwsearch {a1, a2, b1}: every sparse hit found
+      # (overlap 100), 2 shared of the longer top 3 and of the union (67).
+      assert %{overlap_pct: 100, overlap_top3_pct: 67, jaccard_pct: 67} = m
       assert is_float(m.sparse_ms)
       refute inspect({m, meta}) =~ a1
 

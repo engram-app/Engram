@@ -17,12 +17,12 @@ defmodule Engram.KeywordStore.Shadow do
 
   Emits `[:engram, :search, :keyword_shadow]` with `overlap` (share of the
   sparse top 10 that kwsearch also returned, 1.0 when both are empty; also
-  as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`), the same
-  share over each leg's top 3 and top 5 (`overlap_top3_pct`,
-  `overlap_top5_pct`), the symmetric `jaccard_pct` (shared over the union
-  of the two top 10s), `tantivy_ms` and `sparse_ms`, tagged `outcome`:
-  `ok`, `busy` (the sparse leg was refused by the gate), `skipped` while
-  the kwsearch circuit breaker is open (`Tantivy.Breaker`: no kwsearch
+  as a whole percent, `overlap_pct`, for `Engram.PromEx.Search`), the
+  shared ids over the longer of the two top 3s and top 5s
+  (`overlap_top3_pct`, `overlap_top5_pct`), the `jaccard_pct` (shared over
+  the union of the two top 10s; these three are symmetric), `tantivy_ms`
+  and `sparse_ms`, tagged `outcome`: `ok`, `busy` (the sparse leg was
+  refused by the gate), `skipped` while the kwsearch circuit breaker is open (`Tantivy.Breaker`: no kwsearch
   call, no sparse leg), or `error` when either leg failed (kwsearch down or
   rebuilding counts here, not in the live fallback counter); and `top1`,
   `same` or `different` first hit (`none` unless ok). All on point (chunk)
@@ -132,9 +132,9 @@ defmodule Engram.KeywordStore.Shadow do
   @doc """
   How two ranked id lists (kwsearch's, then the sparse store's) agree:
   `overlap` (and `overlap_pct`) over the whole lists, `overlap_top3_pct`
-  and `overlap_top5_pct` over each leg's first 3 and 5, the symmetric
-  `jaccard_pct`, and `top1` (`:same` or `:different`). Two empty lists
-  agree fully.
+  and `overlap_top5_pct` (shared over the longer of the two first 3s and
+  5s), the `jaccard_pct` (these three are symmetric), and `top1` (`:same`
+  or `:different`). Two empty lists agree fully.
   """
   @spec quality([String.t()], [String.t()]) :: map()
   def quality(tantivy, sparse) do
@@ -159,15 +159,20 @@ defmodule Engram.KeywordStore.Shadow do
     end
   end
 
-  defp top_overlap(tantivy, sparse, k),
-    do: overlap(MapSet.new(Enum.take(tantivy, k)), MapSet.new(Enum.take(sparse, k)))
-
-  defp jaccard(tantivy, sparse) do
-    case MapSet.size(MapSet.union(tantivy, sparse)) do
-      0 -> 1.0
-      n -> MapSet.size(MapSet.intersection(tantivy, sparse)) / n
-    end
+  # Shared over the longer of the two top k, so it reads the same whichever
+  # leg came back short (kwsearch {a, b, c} vs sparse {a} is 1 of 3, not 100).
+  # Both full, that is shared / k; both empty, full agreement.
+  defp top_overlap(tantivy, sparse, k) do
+    {t, s} = {MapSet.new(Enum.take(tantivy, k)), MapSet.new(Enum.take(sparse, k))}
+    shared_over(t, s, max(MapSet.size(t), MapSet.size(s)))
   end
+
+  defp jaccard(tantivy, sparse),
+    do: shared_over(tantivy, sparse, MapSet.size(MapSet.union(tantivy, sparse)))
+
+  # Shared ids over `n`; nothing on either side (n = 0) is full agreement.
+  defp shared_over(_t, _s, 0), do: 1.0
+  defp shared_over(t, s, n), do: MapSet.size(MapSet.intersection(t, s)) / n
 
   defp pct(share), do: round(share * 100)
 
