@@ -4,7 +4,7 @@ import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError, setTokenGetter } from "@/api/client";
 import { isBlockedFileName, setLinkServerFeatures } from "@/api/server-features";
 import { useT } from "@/i18n/locale-provider";
-import { untranslated } from "@/i18n/ui-text";
+import type { UIText } from "@/i18n/ui-text";
 import { SegmentCoreUnavailable } from "@/lib/engram-core";
 import { heading } from "@/lib/ui-classes";
 import { formatBytes } from "@/viewer/attachment-preview";
@@ -84,7 +84,7 @@ function Uploader({ session }: { session: LinkSession }) {
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [stopped, setStopped] = useState(false);
-	const [rejected, setRejected] = useState<string[]>([]);
+	const [rejected, setRejected] = useState<UIText[]>([]);
 
 	const done = rows.filter((r) => r.state === "done");
 	const doneBytes = done.reduce((sum, r) => sum + r.file.size, 0);
@@ -144,7 +144,7 @@ function Uploader({ session }: { session: LinkSession }) {
 	}
 
 	function accept(files: File[]) {
-		const bad: string[] = [];
+		const bad: UIText[] = [];
 		let filesLeft =
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
@@ -243,7 +243,7 @@ function Uploader({ session }: { session: LinkSession }) {
 			{rejected.length > 0 && (
 				<ul role="alert">
 					{rejected.map((r) => (
-						<li key={r}>{untranslated(r)}</li>
+						<li key={r}>{r}</li>
 					))}
 				</ul>
 			)}
