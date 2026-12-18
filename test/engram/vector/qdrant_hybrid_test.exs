@@ -13,6 +13,10 @@ defmodule Engram.Vector.QdrantHybridTest do
     # budget. Under full-suite load a Bypass reply can starve past it, which
     # reads as `%Req.TransportError{reason: :timeout}`, not a real failure.
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
+    # Equal leg weights: this file pins fusion mechanics (ties, fuse-once,
+    # scope); the tuned weights are covered in search/fusion_test.exs.
+    ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+    ServiceConfig.put_override(:fusion_exact_keyword_weight_pct, 100)
     %{bypass: bypass}
   end
 

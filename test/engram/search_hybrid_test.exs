@@ -23,6 +23,10 @@ defmodule Engram.SearchHybridTest do
     # — surfacing as `%Req.TransportError{reason: :timeout}`, which reads like
     # a query-construction bug.
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
+    # Equal leg weights: this file pins fusion mechanics (ties, fuse-once,
+    # scope); the tuned weights are covered in search/fusion_test.exs.
+    ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+    ServiceConfig.put_override(:fusion_exact_keyword_weight_pct, 100)
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
     vault = insert(:vault, user: user)
     %{bypass: bypass, user: user, vault: vault}
