@@ -632,17 +632,10 @@ defmodule Engram.Attachments.UploadLinks do
         if MapSet.size(resettable) == 0 do
           locked
         else
-          {:ok, old} = open_sources(locked, dek)
-          fresh = Map.new(files, &{&1["file_id"], &1})
-
-          sources =
-            Enum.map(old, fn src ->
-              if MapSet.member?(resettable, src["file_id"]),
-                do: Map.get(fresh, src["file_id"], src),
-                else: src
-            end)
-
-          {ct, nonce} = seal_sources(sources, dek, locked.id)
+          # The call's own files, every URL fresh: the same ids as the row
+          # (the files key matched), and a finished import's sources were
+          # already dropped, so there is nothing older worth keeping.
+          {ct, nonce} = seal_sources(files, dek, locked.id)
 
           reset =
             Map.new(resettable, fn file_id ->

@@ -152,8 +152,9 @@ defmodule Engram.Attachments.RemoteImportTest do
     end
   end
 
+  # `get_attachment/3` answers `{:ok, nil}` for a path with no live row.
   defp live?(user, vault, path),
-    do: match?({:ok, _}, Attachments.get_attachment(user, vault, path))
+    do: match?({:ok, %Attachment{}}, Attachments.get_attachment_meta(user, vault, path))
 
   defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
 
@@ -347,6 +348,17 @@ defmodule Engram.Attachments.RemoteImportTest do
              }
 
       assert :ok = perform_job(SealAttachment, job.args)
+
+      # The sealed row reads once its verify pass ran, as every staged row.
+      {:ok, %Attachment{} = att} = Attachments.get_attachment_meta(user, vault, "Inbox/video.csv")
+      %Ecto.Changeset{changes: %{args: args}} = Engram.Attachments.Verify.job(att)
+
+      assert :ok =
+               perform_job(
+                 Engram.Workers.VerifyAttachment,
+                 Map.new(args, fn {k, v} -> {to_string(k), v} end)
+               )
+
       assert read!(user, vault, "Inbox/video.csv") == body
       assert [%{"status" => "committed"}] = RemoteImport.status(user, vault, link)
     end

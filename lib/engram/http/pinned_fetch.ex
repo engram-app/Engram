@@ -120,8 +120,15 @@ defmodule Engram.Http.PinnedFetch do
           {:halt, result} -> result
         end
 
-      {:error, _conn, error, _responses} ->
-        {:error, {:transport_error, :recv, reason_of(error)}}
+      # The frames that arrived before the error still reach the callback
+      # first, so it can decide on them (a declared length over a cap is
+      # that refusal, not a transport error, even when the same packet then
+      # broke the parser with bytes past the declared length).
+      {:error, _conn, error, responses} ->
+        case Enum.reduce_while(responses, {:cont, acc}, &step(&1, &2, ref, fun)) do
+          {:halt, result} -> result
+          {:cont, _acc} -> {:error, {:transport_error, :recv, reason_of(error)}}
+        end
     end
   end
 

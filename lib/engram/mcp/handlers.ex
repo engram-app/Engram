@@ -864,7 +864,8 @@ defmodule Engram.MCP.Handlers do
 
       {:ok,
        "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
-         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}."}
+         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}.",
+       %{"items" => shape.items, "hosts" => shape.hosts, "fields" => shape.fields}}
     else
       {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
     end

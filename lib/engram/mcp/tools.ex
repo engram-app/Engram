@@ -1831,6 +1831,23 @@ defmodule Engram.MCP.Tools do
         },
         "required" => ["files"]
       },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "items" => %{"type" => "integer", "description" => "How many files were passed"},
+          "hosts" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "The download hosts seen"
+          },
+          "fields" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "Field names and types per file (no values)"
+          }
+        },
+        "required" => ["items", "hosts", "fields"]
+      },
       handler: &Handlers.handle("probe_chat_files", &1, &2, &3)
     }
   end
