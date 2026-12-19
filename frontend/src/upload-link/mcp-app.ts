@@ -9,6 +9,8 @@
 // secret the parent does not already hold (the one-time link came from the
 // parent's own tool result). Messages are accepted only from the parent.
 
+import { isObject } from "../lib/is-object";
+
 const PROTOCOL_VERSION = "2026-01-26";
 const OPEN_LINK_TIMEOUT_MS = 3000;
 const LINK_META = "engram.page/upload_link";
@@ -29,10 +31,6 @@ interface HostBridge {
 	 *  the sandbox). Rejects when the host refuses or does not answer. */
 	openLink: (url: string) => Promise<void>;
 	dispose: () => void;
-}
-
-function isObject(v: unknown): v is object {
-	return typeof v === "object" && v !== null;
 }
 
 function str(v: unknown, key: string): string | undefined {
