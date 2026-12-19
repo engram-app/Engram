@@ -827,17 +827,15 @@ defmodule Engram.Release do
 
   # A role provisioned outside the app is optional to boot: a failed ALTER
   # (say the master lacks ADMIN OPTION on a role someone else re-created)
-  # must not crash-loop every task over a metrics scrape. The warning names
-  # only the SQLSTATE: Postgrex.Error's message embeds the statement, and so
-  # the verifier.
+  # must not crash-loop every task over a metrics scrape. The warning goes
+  # through Metadata.safe_reason/1 (severity, SQLSTATE, name): Postgrex.Error's
+  # own message embeds the statement, and so the verifier.
   defp alter_role_password(repo, role, env_var, password, :skip_if_missing) do
     alter_role_password(repo, role, env_var, password, :alter)
   rescue
     e in Postgrex.Error ->
-      code = if e.postgres, do: e.postgres.pg_code, else: "connection"
-
       Logger.warning(
-        "#{role} password from #{env_var} not applied: SQLSTATE #{code}",
+        "#{role} password from #{env_var} not applied: #{Metadata.safe_reason(e)}",
         Metadata.with_category(:warning, :boot, [])
       )
   end

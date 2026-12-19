@@ -522,9 +522,10 @@ defmodule Engram.ReleaseTest do
       assert log =~ "42501"
       # Rendered by the shared Postgrex.Error redactor (severity, SQLSTATE,
       # name), the same shape every other boot and job error logs.
-      assert log =~ Engram.Logger.Metadata.safe_reason(%Postgrex.Error{
-               postgres: %{severity: "ERROR", pg_code: "42501", code: :insufficient_privilege}
-             })
+      assert log =~
+               Engram.Logger.Metadata.safe_reason(%Postgrex.Error{
+                 postgres: %{severity: "ERROR", pg_code: "42501", code: :insufficient_privilege}
+               })
 
       refute log =~ "SCRAM-SHA-256"
       refute log =~ "metrics-plaintext-marker"
