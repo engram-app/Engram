@@ -382,6 +382,40 @@ defmodule Engram.Workers.InactivityCleanupTest do
   end
 
   describe "per-user limit overrides" do
+    # The soft-delete sweep runs before the 60-day rung. A delete override
+    # below 80 puts an unwarned user in both: they get the final notice, and
+    # must not then get the milder first warning after it in the same run.
+    test "a delete override below 80: one final notice, no 60-day after it" do
+      user = insert(:user)
+      set_last_active(user.id, 65)
+
+      insert(:user_limit_override,
+        user: user,
+        key: "inactivity_delete_days",
+        value: %{"v" => 60}
+      )
+
+      test_pid = self()
+
+      # A stub, not an expect: an over-call raise would be swallowed by the
+      # sweep's per-user catch, so count the sends instead.
+      stub(Engram.Email.ProviderMock, :send, fn _to, subject, _html, _opts ->
+        send(test_pid, {:sent, subject})
+        :ok
+      end)
+
+      assert :ok = perform_job(InactivityCleanup, %{})
+
+      assert_received {:sent, final}
+      assert final =~ "final notice"
+      refute_received {:sent, _}
+
+      reloaded = Repo.reload!(user)
+      assert %DateTime{} = reloaded.inactivity_warning_80_at
+      assert is_nil(reloaded.inactivity_warning_60_at)
+      assert is_nil(reloaded.deleted_at)
+    end
+
     test "inactivity_warnings_exempt=true override suppresses 60-day warning" do
       user = insert(:user)
       set_last_active(user.id, 65)

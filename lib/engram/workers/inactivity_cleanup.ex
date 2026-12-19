@@ -125,9 +125,14 @@ defmodule Engram.Workers.InactivityCleanup do
         from(u in User,
           join: m in "usage_meters",
           on: m.user_id == u.id,
+          # Already final-noticed this idle period (the soft-delete sweep,
+          # which runs first, under a delete override below 80): no
+          # milder warning after it.
           where:
             is_nil(u.deleted_at) and
               is_nil(field(u, ^warned_field)) and
+              (is_nil(u.inactivity_warning_80_at) or
+                 u.inactivity_warning_80_at < m.last_active_at) and
               m.last_active_at < ^cutoff and
               m.last_active_at >= ^floor_cutoff,
           # Oldest first: under the mail cap, the users nearest to ageing out
