@@ -423,6 +423,10 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # The readiness probe's own one-connection pool: `SELECT 1` and a
     # timeout. No Logger call, never touches content, path, title or a query.
     "lib/engram/health_probe.ex",
+    # Key rotation by overlap: tries keys on a caller-supplied verify fun.
+    # No Logger call; sees only keys and opaque tokens, never content,
+    # path, title or a query.
+    "lib/engram/key_ring.ex",
     "lib/engram/runtime_config.ex",
     "lib/engram/schema.ex",
     "lib/engram/secrets.ex",
