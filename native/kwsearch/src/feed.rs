@@ -601,11 +601,18 @@ fn save_epoch(dir: &Path, e: &Epoch) -> std::io::Result<()> {
 }
 
 /// Write-then-rename, fsynced: a crash leaves the old file or the new one.
+/// The directory is fsynced after the rename so the rename itself is on
+/// disk before the caller goes on. Without it a power cut can keep a later
+/// rename and lose an earlier one: `save_round` relies on `held` landing
+/// before `round` (`held` behind `round` reads as an older binary's run, so
+/// gen 2+ reload and the carry is dropped). No test can cut power; the
+/// tests only show the extra fsync works on a real directory.
 fn save_file(dir: &Path, name: &str, body: &str) -> std::io::Result<()> {
     let tmp = dir.join(format!("{name}.tmp"));
     std::fs::write(&tmp, body)?;
     std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(tmp, dir.join(name))
+    std::fs::rename(tmp, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
 }
 
 #[derive(Default)]
