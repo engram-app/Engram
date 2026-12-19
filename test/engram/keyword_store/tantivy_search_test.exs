@@ -529,9 +529,29 @@ defmodule Engram.KeywordStore.TantivySearchTest do
   describe "keyword read counter" do
     @read_event [:engram, :search, :keyword_read]
 
+    # The telemetry handler is global: tests running concurrently emit the
+    # same event. Forward only events emitted from this test's own process.
+    defp attach_own_read_events do
+      test_pid = self()
+      ref = make_ref()
+      id = {__MODULE__, ref}
+
+      :telemetry.attach(
+        id,
+        @read_event,
+        fn event, measurements, metadata, _ ->
+          if self() == test_pid, do: send(test_pid, {event, ref, measurements, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+      ref
+    end
+
     test "store tantivy: one read counted as tantivy",
          %{kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
-      ref = :telemetry_test.attach_event_handlers(self(), [@read_event])
+      ref = attach_own_read_events()
       kwsearch(kw, 200, %{"hits" => [[z, 9.0]]})
 
       {{:ok, _}, _} = keyword_search(user, vault)
@@ -543,7 +563,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     test "store tantivy without the feed: counted as sparse, what actually answered",
          %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
       ServiceConfig.put_override(:keyword_feed, false)
-      ref = :telemetry_test.attach_event_handlers(self(), [@read_event])
+      ref = attach_own_read_events()
       sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
 
       {{:ok, _}, _} = keyword_search(user, vault)
