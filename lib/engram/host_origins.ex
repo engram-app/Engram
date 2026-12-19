@@ -18,11 +18,7 @@ defmodule Engram.HostOrigins do
   def parse(""), do: nil
 
   def parse(raw) when is_binary(raw) do
-    hosts =
-      raw
-      |> String.split(",", trim: true)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+    hosts = Engram.RuntimeConfig.csv_list(raw)
 
     case hosts do
       [] ->

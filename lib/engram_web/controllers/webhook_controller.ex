@@ -6,12 +6,11 @@ defmodule EngramWeb.WebhookController do
   alias Engram.Email.Suppression
   alias Engram.Logger.Metadata
   alias Engram.Webhooks.Idempotency, as: WebhookIdempotency
+  alias Engram.Webhooks.Paddle, as: PaddleSignature
   alias Engram.Webhooks.Svix
   alias EngramWeb.Webhooks.PostHogForwarder
 
   require Logger
-
-  @max_signature_age_seconds 300
 
   def clerk(conn, _params) do
     with {:ok, sig_header} <- get_header(conn, "svix-signature"),
@@ -276,51 +275,15 @@ defmodule EngramWeb.WebhookController do
     end
   end
 
-  # Paddle signs notifications as HMAC-SHA256("<ts>:<body>") with the
-  # notification secret. The header is `ts=<unix>;h1=<hex>`, semicolon-
-  # delimited. Reject anything older than @max_signature_age_seconds to
-  # prevent replay.
+  # Multi-secret check lives in Engram.Webhooks.Paddle. The matched index
+  # (a number, never the secret) rides on every log line of this request so
+  # ops can see when a rotated-out secret stops being used.
   defp verify_signature(payload, sig_header) do
-    with {:ok, secret} <- fetch_notification_secret(),
-         {:ok, timestamp} <- extract_timestamp(sig_header),
-         {:ok, expected_sig} <- extract_h1_signature(sig_header),
-         :ok <- Svix.check_age(timestamp, @max_signature_age_seconds) do
-      signed_payload = "#{timestamp}:#{payload}"
+    secrets = Application.get_env(:engram, :paddle_notification_secret)
 
-      computed =
-        :crypto.mac(:hmac, :sha256, secret, signed_payload)
-        |> Base.encode16(case: :lower)
-
-      if Plug.Crypto.secure_compare(computed, expected_sig) do
-        :ok
-      else
-        {:error, "invalid signature"}
-      end
-    end
-  end
-
-  # Fail clearly when PADDLE_NOTIFICATION_SECRET is missing rather than letting
-  # :crypto.mac/4 crash on a nil key. The 400 the caller emits is appropriate:
-  # we cannot verify, so we cannot accept.
-  defp fetch_notification_secret do
-    case Application.get_env(:engram, :paddle_notification_secret) do
-      nil -> {:error, "webhook secret not configured"}
-      "" -> {:error, "webhook secret not configured"}
-      secret when is_binary(secret) -> {:ok, secret}
-    end
-  end
-
-  defp extract_timestamp(header) do
-    case Regex.run(~r/(?:^|;)ts=([^;]*)/, header) do
-      [_, ts] -> {:ok, ts}
-      _ -> {:error, "invalid signature format"}
-    end
-  end
-
-  defp extract_h1_signature(header) do
-    case Regex.run(~r/h1=([a-f0-9]+)/, header) do
-      [_, sig] -> {:ok, sig}
-      _ -> {:error, "invalid signature format"}
+    with {:ok, index} <- PaddleSignature.verify(payload, sig_header, secrets) do
+      Logger.metadata(paddle_secret_index: index)
+      :ok
     end
   end
 

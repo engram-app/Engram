@@ -485,7 +485,7 @@ end
 # Comma-separated user ids the v5 pass rebuilds last (`Rebuild.rebuild_order/1`).
 if last_users = System.get_env("REBUILD_LAST_USERS") do
   ids =
-    for id <- last_users |> String.split(",") |> Enum.map(&String.trim/1), id != "" do
+    for id <- Engram.RuntimeConfig.csv_list(last_users) do
       case Ecto.UUID.cast(id) do
         {:ok, uuid} -> uuid
         :error -> raise "REBUILD_LAST_USERS must be comma-separated user ids, got #{inspect(id)}"
@@ -722,6 +722,8 @@ if config_env() != :test do
     config :engram, :paddle_api_key, api_key
   end
 
+  # Comma-separated to rotate with no rejected window: `old,new` (see
+  # Engram.Webhooks.Paddle).
   if secret = System.get_env("PADDLE_NOTIFICATION_SECRET") do
     config :engram, :paddle_notification_secret, secret
   end

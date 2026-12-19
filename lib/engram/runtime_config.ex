@@ -41,6 +41,16 @@ defmodule Engram.RuntimeConfig do
   # Never use it for data you care about.
   @dev_encryption_master_key "uB2okhpf1lb6quoXIk+ZVIQDenCUnGnZuTb8IA/iZ4w="
 
+  @doc """
+  A comma-separated env value as a list: each entry trimmed, empty entries
+  dropped, `nil` as `[]`. The one parser for every list-valued env var.
+  """
+  @spec csv_list(String.t() | nil) :: [String.t()]
+  def csv_list(nil), do: []
+
+  def csv_list(raw) when is_binary(raw),
+    do: raw |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+
   @doc "The public, dev-only `ENCRYPTION_MASTER_KEY` (see `encryption_master_key/2`)."
   @spec dev_encryption_master_key() :: String.t()
   def dev_encryption_master_key, do: @dev_encryption_master_key
@@ -146,10 +156,7 @@ defmodule Engram.RuntimeConfig do
   @spec clerk_authorized_parties((String.t() -> String.t() | nil)) :: [String.t()]
   def clerk_authorized_parties(getenv) do
     parties =
-      (getenv.("CLERK_AUTHORIZED_PARTIES") || "")
-      |> String.split(",", trim: true)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+      csv_list(getenv.("CLERK_AUTHORIZED_PARTIES"))
 
     if parties == [] and getenv.("ENGRAM_SAAS_ONLY") == "true" do
       raise "ENGRAM_SAAS_ONLY=true requires CLERK_AUTHORIZED_PARTIES (the app origins); an " <>
@@ -298,8 +305,7 @@ defmodule Engram.RuntimeConfig do
   # (current, next), each at least 32 bytes. A short key is a typo or a
   # placeholder, and a third key cannot be told apart from a mistake.
   defp token_keys(raw) do
-    keys =
-      (raw || "") |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+    keys = csv_list(raw)
 
     cond do
       keys == [] ->
