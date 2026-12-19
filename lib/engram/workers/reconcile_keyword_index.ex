@@ -287,11 +287,17 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     }
 
     {result, walk, stats} = advance(walk, budget, %{pushed: 0, skipped: 0})
-    result = if result == :finished, do: finished(walk, epoch, now), else: result
+    result = settle(result, walk, epoch, now)
 
     run_event(stats, result, walk["mode"])
     result
   end
+
+  # `advance/3` ends a run `:finished`, `:more` (budget spent) or `:halted`
+  # (error); only a finished walk is settled into `:more`, `:done` or a
+  # `rebuilt` result.
+  defp settle(:finished, walk, epoch, now), do: finished(walk, epoch, now)
+  defp settle(result, _walk, _epoch, _now) when result in [:more, :halted], do: result
 
   # A finished walk. A clean full walk of a rebuilding generation says
   # rebuilt, except a side load's, which runs its verify walk first

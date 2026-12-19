@@ -46,7 +46,7 @@ defmodule Engram.KeywordIndex.QdrantSparse do
   @query_chars 4096
 
   @doc "Characters of a query the keyword leg reads (word pairs too)."
-  @spec query_chars() :: pos_integer()
+  @spec query_chars() :: 4096
   def query_chars, do: @query_chars
 
   # A capped document is scored as if it were at most `@cap_len_avgdls` x
