@@ -19,8 +19,8 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   reasons; a response body is never returned or logged (F15).
   """
 
-  alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.KeywordStore.Tantivy.Gens
+  alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.KeywordStore.Tantivy.Token
   alias Engram.Logger.Metadata
   alias Engram.ServiceConfig
