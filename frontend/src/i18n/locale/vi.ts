@@ -174,6 +174,7 @@ export default {
 	"Current Plan": "Gói hiện tại",
 	Free: "Miễn phí",
 	"{count} days remaining in your free trial.": {
+		one: "Còn {count} ngày trong bản dùng thử miễn phí của bạn.",
 		other: "Còn {count} ngày trong thời gian dùng thử miễn phí của bạn.",
 	},
 	"No invoice is available for this transaction.": "Không có hóa đơn cho giao dịch này.",
@@ -184,10 +185,12 @@ export default {
 		"Tái nạp {perDay} token mỗi ngày. Đủ token lại vào lúc {date}.",
 	"All tokens are available.": "Tất cả mã thông báo đều khả dụng.",
 	"{count} notes have keyword search only, until {date}.": {
+		one: "{count} ghi chú chỉ có tìm kiếm theo từ khóa, đến {date}.",
 		other: "{count} ghi chú chỉ tìm kiếm theo từ khóa, đến {date}.",
 	},
 	"{count} notes have keyword search only, until the budget refills.": {
-		other: "{count} ghi chú chỉ tìm kiếm theo từ khóa, cho đến khi hết ngân sách.",
+		one: "{count} ghi chú chỉ tìm kiếm theo từ khóa, cho đến khi đủ dung lượng.",
+		other: "{count} ghi chú chỉ tìm được bằng tìm kiếm theo từ khóa, cho đến khi hết ngân sách.",
 	},
 	"Loading current connection…": "Đang tải kết nối hiện tại…",
 	"Disconnected. Retry the new connection now.": "Đã ngắt kết nối. Thử kết nối mới ngay bây giờ.",
@@ -359,11 +362,13 @@ export default {
 		"Một đoạn văn là một phần có thể tìm kiếm của một ghi chú. Vượt quá giới hạn này, các ghi chú cũ hơn chỉ được tìm thấy bằng từ khóa (các từ chính xác, không phải ý nghĩa). Không có gì bị xóa.",
 	"Your full-search passages are used up. {count} older notes are found by keyword only (exact words, not meaning). Nothing is deleted. Upgrade to bring full search back.":
 		{
+			one: "Bạn đã sử dụng hết lượt tìm kiếm toàn diện. {count} ghi chú cũ được tìm thấy theo từ khóa (chính xác, không phải theo nghĩa). Không có gì bị xóa. Nâng cấp để sử dụng lại tính năng tìm kiếm toàn diện.",
 			other:
-				"Các đoạn văn tìm kiếm đầy đủ của bạn đã hết. {count} ghi chú cũ hơn chỉ được tìm thấy theo từ khóa (từ chính xác, không phải nghĩa). Không có gì bị xóa. Nâng cấp để kích hoạt lại tìm kiếm đầy đủ.",
+				"Bạn đã sử dụng hết lượt tìm kiếm toàn diện. {count} ghi chú cũ được tìm thấy chỉ bằng từ khóa (từ chính xác, không phải ý nghĩa). Không có gì bị xóa. Nâng cấp để sử dụng lại tính năng tìm kiếm toàn diện.",
 		},
 	"{count} notes are found by keyword only (exact words, not meaning).": {
-		other: "{count} ghi chú được tìm thấy chỉ bằng từ khóa (từ chính xác, không phải ý nghĩa).",
+		one: "{count}. Ghi chú chỉ được tìm thấy theo từ khóa chính xác.",
+		other: "Tìm thấy {count} ghi chú chỉ theo từ khóa (từ chính xác, không phải nghĩa).",
 	},
 	"All vaults, including ones you create later":
 		"Tất cả kho lưu trữ, bao gồm cả những kho bạn tạo sau này",
@@ -475,8 +480,8 @@ export default {
 	"Creating…": "Đang tạo...",
 	Create: "Tạo",
 	default: "mặc định",
-	"{count} notes": { other: "{count} ghi chú" },
-	"{count} files": { other: "{count} tệp" },
+	"{count} notes": { one: "{count} ghi chú", other: "{count} ghi chú" },
+	"{count} files": { one: "{count} tệp", other: "{count} tệp" },
 	text: "văn bản",
 	"What kind of note this is. Search can filter on it.":
 		"Loại ghi chú này là gì. Tìm kiếm có thể lọc theo.",
@@ -583,11 +588,11 @@ export default {
 		"Lưu ý: bạn đã đạt giới hạn thiết bị của gói Free ({count}). Kết nối thiết bị này sẽ ngắt kết nối {device}, thiết bị này sẽ ngừng nhận các thay đổi đồng bộ. {upgrade} để giữ cả hai thiết bị kết nối.",
 	"{device} is asking to sync with your Engram account.":
 		"{device} đang yêu cầu đồng bộ hóa với tài khoản Engram của bạn.",
-	"{count} minutes ago": { other: "Cách đây {count} phút" },
-	"{count} hours ago": { other: "{count} giờ trước" },
-	"{count} days ago": { other: "{count} ngày trước" },
-	"{count} months ago": { other: "{count} tháng trước" },
-	"{count} years ago": { other: "{count} năm trước" },
+	"{count} minutes ago": { one: "{count} phút trước", other: "Cách đây {count} phút" },
+	"{count} hours ago": { one: "{count} giờ trước", other: "{count} giờ trước" },
+	"{count} days ago": { one: "{count} ngày trước", other: "{count} ngày trước" },
+	"{count} months ago": { one: "{count} tháng trước", other: "{count} tháng trước" },
+	"{count} years ago": { one: "{count} năm trước", other: "{count} năm trước" },
 	"Android device": "Thiết bị Android",
 	"Windows PC": "Máy tính Windows",
 	"Linux PC": "Máy tính Linux",
@@ -734,6 +739,7 @@ export default {
 	"Not now": "Không hiện tại",
 	"My Vault": "Kho lưu trữ của tôi",
 	"{count} days left in your trial.": {
+		one: "Còn {count} ngày trong thời gian dùng thử của bạn.",
 		other: "Còn {count} ngày trong thời gian dùng thử của bạn.",
 	},
 	"Collapse sidebar": "Thu gọn thanh bên",
@@ -813,7 +819,7 @@ export default {
 		"Chúng tôi lập chỉ mục cho từng {type} một, vì vậy việc thêm một {type} vào ghi chú của bạn có thể cải thiện kết quả tìm kiếm. Lọc theo loại ở đây để chỉ xem các ghi chú thuộc loại đó.",
 	"It is also the one field required by the {okf}, an open standard that Engram follows. Filling it in keeps your notes portable to any other app that reads OKF.":
 		"Đây cũng là trường bắt buộc theo tiêu chuẩn mở {okf}, mà Engram tuân theo. Điền vào nó giúp ghi chú của bạn có thể sử dụng được trên bất kỳ ứng dụng nào khác hỗ trợ OKF.",
-	"{count} results": { other: "{count} kết quả" },
+	"{count} results": { one: "{count} kết quả", other: "{count} kết quả" },
 	"Sidebar views": "Chế độ hiển thị thanh bên",
 	"User menu": "Menu người dùng",
 	Settings: "Cài đặt",
@@ -853,10 +859,10 @@ export default {
 	"Charge full amount now": "Tính phí toàn bộ số tiền ngay bây giờ",
 	"Prorated at next billing": "Tính phí số tiền tương ứng vào kỳ thanh toán tiếp theo",
 	"Full charge at next billing": "Tính phí toàn bộ số tiền vào kỳ thanh toán tiếp theo",
-	"{count} days": { other: "{count} ngày" },
-	"{count} weeks": { other: "{count} tuần" },
-	"{count} months": { other: "{count} tháng" },
-	"{count} years": { other: "{count} năm" },
+	"{count} days": { one: "{count} ngày", other: "{count} ngày" },
+	"{count} weeks": { one: "{count} tuần", other: "{count} tuần" },
+	"{count} months": { one: "{count} tháng", other: "{count} tháng" },
+	"{count} years": { one: "{count} năm", other: "{count} năm" },
 	Card: "Thẻ",
 	"{brand} ending {last4}": "{brand} kết thúc {last4}",
 	"Korea local card": "Thẻ thanh toán tại Hàn Quốc",
@@ -1262,6 +1268,7 @@ export default {
 	Actions: "Hành động",
 	"No vaults yet.": "Chưa có kho lưu trữ nào.",
 	"Your {plan} plan allows {count} vaults. Upgrade for more vaults.": {
+		one: "Gói {plan} của bạn cho phép {count} kho lưu trữ. Nâng cấp để có thêm kho lưu trữ.",
 		other: "Gói {plan} của bạn cho phép {count} kho lưu trữ. Nâng cấp để có thêm kho lưu trữ.",
 	},
 	"Vault moved to trash": "Kho lưu trữ đã được chuyển vào thùng rác",
@@ -1275,7 +1282,7 @@ export default {
 		"Nó sẽ được chuyển đến thùng rác và {recoverable}, sau đó bị xóa vĩnh viễn.",
 	"This only deletes the copy stored on Engram. Files already {synced} stay where they are.":
 		"Điều này chỉ xóa bản sao được lưu trữ trên Engram. Các tệp đã {synced} vẫn ở nguyên vị trí.",
-	"{count} attachments": { other: "{count} tệp đính kèm" },
+	"{count} attachments": { one: "{count} tệp đính kèm", other: "{count} tệp đính kèm" },
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Khôi phục sẽ vượt quá giới hạn kho lưu trữ của bạn. Hãy nâng cấp hoặc xóa một kho lưu trữ khác trước.",
 	"Vault restored": "Kho lưu trữ đã được khôi phục",
@@ -1315,8 +1322,8 @@ export default {
 	"{files} files and {bytes} left. Link expires {when}.":
 		"Còn {files} tệp và {bytes} dung lượng. Liên kết hết hạn sau {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		other:
-			"{count} tệp đã được thêm vào {folder}. Bạn có thể đóng tab này và thông báo cho trợ lý.",
+		one: "{count} tệp đã được thêm vào {folder}. Bạn có thể đóng tab này và nói với trợ lý.",
+		other: "Đã thêm {count} tệp vào {folder}. Bạn có thể đóng tab này và thông báo cho trợ lý.",
 	},
 	"Click to rename": "Nhấp để đổi tên",
 	"File details": "Chi tiết tệp",
@@ -1358,8 +1365,11 @@ export default {
 	file: "tệp",
 	"Uploaded {name} to {folder}": "Đã tải {name} lên {folder}",
 	"Uploaded {name}": "Đã tải {name}",
-	"Uploaded {count} files to {folder}": { other: "Đã tải lên {count} tệp vào {folder}" },
-	"Uploaded {count} files": { other: "Đã tải lên {count} tệp" },
+	"Uploaded {count} files to {folder}": {
+		one: "Đã tải lên {count} tệp vào {folder}",
+		other: "Đã tải lên {count} tệp vào {folder}",
+	},
+	"Uploaded {count} files": { one: "Đã tải lên {count} tệp", other: "Đã tải lên {count} tệp" },
 	"Uploading…": "Đang tải lên…",
 	"Waiting to retry": "Đang chờ thử lại",
 	"{size} · {type}": "{size} · {type}",
@@ -1447,7 +1457,10 @@ export default {
 	Duplicated: "Đã trùng lặp",
 	"Failed to load folders.": "Không thể tải thư mục.",
 	"No notes yet.": "Chưa có ghi chú nào.",
-	"Copied {count} wikilinks": { other: "Đã sao chép {count} liên kết Wiki" },
+	"Copied {count} wikilinks": {
+		one: "Đã sao chép {count} liên kết Wiki",
+		other: "Đã sao chép {count} liên kết Wiki",
+	},
 	"Rename note": "Đổi tên ghi chú",
 	"Note text": "Nội dung ghi chú",
 	"Note options": "Tùy chọn ghi chú",
@@ -1641,13 +1654,22 @@ export default {
 	Edit: "Chỉnh sửa",
 	Raw: "Thô",
 	Reading: "Đọc",
-	"Move {count} items to…": { other: "Di chuyển {count} mục đến…" },
-	"Copy {count} wikilinks": { other: "Sao chép {count} liên kết Wiki" },
-	"Delete {count} items": { other: "Xóa {count} mục" },
+	"Move {count} items to…": {
+		one: "Di chuyển {count} mục đến…",
+		other: "Di chuyển {count} mục đến…",
+	},
+	"Copy {count} wikilinks": {
+		one: "Sao chép {count} liên kết Wiki",
+		other: "Sao chép {count} liên kết Wiki",
+	},
+	"Delete {count} items": { one: "Xóa {count} mục", other: "Xóa {count} mục" },
 	"Delete?": "Xóa?",
 	"Delete {path}?": "Xóa {path}?",
-	"Delete {count} items?": { other: "Xóa {count} mục?" },
-	"Delete {path}/ and {count} items?": { other: "Xóa {path}/ và {count} mục?" },
+	"Delete {count} items?": { one: "Xóa {count} mục?", other: "Xóa {count} mục?" },
+	"Delete {path}/ and {count} items?": {
+		one: "Xóa {path}/ và {count} mục?",
+		other: "Xóa {path}/ và {count} mục?",
+	},
 	"{folder} already has a file named {name}": "{folder} đã có một tệp có tên {name}",
 	"Give the file you're moving a new name.": "Đặt tên mới cho tệp bạn đang di chuyển.",
 	"New name": "Tên mới",
