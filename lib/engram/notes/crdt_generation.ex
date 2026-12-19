@@ -35,11 +35,11 @@ defmodule Engram.Notes.CrdtGeneration do
   @key :crdt_generation
 
   # The first plugin release that sends `gen` and recovers from
-  # `lineage_stale`. nil until that release exists: the compaction job
-  # refuses to run while it is nil or above the plugin floor
-  # (`compaction_allowed?/1`). Set it, and raise `PluginVersion`'s floor to
-  # at least it, in the PR that turns the `crdt_compaction` flag on.
-  @min_plugin_version nil
+  # `lineage_stale` (1.43.0, Engram-obsidian#770). The compaction job refuses
+  # to run while this is above the plugin floor (`compaction_allowed?/1`), so
+  # `PluginVersion`'s floor was raised to it in the same PR. The job still
+  # needs the `crdt_compaction` flag (flags-only, engram-infra).
+  @min_plugin_version "1.43.0"
 
   @type t :: non_neg_integer()
 

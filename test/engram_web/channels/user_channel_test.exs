@@ -59,7 +59,7 @@ defmodule EngramWeb.UserChannelTest do
       {:ok, reply, _socket} = subscribe_and_join(socket, "user:#{user.id}", %{})
 
       assert reply.features == %{
-               plugin_floor: %{min_version: "1.36.0", update_to: "1.36.0"},
+               plugin_floor: %{min_version: "1.43.0", update_to: "1.43.0"},
                raw_attachment_upload: true,
                raw_attachment_download: true,
                crdt_diff_refusal: true,
