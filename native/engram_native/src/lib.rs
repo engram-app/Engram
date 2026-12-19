@@ -615,6 +615,23 @@ fn stem_languages() -> Vec<&'static str> {
     tokenizer::LANGUAGES.to_vec()
 }
 
+/// The gen 1 (v1) column inside a kwfeed v2 one (`kwfeed::v1_of`), as a
+/// sub-binary of it (no copy): `Tantivy.feed_terms/2` writes gen 1's column
+/// from the same v2 encode. Constant time. Badarg on a column that is not v2.
+#[rustler::nif]
+fn kwfeed_v1_of<'a>(column: Binary<'a>) -> NifResult<Binary<'a>> {
+    let all = column.as_slice();
+    let body = kwfeed::v1_of(all).ok_or(Error::BadArg)?;
+    let offset = body.as_ptr() as usize - all.as_ptr() as usize;
+    column.make_subbinary(offset, body.len())
+}
+
+/// A kwfeed v2 column with no terms at all (`kwfeed::pack_v2` of nothing).
+#[rustler::nif]
+fn kwfeed_empty_v2<'a>(env: Env<'a>) -> Binary<'a> {
+    to_binary(env, &kwfeed::pack_v2(false, [], [], []))
+}
+
 /// Live bytes held by this library's Rust heap, process-wide.
 #[rustler::nif]
 fn live_bytes() -> isize {

@@ -97,6 +97,16 @@ defmodule Engram.Native do
   def phrase_matches_nif(_texts, _phrases, _language, _max_bytes),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  The gen 1 (v1) column inside a kwfeed v2 one: its body section, a
+  sub-binary (kwfeed `v1_of`, the codec's one owner). Raises `ArgumentError`
+  on a column that is not v2.
+  """
+  def kwfeed_v1_of(_column), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "A kwfeed v2 column with no terms (kwfeed `pack_v2` of nothing)."
+  def kwfeed_empty_v2, do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Language codes (strings) with a Snowball stemmer."
   def stem_languages, do: :erlang.nif_error(:nif_not_loaded)
 
