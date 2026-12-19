@@ -17,6 +17,7 @@ defmodule Engram.Mailer do
   """
 
   alias Engram.Accounts.User
+  alias Engram.Email.SendRate
   alias Engram.Email.Suppression
   alias Engram.Email.Template
   alias Engram.Email.Tokens
@@ -65,7 +66,8 @@ defmodule Engram.Mailer do
     end
   end
 
-  def send_inactivity_warning_60(%User{email: email} = user) do
+  # `opts` reach the provider: the sweep passes `:idempotency_key`.
+  def send_inactivity_warning_60(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
 
     deliver(
@@ -77,11 +79,11 @@ defmodule Engram.Mailer do
       <p>#{t(l, "Just open Obsidian with the Engram plugin enabled and we'll reset the clock.")}</p>
       <p>Engram</p>
       """,
-      []
+      opts
     )
   end
 
-  def send_inactivity_warning_80(%User{email: email} = user) do
+  def send_inactivity_warning_80(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
 
     deliver(
@@ -93,7 +95,7 @@ defmodule Engram.Mailer do
       <p>#{t(l, "Open Obsidian with the Engram plugin enabled to keep your vault. Not using Engram anymore? No action needed, your data will be removed automatically.")}</p>
       <p>Engram</p>
       """,
-      []
+      opts
     )
   end
 
@@ -422,7 +424,8 @@ defmodule Engram.Mailer do
 
   # Single send funnel: skip addresses on the suppression list (bounced /
   # complained) before handing off to the provider. Returns {:error, :suppressed}
-  # so callers can surface skips without sending.
+  # so callers can surface skips without sending. Every send waits its turn
+  # under the provider's rate limit (`SendRate`, #3117).
   defp deliver(email, subject, html, opts) do
     if Suppression.suppressed?(email) do
       Logger.warning(
@@ -432,7 +435,7 @@ defmodule Engram.Mailer do
 
       {:error, :suppressed}
     else
-      provider().send(email, subject, html, opts)
+      with :ok <- SendRate.await(), do: provider().send(email, subject, html, opts)
     end
   end
 

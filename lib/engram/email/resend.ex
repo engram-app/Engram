@@ -5,6 +5,9 @@ defmodule Engram.Email.Resend do
   POST https://api.resend.com/emails
     Authorization: Bearer <key>
     {"from": "...", "to": ["..."], "subject": "...", "html": "..."}
+
+  Opts: `:from`, and `:idempotency_key` (sent as `Idempotency-Key`: Resend
+  delivers one email per key within 24 h, so a retried send is not doubled).
   """
 
   @behaviour Engram.Email.Provider
@@ -36,7 +39,7 @@ defmodule Engram.Email.Resend do
             @endpoint,
             [
               json: body,
-              headers: [{"authorization", "Bearer #{key}"}],
+              headers: [{"authorization", "Bearer #{key}"} | idempotency_header(opts)],
               receive_timeout: 10_000,
               retry: &retry?/2,
               max_retries: 2
@@ -59,6 +62,13 @@ defmodule Engram.Email.Resend do
 
             {:error, reason}
         end
+    end
+  end
+
+  defp idempotency_header(opts) do
+    case Keyword.get(opts, :idempotency_key) do
+      key when is_binary(key) and key != "" -> [{"idempotency-key", key}]
+      _ -> []
     end
   end
 
@@ -100,13 +110,19 @@ defmodule Engram.Email.Resend do
   # in it. `upstream_error/1` drops any message that carries an `@` (or other
   # shapes user data takes) rather than truncating it; the name must be a bare
   # snake_case identifier. Not under `:name`: RedactFilter scrubs that key.
+  #
+  # A rate-limit 429 is backpressure the caller retries or snoozes, so it logs
+  # at warning: at error, one burst paged the error-rate alert (#3117). A quota
+  # 429 stays an error: mail stops until it resets.
   defp log_failure(status, body) do
     error_name = error_name(body)
     error_message = Metadata.upstream_error(body)
+    level = log_level(status, error_name)
 
-    Logger.error(
+    Logger.log(
+      level,
       "Resend send failed: status=#{status} error_name=#{error_name} error=#{error_message}",
-      Metadata.with_category(:error, :lifecycle,
+      Metadata.with_category(level, :lifecycle,
         status: status,
         error_name: error_name,
         error_message: error_message,
@@ -114,6 +130,12 @@ defmodule Engram.Email.Resend do
       )
     )
   end
+
+  defp log_level(429, name) when name in ["daily_quota_exceeded", "monthly_quota_exceeded"],
+    do: :error
+
+  defp log_level(429, _name), do: :warning
+  defp log_level(_status, _name), do: :error
 
   defp error_name(%{"name" => name}) when is_binary(name) do
     if Regex.match?(~r/\A[a-z_]{3,60}\z/, name), do: name
