@@ -150,7 +150,7 @@ defmodule Engram.Attachments.UploadLinks do
         # both take the last slot.
         :ok = Uploads.lock_starts!(user)
 
-        if unredeemed_count(user, now) >= @max_unredeemed do
+        if at_cap?(user, "page", now) do
           {:error, :too_many_links}
         else
           {1, [link]} = Repo.insert_all(UploadLink, [row], returning: true)
@@ -164,12 +164,32 @@ defmodule Engram.Attachments.UploadLinks do
     end
   end
 
-  defp unredeemed_count(user, now) do
+  # The one per-user cap, for both kinds: at most `max_unredeemed/0` open
+  # links of `kind`. Callers hold `Uploads.lock_starts!/1`, so two calls
+  # cannot both take the last slot.
+  defp at_cap?(user, kind, now), do: open_count(user, kind, now) >= @max_unredeemed
+
+  # Open, per kind, through the `user_id` index: a page link not yet
+  # redeemed and live; an import whose sources are not yet dropped (finished
+  # imports drop them) and not past `purge_after` (a stuck one frees its slot
+  # after `import_max_seconds/0`).
+  defp open_count(user, "page", now) do
     Repo.one(
       from(l in UploadLink,
         where:
           l.user_id == ^user.id and l.kind == "page" and is_nil(l.redeemed_at) and
             l.expires_at > ^now,
+        select: count()
+      )
+    )
+  end
+
+  defp open_count(user, "import", now) do
+    Repo.one(
+      from(l in UploadLink,
+        where:
+          l.user_id == ^user.id and l.kind == "import" and not is_nil(l.sources_ct) and
+            l.purge_after > ^now,
         select: count()
       )
     )
@@ -598,7 +618,7 @@ defmodule Engram.Attachments.UploadLinks do
         # both take the last slot.
         :ok = Uploads.lock_starts!(user)
 
-        if open_imports(user, now) >= @max_unredeemed do
+        if at_cap?(user, "import", now) do
           # Over the cap, a concurrent call with the same files may still
           # have created this row: that is a re-run, not new work.
           existing_import(user, key) || :too_many_links
@@ -634,14 +654,16 @@ defmodule Engram.Attachments.UploadLinks do
   # `purge_after`, in one update under the row lock.
   defp refresh_import(user, dek, link, files, retryable) do
     now = DateTime.utc_now(:second)
-    # A finished import (its sources dropped) that a re-run reopens is new
-    # work: it counts against the open-import cap. The start lock is taken
-    # before the row lock, the order `Direct.start/4` takes them in.
-    reopens? = is_nil(link.sources_ct)
 
     {:ok, result} =
       Repo.with_tenant(user.id, fn ->
-        :ok = if reopens?, do: Uploads.lock_starts!(user), else: :ok
+        # A finished import (its sources dropped) that a re-run reopens is
+        # new work: it counts against the open-import cap. Whether it is
+        # finished is read from the locked row, not `link` (read before the
+        # lock: the job may drop the sources in between), so the start lock
+        # is always taken, before the row lock, the order `Direct.start/4`
+        # takes them in.
+        :ok = Uploads.lock_starts!(user)
 
         locked =
           Repo.one(from(l in UploadLink, where: l.id == ^link.id, lock: "FOR UPDATE"))
@@ -661,8 +683,7 @@ defmodule Engram.Attachments.UploadLinks do
           MapSet.size(resettable) == 0 ->
             locked
 
-          reopens? and is_nil(locked.sources_ct) and
-              open_imports(user, now) >= @max_unredeemed ->
+          is_nil(locked.sources_ct) and at_cap?(user, "import", now) ->
             :too_many_links
 
           true ->
@@ -696,20 +717,6 @@ defmodule Engram.Attachments.UploadLinks do
       :too_many_links -> {:error, :too_many_links}
       %UploadLink{} = link -> {:ok, link, :existing}
     end
-  end
-
-  # Imports of `user` still open (sources not yet dropped) and live: what
-  # the per-user cap counts. Through the `user_id` index, as the
-  # unredeemed-link count.
-  defp open_imports(user, now) do
-    Repo.one(
-      from(l in UploadLink,
-        where:
-          l.user_id == ^user.id and l.kind == "import" and not is_nil(l.sources_ct) and
-            l.purge_after > ^now,
-        select: count()
-      )
-    )
   end
 
   @doc "An `import` link of `user` by id, or nil."
