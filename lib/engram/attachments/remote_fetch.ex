@@ -38,9 +38,11 @@ defmodule Engram.Attachments.RemoteFetch do
   @connect_ms 10_000
   @idle_ms 60_000
   # The per-file deadline: 30 s plus the cap at 1 MB/s, clamped so one file
-  # always fits a job run (`Engram.Jobs.longest_timeout/0`, 55 min).
+  # AND its store (S3 complete, ListParts, the DB writes) fit a job run
+  # (`Engram.Jobs.longest_timeout/0`, 55 min): the clamp leaves this much.
   @base_ms 30_000
   @bytes_per_s 1_000_000
+  @store_margin_ms :timer.minutes(5)
   @user_agent "Engram-Import/1.0 (+https://engram.page)"
 
   @typedoc "What `stream/4` hands the consumer."
@@ -74,12 +76,20 @@ defmodule Engram.Attachments.RemoteFetch do
   end
 
   @doc """
+  The longest pull, in ms: the import job's timeout less
+  #{div(@store_margin_ms, 60_000)} min to store what it pulled. Also the
+  job's per-run budget for starting files (`RemoteImport.run/2`).
+  """
+  @spec max_deadline_ms() :: pos_integer()
+  def max_deadline_ms, do: Engram.Jobs.longest_timeout() - @store_margin_ms
+
+  @doc """
   The absolute budget for pulling a file of at most `cap` bytes, in ms:
-  #{div(@base_ms, 1000)} s plus `cap` at 1 MB/s, at most 55 min.
+  #{div(@base_ms, 1000)} s plus `cap` at 1 MB/s, at most `max_deadline_ms/0`.
   """
   @spec deadline_ms(non_neg_integer()) :: pos_integer()
   def deadline_ms(cap) when is_integer(cap) and cap >= 0,
-    do: min(@base_ms + div(cap * 1000, @bytes_per_s), Engram.Jobs.longest_timeout())
+    do: min(@base_ms + div(cap * 1000, @bytes_per_s), max_deadline_ms())
 
   @doc """
   The request-time check of a URL (no DNS): `SsrfGuard.validate_url/1` and

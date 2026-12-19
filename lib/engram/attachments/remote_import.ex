@@ -340,7 +340,9 @@ defmodule Engram.Attachments.RemoteImport do
     ctx = %{
       started: System.monotonic_time(:millisecond),
       done: 0,
-      budget: Keyword.get(opts, :run_budget_ms, Engram.Jobs.longest_timeout()),
+      # Files start only while their deadline ends inside this, so the last
+      # one still has the store margin before the job's timeout.
+      budget: Keyword.get(opts, :run_budget_ms, RemoteFetch.max_deadline_ms()),
       fetch: Keyword.get(opts, :fetch, []),
       now: Keyword.get(opts, :now, fn -> DateTime.utc_now(:second) end)
     }
@@ -436,7 +438,8 @@ defmodule Engram.Attachments.RemoteImport do
         record(user, link, file, result, %{"status" => "source_expired"}, ctx)
 
       # This run would end inside the file: let a fresh run take it (the
-      # first file of a run always starts; its deadline is at most 55 min).
+      # first file of a run always starts; its deadline is at most
+      # `RemoteFetch.max_deadline_ms/0`).
       ctx.done > 0 and elapsed + deadline_ms > ctx.budget ->
         {:snooze, 1}
 

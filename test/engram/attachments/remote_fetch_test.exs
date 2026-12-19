@@ -291,10 +291,18 @@ defmodule Engram.Attachments.RemoteFetchTest do
       assert micros < 1_500_000
     end
 
-    test "the deadline is 30 s plus the cap at 1 MB/s, clamped to 55 min" do
+    test "the deadline is 30 s plus the cap at 1 MB/s, clamped to max_deadline_ms" do
       assert RemoteFetch.deadline_ms(0) == 30_000
       assert RemoteFetch.deadline_ms(500_000_000) == 530_000
-      assert RemoteFetch.deadline_ms(100_000_000_000) == :timer.minutes(55)
+      assert RemoteFetch.deadline_ms(100_000_000_000) == RemoteFetch.max_deadline_ms()
+    end
+
+    # The job's Oban timeout is `longest_timeout/0`: a pull allowed the whole
+    # of it leaves no time to store the file, so the job is killed after the
+    # bytes arrived and the next attempt pulls the file again from zero.
+    test "the longest pull leaves the import job time to store the file" do
+      assert RemoteFetch.deadline_ms(100_000_000_000) + :timer.minutes(5) <=
+               Engram.Jobs.longest_timeout()
     end
   end
 

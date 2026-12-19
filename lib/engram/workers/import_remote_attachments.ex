@@ -14,8 +14,9 @@ defmodule Engram.Workers.ImportRemoteAttachments do
       job re-reads the link's results before every file.
     * A waiting file (the open-session cap, the v3 budget or a busy lane)
       snoozes the job; a snooze does not spend an attempt's budget.
-    * `timeout/1` is `Engram.Jobs.longest_timeout/0`, the per-file deadline's
-      clamp, so one file always fits a run.
+    * `timeout/1` is `Engram.Jobs.longest_timeout/0`; the per-file deadline
+      is clamped below it (`RemoteFetch.max_deadline_ms/0`), so one file and
+      its store always fit a run.
   """
   use Oban.Worker,
     queue: :attachment_import,
