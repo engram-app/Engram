@@ -551,6 +551,41 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert [_] = all_enqueued(worker: ImportRemoteAttachments)
     end
 
+    # A looping agent (or an injected prompt) calling with fresh file ids
+    # must not fill the table or the 2-slot import queue: the same per-user
+    # cap as unredeemed page links holds the imports still open.
+    test "at most max_unredeemed imports are open per user; a re-run still answers",
+         %{user: user, vault: vault} do
+      cap = UploadLinks.max_unredeemed()
+      links = for i <- 1..cap, do: start!(user, vault, [file("f#{i}", "f#{i}.txt")])
+
+      assert {:error, :too_many_links} =
+               RemoteImport.start(user, vault, "Inbox", [file("over", "over.txt")])
+
+      # A repeat call with the same files (how ChatGPT polls) is not new work.
+      assert {:ok, again} = RemoteImport.start(user, vault, "Inbox", [file("f1", "f1.txt")])
+      assert again.id == hd(links).id
+
+      # One import finishing (its sources nulled) frees a slot.
+      :ok = UploadLinks.drop_sources(user, List.last(links))
+      assert {:ok, _} = RemoteImport.start(user, vault, "Inbox", [file("next", "next.txt")])
+    end
+
+    test "a re-run cannot reopen a finished import past the open cap",
+         %{user: user, vault: vault} do
+      cap = UploadLinks.max_unredeemed()
+      finished = start!(user, vault, [file("old", "old.txt")])
+
+      :ok =
+        UploadLinks.put_result(user, finished, "old", %{"status" => "transport_error"})
+
+      :ok = UploadLinks.drop_sources(user, finished)
+      for i <- 1..cap, do: start!(user, vault, [file("f#{i}", "f#{i}.txt")])
+
+      assert {:error, :too_many_links} =
+               RemoteImport.start(user, vault, "Inbox", [file("old", "old.txt")])
+    end
+
     test "the same files into another vault are another import", %{user: user, vault: vault} do
       other = Engram.Fixtures.insert_vault!(user, "Other")
       files = [file("a", "a.txt")]
