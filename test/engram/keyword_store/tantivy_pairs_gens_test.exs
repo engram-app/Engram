@@ -89,10 +89,10 @@ defmodule Engram.KeywordStore.TantivyPairsGensTest do
     Enum.group_by(rows, &hd/1, &List.last/1)
   end
 
-  # A v2 column's pair section (kwfeed: version, flags, body, headings, pairs).
+  # A v2 column's pair section (kwfeed: version, flags, body, pairs).
   defp pairs(
-         <<2, _flags, b::little-32, _::binary-size(b * 8), h::little-32, _::binary-size(h * 8),
-           n::little-32, pairs::binary-size(n * 8)>>
+         <<2, _flags, b::little-32, _::binary-size(b * 8), n::little-32,
+           pairs::binary-size(n * 8)>>
        ),
        do: pairs
 

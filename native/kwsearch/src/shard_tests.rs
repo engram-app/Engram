@@ -46,7 +46,7 @@ pub fn col(gen: i16, entries: &[(u32, u32)]) -> Vec<u8> {
     if gen < kwfeed::V2_FROM_GEN {
         kwfeed::pack(entries.iter().copied())
     } else {
-        kwfeed::pack_v2(false, entries.iter().copied(), [], [])
+        kwfeed::pack_v2(false, entries.iter().copied(), [])
     }
 }
 
@@ -2959,11 +2959,11 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
 }
 
 // The same over gen 2 rows: a third of the docs merged (body in `tm`,
-// normalized against `m` x the user's average), most with heading terms
-// (`th`, weighted), and a random `m`, `m_body` and heading weight per
-// query. The per-field slack must keep every pruned answer exact.
+// normalized against `m` x the user's average), and a random `m` and
+// `m_body` per query. The per-field slack must keep every pruned answer
+// exact.
 #[test]
-fn pruned_top_k_matches_exhaustive_with_merged_and_heading_fields() {
+fn pruned_top_k_matches_exhaustive_with_merged_fields() {
     pruned_top_k_property(true);
 }
 
@@ -3034,16 +3034,8 @@ fn pruned_top_k_property(fields: bool) {
                 let p = Uuid::from_u64_pair(72, seq as u64);
                 let mut row = up(seq, users[k], v, n, p, &terms);
                 if fields {
-                    let heads: BTreeMap<u32, u32> = (0..rng.random_range(0..4))
-                        .map(|_| (rng.random_range(0..10), rng.random_range(1..3)))
-                        .collect();
                     row.gen = 2;
-                    row.terms = Some(kwfeed::pack_v2(
-                        rng.random_bool(0.3),
-                        terms.clone(),
-                        heads,
-                        [],
-                    ));
+                    row.terms = Some(kwfeed::pack_v2(rng.random_bool(0.3), terms.clone(), []));
                 }
                 rows.push(row);
                 live.push((users[k], v, n, p));
@@ -3108,7 +3100,6 @@ fn pruned_top_k_property(fields: bool) {
             let rank = if fields {
                 Rank {
                     m: [1.0, 1.3, 2.0, 4.0][rng.random_range(0..4)],
-                    w_heading: [0.0, 0.25, 0.5, 4.0][rng.random_range(0..4)],
                     m_body: [1.0, 1.5, 3.0][rng.random_range(0..3)],
                 }
             } else {
@@ -3167,7 +3158,7 @@ fn up_v2(
 ) -> Row {
     Row {
         gen: 2,
-        terms: Some(kwfeed::pack_v2(false, body.to_vec(), [], pairs.to_vec())),
+        terms: Some(kwfeed::pack_v2(false, body.to_vec(), pairs.to_vec())),
         ..up(
             seq,
             user,
@@ -3397,22 +3388,18 @@ fn gen_1_keeps_its_schema_and_ignores_pairs() {
     assert_eq!(on_disk, crate::shard::schema_for(1).0);
     let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
-    // A new gen 2 index has the pair, merged body and heading fields, last.
+    // A new gen 2 index has the pair and merged body fields, last, and no
+    // heading field (quality gate 2026-12-18: it hurt at every weight).
     assert_eq!(
         names(&crate::shard::schema_for(2).0)[23..],
-        ["tp", "lenp", "stokens_p", "tm", "th", "lenh", "stokens_h"]
+        ["tp", "lenp", "stokens_p", "tm"]
     );
 }
 
-/// A gen 2 upsert carrying headings and the merged flag.
+/// A gen 2 upsert carrying the merged flag.
 fn up_fields(seq: i64, user: Uuid, vault: Uuid, point: Uuid, doc: kwfeed::Doc) -> Row {
     Row {
-        terms: Some(kwfeed::pack_v2(
-            doc.merged,
-            doc.body,
-            doc.headings,
-            doc.pairs,
-        )),
+        terms: Some(kwfeed::pack_v2(doc.merged, doc.body, doc.pairs)),
         ..up_v2(seq, user, vault, point, &[], &[])
     }
 }
@@ -3470,11 +3457,7 @@ fn a_merged_chunk_normalizes_against_m_times_the_average() {
     assert_eq!(s.user_stats(&a), (3, 50));
     let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
     let run = |m: f32, m_body: f32| {
-        let rank = Rank {
-            m,
-            m_body,
-            w_heading: 0.0,
-        };
+        let rank = Rank { m, m_body };
         ranked(&s, &a, &v, &[1], rank)
     };
     let avg = 50.0 / 3.0;
@@ -3535,76 +3518,4 @@ fn gen_1_takes_the_body_stretch() {
         score_of(&ranked(&s, &a, &v, &[1], Rank::default()), plain),
         bm25(1, 2, 2, 10, 20.0)
     ));
-}
-
-// Index vnext, headings: heading terms score in their own field `th`,
-// normalized by the user's heading token total, weighted by `w_heading`
-// and added to the body score; weight 0 is today's ranking. The heading
-// total is maintained on add and delete like the body's.
-#[test]
-fn heading_terms_add_their_weighted_score() {
-    let dir = tmp();
-    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
-    let (a, v) = (u(1), u(2));
-    let (with, without) = (u(10), u(11));
-    let body = vec![(1, 1), (2, 5)];
-    let with_row = up_fields(
-        1,
-        a,
-        v,
-        with,
-        kwfeed::Doc {
-            body: body.clone(),
-            headings: vec![(1, 1)],
-            ..kwfeed::Doc::default()
-        },
-    );
-    let with_note = with_row.note;
-    apply_all(
-        &s,
-        &[
-            with_row,
-            up_fields(
-                2,
-                a,
-                v,
-                without,
-                kwfeed::Doc {
-                    body,
-                    ..kwfeed::Doc::default()
-                },
-            ),
-        ],
-    );
-    assert_eq!(s.user_stats(&a), (2, 12));
-    assert_eq!(s.user_head_tokens(&a), 1);
-    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
-    let run = |w: f32| {
-        let rank = Rank {
-            w_heading: w,
-            ..Rank::default()
-        };
-        ranked(&s, &a, &v, &[1], rank)
-    };
-    let off = run(0.0);
-    assert!(
-        near(score_of(&off, with), score_of(&off, without)),
-        "w 0 is today"
-    );
-    let on = run(0.5);
-    let body_score = bm25(2, 2, 1, 6, 6.0);
-    assert!(near(score_of(&on, without), body_score));
-    // Heading average: 1 heading token over N 2.
-    assert!(near(
-        score_of(&on, with),
-        body_score + 0.5 * bm25(1, 2, 1, 1, 0.5)
-    ));
-    let mut del = up_fields(3, a, v, with, kwfeed::Doc::default());
-    del.op = kwfeed::DELETE_POINTS;
-    del.stamp = 2;
-    del.note = with_note;
-    del.terms = None;
-    apply_all(&s, &[del]);
-    assert_eq!(s.user_head_tokens(&a), 0, "heading total follows deletes");
-    assert_eq!(s.user_stats(&a), (1, 6));
 }

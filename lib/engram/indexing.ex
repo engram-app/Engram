@@ -887,7 +887,6 @@ defmodule Engram.Indexing do
       # The sections it joins, so keyword scoring sees a merged point
       # (plan Task 14.1); a member may itself be a min512 chunk.
       section_count: members |> Enum.map(&Map.get(&1, :section_count, 1)) |> Enum.sum(),
-      section_headings: members |> Enum.flat_map(&section_headings/1) |> Enum.uniq(),
       text: text,
       context_text: [prefix(first.context_text, first.text), text],
       embed_text: [prefix(first.embed_text, first.text), embed],
@@ -3468,19 +3467,6 @@ defmodule Engram.Indexing do
   defp multi_section?(chunk), do: Map.get(chunk, :section_count, 1) > 1
 
   @doc """
-  A chunk's heading text below the title, for kwsearch v2's heading field:
-  every heading of the sections it joins (`:section_headings`). The chunker
-  (`chunker.rs` `add_heads`) is its one source; capped groups union their
-  members' lists. The title is left out: NameTerms already scores it with
-  file names and folders. "" when none (a floor point has no list).
-  """
-  @spec heading_text(map()) :: String.t()
-  def heading_text(chunk), do: chunk |> section_headings() |> Enum.join(" ")
-
-  defp section_headings(%{section_headings: heads}) when is_list(heads), do: heads
-  defp section_headings(_chunk), do: []
-
-  @doc """
   The vault's BM25 `avgdl`, the one source every keyword encode reads: the
   cached `KeywordIndex.Stats.avgdl/2`, except while the v5 rebuild is `on`,
   when it is the value the dry run pinned (`rebuild_manifest_vaults`, spec
@@ -4202,10 +4188,9 @@ defmodule Engram.Indexing do
   # (`terms`, already counted by the sparse encode) or its text. It reads
   # only the chunk, so a reused point is never stale: no re-feed.
   #
-  # Every non-empty entry also carries what a v2 generation indexes in its
-  # own fields: the heading text below the title (`:heads`) and whether the
-  # chunk is merged (`:merged`). A v1 feed (`Tantivy.feed_terms/3`) ignores
-  # both.
+  # Every non-empty entry also carries whether the chunk is merged
+  # (`:merged`), which a v2 generation indexes in its own field. A v1 feed
+  # (`Tantivy.feed_terms/3`) ignores it.
   defp keyword_entry(entry, %{keyword_text: ""}, _terms), do: Map.put(entry, :terms, <<>>)
 
   defp keyword_entry(entry, %{keyword_text: text} = chunk, _terms),
@@ -4219,8 +4204,7 @@ defmodule Engram.Indexing do
     end
   end
 
-  defp with_fields(entry, chunk),
-    do: Map.merge(entry, %{heads: heading_text(chunk), merged: merged_chunk?(chunk)})
+  defp with_fields(entry, chunk), do: Map.put(entry, :merged, merged_chunk?(chunk))
 
   defp with_terms({sparse, doc_len, terms}), do: {sparse, doc_len, terms}
   defp with_terms({sparse, doc_len}), do: {sparse, doc_len, nil}

@@ -54,7 +54,9 @@ pub const SHARDS: usize = 256;
 /// generation beside the served one.
 /// 2: `unote` (review I2 on #2717). 3: word pairs (`tp`, `lenp`,
 /// `stokens_p`, index vnext; never gen 1, whose schema stays v2).
-/// 4: merged body and headings (`tm`, `th`, `lenh`, `stokens_h`).
+/// 4: merged body (`tm`). A heading field (`th`) was tried under 4 and
+/// removed before any gen 2 was built (quality gate 2026-12-18), so no
+/// index under 4 ever held it.
 pub const SCHEMA_VERSION: u32 = 4;
 
 /// Gen 1's schema version, frozen: gen 1 keeps the format it was built in
@@ -157,19 +159,17 @@ pub struct Pairs<'a> {
     pub w_adjacent: Score,
 }
 
-/// Query-time ranking knobs of the body and heading fields. The app owns
+/// Query-time ranking knobs of the body fields. The app owns
 /// their values (`Engram.KeywordStore.Tantivy.Ranking`, sent per search),
 /// so retuning needs neither a deploy nor a rebuild; kwsearch only bounds
 /// them. The default is neutral: today's ranking exactly. `m_body` works on
-/// every generation (it only changes a query-time average); `m` and
-/// `w_heading` need gen 2's fields.
+/// every generation (it only changes a query-time average); `m` needs gen
+/// 2's merged field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rank {
     /// A merged chunk's (`tm`) length term is `1 - B + B * len / (m * avg)`:
     /// BM25 with the user's average length stretched by `m`.
     pub m: Score,
-    /// Weight of the heading field's (`th`) BM25 score, added to the body's.
-    pub w_heading: Score,
     /// The same stretch for an unmerged chunk's body (`t`). Not literally a
     /// lower b: see `UserStats::tokens_of`.
     pub m_body: Score,
@@ -179,7 +179,6 @@ impl Default for Rank {
     fn default() -> Rank {
         Rank {
             m: 1.0,
-            w_heading: 0.0,
             m_body: 1.0,
         }
     }
@@ -187,17 +186,14 @@ impl Default for Rank {
 
 impl Rank {
     pub const M: std::ops::RangeInclusive<Score> = 1.0..=4.0;
-    pub const W_HEADING: std::ops::RangeInclusive<Score> = 0.0..=4.0;
 
     pub fn valid(&self) -> bool {
-        Rank::M.contains(&self.m)
-            && Rank::W_HEADING.contains(&self.w_heading)
-            && Rank::M.contains(&self.m_body)
+        Rank::M.contains(&self.m) && Rank::M.contains(&self.m_body)
     }
 }
 
 /// What a search scores: body term ids (`t`, and `tm` for merged chunks),
-/// the same ids in headings (`th`), its word pairs (`tp`), and the knobs.
+/// its word pairs (`tp`), and the knobs.
 #[derive(Clone, Copy)]
 pub struct SearchTerms<'a> {
     pub terms: &'a [u32],
@@ -287,12 +283,8 @@ pub struct F {
     pub sdocs: Field,
     pub stokens: Field,
     pub stokens_p: Option<Field>,
-    /// Merged chunks' body terms, heading terms, a doc's heading token
-    /// count and the user's heading total (index vnext, gen 2 on).
+    /// Merged chunks' body terms (index vnext, gen 2 on).
     pub tm: Option<Field>,
-    pub th: Option<Field>,
-    pub lenh: Option<Field>,
-    pub stokens_h: Option<Field>,
 }
 
 /// The schema generation `gen` is created with. Gen 1's is exactly the
@@ -335,11 +327,8 @@ pub fn schema_for(gen: i16) -> (Schema, F) {
         s.add_u64_field("lenp", FAST);
         s.add_u64_field("stokens_p", FAST);
         // A merged chunk's body in its own field, normalized against a
-        // stretched average (`Rank::m`); headings below the title.
-        s.add_text_field("tm", freqs.clone());
-        s.add_text_field("th", freqs);
-        s.add_u64_field("lenh", FAST);
-        s.add_u64_field("stokens_h", FAST);
+        // stretched average (`Rank::m`).
+        s.add_text_field("tm", freqs);
     }
     let schema = s.build();
     let f = fields(&schema).expect("schema_for names every field");
@@ -379,9 +368,6 @@ fn fields(s: &Schema) -> tantivy::Result<F> {
         stokens: req("stokens")?,
         stokens_p: opt("stokens_p"),
         tm: opt("tm"),
-        th: opt("th"),
-        lenh: opt("lenh"),
-        stokens_h: opt("stokens_h"),
     })
 }
 
@@ -419,28 +405,22 @@ struct Pending {
     len: Lens,
 }
 
-/// A chunk doc's token counts: body (`len`, `t` or `tm`), word pairs
-/// (`lenp`) and headings (`lenh`).
+/// A chunk doc's token counts: body (`len`, `t` or `tm`) and word pairs
+/// (`lenp`).
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Lens {
     t: u64,
     p: u64,
-    h: u64,
 }
 
-/// Per-user change this round: (docs, body, pair, heading tokens).
-type Delta = (i64, i64, i64, i64);
+/// Per-user change this round: (docs, body, pair tokens).
+type Delta = (i64, i64, i64);
 
 impl Lens {
     /// This doc's share of its user's stats: a doc with no body term is not
     /// in N (it holds no term and must not lower avgdl).
     fn delta(self) -> Delta {
-        (
-            (self.t > 0) as i64,
-            self.t as i64,
-            self.p as i64,
-            self.h as i64,
-        )
+        ((self.t > 0) as i64, self.t as i64, self.p as i64)
     }
 }
 
@@ -902,7 +882,7 @@ impl Shard {
         let doc = self.doc(r, p, vault)?;
         let len = doc.1;
         st.writer.as_ref().unwrap().w.add_document(doc.0)?;
-        st.queued_tokens += (len.t + len.p + len.h) as usize;
+        st.queued_tokens += (len.t + len.p) as usize;
         // Dirty with every doc, not only at the end of an op: a mid-note
         // `drain_queue` commit leaves the rest of the note to commit.
         st.dirty = true;
@@ -918,12 +898,11 @@ impl Shard {
         // A doc with no terms (the unedited Welcome note, security F3) is
         // not in the user's BM25 N (`Lens::delta`). `remove` reads the doc's
         // own lens, so both sides agree.
-        let (dn, dt, dp, dh) = len.delta();
+        let (dn, dt, dp) = len.delta();
         let d = st.delta.entry(r.user).or_default();
         d.0 += dn;
         d.1 += dt;
         d.2 += dp;
-        d.3 += dh;
         Ok(())
     }
 
@@ -952,10 +931,10 @@ impl Shard {
         }
         let q = BooleanQuery::new(q);
         let s = self.reader.searcher();
-        let mut freed: Delta = (0, 0, 0, 0);
+        let mut freed: Delta = (0, 0, 0);
         let mut free = |l: Lens| {
-            let (n, t, p, h) = l.delta();
-            freed = (freed.0 + n, freed.1 + t, freed.2 + p, freed.3 + h);
+            let (n, t, p) = l.delta();
+            freed = (freed.0 + n, freed.1 + t, freed.2 + p);
         };
         for a in s.search(&q, &DocSetCollector)? {
             let ff = s.segment_reader(a.segment_ord).fast_fields();
@@ -966,11 +945,6 @@ impl Shard {
                     t: ff.u64("len")?.first(a.doc_id).unwrap_or(0),
                     p: ff
                         .u64("lenp")
-                        .ok()
-                        .and_then(|c| c.first(a.doc_id))
-                        .unwrap_or(0),
-                    h: ff
-                        .u64("lenh")
                         .ok()
                         .and_then(|c| c.first(a.doc_id))
                         .unwrap_or(0),
@@ -993,7 +967,6 @@ impl Shard {
         d.0 -= freed.0;
         d.1 -= freed.1;
         d.2 -= freed.2;
-        d.3 -= freed.3;
         st.writer.as_ref().unwrap().w.delete_query(Box::new(q))?;
         Ok(())
     }
@@ -1042,25 +1015,19 @@ impl Shard {
             tokens
         };
         let (body, pairs) = (tokens_of(&parsed.body), tokens_of(&parsed.pairs));
-        let heads = tokens_of(&parsed.headings);
         let len = Lens {
             t: body.len() as u64,
             p: pairs.len() as u64,
-            h: heads.len() as u64,
         };
         let mut d = TantivyDocument::default();
-        // A merged chunk's body goes to `tm`. A gen 1 shard has no pair,
-        // merged or heading field (and a v1 row none of them).
+        // A merged chunk's body goes to `tm`. A gen 1 shard has no pair or
+        // merged field (and a v1 row neither).
         let body_field = match (parsed.merged, f.tm) {
             (true, Some(tm)) => tm,
             _ => f.t,
         };
         let pair_field = f.tp.map(|tp| (tp, pairs));
-        let head_field = f.th.filter(|_| !heads.is_empty()).map(|th| (th, heads));
-        for (field, tokens) in std::iter::once((body_field, body))
-            .chain(pair_field)
-            .chain(head_field)
-        {
+        for (field, tokens) in std::iter::once((body_field, body)).chain(pair_field) {
             d.add_pre_tokenized_text(
                 field,
                 PreTokenizedString {
@@ -1080,9 +1047,6 @@ impl Shard {
         d.add_u64(f.len, len.t);
         if let Some(lenp) = f.lenp {
             d.add_u64(lenp, len.p);
-        }
-        if let Some(lenh) = f.lenh {
-            d.add_u64(lenh, len.h);
         }
         d.add_u64(f.crc, fnv(raw));
         let (vh, vl) = vault.as_u64_pair();
@@ -1133,19 +1097,18 @@ impl Shard {
         // this round writes it again (then the loop below counts it).
         let mut live = 0i64;
         for user in std::mem::take(&mut st.dropped) {
-            if st.delta.get(&user).is_none_or(|d| *d == (0, 0, 0, 0)) {
+            if st.delta.get(&user).is_none_or(|d| *d == (0, 0, 0)) {
                 live -= stats_of(&s, f, &user).n as i64;
             }
         }
-        for (user, (dn, dt, dp, dh)) in st.delta.drain() {
-            if (dn, dt, dp, dh) == (0, 0, 0, 0) {
+        for (user, (dn, dt, dp)) in st.delta.drain() {
+            if (dn, dt, dp) == (0, 0, 0) {
                 continue;
             }
             let UserTotals {
                 n,
                 tokens: t,
                 pairs,
-                heads,
             } = stats_of(&s, f, &user);
             w.delete_term(Term::from_field_text(f.suser, &id(&user)));
             let docs = (n as i64 + dn).max(0);
@@ -1156,9 +1119,6 @@ impl Shard {
             d.add_u64(f.stokens, (t as i64 + dt).max(0) as u64);
             if let Some(sp) = f.stokens_p {
                 d.add_u64(sp, (pairs as i64 + dp).max(0) as u64);
-            }
-            if let Some(sh) = f.stokens_h {
-                d.add_u64(sh, (heads as i64 + dh).max(0) as u64);
             }
             w.add_document(d)?;
         }
@@ -1680,12 +1640,6 @@ impl Shard {
         stats_of(&self.reader.searcher(), self.f, user).pairs
     }
 
-    /// Committed heading token total of a user.
-    #[cfg(test)]
-    pub fn user_head_tokens(&self, user: &Uuid) -> u64 {
-        stats_of(&self.reader.searcher(), self.f, user).heads
-    }
-
     /// Does a narrow scope drive this search (see `narrow_scope`)?
     #[cfg(test)]
     pub fn scope_drives(&self, user: &Uuid, vaults: &[Uuid], include: Option<&[Uuid]>) -> bool {
@@ -1913,13 +1867,12 @@ impl Shard {
 }
 
 /// A user's committed stats doc: live docs (N), body tokens (`t` + `tm`),
-/// pair tokens, heading tokens.
+/// pair tokens.
 #[derive(Clone, Copy, Default)]
 struct UserTotals {
     n: u64,
     tokens: u64,
     pairs: u64,
-    heads: u64,
 }
 
 fn stats_of(s: &Searcher, f: F, user: &Uuid) -> UserTotals {
@@ -1932,7 +1885,6 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> UserTotals {
             n: get("sdocs"),
             tokens: get("stokens"),
             pairs: get("stokens_p"),
-            heads: get("stokens_h"),
         };
     });
     out
@@ -1940,11 +1892,10 @@ fn stats_of(s: &Searcher, f: F, user: &Uuid) -> UserTotals {
 
 /// The scored Should clauses of a search: each distinct body term in `t`
 /// and `tm` (a doc holds its body in exactly one, so nothing counts twice),
-/// in `th` boosted by `w_heading` when weighted, then each pair clause in
-/// `tp` boosted by its weight. Every clause is a `TermQuery` (a boost keeps
+/// then each pair clause in `tp` boosted by its weight. Every clause is a `TermQuery` (a boost keeps
 /// it one), so Block-WAND still prunes the union.
 fn should_clauses(f: F, user: &Uuid, q: SearchTerms<'_>) -> Vec<(Occur, Box<dyn Query>)> {
-    let SearchTerms { terms, pairs, rank } = q;
+    let SearchTerms { terms, pairs, .. } = q;
     let mut terms = terms.to_vec();
     terms.sort_unstable();
     terms.dedup();
@@ -1954,16 +1905,9 @@ fn should_clauses(f: F, user: &Uuid, q: SearchTerms<'_>) -> Vec<(Occur, Box<dyn 
             IndexRecordOption::WithFreqs,
         ))
     };
-    let heading = f.th.filter(|_| rank.w_heading > 0.0);
     let body = terms.iter().flat_map(|&t| {
         let merged = f.tm.map(|tm| (Occur::Should, term(tm, t)));
-        let head = heading.map(|th| {
-            let q: Box<dyn Query> = Box::new(BoostQuery::new(term(th, t), rank.w_heading));
-            (Occur::Should, q)
-        });
-        std::iter::once((Occur::Should, term(f.t, t)))
-            .chain(merged)
-            .chain(head)
+        std::iter::once((Occur::Should, term(f.t, t))).chain(merged)
     });
     // A gen 1 shard has no pair field: its search is the body terms alone.
     let clauses = if f.tp.is_some() {
@@ -2193,8 +2137,8 @@ fn each_alive(
 /// from the user's stats doc, document frequency from the user-prefixed
 /// term. Tantivy's `doc_freq` still counts deleted docs until their segment
 /// merges, so it is clamped to N (an idf over a df above N would go NaN).
-/// The pair field `tp` averages the user's pair tokens per doc, the
-/// heading field `th` its heading tokens, the body fields its body tokens,
+/// The pair field `tp` averages the user's pair tokens per doc, the body
+/// fields its body tokens,
 /// stretched (`tokens_of`). `t` and `tm` are one body over the user's whole
 /// corpus: a term's document frequency counts both, so they share one IDF.
 struct UserStats<'a> {
@@ -2214,8 +2158,7 @@ impl UserStats<'_> {
         let f = self.f;
         let n = self.totals.n.max(1) as Score;
         let pairs = f.tp.filter(|_| !q.pairs.clauses().is_empty());
-        let heading = f.th.filter(|_| q.rank.w_heading > 0.0);
-        [Some(f.t), f.tm, heading, pairs]
+        [Some(f.t), f.tm, pairs]
             .into_iter()
             .flatten()
             .map(|field| (field, self.tokens_of(field) as Score / n))
@@ -2233,8 +2176,6 @@ impl UserStats<'_> {
         let stretched = |s: Score| (self.totals.tokens as f64 * s as f64).ceil() as u64;
         if Some(field) == f.tp {
             self.totals.pairs
-        } else if Some(field) == f.th {
-            self.totals.heads
         } else if Some(field) == f.tm {
             stretched(self.rank.m)
         } else {

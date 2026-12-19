@@ -12,35 +12,35 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
   never sees pairs (#2281).
 
   Weights are ServiceConfig overrides in percent: `kwsearch_w_quoted_pct`
-  (default #{200}) and `kwsearch_w_adjacent_pct` (default #{30}); 0 turns
+  (default #{200}) and `kwsearch_w_adjacent_pct` (default #{15}); 0 turns
   that kind off. kwsearch refuses a weight above 4.0.
 
-  Body and heading knobs (`field_params/1`, kwsearch's `shard::Rank`, same
-  ranges as the overrides):
+  Body knobs (`field_params/1`, kwsearch's `shard::Rank`, same ranges as the
+  overrides):
 
-    * `kwsearch_heading_weight_pct` (default #{50}, gen 2 on): weight of the
-      heading field's BM25 score (headings below the title), percent of
-      the body's. 0 is the v1 ranking.
-    * `kwsearch_merged_avg_pct` (default #{130}, gen 2 on): a merged chunk's
+    * `kwsearch_merged_avg_pct` (default #{160}, gen 2 on): a merged chunk's
       body (`Engram.Indexing.merged_chunk?/1`) normalizes against this
       percent of the user's average chunk length, a lighter length penalty.
-      100 is the v1 ranking; 130 matches b 0.25 at 1.5 x average length.
-    * `kwsearch_body_avg_pct` (default #{100}, today's ranking, every
-      generation): the same stretch for unmerged chunks (the multilingual
-      eval). A stretch keeps BM25's intercept, so it is not exactly a lower
-      b. Not sent while neutral: a kwsearch binary from before the knobs
-      refuses unknown fields, so gen 1 requests stay byte for byte as they
-      were until it moves.
+      100 is the v1 ranking.
+    * `kwsearch_body_avg_pct` (default #{160}, every generation): the same
+      stretch for unmerged chunks. A stretch keeps BM25's intercept, so it
+      is not exactly a lower b. Not sent at 100: a kwsearch binary from
+      before the knobs refuses unknown fields, so at the default every gen 1
+      request carries `m_body` and needs a kwsearch that knows it.
+
+  The defaults are the gen-2 quality gate's, on held-out queries
+  (`reports/2026-12-18-kwsearch-gen2-quality-gate.md` in the workspace
+  repo). A heading field was measured there and removed: it lowered
+  nDCG at every weight.
   """
 
   alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.ServiceConfig
 
   @w_quoted_pct 200
-  @w_adjacent_pct 30
-  @heading_weight_pct 50
-  @merged_avg_pct 130
-  @body_avg_pct 100
+  @w_adjacent_pct 15
+  @merged_avg_pct 160
+  @body_avg_pct 160
 
   @doc "The pair weights, as kwsearch takes them."
   @spec weights() :: %{quoted: float(), adjacent: float()}
@@ -74,18 +74,13 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
     end
   end
 
-  @doc "The body and heading knobs of a search body for generation `gen`."
+  @doc "The body knobs of a search body for generation `gen`."
   @spec field_params(integer()) :: %{optional(atom()) => float()}
   def field_params(gen) do
     knobs =
-      if Gens.v2?(gen) do
-        [
-          w_heading: ServiceConfig.get(:kwsearch_heading_weight_pct, @heading_weight_pct) / 100,
-          m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100
-        ]
-      else
-        []
-      end
+      if Gens.v2?(gen),
+        do: [m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100],
+        else: []
 
     Map.new(knobs ++ body_params())
   end

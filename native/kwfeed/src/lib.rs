@@ -55,8 +55,8 @@ pub fn unpack(b: &[u8]) -> Option<Vec<(u32, u32)>> {
 }
 
 /// Feed and bulk codec v2 (index vnext, gen 2 and up): a version byte
-/// (`V2`), a flags byte (`FLAG_MERGED`), then three sections, each a u32 LE
-/// entry count and that many `pack` entries: body, headings, pairs. Same
+/// (`V2`), a flags byte (`FLAG_MERGED`), then two sections, each a u32 LE
+/// entry count and that many `pack` entries: body, pairs. Same
 /// per-user HMAC dims; no plaintext, no key. Gen 1 rows stay v1 (`pack`),
 /// and kwsearch picks the codec by the row's generation (`decode`), never
 /// by sniffing bytes. The body section's entries are byte-identical to the
@@ -76,7 +76,6 @@ pub const MAX_QUERY_PAIRS: usize = 16;
 pub struct Doc {
     pub merged: bool,
     pub body: Vec<(u32, u32)>,
-    pub headings: Vec<(u32, u32)>,
     pub pairs: Vec<(u32, u32)>,
 }
 
@@ -84,11 +83,10 @@ pub struct Doc {
 pub fn pack_v2(
     merged: bool,
     body: impl IntoIterator<Item = (u32, u32)>,
-    headings: impl IntoIterator<Item = (u32, u32)>,
     pairs: impl IntoIterator<Item = (u32, u32)>,
 ) -> Vec<u8> {
     let mut out = vec![V2, if merged { FLAG_MERGED } else { 0 }];
-    for section in [pack(body), pack(headings), pack(pairs)] {
+    for section in [pack(body), pack(pairs)] {
         out.extend_from_slice(&((section.len() / 8) as u32).to_le_bytes());
         out.extend_from_slice(&section);
     }
@@ -102,7 +100,7 @@ pub fn unpack_v2(b: &[u8]) -> Option<Doc> {
     if version != V2 || flags & !FLAG_MERGED != 0 {
         return None;
     }
-    let mut sections = [Vec::new(), Vec::new(), Vec::new()];
+    let mut sections = [Vec::new(), Vec::new()];
     for s in &mut sections {
         let (n, tail) = rest.split_first_chunk::<4>()?;
         let len = (u32::from_le_bytes(*n) as usize).checked_mul(8)?;
@@ -112,13 +110,26 @@ pub fn unpack_v2(b: &[u8]) -> Option<Doc> {
         *s = unpack(&tail[..len])?;
         rest = &tail[len..];
     }
-    let [body, headings, pairs] = sections;
+    let [body, pairs] = sections;
     rest.is_empty().then_some(Doc {
         merged: flags & FLAG_MERGED != 0,
         body,
-        headings,
         pairs,
     })
+}
+
+/// A v2 column with the merged flag set, sections untouched. Reads only the
+/// two header bytes. None for a column that is not v2 (a wrong version
+/// byte, unknown flags, or too short for a header).
+pub fn with_merged(b: &[u8]) -> Option<Vec<u8>> {
+    let (&[version, flags], rest) = b.split_first_chunk::<2>()?;
+    if version != V2 || flags & !FLAG_MERGED != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len());
+    out.extend_from_slice(&[V2, flags | FLAG_MERGED]);
+    out.extend_from_slice(rest);
+    Some(out)
 }
 
 /// A row's column for generation `gen`: v1 (body only) below
@@ -157,21 +168,35 @@ mod tests {
     }
 
     #[test]
-    fn v2_round_trips_three_sections_and_the_merged_flag() {
-        let b = pack_v2(true, [(9, 1), (3, 2)], [(4, 1)], [(5, 1), (2, 3), (5, 1)]);
+    fn v2_round_trips_two_sections_and_the_merged_flag() {
+        let b = pack_v2(true, [(9, 1), (3, 2)], [(5, 1), (2, 3), (5, 1)]);
         let want = Doc {
             merged: true,
             body: vec![(3, 2), (9, 1)],
-            headings: vec![(4, 1)],
             pairs: vec![(2, 3), (5, 2)],
         };
         assert_eq!(unpack_v2(&b), Some(want.clone()));
         assert_eq!(decode(2, &b), Some(want));
         // The body section is the v1 column, byte for byte.
         assert_eq!(v1_of(&b), Some(pack([(9, 1), (3, 2)]).as_slice()));
-        let empty = pack_v2(false, [], [], []);
+        let empty = pack_v2(false, [], []);
         assert_eq!(unpack_v2(&empty), Some(Doc::default()));
         assert_eq!(v1_of(&empty), Some(&[][..]));
+    }
+
+    #[test]
+    fn with_merged_sets_only_the_flag_and_refuses_non_v2() {
+        let body = [(9, 1), (3, 2)];
+        let plain = pack_v2(false, body, [(2, 1)]);
+        let merged = pack_v2(true, body, [(2, 1)]);
+        assert_eq!(with_merged(&plain), Some(merged.clone()));
+        assert_eq!(with_merged(&merged), Some(merged), "idempotent");
+        assert!(with_merged(&pack(body)).is_none(), "v1");
+        assert!(
+            with_merged(&[&[2u8, 2][..], &plain[2..]].concat()).is_none(),
+            "flags"
+        );
+        assert!(with_merged(&[2]).is_none(), "short");
     }
 
     #[test]
@@ -179,7 +204,7 @@ mod tests {
         let v1 = pack([(9, 1)]);
         assert_eq!(decode(1, &v1).unwrap().body, vec![(9, 1)]);
         assert!(decode(1, &v1).unwrap().pairs.is_empty());
-        let b = pack_v2(false, [(1, 1)], [], [(2, 1)]);
+        let b = pack_v2(false, [(1, 1)], [(2, 1)]);
         assert!(unpack_v2(&b[..b.len() - 1]).is_none(), "short section");
         assert!(
             unpack_v2(&[b.as_slice(), &[0]].concat()).is_none(),

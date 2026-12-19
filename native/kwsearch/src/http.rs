@@ -81,8 +81,6 @@ pub struct SearchReq {
     /// which owns their values; absent means neutral. Out of `Rank`'s
     /// bounds, or sent to a v1 generation, is a bad request.
     #[serde(default)]
-    w_heading: Option<f32>,
-    #[serde(default)]
     m: Option<f32>,
     /// Unmerged body stretch (`Rank::m_body`), any generation.
     #[serde(default)]
@@ -244,11 +242,9 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
     let neutral = Rank::default();
     let rank = Rank {
         m: r.m.unwrap_or(neutral.m),
-        w_heading: r.w_heading.unwrap_or(neutral.w_heading),
         m_body: r.m_body.unwrap_or(neutral.m_body),
     };
-    let tuned = r.m.is_some() || r.w_heading.is_some();
-    if !rank.valid() || (tuned && gen < kwfeed::V2_FROM_GEN) {
+    if !rank.valid() || (r.m.is_some() && gen < kwfeed::V2_FROM_GEN) {
         return err(StatusCode::BAD_REQUEST, "bad_request");
     }
     if r.terms.is_empty() {
@@ -746,26 +742,11 @@ mod tests {
             r#"{"error":"bad_request"}"#.to_string(),
         );
         for (body, want) in [
-            (
-                json!({"terms": [1], "limit": 5, "gen": 2, "m": 1.3, "w_heading": 0.5}),
-                &ok,
-            ),
+            (json!({"terms": [1], "limit": 5, "gen": 2, "m": 1.3}), &ok),
             (json!({"terms": [1], "limit": 5, "gen": 2}), &ok),
             (json!({"terms": [1], "limit": 5, "gen": 2, "m": 0.5}), &bad),
             (json!({"terms": [1], "limit": 5, "gen": 2, "m": 9.0}), &bad),
-            (
-                json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": -1.0}),
-                &bad,
-            ),
-            (
-                json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": 5.0}),
-                &bad,
-            ),
             (json!({"terms": [1], "limit": 5, "gen": 1, "m": 1.3}), &bad),
-            (
-                json!({"terms": [1], "limit": 5, "gen": 1, "w_heading": 0.5}),
-                &bad,
-            ),
             (json!({"terms": [1], "limit": 5, "gen": 1}), &ok),
             (
                 json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 2.0}),

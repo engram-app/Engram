@@ -219,15 +219,15 @@ fn count_terms(
 }
 
 /// A chunk's feed column from its counting pass: v1 (`kwfeed::pack`), or
-/// v2 with its word pairs (headings and the merged flag are filled by
-/// their own owners; empty and unset here).
+/// v2 with its word pairs (the merged flag is set by its owner,
+/// `kwfeed_merged`; unset here).
 fn feed_column(
     counts: impl IntoIterator<Item = (u32, u32)>,
     pairs: Vec<(u32, u32)>,
     v2: bool,
 ) -> Vec<u8> {
     if v2 {
-        kwfeed::pack_v2(false, counts, [], pairs)
+        kwfeed::pack_v2(false, counts, pairs)
     } else {
         kwfeed::pack(counts)
     }
@@ -317,36 +317,6 @@ fn keyword_feed_terms_nif<'a>(
             })
             .collect()
     })
-}
-
-/// Per chunk, its kwfeed v2 column (generation 2 and later) with the
-/// heading terms and the merged flag set: `(column, heads, merged)`, where
-/// `column` is the v2 column the body and pair pass made and `heads` the
-/// heading text below the title. Same tokenizer and dims as
-/// `keyword_feed_terms_nif`. A column that is not v2 raises `badarg`. With
-/// the call's native peak bytes.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn keyword_feed_fields_nif<'a>(
-    env: Env<'a>,
-    docs: Vec<(Binary<'a>, Binary<'a>, bool)>,
-    key: Binary<'a>,
-    lang: Option<String>,
-) -> NifResult<(Vec<Binary<'a>>, usize)> {
-    let (out, peak) = memory::measured(|| {
-        let keyed = keyed(key.as_slice());
-        let (mut memo, mut buf) = (HashMap::new(), String::new());
-        docs.iter()
-            .map(|(column, heads, merged)| {
-                let doc = kwfeed::unpack_v2(column.as_slice())?;
-                let text = String::from_utf8_lossy(heads.as_slice());
-                let (headings, _) =
-                    count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf, None);
-                Some(kwfeed::pack_v2(*merged, doc.body, headings, doc.pairs))
-            })
-            .collect::<Option<Vec<_>>>()
-    });
-    let out = out.ok_or(Error::BadArg)?;
-    Ok((out.iter().map(|b| to_binary(env, b)).collect(), peak))
 }
 
 fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
@@ -659,7 +629,16 @@ fn kwfeed_v1_of<'a>(column: Binary<'a>) -> NifResult<Binary<'a>> {
 /// A kwfeed v2 column with no terms at all (`kwfeed::pack_v2` of nothing).
 #[rustler::nif]
 fn kwfeed_empty_v2<'a>(env: Env<'a>) -> Binary<'a> {
-    to_binary(env, &kwfeed::pack_v2(false, [], [], []))
+    to_binary(env, &kwfeed::pack_v2(false, [], []))
+}
+
+/// A kwfeed v2 column with the merged flag set (`kwfeed::with_merged`), for
+/// a merged chunk (`Engram.Indexing.merged_chunk?/1`). One copy of the
+/// column, no tokenizing. Badarg on a column that is not v2.
+#[rustler::nif]
+fn kwfeed_merged<'a>(env: Env<'a>, column: Binary<'a>) -> NifResult<Binary<'a>> {
+    let out = kwfeed::with_merged(column.as_slice()).ok_or(Error::BadArg)?;
+    Ok(to_binary(env, &out))
 }
 
 /// Live bytes held by this library's Rust heap, process-wide.
@@ -2377,7 +2356,7 @@ mod tests {
                 kwfeed::unpack(&kwfeed::pack(ids)).unwrap()
             };
             assert_eq!(doc.pairs, want, "{text:?}");
-            assert!(doc.headings.is_empty() && !doc.merged);
+            assert!(!doc.merged);
         }
         let (_, _, _, col) = encode(
             "Running shoes for trail running",

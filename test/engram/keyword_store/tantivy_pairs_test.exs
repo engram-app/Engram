@@ -16,12 +16,11 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
   @key :crypto.hash(:sha256, "pairs-test-key")
   @doc_text "Running shoes for trail running in the rain"
 
-  # kwfeed v2: version, flags, then body, headings, pairs sections.
+  # kwfeed v2: version, flags, then body and pairs sections.
   defp sections(<<2, flags, rest::binary>>) do
     {body, rest} = section(rest)
-    {headings, rest} = section(rest)
     {pairs, ""} = section(rest)
-    %{flags: flags, body: body, headings: headings, pairs: pairs}
+    %{flags: flags, body: body, pairs: pairs}
   end
 
   defp section(<<n::little-32, entries::binary-size(n * 8), rest::binary>>),
@@ -34,7 +33,7 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       [v1] = Native.keyword_feed_terms([@doc_text], @key, :en)
       [v2] = Native.keyword_feed_terms([@doc_text], @key, :en, v2: true)
 
-      %{flags: 0, headings: [], pairs: pairs} = sections(v2)
+      %{flags: 0, pairs: pairs} = sections(v2)
       # run-shoe, shoe-for, for-trail, trail-run, run-in, in-the, the-rain.
       assert length(pairs) == 7
       assert Ranking.v1_of(v2) == v1
@@ -92,7 +91,7 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
 
       # A seed section's empty terms: empty v1, an empty v2 doc.
       assert [{"s", %{1 => "", 2 => empty}}] = Tantivy.feed_terms([%{id: "s", terms: ""}], key)
-      assert sections(empty) == %{flags: 0, body: [], headings: [], pairs: []}
+      assert sections(empty) == %{flags: 0, body: [], pairs: []}
 
       # One generation named (a bulk load): that format alone.
       [{"p", ^v2}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], %{key | gens: [2]})
@@ -142,7 +141,7 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
                pairs_quoted: [7],
                w_quoted: 2.0,
                pairs_adjacent: [8, 9],
-               w_adjacent: 0.3
+               w_adjacent: 0.15
              }
     end
 
@@ -180,8 +179,24 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
                  pairs: @pairs
                )
 
+      # Gen 1 takes only the body stretch (default 160, `Ranking.field_params/1`),
+      # never a pair field; at neutral 100 its body is today's, key for key.
+      assert_received {:body, body}
+      assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "m_body", "terms"]
+
+      Engram.ServiceConfig.put_override(:kwsearch_body_avg_pct, 100)
+
+      assert {:ok, []} =
+               Client.search(
+                 "00000000-0000-4000-8000-000000000001",
+                 ["00000000-0000-4000-8000-000000000002"],
+                 [1],
+                 pairs: @pairs
+               )
+
       assert_received {:body, body}
       assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "terms"]
+      Engram.ServiceConfig.put_override(:kwsearch_body_avg_pct, 160)
 
       # Reading gen 2 (written, so readable): the pair fields at their weights.
       Engram.ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
@@ -206,10 +221,10 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
                "pairs_quoted" => [7],
                "w_quoted" => 2.0,
                "pairs_adjacent" => [8, 9],
-               "w_adjacent" => 0.3,
-               # Gen 2's body and heading knobs (`Ranking.field_params/1`).
-               "m" => 1.3,
-               "w_heading" => 0.5
+               "w_adjacent" => 0.15,
+               # Gen 2's body stretches (`Ranking.field_params/1`).
+               "m" => 1.6,
+               "m_body" => 1.6
              }
     end
   end

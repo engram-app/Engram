@@ -93,42 +93,6 @@ defmodule Engram.Native do
   end
 
   @doc """
-  Per chunk, its kwfeed v2 column with the heading terms and the merged
-  flag set: `{v2_column, heads, merged?}` in, the column out, with the
-  call's native peak bytes. Raises on a column that is not v2.
-  """
-  def keyword_feed_fields_nif(_docs, _filter_key, _language),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  @docs_per_fields_call 256
-
-  @doc """
-  `keyword_feed_fields_nif/3` (a dirty CPU NIF) in batches of
-  #{@docs_per_fields_call}, `language` normalized as in
-  `keyword_feed_terms/4`. Each doc is `{v2_column, heads, merged?}`:
-  the column the body and pair pass made, and the heading text below the
-  title (`Engram.Indexing.heading_text/1`).
-  """
-  @spec keyword_feed_fields([{binary(), iodata(), boolean()}], binary(), term()) :: [binary()]
-  def keyword_feed_fields(docs, filter_key, language) do
-    lang = Tokenizer.lang(language)
-
-    docs
-    |> Stream.chunk_every(@docs_per_fields_call)
-    |> Enum.flat_map(fn batch ->
-      args =
-        for {column, heads, merged?} <- batch,
-            do: {column, IO.iodata_to_binary(heads), merged? == true}
-
-      size = Enum.reduce(args, 0, fn {c, h, _}, acc -> acc + byte_size(c) + byte_size(h) end)
-
-      call(:keyword_feed_fields, size, %{dirty: true}, fn ->
-        keyword_feed_fields_nif(args, filter_key, lang)
-      end)
-    end)
-  end
-
-  @doc """
   Per text, how many of `phrases` it holds as a run of consecutive words
   (stemmed per `language`), reading at most `max_bytes` of each text.
   """
@@ -144,6 +108,13 @@ defmodule Engram.Native do
 
   @doc "A kwfeed v2 column with no terms (kwfeed `pack_v2` of nothing)."
   def kwfeed_empty_v2, do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  A kwfeed v2 column with the merged flag set (kwfeed `with_merged`): reads
+  the two header bytes and copies the column, no tokenizing. Raises
+  `ArgumentError` on a column that is not v2.
+  """
+  def kwfeed_merged(_column), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Language codes (strings) with a Snowball stemmer."
   def stem_languages, do: :erlang.nif_error(:nif_not_loaded)
@@ -259,10 +230,9 @@ defmodule Engram.Native do
 
   @doc """
   Chunks for `Engram.Parsers.Markdown.parse/2`: `[{text, context_text,
-  embed_text, {headings, section_count, section_headings}, char_start,
-  char_end, kind}]`, before positions; `headings` is a list, title first,
-  `section_count` the sections a min512 chunk joins (1 for one), and
-  `section_headings` every heading below the title of those sections. Splits
+  embed_text, {headings, section_count}, char_start, char_end, kind}]`,
+  before positions; `headings` is a list, title first, and `section_count`
+  the sections a min512 chunk joins (1 for one). Splits
   frontmatter itself. Valid UTF-8 only. `legacy`: the pre-R3c inputs
   (aliases in every prefix), byte for byte, for old reuse fingerprints.
   `title` is the caller's, or `{:derive, fallback}`: `note_title(content) ||

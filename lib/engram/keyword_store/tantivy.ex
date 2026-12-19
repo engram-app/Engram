@@ -62,7 +62,7 @@ defmodule Engram.KeywordStore.Tantivy do
         v2 = Enum.any?(gens, &Gens.v2?/1)
 
         {gens, v2,
-         entries |> columns(key, language, v2) |> with_fields(entries, key, language, v2)}
+         entries |> columns(key, language, v2) |> with_merged(entries, v2)}
       end
 
     entries
@@ -105,28 +105,22 @@ defmodule Engram.KeywordStore.Tantivy do
     List.to_tuple(columns)
   end
 
-  # A v2 column also carries the chunk's heading terms and merged flag
-  # (`:heads`, `:merged`, from `Engram.Indexing.keyword_entry/3`), set on
-  # the body and pair column in one more native pass over just those
-  # entries. A v1 column carries neither; a seed section has neither.
-  defp with_fields(columns, _entries, _key, _language, false), do: columns
+  # A v2 column also carries the chunk's merged flag (`:merged`, from
+  # `Engram.Indexing.keyword_entry/3`), set on the body and pair column by
+  # the codec's owner (`Native.kwfeed_merged/1`, header bytes only). A v1
+  # column has no flag; a seed section has none.
+  defp with_merged(columns, _entries, false), do: columns
 
-  defp with_fields(columns, entries, %FeedKey{filter_key: filter_key}, language, true) do
-    todo =
-      for {e, i} <- Enum.with_index(entries),
-          elem(columns, i) != <<>>,
-          Map.get(e, :heads, "") != "" or Map.get(e, :merged, false),
-          do: {i, {elem(columns, i), Map.get(e, :heads, ""), Map.get(e, :merged, false)}}
+  defp with_merged(columns, entries, true) do
+    entries
+    |> Enum.with_index()
+    |> Enum.reduce(columns, fn {e, i}, acc ->
+      column = elem(acc, i)
 
-    if todo == [] do
-      columns
-    else
-      done = Native.keyword_feed_fields(Enum.map(todo, &elem(&1, 1)), filter_key, language)
-
-      todo
-      |> Enum.zip(done)
-      |> Enum.reduce(columns, fn {{i, _}, column}, acc -> put_elem(acc, i, column) end)
-    end
+      if column != <<>> and Map.get(e, :merged, false),
+        do: put_elem(acc, i, Native.kwfeed_merged(column)),
+        else: acc
+    end)
   end
 
   defp reuse?(%{terms: <<>>}, _key, _language), do: true
