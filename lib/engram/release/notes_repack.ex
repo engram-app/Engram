@@ -124,10 +124,8 @@ defmodule Engram.Release.NotesRepack do
   """
   @spec parse_tables(String.t() | nil) :: [String.t()]
   def parse_tables(value) do
-    (value || "")
-    |> String.split(",")
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
+    value
+    |> Engram.RuntimeConfig.csv_list()
     |> case do
       [] -> @default_tables
       tables -> tables

@@ -494,7 +494,7 @@ end
 # Comma-separated user ids the v5 pass rebuilds last (`Rebuild.rebuild_order/1`).
 if last_users = System.get_env("REBUILD_LAST_USERS") do
   ids =
-    for id <- last_users |> String.split(",") |> Enum.map(&String.trim/1), id != "" do
+    for id <- Engram.RuntimeConfig.csv_list(last_users) do
       case Ecto.UUID.cast(id) do
         {:ok, uuid} -> uuid
         :error -> raise "REBUILD_LAST_USERS must be comma-separated user ids, got #{inspect(id)}"
@@ -731,6 +731,8 @@ if config_env() != :test do
     config :engram, :paddle_api_key, api_key
   end
 
+  # Comma-separated to rotate with no rejected window: `old,new` (see
+  # Engram.Webhooks.Paddle).
   if secret = System.get_env("PADDLE_NOTIFICATION_SECRET") do
     config :engram, :paddle_notification_secret, secret
   end
@@ -1250,20 +1252,7 @@ if config_env() == :prod do
   )
 
   if phx_hosts do
-    extra_origins =
-      case System.get_env("ENGRAM_SAAS_FRONTEND_ORIGINS") do
-        nil ->
-          []
-
-        "" ->
-          []
-
-        s ->
-          s
-          |> String.split(",", trim: true)
-          |> Enum.map(&String.trim/1)
-          |> Enum.reject(&(&1 == ""))
-      end
+    extra_origins = Engram.RuntimeConfig.csv_list(System.get_env("ENGRAM_SAAS_FRONTEND_ORIGINS"))
 
     cors_origins = phx_hosts.origins ++ extra_origins
     config :engram, :cors_origin, cors_origins
@@ -1275,10 +1264,7 @@ if config_env() == :prod do
   # the comment on `gateway?/1` there. Unset → [] → no change in behavior.
   config :engram,
          :mcp_gateway_origins,
-         (System.get_env("MCP_GATEWAY_ORIGINS") || "")
-         |> String.split(",", trim: true)
-         |> Enum.map(&String.trim/1)
-         |> Enum.reject(&(&1 == ""))
+         Engram.RuntimeConfig.csv_list(System.get_env("MCP_GATEWAY_ORIGINS"))
 
   # Host-driven path rewrite for the dedicated `api.engram.page` and
   # `mcp.engram.page` saas hosts. Opt-in: selfhost releases (and the

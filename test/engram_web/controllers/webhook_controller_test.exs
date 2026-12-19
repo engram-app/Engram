@@ -106,6 +106,27 @@ defmodule EngramWeb.WebhookControllerTest do
       assert sub.custom_data["affiliate_ref"] == "rf_1"
     end
 
+    test "accepts a webhook signed by the second of two rotation secrets", %{conn: conn} do
+      old = Application.fetch_env!(:engram, :paddle_notification_secret)
+      Application.put_env(:engram, :paddle_notification_secret, "#{old}, pdl_ntfn_rotated")
+      on_exit(fn -> Application.put_env(:engram, :paddle_notification_secret, old) end)
+
+      payload = Jason.encode!(%{"event_type" => "transaction.paid", "data" => %{}})
+      ts = System.system_time(:second)
+
+      h1 =
+        :crypto.mac(:hmac, :sha256, "pdl_ntfn_rotated", "#{ts}:#{payload}")
+        |> Base.encode16(case: :lower)
+
+      conn =
+        conn
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("paddle-signature", "ts=#{ts};h1=#{h1}")
+        |> post("/webhooks/paddle", payload)
+
+      assert json_response(conn, 200)["status"] == "ok"
+    end
+
     test "returns 200 for unhandled event types", %{conn: conn} do
       payload = Jason.encode!(%{"event_type" => "transaction.paid", "data" => %{}})
       timestamp = System.system_time(:second)

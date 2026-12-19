@@ -5,6 +5,16 @@ defmodule Engram.RuntimeConfigTest do
 
   defp getenv(map), do: fn key -> Map.get(map, key) end
 
+  describe "csv_list/1" do
+    test "nil, blank and all-empty values are []" do
+      for raw <- [nil, "", " ", ",", " , ,, "], do: assert(RuntimeConfig.csv_list(raw) == [])
+    end
+
+    test "trims each entry, drops empties, keeps order and inner spaces" do
+      assert RuntimeConfig.csv_list(" a ,,b c, \n a\n") == ["a", "b c", "a"]
+    end
+  end
+
   describe "keyword_store/1 (search storage roadmap P2 task 8)" do
     @cur String.duplicate("c", 32)
     @next String.duplicate("n", 40)
