@@ -34,8 +34,10 @@ defmodule Engram.Sentry.Scrubber do
   # `sealed_lens`), `segment_index`, `sealed_size`: attachments v3's
   # per-segment compressed sizes, a finer content fingerprint (spec
   # 2026-12-16 section 7).
+  # `download_url`: the ChatGPT file import's signed source URL (spec
+  # 2026-12-18 section 8.4).
   @pii_substrings ~w(email phone address card iban pan ssn file_key plaintext_digest
-                     sealed_len segment_index sealed_size)
+                     sealed_len segment_index sealed_size download_url)
 
   @redacted "[redacted]"
 

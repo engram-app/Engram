@@ -157,6 +157,17 @@ if config_env() != :test do
              System.get_env("STORAGE_STAGING_BUCKET")
              |> then(&if(&1 in [nil, ""], do: nil, else: &1))
 
+      # The ChatGPT file import's host allowlist (spec 2026-12-18 section
+      # 7.3, `Engram.Attachments.RemoteFetch.allowed_hosts/0`): exact host
+      # names, comma separated, measured by the P5 probe. Unset, every
+      # pulled URL is refused (`host_not_allowed`).
+      config :engram,
+             :openai_file_hosts,
+             (System.get_env("OPENAI_FILE_HOSTS") || "")
+             |> String.split(",", trim: true)
+             |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+             |> Enum.reject(&(&1 == ""))
+
       # Explicit static creds (MinIO, non-AWS S3, self-host) — only set
       # when STORAGE_ACCESS_KEY_ID is present. On AWS ECS Fargate
       # leaving these unset lets ex_aws fall back to the task role via

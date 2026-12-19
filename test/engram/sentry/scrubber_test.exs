@@ -114,6 +114,21 @@ defmodule Engram.Sentry.ScrubberTest do
     end
   end
 
+  describe "scrub/1: the ChatGPT file import's source URL" do
+    test "drops download_url wherever it sits" do
+      url = "https://files.oaiusercontent.com/file-abc?se=2026&sig=SIGNEDSECRET"
+
+      e =
+        event(%{
+          extra: %{"download_url" => url, files: [%{"download_url" => url}]},
+          breadcrumbs: [breadcrumb(data: %{"download_url" => url})]
+        })
+        |> Scrubber.scrub()
+
+      refute inspect(e, limit: :infinity, printable_limit: :infinity) =~ "SIGNEDSECRET"
+    end
+  end
+
   describe "scrub/1: attachments v3 lengths" do
     test "drops sealed_lens, segment_index and sealed_size wherever they sit" do
       e =
