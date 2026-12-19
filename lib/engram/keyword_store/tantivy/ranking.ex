@@ -77,20 +77,24 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
   @doc "The body and heading knobs of a search body for generation `gen`."
   @spec field_params(integer()) :: %{optional(atom()) => float()}
   def field_params(gen) do
-    if Gens.v2?(gen) do
-      Map.merge(body_params(), %{
-        w_heading: ServiceConfig.get(:kwsearch_heading_weight_pct, @heading_weight_pct) / 100,
-        m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100
-      })
-    else
-      body_params()
-    end
+    knobs =
+      if Gens.v2?(gen) do
+        [
+          w_heading: ServiceConfig.get(:kwsearch_heading_weight_pct, @heading_weight_pct) / 100,
+          m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100
+        ]
+      else
+        []
+      end
+
+    Map.new(knobs ++ body_params())
   end
 
+  # The body knob as a keyword list: empty at the default 100 (today's ranking).
   defp body_params do
     case ServiceConfig.get(:kwsearch_body_avg_pct, @body_avg_pct) do
-      100 -> %{}
-      pct -> %{m_body: pct / 100}
+      100 -> []
+      pct -> [m_body: pct / 100]
     end
   end
 
