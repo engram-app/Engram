@@ -298,19 +298,21 @@ impl Index {
                 );
             }
         }
-        // The carry belongs to the cursor saved with it, and holds only if
-        // the feed resumes there. `save_round` writes `held` before `round`,
-        // so a crash between them can leave an older `round` file. When the
-        // shards did not all commit that round, the feed resumes at the
-        // older cursor and replays the carried transaction's start: a stale
-        // carry judged first would read as a complete transaction that
-        // skipped a generation. When every shard committed it, the feed
-        // resumes at the carry's own cursor and the carry must stay, or its
-        // generations are never judged (a missed take-out) or judged on
-        // its tail alone (a false one).
-        let resume = resume_at(&opened, round);
+        // Where the feed resumes, and the carry with it, come from `held`
+        // (`resume_at`): it is written in one atomic step after the round's
+        // shards commit and its transactions are judged. A crash before it
+        // replays the round from the older `held` cursor with the older
+        // carry (each shard skips what it already has), so no transaction
+        // is judged on its tail alone or not at all. With every generation
+        // starting empty the old cursor goes too: replay from the start.
+        let prev_round = if reset.len() == gens.len() {
+            None
+        } else {
+            prev.as_ref().and_then(|p| p.round)
+        };
+        let resume = resume_at(&opened, prev_round, round);
         let carry = prev
-            .filter(|p| p.round == Some(resume))
+            .filter(|_| prev_round == Some(resume))
             .and_then(|p| p.carry)
             .map(|(x, g)| (x, g.into_iter().collect()));
         let index = Index {
@@ -319,7 +321,9 @@ impl Index {
             carry: Mutex::new(carry),
             pool,
         };
-        index.save_held(round)?;
+        // Saved at `resume`, the cursor this carry belongs to, so a restart
+        // before the next round resumes at the same place with it.
+        index.save_held(Some(resume))?;
         Ok(index)
     }
 
@@ -433,10 +437,10 @@ impl Index {
             .flat_map(|s| s.shards.iter().map(|s| &**s))
     }
 
-    /// Where a restart resumes: the lowest committed shard cursor, or the
-    /// `round` file (written after every fully committed round) when higher.
+    /// Where a restart resumes (`resume_at`).
     pub fn resume(&self) -> (u64, i64) {
-        resume_at(&self.gens, read_round(&self.dir))
+        let held = load_held(&self.dir).and_then(|h| h.round);
+        resume_at(&self.gens, held, read_round(&self.dir))
     }
 
     /// The `held` record goes first: a crash between the two writes leaves
@@ -457,15 +461,30 @@ struct Held {
     carry: Option<(u64, Vec<i16>)>,
 }
 
-/// `Index::resume` over `gens` with the `round` file's cursor.
-fn resume_at(gens: &BTreeMap<i16, Shards>, round: Option<(u64, i64)>) -> (u64, i64) {
-    let low = gens
-        .values()
-        .flat_map(|s| s.shards.iter())
-        .map(|s| s.cursor())
-        .min()
-        .unwrap_or_default();
-    round.map_or(low, |r| r.max(low))
+/// Where the feed resumes: the `held` cursor, saved with the carry after
+/// each round's shards commit and its transactions are judged. Shards may
+/// be past it after a crash; the replay skips what each already has. This
+/// binary writes `held` before `round`, so `round` ahead of it means an
+/// older binary ran on (it never writes `held`); with that, or with no
+/// `held`, it is the lowest committed shard cursor, or the `round` file
+/// (written after every fully committed round) when higher.
+fn resume_at(
+    gens: &BTreeMap<i16, Shards>,
+    held: Option<(u64, i64)>,
+    round: Option<(u64, i64)>,
+) -> (u64, i64) {
+    match held {
+        Some(h) if Some(h) >= round => h,
+        _ => {
+            let low = gens
+                .values()
+                .flat_map(|s| s.shards.iter())
+                .map(|s| s.cursor())
+                .min()
+                .unwrap_or_default();
+            round.map_or(low, |r| r.max(low))
+        }
+    }
 }
 
 fn load_held(dir: &Path) -> Option<Held> {
