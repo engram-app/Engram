@@ -39,6 +39,10 @@ defmodule Engram.MCP.Resources do
   # own "still a placeholder?" check), and filling that turns the check into
   # `base !== base`, so the page would never set its API base.
   @api_base_attr ~s(content="__ENGRAM_API_BASE__")
+  # `<meta name="engram-storage-probe">`: the presigned bucket root the page
+  # probes for CORS before it spends the single-use token (empty when the
+  # store does not presign). Same one-attribute fill as the API base.
+  @storage_probe_attr ~s(content="__ENGRAM_STORAGE_PROBE__")
 
   @doc "The upload widget's URI, the one `create_upload_link` declares."
   def app_uri, do: @app_uri
@@ -98,8 +102,8 @@ defmodule Engram.MCP.Resources do
   def app_contents(_uri), do: :error
 
   # The frontend build writes it (`bun run build:widget`); the test env points
-  # `:mcp_upload_widget_html` at a stand-in. Read and filled once per path and
-  # API base per node, so a read does not rescan the ~1 MB page.
+  # `:mcp_upload_widget_html` at a stand-in. Read and filled once per path, API
+  # base and storage probe URL per node, so a read does not rescan the ~1 MB page.
   # Sobelow's traversal check flags any File.read of a variable; this path is
   # app config or the release's own priv dir, never request input.
   # sobelow_skip ["Traversal.FileModule"]
@@ -109,19 +113,17 @@ defmodule Engram.MCP.Resources do
         Application.app_dir(:engram, "priv/static/mcp-app/upload.html")
 
     client_base = EngramWeb.ApiUrl.client_base()
-    key = {__MODULE__, :widget_html, path, client_base}
+    storage_probe = storage_probe_url()
+    key = {__MODULE__, :widget_html, path, client_base, storage_probe}
 
     case :persistent_term.get(key, nil) do
       nil ->
         case File.read(path) do
           {:ok, html} ->
             filled =
-              String.replace(
-                html,
-                @api_base_attr,
-                ~s(content="#{Plug.HTML.html_escape(client_base)}"),
-                global: false
-              )
+              html
+              |> fill_attr(@api_base_attr, client_base)
+              |> fill_attr(@storage_probe_attr, storage_probe)
 
             :persistent_term.put(key, filled)
             {:ok, filled}
@@ -139,6 +141,18 @@ defmodule Engram.MCP.Resources do
         {:ok, html}
     end
   end
+
+  # The CSP's storage origins decide whether the store presigns at all; the
+  # probe then needs the bucket path under that origin.
+  defp storage_probe_url do
+    case EngramWeb.CSP.storage_origins() do
+      [] -> ""
+      [_origin] -> Engram.Storage.S3.presign_bucket_url()
+    end
+  end
+
+  defp fill_attr(html, attr, value),
+    do: String.replace(html, attr, ~s(content="#{Plug.HTML.html_escape(value)}"), global: false)
 
   def template do
     %{

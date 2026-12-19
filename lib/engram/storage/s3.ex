@@ -299,6 +299,17 @@ defmodule Engram.Storage.S3 do
     "#{scheme}://#{c[:host]}" <> if(default?, do: "", else: ":#{port}")
   end
 
+  @doc """
+  The presigned bucket root (`presign_origin/0` plus `/<bucket>/`). The MCP
+  upload widget probes it for CORS before it spends a single-use link: S3
+  applies a bucket's CORS rules only under that bucket's path, so a probe of
+  the bare origin gets a 403 preflight with no CORS headers and always
+  fails. An unsigned PUT here is a CreateBucket, which an anonymous caller
+  can never perform, so the probe writes nothing. Config only.
+  """
+  @spec presign_bucket_url() :: String.t()
+  def presign_bucket_url, do: "#{presign_origin()}/#{URI.encode(bucket())}/"
+
   @impl true
   def start_multipart(key) when is_binary(key), do: start_multipart(key, [])
 

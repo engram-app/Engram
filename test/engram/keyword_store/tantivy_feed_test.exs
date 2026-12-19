@@ -270,9 +270,14 @@ defmodule Engram.KeywordStore.TantivyFeedTest do
     end
 
     test "reads: tantivy needs the feed on, and rolling back to sparse is one key" do
-      ServiceConfig.put_override(:keyword_feed, false)
       ServiceConfig.put_override(:keyword_read, :tantivy)
-      assert KeywordStore.feed?(), "reading kwsearch keeps the feed written"
+      assert KeywordStore.read() == :tantivy
+      # The read switch is a runtime setting: it can never point reads at an
+      # index this node does not write, nor turn feed writes on by itself.
+      ServiceConfig.put_override(:keyword_feed, false)
+      assert KeywordStore.read() == :sparse
+      refute KeywordStore.feed?()
+      ServiceConfig.put_override(:keyword_feed, true)
       ServiceConfig.put_override(:keyword_read, :sparse)
       assert KeywordStore.read() == :sparse
     end

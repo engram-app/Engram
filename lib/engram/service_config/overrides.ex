@@ -72,6 +72,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # rate in per mille (search storage roadmap P2; review M1).
     keyword_reconcile: :boolean,
     keyword_shadow_permille: {:integer, 0..1000},
+    # The store keyword searches read (`Engram.KeywordStore.read/0`): a flag
+    # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
+    # the feed is on; kwsearch errors fall back to the sparse store.
+    keyword_read: {:enum, ~w(sparse tantivy)},
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
@@ -271,6 +275,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
     # self-host.
     canvas_shape_heal: :db_fallback,
+    # The keyword read switch (`Engram.KeywordStore.read/0`), default sparse:
+    # a reviewed flags PR (with its revert PR) moves prod and staging reads to
+    # kwsearch; self-host never runs kwsearch.
+    keyword_read: :db_fallback,
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
