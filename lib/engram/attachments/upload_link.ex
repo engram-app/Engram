@@ -28,6 +28,13 @@ defmodule Engram.Attachments.UploadLink do
     field :grant_id, Ecto.UUID
     field :api_key_id, Ecto.UUID
     field :purge_after, :utc_datetime
+    # `import` links only (the ChatGPT file import, spec section 7.2): the
+    # source list sealed under the user's DEK, the per-file results (codes
+    # and ids, never names) and the idempotency key over the file ids.
+    field :sources_ct, :binary, redact: true
+    field :sources_nonce, :binary
+    field :results, :map
+    field :files_key, :string
     field :inserted_at, :utc_datetime, read_after_writes: true
   end
 end

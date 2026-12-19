@@ -51,6 +51,15 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute Engram.Attachments.UploadLinks.enabled?(:widget)
   end
 
+  test "the ChatGPT file import flag is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :mcp_file_params} = Overrides.flag_key("mcp_file_params")
+    refute :mcp_file_params in Overrides.flags_only()
+    assert :ok = Overrides.validate(:mcp_file_params, true)
+    assert {:error, _} = Overrides.validate(:mcp_file_params, "on")
+    refute Engram.Attachments.UploadLinks.enabled?(:file_params)
+    refute Engram.Attachments.RemoteImport.enabled?()
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()
