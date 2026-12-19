@@ -771,8 +771,15 @@ frontmatter order, else the body plus order/values/raws for
 `Frontmatter.project/4` (the YAML emit stays in Elixir, see the Ymlr row
 above), else `:fallback` (a non-string frontmatter value: Yex projects it).
 Canvas still projects through Yex (`CanvasCodec.project/1`, Jason number
-formatting). No read path calls it yet (B1 adds it behind
-`body_from_state`). Pinned by `test/engram/notes/crdt_text_golden_test.exs`
+formatting). B2 (#3037): `Engram.Notes.BodyRead.put_content/2`, called by
+both decrypt points (`Crypto.maybe_decrypt_note_fields/2`,
+`maybe_decrypt_note_body/2`), serves every text read from it behind the
+`body_from_state` flag (default off; state only, no tail: `content_ct` and
+`crdt_ct` are written together). Rows with no state, non-projectable notes
+and failed derives read `content_ct` and count
+`engram_prom_ex_notes_body_read_total{source="stored"}`. Reads that hand
+the body on select the state through `NoteBody.read_fields/0`. The drift
+compares read `content_ct` through `Crypto.decrypt_note_fields_stored/2`. Pinned by `test/engram/notes/crdt_text_golden_test.exs`
 (the 809 golden notes seeded and edited, plus unicode, frontmatter, large,
 tombstone-heavy, tail and canvas cases: derive == stored text == Yex
 projection). `crdt_text_bench` (CI's Rust step) prints p50/p99 per size

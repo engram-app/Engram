@@ -18,6 +18,10 @@ defmodule Engram.Notes.BodyShadow do
   (`Engram.BoundedTask`, at most #{2} at a time, else the sample is dropped
   as `busy`), so it adds no latency to the read.
 
+  The compare reads the stored body through
+  `Crypto.decrypt_note_fields_stored/2`, so it still compares `content_ct`
+  while the B2 read switch (`Engram.Notes.BodyRead`) is on.
+
   The task re-reads the row and its `crdt_update_log` tail in one statement
   (`Notes.fetch_note_with_tail_for_worker/2`), so `content_ct` and `crdt_ct`
   come from the same snapshot (written together by `NoteBody.put!/2`) and a
@@ -126,7 +130,7 @@ defmodule Engram.Notes.BodyShadow do
   defp check_row(user, note_id, raw, tail) do
     tail? = tail != []
 
-    with {:ok, plain} <- Crypto.maybe_decrypt_note_fields(raw, user),
+    with {:ok, plain} <- Crypto.decrypt_note_fields_stored(raw, user),
          {:ok, state} <- Crypto.decrypt_crdt_state(raw, user) do
       plain = Location.with_keyless_path(user, plain)
       kind = CrdtText.kind(plain.path)

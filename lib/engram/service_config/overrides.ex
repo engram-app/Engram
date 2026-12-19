@@ -212,6 +212,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # 1,000 for the derived-text shadow compare. Default 0: off (the kill
     # switch). Metrics only, never changes a read.
     body_shadow_permille: {:integer, 0..1000},
+    # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
+    # the CRDT state instead of decrypting `content_ct`. Default false (the
+    # kill switch); writes still store both columns.
+    body_from_state: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -260,6 +264,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B1 body shadow compare's sample rate and kill switch: a reviewed
     # flags PR on prod and staging, a DB row on self-host.
     body_shadow_permille: :db_fallback,
+    # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
+    # row on self-host.
+    body_from_state: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

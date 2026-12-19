@@ -187,6 +187,6 @@ defmodule Engram.Workers.RebuildDryRun do
     |> limit(@page)
     # The content comes from `note_bodies` (`NoteBody`); planning never reads
     # the CRDT state.
-    |> NoteBody.select_note(NoteBody.without_crdt())
+    |> NoteBody.select_note(NoteBody.read_fields())
   end
 end

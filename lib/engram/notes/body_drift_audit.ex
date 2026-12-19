@@ -224,7 +224,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       end)
 
     with %Note{} <- note,
-         {:ok, plain} <- decrypt(Crypto.maybe_decrypt_note_fields(note, user)),
+         {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)) do
       plain = Location.with_keyless_path(user, plain)
       content = plain.content || ""

@@ -56,6 +56,11 @@ defmodule Engram.PromEx.Notes do
       (`Engram.Notes.BodyDrift` classes plus the no-compare outcomes). The
       B2 gate is `class="unexplained"` at 0 for 7 days.
 
+    * `[:engram, :notes, :body_read]`: `%{count: 1}`, metadata `%{source,
+      reason, kind}`. One body read while the B2 switch is on
+      (`Engram.Notes.BodyRead`): `source="state"` derived from the CRDT
+      state, `source="stored"` fell back to `content_ct`, by reason.
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
@@ -72,6 +77,7 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_trash_purge_failed_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_shadow_total`: tags `[:class, :kind, :tail]`.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
+    * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
 
   Also declared in `EngramWeb.Telemetry.metrics/0`, but that list feeds
   LiveDashboard only — this plugin is what puts it on the scraped `/metrics`
@@ -93,6 +99,7 @@ defmodule Engram.PromEx.Notes do
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
+  @body_read_event [:engram, :notes, :body_read]
 
   @impl true
   def event_metrics(opts) do
@@ -165,6 +172,13 @@ defmodule Engram.PromEx.Notes do
           description:
             "B1 shadow compares of the CRDT-derived note text against content_ct, by class.",
           tags: [:class, :kind, :tail]
+        ),
+        counter(
+          metric_prefix ++ [:body_read, :total],
+          event_name: @body_read_event,
+          description:
+            "B2 note text reads: derived from the CRDT state, or content_ct by fallback reason.",
+          tags: [:source, :reason, :kind]
         ),
         sum(
           metric_prefix ++ [:crdt_derive_bad_rows, :total],

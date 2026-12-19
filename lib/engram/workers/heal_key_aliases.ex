@@ -114,7 +114,7 @@ defmodule Engram.Workers.HealKeyAliases do
   defp page(user_id, after_id) do
     q = stale() |> where([n], n.user_id == ^user_id) |> order_by([n], n.id) |> limit(@batch)
     q = if after_id, do: where(q, [n], n.id > ^after_id), else: q
-    NoteBody.select_note(q, NoteBody.without_crdt())
+    NoteBody.select_note(q, NoteBody.read_fields())
   end
 
   defp heal(note, user, fk) do

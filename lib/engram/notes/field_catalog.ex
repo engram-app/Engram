@@ -98,9 +98,6 @@ defmodule Engram.Notes.FieldCatalog do
   WHERE rn <= #{@top_values}
   """
 
-  # Everything a note decrypt reads, without the CRDT state (the Y-doc).
-  @fields NoteBody.without_crdt()
-
   @named_names Map.new(FrontmatterKeys.named(), fn {name, id} -> {id, Atom.to_string(name)} end)
 
   @doc "The fields of `vault`, most used first. `{:ok, []}` for a user without a DEK."
@@ -255,7 +252,7 @@ defmodule Engram.Notes.FieldCatalog do
     # Each sample by primary key, never a walk of the vault.
     query =
       Notes.scoped_live(user, vault)
-      |> NoteBody.select_note(@fields)
+      |> NoteBody.select_note(NoteBody.read_fields())
       |> IdWindows.by_id(ids)
 
     notes = Repo.with_tenant!(user.id, fn -> Repo.all(query) end)

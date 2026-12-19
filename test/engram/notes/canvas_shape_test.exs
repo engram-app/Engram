@@ -372,6 +372,23 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert CanvasShape.run_pass(batch: 1) == :done
       refute_received {:canvas_healed, _, _}
     end
+
+    # B2 (#3037): with `body_from_state` on, a read derives a canvas's text
+    # from its state, so an empty `content_ct` no longer reads "". The sweep
+    # must still judge the STORED body, or it never re-projects the row and
+    # turning the flag off (the rollback) serves the board blank again.
+    test "re-projects a plugin canvas while the B2 body read is on", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      ServiceConfig.put_override(:body_from_state, true)
+      plugin = plugin_canvas!(u, v, "plugin-b2.canvas")
+
+      assert CanvasHeal.heal_swept(u, v.id, plugin.id) == :fixed
+      assert_received {:canvas_healed, "reprojected", "sweep"}
+
+      {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(plugin.id) end)
+      {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, u)
+      assert nodes(stored.content) == ["n1", "n2"]
+    end
   end
 
   defp drain(0), do: flunk("CanvasShape never finished")
