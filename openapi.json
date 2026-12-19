@@ -4468,6 +4468,209 @@
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.AttachmentDownloadTargetsRequest",
         "x-validate": null
+      },
+      "AttachmentStagedPartUrlsRequest": {
+        "properties": {
+          "parts": {
+            "items": {
+              "properties": {
+                "n": {
+                  "minimum": 1,
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "sha256": {
+                  "format": "byte",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "n",
+                "sha256"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 32,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "AttachmentStagedPartUrlsRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedPartUrlsRequest",
+        "x-validate": null,
+        "example": {
+          "parts": [
+            {
+              "n": 2,
+              "sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+            }
+          ]
+        }
+      },
+      "AttachmentStagedSession": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "part_count": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "part_size": {
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "urls": {
+            "description": "UploadPart URLs: PUT exactly that part's bytes with the signed content-length and x-amz-checksum-sha256 headers, no authorization header. Live 10 minutes.",
+            "items": {
+              "properties": {
+                "n": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "url": {
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "title": "AttachmentStagedSession",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedSession",
+        "x-validate": null
+      },
+      "AttachmentStagedStartRequest": {
+        "example": {
+          "client_upload_id": "6f1c2a52-8a43-4c1e-9f0e-6f9d7b1d2c3a",
+          "mtime": 1765400000.0,
+          "part_sha256": [
+            "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+          ],
+          "path": "exports/report.csv",
+          "size_bytes": 41943040
+        },
+        "properties": {
+          "client_upload_id": {
+            "description": "Optional UUIDv4: a retried start with the same id returns the same session",
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "mime_type": {
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "mtime": {
+            "format": "float",
+            "type": "number",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "part_sha256": {
+            "description": "Base64 SHA-256 of each 8 MiB part to presign now, from part 1 (at most 32)",
+            "items": {
+              "format": "byte",
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "maxItems": 32,
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "path": {
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "size_bytes": {
+            "description": "Over the single-request limit (max_body_bytes) and at most 20 GiB",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "path",
+          "size_bytes"
+        ],
+        "title": "AttachmentStagedStartRequest",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedStartRequest",
+        "x-validate": null
+      },
+      "AttachmentStagedStatus": {
+        "properties": {
+          "retry_after": {
+            "description": "Seconds before polling again",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "seal_error": {
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "status": {
+            "enum": [
+              "open",
+              "sealing",
+              "committed",
+              "superseded",
+              "failed"
+            ],
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "title": "AttachmentStagedStatus",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedStatus",
+        "x-validate": null
       }
     },
     "securitySchemes": {
@@ -8703,6 +8906,284 @@
           }
         },
         "summary": "Where to download attachments straight from storage",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/staged": {
+      "post": {
+        "callbacks": {},
+        "description": "For one file over the single-request limit: opens a multipart upload in the private staging bucket and presigns one UploadPart URL per SHA-256 in `part_sha256` (8 MiB plaintext parts, at most 32 per call), each pinned to the part's length and SHA-256. 400 `use_single_request` for a file the single raw POST takes. 409 `staged_unavailable` when staged uploads are off, the seal lane is busy, the hourly budget is spent or the file is over 20 GiB: use the parts protocol. URLs live 10 minutes; a session stays open 12 hours.",
+        "operationId": "attachment-staged-start",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentStagedStartRequest"
+              }
+            }
+          },
+          "description": "File",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStagedStatus"
+                }
+              }
+            },
+            "description": "A retried start of a session past complete (its status) or committed (the attachment)"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStagedSession"
+                }
+              }
+            },
+            "description": "Session opened"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`use_single_request`"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Plan, size or quota"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`staged_unavailable` (`reason`: `disabled`, `busy`, `budget`, `too_large`): use the parts protocol named in `use`; or `upload_id_conflict`"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`too_many_uploads`"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Storage backend failure"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`rotation_in_progress`"
+          }
+        },
+        "summary": "Start a staged upload straight to storage",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/staged/{id}/part-urls": {
+      "post": {
+        "callbacks": {},
+        "description": "Presigns the listed parts (at most 32 per call) of an open staged session. 409 `upload_not_open` once completed, 409 `upload_too_old` past 12 hours.",
+        "operationId": "attachment-staged-part-urls",
+        "parameters": [
+          {
+            "description": "Upload id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentStagedPartUrlsRequest"
+              }
+            }
+          },
+          "description": "Parts",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStagedSession"
+                }
+              }
+            },
+            "description": "Part URLs"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such staged session"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Not open, or too old"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`batch_too_large`"
+          }
+        },
+        "summary": "Presign more parts of a staged upload",
+        "tags": [
+          "Attachments"
+        ]
+      }
+    },
+    "/api/attachment-uploads/staged/{id}/complete": {
+      "post": {
+        "callbacks": {},
+        "description": "Checks what storage holds (409 `missing_parts` lists what to PUT), then answers 202 `sealing`: the server seals the file in the background; poll `GET /api/attachment-uploads/{id}` until `committed`. 200 with the attachment when the live file already holds these bytes. A retried complete answers the current status and does nothing else.",
+        "operationId": "attachment-staged-complete",
+        "parameters": [
+          {
+            "description": "Upload id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentResponse"
+                }
+              }
+            },
+            "description": "Already live, or the current status"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentStagedStatus"
+                }
+              }
+            },
+            "description": "Sealing"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Quota exceeded"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such staged session"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`missing_parts` or `upload_too_old`"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Storage backend failure"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`rotation_in_progress`"
+          }
+        },
+        "summary": "Complete a staged upload",
         "tags": [
           "Attachments"
         ]

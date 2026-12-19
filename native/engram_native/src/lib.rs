@@ -1677,6 +1677,24 @@ fn segment_digest_finish_nif<'a>(
     Some(to_binary(env, &out))
 }
 
+/// The v2 plaintext digest from its chunks' SHA-256s in order
+/// (`segment::of_chunk_hashes`), or nil when one is not 32 bytes. A staged
+/// upload's parts are its digest chunks, so the server derives the digest
+/// from the per-part SHA-256 values S3 reports. Inline: at most 10,000
+/// hashes (320 KB of SHA-256 input).
+#[rustler::nif]
+fn segment_digest_of_chunk_hashes_nif<'a>(
+    env: Env<'a>,
+    hashes: Vec<Binary<'a>>,
+) -> Option<Binary<'a>> {
+    let hashes: Vec<[u8; 32]> = hashes
+        .iter()
+        .map(|h| h.as_slice().try_into().ok())
+        .collect::<Option<_>>()?;
+    let out = segment::of_chunk_hashes(&hashes).ok()?;
+    Some(to_binary(env, &out))
+}
+
 // ---- Attachment format v3 (native/engram_core/src/segment/v3.rs) ----
 
 /// `Engram.Native.segment_seal_v3/5`'s engine: segment `index` of `count`,
@@ -1865,6 +1883,13 @@ fn segment_index_open_nif(
     Ok(segment::Index::open(&layout, &sealed, &key, &upload)
         .ok()
         .map(|index| (0..index.count()).filter_map(|i| index.range(i)).collect()))
+}
+
+/// `segment::Packer::closes`: whether a v3 part holding `len` sealed bytes
+/// closes after its latest segment (`is_last`: the file's last segment).
+#[rustler::nif]
+fn segment_part_closes_v3_nif(len: u64, is_last: bool) -> bool {
+    segment::Packer::closes(len, is_last)
 }
 
 /// `{overhead, r_max, part_min, part_max, max_segments}` of format v3.

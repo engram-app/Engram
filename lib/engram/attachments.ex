@@ -238,7 +238,11 @@ defmodule Engram.Attachments do
       reraise e, __STACKTRACE__
   end
 
-  defp blob_referenced?(user, vault, key) do
+  @doc false
+  # Whether any row of `user` in `vault` (tombstones included: they keep
+  # their blob for restore) points at `key`. Also the seal job's guard
+  # before it deletes its sealed object (`Engram.Attachments.Seal`).
+  def blob_referenced?(user, vault, key) do
     Repo.with_tenant!(user.id, fn ->
       Repo.exists?(from(a in scoped(user, vault), where: a.storage_key == ^key))
     end)
@@ -911,7 +915,11 @@ defmodule Engram.Attachments do
   # derive it from `:erlang.phash2/2` over the (user_id, path_hmac) tuple.
   # Collisions are tolerable: a hash collision causes an unrelated upload
   # to wait, which is at most a latency cost, not a correctness issue.
-  defp acquire_path_lock(user_id, path_hmac) do
+  @doc false
+  # The per-path commit lock (transaction-scoped). Every row commit takes it
+  # first; a staged complete takes it too, so its base capture and
+  # supersede are ordered against the seal commit (spec 2026-12-18 section 6).
+  def acquire_path_lock(user_id, path_hmac) do
     key = :erlang.phash2({user_id, path_hmac}, 2_147_483_647)
     _ = Repo.query!("SELECT pg_advisory_xact_lock($1)", [key])
     :ok
@@ -1245,32 +1253,50 @@ defmodule Engram.Attachments do
 
   Options: `:concurrency` and `:exact` (also fail on any byte past the last
   segment, the reader rule that AAD alone does not enforce; for v3 that is
-  the index total).
+  the index total), and `:each`, `{acc, fun}`: `fun.(index, plain, acc)` runs
+  on every opened segment in order, after it is hashed and before its
+  plaintext is dropped, and returns `{:ok, acc}` or `{:error, reason}`
+  (which stops the read); the result is then `{:ok, digest, acc}`. The
+  staged-upload seal (`Engram.Attachments.Seal`) streams a plaintext
+  staging object through it (`Format.plain_layout/1`, an object with
+  `plaintext: true` and `storage_opts: [bucket: ...]`), so there is one
+  bounded fetch loop.
 
   `{:error, :segment_corrupt}` when a segment does not open, the v3 index
   does not open, or bytes trail it; `{:error, {:storage, reason}}` when
   storage could not answer.
   """
   @spec read_back_digest(map(), <<_::256>>, keyword()) ::
-          {:ok, <<_::256>>} | {:error, :segment_corrupt | {:storage, term()}}
+          {:ok, <<_::256>>}
+          | {:ok, <<_::256>>, term()}
+          # `term()`: an `:each` callback's own `{:error, reason}` stops the
+          # read and is returned as is (the seal's `:hash_mismatch`).
+          | {:error, term()}
   def read_back_digest(object, <<_::256>> = file_key, opts \\ []) do
     with {:ok, layout} <- read_back_layout(object, file_key) do
       state = SegmentedCipher.digest_new()
+      {acc, each} = Keyword.get(opts, :each, {nil, nil})
 
       ctx = %{
         object: object,
         layout: layout,
         key: file_key,
         state: state,
-        tasks: Keyword.get(opts, :concurrency, 1)
+        tasks: Keyword.get(opts, :concurrency, 1),
+        each: each,
+        acc: acc
       }
 
-      with :ok <- digest_from(ctx, 0, :queue.new(), 0),
+      with {:ok, ctx} <- digest_from(ctx, 0, :queue.new(), 0),
            :ok <- if(opts[:exact], do: nothing_trailing(object, layout), else: :ok) do
-        {:ok, SegmentedCipher.digest_final(state)}
+        digest = SegmentedCipher.digest_final(state)
+        if each, do: {:ok, digest, ctx.acc}, else: {:ok, digest}
       end
     end
   end
+
+  defp read_back_layout(%{plaintext: true} = object, _file_key),
+    do: {:ok, Format.plain_layout(object)}
 
   defp read_back_layout(object, file_key) do
     case Format.layout(object, file_key) do
@@ -1286,11 +1312,11 @@ defmodule Engram.Attachments do
 
     case :queue.out(pending) do
       {:empty, _} when next >= count ->
-        :ok
+        {:ok, ctx}
 
       {{:value, {i, fetch, len}}, pending} ->
         case await_fetch(fetch) |> open_fetched(ctx, i) do
-          :ok ->
+          {:ok, ctx} ->
             digest_from(ctx, next, pending, in_flight - len)
 
           {:error, _} = err ->
@@ -1318,12 +1344,13 @@ defmodule Engram.Attachments do
   end
 
   # Concurrency 1 fetches in this process when its turn comes.
-  defp fetch_sealed(%{tasks: 1} = ctx, i), do: {:inline, ctx, i}
+  # Holds the object and layout only, never the `:each` accumulator.
+  defp fetch_sealed(%{tasks: 1} = ctx, i), do: {:inline, ctx.object, ctx.layout, i}
 
   defp fetch_sealed(ctx, i),
     do: Task.async(fn -> read_sealed(ctx.object, ctx.layout, i) end)
 
-  defp await_fetch({:inline, ctx, i}), do: read_sealed(ctx.object, ctx.layout, i)
+  defp await_fetch({:inline, object, layout, i}), do: read_sealed(object, layout, i)
   defp await_fetch(%Task{} = task), do: Task.await(task, :infinity)
 
   defp stop_fetches(pending) do
@@ -1340,8 +1367,9 @@ defmodule Engram.Attachments do
     case Format.open(ctx.layout, ctx.key, i, sealed) do
       {:ok, plain} ->
         :ok = SegmentedCipher.digest_update(ctx.state, plain)
+        result = each_segment(ctx, i, plain)
         :erlang.garbage_collect()
-        :ok
+        result
 
       :error ->
         {:error, :segment_corrupt}
@@ -1349,6 +1377,16 @@ defmodule Engram.Attachments do
   end
 
   defp open_fetched({:error, _} = err, _ctx, _i), do: err
+
+  # The `:each` callback, threaded through the fetch loop's context.
+  defp each_segment(%{each: nil} = ctx, _i, _plain), do: {:ok, ctx}
+
+  defp each_segment(%{each: fun, acc: acc} = ctx, i, plain) do
+    case fun.(i, plain, acc) do
+      {:ok, acc} -> {:ok, %{ctx | acc: acc}}
+      {:error, _} = err -> err
+    end
+  end
 
   @doc """
   The stored-object description `read_back_digest/3` takes, for row `att`:
@@ -1376,7 +1414,7 @@ defmodule Engram.Attachments do
   end
 
   defp read_range(object, offset, len) do
-    case Storage.read_range(object.storage_key, object.version_id, offset, len) do
+    case stored_range(object, offset, len) do
       {:ok, bytes} when byte_size(bytes) == len -> {:ok, bytes}
       # Short: the object ends inside this segment.
       {:ok, _short} -> {:error, :segment_corrupt}
@@ -1388,6 +1426,14 @@ defmodule Engram.Attachments do
 
   # One byte past the last segment (the v3 index total): S3 answers 416 (and
   # a store without range errors an empty body) when nothing trails it.
+  # A staged plaintext object lives in another bucket (`storage_opts`, the
+  # staging bucket); every row's object is in the attachments bucket.
+  defp stored_range(%{storage_opts: [_ | _] = opts} = object, offset, len),
+    do: Storage.adapter().get_range(object.storage_key, offset, len, opts)
+
+  defp stored_range(object, offset, len),
+    do: Storage.read_range(object.storage_key, object.version_id, offset, len)
+
   defp nothing_trailing(object, layout) do
     case Storage.read_range(object.storage_key, object.version_id, Format.sealed_end(layout), 1) do
       {:ok, ""} -> :ok

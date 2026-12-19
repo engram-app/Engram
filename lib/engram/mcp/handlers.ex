@@ -4,6 +4,7 @@ defmodule Engram.MCP.Handlers do
   Each function takes (user, vault, args) and returns a markdown-formatted string.
   """
 
+  alias Engram.Attachments.{Direct, Uploads}
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{ParseGate, Sections, ToolError}
@@ -751,6 +752,30 @@ defmodule Engram.MCP.Handlers do
         else: "text/* only on this plan; images, PDFs, audio and video need a paid plan"
 
     multipart? = Engram.Storage.adapter().multipart?()
+    staged? = multipart? and Direct.staged_offered?()
+    staged_max = Direct.staged_max_bytes(user)
+
+    staged_files =
+      if staged? do
+        """
+        LARGE FILES (over #{Endpoint.max_body_bytes()} bytes), preferred: direct to storage.
+          1. POST #{base}/api/attachment-uploads/staged
+             (json: path, size_bytes, optional mime_type, client_upload_id,
+              part_sha256: base64 SHA-256 of each 8 MiB part, first parts only)
+             -> 201 {upload_id, part_size, part_count, urls}
+          2. PUT each url with exactly that part's bytes, headers
+             content-length and x-amz-checksum-sha256 as signed (no auth header).
+             More urls: POST #{base}/api/attachment-uploads/staged/<upload_id>/part-urls {parts: [{n, sha256}]}.
+             Per part: openssl dgst -sha256 -binary | base64
+          3. POST #{base}/api/attachment-uploads/staged/<upload_id>/complete -> 202 sealing (or 200 if identical).
+             Poll GET #{base}/api/attachment-uploads/<upload_id> until committed.
+          Up to #{staged_max} bytes. 409 staged_unavailable, or a network error reaching the storage host:
+          DELETE the session and use the parts protocol below.
+
+        """
+      else
+        ""
+      end
 
     larger_files =
       if multipart? do
@@ -785,7 +810,7 @@ defmodule Engram.MCP.Handlers do
        body: the file bytes
        optional query: mime_type (inferred from the path extension when omitted)
 
-     #{larger_files}
+     #{staged_files}#{larger_files}
 
      limits for this account:
        max_bytes: #{max_bytes}
@@ -806,6 +831,18 @@ defmodule Engram.MCP.Handlers do
      }
      |> then(
        &if(multipart?, do: Map.put(&1, "uploads_url", "#{base}/api/attachment-uploads"), else: &1)
+     )
+     |> then(
+       &if(staged?,
+         do:
+           Map.merge(&1, %{
+             "staged_uploads_url" => "#{base}/api/attachment-uploads/staged",
+             "staged_part_size" => Uploads.part_size(),
+             "staged_min_bytes" => Direct.staged_min_bytes(),
+             "staged_max_bytes" => staged_max
+           }),
+         else: &1
+       )
      )}
   end
 

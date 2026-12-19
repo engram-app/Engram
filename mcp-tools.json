@@ -1684,7 +1684,7 @@
         "readOnlyHint": false,
         "title": "Get Attachment Upload Target"
       },
-      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
+      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1714,6 +1714,22 @@
             ]
           },
           "method": {
+            "type": "string"
+          },
+          "staged_max_bytes": {
+            "description": "Largest file a direct-to-storage upload accepts",
+            "type": "integer"
+          },
+          "staged_min_bytes": {
+            "description": "Smallest file a direct-to-storage upload accepts",
+            "type": "integer"
+          },
+          "staged_part_size": {
+            "description": "Plaintext part size of a direct-to-storage upload",
+            "type": "integer"
+          },
+          "staged_uploads_url": {
+            "description": "When offered: start URL of direct-to-storage uploads for large files",
             "type": "string"
           },
           "uploads_url": {

@@ -36,6 +36,17 @@ defmodule Engram.Attachments.Direct do
   complete. It stays off until every node runs this module: an older node
   running a DEK rotation would not see direct sessions' pending rows.
 
+  Staged (MCP) uploads (spec `docs/superpowers/specs/2026-12-18-mcp-direct-uploads.md`):
+  `start/4` with `seal: :server` opens one session whose agent PUTs
+  plaintext parts (8 MiB, each pinned to its length and SHA-256) into the
+  private staging bucket (`Storage.staging_opts/0`), `part_urls/5` with
+  `:staged` signs more, and `complete_staged/3` reads ListParts, seals the
+  per-part SHA-256 values under a server file key, captures the
+  compare-and-set base under the path lock and enqueues
+  `Engram.Workers.SealAttachment`, which seals v3 (`Engram.Attachments.Seal`).
+  Off with the `mcp_staged_uploads` flag, the v3 or direct flag, or no
+  staging bucket (`staged_enabled?/0`).
+
   Presigned URLs and file keys are bearer secrets: they leave only in the
   success bodies (sent `Cache-Control: no-store` by the controller), never
   in an error, a log line or telemetry.
@@ -47,6 +58,7 @@ defmodule Engram.Attachments.Direct do
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Format
   alias Engram.Attachments.Location
+  alias Engram.Attachments.Seal
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
@@ -98,6 +110,13 @@ defmodule Engram.Attachments.Direct do
   @max_index_bytes 1024 * 1024
   # A part plan entry: the part's last segment and its sealed length, u32 each.
   @plan_entry 8
+  # Staged (MCP) uploads (spec 2026-12-18 section 4). Part URLs per start or
+  # part-urls call (256 MiB of plaintext: an agent reads parts from disk, so
+  # the bound is only URL lifetime), and the session's age limit: the
+  # staging bucket's 1-day lifecycle counts from start, so 12 h leaves the
+  # seal at least 12 h.
+  @max_staged_urls 32
+  @staged_max_age_s 12 * 3600
 
   @doc "Files per start or complete call."
   def max_files, do: @max_files
@@ -119,6 +138,48 @@ defmodule Engram.Attachments.Direct do
 
   @doc "Sealed segment index bytes (base64) per download-targets response."
   def max_index_bytes, do: @max_index_bytes
+
+  @doc "Part URLs per staged start or part-urls call."
+  def max_staged_urls, do: @max_staged_urls
+
+  @doc "Seconds a staged session may stay open (part URLs and complete refused after)."
+  def staged_max_age_seconds, do: @staged_max_age_s
+
+  @doc """
+  Whether staged (MCP) uploads may start: the `mcp_staged_uploads` flag
+  (default off), a store that presigns multipart parts, and a configured
+  staging bucket (`STORAGE_STAGING_BUCKET`; unset on self-host). Off, open
+  staged sessions still complete and seal.
+  """
+  @spec staged_enabled?() :: boolean()
+  def staged_enabled? do
+    ServiceConfig.get(:mcp_staged_uploads, false) == true and Storage.staging_bucket() != nil and
+      supported?()
+  end
+
+  @doc """
+  Whether the MCP upload tool offers staged uploads: `staged_enabled?/0`
+  plus the direct and v3 write flags a staged start also needs, so the tool
+  never offers a route that would answer `staged_unavailable/disabled`.
+  """
+  @spec staged_offered?() :: boolean()
+  def staged_offered?, do: staged_enabled?() and enabled?() and v3_enabled?()
+
+  @doc """
+  The largest file a staged start accepts for `user`: the hourly v3 budget
+  (one file can never exceed it), or the plan's file cap when lower.
+  """
+  @spec staged_max_bytes(map()) :: pos_integer()
+  def staged_max_bytes(user) do
+    case Engram.Billing.cap(user, :max_file_bytes) do
+      n when is_integer(n) and n < @v3_hourly_plaintext_bytes -> n
+      _ -> @v3_hourly_plaintext_bytes
+    end
+  end
+
+  @doc "The smallest file a staged start accepts: one past the single-request limit."
+  # No @spec: literal body (dialyzer overspecs), as `Envelope.tag_bytes/0`.
+  def staged_min_bytes, do: EngramWeb.BodyLimits.max_bytes() + 1
 
   @doc """
   Whether new direct sessions may be format 3: the `attachments_v3` write
@@ -223,15 +284,24 @@ defmodule Engram.Attachments.Direct do
   """
   @spec start(map(), map(), [map()], keyword()) :: {:ok, [term()]} | {:error, term()}
   def start(user, vault, items, opts \\ []) when is_list(items) do
-    with :ok <- batch_size(items, @max_files),
+    staged? = opts[:seal] == :server
+
+    with :ok <- batch_size(items, if(staged?, do: 1, else: @max_files)),
          :ok <- sealed_lens_bound(items) do
-      parsed = mark_duplicates(Enum.map(items, &cast_start/1))
+      parsed = mark_duplicates(Enum.map(items, &cast_start(&1, staged?)))
 
       with :ok <- sealed_bound(for {:ok, r} <- parsed, do: {r, Enum.with_index(r.sums, 1)}),
            :ok <- v3_plain_bound(parsed) do
-        if enabled?(),
-          do: start_enabled(user, vault, parsed, opts),
-          else: {:ok, Enum.map(parsed, &refused(&1, :via_server))}
+        cond do
+          staged? and not (staged_enabled?() and enabled?()) ->
+            {:ok, Enum.map(parsed, &refused(&1, {:staged_unavailable, :disabled}))}
+
+          enabled?() ->
+            start_enabled(user, vault, parsed, opts)
+
+          true ->
+            {:ok, Enum.map(parsed, &refused(&1, :via_server))}
+        end
       end
     end
   end
@@ -330,7 +400,8 @@ defmodule Engram.Attachments.Direct do
             %{
               format: r.format,
               mime_class: MimeWhitelist.mime_class(r.mime_type),
-              result: start_result(result)
+              result: start_result(result),
+              kind: if(r[:server_seal], do: :staged, else: :client)
             }
           )
 
@@ -346,7 +417,46 @@ defmodule Engram.Attachments.Direct do
   defp start_result(_ok), do: :ok
 
   # One item's request fields, cast and decoded; nothing touches the DB.
-  defp cast_start(%{} = item) do
+  # A staged item (`staged?`) sends no file key (the server generates it),
+  # no format and an optional `client_upload_id` (the replay key).
+  defp cast_start(%{} = item, true) do
+    keys = Map.keys(@start_types)
+
+    with :ok <- mtime_in_range(item),
+         {:ok, req} <-
+           {%{}, @start_types}
+           |> Ecto.Changeset.cast(item, keys)
+           |> Ecto.Changeset.validate_required([:path, :size_bytes])
+           |> Ecto.Changeset.validate_number(:size_bytes, greater_than_or_equal_to: 0)
+           |> Engram.FileTime.validate(:mtime)
+           |> Ecto.Changeset.apply_action(:insert),
+         path = PathSanitizer.sanitize(req.path),
+         :ok <- PathSanitizer.check(path),
+         :ok <- if(req[:file_key], do: {:error, {:invalid, :file_key}}, else: :ok),
+         :ok <- if(id = req[:client_upload_id], do: uuid_v4(id), else: :ok),
+         {:ok, sums} <- decode_sums(req[:part_sha256] || []),
+         {:ok, part_size, count} <- layout(req.size_bytes),
+         {:ok, shape} <- staged_shape(req, sums, part_size, count) do
+      {:ok,
+       Map.merge(
+         %{
+           id: req[:client_upload_id] || Ecto.UUID.generate(),
+           path: path,
+           size_bytes: req.size_bytes,
+           mime_type: req[:mime_type],
+           mtime: req[:mtime],
+           file_key: SegmentedCipher.new_file_key(),
+           sums: sums
+         },
+         shape
+       )}
+    else
+      {:error, %Ecto.Changeset{errors: [{field, _} | _]}} -> {:error, {:invalid, field}}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp cast_start(%{} = item, false) do
     keys = Map.keys(@start_types)
 
     with :ok <- mtime_in_range(item),
@@ -383,7 +493,22 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp cast_start(_item), do: {:error, {:invalid, :upload}}
+  defp cast_start(_item, _staged?), do: {:error, {:invalid, :upload}}
+
+  # A staged file: format 3 sealed by the server, plaintext parts of
+  # `part_size` (the digest chunks), digests for at most #{@max_staged_urls}
+  # of them. Files the single request takes are refused (spec section 8),
+  # and so is one past the hourly v3 budget, which it could never fit.
+  defp staged_shape(req, sums, part_size, count) do
+    cond do
+      req[:sealed_lens] != nil -> {:error, {:invalid, :sealed_lens}}
+      req[:format] not in [nil, 3] -> {:error, {:invalid, :format}}
+      length(sums) > count -> {:error, {:invalid, :part_sha256}}
+      req.size_bytes < staged_min_bytes() -> {:error, :use_single_request}
+      req.size_bytes > @v3_hourly_plaintext_bytes -> {:error, {:staged_unavailable, :too_large}}
+      true -> {:ok, %{format: 3, server_seal: true, part_size: part_size, part_count: count}}
+    end
+  end
 
   # The format's part shape. 2 (or omitted): fixed parts of `part_size`,
   # digests for at most `count` of them. 3: no digests at start, and the
@@ -531,9 +656,36 @@ defmodule Engram.Attachments.Direct do
   # URL once S3 assembled or the session committed: its key may now be the
   # live row's object. A v3 retry answers its stored plan; like every
   # retry it is never charged against, or refused by, the v3 budget.
+  # A staged retry (spec 2026-12-18 section 4): the server made the key, so
+  # same id, path, size and part count on a staged session is the same
+  # session, never a new key. Open: fresh URLs for the digests sent; past
+  # complete: its status; committed: its row.
+  defp replay(user, vault, _dek, %Upload{} = up, %{server_seal: true} = r) do
+    if up.server_seal and up.path_hmac == r.path_hmac and up.size_bytes == r.size_bytes and
+         up.part_count == r.part_count do
+      cond do
+        up.completed_at ->
+          case Uploads.committed(user, vault, up) do
+            {:ok, att} -> {:committed, att}
+            {:error, _} = err -> err
+          end
+
+        up.sealing_at || up.superseded_at || up.seal_error ->
+          {:staged, Uploads.staged_status(up)}
+
+        true ->
+          with :ok <- young?(up),
+               :ok <- touch(user, vault, up),
+               do: {:ok, session(up, r.sums)}
+      end
+    else
+      {:error, :upload_id_conflict}
+    end
+  end
+
   defp replay(user, vault, dek, %Upload{} = up, r) do
-    if up.direct and up.path_hmac == r.path_hmac and up.size_bytes == r.size_bytes and
-         up.format == r.format and same_key?(dek, up, r) do
+    if up.direct and not up.server_seal and up.path_hmac == r.path_hmac and
+         up.size_bytes == r.size_bytes and up.format == r.format and same_key?(dek, up, r) do
       cond do
         up.completed_at ->
           case Uploads.committed(user, vault, up) do
@@ -619,36 +771,48 @@ defmodule Engram.Attachments.Direct do
   # plus the v3 files accepted before it to stay within the hourly budget,
   # else `format_unsupported` (spec 2026-12-16 section 6).
   # `{fit, %{id => {:error, reason}}}`.
+  # A staged file counts under the server route's cap (4, `Uploads`), not
+  # the client-sealed one (spec 2026-12-18 section 7).
   defp capacity(user, candidates) do
-    %{direct: open, pending_bytes: pending, v3_hour_bytes: v3_hour} =
+    %{direct: open, server: server, pending_bytes: pending, v3_hour_bytes: v3_hour} =
       Uploads.open_sessions(user, v3_hour: true)
 
     quota = quota_state(user)
 
     {fit, refusals, _acc} =
-      Enum.reduce(candidates, {[], %{}, {open, pending, v3_hour}}, fn r,
-                                                                      {fit, refusals,
-                                                                       {n, bytes, v3} = acc} ->
-        delta = r.size_bytes - if(r.existing, do: r.existing.size_bytes, else: 0)
-        v3_delta = if r.format == 3, do: r.size_bytes, else: 0
+      Enum.reduce(
+        candidates,
+        {[], %{}, {%{client: open, staged: server}, pending, v3_hour}},
+        fn r,
+           {fit, refusals,
+            {counts, bytes, v3} =
+              acc} ->
+          delta = r.size_bytes - if(r.existing, do: r.existing.size_bytes, else: 0)
+          v3_delta = if r.format == 3, do: r.size_bytes, else: 0
+          {kind, cap} = open_cap(r)
 
-        cond do
-          n >= @max_open ->
-            {fit, Map.put(refusals, r.id, {:error, :too_many_uploads}), acc}
+          cond do
+            counts[kind] >= cap ->
+              {fit, Map.put(refusals, r.id, {:error, :too_many_uploads}), acc}
 
-          over_quota?(quota, bytes + delta) ->
-            {fit, Map.put(refusals, r.id, {:error, quota_refusal(quota)}), acc}
+            over_quota?(quota, bytes + delta) ->
+              {fit, Map.put(refusals, r.id, {:error, quota_refusal(quota)}), acc}
 
-          v3 + v3_delta > @v3_hourly_plaintext_bytes ->
-            {fit, Map.put(refusals, r.id, {:error, {:format_unsupported, :budget}}), acc}
+            v3 + v3_delta > @v3_hourly_plaintext_bytes ->
+              {fit, Map.put(refusals, r.id, {:error, {:format_unsupported, :budget}}), acc}
 
-          true ->
-            {[r | fit], refusals, {n + 1, bytes + delta, v3 + v3_delta}}
+            true ->
+              {[r | fit], refusals,
+               {Map.update!(counts, kind, &(&1 + 1)), bytes + delta, v3 + v3_delta}}
+          end
         end
-      end)
+      )
 
     {Enum.reverse(fit), refusals}
   end
+
+  defp open_cap(%{server_seal: true}), do: {:staged, Uploads.max_open_sessions()}
+  defp open_cap(_r), do: {:client, @max_open}
 
   defp quota_state(user) do
     case Engram.Billing.effective_limit(user, :attachment_bytes_cap) do
@@ -667,6 +831,18 @@ defmodule Engram.Attachments.Direct do
   defp quota_refusal({used, limit}), do: {:storage_cap_reached, used, limit}
 
   # `{:ok, r}` with its storage key and multipart id, or `{:error, r, err}`.
+  # A staged file's multipart upload is in the staging bucket, on
+  # `<user_id>/<upload_id>`.
+  defp create_multipart(user, _vault, %{server_seal: true} = r) do
+    key = Storage.staging_key(user.id, r.id)
+    r = Map.merge(r, %{storage_key: key, staging_key: key})
+
+    case Storage.adapter().start_multipart(key, [checksum: :sha256] ++ Storage.staging_opts()) do
+      {:ok, s3_id} -> {:ok, Map.put(r, :s3_upload_id, s3_id)}
+      {:error, reason} -> {:error, r, Uploads.storage_error("staged start", key, reason)}
+    end
+  end
+
   defp create_multipart(user, vault, r) do
     key = Storage.object_key(user.id, vault.id, Ecto.UUID.generate())
     r = Map.put(r, :storage_key, key)
@@ -747,6 +923,11 @@ defmodule Engram.Attachments.Direct do
     |> Map.merge(%{inserted_at: now, updated_at: now})
   end
 
+  # A staged session: format 3 with no plan, index or sealed size until the
+  # seal job writes the sealed object; `staging_key` marks its plaintext.
+  defp format_fields(%{server_seal: true} = req),
+    do: %{format: 3, part_size: req.part_size, server_seal: true, staging_key: req.staging_key}
+
   # The session's format fields. v3: the plan (`encode_plan/1`), the sealed
   # size and the segment index, sealed here, right after the file key was
   # wrapped, while the server holds the plaintext key (spec 2026-12-16
@@ -774,9 +955,11 @@ defmodule Engram.Attachments.Direct do
 
   defp format_fields(req), do: %{format: 2, part_size: req.part_size}
 
+  @doc false
   # The plan as stored: per part, its last segment and sealed length (u32
-  # each). The first segment is the previous part's last + 1.
-  defp encode_plan(parts),
+  # each). The first segment is the previous part's last + 1. The seal job
+  # (`Seal`) stores its streamed plan through this too: one encoding.
+  def encode_plan(parts),
     do: for({_n, _first, last, len} <- parts, into: <<>>, do: <<last::32, len::32>>)
 
   defp plan_parts(%Upload{part_plan: plan}) do
@@ -792,9 +975,17 @@ defmodule Engram.Attachments.Direct do
 
   defp abort_unless(rs, keep?) do
     # Best-effort; abort_storage logs its own failure.
-    for r <- rs, not keep?.(r), do: _ = Uploads.abort_storage(r.storage_key, r.s3_upload_id)
+    for r <- rs,
+        not keep?.(r),
+        do: _ = Uploads.abort_storage(r.storage_key, r.s3_upload_id, staging_opts_for(r))
+
     :ok
   end
+
+  # The staging bucket for a staged session's storage calls, else the
+  # attachments bucket.
+  defp staging_opts_for(%{server_seal: true}), do: Storage.staging_opts()
+  defp staging_opts_for(_r), do: []
 
   defp not_draining(user) do
     if RotationLock.draining?(user.id), do: {:error, :rotation_draining}, else: :ok
@@ -815,9 +1006,11 @@ defmodule Engram.Attachments.Direct do
   Open with the flag off and during a rotation drain: a session already
   started may finish (spec M-2).
   """
-  @spec part_urls(map(), map(), term(), term()) :: {:ok, map()} | {:error, term()}
-  def part_urls(user, vault, upload_id, parts) do
+  @spec part_urls(map(), map(), term(), term(), :client | :staged) ::
+          {:ok, map()} | {:error, term()}
+  def part_urls(user, vault, upload_id, parts, kind \\ :client) do
     with {:ok, up} <- Uploads.fetch(user, vault, upload_id, true),
+         :ok <- if(up.server_seal == (kind == :staged), do: :ok, else: {:error, :not_found}),
          :ok <- open?(up),
          :ok <- young?(up),
          {:ok, numbered} <- cast_parts(parts, up),
@@ -827,11 +1020,22 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp open?(%Upload{completed_at: nil, assembled_at: nil}), do: :ok
-  defp open?(%Upload{} = up), do: {:error, {:not_open, up.assembled_at != nil}}
+  defp open?(%Upload{
+         completed_at: nil,
+         assembled_at: nil,
+         sealing_at: nil,
+         superseded_at: nil,
+         seal_error: nil
+       }),
+       do: :ok
 
-  defp young?(%Upload{inserted_at: at}) do
-    if DateTime.diff(DateTime.utc_now(), at, :second) > @max_session_age_s,
+  defp open?(%Upload{} = up),
+    do: {:error, {:not_open, up.assembled_at != nil or up.sealing_at != nil}}
+
+  defp young?(%Upload{inserted_at: at} = up) do
+    max = if up.server_seal, do: @staged_max_age_s, else: @max_session_age_s
+
+    if DateTime.diff(DateTime.utc_now(), at, :second) > max,
       do: {:error, :upload_too_old},
       else: :ok
   end
@@ -873,6 +1077,9 @@ defmodule Engram.Attachments.Direct do
 
   # A start's answer for its session: v2, the URLs for the digests sent; v3,
   # the plan and no URL (the client seals a part, then asks `part_urls/4`).
+  defp session(%Upload{server_seal: true} = up, sums),
+    do: presigned(up, Enum.with_index(sums, 1))
+
   defp session(%Upload{format: 3} = up, _sums),
     do: %{upload_id: up.id, format: 3, part_count: up.part_count, parts: plan_parts(up)}
 
@@ -881,6 +1088,19 @@ defmodule Engram.Attachments.Direct do
   # One UploadPart URL per `{sha256, n}`, with that part's ciphertext SHA-256
   # and its exact sealed length signed in: S3 refuses any other body, so a
   # client cannot declare 1 KB and store 5 GiB (spec section 5 step 2).
+  # A staged session's parts are plaintext of `part_size` (v2's stride with
+  # no overhead), so it answers the v2 shape. Before the v3 clause, which
+  # would match it (format 3) with no plan.
+  defp presigned(%Upload{server_seal: true} = up, numbered) do
+    %{
+      upload_id: up.id,
+      part_size: up.part_size,
+      part_count: up.part_count,
+      expires_at: DateTime.add(DateTime.utc_now(:second), @url_ttl_s),
+      urls: Enum.map(numbered, fn {sum, n} -> %{n: n, url: part_url(up, n, sum)} end)
+    }
+  end
+
   defp presigned(%Upload{format: 3} = up, numbered) do
     %{
       upload_id: up.id,
@@ -901,19 +1121,30 @@ defmodule Engram.Attachments.Direct do
     }
   end
 
+  # One part's UploadPart PUT, pinned to its key, number, MPU id, stored
+  # length and SHA-256. A staged session's goes to the staging bucket (the
+  # only presign the app ever makes there; `test/lint` holds it to that).
   defp part_url(%Upload{} = up, n, sum) do
-    Storage.adapter().sign_url(up.storage_key,
-      ttl: @url_ttl_s,
-      method: :put,
-      query: [{"partNumber", Integer.to_string(n)}, {"uploadId", up.s3_upload_id}],
-      headers: [
-        {"content-length", Integer.to_string(sealed_len(up, n))},
-        {"x-amz-checksum-sha256", Base.encode64(sum)}
-      ]
+    Storage.adapter().sign_url(
+      up.storage_key,
+      [
+        ttl: @url_ttl_s,
+        method: :put,
+        query: [{"partNumber", Integer.to_string(n)}, {"uploadId", up.s3_upload_id}],
+        headers: [
+          {"content-length", Integer.to_string(sealed_len(up, n))},
+          {"x-amz-checksum-sha256", Base.encode64(sum)}
+        ]
+      ] ++ staging_opts_for(up)
     )
   end
 
-  # Part n's exact sealed length: v3 from the plan, v2 from the stride.
+  # Part n's exact stored length: staged, plaintext from the stride (v2's
+  # with no overhead; before the v3 clause, which would match a staged
+  # session with no plan and raise); v3 from the plan; v2 from the stride.
+  defp sealed_len(%{server_seal: true, size_bytes: size, part_size: ps}, n),
+    do: size |> Format.v2_stride_range(ps, n - 1) |> elem(2)
+
   defp sealed_len(%{format: 3, part_plan: plan}, n) do
     skip = (n - 1) * @plan_entry
     <<_::binary-size(^skip), _last::32, len::32, _::binary>> = plan
@@ -923,6 +1154,7 @@ defmodule Engram.Attachments.Direct do
   defp sealed_len(%{size_bytes: size, part_size: ps}, n),
     do: size |> Format.v2_stride_range(ps, n - 1) |> elem(1)
 
+  defp sealed_total(%Upload{server_seal: true, size_bytes: size}), do: size
   defp sealed_total(%Upload{format: 3, sealed_size: sealed_size}), do: sealed_size
 
   defp sealed_total(%Upload{part_count: count} = up) do
@@ -931,13 +1163,21 @@ defmodule Engram.Attachments.Direct do
   end
 
   # `[{item, [{sha256, n}]}]`: the sealed bytes those parts hold.
+  # A staged item is bounded by URL count instead (#{@max_staged_urls} per call).
   defp sealed_bound(entries) do
+    {staged, client} =
+      Enum.split_with(entries, fn {item, _} -> Map.get(item, :server_seal) == true end)
+
     total =
-      Enum.reduce(entries, 0, fn {item, numbered}, acc ->
+      Enum.reduce(client, 0, fn {item, numbered}, acc ->
         Enum.reduce(numbered, acc, fn {_sum, n}, acc -> acc + sealed_len(item, n) end)
       end)
 
-    if total > @max_sealed_bytes, do: {:error, :batch_too_large}, else: :ok
+    urls = Enum.reduce(staged, 0, fn {_item, numbered}, acc -> acc + length(numbered) end)
+
+    if total > @max_sealed_bytes or urls > @max_staged_urls,
+      do: {:error, :batch_too_large},
+      else: :ok
   end
 
   defp batch_size(items, max) when is_list(items) and items != [] and length(items) <= max,
@@ -979,7 +1219,7 @@ defmodule Engram.Attachments.Direct do
     with :ok <- batch_size(items, @max_files) do
       reqs = Enum.map(items, &cast_complete/1)
       sessions = sessions_by_id(user, vault, for({:ok, {id, _}} <- reqs, do: id))
-      direct = Map.filter(sessions, fn {_id, up} -> up.direct end)
+      direct = Map.filter(sessions, fn {_id, up} -> up.direct and not up.server_seal end)
 
       with :ok <- parts_bound(direct) do
         user = Crypto.fresh_user(user)
@@ -1064,17 +1304,17 @@ defmodule Engram.Attachments.Direct do
     do: {:ok, up, :assembled}
 
   defp stored_parts(user, vault, %Upload{} = up) do
-    case list_parts(up, nil, [], div(up.part_count - 1, @list_page) + 1) do
+    case list_parts(up, nil, [], div(up.part_count - 1, @list_page) + 1, []) do
       {:ok, parts} -> check_parts(user, vault, up, parts)
       {:error, :no_such_upload} -> found_assembled(user, vault, up)
       {:error, reason} -> Uploads.storage_error("direct list parts", up.storage_key, reason)
     end
   end
 
-  defp list_parts(up, marker, acc, pages_left) do
-    case Storage.adapter().list_parts(up.storage_key, up.s3_upload_id, marker: marker) do
+  defp list_parts(up, marker, acc, pages_left, opts) do
+    case Storage.adapter().list_parts(up.storage_key, up.s3_upload_id, [marker: marker] ++ opts) do
       {:ok, parts, next} when is_integer(next) and pages_left > 1 ->
-        list_parts(up, next, [parts | acc], pages_left - 1)
+        list_parts(up, next, [parts | acc], pages_left - 1, opts)
 
       {:ok, parts, _next} ->
         {:ok, [parts | acc] |> Enum.reverse() |> List.flatten()}
@@ -1222,6 +1462,203 @@ defmodule Engram.Attachments.Direct do
   defp terminal(user, vault, up, {:error, _} = err) do
     :ok = Uploads.drop(user, vault, up)
     err
+  end
+
+  # ── Staged complete (spec 2026-12-18 sections 4 to 6) ──────────────
+
+  @doc """
+  Completes a staged session: ListParts on the staging bucket (every part
+  present, exactly its plaintext length, with the SHA-256 S3 checked), the
+  per-part SHA-256 values sealed onto the session under its file key
+  (`Seal.seal_part_sums/3`), the file's digest derived from them, every
+  commit gate before assembly (quota, a live row whose read-back failed,
+  the identical-content adopt), the staging CompleteMultipartUpload with
+  ListParts' own ETags and checksums, then, in one transaction under the
+  per-path commit lock, the compare-and-set base, the supersede of older
+  staged sessions at the path and the `SealAttachment` job.
+
+    * `{:ok, {:sealing, status}}`: staged; poll the status route;
+    * `{:ok, {:committed, att}}`: the live row already held these bytes,
+      or a retry of a committed session;
+    * `{:ok, {:staged, status}}`: a retry of a session already past
+      complete (sealing, superseded, failed): its status, nothing redone;
+    * `{:error, reason}`: as `complete/3` (`{:missing_parts, ns}`,
+      `:upload_too_old` past 12 h, `{:rotation_in_progress, _}`, ...).
+  """
+  @spec complete_staged(map(), map(), term()) :: {:ok, tuple()} | {:error, term()}
+  def complete_staged(user, vault, upload_id) do
+    user = Crypto.fresh_user(user)
+
+    case Uploads.fetch(user, vault, upload_id, true) do
+      {:ok, %Upload{server_seal: true, completed_at: %DateTime{}} = up} ->
+        with {:ok, att} <- Uploads.replayed(user, vault, up), do: {:ok, {:committed, att}}
+
+      {:ok, %Upload{server_seal: true} = up} ->
+        if up.sealing_at || up.superseded_at || up.seal_error,
+          do: {:ok, {:staged, Uploads.staged_status(up)}},
+          else: complete_staged_open(user, vault, up)
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  defp complete_staged_open(user, vault, up) do
+    with :ok <- young?(up),
+         :ok <- rotation_gate(user, up),
+         {:ok, file_key} <- Uploads.file_key(user, up, up.attachment_id),
+         {:ok, up, parts, sums} <- staged_parts(user, vault, up, file_key),
+         digest when is_binary(digest) <- Native.segment_digest_of_chunk_hashes(sums),
+         {:ok, hash} <- claimed_hash(user, digest),
+         :changed <- before_assembly(user, vault, up, parts, hash),
+         :ok <- assemble_staged(up, parts) do
+      stage(user, vault, up)
+    else
+      {:ok, %Attachment{} = att} -> {:ok, {:committed, att}}
+      :error -> {:error, {:storage, :bad_checksum}}
+      other -> other
+    end
+  end
+
+  # What the staging bucket holds: its parts (each present, exactly its
+  # plaintext length, carrying the SHA-256 S3 checked) with their sums,
+  # which are written sealed onto the session before anything else, so a
+  # retry after a crash past the staging CompleteMultipartUpload (ListParts
+  # then answers NoSuchUpload) still has them. `{:ok, up, parts |
+  # :assembled, sums}`.
+  defp staged_parts(user, vault, up, file_key) do
+    opts = Storage.staging_opts()
+
+    case list_parts(up, nil, [], div(up.part_count - 1, @list_page) + 1, opts) do
+      {:ok, parts} ->
+        with {:ok, up, parts} <- check_parts(user, vault, up, parts),
+             {:ok, sums} <- part_sums(parts) do
+          :ok = Seal.store_part_sums(user, vault, up, sums, file_key)
+          {:ok, up, parts, sums}
+        end
+
+      {:error, :no_such_upload} ->
+        staged_assembled(user, vault, up, file_key)
+
+      {:error, reason} ->
+        Uploads.storage_error("staged list parts", up.storage_key, reason)
+    end
+  end
+
+  defp part_sums(parts) do
+    Enum.reduce_while(parts, {:ok, []}, fn p, {:ok, acc} ->
+      case p.checksum_sha256 && Base.decode64(p.checksum_sha256) do
+        {:ok, <<_::256>> = sum} -> {:cont, {:ok, [sum | acc]}}
+        _ -> {:halt, {:error, {:storage, :no_checksum}}}
+      end
+    end)
+    |> case do
+      {:ok, sums} -> {:ok, Enum.reverse(sums)}
+      err -> err
+    end
+  end
+
+  # NoSuchUpload with no `sealing_at`: S3 completed the staging upload
+  # before a crash kept the session from being staged (or it was aborted).
+  # The sums were stored first; the staging object's last byte proves the
+  # assembled object is there (the seal checks every segment and the digest
+  # anyway). Anything else is gone.
+  defp staged_assembled(user, vault, up, file_key) do
+    with {:ok, sums} <- Seal.part_sums(up, file_key),
+         {:ok, _} <-
+           Storage.adapter().get_range(
+             up.storage_key,
+             up.size_bytes - 1,
+             1,
+             Storage.staging_opts()
+           ) do
+      {:ok, up, :assembled, sums}
+    else
+      {:error, reason} when reason not in [:not_found, :no_part_sums] ->
+        Uploads.storage_error("staged head", up.storage_key, reason)
+
+      _ ->
+        terminal(user, vault, up, {:error, :upload_gone})
+    end
+  end
+
+  # The staging CompleteMultipartUpload names each part's ETag and SHA-256
+  # exactly as ListParts reported them (never the agent's), so a part
+  # re-PUT since then fails the complete instead of assembling bytes the
+  # digest does not describe.
+  defp assemble_staged(_up, :assembled), do: :ok
+
+  defp assemble_staged(up, parts) do
+    case Storage.adapter().complete_multipart_upload(
+           up.storage_key,
+           up.s3_upload_id,
+           parts,
+           Storage.staging_opts()
+         )
+         |> Storage.written_version() do
+      {:ok, _version} -> :ok
+      # A concurrent complete of the same session assembled it first.
+      {:error, :no_such_upload} -> :ok
+      {:error, reason} -> Uploads.storage_error("staged complete", up.storage_key, reason)
+    end
+  end
+
+  # One transaction under the per-path commit lock (the seal commit's): the
+  # live row at the path becomes the base (`{id, storage_key}`, none for no
+  # live row), this session is staged (claimed only while open, so a retry
+  # stages it once), older staged sessions at the path are superseded, and
+  # the seal job is inserted. A retry that lost answers the session's
+  # status and enqueues nothing.
+  defp stage(user, vault, up) do
+    now = DateTime.utc_now(:second)
+
+    {:ok, staged?} =
+      Repo.with_tenant(user.id, fn ->
+        :ok = Attachments.acquire_path_lock(user.id, up.path_hmac)
+        base = Attachments.fetch_existing(user, vault.id, up.path_hmac)
+
+        {n, _} =
+          Repo.update_all(
+            from(u in Uploads.scoped(user, vault),
+              where:
+                u.id == ^up.id and u.server_seal and is_nil(u.completed_at) and
+                  is_nil(u.sealing_at) and is_nil(u.superseded_at) and is_nil(u.seal_error)
+            ),
+            set: [
+              sealing_at: now,
+              seal_base_id: base && base.id,
+              seal_base_storage_key: base && base.storage_key,
+              updated_at: now
+            ]
+          )
+
+        if n == 1 do
+          {_n, _} =
+            Repo.update_all(
+              from(u in Uploads.scoped(user, vault),
+                where:
+                  u.path_hmac == ^up.path_hmac and u.server_seal and u.id != ^up.id and
+                    is_nil(u.completed_at) and is_nil(u.superseded_at) and
+                    is_nil(u.seal_error) and not is_nil(u.sealing_at)
+              ),
+              set: [superseded_at: now, updated_at: now]
+            )
+
+          {:ok, _job} = Oban.insert(Seal.job(up))
+          :ok
+        end
+
+        n == 1
+      end)
+
+    if staged? do
+      {:ok, {:sealing, %{upload_id: up.id, status: "sealing", retry_after: 5}}}
+    else
+      case Uploads.fetch(user, vault, up.id, true) do
+        {:ok, up} -> {:ok, {:staged, Uploads.staged_status(up)}}
+        err -> err
+      end
+    end
   end
 
   # ── Download targets ───────────────────────────────────────────────

@@ -204,6 +204,13 @@ defmodule Engram.Accounts.Lifecycle do
     # versions). Retry once on failure.
     _ = Storage.delete_user_blobs(user.id, &wipe_storage_prefix(user, &1))
 
+    # Step 3b: staged (MCP) upload plaintext in the staging bucket, which
+    # `user_prefixes/1` does not list (spec 2026-12-18 section 10): every
+    # session with staging bytes, storage first, then one best-effort prefix
+    # delete as a belt. Never blocks the delete; the 1-day lifecycle bounds
+    # anything a failure leaves.
+    :ok = wipe_staging(user)
+
     # Read before Step 4 deletes the row: the answer a delete_account feedback
     # submit stashed there is sent only once the delete commits.
     profile =
@@ -415,6 +422,22 @@ defmodule Engram.Accounts.Lifecycle do
 
   defp maybe_enqueue_paddle_retry(user_id, {:retry, sub_id}),
     do: PaddleCancelSubscription.enqueue(user_id, sub_id)
+
+  defp wipe_staging(user) do
+    :ok = Engram.Attachments.Uploads.drop_staged(user, :all)
+
+    if Storage.staging_bucket() do
+      case Storage.adapter().delete_prefix("#{user.id}/", Storage.staging_opts()) do
+        {:ok, _n} ->
+          :ok
+
+        {:error, reason} ->
+          Engram.Attachments.Uploads.staged_cleanup_failed(:account, nil, reason)
+      end
+    end
+
+    :ok
+  end
 
   # Single retry on first failure. Second failure: log, and
   # `Storage.delete_user_blobs/2` stops there, leaving `<user_id>/` for the

@@ -119,4 +119,26 @@ defmodule Engram.Workers.AttachmentUploadExpiryTest do
     assert exists?(new)
     assert InMemory.exists?(old.storage_key)
   end
+
+  # The staged sweep's keyset page must start its index scan at the cursor,
+  # or each page re-reads every earlier staged row (O(rows) per page).
+  test "the staged page after a cursor is an index range from the cursor" do
+    cursor = {DateTime.utc_now(:second), Ecto.UUID.generate()}
+    {sql, params} = Repo.to_sql(:all, AttachmentUploadExpiry.staged_page_query(cursor))
+
+    {:ok, plan} =
+      Repo.transaction(fn ->
+        Repo.query!("SAVEPOINT staged_page_plan")
+
+        try do
+          Repo.query!("SET LOCAL enable_seqscan = off")
+          Repo.query!("EXPLAIN " <> sql, params).rows |> List.flatten() |> Enum.join("\n")
+        after
+          Repo.query!("ROLLBACK TO SAVEPOINT staged_page_plan")
+          Repo.query!("RELEASE SAVEPOINT staged_page_plan")
+        end
+      end)
+
+    assert plan =~ ~r/Index Cond: \(+inserted_at >= /, plan
+  end
 end

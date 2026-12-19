@@ -825,6 +825,18 @@ defmodule EngramWeb.Router do
 
       delete "/:id", AttachmentUploadsController, :abort, private: %{token_surface: :mcp}
 
+      # Staged (MCP) direct uploads (spec 2026-12-18): plaintext parts
+      # straight to the private staging bucket, sealed by a background job.
+      # The parts protocol's credentials (the MCP token surface); the status
+      # and abort routes above dispatch on the session kind.
+      post "/staged", AttachmentStagedController, :start, private: %{token_surface: :mcp}
+
+      post "/staged/:id/part-urls", AttachmentStagedController, :part_urls,
+        private: %{token_surface: :mcp}
+
+      post "/staged/:id/complete", AttachmentStagedController, :complete,
+        private: %{token_surface: :mcp}
+
       # Direct-to-S3 client-sealed transfer (#2896): first-party credentials
       # only, never the MCP token surface (an agent cannot run the client
       # crypto), so an OAuth grant is refused 403.

@@ -981,7 +981,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
   # ── Section 11 counters ────────────────────────────────────────────
 
-  test "start and complete counters carry format and mime class only",
+  test "start and complete counters carry format, mime class and session kind only",
        %{user: user, vault: vault} do
     ref =
       :telemetry_test.attach_event_handlers(self(), [
@@ -992,7 +992,9 @@ defmodule Engram.Attachments.DirectV3Test do
     {file, _att} = upload_v3!(user, vault, "a.csv", text(500))
 
     assert_receive {[:engram, :attachments, :direct_start], ^ref, %{count: 1}, start_meta}
-    assert start_meta == %{format: 3, mime_class: :text, result: :ok}
+    # `kind` splits client-sealed from staged (MCP) starts (spec 2026-12-18
+    # section 11); still no path, size or key.
+    assert start_meta == %{format: 3, mime_class: :text, result: :ok, kind: :client}
 
     assert_receive {[:engram, :attachments, :direct_complete], ^ref, measurements, meta}
     assert meta == %{format: 3, mime_class: :text}

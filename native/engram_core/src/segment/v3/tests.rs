@@ -424,6 +424,50 @@ fn packer_parts_are_whole_segments_within_bounds() {
     }
 }
 
+/// Streaming `Packer::closes` over the same sealed lengths yields `plan`'s
+/// parts, so the server's one-segment-at-a-time sealer packs as `plan`.
+#[test]
+fn packer_closes_streamed_equals_plan() {
+    let p = PART_SIZE;
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    for count in [1u32, 2, 3, 19, 20, 21, 64, 500] {
+        let size = (u64::from(count) - 1) * p + 12345;
+        let layout = Layout::for_size(size).unwrap();
+        for _ in 0..20 {
+            let lens: Vec<u32> = (0..count)
+                .map(|i| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let plain = layout.plain_len(i).unwrap();
+                    let (a, b) = (floor(plain), ceiling(plain));
+                    (a + seed % (b - a + 1)) as u32
+                })
+                .collect();
+            let idx = Index::new(&layout, lens.clone()).unwrap();
+            let mut streamed = Vec::new();
+            let (mut first, mut len) = (0u32, 0u64);
+            for (i, &seg) in lens.iter().enumerate() {
+                let i = i as u32;
+                len += u64::from(seg);
+                if Packer::closes(len, i + 1 == count) {
+                    streamed.push(Part {
+                        n: streamed.len() as u32 + 1,
+                        first,
+                        last: i,
+                        len,
+                    });
+                    (first, len) = (i + 1, 0);
+                }
+            }
+            assert_eq!(streamed, Packer::plan(&idx), "count {count}");
+        }
+    }
+    assert!(!Packer::closes(PART_MIN - 1, false));
+    assert!(Packer::closes(PART_MIN, false));
+    assert!(Packer::closes(0, true));
+}
+
 #[test]
 fn reader_v3_enforces_order_lengths_and_stickiness() {
     let size = 2 * PART_SIZE + 10;

@@ -32,6 +32,7 @@ defmodule Engram.Workers.CleanupVault do
   alias Engram.Accounts.ApiKey
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Upload
+  alias Engram.Attachments.Uploads
   alias Engram.Logger.Metadata
   alias Engram.Notes.{HardDelete, Note}
   alias Engram.Permissions
@@ -271,6 +272,10 @@ defmodule Engram.Workers.CleanupVault do
   end
 
   defp purge_remainder(vault) do
+    # Staged (MCP) upload plaintext first, in the staging bucket, storage
+    # before row (spec 2026-12-18 section 10); never blocks the purge.
+    :ok = Uploads.drop_staged(%{id: vault.user_id}, vault)
+
     # Collect storage keys BEFORE deleting the remaining DB rows. Upload
     # sessions are not batch-deleted: the vault row's FK cascade drops them
     # in the final transaction, so they are all still here.
@@ -479,9 +484,14 @@ defmodule Engram.Workers.CleanupVault do
         |> select([a], a.storage_key)
         |> Repo.all()
 
+      # A staged session's `storage_key` / `s3_upload_id` name the staging
+      # bucket (`drop_staged/2` above cleans it): acted on here they would
+      # hit the attachments bucket. Its sealed object, once committed, is the
+      # attachment row's key above.
       sessions =
         Upload
         |> where(vault_id: ^vault.id)
+        |> where([u], not u.server_seal)
         |> select([u], {u.storage_key, u.s3_upload_id, not is_nil(u.assembled_at)})
         |> Repo.all()
 

@@ -9,7 +9,9 @@ defmodule Engram.Storage.S3 do
 
   alias Engram.Logger.Metadata
 
-  defp bucket, do: Application.fetch_env!(:engram, :storage_bucket)
+  # `opts[:bucket]` names another bucket (the staged-upload staging bucket,
+  # `Engram.Storage.staging_opts/0`); omitted, the attachments bucket.
+  defp bucket(opts \\ []), do: opts[:bucket] || Application.fetch_env!(:engram, :storage_bucket)
 
   @impl true
   def put(key, binary, opts \\ []) do
@@ -34,10 +36,10 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def get_range(key, offset, length) do
+  def get_range(key, offset, length, opts \\ []) do
     range = "bytes=#{offset}-#{offset + length - 1}"
 
-    case ExAws.S3.get_object(bucket(), key, range: range) |> ExAws.request() do
+    case ExAws.S3.get_object(bucket(opts), key, range: range) |> ExAws.request() do
       {:ok, %{body: body}} -> {:ok, body}
       {:error, {:http_error, 404, _}} -> {:error, :not_found}
       {:error, {:http_error, 404}} -> {:error, :not_found}
@@ -59,28 +61,28 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def delete(key) do
-    case ExAws.S3.delete_object(bucket(), key) |> ExAws.request() do
+  def delete(key, opts \\ []) do
+    case ExAws.S3.delete_object(bucket(opts), key) |> ExAws.request() do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
 
   @impl true
-  def delete_prefix(prefix) when is_binary(prefix) and prefix != "",
-    do: delete_prefix_pages(prefix, [], 0)
+  def delete_prefix(prefix, opts \\ []) when is_binary(prefix) and prefix != "",
+    do: delete_prefix_pages(prefix, [], 0, opts)
 
   # ListObjects caps a page at 1000 keys; follow the marker (the last key of
   # the page, since NextMarker is only sent with a delimiter) until the
   # listing is no longer truncated.
-  defp delete_prefix_pages(prefix, marker, acc) do
-    case ExAws.S3.list_objects(bucket(), [prefix: prefix] ++ marker) |> ExAws.request() do
+  defp delete_prefix_pages(prefix, marker, acc, opts) do
+    case ExAws.S3.list_objects(bucket(opts), [prefix: prefix] ++ marker) |> ExAws.request() do
       {:ok, %{body: %{contents: contents, is_truncated: truncated}}} ->
         keys = Enum.map(contents, & &1.key)
 
-        with {:ok, n} <- delete_many(keys) do
+        with {:ok, n} <- delete_many(keys, opts) do
           if truncated == "true" and keys != [],
-            do: delete_prefix_pages(prefix, [marker: List.last(keys)], acc + n),
+            do: delete_prefix_pages(prefix, [marker: List.last(keys)], acc + n, opts),
             else: {:ok, acc + n}
         end
 
@@ -90,10 +92,12 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def delete_many([]), do: {:ok, 0}
+  def delete_many(keys), do: delete_many(keys, [])
 
-  def delete_many(keys) do
-    case ExAws.S3.delete_multiple_objects(bucket(), keys) |> ExAws.request() do
+  defp delete_many([], _opts), do: {:ok, 0}
+
+  defp delete_many(keys, opts) do
+    case ExAws.S3.delete_multiple_objects(bucket(opts), keys) |> ExAws.request() do
       {:ok, %{body: body}} ->
         # S3 DeleteObjects returns HTTP 200 even when individual keys fail —
         # failures ride the DeleteResult body as <Error> entries (ExAws has
@@ -268,7 +272,7 @@ defmodule Engram.Storage.S3 do
 
     {:ok, url} =
       ExAws.Config.new(:s3)
-      |> ExAws.S3.presigned_url(Keyword.get(opts, :method, :get), bucket(), key,
+      |> ExAws.S3.presigned_url(Keyword.get(opts, :method, :get), bucket(opts), key,
         expires_in: ttl,
         query_params: Keyword.get(opts, :query, []) ++ version,
         headers: Keyword.get(opts, :headers, [])
@@ -303,7 +307,7 @@ defmodule Engram.Storage.S3 do
   # name every part's checksum (F7). ExAws 2.6.1 takes the header as is.
   @impl true
   def start_multipart(key, opts) when is_binary(key) and is_list(opts) do
-    op = ExAws.S3.initiate_multipart_upload(bucket(), key)
+    op = ExAws.S3.initiate_multipart_upload(bucket(opts), key)
 
     op =
       if opts[:checksum] == :sha256,
@@ -332,7 +336,7 @@ defmodule Engram.Storage.S3 do
         if m = opts[:marker], do: Map.put(p, "part-number-marker", to_string(m)), else: p
       end)
 
-    %ExAws.Operation.S3{http_method: :get, bucket: bucket(), path: key, params: params}
+    %ExAws.Operation.S3{http_method: :get, bucket: bucket(opts), path: key, params: params}
     |> ExAws.request()
     |> case do
       {:ok, %{body: xml}} when is_binary(xml) -> {:ok, parse_parts(xml)}
@@ -396,11 +400,22 @@ defmodule Engram.Storage.S3 do
     end
   end
 
+  # `checksum_sha256:` (base64) sends the part's SHA-256: an upload started
+  # with `checksum: :sha256` refuses a part without one (spec 2026-12-18
+  # section 5 step 3).
   @impl true
-  def upload_part(key, upload_id, part_number, chunk)
+  def upload_part(key, upload_id, part_number, chunk, opts \\ [])
       when is_binary(key) and is_binary(upload_id) and is_integer(part_number) and
-             part_number > 0 and is_binary(chunk) do
-    case ExAws.S3.upload_part(bucket(), key, upload_id, part_number, chunk) |> ExAws.request() do
+             part_number > 0 and is_binary(chunk) and is_list(opts) do
+    op = ExAws.S3.upload_part(bucket(opts), key, upload_id, part_number, chunk)
+
+    op =
+      case opts[:checksum_sha256] do
+        nil -> op
+        sum -> %{op | headers: Map.put(op.headers, "x-amz-checksum-sha256", sum)}
+      end
+
+    case ExAws.request(op) do
       {:ok, %{headers: headers}} ->
         case fetch_etag(headers) do
           nil -> {:error, :no_etag}
@@ -413,16 +428,16 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def complete_multipart_upload(key, upload_id, parts)
+  def complete_multipart_upload(key, upload_id, parts, opts \\ [])
       when is_binary(key) and is_binary(upload_id) and is_list(parts) do
     sorted = Enum.sort_by(parts, & &1.part_number)
 
     op =
       if Enum.any?(sorted, &Map.get(&1, :checksum_sha256)),
-        do: checksummed_complete(key, upload_id, sorted),
+        do: checksummed_complete(key, upload_id, sorted, opts),
         else:
           ExAws.S3.complete_multipart_upload(
-            bucket(),
+            bucket(opts),
             key,
             upload_id,
             Enum.map(sorted, &{&1.part_number, &1.etag})
@@ -452,7 +467,7 @@ defmodule Engram.Storage.S3 do
 
   # ExAws 2.6.1's `complete_multipart_upload` sends number and ETag only
   # (F10): a checksummed upload needs each part's `ChecksumSHA256` too.
-  defp checksummed_complete(key, upload_id, parts) do
+  defp checksummed_complete(key, upload_id, parts, opts) do
     xml =
       [
         "<CompleteMultipartUpload>",
@@ -473,7 +488,7 @@ defmodule Engram.Storage.S3 do
 
     %ExAws.Operation.S3{
       http_method: :post,
-      bucket: bucket(),
+      bucket: bucket(opts),
       path: key,
       params: %{"uploadId" => upload_id},
       body: xml
@@ -488,9 +503,11 @@ defmodule Engram.Storage.S3 do
   end
 
   @impl true
-  def abort_multipart_upload(key, upload_id) when is_binary(key) and is_binary(upload_id) do
-    case ExAws.S3.abort_multipart_upload(bucket(), key, upload_id) |> ExAws.request() do
+  def abort_multipart_upload(key, upload_id, opts \\ [])
+      when is_binary(key) and is_binary(upload_id) do
+    case ExAws.S3.abort_multipart_upload(bucket(opts), key, upload_id) |> ExAws.request() do
       {:ok, _} -> :ok
+      {:error, {:http_error, 404, _}} -> {:error, :no_such_upload}
       {:error, reason} -> {:error, reason}
     end
   end

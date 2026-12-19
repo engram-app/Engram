@@ -147,3 +147,24 @@
 20261217170000 ALTER FUNCTION public.analytics_events_create_partitions(integer,text[])
 20261217170000 REVOKE -
 20261217170000 GRANT -
+
+# add_attachment_uploads_staged_expand (MCP staged uploads): eleven ALTER
+# TABLE ... ADD COLUMN statements through LockTimeoutRetry, one log line each.
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+20261218120000 ALTER TABLE public.attachment_uploads
+
+# index_attachment_uploads_staged_expand (MCP staged uploads): three partial
+# indexes built CONCURRENTLY (BoundedIndexBuildV2), nothing to drop on a
+# fresh build.
+20261218120100 CREATE INDEX public.attachment_uploads_staged_live
+20261218120100 CREATE INDEX public.attachment_uploads_staging_inserted
+20261218120100 CREATE INDEX public.attachment_uploads_staging_user

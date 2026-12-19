@@ -99,6 +99,35 @@ defmodule Engram.MCP.HandlersUploadTargetTest do
       assert payload["uploads_url"] =~ "/api/attachment-uploads"
     end
 
+    # Staged (MCP) direct uploads (spec 2026-12-18 section 4) are offered
+    # only with the flag on, a staging bucket and the direct + v3 flags.
+    test "offers the staged route only when staged uploads are on", ctx do
+      {:ok, text, payload} =
+        Handlers.handle("get_attachment_upload_target", ctx.user, ctx.vault, %{})
+
+      refute text =~ "/api/attachment-uploads/staged"
+      refute Map.has_key?(payload, "staged_uploads_url")
+
+      for flag <- [:direct_attachments, :attachments_v3, :mcp_staged_uploads],
+          do: Engram.ServiceConfig.put_override(flag, true)
+
+      prev = Application.get_env(:engram, :storage_staging_bucket)
+      Application.put_env(:engram, :storage_staging_bucket, "engram-test-upload-staging")
+      on_exit(fn -> Application.put_env(:engram, :storage_staging_bucket, prev) end)
+
+      {:ok, text, payload} =
+        Handlers.handle("get_attachment_upload_target", ctx.user, ctx.vault, %{})
+
+      assert text =~ "/api/attachment-uploads/staged"
+      assert text =~ "x-amz-checksum-sha256"
+      assert payload["staged_uploads_url"] =~ "/api/attachment-uploads/staged"
+      assert payload["staged_part_size"] == 8 * 1024 * 1024
+      assert payload["staged_min_bytes"] == EngramWeb.BodyLimits.max_bytes() + 1
+      assert is_integer(payload["staged_max_bytes"])
+      # The parts protocol stays as the fallback.
+      assert payload["uploads_url"] =~ "/api/attachment-uploads"
+    end
+
     test "reports the caller's resolved plan limits", ctx do
       {:ok, text, _} = Handlers.handle("get_attachment_upload_target", ctx.user, ctx.vault, %{})
 

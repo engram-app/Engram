@@ -148,6 +148,15 @@ if config_env() != :test do
       config :engram, :storage, Engram.Storage.S3
       config :engram, :storage_bucket, System.get_env("STORAGE_BUCKET", "engram-attachments")
 
+      # The private staging bucket MCP staged uploads PUT plaintext into
+      # (spec 2026-12-18 section 10: unversioned, 1-day lifecycle, no CORS).
+      # Unset (self-host, every env until its infra lands): staged uploads
+      # are off entirely (`Engram.Storage.staging_bucket/0` is nil).
+      config :engram,
+             :storage_staging_bucket,
+             System.get_env("STORAGE_STAGING_BUCKET")
+             |> then(&if(&1 in [nil, ""], do: nil, else: &1))
+
       # Explicit static creds (MinIO, non-AWS S3, self-host) — only set
       # when STORAGE_ACCESS_KEY_ID is present. On AWS ECS Fargate
       # leaving these unset lets ex_aws fall back to the task role via

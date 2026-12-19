@@ -58,6 +58,16 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     end
   end
 
+  # MCP staged uploads (spec 2026-12-18 section 12): default off, flipped by
+  # a reviewed flags PR on prod, a DB row on self-host.
+  test "the MCP staged uploads flag is a typed flag key with a DB fallback" do
+    assert {:ok, :mcp_staged_uploads} = Overrides.flag_key("mcp_staged_uploads")
+    refute :mcp_staged_uploads in Overrides.flags_only()
+    assert :ok = Overrides.validate(:mcp_staged_uploads, true)
+    assert {:error, _} = Overrides.validate(:mcp_staged_uploads, "on")
+    assert Engram.ServiceConfig.get(:mcp_staged_uploads, false) == false
+  end
+
   # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
   # a flags PR could not flip them (the parser drops unknown keys). Every
   # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`
