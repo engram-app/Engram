@@ -45,6 +45,7 @@ defmodule EngramWeb.Plugs.McpOriginGuard do
 
   import Plug.Conn
 
+  alias EngramWeb.OriginMatch
   alias EngramWeb.Plugs.Halt
 
   def init(opts), do: opts
@@ -72,21 +73,11 @@ defmodule EngramWeb.Plugs.McpOriginGuard do
   # and the WebSocket origin check, and a gateway needs neither.
   #
   # An entry is an exact origin (`https://smithery.ai`) or a subdomain wildcard
-  # (`https://*.run.tools`), which matches any subdomain but not the apex.
+  # (`https://*.run.tools`), matched by the shared `EngramWeb.OriginMatch`.
   defp gateway?(origin) do
     :engram
     |> Application.get_env(:mcp_gateway_origins, [])
-    |> Enum.any?(&gateway_match?(&1, origin))
-  end
-
-  defp gateway_match?(entry, origin) do
-    case String.split(entry, "://*.", parts: 2) do
-      [scheme, domain] ->
-        String.starts_with?(origin, scheme <> "://") and String.ends_with?(origin, "." <> domain)
-
-      [_exact] ->
-        origin == entry
-    end
+    |> OriginMatch.match?(origin)
   end
 
   # `"*"` (the dev/CI default when PHX_HOST is unset) disables the check, so

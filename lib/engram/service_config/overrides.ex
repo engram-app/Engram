@@ -144,6 +144,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # default OFF: off, `create_upload_link` is unlisted and refused, redeem
     # answers 410 and a live link session's next call 401.
     mcp_upload_links: :boolean,
+    # The MCP Apps upload widget (spec 2026-12-18 section 6,
+    # `UploadLinks.enabled?(:widget)`), default OFF and only effective with
+    # `mcp_upload_links` on: off, `create_upload_link` carries no `_meta.ui`,
+    # its result no token for a view, and `resources/read` refuses `ui://`.
+    mcp_upload_widget: :boolean,
     # Attachment format v3 (spec 2026-12-16 sections 6 and 9).
     # `attachments_v3`, the write flag, default OFF (`Direct.v3_enabled?/0`):
     # off, no advert of 3 and start answers a v3 file `format_unsupported`;
@@ -265,6 +270,8 @@ defmodule Engram.ServiceConfig.Overrides do
     # MCP upload links' flag, default off: a reviewed flags PR on prod and
     # staging, a DB row on self-host.
     mcp_upload_links: :db_fallback,
+    # The upload widget's flag, same rollout as `mcp_upload_links`.
+    mcp_upload_widget: :db_fallback,
     # Attachments v3's write flag, read kill switch and backpressure
     # thresholds: a reviewed flags PR on prod and staging, a DB row on
     # self-host.

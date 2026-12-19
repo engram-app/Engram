@@ -1298,6 +1298,10 @@ export default {
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
 		other: "{folder}에 {count}개의 파일이 추가되었습니다. 이 탭을 닫고 어시스턴트에게 알려주세요.",
 	},
+	"Open upload page": "업로드 페이지 열기",
+	"Waiting for the assistant...": "비서 연결 중...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"업로드는 이 채팅 내에서 실행할 수 없습니다. 업로드 페이지를 열어주세요.",
 	"Click to rename": "이름을 변경하려면 클릭하세요",
 	"File details": "파일 정보",
 	Size: "크기",

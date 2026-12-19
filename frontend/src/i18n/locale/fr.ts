@@ -1375,6 +1375,10 @@ export default {
 		other:
 			"{count} fichiers ajoutés à {folder}. Tu peux fermer cet onglet et demander à l'assistant.",
 	},
+	"Open upload page": "Ouvrir la page de téléchargement",
+	"Waiting for the assistant...": "En attente de l'assistant...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Les téléchargements ne peuvent pas s'effectuer dans cette conversation. Ouvre la page de téléchargement à la place.",
 	"Click to rename": "Clique pour renommer",
 	"File details": "Détails du fichier",
 	Size: "Taille",

@@ -4,12 +4,19 @@ defmodule Engram.MCP.Resources do
   Claude Code's `@`). One template, `engram://{vault}/{+path}`, where the
   vault is its slug and the path is percent-encoded per segment.
 
+  Plus one static MCP Apps resource, `ui://engram/upload` (spec 2026-12-18
+  section 6.1): the upload widget `create_upload_link` declares in its
+  `_meta.ui`. Whether it is served is the controller's call
+  (`UploadLinks.enabled?(:widget)`); this module only builds it.
+
   Pure helpers. Vault resolution and the credential scope check stay in
   `EngramWeb.McpController`, the one place tool calls already enforce them.
   """
 
   alias Engram.Notes
   alias Engram.Notes.NameIndex
+
+  require Logger
 
   @scheme "engram://"
   @template "engram://{vault}/{+path}"
@@ -21,6 +28,117 @@ defmodule Engram.MCP.Resources do
   @max_completions 100
 
   def template_uri, do: @template
+
+  # ── MCP Apps: the upload widget ────────────────────────────────────
+
+  @app_uri "ui://engram/upload"
+  @app_mime "text/html;profile=mcp-app"
+  # The built page's `<meta name="engram-api-base">` carries this where its API
+  # origin goes; filled in per deployment, so one build serves every install.
+  # Only that attribute: the inlined bundle holds the bare literal too (its
+  # own "still a placeholder?" check), and filling that turns the check into
+  # `base !== base`, so the page would never set its API base.
+  @api_base_attr ~s(content="__ENGRAM_API_BASE__")
+
+  @doc "The upload widget's URI, the one `create_upload_link` declares."
+  def app_uri, do: @app_uri
+
+  @doc "Whether `uri` names an MCP Apps resource (scheme `ui://`, any case)."
+  def app_uri?(<<scheme::binary-size(5), _::binary>>), do: String.downcase(scheme) == "ui://"
+  def app_uri?(_uri), do: false
+
+  @doc "The widget's `resources/list` entry."
+  def app_entry do
+    %{
+      "uri" => @app_uri,
+      "name" => "upload",
+      "title" => "Upload files",
+      "description" => "An inline uploader for the one-time link create_upload_link returns.",
+      "mimeType" => @app_mime
+    }
+  end
+
+  @doc """
+  `resources/read` of an MCP Apps URI: the widget HTML (one file, its script
+  and the engram_core WASM inlined, so no `resourceDomains`), with the API
+  and storage origins as CSP `connectDomains`. `:error` for any other
+  `ui://` URI or when the build is missing. Static: no user data, no token
+  (the token reaches the view in the tool result's `_meta`).
+  """
+  def app_contents(@app_uri) do
+    case widget_html() do
+      {:ok, text} ->
+        api = EngramWeb.ApiUrl.base()
+
+        {:ok,
+         %{
+           "contents" => [
+             %{
+               "uri" => @app_uri,
+               "mimeType" => @app_mime,
+               "text" => text,
+               "_meta" => %{
+                 "ui" => %{
+                   "csp" => %{
+                     "connectDomains" => Enum.uniq([api | EngramWeb.CSP.storage_origins()]),
+                     "resourceDomains" => []
+                   },
+                   "prefersBorder" => true
+                 }
+               }
+             }
+           ]
+         }}
+
+      :error ->
+        :error
+    end
+  end
+
+  def app_contents(_uri), do: :error
+
+  # The frontend build writes it (`bun run build:widget`); the test env points
+  # `:mcp_upload_widget_html` at a stand-in. Read and filled once per path and
+  # API base per node, so a read does not rescan the ~1 MB page.
+  # Sobelow's traversal check flags any File.read of a variable; this path is
+  # app config or the release's own priv dir, never request input.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp widget_html do
+    path =
+      Application.get_env(:engram, :mcp_upload_widget_html) ||
+        Application.app_dir(:engram, "priv/static/mcp-app/upload.html")
+
+    client_base = EngramWeb.ApiUrl.client_base()
+    key = {__MODULE__, :widget_html, path, client_base}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        case File.read(path) do
+          {:ok, html} ->
+            filled =
+              String.replace(
+                html,
+                @api_base_attr,
+                ~s(content="#{Plug.HTML.html_escape(client_base)}"),
+                global: false
+              )
+
+            :persistent_term.put(key, filled)
+            {:ok, filled}
+
+          {:error, reason} ->
+            Logger.warning(
+              "mcp upload widget build missing",
+              Engram.Logger.Metadata.with_category(:warning, :http, reason: reason)
+            )
+
+            :error
+        end
+
+      html ->
+        {:ok, html}
+    end
+  end
 
   def template do
     %{

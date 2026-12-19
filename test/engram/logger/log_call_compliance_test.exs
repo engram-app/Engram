@@ -295,6 +295,12 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Builds web-app URLs from config and the no-vault copy. No Logger call,
     # never touches content, path, title or a query.
     "lib/engram_web/frontend_url.ex",
+    # The API origin from config (the twin of frontend_url.ex). No Logger
+    # call; reads no user, note, path or query.
+    "lib/engram_web/api_url.ex",
+    # Matches a request Origin against an env allowlist. No Logger call;
+    # returns a boolean, never renders the origin.
+    "lib/engram_web/origin_match.ex",
     # A bare `use Ecto.Repo` — the second connection pool for cross-tenant
     # work. No function bodies, no Logger call, nothing to render. Listed as
     # the specific file rather than `lib/engram/repo/`, so its sibling

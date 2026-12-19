@@ -4,7 +4,7 @@ defmodule Engram.MCP.Handlers do
   Each function takes (user, vault, args) and returns a markdown-formatted string.
   """
 
-  alias Engram.Attachments.{Direct, Uploads}
+  alias Engram.Attachments.{Direct, UploadLinks, Uploads}
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{ParseGate, Sections, ToolError}
@@ -752,7 +752,7 @@ defmodule Engram.MCP.Handlers do
       issuer: args[:issuer]
     ]
 
-    case Engram.Attachments.UploadLinks.mint(user, vault, args["folder"], opts) do
+    case UploadLinks.mint(user, vault, args["folder"], opts) do
       {:ok, %{token: token, link: link, folder: folder}} ->
         url = EngramWeb.FrontendUrl.url("/upload") <> "#" <> token
         expires = DateTime.to_iso8601(link.expires_at)
@@ -760,20 +760,27 @@ defmodule Engram.MCP.Handlers do
         where =
           if folder == "", do: "the root of #{vault.name}", else: "#{folder} in #{vault.name}"
 
-        {:ok,
-         """
-         Give the user this link: #{url}
-         It works once and must be opened before #{Calendar.strftime(link.expires_at, "%H:%M")} UTC. \
-         Files go to #{where} (at most #{link.max_files} files). Existing files are never \
-         replaced. When the user is done, list_folder shows the new files.
-         """,
-         %{
-           "url" => url,
-           "expires_at" => expires,
-           "folder" => folder,
-           "max_files" => link.max_files,
-           "max_bytes" => link.max_bytes
-         }}
+        text = """
+        #{upload_link_lead(url)}
+        It works once and must be opened before #{Calendar.strftime(link.expires_at, "%H:%M")} UTC. \
+        Files go to #{where} (at most #{link.max_files} files). Existing files are never \
+        replaced. When the user is done, list_folder shows the new files.
+        """
+
+        structured = %{
+          "url" => url,
+          "expires_at" => expires,
+          "folder" => folder,
+          "max_files" => link.max_files,
+          "max_bytes" => link.max_bytes
+        }
+
+        # MCP Apps (spec 2026-12-18 section 6.3): the widget takes the same
+        # single-use token from the result `_meta` (for the view, not the
+        # model); whichever surface the user opens first wins.
+        if UploadLinks.enabled?(:widget),
+          do: {:ok, text, structured, %{"engram.page/upload_link" => token}},
+          else: {:ok, text, structured}
 
       {:error, :disabled} ->
         {:error,
@@ -784,7 +791,7 @@ defmodule Engram.MCP.Handlers do
         ToolError.error(
           :rate_limited,
           "Too many unused upload links are open (at most " <>
-            "#{Engram.Attachments.UploadLinks.max_unredeemed()}). Use one of them, or wait " <>
+            "#{UploadLinks.max_unredeemed()}). Use one of them, or wait " <>
             "15 minutes for them to expire."
         )
 
@@ -804,7 +811,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("get_attachment_upload_target", user, vault, _args) do
-    base = attachment_api_base_url()
+    base = EngramWeb.ApiUrl.base()
     max_bytes = render_limit(Engram.Billing.cap(user, :max_file_bytes))
 
     types =
@@ -915,7 +922,7 @@ defmodule Engram.MCP.Handlers do
          # when to retry.
          false <- Engram.Attachments.servable(att) == {:error, :unverified} do
       url =
-        "#{attachment_api_base_url()}/api/attachments/#{Notes.PathSanitizer.url_encode(path)}?raw=1"
+        "#{EngramWeb.ApiUrl.base()}/api/attachments/#{Notes.PathSanitizer.url_encode(path)}?raw=1"
 
       {:ok,
        """
@@ -2498,17 +2505,6 @@ defmodule Engram.MCP.Handlers do
     """
   end
 
-  defp attachment_api_base_url do
-    canonical = EngramWeb.Endpoint.url()
-
-    with opts when is_list(opts) <- Application.get_env(:engram, :host_rewrite),
-         host when is_binary(host) and host != "" <- opts[:api_host] do
-      "#{URI.parse(canonical).scheme}://#{host}"
-    else
-      _ -> canonical
-    end
-  end
-
   # `Billing.cap/2` collapses all three "no cap" spellings (`nil`, `:unlimited`,
   # `-1`) to nil before this sees them — rendering `-1` literally used to
   # advertise a negative byte cap, which a model reads as "uploads are
@@ -2999,5 +2995,16 @@ defmodule Engram.MCP.Handlers do
           "to #{Engram.PluginVersion.minimum()} or later (Settings > Community plugins); " <>
           "this vault is on #{v.plugin_version}.",
       else: ""
+  end
+
+  # With the widget on, a host that renders MCP Apps shows the upload box with
+  # the result, and one that does not shows only this text. The model cannot
+  # tell which, so the text covers both without a question to the user.
+  defp upload_link_lead(url) do
+    if UploadLinks.enabled?(:widget),
+      do:
+        "Tell the user to drop their files in the upload box shown with this result, or, " <>
+          "if no box appears, to open this link: #{url}",
+      else: "Give the user this link: #{url}"
   end
 end

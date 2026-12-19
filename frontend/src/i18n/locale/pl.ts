@@ -1412,6 +1412,10 @@ export default {
 		other:
 			"Dodano {count} plików do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
 	},
+	"Open upload page": "Otwórz stronę przesyłania",
+	"Waiting for the assistant...": "Czekam na asystenta...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Przesyłanie nie może być wykonywane w tej rozmowie. Otwórz stronę przesyłania.",
 	"Click to rename": "Kliknij, aby zmienić nazwę",
 	"File details": "Szczegóły pliku",
 	Size: "Rozmiar",

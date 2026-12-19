@@ -67,8 +67,12 @@ COPY frontend/ ./
 # persisted in image layers or `docker history`. The Vite plugin
 # self-disables if the token is missing, so this same `bun run build`
 # line is the no-op branch for builds without the secret.
+# Then the MCP Apps upload widget: one self-contained HTML file the backend
+# serves as `ui://engram/upload` (frontend/vite.widget.config.ts). A separate
+# command, not part of build:selfhost, because CI passes `-- --outDir` to that
+# script and the extra argument must reach the app build only.
 RUN --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN \
-    bun run build:selfhost
+    bun run build:selfhost && bun run build:widget
 
 # ─── Elixir toolchain + compiled deps ─────────────────────────────────────
 FROM ${BUILDER_IMAGE} AS deps
@@ -177,6 +181,7 @@ RUN --mount=type=cache,target=/root/.hex,id=mix-hex,sharing=locked \
 # Frontend assets are needed by `mix release` only, so a frontend-only change
 # starts here instead of recompiling the Elixir app.
 COPY --from=frontend /priv/static/app priv/static/app
+COPY --from=frontend /priv/static/mcp-app priv/static/mcp-app
 RUN mix release && \
     sh -c 'grep -q ECS_ENABLE_CLUSTER /app/_build/prod/rel/engram/releases/*/env.sh || { echo "FATAL: clustering gate (ECS_ENABLE_CLUSTER) missing from release env.sh — was rel/ copied before mix release? See engram-app/Engram#710" >&2; exit 1; }' && \
     cp -r /app/_build/prod/rel/engram /app/_release

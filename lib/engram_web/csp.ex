@@ -75,7 +75,7 @@ defmodule EngramWeb.CSP do
     nonce_src = if nonce, do: %{"script-src" => ["'nonce-#{nonce}'"]}, else: %{}
 
     [clerk | @integrations]
-    |> Kernel.++([nonce_src, %{"connect-src" => storage_origin()}])
+    |> Kernel.++([nonce_src, %{"connect-src" => storage_origins()}])
     |> Enum.reduce(base, &merge_directives/2)
     |> render()
   end
@@ -97,10 +97,14 @@ defmodule EngramWeb.CSP do
     |> Enum.join("; ")
   end
 
-  # Direct attachment transfer: the browser PUTs and GETs presigned storage
-  # URLs itself, so their origin is a `connect-src` (only when the store
-  # presigns; database storage has no such URLs).
-  defp storage_origin do
+  @doc """
+  Direct attachment transfer: the browser PUTs and GETs presigned storage
+  URLs itself, so their origin is a `connect-src` (only when the store
+  presigns; database storage has no such URLs). The web app's policy and the
+  MCP upload widget's `connectDomains` both list it.
+  """
+  @spec storage_origins() :: [String.t()]
+  def storage_origins do
     case Engram.Storage.adapter() do
       Engram.Storage.S3 -> [Engram.Storage.S3.presign_origin()]
       _other -> []

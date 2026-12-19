@@ -8,9 +8,20 @@ defmodule EngramWeb.Plugs.CORS do
     * `"*"` — allow any (default for dev/CI when PHX_HOST unset)
     * `"https://x"` — single origin
     * `["https://x", "app://obsidian.md"]` — allowlist; request Origin echoed if in list, else first
+
+  Config `:mcp_app_origins` (env `MCP_APP_ORIGINS`, empty by default) lists
+  the sandbox origins MCP Apps hosts render the upload widget under (exact or
+  `https://*.domain`, matched by `EngramWeb.OriginMatch`). Such an Origin is
+  echoed ONLY on the four upload-link routes (`link_route?/2`); everywhere
+  else it gets the first-allowlist answer like any unknown origin. This is
+  hygiene, not the control: CORS binds browsers only, and an upload-link
+  session token resolves on its three routes and nowhere else
+  (`Engram.Auth.TokenResolver`). Spec 2026-12-18 section 6.2.
   """
 
   import Plug.Conn
+
+  alias EngramWeb.OriginMatch
 
   # Paths whose responses Cloudflare is allowed to CACHE, and which therefore
   # must carry a CONSTANT `access-control-allow-origin`.
@@ -110,11 +121,46 @@ defmodule EngramWeb.Plugs.CORS do
         "*"
 
       origin when is_binary(origin) ->
-        origin
+        request_origin = request_origin(conn)
+        if app_origin?(conn, request_origin), do: request_origin, else: origin
 
       [first | _] = allowlist when is_list(allowlist) ->
-        request_origin = get_req_header(conn, "origin") |> List.first()
-        if request_origin && request_origin in allowlist, do: request_origin, else: first
+        request_origin = request_origin(conn)
+
+        cond do
+          request_origin && request_origin in allowlist -> request_origin
+          app_origin?(conn, request_origin) -> request_origin
+          true -> first
+        end
     end
   end
+
+  defp request_origin(conn), do: conn |> get_req_header("origin") |> List.first()
+
+  # An MCP Apps host origin, on a link route only.
+  defp app_origin?(conn, origin) do
+    link_route?(request_method(conn), conn.path_info) and
+      OriginMatch.match?(Application.get_env(:engram, :mcp_app_origins, []), origin)
+  end
+
+  # A preflight asks for the method of the request it precedes.
+  defp request_method(%Plug.Conn{method: "OPTIONS"} = conn) do
+    conn |> get_req_header("access-control-request-method") |> List.first() |> to_string()
+  end
+
+  defp request_method(conn), do: conn.method
+
+  @doc """
+  Whether `method` and `path_info` name one of the four upload-link routes:
+  `POST /api/upload-links/redeem` and the three `token_surface:
+  :upload_link` routes. Pinned against `Router.__routes__/0` by
+  `CORSAppOriginsTest`. Runs after `HostRewrite`, so `api.*` paths already
+  carry their `/api` prefix.
+  """
+  @spec link_route?(String.t(), [String.t()]) :: boolean()
+  def link_route?("POST", ["api", "upload-links", "redeem"]), do: true
+  def link_route?("POST", ["api", "attachment-uploads", "direct"]), do: true
+  def link_route?("POST", ["api", "attachment-uploads", "complete"]), do: true
+  def link_route?("POST", ["api", "attachment-uploads", _id, "part-urls"]), do: true
+  def link_route?(_method, _path_info), do: false
 end

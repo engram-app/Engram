@@ -43,6 +43,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute Engram.Attachments.UploadLinks.enabled?()
   end
 
+  test "the MCP upload widget flag is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :mcp_upload_widget} = Overrides.flag_key("mcp_upload_widget")
+    refute :mcp_upload_widget in Overrides.flags_only()
+    assert :ok = Overrides.validate(:mcp_upload_widget, true)
+    assert {:error, _} = Overrides.validate(:mcp_upload_widget, "on")
+    refute Engram.Attachments.UploadLinks.enabled?(:widget)
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()

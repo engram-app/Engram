@@ -1256,6 +1256,10 @@ export default {
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
 		other: "{count} 个文件添加到 {folder}。您可以关闭此标签页，并告知助手。",
 	},
+	"Open upload page": "打开上传页面",
+	"Waiting for the assistant...": "等待助手...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"上传功能不能在此聊天中使用。请打开上传页面。",
 	"Click to rename": "点击重命名",
 	"File details": "文件详情",
 	Size: "大小",

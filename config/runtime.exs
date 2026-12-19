@@ -1275,6 +1275,14 @@ if config_env() == :prod do
          :mcp_gateway_origins,
          Engram.RuntimeConfig.csv_list(System.get_env("MCP_GATEWAY_ORIGINS"))
 
+  # MCP Apps host sandbox origins the upload widget runs under (exact or
+  # `https://*.domain`). Read only by Plugs.CORS, and only on the four
+  # upload-link routes. Unset → [] → no change in behavior. Spec 2026-12-18
+  # section 6.2; add a host only after its probe row passes.
+  config :engram,
+         :mcp_app_origins,
+         Engram.RuntimeConfig.csv_list(System.get_env("MCP_APP_ORIGINS"))
+
   # Host-driven path rewrite for the dedicated `api.engram.page` and
   # `mcp.engram.page` saas hosts. Opt-in: selfhost releases (and the
   # current `app.engram.page` host until DNS cutover) leave this unset

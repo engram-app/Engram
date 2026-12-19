@@ -1324,6 +1324,10 @@ export default {
 		other:
 			"{count} fail ditambahkan ke {folder}. Anda boleh menutup tab ini dan memberitahu pembantu.",
 	},
+	"Open upload page": "Buka halaman muat naik",
+	"Waiting for the assistant...": "Menunggu pembantu...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Muat naik tidak boleh dijalankan dalam tetingkap ini. Buka halaman muat naik.",
 	"Click to rename": "Klik untuk menukar nama",
 	"File details": "Butiran fail",
 	Size: "Saiz",

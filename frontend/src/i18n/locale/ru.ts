@@ -1430,6 +1430,10 @@ export default {
 		other:
 			"{count} файлов добавлено в {folder}. Вы можете закрыть эту вкладку и сообщить помощнику.",
 	},
+	"Open upload page": "Открыть страницу загрузки",
+	"Waiting for the assistant...": "Ожидание помощника...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Загрузка не может выполняться в этом чате. Откройте страницу загрузки.",
 	"Click to rename": "Нажмите, чтобы переименовать",
 	"File details": "Информация о файле",
 	Size: "Размер",

@@ -1378,6 +1378,10 @@ export default {
 		other:
 			"Se añadieron {count} archivos a {folder}. Puedes cerrar esta pestaña y avisar al asistente.",
 	},
+	"Open upload page": "Abrir página de subida",
+	"Waiting for the assistant...": "Esperando al asistente...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Las subidas no se pueden realizar dentro de esta conversación. Abre la página de subida en su lugar.",
 	"Click to rename": "Haz clic para renombrar",
 	"File details": "Detalles del archivo",
 	Size: "Tamaño",

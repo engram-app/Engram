@@ -1373,6 +1373,10 @@ export default {
 		many: "{count} file aggiunti a {folder}. Puoi chiudere questa scheda e avvisare l'assistente.",
 		other: "{count} file aggiunti a {folder}. Puoi chiudere questa scheda e avvisare l'assistente.",
 	},
+	"Open upload page": "Apri la pagina di caricamento",
+	"Waiting for the assistant...": "In attesa dell'assistente...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"I caricamenti non possono essere eseguiti in questa chat. Apri la pagina di caricamento.",
 	"Click to rename": "Clicca per rinominare",
 	"File details": "Dettagli del file",
 	Size: "Dimensione",
