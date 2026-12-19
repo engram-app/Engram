@@ -809,16 +809,37 @@ defmodule Engram.Release do
             Metadata.with_category(:warning, :boot, [])
           )
         else
-          repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
-
-          Logger.info(
-            "#{role} password applied from #{env_var}",
-            Metadata.with_category(:info, :boot, [])
-          )
+          alter_role_password(repo, role, env_var, password, missing)
         end
 
         :ok
     end
+  end
+
+  defp alter_role_password(repo, role, env_var, password, :alter) do
+    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
+
+    Logger.info(
+      "#{role} password applied from #{env_var}",
+      Metadata.with_category(:info, :boot, [])
+    )
+  end
+
+  # A role provisioned outside the app is optional to boot: a failed ALTER
+  # (say the master lacks ADMIN OPTION on a role someone else re-created)
+  # must not crash-loop every task over a metrics scrape. The warning names
+  # only the SQLSTATE: Postgrex.Error's message embeds the statement, and so
+  # the verifier.
+  defp alter_role_password(repo, role, env_var, password, :skip_if_missing) do
+    alter_role_password(repo, role, env_var, password, :alter)
+  rescue
+    e in Postgrex.Error ->
+      code = if e.postgres, do: e.postgres.pg_code, else: "connection"
+
+      Logger.warning(
+        "#{role} password from #{env_var} not applied: SQLSTATE #{code}",
+        Metadata.with_category(:warning, :boot, [])
+      )
   end
 
   defp role_exists?(repo, role) do
