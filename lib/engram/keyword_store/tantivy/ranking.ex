@@ -14,6 +14,23 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
   Weights are ServiceConfig overrides in percent: `kwsearch_w_quoted_pct`
   (default #{200}) and `kwsearch_w_adjacent_pct` (default #{30}); 0 turns
   that kind off. kwsearch refuses a weight above 4.0.
+
+  Body and heading knobs (`field_params/1`, kwsearch's `shard::Rank`, same
+  ranges as the overrides):
+
+    * `kwsearch_heading_weight_pct` (default #{50}, gen 2 on): weight of the
+      heading field's BM25 score (headings below the title), percent of
+      the body's. 0 is the v1 ranking.
+    * `kwsearch_merged_avg_pct` (default #{130}, gen 2 on): a merged chunk's
+      body (`Engram.Indexing.merged_chunk?/1`) normalizes against this
+      percent of the user's average chunk length, a lighter length penalty.
+      100 is the v1 ranking; 130 matches b 0.25 at 1.5 x average length.
+    * `kwsearch_body_avg_pct` (default #{100}, today's ranking, every
+      generation): the same stretch for unmerged chunks (the multilingual
+      eval). A stretch keeps BM25's intercept, so it is not exactly a lower
+      b. Not sent while neutral: a kwsearch binary from before the knobs
+      refuses unknown fields, so gen 1 requests stay byte for byte as they
+      were until it moves.
   """
 
   alias Engram.KeywordStore.Tantivy.Gens
@@ -21,6 +38,9 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
 
   @w_quoted_pct 200
   @w_adjacent_pct 30
+  @heading_weight_pct 50
+  @merged_avg_pct 130
+  @body_avg_pct 100
 
   @doc "The pair weights, as kwsearch takes them."
   @spec weights() :: %{quoted: float(), adjacent: float()}
@@ -51,6 +71,26 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
       |> put_pairs(:pairs_adjacent, :w_adjacent, adjacent, wa)
     else
       %{}
+    end
+  end
+
+  @doc "The body and heading knobs of a search body for generation `gen`."
+  @spec field_params(integer()) :: %{optional(atom()) => float()}
+  def field_params(gen) do
+    if Gens.v2?(gen) do
+      Map.merge(body_params(), %{
+        w_heading: ServiceConfig.get(:kwsearch_heading_weight_pct, @heading_weight_pct) / 100,
+        m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100
+      })
+    else
+      body_params()
+    end
+  end
+
+  defp body_params do
+    case ServiceConfig.get(:kwsearch_body_avg_pct, @body_avg_pct) do
+      100 -> %{}
+      pct -> %{m_body: pct / 100}
     end
   end
 

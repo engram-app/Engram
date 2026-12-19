@@ -319,6 +319,36 @@ fn keyword_feed_terms_nif<'a>(
     })
 }
 
+/// Per chunk, its kwfeed v2 column (generation 2 and later) with the
+/// heading terms and the merged flag set: `(column, heads, merged)`, where
+/// `column` is the v2 column the body and pair pass made and `heads` the
+/// heading text below the title. Same tokenizer and dims as
+/// `keyword_feed_terms_nif`. A column that is not v2 raises `badarg`. With
+/// the call's native peak bytes.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn keyword_feed_fields_nif<'a>(
+    env: Env<'a>,
+    docs: Vec<(Binary<'a>, Binary<'a>, bool)>,
+    key: Binary<'a>,
+    lang: Option<String>,
+) -> NifResult<(Vec<Binary<'a>>, usize)> {
+    let (out, peak) = memory::measured(|| {
+        let keyed = keyed(key.as_slice());
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        docs.iter()
+            .map(|(column, heads, merged)| {
+                let doc = kwfeed::unpack_v2(column.as_slice())?;
+                let text = String::from_utf8_lossy(heads.as_slice());
+                let (headings, _) =
+                    count_terms(&text, &keyed, lang.as_deref(), &mut memo, &mut buf, None);
+                Some(kwfeed::pack_v2(*merged, doc.body, headings, doc.pairs))
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    let out = out.ok_or(Error::BadArg)?;
+    Ok((out.iter().map(|b| to_binary(env, b)).collect(), peak))
+}
+
 fn to_binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
     let mut b = NewBinary::new(env, bytes.len());
     b.as_mut_slice().copy_from_slice(bytes);

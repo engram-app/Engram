@@ -23,9 +23,14 @@ defmodule Engram.Native.ChunkerTest do
     end)
   end
 
+  # `:section_headings` (kwsearch v2's heading field) is read off the same
+  # heading tree after the cut; it moves no boundary, text or fingerprint
+  # input, so the golden sets pin everything else and the test below pins it.
+  defp pinned(chunks), do: Enum.map(chunks, &Map.delete(&1, :section_headings))
+
   test "legacy output matches the pre-R3c golden set byte for byte" do
     for %{input: input, path: path, chunks: chunks} <- GoldenFixture.chunker() do
-      assert Markdown.parse(input, path, legacy: true) == expected(chunks),
+      assert pinned(Markdown.parse(input, path, legacy: true)) == expected(chunks),
              "legacy chunker output changed for #{inspect(path)}: it must not, ever"
     end
   end
@@ -35,9 +40,32 @@ defmodule Engram.Native.ChunkerTest do
     assert length(path_free) == length(GoldenFixture.chunker())
 
     for %{input: input, path: path, chunks: chunks} <- path_free do
-      assert Markdown.parse(input, path) == expected(chunks),
+      assert pinned(Markdown.parse(input, path)) == expected(chunks),
              "chunker output changed for #{inspect(path)}: bump @chunker_version and regenerate"
     end
+  end
+
+  # Every chunk's section headings are headings below the title, each once:
+  # a one-section chunk's are its own path below the title, a merged one's
+  # cover every member (the path keeps only what they share).
+  test "section headings cover each chunk's own sections" do
+    for %{input: input, path: path} <- GoldenFixture.chunker_path_free() do
+      for c <- Markdown.parse(input, path) do
+        assert c.section_headings == Enum.uniq(c.section_headings), path
+        refute "" in c.section_headings, path
+
+        if c.section_count == 1 and c.kind != "frontmatter",
+          do:
+            assert(
+              c.section_headings == c.headings |> tl() |> Enum.reject(&(&1 == "")) |> Enum.uniq(),
+              path
+            )
+      end
+    end
+
+    [c] = Markdown.parse("# T\n\n## Setup\n### Linux\nx\n### Mac\ny", "n.md")
+    assert c.section_headings == ["Setup", "Linux", "Mac"]
+    assert c.headings == ["T", "Setup"]
   end
 
   # R3c: the inputs are the note's bytes only, so the same note at any path

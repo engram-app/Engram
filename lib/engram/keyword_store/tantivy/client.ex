@@ -33,6 +33,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
       body =
         %{gen: gen, terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
         |> Map.merge(Ranking.pair_fields(Keyword.get(search_opts, :pairs), gen))
+        |> Map.merge(Ranking.field_params(gen))
         |> put_scope(Keyword.get(search_opts, :note_scope))
 
       token = Token.search(user_id, vault_ids, signing_key())

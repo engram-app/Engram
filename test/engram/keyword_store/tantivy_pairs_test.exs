@@ -206,7 +206,10 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
                "pairs_quoted" => [7],
                "w_quoted" => 2.0,
                "pairs_adjacent" => [8, 9],
-               "w_adjacent" => 0.3
+               "w_adjacent" => 0.3,
+               # Gen 2's body and heading knobs (`Ranking.field_params/1`).
+               "m" => 1.3,
+               "w_heading" => 0.5
              }
     end
   end

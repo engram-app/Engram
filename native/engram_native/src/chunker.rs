@@ -33,14 +33,16 @@ const RUNT: usize = 512;
 /// is (heading path, members): the path is a list, title first (a heading
 /// may itself contain ` > `), and members counts the sections a min512
 /// chunk joins (1 when it joins none), so keyword scoring can treat merged
-/// chunks apart (plan Task 14.1). kind is `prose`, `data`, `frontmatter`,
+/// chunks apart (plan Task 14.1), then every heading below the title of
+/// all its members, each once in order (`heads`: kwsearch v2's heading
+/// field; the path alone would drop a merged member's own heading). kind is `prose`, `data`, `frontmatter`,
 /// `frontmatter_dense` or `drawing`: only prose and frontmatter_dense get
 /// a dense vector. (Rustler encodes tuples of at most 7.)
 pub type Chunk = (
     String,
     String,
     String,
-    (Vec<String>, u16),
+    (Vec<String>, u16, Vec<String>),
     usize,
     usize,
     &'static str,
@@ -401,7 +403,7 @@ fn tail(
             .filter(|t| !t.is_empty())
         {
             let mut c = make(note, &path, t, 0, 0, "frontmatter");
-            c.3 = (vec!["frontmatter".to_string()], 1);
+            c.3 = (vec!["frontmatter".to_string()], 1, Vec::new());
             if std::mem::take(&mut dense) {
                 let input = match props(block) {
                     v if v.is_empty() => note.head.clone(),
@@ -685,6 +687,8 @@ struct Pending {
     crumbs: usize,
     kind: &'static str,
     members: u16,
+    /// Every member's headings below the title, each once (`heads`).
+    heads: Vec<String>,
     /// The last member is a content-defined boundary: the chunk ends there.
     closed: bool,
     from: usize,
@@ -817,6 +821,7 @@ impl<S: Sink> Sections<'_, '_, S> {
                 p.text.push_str(&text);
                 p.path = common(&p.path, &path);
                 p.to = end;
+                add_heads(&mut p.heads, &path);
                 p.last = path;
                 p.members += 1;
                 p.closed = closes;
@@ -824,7 +829,10 @@ impl<S: Sink> Sections<'_, '_, S> {
             }
             self.flush();
         }
+        let mut heads = Vec::new();
+        add_heads(&mut heads, &path);
         self.p.pending = Some(Pending {
+            heads,
             body: text.len(),
             crumbs: 0,
             text,
@@ -846,6 +854,7 @@ impl<S: Sink> Sections<'_, '_, S> {
             let kind = classify(&p.text, Fence::Out).0;
             let mut c = make(self.note, &p.path, &p.text, p.from, p.to, kind);
             c.3 .1 = p.members;
+            c.3 .2 = p.heads;
             self.out(c);
         }
     }
@@ -1061,11 +1070,33 @@ fn make(note: &Note, path: &[String], text: &str, s: usize, e: usize, kind: &'st
         text.to_string(),
         input(&ctx),
         input(&emb),
-        (path.to_vec(), 1),
+        (path.to_vec(), 1, own_heads(path)),
         s,
         e,
         kind,
     )
+}
+
+/// A one-section chunk's `heads`: its path below the title, empty headings
+/// left out.
+fn own_heads(path: &[String]) -> Vec<String> {
+    let mut heads = Vec::new();
+    add_heads(&mut heads, path);
+    heads
+}
+
+/// Appends `path`'s headings below the title that `heads` lacks, while
+/// `heads` stays within MAX_CHUNK bytes: a merged chunk of many tiny
+/// sections never carries more heading text than one chunk's worth.
+fn add_heads(heads: &mut Vec<String>, path: &[String]) {
+    let mut used: usize = heads.iter().map(String::len).sum();
+    for h in path.iter().skip(1) {
+        if h.is_empty() || heads.contains(h) || used + h.len() > MAX_CHUNK {
+            continue;
+        }
+        used += h.len();
+        heads.push(h.clone());
+    }
 }
 
 /// `head > h1 > h2 > leaf` in at most MAX_PREFIX bytes (Voyage rejects an
@@ -2404,6 +2435,20 @@ mod tests {
         // The prefix shows the path both members share (review M1).
         assert_eq!(cs[0].3 .0, ["T", "Setup"]);
         assert_eq!(cs[0].3 .1, 2);
+    }
+
+    // Index vnext heading field: a merged chunk lists every member's own
+    // heading below the title, once each, not just the shared path; a
+    // one-section chunk lists its path below the title.
+    #[test]
+    fn a_merged_chunk_lists_every_member_heading() {
+        let cs = chunk("## Setup\n### Linux\nx\n### Mac\ny", "", "T");
+        assert_eq!(cs[0].3 .2, ["Setup", "Linux", "Mac"]);
+        let big = format!("## Alone\n{}", "word ".repeat(200));
+        let cs = chunk(&big, "", "T");
+        assert_eq!(cs[0].3 .2, ["Alone"]);
+        let cs = chunk(&"word ".repeat(200), "", "T");
+        assert!(cs[0].3 .2.is_empty(), "no heading below the title");
     }
 
     // A member's own heading is already its first line: a top-level member

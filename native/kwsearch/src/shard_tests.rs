@@ -6,8 +6,8 @@ use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{
-    fnv, id, point_digest, shard_of, Applied, BulkNote, Pairs, SearchTerms, Shard, BULK_MAX_AGE_S,
-    MARKER_HOLD_S,
+    fnv, id, point_digest, shard_of, Applied, BulkNote, Pairs, Rank, SearchTerms, Shard,
+    BULK_MAX_AGE_S, MARKER_HOLD_S,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -2955,6 +2955,19 @@ fn block_wand_finds_a_doc_the_segment_block_max_misses() {
 // each segment's (the block-max undershoot goes both ways).
 #[test]
 fn pruned_top_k_matches_exhaustive_on_random_shards() {
+    pruned_top_k_property(false);
+}
+
+// The same over gen 2 rows: a third of the docs merged (body in `tm`,
+// normalized against `m` x the user's average), most with heading terms
+// (`th`, weighted), and a random `m`, `m_body` and heading weight per
+// query. The per-field slack must keep every pruned answer exact.
+#[test]
+fn pruned_top_k_matches_exhaustive_with_merged_and_heading_fields() {
+    pruned_top_k_property(true);
+}
+
+fn pruned_top_k_property(fields: bool) {
     // KW_PROP_SEEDS widens the run (FastRaid: 10k seeds, Engram#3028).
     let seeds: u64 = std::env::var("KW_PROP_SEEDS")
         .ok()
@@ -3019,7 +3032,20 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                     notes[rng.random_range(0..notes.len())],
                 );
                 let p = Uuid::from_u64_pair(72, seq as u64);
-                rows.push(up(seq, users[k], v, n, p, &terms));
+                let mut row = up(seq, users[k], v, n, p, &terms);
+                if fields {
+                    let heads: BTreeMap<u32, u32> = (0..rng.random_range(0..4))
+                        .map(|_| (rng.random_range(0..10), rng.random_range(1..3)))
+                        .collect();
+                    row.gen = 2;
+                    row.terms = Some(kwfeed::pack_v2(
+                        rng.random_bool(0.3),
+                        terms.clone(),
+                        heads,
+                        [],
+                    ));
+                }
+                rows.push(row);
                 live.push((users[k], v, n, p));
             }
             apply_all(&s, &rows);
@@ -3079,31 +3105,27 @@ fn pruned_top_k_matches_exhaustive_on_random_shards() {
                 .map(|_| rng.random_range(0..10))
                 .collect();
             let limit = [1, 2, 3, 5, 10, 40][rng.random_range(0..6)];
+            let rank = if fields {
+                Rank {
+                    m: [1.0, 1.3, 2.0, 4.0][rng.random_range(0..4)],
+                    w_heading: [0.0, 0.25, 0.5, 4.0][rng.random_range(0..4)],
+                    m_body: [1.0, 1.5, 3.0][rng.random_range(0..3)],
+                }
+            } else {
+                Rank::default()
+            };
             let what = format!(
-                "seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit}",
+                "seed={seed} q={q:?} vaults={} inc={:?} exc={} limit={limit} {rank:?}",
                 vs.len(),
                 inc.as_ref().map(Vec::len),
                 exc.len()
             );
+            let terms = SearchTerms::terms(&q).with_rank(rank);
             let got = s
-                .search(
-                    &user,
-                    &vs,
-                    SearchTerms::terms(&q),
-                    inc.as_deref(),
-                    &exc,
-                    limit,
-                )
+                .search(&user, &vs, terms, inc.as_deref(), &exc, limit)
                 .unwrap();
             let want = s
-                .search_reference(
-                    &user,
-                    &vs,
-                    SearchTerms::terms(&q),
-                    inc.as_deref(),
-                    &exc,
-                    limit,
-                )
+                .search_reference(&user, &vs, terms, inc.as_deref(), &exc, limit)
                 .unwrap();
             assert_same_hits(&got, &want, &what);
         }
@@ -3375,9 +3397,214 @@ fn gen_1_keeps_its_schema_and_ignores_pairs() {
     assert_eq!(on_disk, crate::shard::schema_for(1).0);
     let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
-    // A new gen 2 index has the pair fields, last.
+    // A new gen 2 index has the pair, merged body and heading fields, last.
     assert_eq!(
         names(&crate::shard::schema_for(2).0)[23..],
-        ["tp", "lenp", "stokens_p"]
+        ["tp", "lenp", "stokens_p", "tm", "th", "lenh", "stokens_h"]
     );
+}
+
+/// A gen 2 upsert carrying headings and the merged flag.
+fn up_fields(seq: i64, user: Uuid, vault: Uuid, point: Uuid, doc: kwfeed::Doc) -> Row {
+    Row {
+        terms: Some(kwfeed::pack_v2(
+            doc.merged,
+            doc.body,
+            doc.headings,
+            doc.pairs,
+        )),
+        ..up_v2(seq, user, vault, point, &[], &[])
+    }
+}
+
+/// Tantivy's BM25 of one term at an exactly representable length (fieldnorm
+/// ids are exact below 40 tokens), from the constants the slack mirrors.
+fn bm25(df: u64, n: u64, tf: u32, len: u32, avg: f32) -> f32 {
+    use crate::shard::{BM25_B, BM25_K1};
+    let idf = (1.0 + ((n - df) as f32 + 0.5) / (df as f32 + 0.5)).ln();
+    let tf = tf as f32;
+    idf * (1.0 + BM25_K1) * tf / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * len as f32 / avg))
+}
+
+fn score_of(hits: &[(Uuid, f32)], p: Uuid) -> f32 {
+    hits.iter().find(|h| h.0 == p).map(|h| h.1).unwrap()
+}
+
+fn ranked(s: &Shard, user: &Uuid, vault: &Uuid, terms: &[u32], rank: Rank) -> Vec<(Uuid, f32)> {
+    s.search(
+        user,
+        &[*vault],
+        SearchTerms::terms(terms).with_rank(rank),
+        None,
+        &[],
+        10,
+    )
+    .unwrap()
+}
+
+// Index vnext, merged chunks: a merged chunk's body lands in `tm`, shares
+// the body IDF with `t` (df counts both fields), and normalizes against the
+// user's average length stretched by `m`; an unmerged chunk normalizes
+// against `m_body` x the average. Both 1 is today's ranking exactly.
+#[test]
+fn a_merged_chunk_normalizes_against_m_times_the_average() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (a, v) = (u(1), u(2));
+    let (plain, merged, filler) = (u(10), u(11), u(12));
+    let body = vec![(1, 2), (9, 8)];
+    let doc = |merged: bool, body: Vec<(u32, u32)>| kwfeed::Doc {
+        body,
+        merged,
+        ..kwfeed::Doc::default()
+    };
+    apply_all(
+        &s,
+        &[
+            up_fields(1, a, v, plain, doc(false, body.clone())),
+            up_fields(2, a, v, merged, doc(true, body)),
+            up_fields(3, a, v, filler, doc(false, vec![(5, 30)])),
+        ],
+    );
+    // N 3, 50 body tokens over both fields, term 1 in two docs (one per field).
+    assert_eq!(s.user_stats(&a), (3, 50));
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    let run = |m: f32, m_body: f32| {
+        let rank = Rank {
+            m,
+            m_body,
+            w_heading: 0.0,
+        };
+        ranked(&s, &a, &v, &[1], rank)
+    };
+    let avg = 50.0 / 3.0;
+    let today = run(1.0, 1.0);
+    assert!(near(score_of(&today, plain), bm25(2, 3, 2, 10, avg)));
+    assert!(
+        near(score_of(&today, merged), score_of(&today, plain)),
+        "1, 1 is today"
+    );
+    let m2 = run(2.0, 1.0);
+    assert!(
+        near(score_of(&m2, plain), bm25(2, 3, 2, 10, avg)),
+        "unmerged unchanged"
+    );
+    assert!(
+        near(score_of(&m2, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)),
+        "m x avg"
+    );
+    assert!(
+        score_of(&m2, merged) > score_of(&m2, plain),
+        "lighter length penalty"
+    );
+    let both = run(2.0, 3.0);
+    assert!(
+        near(score_of(&both, plain), bm25(2, 3, 2, 10, 50.0)),
+        "m_body x avg"
+    );
+    assert!(near(
+        score_of(&both, merged),
+        bm25(2, 3, 2, 10, 100.0 / 3.0)
+    ));
+}
+
+// The body stretch needs no field, so generation 1 (prod) takes it too.
+#[test]
+fn gen_1_takes_the_body_stretch() {
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 1, WriterPool::unbounded()).unwrap();
+    let (a, v, plain) = (u(1), u(2), u(10));
+    apply_all(
+        &s,
+        &[
+            up(1, a, v, u(20), plain, &BTreeMap::from([(1, 2), (9, 8)])),
+            up(2, a, v, u(21), u(11), &BTreeMap::from([(5, 30)])),
+        ],
+    );
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    let stretch = Rank {
+        m_body: 2.0,
+        ..Rank::default()
+    };
+    // N 2, 40 tokens: average 20, stretched to 40.
+    assert!(near(
+        score_of(&ranked(&s, &a, &v, &[1], stretch), plain),
+        bm25(1, 2, 2, 10, 40.0)
+    ));
+    assert!(near(
+        score_of(&ranked(&s, &a, &v, &[1], Rank::default()), plain),
+        bm25(1, 2, 2, 10, 20.0)
+    ));
+}
+
+// Index vnext, headings: heading terms score in their own field `th`,
+// normalized by the user's heading token total, weighted by `w_heading`
+// and added to the body score; weight 0 is today's ranking. The heading
+// total is maintained on add and delete like the body's.
+#[test]
+fn heading_terms_add_their_weighted_score() {
+    let dir = tmp();
+    let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
+    let (a, v) = (u(1), u(2));
+    let (with, without) = (u(10), u(11));
+    let body = vec![(1, 1), (2, 5)];
+    let with_row = up_fields(
+        1,
+        a,
+        v,
+        with,
+        kwfeed::Doc {
+            body: body.clone(),
+            headings: vec![(1, 1)],
+            ..kwfeed::Doc::default()
+        },
+    );
+    let with_note = with_row.note;
+    apply_all(
+        &s,
+        &[
+            with_row,
+            up_fields(
+                2,
+                a,
+                v,
+                without,
+                kwfeed::Doc {
+                    body,
+                    ..kwfeed::Doc::default()
+                },
+            ),
+        ],
+    );
+    assert_eq!(s.user_stats(&a), (2, 12));
+    assert_eq!(s.user_head_tokens(&a), 1);
+    let near = |x: f32, y: f32| (x - y).abs() <= 1e-5 * y.abs();
+    let run = |w: f32| {
+        let rank = Rank {
+            w_heading: w,
+            ..Rank::default()
+        };
+        ranked(&s, &a, &v, &[1], rank)
+    };
+    let off = run(0.0);
+    assert!(
+        near(score_of(&off, with), score_of(&off, without)),
+        "w 0 is today"
+    );
+    let on = run(0.5);
+    let body_score = bm25(2, 2, 1, 6, 6.0);
+    assert!(near(score_of(&on, without), body_score));
+    // Heading average: 1 heading token over N 2.
+    assert!(near(
+        score_of(&on, with),
+        body_score + 0.5 * bm25(1, 2, 1, 1, 0.5)
+    ));
+    let mut del = up_fields(3, a, v, with, kwfeed::Doc::default());
+    del.op = kwfeed::DELETE_POINTS;
+    del.stamp = 2;
+    del.note = with_note;
+    del.terms = None;
+    apply_all(&s, &[del]);
+    assert_eq!(s.user_head_tokens(&a), 0, "heading total follows deletes");
+    assert_eq!(s.user_stats(&a), (1, 6));
 }

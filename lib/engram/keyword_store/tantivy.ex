@@ -60,7 +60,9 @@ defmodule Engram.KeywordStore.Tantivy do
     per_language =
       for {language, gens} <- Enum.group_by(gens, &FeedKey.language(key, &1)) do
         v2 = Enum.any?(gens, &Gens.v2?/1)
-        {gens, v2, columns(entries, key, language, v2)}
+
+        {gens, v2,
+         entries |> columns(key, language, v2) |> with_fields(entries, key, language, v2)}
       end
 
     entries
@@ -101,6 +103,30 @@ defmodule Engram.KeywordStore.Tantivy do
       end)
 
     List.to_tuple(columns)
+  end
+
+  # A v2 column also carries the chunk's heading terms and merged flag
+  # (`:heads`, `:merged`, from `Engram.Indexing.keyword_entry/3`), set on
+  # the body and pair column in one more native pass over just those
+  # entries. A v1 column carries neither; a seed section has neither.
+  defp with_fields(columns, _entries, _key, _language, false), do: columns
+
+  defp with_fields(columns, entries, %FeedKey{filter_key: filter_key}, language, true) do
+    todo =
+      for {e, i} <- Enum.with_index(entries),
+          elem(columns, i) != <<>>,
+          Map.get(e, :heads, "") != "" or Map.get(e, :merged, false),
+          do: {i, {elem(columns, i), Map.get(e, :heads, ""), Map.get(e, :merged, false)}}
+
+    if todo == [] do
+      columns
+    else
+      done = Native.keyword_feed_fields(Enum.map(todo, &elem(&1, 1)), filter_key, language)
+
+      todo
+      |> Enum.zip(done)
+      |> Enum.reduce(columns, fn {{i, _}, column}, acc -> put_elem(acc, i, column) end)
+    end
   end
 
   defp reuse?(%{terms: <<>>}, _key, _language), do: true

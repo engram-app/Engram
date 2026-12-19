@@ -887,6 +887,7 @@ defmodule Engram.Indexing do
       # The sections it joins, so keyword scoring sees a merged point
       # (plan Task 14.1); a member may itself be a min512 chunk.
       section_count: members |> Enum.map(&Map.get(&1, :section_count, 1)) |> Enum.sum(),
+      section_headings: members |> Enum.flat_map(&section_headings/1) |> Enum.uniq(),
       text: text,
       context_text: [prefix(first.context_text, first.text), text],
       embed_text: [prefix(first.embed_text, first.text), embed],
@@ -3449,10 +3450,39 @@ defmodule Engram.Indexing do
   def sparse_opts(chunk) do
     cap = if capped_length?(chunk), do: [cap_doc_len: true], else: []
 
-    if Map.get(chunk, :section_count, 1) > 1,
+    if multi_section?(chunk),
       do: cap ++ [b: Engram.ServiceConfig.get(:bm25_b_merged, 0.25)],
       else: cap
   end
+
+  @doc """
+  Whether a chunk is merged for keyword length normalization: it joins more
+  than one section (`section_count > 1`, the sparse encoder's `b` rule in
+  `sparse_opts/1`), or it is a floor or capped group (length-capped in
+  sparse). kwsearch v2 indexes a merged chunk's body in its own field,
+  normalized against a stretched average (`Tantivy.Ranking`).
+  """
+  @spec merged_chunk?(map()) :: boolean()
+  def merged_chunk?(chunk), do: multi_section?(chunk) or capped_length?(chunk)
+
+  defp multi_section?(chunk), do: Map.get(chunk, :section_count, 1) > 1
+
+  @doc """
+  A chunk's heading text below the title, for kwsearch v2's heading field:
+  every heading of the sections it joins (`:section_headings`, from the
+  chunker and capped groups), else `headings` minus its first element (the
+  title, "" for none), which NameTerms already scores with file names and
+  folders. "" when none.
+  """
+  @spec heading_text(map()) :: String.t()
+  def heading_text(chunk), do: chunk |> section_headings() |> Enum.join(" ")
+
+  defp section_headings(%{section_headings: heads}) when is_list(heads), do: heads
+
+  defp section_headings(%{headings: [title | headings]}),
+    do: headings |> Enum.reject(&(&1 in ["", title])) |> Enum.uniq()
+
+  defp section_headings(_chunk), do: []
 
   @doc """
   The vault's BM25 `avgdl`, the one source every keyword encode reads: the
@@ -4175,16 +4205,26 @@ defmodule Engram.Indexing do
   # other members' text (`floor_plan/2`); anything else feeds its terms
   # (`terms`, already counted by the sparse encode) or its text. It reads
   # only the chunk, so a reused point is never stale: no re-feed.
+  #
+  # Every non-empty entry also carries what a v2 generation indexes in its
+  # own fields: the heading text below the title (`:heads`) and whether the
+  # chunk is merged (`:merged`). A v1 feed (`Tantivy.feed_terms/3`) ignores
+  # both.
   defp keyword_entry(entry, %{keyword_text: ""}, _terms), do: Map.put(entry, :terms, <<>>)
-  defp keyword_entry(entry, %{keyword_text: text}, _terms), do: Map.put(entry, :text, text)
+
+  defp keyword_entry(entry, %{keyword_text: text} = chunk, _terms),
+    do: entry |> Map.put(:text, text) |> with_fields(chunk)
 
   defp keyword_entry(entry, chunk, terms) do
     cond do
       WelcomeNote.seed_chunk?(chunk) -> Map.put(entry, :terms, <<>>)
-      is_binary(terms) -> Map.put(entry, :terms, terms)
-      true -> Map.put(entry, :text, chunk.context_text)
+      is_binary(terms) -> entry |> Map.put(:terms, terms) |> with_fields(chunk)
+      true -> entry |> Map.put(:text, chunk.context_text) |> with_fields(chunk)
     end
   end
+
+  defp with_fields(entry, chunk),
+    do: Map.merge(entry, %{heads: heading_text(chunk), merged: merged_chunk?(chunk)})
 
   defp with_terms({sparse, doc_len, terms}), do: {sparse, doc_len, terms}
   defp with_terms({sparse, doc_len}), do: {sparse, doc_len, nil}
