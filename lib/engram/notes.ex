@@ -23,6 +23,7 @@ defmodule Engram.Notes do
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
+    BodyRead,
     BulkRename,
     CanvasCodec,
     ChunkPoint,
@@ -87,7 +88,10 @@ defmodule Engram.Notes do
   # workers use the facade; the link worker's legacy path re-reads through
   # `authoritative_content/2`). Computed from the schema so a new column is
   # fed by default.
-  @note_fields_without_crdt NoteBody.without_crdt()
+  #
+  # While `:body_from_state` is on the read adds the CRDT state, which the
+  # body read derives the text from (`NoteBody.read_fields/0`).
+  defp note_fields_without_crdt, do: NoteBody.read_fields()
 
   # Every column `notes` itself holds once the bodies are contracted away:
   # what a read that never looks at content, CRDT state or head selects, so
@@ -378,13 +382,21 @@ defmodule Engram.Notes do
             on: true
           )
           |> NoteBody.select_map(
-            [:id, :kind, :user_id, :dek_version, :content_ciphertext, :content_nonce],
+            BodyRead.fields([
+              :id,
+              :kind,
+              :user_id,
+              :dek_version,
+              :content_ciphertext,
+              :content_nonce
+            ]),
             %{points__: dynamic([points: p], p.n)}
           )
           |> Repo.all()
           |> Enum.map(fn row ->
             {note, %{points__: count}} = NoteBody.to_note(row, [:points__])
-            {note, count}
+            # The hit's shown path gives the B2 body read its kind.
+            {%{note | path: paths[note.id]}, count}
           end)
         end)
 
@@ -4684,8 +4696,15 @@ defmodule Engram.Notes do
 
   # A batch `{note, extras}` row as `{note, tail}`, the note carrying the CRDT
   # state its tail replays on.
+  # The state rides along for a note with a tail; a state the read already
+  # selected (the B2 body read, `BodyRead.fields/1`) is kept otherwise.
   defp batch_row({note, %{tail_state_ct__: ct, tail_state_nonce__: nonce} = extras}) do
-    {%{note | crdt_state_ciphertext: ct, crdt_state_nonce: nonce}, tail_rows(extras)}
+    note =
+      if ct || is_nil(note.crdt_state_ciphertext),
+        do: %{note | crdt_state_ciphertext: ct, crdt_state_nonce: nonce},
+        else: note
+
+    {note, tail_rows(extras)}
   end
 
   defp tail_result(nil), do: nil
@@ -5328,9 +5347,10 @@ defmodule Engram.Notes do
     classify_worker_note(note_id, result)
   end
 
-  # No CRDT state: see @note_fields_without_crdt.
+  # No CRDT state (unless the B2 body read needs it): see
+  # @note_fields_without_crdt.
   defp worker_note_query(note_id),
-    do: Note |> where([n], n.id == ^note_id) |> NoteBody.select_note(@note_fields_without_crdt)
+    do: Note |> where([n], n.id == ^note_id) |> NoteBody.select_note(note_fields_without_crdt())
 
   @doc """
   `fetch_note_for_worker/2` for many notes of one user: the live ones
@@ -5342,7 +5362,7 @@ defmodule Engram.Notes do
     Repo.with_tenant!(user_id, fn ->
       Note
       |> where([n], n.id in ^note_ids and n.kind == "note" and is_nil(n.deleted_at))
-      |> NoteBody.select_note(@note_fields_without_crdt)
+      |> NoteBody.select_note(note_fields_without_crdt())
       |> Repo.all()
     end)
   end
@@ -7465,7 +7485,7 @@ defmodule Engram.Notes do
     query =
       case fields do
         :meta -> from(n in base, select: struct(n, @note_meta_fields))
-        :all -> NoteBody.select_note(base, @note_fields_without_crdt)
+        :all -> NoteBody.select_note(base, note_fields_without_crdt())
       end
 
     # Byte budget. `limit` caps ROWS; nothing capped BYTES, and POST /notes
@@ -7482,8 +7502,9 @@ defmodule Engram.Notes do
     # never returned, so its body is never de-TOASTed. (This was a separate
     # probe transaction, 4 round trips per page.)
     #
-    # The page reads no CRDT state (@note_fields_without_crdt), so content is
-    # the only large column it selects and the budget measures what is read.
+    # The page reads no CRDT state (`note_fields_without_crdt/0`) unless the B2
+    # body read is on, and the budget counts the state then
+    # (`NoteBody.read_length/1`), so it measures what is read.
     #
     # The budget bounds the STORED ciphertext read only. Stored size is NOT
     # the plaintext size (format 1 rows are zstd-compressed, so a few KB can
@@ -7699,7 +7720,7 @@ defmodule Engram.Notes do
       budget_cut_rows(
         base,
         ord1,
-        @note_fields_without_crdt,
+        note_fields_without_crdt(),
         user,
         max_bytes,
         moved,
@@ -7733,7 +7754,7 @@ defmodule Engram.Notes do
       base
       |> NoteBody.join()
       |> select([n], %{id: n.id})
-      |> select_merge(^%{ord1__: ord1, size__: NoteBody.byte_length(:content)})
+      |> select_merge(^%{ord1__: ord1, size__: NoteBody.read_length(fields)})
 
     windowed =
       from(p in subquery(sized),
@@ -7825,7 +7846,14 @@ defmodule Engram.Notes do
     # the current text (`current_note/3`), and a second read would break the
     # statement budget of this hot path.
     {rows, total, spent, _} =
-      budget_cut_rows(base, ord, @note_fields_without_crdt, user, max_bytes, batch_tail_columns())
+      budget_cut_rows(
+        base,
+        ord,
+        note_fields_without_crdt(),
+        user,
+        max_bytes,
+        batch_tail_columns()
+      )
 
     notes = Enum.map(rows, &elem(&1, 0))
     asked = asked_paths(filter_key, paths, hmacs, named?)
@@ -7934,7 +7962,7 @@ defmodule Engram.Notes do
       )
       |> NoteBody.join()
       |> select([n], map(n, ^@located_fields))
-      |> select_merge(^%{size: NoteBody.byte_length(:content)})
+      |> select_merge(^%{size: NoteBody.read_length(note_fields_without_crdt())})
 
     {:ok, rows} = Repo.with_tenant(user.id, fn -> Repo.all(sizes) end)
     {by_path, by_name} = keyed(rows, key.(rows))
@@ -7961,7 +7989,7 @@ defmodule Engram.Notes do
         {:ok, notes} =
           Repo.with_tenant(user.id, fn ->
             from(n in live_notes(user, vault, ids?), where: n.id in ^pick)
-            |> NoteBody.select_map(@note_fields_without_crdt, batch_tail_columns())
+            |> NoteBody.select_map(note_fields_without_crdt(), batch_tail_columns())
             |> Repo.all()
           end)
 
@@ -10273,7 +10301,7 @@ defmodule Engram.Notes do
     {:ok, rows} =
       Repo.with_tenant(user.id, fn ->
         Repo.all(
-          NoteBody.select_note(from(n in Note, where: n.id in ^ids), @note_fields_without_crdt)
+          NoteBody.select_note(from(n in Note, where: n.id in ^ids), note_fields_without_crdt())
         )
       end)
 

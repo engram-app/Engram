@@ -13,7 +13,7 @@ defmodule Engram.Crypto do
   alias Engram.Crypto.KeyProvider.Resolver
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
-  alias Engram.Notes.BodyShadow
+  alias Engram.Notes.{BodyRead, BodyShadow}
   alias Engram.Repo
 
   require Logger
@@ -536,13 +536,21 @@ defmodule Engram.Crypto do
   def decrypt_crdt_state(%Engram.Notes.Note{crdt_state_ciphertext: nil}, _user), do: {:ok, nil}
 
   def decrypt_crdt_state(%Engram.Notes.Note{} = note, %User{} = user) do
+    with {:ok, dek} <- get_dek(user), do: decrypt_crdt_state_under(note, dek)
+  end
+
+  @doc "`decrypt_crdt_state/2` under a DEK the caller already holds."
+  @spec decrypt_crdt_state_under(Engram.Notes.Note.t(), <<_::256>>) ::
+          {:ok, binary() | nil} | {:error, :decrypt_failed}
+  def decrypt_crdt_state_under(%Engram.Notes.Note{crdt_state_ciphertext: nil}, _dek),
+    do: {:ok, nil}
+
+  def decrypt_crdt_state_under(%Engram.Notes.Note{} = note, dek) do
     aad = row_aad(note, :notes, :crdt_state)
 
-    with {:ok, dek} <- get_dek(user) do
-      case Envelope.decrypt(note.crdt_state_ciphertext, note.crdt_state_nonce, dek, aad) do
-        {:ok, state} -> {:ok, state}
-        :error -> {:error, :decrypt_failed}
-      end
+    case Envelope.decrypt(note.crdt_state_ciphertext, note.crdt_state_nonce, dek, aad) do
+      {:ok, state} -> {:ok, state}
+      :error -> {:error, :decrypt_failed}
     end
   end
 
@@ -590,8 +598,31 @@ defmodule Engram.Crypto do
   """
   @spec maybe_decrypt_note_fields(Engram.Notes.Note.t(), User.t()) ::
           {:ok, Engram.Notes.Note.t()} | {:error, term()}
-  def maybe_decrypt_note_fields(%Engram.Notes.Note{} = note, %User{} = user) do
-    result = decrypt_note_fields_unscrubbed(note, user)
+  def maybe_decrypt_note_fields(%Engram.Notes.Note{} = note, %User{} = user),
+    do: decrypt_note_fields(note, user, :read)
+
+  @doc """
+  `maybe_decrypt_note_fields/2` with the body always decrypted from
+  `content_ct`, whatever `:body_from_state` says, and never sampled by the
+  shadow. Only for the code that compares the stored body with the derived
+  text (`Engram.Notes.BodyShadow`, `Engram.Notes.BodyDriftAudit`): every
+  reader MUST use `maybe_decrypt_note_fields/2`.
+  """
+  @spec decrypt_note_fields_stored(Engram.Notes.Note.t(), User.t()) ::
+          {:ok, Engram.Notes.Note.t()} | {:error, term()}
+  def decrypt_note_fields_stored(%Engram.Notes.Note{} = note, %User{} = user),
+    do: decrypt_note_fields(note, user, :stored)
+
+  # Every field but the body, then the body: through `BodyRead.put_content/2`
+  # for a read (the one switch between `content_ct` and the CRDT state), or
+  # from `content_ct` for the drift compare. A read that skips the body
+  # (`content_ciphertext` nil) decrypts none.
+  defp decrypt_note_fields(note, user, source) do
+    body = note.content_ciphertext
+
+    result =
+      with {:ok, meta} <- decrypt_note_fields_unscrubbed(%{note | content_ciphertext: nil}, user),
+           do: read_body(%{meta | content_ciphertext: body}, user, source)
 
     # Single read-boundary scrub for note bodies: content is encrypted as bytea
     # (no Postgres UTF-8 guard), so a legacy row can hold invalid bytes that crash
@@ -605,7 +636,7 @@ defmodule Engram.Crypto do
         decrypted = scrub_note_text_fields(decrypted)
         # B1 shadow compare on a sampled body read: a flag read, the work
         # runs in a task and never changes this result.
-        if note.content_ciphertext, do: BodyShadow.maybe_sample(decrypted, user)
+        if body && source == :read, do: BodyShadow.maybe_sample(decrypted, user)
         {:ok, decrypted}
 
       other ->
@@ -636,11 +667,22 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   def maybe_decrypt_note_body(%Engram.Notes.Note{} = note, %User{} = user) do
-    with {:ok, dek} <- get_dek(user),
-         {:ok, note} <- decrypt_note_content(note, dek) do
+    with {:ok, note} <- read_body(note, user, :read) do
       note = %{note | content: scrub_field(note.content)}
       BodyShadow.maybe_sample(note, user)
       {:ok, note}
+    end
+  end
+
+  defp read_body(%Engram.Notes.Note{content_ciphertext: nil} = note, _user, _source),
+    do: {:ok, note}
+
+  defp read_body(note, user, source) do
+    with {:ok, dek} <- get_dek(user) do
+      case source do
+        :read -> BodyRead.put_content(note, dek)
+        :stored -> decrypt_stored_content(note, dek)
+      end
     end
   end
 
@@ -721,15 +763,22 @@ defmodule Engram.Crypto do
   # Content and title decrypt independently: metadata-only listings project
   # out content_ciphertext (the big column) while still carrying title.
   defp decrypt_phase_4_note_fields(%Engram.Notes.Note{} = note, dek) do
-    with {:ok, note} <- decrypt_note_content(note, dek) do
+    with {:ok, note} <- decrypt_stored_content(note, dek) do
       decrypt_note_title(note, dek)
     end
   end
 
-  defp decrypt_note_content(%Engram.Notes.Note{content_ciphertext: nil} = note, _dek),
+  @doc """
+  `content` decrypted from the row's stored body (`content_ct`) under `dek`,
+  unscrubbed. Readers get the body through `Engram.Notes.BodyRead`, which
+  calls this when the text comes from the stored body.
+  """
+  @spec decrypt_stored_content(Engram.Notes.Note.t(), <<_::256>>) ::
+          {:ok, Engram.Notes.Note.t()} | {:error, :decrypt_failed}
+  def decrypt_stored_content(%Engram.Notes.Note{content_ciphertext: nil} = note, _dek),
     do: {:ok, note}
 
-  defp decrypt_note_content(%Engram.Notes.Note{} = note, dek) do
+  def decrypt_stored_content(%Engram.Notes.Note{} = note, dek) do
     aad = row_aad(note, :notes, :content)
 
     case Envelope.decrypt(note.content_ciphertext, note.content_nonce, dek, aad) do

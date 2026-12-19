@@ -280,6 +280,15 @@ defmodule Engram.Notes.NoteBody do
   @spec without_crdt() :: [atom()]
   def without_crdt, do: note_fields() -- [:crdt_state_ciphertext, :crdt_state_nonce]
 
+  @doc """
+  `without_crdt/0` for a read that hands the body to a reader: the CRDT
+  state is added while the B2 body read derives the text from it
+  (`Engram.Notes.BodyRead.fields/1`). Read at call time, so a flag flip
+  moves the next read.
+  """
+  @spec read_fields() :: [atom()]
+  def read_fields, do: Engram.Notes.BodyRead.fields(without_crdt())
+
   @doc "The `Note` fields that live in `note_bodies`."
   def body_fields, do: @body
 
@@ -644,6 +653,19 @@ defmodule Engram.Notes.NoteBody do
   @spec byte_length(:content | :crdt) :: Ecto.Query.dynamic_expr()
   def byte_length(:content), do: length_expr(:content_ct)
   def byte_length(:crdt), do: length_expr(:crdt_ct)
+
+  @doc """
+  The stored bytes a read selecting `fields` loads for its body: the
+  content ciphertext, plus the CRDT state when `fields` selects it (the B2
+  body read, `Engram.Notes.BodyRead.fields/1`). For page byte budgets, so
+  the budget measures what the page reads.
+  """
+  @spec read_length([atom()]) :: Ecto.Query.dynamic_expr()
+  def read_length(fields) do
+    if :crdt_state_ciphertext in fields,
+      do: dynamic(^length_expr(:content_ct) + ^length_expr(:crdt_ct)),
+      else: length_expr(:content_ct)
+  end
 
   defp length_expr(body),
     do: dynamic([note_body: b], fragment("coalesce(octet_length(?) - 13, 0)", field(b, ^body)))
