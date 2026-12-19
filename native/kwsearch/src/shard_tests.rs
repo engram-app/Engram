@@ -2277,6 +2277,75 @@ fn a_crash_mid_build_leaves_gen1_serving_and_gen2_resuming() {
     assert_eq!(points(b.gens[&2].of(&user)), HashSet::from([u(4)]));
 }
 
+// Rollback trap: a generation reopened after runs that did not hold it
+// (KW_GENERATIONS=2 after the switch, then 1,2 to roll back) missed every
+// feed row of those runs, deletes included. Under its old finished epoch
+// it would serve that stale index; it must reload as a new epoch instead,
+// while the generation that was held keeps serving.
+#[test]
+fn a_generation_reopened_after_runs_without_it_reloads() {
+    use crate::feed::Index;
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault) = (u(1), u(2));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, u(3), 5);
+    put_doc(&a, 2, user, vault, u(4), 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    assert!(a.finish_rebuild(2, &a.epoch(2).id).unwrap());
+    a.save_round((5, 1)).unwrap();
+    let (old1, served2) = (a.epoch(1), a.epoch(2));
+    drop(a);
+
+    // Gen 1 retired: rounds go by without it.
+    let b = Index::open(d, &[2], 32).unwrap();
+    assert_eq!(b.epoch(2), served2);
+    b.save_round((9, 1)).unwrap();
+    drop(b);
+
+    let c = Index::open(d, &[1, 2], 32).unwrap();
+    let e1 = c.epoch(1);
+    assert!(e1.rebuilding && e1.id != old1.id, "gen 1 would serve stale");
+    assert_eq!(c.epoch(2), served2, "gen 2 was held: it keeps serving");
+    assert_eq!(c.resume(), (9, 1));
+}
+
+// A run of an older binary (gen 1 only) advances the round cursor without
+// gen 2: gen 2 reloads when the newer binary comes back, gen 1 keeps
+// serving. A crash between the `held` and `round` writes leaves `held`
+// ahead, which is not a miss.
+#[test]
+fn rounds_an_older_binary_applied_reload_only_the_generations_it_lacked() {
+    use crate::feed::Index;
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault) = (u(1), u(2));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, u(3), 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    assert!(a.finish_rebuild(2, &a.epoch(2).id).unwrap());
+    a.save_round((5, 1)).unwrap();
+    let (served1, served2) = (a.epoch(1), a.epoch(2));
+    drop(a);
+
+    // `held` written for (9, 1), then a crash before `round` moved.
+    std::fs::write(d.join("held"), r#"{"gens":[1,2],"round":[9,1]}"#).unwrap();
+    let b = Index::open(d, &[1, 2], 32).unwrap();
+    assert_eq!((b.epoch(1), b.epoch(2)), (served1.clone(), served2.clone()));
+    b.save_round((9, 1)).unwrap();
+    drop(b);
+
+    // The older binary writes only `round`.
+    std::fs::write(d.join("round"), "[12,1]").unwrap();
+    let c = Index::open(d, &[1, 2], 32).unwrap();
+    assert_eq!(c.epoch(1), served1, "gen 1 was held by the older binary");
+    let e2 = c.epoch(2);
+    assert!(
+        e2.rebuilding && e2.id != served2.id,
+        "gen 2 would serve stale"
+    );
+}
+
 /// 300 tokens: 150 dims at frequency 2, about 30 KiB once built into a doc.
 fn big_terms() -> Vec<u8> {
     kwfeed::pack((0..150).map(|i| (i, 2)))
