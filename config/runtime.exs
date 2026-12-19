@@ -1243,20 +1243,7 @@ if config_env() == :prod do
   )
 
   if phx_hosts do
-    extra_origins =
-      case System.get_env("ENGRAM_SAAS_FRONTEND_ORIGINS") do
-        nil ->
-          []
-
-        "" ->
-          []
-
-        s ->
-          s
-          |> String.split(",", trim: true)
-          |> Enum.map(&String.trim/1)
-          |> Enum.reject(&(&1 == ""))
-      end
+    extra_origins = Engram.RuntimeConfig.csv_list(System.get_env("ENGRAM_SAAS_FRONTEND_ORIGINS"))
 
     cors_origins = phx_hosts.origins ++ extra_origins
     config :engram, :cors_origin, cors_origins
@@ -1268,10 +1255,7 @@ if config_env() == :prod do
   # the comment on `gateway?/1` there. Unset → [] → no change in behavior.
   config :engram,
          :mcp_gateway_origins,
-         (System.get_env("MCP_GATEWAY_ORIGINS") || "")
-         |> String.split(",", trim: true)
-         |> Enum.map(&String.trim/1)
-         |> Enum.reject(&(&1 == ""))
+         Engram.RuntimeConfig.csv_list(System.get_env("MCP_GATEWAY_ORIGINS"))
 
   # Host-driven path rewrite for the dedicated `api.engram.page` and
   # `mcp.engram.page` saas hosts. Opt-in: selfhost releases (and the
