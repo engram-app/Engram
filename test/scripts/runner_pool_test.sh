@@ -8,6 +8,9 @@
 #     _build cache is warm (ci/bin/mix-pool), `heavy` when they may compile
 #     cold: NIF without a passing marker, changed mix.lock, full run.
 #   - the CPU hogs (unit-tests, e2e suites, native) stay on `heavy`.
+#   - frontend-lint (vitest, CPU-bound) runs on `medium`: the non-heavy slots
+#     on the fast hosts. On `light` (8 old vCPUs shared by 5 slots) it took
+#     5-21 min; on `heavy` it would take a unit-tests slot.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,7 +27,7 @@ def pool(job, mix_pool):
     """The weight label a job's runs-on resolves to, given fingerprint's mix-pool."""
     ctx = {"needs": {"fingerprint": {"outputs": {"mix-pool": mix_pool}}}}
     labels = [render(str(l), ctx) for l in jobs[job]["runs-on"]]
-    weights = [l for l in labels if l in ("heavy", "light")]
+    weights = [l for l in labels if l in ("heavy", "medium", "light")]
     return weights[0] if weights else None
 
 mp = jobs["fingerprint"]["outputs"].get("mix-pool")
@@ -88,6 +91,10 @@ for job in ("prebuild-mix", "lint"):
 for job in ("unit-tests", "e2e-clerk", "e2e-crdt", "e2e-browser", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
+
+for mix_pool in ("light", "heavy"):
+    got = pool("frontend-lint", mix_pool)
+    expect(got == "medium", f"frontend-lint runs on medium (mix-pool={mix_pool}, got {got})")
 
 finish("runner-pool")
 PY
