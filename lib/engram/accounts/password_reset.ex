@@ -9,6 +9,7 @@ defmodule Engram.Accounts.PasswordReset do
   alias Engram.Accounts
   alias Engram.Accounts.PasswordReset.Token
   alias Engram.Accounts.User
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
 
   defmodule Token do
@@ -36,7 +37,7 @@ defmodule Engram.Accounts.PasswordReset do
 
   @doc "Mints a reset token for `user`, issued by `issuer` (admin or self)."
   def issue(%User{} = user, %User{} = issuer) do
-    raw = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+    raw = OneTimeToken.raw()
     hash = hash_token(raw)
 
     expires =
@@ -107,5 +108,5 @@ defmodule Engram.Accounts.PasswordReset do
   defp normalize({:error, :invalid}), do: {:error, :invalid}
   defp normalize({:error, other}), do: {:error, other}
 
-  defp hash_token(raw), do: Engram.Crypto.sha256_hex(raw)
+  defp hash_token(raw), do: OneTimeToken.hash(raw)
 end

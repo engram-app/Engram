@@ -1402,6 +1402,34 @@ export default {
 	"Theme: light": "Тема: светлая",
 	"Theme: dark": "Тема: темная",
 	"Theme: system": "Тема: системная",
+	"Opening your upload link...": "Открытие ссылки для загрузки...",
+	"Link unavailable": "Ссылка недоступна",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Эта ссылка уже использована или истекла. Попросите у ассистента новую.",
+	"This browser cannot prepare uploads.": "Этот браузер не может подготовить загрузку.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Загрузка по этой ссылке остановлена. Попросите ассистента повторить.",
+	"A file with this name and five numbered copies already exist.":
+		"Файл с таким именем и пятью нумерованными копиями уже существует.",
+	"Over the limit for this account.": "Превышен лимит для этой учётной записи.",
+	"This link expired. Ask the assistant for a new one.":
+		"Эта ссылка истекла. Попросите у ассистента новую.",
+	"Upload failed.": "Загрузка не удалась.",
+	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
+	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Загрузка в {vault} / {folder} (владелец {owner})",
+	"Uploading to {vault} (owner {owner})": "Загрузка в {vault} (владелец {owner})",
+	"Drop files here or choose files": "Перетащите файлы сюда или выберите их",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} файлов загружено, осталось {bytes}. Ссылка истекает {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "Добавлено {count} файл в {folder}. Вы можете закрыть эту вкладку и сообщить об этом помощнику.",
+		few: "Добавлено {count} файла в {folder}. Вы можете закрыть эту вкладку и сообщить об этом помощнику.",
+		many: "Добавлено {count} файлов в {folder}. Вы можете закрыть эту вкладку и сообщить помощнику.",
+		other:
+			"{count} файлов добавлено в {folder}. Вы можете закрыть эту вкладку и сообщить помощнику.",
+	},
 	"Click to rename": "Нажмите, чтобы переименовать",
 	"File details": "Информация о файле",
 	Size: "Размер",

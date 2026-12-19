@@ -350,6 +350,39 @@ defmodule Engram.Attachments.StagedTest do
     end
   end
 
+  # The shared plan gates (`Attachments.plan_gate/2`) run in `Direct.start/4`
+  # for the staged kind too, derived from the user, never from the caller.
+  describe "plan gates" do
+    defp limit!(user, key) do
+      insert(:user_limit_override,
+        user: user,
+        key: key,
+        value: %{"v" => false},
+        reason: "plan gate test",
+        set_by: "test"
+      )
+
+      Engram.Billing.with_subscription(Engram.Repo.reload!(user))
+    end
+
+    test "a text-only user cannot stage an MP4", %{user: user, vault: vault} do
+      user = limit!(user, "attachments_all_types")
+
+      assert {:ok, [{:error, :attachment_must_be_text}]} =
+               start(user, vault, item(big(), "clip.mp4"))
+    end
+
+    test "a text-only user may stage text", %{user: user, vault: vault} do
+      user = limit!(user, "attachments_all_types")
+      assert {:ok, [{:ok, %{upload_id: _}}]} = start(user, vault, item(big(), "notes.txt"))
+    end
+
+    test "attachments off refuses the staged start", %{user: user, vault: vault} do
+      user = limit!(user, "attachments_enabled")
+      assert {:error, :attachments_disabled} = start(user, vault, item(big(), "notes.txt"))
+    end
+  end
+
   describe "parts" do
     test "a short, long or altered part is refused by its signed pins", %{
       user: user,
@@ -390,7 +423,7 @@ defmodule Engram.Attachments.StagedTest do
                    %{"n" => 2, "sha256" => b64sum(Enum.at(ps, 1))},
                    %{"n" => 3, "sha256" => b64sum(Enum.at(ps, 2))}
                  ],
-                 :staged
+                 kind: :staged
                )
 
       for %{n: n, url: url} <- urls,
@@ -406,7 +439,7 @@ defmodule Engram.Attachments.StagedTest do
       req = [%{"n" => 1, "sha256" => b64sum(hd(parts(bytes)))}]
 
       assert {:error, :not_found} = Direct.part_urls(user, vault, session.upload_id, req)
-      assert {:ok, _} = Direct.part_urls(user, vault, session.upload_id, req, :staged)
+      assert {:ok, _} = Direct.part_urls(user, vault, session.upload_id, req, kind: :staged)
     end
 
     test "past 12 hours a session gets no part URL and no complete", %{user: user, vault: vault} do
@@ -417,7 +450,7 @@ defmodule Engram.Attachments.StagedTest do
       req = [%{"n" => 1, "sha256" => b64sum(hd(parts(bytes)))}]
 
       assert {:error, :upload_too_old} =
-               Direct.part_urls(user, vault, session.upload_id, req, :staged)
+               Direct.part_urls(user, vault, session.upload_id, req, kind: :staged)
 
       assert {:error, :upload_too_old} = Direct.complete_staged(user, vault, session.upload_id)
     end

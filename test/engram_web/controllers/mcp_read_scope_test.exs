@@ -85,7 +85,9 @@ defmodule EngramWeb.McpReadScopeTest do
     |> Enum.map(& &1["name"])
   end
 
-  defp full_names, do: Enum.map(Tools.list(), & &1.name)
+  # Every tool a client is served: dark tools stay unlisted while their flag
+  # is off (it is, in these tests).
+  defp full_names, do: for(t <- Tools.list(), not Tools.dark?(t.name), do: t.name)
 
   describe "issuance" do
     test "a client asking for mcp:read gets a token scoped mcp:read", %{user: u, client: c} do

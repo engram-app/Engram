@@ -16,6 +16,7 @@ defmodule Engram.Accounts do
     SessionInvalidator
   }
 
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Logger.Metadata
   alias Engram.Repo
 
@@ -602,8 +603,8 @@ defmodule Engram.Accounts do
   # local-auth and device-flow refresh paths share the same window.
 
   def create_refresh_token(user, family_id \\ nil) do
-    raw_token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-    token_hash = hash_refresh_token(raw_token)
+    raw_token = OneTimeToken.raw()
+    token_hash = OneTimeToken.hash(raw_token)
     family_id = family_id || Ecto.UUID.generate()
 
     case %RefreshToken{}
@@ -622,7 +623,7 @@ defmodule Engram.Accounts do
   end
 
   def consume_refresh_token(raw_token) do
-    token_hash = hash_refresh_token(raw_token)
+    token_hash = OneTimeToken.hash(raw_token)
 
     owner =
       from(rt in RefreshToken, where: rt.token_hash == ^token_hash, select: rt.user_id)
@@ -791,9 +792,6 @@ defmodule Engram.Accounts do
     Enum.each(affected_user_ids, &SessionInvalidator.disconnect_user/1)
     result
   end
-
-  @doc "SHA-256 hash a raw refresh token for storage/lookup."
-  def hash_refresh_token(raw_token), do: Engram.Crypto.sha256_hex(raw_token)
 
   # ── Encryption ─────────────────────────────────────────────────
 
@@ -1166,7 +1164,7 @@ defmodule Engram.Accounts do
 
   defp mint_raw_key(access) do
     prefix = if access, do: @leveled_key_prefix, else: @api_key_prefix
-    prefix <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    OneTimeToken.raw(prefix: prefix)
   end
 
   defp hash_api_key(@leveled_key_prefix <> random = raw_key)

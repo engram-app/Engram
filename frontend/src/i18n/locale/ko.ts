@@ -1274,6 +1274,30 @@ export default {
 	"Theme: light": "테마: 밝음",
 	"Theme: dark": "테마: 어두움",
 	"Theme: system": "테마: 시스템",
+	"Opening your upload link...": "업로드 링크를 엽니다...",
+	"Link unavailable": "링크를 사용할 수 없습니다",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"이 링크는 이미 사용되었거나 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"This browser cannot prepare uploads.": "이 브라우저는 업로드를 준비할 수 없습니다.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 다시 요청하세요.",
+	"A file with this name and five numbered copies already exist.":
+		"같은 이름의 파일이 이미 다섯 개 있습니다.",
+	"Over the limit for this account.": "이 계정의 제한을 초과했습니다.",
+	"This link expired. Ask the assistant for a new one.":
+		"이 링크가 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Upload failed.": "업로드에 실패했습니다.",
+	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
+	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"{vault} / {folder}에 업로드 중 (소유자: {owner})",
+	"Uploading to {vault} (owner {owner})": "{vault}에 업로드 중 (소유자: {owner})",
+	"Drop files here or choose files": "파일을 여기에 드래그하거나 파일을 선택하세요",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files}개의 파일이 남았고, {bytes}개가 아직 업로드되지 않았습니다. 링크 만료 예정: {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other: "{folder}에 {count}개의 파일이 추가되었습니다. 이 탭을 닫고 어시스턴트에게 알려주세요.",
+	},
 	"Click to rename": "이름을 변경하려면 클릭하세요",
 	"File details": "파일 정보",
 	Size: "크기",

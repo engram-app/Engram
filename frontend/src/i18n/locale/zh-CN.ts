@@ -1233,6 +1233,29 @@ export default {
 	"Theme: light": "主题：浅色",
 	"Theme: dark": "主题：深色",
 	"Theme: system": "主题：系统",
+	"Opening your upload link...": "正在打开上传链接...",
+	"Link unavailable": "链接不可用",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"此链接已使用或已过期。请向助手询问新的链接。",
+	"This browser cannot prepare uploads.": "此浏览器无法准备上传。",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"通过此链接的上传已停止。请再次询问助手。",
+	"A file with this name and five numbered copies already exist.":
+		"已存在同名文件及其五个编号副本。",
+	"Over the limit for this account.": "已超出此账户的限制。",
+	"This link expired. Ask the assistant for a new one.": "此链接已过期。请向助手询问新的链接。",
+	"Upload failed.": "上传失败。",
+	"{name}: this file type is not allowed.": "{name}: 这种文件类型不允许。",
+	"{name}: over this link's limit.": "{name}: 超过此链接的限制。",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"正在上传到 {vault} / {folder} (所有者 {owner})",
+	"Uploading to {vault} (owner {owner})": "正在上传到 {vault} (所有者 {owner})",
+	"Drop files here or choose files": "拖放文件或选择文件",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"剩余 {files} 个文件，{bytes} 个名额。链接将在 {when} 过期。",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other: "{count} 个文件添加到 {folder}。您可以关闭此标签页，并告知助手。",
+	},
 	"Click to rename": "点击重命名",
 	"File details": "文件详情",
 	Size: "大小",

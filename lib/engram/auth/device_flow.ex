@@ -9,6 +9,7 @@ defmodule Engram.Auth.DeviceFlow do
 
   alias Engram.{Accounts, Vaults}
   alias Engram.Auth.{DeviceAuthorization, DeviceRefreshToken, RefreshLeeway}
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
 
   require Logger
@@ -506,9 +507,7 @@ defmodule Engram.Auth.DeviceFlow do
   # A nil family_id starts a new family (fresh login); rotation passes the old
   # token's family_id to keep the lineage together.
   defp create_refresh_token(user_id, vault_id, family_id, label) do
-    raw =
-      @refresh_token_prefix <>
-        Base.url_encode64(:crypto.strong_rand_bytes(@refresh_token_bytes), padding: false)
+    raw = OneTimeToken.raw(prefix: @refresh_token_prefix, bytes: @refresh_token_bytes)
 
     token_hash = hash_token(raw)
 
@@ -531,7 +530,7 @@ defmodule Engram.Auth.DeviceFlow do
     {raw, token_hash}
   end
 
-  defp hash_token(raw), do: Engram.Crypto.sha256_hex(raw)
+  defp hash_token(raw), do: OneTimeToken.hash(raw)
 
   # User codes are typed by a human to authorize a device, so a predictable
   # PRNG (Enum.random/:rand) is a brute-force/guessing weakness. Draw each

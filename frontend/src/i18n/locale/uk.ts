@@ -1396,6 +1396,34 @@ export default {
 	"Theme: light": "Тема: світла",
 	"Theme: dark": "Тема: темна",
 	"Theme: system": "Тема: системна",
+	"Opening your upload link...": "Відкриття вашого посилання для завантаження...",
+	"Link unavailable": "Посилання недоступне",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Це посилання вже було використано або закінчилося термін його дії. Попросіть асистента надати вам нове.",
+	"This browser cannot prepare uploads.": "Цей браузер не може підготувати завантаження.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Завантаження з цього посилання припинено. Зверніться до асистента ще раз.",
+	"A file with this name and five numbered copies already exist.":
+		"Файл з такою назвою та п'ятьма копіями вже існує.",
+	"Over the limit for this account.": "Досягнуто ліміт для цього облікового запису.",
+	"This link expired. Ask the assistant for a new one.":
+		"Термін дії цього посилання закінчився. Попросіть асистента надати вам нове.",
+	"Upload failed.": "Завантаження не вдалося.",
+	"{name}: this file type is not allowed.": "{name}: цей тип файлу заборонено.",
+	"{name}: over this link's limit.": "{name}: перевищено ліміт для цього посилання.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Завантаження до {vault} / {folder} (власник {owner})",
+	"Uploading to {vault} (owner {owner})": "Завантаження до {vault} (власник {owner})",
+	"Drop files here or choose files": "Перетягніть файли сюди або виберіть файли",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} файлів завантажено, залишилося {bytes}. Посилання закінчується {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "Додано {count} файл до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
+		few: "Додано {count} файли до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
+		many: "Додано {count} файлів до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
+		other:
+			"До {folder} додано {count} файлів. Ви можете закрити цю вкладку та повідомити асистенту.",
+	},
 	"Click to rename": "Натисніть, щоб перейменувати",
 	"File details": "Деталі файлу",
 	Size: "Розмір",

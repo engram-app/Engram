@@ -49,6 +49,19 @@ export function setActiveVaultId(id: string | null) {
 	});
 }
 
+/** Point `X-Vault-ID` at a vault for this page only: unlike setActiveVaultId
+ *  it never writes the stored choice, so an upload link opened in a browser
+ *  that also holds a signed-in session leaves that session's vault alone. */
+export function setTransientActiveVaultId(id: string | null) {
+	if (activeVaultId === id) {
+		return;
+	}
+	activeVaultId = id;
+	listeners.forEach((l) => {
+		l();
+	});
+}
+
 // Used wherever the URL does NOT name a vault: the bare `/` redirect, the
 // legacy `/note/:id` redirect, and reconcileActiveVault below. `hintId` is the
 // last-used vault (this store); it is a hint, not authority, so a stale id

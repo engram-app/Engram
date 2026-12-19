@@ -102,6 +102,16 @@ defmodule EngramWeb.Router do
     plug EngramWeb.Plugs.RequireSession, allow_api_key: true, allow_device_token: true
   end
 
+  # As above, plus an upload-link session (`Engram.Attachments.UploadLinks`).
+  # Only for the three direct upload routes that declare
+  # `token_surface: :upload_link`.
+  pipeline :require_session_allow_upload_link do
+    plug EngramWeb.Plugs.RequireSession,
+      allow_api_key: true,
+      allow_device_token: true,
+      allow_upload_link: true
+  end
+
   # First-party browser session only. `RequireAdmin` checks WHO the user is,
   # not HOW they authenticated, so without `RequireSession` any API key, OAuth
   # grant or plugin token an admin issued inherits the admin plane, including
@@ -408,6 +418,10 @@ defmodule EngramWeb.Router do
 
     # Self-host install census collector (SaaS only; self-host answers 404).
     post "/telemetry/ping", InstallPingController, :create
+
+    # Upload link redeem: no bearer, the single-use link token in the body.
+    # Limited per address before anything runs; every failure is one 410.
+    post "/upload-links/redeem", UploadLinksController, :redeem
   end
 
   # Clear-Site-Data for a Clerk sign-out (the local logout sets it itself).
@@ -839,12 +853,20 @@ defmodule EngramWeb.Router do
 
       # Direct-to-S3 client-sealed transfer (#2896): first-party credentials
       # only, never the MCP token surface (an agent cannot run the client
-      # crypto), so an OAuth grant is refused 403.
+      # crypto), so an OAuth grant is refused 403. The `:upload_link` surface
+      # also admits an upload-link session (spec 2026-12-18 section 4.4):
+      # these three routes, and no other, declare it.
       scope "/" do
-        pipe_through :require_session_allow_plugin
-        post "/direct", AttachmentDirectController, :start
-        post "/complete", AttachmentDirectController, :complete
-        post "/:id/part-urls", AttachmentDirectController, :part_urls
+        pipe_through :require_session_allow_upload_link
+
+        post "/direct", AttachmentDirectController, :start,
+          private: %{token_surface: :upload_link}
+
+        post "/complete", AttachmentDirectController, :complete,
+          private: %{token_surface: :upload_link}
+
+        post "/:id/part-urls", AttachmentDirectController, :part_urls,
+          private: %{token_surface: :upload_link}
       end
     end
 
@@ -953,6 +975,8 @@ defmodule EngramWeb.Router do
     # renewals and payment-method updates: a hard load in a logged-out tab.
     get "/pay", SpaController, :index
     get "/link", SpaController, :index
+    # Upload link page: the token rides in the fragment, never sent here.
+    get "/upload", SpaController, :index
     get "/onboard", SpaController, :index
     get "/onboard/*path", SpaController, :index
     get "/settings", SpaController, :index

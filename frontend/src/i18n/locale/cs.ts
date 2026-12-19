@@ -1382,6 +1382,34 @@ export default {
 	"Theme: light": "Motiv: světlý",
 	"Theme: dark": "Motiv: tmavý",
 	"Theme: system": "Motiv: systémový",
+	"Opening your upload link...": "Otevírám odkaz pro nahrávání...",
+	"Link unavailable": "Odkaz není dostupný",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Tento odkaz byl již použit nebo vypršel. Požádejte asistenta o nový.",
+	"This browser cannot prepare uploads.": "Tento prohlížeč nemůže připravit nahrávání.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Nahrávání z tohoto odkazu bylo zastaveno. Zeptejte se asistenta znovu.",
+	"A file with this name and five numbered copies already exist.":
+		"Soubor se stejným názvem a pěti čísly již existuje.",
+	"Over the limit for this account.": "Překročeno limit pro tento účet.",
+	"This link expired. Ask the assistant for a new one.":
+		"Tento odkaz vypršel. Požádejte asistenta o nový.",
+	"Upload failed.": "Nahrávání selhalo.",
+	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
+	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Nahrává se do {vault} / {folder} (vlastník {owner})",
+	"Uploading to {vault} (owner {owner})": "Nahrávání do {vault} (vlastník {owner})",
+	"Drop files here or choose files": "Přetáhněte soubory sem nebo vyberte soubory",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} souborů a {bytes} zbývá. Odkaz vyprší {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		one: "Přidán {count} soubor do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
+		few: "Přidáno {count} soubory do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
+		many: "Do {folder} bylo přidáno {count} souborů. Můžete zavřít tuto záložku a informovat asistenta.",
+		other:
+			"Přidáno {count} souborů do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
+	},
 	"Click to rename": "Klikněte pro přejmenování",
 	"File details": "Podrobnosti souboru",
 	Size: "Velikost",

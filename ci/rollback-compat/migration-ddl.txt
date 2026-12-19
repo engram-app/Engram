@@ -168,3 +168,36 @@
 20261218120100 CREATE INDEX public.attachment_uploads_staged_live
 20261218120100 CREATE INDEX public.attachment_uploads_staging_inserted
 20261218120100 CREATE INDEX public.attachment_uploads_staging_user
+
+# create_upload_links_expand (MCP upload links P0, spec 2026-12-18): the
+# table (its primary key index and three foreign keys, each an ALTER TABLE),
+# seven indexes, ENABLE and FORCE RLS, two policies, the grant.
+20261218150000 CREATE TABLE public.upload_links
+20261218150000 CREATE INDEX public.upload_links_pkey
+20261218150000 ALTER TABLE public.upload_links
+20261218150000 ALTER TABLE public.upload_links
+20261218150000 ALTER TABLE public.upload_links
+20261218150000 CREATE INDEX public.upload_links_token_hash
+20261218150000 CREATE INDEX public.upload_links_session_hash
+20261218150000 CREATE INDEX public.upload_links_purge_after
+20261218150000 CREATE INDEX public.upload_links_user_id
+20261218150000 CREATE INDEX public.upload_links_vault_id
+20261218150000 CREATE INDEX public.upload_links_api_key_id
+20261218150000 CREATE INDEX public.upload_links_files_key
+20261218150000 ALTER TABLE public.upload_links
+20261218150000 ALTER TABLE public.upload_links
+20261218150000 CREATE POLICY tenant_isolation_upload_links on public.upload_links
+20261218150000 CREATE POLICY maintenance_all on public.upload_links
+20261218150000 GRANT -
+
+# add_attachment_uploads_upload_link_expand (same): five ALTER TABLE through
+# LockTimeoutRetry (two ADD COLUMN, the rerun-safe DROP CONSTRAINT IF EXISTS,
+# ADD CONSTRAINT NOT VALID, VALIDATE), then one CONCURRENTLY index.
+# Object identities NOT yet confirmed by a run (the no-op DROP CONSTRAINT
+# line is the uncertain one).
+20261218150100 ALTER TABLE public.attachment_uploads
+20261218150100 ALTER TABLE public.attachment_uploads
+20261218150100 ALTER TABLE public.attachment_uploads
+20261218150100 ALTER TABLE public.attachment_uploads
+20261218150100 ALTER TABLE public.attachment_uploads
+20261218150100 CREATE INDEX public.attachment_uploads_upload_link_id

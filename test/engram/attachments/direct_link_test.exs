@@ -1,0 +1,307 @@
+defmodule Engram.Attachments.DirectLinkTest do
+  @moduledoc """
+  Upload-link scope enforced inside `Engram.Attachments.Direct` (spec
+  2026-12-18 section 4.5): folder, no overwrite (at start and at commit),
+  session ownership, the link's counters, and the plan gates still first.
+  """
+  use Engram.DataCase, async: false
+
+  import Ecto.Query
+
+  alias Engram.Attachments
+  alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Direct
+  alias Engram.Attachments.SegmentedCipher
+  alias Engram.Attachments.Upload
+  alias Engram.Attachments.UploadLink
+  alias Engram.Attachments.UploadLinks
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+  alias Engram.Storage.InMemory
+
+  setup do
+    ServiceConfig.put_override(:direct_attachments, true)
+    ServiceConfig.put_override(:mcp_upload_links, true)
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    insert(:subscription, user: user, tier: "pro", status: "active")
+    user = Engram.Billing.with_subscription(user)
+    vault = Engram.Fixtures.insert_vault!(user, "Direct")
+    %{user: user, vault: vault}
+  end
+
+  defp link!(user, vault, folder, opts \\ []) do
+    {:ok, %{token: token}} = UploadLinks.mint(user, vault, folder, opts)
+    {:ok, %{session_token: session}} = UploadLinks.redeem(token)
+    {:ok, _user, link} = UploadLinks.resolve_session(session)
+    link
+  end
+
+  defp sealed(bytes) do
+    key = SegmentedCipher.new_file_key()
+    id = Ecto.UUID.generate()
+    {:ok, ps, count} = SegmentedCipher.layout(byte_size(bytes))
+
+    parts =
+      for i <- 0..(count - 1) do
+        plain =
+          if byte_size(bytes) == 0,
+            do: "",
+            else: binary_part(bytes, i * ps, min(ps, byte_size(bytes) - i * ps))
+
+        SegmentedCipher.seal_segment(plain, key, id, i, count)
+      end
+
+    %{
+      id: id,
+      key: key,
+      parts: parts,
+      size: byte_size(bytes),
+      digest: SegmentedCipher.plaintext_digest([bytes])
+    }
+  end
+
+  defp item(file, path) do
+    %{
+      "client_upload_id" => file.id,
+      "path" => path,
+      "size_bytes" => file.size,
+      "file_key" => Base.encode64(file.key),
+      "part_sha256" => Enum.map(file.parts, &Base.encode64(:crypto.hash(:sha256, &1)))
+    }
+  end
+
+  defp start(user, vault, file, path, link) do
+    {:ok, [result]} = Direct.start(user, vault, [item(file, path)], link: link)
+    result
+  end
+
+  defp put_all!(session, file) do
+    for %{n: n, url: url} <- session.urls,
+        do: {:ok, _} = InMemory.put_presigned(url, Enum.at(file.parts, n - 1))
+
+    :ok
+  end
+
+  defp complete(user, vault, file, link) do
+    {:ok, [result]} =
+      Direct.complete(
+        user,
+        vault,
+        [%{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)}],
+        link: link
+      )
+
+    result
+  end
+
+  defp live(user, vault, path) do
+    {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+    Attachments.fetch_existing(user, vault.id, Engram.Crypto.hmac_field(filter_key, path))
+  end
+
+  describe "folder" do
+    test "a file under the folder uploads end to end, as a no-replace link session",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "a/b")
+      file = sealed("hello")
+      assert {:ok, session} = start(user, vault, file, "a/b/hi.txt", link)
+      :ok = put_all!(session, file)
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+
+      up = Repo.get!(Upload, file.id, skip_tenant_check: true)
+      assert up.upload_link_id == link.id
+      assert up.no_replace
+
+      assert %{used_files: 1, used_bytes: 5} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+    end
+
+    test "segment-wise: `a/b` refuses `a/bc/x` and `a/b` itself", %{user: user, vault: vault} do
+      link = link!(user, vault, "a/b")
+
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "a/bc/x.txt", link)
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "a/b", link)
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "other.txt", link)
+    end
+
+    test "escapes: `..`, absolute paths and unicode lookalikes stay refused or inside",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "a/b")
+
+      # `..` is dropped by the sanitizer: `a/b/../x` is stored as `a/b/x`,
+      # inside; `a/../x` is stored as `a/x`, outside.
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "a/../x.txt", link)
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "../x.txt", link)
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "/etc/x.txt", link)
+      # Fullwidth `ｂ` and a fullwidth solidus are not `b` and `/`.
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "a/ｂ/x.txt", link)
+      assert {:error, :outside_link_folder} = start(user, vault, sealed("x"), "a／b/x.txt", link)
+      assert {:ok, _} = start(user, vault, sealed("x"), "a/b/../b/y.txt", link)
+    end
+  end
+
+  describe "no overwrite" do
+    test "an existing path is refused `:exists` before any session; the row is unchanged",
+         %{user: user, vault: vault} do
+      {:ok, before} =
+        Attachments.upsert_attachment(user, vault, %{path: "in/a.txt", content: "mine"})
+
+      link = link!(user, vault, "in")
+
+      assert {:error, :exists} = start(user, vault, sealed("theirs"), "in/a.txt", link)
+
+      assert Repo.aggregate(from(u in Upload, where: u.upload_link_id == ^link.id), :count,
+               skip_tenant_check: true
+             ) == 0
+
+      assert live(user, vault, "in/a.txt").content_hash == before.content_hash
+    end
+
+    test "empty at start, written by the owner before complete: the session ends `exists`",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+      file = sealed("theirs")
+      assert {:ok, session} = start(user, vault, file, "in/a.txt", link)
+      :ok = put_all!(session, file)
+
+      {:ok, owners} =
+        Attachments.upsert_attachment(user, vault, %{path: "in/a.txt", content: "mine"})
+
+      assert {:error, :exists} = complete(user, vault, file, link)
+      assert live(user, vault, "in/a.txt").content_hash == owners.content_hash
+    end
+
+    test "a non-link overwrite still replaces the live row", %{user: user, vault: vault} do
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "one"})
+
+      assert {:ok, two} =
+               Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "two"})
+
+      assert live(user, vault, "a.txt").content_hash == two.content_hash
+    end
+
+    test "upsert_attachment with no_replace refuses a different live file, keeps the same one",
+         %{user: user, vault: vault} do
+      {:ok, one} = Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "one"})
+
+      assert {:error, :exists} =
+               Attachments.upsert_attachment(user, vault, %{
+                 path: "a.txt",
+                 content: "two",
+                 no_replace: true
+               })
+
+      assert {:ok, same} =
+               Attachments.upsert_attachment(user, vault, %{
+                 path: "a.txt",
+                 content: "one",
+                 no_replace: true
+               })
+
+      assert same.content_hash == one.content_hash
+      assert live(user, vault, "a.txt").content_hash == one.content_hash
+    end
+  end
+
+  describe "ownership" do
+    test "a link session replaying another session's client_upload_id gets a conflict",
+         %{user: user, vault: vault} do
+      file = sealed("web")
+      assert {:ok, [{:ok, _}]} = Direct.start(user, vault, [item(file, "in/w.txt")])
+      link = link!(user, vault, "in")
+
+      assert {:error, :upload_id_conflict} = start(user, vault, file, "in/w.txt", link)
+    end
+
+    test "a link cannot complete a web session, nor the web app a link session",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+
+      web = sealed("web")
+      {:ok, [{:ok, web_session}]} = Direct.start(user, vault, [item(web, "in/w.txt")])
+      :ok = put_all!(web_session, web)
+      assert {:error, :not_found} = complete(user, vault, web, link)
+
+      assert {:error, :not_found} =
+               Direct.part_urls(
+                 user,
+                 vault,
+                 web.id,
+                 [%{"n" => 1, "sha256" => Base.encode64(:crypto.hash(:sha256, hd(web.parts)))}],
+                 link: link
+               )
+
+      mine = sealed("link")
+      {:ok, link_session} = start(user, vault, mine, "in/l.txt", link)
+      :ok = put_all!(link_session, mine)
+      assert {:error, :not_found} = complete(user, vault, mine, nil)
+    end
+  end
+
+  describe "counters" do
+    test "the 21st file on a 20-file link is `link_files`", %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+      files = for i <- 1..21, do: {sealed("f#{i}"), "in/f#{i}.txt"}
+
+      {:ok, results} =
+        Direct.start(user, vault, Enum.map(files, fn {f, p} -> item(f, p) end), link: link)
+
+      assert Enum.count(results, &match?({:ok, _}, &1)) == 20
+      assert List.last(results) == {:error, {:link_limit, :files}}
+    end
+
+    # One row lock and one counter update per start, not one statement per
+    # file: a 20-file batch was 20 conditional UPDATEs under the start lock.
+    test "a 20-file start touches upload_links in at most two statements",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+      items = for i <- 1..20, do: item(sealed("f#{i}"), "in/f#{i}.txt")
+
+      queries =
+        Engram.TenantQueryCounter.count_matching_queries(
+          fn -> assert {:ok, _results} = Direct.start(user, vault, items, link: link) end,
+          &(&1 =~ ~s("upload_links"))
+        )
+
+      assert length(queries) <= 2, Enum.join(queries, "\n")
+      assert %{used_files: 20} = Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+    end
+
+    test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do
+      link = link!(user, vault, "in", max_total_bytes: 10)
+      assert {:ok, _} = start(user, vault, sealed("123456"), "in/a.txt", link)
+
+      assert {:error, {:link_limit, :bytes}} =
+               start(user, vault, sealed("12345"), "in/b.txt", link)
+    end
+  end
+
+  describe "plan gates still run first" do
+    test "text-only plan: a PDF via a link is refused by the plan gate; .exe too",
+         %{user: user, vault: vault} do
+      insert(:user_limit_override,
+        user: user,
+        key: "attachments_all_types",
+        value: %{"v" => false},
+        reason: "text-only",
+        set_by: "test"
+      )
+
+      user = Engram.Billing.with_subscription(Repo.reload!(user))
+      link = link!(user, vault, "in")
+
+      assert {:error, :attachment_must_be_text} =
+               start(user, vault, sealed("%PDF"), "in/a.pdf", link)
+
+      assert {:error, :attachment_must_be_text} =
+               start(user, vault, sealed("MZ"), "in/a.exe", link)
+    end
+
+    test "a paid plan's blocklist refuses .exe via a link", %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+
+      assert {:error, {:extension_not_allowed, _}} =
+               start(user, vault, sealed("MZ"), "in/a.exe", link)
+    end
+  end
+end

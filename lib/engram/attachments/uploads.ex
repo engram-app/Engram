@@ -82,11 +82,13 @@ defmodule Engram.Attachments.Uploads do
              | {:storage, term()}
              | Ecto.Changeset.t()}
   def start(user, vault, attrs) do
-    with :ok <- Attachments.rotation_gate(user),
+    with :ok <- Attachments.attachments_feature(user),
+         :ok <- Attachments.rotation_gate(user),
          {:ok, req} <- cast_request(attrs),
          path = PathSanitizer.sanitize(req.path),
          :ok <- PathSanitizer.check(path),
          mime = req[:mime_type] || MimeWhitelist.detect_mime(path),
+         :ok <- Attachments.plan_gate(user, mime),
          :ok <- MimeWhitelist.check(mime, path),
          :ok <- Attachments.validate_size(req.size_bytes, user),
          {:ok, part_size, part_count} <- layout(req.size_bytes),
@@ -906,7 +908,12 @@ defmodule Engram.Attachments.Uploads do
              |> Map.merge(Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac}))}
           end
       end,
-      if(up.direct, do: [{:direct, true} | opts], else: opts)
+      # An upload link's session never replaces a live file (spec
+      # 2026-12-18 section 4.5), checked once, under the path lock.
+      [
+        {:no_replace, up.no_replace == true}
+        | if(up.direct, do: [{:direct, true} | opts], else: opts)
+      ]
     )
   end
 

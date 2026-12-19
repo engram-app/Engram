@@ -742,6 +742,67 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
+  # A one-time upload link (spec 2026-12-18 section 4.2). `args[:issuer]` is
+  # the calling credential, put there by `McpController` (never the
+  # client): the link dies with that grant or API key.
+  def handle("create_upload_link", user, vault, args) do
+    opts = [
+      max_files: args["max_files"],
+      max_total_bytes: args["max_total_bytes"],
+      issuer: args[:issuer]
+    ]
+
+    case Engram.Attachments.UploadLinks.mint(user, vault, args["folder"], opts) do
+      {:ok, %{token: token, link: link, folder: folder}} ->
+        url = EngramWeb.FrontendUrl.url("/upload") <> "#" <> token
+        expires = DateTime.to_iso8601(link.expires_at)
+
+        where =
+          if folder == "", do: "the root of #{vault.name}", else: "#{folder} in #{vault.name}"
+
+        {:ok,
+         """
+         Give the user this link: #{url}
+         It works once and must be opened before #{Calendar.strftime(link.expires_at, "%H:%M")} UTC. \
+         Files go to #{where} (at most #{link.max_files} files). Existing files are never \
+         replaced. When the user is done, list_folder shows the new files.
+         """,
+         %{
+           "url" => url,
+           "expires_at" => expires,
+           "folder" => folder,
+           "max_files" => link.max_files,
+           "max_bytes" => link.max_bytes
+         }}
+
+      {:error, :disabled} ->
+        {:error,
+         "Upload links are not available on this server. Call get_attachment_upload_target " <>
+           "for the other ways to upload."}
+
+      {:error, :too_many_links} ->
+        ToolError.error(
+          :rate_limited,
+          "Too many unused upload links are open (at most " <>
+            "#{Engram.Attachments.UploadLinks.max_unredeemed()}). Use one of them, or wait " <>
+            "15 minutes for them to expire."
+        )
+
+      {:error, :invalid_path} ->
+        ToolError.error(:invalid_path, "folder is not a valid vault folder")
+
+      {:error, {:invalid, field}} ->
+        ToolError.error(:invalid_arguments, "#{field} is out of range")
+
+      {:error, reason} ->
+        log_and_error(
+          "create_upload_link",
+          reason,
+          "Could not create the upload link. Try again."
+        )
+    end
+  end
+
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = attachment_api_base_url()
     max_bytes = render_limit(Engram.Billing.cap(user, :max_file_bytes))

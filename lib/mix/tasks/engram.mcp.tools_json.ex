@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     json =
       Jason.encode!(
         %{
-          "tools" => Engram.MCP.Tools.wire_list(),
+          "tools" => Engram.MCP.Tools.wire_list(&(not Engram.MCP.Tools.dark?(&1))),
           "prompts" => Engram.MCP.Prompts.wire_list(),
           "resources" => [Engram.MCP.Resources.template()]
         },

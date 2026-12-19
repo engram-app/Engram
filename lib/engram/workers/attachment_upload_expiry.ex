@@ -6,7 +6,9 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   upload is aborted (or the assembled object deleted). A completed session
   (kept so a retried complete gets its attachment) loses only its row, 24h
   after it completed: its blob is the attachment's. Storage failures are
-  logged and skipped; the bucket lifecycle rule is the backstop.
+  logged and skipped; the bucket lifecycle rule is the backstop. Also
+  deletes upload links past their `purge_after`
+  (`Engram.Attachments.UploadLinks`).
 
   A second paged pass covers staged (MCP) sessions whose plaintext may
   still be in the staging bucket (`staging_key` set; spec 2026-12-18
@@ -21,6 +23,7 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   import Ecto.Query
 
   alias Engram.Attachments.Upload
+  alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
   alias Engram.Logger.Metadata
   alias Engram.Repo
@@ -29,6 +32,7 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
 
   @cutoff_hours 24
   @batch 100
+  @link_page 1_000
   @staged_open_hours 12
   @staged_uncommitted_hours 24
   @gauge_event [:engram, :attachments, :staged_plaintext_age]
@@ -49,7 +53,8 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
         now = DateTime.utc_now()
         :ok = sweep(DateTime.add(now, -@cutoff_hours * 3600, :second))
         :ok = sweep_staged(now)
-        staged_gauge(now)
+        :ok = staged_gauge(now)
+        purge_links(now)
       end
     )
   end
@@ -130,6 +135,15 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
     age = if oldest, do: max(DateTime.diff(now, oldest, :second), 0), else: 0
     :telemetry.execute(@gauge_event, %{age_s: age}, %{})
     :ok
+  end
+
+  # Upload links past `purge_after` (never `expires_at`, the redeem
+  # deadline: a redeemed session lives on to its own cap), one page at a
+  # time on the `purge_after` index.
+  defp purge_links(now) do
+    if UploadLinks.purge_expired(Repo.maintenance(), now, @link_page) == @link_page,
+      do: purge_links(now),
+      else: :ok
   end
 
   # Pages until a scan finds nothing. Terminates: expire/1 removes the row even

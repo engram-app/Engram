@@ -106,12 +106,9 @@ defmodule EngramWeb.AttachmentsController do
   def upload(conn, params) do
     user = conn.assigns.current_user
 
-    case Billing.check_feature(user, :attachments_enabled) do
-      :ok ->
-        do_upload_gated(conn, user, params)
-
-      {:error, :feature_not_available} ->
-        attachments_disabled(conn)
+    case Attachments.attachments_feature(user) do
+      :ok -> do_upload_gated(conn, user, params)
+      {:error, :attachments_disabled} -> attachments_disabled(conn)
     end
   end
 
@@ -133,37 +130,30 @@ defmodule EngramWeb.AttachmentsController do
     explicit_mime = params["mime_type"]
     effective_mime = explicit_mime || MimeWhitelist.detect_mime(path)
 
-    # Free's text-only attachment gate sits AHEAD of the generic
-    # MimeWhitelist so we surface the upgrade path (402) instead of
-    # the "this file is rejected globally" shape (415). Paid users skip
-    # this branch entirely.
-    if text_only?(user) and not text_mime?(effective_mime) do
-      EngramWeb.LimitResponse.halt(
-        conn,
-        "attachment_must_be_text",
-        :attachments_text_only,
-        true,
-        nil
-      )
+    # The shared plan gate (`Attachments.plan_gate/2`, which
+    # `upsert_attachment/3` runs again) answered here too, before the body is
+    # read and ahead of the generic MimeWhitelist, so the upgrade path (402)
+    # beats the "rejected globally" shape (415) at no body-read cost.
+    with :ok <- Attachments.plan_gate(user, effective_mime),
+         :ok <- upload_gate(effective_mime, path) do
+      if AttachmentRefusalTelemetry.raw_body?(conn),
+        do: upload_raw(conn, user, vault, params),
+        # compat(plugin): raw_attachment_upload - remove when plugin floor includes Engram-obsidian#555 (#1877)
+        else: do_upload(conn, user, vault, params)
     else
-      case upload_gate(effective_mime, path) do
-        {:error, :invalid_path} ->
-          invalid_path(conn)
+      {:error, :invalid_path} ->
+        invalid_path(conn)
 
-        {:error, :invalid_mime} ->
-          conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
+      {:error, :invalid_mime} ->
+        conn |> put_status(422) |> json(%{error: "invalid_mime_type"})
 
-        {:error, {:extension_not_allowed, ext}} ->
-          conn
-          |> put_status(415)
-          |> json(%{error: "extension_not_allowed", extension: ext})
+      {:error, {:extension_not_allowed, ext}} ->
+        conn
+        |> put_status(415)
+        |> json(%{error: "extension_not_allowed", extension: ext})
 
-        :ok ->
-          if AttachmentRefusalTelemetry.raw_body?(conn),
-            do: upload_raw(conn, user, vault, params),
-            # compat(plugin): raw_attachment_upload - remove when plugin floor includes Engram-obsidian#555 (#1877)
-            else: do_upload(conn, user, vault, params)
-      end
+      {:error, reason} when reason in [:attachments_disabled, :attachment_must_be_text] ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
     end
   end
 
@@ -297,25 +287,6 @@ defmodule EngramWeb.AttachmentsController do
       _ -> {ceiling, :ceiling}
     end
   end
-
-  # Routes through the single source of truth rather than re-deriving the
-  # answer, so this gate cannot disagree with the `plan_state/1` payload the
-  # plugin pre-gates on (they did disagree: see Billing.attachments_all_types?/1).
-  # The 402 body still names `attachments_text_only` — that is a client-facing
-  # wire identifier, not a catalog lookup, and it changes in the contract step.
-  @doc false
-  def text_only?(user), do: not Billing.attachments_all_types?(user)
-
-  @doc false
-  def text_mime?(nil), do: false
-
-  # Same normalizer as the upload gate and `inline_safe?/1`. This was the third
-  # MIME decision site and it was missed when the other two were unified, which
-  # left the exact bug that unification existed to remove: a Free-tier user
-  # uploading `" text/plain"` got 402 `attachment_must_be_text` while
-  # `MimeWhitelist.check/2` considered the same string text.
-  def text_mime?(mime) when is_binary(mime),
-    do: String.starts_with?(MimeWhitelist.normalize(mime), "text/")
 
   defp do_upload(conn, user, vault, params) do
     # The client boundary's one strict file-time check (`Engram.FileTime`).
@@ -1181,19 +1152,6 @@ defmodule EngramWeb.AttachmentsController do
   # one thing: whether the bytes they hold are the bytes we hold. Exposing it
   # is what lets a client stop re-sending attachments the server already has
   # (see Engram.Attachments.identical_or_changed/4).
-  @doc """
-  Whether `user`'s plan has attachments at all: `{:error,
-  :attachments_disabled}` (the 402 `attachments_disabled`) when not. The
-  chunked and direct upload routes' first gate.
-  """
-  @spec attachments_feature(map()) :: :ok | {:error, :attachments_disabled}
-  def attachments_feature(user) do
-    case Billing.check_feature(user, :attachments_enabled) do
-      :ok -> :ok
-      {:error, :feature_not_available} -> {:error, :attachments_disabled}
-    end
-  end
-
   # One 402 body for `attachments_enabled`, shared by upload/rename/batch_move.
   # Written out three times before, which is three chances for the reason string
   # or the limit key to drift between endpoints that mean the same thing.

@@ -15,6 +15,7 @@ defmodule Engram.OAuth do
   import Engram.Repo.Utc, only: [utc_instant: 1, utc_wall: 1]
   alias Engram.Accounts
   alias Engram.Analytics.McpClient
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Logger.Metadata
   alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken}
   alias Engram.Repo
@@ -1674,6 +1675,14 @@ defmodule Engram.OAuth do
   defp put_client_id(claims, grant),
     do: maybe_put(claims, "client_id", Map.get(grant, :client_id))
 
+  @doc """
+  Whether the OAuth grant (token family) `gid` is live and `user_id`'s: the
+  same `:oauth_grant` cache read every request's revocation check uses. An
+  upload link dies with the grant that minted it.
+  """
+  @spec grant_live?(term(), term()) :: boolean()
+  def grant_live?(gid, user_id), do: live_grant(%{"gid" => gid, "user_id" => user_id}) != nil
+
   # The grant behind `gid`, or nil when it is revoked, gone, or not the
   # token's user's. Ownership is checked on every read rather than keyed into
   # the cache: the grant's owner never changes, so one entry serves it.
@@ -2398,17 +2407,12 @@ defmodule Engram.OAuth do
     base <> sep <> URI.encode_query(cleaned)
   end
 
-  # The three prefixed random tokens this module mints — client secret,
-  # authorization code, refresh token — differed only in their prefix.
-  #
-  # Deliberately NOT shared with `Engram.Accounts`, `Engram.Invites` or
-  # `Engram.Auth.DeviceFlow`, which mint their own: a cross-module minter would
-  # be a new abstraction rather than a deletion.
-  defp mint_token(prefix),
-    do: prefix <> Base.url_encode64(:crypto.strong_rand_bytes(@token_bytes), padding: false)
+  # The three prefixed random tokens this module mints (client secret,
+  # authorization code, refresh token) differ only in their prefix.
+  defp mint_token(prefix), do: OneTimeToken.raw(prefix: prefix, bytes: @token_bytes)
 
   defp expires_in(seconds),
     do: DateTime.utc_now() |> DateTime.add(seconds, :second) |> DateTime.truncate(:second)
 
-  defp hash_code(raw), do: Engram.Crypto.sha256_hex(raw)
+  defp hash_code(raw), do: OneTimeToken.hash(raw)
 end

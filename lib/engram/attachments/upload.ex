@@ -34,7 +34,9 @@ defmodule Engram.Attachments.Upload do
     :segment_index,
     :server_seal,
     :staging_key,
-    :part_sums_ct
+    :part_sums_ct,
+    :upload_link_id,
+    :no_replace
   ]
 
   # Format 3's session fields: required for 3, null for 2 (whose own is
@@ -68,6 +70,10 @@ defmodule Engram.Attachments.Upload do
     # A client-sealed session (direct-to-S3, Engram #2896). Server-route
     # sessions are false; the two kinds have separate open-session caps.
     field :direct, :boolean, default: false
+    # The upload link whose session opened this upload (spec 2026-12-18
+    # section 4.5), and its no-overwrite rule, kept if the link is purged.
+    field :upload_link_id, Ecto.UUID
+    field :no_replace, :boolean, default: false
     # Set when complete committed; `attachment_id` is then the committed row.
     field :completed_at, :utc_datetime
     # Attachment format the client seals (spec 2026-12-16 section 5): 2,
@@ -120,7 +126,16 @@ defmodule Engram.Attachments.Upload do
     |> cast(attrs, @fields)
     |> validate_required(
       @fields --
-        ([:mtime, :direct, :format, :server_seal, :staging_key, :part_sums_ct] ++ @v3_fields)
+        ([
+           :mtime,
+           :direct,
+           :format,
+           :server_seal,
+           :staging_key,
+           :part_sums_ct,
+           :upload_link_id,
+           :no_replace
+         ] ++ @v3_fields)
     )
     |> validate_inclusion(:format, [2, 3])
     |> validate_format_fields()

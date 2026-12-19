@@ -40,6 +40,15 @@ defmodule EngramWeb.Plugs.Auth do
         |> assign(:current_auth_method, :internal_jwt)
         |> assign_grant_claims(claims)
 
+      {:ok, user, {:upload_link, link}} ->
+        # An upload-link session (`token_surface: :upload_link` routes only):
+        # no grant; `Permissions.vault_scope/1` narrows it to the link's
+        # vault and `RequireSession` admits it only where allowed.
+        conn
+        |> assign(:current_user, Engram.Billing.with_subscription(user))
+        |> assign(:upload_link, link)
+        |> assign_grant_claims(:error)
+
       {:ok, user, api_key} ->
         # A raw API key carries no grant. Said here so `OAuthScopeEnforce`
         # does not verify the key as a JWT to find that out.
@@ -107,6 +116,8 @@ defmodule EngramWeb.Plugs.Auth do
   # MCP clients to make with the same token, and the read-only download
   # `get_attachment_download_target` points at. Route privates are set before pipelines run; the controller is not.
   defp surface(%{private: %{token_surface: :mcp}}), do: :mcp
+  # The three direct upload routes an upload-link session may reach.
+  defp surface(%{private: %{token_surface: :upload_link}}), do: :upload_link
   defp surface(_conn), do: :rest
 
   # An OAuth access token whose grant is revoked (or not its user's) is

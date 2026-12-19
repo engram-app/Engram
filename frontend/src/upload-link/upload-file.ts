@@ -1,0 +1,40 @@
+import { directUpload, type UploadOpts } from "../api/attachment-transfer";
+import { ApiError } from "../api/client";
+import { linkPath, MAX_SUFFIX, suffixedName } from "./names";
+
+/** The server refused the path because a file is already there. */
+export function isExists(e: unknown): boolean {
+	return (
+		e instanceof ApiError && e.status === 409 && (e.code === "exists" || e.message === "exists")
+	);
+}
+
+/** The path a file ended up at. */
+export interface Uploaded {
+	name: string;
+}
+
+/** Upload one file into the link's folder with the shared direct-upload
+ *  module. A name that exists is retried as `name (1).ext` up to
+ *  `name (5).ext`; after that the last `exists` error is thrown. */
+export async function uploadIntoFolder(
+	file: File,
+	folder: string,
+	opts: UploadOpts = {},
+	upload: typeof directUpload = directUpload,
+): Promise<Uploaded> {
+	let last: unknown;
+	for (let n = 0; n <= MAX_SUFFIX; n++) {
+		const name = n === 0 ? file.name : suffixedName(file.name, n);
+		try {
+			await upload(file, linkPath(folder, name), opts);
+			return { name };
+		} catch (e) {
+			if (!isExists(e)) {
+				throw e;
+			}
+			last = e;
+		}
+	}
+	throw last;
+}

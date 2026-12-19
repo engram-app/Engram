@@ -33,6 +33,7 @@ defmodule Engram.Instance.SetupToken do
   """
   import Ecto.Query, only: [from: 2]
 
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Instance
   alias Engram.Logger.Metadata
   alias Engram.Repo
@@ -145,7 +146,7 @@ defmodule Engram.Instance.SetupToken do
   end
 
   defp generate,
-    do: @token_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+    do: OneTimeToken.raw(bytes: @token_bytes)
 
   # The ONE normalizer, applied on both sides (typed candidate and stored token,
   # whether generated or from ENGRAM_SETUP_TOKEN): a trailing newline from an

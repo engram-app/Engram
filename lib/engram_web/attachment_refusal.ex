@@ -121,6 +121,19 @@ defmodule EngramWeb.AttachmentRefusal do
   def reply(_user, reason) when reason in [:too_many_files, :batch_too_large, :too_many_parts],
     do: {413, %{error: Atom.to_string(reason)}, []}
 
+  # Upload links (spec 2026-12-18 section 4.5). A link never overwrites:
+  # the page renames the file and retries. A path outside the link's folder
+  # is a scope refusal. Over the link's own file or byte limit is the 402
+  # shape, naming `link_files` or `link_bytes` (not a plan key: no upgrade
+  # lifts it, the user asks for a new link).
+  def reply(_user, :exists), do: {409, %{error: "exists"}, []}
+  def reply(_user, :outside_link_folder), do: {403, %{error: "outside_link_folder"}, []}
+
+  def reply(_user, {:link_limit, kind}) when kind in [:files, :bytes],
+    do: {402, %{"error" => "limit_exceeded", "reason" => "link_#{kind}"}, []}
+
+  def reply(_user, :link_unavailable), do: {401, %{error: "link_unavailable"}, []}
+
   def reply(_user, _reason), do: nil
 
   @doc """
@@ -145,6 +158,9 @@ defmodule EngramWeb.AttachmentRefusal do
 
   @doc "Records a per-item 402 as a limit hit, as the whole-response one is."
   @spec track(Plug.Conn.t(), pos_integer(), map()) :: :ok
+  # An upload link's own limit is not a plan limit: not a limit hit.
+  def track(_conn, 402, %{"reason" => "link_" <> _}), do: :ok
+
   def track(conn, 402, body),
     do:
       LimitResponse.track(conn, conn.assigns[:current_user], body["limit_key"] || body["reason"])

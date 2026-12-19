@@ -8,6 +8,8 @@ export const ROUTES = {
 	SIGN_UP: "/sign-up",
 	DEVICE_LINK: "/link",
 	RESET_PASSWORD: "/reset-password",
+	// MCP upload link: public, the link token in the URL fragment is the credential.
+	UPLOAD: "/upload",
 	OAUTH_CONSENT: "/oauth/consent",
 	OPERATOR_INSIGHTS: "/operator",
 	// Paddle's default payment link: Paddle appends `?_ptxn=<txn id>`.

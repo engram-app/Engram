@@ -523,77 +523,39 @@ defmodule EngramWeb.VaultAccessAttackTest do
     end
   end
 
-  defp mcp_args(name, vault) do
-    v = vault.id
+  # Valid arguments for each tool, past the vault id (a tool not listed takes
+  # only that). A table, not a `case`: one row per tool keeps it flat as the
+  # catalog grows.
+  @mcp_args %{
+    "create_note" => %{"title" => "p", "content" => "pwn"},
+    "write_note" => %{"path" => "Dir/a.md", "content" => "pwn"},
+    "append_to_note" => %{"path" => "Dir/a.md", "text" => "pwn"},
+    "edit_note" => %{
+      "path" => "Dir/a.md",
+      "mode" => "replace",
+      "find" => "secret",
+      "replace" => "pwn"
+    },
+    "rename_note" => %{"old_path" => "Dir/a.md", "new_path" => "Dir/z.md"},
+    "rename_folder" => %{"old_folder" => "Dir", "new_folder" => "Dir9"},
+    "delete_note" => %{"path" => "Dir/a.md"},
+    "delete_folder" => %{"folder" => "Dir", "recursive" => true},
+    "create_folder" => %{"folder" => "NewDir"},
+    "move_attachment" => %{"old_path" => "a.png", "new_path" => "b.png"},
+    "delete_attachment" => %{"path" => "a.png"},
+    "get_attachment_download_target" => %{"path" => "f.txt"},
+    "create_upload_link" => %{"folder" => "Inbox"},
+    "get_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
+    "search_notes" => %{"query" => "secret"},
+    "list_folder" => %{"folder" => "Dir"},
+    "suggest_folder" => %{"description" => "secret"}
+  }
 
-    case name do
-      "create_note" ->
-        %{"vault_id" => v, "title" => "p", "content" => "pwn"}
+  defp mcp_args("restore_deleted", vault),
+    do: %{"vault_id" => vault.id, "op_id" => Ecto.UUID.generate()}
 
-      "write_note" ->
-        %{"vault_id" => v, "path" => "Dir/a.md", "content" => "pwn"}
-
-      "append_to_note" ->
-        %{"vault_id" => v, "path" => "Dir/a.md", "text" => "pwn"}
-
-      "edit_note" ->
-        %{
-          "vault_id" => v,
-          "path" => "Dir/a.md",
-          "mode" => "replace",
-          "find" => "secret",
-          "replace" => "pwn"
-        }
-
-      "rename_note" ->
-        %{"vault_id" => v, "old_path" => "Dir/a.md", "new_path" => "Dir/z.md"}
-
-      "rename_folder" ->
-        %{"vault_id" => v, "old_folder" => "Dir", "new_folder" => "Dir9"}
-
-      "delete_note" ->
-        %{"vault_id" => v, "path" => "Dir/a.md"}
-
-      "delete_folder" ->
-        %{"vault_id" => v, "folder" => "Dir", "recursive" => true}
-
-      "create_folder" ->
-        %{"vault_id" => v, "folder" => "NewDir"}
-
-      "move_attachment" ->
-        %{"vault_id" => v, "old_path" => "a.png", "new_path" => "b.png"}
-
-      "delete_attachment" ->
-        %{"vault_id" => v, "path" => "a.png"}
-
-      "restore_deleted" ->
-        %{"vault_id" => v, "op_id" => Ecto.UUID.generate()}
-
-      "get_attachment_upload_target" ->
-        %{"vault_id" => v}
-
-      "get_attachment_download_target" ->
-        %{"vault_id" => v, "path" => "f.txt"}
-
-      "get_notes" ->
-        %{"vault_id" => v, "paths" => ["Dir/a.md"], "include_links" => true}
-
-      "search_notes" ->
-        %{"vault_id" => v, "query" => "secret"}
-
-      "list_folder" ->
-        %{"vault_id" => v, "folder" => "Dir"}
-
-      "set_vault" ->
-        %{"vault_id" => v}
-
-      "suggest_folder" ->
-        %{"vault_id" => v, "description" => "secret"}
-
-      _ ->
-        %{"vault_id" => v}
-    end
-  end
+  defp mcp_args(name, vault),
+    do: @mcp_args |> Map.get(name, %{}) |> Map.put("vault_id", vault.id)
 
   # ── every vault route, read from the router ────────────────────────────────
   #

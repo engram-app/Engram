@@ -1653,6 +1653,11 @@ defmodule Engram.AttachmentsTest do
         skip_tenant_check: true
       )
 
+      # The row went in behind the cache's back: `put_attachment` above
+      # already read (and cached) the absent override through the shared
+      # plan gate.
+      Engram.Billing.OverrideCache.evict(user.id)
+
       %{user: user, vault: vault}
     end
 

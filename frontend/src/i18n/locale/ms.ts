@@ -1299,6 +1299,31 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
+	"Opening your upload link...": "Membuka pautan muat naik anda...",
+	"Link unavailable": "Pautan tidak tersedia",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Pautan ini telah digunakan atau tamat tempoh. Minta pembantu untuk pautan baru.",
+	"This browser cannot prepare uploads.": "Penyemak imbas ini tidak dapat menyediakan muat naik.",
+	"Uploads from this link stopped. Ask the assistant again.":
+		"Muat naik dari pautan ini telah dihentikan. Minta pembantu sekali lagi.",
+	"A file with this name and five numbered copies already exist.":
+		"Fail dengan nama ini dan lima salinan bernombor sudah wujud.",
+	"Over the limit for this account.": "Melebihi had untuk akaun ini.",
+	"This link expired. Ask the assistant for a new one.":
+		"Pautan ini telah tamat tempoh. Minta pembantu untuk pautan baru.",
+	"Upload failed.": "Muat naik gagal.",
+	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
+	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
+	"Uploading to {vault} / {folder} (owner {owner})":
+		"Memuat naik ke {vault} / {folder} (pemilik {owner})",
+	"Uploading to {vault} (owner {owner})": "Sedang memuat naik ke {vault} (pemilik {owner})",
+	"Drop files here or choose files": "Seret fail di sini atau pilih fail",
+	"{files} files and {bytes} left. Link expires {when}.":
+		"{files} fail dan {bytes} ruang tinggal. Pautan tamat pada {when}.",
+	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+		other:
+			"{count} fail ditambahkan ke {folder}. Anda boleh menutup tab ini dan memberitahu pembantu.",
+	},
 	"Click to rename": "Klik untuk menukar nama",
 	"File details": "Butiran fail",
 	Size: "Saiz",

@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, test } from "vitest";
 import {
+	attachmentFormats,
 	attachmentPartSize,
 	captureServerFeatures,
 	directAttachmentsEnabled,
 	isBlockedFileName,
 	resetServerFeatures,
+	setLinkServerFeatures,
 } from "./server-features";
 
 beforeEach(resetServerFeatures);
@@ -60,4 +62,11 @@ describe("isBlockedFileName", () => {
 		captureServerFeatures({ features: { raw_attachment_upload: true } });
 		expect(isBlockedFileName("a.exe")).toBe(true);
 	});
+});
+
+it("takes direct, formats and part size from an upload-link reply", () => {
+	setLinkServerFeatures({ formats: [2, 3], part_size: 1024 });
+	expect(directAttachmentsEnabled()).toBe(true);
+	expect(attachmentPartSize()).toBe(1024);
+	expect(attachmentFormats()).toEqual([2, 3]);
 });

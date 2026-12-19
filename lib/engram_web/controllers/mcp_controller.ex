@@ -1509,8 +1509,22 @@ defmodule EngramWeb.McpController do
     end
   end
 
+  # The link dies with the credential that minted it, so the handler is told
+  # which one (an atom key: a client's JSON arguments cannot set it).
+  defp dispatch_tool(%{name: "create_upload_link"} = tool, user, args, conn) do
+    resolve_and_call(tool, user, Map.put(args, :issuer, upload_link_issuer(conn)), conn)
+  end
+
   defp dispatch_tool(tool, user, args, conn) do
     resolve_and_call(tool, user, args, conn)
+  end
+
+  defp upload_link_issuer(conn) do
+    case conn.assigns do
+      %{current_api_key: %{id: id}} -> {:api_key, id}
+      %{grant_claims: {:ok, %{"gid" => gid}}} when is_binary(gid) -> {:grant, gid}
+      _ -> nil
+    end
   end
 
   defp resolve_and_call(tool, user, args, conn) do
