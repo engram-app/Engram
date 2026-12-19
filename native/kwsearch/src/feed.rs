@@ -298,7 +298,13 @@ impl Index {
                 );
             }
         }
+        // The carry belongs to the cursor saved with it. `save_round` writes
+        // `held` before `round`, so a crash between them leaves an older
+        // cursor: the feed replays the cut round, the carried transaction's
+        // start included, and a stale carry judged first would read as a
+        // complete transaction that skipped a generation.
         let carry = prev
+            .filter(|p| p.round == round)
             .and_then(|p| p.carry)
             .map(|(x, g)| (x, g.into_iter().collect()));
         let index = Index {

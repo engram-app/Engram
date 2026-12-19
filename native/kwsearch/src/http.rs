@@ -1403,4 +1403,44 @@ mod tests {
         assert!(a.index.epoch(2).unwritten);
         assert_eq!(a.index.epoch(1), e1);
     }
+
+    // `save_round` writes `held` (with the carry) before `round`. A crash
+    // between the two leaves the carry of the newer cursor beside the older
+    // one, so the restart replays the whole cut round, the carried
+    // transaction's start included. Judging the stale carry first, as if
+    // its transaction were complete, took gen 2 out of service for a
+    // missed write it never had (and a full reload to come back).
+    #[tokio::test]
+    async fn a_carry_ahead_of_the_round_cursor_is_not_judged() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        let before = (3, t3[1].seq);
+        a.index.save_round(before).unwrap();
+        let (e1, e2) = (a.index.epoch(1), a.index.epoch(2));
+        // One round: all of txn 4, then txn 5 cut after its gen 1 row.
+        let (t4, t5) = (
+            txn(4, &[1, 2], ua, va, uid(21), 8),
+            txn(5, &[1, 2], ua, va, uid(22), 9),
+        );
+        let cut: Vec<Row> = t4.iter().chain(&t5[..1]).cloned().collect();
+        round(&a, &cut, false);
+        a.index.save_round((5, t5[0].seq)).unwrap();
+        // The crash: `held` saved, `round` not.
+        std::fs::write(
+            dir.path().join("round"),
+            serde_json::to_string(&before).unwrap(),
+        )
+        .unwrap();
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        let replay: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
+        round(&a, &replay, true);
+        assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1, e2));
+    }
 }
