@@ -26,10 +26,7 @@ defmodule Engram.KeywordStore.TantivyFeedV2Test do
     %{merged: flags == 1, body: body, heads: heads, pairs: pairs}
   end
 
-  defp section(<<n::little-32, rest::binary>>) do
-    <<sec::binary-size(n * 8), rest::binary>> = rest
-    {sec, rest}
-  end
+  defp section(<<n::little-32, sec::binary-size(n * 8), rest::binary>>), do: {sec, rest}
 
   defp v1(text), do: hd(Native.keyword_feed_terms([text], @key, nil))
 
