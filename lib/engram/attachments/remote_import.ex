@@ -653,13 +653,13 @@ defmodule Engram.Attachments.RemoteImport do
       {:halt, {:error, "length_required"}}
     else
       state
-      |> Map.merge(%{buf: [state.buf | data], buf_bytes: bytes})
+      |> Map.merge(%{buf: [state.buf, data], buf_bytes: bytes})
       |> admit_when_ready(false)
     end
   end
 
   defp consume({:data, data}, %{mode: :staged} = state) do
-    state = %{state | buf: [state.buf | data], buf_bytes: state.buf_bytes + byte_size(data)}
+    state = %{state | buf: [state.buf, data], buf_bytes: state.buf_bytes + byte_size(data)}
 
     with {:cont, state} <- admit_when_ready(state, false) do
       # The session opens only once the sniffed type is known.
