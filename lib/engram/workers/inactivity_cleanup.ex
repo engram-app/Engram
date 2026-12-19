@@ -29,8 +29,10 @@ defmodule Engram.Workers.InactivityCleanup do
   after that, or a quota 429, and the run stops mailing: every user it did not
   reach stays unstamped, so the next daily run picks them up, and nobody is
   hammered into the same limit. Each send carries a Resend Idempotency-Key per
-  user, rung and day, so a send whose stamp was lost (a crash between the two,
-  an Oban retry) is not delivered twice.
+  user, rung and day, so a resend the same day (a node crash between send and
+  stamp, an Oban retry, the soft-delete path's final notice after a failed
+  80-day send) is not delivered twice. A stamp write that fails is caught per
+  user and retried by the next daily run, past Resend's 24 h key window.
   """
 
   use Oban.Worker, queue: :maintenance, max_attempts: 3
@@ -74,8 +76,11 @@ defmodule Engram.Workers.InactivityCleanup do
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     Process.put(@mail_key, new_mail_budget())
-    sweep_60_day_warning()
+    # The final notice first: it gates the delete, so a 60-day backlog over
+    # the mail cap must not starve it run after run. The rungs are disjoint
+    # by last activity, so the order changes nothing else.
     sweep_80_day_warning()
+    sweep_60_day_warning()
     sweep_soft_delete()
     sweep_hard_delete()
     log_deferred()
@@ -122,7 +127,10 @@ defmodule Engram.Workers.InactivityCleanup do
             is_nil(u.deleted_at) and
               is_nil(field(u, ^warned_field)) and
               m.last_active_at < ^cutoff and
-              m.last_active_at >= ^floor_cutoff
+              m.last_active_at >= ^floor_cutoff,
+          # Oldest first: under the mail cap, the users nearest to ageing out
+          # of this rung are mailed before newer ones.
+          order_by: [asc: m.last_active_at]
         ),
         skip_tenant_check: true
       )
@@ -196,9 +204,13 @@ defmodule Engram.Workers.InactivityCleanup do
   end
 
   defp rate_limit_wait_ms(retry_after, attempt) do
-    backoff = Application.get_env(:engram, :email_retry_base_ms, 1_000) * Integer.pow(2, attempt)
+    base = Application.get_env(:engram, :email_retry_base_ms, 1_000)
     hint = if is_integer(retry_after), do: retry_after * 1_000, else: 0
-    backoff |> max(hint) |> min(@rate_limit_wait_cap_ms)
+
+    base
+    |> Engram.Jobs.capped_backoff(attempt, @rate_limit_wait_cap_ms)
+    |> max(hint)
+    |> min(@rate_limit_wait_cap_ms)
   end
 
   defp defer(budget) do

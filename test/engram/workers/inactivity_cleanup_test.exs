@@ -801,5 +801,22 @@ defmodule Engram.Workers.InactivityCleanupTest do
       LogCapture.with_events(fn -> assert :ok = perform_job(InactivityCleanup, %{}) end)
       assert Enum.all?(users, &Repo.reload!(&1).inactivity_warning_60_at)
     end
+
+    # The final notice gates the delete: a 60-day backlog bigger than the cap
+    # must not starve it run after run, or nobody past 80 days is ever warned
+    # (or deleted). Within a rung the oldest go first, before they age out.
+    test "the cap goes to the final notice first, then the oldest 60-day users" do
+      Engram.ServiceConfig.put_override(:inactivity_email_cap_per_run, 2)
+      [newer, older] = [idle_users(1, 62), idle_users(1, 75)] |> Enum.map(&hd/1)
+      [final] = idle_users(1, 85)
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o -> :ok end)
+
+      LogCapture.with_events(fn -> assert :ok = perform_job(InactivityCleanup, %{}) end)
+
+      assert %DateTime{} = Repo.reload!(final).inactivity_warning_80_at
+      assert %DateTime{} = Repo.reload!(older).inactivity_warning_60_at
+      assert is_nil(Repo.reload!(newer).inactivity_warning_60_at)
+    end
   end
 end
