@@ -3,7 +3,8 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
   Default `Engram.OAuth.Cimd.Fetcher`: applies the SSRF guard, then fetches the
   document with Mint over a connection pinned to the validated address.
 
-  Mint directly, one connection per attempt, no pool. The vendor hostname is
+  The transport is `Engram.Http.PinnedFetch` (shared with the ChatGPT file
+  import): Mint directly, one connection per attempt, no pool. The vendor hostname is
   attacker-chosen (any CIMD `client_id`, wildcard DNS), and TLS must verify
   that NAME on a connection dialed to a pinned IP. Through Req/Finch the
   hostname is a pool option, so every distinct host started a permanent Finch
@@ -14,6 +15,7 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
 
   @behaviour Engram.OAuth.Cimd.Fetcher
 
+  alias Engram.Http.PinnedFetch
   alias Engram.Http.SsrfGuard
   alias Engram.Logger.Metadata
   alias Engram.OAuth.Cimd.Fetcher
@@ -47,7 +49,7 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
   handshake unless the TLS layer said so itself; `:recv` is a response that
   started (or never came) inside the budget.
   """
-  @type phase :: :connect | :tls | :recv
+  @type phase :: PinnedFetch.phase()
 
   @impl true
   def fetch(url) do
@@ -77,18 +79,7 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
     try_attempts(candidates ++ [first], target.host, deadline, {:error, :budget_exhausted})
   end
 
-  defp attempts(%{ips: [_ | _] = ips, url: url}),
-    do: Enum.map(ips, &{SsrfGuard.pin_url(url, &1), &1})
-
-  defp attempts(%{url: url}) do
-    ip =
-      case :inet.parse_address(String.to_charlist(URI.parse(url).host || "")) do
-        {:ok, ip} -> ip
-        _ -> nil
-      end
-
-    [{url, ip}]
-  end
+  defp attempts(target), do: PinnedFetch.candidates(target)
 
   defp try_attempts([], _host, _deadline, last), do: last
 
@@ -114,34 +105,26 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
 
   # The request runs in its own process so the deadline is HARD: a vendor
   # dribbling a byte every few seconds would otherwise hold the token request
-  # open indefinitely. The attempt reports its phase as it goes, so a kill at
-  # the deadline still says where it stalled.
+  # open indefinitely (`PinnedFetch.bounded/2`). The attempt reports its
+  # phase as it goes, so a kill at the deadline still says where it stalled.
   defp attempt(url, ip, host, remaining) do
-    parent = self()
-    ref = make_ref()
     started = now_ms()
-    phase = fn p -> send(parent, {ref, p}) end
-
-    # `async_nolink`: a crash inside the transport must fail this attempt,
-    # not the token request that is waiting on it.
-    task =
-      Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
-        request(URI.parse(url), ip, host, started + remaining, phase)
-      end)
 
     result =
-      case Task.yield(task, remaining) || Task.shutdown(task, :brutal_kill) do
+      case PinnedFetch.bounded(
+             &request(URI.parse(url), ip, host, started + remaining, &1),
+             remaining
+           ) do
         {:ok, result} ->
           result
 
-        {:exit, reason} ->
-          {:error, {:transport_error, last_phase(ref, :connect), reason_of(reason)}}
+        {:exit, phase, reason} ->
+          {:error, {:transport_error, phase || :connect, reason_of(reason)}}
 
-        nil ->
-          {:error, {:transport_error, last_phase(ref, :connect), :timeout}}
+        {:timeout, phase} ->
+          {:error, {:transport_error, phase || :connect, :timeout}}
       end
 
-    last_phase(ref, nil)
     log_failure(result, host, ip, now_ms() - started)
     result
   end
@@ -149,45 +132,36 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
   defp request(uri, ip, host, deadline, phase) do
     phase.(:connect)
 
-    case Mint.HTTP1.connect(scheme(uri), ip || uri.host, uri.port,
-           mode: :passive,
-           # `hostname:` is what makes TLS verify the NAME (and send it as SNI)
-           # rather than the address we dialed. Without it the handshake fails
-           # against every real vendor.
-           hostname: host,
-           transport_opts: [timeout: min(@connect_timeout_ms, max(deadline - now_ms(), 1))]
-         ) do
+    case PinnedFetch.connect(uri, ip, host, min(@connect_timeout_ms, deadline - now_ms())) do
       {:ok, conn} ->
         phase.(:recv)
 
         try do
           get(conn, uri, host, deadline)
         after
-          Mint.HTTP1.close(conn)
+          PinnedFetch.close(conn)
         end
 
-      # The TLS handshake is part of connect: any failure here is the connect
-      # (or the TLS layer, when it says so), never a read.
-      {:error, error} ->
-        {:error, {:transport_error, connect_phase(error), reason_of(error)}}
+      {:error, _} = error ->
+        error
     end
   end
 
   defp get(conn, uri, host, deadline) do
-    target = (uri.path || "/") <> if(uri.query, do: "?" <> uri.query, else: "")
-
     headers = [
-      {"host", host},
       {"accept", "application/json, application/jwk-set+json"},
       {"user-agent", @user_agent}
     ]
 
-    case Mint.HTTP1.request(conn, "GET", target, headers, nil) do
-      {:ok, conn, ref} ->
-        receive_response(conn, ref, deadline, %{status: nil, headers: nil, body: ""})
-
-      {:error, _conn, error} ->
-        {:error, {:transport_error, :recv, reason_of(error)}}
+    with {:ok, conn, ref} <- PinnedFetch.request(conn, "GET", uri, host, headers) do
+      PinnedFetch.fold(
+        conn,
+        ref,
+        %{status: nil, headers: nil, body: ""},
+        &collect/2,
+        deadline,
+        :infinity
+      )
     end
   end
 
@@ -195,69 +169,27 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
   # approved the first one, so a 3xx is just a status. The body is capped while
   # it streams: checking `byte_size` after the response completes would mean
   # already holding a hostile vendor's whole body in memory.
-  defp receive_response(conn, ref, deadline, acc) do
-    case Mint.HTTP1.recv(conn, 0, max(deadline - now_ms(), 1)) do
-      {:ok, conn, responses} ->
-        case Enum.reduce_while(responses, {:cont, acc}, &collect(&1, &2, ref)) do
-          {:done, acc} -> finish(acc)
-          {:cont, acc} -> receive_response(conn, ref, deadline, acc)
-          {:error, _} = error -> error
-        end
-
-      {:error, _conn, error, _responses} ->
-        {:error, {:transport_error, :recv, reason_of(error)}}
-    end
-  end
-
   # A non-200 is decided by its status line: its body is never the document,
   # so reading (and capping) it would only turn a 503 into body_too_large.
-  defp collect({:status, ref, 200}, {:cont, acc}, ref), do: {:cont, {:cont, %{acc | status: 200}}}
-
-  defp collect({:status, ref, status}, {:cont, _acc}, ref),
-    do: {:halt, {:error, {:http_status, status}}}
+  defp collect({:status, 200}, acc), do: {:cont, %{acc | status: 200}}
+  defp collect({:status, status}, _acc), do: {:halt, {:error, {:http_status, status}}}
 
   # The first headers frame is the response's; a later one is chunked
   # trailers, which must not replace it (the content-type lives here).
-  defp collect({:headers, ref, headers}, {:cont, %{headers: nil} = acc}, ref),
-    do: {:cont, {:cont, %{acc | headers: headers}}}
+  defp collect({:headers, headers}, %{headers: nil} = acc), do: {:cont, %{acc | headers: headers}}
+  defp collect({:headers, _trailers}, acc), do: {:cont, acc}
 
-  defp collect({:headers, ref, _trailers}, {:cont, acc}, ref), do: {:cont, {:cont, acc}}
-
-  defp collect({:data, ref, data}, {:cont, acc}, ref) do
+  defp collect({:data, data}, acc) do
     body = acc.body <> data
 
     if byte_size(body) > @max_body_bytes,
       do: {:halt, {:error, :body_too_large}},
-      else: {:cont, {:cont, %{acc | body: body}}}
+      else: {:cont, %{acc | body: body}}
   end
 
-  defp collect({:done, ref}, {:cont, acc}, ref), do: {:halt, {:done, acc}}
-  defp collect(_other, state, _ref), do: {:cont, state}
+  defp collect(:done, acc), do: {:halt, finish(acc)}
 
   defp finish(%{status: 200} = response), do: decode(response)
-
-  defp scheme(%URI{scheme: "http"}), do: :http
-  defp scheme(_uri), do: :https
-
-  # Drains the attempt's phase messages and returns the latest, or `default`
-  # when the attempt never reported one.
-  defp last_phase(ref, default) do
-    receive do
-      {^ref, phase} -> last_phase(ref, phase)
-    after
-      0 -> default
-    end
-  end
-
-  defp connect_phase(%{reason: {:tls_alert, _}}), do: :tls
-  defp connect_phase(_error), do: :connect
-
-  # Only the exception's REASON, which is an atom or a small tagged tuple from
-  # the transport. Never `Exception.message/1`: it may echo the URL.
-  defp reason_of(%{reason: reason}) when is_atom(reason), do: reason
-  defp reason_of(%{reason: {tag, _}}) when is_atom(tag), do: tag
-  defp reason_of(reason) when is_atom(reason), do: reason
-  defp reason_of(_other), do: :unknown
 
   # One line per failed attempt, so a failover that ends in success still
   # shows which address stalled. This is the evidence the 2026-10-13 timeout
@@ -282,7 +214,8 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
   defp family({_, _, _, _, _, _, _, _}), do: :inet6
   defp family(_), do: nil
 
-  defp now_ms, do: System.monotonic_time(:millisecond)
+  defp now_ms, do: PinnedFetch.now_ms()
+  defp reason_of(reason), do: PinnedFetch.reason_of(reason)
 
   defp decode(%{body: body} = response) do
     if json_content_type?(response) do
