@@ -56,8 +56,9 @@ device drops its doc (no tombstone) and adopts (`crdt_doc_state` with
 - **A fenced socket must not stay an observer**, or the room pushes it every
   update of the other lineage. `CrdtChannel.fence_room/4` releases it.
 - **The job is off twice**: the `crdt_compaction` flag (flags-only) and
-  `CrdtGeneration.@min_plugin_version` (nil until the first plugin release
-  that speaks `gen`). The floor alone is not enough: pre-1.29 mobile sockets
+  `CrdtGeneration.@min_plugin_version` (1.43.0, the first plugin release
+  that speaks `gen`; the job runs only while the plugin floor is at least
+  it, and the floor was raised to 1.43.0 with it). The floor alone is not enough: pre-1.29 mobile sockets
   report no version, which is why the fence, not the floor, is the guarantee.
 - **One compaction per retention window.** A note with a live archive is
   skipped, so a device is never more than one lineage behind.

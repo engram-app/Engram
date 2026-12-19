@@ -24,7 +24,7 @@ defmodule Engram.MCP.HandlersListVaultsTest do
 
     assert payload["sync_blocked"] == "plugin_upgrade_required"
     assert text =~ "update the Engram Vault Sync plugin"
-    assert text =~ "1.36.0"
+    assert text =~ "1.43.0"
   end
 
   test "an old version last seen over a week ago no longer counts", %{user: u, vault: v} do
@@ -42,7 +42,7 @@ defmodule Engram.MCP.HandlersListVaultsTest do
   end
 
   test "a current or unknown plugin version carries no signal", %{user: u, vault: v} do
-    for version <- ["1.36.0", nil] do
+    for version <- ["1.43.0", nil] do
       assert {:ok, text, %{"vaults" => [payload]}} =
                Handlers.handle(
                  "list_vaults",

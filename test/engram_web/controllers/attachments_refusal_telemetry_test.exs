@@ -18,7 +18,7 @@ defmodule EngramWeb.AttachmentsRefusalTelemetryTest do
   @fields Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl")
   Record.defrecordp(:span, @fields)
 
-  @plugin_version "1.40.0"
+  @plugin_version "1.43.0"
 
   setup %{conn: conn} do
     :application.set_env(:opentelemetry, :traces_exporter, {:otel_exporter_pid, self()})

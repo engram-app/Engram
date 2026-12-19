@@ -77,7 +77,7 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
       # re-derive the expectation from the module under test and pass even if
       # that module were corrupted.
       assert payload.reason == "plugin_upgrade_required"
-      assert payload.min_version == "1.36.0"
+      assert payload.min_version == "1.43.0"
       assert payload.your_version == @ancient
       assert payload.update_url == "obsidian://show-plugin?id=engram-vault-sync"
     end
@@ -111,7 +111,7 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
                  join_as(ctx.user, %{obsidian_client: true}, channel, topic)
 
         assert payload.reason == "plugin_upgrade_required"
-        assert payload.min_version == "1.36.0"
+        assert payload.min_version == "1.43.0"
         assert payload.your_version == nil
         assert payload.update_url == "obsidian://show-plugin?id=engram-vault-sync"
       end
@@ -156,12 +156,12 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
       assert {:error, _} = sync.(@ancient)
       assert stored.() == @ancient
 
-      assert {:ok, _, _} = sync.("1.36.0")
-      assert stored.() == "1.36.0"
+      assert {:ok, _, _} = sync.("1.43.0")
+      assert stored.() == "1.43.0"
 
       # An unreported version (web SPA, pre-reporting plugins) keeps the last one.
       assert {:ok, _, _} = sync.(nil)
-      assert stored.() == "1.36.0"
+      assert stored.() == "1.43.0"
     end
 
     # Mutation-checked: dropping the `scoped/1` user predicate in
@@ -190,15 +190,15 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
     end
 
     test "a version at the floor joins", ctx do
-      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.36.0")
+      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.43.0")
     end
 
     # A PREVIEW of a LATER release. `nextPatch` means a preview of stable
-    # 1.36.0 is named 1.36.1-*, which sorts above a 1.36.0 floor. The
+    # 1.43.0 is named 1.43.1-*, which sorts above a 1.43.0 floor. The
     # dangerous neighbour — a pre-release OF the floor — is refused, and
     # pinned in plugin_version_test.exs.
     test "a preview build above the floor joins", ctx do
-      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.36.1-pr.512.g876f2c2")
+      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.43.1-pr.512.g876f2c2")
     end
   end
 
@@ -233,12 +233,12 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
 
       assert {:error,
               %{reason: "plugin_upgrade_required", min_version: "1.99.0", update_to: "1.99.0"}} =
-               join_crdt(ctx.user, ctx.vault.id, "1.36.0")
+               join_crdt(ctx.user, ctx.vault.id, "1.43.0")
 
       assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.99.0")
 
       :ok = ClientLocks.lift_plugin_lock()
-      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.36.0")
+      assert {:ok, _, _} = join_crdt(ctx.user, ctx.vault.id, "1.43.0")
     end
 
     test "a quarantined user is refused at join with account_paused and a lift admits", ctx do
