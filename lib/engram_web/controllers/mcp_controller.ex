@@ -8,6 +8,7 @@ defmodule EngramWeb.McpController do
   use EngramWeb, :controller
 
   alias Engram.Abuse.OriginStats
+  alias Engram.Attachments.UploadLinks
   alias Engram.Analytics.McpClient
   alias Engram.Crypto
   alias Engram.DailyBudget
@@ -722,29 +723,13 @@ defmodule EngramWeb.McpController do
     cursor = if is_non_struct_map(params), do: params["cursor"]
 
     case Resources.list(user, accessible_vaults(user, conn), cursor) do
-      {:ok, result} -> {:ok, result}
+      {:ok, result} -> {:ok, with_app_entry(result, cursor)}
       :error -> {:error, -32_602, "Invalid params: unknown cursor"}
     end
   end
 
-  # The vault is looked up by slug inside `accessible_vaults/2`, so a URI can
-  # reach nothing a tool call cannot, and an out-of-scope vault, a missing
-  # vault and a missing note all answer the same -32002.
   defp dispatch(conn, "resources/read", %{"uri" => uri}) when is_binary(uri) do
-    user = conn.assigns.current_user
-
-    case Resources.parse(uri) do
-      {:ok, slug, path} ->
-        with {:ok, vault} <- Resources.find_vault(accessible_vaults(user, conn), slug),
-             {:ok, note} <- Engram.Notes.get_note(user, vault, path) do
-          {:ok, Resources.contents(uri, note)}
-        else
-          _ -> {:error, -32_002, "Resource not found: #{uri}"}
-        end
-
-      :error ->
-        {:error, -32_602, "Invalid params: uri must look like engram://{vault}/{path}"}
-    end
+    if Resources.app_uri?(uri), do: read_app(uri), else: read_note(conn, uri)
   end
 
   defp dispatch(_conn, "resources/read", _params) do
@@ -849,6 +834,47 @@ defmodule EngramWeb.McpController do
 
   defp dispatch(_conn, _method, _params) do
     {:error, -32_601, "Method not found"}
+  end
+
+  # The upload widget heads the first page while its flag is on.
+  defp with_app_entry(result, nil) do
+    if UploadLinks.enabled?(:widget),
+      do: Map.update!(result, "resources", &[Resources.app_entry() | &1]),
+      else: result
+  end
+
+  defp with_app_entry(result, _cursor), do: result
+
+  # An MCP Apps `ui://` URI is matched before the note template. Off (the
+  # widget needs `mcp_upload_widget` and `mcp_upload_links`), every `ui://`
+  # read is the same -32002 as an unknown one.
+  defp read_app(uri) do
+    with true <- UploadLinks.enabled?(:widget),
+         {:ok, result} <- Resources.app_contents(uri) do
+      {:ok, result}
+    else
+      _ -> {:error, -32_002, "Resource not found: #{uri}"}
+    end
+  end
+
+  # The vault is looked up by slug inside `accessible_vaults/2`, so a URI can
+  # reach nothing a tool call cannot, and an out-of-scope vault, a missing
+  # vault and a missing note all answer the same -32002.
+  defp read_note(conn, uri) do
+    user = conn.assigns.current_user
+
+    case Resources.parse(uri) do
+      {:ok, slug, path} ->
+        with {:ok, vault} <- Resources.find_vault(accessible_vaults(user, conn), slug),
+             {:ok, note} <- Engram.Notes.get_note(user, vault, path) do
+          {:ok, Resources.contents(uri, note)}
+        else
+          _ -> {:error, -32_002, "Resource not found: #{uri}"}
+        end
+
+      :error ->
+        {:error, -32_602, "Invalid params: uri must look like engram://{vault}/{path}"}
+    end
   end
 
   # Which tool, on the request span (OTel MCP semconv names), so Tempo
@@ -1281,6 +1307,19 @@ defmodule EngramWeb.McpController do
         # fallback swallowed the one signal that catches a non-JSON-safe
         # payload. The metric also documents itself as LLM context cost, which
         # is `content` — structuredContent is for programmatic use.
+        {{:ok, result}, :ok, byte_size_safe(text)}
+
+      # Plus a result `_meta` for an MCP Apps view (the upload widget's link
+      # token, spec 2026-12-18 section 6.3): for the view, not the model.
+      {:ok, text, structured, meta} when is_map(structured) and is_map(meta) ->
+        text = tool |> deprecation_note(text) |> legal_note(user)
+
+        result =
+          text
+          |> text_result()
+          |> Map.put("structuredContent", structured)
+          |> Map.put("_meta", meta)
+
         {{:ok, result}, :ok, byte_size_safe(text)}
 
       {:error, err} ->

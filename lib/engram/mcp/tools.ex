@@ -235,12 +235,29 @@ defmodule Engram.MCP.Tools do
 
       # Only for converted tools (#1660). An `outputSchema` a tool cannot
       # honour is worse than none: a client generates types from it.
-      case t[:outputSchema] do
+      base =
+        case t[:outputSchema] do
+          nil -> base
+          schema -> Map.put(base, "outputSchema", schema)
+        end
+
+      case wire_meta(t.name) do
         nil -> base
-        schema -> Map.put(base, "outputSchema", schema)
+        meta -> Map.put(base, "_meta", meta)
       end
     end)
   end
+
+  # MCP Apps (spec 2026-12-18 section 6.1): the tool names the `ui://`
+  # resource a host renders inline with its result. Hosts without MCP Apps
+  # ignore it and show the text, which carries the link. Only while the
+  # widget flag is on; the snapshot never lists the tool, so never reads it.
+  defp wire_meta("create_upload_link") do
+    if Engram.Attachments.UploadLinks.enabled?(:widget),
+      do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
+  end
+
+  defp wire_meta(_name), do: nil
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
@@ -1635,14 +1652,16 @@ defmodule Engram.MCP.Tools do
     %{
       name: "create_upload_link",
       description:
-        "Create a one-time link the user opens in any browser, on any device, to add " <>
-          "files (images, PDFs, documents, any type except executables) to one folder of " <>
-          "this vault. Useful when the files are on the user's side and you cannot send " <>
-          "them yourself; other upload routes may suit better when the files are already " <>
-          "available to you. Give the user the returned url. It works once, expires in 15 " <>
-          "minutes if unopened, only adds files to the folder (it never reads, lists or " <>
-          "replaces anything) and counts against the plan's limits. Afterwards, " <>
-          "list_folder shows the new files.",
+        "Let the user add files from their own device (images, PDFs, documents, any type " <>
+          "except executables) to one folder of this vault. Call it directly, without " <>
+          "asking which upload method to use, whenever the user wants to save, upload or " <>
+          "import files that are on their side and you cannot send yourself. Where this " <>
+          "chat shows apps, an upload box appears inline with the result; otherwise give " <>
+          "the user the returned url to open in any browser, on any device. Either way " <>
+          "the link works once, expires in 15 minutes if unopened, only adds files to the " <>
+          "folder (it never reads, lists or replaces anything) and counts against the " <>
+          "plan's limits. Other upload routes may suit better when the files are already " <>
+          "available to you. Afterwards, list_folder shows the new files.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{

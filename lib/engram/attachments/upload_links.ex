@@ -79,12 +79,20 @@ defmodule Engram.Attachments.UploadLinks do
   def session_prefix, do: @session_prefix
 
   @doc """
-  Whether upload links are on: the `mcp_upload_links` flag (default off)
-  and direct transfer (`Direct.enabled?/0`). The later layers' flags each
-  require this one.
+  Whether a layer of upload links is on. `:links` (the default): the
+  `mcp_upload_links` flag (default off) and direct transfer
+  (`Direct.enabled?/0`). `:widget`, the MCP Apps upload widget: `:links`
+  plus the `mcp_upload_widget` flag (default off). Every later layer
+  requires `:links` here, so that one flag turns them all off.
   """
-  @spec enabled?() :: boolean()
-  def enabled?, do: ServiceConfig.get(:mcp_upload_links, false) == true and Direct.enabled?()
+  @spec enabled?(:links | :widget) :: boolean()
+  def enabled?(layer \\ :links)
+
+  def enabled?(:links),
+    do: ServiceConfig.get(:mcp_upload_links, false) == true and Direct.enabled?()
+
+  def enabled?(:widget),
+    do: enabled?(:links) and ServiceConfig.get(:mcp_upload_widget, false) == true
 
   # ── Mint ───────────────────────────────────────────────────────────
 
