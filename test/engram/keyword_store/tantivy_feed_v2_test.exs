@@ -71,7 +71,11 @@ defmodule Engram.KeywordStore.TantivyFeedV2Test do
     assert "Setup Notes" in texts
     refute Enum.any?(texts, &String.contains?(&1, "My Title"))
     assert Indexing.heading_text(%{headings: nil}) == ""
-    assert Indexing.heading_text(%{headings: ["T", "", "A", "T", "B"]}) == "A B"
+    # The chunker's list is the one source: no second derivation from the
+    # heading path in Elixir (it disagreed on a body heading equal to the
+    # title).
+    assert Indexing.heading_text(%{headings: ["T", "A"]}) == ""
+    assert Indexing.heading_text(%{section_headings: ["A", "B"]}) == "A B"
   end
 
   test "merged covers multi-section chunks and capped or floor groups" do

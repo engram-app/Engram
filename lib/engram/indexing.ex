@@ -3469,19 +3469,15 @@ defmodule Engram.Indexing do
 
   @doc """
   A chunk's heading text below the title, for kwsearch v2's heading field:
-  every heading of the sections it joins (`:section_headings`, from the
-  chunker and capped groups), else `headings` minus its first element (the
-  title, "" for none), which NameTerms already scores with file names and
-  folders. "" when none.
+  every heading of the sections it joins (`:section_headings`). The chunker
+  (`chunker.rs` `add_heads`) is its one source; capped groups union their
+  members' lists. The title is left out: NameTerms already scores it with
+  file names and folders. "" when none (a floor point has no list).
   """
   @spec heading_text(map()) :: String.t()
   def heading_text(chunk), do: chunk |> section_headings() |> Enum.join(" ")
 
   defp section_headings(%{section_headings: heads}) when is_list(heads), do: heads
-
-  defp section_headings(%{headings: [title | headings]}),
-    do: headings |> Enum.reject(&(&1 in ["", title])) |> Enum.uniq()
-
   defp section_headings(_chunk), do: []
 
   @doc """
