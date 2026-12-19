@@ -96,6 +96,28 @@ defmodule Engram.Http.PinnedFetchTest do
     assert micros < 1_000_000
   end
 
+  # An Oban job killed at its timeout (or cancelled) must not leave its pull
+  # streaming and uploading parts for the rest of the budget (up to 50 min).
+  test "bounded/2 kills the attempt when its caller dies" do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        PinnedFetch.bounded(
+          fn _phase ->
+            send(test, {:attempt, self()})
+            Process.sleep(10_000)
+          end,
+          10_000
+        )
+      end)
+
+    assert_receive {:attempt, attempt}, 1_000
+    ref = Process.monitor(attempt)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^attempt, _}, 1_000
+  end
+
   test "bounded/2 turns a crash into an exit, never a crash of the caller" do
     assert {:exit, nil, _} = PinnedFetch.bounded(fn _phase -> raise "boom" end, 1_000)
   end

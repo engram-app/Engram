@@ -170,8 +170,14 @@ defmodule Engram.Http.PinnedFetch do
     end
 
     # `async_nolink`: a crash inside the transport must fail this attempt,
-    # not the caller waiting on it.
-    task = Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn -> fun.(phase) end)
+    # not the caller waiting on it. Unlinked, the attempt would outlive a
+    # caller that dies (an Oban job killed at its timeout or cancelled) and
+    # keep pulling for the rest of its budget, so it is tied to the caller.
+    task =
+      Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
+        :ok = die_with(parent)
+        fun.(phase)
+      end)
 
     result =
       case Task.yield(task, max(budget_ms, 1)) || Task.shutdown(task, :brutal_kill) do
@@ -182,6 +188,26 @@ defmodule Engram.Http.PinnedFetch do
 
     _ = last_phase(ref, nil)
     result
+  end
+
+  # Kills the calling process (the attempt) when `owner` dies, and goes away
+  # with the attempt otherwise. A link would also carry an attempt crash to
+  # the owner, which `bounded/2` must turn into `{:exit, ...}` instead.
+  defp die_with(owner) do
+    attempt = self()
+
+    _ =
+      spawn(fn ->
+        owner_ref = Process.monitor(owner)
+        attempt_ref = Process.monitor(attempt)
+
+        receive do
+          {:DOWN, ^owner_ref, :process, _, _} -> Process.exit(attempt, :kill)
+          {:DOWN, ^attempt_ref, :process, _, _} -> :ok
+        end
+      end)
+
+    :ok
   end
 
   # Drains the attempt's phase messages and returns the latest, or `default`.
