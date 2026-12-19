@@ -75,6 +75,27 @@ defmodule Engram.Webhooks.PaddleTest do
       end
     end
 
+    # Paddle sends one h1 per live secret while it rotates a destination's
+    # key (`ts=..;h1=<old>;h1=<new>`); only the first h1 was ever checked.
+    test "matches any h1 when Paddle sends several" do
+      ts = now()
+      ["ts=" <> _, "h1=" <> old_h1] = String.split(header(@old, ts, @payload), ";")
+      ["ts=" <> _, "h1=" <> new_h1] = String.split(header(@new, ts, @payload), ";")
+      sig = "ts=#{ts};h1=#{old_h1};h1=#{new_h1}"
+
+      assert {:ok, 0} = Paddle.verify(@payload, sig, @new)
+      assert {:ok, 0} = Paddle.verify(@payload, sig, @old)
+      assert {:error, "invalid signature"} = Paddle.verify(@payload, sig, "other")
+    end
+
+    test "an h1 inside another key's value is not a signature" do
+      ts = now()
+      ["ts=" <> _, "h1=" <> h1] = String.split(header(@old, ts, @payload), ";")
+
+      assert {:error, "invalid signature format"} =
+               Paddle.verify(@payload, "ts=#{ts};xh1=#{h1}", @old)
+    end
+
     test "rejects a malformed header" do
       assert {:error, "invalid signature format"} = Paddle.verify(@payload, "garbage", @old)
     end
