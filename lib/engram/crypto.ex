@@ -663,13 +663,28 @@ defmodule Engram.Crypto do
   """
   @spec maybe_decrypt_note_body(Engram.Notes.Note.t(), User.t()) ::
           {:ok, Engram.Notes.Note.t()} | {:error, term()}
-  def maybe_decrypt_note_body(%Engram.Notes.Note{content_ciphertext: nil} = note, _user),
+  def maybe_decrypt_note_body(%Engram.Notes.Note{} = note, %User{} = user),
+    do: decrypt_note_body(note, user, :read)
+
+  @doc """
+  `maybe_decrypt_note_body/2` from `content_ct`, whatever `:body_from_state`
+  says, and never sampled by the shadow. Only for code that judges the
+  stored body itself (`Engram.Notes.CanvasHeal`, which re-projects a canvas
+  whose `content_ct` is empty): every reader MUST use
+  `maybe_decrypt_note_body/2`.
+  """
+  @spec decrypt_note_body_stored(Engram.Notes.Note.t(), User.t()) ::
+          {:ok, Engram.Notes.Note.t()} | {:error, term()}
+  def decrypt_note_body_stored(%Engram.Notes.Note{} = note, %User{} = user),
+    do: decrypt_note_body(note, user, :stored)
+
+  defp decrypt_note_body(%Engram.Notes.Note{content_ciphertext: nil} = note, _user, _source),
     do: {:ok, note}
 
-  def maybe_decrypt_note_body(%Engram.Notes.Note{} = note, %User{} = user) do
-    with {:ok, note} <- read_body(note, user, :read) do
+  defp decrypt_note_body(note, user, source) do
+    with {:ok, note} <- read_body(note, user, source) do
       note = %{note | content: scrub_field(note.content)}
-      BodyShadow.maybe_sample(note, user)
+      if source == :read, do: BodyShadow.maybe_sample(note, user)
       {:ok, note}
     end
   end

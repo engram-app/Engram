@@ -125,7 +125,10 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # The note, decrypted, when it is a canvas. The body is decrypted for
-  # canvases only: every other row of the walk pays the path alone.
+  # canvases only: every other row of the walk pays the path alone. The
+  # STORED body (`content_ct`), never the B2 derived text: the sweep
+  # re-projects a canvas whose stored body is empty, which a read from the
+  # state would hide.
   defp read_canvas(user, note_id) do
     {:ok, read} =
       Engram.Repo.with_tenant(user.id, fn ->
@@ -133,7 +136,7 @@ defmodule Engram.Notes.CanvasHeal do
              {:ok, meta} <- Crypto.maybe_decrypt_note_meta(raw, user),
              %Note{path: path} = meta <- Engram.Notes.Location.with_keyless_path(user, meta),
              true <- CrdtBridge.shape(path) == :canvas || :not_canvas do
-          Crypto.maybe_decrypt_note_body(meta, user)
+          Crypto.decrypt_note_body_stored(meta, user)
         else
           nil -> :not_canvas
           other -> other
