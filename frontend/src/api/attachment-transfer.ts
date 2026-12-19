@@ -158,6 +158,11 @@ async function storage(
 	}
 }
 
+// Part PUTs carry their SHA-256 here; the bucket's CORS rule allows it.
+const CHECKSUM_HEADER = "x-amz-checksum-sha256";
+// The SHA-256 of no bytes, base64: a well-formed value for the probe below.
+const EMPTY_SHA256 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+
 // ── Direct upload ────────────────────────────────────────────────────
 
 interface SealedPart {
@@ -322,7 +327,7 @@ async function putPart(url: string, part: SealedPart, signal?: AbortSignal): Pro
 	// no Content-Type, so the CORS preflight asks for the checksum header only.
 	let res: Response;
 	try {
-		res = await storage("PUT", url, { "x-amz-checksum-sha256": part.sha256 }, part.sealed, signal);
+		res = await storage("PUT", url, { [CHECKSUM_HEADER]: part.sha256 }, part.sealed, signal);
 	} catch (e) {
 		// A dropped connection is retried like a refusal: the part is the same
 		// bytes under the same checksum, and giving up here would re-send the
@@ -958,5 +963,24 @@ export async function fetchAttachmentBlob(path: string, opts?: DownloadOpts): Pr
 			waited += wait;
 			await sleep(wait, opts?.signal);
 		}
+	}
+}
+
+/** Whether this page can send part PUTs to the store at `origin` (no path).
+ *  The probe has a part PUT's shape (method, checksum header, no credentials),
+ *  so the browser runs the same CORS preflight and CSP `connect-src` check.
+ *  It is unsigned and aimed at the bucket root, so the store refuses it (403)
+ *  and writes nothing; any answer at all means the transport works. For a
+ *  caller that must not spend what it cannot get back (the MCP Apps widget's
+ *  single-use link). `""`, a store without presigned URLs: nothing to check. */
+export async function canReachStorage(origin: string): Promise<boolean> {
+	if (!origin) {
+		return true;
+	}
+	try {
+		await storage("PUT", `${origin}/`, { [CHECKSUM_HEADER]: EMPTY_SHA256 }, undefined);
+		return true;
+	} catch {
+		return false;
 	}
 }

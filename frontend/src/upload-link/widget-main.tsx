@@ -15,10 +15,17 @@ import { UploadWidget } from "./widget";
 /** The backend fills this in per deployment when it serves the resource. */
 const API_BASE_PLACEHOLDER = "__ENGRAM_API_BASE__";
 
-const apiBase = document.querySelector('meta[name="engram-api-base"]')?.getAttribute("content");
+const meta = (name: string) =>
+	document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? "";
+
+const apiBase = meta("engram-api-base");
 if (apiBase && apiBase !== API_BASE_PLACEHOLDER) {
 	setApiBase(apiBase);
 }
+// The store's presigned-URL origin, probed before the token is spent; empty
+// when the store does not presign (or the page was served unfilled).
+const servedStorage = meta("engram-storage-origin");
+const storageOrigin = /^https?:\/\/[^/]+$/u.test(servedStorage) ? servedStorage : "";
 
 // A host's CSP may refuse WebAssembly: the core then reports
 // SegmentCoreUnavailable and the widget offers the plain link.
@@ -30,6 +37,6 @@ setSealWorkerFactory(() => null);
 reportSize();
 createRoot(document.body).render(
 	<StrictMode>
-		<UploadWidget />
+		<UploadWidget storageOrigin={storageOrigin} />
 	</StrictMode>,
 );

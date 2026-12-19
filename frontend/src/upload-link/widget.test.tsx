@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostBridge, HostLink } from "./mcp-app";
 import { UploadWidget } from "./widget";
 
+const STORE = "https://bucket.s3.amazonaws.com";
 const LINK: HostLink = { token: "eup_tok", url: "https://app.engram.page/upload#eup_tok" };
 
 const session = {
@@ -78,6 +79,41 @@ describe("UploadWidget", () => {
 		await choose();
 		await screen.findByRole("alert");
 		expect(screen.getByRole("link", { name: "Open upload page" })).toBeTruthy();
+	});
+
+	it("storage CORS blocked: shows the plain link and never spends the token", async () => {
+		const fetchMock = vi.fn((url: string) =>
+			url.startsWith(STORE)
+				? Promise.reject(new TypeError("Failed to fetch"))
+				: Promise.resolve(new Response(JSON.stringify(session), { status: 200 })),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageOrigin={STORE} />);
+		await choose();
+		await screen.findByRole("alert");
+		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
+			LINK.url,
+		);
+		expect(fetchMock.mock.calls.some(([url]) => url.includes("/upload-links/redeem"))).toBe(false);
+	});
+
+	it("probes the store with a part PUT's shape before it redeems", async () => {
+		// The redeem answers 410 so the test stops there, before the uploader.
+		const fetchMock = vi.fn(async (url: string) =>
+			url.startsWith(STORE)
+				? new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })
+				: new Response('{"error":"link_unavailable"}', { status: 410 }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageOrigin={STORE} />);
+		await choose();
+		await screen.findByRole("heading", { name: "Link unavailable" });
+		const [probeUrl, probe] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+		expect(probeUrl).toBe(`${STORE}/`);
+		expect(probe).toMatchObject({ method: "PUT", credentials: "omit" });
+		expect(Object.keys(probe.headers ?? {})).toEqual(["x-amz-checksum-sha256"]);
+		expect(fetchMock.mock.calls[1]?.[0]).toContain("/upload-links/redeem");
+		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
 	it("a used link: says so, with no dead link to open", async () => {

@@ -143,6 +143,41 @@ defmodule EngramWeb.McpUploadWidgetTest do
       assert content["text"] =~ script
     end
 
+    # The page probes the store's CORS before it spends the single-use token
+    # (an S3 CORS failure after redeem would leave a dead link), so it needs
+    # the presigned-URL origin from the server, from config like the API base.
+    test "the storage origin meta is filled from the store's presign origin",
+         %{conn: conn} do
+      prior = Application.get_env(:engram, :storage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prior) end)
+
+      dir = Path.join(System.tmp_dir!(), "mcp-app-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      html = Path.join(dir, "upload.html")
+      script = ~s[<script type="module">if(o!=="__ENGRAM_STORAGE_ORIGIN__")p(o);</script>]
+
+      File.write!(
+        html,
+        ~s(<!doctype html><meta name="engram-api-base" content="__ENGRAM_API_BASE__">) <>
+          ~s(<meta name="engram-storage-origin" content="__ENGRAM_STORAGE_ORIGIN__">) <>
+          script <> "<main></main>"
+      )
+
+      Application.put_env(:engram, :mcp_upload_widget_html, html)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      Application.put_env(:engram, :storage, Engram.Storage.S3)
+      [s3] = rpc(conn, "resources/read", %{"uri" => @uri})["result"]["contents"]
+      origin = Engram.Storage.S3.presign_origin()
+      assert s3["text"] =~ ~s(name="engram-storage-origin" content="#{origin}")
+      assert s3["text"] =~ script
+
+      # A store without presigned URLs: empty, so the page has nothing to probe.
+      Application.put_env(:engram, :storage, Engram.Storage.InMemory)
+      [db] = rpc(conn, "resources/read", %{"uri" => @uri})["result"]["contents"]
+      assert db["text"] =~ ~s(name="engram-storage-origin" content="")
+    end
+
     test "resources/list carries the widget entry", %{conn: conn} do
       resources = rpc(conn, "resources/list")["result"]["resources"]
       assert Enum.any?(resources, &(&1["uri"] == @uri and &1["mimeType"] == @mime))

@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { canReachStorage } from "@/api/attachment-transfer";
 import { useT } from "@/i18n/locale-provider";
 import { segmentCore } from "@/lib/engram-core";
 import { heading } from "@/lib/ui-classes";
@@ -20,6 +21,9 @@ interface WidgetProps {
 	host?: HostBridge;
 	/** Test seam: loads the engram_core WASM (rejects when it cannot run). */
 	loadCore?: () => Promise<unknown>;
+	/** The store's presigned-URL origin (the served page's meta), probed for
+	 *  CORS before the token is spent; "" when the store does not presign. */
+	storageOrigin?: string;
 }
 
 /** The plain /upload link. Hosts often block navigation from their sandbox,
@@ -39,10 +43,12 @@ function OpenLink({ host, url }: { host: HostBridge; url: string }) {
 
 /** The /upload page inside an MCP Apps host (spec 2026-12-18 section 6): the
  *  same uploader, its token from the host's tool result, redeemed on the
- *  first file. Anything that keeps uploads from running here before the
- *  token is spent (WASM blocked by the host CSP, the API's CORS preflight,
- *  a picker the sandbox blocks) leaves the plain link, which still works. */
-function UploadWidget({ host: given, loadCore = segmentCore }: WidgetProps) {
+ *  first file. Everything checkable is checked before the token is spent
+ *  (WASM blocked by the host CSP, the store's CORS or the host's
+ *  `connect-src` for part PUTs, the API's CORS preflight, which fails before
+ *  the redeem is sent), so each of those leaves the plain link, which still
+ *  works. A redeemed token cannot fall back: the link is then spent. */
+function UploadWidget({ host: given, loadCore = segmentCore, storageOrigin = "" }: WidgetProps) {
 	const { t } = useT();
 	const host = useMemo(() => given ?? connectHost(), [given]);
 	const [phase, setPhase] = useState<Phase>({ s: "waiting" });
@@ -64,9 +70,14 @@ function UploadWidget({ host: given, loadCore = segmentCore }: WidgetProps) {
 			return;
 		}
 		setPhase({ s: "opening", link });
-		try {
-			await loadCore();
-		} catch {
+		const ready = await Promise.all([
+			loadCore().then(
+				() => true,
+				() => false,
+			),
+			canReachStorage(storageOrigin),
+		]);
+		if (!ready.every(Boolean)) {
 			setPhase({ s: "fallback", link });
 			return;
 		}
