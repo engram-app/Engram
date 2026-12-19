@@ -13,10 +13,10 @@ defmodule Engram.MCP.Resources do
   `EngramWeb.McpController`, the one place tool calls already enforce them.
   """
 
-  require Logger
-
   alias Engram.Notes
   alias Engram.Notes.NameIndex
+
+  require Logger
 
   @scheme "engram://"
   @template "engram://{vault}/{+path}"
@@ -66,7 +66,8 @@ defmodule Engram.MCP.Resources do
     case widget_html() do
       {:ok, html} ->
         api = EngramWeb.ApiUrl.base()
-        text = String.replace(html, @api_base_placeholder, Plug.HTML.html_escape(api))
+        client_base = Plug.HTML.html_escape(EngramWeb.ApiUrl.client_base())
+        text = String.replace(html, @api_base_placeholder, client_base)
 
         {:ok,
          %{

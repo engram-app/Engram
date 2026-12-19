@@ -113,7 +113,7 @@ defmodule EngramWeb.McpUploadWidgetTest do
       assert EngramWeb.ApiUrl.base() in domains
       assert Enum.all?(domains, &String.match?(&1, ~r{\Ahttps?://[^/]+\z}))
       # The page learns its API from the server, not from a host.
-      assert content["text"] =~ ~s(content="#{EngramWeb.ApiUrl.base()}")
+      assert content["text"] =~ ~s(content="#{EngramWeb.ApiUrl.client_base()}")
       refute content["text"] =~ "__ENGRAM_API_BASE__"
     end
 

@@ -10,13 +10,26 @@ defmodule EngramWeb.ApiUrl do
 
   @spec base() :: String.t()
   def base do
-    canonical = EngramWeb.Endpoint.url()
+    case api_host() do
+      nil -> EngramWeb.Endpoint.url()
+      host -> "#{URI.parse(EngramWeb.Endpoint.url()).scheme}://#{host}"
+    end
+  end
 
+  @doc """
+  The base a browser client sets as its `apiBase` (`frontend/src/api/base.ts`).
+  Its `joinApiUrl` drops the `/api` prefix, which only the dedicated API
+  host's `HostRewrite` adds back; elsewhere the prefix stays in the base.
+  """
+  @spec client_base() :: String.t()
+  def client_base, do: if(api_host(), do: base(), else: base() <> "/api")
+
+  defp api_host do
     with opts when is_list(opts) <- Application.get_env(:engram, :host_rewrite),
          host when is_binary(host) and host != "" <- opts[:api_host] do
-      "#{URI.parse(canonical).scheme}://#{host}"
+      host
     else
-      _ -> canonical
+      _ -> nil
     end
   end
 end

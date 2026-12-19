@@ -4,7 +4,7 @@ defmodule Engram.MCP.Handlers do
   Each function takes (user, vault, args) and returns a markdown-formatted string.
   """
 
-  alias Engram.Attachments.{Direct, Uploads}
+  alias Engram.Attachments.{Direct, UploadLinks, Uploads}
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{ParseGate, Sections, ToolError}
@@ -752,7 +752,7 @@ defmodule Engram.MCP.Handlers do
       issuer: args[:issuer]
     ]
 
-    case Engram.Attachments.UploadLinks.mint(user, vault, args["folder"], opts) do
+    case UploadLinks.mint(user, vault, args["folder"], opts) do
       {:ok, %{token: token, link: link, folder: folder}} ->
         url = EngramWeb.FrontendUrl.url("/upload") <> "#" <> token
         expires = DateTime.to_iso8601(link.expires_at)
@@ -778,7 +778,7 @@ defmodule Engram.MCP.Handlers do
         # MCP Apps (spec 2026-12-18 section 6.3): the widget takes the same
         # single-use token from the result `_meta` (for the view, not the
         # model); whichever surface the user opens first wins.
-        if Engram.Attachments.UploadLinks.enabled?(:widget),
+        if UploadLinks.enabled?(:widget),
           do: {:ok, text, structured, %{"engram.page/upload_link" => token}},
           else: {:ok, text, structured}
 
@@ -791,7 +791,7 @@ defmodule Engram.MCP.Handlers do
         ToolError.error(
           :rate_limited,
           "Too many unused upload links are open (at most " <>
-            "#{Engram.Attachments.UploadLinks.max_unredeemed()}). Use one of them, or wait " <>
+            "#{UploadLinks.max_unredeemed()}). Use one of them, or wait " <>
             "15 minutes for them to expire."
         )
 
@@ -3001,7 +3001,7 @@ defmodule Engram.MCP.Handlers do
   # the result, and one that does not shows only this text. The model cannot
   # tell which, so the text covers both without a question to the user.
   defp upload_link_lead(url) do
-    if Engram.Attachments.UploadLinks.enabled?(:widget),
+    if UploadLinks.enabled?(:widget),
       do:
         "Tell the user to drop their files in the upload box shown with this result, or, " <>
           "if no box appears, to open this link: #{url}",

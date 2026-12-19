@@ -8,8 +8,8 @@ defmodule EngramWeb.McpController do
   use EngramWeb, :controller
 
   alias Engram.Abuse.OriginStats
-  alias Engram.Attachments.UploadLinks
   alias Engram.Analytics.McpClient
+  alias Engram.Attachments.UploadLinks
   alias Engram.Crypto
   alias Engram.DailyBudget
   alias Engram.JsonStrings.Text
