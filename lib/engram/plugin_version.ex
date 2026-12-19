@@ -137,15 +137,7 @@ defmodule Engram.PluginVersion do
   # long as Obsidian is open, and can trash notes uploaded while a catch-up's
   # manifest is in flight (Engram-obsidian#591). 1.36.0 is the release
   # release-please published with both fixes.
-  #
-  # 1.43.0 (2026-12-11): CRDT compaction (Engram#2932, Engram-obsidian#770)
-  # rebuilds a bloated note as a new lineage generation. Plugins below 1.43.0
-  # do not send `gen` and cannot recover from `lineage_stale`, so they would
-  # sit refused on every compacted note. 1.43.0 is the first release-please
-  # release with generation support; it is also
-  # `CrdtGeneration.@min_plugin_version`, and the compaction job runs only
-  # while this floor is at least that (`CrdtGeneration.compaction_allowed?/1`).
-  @minimum "1.43.0"
+  @minimum "1.36.0"
 
   # Obsidian's own plugin pane, which offers the Update button. A web URL
   # would send a mobile user to a page they can't install from.

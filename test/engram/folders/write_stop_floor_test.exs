@@ -15,8 +15,7 @@ defmodule Engram.Folders.WriteStopFloorTest do
   alias Engram.Sync
 
   test "plugins older than S4 still sync, and get the moved-folder feed" do
-    assert PluginVersion.supported?(PluginVersion.compiled_minimum())
-    assert Sync.moved_feed?(PluginVersion.compiled_minimum())
+    assert PluginVersion.supported?("1.39.3")
     assert Sync.moved_feed?("1.39.3")
     assert Sync.moved_feed?("1.39.4-pr.689.g23b5eee")
   end

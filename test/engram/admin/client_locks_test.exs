@@ -12,7 +12,7 @@ defmodule Engram.Admin.ClientLocksTest do
   alias Engram.ServiceConfig
   alias Engram.Vaults
 
-  # Compile-time floor is 1.43.0. These are LITERALS on purpose.
+  # Compile-time floor is 1.36.0. These are LITERALS on purpose.
   @lock_args ["1.99.0", "1.99.0", 3600, "bad build floods logs"]
 
   defp lock!(extra \\ []) do
@@ -193,7 +193,7 @@ defmodule Engram.Admin.ClientLocksTest do
 
     test "with no lock the body is the compile-time floor, update_to included", %{conn: conn} do
       body = conn |> get_folders("1.0.0") |> json_response(426)
-      assert %{"min_version" => "1.43.0", "update_to" => "1.43.0"} = body
+      assert %{"min_version" => "1.36.0", "update_to" => "1.36.0"} = body
     end
 
     test "an account_paused refusal carries no update_to", ctx do
@@ -253,8 +253,8 @@ defmodule Engram.Admin.ClientLocksTest do
       assert {:error, _} =
                ClientLocks.lock_plugin_version("1.99.0", "1.99.0", 60, "", confirm: true)
 
-      assert {:error, {:min_not_above_compiled_floor, "1.43.0"}} =
-               ClientLocks.lock_plugin_version("1.43.0", "1.43.0", 60, "r", confirm: true)
+      assert {:error, {:min_not_above_compiled_floor, "1.36.0"}} =
+               ClientLocks.lock_plugin_version("1.36.0", "1.36.0", 60, "r", confirm: true)
 
       assert ClientLocks.list_locks().plugin_floor.set? == false
     end
@@ -307,7 +307,7 @@ defmodule Engram.Admin.ClientLocksTest do
                conn |> get_folders("1.50.0") |> json_response(426)
 
       assert :ok = ServiceConfig.clear(:plugin_floor)
-      assert %{min: "1.43.0"} = Engram.PluginVersion.effective_minimum()
+      assert %{min: "1.36.0"} = Engram.PluginVersion.effective_minimum()
     end
 
     test "an invalid lock value is rejected at write time" do

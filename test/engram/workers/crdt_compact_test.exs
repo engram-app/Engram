@@ -2,8 +2,8 @@ defmodule Engram.Workers.CrdtCompactTest do
   @moduledoc """
   (f) The compaction job is gated twice: the `crdt_compaction` flag (off by
   default) and the plugin floor. Until the floor admits only plugins that
-  speak `gen` (`CrdtGeneration.min_plugin_version/0`, 1.43.0), no note is
-  compacted, flag or not.
+  speak `gen` (`CrdtGeneration.min_plugin_version/0`, nil until that release
+  exists), no note is compacted, flag or not.
 
   async: false: the minimum plugin version is application env.
   """
@@ -24,20 +24,9 @@ defmodule Engram.Workers.CrdtCompactTest do
     refute CrdtCompact.enabled?()
   end
 
-  # The release itself (no env override) satisfies the floor gate, so the
-  # flag alone turns compaction on. LITERALS: re-deriving them from the
-  # functions under test would assert nothing.
-  test "the release floor speaks gen, so the flag alone enables it" do
-    assert CrdtGeneration.min_plugin_version() == "1.43.0"
-    assert PluginVersion.compiled_minimum() == "1.43.0"
-    assert CrdtGeneration.compaction_allowed?(PluginVersion.minimum())
+  test "the flag alone does not enable it while no plugin speaks gen" do
     ServiceConfig.put_override(:crdt_compaction, true)
-    assert CrdtCompact.enabled?()
-  end
-
-  test "an env without a gen-speaking plugin keeps it off" do
-    ServiceConfig.put_override(:crdt_compaction, true)
-    Application.put_env(:engram, :crdt_gen_min_plugin, nil)
+    assert CrdtGeneration.min_plugin_version() == nil
     refute CrdtCompact.enabled?()
   end
 

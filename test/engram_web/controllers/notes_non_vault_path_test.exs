@@ -13,7 +13,7 @@ defmodule EngramWeb.NotesNonVaultPathTest do
 
   setup :authed_api_conn
 
-  defp as_plugin(conn), do: put_req_header(conn, "x-plugin-version", "1.43.0")
+  defp as_plugin(conn), do: put_req_header(conn, "x-plugin-version", "1.41.4")
 
   test "POST /notes answers 422 invalid_path and stores nothing", %{conn: conn} do
     for conn <- [conn, as_plugin(conn)], path <- NonVaultPaths.rejected() do

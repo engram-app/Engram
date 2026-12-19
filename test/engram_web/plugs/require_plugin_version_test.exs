@@ -27,11 +27,11 @@ defmodule EngramWeb.Plugs.RequirePluginVersionTest do
     test "passes and records the version when at the floor", %{conn: conn} do
       result =
         conn
-        |> with_version("1.43.0")
+        |> with_version("1.36.0")
         |> RequirePluginVersion.call([])
 
       refute result.halted
-      assert result.assigns[:plugin_version] == "1.43.0"
+      assert result.assigns[:plugin_version] == "1.36.0"
     end
 
     test "passes for an unparseable version", %{conn: conn} do
@@ -51,7 +51,7 @@ defmodule EngramWeb.Plugs.RequirePluginVersionTest do
       # even if that module is corrupted — the same trap plugin_version_test
       # opens by naming.
       assert body["error"] == "plugin_upgrade_required"
-      assert body["min_version"] == "1.43.0"
+      assert body["min_version"] == "1.36.0"
       assert body["your_version"] == "1.0.0"
       assert body["update_url"] == "obsidian://show-plugin?id=engram-vault-sync"
     end
@@ -67,7 +67,7 @@ defmodule EngramWeb.Plugs.RequirePluginVersionTest do
       assert result.halted
       body = json_response(result, 426)
       assert body["error"] == "plugin_upgrade_required"
-      assert body["min_version"] == "1.43.0"
+      assert body["min_version"] == "1.36.0"
       assert body["your_version"] == nil
       assert body["update_url"] == "obsidian://show-plugin?id=engram-vault-sync"
       assert Plug.Conn.get_resp_header(result, "retry-after") == ["3600"]
@@ -85,7 +85,7 @@ defmodule EngramWeb.Plugs.RequirePluginVersionTest do
       result =
         conn
         |> with_ua("obsidian/1.15.1")
-        |> with_version("1.43.0")
+        |> with_version("1.36.0")
         |> RequirePluginVersion.call([])
 
       refute result.halted
