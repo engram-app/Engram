@@ -341,3 +341,7 @@ config :engram, :search_gate,
   admission_per_user: 10_000,
   admission_max_waiting: 10_000,
   admission_max_waiting_per_user: 10_000
+
+# The ChatGPT file import tool answers at once in tests instead of polling
+# the job's results for up to 20 s (`Engram.MCP.Handlers`).
+config :engram, :remote_import_wait_ms, 0

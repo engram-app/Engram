@@ -1,5 +1,7 @@
 defmodule Engram.MCP.ToolsWireListTest do
-  use EngramWeb.ConnCase, async: true
+  # Not async: the file-import tools also need a staging bucket, an
+  # application env value this module sets.
+  use EngramWeb.ConnCase, async: false
 
   alias Engram.MCP.Tools
 
@@ -20,18 +22,68 @@ defmodule Engram.MCP.ToolsWireListTest do
     # in the catalog must appear.
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
+    Engram.ServiceConfig.put_override(:mcp_file_params, true)
+    with_staging_bucket()
     wire = Tools.wire_list()
 
     assert length(wire) == length(Tools.list())
 
     for t <- wire do
-      assert Map.keys(t) --
-               ["name", "title", "description", "inputSchema", "annotations", "outputSchema"] ==
-               []
+      # `_meta` only on the tools that declare one (`openai/fileParams`).
+      allowed =
+        ["name", "title", "description", "inputSchema", "annotations", "outputSchema"] ++
+          if t["name"] in ~w(import_chat_files probe_chat_files), do: ["_meta"], else: []
+
+      assert Map.keys(t) -- allowed == []
 
       assert is_binary(t["name"]) and is_binary(t["description"])
       refute Map.has_key?(t, "handler")
     end
+  end
+
+  test "the file-import tools are dark behind mcp_file_params and a staging bucket" do
+    names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
+    Engram.ServiceConfig.put_override(:direct_attachments, true)
+    Engram.ServiceConfig.put_override(:mcp_upload_links, true)
+    with_staging_bucket()
+    refute "import_chat_files" in names.()
+
+    Engram.ServiceConfig.put_override(:mcp_file_params, true)
+    assert "import_chat_files" in names.()
+
+    # ChatGPT is told which argument to fill with the chat's files.
+    tool = Enum.find(Tools.wire_list(), &(&1["name"] == "import_chat_files"))
+    assert tool["_meta"] == %{"openai/fileParams" => ["files"]}
+    assert tool["inputSchema"]["properties"]["files"]["maxItems"] == 20
+
+    # Without a staging bucket the import is off whatever the flags say.
+    Application.put_env(:engram, :storage_staging_bucket, nil)
+    refute "import_chat_files" in names.()
+    refute "probe_chat_files" in names.()
+
+    snapshot = Tools.wire_list(&(not Tools.dark?(&1)))
+    refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
+  end
+
+  test "the probe is listed only until the download hosts are configured" do
+    Engram.ServiceConfig.put_override(:direct_attachments, true)
+    Engram.ServiceConfig.put_override(:mcp_upload_links, true)
+    Engram.ServiceConfig.put_override(:mcp_file_params, true)
+    with_staging_bucket()
+    prev = Application.get_env(:engram, :openai_file_hosts)
+    on_exit(fn -> Application.put_env(:engram, :openai_file_hosts, prev) end)
+
+    Application.put_env(:engram, :openai_file_hosts, [])
+    assert "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+
+    Application.put_env(:engram, :openai_file_hosts, ["files.oaiusercontent.com"])
+    refute "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+  end
+
+  defp with_staging_bucket do
+    prev = Application.get_env(:engram, :storage_staging_bucket)
+    Application.put_env(:engram, :storage_staging_bucket, "engram-test-upload-staging")
+    on_exit(fn -> Application.put_env(:engram, :storage_staging_bucket, prev) end)
   end
 
   # An undeclared key survives dispatch as a `hidden_params` back-compat

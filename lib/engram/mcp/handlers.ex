@@ -810,6 +810,66 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
+  # The ChatGPT file import (spec 2026-12-18 section 7.2). ChatGPT fills
+  # `files` from `_meta["openai/fileParams"]`; the pull runs in a job and
+  # this answers each file's status after up to #{20} s. A repeat call with
+  # the same files is how ChatGPT polls (and how fresh URLs reach a file that
+  # ended `source_expired`). `args[:issuer]` is the calling credential, as
+  # for `create_upload_link`.
+  def handle("import_chat_files", user, vault, args) do
+    alias Engram.Attachments.RemoteImport
+
+    if RemoteImport.enabled?() do
+      _ = RemoteImport.record_shape("import_chat_files", args["files"])
+
+      with {:ok, files} <- RemoteImport.cast_files(args["files"]),
+           {:ok, link} <-
+             RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
+        names = Map.new(files, &{&1["file_id"], &1["name"]})
+        statuses = await_import(user, vault, link, files)
+        import_reply(args["folder"], files, names, statuses)
+      else
+        {:error, {:invalid, field}} ->
+          ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
+
+        {:error, {:refused, _reason}} ->
+          ToolError.error(
+            :invalid_arguments,
+            "files: a download_url is not a ChatGPT file link this server accepts. " <>
+              upload_link_pointer()
+          )
+
+        {:error, :invalid_path} ->
+          ToolError.error(:invalid_path, "folder is not a valid vault folder")
+
+        {:error, :disabled} ->
+          {:error,
+           "Importing chat files is not available on this server. " <> upload_link_pointer()}
+
+        {:error, reason} ->
+          log_and_error("import_chat_files", reason, "Could not start the import. Try again.")
+      end
+    else
+      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
+    end
+  end
+
+  # The P5 probe (spec section 7.1): stores and fetches nothing; records and
+  # echoes the argument shape and download hosts only.
+  def handle("probe_chat_files", _user, _vault, args) do
+    alias Engram.Attachments.RemoteImport
+
+    if RemoteImport.enabled?() do
+      shape = RemoteImport.record_shape("probe_chat_files", args["files"])
+
+      {:ok,
+       "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
+         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}."}
+    else
+      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
+    end
+  end
+
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = EngramWeb.ApiUrl.base()
     max_bytes = render_limit(Engram.Billing.cap(user, :max_file_bytes))
@@ -3000,6 +3060,92 @@ defmodule Engram.MCP.Handlers do
   # With the widget on, a host that renders MCP Apps shows the upload box with
   # the result, and one that does not shows only this text. The model cannot
   # tell which, so the text covers both without a question to the user.
+  # Where to go when the chat cannot hand us its files: the upload link when
+  # it is on, else the REST routes.
+  defp upload_link_pointer do
+    if UploadLinks.enabled?(),
+      do: "Call create_upload_link so the user can upload the files from their device instead.",
+      else: "Call get_attachment_upload_target for the other ways to upload."
+  end
+
+  # Polls the import's results until every file ended or the wait is over
+  # (`:remote_import_wait_ms`, default 20 s), once a second.
+  defp await_import(user, vault, link, files) do
+    alias Engram.Attachments.RemoteImport
+
+    wait = Application.get_env(:engram, :remote_import_wait_ms, 20_000)
+    deadline = System.monotonic_time(:millisecond) + wait
+    ids = Enum.map(files, & &1["file_id"])
+
+    Stream.repeatedly(fn -> RemoteImport.status(user, vault, link) end)
+    |> Enum.reduce_while(nil, fn statuses, _acc ->
+      by_id = Map.new(statuses, &{&1["file_id"], &1})
+
+      open? =
+        Enum.any?(ids, &(not RemoteImport.terminal?(get_in(by_id, [&1, "status"]) || "pending")))
+
+      if open? and System.monotonic_time(:millisecond) < deadline do
+        Process.sleep(min(1_000, max(deadline - System.monotonic_time(:millisecond), 0)))
+        {:cont, by_id}
+      else
+        {:halt, by_id}
+      end
+    end)
+  end
+
+  defp import_reply(folder, files, names, by_id) do
+    alias Engram.Attachments.RemoteImport
+
+    rows =
+      Enum.map(files, fn f ->
+        status = get_in(by_id, [f["file_id"], "status"]) || "pending"
+        %{"file_id" => f["file_id"], "name" => names[f["file_id"]], "status" => status}
+      end)
+
+    done? = Enum.all?(rows, &RemoteImport.terminal?(&1["status"]))
+    stored = Enum.count(rows, &RemoteImport.success?(&1["status"]))
+    folder = if is_binary(folder), do: folder, else: ""
+
+    lines =
+      Enum.map(rows, fn r ->
+        "- #{r["name"] || r["file_id"]}: #{import_status_text(r["status"])}"
+      end)
+
+    lead =
+      if done?,
+        do:
+          "Import finished: #{stored} of #{length(rows)} files saved to #{import_folder_label(folder)}.",
+        else:
+          "Still importing into #{import_folder_label(folder)}. Call import_chat_files again with the " <>
+            "same files in a few seconds for the result."
+
+    {:ok, Enum.join([lead | lines], "\n"),
+     %{"folder" => folder, "done" => done?, "files" => rows}}
+  end
+
+  defp import_folder_label(""), do: "the vault root"
+  defp import_folder_label(folder), do: folder
+
+  defp import_status_text("committed"), do: "saved"
+  defp import_status_text("sealing"), do: "saved (finishing in the background)"
+  defp import_status_text("pending"), do: "importing"
+  defp import_status_text("waiting"), do: "queued behind other large uploads"
+  defp import_status_text("exists"), do: "not saved: a file with that name already exists"
+  defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
+
+  defp import_status_text("attachment_must_be_text"),
+    do: "refused: this plan stores text files only (upgrade for images, PDFs and media)"
+
+  defp import_status_text("too_large"), do: "refused: larger than the plan's file size limit"
+
+  defp import_status_text("too_large_for_import"),
+    do: "too large to import from the chat; use create_upload_link for this file"
+
+  defp import_status_text("source_expired"),
+    do: "the chat's link expired; call import_chat_files again with the same files"
+
+  defp import_status_text(code), do: "not saved (#{code})"
+
   defp upload_link_lead(url) do
     if UploadLinks.enabled?(:widget),
       do:

@@ -14,8 +14,10 @@ defmodule Engram.MCP.ToolsAliasesTest do
   test "retired tools are not listed" do
     listed = Enum.map(Tools.list(), & &1.name)
     for {old, _} <- @retired, do: refute(old in listed, "#{old} is still listed")
-    # 22 live tools plus create_upload_link (dark until mcp_upload_links).
-    assert length(listed) == 23
+    # 22 live tools plus three dark ones: create_upload_link (until
+    # mcp_upload_links), import_chat_files and probe_chat_files (until
+    # mcp_file_params).
+    assert length(listed) == 25
   end
 
   test "retired tools still resolve through get/1 and name their replacement" do
