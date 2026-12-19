@@ -27,7 +27,7 @@ defmodule Engram.Workers.MigrateUserProvider do
 
   alias Engram.Crypto.ProviderMigration
 
-  # 60 min, the Lifeline `rescue_after` ceiling — the longest value that is
+  # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after` — the longest value that is
   # not dead code. Generous because this queue is operator-triggered and
   # not user-facing, so a held slot costs little.
   #
@@ -44,7 +44,7 @@ defmodule Engram.Workers.MigrateUserProvider do
   # than that is already unprotected regardless of this timeout. See
   # #1496 for the timeout and #1507 for that gap.
   @impl Oban.Worker
-  def timeout(_job), do: :timer.minutes(60)
+  def timeout(_job), do: Engram.Jobs.longest_timeout()
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"user_id" => user_id, "target_provider" => target}})

@@ -5,6 +5,8 @@ _Last verified: 2026-10-20_
 ## Status
 Audit complete, nothing fixed yet. Static read of `origin/main` 43febde99 plus read-only prod stats (413 users, 228 with notes, 34.9k notes, DB 1.2 GB, pg_stat since 2026-06-11, PI 7d). Line numbers are as of 43febde99; re-grep before editing.
 
+**2026-12-18 update:** the Oban findings (row 0) are fixed: 24 h retention (`Engram.Jobs.retention_seconds/0`), the queue-depth poll counts pending states only every 60 s (`Engram.PromEx.Oban`), `oban_jobs_meta_index` is dropped, and the fillfactor change was reverted. A later tuning pass (PR `fix/oban-tuning`) made Lifeline's `rescue_after` (60 min) explicit and put every worker timeout under it (`Engram.Jobs.longest_timeout/0`, 55 min), raised `embed` to 10, cut `stage_interval` to 1 s and widened the queue-time histogram to 300 s.
+
 ## What This Is
 Ranked list of the Postgres costs that break first as SaaS grows, each tied to file:line and the prod number that confirms it, plus the recipe for measuring prod again without rediscovering access.
 
