@@ -107,6 +107,31 @@ defmodule Engram.Analytics.PartitionFunctionTest do
                  Repo.query!("SELECT * FROM #{@fun}(3, $1)", [@raw]).rows
                end)
     end
+
+    # Prod's `public` was recreated by the PG18 wipe (`CREATE SCHEMA public`
+    # plus grants to named roles only), so PUBLIC holds no USAGE there and every
+    # role needs its own. A fresh test or staging database keeps the default
+    # `=U`, which hid a missing owner grant: the function runs as the owner and
+    # its first `to_regclass('public.analytics_events')` raised 42501 on every
+    # prod run. Rebuild prod's ACL here, then require prepare_database to fix it.
+    test "the maintenance role may call it when PUBLIC has no USAGE on public (prod's ACL)" do
+      Repo.query!("REVOKE USAGE ON SCHEMA public FROM PUBLIC")
+      Repo.query!("REVOKE USAGE ON SCHEMA public FROM engram_analytics_owner")
+
+      assert :ok = Release.do_prepare_database(Repo)
+
+      assert {:error, [[0, -1]]} =
+               as_role("engram_maintenance", fn ->
+                 Repo.query!("SELECT * FROM #{@fun}(3, $1)", [@raw]).rows
+               end)
+
+      partition_table!()
+
+      assert {:error, [[3, 3]]} =
+               as_role("engram_maintenance", fn ->
+                 Repo.query!("SELECT * FROM #{@fun}(3, $1)", [@raw]).rows
+               end)
+    end
   end
 
   describe "create function" do
