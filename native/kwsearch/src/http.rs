@@ -477,7 +477,7 @@ async fn cursor(State(app): State<App>, h: HeaderMap) -> Response {
                     let e = s.epoch();
                     (
                         g.to_string(),
-                        json!({ "epoch": e.id, "rebuilding": e.rebuilding }),
+                        json!({ "epoch": e.id, "rebuilding": e.rebuilding, "unwritten": e.unwritten }),
                     )
                 })
                 .collect();
@@ -1127,19 +1127,7 @@ mod tests {
                 ..base
             });
         }
-        let cfg = crate::feed::Cfg {
-            url: String::new(),
-            password: None,
-            ca_file: "/nonexistent".into(),
-            batch: 1,
-            window: 1,
-            max_window: 1,
-            round: std::time::Duration::from_secs(1),
-            writer: WriterBudget::MIN,
-            writer_idle: std::time::Duration::from_secs(30),
-            tomb_ttl_s: 86_400,
-            purge_after_s: 86_400,
-        };
+        let cfg = feed_cfg();
         crate::feed::apply_round(&a.index, &cfg, &a.stats, &rows, (5, 4), 0, 0);
 
         let bulk = tok(json!({"s": "bulk", "u": ua}));
@@ -1188,5 +1176,149 @@ mod tests {
                 .0,
             StatusCode::CONFLICT
         );
+    }
+
+    /// The feed loop's settings, for tests that apply a round directly.
+    fn feed_cfg() -> crate::feed::Cfg {
+        crate::feed::Cfg {
+            url: String::new(),
+            password: None,
+            ca_file: "/nonexistent".into(),
+            batch: 1,
+            window: 1,
+            max_window: 1,
+            round: std::time::Duration::from_secs(1),
+            writer: WriterBudget::MIN,
+            writer_idle: std::time::Duration::from_secs(30),
+            tomb_ttl_s: 86_400,
+            purge_after_s: 86_400,
+        }
+    }
+
+    /// One feed transaction (`xid`) writing `point` with `term` into each
+    /// of `gens`, as the app's per-generation fan-out does.
+    fn txn(xid: u64, gens: &[i16], user: Uuid, vault: Uuid, point: Uuid, term: u32) -> Vec<Row> {
+        gens.iter()
+            .enumerate()
+            .map(|(i, g)| Row {
+                seq: xid as i64 * 10 + i as i64,
+                xid,
+                xmax: xid + 1,
+                user,
+                gen: *g,
+                op: kwfeed::UPSERT,
+                vault: Some(vault),
+                note: Some(point),
+                point: Some(point),
+                stamp: xid as i64,
+                terms: Some(crate::shard_tests::col(*g, &[(term, 1)])),
+                keep: None,
+            })
+            .collect()
+    }
+
+    /// Applies one round the way the feed loop does.
+    fn round(a: &App, rows: &[Row], drained: bool) {
+        let last = rows.last().map_or((0, 0), |r| (r.xid, r.seq));
+        crate::feed::apply_round(&a.index, &feed_cfg(), &a.stats, rows, last, 0, 0);
+        a.index.check_writes(rows, drained).unwrap();
+    }
+
+    // The app drops gen 1 from `:kwsearch_write_gens`, a note is written
+    // (gen 2 only), then gen 1 is added back and read. Gen 1 missed that
+    // write, so it must not serve its old, finished epoch: it leaves
+    // service at the first transaction that skips it, refuses /rebuilt
+    // while unwritten, and once written again needs a fresh load (a new
+    // epoch) before it answers. Before, it served the stale index until the
+    // daily repair walk.
+    #[tokio::test]
+    async fn a_gen_dropped_from_writes_and_added_back_never_serves_stale() {
+        let dir = crate::shard_tests::tmp();
+        let (a, r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t = tok(json!({"s": "search", "u": ua, "v": [va]}));
+        let search = |gen: i16, term: u32| {
+            search_req(Some(&t), json!({"gen": gen, "terms": [term], "limit": 5}))
+        };
+        round(&a, &txn(5, &[1, 2], ua, va, uid(20), 7), true);
+        assert_eq!(call(&r, search(1, 7)).await.0, StatusCode::OK);
+        let served = a.index.epoch(1);
+
+        // Dropped: the next write lands in gen 2 alone.
+        round(&a, &txn(6, &[2], ua, va, uid(21), 8), true);
+        let e = a.index.epoch(1);
+        assert!(e.rebuilding && e.unwritten && e.id != served.id);
+        assert_eq!(
+            call(&r, search(1, 8)).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"not_ready"}"#.into()
+            ),
+            "gen 1 served after missing a write"
+        );
+        assert!(!a.index.epoch(2).rebuilding, "gen 2 was written: it serves");
+        let ops = tok(json!({"s": "ops"}));
+        assert_eq!(
+            call(&r, post("/rebuilt", &ops, json!({"gen": 1, "epoch": e.id})))
+                .await
+                .0,
+            StatusCode::CONFLICT,
+            "an unwritten gen was loaded"
+        );
+
+        // Added back: written again, it needs a fresh load first.
+        round(&a, &txn(7, &[1, 2], ua, va, uid(22), 9), true);
+        let back = a.index.epoch(1);
+        assert!(back.rebuilding && !back.unwritten && back.id != e.id);
+        assert_eq!(
+            call(&r, search(1, 9)).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Held across a restart.
+        drop((a, r));
+        let reopened = Index::open(dir.path(), &[1, 2], 32).unwrap();
+        assert_eq!(reopened.epoch(1), back);
+        drop(reopened);
+        let (a, r) = app_gens(dir.path(), &[1, 2]);
+        a.stats.ready.store(true, Relaxed);
+        assert_eq!(
+            call(
+                &r,
+                post("/rebuilt", &ops, json!({"gen": 1, "epoch": back.id}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(call(&r, search(1, 9)).await.0, StatusCode::OK);
+    }
+
+    // A round can end inside a transaction: the app's rows for gen 1 in
+    // one round and its gen 2 rows in the next. That is not a missed write,
+    // so neither generation leaves service; the cut transaction is judged
+    // once its rows are all read, across a restart too.
+    #[tokio::test]
+    async fn a_transaction_cut_between_rounds_is_not_a_missed_write() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (e1, e2) = (a.index.epoch(1), a.index.epoch(2));
+        let (ua, va) = (uid(1), uid(3));
+        let rows = txn(5, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &rows[..1], false);
+        a.index.save_round((5, rows[0].seq)).unwrap();
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        round(&a, &rows[1..], true);
+        assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1.clone(), e2));
+        // A complete transaction that skips gen 2 still takes it out.
+        round(&a, &txn(6, &[1], ua, va, uid(21), 8), true);
+        assert!(a.index.epoch(2).unwritten);
+        assert_eq!(a.index.epoch(1), e1);
     }
 }

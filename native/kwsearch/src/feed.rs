@@ -14,7 +14,7 @@ use crate::row::Row;
 use crate::shard::{schema_version, shard_of, Shard, REKEY_SETTLE_S, SHARDS};
 use postgres::config::SslMode;
 use postgres::Client;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -172,21 +172,55 @@ impl Shards {
     }
 
     fn begin_rebuild(&self) -> std::io::Result<Epoch> {
+        self.next_epoch(false)
+    }
+
+    /// A new rebuilding epoch; `unwritten`: the app is not writing this
+    /// generation right now (`Epoch::unwritten`).
+    fn next_epoch(&self, unwritten: bool) -> std::io::Result<Epoch> {
         let mut e = self.epoch.lock().unwrap();
-        let next = new_epoch();
+        let next = Epoch {
+            unwritten,
+            ..new_epoch()
+        };
         save_epoch(&self.state, &next)?;
         *e = next.clone();
         Ok(next)
     }
 
+    /// A feed transaction wrote other generations but not this one: the
+    /// app stopped writing it (dropped from `:kwsearch_write_gens`). Its
+    /// index goes stale from here, so it leaves service now, as a new
+    /// rebuilding epoch marked unwritten; nothing loads it while it stays so.
+    /// True when this changed the epoch.
+    fn missed_write(&self) -> std::io::Result<bool> {
+        if self.epoch().unwritten {
+            return Ok(false);
+        }
+        self.next_epoch(true).map(|_| true)
+    }
+
+    /// A feed transaction wrote this generation again after it went
+    /// unwritten: a new epoch, so the reconcile's load starts after writes
+    /// resumed and a walk that ran while they were skipped never counts.
+    fn resumed_write(&self) -> std::io::Result<bool> {
+        if !self.epoch().unwritten {
+            return Ok(false);
+        }
+        self.next_epoch(false).map(|_| true)
+    }
+
     fn finish_rebuild(&self, id: &str) -> std::io::Result<bool> {
         let mut e = self.epoch.lock().unwrap();
-        if e.id != id {
+        // An unwritten generation is never loaded: a load done while its
+        // writes are skipped is already stale.
+        if e.id != id || e.unwritten {
             return Ok(false);
         }
         let done = Epoch {
             id: e.id.clone(),
             rebuilding: false,
+            unwritten: false,
         };
         save_epoch(&self.state, &done)?;
         *e = done;
@@ -205,11 +239,22 @@ impl Shards {
 pub struct Epoch {
     pub id: String,
     pub rebuilding: bool,
+    /// The feed showed the app writing other generations but not this one
+    /// (`check_writes`): it stays rebuilding and refuses `/rebuilt` until a
+    /// transaction writes it again, which starts a fresh epoch. Older
+    /// binaries ignore the field.
+    #[serde(default)]
+    pub unwritten: bool,
 }
 
 pub struct Index {
     pub dir: PathBuf,
     pub gens: BTreeMap<i16, Shards>,
+    /// The last feed transaction of the last round when that round was cut
+    /// before the feed's end: its rows may go on in the next round, so the
+    /// generations it wrote are judged then (`check_writes`). Saved with
+    /// the round cursor (`held`), so a restart judges it too.
+    carry: Mutex<Option<(u64, BTreeSet<i16>)>>,
     /// At most `max_writers` (`KW_MAX_WRITERS`) shard writers open at once,
     /// over every generation and every path that writes.
     pub pool: Arc<WriterPool>,
@@ -253,9 +298,13 @@ impl Index {
                 );
             }
         }
+        let carry = prev
+            .and_then(|p| p.carry)
+            .map(|(x, g)| (x, g.into_iter().collect()));
         let index = Index {
             dir: dir.to_path_buf(),
             gens: opened,
+            carry: Mutex::new(carry),
             pool,
         };
         index.save_held(round)?;
@@ -265,9 +314,16 @@ impl Index {
     /// Records which generations this run holds, as of feed round `round`
     /// (`missed_rounds`).
     fn save_held(&self, round: Option<(u64, i64)>) -> std::io::Result<()> {
+        let carry = self
+            .carry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(x, g)| (*x, g.iter().copied().collect()));
         let held = Held {
             gens: self.gens.keys().copied().collect(),
             round,
+            carry,
         };
         save_file(&self.dir, "held", &serde_json::to_string(&held).unwrap())
     }
@@ -302,6 +358,59 @@ impl Index {
         }
     }
 
+    /// Per feed transaction in `rows` (by xid, in order), the generations
+    /// it wrote. The app writes one copy of every op per generation in
+    /// `:kwsearch_write_gens`, in the op's transaction, so a transaction
+    /// that wrote some generation but not a held one shows that held one
+    /// is no longer written: it goes out of service (`Shards::missed_write`)
+    /// until a transaction writes it again (`Shards::resumed_write`).
+    /// Without this a generation dropped from `write_gens` and added back
+    /// later served stale data under its old, finished epoch. The round's
+    /// last transaction is judged in the next round unless the round
+    /// drained the feed, since a round can end mid-transaction. Returns the
+    /// generations whose epoch changed.
+    pub fn check_writes(&self, rows: &[Row], drained: bool) -> std::io::Result<Vec<(i16, Epoch)>> {
+        let mut carry = self.carry.lock().unwrap();
+        let mut txns: Vec<(u64, BTreeSet<i16>)> = carry.take().into_iter().collect();
+        for r in rows {
+            match txns.last_mut() {
+                Some((x, wrote)) if *x == r.xid => {
+                    wrote.insert(r.gen);
+                }
+                _ => txns.push((r.xid, BTreeSet::from([r.gen]))),
+            }
+        }
+        if !drained {
+            *carry = txns.pop();
+        }
+        drop(carry);
+        let mut changed = BTreeMap::new();
+        for (_, wrote) in &txns {
+            for (g, shards) in &self.gens {
+                let moved = if wrote.contains(g) {
+                    shards.resumed_write()?
+                } else {
+                    shards.missed_write()?
+                };
+                if moved {
+                    changed.insert(*g, shards.epoch());
+                }
+            }
+        }
+        for (g, e) in &changed {
+            eprintln!(
+                "kwsearch: g{g} {} by the app: rebuilding as epoch {}",
+                if e.unwritten {
+                    "is no longer written"
+                } else {
+                    "is written again"
+                },
+                e.id
+            );
+        }
+        Ok(changed.into_iter().collect())
+    }
+
     pub fn any_rebuilding(&self) -> bool {
         self.gens.values().any(|s| s.epoch().rebuilding)
     }
@@ -333,6 +442,8 @@ impl Index {
 struct Held {
     gens: Vec<i16>,
     round: Option<(u64, i64)>,
+    #[serde(default)]
+    carry: Option<(u64, Vec<i16>)>,
 }
 
 fn load_held(dir: &Path) -> Option<Held> {
@@ -439,6 +550,7 @@ fn new_epoch() -> Epoch {
     Epoch {
         id: format!("{n:x}"),
         rebuilding: true,
+        unwritten: false,
     }
 }
 
@@ -654,6 +766,9 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         window = next_window(window, rows.len(), bytes, cfg.window, cfg.max_window);
         stats.window.store(window as u64, Relaxed);
         apply_round(&index, &cfg, &stats, &rows, cursor, watermark, crash_at);
+        index
+            .check_writes(&rows, drained)
+            .expect("save epoch after a missed write");
         index.save_round(cursor).expect("save round cursor");
         stats.cursor_xid.store(cursor.0, Relaxed);
         stats.cursor_seq.store(cursor.1.max(0) as u64, Relaxed);
