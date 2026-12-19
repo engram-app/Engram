@@ -932,16 +932,17 @@ defmodule Engram.Attachments.Direct do
   end
 
   # An upload link's counters, per file in request order, under the same
-  # transaction as the insert (`UploadLinks.reserve/2`).
+  # transaction as the insert: one row lock and one update for the whole
+  # batch (`UploadLinks.reserve/2`).
   defp reserve_link(nil, fit, refusals), do: {fit, refusals}
 
   defp reserve_link(link, fit, refusals) do
     {kept, refusals} =
-      Enum.reduce(fit, {[], refusals}, fn r, {kept, refusals} ->
-        case UploadLinks.reserve(link, r.size_bytes) do
-          :ok -> {[r | kept], refusals}
-          {:error, _} = err -> {kept, Map.put(refusals, r.id, err)}
-        end
+      fit
+      |> Enum.zip(UploadLinks.reserve(link, Enum.map(fit, & &1.size_bytes)))
+      |> Enum.reduce({[], refusals}, fn
+        {r, :ok}, {kept, refusals} -> {[r | kept], refusals}
+        {r, {:error, _} = err}, {kept, refusals} -> {kept, Map.put(refusals, r.id, err)}
       end)
 
     {Enum.reverse(kept), refusals}

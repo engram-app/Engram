@@ -396,35 +396,54 @@ defmodule Engram.Attachments.UploadLinks do
     end
   end
 
+  @typedoc "One file's answer from `reserve/2`."
+  @type reservation :: :ok | {:error, {:link_limit, :files | :bytes}}
+
   @doc """
-  Reserves `bytes` and one file on the link, inside the caller's
-  transaction: one conditional update (the row lock serializes concurrent
-  starts, so two cannot both take the last slot). `{:error, {:link_limit,
-  :files | :bytes}}` when it would pass either limit. Aborted sessions do
-  not refund.
+  Reserves one file and its bytes on the link per entry of `sizes`, in
+  order, inside the caller's transaction: the link row is locked once
+  (`FOR UPDATE`, so concurrent starts cannot both take the last slot), the
+  entries are admitted in memory and the counters move in one update. Two
+  statements whatever the batch size. Each entry answers `:ok` or `{:error,
+  {:link_limit, :files | :bytes}}` (files first when both would pass).
+  Aborted sessions do not refund. A single size answers for itself.
   """
-  @spec reserve(UploadLink.t(), non_neg_integer()) ::
-          :ok | {:error, {:link_limit, :files | :bytes}}
-  def reserve(%UploadLink{id: id}, bytes) do
-    {n, _} =
-      Repo.update_all(
-        from(l in UploadLink,
-          where:
-            l.id == ^id and l.used_files + 1 <= l.max_files and
-              l.used_bytes + ^bytes <= l.max_bytes
-        ),
-        inc: [used_files: 1, used_bytes: bytes]
-      )
+  @spec reserve(UploadLink.t(), non_neg_integer() | [non_neg_integer()]) ::
+          reservation() | [reservation()]
+  def reserve(%UploadLink{} = link, bytes) when is_integer(bytes),
+    do: link |> reserve([bytes]) |> hd()
 
-    if n == 1 do
-      :ok
-    else
-      files_full? =
-        Repo.one(
-          from(l in UploadLink, where: l.id == ^id, select: l.used_files + 1 > l.max_files)
-        )
+  def reserve(%UploadLink{}, []), do: []
 
-      {:error, {:link_limit, if(files_full? == false, do: :bytes, else: :files)}}
+  def reserve(%UploadLink{id: id}, sizes) when is_list(sizes) do
+    case Repo.one(
+           from(l in UploadLink,
+             where: l.id == ^id,
+             lock: "FOR UPDATE",
+             select: {l.used_files, l.used_bytes, l.max_files, l.max_bytes}
+           )
+         ) do
+      # Purged or cascaded away since the session resolved: nothing fits.
+      nil ->
+        Enum.map(sizes, fn _ -> {:error, {:link_limit, :files}} end)
+
+      {files, bytes, max_files, max_bytes} ->
+        {results, {files2, bytes2}} =
+          Enum.map_reduce(sizes, {files, bytes}, fn size, {f, b} ->
+            cond do
+              f + 1 > max_files -> {{:error, {:link_limit, :files}}, {f, b}}
+              b + size > max_bytes -> {{:error, {:link_limit, :bytes}}, {f, b}}
+              true -> {:ok, {f + 1, b + size}}
+            end
+          end)
+
+        if files2 != files do
+          Repo.update_all(from(l in UploadLink, where: l.id == ^id),
+            set: [used_files: files2, used_bytes: bytes2]
+          )
+        end
+
+        results
     end
   end
 

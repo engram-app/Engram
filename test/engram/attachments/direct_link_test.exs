@@ -250,6 +250,23 @@ defmodule Engram.Attachments.DirectLinkTest do
       assert List.last(results) == {:error, {:link_limit, :files}}
     end
 
+    # One row lock and one counter update per start, not one statement per
+    # file: a 20-file batch was 20 conditional UPDATEs under the start lock.
+    test "a 20-file start touches upload_links in at most two statements",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in")
+      items = for i <- 1..20, do: item(sealed("f#{i}"), "in/f#{i}.txt")
+
+      queries =
+        Engram.TenantQueryCounter.count_matching_queries(
+          fn -> assert {:ok, _results} = Direct.start(user, vault, items, link: link) end,
+          &(&1 =~ ~s("upload_links"))
+        )
+
+      assert length(queries) <= 2, Enum.join(queries, "\n")
+      assert %{used_files: 20} = Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+    end
+
     test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do
       link = link!(user, vault, "in", max_total_bytes: 10)
       assert {:ok, _} = start(user, vault, sealed("123456"), "in/a.txt", link)
