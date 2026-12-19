@@ -1,4 +1,5 @@
 import { getApiBase, joinApiUrl } from "../api/base";
+import { isObject } from "../lib/is-object";
 
 /** The reply of `POST /api/upload-links/redeem`. */
 interface LinkSession {
@@ -25,10 +26,6 @@ type Redeemed = { ok: true; session: LinkSession } | { ok: false; reason: Redeem
 
 const STRING_FIELDS = ["session_token", "owner_hint", "folder", "session_expires_at"];
 const NUMBER_FIELDS = ["max_files", "max_bytes", "used_files", "used_bytes", "part_size"];
-
-function isObject(v: unknown): v is object {
-	return typeof v === "object" && v !== null;
-}
 
 function isLinkSession(v: unknown): v is LinkSession {
 	if (!isObject(v)) {
