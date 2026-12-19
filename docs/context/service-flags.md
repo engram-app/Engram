@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, `keyword_read`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -26,6 +26,14 @@ as a DB override (`Overrides.validate/2`).
 canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
+
+`keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
+sparse; DB row fallback on self-host) is the store keyword searches read
+(`Engram.KeywordStore.read/0`). `"tantivy"` reads kwsearch only on a node whose
+feed is on (`KEYWORD_FEED=on`); a kwsearch error, timeout or `not_ready` falls
+back to the sparse store, which is still written. Flip it by a reviewed flags
+PR with its revert PR open; rollback is `"sparse"` (or removing the key). The
+engram-infra `service_flags/schema.json` needs the property before the flip PR.
 
 `name_reads` (retired in release P, with `path_write_stop`: once P's drop
 has run there is no stored path key to read, so names are always on) was release

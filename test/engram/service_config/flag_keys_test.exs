@@ -51,6 +51,17 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute Engram.Attachments.UploadLinks.enabled?(:widget)
   end
 
+  # Prod and staging flip keyword reads by a reviewed flags PR (with its
+  # revert PR), never by an unreviewed DB row; self-host has no kwsearch.
+  test "the keyword read switch is a typed flag key with a DB fallback, default sparse" do
+    assert {:ok, :keyword_read} = Overrides.flag_key("keyword_read")
+    refute :keyword_read in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_read, "tantivy")
+    assert :ok = Overrides.validate(:keyword_read, "sparse")
+    assert {:error, _} = Overrides.validate(:keyword_read, "on")
+    assert Engram.KeywordStore.read() == :sparse
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()

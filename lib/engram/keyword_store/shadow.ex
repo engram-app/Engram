@@ -5,9 +5,16 @@ defmodule Engram.KeywordStore.Shadow do
   two top 10s are compared. Metrics only: the result is never served, and
   the search does not wait for it (a supervised task after the reply path).
 
-  Runs only while reads stay on the sparse store (`KeywordStore.read/0`),
-  the feed is written, and `:keyword_shadow_permille` (`KEYWORD_SHADOW_RATE`
-  at boot, a runtime override after; default 0: off) picks the search. Each
+  Runs while both stores are written: the feed (`KeywordStore.feed?/0`)
+  and the sparse store (`KeywordStore.sparse_written?/0`), and
+  `:keyword_shadow_permille` (`KEYWORD_SHADOW_RATE` at boot, a runtime
+  override after; default 0: off) picks the search. Which store serves
+  (`KeywordStore.read/0`) does not matter: the compare runs the same two
+  legs either way, so its metrics carry on after reads move to kwsearch,
+  through the window before sparse writes stop. Once kwsearch serves, the
+  user saw its list, so `Shadow.Opens` favours it (presentation bias): read
+  it then as a regression check (opens the sparse leg ranked higher), not
+  as "is Tantivy better". Each
   sample costs one extra keyword-only query on each store: at most
   ONE runs at a time (else the sample is dropped), and the sparse one takes
   a slot of the live searches' gate only when one is free right now with
@@ -61,7 +68,7 @@ defmodule Engram.KeywordStore.Shadow do
   def maybe_compare(sparse, search_opts) do
     permille = ServiceConfig.get(:keyword_shadow_permille, 0)
 
-    if permille > 0 and KeywordStore.read() == :sparse and KeywordStore.feed?() and
+    if permille > 0 and KeywordStore.feed?() and KeywordStore.sparse_written?() and
          :rand.uniform(1000) <= permille,
        do: start(sparse, search_opts),
        else: :ok

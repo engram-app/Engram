@@ -463,6 +463,171 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
   end
 
+  # The read switch (`KeywordStore.read/0`) and the read generation
+  # (`:kwsearch_read_gen`) are separate keys: the store picks WHETHER kwsearch
+  # serves, the generation picks WHICH index it reads.
+  describe "read store and read generation" do
+    test "store tantivy, gen 2 written: the live read asks kwsearch for gen 2",
+         %{kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
+      ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
+      ServiceConfig.put_override(:kwsearch_read_gen, 2)
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0]]})
+
+      {result, _ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "zulu"}]} = result
+      assert_received {:kwsearch, _token, %{"gen" => 2}}
+    end
+
+    test "store tantivy, gen 2 read but not written: answers from the sparse store",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+      # Default write_gens is gen 1 only; no kwsearch expectation, so a
+      # request to it fails the test.
+      ServiceConfig.put_override(:kwsearch_read_gen, 2)
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :sparse, reason: ":kwsearch_gen_not_written"}}
+    end
+
+    test "store sparse, gen 2: the generation never sends a live read to kwsearch",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+      ServiceConfig.put_override(:keyword_read, :sparse)
+      ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
+      ServiceConfig.put_override(:kwsearch_read_gen, 2)
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+      refute_received {:kwsearch, _, _}
+      refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+    end
+
+    test "store tantivy without the feed: reads the sparse store, kwsearch is never asked",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+      # A runtime row (or flag) cannot point reads at an index this node
+      # never writes (`KEYWORD_FEED` off at boot).
+      ServiceConfig.put_override(:keyword_feed, false)
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {result, ref} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+      refute_received {:kwsearch, _, _}
+      refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+    end
+  end
+
+  # Which store answered each keyword read, by store: the only signal that
+  # a node with the feed off is still serving sparse under `keyword_read`
+  # tantivy, and the denominator for `keyword_fallback_total`.
+  describe "keyword read counter" do
+    @read_event [:engram, :search, :keyword_read]
+
+    # The telemetry handler is global: tests running concurrently emit the
+    # same event. Forward only events emitted from this test's own process.
+    defp attach_own_read_events do
+      test_pid = self()
+      ref = make_ref()
+      id = {__MODULE__, ref}
+
+      :telemetry.attach(
+        id,
+        @read_event,
+        fn event, measurements, metadata, _ ->
+          if self() == test_pid, do: send(test_pid, {event, ref, measurements, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+      ref
+    end
+
+    test "store tantivy: one read counted as tantivy",
+         %{kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
+      ref = attach_own_read_events()
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0]]})
+
+      {{:ok, _}, _} = keyword_search(user, vault)
+
+      assert_received {@read_event, ^ref, %{count: 1}, %{store: :tantivy}}
+      refute_received {@read_event, ^ref, _, _}
+    end
+
+    test "store tantivy without the feed: counted as sparse, what actually answered",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+      ServiceConfig.put_override(:keyword_feed, false)
+      ref = attach_own_read_events()
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {{:ok, _}, _} = keyword_search(user, vault)
+
+      assert_received {@read_event, ^ref, %{count: 1}, %{store: :sparse}}
+    end
+  end
+
+  # Once kwsearch serves, the compare keeps running the same two legs, so
+  # the agreement and open-rank metrics carry on through the window before
+  # sparse writes stop. With sparse writes stopped there is no second leg.
+  describe "shadow compare while kwsearch serves" do
+    @shadow [:engram, :search, :keyword_shadow]
+
+    setup %{kw: kw, dense: dense, ids: {a, _m, z}} do
+      ServiceConfig.put_override(:keyword_shadow_permille, 1000)
+      test_pid = self()
+
+      Bypass.expect(kw, "POST", "/search", fn conn ->
+        send(test_pid, :kwsearch_called)
+        reply(conn, 200, %{"hits" => [[z, 9.0]]})
+      end)
+
+      Bypass.stub(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+        send(test_pid, :sparse_called)
+        reply(conn, 200, %{"result" => %{"points" => [%{"id" => a, "score" => 1.0}]}})
+      end)
+
+      :ok
+    end
+
+    test "keyword mode serves kwsearch and still compares it with the sparse store",
+         %{user: user, vault: vault} do
+      ref = :telemetry_test.attach_event_handlers(self(), [@shadow])
+
+      {result, _} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "zulu"}]} = result, "kwsearch's hit is served"
+      assert_receive {@shadow, ^ref, %{jaccard_pct: 0}, %{outcome: :ok, top1: :different}}, 2_000
+      assert_received :sparse_called
+    end
+
+    test "sparse writes stopped: no compare, nothing to compare against",
+         %{user: user, vault: vault} do
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      ref = :telemetry_test.attach_event_handlers(self(), [@shadow])
+
+      {result, _} = keyword_search(user, vault)
+
+      assert {:ok, [%{title: "zulu"}]} = result
+      refute_receive {@shadow, ^ref, _, _}, 300
+      refute_received :sparse_called
+    end
+
+    test "shadow rate 0: no compare while kwsearch serves", %{user: user, vault: vault} do
+      ServiceConfig.put_override(:keyword_shadow_permille, 0)
+      ref = :telemetry_test.attach_event_handlers(self(), [@shadow])
+
+      {{:ok, _}, _} = keyword_search(user, vault)
+
+      refute_receive {@shadow, ^ref, _, _}, 300
+    end
+  end
+
   defp record_dense(dense, ids) do
     for {id, i} <- Enum.with_index(ids) do
       # One distinct vector per id, so a hit given another hit's vector fails.

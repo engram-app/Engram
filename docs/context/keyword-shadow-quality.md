@@ -1,11 +1,18 @@
 # Reading the keyword shadow compare: agreement and "is Tantivy better"
 
-_Last verified: 2026-12-17_
+_Last verified: 2026-12-19_
 
 `Engram.KeywordStore.Shadow` runs the kwsearch (Tantivy) keyword leg beside
 the Qdrant sparse leg on a sample of keyword and hybrid searches
 (`keyword_shadow_permille`). Two questions, two metric sets. All metrics are
 in `Engram.PromEx.Search`; none carries a user, note id or query.
+
+The compare runs while both stores are written, whichever one serves
+(`keyword_read`): after reads move to kwsearch it keeps running until sparse
+writes stop. Agreement (section A) reads the same. Opens (section B) do not:
+once kwsearch serves, users see its list, so opens favour it. Read B then as
+a regression check: a rising share of opens the sparse leg ranked higher
+means kwsearch misses notes users want.
 
 ## A. How much do the legs agree (every ok compare)
 

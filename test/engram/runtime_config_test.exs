@@ -60,18 +60,22 @@ defmodule Engram.RuntimeConfigTest do
       end
     end
 
-    test "KEYWORD_READ=tantivy stays refused until the shadow compare and coverage gate pass" do
-      # Todd 2026-11-26: the sparse store stays the live keyword path until
-      # then, backfill or not.
+    test "KEYWORD_READ=tantivy with the feed on boots and reads kwsearch" do
+      # The read switch is a setting now (env, or the `keyword_read` flag):
+      # sparse writes never stop, so rolling back is setting it to sparse.
       on = Map.put(@kw, "KEYWORD_FEED", "on")
 
-      assert_raise RuntimeError, ~r/shadow compare and coverage gate/, fn ->
-        RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_READ", "tantivy")))
-      end
+      assert RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_READ", "tantivy")))[
+               :keyword_read
+             ] == :tantivy
 
       assert RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_READ", "sparse")))[
                :keyword_read
              ] == :sparse
+
+      assert_raise RuntimeError, ~r/KEYWORD_READ must be/, fn ->
+        RuntimeConfig.keyword_store(getenv(Map.put(on, "KEYWORD_READ", "Tantivy")))
+      end
     end
 
     test "refuses anything that would stop sparse writes or read an unwritten index" do

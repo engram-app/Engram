@@ -262,6 +262,32 @@ defmodule Engram.ServiceConfig.OverridesTest do
       end
     end
 
+    # The keyword read switch moves without a deploy, only onto an index this
+    # node writes, and clearing it is the rollback to env (sparse).
+    test "keyword_read: a runtime switch, gated on the feed, cleared back to sparse" do
+      alias Engram.KeywordStore
+      ServiceConfig.put_override(:keyword_feed, true)
+      assert KeywordStore.read() == :sparse
+
+      assert :ok = ServiceConfig.override(:keyword_read, "tantivy", by: "t")
+      assert KeywordStore.read() == :tantivy
+
+      ServiceConfig.put_override(:keyword_feed, false)
+      assert KeywordStore.read() == :sparse, "no feed: never read an unwritten index"
+      refute KeywordStore.feed?(), "a read row never turns feed writes on"
+      ServiceConfig.put_override(:keyword_feed, true)
+
+      assert :ok = ServiceConfig.override(:keyword_read, "sparse", by: "t")
+      assert KeywordStore.read() == :sparse
+      assert :ok = ServiceConfig.override(:keyword_read, "tantivy", by: "t")
+      assert :ok = ServiceConfig.clear(:keyword_read, by: "t")
+      assert KeywordStore.read() == :sparse
+
+      for bad <- ["kwsearch", :tantivy, true] do
+        assert {:error, _} = ServiceConfig.override(:keyword_read, bad, by: "t")
+      end
+    end
+
     # The keyword sweep's brake and its two tuning knobs move without a deploy.
     test "the keyword sweep knobs are overridable and range-checked" do
       assert :ok = ServiceConfig.override(:keyword_refresh, false, by: "t")
