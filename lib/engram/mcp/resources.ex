@@ -33,9 +33,12 @@ defmodule Engram.MCP.Resources do
 
   @app_uri "ui://engram/upload"
   @app_mime "text/html;profile=mcp-app"
-  # The built page carries this where its API origin goes; filled in per
-  # deployment at read time, so one build serves every install.
-  @api_base_placeholder "__ENGRAM_API_BASE__"
+  # The built page's `<meta name="engram-api-base">` carries this where its API
+  # origin goes; filled in per deployment, so one build serves every install.
+  # Only that attribute: the inlined bundle holds the bare literal too (its
+  # own "still a placeholder?" check), and filling that turns the check into
+  # `base !== base`, so the page would never set its API base.
+  @api_base_attr ~s(content="__ENGRAM_API_BASE__")
 
   @doc "The upload widget's URI, the one `create_upload_link` declares."
   def app_uri, do: @app_uri
@@ -64,10 +67,8 @@ defmodule Engram.MCP.Resources do
   """
   def app_contents(@app_uri) do
     case widget_html() do
-      {:ok, html} ->
+      {:ok, text} ->
         api = EngramWeb.ApiUrl.base()
-        client_base = Plug.HTML.html_escape(EngramWeb.ApiUrl.client_base())
-        text = String.replace(html, @api_base_placeholder, client_base)
 
         {:ok,
          %{
@@ -97,7 +98,8 @@ defmodule Engram.MCP.Resources do
   def app_contents(_uri), do: :error
 
   # The frontend build writes it (`bun run build:widget`); the test env points
-  # `:mcp_upload_widget_html` at a stand-in. Read once per path per node.
+  # `:mcp_upload_widget_html` at a stand-in. Read and filled once per path and
+  # API base per node, so a read does not rescan the ~1 MB page.
   # Sobelow's traversal check flags any File.read of a variable; this path is
   # app config or the release's own priv dir, never request input.
   # sobelow_skip ["Traversal.FileModule"]
@@ -106,14 +108,23 @@ defmodule Engram.MCP.Resources do
       Application.get_env(:engram, :mcp_upload_widget_html) ||
         Application.app_dir(:engram, "priv/static/mcp-app/upload.html")
 
-    key = {__MODULE__, :widget_html, path}
+    client_base = EngramWeb.ApiUrl.client_base()
+    key = {__MODULE__, :widget_html, path, client_base}
 
     case :persistent_term.get(key, nil) do
       nil ->
         case File.read(path) do
           {:ok, html} ->
-            :persistent_term.put(key, html)
-            {:ok, html}
+            filled =
+              String.replace(
+                html,
+                @api_base_attr,
+                ~s(content="#{Plug.HTML.html_escape(client_base)}"),
+                global: false
+              )
+
+            :persistent_term.put(key, filled)
+            {:ok, filled}
 
           {:error, reason} ->
             Logger.warning(

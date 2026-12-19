@@ -117,6 +117,32 @@ defmodule EngramWeb.McpUploadWidgetTest do
       refute content["text"] =~ "__ENGRAM_API_BASE__"
     end
 
+    # The real build inlines widget-main.tsx, whose own check against the
+    # placeholder (`apiBase !== "__ENGRAM_API_BASE__"`) survives minifying.
+    # Filling that literal too turns the check into `base !== base`, the API
+    # base is never set, and every call goes to the host's sandbox origin.
+    test "only the meta tag is filled, never the bundle's own placeholder literal",
+         %{conn: conn} do
+      dir = Path.join(System.tmp_dir!(), "mcp-app-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      html = Path.join(dir, "upload.html")
+      script = ~s[<script type="module">if(t&&t!=="__ENGRAM_API_BASE__")s(t);</script>]
+
+      File.write!(
+        html,
+        ~s(<!doctype html><meta name="engram-api-base" content="__ENGRAM_API_BASE__">) <>
+          script <> "<main></main>"
+      )
+
+      Application.put_env(:engram, :mcp_upload_widget_html, html)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      [content] = rpc(conn, "resources/read", %{"uri" => @uri})["result"]["contents"]
+
+      assert content["text"] =~ ~s(content="#{EngramWeb.ApiUrl.client_base()}")
+      assert content["text"] =~ script
+    end
+
     test "resources/list carries the widget entry", %{conn: conn} do
       resources = rpc(conn, "resources/list")["result"]["resources"]
       assert Enum.any?(resources, &(&1["uri"] == @uri and &1["mimeType"] == @mime))
