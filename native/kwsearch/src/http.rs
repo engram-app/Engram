@@ -82,7 +82,8 @@ pub struct SearchReq {
     /// bounds, or sent to a v1 generation, is a bad request.
     #[serde(default)]
     m: Option<f32>,
-    /// Unmerged body stretch (`Rank::m_body`), any generation.
+    /// Unmerged body stretch (`Rank::m_body`). Valid on any generation, but
+    /// the app sends it on gen 2 reads only (`Ranking.field_params/1`).
     #[serde(default)]
     m_body: Option<f32>,
 }

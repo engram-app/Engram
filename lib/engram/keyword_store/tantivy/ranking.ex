@@ -22,11 +22,14 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
       body (`Engram.Indexing.merged_chunk?/1`) normalizes against this
       percent of the user's average chunk length, a lighter length penalty.
       100 is the v1 ranking.
-    * `kwsearch_body_avg_pct` (default #{160}, every generation): the same
-      stretch for unmerged chunks. A stretch keeps BM25's intercept, so it
-      is not exactly a lower b. Not sent at 100: a kwsearch binary from
-      before the knobs refuses unknown fields, so at the default every gen 1
-      request carries `m_body` and needs a kwsearch that knows it.
+    * `kwsearch_body_avg_pct` (default #{160}, gen 2 on): the same stretch
+      for unmerged chunks. A stretch keeps BM25's intercept, so it is not
+      exactly a lower b. Not sent at 100.
+
+  Every knob goes on gen 2 reads only: a gen 1 body stays byte for byte
+  today's (a kwsearch binary from before the knobs refuses unknown fields),
+  so the app may deploy before kwsearch, a rollback to gen 1 reads today's
+  ranking, and the gain arrives with the read switch.
 
   The defaults are the gen-2 quality gate's, on held-out queries
   (`reports/2026-12-18-kwsearch-gen2-quality-gate.md` in the workspace
@@ -77,12 +80,12 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
   @doc "The body knobs of a search body for generation `gen`."
   @spec field_params(integer()) :: %{optional(atom()) => float()}
   def field_params(gen) do
-    knobs =
-      if Gens.v2?(gen),
-        do: [m: ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100],
-        else: []
-
-    Map.new(knobs ++ body_params())
+    if Gens.v2?(gen) do
+      m = ServiceConfig.get(:kwsearch_merged_avg_pct, @merged_avg_pct) / 100
+      Map.new([m: m] ++ body_params())
+    else
+      %{}
+    end
   end
 
   # The body knob as a keyword list: empty at the default 100 (today's ranking).
