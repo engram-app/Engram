@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetRedeem } from "./redeem";
+import { uploadIntoFolder } from "./upload-file";
 import UploadPage from "./upload-page";
 import { Uploader } from "./uploader";
 
@@ -118,5 +119,21 @@ describe("Uploader picker", () => {
 			expect(screen.getAllByRole("alert")[0]?.textContent).toMatch(/over this link/u),
 		);
 		expect(listed()).toEqual(["a.txt"]);
+	});
+
+	it("picking the same file again does not upload a second copy", async () => {
+		vi.mocked(uploadIntoFolder).mockClear();
+		render(<Uploader session={session} />);
+		fireEvent.change(input(), { target: { files: [] } });
+		const a = new File(["hi"], "a.txt", { lastModified: 1 });
+		fireEvent.change(input(), { target: { files: [a] } });
+		await waitFor(() => expect(listed()).toEqual(["a.txt"]));
+		await waitFor(() => expect(input().disabled).toBe(false));
+		fireEvent.change(input(), {
+			target: { files: [new File(["hi"], "a.txt", { lastModified: 1 })] },
+		});
+		await waitFor(() => expect(input().disabled).toBe(false));
+		expect(listed()).toEqual(["a.txt"]);
+		expect(uploadIntoFolder).toHaveBeenCalledTimes(1);
 	});
 });

@@ -22,6 +22,11 @@ interface Row {
 	error?: string;
 }
 
+/** Same name, size and modified time: the same file picked again. */
+function fileKey(file: File): string {
+	return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
+}
+
 interface PickerProps {
 	onFiles: (files: File[]) => void;
 	/** One file per pick: the input drops `multiple`. */
@@ -148,7 +153,16 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
 		const good: Row[] = [];
+		// One file at a time makes picking the same file twice easy; a second
+		// copy would land as `name (1).ext` and spend a slot of the link's cap.
+		// A failed row does not count, so picking it again retries.
+		const seen = new Set(rows.filter((r) => r.state !== "failed").map((r) => fileKey(r.file)));
 		for (const file of files) {
+			const key = fileKey(file);
+			if (seen.has(key)) {
+				continue;
+			}
+			seen.add(key);
 			if (isBlockedFileName(file.name)) {
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
