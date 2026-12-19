@@ -489,6 +489,38 @@ defmodule Engram.ReleaseTest do
                Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_app'")
     end
 
+    # A repo whose ALTER ROLE fails the way Postgres does when the master
+    # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
+    # (and so the verifier) carried in the error, as Postgrex does.
+    defmodule AlterFailsRepo do
+      def query!("SELECT EXISTS" <> _, [_role]), do: %{rows: [[true]]}
+
+      def query!("ALTER ROLE" <> _ = sql, []) do
+        raise Postgrex.Error,
+          query: sql,
+          postgres: %{
+            code: :insufficient_privilege,
+            pg_code: "42501",
+            severity: "ERROR",
+            message: "permission denied to alter role"
+          }
+      end
+    end
+
+    test "an ALTER failure on the optional role warns and never fails boot or logs the verifier" do
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "metrics-plaintext-marker")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.set_engram_metrics_ro_password(AlterFailsRepo)
+        end)
+
+      assert log =~ "engram_metrics_ro"
+      assert log =~ "42501"
+      refute log =~ "SCRAM-SHA-256"
+      refute log =~ "metrics-plaintext-marker"
+    end
+
     test "an unchanged password stays valid across boots; a new one replaces it" do
       create_metrics_ro()
       System.put_env("ENGRAM_METRICS_DB_PASSWORD", "stable-value")
