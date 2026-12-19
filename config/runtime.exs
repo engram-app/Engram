@@ -1070,19 +1070,11 @@ if config_env() == :prod do
   # The old SECRET_KEY_BASE for 30 days after a rotation, so checkout tokens a
   # tab minted before it still bind (Engram.Billing.CheckoutBinding). Unset
   # (staging, self-host, between rotations): only the current key verifies.
-  secret_key_base_previous =
-    case System.get_env("SECRET_KEY_BASE_PREVIOUS") do
-      blank when blank in [nil, ""] ->
-        nil
-
-      previous when byte_size(previous) < 64 ->
-        raise "SECRET_KEY_BASE_PREVIOUS must be at least 64 bytes, like SECRET_KEY_BASE"
-
-      previous ->
-        previous
-    end
-
-  config :engram, :secret_key_base_previous, secret_key_base_previous
+  config :engram,
+         :secret_key_base_previous,
+         Engram.RuntimeConfig.secret_key_base_previous!(
+           System.get_env("SECRET_KEY_BASE_PREVIOUS")
+         )
 
   config :joken, default_signer: Engram.RuntimeConfig.jwt_secret!(System.get_env("JWT_SECRET"))
 

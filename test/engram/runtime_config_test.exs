@@ -473,6 +473,27 @@ defmodule Engram.RuntimeConfigTest do
     end
   end
 
+  describe "secret_key_base_previous!/1" do
+    test "unset or empty is nil: only the current key verifies" do
+      assert RuntimeConfig.secret_key_base_previous!(nil) == nil
+      assert RuntimeConfig.secret_key_base_previous!("") == nil
+    end
+
+    # The prod runbook mints SECRET_KEY_BASE as `openssl rand -base64 48 |
+    # tr -d "=+/" | cut -c1-64`, usually ~62 bytes. The old key must load
+    # back as the previous one, or the rotation crashes boot.
+    test "a key from the prod runbook (under 64 bytes) is accepted" do
+      old = String.duplicate("k", 61)
+      assert RuntimeConfig.secret_key_base_previous!(old) == old
+    end
+
+    test "a short key refuses to boot" do
+      assert_raise RuntimeError, ~r/SECRET_KEY_BASE_PREVIOUS/, fn ->
+        RuntimeConfig.secret_key_base_previous!(String.duplicate("k", 31))
+      end
+    end
+  end
+
   describe "database_ssl/2" do
     test "returns [] when DATABASE_SSL is off (self-host / local pg)" do
       assert RuntimeConfig.database_ssl(getenv(%{}), "db.local") == []
