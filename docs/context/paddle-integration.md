@@ -52,7 +52,7 @@ Paddle signs each notification:
 Paddle-Signature: ts=<unix_seconds>;h1=<hex_hmac_sha256>
 ```
 
-The signed payload is `"<ts>:<body>"` (colon, not period — different from Stripe). The MAC is HMAC-SHA256 keyed with `PADDLE_NOTIFICATION_SECRET`. We reject any signature older than 300 seconds to prevent replay. Verification reuses `EngramWeb.Plugs.CacheRawBody` (registered in `endpoint.ex`) which preserves the raw body for HMAC re-computation.
+The signed payload is `"<ts>:<body>"` (colon, not period — different from Stripe). The MAC is HMAC-SHA256 keyed with `PADDLE_NOTIFICATION_SECRET`, which may list several comma-separated secrets; any secret matching any `h1=` in the header passes (rotation steps: `Engram.Webhooks.Paddle` moduledoc). We reject any signature older than 300 seconds to prevent replay. Verification reuses `EngramWeb.Plugs.CacheRawBody` (registered in `endpoint.ex`) which preserves the raw body for HMAC re-computation.
 
 ## `custom_data` contract
 

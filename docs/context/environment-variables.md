@@ -200,7 +200,7 @@ Paddle is the Merchant-of-Record. Server keys gate API calls; the client token f
 |----------|---------|---------|
 | `PADDLE_ENV` | `sandbox` | `sandbox` or `production`. |
 | `PADDLE_API_KEY` | unset | Server-side key; also gates `billing_enabled`. |
-| `PADDLE_NOTIFICATION_SECRET` | unset | Webhook signing secret. |
+| `PADDLE_NOTIFICATION_SECRET` | unset | Webhook signing secret. Comma-separated to rotate (`old,new`); see `Engram.Webhooks.Paddle`. Unset rejects every Paddle webhook with 400. |
 | `PADDLE_CLIENT_TOKEN` | unset | Public token for the overlay. |
 | `PADDLE_STARTER_MONTHLY_PRICE_ID` | unset | Starter monthly `pri_*`. |
 | `PADDLE_STARTER_ANNUAL_PRICE_ID` | unset | Starter annual `pri_*`. |
