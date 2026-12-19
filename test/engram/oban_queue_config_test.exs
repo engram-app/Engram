@@ -82,6 +82,13 @@ defmodule Engram.ObanQueueConfigTest do
     assert runtime =~ "queues: [attachment_verify_v3: n]"
   end
 
+  # Spec 2026-12-18 section 7.2: ChatGPT file pulls are network bound, so
+  # they get their own lane of 2 per node and never take a v3 seal slot.
+  test "ChatGPT file imports run on their own queue of 2" do
+    assert worker_queue(Engram.Workers.ImportRemoteAttachments) == :attachment_import
+    assert configured_queue_limit(:attachment_import) == 2
+  end
+
   test "the JWKS sweep runs on its own queue" do
     assert worker_queue(Engram.Workers.CimdJwksRefresh) == :cimd_refresh
   end

@@ -1,0 +1,981 @@
+defmodule Engram.Attachments.RemoteImport do
+  @moduledoc """
+  The ChatGPT file import (layer 3 of spec
+  `docs/superpowers/specs/2026-12-18-mcp-any-client-upload.md`, sections 7
+  and 8): ChatGPT hands the `import_chat_files` tool a `download_url` per
+  file (`_meta["openai/fileParams"]`), and the server pulls each file
+  itself into the vault.
+
+  Request side (`start/5`, `status/3`): cheap checks only (flag, count,
+  each URL's shape and host, the folder), then an `import` upload link
+  (`UploadLinks.import_link/5`, the authorization envelope: vault, folder,
+  file and byte limits, sources sealed under the user's DEK) and one
+  `Engram.Workers.ImportRemoteAttachments` job whose args are the link id
+  and the user id only. No URL ever goes into job args, logs or telemetry.
+
+  Job side (`run/2`), one file at a time, re-reading the link's results
+  before each:
+
+    1. The pull (`Engram.Attachments.RemoteFetch`): guard, allowlist,
+       pinned connection, redirects re-checked, absolute deadline, streamed
+       size cap on actual bytes, identity encoding only.
+    2. The first bytes are sniffed (`Engram.Attachments.Sniff`) before
+       anything is stored: executables are refused whatever the name, and
+       the shared plan gate (`Attachments.plan_gate/2`) sees the sniffed
+       type, never the claimed `mime_type`.
+    3. Up to `BodyLimits.max_bytes` (the staged spec's own small-file rule):
+       buffered, then `Attachments.upsert_attachment/3` with `no_replace`
+       (the server route; server-sealed v2, every gate). Larger: a staged
+       session (`Direct.start/4` with `seal: :server` and the link), parts
+       uploaded by the server with their SHA-256 pin, then
+       `Direct.complete_staged/3`, which reads ListParts and enqueues
+       `Engram.Workers.SealAttachment`. The per-part sums come from S3's
+       ListParts and only `Engram.Attachments.Seal` opens them; this
+       module has no seal code of its own.
+
+  A staged start refused for the open-session cap, the v3 hourly budget or
+  a busy lane is not terminal: the file waits and the job snoozes
+  #{30} s, bounded by the source URL's expiry and `purge_after - 1 h`.
+  A file starts only while `now + its deadline < purge_after - 60 s`, so
+  the row always outlives its job.
+
+  Off as a whole (`enabled?/0`) without the `mcp_file_params` flag (which
+  requires `mcp_upload_links`) or without a staging bucket; files over the
+  single request additionally need `mcp_staged_uploads`.
+  """
+
+  alias Engram.Accounts
+  alias Engram.Accounts.User
+  alias Engram.Attachments
+  alias Engram.Attachments.Direct
+  alias Engram.Attachments.RemoteFetch
+  alias Engram.Attachments.Sniff
+  alias Engram.Attachments.Upload
+  alias Engram.Attachments.UploadLink
+  alias Engram.Attachments.UploadLinks
+  alias Engram.Attachments.Uploads
+  alias Engram.Logger.Metadata
+  alias Engram.Notes.PathSanitizer
+  alias Engram.Storage
+  alias Engram.Storage.MimeWhitelist
+  alias Engram.Workers.ImportRemoteAttachments
+
+  require Logger
+
+  @max_files 20
+  @max_file_id_bytes 256
+  @max_name_bytes 255
+  @snooze_s 30
+  # A file starts only if its deadline ends this long before `purge_after`.
+  @purge_margin_s 60
+  # A waiting file stops waiting this long before `purge_after`.
+  @wait_margin_s 3600
+
+  # Not terminal: the job still owns these files.
+  @open ~w(pending waiting)
+  # Terminal, but a re-run with fresh URLs pulls the file again.
+  @retryable ~w(source_expired source_error transport_error timeout disabled link_unavailable)
+  # Done, or handed to the seal lane.
+  @success ~w(committed sealing)
+
+  @doc "Most files one call imports."
+  def max_files, do: @max_files
+
+  @doc "The result codes a re-run resets to `pending` (with a fresh URL)."
+  def retryable, do: @retryable
+
+  @doc """
+  Whether the import is on: the `mcp_file_params` flag with upload links on
+  (`UploadLinks.enabled?(:file_params)`) and a configured staging bucket.
+  One predicate for the listing, the handler and the job.
+  """
+  @spec enabled?() :: boolean()
+  def enabled?, do: UploadLinks.enabled?(:file_params) and Storage.staging_bucket() != nil
+
+  # ── The probe (spec section 7.1) ──────────────────────────────────
+
+  @doc """
+  The shape of a `files` argument, with no value in it: per item its field
+  names and JSON types, a `download_url` replaced by its scheme and host
+  plus its query parameter NAMES and a length bucket. What the P5 probe
+  records, so the real ChatGPT argument shape and download host can be
+  confirmed on staging before anything is stored.
+  """
+  @spec shape(term()) :: %{items: non_neg_integer(), fields: [String.t()], hosts: [String.t()]}
+  def shape(files) when is_list(files) do
+    items = Enum.take(files, @max_files)
+
+    %{
+      items: length(files),
+      fields:
+        items
+        |> Enum.flat_map(&field_shapes/1)
+        |> Enum.uniq()
+        |> Enum.sort(),
+      hosts:
+        items
+        |> Enum.flat_map(fn
+          %{"download_url" => url} when is_binary(url) -> [host(url)]
+          _ -> []
+        end)
+        |> Enum.uniq()
+        |> Enum.sort()
+    }
+  end
+
+  def shape(_files), do: %{items: 0, fields: [], hosts: []}
+
+  defp field_shapes(%{} = item) do
+    Enum.map(item, fn
+      {"download_url", url} when is_binary(url) ->
+        uri = URI.parse(url)
+
+        params =
+          (uri.query || "")
+          |> URI.query_decoder()
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.take(12)
+          |> Enum.join(",")
+
+        "download_url:#{uri.scheme}://#{uri.host} params=[#{params}] len=#{bucket(byte_size(url))}"
+
+      {key, value} ->
+        "#{key}:#{json_type(value)}"
+    end)
+  end
+
+  defp field_shapes(other), do: ["item:#{json_type(other)}"]
+
+  defp json_type(v) when is_binary(v), do: "string"
+  defp json_type(v) when is_integer(v) or is_float(v), do: "number"
+  defp json_type(v) when is_boolean(v), do: "boolean"
+  defp json_type(nil), do: "null"
+  defp json_type(v) when is_list(v), do: "array"
+  defp json_type(v) when is_map(v), do: "object"
+  defp json_type(_v), do: "other"
+
+  defp bucket(n) when n <= 256, do: "<=256"
+  defp bucket(n) when n <= 1024, do: "<=1024"
+  defp bucket(n) when n <= 2048, do: "<=2048"
+  defp bucket(_n), do: ">2048"
+
+  defp host(url), do: url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+
+  @doc """
+  Records a `files` argument's shape (`shape/1`) to telemetry
+  (`[:engram, :mcp, :file_params]`) and one info line: names, types and
+  hosts only, never a URL, name or byte.
+  """
+  @spec record_shape(String.t(), term()) :: map()
+  def record_shape(tool, files) do
+    shape = shape(files)
+
+    :telemetry.execute([:engram, :mcp, :file_params], %{items: shape.items}, %{
+      tool: tool,
+      hosts: shape.hosts,
+      fields: shape.fields
+    })
+
+    Logger.info(
+      "mcp_file_params_shape",
+      Metadata.with_category(:info, :lifecycle,
+        tool: tool,
+        file_params_hosts: Enum.join(shape.hosts, ","),
+        file_params_shape: Enum.join(shape.fields, ";")
+      )
+    )
+
+    shape
+  end
+
+  # ── Request side ──────────────────────────────────────────────────
+
+  @doc """
+  The `files` argument, checked: 1 to #{@max_files} objects, each with a
+  `download_url` that passes `RemoteFetch.validate/1` (shape and host, no
+  DNS) and a unique non-empty `file_id`; `name` and `mime_type` are kept as
+  optional strings (the name is sanitized at import, the type is never
+  trusted). `{:ok, files}`, `{:error, {:invalid, field}}` or `{:error,
+  {:refused, reason}}` for a URL the rules refuse.
+  """
+  @spec cast_files(term()) :: {:ok, [map()]} | {:error, term()}
+  def cast_files(files) when is_list(files) and files != [] and length(files) <= @max_files do
+    files
+    |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
+      case cast_file(file) do
+        {:ok, f} -> {:cont, {:ok, [f | acc]}}
+        err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, cast} ->
+        cast = Enum.reverse(cast)
+        ids = Enum.map(cast, & &1["file_id"])
+
+        if length(Enum.uniq(ids)) == length(ids),
+          do: {:ok, cast},
+          else: {:error, {:invalid, :file_id}}
+
+      err ->
+        err
+    end
+  end
+
+  def cast_files(_files), do: {:error, {:invalid, :files}}
+
+  defp cast_file(%{"download_url" => url, "file_id" => id} = file)
+       when is_binary(url) and is_binary(id) and id != "" and
+              byte_size(id) <= @max_file_id_bytes do
+    with :ok <- refused(RemoteFetch.validate(url)),
+         {:ok, name} <- optional_string(file["name"], :name),
+         {:ok, mime} <- optional_string(file["mime_type"], :mime_type) do
+      {:ok, %{"download_url" => url, "file_id" => id, "name" => name, "mime_type" => mime}}
+    end
+  end
+
+  defp cast_file(%{"download_url" => url}) when not is_binary(url),
+    do: {:error, {:invalid, :download_url}}
+
+  defp cast_file(%{"download_url" => _}), do: {:error, {:invalid, :file_id}}
+  defp cast_file(_file), do: {:error, {:invalid, :download_url}}
+
+  defp refused(:ok), do: :ok
+  defp refused({:error, reason}), do: {:error, {:refused, reason}}
+
+  defp optional_string(nil, _field), do: {:ok, nil}
+  defp optional_string(v, _field) when is_binary(v) and byte_size(v) <= 1024, do: {:ok, v}
+  defp optional_string(_v, field), do: {:error, {:invalid, field}}
+
+  @doc """
+  Starts (or, for the same file ids, re-runs) an import of `files` into
+  `vault`'s `folder` and enqueues its job. `{:ok, link}` or `{:error,
+  reason}` (`:disabled`, `:invalid_path`, ...). `opts[:issuer]` ties the
+  import to the calling credential.
+  """
+  @spec start(User.t(), map(), term(), [map()], keyword()) ::
+          {:ok, UploadLink.t()} | {:error, term()}
+  def start(user, vault, folder, files, opts \\ []) do
+    with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
+         {:ok, link, _} <-
+           UploadLinks.import_link(user, vault, folder, files,
+             issuer: opts[:issuer],
+             retryable: @retryable
+           ) do
+      :ok = enqueue(link)
+      {:ok, link}
+    end
+  end
+
+  @doc """
+  Enqueues the link's job when it still has open files (unique on the link,
+  so a re-run while it is queued or running adds nothing: that job re-reads
+  the results before every file).
+  """
+  @spec enqueue(UploadLink.t()) :: :ok
+  def enqueue(%UploadLink{} = link) do
+    if Enum.any?(link.results || %{}, fn {_id, r} -> r["status"] in @open end) do
+      {:ok, _job} =
+        Oban.insert(
+          ImportRemoteAttachments.new(%{"link_id" => link.id, "user_id" => link.user_id})
+        )
+
+      :ok
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  Every file's result, in `files` order: `%{"file_id", "status"}` plus
+  `"attachment_id"` or `"upload_id"` when known. A `sealing` file is
+  refreshed from its staged session (`committed`, `failed`, ...).
+  """
+  @spec status(User.t(), map(), UploadLink.t()) :: [map()]
+  def status(user, vault, %UploadLink{} = link) do
+    link = UploadLinks.get_import(user, link.id) || link
+    results = link.results || %{}
+
+    results
+    |> Enum.map(fn {file_id, r} ->
+      Map.put(refresh_sealing(user, vault, r), "file_id", file_id)
+    end)
+  end
+
+  defp refresh_sealing(user, vault, %{"status" => "sealing", "upload_id" => id} = r) do
+    case Uploads.fetch(user, vault, id, true) do
+      {:ok, %Upload{} = up} ->
+        case Uploads.staged_status(up) do
+          %{status: "committed"} -> Map.put(r, "status", "committed")
+          %{status: "failed"} -> Map.put(r, "status", "seal_failed")
+          %{status: "superseded"} -> Map.put(r, "status", "superseded")
+          _ -> r
+        end
+
+      _ ->
+        r
+    end
+  end
+
+  defp refresh_sealing(_user, _vault, r), do: r
+
+  @doc "Whether a result status is final for the import job."
+  @spec terminal?(String.t()) :: boolean()
+  def terminal?(status), do: status not in @open
+
+  @doc "Whether a result status is a success (stored, or sealing)."
+  @spec success?(String.t()) :: boolean()
+  def success?(status), do: status in @success
+
+  # ── Job side ──────────────────────────────────────────────────────
+
+  @doc """
+  One run of the import job for `args` (`link_id`, `user_id`): `:ok` when
+  every file ended (its sources nulled), or `{:snooze, seconds}`.
+
+  `opts` (tests): `fetch` (`RemoteFetch.stream/4` options, e.g. a
+  `resolve`), `now` (a `DateTime` function), `run_budget_ms`.
+  """
+  @spec run(map(), keyword()) :: :ok | {:snooze, 1 | 30}
+  def run(%{"link_id" => link_id, "user_id" => user_id}, opts \\ []) do
+    ctx = %{
+      started: System.monotonic_time(:millisecond),
+      done: 0,
+      # Files start only while their deadline ends inside this, so the last
+      # one still has the store margin before the job's timeout.
+      budget: Keyword.get(opts, :run_budget_ms, RemoteFetch.max_deadline_ms()),
+      fetch: Keyword.get(opts, :fetch, []),
+      now: Keyword.get(opts, :now, fn -> DateTime.utc_now(:second) end)
+    }
+
+    with %User{} = user <- Accounts.get_user(user_id),
+         user = Engram.Billing.with_subscription(user),
+         %UploadLink{} = link <- UploadLinks.get_import(user, link_id) do
+      prepare(user, link, ctx)
+    else
+      # The account or the link is gone (purged, deleted): nothing to do.
+      _ -> :ok
+    end
+  end
+
+  defp prepare(user, link, ctx) do
+    with :ok <- check(enabled?(), "disabled"),
+         :ok <- check(UploadLinks.issuer_live?(link), "link_unavailable"),
+         {:ok, vault} <- vault(user, link),
+         {:ok, folder} <- UploadLinks.folder(user, link),
+         {:ok, sources} <- UploadLinks.sources(user, link) do
+      loop(user, Map.merge(ctx, %{vault: vault, folder: folder, sources: sources}), link)
+    else
+      {:end, code} -> end_open(user, link, code)
+      {:error, _} -> end_open(user, link, "link_unavailable")
+    end
+  end
+
+  defp check(true, _code), do: :ok
+  defp check(false, code), do: {:end, code}
+
+  defp vault(user, link) do
+    case Engram.Vaults.get_vault(user, link.vault_id) do
+      {:ok, vault} -> {:ok, vault}
+      _ -> {:end, "vault_gone"}
+    end
+  end
+
+  # Re-reads the link before each file: a re-run may have reset files (and
+  # sealed fresh URLs) while this job was queued or running.
+  defp loop(user, ctx, link) do
+    link = UploadLinks.get_import(user, link.id)
+
+    cond do
+      link == nil ->
+        :ok
+
+      not enabled?() ->
+        end_open(user, link, "disabled")
+
+      true ->
+        {:ok, sources} = sources_for(user, link, ctx)
+        results = link.results || %{}
+
+        case Enum.find(sources, &((results[&1["file_id"]] || %{})["status"] in @open)) do
+          nil -> finish(user, link)
+          file -> next(user, ctx, link, file, results[file["file_id"]] || %{})
+        end
+    end
+  end
+
+  defp sources_for(user, link, ctx) do
+    case UploadLinks.sources(user, link) do
+      {:ok, [_ | _]} = ok -> ok
+      _ -> {:ok, ctx.sources}
+    end
+  end
+
+  defp finish(user, link) do
+    if Enum.all?(link.results || %{}, fn {_id, r} -> terminal?(r["status"]) end),
+      do: UploadLinks.drop_sources(user, link)
+
+    :ok
+  end
+
+  defp next(user, ctx, link, file, result) do
+    now = ctx.now.()
+    cap = file_cap(user, link, result)
+    deadline_ms = RemoteFetch.deadline_ms(max(cap, 0))
+    ends = DateTime.add(now, div(deadline_ms, 1000) + 1)
+    url_expiry = url_expiry(file["download_url"])
+    elapsed = System.monotonic_time(:millisecond) - ctx.started
+
+    cond do
+      # The row must outlive the fetch: a file whose deadline crosses
+      # `purge_after - 60 s` is not started (the sweep would delete the
+      # row under it), and neither is anything after it.
+      DateTime.compare(ends, DateTime.add(link.purge_after, -@purge_margin_s)) != :lt ->
+        end_open(user, link, "source_expired")
+
+      # A signed URL is checked when the request arrives, so its expiry
+      # gates only the start; a body already flowing finishes after it.
+      url_expiry != nil and DateTime.compare(now, url_expiry) != :lt ->
+        record(user, link, file, result, %{"status" => "source_expired"}, ctx)
+
+      # This run would end inside the file: let a fresh run take it (the
+      # first file of a run always starts; its deadline is at most
+      # `RemoteFetch.max_deadline_ms/0`).
+      ctx.done > 0 and elapsed + deadline_ms > ctx.budget ->
+        {:snooze, 1}
+
+      cap <= 0 ->
+        record(user, link, file, result, %{"status" => "link_limit"}, ctx)
+
+      true ->
+        case import_file(user, ctx, link, file, result, cap) do
+          :waiting -> wait(user, ctx, link, file, result, url_expiry)
+          outcome -> record(user, link, file, result, outcome, ctx)
+        end
+    end
+  end
+
+  defp record(user, link, file, result, outcome, ctx) do
+    :ok =
+      UploadLinks.put_result(
+        user,
+        link,
+        file["file_id"],
+        Map.merge(drop_attempt(result), outcome)
+      )
+
+    loop(user, %{ctx | done: ctx.done + 1}, link)
+  end
+
+  # A file the open-session cap, the v3 budget or a busy lane refused waits
+  # #{@snooze_s} s, while its URL can still start and the row has an hour
+  # left; past that it ends `source_expired` (a re-run recovers it).
+  defp wait(user, ctx, link, file, result, url_expiry) do
+    retry_at = DateTime.add(ctx.now.(), @snooze_s)
+    bound = DateTime.add(link.purge_after, -@wait_margin_s)
+
+    bound =
+      if url_expiry && DateTime.compare(url_expiry, bound) == :lt, do: url_expiry, else: bound
+
+    if DateTime.compare(retry_at, bound) == :lt do
+      :ok =
+        UploadLinks.put_result(
+          user,
+          link,
+          file["file_id"],
+          Map.put(drop_attempt(result), "status", "waiting")
+        )
+
+      {:snooze, @snooze_s}
+    else
+      record(user, link, file, result, %{"status" => "source_expired"}, ctx)
+    end
+  end
+
+  defp drop_attempt(result), do: Map.drop(result, ["reserved_bytes", "attempt_upload_id"])
+
+  defp end_open(user, link, code) do
+    for {file_id, r} <- link.results || %{}, r["status"] in @open do
+      :ok = UploadLinks.put_result(user, link, file_id, Map.put(drop_attempt(r), "status", code))
+    end
+
+    :ok = UploadLinks.drop_sources(user, link)
+    :ok
+  end
+
+  # The most this file may stream: the plan's file cap (or the staged
+  # ceiling), and the link's bytes left, counting back what an abandoned
+  # attempt of this same file reserved.
+  defp file_cap(user, link, result) do
+    reserved = result["reserved_bytes"] || 0
+    min(Direct.staged_max_bytes(user), link.max_bytes - link.used_bytes + reserved)
+  end
+
+  # Common signed-URL expiry parameters, when present: Azure SAS `se`,
+  # S3 `X-Amz-Date` + `X-Amz-Expires`, CloudFront `Expires`. Unknown: nil
+  # (the purge bound still holds).
+  @doc false
+  def url_expiry(url) when is_binary(url) do
+    q = url |> URI.parse() |> Map.get(:query) |> to_string() |> URI.decode_query()
+
+    cond do
+      se = q["se"] ->
+        case DateTime.from_iso8601(se) do
+          {:ok, dt, _} -> DateTime.truncate(dt, :second)
+          _ -> nil
+        end
+
+      (date = q["X-Amz-Date"]) && q["X-Amz-Expires"] ->
+        amz_expiry(date, q["X-Amz-Expires"])
+
+      exp = q["Expires"] ->
+        case Integer.parse(exp) do
+          {unix, ""} -> DateTime.from_unix!(unix)
+          _ -> nil
+        end
+
+      true ->
+        nil
+    end
+  rescue
+    _ in [ArgumentError, URI.Error] -> nil
+  end
+
+  defp amz_expiry(
+         <<y::binary-4, m::binary-2, d::binary-2, "T", h::binary-2, mi::binary-2, s::binary-2,
+           "Z">>,
+         expires
+       ) do
+    with {secs, ""} <- Integer.parse(expires),
+         {:ok, dt, _} <- DateTime.from_iso8601("#{y}-#{m}-#{d}T#{h}:#{mi}:#{s}Z") do
+      DateTime.add(dt, secs)
+    else
+      _ -> nil
+    end
+  end
+
+  defp amz_expiry(_date, _expires), do: nil
+
+  # ── One file ──────────────────────────────────────────────────────
+
+  # Pulls one file and stores it: an outcome map, or `:waiting`.
+  defp import_file(user, ctx, link, file, result, cap) do
+    started = System.monotonic_time(:millisecond)
+    :ok = settle_attempt(user, ctx.vault, link, result)
+    upload_id = Ecto.UUID.generate()
+
+    # Recorded before anything opens, so a run killed mid-file finds and
+    # settles this attempt's session on its next run.
+    :ok =
+      UploadLinks.put_result(
+        user,
+        link,
+        file["file_id"],
+        result
+        |> drop_attempt()
+        |> Map.merge(%{"status" => "pending", "attempt_upload_id" => upload_id})
+      )
+
+    state = %{
+      user: user,
+      vault: ctx.vault,
+      link: link,
+      folder: ctx.folder,
+      file: file,
+      upload_id: upload_id,
+      mode: nil,
+      path: nil,
+      mime: nil,
+      length: nil,
+      head: "",
+      admitted?: false,
+      buf: [],
+      buf_bytes: 0,
+      part: 1,
+      session: nil
+    }
+
+    outcome =
+      file["download_url"]
+      |> RemoteFetch.stream(Keyword.merge([cap: cap], ctx.fetch), state, &consume/2)
+      |> store(%{
+        user: user,
+        vault: ctx.vault,
+        link: link,
+        id: upload_id,
+        file: file,
+        result: result
+      })
+
+    telemetry(outcome, started)
+    outcome
+  end
+
+  # A previous attempt of this file left a reservation or a session (a run
+  # killed mid-file): give the link back its file and bytes, and abort the
+  # session unless it already went on to seal or commit.
+  defp settle_attempt(user, vault, link, result) do
+    if n = result["reserved_bytes"], do: :ok = UploadLinks.release(user, link, n)
+
+    with id when is_binary(id) <- result["attempt_upload_id"],
+         {:ok,
+          %Upload{completed_at: nil, sealing_at: nil, seal_error: nil, superseded_at: nil} = up} <-
+           Uploads.fetch(user, vault, id, true) do
+      :ok = Uploads.abort(user, vault, id)
+      :ok = UploadLinks.release(user, link, up.size_bytes)
+    end
+
+    :ok
+  end
+
+  # The stream consumer, run in the fetch's own process.
+  defp consume({:headers, meta}, state) do
+    small = EngramWeb.BodyLimits.max_bytes()
+    staged? = Direct.staged_offered?()
+
+    length = meta.content_length
+
+    case target_path(state, meta.filename) do
+      {:error, code} ->
+        {:halt, {:error, code}}
+
+      {:ok, _path} when length != nil and length > small and not staged? ->
+        {:halt, {:error, "too_large_for_import"}}
+
+      {:ok, path} when length != nil and length > small ->
+        {:cont, %{state | mode: :staged, path: path, length: length}}
+
+      {:ok, path} ->
+        {:cont, %{state | mode: :buffer, path: path, length: length}}
+    end
+  end
+
+  defp consume({:data, data}, %{mode: :buffer} = state) do
+    bytes = state.buf_bytes + byte_size(data)
+
+    # No length and past the single request: the staged route needs the
+    # size up front, so this pull cannot continue.
+    if bytes > EngramWeb.BodyLimits.max_bytes() do
+      {:halt, {:error, "length_required"}}
+    else
+      state
+      |> Map.merge(%{buf: [state.buf, data], buf_bytes: bytes})
+      |> admit_when_ready(false)
+    end
+  end
+
+  defp consume({:data, data}, %{mode: :staged} = state) do
+    state = %{state | buf: [state.buf, data], buf_bytes: state.buf_bytes + byte_size(data)}
+
+    with {:cont, state} <- admit_when_ready(state, false) do
+      # The session opens only once the sniffed type is known.
+      if state.admitted? do
+        with {:cont, state} <- open_session(state), do: flush_parts(state, false)
+      else
+        {:cont, state}
+      end
+    end
+  end
+
+  defp consume({:done, _bytes}, %{mode: :buffer} = state) do
+    case admit_when_ready(state, true) do
+      {:cont, state} ->
+        {:halt, {:small, IO.iodata_to_binary(state.buf), state.path, state.mime}}
+
+      halt ->
+        halt
+    end
+  end
+
+  defp consume({:done, _bytes}, %{mode: :staged} = state) do
+    with {:cont, state} <- admit_when_ready(state, true),
+         {:cont, state} <- open_session(state),
+         {:cont, _state} <- flush_parts(state, true) do
+      {:halt, {:staged, state.upload_id}}
+    end
+  end
+
+  defp consume(_event, _state), do: {:halt, {:error, "source_error"}}
+
+  # Sniffs the first bytes once they are in (or the file ended): refuses an
+  # executable, derives the type to store from the bytes, and runs the plan
+  # gate and the blocklist on it before anything is stored.
+  defp admit_when_ready(%{admitted?: true} = state, _done?), do: {:cont, state}
+
+  defp admit_when_ready(state, done?) do
+    if done? or state.buf_bytes >= Sniff.head_bytes() do
+      head =
+        state.buf
+        |> IO.iodata_to_binary()
+        |> binary_part(0, min(state.buf_bytes, Sniff.head_bytes()))
+
+      case admit(state.user, head, state.path) do
+        {:ok, mime} -> {:cont, %{state | admitted?: true, mime: mime}}
+        {:error, code} -> {:halt, {:error, code}}
+      end
+    else
+      {:cont, state}
+    end
+  end
+
+  @doc false
+  # Public for its test: the sniff-then-gate decision on a file's first bytes.
+  def admit(user, head, path) do
+    mime = Sniff.effective_mime(head, MimeWhitelist.detect_mime(path))
+
+    with false <- Sniff.executable?(head),
+         :ok <- Attachments.plan_gate(user, mime),
+         :ok <- MimeWhitelist.check(mime, path) do
+      {:ok, mime}
+    else
+      true -> {:error, "executable_refused"}
+      {:error, reason} -> {:error, code(reason)}
+    end
+  end
+
+  # The staged session, opened once the type is known: on the staged spec's
+  # interface (`seal: :server`, the link as the scope), in the staging
+  # bucket. Refusals that clear with time (open-session cap, v3 budget or
+  # lane) wait; the rest end the file.
+  defp open_session(%{session: nil} = state) do
+    item = %{
+      "client_upload_id" => state.upload_id,
+      "path" => state.path,
+      "size_bytes" => state.length,
+      "mime_type" => state.mime,
+      "mtime" => System.os_time(:second) * 1.0
+    }
+
+    case Direct.start(state.user, state.vault, [item], seal: :server, link: state.link) do
+      {:ok, [{:ok, %{upload_id: id}}]} ->
+        case Uploads.fetch(state.user, state.vault, id, true) do
+          {:ok, up} -> {:cont, %{state | session: up}}
+          _ -> {:halt, {:error, "transport_error"}}
+        end
+
+      {:ok, [{:committed, att}]} ->
+        {:halt, {:committed, att}}
+
+      {:ok, [{:staged, status}]} ->
+        {:halt, {:staged_status, status}}
+
+      {:ok, [{:error, reason}]} ->
+        {:halt, start_refusal(reason)}
+
+      {:error, reason} ->
+        {:halt, start_refusal(reason)}
+    end
+  end
+
+  defp open_session(state), do: {:cont, state}
+
+  defp start_refusal(:too_many_uploads), do: :waiting
+  defp start_refusal({:format_unsupported, _why}), do: :waiting
+  defp start_refusal({:staged_unavailable, why}) when why in [:busy, :budget], do: :waiting
+  defp start_refusal({:staged_unavailable, _why}), do: {:error, "too_large_for_import"}
+
+  defp start_refusal(reason) when reason in [:rotation_in_progress, :rotation_draining],
+    do: :waiting
+
+  defp start_refusal({:rotation_in_progress, _}), do: :waiting
+  defp start_refusal(reason), do: {:error, code(reason)}
+
+  # Uploads every full part held (all of it at the end), each with its
+  # SHA-256 pin, the one S3 checks: at most one part in memory.
+  defp flush_parts(%{session: %Upload{} = up} = state, done?) do
+    size = up.part_size
+
+    if state.buf_bytes >= size or (done? and state.buf_bytes > 0) do
+      bin = IO.iodata_to_binary(state.buf)
+      take = min(size, byte_size(bin))
+      <<part::binary-size(^take), rest::binary>> = bin
+
+      case upload_part(up, state.part, part) do
+        :ok ->
+          flush_parts(
+            %{state | buf: rest, buf_bytes: byte_size(rest), part: state.part + 1},
+            done?
+          )
+
+        {:error, _} ->
+          {:halt, {:error, "transport_error"}}
+      end
+    else
+      {:cont, state}
+    end
+  end
+
+  defp upload_part(%Upload{} = up, n, chunk) do
+    sum = Base.encode64(:crypto.hash(:sha256, chunk))
+    opts = [checksum_sha256: sum] ++ Storage.staging_opts()
+
+    case Storage.adapter().upload_part(up.storage_key, up.s3_upload_id, n, chunk, opts) do
+      {:ok, _etag} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  # The vault path: the folder plus a sanitized basename of the `name`
+  # argument, else the response's `Content-Disposition`, else the file id.
+  defp target_path(state, disposition) do
+    name =
+      [state.file["name"], disposition, state.file["file_id"]]
+      |> Enum.map(&basename/1)
+      |> Enum.find(&(&1 != ""))
+
+    path =
+      if state.folder == "", do: name, else: state.folder <> "/" <> to_string(name)
+
+    path = PathSanitizer.sanitize(path || "")
+
+    with :ok <- PathSanitizer.check(path),
+         true <- path != "" and (state.folder == "" or PathSanitizer.under?(path, state.folder)) do
+      {:ok, path}
+    else
+      _ -> {:error, "invalid_name"}
+    end
+  end
+
+  defp basename(nil), do: ""
+
+  defp basename(name) when is_binary(name) do
+    base =
+      name
+      |> String.replace("\\", "/")
+      |> String.split("/")
+      |> List.last()
+      |> to_string()
+      |> String.trim()
+
+    if base in [".", ".."], do: "", else: truncate(base)
+  end
+
+  defp truncate(base) when byte_size(base) <= @max_name_bytes, do: base
+  defp truncate(base), do: base |> String.slice(0, 200)
+
+  # After the pull: store a small file through the server route, complete a
+  # staged one, or settle a failure (abort its session, give back what it
+  # reserved). The small file's reservation is recorded before the write,
+  # so a run killed between the two gives it back on the next run.
+  defp store({:ok, {:small, body, path, mime}}, %{user: user, link: link} = c) do
+    size = byte_size(body)
+
+    {:ok, reservation} =
+      Engram.Repo.with_tenant(user.id, fn -> UploadLinks.reserve(link, size) end)
+
+    case reservation do
+      :ok ->
+        :ok =
+          UploadLinks.put_result(
+            user,
+            link,
+            c.file["file_id"],
+            c.result
+            |> drop_attempt()
+            |> Map.merge(%{"status" => "pending", "reserved_bytes" => size})
+          )
+
+        case Attachments.upsert_attachment(user, c.vault, %{
+               content: body,
+               path: path,
+               mime_type: mime,
+               mtime: System.os_time(:second),
+               no_replace: true
+             }) do
+          {:ok, att} ->
+            %{"status" => "committed", "attachment_id" => att.id, "route" => "server"}
+
+          {:error, reason} ->
+            :ok = UploadLinks.release(user, link, size)
+            %{"status" => code(reason)}
+        end
+
+      {:error, reason} ->
+        %{"status" => code(reason)}
+    end
+  end
+
+  defp store({:ok, {:staged, id}}, c) do
+    case Direct.complete_staged(c.user, c.vault, id) do
+      {:ok, {:sealing, _}} ->
+        %{"status" => "sealing", "upload_id" => id, "route" => "staged"}
+
+      {:ok, {:committed, att}} ->
+        %{"status" => "committed", "attachment_id" => att.id, "route" => "staged"}
+
+      {:ok, {:staged, status}} ->
+        staged_outcome(status, id)
+
+      {:error, reason} ->
+        abandon(c, code(reason))
+    end
+  end
+
+  defp store({:ok, {:committed, att}}, _c),
+    do: %{"status" => "committed", "attachment_id" => att.id}
+
+  defp store({:ok, {:staged_status, status}}, c), do: staged_outcome(status, c.id)
+
+  defp store({:ok, :waiting}, c) do
+    _ = abandon(c, "waiting")
+    :waiting
+  end
+
+  defp store({:ok, {:error, code}}, c), do: abandon(c, code)
+  defp store({:error, refusal}, c), do: abandon(c, fetch_code(refusal))
+
+  defp staged_outcome(%{status: "committed"}, id),
+    do: %{"status" => "committed", "upload_id" => id}
+
+  defp staged_outcome(%{status: "sealing"}, id), do: %{"status" => "sealing", "upload_id" => id}
+  defp staged_outcome(%{status: "failed"}, _id), do: %{"status" => "seal_failed"}
+  defp staged_outcome(%{status: other}, _id), do: %{"status" => other}
+
+  # A failed attempt's staged session (if it opened) is aborted through the
+  # staged session's own abort path, and its link reservation given back.
+  defp abandon(%{user: user, vault: vault, link: link, id: id}, code) do
+    case Uploads.fetch(user, vault, id, true) do
+      {:ok, %Upload{completed_at: nil, sealing_at: nil, seal_error: nil, superseded_at: nil} = up} ->
+        :ok = Uploads.abort(user, vault, id)
+        :ok = UploadLinks.release(user, link, up.size_bytes)
+
+      _ ->
+        :ok
+    end
+
+    %{"status" => code}
+  end
+
+  @doc false
+  # Public for its test: the result code for a transport refusal.
+  def fetch_code({:http_status, s}) when s in [401, 403, 404, 410], do: "source_expired"
+  def fetch_code({:http_status, _s}), do: "source_error"
+  def fetch_code(:redirect_refused), do: "redirect_refused"
+  def fetch_code(:too_large), do: "too_large"
+  def fetch_code(:truncated), do: "source_error"
+  def fetch_code(:encoding_refused), do: "encoding_refused"
+  def fetch_code(:timeout), do: "timeout"
+  def fetch_code(:transport_error), do: "transport_error"
+  def fetch_code(:dns_failure), do: "transport_error"
+  # Everything the guard or the allowlist refuses.
+  def fetch_code(_reason), do: "ssrf_refused"
+
+  defp code(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp code({reason, _}) when is_atom(reason), do: Atom.to_string(reason)
+  defp code({reason, _, _}) when is_atom(reason), do: Atom.to_string(reason)
+  defp code(reason) when is_binary(reason), do: reason
+  defp code(_reason), do: "refused"
+
+  defp telemetry(outcome, started) do
+    {result, route} =
+      case outcome do
+        :waiting -> {"waiting", nil}
+        %{"status" => s} = o -> {s, o["route"]}
+      end
+
+    :telemetry.execute(
+      [:engram, :attachments, :remote_import],
+      %{count: 1, duration_ms: System.monotonic_time(:millisecond) - started},
+      %{result: result, route: route}
+    )
+  end
+end

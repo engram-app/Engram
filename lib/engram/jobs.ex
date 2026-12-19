@@ -237,6 +237,16 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable]
     ],
+    # One job per ChatGPT import link (spec 2026-12-18 section 7.2): no time
+    # window and `executing` included, so a re-run of the tool while the job
+    # runs adds nothing (the job re-reads the link's results before every
+    # file); `completed` excluded, so a re-run after it finished starts one.
+    Engram.Workers.ImportRemoteAttachments => [
+      fields: [:worker, :args],
+      keys: [:link_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ],
     # One sweep chain: each run schedules the next 5 min out, the hourly
     # cron restarts a lost one.
     Engram.Workers.VerifyAttachmentSweep => [period: 240, states: [:available, :scheduled]],

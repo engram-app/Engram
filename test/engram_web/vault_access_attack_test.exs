@@ -545,6 +545,11 @@ defmodule EngramWeb.VaultAccessAttackTest do
     "delete_attachment" => %{"path" => "a.png"},
     "get_attachment_download_target" => %{"path" => "f.txt"},
     "create_upload_link" => %{"folder" => "Inbox"},
+    "import_chat_files" => %{
+      "folder" => "Inbox",
+      "files" => [%{"download_url" => "https://files.oaiusercontent.com/f1", "file_id" => "f1"}]
+    },
+    "probe_chat_files" => %{"files" => [%{"file_id" => "f1"}]},
     "get_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
     "search_notes" => %{"query" => "secret"},
     "list_folder" => %{"folder" => "Dir"},

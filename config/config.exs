@@ -261,7 +261,13 @@ config :engram, Oban,
     # inflate never delays a v2 verify. Per node, about 48 MiB a job. The
     # default; ATTACHMENT_VERIFY_V3_LIMIT in config/runtime.exs overrides it
     # (a task-definition change, no release). ObanQueueConfigTest pins it.
-    attachment_verify_v3: 1
+    attachment_verify_v3: 1,
+    # ChatGPT file imports (Engram.Workers.ImportRemoteAttachments, spec
+    # 2026-12-18 section 7.2). Per node, worker role only (a web node runs
+    # no queues). Pulls are network bound and stay off the v3 lane so they
+    # never starve seals; each job holds at most an 11 MB buffer or one
+    # 8 MiB part. ObanQueueConfigTest pins it.
+    attachment_import: 2
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by
@@ -487,6 +493,10 @@ config :logger, :default_formatter,
     :family_id,
     :field,
     :fields,
+    # The ChatGPT file import probe (`RemoteImport.record_shape/2`): field
+    # names and hosts only, never a URL or a value.
+    :file_params_hosts,
+    :file_params_shape,
     :first_reason,
     :from_table,
     :grant_type,
@@ -628,7 +638,10 @@ config :phoenix, :filter_parameters, [
   # Attachments v3: per-segment sealed lengths (start) and the sealed index
   # (download targets), content fingerprints (spec 2026-12-16 section 7).
   "sealed_len",
-  "segment_index"
+  "segment_index",
+  # The ChatGPT file import (spec 2026-12-18 section 8.4): a signed URL to
+  # the user's file, a bearer secret for its lifetime.
+  "download_url"
 ]
 
 # Key provider defaults (overridden by runtime.exs via env vars)

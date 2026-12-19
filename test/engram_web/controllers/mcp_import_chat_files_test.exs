@@ -1,0 +1,155 @@
+defmodule EngramWeb.McpImportChatFilesTest do
+  @moduledoc """
+  The `import_chat_files` and `probe_chat_files` MCP tools (spec 2026-12-18
+  section 7): dark behind `mcp_file_params` plus a staging bucket, a vault
+  write (import) and a read that stores nothing (probe). The job itself is
+  `Engram.Attachments.RemoteImportTest`'s.
+  """
+  use EngramWeb.ConnCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import ExUnit.CaptureLog
+
+  alias Engram.Attachments.UploadLink
+  alias Engram.MCP.Tools
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+  alias Engram.Workers.ImportRemoteAttachments
+
+  @host "files.oaiusercontent.com"
+
+  setup :authed_api_conn
+
+  setup %{user: user} do
+    for flag <-
+          ~w(direct_attachments attachments_v3 mcp_staged_uploads mcp_upload_links mcp_file_params)a,
+        do: ServiceConfig.put_override(flag, true)
+
+    prev_bucket = Application.get_env(:engram, :storage_staging_bucket)
+    prev_hosts = Application.get_env(:engram, :openai_file_hosts)
+    Application.put_env(:engram, :storage_staging_bucket, "engram-test-upload-staging")
+    Application.put_env(:engram, :openai_file_hosts, [@host])
+
+    on_exit(fn ->
+      Application.put_env(:engram, :storage_staging_bucket, prev_bucket)
+      Application.put_env(:engram, :openai_file_hosts, prev_hosts)
+    end)
+
+    insert(:subscription, user: user, tier: "pro", status: "active")
+    :ok
+  end
+
+  defp files(n),
+    do:
+      for(
+        i <- 1..n,
+        do: %{
+          "download_url" => "https://#{@host}/file-#{i}?sig=SECRET-#{i}",
+          "file_id" => "file-#{i}",
+          "name" => "doc-#{i}.pdf"
+        }
+      )
+
+  test "starts one import job for up to 20 files and reports each file",
+       %{conn: conn, user: user} do
+    body =
+      conn
+      |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(20)})
+      |> json_response(200)
+
+    result = body["result"]
+    refute result["isError"]
+    assert %{"folder" => "Inbox", "done" => false, "files" => rows} = result["structuredContent"]
+    assert length(rows) == 20
+    assert Enum.all?(rows, &(&1["status"] == "pending"))
+
+    [link] = Repo.all(UploadLink, skip_tenant_check: true)
+    assert link.kind == "import" and link.user_id == user.id
+    # The issuing API key is recorded, so revoking it ends the import.
+    assert link.api_key_id != nil
+
+    assert [job] = all_enqueued(worker: ImportRemoteAttachments)
+    assert job.args == %{"link_id" => link.id, "user_id" => user.id}
+    refute inspect(body) =~ "SECRET"
+  end
+
+  test "calling again with the same files polls the same import", %{conn: conn} do
+    args = %{"folder" => "Inbox", "files" => files(2)}
+    conn |> call_tool("import_chat_files", args) |> json_response(200)
+    conn |> recycle() |> call_tool("import_chat_files", args) |> json_response(200)
+
+    assert [_] = Repo.all(UploadLink, skip_tenant_check: true)
+    assert [_] = all_enqueued(worker: ImportRemoteAttachments)
+  end
+
+  test "21 files, a missing file_id or an off-list host are refused, nothing created",
+       %{conn: conn} do
+    for files <- [
+          files(21),
+          [%{"download_url" => "https://#{@host}/x"}],
+          [%{"download_url" => "https://evil.example.com/x", "file_id" => "a"}],
+          [%{"download_url" => "http://#{@host}/x", "file_id" => "a"}]
+        ] do
+      body =
+        conn
+        |> recycle()
+        |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files})
+        |> json_response(200)
+
+      assert body["result"]["isError"], inspect(files)
+    end
+
+    assert Repo.all(UploadLink, skip_tenant_check: true) == []
+    assert all_enqueued(worker: ImportRemoteAttachments) == []
+  end
+
+  test "off without the flag or the staging bucket, pointing to create_upload_link",
+       %{conn: conn} do
+    ServiceConfig.put_override(:mcp_file_params, false)
+
+    text =
+      conn
+      |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
+      |> tool_text()
+
+    assert text =~ "create_upload_link"
+
+    ServiceConfig.put_override(:mcp_file_params, true)
+    Application.put_env(:engram, :storage_staging_bucket, nil)
+
+    body =
+      conn
+      |> recycle()
+      |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
+      |> json_response(200)
+
+    assert body["result"]["isError"]
+    assert Repo.all(UploadLink, skip_tenant_check: true) == []
+  end
+
+  test "the probe stores and fetches nothing, and records only shape and host",
+       %{conn: conn} do
+    Application.put_env(:engram, :openai_file_hosts, [])
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
+
+    log =
+      capture_log(fn ->
+        text = conn |> call_tool("probe_chat_files", %{"files" => files(2)}) |> tool_text()
+        assert text =~ @host
+        assert text =~ "params=[sig]"
+        refute text =~ "SECRET"
+      end)
+
+    refute log =~ "SECRET"
+    refute log =~ "doc-1.pdf"
+    assert_received {[:engram, :mcp, :file_params], ^ref, %{items: 2}, %{hosts: [@host]}}
+    assert Repo.all(UploadLink, skip_tenant_check: true) == []
+    assert all_enqueued(worker: ImportRemoteAttachments) == []
+  end
+
+  test "import is a vault write; the probe is read-only" do
+    refute Tools.read_only?("import_chat_files")
+    assert Tools.writes_vault?("import_chat_files")
+    assert Tools.read_only?("probe_chat_files")
+  end
+end

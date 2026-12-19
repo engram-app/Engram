@@ -72,7 +72,7 @@ defmodule Engram.Attachments.UploadLinks do
   def import_max_seconds, do: @import_max_s
   @doc "Most files one link may take."
   def max_files, do: @max_files
-  @doc "Unredeemed live links one user may hold."
+  @doc "Unredeemed live page links, and open imports, one user may hold."
   def max_unredeemed, do: @max_unredeemed
 
   @doc "The session token prefix (`TokenResolver` routes it here)."
@@ -82,10 +82,13 @@ defmodule Engram.Attachments.UploadLinks do
   Whether a layer of upload links is on. `:links` (the default): the
   `mcp_upload_links` flag (default off) and direct transfer
   (`Direct.enabled?/0`). `:widget`, the MCP Apps upload widget: `:links`
-  plus the `mcp_upload_widget` flag (default off). Every later layer
-  requires `:links` here, so that one flag turns them all off.
+  plus the `mcp_upload_widget` flag (default off). `:file_params`, the
+  ChatGPT file import: `:links` plus the `mcp_file_params` flag (default
+  off; `Engram.Attachments.RemoteImport.enabled?/0` adds the staging
+  bucket). Every later layer requires `:links` here, so that one flag
+  turns them all off.
   """
-  @spec enabled?(:links | :widget) :: boolean()
+  @spec enabled?(:links | :widget | :file_params) :: boolean()
   def enabled?(layer \\ :links)
 
   def enabled?(:links),
@@ -93,6 +96,9 @@ defmodule Engram.Attachments.UploadLinks do
 
   def enabled?(:widget),
     do: enabled?(:links) and ServiceConfig.get(:mcp_upload_widget, false) == true
+
+  def enabled?(:file_params),
+    do: enabled?(:links) and ServiceConfig.get(:mcp_file_params, false) == true
 
   # ── Mint ───────────────────────────────────────────────────────────
 
@@ -144,7 +150,7 @@ defmodule Engram.Attachments.UploadLinks do
         # both take the last slot.
         :ok = Uploads.lock_starts!(user)
 
-        if unredeemed_count(user, now) >= @max_unredeemed do
+        if at_cap?(user, "page", now) do
           {:error, :too_many_links}
         else
           {1, [link]} = Repo.insert_all(UploadLink, [row], returning: true)
@@ -158,12 +164,32 @@ defmodule Engram.Attachments.UploadLinks do
     end
   end
 
-  defp unredeemed_count(user, now) do
+  # The one per-user cap, for both kinds: at most `max_unredeemed/0` open
+  # links of `kind`. Callers hold `Uploads.lock_starts!/1`, so two calls
+  # cannot both take the last slot.
+  defp at_cap?(user, kind, now), do: open_count(user, kind, now) >= @max_unredeemed
+
+  # Open, per kind, through the `user_id` index: a page link not yet
+  # redeemed and live; an import whose sources are not yet dropped (finished
+  # imports drop them) and not past `purge_after` (a stuck one frees its slot
+  # after `import_max_seconds/0`).
+  defp open_count(user, "page", now) do
     Repo.one(
       from(l in UploadLink,
         where:
           l.user_id == ^user.id and l.kind == "page" and is_nil(l.redeemed_at) and
             l.expires_at > ^now,
+        select: count()
+      )
+    )
+  end
+
+  defp open_count(user, "import", now) do
+    Repo.one(
+      from(l in UploadLink,
+        where:
+          l.user_id == ^user.id and l.kind == "import" and not is_nil(l.sources_ct) and
+            l.purge_after > ^now,
         select: count()
       )
     )
@@ -362,13 +388,17 @@ defmodule Engram.Attachments.UploadLinks do
     end
   end
 
-  # A grant-minted link dies with the grant (the `:oauth_grant` cache every
-  # request reads); an API key's links are deleted with the key (foreign
-  # key cascade), so a row that exists has a live key.
-  defp issuer_live?(%UploadLink{grant_id: gid, user_id: user_id}) when is_binary(gid),
+  @doc """
+  Whether the credential that minted `link` is still live: a grant-minted
+  link dies with the grant (the `:oauth_grant` cache every request reads);
+  an API key's links are deleted with the key (foreign key cascade), so a
+  row that exists has a live key.
+  """
+  @spec issuer_live?(UploadLink.t()) :: boolean()
+  def issuer_live?(%UploadLink{grant_id: gid, user_id: user_id}) when is_binary(gid),
     do: Engram.OAuth.grant_live?(gid, user_id)
 
-  defp issuer_live?(%UploadLink{}), do: true
+  def issuer_live?(%UploadLink{}), do: true
 
   # The token's owner, a live account (not deleted, not paused).
   defp owner(prefix, token) when is_binary(token) do
@@ -454,6 +484,336 @@ defmodule Engram.Attachments.UploadLinks do
         results
     end
   end
+
+  @doc """
+  Gives back one file and `bytes` reserved by `reserve/2` on an `import`
+  link, when the server itself abandons that file's attempt (a pull that
+  failed before or after its session opened) and will retry it. Page links
+  never refund (a browser could replay forever); an import link's client is
+  the server, which retries a file at most once per attempt it abandoned.
+  """
+  @spec release(User.t(), UploadLink.t(), non_neg_integer()) :: :ok
+  def release(%User{} = user, %UploadLink{id: id, kind: "import"}, bytes)
+      when is_integer(bytes) do
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.update_all(
+          from(l in UploadLink,
+            where: l.id == ^id and l.kind == "import",
+            update: [
+              set: [
+                used_files: fragment("greatest(? - 1, 0)", l.used_files),
+                used_bytes: fragment("greatest(? - ?::bigint, 0)", l.used_bytes, ^bytes)
+              ]
+            ]
+          ),
+          []
+        )
+      end)
+
+    :ok
+  end
+
+  # ── Import links (ChatGPT `openai/fileParams`, spec section 7.2) ──
+
+  @doc """
+  The `import` link for `files` (each `%{"download_url", "file_id",
+  "name", "mime_type"}`, already checked) into `vault`'s `folder`: the
+  authorization envelope of a server-side pull. One row per user and set of
+  file ids (`files_key`), so a repeat call within the row's life returns
+  the same row instead of a second import.
+
+  A new row: `max_files` = the file count, `max_bytes` as `mint/4`, the
+  folder encrypted like a page link's, the sources sealed under the user's
+  DEK, every file `pending`, `purge_after` = now + #{div(@import_max_s, 3600)} h.
+
+  An existing row (a re-run, which also carries fresh `download_url`s):
+  every file not yet terminal, or ended by a retryable code
+  (`retryable`), takes its new URL and becomes `pending`, and
+  `purge_after` moves to now + #{div(@import_max_s, 3600)} h in the same update.
+
+  At most #{@max_unredeemed} imports per user are open (sources not yet
+  dropped) at once: a new row, or a re-run reopening a finished one, past
+  that is `{:error, :too_many_links}`, so a looping agent cannot fill the
+  table or the import queue. A re-run of an open import always answers.
+
+  `{:ok, link, :new | :existing}` or `{:error, :invalid_path | :disabled |
+  :too_many_links}`.
+  `opts`: `issuer` (as `mint/4`), `retryable` (the statuses a re-run resets).
+  """
+  @spec import_link(User.t(), map(), term(), [map()], keyword()) ::
+          {:ok, UploadLink.t(), :new | :existing} | {:error, term()}
+  def import_link(%User{} = user, vault, folder, [_ | _] = files, opts \\ []) do
+    with :ok <- if(enabled?(:file_params), do: :ok, else: {:error, :disabled}),
+         {:ok, folder} <- clean_folder(folder),
+         {:ok, issuer} <- issuer_fields(opts[:issuer]),
+         {:ok, user} <- Crypto.ensure_user_dek(user),
+         {:ok, dek} <- Crypto.get_dek(user) do
+      key = files_key(vault, files)
+
+      case existing_import(user, key) do
+        %UploadLink{} = link ->
+          refresh_import(user, dek, link, files, Keyword.get(opts, :retryable, []))
+
+        nil ->
+          insert_import(user, vault, dek, {folder, key, issuer}, files)
+      end
+    end
+  end
+
+  @doc """
+  The idempotency key of a set of files into a vault: SHA-256 (hex) of the
+  vault id and the sorted file ids, so the same files into another vault
+  are another import.
+  """
+  @spec files_key(map(), [map()]) :: String.t()
+  def files_key(vault, files),
+    do:
+      [vault.id | files |> Enum.map(& &1["file_id"]) |> Enum.sort()]
+      |> Enum.join("\n")
+      |> OneTimeToken.hash()
+
+  defp existing_import(user, key) do
+    {:ok, link} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.one(
+          from(l in UploadLink,
+            where: l.user_id == ^user.id and l.kind == "import" and l.files_key == ^key
+          )
+        )
+      end)
+
+    link
+  end
+
+  defp insert_import(user, vault, dek, {folder, key, issuer}, files) do
+    id = Ecto.UUID.generate()
+    {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad(id))
+    {sources_ct, sources_n} = seal_sources(files, dek, id)
+    now = DateTime.utc_now(:second)
+    purge = DateTime.add(now, @import_max_s)
+    {:ok, max_bytes} = max_bytes_opt(user, nil)
+
+    row =
+      Map.merge(issuer, %{
+        id: id,
+        user_id: user.id,
+        vault_id: vault.id,
+        kind: "import",
+        folder_ciphertext: folder_ct,
+        folder_nonce: folder_n,
+        max_bytes: max_bytes,
+        max_files: length(files),
+        expires_at: purge,
+        purge_after: purge,
+        sources_ct: sources_ct,
+        sources_nonce: sources_n,
+        results: Map.new(files, &{&1["file_id"], %{"status" => "pending"}}),
+        files_key: key
+      })
+
+    {:ok, inserted} =
+      Repo.with_tenant(user.id, fn ->
+        # The per-user cap, under the user's start lock so two calls cannot
+        # both take the last slot.
+        :ok = Uploads.lock_starts!(user)
+
+        if at_cap?(user, "import", now) do
+          # Over the cap, a concurrent call with the same files may still
+          # have created this row: that is a re-run, not new work.
+          existing_import(user, key) || :too_many_links
+        else
+          Repo.insert_all(UploadLink, [row],
+            on_conflict: :nothing,
+            conflict_target: {:unsafe_fragment, "(user_id, files_key) WHERE kind = 'import'"},
+            returning: true
+          )
+        end
+      end)
+
+    case inserted do
+      :too_many_links ->
+        {:error, :too_many_links}
+
+      %UploadLink{} = link ->
+        {:ok, link, :existing}
+
+      {1, [link]} ->
+        {:ok, link, :new}
+
+      # A concurrent call with the same files won the insert: answer its row.
+      {0, []} ->
+        case existing_import(user, key) do
+          %UploadLink{} = link -> {:ok, link, :existing}
+          nil -> {:error, :link_unavailable}
+        end
+    end
+  end
+
+  # A re-run: new URLs for every file the import may still pull, and a later
+  # `purge_after`, in one update under the row lock.
+  defp refresh_import(user, dek, link, files, retryable) do
+    now = DateTime.utc_now(:second)
+
+    {:ok, result} =
+      Repo.with_tenant(user.id, fn ->
+        # A finished import (its sources dropped) that a re-run reopens is
+        # new work: it counts against the open-import cap. Whether it is
+        # finished is read from the locked row, not `link` (read before the
+        # lock: the job may drop the sources in between), so the start lock
+        # is always taken, before the row lock, the order `Direct.start/4`
+        # takes them in.
+        :ok = Uploads.lock_starts!(user)
+
+        locked =
+          Repo.one(from(l in UploadLink, where: l.id == ^link.id, lock: "FOR UPDATE"))
+
+        results = locked.results || %{}
+
+        resettable =
+          files
+          |> Enum.map(& &1["file_id"])
+          |> Enum.filter(fn file_id ->
+            status = get_in(results, [file_id, "status"])
+            status in ["pending", "waiting"] or status in retryable
+          end)
+          |> MapSet.new()
+
+        cond do
+          MapSet.size(resettable) == 0 ->
+            locked
+
+          is_nil(locked.sources_ct) and at_cap?(user, "import", now) ->
+            :too_many_links
+
+          true ->
+            # The call's own files, every URL fresh: the same ids as the row
+            # (the files key matched), and a finished import's sources were
+            # already dropped, so there is nothing older worth keeping.
+            {ct, nonce} = seal_sources(files, dek, locked.id)
+
+            reset =
+              Map.new(resettable, fn file_id ->
+                {file_id, Map.put(results[file_id] || %{}, "status", "pending")}
+              end)
+
+            {1, [updated]} =
+              Repo.update_all(
+                from(l in UploadLink, where: l.id == ^locked.id, select: l),
+                set: [
+                  sources_ct: ct,
+                  sources_nonce: nonce,
+                  results: Map.merge(results, reset),
+                  purge_after: DateTime.add(now, @import_max_s),
+                  expires_at: DateTime.add(now, @import_max_s)
+                ]
+              )
+
+            updated
+        end
+      end)
+
+    case result do
+      :too_many_links -> {:error, :too_many_links}
+      %UploadLink{} = link -> {:ok, link, :existing}
+    end
+  end
+
+  @doc "An `import` link of `user` by id, or nil."
+  @spec get_import(User.t(), term()) :: UploadLink.t() | nil
+  def get_import(%User{} = user, id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} ->
+        {:ok, link} =
+          Repo.with_tenant(user.id, fn ->
+            Repo.one(
+              from(l in UploadLink,
+                where: l.id == ^id and l.user_id == ^user.id and l.kind == "import"
+              )
+            )
+          end)
+
+        link
+
+      :error ->
+        nil
+    end
+  end
+
+  @doc """
+  An `import` link's sources, opened under the user's DEK: `{:ok, files}`,
+  `{:ok, []}` once every file ended (the column is nulled), or `{:error,
+  :link_unavailable}` (a DEK rotation since the import started: it fails
+  closed and the user re-runs the tool).
+  """
+  @spec sources(User.t(), UploadLink.t()) :: {:ok, [map()]} | {:error, :link_unavailable}
+  def sources(user, %UploadLink{} = link) do
+    with {:ok, dek} <- Crypto.get_dek(user), do: open_sources(link, dek)
+  end
+
+  defp open_sources(%UploadLink{sources_ct: nil}, _dek), do: {:ok, []}
+
+  defp open_sources(%UploadLink{} = link, dek) do
+    with {:ok, json} <-
+           Envelope.decrypt(link.sources_ct, link.sources_nonce, dek, sources_aad(link.id)),
+         {:ok, files} when is_list(files) <- Jason.decode(json) do
+      {:ok, files}
+    else
+      _ -> {:error, :link_unavailable}
+    end
+  end
+
+  defp seal_sources(files, dek, id) do
+    files
+    |> Enum.map(&Map.take(&1, ~w(download_url file_id name mime_type)))
+    |> Jason.encode!()
+    |> Envelope.encrypt(dek, sources_aad(id))
+  end
+
+  @doc """
+  Records one file's result on an `import` link (codes and ids, never
+  names or URLs), merged into `results` in one statement.
+  """
+  @spec put_result(User.t(), UploadLink.t(), String.t(), map()) :: :ok
+  def put_result(user, %UploadLink{id: id}, file_id, %{"status" => _} = result) do
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.update_all(
+          from(l in UploadLink,
+            where: l.id == ^id and l.kind == "import",
+            update: [
+              set: [
+                results:
+                  fragment(
+                    "coalesce(?, '{}'::jsonb) || jsonb_build_object(?::text, ?::jsonb)",
+                    l.results,
+                    ^file_id,
+                    ^result
+                  )
+              ]
+            ]
+          ),
+          []
+        )
+      end)
+
+    :ok
+  end
+
+  @doc "Nulls an `import` link's sealed sources once every file ended."
+  @spec drop_sources(User.t(), UploadLink.t()) :: :ok
+  def drop_sources(user, %UploadLink{id: id}) do
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.update_all(from(l in UploadLink, where: l.id == ^id and l.kind == "import"),
+          set: [sources_ct: nil, sources_nonce: nil]
+        )
+      end)
+
+    :ok
+  end
+
+  defp sources_aad(id), do: Crypto.aad_for_row(:upload_links, :sources, id)
 
   # ── Sweep ──────────────────────────────────────────────────────────
 

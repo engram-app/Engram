@@ -77,6 +77,16 @@ defmodule EngramWeb.UserSocketTest do
     refute log =~ "pkce-secret"
   end
 
+  # The ChatGPT file import's signed source URL (spec 2026-12-18 section 8.4).
+  test "filters download_url from logged params" do
+    filtered =
+      Phoenix.Logger.filter_values(%{
+        "files" => [%{"download_url" => "https://files.oaiusercontent.com/f?sig=URLSECRET"}]
+      })
+
+    refute inspect(filtered) =~ "URLSECRET"
+  end
+
   test "connect still works with no conn params (backward compatible)", %{token: token} do
     assert {:ok, socket} = connect(UserSocket, %{"token" => token})
     assert socket.assigns.conn_id == nil

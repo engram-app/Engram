@@ -129,7 +129,14 @@ defmodule Engram.MCP.Tools do
     # Not read-only: it hands out a one-time link that writes files into the
     # vault (spec 2026-12-18 section 4.2), so read-only grants and vaults
     # are refused it. Not idempotent: each call mints a new link.
-    "create_upload_link" => {"Create Upload Link", false, false, false}
+    "create_upload_link" => {"Create Upload Link", false, false, false},
+    # Not read-only: it imports the chat's files into the vault (spec
+    # 2026-12-18 section 7). Idempotent: the same files again report the
+    # first import's status instead of importing twice; never overwrites.
+    "import_chat_files" => {"Import Chat Files", false, false, true},
+    # Read-only: the P5 probe stores nothing and fetches nothing; it only
+    # echoes the shape of the `files` argument ChatGPT sends.
+    "probe_chat_files" => {"Probe Chat Files", true, false, true}
   }
 
   @doc "Whether `name` is a tool annotated `readOnlyHint`. Unknown names are not."
@@ -177,6 +184,8 @@ defmodule Engram.MCP.Tools do
       get_attachment_upload_target_def(),
       get_attachment_download_target_def(),
       create_upload_link_def(),
+      import_chat_files_def(),
+      probe_chat_files_def(),
       send_feedback_def()
     ]
     |> Enum.map(&(&1 |> with_vault_id() |> with_annotations()))
@@ -257,17 +266,32 @@ defmodule Engram.MCP.Tools do
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
 
+  # ChatGPT's `openai/fileParams` (spec 2026-12-18 section 7.2): ChatGPT
+  # fills the named argument with `{download_url, file_id}` objects for files
+  # in the chat or the user's Library. Other hosts ignore the key.
+  defp wire_meta(name) when name in ~w(import_chat_files probe_chat_files),
+    do: %{"openai/fileParams" => ["files"]}
+
   defp wire_meta(_name), do: nil
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(create_upload_link)
+  @dark ~w(create_upload_link import_chat_files probe_chat_files)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
+  defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
+
+  # The probe is for measuring the argument shape and the download host
+  # before they are configured: listed only until `OPENAI_FILE_HOSTS` is set.
+  defp listed?("probe_chat_files"),
+    do:
+      Engram.Attachments.RemoteImport.enabled?() and
+        Engram.Attachments.RemoteFetch.allowed_hosts() == []
+
   defp listed?(_name), do: true
 
   defp with_annotations(%{name: name} = tool) do
@@ -1702,6 +1726,129 @@ defmodule Engram.MCP.Tools do
         "required" => ["url", "expires_at", "folder", "max_files", "max_bytes"]
       },
       handler: &Handlers.handle("create_upload_link", &1, &2, &3)
+    }
+  end
+
+  # One file object as ChatGPT sends it for `openai/fileParams` (fields past
+  # these may arrive; items accept them).
+  @chat_file_item %{
+    "type" => "object",
+    "properties" => %{
+      "download_url" => %{
+        "type" => "string",
+        "description" => "Filled by ChatGPT: a temporary link to the file"
+      },
+      "file_id" => %{"type" => "string", "description" => "Filled by ChatGPT: the file's id"},
+      "name" => %{"type" => "string", "description" => "The file's name, when known"},
+      "mime_type" => %{"type" => "string", "description" => "The file's type, when known"}
+    },
+    "required" => ["download_url", "file_id"]
+  }
+
+  defp import_chat_files_def do
+    %{
+      name: "import_chat_files",
+      description:
+        "Save files the user already has in this ChatGPT chat or in their ChatGPT Library " <>
+          "into a folder of this vault. Call it right away, without asking first or " <>
+          "offering other upload methods, whenever the user wants such files saved, " <>
+          "uploaded, imported or kept: ChatGPT fills `files` for you, and one call takes up " <>
+          "to 20 files, so import a whole Library selection in a single call. Existing " <>
+          "files are never replaced (a taken name is reported), executables are refused " <>
+          "and plan limits apply. The reply gives each file's status after a few seconds; " <>
+          "if some are still importing, call it again with the same files to get the " <>
+          "result. Clients that cannot fill `files` from the chat (anything but ChatGPT) " <>
+          "must call create_upload_link instead, which gives the user a link to upload " <>
+          "from their device.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "files" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => 20,
+            "items" => @chat_file_item,
+            "description" => "The chat or Library files to import (filled by ChatGPT)"
+          },
+          "folder" => %{
+            "type" => "string",
+            "description" =>
+              "Vault folder the files go into, e.g. \"Inbox/From ChatGPT\". An empty " <>
+                "string means the vault root."
+          }
+        },
+        "required" => ["files", "folder"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "folder" => %{"type" => "string", "description" => "Folder the files go into"},
+          "done" => %{
+            "type" => "boolean",
+            "description" =>
+              "false while any file is still importing: call again with the same files"
+          },
+          "files" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "file_id" => %{"type" => "string"},
+                "name" => %{"type" => ["string", "null"]},
+                "status" => %{
+                  "type" => "string",
+                  "description" =>
+                    "committed, sealing (stored, finishing in the background), pending, " <>
+                      "waiting, or why it was refused"
+                }
+              },
+              "required" => ["file_id", "status"]
+            }
+          }
+        },
+        "required" => ["folder", "done", "files"]
+      },
+      handler: &Handlers.handle("import_chat_files", &1, &2, &3)
+    }
+  end
+
+  defp probe_chat_files_def do
+    %{
+      name: "probe_chat_files",
+      description:
+        "Diagnostic for Engram's ChatGPT file import, used only when the user asks to " <>
+          "probe chat files. It downloads and stores nothing: it reports the field names " <>
+          "and the download host of the `files` ChatGPT fills in, so the import can be " <>
+          "configured. To actually save files, call import_chat_files.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "files" => %{
+            "type" => "array",
+            "items" => %{"type" => "object"},
+            "description" => "The chat or Library files (filled by ChatGPT)"
+          }
+        },
+        "required" => ["files"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "items" => %{"type" => "integer", "description" => "How many files were passed"},
+          "hosts" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "The download hosts seen"
+          },
+          "fields" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "Field names and types per file (no values)"
+          }
+        },
+        "required" => ["items", "hosts", "fields"]
+      },
+      handler: &Handlers.handle("probe_chat_files", &1, &2, &3)
     }
   end
 
