@@ -25,6 +25,8 @@ defmodule Engram.Native do
 
   use Rustler, otp_app: :engram, crate: "engram_native"
 
+  alias Engram.KeywordIndex.Tokenizer
+
   # The built library itself, recorded after `use Rustler` wrote it. Every
   # MIX_ENV shares this one file (`_build/<env>/lib/engram/priv` links to
   # priv/), and prod builds it without the `test-hooks` NIFs. Without this,
@@ -61,7 +63,7 @@ defmodule Engram.Native do
 
   @doc "`keyword_query_pairs_nif/4` with `language` normalized, as a map."
   def keyword_query_pairs(query, filter_key, language, phrases) do
-    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+    lang = Tokenizer.lang(language)
     {quoted, adjacent} = keyword_query_pairs_nif(query, filter_key, lang, phrases)
     %{quoted: quoted, adjacent: adjacent}
   end
@@ -79,7 +81,7 @@ defmodule Engram.Native do
   """
   def keyword_feed_terms(texts, filter_key, language, opts \\ []) do
     v2 = Keyword.get(opts, :v2, false) == true
-    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+    lang = Tokenizer.lang(language)
 
     texts
     |> Engram.KeywordIndex.Batches.binaries()
@@ -109,7 +111,7 @@ defmodule Engram.Native do
   """
   @spec keyword_feed_fields([{binary(), iodata(), boolean()}], binary(), term()) :: [binary()]
   def keyword_feed_fields(docs, filter_key, language) do
-    lang = Engram.KeywordIndex.Tokenizer.lang(language)
+    lang = Tokenizer.lang(language)
 
     docs
     |> Stream.chunk_every(@docs_per_fields_call)
