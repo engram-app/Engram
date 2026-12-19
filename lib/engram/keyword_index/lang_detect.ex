@@ -35,11 +35,10 @@ defmodule Engram.KeywordIndex.LangDetect do
   store its tokens stay raw while a query's get stems: they never meet.
   From gen 2 on (`Tantivy.Gens.v2?/1`) a note gets its own stemmer from
   the same detection (`detect_gens/1`, lang_detect.rs `vnext`): gen 1's
-  when it has one; else `:id` when lingua's top answer is Malay at 0.60 or
-  more (Malay has no stemmer; a query gets the same, `for_query_gens/1`);
-  else `:script` (tokenizer.rs `SCRIPT_ONLY`): Cyrillic, Greek and Arabic
-  tokens stemmed by their script, every other token raw, the same stems a
-  query makes. A rule on the script, not more lingua models: it costs no
+  when it has one, else `:script` (tokenizer.rs `SCRIPT_ONLY`): Cyrillic,
+  Greek and Arabic tokens stemmed by their script, every other token raw,
+  the same stems a query makes. So a query needs no per-generation
+  language: `for_query/1` serves every generation. A rule on the script, not more lingua models: it costs no
   memory, and a query is too short to tell Russian from Serbian or
   Ukrainian anyway (every Cyrillic token stems as `ru` on both sides).
   """
@@ -55,26 +54,11 @@ defmodule Engram.KeywordIndex.LangDetect do
 
   @doc """
   `{gen 1 stemmer, gen 2 stemmer}` for a note, from one detection: gen 1's
-  is `detect/1`'s (also the sparse store's); gen 2's is never nil (`:id`
-  for confident Malay, `:script` where gen 1 has none).
+  is `detect/1`'s (also the sparse store's); gen 2's is never nil
+  (`:script` where gen 1 has none).
   """
   @spec detect_gens(String.t()) :: {atom() | nil, atom()}
   def detect_gens(text) when is_binary(text), do: Native.lang_detect_gens(text)
-
-  @doc """
-  `{gen 1 stemmer, gen 2 stemmer}` for a search query. Gen 1's is
-  `for_query/1`'s; gen 2's differs only for confident Malay (`:id`, the
-  stems a Malay note has in gen 2). A query with no stemmer keeps the `:en`
-  fallback in both, which already stems by script like `:script`.
-  """
-  @spec for_query_gens(String.t()) :: {atom(), atom()}
-  def for_query_gens(query) when is_binary(query) do
-    case detect_gens(query) do
-      {nil, :id} -> {:en, :id}
-      {nil, _script} -> {:en, :en}
-      {code, _same} -> {code, code}
-    end
-  end
 
   @doc """
   Load the language models now. The first detection loads them (tens of MB

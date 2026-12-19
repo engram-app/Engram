@@ -7,9 +7,9 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
   always has a language (`LangDetect.for_query/1` falls back to `:en`), and
   the tokenizer stems a Cyrillic, Greek or Arabic token by its script
   whenever some language is set. So a query's stems never met a doc's. Gen 2
-  feeds such a note with the script-only rule, and confident Malay with the
-  Indonesian stemmer (`LangDetect.detect_gens/1`); gen 1 and the sparse
-  store keep today's tokens.
+  feeds such a note with the script-only rule (`LangDetect.detect_gens/1`);
+  gen 1 and the sparse store keep today's tokens. Confident Malay gets no
+  Indonesian stems (dropped by the gen-2 quality gate, 2026-12-18).
   """
   use ExUnit.Case, async: true
 
@@ -41,7 +41,6 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
 
   defp sections(<<2, _flags, rest::binary>>) do
     {body, rest} = section(rest)
-    {_headings, rest} = section(rest)
     {pairs, ""} = section(rest)
     %{body: body, pairs: pairs}
   end
@@ -50,13 +49,13 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
     do: {for(<<id::little-32, _::little-32 <- entries>>, into: MapSet.new(), do: id), rest}
 
   # The search path's own query encode (`Engram.Search.sparse_query/2` and
-  # `Tantivy.with_query_pairs/4`) for the terms a gen 2 read sends.
+  # `Tantivy.with_query_pairs/4`) for the terms a read sends: one language
+  # (`LangDetect.for_query/1`) for every generation.
   defp query_terms(query) do
-    {language, vnext} = LangDetect.for_query_gens(query)
-    indices = QdrantSparse.encode_query(query, @key, vnext).indices
-    gen1 = QdrantSparse.encode_query(query, @key, language).indices
-    pairs = Native.keyword_query_pairs(query, @key, vnext, [])
-    %{gen1: MapSet.new(gen1), gen2: MapSet.new(indices), pairs: MapSet.new(pairs.adjacent)}
+    language = LangDetect.for_query(query)
+    indices = QdrantSparse.encode_query(query, @key, language).indices
+    pairs = Native.keyword_query_pairs(query, @key, language, [])
+    %{terms: MapSet.new(indices), pairs: MapSet.new(pairs.adjacent)}
   end
 
   for {script, doc, query} <- [
@@ -71,10 +70,10 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
       assert {nil, :script} = LangDetect.detect_gens(doc)
 
       # Different inflections: no raw token in common, only the stem.
-      assert MapSet.disjoint?(v1_dims(column(doc, [1])), q.gen1), "gen 1 must stay as it was"
+      assert MapSet.disjoint?(v1_dims(column(doc, [1])), q.terms), "gen 1 must stay as it was"
 
       gen2 = sections(column(doc, [2]))
-      refute MapSet.disjoint?(gen2.body, q.gen2)
+      refute MapSet.disjoint?(gen2.body, q.terms)
       # Pairs in phrase form: the doc's script stems meet the query's.
       refute MapSet.disjoint?(gen2.pairs, q.pairs)
 
@@ -120,29 +119,25 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
     assert [{"s", %{1 => "", 2 => ^empty_v2}}] = Tantivy.feed_terms([%{id: "s", terms: ""}], raw)
   end
 
-  describe "Malay as Indonesian, gen 2 only" do
+  # The Malay-as-Indonesian rule cost MIRACL id 2% held out (gen-2 quality
+  # gate, 2026-12-18) and is gone: Malay is script-only in gen 2, which for
+  # Latin text is raw, exactly gen 1's tokens.
+  describe "Malay gets no Indonesian stems in gen 2" do
     @malay "pelaksanaan telah diuji hari ini dan tiada apa yang rosak"
 
-    test "a confident Malay note gets the id stemmer in gen 2 and stays raw in gen 1" do
-      assert LangDetect.detect_gens(@malay) == {nil, :id}
+    test "a confident Malay note is script-only in gen 2: no id stemming" do
+      assert LangDetect.detect_gens(@malay) == {nil, :script}
+
+      [raw_v2] = Native.keyword_feed_terms([@malay], @key, nil, v2: true)
+      [id_v2] = Native.keyword_feed_terms([@malay], @key, :id, v2: true)
+      assert column(@malay, [2]) == raw_v2
+      refute column(@malay, [2]) == id_v2
 
       assert v1_dims(column(@malay, [1])) ==
                v1_dims(hd(Native.keyword_feed_terms([@malay], @key, nil)))
-
-      [id_v2] = Native.keyword_feed_terms([@malay], @key, :id, v2: true)
-      assert column(@malay, [2]) == id_v2
     end
 
-    test "a Malay query stems as id for a gen 2 read, and keeps :en for gen 1 and the sparse store" do
-      assert LangDetect.for_query_gens(@malay) == {:en, :id}
-      assert LangDetect.for_query_gens("the deployment process was tested today") == {:en, :en}
-      assert LangDetect.for_query_gens("библиотека") == {:en, :en}
-      # Doc stems (`pelaksana`) meet the query's only in gen 2.
-      q = query_terms("pelaksanaan diuji")
-      refute MapSet.disjoint?(sections(column(@malay, [2])).body, q.gen2)
-    end
-
-    test "Malay under the 0.60 floor stays script-only (raw for Latin text)" do
+    test "low-confidence Malay stays script-only too" do
       code = "# A Radix menu item that opens an inline editor needs `modal"
       assert LangDetect.detect_gens(code) == {nil, :script}
     end
@@ -156,9 +151,9 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
         do: assert(Tokenizer.tokens(text, :script) == Tokenizer.tokens(text, nil), text)
   end
 
-  # 907 real texts. Gen 2 keeps every gen 1 stemmer; of the raw ones, the
-  # confident Malay ones take id and the rest script-only, which changes the
-  # tokens of only those with a Cyrillic, Greek or Arabic letter.
+  # 907 real texts. Gen 2 keeps every gen 1 stemmer; every raw one is
+  # script-only (none takes id), which changes the tokens of only those with
+  # a Cyrillic, Greek or Arabic letter.
   test "golden set: gen 1 unchanged, gen 2 counts pinned" do
     golden = GoldenFixture.read!(@golden)
     script = ~r/[\x{0370}-\x{03FF}\x{0400}-\x{04FF}\x{0600}-\x{06FF}\x{0750}-\x{077F}]/u
@@ -173,12 +168,7 @@ defmodule Engram.KeywordStore.TantivyScriptStemsTest do
 
     raw = for {text, _, {nil, gen2}} <- gens, do: {text, gen2}
     assert length(raw) == 259
-    malay = for {text, :id} <- raw, do: text
-
-    assert Enum.sort(malay) == [
-             "pelaksanaan telah diuji hari ini dan tiada apa yang rosak",
-             "penerapan diuji hari ini dan tidak ada yang rusak"
-           ]
+    assert Enum.all?(raw, fn {_, gen2} -> gen2 == :script end)
 
     changed =
       for {text, :script} <- raw,

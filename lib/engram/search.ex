@@ -1402,7 +1402,7 @@ defmodule Engram.Search do
   defp sparse_query(user, query) do
     case Engram.Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
-        {language, _vnext} = languages = Engram.KeywordIndex.LangDetect.for_query_gens(query)
+        language = detect_query_language(query)
 
         case KeywordIndex.module().encode_query(query, filter_key, language) do
           %{indices: []} ->
@@ -1410,7 +1410,7 @@ defmodule Engram.Search do
 
           sparse ->
             {:ok,
-             Engram.KeywordStore.Tantivy.with_query_pairs(sparse, query, filter_key, languages)}
+             Engram.KeywordStore.Tantivy.with_query_pairs(sparse, query, filter_key, language)}
         end
 
       {:error, :no_dek} ->

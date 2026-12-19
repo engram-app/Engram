@@ -121,12 +121,12 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
 
     test "a gen 1 read adds no pairs to the query; a gen 2 read does" do
       sparse = %{indices: [1], values: [1.0]}
-      assert Tantivy.with_query_pairs(sparse, "two words", @key, {:en, :en}) == sparse
+      assert Tantivy.with_query_pairs(sparse, "two words", @key, :en) == sparse
 
       Engram.ServiceConfig.put_override(:kwsearch_read_gen, 2)
 
       assert %{pairs: %{quoted: [], adjacent: [_]}} =
-               Tantivy.with_query_pairs(sparse, "two words", @key, {:en, :en})
+               Tantivy.with_query_pairs(sparse, "two words", @key, :en)
     end
   end
 

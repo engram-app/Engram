@@ -24,13 +24,11 @@
 //!
 //! kwsearch index vnext (gen 2 on) makes its own decision from the same
 //! detection (`vnext`), never seen by gen 1 or the sparse store: a text
-//! with no stemmer gets Indonesian's when lingua's top answer is Malay at
-//! `MALAY_AS_ID_FLOOR` or more, else `tokenizer::SCRIPT_ONLY` (Cyrillic,
-//! Greek and Arabic tokens stemmed by script, the stems a query's get).
-//! Script, not more models: no memory, and a query is too short to tell
-//! Russian from Serbian or Ukrainian. Measured on MIRACL id (dev queries
-//! and 3,000 passages): Malay is the top answer for 31% of queries and 20%
-//! of passages, which had no stemmer, and a lower `FLOOR` adds under 1%.
+//! with no stemmer gets `tokenizer::SCRIPT_ONLY` (Cyrillic, Greek and
+//! Arabic tokens stemmed by script, the stems a query's get). Script, not
+//! more models: no memory, and a query is too short to tell Russian from
+//! Serbian or Ukrainian. A Malay-as-Indonesian rule was measured and
+//! dropped: it cost MIRACL id 2% held out (gen-2 quality gate, 2026-12-18).
 
 use lingua::Language::{self, *};
 use lingua::{LanguageDetector, LanguageDetectorBuilder};
@@ -67,13 +65,6 @@ pub const LANGS: [(Language, &str); 24] = [
 
 /// Below this top confidence the text is indexed as raw tokens.
 pub const FLOOR: f64 = 0.40;
-
-/// Gen 2 only: lingua's Malay at or above this confidence takes the
-/// Indonesian stemmer (one written standard apart; Malay has no Snowball
-/// stemmer). Higher than `FLOOR`: on the golden set, English code
-/// (`# A Radix menu item...`, 0.49) and junk (`gegangen tewali a`, 0.43)
-/// top as Malay under it, real Malay sentences at 0.71 and 0.99.
-pub const MALAY_AS_ID_FLOOR: f64 = 0.60;
 
 /// Characters classified. Cost is linear in the sample (lingua scores each
 /// trigram against every candidate), and agreement with the 2,000-grapheme
@@ -129,13 +120,9 @@ fn stemmer(top: Option<(Language, f64)>) -> (Option<&'static str>, f64) {
 }
 
 /// Gen 2's stemmer code (see the module doc): gen 1's when it has one,
-/// else `id` for confident Malay, else `tokenizer::SCRIPT_ONLY`. Never None.
+/// else `tokenizer::SCRIPT_ONLY`. Never None.
 fn vnext(top: Option<(Language, f64)>) -> &'static str {
-    match (stemmer(top).0, top) {
-        (Some(code), _) => code,
-        (None, Some((Malay, c))) if c >= MALAY_AS_ID_FLOOR => "id",
-        _ => crate::tokenizer::SCRIPT_ONLY,
-    }
+    stemmer(top).0.unwrap_or(crate::tokenizer::SCRIPT_ONLY)
 }
 
 /// Gen 1's decision alone over the first `n` characters (tests and the
@@ -228,15 +215,16 @@ mod tests {
     }
 
     #[test]
-    fn gen_2_adds_confident_malay_as_id_and_script_stems_and_keeps_gen_1() {
+    fn gen_2_adds_script_stems_only_and_keeps_gen_1() {
         use crate::tokenizer::SCRIPT_ONLY;
-        // Malay: no stemmer in gen 1; Indonesian's in gen 2 when confident.
-        let malay = b"pelaksanaan telah diuji hari ini dan tiada apa yang rosak";
         // Codes only: the confidence moves in its last bit between calls.
         let codes = |t: &[u8]| (detect_gens(t).0 .0, detect_gens(t).1);
+        // Confident Malay (no stemmer): script-only in gen 2, no `id` stems
+        // (the rule cost Indonesian 2%, quality gate 2026-12-18).
+        let malay = b"pelaksanaan telah diuji hari ini dan tiada apa yang rosak";
         assert_eq!(detect(malay).0, None);
-        assert_eq!(codes(malay), (None, "id"));
-        // Under MALAY_AS_ID_FLOOR (0.49 Malay): script-only, as raw.
+        assert_eq!(codes(malay), (None, SCRIPT_ONLY));
+        // Low-confidence Malay (0.49): script-only, as raw.
         let code = b"# A Radix menu item that opens an inline editor needs `modal";
         assert_eq!(codes(code), (None, SCRIPT_ONLY));
         // A stemmer language is the same in both; no Latin letter: script.

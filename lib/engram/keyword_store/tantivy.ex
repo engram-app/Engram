@@ -331,8 +331,7 @@ defmodule Engram.KeywordStore.Tantivy do
 
       vaults ->
         opts = Keyword.put(search_opts, :pairs, Map.get(sparse, :pairs))
-        indices = Map.get(sparse, :vnext_indices, sparse.indices)
-        Client.search(to_string(user_id), vaults, indices, opts)
+        Client.search(to_string(user_id), vaults, sparse.indices, opts)
     end
   end
 
@@ -365,29 +364,18 @@ defmodule Engram.KeywordStore.Tantivy do
 
   @doc """
   `sparse` for the generation the keyword leg reads: from gen 2 on
-  (`Gens.v2?/1`) with the query's word pairs (`:pairs`), and, when the
-  query's gen 2 stemmer differs from its gen 1 one (`languages`,
-  `LangDetect.for_query_gens/1`: confident Malay as `:id`), its gen 2
-  terms (`:vnext_indices`), the stems a gen 2 note has. Unchanged for a
-  gen 1 read, which pays no extra tokenizing. Only the kwsearch leg reads
-  those keys; the sparse store reads `indices` and `values` alone.
+  (`Gens.v2?/1`) with the query's word pairs (`:pairs`), stemmed as
+  `language` (`LangDetect.for_query/1`, the same in every generation).
+  Unchanged for a gen 1 read, which pays no extra tokenizing. Only the
+  kwsearch leg reads `:pairs`; the sparse store reads `indices` and
+  `values` alone.
   """
-  @spec with_query_pairs(map(), String.t(), binary(), {atom(), atom()}) :: map()
-  def with_query_pairs(sparse, query, filter_key, {language, vnext}) do
+  @spec with_query_pairs(map(), String.t(), binary(), atom()) :: map()
+  def with_query_pairs(sparse, query, filter_key, language) do
     if Gens.v2?(Gens.read_gen()) do
       query = String.slice(query, 0, Engram.KeywordIndex.QdrantSparse.query_chars())
       phrases = Engram.KeywordIndex.quoted_phrases(query)
-      pairs = Native.keyword_query_pairs(query, filter_key, vnext, phrases)
-      sparse = Map.put(sparse, :pairs, pairs)
-
-      if vnext == language,
-        do: sparse,
-        else:
-          Map.put(
-            sparse,
-            :vnext_indices,
-            Engram.KeywordIndex.QdrantSparse.encode_query(query, filter_key, vnext).indices
-          )
+      Map.put(sparse, :pairs, Native.keyword_query_pairs(query, filter_key, language, phrases))
     else
       sparse
     end
