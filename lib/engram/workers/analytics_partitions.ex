@@ -4,7 +4,8 @@ defmodule Engram.Workers.AnalyticsPartitions do
   `analytics_events` partitions ahead of time through the SECURITY DEFINER
   function `analytics_events_create_partitions/2` (owned by
   `engram_analytics_owner`, EXECUTE for `engram_maintenance` only; spec
-  2026-12-16, section 4). It never drops anything.
+  2026-12-16, section 4). The owner needs its own USAGE on `public`, granted
+  by `Engram.Release`: prod's PUBLIC has none. It never drops anything.
 
   A no-op until the table is partitioned (the function returns `(0, -1)`), but
   shipped before the swap so every rollback target keeps creating months.
