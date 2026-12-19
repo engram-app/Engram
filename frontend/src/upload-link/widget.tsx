@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { canReachStorage } from "@/api/attachment-transfer";
 import { useT } from "@/i18n/locale-provider";
 import { segmentCore } from "@/lib/engram-core";
@@ -91,9 +91,11 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageOrigin = "" 
 	}
 
 	// Before the uploader mounts (it has its own), a file dropped anywhere is
-	// taken instead of the frame navigating to it.
+	// taken instead of the frame navigating to it. A layout effect, so the
+	// handler is current in the same commit that shows the picker: a passive
+	// effect runs later, and a file chosen in between was silently dropped.
 	const onDrop = useRef<(files: File[]) => void>(() => undefined);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		onDrop.current = (files) => {
 			if (phase.s === "ready") {
 				start(phase.link, files).catch(() => setPhase({ s: "fallback", link: phase.link }));
