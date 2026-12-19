@@ -47,7 +47,7 @@ defmodule Engram.KeywordStore.Tantivy.Token do
   def verify(token, keys, now \\ System.system_time(:second)) do
     with [body, sig] <- String.split(token, ".", parts: 2),
          {:ok, sig} <- Base.url_decode64(sig, padding: false),
-         true <- Enum.any?(keys, &Plug.Crypto.secure_compare(mac(&1, body), sig)),
+         {:ok, _, _} <- Engram.KeyRing.verify(keys, &check_mac(&1, body, sig)),
          {:ok, json} <- Base.url_decode64(body, padding: false),
          {:ok, %{"exp" => exp} = payload} when is_integer(exp) <- Jason.decode(json),
          true <- exp >= now and exp <= now + @max_ahead_s do
@@ -56,6 +56,9 @@ defmodule Engram.KeywordStore.Tantivy.Token do
       _ -> :error
     end
   end
+
+  defp check_mac(key, body, sig),
+    do: if(Plug.Crypto.secure_compare(mac(key, body), sig), do: {:ok, key})
 
   defp mac(key, body), do: :crypto.mac(:hmac, :sha256, key, body)
 end
