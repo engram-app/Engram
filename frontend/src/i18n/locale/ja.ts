@@ -1320,6 +1320,10 @@ export default {
 		other:
 			"{folder} に {count} 個のファイルが追加されました。このタブを閉じ、アシスタントに指示してください。",
 	},
+	"Open upload page": "アップロード画面を開く",
+	"Waiting for the assistant...": "アシスタントの待機中...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"このチャット内でのアップロードはできません。アップロード画面を開いてください。",
 	"Click to rename": "名前を変更するにはクリック",
 	"File details": "ファイルの詳細",
 	Size: "サイズ",

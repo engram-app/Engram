@@ -1258,6 +1258,10 @@ export default {
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
 		other: "{count} 個檔案已新增至 {folder}。您可以關閉此分頁並告知助理。",
 	},
+	"Open upload page": "開啟上傳頁面",
+	"Waiting for the assistant...": "等待助理...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"上傳功能不能在此對話中使用。請開啟上傳頁面。",
 	"Click to rename": "點擊重新命名",
 	"File details": "檔案資訊",
 	Size: "檔案大小",

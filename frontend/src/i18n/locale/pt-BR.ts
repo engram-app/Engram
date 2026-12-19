@@ -1369,6 +1369,10 @@ export default {
 		other:
 			"{count} arquivos adicionados a {folder}. Você pode fechar esta aba e avisar o assistente.",
 	},
+	"Open upload page": "Abrir página de upload",
+	"Waiting for the assistant...": "Aguardando o assistente...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Uploads não podem ser feitos nesta conversa. Abra a página de upload.",
 	"Click to rename": "Clique para renomear",
 	"File details": "Detalhes do arquivo",
 	Size: "Tamanho",

@@ -1,0 +1,117 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostBridge, HostLink } from "./mcp-app";
+import { UploadWidget } from "./widget";
+
+const LINK: HostLink = { token: "eup_tok", url: "https://app.engram.page/upload#eup_tok" };
+
+const session = {
+	session_token: "eul_x",
+	vault: { id: "v1", name: "Notes" },
+	owner_hint: "t***@example.com",
+	folder: "inbox",
+	max_files: 5,
+	max_bytes: 1000,
+	used_files: 0,
+	used_bytes: 0,
+	formats: [2],
+	part_size: 8_388_608,
+	session_expires_at: "2026-12-18T20:00:00Z",
+};
+
+function host(link: HostLink | null = LINK): HostBridge {
+	return {
+		link: Promise.resolve(link),
+		openLink: vi.fn(() => Promise.resolve()),
+		dispose: vi.fn(),
+	};
+}
+
+const file = () => new File(["hi"], "a.txt", { type: "text/plain" });
+
+async function choose() {
+	const input = await screen.findByLabelText("Drop files here or choose files");
+	fireEvent.change(input, { target: { files: [file()] } });
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+describe("UploadWidget", () => {
+	it("shows the picker and the plain link, and redeems nothing before a file is chosen", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		await screen.findByLabelText("Drop files here or choose files");
+		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
+			LINK.url,
+		);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("the link opens through the host when it can", async () => {
+		const h = host();
+		render(<UploadWidget host={h} loadCore={() => Promise.resolve()} />);
+		fireEvent.click(await screen.findByRole("link", { name: "Open upload page" }));
+		expect(h.openLink).toHaveBeenCalledWith(LINK.url);
+	});
+
+	it("WASM blocked: shows the plain link and never spends the token", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.reject(new Error("no wasm"))} />);
+		await choose();
+		await screen.findByRole("alert");
+		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
+			LINK.url,
+		);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("CORS or network failure on redeem: shows the plain link", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+		);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		await choose();
+		await screen.findByRole("alert");
+		expect(screen.getByRole("link", { name: "Open upload page" })).toBeTruthy();
+	});
+
+	it("a used link: says so, with no dead link to open", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response('{"error":"link_unavailable"}', { status: 410 })),
+		);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		await choose();
+		await waitFor(() =>
+			expect(screen.getByRole("alert").textContent).toBe(
+				"This link was already used or has expired. Ask the assistant for a new one.",
+			),
+		);
+		expect(screen.queryByRole("link")).toBe(null);
+	});
+
+	it("redeems with the host's token on the first file, then shows the shared uploader", async () => {
+		const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+			if (!url.includes("/upload-links/redeem")) {
+				return new Response("{}", { status: 503 });
+			}
+			expect(JSON.parse(String(init.body))).toEqual({ token: "eup_tok" });
+			return new Response(JSON.stringify(session), { status: 200 });
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		await choose();
+		await screen.findByRole("heading", { name: /Uploading to Notes \/ inbox/u });
+		expect(fetchMock.mock.calls[0]?.[0]).toContain("/upload-links/redeem");
+	});
+
+	it("outside a host: says the link is unavailable", async () => {
+		render(<UploadWidget host={host(null)} loadCore={() => Promise.resolve()} />);
+		await screen.findByRole("heading", { name: "Link unavailable" });
+	});
+});

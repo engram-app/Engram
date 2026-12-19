@@ -1319,6 +1319,10 @@ export default {
 		other:
 			"{count} berkas ditambahkan ke {folder}. Anda dapat menutup tab ini dan memberi tahu asisten.",
 	},
+	"Open upload page": "Buka halaman unggah",
+	"Waiting for the assistant...": "Menunggu asisten...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Unggahan tidak dapat dilakukan di dalam obrolan ini. Buka halaman unggah sebagai gantinya.",
 	"Click to rename": "Klik untuk mengganti nama",
 	"File details": "Detail file",
 	Size: "Ukuran",

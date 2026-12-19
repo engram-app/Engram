@@ -1410,6 +1410,10 @@ export default {
 		other:
 			"Přidáno {count} souborů do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
 	},
+	"Open upload page": "Otevřít stránku pro nahrávání",
+	"Waiting for the assistant...": "Čekání na asistenta...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Nahrávání nelze provádět v tomto chatu. Otevřete stránku pro nahrávání.",
 	"Click to rename": "Klikněte pro přejmenování",
 	"File details": "Podrobnosti souboru",
 	Size: "Velikost",

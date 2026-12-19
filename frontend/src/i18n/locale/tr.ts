@@ -1327,6 +1327,10 @@ export default {
 		other:
 			"{folder} klasörüne {count} dosya eklendi. Bu sekmesini kapatabilir ve asistana bilgi verebilirsiniz.",
 	},
+	"Open upload page": "Yükleme sayfasını aç",
+	"Waiting for the assistant...": "Asistanın yüklenmesini bekliyor.",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Yüklemeler bu sohbet içinde yapılamaz. Yükleme sayfasını açın.",
 	"Click to rename": "Yeniden adlandırmak için tıklayın",
 	"File details": "Dosya bilgileri",
 	Size: "Boyut",

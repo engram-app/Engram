@@ -1318,6 +1318,10 @@ export default {
 		other:
 			"{count} tệp đã được thêm vào {folder}. Bạn có thể đóng tab này và thông báo cho trợ lý.",
 	},
+	"Open upload page": "Mở trang tải lên",
+	"Waiting for the assistant...": "Đang chờ trợ lý...",
+	"Uploads cannot run inside this chat. Open the upload page instead.":
+		"Việc tải lên không thể thực hiện trong cuộc trò chuyện này. Hãy mở trang tải lên.",
 	"Click to rename": "Nhấp để đổi tên",
 	"File details": "Chi tiết tệp",
 	Size: "Kích thước",
