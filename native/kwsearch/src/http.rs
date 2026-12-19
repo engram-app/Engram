@@ -1443,4 +1443,109 @@ mod tests {
         round(&a, &replay, true);
         assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1, e2));
     }
+
+    /// One feed transaction (`xid`) with a row in every shard of each of
+    /// `gens`: a round holding it commits every shard at its end cursor.
+    fn txn_every_shard(xid: u64, gens: &[i16]) -> Vec<Row> {
+        let mut users: Vec<Option<Uuid>> = vec![None; crate::shard::SHARDS];
+        let mut n = 1_000;
+        while users.iter().any(Option::is_none) {
+            let u = uid(n);
+            users[crate::shard::shard_of(&u)].get_or_insert(u);
+            n += 1;
+        }
+        let mut rows: Vec<Row> = users
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(i, u)| txn(xid, gens, u, uid(3), uid(50_000 + i as u64), 7))
+            .collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.seq = xid as i64 * 10_000 + i as i64;
+        }
+        rows
+    }
+
+    /// The rows a restart replays: those above `Index::resume`, as `run`
+    /// reads them.
+    fn after_resume(a: &App, rows: &[Row]) -> Vec<Row> {
+        let c = a.index.resume();
+        rows.iter()
+            .filter(|r| (r.xid, r.seq) > c)
+            .cloned()
+            .collect()
+    }
+
+    // The same crash (`held` saved, `round` not) after a round that
+    // committed every shard: the shard cursors, not the stale `round` file,
+    // set the resume point, so the cut transaction's start is not replayed.
+    // Its carry must be judged with the rest of its rows, else gen 1 reads
+    // as skipped and leaves service for a write it never missed.
+    #[tokio::test]
+    async fn a_carry_at_the_shard_cursor_survives_a_stale_round_file() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        let before = (3, t3[1].seq);
+        a.index.save_round(before).unwrap();
+        let (e1, e2) = (a.index.epoch(1), a.index.epoch(2));
+        let t4 = txn_every_shard(4, &[1, 2]);
+        let t5 = txn(5, &[1, 2], ua, va, uid(22), 9);
+        let cut: Vec<Row> = t4.iter().chain(&t5[..1]).cloned().collect();
+        round(&a, &cut, false);
+        let at = (5, t5[0].seq);
+        a.index.save_round(at).unwrap();
+        std::fs::write(
+            dir.path().join("round"),
+            serde_json::to_string(&before).unwrap(),
+        )
+        .unwrap();
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        assert_eq!(a.index.resume(), at);
+        let all: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
+        round(&a, &after_resume(&a, &all), true);
+        assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1, e2));
+    }
+
+    // The worse side of that crash: the cut round ended right after a
+    // whole transaction that skipped gen 2 (dropped from write_gens), then
+    // gen 2 was added back. Dropping the carry would never judge it, and
+    // gen 2 would serve without that write under its finished epoch.
+    #[tokio::test]
+    async fn a_carry_that_skipped_a_gen_is_judged_after_a_stale_round_file() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        let before = (3, t3[1].seq);
+        a.index.save_round(before).unwrap();
+        let e2 = a.index.epoch(2);
+        let t4 = txn_every_shard(4, &[1, 2]);
+        let t5 = txn(5, &[1], ua, va, uid(22), 9);
+        let cut: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
+        round(&a, &cut, false);
+        a.index.save_round((5, t5[0].seq)).unwrap();
+        std::fs::write(
+            dir.path().join("round"),
+            serde_json::to_string(&before).unwrap(),
+        )
+        .unwrap();
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        let t6 = txn(6, &[1, 2], ua, va, uid(23), 10);
+        let all: Vec<Row> = cut.iter().chain(&t6).cloned().collect();
+        round(&a, &after_resume(&a, &all), true);
+        assert_ne!(a.index.epoch(2), e2);
+        assert!(a.index.epoch(2).rebuilding);
+    }
 }
