@@ -7,6 +7,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   """
   use ExUnit.Case, async: true
 
+  alias Engram.Attachments.RemoteImport
+  alias Engram.Attachments.UploadLinks
   alias Engram.ServiceConfig.Overrides
 
   test "every flags-only key is a flag key, and every flag key is typed" do
@@ -40,7 +42,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :mcp_upload_links in Overrides.flags_only()
     assert :ok = Overrides.validate(:mcp_upload_links, true)
     assert {:error, _} = Overrides.validate(:mcp_upload_links, "on")
-    refute Engram.Attachments.UploadLinks.enabled?()
+    refute UploadLinks.enabled?()
   end
 
   test "the MCP upload widget flag is a typed flag key with a DB fallback, default off" do
@@ -48,7 +50,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :mcp_upload_widget in Overrides.flags_only()
     assert :ok = Overrides.validate(:mcp_upload_widget, true)
     assert {:error, _} = Overrides.validate(:mcp_upload_widget, "on")
-    refute Engram.Attachments.UploadLinks.enabled?(:widget)
+    refute UploadLinks.enabled?(:widget)
   end
 
   test "the ChatGPT file import flag is a typed flag key with a DB fallback, default off" do
@@ -56,8 +58,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :mcp_file_params in Overrides.flags_only()
     assert :ok = Overrides.validate(:mcp_file_params, true)
     assert {:error, _} = Overrides.validate(:mcp_file_params, "on")
-    refute Engram.Attachments.UploadLinks.enabled?(:file_params)
-    refute Engram.Attachments.RemoteImport.enabled?()
+    refute UploadLinks.enabled?(:file_params)
+    refute RemoteImport.enabled?()
   end
 
   test "the canvas heal kill switch is a flag key with a DB fallback" do
