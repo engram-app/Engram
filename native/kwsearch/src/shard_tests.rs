@@ -2346,6 +2346,43 @@ fn rounds_an_older_binary_applied_reload_only_the_generations_it_lacked() {
     );
 }
 
+// The first start of this binary over a dir an older binary ran last (no
+// `held` file): gen 1 was held throughout and keeps serving, so the deploy
+// starts no full reload of the served generation; any other kept
+// generation is suspect and reloads.
+#[test]
+fn the_first_run_after_an_older_binary_reloads_gen2_and_keeps_gen1() {
+    use crate::feed::Index;
+    let dir = tmp();
+    let d = dir.path();
+    let (user, vault) = (u(1), u(2));
+    let a = Index::open(d, &[1, 2], 32).unwrap();
+    put_doc(&a, 1, user, vault, u(3), 5);
+    assert!(a.finish_rebuild(1, &a.epoch(1).id).unwrap());
+    assert!(a.finish_rebuild(2, &a.epoch(2).id).unwrap());
+    a.save_round((5, 1)).unwrap();
+    let (served1, served2) = (a.epoch(1), a.epoch(2));
+    drop(a);
+
+    // An older binary never wrote `held`, and moved the round on.
+    let _ = std::fs::remove_file(d.join("held"));
+    std::fs::write(d.join("round"), "[12,1]").unwrap();
+    let b = Index::open(d, &[1, 2], 32).unwrap();
+    assert_eq!(b.epoch(1), served1, "a deploy must not reload gen 1");
+    let e2 = b.epoch(2);
+    assert!(
+        e2.rebuilding && e2.id != served2.id,
+        "gen 2 would serve stale"
+    );
+    assert_eq!(b.resume(), (12, 1));
+    drop(b);
+
+    // Gen 1 alone with no record: nothing to reload.
+    let _ = std::fs::remove_file(d.join("held"));
+    let c = Index::open(d, &[1], 32).unwrap();
+    assert_eq!(c.epoch(1), served1);
+}
+
 /// 300 tokens: 150 dims at frequency 2, about 30 KiB once built into a doc.
 fn big_terms() -> Vec<u8> {
     kwfeed::pack((0..150).map(|i| (i, 2)))
