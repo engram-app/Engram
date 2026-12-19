@@ -1406,10 +1406,10 @@ mod tests {
 
     // `save_round` writes `held` (with the carry) before `round`. A crash
     // between the two leaves the carry of the newer cursor beside the older
-    // one, so the restart replays the whole cut round, the carried
-    // transaction's start included. Judging the stale carry first, as if
-    // its transaction were complete, took gen 2 out of service for a
-    // missed write it never had (and a full reload to come back).
+    // `round` file. Replaying the whole cut round with that carry judged
+    // first, as if its transaction were complete, took gen 2 out of service
+    // for a missed write it never had (and a full reload to come back). The
+    // restart resumes at the `held` cursor instead, the carry's own.
     #[tokio::test]
     async fn a_carry_ahead_of_the_round_cursor_is_not_judged() {
         let dir = crate::shard_tests::tmp();
@@ -1440,7 +1440,7 @@ mod tests {
         drop((a, _r));
         let (a, _r) = app_gens(dir.path(), &[1, 2]);
         let replay: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
-        round(&a, &replay, true);
+        round(&a, &after_resume(&a, &replay), true);
         assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1, e2));
     }
 
@@ -1544,6 +1544,106 @@ mod tests {
         let (a, _r) = app_gens(dir.path(), &[1, 2]);
         let t6 = txn(6, &[1, 2], ua, va, uid(23), 10);
         let all: Vec<Row> = cut.iter().chain(&t6).cloned().collect();
+        round(&a, &after_resume(&a, &all), true);
+        assert_ne!(a.index.epoch(2), e2);
+        assert!(a.index.epoch(2).rebuilding);
+    }
+
+    // A restart before the restarted feed saves a round (the database is
+    // down, or a second crash) must keep the carry too: the first open
+    // saved `held` with the stale `round` cursor beside the carry of the
+    // newer one, so the second open dropped it and the transaction that
+    // skipped gen 2 was never judged.
+    #[tokio::test]
+    async fn a_carry_survives_a_second_restart_before_a_round() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        let before = (3, t3[1].seq);
+        a.index.save_round(before).unwrap();
+        let e2 = a.index.epoch(2);
+        let t4 = txn_every_shard(4, &[1, 2]);
+        let t5 = txn(5, &[1], ua, va, uid(22), 9);
+        let cut: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
+        round(&a, &cut, false);
+        a.index.save_round((5, t5[0].seq)).unwrap();
+        std::fs::write(
+            dir.path().join("round"),
+            serde_json::to_string(&before).unwrap(),
+        )
+        .unwrap();
+        drop((a, _r));
+        drop(Index::open(dir.path(), &[1, 2], 32).unwrap());
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        let t6 = txn(6, &[1, 2], ua, va, uid(23), 10);
+        let all: Vec<Row> = cut.iter().chain(&t6).cloned().collect();
+        round(&a, &after_resume(&a, &all), true);
+        assert_ne!(a.index.epoch(2), e2);
+        assert!(a.index.epoch(2).rebuilding);
+    }
+
+    // A crash after a round committed every shard and judged its
+    // transactions, but before `held` saved its carry: the shard cursors
+    // are past the cut transaction's start, the carry is lost, and resuming
+    // there judged the transaction's tail (gen 2 rows) alone, so gen 1 left
+    // service for a write it never missed. The feed must resume where
+    // `held` says, replaying the round (each shard skips what it has).
+    #[tokio::test]
+    async fn a_crash_before_held_replays_a_round_that_committed_every_shard() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        let before = (3, t3[1].seq);
+        a.index.save_round(before).unwrap();
+        let (e1, e2) = (a.index.epoch(1), a.index.epoch(2));
+        let t4 = txn_every_shard(4, &[1, 2]);
+        let t5 = txn(5, &[1, 2], ua, va, uid(22), 9);
+        let cut: Vec<Row> = t4.iter().chain(&t5[..1]).cloned().collect();
+        round(&a, &cut, false);
+        // The crash: no `save_round`.
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        assert_eq!(a.index.resume(), before);
+        let all: Vec<Row> = t4.iter().chain(&t5).cloned().collect();
+        round(&a, &after_resume(&a, &all), true);
+        assert_eq!((a.index.epoch(1), a.index.epoch(2)), (e1, e2));
+    }
+
+    // The worse side: the crash comes before the round's transactions are
+    // judged at all, and one of them skipped gen 2. Resuming at the shard
+    // cursors never read it again, so gen 2 kept serving without it.
+    #[tokio::test]
+    async fn a_crash_before_judging_a_round_that_committed_every_shard_still_judges_it() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        serve(&a);
+        let e2 = a.index.epoch(2);
+        assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
+        let (ua, va) = (uid(1), uid(3));
+        let t3 = txn(3, &[1, 2], ua, va, uid(20), 7);
+        round(&a, &t3, true);
+        a.index.save_round((3, t3[1].seq)).unwrap();
+        let e2 = a.index.epoch(2);
+        let t4 = txn_every_shard(4, &[1, 2]);
+        let t5 = txn(5, &[1], ua, va, uid(22), 9);
+        let t6 = txn(6, &[1, 2], ua, va, uid(23), 10);
+        let cut: Vec<Row> = t4.iter().chain(&t5).chain(&t6[..1]).cloned().collect();
+        let last = (6, t6[0].seq);
+        crate::feed::apply_round(&a.index, &feed_cfg(), &a.stats, &cut, last, 0, 0);
+        // The crash: shards committed, nothing judged or saved.
+        drop((a, _r));
+        let (a, _r) = app_gens(dir.path(), &[1, 2]);
+        let all: Vec<Row> = cut.iter().chain(&t6[1..]).cloned().collect();
         round(&a, &after_resume(&a, &all), true);
         assert_ne!(a.index.epoch(2), e2);
         assert!(a.index.epoch(2).rebuilding);
