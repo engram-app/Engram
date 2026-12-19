@@ -180,24 +180,10 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
                  pairs: @pairs
                )
 
-      # Gen 1 takes only the body stretch (default 160, `Ranking.field_params/1`),
-      # never a pair field; at neutral 100 its body is today's, key for key.
-      assert_received {:body, body}
-      assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "m_body", "terms"]
-
-      Engram.ServiceConfig.put_override(:kwsearch_body_avg_pct, 100)
-
-      assert {:ok, []} =
-               Client.search(
-                 "00000000-0000-4000-8000-000000000001",
-                 ["00000000-0000-4000-8000-000000000002"],
-                 [1],
-                 pairs: @pairs
-               )
-
+      # Gen 1 with default config: today's body, key for key (no pair
+      # field, no ranking knob), so the app can deploy before kwsearch.
       assert_received {:body, body}
       assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "terms"]
-      Engram.ServiceConfig.put_override(:kwsearch_body_avg_pct, 160)
 
       # Reading gen 2 (written, so readable): the pair fields at their weights.
       Engram.ServiceConfig.put_override(:kwsearch_write_gens, "1,2")

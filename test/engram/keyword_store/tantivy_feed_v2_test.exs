@@ -76,19 +76,21 @@ defmodule Engram.KeywordStore.TantivyFeedV2Test do
 
   # Defaults from the gen-2 quality gate (reports/2026-12-18-kwsearch-gen2-
   # quality-gate.md, held out): pairs quoted 2.0 / adjacent 0.15, both
-  # stretches 1.6, no heading knob.
-  test "default knobs: the quality gate's values, no heading weight" do
+  # stretches 1.6, no heading knob. Gen 2 reads only: a gen 1 body stays
+  # today's, so an app deploy ahead of kwsearch never sends a field the old
+  # binary refuses (400, a keyword fallback on every search).
+  test "default knobs: the quality gate's values, gen 2 only" do
     assert Ranking.weights() == %{quoted: 2.0, adjacent: 0.15}
-    assert Ranking.field_params(1) == %{m_body: 1.6}
+    assert Ranking.field_params(1) == %{}
     assert Ranking.field_params(2) == %{m: 1.6, m_body: 1.6}
   end
 
-  test "the body stretch leaves every request at neutral 100" do
+  test "the body stretch never reaches a gen 1 body, at any value" do
     ServiceConfig.put_override(:kwsearch_body_avg_pct, 100)
     assert Ranking.field_params(1) == %{}
     assert Ranking.field_params(2) == %{m: 1.6}
     ServiceConfig.put_override(:kwsearch_body_avg_pct, 200)
-    assert Ranking.field_params(1) == %{m_body: 2.0}
+    assert Ranking.field_params(1) == %{}
     assert Ranking.field_params(2) == %{m: 1.6, m_body: 2.0}
   end
 end
