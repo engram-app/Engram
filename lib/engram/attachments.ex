@@ -3305,10 +3305,7 @@ defmodule Engram.Attachments do
     do: user |> Rows.subtree_refs(vault.id, folders) |> Enum.map(& &1.id)
 
   defp in_folders?(path, folders, true), do: attachment_folder(path) in folders
-  defp in_folders?(path, folders, false), do: Enum.any?(folders, &under?(path, &1))
-
-  defp under?(_path, ""), do: true
-  defp under?(path, folder), do: String.starts_with?(path, folder <> "/")
+  defp in_folders?(path, folders, false), do: Enum.any?(folders, &PathSanitizer.under?(path, &1))
 
   defp attachment_folder(path) do
     case Path.dirname(path) do

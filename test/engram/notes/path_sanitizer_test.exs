@@ -496,4 +496,22 @@ defmodule Engram.Notes.PathSanitizerTest do
       assert PathSanitizer.sanitize_target("Projects/2026") == {:ok, "Projects/2026"}
     end
   end
+
+  # The one folder-membership rule: upload links (`Direct`) and attachment
+  # folder filters both call it, so their idea of "inside" cannot drift.
+  describe "under?/2" do
+    test "segment-wise, strictly below the folder" do
+      assert PathSanitizer.under?("a/b/x.png", "a/b")
+      assert PathSanitizer.under?("a/b/c/x.png", "a/b")
+      refute PathSanitizer.under?("a/bc/x.png", "a/b")
+      refute PathSanitizer.under?("a/b", "a/b")
+      refute PathSanitizer.under?("A/b/x.png", "a/b")
+    end
+
+    test "the vault root holds every non-empty path" do
+      assert PathSanitizer.under?("x.png", "")
+      assert PathSanitizer.under?("a/x.png", "")
+      refute PathSanitizer.under?("", "")
+    end
+  end
 end

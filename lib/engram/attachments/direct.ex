@@ -647,7 +647,7 @@ defmodule Engram.Attachments.Direct do
   defp in_link_folder(:all, _path), do: :ok
 
   defp in_link_folder({:folder, folder}, path) do
-    if UploadLinks.within?(folder, path), do: :ok, else: {:error, :outside_link_folder}
+    if PathSanitizer.under?(path, folder), do: :ok, else: {:error, :outside_link_folder}
   end
 
   defp sessions_by_id(_user, _vault, [], _link), do: %{}

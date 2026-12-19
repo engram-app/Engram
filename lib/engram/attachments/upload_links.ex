@@ -397,14 +397,6 @@ defmodule Engram.Attachments.UploadLinks do
   end
 
   @doc """
-  Whether a sanitized vault `path` sits under `folder`, segment-wise: a link
-  for `a/b` admits `a/b/x`, never `a/bc/x` or `a/b` itself.
-  """
-  @spec within?(String.t(), String.t()) :: boolean()
-  def within?("", path), do: path != ""
-  def within?(folder, path), do: String.starts_with?(path, folder <> "/")
-
-  @doc """
   Reserves `bytes` and one file on the link, inside the caller's
   transaction: one conditional update (the row lock serializes concurrent
   starts, so two cannot both take the last slot). `{:error, {:link_limit,

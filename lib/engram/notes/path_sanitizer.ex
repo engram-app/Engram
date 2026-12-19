@@ -183,6 +183,15 @@ defmodule Engram.Notes.PathSanitizer do
   def max_segments, do: @max_segments
 
   @doc """
+  Whether a sanitized vault `path` sits strictly below `folder`, segment-wise:
+  `a/b` holds `a/b/x`, never `a/bc/x` or `a/b` itself. `""` is the vault root,
+  which holds every non-empty path.
+  """
+  @spec under?(String.t(), String.t()) :: boolean()
+  def under?(path, ""), do: path != ""
+  def under?(path, folder), do: String.starts_with?(path, folder <> "/")
+
+  @doc """
   Whether a SANITIZED path may be written: at most `max_path_bytes/0` bytes and
   `max_segments/0` segments, and no segment that names a reserved directory
   (`.obsidian`, `.git`, `.trash`) or a dot-segment once case-folded,
