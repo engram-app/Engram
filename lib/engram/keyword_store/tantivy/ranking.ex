@@ -100,17 +100,15 @@ defmodule Engram.KeywordStore.Tantivy.Ranking do
 
   @doc """
   The gen 1 (v1) column inside a v2 one: its body section, byte-identical
-  to the v1 column (kwfeed `v1_of`; a sub-binary, no copy). For a dual-gen
-  write from one v2 encode. Only ever given a v2 column: a v1 column's
-  first byte is a term id's, so the two are told apart by the caller's
+  to the v1 column (kwfeed `v1_of`, through the NIF so the codec has one
+  owner; a sub-binary, no copy). For a dual-gen write from one v2 encode.
+  Only ever given a v2 column: the two are told apart by the caller's
   generation, never by sniffing.
   """
   @spec v1_of(binary()) :: binary()
-  def v1_of(v2_column)
-
-  def v1_of(<<2, _flags, n::little-32, body::binary-size(n * 8), _::binary>>), do: body
+  def v1_of(v2_column), do: Engram.Native.kwfeed_v1_of(v2_column)
 
   @doc "A v2 doc with no terms at all (kwfeed `pack_v2(false, [], [], [])`)."
   @spec empty_v2() :: binary()
-  def empty_v2, do: <<2, 0, 0::little-32, 0::little-32, 0::little-32>>
+  def empty_v2, do: Engram.Native.kwfeed_empty_v2()
 end

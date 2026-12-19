@@ -75,7 +75,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
-    kwsearch_write_gens: {:enum, ~w(1 1,2 2)},
+    kwsearch_write_gens: {:enum, Engram.KeywordStore.Tantivy.Gens.write_gens_values()},
     kwsearch_read_gen: {:integer, 1..2},
     keyword_refresh_backlog: {:integer, 0..1_000_000},
     # The `n` backfill (`ReconcileNotePayloads`): kill switch and pace.

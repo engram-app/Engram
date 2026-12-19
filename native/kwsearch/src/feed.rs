@@ -218,28 +218,58 @@ pub struct Index {
 impl Index {
     pub fn open(dir: &Path, gens: &[i16], max_writers: usize) -> tantivy::Result<Index> {
         std::fs::create_dir_all(dir)?;
-        let mut reset = 0;
+        let mut reset = Vec::new();
         for g in gens {
-            reset += check_schema(dir, *g)? as usize;
+            if check_schema(dir, *g)? {
+                reset.push(*g);
+            }
         }
         // Every generation starts empty: replay from the feed's start, as a
         // new index always has. With one generation kept, the round cursor
         // stays: the fresh one loads what lies below it through the bulk
         // walk, and dropping the cursor would replay into a feed gap that
         // rebuilds the kept generation too.
-        if reset == gens.len() {
+        if reset.len() == gens.len() {
             remove_if_present(&dir.join("round"))?;
         }
+        let prev = load_held(dir);
+        let round = read_round(dir);
         let pool = WriterPool::new(max_writers);
-        let gens = gens
+        let opened: BTreeMap<i16, Shards> = gens
             .iter()
             .map(|g| Ok((*g, Shards::open(dir, *g, &pool)?)))
             .collect::<tantivy::Result<_>>()?;
-        Ok(Index {
+        // A kept generation that missed feed rounds (not held by the last
+        // run, or an older binary advanced the cursor without it) holds a
+        // stale index under a finished epoch: it would serve without the
+        // writes and deletes of those rounds. It reloads as a new epoch,
+        // like after a feed gap.
+        for (g, shards) in &opened {
+            if !reset.contains(g) && missed_rounds(*g, prev.as_ref(), round) {
+                let e = shards.begin_rebuild()?;
+                eprintln!(
+                    "kwsearch: g{g} was not held for every feed round since its load; rebuilding as epoch {}",
+                    e.id
+                );
+            }
+        }
+        let index = Index {
             dir: dir.to_path_buf(),
-            gens,
+            gens: opened,
             pool,
-        })
+        };
+        index.save_held(round)?;
+        Ok(index)
+    }
+
+    /// Records which generations this run holds, as of feed round `round`
+    /// (`missed_rounds`).
+    fn save_held(&self, round: Option<(u64, i64)>) -> std::io::Result<()> {
+        let held = Held {
+            gens: self.gens.keys().copied().collect(),
+            round,
+        };
+        save_file(&self.dir, "held", &serde_json::to_string(&held).unwrap())
     }
 
     /// `gen`'s epoch. Callers check `gens.contains_key(&gen)` first.
@@ -286,14 +316,44 @@ impl Index {
     /// `round` file (written after every fully committed round) when higher.
     pub fn resume(&self) -> (u64, i64) {
         let low = self.all().map(|s| s.cursor()).min().unwrap_or_default();
-        std::fs::read_to_string(self.dir.join("round"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .map_or(low, |r: (u64, i64)| r.max(low))
+        read_round(&self.dir).map_or(low, |r| r.max(low))
     }
 
+    /// The `held` record goes first: a crash between the two writes leaves
+    /// it ahead of `round`, never behind (behind reads as missed rounds).
     pub fn save_round(&self, cursor: (u64, i64)) -> std::io::Result<()> {
+        self.save_held(Some(cursor))?;
         save_file(&self.dir, "round", &serde_json::to_string(&cursor).unwrap())
+    }
+}
+
+/// The generations the last run of this binary held, and the round cursor
+/// it last saved (`<data>/held`). Binaries from before it never write it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Held {
+    gens: Vec<i16>,
+    round: Option<(u64, i64)>,
+}
+
+fn load_held(dir: &Path) -> Option<Held> {
+    let s = std::fs::read_to_string(dir.join("held")).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+fn read_round(dir: &Path) -> Option<(u64, i64)> {
+    let s = std::fs::read_to_string(dir.join("round")).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+/// Whether kept generation `gen` may have missed feed rows: the last run
+/// did not hold it, or the round cursor moved past the last run's record
+/// (a run of an older binary, which holds gen 1 alone, so only gen 2 on
+/// missed them). With no record (the first run after an older binary) gen
+/// 1 was held throughout and any other generation is suspect.
+fn missed_rounds(gen: i16, prev: Option<&Held>, round: Option<(u64, i64)>) -> bool {
+    match prev {
+        None => gen != 1,
+        Some(p) => !p.gens.contains(&gen) || (gen != 1 && p.round < round),
     }
 }
 

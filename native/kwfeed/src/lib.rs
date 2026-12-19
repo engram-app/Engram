@@ -134,8 +134,12 @@ pub fn decode(gen: i16, b: &[u8]) -> Option<Doc> {
     }
 }
 
-/// The gen 1 (v1) column inside a v2 one: its body section's bytes.
+/// The gen 1 (v1) column inside a v2 one: its body section's bytes. None
+/// for a column that is not v2 (a wrong version byte) or is cut short.
 pub fn v1_of(b: &[u8]) -> Option<&[u8]> {
+    if b.first() != Some(&V2) {
+        return None;
+    }
     let n = u32::from_le_bytes(b.get(2..6)?.try_into().ok()?) as usize;
     b.get(6..6 + n.checked_mul(8)?)
 }
@@ -193,5 +197,6 @@ mod tests {
         // A v1 column is not v2 (gen 2 never sniffs).
         assert!(decode(2, &v1).is_none());
         assert!(v1_of(&[2]).is_none());
+        assert!(v1_of(&[&[3u8][..], &b[1..]].concat()).is_none(), "version");
     }
 }

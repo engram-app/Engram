@@ -295,6 +295,7 @@ defmodule Engram.KeywordStore.TantivyGensTest do
       assert {:ok, []} = Client.search(to_string(user.id), [vault.id], [7], limit: 5)
       assert_received {:search, 1}
 
+      ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
       ServiceConfig.put_override(:kwsearch_read_gen, 2)
       assert {:ok, []} = Client.search(to_string(user.id), [vault.id], [7], limit: 5)
       assert_received {:search, 2}
@@ -302,6 +303,31 @@ defmodule Engram.KeywordStore.TantivyGensTest do
       assert Client.epoch(1) == {:ok, %{id: "e1", rebuilding: false}}
       assert Client.epoch(2) == {:ok, %{id: "e2", rebuilding: true}}
       assert Client.epoch(3) == {:error, :kwsearch_no_gen}
+    end
+  end
+
+  describe "read rollback" do
+    # Rollback by `:kwsearch_read_gen` alone after gen 1 left
+    # `:kwsearch_write_gens`: kwsearch still serves gen 1 under its finished
+    # epoch, but it got no write or delete since, so the search must fall
+    # back rather than read it.
+    test "a read generation that is no longer written is never read", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      kwsearch(kw)
+      ServiceConfig.put_override(:kwsearch_write_gens, "2")
+      ServiceConfig.put_override(:kwsearch_read_gen, 1)
+
+      assert {:error, :kwsearch_gen_not_written} =
+               Client.search(to_string(user.id), [vault.id], [7], limit: 5)
+
+      refute_received {:search, _}
+
+      ServiceConfig.put_override(:kwsearch_read_gen, 2)
+      assert {:ok, []} = Client.search(to_string(user.id), [vault.id], [7], limit: 5)
+      assert_received {:search, 2}
     end
   end
 

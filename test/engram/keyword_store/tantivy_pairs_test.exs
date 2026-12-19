@@ -40,6 +40,15 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       assert Ranking.v1_of(v2) == v1
     end
 
+    # The codec has one owner (kwfeed, through the NIF): the empty v2 doc
+    # is its bytes, and a column that is not v2 is refused, never sliced.
+    test "the codec helpers are kwfeed's: empty v2 bytes, v1 refused" do
+      assert Ranking.empty_v2() == <<2, 0, 0::little-32, 0::little-32, 0::little-32>>
+      assert Ranking.v1_of(Ranking.empty_v2()) == ""
+      [v1] = Native.keyword_feed_terms([@doc_text], @key, :en)
+      assert_raise ArgumentError, fn -> Ranking.v1_of(v1) end
+    end
+
     test "one word, or none, has no pairs; CJK never pairs" do
       for text <- ["word", "", "東京都庁"] do
         [v2] = Native.keyword_feed_terms([text], @key, :en, v2: true)
@@ -174,7 +183,8 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       assert_received {:body, body}
       assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "terms"]
 
-      # Reading gen 2: the pair fields at their weights.
+      # Reading gen 2 (written, so readable): the pair fields at their weights.
+      Engram.ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
       Engram.ServiceConfig.put_override(:kwsearch_read_gen, 2)
 
       search = fn ->

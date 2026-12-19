@@ -30,6 +30,11 @@ defmodule Engram.Search.Fusion do
   # ("two-factor" is natural text).
   @identifier ~r/[_.\/:\\#@$]|^-{1,2}\w|[a-z][A-Z]|[A-Za-z]\d|\d[A-Za-z]/u
 
+  # Sentence punctuation closing a word ("passwords.", "Notes:", "sync?") is
+  # prose, not part of an identifier: dropped before the test above, so a
+  # natural question that ends in a full stop stays natural.
+  @closing_punct ~r/[.,;:!?)\]"']+$/u
+
   @type shape :: :natural | :exact
 
   @type hit :: %{
@@ -64,12 +69,15 @@ defmodule Engram.Search.Fusion do
     cond do
       Engram.KeywordIndex.quoted_phrases(query) != [] -> :exact
       length(words) == 1 -> :exact
-      Enum.any?(words, &Regex.match?(@identifier, &1)) -> :exact
+      Enum.any?(words, &identifier?/1) -> :exact
       true -> :natural
     end
   end
 
   def shape(_query), do: :natural
+
+  defp identifier?(word),
+    do: Regex.match?(@identifier, String.replace(word, @closing_punct, ""))
 
   @doc """
   `[dense, keyword]` leg weights for a query `shape/1`. The dense leg is 1.0;
