@@ -278,9 +278,11 @@ defmodule Engram.Attachments.RemoteImport do
         Oban.insert(
           ImportRemoteAttachments.new(%{"link_id" => link.id, "user_id" => link.user_id})
         )
-    end
 
-    :ok
+      :ok
+    else
+      :ok
+    end
   end
 
   @doc """
@@ -333,7 +335,7 @@ defmodule Engram.Attachments.RemoteImport do
   `opts` (tests): `fetch` (`RemoteFetch.stream/4` options, e.g. a
   `resolve`), `now` (a `DateTime` function), `run_budget_ms`.
   """
-  @spec run(map(), keyword()) :: :ok | {:snooze, pos_integer()}
+  @spec run(map(), keyword()) :: :ok | {:snooze, 1 | 30}
   def run(%{"link_id" => link_id, "user_id" => user_id}, opts \\ []) do
     ctx = %{
       started: System.monotonic_time(:millisecond),
