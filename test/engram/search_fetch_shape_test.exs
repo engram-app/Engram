@@ -259,13 +259,16 @@ defmodule Engram.SearchFetchShapeTest do
     {:similar, 0.3}
   ]
 
-  # Recorded on ed0564746 (before Task 15.8).
+  # Recorded on ed0564746 (before Task 15.8). The two hybrid rows were
+  # re-recorded when fusion was retuned (Fusion.hybrid/2: k 2, and the
+  # one-word query "ferritin" is :exact, so the keyword leg weighs 2x the
+  # dense leg); the vector, keyword and similar rows are unchanged.
   @golden %{
     {:vector, 0.3} => ["00", "03", "04", "06", "01"],
     {:vector, 0.0} => ["00", "01", "02", "03", "04"],
     {:keyword, 0.3} => ["03", "08", "23", "14", "13"],
-    {:hybrid, 0.3} => ["03", "00", "04", "06", "08"],
-    {:hybrid, 0.0} => ["03", "00", "01", "08", "02"],
+    {:hybrid, 0.3} => ["03", "08", "04", "14", "00"],
+    {:hybrid, 0.0} => ["03", "08", "00", "13", "18"],
     {:similar, 0.3} => ["N0.md", "N2.md", "N3.md", "N1.md", "N4.md"]
   }
 
