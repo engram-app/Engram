@@ -523,7 +523,7 @@ defmodule Engram.Attachments.UploadLinks do
          {:ok, issuer} <- issuer_fields(opts[:issuer]),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, dek} <- Crypto.get_dek(user) do
-      key = files_key(files)
+      key = files_key(vault, files)
 
       case existing_import(user, key) do
         %UploadLink{} = link ->
@@ -535,11 +535,17 @@ defmodule Engram.Attachments.UploadLinks do
     end
   end
 
-  @doc "The idempotency key of a set of files: SHA-256 (hex) of the sorted ids."
-  @spec files_key([map()]) :: String.t()
-  def files_key(files),
+  @doc """
+  The idempotency key of a set of files into a vault: SHA-256 (hex) of the
+  vault id and the sorted file ids, so the same files into another vault
+  are another import.
+  """
+  @spec files_key(map(), [map()]) :: String.t()
+  def files_key(vault, files),
     do:
-      files |> Enum.map(& &1["file_id"]) |> Enum.sort() |> Enum.join("\n") |> OneTimeToken.hash()
+      [vault.id | files |> Enum.map(& &1["file_id"]) |> Enum.sort()]
+      |> Enum.join("\n")
+      |> OneTimeToken.hash()
 
   defp existing_import(user, key) do
     {:ok, link} =

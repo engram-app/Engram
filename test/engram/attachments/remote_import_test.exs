@@ -457,7 +457,9 @@ defmodule Engram.Attachments.RemoteImportTest do
       {1, _} =
         Repo.update_all(
           from(l in UploadLink, where: l.id == ^link.id),
-          [set: [purge_after: near]], skip_tenant_check: true)
+          [set: [purge_after: near]],
+          skip_tenant_check: true
+        )
 
       assert :ok = run(link, port)
       assert status(user, link, "p") == "source_expired"
@@ -480,7 +482,9 @@ defmodule Engram.Attachments.RemoteImportTest do
       {1, _} =
         Repo.update_all(
           from(l in UploadLink, where: l.id == ^link.id),
-          [set: [purge_after: bound]], skip_tenant_check: true)
+          [set: [purge_after: bound]],
+          skip_tenant_check: true
+        )
 
       assert :ok = run(link, port)
       assert status(user, link, "big") == "source_expired"
@@ -533,6 +537,15 @@ defmodule Engram.Attachments.RemoteImportTest do
       b = start!(user, vault, Enum.reverse(files))
       assert a.id == b.id
       assert [_] = all_enqueued(worker: ImportRemoteAttachments)
+    end
+
+    test "the same files into another vault are another import", %{user: user, vault: vault} do
+      other = Engram.Fixtures.insert_vault!(user, "Other")
+      files = [file("a", "a.txt")]
+      a = start!(user, vault, files)
+      b = start!(user, other, files)
+      refute a.id == b.id
+      assert b.vault_id == other.id
     end
 
     test "download_url is never in job args, the row in clear, or the logs", %{
