@@ -20,8 +20,11 @@ defmodule Engram.KeywordStore do
     * `:keyword_feed` (default false) ALSO writes the kwsearch feed
       (`Engram.KeywordStore.Tantivy`, a transactional outbox): dual-write.
     * `:keyword_read` (`:sparse`, the default, or `:tantivy`) picks the store
-      searches read. `:tantivy` needs the feed on. Rolling reads back to the
-      sparse store is a config flip, because it was never stopped.
+      searches read (`read/0`): `KEYWORD_READ` at boot, then the
+      `keyword_read` flag at runtime. `:tantivy` reads kwsearch only while
+      the feed is on. Rolling reads back to the sparse store is a config
+      flip, because it was never stopped. Which kwsearch index a read asks
+      for is `:kwsearch_read_gen` (`Tantivy.Gens`), a separate key.
 
   Self-host never sets either key, so it writes and reads the sparse store
   only, exactly as before the seam. All three keys read through
@@ -131,9 +134,9 @@ defmodule Engram.KeywordStore do
   @spec impl() :: module()
   def impl, do: ServiceConfig.get(:keyword_store, Engram.KeywordStore.QdrantSparse)
 
-  @doc "True when the kwsearch feed is written (dual-write), or reads need it."
+  @doc "True when the kwsearch feed is written (dual-write)."
   @spec feed?() :: boolean()
-  def feed?, do: ServiceConfig.get(:keyword_feed, false) == true or read() == :tantivy
+  def feed?, do: ServiceConfig.get(:keyword_feed, false) == true
 
   @doc """
   True while the sparse store is written, so a kwsearch outage can fall
@@ -145,9 +148,22 @@ defmodule Engram.KeywordStore do
   @spec sparse_written?() :: boolean()
   def sparse_written?, do: ServiceConfig.get(:keyword_sparse_write, true) != false
 
-  @doc "The store searches read: `:sparse` (default) or `:tantivy`."
+  @doc """
+  The store searches read: `:sparse` (default) or `:tantivy`.
+
+  `:keyword_read` is `KEYWORD_READ` at boot (`:sparse` or `:tantivy`), then
+  the `keyword_read` flag (`"sparse"` or `"tantivy"`: a reviewed flags PR on
+  prod and staging, a DB row on self-host). It reads kwsearch only while
+  this node writes the feed (`feed?/0`): a runtime switch can never point
+  reads at an index nothing writes, nor turn feed writes on by itself.
+  """
   @spec read() :: :sparse | :tantivy
-  def read, do: ServiceConfig.get(:keyword_read, :sparse)
+  def read do
+    case ServiceConfig.get(:keyword_read, :sparse) do
+      store when store in [:tantivy, "tantivy"] -> if feed?(), do: :tantivy, else: :sparse
+      _ -> :sparse
+    end
+  end
 
   @doc """
   The index pass's keyword write: the sparse store's vectors for each dense

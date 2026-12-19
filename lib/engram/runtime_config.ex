@@ -219,9 +219,10 @@ defmodule Engram.RuntimeConfig do
       (default 48, the F2 horizon Todd confirmed 2026-11-26),
       `KWSEARCH_SNAPSHOT_RETENTION_DAYS` (30), and `KEYWORD_SHADOW_RATE`
       (0 to 1, default 0) for the shadow compare);
-    * `KEYWORD_READ=tantivy`: refused until the shadow compare and the
-      coverage gate pass; then searches read kwsearch, and
-      `KEYWORD_READ=sparse` (or unset) rolls reads back.
+    * `KEYWORD_READ=tantivy`: searches read kwsearch (falling back to the
+      sparse store on a kwsearch error, see `Engram.KeywordStore`), and
+      `KEYWORD_READ=sparse` (or unset) rolls reads back. On prod and staging
+      the switch is normally the `keyword_read` flag, which wins over env.
 
   Raises on anything else, including the old `KEYWORD_STORE=tantivy` (it
   stopped sparse writes) and `KEYWORD_READ=tantivy` without the feed (an
@@ -247,12 +248,8 @@ defmodule Engram.RuntimeConfig do
         v when v in [nil, "", "sparse"] ->
           :sparse
 
-        # Refused until the shadow compare and the coverage gate pass on
-        # staging and the owner says yes (Todd 2026-11-26: the sparse store
-        # stays the live keyword path until then). Lifting it is this one
-        # clause.
         "tantivy" when feed? ->
-          raise "KEYWORD_READ=tantivy is blocked until the shadow compare and coverage gate pass"
+          :tantivy
 
         "tantivy" ->
           raise "KEYWORD_READ=tantivy needs KEYWORD_FEED=on"
