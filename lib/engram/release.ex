@@ -149,6 +149,12 @@ defmodule Engram.Release do
   # them can touch nothing but analytics tables. NOLOGIN, no attributes; CREATE
   # on `public` is for creating month leaves.
   #
+  # USAGE is explicit, like every other role here: prod's `public` was
+  # recreated by the PG18 wipe with grants to named roles only, so PUBLIC holds
+  # no USAGE there. Without it the functions, which run as this role, raise
+  # 42501 at their first `public.` lookup (prod 0.118.0, every run). Fresh
+  # databases keep PUBLIC's `=U`, which is why CI and staging never saw it.
+  #
   # The membership grant is boot-critical, not a convenience: once the
   # analytics tables belong to this role, a migrator that holds no privilege on
   # them fails `GRANT ... ON ALL TABLES` above on every boot. Hence INHERIT TRUE
@@ -165,7 +171,7 @@ defmodule Engram.Release do
     END
     $$;
     """,
-    "GRANT CREATE ON SCHEMA public TO engram_analytics_owner;",
+    "GRANT USAGE, CREATE ON SCHEMA public TO engram_analytics_owner;",
     "GRANT engram_analytics_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;"
   ]
 
