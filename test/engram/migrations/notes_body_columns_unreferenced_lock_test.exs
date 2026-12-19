@@ -8,9 +8,7 @@ defmodule Engram.Migrations.NotesBodyColumnsUnreferencedLockTest do
   alias Engram.LockTimeoutRepo
 
   setup_all do
-    Code.require_file(
-      "priv/repo/migrations/20261111000100_notes_body_columns_unreferenced_expand.exs"
-    )
+    Engram.MigrationFile.load!("20261111000100_notes_body_columns_unreferenced_expand.exs")
 
     :ok
   end

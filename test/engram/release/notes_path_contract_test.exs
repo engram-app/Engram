@@ -38,12 +38,7 @@ defmodule Engram.Release.NotesPathContractTest do
   # here (nor known to the compiler): load it for its `restore_statements/0`.
   # The name is read at runtime, as note_folder_hash_prep_timeout_test does.
   setup_all do
-    name = "Elixir.Engram.Repo.Migrations.DropNotesPathKeysDrops"
-
-    unless loaded?(name),
-      do: Code.require_file("priv/repo/migrations/20261129100000_drop_notes_path_keys_drops.exs")
-
-    mod = String.to_existing_atom(name)
+    mod = Engram.MigrationFile.load!("20261129100000_drop_notes_path_keys_drops.exs")
     %{restore: mod.restore_statements()}
   end
 
@@ -98,12 +93,6 @@ defmodule Engram.Release.NotesPathContractTest do
         [@ledgers]
       ).rows
     end)
-  end
-
-  defp loaded?(name) do
-    Code.ensure_loaded?(String.to_existing_atom(name))
-  rescue
-    ArgumentError -> false
   end
 
   defp clear_ledger! do

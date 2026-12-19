@@ -81,8 +81,8 @@ fi
 # it, and an older join's bump can land after a newer one's. bump-staging
 # re-reads latest (ci/bin/owns-latest) after the rewrite and before it opens
 # the PR, and opens it only when this commit still owns latest.
-owner_line=$(grep -n 'bash ci/bin/owns-latest' <<<"$bump_job" | head -n1 | cut -d: -f1 || true)
-openpr_line=$(grep -n 'id: open-pr' <<<"$bump_job" | head -n1 | cut -d: -f1 || true)
+owner_line=$(grep -n -m1 'bash ci/bin/owns-latest' <<<"$bump_job" | cut -d: -f1 || true)
+openpr_line=$(grep -n -m1 'id: open-pr' <<<"$bump_job" | cut -d: -f1 || true)
 if [ -n "$owner_line" ] && [ -n "$openpr_line" ] && [ "$owner_line" -lt "$openpr_line" ] \
   && grep -q "id: owner" <<<"$bump_job" \
   && grep -q "steps.owner.outputs.owns == 'true'" <<<"$bump_job"; then
@@ -93,7 +93,7 @@ fi
 
 # mirror-image-to-ecr keys on the decision (build or reuse): a reuse with
 # an empty diff can still owe ECR the copy and staging the bump.
-gate=$(job mirror-image-to-ecr | awk '/^    if:/{g=1;next} g&&/^    [a-z-]+:/{exit} g')
+gate=$(awk '/^    if:/{g=1;next} g&&/^    [a-z-]+:/{exit} g' <<<"$mirror_job")
 if grep -q "needs.build-and-publish-image.outputs.publish == 'true'" <<<"$gate"; then
   echo "ok   mirror gate keys on outputs.publish"
 else
