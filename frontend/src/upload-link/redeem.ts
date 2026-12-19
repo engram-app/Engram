@@ -15,7 +15,13 @@ interface LinkSession {
 	session_expires_at: string;
 }
 
-type Redeemed = { ok: true; session: LinkSession } | { ok: false };
+/** `unavailable`: the server refused the token (used, expired, revoked,
+ *  unknown). `network`: no answer we could read (offline, a CORS preflight a
+ *  chat host's sandbox origin failed, a rate limit, a 5xx), so the token may
+ *  still be unspent and the plain link can still work. */
+type RedeemFailure = "unavailable" | "network";
+
+type Redeemed = { ok: true; session: LinkSession } | { ok: false; reason: RedeemFailure };
 
 const STRING_FIELDS = ["session_token", "owner_hint", "folder", "session_expires_at"];
 const NUMBER_FIELDS = ["max_files", "max_bytes", "used_files", "used_bytes", "part_size"];
@@ -49,7 +55,7 @@ function takeLinkToken(): string {
 
 async function redeem(token: string): Promise<Redeemed> {
 	if (!token) {
-		return { ok: false };
+		return { ok: false, reason: "unavailable" };
 	}
 	try {
 		// No Authorization header: the token in the body is the credential.
@@ -60,13 +66,16 @@ async function redeem(token: string): Promise<Redeemed> {
 			credentials: "omit",
 			referrerPolicy: "no-referrer",
 		});
+		if (res.status === 410) {
+			return { ok: false, reason: "unavailable" };
+		}
 		if (!res.ok) {
-			return { ok: false };
+			return { ok: false, reason: "network" };
 		}
 		const body: unknown = await res.json();
-		return isLinkSession(body) ? { ok: true, session: body } : { ok: false };
+		return isLinkSession(body) ? { ok: true, session: body } : { ok: false, reason: "network" };
 	} catch {
-		return { ok: false };
+		return { ok: false, reason: "network" };
 	}
 }
 
@@ -85,5 +94,5 @@ function resetRedeem(): void {
 	started = null;
 }
 
-export type { LinkSession, Redeemed };
-export { redeemFromLocation, resetRedeem, takeLinkToken };
+export type { LinkSession, Redeemed, RedeemFailure };
+export { redeem, redeemFromLocation, resetRedeem, takeLinkToken };
