@@ -32,7 +32,8 @@ defmodule Engram.Parsers.ParseOnceTest do
 
     content
     |> Engram.Native.chunk(folder, title, Markdown.aliases(fm, title), Markdown.lead(fm), legacy?)
-    |> Enum.with_index(fn {text, ctx, emb, {hs, members}, s, e, kind}, position ->
+    |> Enum.with_index(fn {text, ctx, emb, {hs, members, section_headings}, s, e, kind},
+                          position ->
       %{
         position: position,
         text: text,
@@ -41,6 +42,7 @@ defmodule Engram.Parsers.ParseOnceTest do
         heading_path: heading_path(hs),
         headings: hs,
         section_count: members,
+        section_headings: section_headings,
         char_start: s,
         char_end: e,
         kind: kind

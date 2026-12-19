@@ -887,6 +887,7 @@ defmodule Engram.Indexing do
       # The sections it joins, so keyword scoring sees a merged point
       # (plan Task 14.1); a member may itself be a min512 chunk.
       section_count: members |> Enum.map(&Map.get(&1, :section_count, 1)) |> Enum.sum(),
+      section_headings: members |> Enum.flat_map(&section_headings/1) |> Enum.uniq(),
       text: text,
       context_text: [prefix(first.context_text, first.text), text],
       embed_text: [prefix(first.embed_text, first.text), embed],
@@ -3468,14 +3469,20 @@ defmodule Engram.Indexing do
 
   @doc """
   A chunk's heading text below the title, for kwsearch v2's heading field:
-  `headings` minus its first element (the title, "" for none), which
-  NameTerms already scores with file names and folders. "" when none.
+  every heading of the sections it joins (`:section_headings`, from the
+  chunker and capped groups), else `headings` minus its first element (the
+  title, "" for none), which NameTerms already scores with file names and
+  folders. "" when none.
   """
   @spec heading_text(map()) :: String.t()
-  def heading_text(%{headings: [title | headings]}),
-    do: headings |> Enum.reject(&(&1 in ["", title])) |> Enum.join(" ")
+  def heading_text(chunk), do: chunk |> section_headings() |> Enum.join(" ")
 
-  def heading_text(_chunk), do: ""
+  defp section_headings(%{section_headings: heads}) when is_list(heads), do: heads
+
+  defp section_headings(%{headings: [title | headings]}),
+    do: headings |> Enum.reject(&(&1 in ["", title])) |> Enum.uniq()
+
+  defp section_headings(_chunk), do: []
 
   @doc """
   The vault's BM25 `avgdl`, the one source every keyword encode reads: the

@@ -70,6 +70,9 @@ defmodule Engram.Parsers.Markdown do
                       merged chunk's path is the one all its sections share.
   - `:section_count` — how many sections the chunk joins (min512); 1 when
                       it is one section, or part of one
+  - `:section_headings` — every heading below the title of all the
+                      sections it joins, each once (kwsearch v2's heading
+                      field; `:headings` keeps only the shared path)
   - `:char_start`   — byte offset in post-frontmatter body
   - `:char_end`     — byte offset end
   - `:kind`:         "prose" | "data" | "frontmatter" | "drawing" |
@@ -143,8 +146,8 @@ defmodule Engram.Parsers.Markdown do
     content
     |> Engram.Native.chunk(folder, title, aliases, lead(fm), legacy?)
     |> canvas_cards(path, content)
-    |> Enum.with_index(fn {text, context_text, embed_text, {headings, members}, char_start,
-                           char_end, kind},
+    |> Enum.with_index(fn {text, context_text, embed_text, {headings, members, section_headings},
+                           char_start, char_end, kind},
                           position ->
       %{
         position: position,
@@ -154,6 +157,7 @@ defmodule Engram.Parsers.Markdown do
         heading_path: heading_path(headings),
         headings: headings,
         section_count: members,
+        section_headings: section_headings,
         char_start: char_start,
         char_end: char_end,
         kind: if(data? and kind == "prose", do: "data", else: kind)

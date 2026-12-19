@@ -3360,17 +3360,22 @@ fn gen_1_keeps_its_schema_and_ignores_pairs() {
     assert_eq!(on_disk, crate::shard::schema_for(1).0);
     let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
-    // A new gen 2 index has the pair fields, last.
+    // A new gen 2 index has the pair, merged body and heading fields, last.
     assert_eq!(
         names(&crate::shard::schema_for(2).0)[23..],
-        ["tp", "lenp", "stokens_p"]
+        ["tp", "lenp", "stokens_p", "tm", "th", "lenh", "stokens_h"]
     );
 }
 
 /// A gen 2 upsert carrying headings and the merged flag.
 fn up_fields(seq: i64, user: Uuid, vault: Uuid, point: Uuid, doc: kwfeed::Doc) -> Row {
     Row {
-        terms: Some(kwfeed::pack_v2(doc.merged, doc.body, doc.headings, doc.pairs)),
+        terms: Some(kwfeed::pack_v2(
+            doc.merged,
+            doc.body,
+            doc.headings,
+            doc.pairs,
+        )),
         ..up_v2(seq, user, vault, point, &[], &[])
     }
 }
@@ -3389,8 +3394,15 @@ fn score_of(hits: &[(Uuid, f32)], p: Uuid) -> f32 {
 }
 
 fn ranked(s: &Shard, user: &Uuid, vault: &Uuid, terms: &[u32], rank: Rank) -> Vec<(Uuid, f32)> {
-    s.search(user, &[*vault], SearchTerms::terms(terms).with_rank(rank), None, &[], 10)
-        .unwrap()
+    s.search(
+        user,
+        &[*vault],
+        SearchTerms::terms(terms).with_rank(rank),
+        None,
+        &[],
+        10,
+    )
+    .unwrap()
 }
 
 // Index vnext, merged chunks: a merged chunk's body lands in `tm`, shares
@@ -3431,14 +3443,32 @@ fn a_merged_chunk_normalizes_against_m_times_the_average() {
     let avg = 50.0 / 3.0;
     let today = run(1.0, 1.0);
     assert!(near(score_of(&today, plain), bm25(2, 3, 2, 10, avg)));
-    assert!(near(score_of(&today, merged), score_of(&today, plain)), "1, 1 is today");
+    assert!(
+        near(score_of(&today, merged), score_of(&today, plain)),
+        "1, 1 is today"
+    );
     let m2 = run(2.0, 1.0);
-    assert!(near(score_of(&m2, plain), bm25(2, 3, 2, 10, avg)), "unmerged unchanged");
-    assert!(near(score_of(&m2, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)), "m x avg");
-    assert!(score_of(&m2, merged) > score_of(&m2, plain), "lighter length penalty");
+    assert!(
+        near(score_of(&m2, plain), bm25(2, 3, 2, 10, avg)),
+        "unmerged unchanged"
+    );
+    assert!(
+        near(score_of(&m2, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)),
+        "m x avg"
+    );
+    assert!(
+        score_of(&m2, merged) > score_of(&m2, plain),
+        "lighter length penalty"
+    );
     let both = run(2.0, 3.0);
-    assert!(near(score_of(&both, plain), bm25(2, 3, 2, 10, 50.0)), "m_body x avg");
-    assert!(near(score_of(&both, merged), bm25(2, 3, 2, 10, 100.0 / 3.0)));
+    assert!(
+        near(score_of(&both, plain), bm25(2, 3, 2, 10, 50.0)),
+        "m_body x avg"
+    );
+    assert!(near(
+        score_of(&both, merged),
+        bm25(2, 3, 2, 10, 100.0 / 3.0)
+    ));
 }
 
 // The body stretch needs no field, so generation 1 (prod) takes it too.
@@ -3460,8 +3490,14 @@ fn gen_1_takes_the_body_stretch() {
         ..Rank::default()
     };
     // N 2, 40 tokens: average 20, stretched to 40.
-    assert!(near(score_of(&ranked(&s, &a, &v, &[1], stretch), plain), bm25(1, 2, 2, 10, 40.0)));
-    assert!(near(score_of(&ranked(&s, &a, &v, &[1], Rank::default()), plain), bm25(1, 2, 2, 10, 20.0)));
+    assert!(near(
+        score_of(&ranked(&s, &a, &v, &[1], stretch), plain),
+        bm25(1, 2, 2, 10, 40.0)
+    ));
+    assert!(near(
+        score_of(&ranked(&s, &a, &v, &[1], Rank::default()), plain),
+        bm25(1, 2, 2, 10, 20.0)
+    ));
 }
 
 // Index vnext, headings: heading terms score in their own field `th`,
@@ -3514,12 +3550,18 @@ fn heading_terms_add_their_weighted_score() {
         ranked(&s, &a, &v, &[1], rank)
     };
     let off = run(0.0);
-    assert!(near(score_of(&off, with), score_of(&off, without)), "w 0 is today");
+    assert!(
+        near(score_of(&off, with), score_of(&off, without)),
+        "w 0 is today"
+    );
     let on = run(0.5);
     let body_score = bm25(2, 2, 1, 6, 6.0);
     assert!(near(score_of(&on, without), body_score));
     // Heading average: 1 heading token over N 2.
-    assert!(near(score_of(&on, with), body_score + 0.5 * bm25(1, 2, 1, 1, 0.5)));
+    assert!(near(
+        score_of(&on, with),
+        body_score + 0.5 * bm25(1, 2, 1, 1, 0.5)
+    ));
     let mut del = up_fields(3, a, v, with, kwfeed::Doc::default());
     del.op = kwfeed::DELETE_POINTS;
     del.stamp = 2;

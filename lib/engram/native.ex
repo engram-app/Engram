@@ -114,7 +114,10 @@ defmodule Engram.Native do
     docs
     |> Stream.chunk_every(@docs_per_fields_call)
     |> Enum.flat_map(fn batch ->
-      args = for {column, heads, merged?} <- batch, do: {column, IO.iodata_to_binary(heads), merged? == true}
+      args =
+        for {column, heads, merged?} <- batch,
+            do: {column, IO.iodata_to_binary(heads), merged? == true}
+
       size = Enum.reduce(args, 0, fn {c, h, _}, acc -> acc + byte_size(c) + byte_size(h) end)
 
       call(:keyword_feed_fields, size, %{dirty: true}, fn ->
@@ -254,9 +257,10 @@ defmodule Engram.Native do
 
   @doc """
   Chunks for `Engram.Parsers.Markdown.parse/2`: `[{text, context_text,
-  embed_text, {headings, section_count}, char_start, char_end, kind}]`,
-  before positions; `headings` is a list, title first, and `section_count`
-  the sections a min512 chunk joins (1 for one). Splits
+  embed_text, {headings, section_count, section_headings}, char_start,
+  char_end, kind}]`, before positions; `headings` is a list, title first,
+  `section_count` the sections a min512 chunk joins (1 for one), and
+  `section_headings` every heading below the title of those sections. Splits
   frontmatter itself. Valid UTF-8 only. `legacy`: the pre-R3c inputs
   (aliases in every prefix), byte for byte, for old reuse fingerprints.
   `title` is the caller's, or `{:derive, fallback}`: `note_title(content) ||

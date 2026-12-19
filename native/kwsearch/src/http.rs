@@ -265,7 +265,9 @@ async fn search(State(app): State<App>, h: HeaderMap, body: axum::body::Bytes) -
         index.gens[&gen].of(&user).search(
             &user,
             &vaults,
-            SearchTerms::terms(&r.terms).with_pairs(pairs).with_rank(rank),
+            SearchTerms::terms(&r.terms)
+                .with_pairs(pairs)
+                .with_rank(rank),
             include.as_deref(),
             &exclude,
             r.limit,
@@ -739,21 +741,48 @@ mod tests {
         assert!(a.index.finish_rebuild(2, &e2.id).unwrap());
         let t = tok(json!({"s": "search", "u": uid(1), "v": [uid(3)]}));
         let ok = (StatusCode::OK, r#"{"hits":[]}"#.to_string());
-        let bad = (StatusCode::BAD_REQUEST, r#"{"error":"bad_request"}"#.to_string());
+        let bad = (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"bad_request"}"#.to_string(),
+        );
         for (body, want) in [
-            (json!({"terms": [1], "limit": 5, "gen": 2, "m": 1.3, "w_heading": 0.5}), &ok),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 2, "m": 1.3, "w_heading": 0.5}),
+                &ok,
+            ),
             (json!({"terms": [1], "limit": 5, "gen": 2}), &ok),
             (json!({"terms": [1], "limit": 5, "gen": 2, "m": 0.5}), &bad),
             (json!({"terms": [1], "limit": 5, "gen": 2, "m": 9.0}), &bad),
-            (json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": -1.0}), &bad),
-            (json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": 5.0}), &bad),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": -1.0}),
+                &bad,
+            ),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 2, "w_heading": 5.0}),
+                &bad,
+            ),
             (json!({"terms": [1], "limit": 5, "gen": 1, "m": 1.3}), &bad),
-            (json!({"terms": [1], "limit": 5, "gen": 1, "w_heading": 0.5}), &bad),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 1, "w_heading": 0.5}),
+                &bad,
+            ),
             (json!({"terms": [1], "limit": 5, "gen": 1}), &ok),
-            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 2.0}), &ok),
-            (json!({"terms": [1], "limit": 5, "gen": 2, "m_body": 2.0}), &ok),
-            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 0.9}), &bad),
-            (json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 4.5}), &bad),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 2.0}),
+                &ok,
+            ),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 2, "m_body": 2.0}),
+                &ok,
+            ),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 0.9}),
+                &bad,
+            ),
+            (
+                json!({"terms": [1], "limit": 5, "gen": 1, "m_body": 4.5}),
+                &bad,
+            ),
         ] {
             let what = body.to_string();
             assert_eq!(&call(&r, search_req(Some(&t), body)).await, want, "{what}");
