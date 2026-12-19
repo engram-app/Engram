@@ -26,9 +26,10 @@ defmodule Engram.Billing.CheckoutBinding do
   previous one, with the same max age. Unset, only the current key verifies.
   """
 
-  require Logger
-
+  alias Engram.KeyRing
   alias Engram.Logger.Metadata
+
+  require Logger
 
   @salt "paddle_checkout"
   # A token is minted when the billing page loads config and is used at
@@ -39,7 +40,7 @@ defmodule Engram.Billing.CheckoutBinding do
   @doc "The `custom_data` map the checkout overlay sends for `user_id`."
   @spec custom_data(Ecto.UUID.t()) :: %{user_id: Ecto.UUID.t(), sig: String.t()}
   def custom_data(user_id) do
-    %{user_id: user_id, sig: Phoenix.Token.sign(current_key(), @salt, user_id)}
+    %{user_id: user_id, sig: Phoenix.Token.sign(KeyRing.secret_key_base(), @salt, user_id)}
   end
 
   @doc """
@@ -69,16 +70,12 @@ defmodule Engram.Billing.CheckoutBinding do
   # `:unverified`, not KeyRing's `:error`: `verify/1` reads `:error` as an
   # uncastable `user_id` (`:missing`).
   defp verify_sig(sig) do
-    keys = [
-      current: current_key(),
-      previous: Application.get_env(:engram, :secret_key_base_previous)
-    ]
-
-    case Engram.KeyRing.verify(keys, &Phoenix.Token.verify(&1, @salt, sig, max_age: @max_age)) do
+    case KeyRing.verify(
+           KeyRing.secret_key_bases(),
+           &Phoenix.Token.verify(&1, @salt, sig, max_age: @max_age)
+         ) do
       {:ok, _, _} = ok -> ok
       :error -> :unverified
     end
   end
-
-  defp current_key, do: Application.fetch_env!(:engram, EngramWeb.Endpoint)[:secret_key_base]
 end

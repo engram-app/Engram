@@ -1,5 +1,6 @@
 defmodule Engram.KeyRingTest do
-  use ExUnit.Case, async: true
+  # The secret_key_base tests mutate app env read by CheckoutBindingTest.
+  use ExUnit.Case, async: false
 
   alias Engram.KeyRing
 
@@ -33,5 +34,23 @@ defmodule Engram.KeyRingTest do
 
   test "bare keys are labelled by position" do
     assert {:ok, "b", 1} = KeyRing.verify(["a", "b"], check("b"))
+  end
+
+  describe "secret_key_base keys" do
+    setup do
+      original = Application.get_env(:engram, :secret_key_base_previous)
+      on_exit(fn -> Application.put_env(:engram, :secret_key_base_previous, original) end)
+    end
+
+    test "secret_key_base/0 is the endpoint's key (Pager, CheckoutBinding)" do
+      assert KeyRing.secret_key_base() ==
+               Application.fetch_env!(:engram, EngramWeb.Endpoint)[:secret_key_base]
+    end
+
+    test "secret_key_bases/0 lists current, then the optional previous" do
+      Application.put_env(:engram, :secret_key_base_previous, "old")
+      assert [current: current, previous: "old"] = KeyRing.secret_key_bases()
+      assert current == KeyRing.secret_key_base()
+    end
   end
 end

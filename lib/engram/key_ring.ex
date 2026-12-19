@@ -32,6 +32,21 @@ defmodule Engram.KeyRing do
     end)
   end
 
+  @doc "The endpoint's `secret_key_base`, the one key Phoenix tokens sign with."
+  @spec secret_key_base() :: binary()
+  def secret_key_base, do: Application.fetch_env!(:engram, EngramWeb.Endpoint)[:secret_key_base]
+
+  @doc """
+  The `secret_key_base` ring for `verify/2`: the current key, then the
+  optional `SECRET_KEY_BASE_PREVIOUS` (nil, so skipped, when unset).
+  """
+  @spec secret_key_bases() :: [current: binary(), previous: binary() | nil]
+  def secret_key_bases,
+    do: [
+      current: secret_key_base(),
+      previous: Application.get_env(:engram, :secret_key_base_previous)
+    ]
+
   defp labelled({label, key}, _index), do: {label, key}
   defp labelled(key, index), do: {index, key}
 end
