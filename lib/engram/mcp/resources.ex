@@ -98,6 +98,9 @@ defmodule Engram.MCP.Resources do
 
   # The frontend build writes it (`bun run build:widget`); the test env points
   # `:mcp_upload_widget_html` at a stand-in. Read once per path per node.
+  # Sobelow's traversal check flags any File.read of a variable; this path is
+  # app config or the release's own priv dir, never request input.
+  # sobelow_skip ["Traversal.FileModule"]
   defp widget_html do
     path =
       Application.get_env(:engram, :mcp_upload_widget_html) ||
