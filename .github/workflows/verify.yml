@@ -6773,6 +6773,8 @@ jobs:
     if: always() && needs.ci.result == 'failure' && (github.ref == 'refs/heads/main' || github.event_name == 'schedule')
     needs: [ci]
     runs-on: [self-hosted, linux, x64, isolated, light]
+    # Without a cap a hung step would hold the alert for the 6 h default.
+    timeout-minutes: 10
     # actions: read lets GITHUB_TOKEN list this run's jobs and fetch job logs.
     permissions:
       contents: read
@@ -6795,16 +6797,26 @@ jobs:
         run: |
           set -uo pipefail
           [ -n "$WEBHOOK" ] || { echo "No alerts webhook configured — skipping."; exit 0; }
-          # Lists failed jobs, steps and first error line; never fails (see script).
-          CONTENT=$(bash alert-src/scripts/ci_red_alert_message.sh "$WHEN" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$RUN_URL" 2>/dev/null) || CONTENT=""
-          [ -n "$CONTENT" ] || CONTENT="**CI RED on ${WHEN}** \`${GITHUB_REPOSITORY}\`
+          PLAIN="**CI RED on ${WHEN}** \`${GITHUB_REPOSITORY}\`
           ${RUN_URL}"
+          # Lists failed jobs, steps and first error line; never fails (see
+          # script). Time-boxed so a stalled API call falls back to PLAIN.
+          CONTENT=$(timeout -k 10 180 bash alert-src/scripts/ci_red_alert_message.sh "$WHEN" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$RUN_URL") || CONTENT=""
+          [ -n "$CONTENT" ] || CONTENT="$PLAIN"
           # flags:4 = SUPPRESS_EMBEDS. Discord auto-embeds every URL, so messages
           # rendered as a stack of preview cards. Links stay clickable without them.
-          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
-            -H 'Content-Type: application/json' \
-            -H 'User-Agent: engram-ci/1.0 (+https://github.com/engram-app/Engram)' \
-            --max-time 10 \
-            --data "$(jq -nc --arg c "$CONTENT" --arg u 'Engram CI' '{content:$c,username:$u,flags:4}')" \
-            "$WEBHOOK") || code="000"
+          # allowed_mentions empty: the content quotes untrusted log lines, and
+          # an "@everyone" in a test log must not ping the channel.
+          post() {
+            curl -sS -o /dev/null -w '%{http_code}' -X POST \
+              -H 'Content-Type: application/json' \
+              -H 'User-Agent: engram-ci/1.0 (+https://github.com/engram-app/Engram)' \
+              --max-time 10 \
+              --data "$(jq -nc --arg c "$1" --arg u 'Engram CI' '{content:$c,username:$u,flags:4,allowed_mentions:{parse:[]}}')" \
+              "$WEBHOOK" || true  # curl -w still prints 000 on failure
+          }
+          code=$(post "$CONTENT")
+          # A rejected rich post (400 on odd log text, 5xx) retries as PLAIN so
+          # the header and run URL still land.
+          case "$code" in 2*) ;; *) echo "::warning::Discord rejected detailed alert (HTTP $code), retrying plain"; code=$(post "$PLAIN");; esac
           case "$code" in 2*) echo "Alert sent ($code)";; *) echo "::warning::Discord alert failed (HTTP $code)";; esac
