@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.119.0](https://github.com/engram-app/Engram/compare/0.118.0...0.119.0) (2026-12-19)
+
+
+### Features
+
+* accept previous key for checkout binding ([#3104](https://github.com/engram-app/Engram/issues/3104)) ([8fc578a](https://github.com/engram-app/Engram/commit/8fc578af01db93e6f4cd61da0c87d5d95f101b0a))
+* accept several Paddle webhook secrets ([#3099](https://github.com/engram-app/Engram/issues/3099)) ([7d8f326](https://github.com/engram-app/Engram/commit/7d8f32628ae0c9a0c5b693fb1d7f525f73c800ec))
+* apply metrics role password at boot ([#3100](https://github.com/engram-app/Engram/issues/3100)) ([0bd156d](https://github.com/engram-app/Engram/commit/0bd156dabaa6775dc1709d86937f18de11c75b0d))
+* B2 read note text from CRDT state ([#3098](https://github.com/engram-app/Engram/issues/3098)) ([cba1e8c](https://github.com/engram-app/Engram/commit/cba1e8c2a67f8cdb4468af6f7655a337cccbbce2))
+* ChatGPT chat file import (P5 probe + P6 job), dark ([#3114](https://github.com/engram-app/Engram/issues/3114)) ([85dceb0](https://github.com/engram-app/Engram/commit/85dceb0dbae4613503f3f823c753172638076db6))
+* dual-write index bookkeeping to state table ([#3067](https://github.com/engram-app/Engram/issues/3067)) ([331d502](https://github.com/engram-app/Engram/commit/331d50269fc8192d6fbd3371dd2cd3315558027c))
+* **i18n:** translate new web-app and email strings ([#3108](https://github.com/engram-app/Engram/issues/3108)) ([9044615](https://github.com/engram-app/Engram/commit/90446157a12375ac0cfae13bd865384201e22efe))
+* keyword read switch as a runtime flag ([#3111](https://github.com/engram-app/Engram/issues/3111)) ([fb44dda](https://github.com/engram-app/Engram/commit/fb44ddaad6983053e207dd48d6936a79cd7756a0))
+* **kwsearch:** index gen 2, pairs, no-downtime rebuild ([#3095](https://github.com/engram-app/Engram/issues/3095)) ([126cd2e](https://github.com/engram-app/Engram/commit/126cd2e8215495ae04c0a01cab99eb9263e0e085))
+* MCP Apps upload widget (P3, dark) ([#3109](https://github.com/engram-app/Engram/issues/3109)) ([27bc617](https://github.com/engram-app/Engram/commit/27bc6174e07ce6e837a160aeb4d64ca5082b5bd8))
+* MCP attachment download ([#3083](https://github.com/engram-app/Engram/issues/3083)) ([0aba4fd](https://github.com/engram-app/Engram/commit/0aba4fd1e42844b3ad86793bcd1ad295a6f8c03a))
+* MCP staged direct uploads (flag off) ([#3086](https://github.com/engram-app/Engram/issues/3086)) ([1876093](https://github.com/engram-app/Engram/commit/1876093d4e669997c77b3d759b0bbde21d39abb9))
+* MCP upload links (P0, dark) ([#3087](https://github.com/engram-app/Engram/issues/3087)) ([ba7ab26](https://github.com/engram-app/Engram/commit/ba7ab269d5c0922a5bf9d6005c7e9a63cd2f7871))
+* require plugin 1.43.0 for CRDT compaction ([#3101](https://github.com/engram-app/Engram/issues/3101)) ([a9ecd74](https://github.com/engram-app/Engram/commit/a9ecd74fd9df0721929fa6283e08fa058c378267))
+
+
+### Bug Fixes
+
+* CI red alert lists failed jobs and steps ([#3103](https://github.com/engram-app/Engram/issues/3103)) ([a745e54](https://github.com/engram-app/Engram/commit/a745e54431ca8b9228baff2c1cf3ee3c80e2fc4e))
+* grant analytics owner USAGE on public ([#3096](https://github.com/engram-app/Engram/issues/3096)) ([b16f4e9](https://github.com/engram-app/Engram/commit/b16f4e97e7809ecf0eda101e312eb9dddc3984c0))
+* pace inactivity mail under Resend limit ([#3118](https://github.com/engram-app/Engram/issues/3118)) ([d803e1d](https://github.com/engram-app/Engram/commit/d803e1d4f0669127cfc1e69033bdf391c25f3d16))
+* single-file picker when mobile returns none ([#3112](https://github.com/engram-app/Engram/issues/3112)) ([fbfddf3](https://github.com/engram-app/Engram/commit/fbfddf33c0e5c7b4e8773b36bb0cf3fe72072e3a))
+* tune Oban lifeline, embed, stager, buckets ([#3089](https://github.com/engram-app/Engram/issues/3089)) ([0a2ec64](https://github.com/engram-app/Engram/commit/0a2ec64f5fac17d4a4bf7e9571987317e7705b01))
+* two random CI reds from the arm64 gate ([#3094](https://github.com/engram-app/Engram/issues/3094)) ([9f75919](https://github.com/engram-app/Engram/commit/9f75919f392f455856a7fd91757af7260df6ac66))
+* widget probes storage CORS before redeem ([#3110](https://github.com/engram-app/Engram/issues/3110)) ([f40ef39](https://github.com/engram-app/Engram/commit/f40ef3942f5bdcaae370d8d24952221e440abbaf))
+
 ## [0.118.0](https://github.com/engram-app/Engram/compare/0.117.1...0.118.0) (2026-12-18)
 
 
