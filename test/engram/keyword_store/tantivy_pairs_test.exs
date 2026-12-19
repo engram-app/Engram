@@ -42,7 +42,8 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
     # The codec has one owner (kwfeed, through the NIF): the empty v2 doc
     # is its bytes, and a column that is not v2 is refused, never sliced.
     test "the codec helpers are kwfeed's: empty v2 bytes, v1 refused" do
-      assert Ranking.empty_v2() == <<2, 0, 0::little-32, 0::little-32, 0::little-32>>
+      # Version, flags, then the body and pair sections (no heading section).
+      assert Ranking.empty_v2() == <<2, 0, 0::little-32, 0::little-32>>
       assert Ranking.v1_of(Ranking.empty_v2()) == ""
       [v1] = Native.keyword_feed_terms([@doc_text], @key, :en)
       assert_raise ArgumentError, fn -> Ranking.v1_of(v1) end

@@ -61,8 +61,7 @@ defmodule Engram.KeywordStore.Tantivy do
       for {language, gens} <- Enum.group_by(gens, &FeedKey.language(key, &1)) do
         v2 = Enum.any?(gens, &Gens.v2?/1)
 
-        {gens, v2,
-         entries |> columns(key, language, v2) |> with_merged(entries, v2)}
+        {gens, v2, entries |> columns(key, language, v2) |> with_merged(entries, v2)}
       end
 
     entries

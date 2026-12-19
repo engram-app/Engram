@@ -104,7 +104,8 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
     assert {:ok, %{"s" => "search", "u" => u, "v" => [v]}} = Token.verify(token, [@key])
     assert u == to_string(user.id) and v == to_string(vault.id)
-    assert Map.keys(body) |> Enum.sort() == ~w(gen limit terms)
+    # Plus the default body stretch (`Ranking.field_params/1`, every generation).
+    assert Map.keys(body) |> Enum.sort() == ~w(gen limit m_body terms)
     refute Map.has_key?(body, "user")
   end
 
