@@ -83,6 +83,7 @@ defmodule Engram.PromEx.Search do
   @stop_event [:engram, :search, :request, :stop]
   @degraded_event [:engram, :search, :degraded]
   @keyword_fallback_event [:engram, :search, :keyword_fallback]
+  @keyword_read_event [:engram, :search, :keyword_read]
   @failed_event [:engram, :search, :failed]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
   @keyword_shadow_open_event [:engram, :search, :keyword_shadow_open]
@@ -225,6 +226,15 @@ defmodule Engram.PromEx.Search do
           event_name: @keyword_fallback_event,
           description: "Searches whose kwsearch keyword leg failed, by outcome and reason.",
           tags: [:outcome, :reason]
+        ),
+        # Keyword reads by the store `KeywordStore.read/0` resolved to
+        # (`sparse` or `tantivy`), per node: which store serves after a
+        # `keyword_read` flip, and the denominator for the fallback rate.
+        counter(
+          metric_prefix ++ [:keyword_read, :total],
+          event_name: @keyword_read_event,
+          description: "Keyword reads by the store that served them.",
+          tags: [:store]
         ),
         # The kwsearch circuit breaker (`KeywordStore.Tantivy.Breaker`):
         # transitions by state (`open`, `half_open`, `closed`) and bounded

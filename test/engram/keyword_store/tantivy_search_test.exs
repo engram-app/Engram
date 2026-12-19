@@ -523,6 +523,35 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
   end
 
+  # Which store answered each keyword read, by store: the only signal that
+  # a node with the feed off is still serving sparse under `keyword_read`
+  # tantivy, and the denominator for `keyword_fallback_total`.
+  describe "keyword read counter" do
+    @read_event [:engram, :search, :keyword_read]
+
+    test "store tantivy: one read counted as tantivy",
+         %{kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
+      ref = :telemetry_test.attach_event_handlers(self(), [@read_event])
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0]]})
+
+      {{:ok, _}, _} = keyword_search(user, vault)
+
+      assert_received {@read_event, ^ref, %{count: 1}, %{store: :tantivy}}
+      refute_received {@read_event, ^ref, _, _}
+    end
+
+    test "store tantivy without the feed: counted as sparse, what actually answered",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, _z}} do
+      ServiceConfig.put_override(:keyword_feed, false)
+      ref = :telemetry_test.attach_event_handlers(self(), [@read_event])
+      sparse_leg(dense, [%{"id" => a, "score" => 1.0}])
+
+      {{:ok, _}, _} = keyword_search(user, vault)
+
+      assert_received {@read_event, ^ref, %{count: 1}, %{store: :sparse}}
+    end
+  end
+
   # Once kwsearch serves, the compare keeps running the same two legs, so
   # the agreement and open-rank metrics carry on through the window before
   # sparse writes stop. With sparse writes stopped there is no second leg.

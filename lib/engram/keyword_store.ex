@@ -246,7 +246,7 @@ defmodule Engram.KeywordStore do
   def search(sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
 
-    case read() do
+    case counted_read() do
       :tantivy ->
         on_down = if sparse_written?(), do: fn -> impl().search(sparse, search_opts) end
         Tantivy.search(sparse, search_opts, on_down)
@@ -260,15 +260,25 @@ defmodule Engram.KeywordStore do
           {:ok, [map()]} | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
-    reader().hybrid_search(dense, sparse, search_opts)
+    reader(counted_read()).hybrid_search(dense, sparse, search_opts)
   end
 
   @spec hybrid_legs(term(), KeywordIndex.sparse(), keyword()) ::
           {:ok, [[map()]]} | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts),
-    do: reader().hybrid_legs(dense, sparse, search_opts)
+    do: reader(counted_read()).hybrid_legs(dense, sparse, search_opts)
 
-  defp reader, do: if(read() == :tantivy, do: Tantivy, else: impl())
+  defp reader(:tantivy), do: Tantivy
+  defp reader(:sparse), do: impl()
+
+  # One event per keyword read, by the store `read/0` resolved to (a node
+  # with the feed off reads sparse whatever `keyword_read` says): which
+  # store serves, and the denominator for `keyword_fallback_total`.
+  defp counted_read do
+    store = read()
+    :telemetry.execute([:engram, :search, :keyword_read], %{count: 1}, %{store: store})
+    store
+  end
 
   # The feed write runs whatever the sparse store returned (and only while
   # the feed is on); the first error wins.
