@@ -298,13 +298,19 @@ impl Index {
                 );
             }
         }
-        // The carry belongs to the cursor saved with it. `save_round` writes
-        // `held` before `round`, so a crash between them leaves an older
-        // cursor: the feed replays the cut round, the carried transaction's
-        // start included, and a stale carry judged first would read as a
-        // complete transaction that skipped a generation.
+        // The carry belongs to the cursor saved with it, and holds only if
+        // the feed resumes there. `save_round` writes `held` before `round`,
+        // so a crash between them can leave an older `round` file. When the
+        // shards did not all commit that round, the feed resumes at the
+        // older cursor and replays the carried transaction's start: a stale
+        // carry judged first would read as a complete transaction that
+        // skipped a generation. When every shard committed it, the feed
+        // resumes at the carry's own cursor and the carry must stay, or its
+        // generations are never judged (a missed take-out) or judged on
+        // its tail alone (a false one).
+        let resume = resume_at(&opened, round);
         let carry = prev
-            .filter(|p| p.round == round)
+            .filter(|p| p.round == Some(resume))
             .and_then(|p| p.carry)
             .map(|(x, g)| (x, g.into_iter().collect()));
         let index = Index {
@@ -430,8 +436,7 @@ impl Index {
     /// Where a restart resumes: the lowest committed shard cursor, or the
     /// `round` file (written after every fully committed round) when higher.
     pub fn resume(&self) -> (u64, i64) {
-        let low = self.all().map(|s| s.cursor()).min().unwrap_or_default();
-        read_round(&self.dir).map_or(low, |r| r.max(low))
+        resume_at(&self.gens, read_round(&self.dir))
     }
 
     /// The `held` record goes first: a crash between the two writes leaves
@@ -450,6 +455,17 @@ struct Held {
     round: Option<(u64, i64)>,
     #[serde(default)]
     carry: Option<(u64, Vec<i16>)>,
+}
+
+/// `Index::resume` over `gens` with the `round` file's cursor.
+fn resume_at(gens: &BTreeMap<i16, Shards>, round: Option<(u64, i64)>) -> (u64, i64) {
+    let low = gens
+        .values()
+        .flat_map(|s| s.shards.iter())
+        .map(|s| s.cursor())
+        .min()
+        .unwrap_or_default();
+    round.map_or(low, |r| r.max(low))
 }
 
 fn load_held(dir: &Path) -> Option<Held> {
