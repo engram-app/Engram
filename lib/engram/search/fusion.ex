@@ -83,7 +83,7 @@ defmodule Engram.Search.Fusion do
   `[dense, keyword]` leg weights for a query `shape/1`. The dense leg is 1.0;
   only the ratio matters (every later step reads ranks or min-max scores).
   """
-  @spec hybrid_weights(shape()) :: [float()]
+  @spec hybrid_weights(shape()) :: [float(), ...]
   def hybrid_weights(:exact),
     do: [
       1.0,
