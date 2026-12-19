@@ -659,4 +659,147 @@ defmodule Engram.Workers.InactivityCleanupTest do
       refute Repo.get(Engram.Accounts.User, healthy.id, skip_tenant_check: true)
     end
   end
+
+  # Engram #3117, 2026-12-19: the sweep mailed in a tight loop, Resend
+  # answered 429 (10 requests a second), and 23 users went unwarned that run.
+  describe "sending under the provider's limit" do
+    setup do
+      prev = Application.get_env(:engram, :email_retry_base_ms)
+      Application.put_env(:engram, :email_retry_base_ms, 1)
+
+      on_exit(fn ->
+        if is_nil(prev),
+          do: Application.delete_env(:engram, :email_retry_base_ms),
+          else: Application.put_env(:engram, :email_retry_base_ms, prev)
+      end)
+    end
+
+    defp idle_users(n, days \\ 65) do
+      for _ <- 1..n do
+        user = insert(:user)
+        set_last_active(user.id, days)
+        user
+      end
+    end
+
+    defp recorder do
+      {:ok, agent} = Agent.start_link(fn -> [] end)
+      record = fn entry -> Agent.update(agent, &[entry | &1]) end
+      {record, fn -> agent |> Agent.get(& &1) |> Enum.reverse() end}
+    end
+
+    test "a burst of 11 notices never puts more than 10 sends in one second" do
+      prev = Application.get_env(:engram, :email_send_rate)
+      Application.put_env(:engram, :email_send_rate, Engram.Email.SendRate.defaults())
+
+      on_exit(fn -> Application.put_env(:engram, :email_send_rate, prev) end)
+
+      idle_users(11)
+      {record, sent} = recorder()
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o ->
+        record.(System.monotonic_time(:millisecond))
+        :ok
+      end)
+
+      InactivityCleanup.__sweep_60__()
+
+      times = sent.()
+      assert length(times) == 11
+
+      busiest =
+        times
+        |> Enum.map(fn t -> Enum.count(times, &(&1 >= t and &1 < t + 1_000)) end)
+        |> Enum.max()
+
+      assert busiest <= 10, "#{busiest} sends inside one second"
+    end
+
+    test "a 429 is retried after Retry-After and the user is stamped, sent once" do
+      [user] = idle_users(1)
+      {record, calls} = recorder()
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, opts ->
+        record.(opts[:idempotency_key])
+        if length(calls.()) == 1, do: {:error, {:rate_limited, 0}}, else: :ok
+      end)
+
+      {_, events} = LogCapture.with_events(fn -> InactivityCleanup.__sweep_60__() end)
+
+      assert [key, key] = calls.()
+      assert key == "inactivity-warning_60-#{user.id}-#{Date.utc_today()}"
+      assert %DateTime{} = Repo.reload!(user).inactivity_warning_60_at
+      refute Enum.any?(events, &(&1.level == :error))
+    end
+
+    test "still rate limited after the retries: unstamped for the next run, no error, the rest wait" do
+      users = idle_users(3)
+      {record, calls} = recorder()
+
+      stub(Engram.Email.ProviderMock, :send, fn to, _s, _h, _o ->
+        record.(to)
+        {:error, {:rate_limited, nil}}
+      end)
+
+      {_, events} = LogCapture.with_events(fn -> InactivityCleanup.__sweep_60__() end)
+
+      # One user's retries, then the run stops mailing: the other two are not
+      # hammered into the same limit.
+      assert [only | _] = calls.()
+      assert Enum.all?(calls.(), &(&1 == only))
+      assert length(calls.()) == 4
+      assert Enum.all?(users, &is_nil(Repo.reload!(&1).inactivity_warning_60_at))
+      refute Enum.any?(events, &(&1.level == :error))
+      assert Enum.any?(events, &(&1.level == :warning and &1.meta[:deferred] == 3))
+
+      # The next run retries every one of them.
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o -> :ok end)
+      InactivityCleanup.__sweep_60__()
+      assert Enum.all?(users, &match?(%DateTime{}, Repo.reload!(&1).inactivity_warning_60_at))
+    end
+
+    test "a quota 429 stops the run's mail without retrying" do
+      idle_users(2)
+      {record, calls} = recorder()
+
+      stub(Engram.Email.ProviderMock, :send, fn to, _s, _h, _o ->
+        record.(to)
+        {:error, {:quota_exceeded, :daily}}
+      end)
+
+      LogCapture.with_events(fn -> InactivityCleanup.__sweep_60__() end)
+
+      assert length(calls.()) == 1
+    end
+
+    test "a rerun the same day sends nobody a second notice" do
+      idle_users(3)
+      {record, calls} = recorder()
+
+      stub(Engram.Email.ProviderMock, :send, fn to, _s, _h, _o ->
+        record.(to)
+        :ok
+      end)
+
+      assert :ok = perform_job(InactivityCleanup, %{})
+      assert :ok = perform_job(InactivityCleanup, %{})
+
+      assert length(calls.()) == 3
+      assert calls.() == Enum.uniq(calls.())
+    end
+
+    test "one run mails at most the per-run cap; the rest go out next run" do
+      Engram.ServiceConfig.put_override(:inactivity_email_cap_per_run, 2)
+      users = idle_users(3)
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o -> :ok end)
+
+      LogCapture.with_events(fn -> assert :ok = perform_job(InactivityCleanup, %{}) end)
+      stamped = Enum.count(users, &Repo.reload!(&1).inactivity_warning_60_at)
+      assert stamped == 2
+
+      LogCapture.with_events(fn -> assert :ok = perform_job(InactivityCleanup, %{}) end)
+      assert Enum.all?(users, &Repo.reload!(&1).inactivity_warning_60_at)
+    end
+  end
 end

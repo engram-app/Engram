@@ -133,6 +133,8 @@ defmodule Engram.ServiceConfig.Overrides do
     # (default on) and the days between the final notice and the delete.
     inactivity_soft_delete: :boolean,
     inactivity_delete_grace_days: {:integer, 0..365},
+    # Most notices one sweep run mails (#3117, default 1,000); the rest wait a day.
+    inactivity_email_cap_per_run: {:integer, 0..100_000},
     # The `NoteMeta` migration's kill switch (title/tags/links rule heal), default off.
     note_meta_backfill: :boolean,
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the

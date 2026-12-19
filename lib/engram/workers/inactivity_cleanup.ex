@@ -21,6 +21,16 @@ defmodule Engram.Workers.InactivityCleanup do
 
   All sweeps are idempotent: re-running the cron mid-day re-finds nothing
   because the warning timestamps and `deleted_at` prevent re-firing.
+
+  Mail is bounded (Engram #3117): every send is paced under Resend's 10 a
+  second by `Engram.Email.SendRate`, one run mails at most
+  `inactivity_email_cap_per_run` (`Engram.ServiceConfig`, default 1,000),
+  and a rate-limit 429 is retried after Retry-After. Still limited
+  after that, or a quota 429, and the run stops mailing: every user it did not
+  reach stays unstamped, so the next daily run picks them up, and nobody is
+  hammered into the same limit. Each send carries a Resend Idempotency-Key per
+  user, rung and day, so a send whose stamp was lost (a crash between the two,
+  an Oban retry) is not delivered twice.
   """
 
   use Oban.Worker, queue: :maintenance, max_attempts: 3
@@ -50,16 +60,28 @@ defmodule Engram.Workers.InactivityCleanup do
   # avoids loading every user with a usage_meters row.
   @soft_delete_sql_floor_days 30
 
+  @default_email_cap 1000
+  # A rate-limit 429 is retried this many times, waiting Retry-After or a
+  # doubling backoff (whichever is longer), each wait capped.
+  @rate_limit_retries 3
+  @rate_limit_wait_cap_ms 30_000
+  # This run's mail budget and deferred count, in the job's own process.
+  @mail_key {__MODULE__, :mail}
+
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(15)
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
+    Process.put(@mail_key, new_mail_budget())
     sweep_60_day_warning()
     sweep_80_day_warning()
     sweep_soft_delete()
     sweep_hard_delete()
+    log_deferred()
     :ok
+  after
+    Process.delete(@mail_key)
   end
 
   defp sweep_60_day_warning do
@@ -68,7 +90,7 @@ defmodule Engram.Workers.InactivityCleanup do
       @days_80,
       :warning_60,
       :inactivity_warning_60_at,
-      &Mailer.send_inactivity_warning_60/1
+      &Mailer.send_inactivity_warning_60/2
     )
   end
 
@@ -78,7 +100,7 @@ defmodule Engram.Workers.InactivityCleanup do
       @days_90,
       :warning_80,
       :inactivity_warning_80_at,
-      &Mailer.send_inactivity_warning_80/1
+      &Mailer.send_inactivity_warning_80/2
     )
   end
 
@@ -116,10 +138,94 @@ defmodule Engram.Workers.InactivityCleanup do
   # counts it, and the next run retries. A suppressed address (bounced or
   # complained) can never be mailed, so it is stamped as sent; otherwise it
   # could never be deleted.
+  #
+  # A send the run's mail budget does not cover (the per-run cap, or a 429
+  # that stopped the run's mail) is `:deferred`: not stamped, not a failure,
+  # retried next run like a failed one.
   defp warn(user, days, warned_field, mailer_fun) do
-    case mailer_fun.(user) do
+    case send_notice(user, warned_field, mailer_fun) do
+      :deferred -> :deferred
       {:error, reason} = error when reason != :suppressed -> error
       _sent -> stamp_warned(user, days, warned_field)
+    end
+  end
+
+  defp send_notice(user, warned_field, mailer_fun) do
+    budget = Process.get(@mail_key) || new_mail_budget()
+
+    if budget.halted or budget.left <= 0 do
+      defer(budget)
+    else
+      Process.put(@mail_key, %{budget | left: budget.left - 1})
+      key = idempotency_key(user, warned_field)
+      send_with_retry(user, fn -> mailer_fun.(user, idempotency_key: key) end, 0)
+    end
+  end
+
+  # Resend keeps a key 24 h: one per user, rung and UTC day.
+  defp idempotency_key(user, :inactivity_warning_60_at),
+    do: "inactivity-warning_60-#{user.id}-#{Date.utc_today()}"
+
+  defp idempotency_key(user, :inactivity_warning_80_at),
+    do: "inactivity-warning_80-#{user.id}-#{Date.utc_today()}"
+
+  defp send_with_retry(user, send, attempt) do
+    case send.() do
+      {:error, {:rate_limited, retry_after}} when attempt < @rate_limit_retries ->
+        wait = rate_limit_wait_ms(retry_after, attempt)
+
+        Logger.warning(
+          "Inactivity notice rate limited, retrying in #{wait} ms",
+          Metadata.with_category(:warning, :lifecycle,
+            user_id: user.id,
+            reason_label: :email_rate_limited,
+            attempt: attempt + 1
+          )
+        )
+
+        Process.sleep(wait)
+        send_with_retry(user, send, attempt + 1)
+
+      {:error, {kind, _}} when kind in [:rate_limited, :quota_exceeded] ->
+        budget = Process.get(@mail_key) || new_mail_budget()
+        defer(%{budget | halted: true})
+
+      result ->
+        result
+    end
+  end
+
+  defp rate_limit_wait_ms(retry_after, attempt) do
+    backoff = Application.get_env(:engram, :email_retry_base_ms, 1_000) * Integer.pow(2, attempt)
+    hint = if is_integer(retry_after), do: retry_after * 1_000, else: 0
+    backoff |> max(hint) |> min(@rate_limit_wait_cap_ms)
+  end
+
+  defp defer(budget) do
+    Process.put(@mail_key, %{budget | deferred: budget.deferred + 1})
+    :deferred
+  end
+
+  defp new_mail_budget do
+    cap = Engram.ServiceConfig.get(:inactivity_email_cap_per_run, @default_email_cap)
+    %{left: cap, halted: false, deferred: 0}
+  end
+
+  # One line a run, not one per user: the deferred users are retried tomorrow.
+  defp log_deferred do
+    case Process.get(@mail_key) do
+      %{deferred: n, halted: halted} when n > 0 ->
+        Logger.warning(
+          "Inactivity sweep deferred #{n} notices to the next run",
+          Metadata.with_category(:warning, :lifecycle,
+            reason_label: :inactivity_mail_deferred,
+            deferred: n,
+            rate_limited: halted
+          )
+        )
+
+      _ ->
+        :ok
     end
   end
 
@@ -190,7 +296,7 @@ defmodule Engram.Workers.InactivityCleanup do
   end
 
   defp final_notice(user),
-    do: warn(user, @days_80, :inactivity_warning_80_at, &Mailer.send_inactivity_warning_80/1)
+    do: warn(user, @days_80, :inactivity_warning_80_at, &Mailer.send_inactivity_warning_80/2)
 
   defp grace_days,
     do: Engram.ServiceConfig.get(:inactivity_delete_grace_days, @default_grace_days)
@@ -338,11 +444,11 @@ defmodule Engram.Workers.InactivityCleanup do
   # Internal-but-exposed for tests that want to drive one sweep at a time
   # without spinning the whole perform/1.
   @doc false
-  def __sweep_60__, do: sweep_60_day_warning()
+  def __sweep_60__, do: one_sweep(&sweep_60_day_warning/0)
   @doc false
-  def __sweep_80__, do: sweep_80_day_warning()
+  def __sweep_80__, do: one_sweep(&sweep_80_day_warning/0)
   @doc false
-  def __sweep_soft__, do: sweep_soft_delete()
+  def __sweep_soft__, do: one_sweep(&sweep_soft_delete/0)
   @doc false
   def __sweep_hard__, do: sweep_hard_delete()
   # `{:error, :pg_failed}` needs a rolled-back purge: only a failed
@@ -350,6 +456,15 @@ defmodule Engram.Workers.InactivityCleanup do
   # seam to force that, so the classification is driven directly.
   @doc false
   def __per_user__(user, step, fun), do: per_user(user, step, fun)
+
+  # A fresh mail budget per call, as `perform/1` has per run.
+  defp one_sweep(sweep) do
+    Process.put(@mail_key, new_mail_budget())
+    sweep.()
+    log_deferred()
+  after
+    Process.delete(@mail_key)
+  end
 
   # Last_active is on usage_meters; UsageMeters wraps the read.
   @doc false

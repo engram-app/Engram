@@ -225,6 +225,10 @@ config :engram, :clerk_api, Engram.Auth.Clerk.ApiMock
 # care about email delivery.
 config :engram, :email_provider, Engram.Email.NoOp
 
+# The sender-level email pace (`Engram.Email.SendRate`) is off in tests that
+# do not run against it: the suite sends far more than 4 a second.
+config :engram, :email_send_rate, limit: 1_000_000
+
 # Resend webhook — svix-style HMAC signing (same scheme as Clerk). Secret is
 # base64 of "resend-test-secret" with the `whsec_` prefix per svix spec.
 config :engram, :resend_webhook_secret, "whsec_#{Base.encode64("resend-test-secret")}"
