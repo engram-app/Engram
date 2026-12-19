@@ -15,6 +15,7 @@ defmodule Engram.Search do
   alias Engram.Logger.Metadata
   alias Engram.Notes.Helpers
   alias Engram.Search.FieldFilters
+  alias Engram.Search.Fusion
   alias Engram.Search.Gate
   alias Engram.Search.MMR
   alias Engram.Search.NameTerms
@@ -1152,6 +1153,8 @@ defmodule Engram.Search do
   # down/rate-limited) degrades to keyword-only rather than failing a search
   # the keyword leg could still serve.
   defp run_legs(:hybrid, user, query, search_opts, profile) do
+    search_opts = Keyword.put(search_opts, :fusion_shape, Fusion.shape(query))
+
     case query_embedding(query, search_opts, profile) do
       {:ok, [vector]} ->
         case sparse_query(user, query) do
@@ -1402,8 +1405,12 @@ defmodule Engram.Search do
         language = detect_query_language(query)
 
         case KeywordIndex.module().encode_query(query, filter_key, language) do
-          %{indices: []} -> :no_vault
-          sparse -> {:ok, sparse}
+          %{indices: []} ->
+            :no_vault
+
+          sparse ->
+            {:ok,
+             Engram.KeywordStore.Tantivy.with_query_pairs(sparse, query, filter_key, language)}
         end
 
       {:error, :no_dek} ->
@@ -1411,7 +1418,7 @@ defmodule Engram.Search do
     end
   end
 
-  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.detect(query) || :en
+  defp detect_query_language(query), do: Engram.KeywordIndex.LangDetect.for_query(query)
 
   # A concrete vault narrows to one id; `vault_ids` narrows to a set (a
   # multi-vault OAuth grant or a subset-restricted API key); neither means an

@@ -76,7 +76,7 @@ defmodule Engram.Search.NameTerms do
   hit (the R10.1 eval: NDCG@10 0.84 of baseline; gated, 0.997). Its
   notes are narrowed to the search's filters first (`Search.in_scope/3`),
   then fused into the Qdrant candidates by weighted RRF (`Engram.Search.Fusion`,
-  k = 2) as two lists. The NAME list (exact-filename notes first,
+  `Fusion.k/0`) as two lists. The NAME list (exact-filename notes first,
   `HMAC(basename_key(query))`, one probe on the `basename_hmac` index, then
   notes by matching title terms) weighs 1.0 of a Qdrant leg. The FOLDER list
   (notes anywhere under matching folders) weighs 0.5, and at most 5 page
@@ -165,7 +165,6 @@ defmodule Engram.Search.NameTerms do
   @orphan_rows 4_000
   @max_folders 200
   @max_depth 32
-  @rrf_k 2
   @title_weight_pct 100
   @folder_weight_pct 50
   @folder_slots 5
@@ -894,7 +893,7 @@ defmodule Engram.Search.NameTerms do
 
     [Enum.map(candidates, &Map.put(&1, :id, &1.qdrant_id)), titled, foldered]
     |> Enum.map(fn leg -> Enum.map(leg, &Map.delete(&1, :via)) end)
-    |> Fusion.rrf(@rrf_k, [1, tw, fw])
+    |> Fusion.rrf(Fusion.k(), [1, tw, fw])
     |> Enum.reduce_while({[], 0, 0}, fn hit, {page, n, folder_only} ->
       cond do
         n == limit -> {:halt, {page, n, folder_only}}

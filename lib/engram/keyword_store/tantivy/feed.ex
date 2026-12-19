@@ -23,6 +23,7 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy.DeletionRow
   alias Engram.KeywordStore.Tantivy.FeedRow
+  alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.Repo
 
   # kwfeed op codes.
@@ -32,9 +33,6 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   @delete_vault 4
   @delete_user 5
   @delete_note_except 6
-
-  # The live index generation (1x chunks). P3 builds a second beside it.
-  @index_set 1
 
   @doc false
   def ops,
@@ -105,9 +103,7 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   def delete_points(user_id, point_ids) do
     in_tenant(user_id, fn ->
       point_ids
-      |> Enum.map(
-        &%{user_id: uuid(user_id), index_set: @index_set, op: @delete_points, point_id: uuid(&1)}
-      )
+      |> Enum.map(&%{user_id: uuid(user_id), op: @delete_points, point_id: uuid(&1)})
       |> insert_feed()
     end)
   end
@@ -119,7 +115,6 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
         %{
           user_id: uuid(user_id),
           vault_id: uuid(vault_id),
-          index_set: @index_set,
           op: @delete_vault
         }
       ])
@@ -144,7 +139,7 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
       if logged? do
         :ok
       else
-        insert_feed([%{user_id: uuid(user_id), index_set: @index_set, op: @delete_user}])
+        insert_feed([%{user_id: uuid(user_id), op: @delete_user}])
         log_deletion(user_id, @delete_user, nil, nil)
       end
     end)
@@ -168,7 +163,6 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
       user_id: uuid(scope.user_id),
       vault_id: uuid(scope.vault_id),
       note_id: uuid(scope.note_id),
-      index_set: @index_set,
       stamp: stamp
     }
 
@@ -183,15 +177,29 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
 
   defp insert_feed([]), do: :ok
 
+  # One copy of the op set per written generation (`Gens.write_gens/0`), in
+  # this transaction: a generation loading beside the served one gets every
+  # write the served one gets, at the same stamps, so nothing written during
+  # its load is missing once reads switch to it. An upsert's `terms` is one
+  # binary for every generation, or a map of generation to that format's
+  # terms.
   defp insert_feed(rows) do
     # Same column set on every row (insert_all wants one shape).
     keys = ~w(user_id vault_id note_id point_id stamp index_set op terms keep)a
-    rows = Enum.map(rows, fn r -> Map.new(keys, &{&1, Map.get(r, &1, default(&1))}) end)
+
+    rows =
+      for gen <- Gens.write_gens(), r <- rows do
+        r = r |> Map.put(:index_set, gen) |> Map.update(:terms, nil, &terms_for(&1, gen))
+        Map.new(keys, &{&1, Map.get(r, &1, default(&1))})
+      end
 
     rows
     |> Enum.chunk_every(1_000)
     |> Enum.each(&Repo.insert_all(FeedRow, &1))
   end
+
+  defp terms_for(terms, gen) when is_map(terms), do: Map.fetch!(terms, gen)
+  defp terms_for(terms, _gen), do: terms
 
   defp default(:stamp), do: 0
   defp default(_), do: nil

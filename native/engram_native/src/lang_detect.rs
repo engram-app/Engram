@@ -21,6 +21,14 @@
 //! OOM-looped the 1 GB prod task (#891/#892). Never drop
 //! `with_low_accuracy_mode` without resizing the task. Only Latin-script
 //! models are compiled in (Cargo.toml features).
+//!
+//! kwsearch index vnext (gen 2 on) makes its own decision from the same
+//! detection (`vnext`), never seen by gen 1 or the sparse store: a text
+//! with no stemmer gets `tokenizer::SCRIPT_ONLY` (Cyrillic, Greek and
+//! Arabic tokens stemmed by script, the stems a query's get). Script, not
+//! more models: no memory, and a query is too short to tell Russian from
+//! Serbian or Ukrainian. A Malay-as-Indonesian rule was measured and
+//! dropped: it cost MIRACL id 2% held out (gen-2 quality gate, 2026-12-18).
 
 use lingua::Language::{self, *};
 use lingua::{LanguageDetector, LanguageDetectorBuilder};
@@ -86,23 +94,55 @@ pub fn sample(bytes: &[u8], n: usize) -> &str {
     }
 }
 
-/// `(stemmer code or None, top confidence)` for the first `n` characters.
+/// lingua's top `(language, confidence)` for the first `n` characters.
 /// Text with no Latin-script letter is not classified (CJK and other
-/// scripts are routed elsewhere): `(None, 0.0)`.
-pub fn detect_sample(bytes: &[u8], n: usize) -> (Option<&'static str>, f64) {
+/// scripts are routed elsewhere): None.
+fn top(bytes: &[u8], n: usize) -> Option<(Language, f64)> {
     let text = sample(bytes, n);
     if !re!(r"\p{Latin}").is_match(text) {
-        return (None, 0.0);
+        return None;
     }
-    match DETECTOR.compute_language_confidence_values(text).first() {
-        Some(&(language, confidence)) if confidence >= FLOOR => (code(language), confidence),
-        Some(&(_, confidence)) => (None, confidence),
+    DETECTOR
+        .compute_language_confidence_values(text)
+        .first()
+        .copied()
+}
+
+/// `(stemmer code or None, top confidence)`: gen 1's and the sparse
+/// store's decision. None under `FLOOR`, for a language with no stemmer,
+/// and for text with no Latin letter (`(None, 0.0)`).
+fn stemmer(top: Option<(Language, f64)>) -> (Option<&'static str>, f64) {
+    match top {
+        Some((language, confidence)) if confidence >= FLOOR => (code(language), confidence),
+        Some((_, confidence)) => (None, confidence),
         None => (None, 0.0),
     }
 }
 
+/// Gen 2's stemmer code (see the module doc): gen 1's when it has one,
+/// else `tokenizer::SCRIPT_ONLY`. Never None.
+fn vnext(top: Option<(Language, f64)>) -> &'static str {
+    stemmer(top).0.unwrap_or(crate::tokenizer::SCRIPT_ONLY)
+}
+
+/// Gen 1's decision alone over the first `n` characters (tests and the
+/// sample-size study; the NIF calls `detect_gens`).
+#[cfg(test)]
+pub fn detect_sample(bytes: &[u8], n: usize) -> (Option<&'static str>, f64) {
+    stemmer(top(bytes, n))
+}
+
+#[cfg(test)]
 pub fn detect(bytes: &[u8]) -> (Option<&'static str>, f64) {
     detect_sample(bytes, SAMPLE_CHARS)
+}
+
+/// `(stemmer code or None, top confidence)`, gen 1's and the sparse
+/// store's, and gen 2's code (`vnext`), from one classification of the
+/// first `SAMPLE_CHARS` characters.
+pub fn detect_gens(bytes: &[u8]) -> ((Option<&'static str>, f64), &'static str) {
+    let top = top(bytes, SAMPLE_CHARS);
+    (stemmer(top), vnext(top))
 }
 
 fn code(language: Language) -> Option<&'static str> {
@@ -172,6 +212,26 @@ mod tests {
         let (big_peak, head_peak) = (peak(&big), peak(&head));
         assert_eq!(big_peak, head_peak, "1 MB input vs its sample");
         assert!(big_peak <= 100_000, "{big_peak} for {} B", big.len());
+    }
+
+    #[test]
+    fn gen_2_adds_script_stems_only_and_keeps_gen_1() {
+        use crate::tokenizer::SCRIPT_ONLY;
+        // Codes only: the confidence moves in its last bit between calls.
+        let codes = |t: &[u8]| (detect_gens(t).0 .0, detect_gens(t).1);
+        // Confident Malay (no stemmer): script-only in gen 2, no `id` stems
+        // (the rule cost Indonesian 2%, quality gate 2026-12-18).
+        let malay = b"pelaksanaan telah diuji hari ini dan tiada apa yang rosak";
+        assert_eq!(detect(malay).0, None);
+        assert_eq!(codes(malay), (None, SCRIPT_ONLY));
+        // Low-confidence Malay (0.49): script-only, as raw.
+        let code = b"# A Radix menu item that opens an inline editor needs `modal";
+        assert_eq!(codes(code), (None, SCRIPT_ONLY));
+        // A stemmer language is the same in both; no Latin letter: script.
+        let en = b"the deployment process was tested today";
+        assert_eq!(codes(en), (Some("en"), "en"));
+        assert_eq!(detect_gens("Москва".as_bytes()), ((None, 0.0), SCRIPT_ONLY));
+        assert_eq!(detect_gens(b""), ((None, 0.0), SCRIPT_ONLY));
     }
 
     #[test]

@@ -51,7 +51,7 @@ defmodule Engram.PromEx.Indexing do
       dropped; canvas and base are labelled from the note path.
 
     * `engram_prom_ex_indexing_lang_detect_total{lang}`: note language
-      detections at index time (`Indexing.note_language/1`), tagged with the
+      detections at index time (`Indexing.note_languages/1`), tagged with the
       stemmer code (`en`, `de`, ... the 23 in `lang_detect.rs` LANGS) or `raw`
       (no stemmer: non-Latin, no prose, or under the confidence floor). The
       real language mix of indexed notes. Search queries do not count. A

@@ -35,6 +35,21 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   `[:engram, :keyword_reconcile, :repair]` (`notes`) and a warning with
   the user and note ids.
 
+  ## Per generation, and the verify pass before a side load serves
+
+  Each kwsearch generation in `:kwsearch_write_gens`
+  (`Engram.KeywordStore.Tantivy.Gens`) is walked against its own epoch with
+  its own cursor (gen 1 keeps the `keyword_reconcile` cursor; gen N uses
+  `keyword_reconcile:gN`), the read generation first; one generation per
+  run. A generation that is NOT the read one (a new format loading beside
+  the served one) does not say `rebuilt` right after its full walk: a
+  verify walk follows, the diff walk's per-user digest against Postgres
+  (doc count and point digest), pushing any note that differs. That pass
+  catches a write whose transaction still read the old `write_gens`, so it
+  wrote no row for the new generation, after the full walk had read its
+  note. Only a verify walk that skipped no note says `rebuilt`; reads
+  switch afterwards, by the `:kwsearch_read_gen` setting.
+
   ## Bounded per job (review H2)
 
   The cursor names a user AND a note inside them (`Engram.Maintenance.Cursor`),
@@ -76,6 +91,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   alias Engram.KeywordStore.Tantivy.Bulk
   alias Engram.KeywordStore.Tantivy.Client
   alias Engram.KeywordStore.Tantivy.Digest
+  alias Engram.KeywordStore.Tantivy.Gens
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, Note, NoteBody}
@@ -112,9 +128,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
+    # The epochs are read before the lock, as before generations: a
+    # kwsearch that answers for no generation (unreachable, off) never
+    # takes the lock, and a run that finds the lock held reads nothing past
+    # `/cursor` (review M7).
     with true <- KeywordStore.feed?() and enabled?(),
-         {:ok, epoch} <- Client.epoch() do
-      case with_lock(fn -> run(epoch, System.system_time(:second)) end) do
+         [_ | _] = epochs <- epochs(Gens.walk_order()) do
+      case with_lock(fn -> run_gens(epochs, System.system_time(:second)) end) do
         :busy ->
           :ok
 
@@ -128,6 +148,34 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       _off_or_unreachable -> :ok
     end
   end
+
+  # Each walked generation kwsearch reports, with its gen; one it cannot
+  # report (unreachable, or not held) is left out.
+  defp epochs(gens) do
+    for gen <- gens, {:ok, epoch} <- [Client.epoch(gen)], do: Map.put(epoch, :gen, gen)
+  end
+
+  # The first generation with work due runs; the rest wait for a later run.
+  defp run_gens(epochs, now) do
+    Enum.reduce_while(epochs, :idle, fn epoch, idle ->
+      case run(epoch, now) do
+        :idle -> {:cont, idle}
+        result -> {:halt, result}
+      end
+    end)
+  end
+
+  defp gen(epoch), do: Map.get(epoch, :gen, 1)
+
+  defp cursor_name(epoch) do
+    case gen(epoch) do
+      1 -> @cursor
+      g -> "#{@cursor}:g#{g}"
+    end
+  end
+
+  # A side load (not the read generation) verifies before it says rebuilt.
+  defp verify?(epoch), do: gen(epoch) != Gens.read_gen()
 
   # A session advisory lock held for the whole run, so a second job (the
   # cron landing on a running walk) gets `:busy`. It sits on a session of
@@ -154,11 +202,18 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   was nothing due, `:halted` when it stopped on an error. A run that raises
   emits a `crashed` run event, then raises.
   """
-  @spec run(%{id: String.t(), rebuilding: boolean()}, integer()) ::
+  @spec run(
+          %{
+            required(:id) => String.t(),
+            required(:rebuilding) => boolean(),
+            optional(:gen) => pos_integer()
+          },
+          integer()
+        ) ::
           :more | :done | :idle | :halted | :rebuilt_failed
   def run(epoch, now) do
     target = "#{epoch.id}:#{@version}"
-    cursor = Cursor.get(@cursor) || %{}
+    cursor = Cursor.get(cursor_name(epoch)) || %{}
 
     case walk(cursor, target, epoch, now) do
       :idle -> :idle
@@ -184,7 +239,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   # full (M4) rather than retrying forever (review L3).
   defp retry_rebuilt(cursor, epoch) do
     result = rebuilt(epoch)
-    :ok = Cursor.put(@cursor, Map.delete(cursor, "rebuilt_failed"))
+    :ok = Cursor.put(cursor_name(epoch), Map.delete(cursor, "rebuilt_failed"))
 
     run_event(%{pushed: 0, skipped: 0}, result, "rebuilt")
 
@@ -192,7 +247,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   end
 
   defp rebuilt(epoch) do
-    case Client.rebuilt(epoch.id) do
+    case Client.rebuilt(epoch.id, gen(epoch)) do
       :ok ->
         :done
 
@@ -224,28 +279,54 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   end
 
   defp step(walk, epoch, now) do
-    budget = %{bytes: @job_bytes, until: System.monotonic_time(:millisecond) + @job_ms}
+    budget = %{
+      bytes: @job_bytes,
+      until: System.monotonic_time(:millisecond) + @job_ms,
+      gen: gen(epoch),
+      cursor: cursor_name(epoch)
+    }
+
     {result, walk, stats} = advance(walk, budget, %{pushed: 0, skipped: 0})
-
-    result =
-      case result do
-        :finished ->
-          done = Map.merge(walk, %{"done_at" => now, "user" => nil})
-
-          if walk["mode"] == "full" and (walk["skipped"] || 0) == 0 and epoch.rebuilding do
-            result = rebuilt(epoch)
-            :ok = Cursor.put(@cursor, Map.put(done, "rebuilt_failed", result == :rebuilt_failed))
-            result
-          else
-            :ok = Cursor.put(@cursor, done)
-            :done
-          end
-
-        other ->
-          other
-      end
+    result = settle(result, walk, epoch, now)
 
     run_event(stats, result, walk["mode"])
+    result
+  end
+
+  # `advance/3` ends a run `:finished`, `:more` (budget spent) or `:halted`
+  # (error); only a finished walk is settled into `:more`, `:done` or a
+  # `rebuilt` result.
+  defp settle(:finished, walk, epoch, now), do: finished(walk, epoch, now)
+  defp settle(result, _walk, _epoch, _now) when result in [:more, :halted], do: result
+
+  # A finished walk. A clean full walk of a rebuilding generation says
+  # rebuilt, except a side load's, which runs its verify walk first
+  # (moduledoc); a clean verify walk then says it.
+  defp finished(walk, epoch, now) do
+    clean? = (walk["skipped"] || 0) == 0 and epoch.rebuilding
+
+    cond do
+      clean? and walk["mode"] == "full" and verify?(epoch) ->
+        verify = %{"target" => walk["target"], "mode" => "verify", "skipped" => 0}
+        :ok = Cursor.put(cursor_name(epoch), verify)
+        :more
+
+      clean? and walk["mode"] in ["full", "verify"] ->
+        say_rebuilt(walk, epoch, now)
+
+      true ->
+        :ok = Cursor.put(cursor_name(epoch), Map.merge(walk, %{"done_at" => now, "user" => nil}))
+        :done
+    end
+  end
+
+  defp say_rebuilt(walk, epoch, now) do
+    done = Map.merge(walk, %{"done_at" => now, "user" => nil})
+    result = rebuilt(epoch)
+
+    :ok =
+      Cursor.put(cursor_name(epoch), Map.put(done, "rebuilt_failed", result == :rebuilt_failed))
+
     result
   end
 
@@ -271,7 +352,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       true ->
         walk = Map.put(walk, "user", user)
 
-        case sync_page(user, walk["mode"], walk["note"], budget) do
+        case sync_page(user, page_mode(walk["mode"]), walk["note"], budget) do
           {:ok, next_note, budget, got} ->
             stats = add(stats, got)
             walk = Map.put(walk, "skipped", (walk["skipped"] || 0) + got.skipped)
@@ -281,7 +362,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
                 do: Map.merge(walk, %{"after_user" => user, "user" => nil, "note" => nil}),
                 else: Map.put(walk, "note", next_note)
 
-            :ok = Cursor.put(@cursor, walk)
+            :ok = Cursor.put(Map.get(budget, :cursor, @cursor), walk)
             advance(walk, budget, stats)
 
           {:error, reason} ->
@@ -297,6 +378,10 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         end
     end
   end
+
+  # A verify walk compares and repairs exactly as the diff walk does.
+  defp page_mode("verify"), do: "diff"
+  defp page_mode(mode), do: mode
 
   defp spent?(budget),
     do: budget.bytes <= 0 or System.monotonic_time(:millisecond) >= budget.until
@@ -331,7 +416,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   compares, reads and pushes what differs (`"diff"`) or all of it
   (`"full"`), in byte-bounded read groups, within `budget` (`:bytes` left,
   a monotonic `:until`; optional `:page` and `:read_bytes` override the
-  page and read-group sizes). Returns the note
+  page and read-group sizes; optional `:gen`, the kwsearch generation,
+  default 1). Returns the note
   id to resume after (`:end` once the user is done) with the budget left.
   """
   @spec sync_page(String.t(), String.t(), String.t() | nil, map()) ::
@@ -340,12 +426,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   def sync_page(user_id, mode, after_note, budget) do
     with %User{} = user <- Repo.get(User, user_id) || :gone,
          :ok <- RotationGate.check(to_string(user_id)),
-         false <- mode == "diff" and is_nil(after_note) and same_digest?(user_id) do
+         gen = Map.get(budget, :gen, 1),
+         false <- mode == "diff" and is_nil(after_note) and same_digest?(user_id, gen) do
       size = Map.get(budget, :page, @page)
       pg = page(user_id, after_note, size)
       until = if length(pg) == size, do: pg |> List.last() |> elem(0)
 
-      with {:ok, index} <- listing(to_string(user_id), after_note, until, %{}) do
+      with {:ok, index} <- listing(to_string(user_id), after_note, until, %{}, gen) do
         user
         |> push_groups(
           mode,
@@ -378,7 +465,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         else
           vaults = Map.new(ids, &{&1, index |> Map.get(&1, @unlisted) |> elem(0)})
 
-          case Bulk.push(user, ids, vaults) do
+          case Bulk.push(user, ids, vaults, Map.get(budget, :gen, 1)) do
             {:ok, counts} ->
               # Stale or tombstoned: a newer feed write won, a race, not
               # a repair.
@@ -426,8 +513,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   # error, or a failed or timed-out read here (one unbounded statement per
   # user, review Low 5): not equal, so the bounded page walk runs (and
   # halts on a real kwsearch error).
-  defp same_digest?(user_id) do
-    with {:ok, kw} <- Client.digest(to_string(user_id)),
+  defp same_digest?(user_id, gen) do
+    with {:ok, kw} <- Client.digest(to_string(user_id), gen),
          {:ok, pg} <- pg_digest(user_id) do
       pg == kw
     else
@@ -516,12 +603,12 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   # kwsearch's notes of the user in (after_note, until]:
   # %{note_id => {vault_id, doc_count, digest | nil}}.
-  defp listing(user_id, after_note, until, acc) do
-    with {:ok, got} <- Client.notes(user_id, after_note, until, 10_000) do
+  defp listing(user_id, after_note, until, acc, gen) do
+    with {:ok, got} <- Client.notes(user_id, after_note, until, 10_000, gen) do
       acc = Enum.reduce(got, acc, fn {n, v, c, d}, acc -> Map.put(acc, n, {v, c, d}) end)
 
       if length(got) == 10_000,
-        do: listing(user_id, got |> List.last() |> elem(0), until, acc),
+        do: listing(user_id, got |> List.last() |> elem(0), until, acc, gen),
         else: {:ok, acc}
     end
   end

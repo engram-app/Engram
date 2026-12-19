@@ -1161,7 +1161,7 @@ defmodule Engram.Indexing do
       reused_point_ids: [],
       stale_point_ids: point_ids_for_note(note),
       # The floor chunk has no text to detect a language from.
-      language: note_language(chunks)
+      languages: note_languages(chunks)
     }
   end
 
@@ -3419,7 +3419,13 @@ defmodule Engram.Indexing do
   # for each chunk's feed terms from the same tokenizing pass (review #13):
   # the elements are then `{sparse, doc_len, terms}`.
   defp encode_sparse(chunks, filter_key, avgdl, language, key) do
-    feed = if match?(%FeedKey{}, key), do: [feed: true], else: []
+    # A key whose generations tokenize with different stemmers (gen 2's
+    # script stems for a note with no language) leaves the feed's columns
+    # to `Tantivy.feed_terms/2`, one encode per stemmer, from the text.
+    feed =
+      if match?(%FeedKey{}, key) and FeedKey.one_language?(key),
+        do: [feed: FeedKey.feed_mode(key)],
+        else: []
 
     chunks
     |> Enum.with_index()
@@ -3449,10 +3455,22 @@ defmodule Engram.Indexing do
   def sparse_opts(chunk) do
     cap = if capped_length?(chunk), do: [cap_doc_len: true], else: []
 
-    if Map.get(chunk, :section_count, 1) > 1,
+    if multi_section?(chunk),
       do: cap ++ [b: Engram.ServiceConfig.get(:bm25_b_merged, 0.25)],
       else: cap
   end
+
+  @doc """
+  Whether a chunk is merged for keyword length normalization: it joins more
+  than one section (`section_count > 1`, the sparse encoder's `b` rule in
+  `sparse_opts/1`), or it is a floor or capped group (length-capped in
+  sparse). kwsearch v2 indexes a merged chunk's body in its own field,
+  normalized against a stretched average (`Tantivy.Ranking`).
+  """
+  @spec merged_chunk?(map()) :: boolean()
+  def merged_chunk?(chunk), do: multi_section?(chunk) or capped_length?(chunk)
+
+  defp multi_section?(chunk), do: Map.get(chunk, :section_count, 1) > 1
 
   @doc """
   The vault's BM25 `avgdl`, the one source every keyword encode reads: the
@@ -3660,20 +3678,24 @@ defmodule Engram.Indexing do
     spread
   end
 
-  defp note_language(chunks) do
-    language =
+  # `{gen 1 stemmer, gen 2 stemmer}` (`LangDetect.detect_gens/1`): the
+  # first for the sparse store and kwsearch gen 1, the second for gen 2 on
+  # (`FeedKey`).
+  defp note_languages(chunks) do
+    {language, _vnext} =
+      languages =
       chunks
       |> Enum.filter(&(&1.kind == "prose"))
       |> Enum.take(3)
       |> Enum.map_join("\n\n", & &1.text)
-      |> detect_language()
+      |> Engram.KeywordIndex.LangDetect.detect_gens()
 
     # The language mix of indexed notes (`Engram.PromEx.Indexing`).
     :telemetry.execute([:engram, :indexing, :lang_detect], %{count: 1}, %{
       lang: if(language, do: Atom.to_string(language), else: "raw")
     })
 
-    language
+    languages
   end
 
   @doc """
@@ -3732,8 +3754,8 @@ defmodule Engram.Indexing do
 
         {matched, unmatched} ->
           avgdl = avgdl(note.user_id, note.vault_id)
-          language = note_language(chunks)
-          key = FeedKey.new(filter_key, language)
+          {language, _} = languages = note_languages(chunks)
+          key = FeedKey.new(filter_key, languages)
 
           sparse =
             encode_sparse(Enum.map(matched, &elem(&1, 0)), filter_key, avgdl, language, key)
@@ -3788,13 +3810,13 @@ defmodule Engram.Indexing do
   defp located_keyword_docs(note, user, rows) do
     chunks = Markdown.parse(note.content || "", note.path)
 
-    {chunks, language} =
+    {chunks, languages} =
       if floor_tier(note) do
         plan = floor_plan(note, chunks)
-        {for({:embed, c} <- plan.entries, do: c), plan.language}
+        {for({:embed, c} <- plan.entries, do: c), plan.languages}
       else
         chunks = stored_shape(rows, chunks)
-        {chunks, note_language(chunks)}
+        {chunks, note_languages(chunks)}
       end
 
     with {:ok, content_key} <- Crypto.dek_content_hash_key(user),
@@ -3802,7 +3824,7 @@ defmodule Engram.Indexing do
       {matched, _unmatched} = match_stored_points(rows, chunks, content_key, note)
 
       {:ok, for({chunk, id} <- matched, do: keyword_entry(%{id: id}, chunk, nil)),
-       FeedKey.new(filter_key, language)}
+       FeedKey.new(filter_key, languages)}
     end
   end
 
@@ -4085,9 +4107,10 @@ defmodule Engram.Indexing do
     # is the right answer: YAML keys or numbers should not pick a stemmer for
     # prose that doesn't exist. A floor plan carries its own (its one chunk has
     # no text to detect from).
-    language =
-      Map.get_lazy(plan, :language, fn ->
-        note_language(Enum.map(plan.entries, &entry_chunk/1))
+    {language, _} =
+      languages =
+      Map.get_lazy(plan, :languages, fn ->
+        note_languages(Enum.map(plan.entries, &entry_chunk/1))
       end)
 
     # The frontmatter filter fields go to `note_attrs` only (the source of
@@ -4113,7 +4136,7 @@ defmodule Engram.Indexing do
     # (dirty CPU scheduler) tokenizes all of it, unbounded by `@docs_per_call`.
     # Fine for notes of a few MB; split the text and merge term counts if a
     # floor encode ever shows up as a long dirty-scheduler hold.
-    key = FeedKey.new(filter_key, language)
+    key = FeedKey.new(filter_key, languages)
 
     sparse =
       encode_sparse(
@@ -4170,16 +4193,24 @@ defmodule Engram.Indexing do
   # other members' text (`floor_plan/2`); anything else feeds its terms
   # (`terms`, already counted by the sparse encode) or its text. It reads
   # only the chunk, so a reused point is never stale: no re-feed.
+  #
+  # Every non-empty entry also carries whether the chunk is merged
+  # (`:merged`), which a v2 generation indexes in its own field. A v1 feed
+  # (`Tantivy.feed_terms/3`) ignores it.
   defp keyword_entry(entry, %{keyword_text: ""}, _terms), do: Map.put(entry, :terms, <<>>)
-  defp keyword_entry(entry, %{keyword_text: text}, _terms), do: Map.put(entry, :text, text)
+
+  defp keyword_entry(entry, %{keyword_text: text} = chunk, _terms),
+    do: entry |> Map.put(:text, text) |> with_fields(chunk)
 
   defp keyword_entry(entry, chunk, terms) do
     cond do
       WelcomeNote.seed_chunk?(chunk) -> Map.put(entry, :terms, <<>>)
-      is_binary(terms) -> Map.put(entry, :terms, terms)
-      true -> Map.put(entry, :text, chunk.context_text)
+      is_binary(terms) -> entry |> Map.put(:terms, terms) |> with_fields(chunk)
+      true -> entry |> Map.put(:text, chunk.context_text) |> with_fields(chunk)
     end
   end
+
+  defp with_fields(entry, chunk), do: Map.put(entry, :merged, merged_chunk?(chunk))
 
   defp with_terms({sparse, doc_len, terms}), do: {sparse, doc_len, terms}
   defp with_terms({sparse, doc_len}), do: {sparse, doc_len, nil}
@@ -4700,6 +4731,4 @@ defmodule Engram.Indexing do
   # `:deterministic` so equal maps hash equal.
   defp payload_hash(payload),
     do: :crypto.hash(:sha256, :erlang.term_to_binary(payload, [:deterministic]))
-
-  defp detect_language(text), do: Engram.KeywordIndex.LangDetect.detect(text)
 end

@@ -119,7 +119,7 @@ defmodule Engram.KeywordStore do
   @callback search(KeywordIndex.sparse(), search_opts :: keyword()) ::
               {:ok, [map()]} | {:error, term()}
 
-  @doc "Dense + keyword fused by point id (`Search.Fusion.rrf/2`)."
+  @doc "Dense + keyword fused by point id (`Search.Fusion.hybrid/2`)."
   @callback hybrid_search(dense :: term(), KeywordIndex.sparse(), search_opts :: keyword()) ::
               {:ok, [map()]} | {:error, term()}
 

@@ -2,6 +2,8 @@ defmodule Engram.Search.FusionTest do
   use ExUnit.Case, async: true
 
   alias Engram.Search.Fusion
+  alias Engram.ServiceConfig
+  alias Engram.Vector.Qdrant
 
   defp hit(id, score), do: %{id: id, score: score}
   defp ids(fused), do: Enum.map(fused, & &1.id)
@@ -79,5 +81,109 @@ defmodule Engram.Search.FusionTest do
     dense = [%{id: "a", score: 0.9, vector: [0.1]}]
     sparse = [%{id: "a", score: 4.0}]
     assert [%{id: "a", score: 1.0, vector: [0.1]}] = Fusion.rrf([dense, sparse], 2)
+  end
+
+  describe "hybrid/2 (dense + keyword, weighted by query shape)" do
+    # Tuned on 542 labeled queries, 50/50 held out (reports/2026-12-18-kwsearch-hybrid-quality.md):
+    # equal weights let a weak keyword rank 0 tie the dense top hit, which cost natural queries.
+
+    test "a natural query: the dense top hit beats a keyword-only top hit" do
+      query = "how do I keep my notes in sync across devices"
+      dense = [hit("dense-top", 0.81), hit("d1", 0.80)]
+      keyword = [hit("a-kw-top", 7.0), hit("k1", 6.0)]
+
+      assert Fusion.shape(query) == :natural
+
+      assert [dense, keyword] |> Fusion.hybrid(Fusion.shape(query)) |> ids() |> hd() ==
+               "dense-top"
+
+      # The old equal weights tie the two at 1/2 and the id hands it to the keyword hit.
+      assert [dense, keyword] |> Fusion.rrf(2) |> ids() |> hd() == "a-kw-top"
+    end
+
+    test "an identifier query: the keyword-only top hit beats a dense top hit the keyword leg ranks 3rd" do
+      query = "how do I set TERMS_VERSION"
+      dense = [hit("dense-top", 0.81), hit("d1", 0.80)]
+      keyword = [hit("exact-hit", 9.0), hit("k1", 8.0), hit("k2", 7.0), hit("dense-top", 6.0)]
+
+      assert Fusion.shape(query) == :exact
+
+      assert [dense, keyword] |> Fusion.hybrid(Fusion.shape(query)) |> ids() |> hd() ==
+               "exact-hit"
+
+      # The old equal weights: dense-top 1/2 + 1/5 beats exact-hit 1/2.
+      assert [dense, keyword] |> Fusion.rrf(2) |> ids() |> hd() == "dense-top"
+    end
+
+    test "the keyword weight is a runtime override (equal weights restore the old order)" do
+      ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+      dense = [hit("dense-top", 0.81)]
+      keyword = [hit("a-kw-top", 7.0)]
+      assert [dense, keyword] |> Fusion.hybrid(:natural) |> ids() == ["a-kw-top", "dense-top"]
+    end
+
+    test "Qdrant.fuse/4 weights the legs by the search's :fusion_shape" do
+      pt = fn id -> %{qdrant_id: id, score: 0.0} end
+      dense = Enum.map(["dense-top", "d1"], pt)
+      keyword = Enum.map(["exact-hit", "k1", "k2", "dense-top"], pt)
+
+      top = fn opts ->
+        {:ok, [first | _]} = Qdrant.fuse(nil, [dense, keyword], 10, opts)
+        first.qdrant_id
+      end
+
+      assert top.(fusion_shape: :exact) == "exact-hit"
+      assert top.(fusion_shape: :natural) == "dense-top"
+      assert top.([]) == "dense-top"
+    end
+
+    test "one leg (the keyword leg failed) fuses with the dense weight only" do
+      dense = [hit("a", 0.9), hit("b", 0.8)]
+      assert [dense] |> Fusion.hybrid(:natural) |> ids() == ["a", "b"]
+    end
+  end
+
+  describe "shape/1" do
+    test "quoted, one word, or an identifier-like word is :exact" do
+      for q <- [
+            ~s("read more naturally"),
+            "Mixpanel",
+            "postgresql.conf",
+            "how do I use --sliding-window",
+            "what is withFormik",
+            "what is current_status",
+            "KeyProvider.AwsKms.unwrap_dek/2",
+            "voyage4 limits"
+          ],
+          do: assert(Fusion.shape(q) == :exact, q)
+    end
+
+    test "plain multi-word text is :natural, hyphens and capitals included" do
+      for q <- [
+            "authenticator app second factor setup",
+            "signing in to github with two-factor authentication",
+            "REST endpoint to list all codespaces",
+            "Vimium Vomnibar",
+            "",
+            ~s(an "unbalanced quote)
+          ],
+          do: assert(Fusion.shape(q) == :natural, q)
+    end
+
+    # Sentence punctuation is prose: a question typed as a sentence (MCP
+    # agents send many) must not fuse at the exact weight (4x the keyword
+    # leg's natural weight) because of its full stop or colon.
+    test "a word's closing sentence punctuation does not make it an identifier" do
+      for q <- [
+            "how do I keep my notes in sync across devices.",
+            "Meeting notes: budget review",
+            "what did we decide about pricing?",
+            "notes from the offsite (planning)"
+          ],
+          do: assert(Fusion.shape(q) == :natural, q)
+
+      for q <- ["open postgresql.conf.", "where is lib/engram/search.ex?", "set TERMS_VERSION."],
+          do: assert(Fusion.shape(q) == :exact, q)
+    end
   end
 end

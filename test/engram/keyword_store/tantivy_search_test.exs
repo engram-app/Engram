@@ -27,6 +27,10 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     QdrantStub.stub_retrieve(dense)
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{dense.port}")
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
+    # Equal leg weights: this file pins fusion mechanics (ties, fuse-once,
+    # scope); the tuned weights are covered in search/fusion_test.exs.
+    ServiceConfig.put_override(:fusion_keyword_weight_pct, 100)
+    ServiceConfig.put_override(:fusion_exact_keyword_weight_pct, 100)
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:keyword_read, :tantivy)
 
@@ -100,6 +104,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
     assert {:ok, %{"s" => "search", "u" => u, "v" => [v]}} = Token.verify(token, [@key])
     assert u == to_string(user.id) and v == to_string(vault.id)
+    # A gen 1 read with default config sends today's body, key for key.
     assert Map.keys(body) |> Enum.sort() == ~w(gen limit terms)
     refute Map.has_key?(body, "user")
   end

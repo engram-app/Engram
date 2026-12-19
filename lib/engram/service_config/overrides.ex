@@ -72,6 +72,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # rate in per mille (search storage roadmap P2; review M1).
     keyword_reconcile: :boolean,
     keyword_shadow_permille: {:integer, 0..1000},
+    # kwsearch index generations: written (one feed row per listed gen) and
+    # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
+    # generation beside the served one; switching reads is `kwsearch_read_gen`.
+    kwsearch_write_gens: {:enum, Engram.KeywordStore.Tantivy.Gens.write_gens_values()},
+    kwsearch_read_gen: {:integer, 1..2},
     keyword_refresh_backlog: {:integer, 0..1_000_000},
     # The `n` backfill (`ReconcileNotePayloads`): kill switch and pace.
     payload_backfill: :boolean,
@@ -99,6 +104,19 @@ defmodule Engram.ServiceConfig.Overrides do
     name_terms_title_weight_pct: {:integer, 0..1_000},
     name_terms_folder_weight_pct: {:integer, 0..1_000},
     name_terms_folder_slots: {:integer, 0..1_000},
+    # kwsearch word-pair weights in percent, 0 = off (kwsearch refuses over
+    # 400): `Engram.KeywordStore.Tantivy.Ranking.weights/0`.
+    kwsearch_w_quoted_pct: {:integer, 0..400},
+    kwsearch_w_adjacent_pct: {:integer, 0..400},
+    # Hybrid fusion (`Engram.Search.Fusion`): the RRF k every fusion uses and
+    # the keyword leg's weight (percent of the dense leg's) per query shape.
+    fusion_rrf_k: {:integer, 1..1_000},
+    fusion_keyword_weight_pct: {:integer, 0..1_000},
+    fusion_exact_keyword_weight_pct: {:integer, 0..1_000},
+    # kwsearch v2 ranking knobs (`Engram.KeywordStore.Tantivy.Ranking`), in
+    # percent; the ranges are kwsearch's own bounds (`shard::Rank`).
+    kwsearch_merged_avg_pct: {:integer, 100..400},
+    kwsearch_body_avg_pct: {:integer, 100..400},
     # A search's folder scope past this many notes (and 1/8 of the vault)
     # post-filters instead of sending its ids (`NoteFilter.post_filter_ids/0`,
     # default 1,024). At `Qdrant.max_note_ids/0` (10,240) or more: off.

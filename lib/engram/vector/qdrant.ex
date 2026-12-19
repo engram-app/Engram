@@ -1923,12 +1923,9 @@ defmodule Engram.Vector.Qdrant do
     end
   end
 
-  # Qdrant's own RRF default, kept so fused scores read as before.
-  @rrf_k 2
-
   @doc """
   Hybrid search: the dense and keyword legs run as one `/points/query/batch`
-  request and are fused here by `Engram.Search.Fusion.rrf/2` (k = 2), so
+  request and are fused here by `Engram.Search.Fusion.hybrid/2`, so
   fused-score ties break the same way every time (server-side RRF orders
   them arbitrarily). `sparse` is `%{indices, values}`. Tenant filter is
   applied to BOTH legs (load-bearing: the sparse inverted index is global).
@@ -1978,7 +1975,8 @@ defmodule Engram.Vector.Qdrant do
 
   @doc """
   Fuses ranked legs (hits with `:qdrant_id` and `:score`, best first) by
-  point id (`Search.Fusion.rrf/2`, k = 2), keeps `limit`, and retrieves the
+  point id (`Search.Fusion.hybrid/2`, weighted by `:fusion_shape`, a
+  `Fusion.shape/1`, default `:natural`), keeps `limit`, and retrieves the
   dense vectors when `:with_vector` asks. Shared by `hybrid_search/4` and a
   keyword store whose leg runs outside this service
   (`Engram.KeywordStore.Tantivy`). `:scope_first` (a post-filtered search:
@@ -1994,7 +1992,7 @@ defmodule Engram.Vector.Qdrant do
     fused =
       legs
       |> Enum.map(first)
-      |> Fusion.rrf(@rrf_k)
+      |> Fusion.hybrid(Keyword.get(search_opts, :fusion_shape, :natural))
       |> first.()
       |> Enum.take(limit)
 
