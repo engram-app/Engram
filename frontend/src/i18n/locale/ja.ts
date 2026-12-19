@@ -1299,6 +1299,9 @@ export default {
 	"Link unavailable": "リンクが利用できません",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"このリンクは既に使用済み、または期限切れです。アシスタントに新しいものを依頼してください。",
+	"Drop files here or choose files": "ここにファイルをドラッグするか、ファイルを選択してください",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"デバイスは一度に1つのファイルしか選択できません。ファイルを1つずつ追加してください。",
 	"This browser cannot prepare uploads.": "このブラウザではアップロードができません。",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"このリンクからのアップロードは停止しました。アシスタントに再度依頼してください。",
@@ -1313,7 +1316,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"{vault} / {folder} にアップロード中 (所有者: {owner})",
 	"Uploading to {vault} (owner {owner})": "{vault} へのアップロード中 (所有者: {owner})",
-	"Drop files here or choose files": "ここにファイルをドラッグするか、ファイルを選択してください",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} 個のファイルが残っており、{bytes} 個が残っています。リンクの有効期限は {when} です。",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

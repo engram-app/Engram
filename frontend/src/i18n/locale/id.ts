@@ -1298,6 +1298,9 @@ export default {
 	"Link unavailable": "Tautan tidak tersedia",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Tautan ini sudah digunakan atau telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"Drop files here or choose files": "Seret file di sini atau pilih file",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Perangkat Anda hanya dapat memilih satu file sekaligus. Tambahkan file satu per satu.",
 	"This browser cannot prepare uploads.": "Browser ini tidak dapat menyiapkan unggahan.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Unggahan dari tautan ini telah dihentikan. Minta asisten lagi.",
@@ -1312,7 +1315,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Mengunggah ke {vault} / {folder} (pemilik {owner})",
 	"Uploading to {vault} (owner {owner})": "Mengunggah ke {vault} (pemilik {owner})",
-	"Drop files here or choose files": "Seret file di sini atau pilih file",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} file dan {bytes} tersisa. Tautan kedaluwarsa dalam {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

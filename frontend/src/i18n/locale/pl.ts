@@ -1388,6 +1388,9 @@ export default {
 	"Link unavailable": "Link niedostępny",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Ten link został już użyty lub wygasł. Poproś asystenta o nowy.",
+	"Drop files here or choose files": "Przeciągnij pliki tutaj lub wybierz je",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Twoje urządzenie może wybrać tylko jeden plik na raz. Dodawaj pliki pojedynczo.",
 	"This browser cannot prepare uploads.": "Ta przeglądarka nie może przygotować przesyłań.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta ponownie.",
@@ -1402,7 +1405,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Przesyłanie do {vault} / {folder} (właściciel {owner})",
 	"Uploading to {vault} (owner {owner})": "Wgrywanie do {vault} (właściciel {owner})",
-	"Drop files here or choose files": "Przeciągnij pliki tutaj lub wybierz je",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} plików i {bytes} pozostało. Link wygasa {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

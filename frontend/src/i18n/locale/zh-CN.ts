@@ -1237,6 +1237,9 @@ export default {
 	"Link unavailable": "链接不可用",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"此链接已使用或已过期。请向助手询问新的链接。",
+	"Drop files here or choose files": "拖放文件或选择文件",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"你的设备一次只能选择一个文件。逐个添加文件。",
 	"This browser cannot prepare uploads.": "此浏览器无法准备上传。",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"通过此链接的上传已停止。请再次询问助手。",
@@ -1250,7 +1253,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"正在上传到 {vault} / {folder} (所有者 {owner})",
 	"Uploading to {vault} (owner {owner})": "正在上传到 {vault} (所有者 {owner})",
-	"Drop files here or choose files": "拖放文件或选择文件",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"剩余 {files} 个文件，{bytes} 个名额。链接将在 {when} 过期。",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

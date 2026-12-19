@@ -1304,6 +1304,9 @@ export default {
 	"Link unavailable": "Liên kết không khả dụng",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Liên kết này đã được sử dụng hoặc đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Drop files here or choose files": "Kéo thả tệp vào đây hoặc chọn tệp",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Thiết bị của bạn chỉ có thể chọn một tệp tại một thời điểm. Thêm tệp từng cái một.",
 	"This browser cannot prepare uploads.": "Trình duyệt này không thể chuẩn bị để tải lên.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Việc tải lên từ liên kết này đã dừng lại. Hãy hỏi trợ lý lại.",
@@ -1318,7 +1321,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Đang tải lên {vault} / {folder} (chủ sở hữu {owner})",
 	"Uploading to {vault} (owner {owner})": "Đang tải lên {vault} (chủ sở hữu {owner})",
-	"Drop files here or choose files": "Kéo thả tệp vào đây hoặc chọn tệp",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"Còn {files} tệp và {bytes} dung lượng. Liên kết hết hạn sau {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

@@ -22,8 +22,57 @@ interface Row {
 	error?: string;
 }
 
+/** Same name, size and modified time: the same file picked again. */
+function fileKey(file: File): string {
+	return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
+}
+
+interface PickerProps {
+	onFiles: (files: File[]) => void;
+	/** One file per pick: the input drops `multiple`. */
+	single: boolean;
+	/** The picker came back empty, so switch to one-at-a-time. */
+	onSingle: () => void;
+	disabled?: boolean;
+}
+
+/** The file input shared by the /upload page and the MCP Apps widget. The
+ *  Claude mobile app returns an EMPTY FileList for a multi-select (anthropics/
+ *  claude-ai-mcp#416); a change with no files means that, since a cancelled
+ *  pick fires no change event. Then ask for one file at a time. */
+function FilePicker({ onFiles, single, onSingle, disabled }: PickerProps) {
+	const { t } = useT();
+	return (
+		<>
+			<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
+				{t("Drop files here or choose files")}
+				<input
+					type="file"
+					multiple={!single}
+					className="mt-2 block w-full"
+					disabled={disabled}
+					onChange={(e) => {
+						const files = Array.from(e.target.files ?? []);
+						e.target.value = "";
+						if (files.length === 0) {
+							onSingle();
+						} else {
+							onFiles(files);
+						}
+					}}
+				/>
+			</label>
+			{single ? (
+				<p>{t("Your device can only pick one file at a time. Add files one at a time.")}</p>
+			) : null}
+		</>
+	);
+}
+
 interface UploaderProps {
 	session: LinkSession;
+	/** The widget's picker already fell back to one file at a time. */
+	initialSingle?: boolean;
 	/** Files the user already chose before the link was redeemed (the MCP
 	 *  Apps widget redeems on the first drop); taken once, on mount. */
 	initialFiles?: File[];
@@ -32,13 +81,14 @@ interface UploaderProps {
 /** The upload form for a redeemed link session, shared by the /upload page
  *  and the MCP Apps widget: per-file progress, the link's remaining files
  *  and bytes, `name (n).ext` retries, and the stop messages. */
-function Uploader({ session, initialFiles }: UploaderProps) {
+function Uploader({ session, initialFiles, initialSingle = false }: UploaderProps) {
 	const { t, tn } = useT();
 	const [rows, setRows] = useState<Row[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [stopped, setStopped] = useState(false);
 	const [rejected, setRejected] = useState<UIText[]>([]);
+	const [single, setSingle] = useState(initialSingle);
 
 	const done = rows.filter((r) => r.state === "done");
 	const doneBytes = done.reduce((sum, r) => sum + r.file.size, 0);
@@ -103,7 +153,16 @@ function Uploader({ session, initialFiles }: UploaderProps) {
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
 		const good: Row[] = [];
+		// One file at a time makes picking the same file twice easy; a second
+		// copy would land as `name (1).ext` and spend a slot of the link's cap.
+		// A failed row does not count, so picking it again retries.
+		const seen = new Set(rows.filter((r) => r.state !== "failed").map((r) => fileKey(r.file)));
 		for (const file of files) {
+			const key = fileKey(file);
+			if (seen.has(key)) {
+				continue;
+			}
+			seen.add(key);
 			if (isBlockedFileName(file.name)) {
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
@@ -189,20 +248,14 @@ function Uploader({ session, initialFiles }: UploaderProps) {
 						{ count: done.length, folder: folder || vault },
 					)}
 				</p>
-			) : (
-				<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
-					{t("Drop files here or choose files")}
-					<input
-						type="file"
-						multiple
-						className="mt-2 block w-full"
-						disabled={busy || stopped}
-						onChange={(e) => {
-							accept(Array.from(e.target.files ?? []));
-							e.target.value = "";
-						}}
-					/>
-				</label>
+			) : null}
+			{finished && !single ? null : (
+				<FilePicker
+					single={single}
+					onSingle={() => setSingle(true)}
+					disabled={busy || stopped}
+					onFiles={accept}
+				/>
 			)}
 			{notice ? <p role="alert">{notice}</p> : null}
 			{rejected.length > 0 && (
@@ -238,4 +291,4 @@ function Uploader({ session, initialFiles }: UploaderProps) {
 	);
 }
 
-export { Uploader };
+export { FilePicker, Uploader };

@@ -1303,6 +1303,9 @@ export default {
 	"Link unavailable": "Pautan tidak tersedia",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Pautan ini telah digunakan atau tamat tempoh. Minta pembantu untuk pautan baru.",
+	"Drop files here or choose files": "Seret fail di sini atau pilih fail",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Peranti anda hanya boleh memilih satu fail pada satu masa. Tambahkan fail satu persatu.",
 	"This browser cannot prepare uploads.": "Penyemak imbas ini tidak dapat menyediakan muat naik.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Muat naik dari pautan ini telah dihentikan. Minta pembantu sekali lagi.",
@@ -1317,7 +1320,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Memuat naik ke {vault} / {folder} (pemilik {owner})",
 	"Uploading to {vault} (owner {owner})": "Sedang memuat naik ke {vault} (pemilik {owner})",
-	"Drop files here or choose files": "Seret fail di sini atau pilih fail",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} fail dan {bytes} ruang tinggal. Pautan tamat pada {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

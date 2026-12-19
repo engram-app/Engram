@@ -1406,6 +1406,9 @@ export default {
 	"Link unavailable": "Ссылка недоступна",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Эта ссылка уже использована или истекла. Попросите у ассистента новую.",
+	"Drop files here or choose files": "Перетащите файлы сюда или выберите их",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Ваше устройство может выбирать только один файл за раз. Добавляйте файлы по одному.",
 	"This browser cannot prepare uploads.": "Этот браузер не может подготовить загрузку.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Загрузка по этой ссылке остановлена. Попросите ассистента повторить.",
@@ -1420,7 +1423,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Загрузка в {vault} / {folder} (владелец {owner})",
 	"Uploading to {vault} (owner {owner})": "Загрузка в {vault} (владелец {owner})",
-	"Drop files here or choose files": "Перетащите файлы сюда или выберите их",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} файлов загружено, осталось {bytes}. Ссылка истекает {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
