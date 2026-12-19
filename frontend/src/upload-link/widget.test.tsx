@@ -180,4 +180,32 @@ describe("UploadWidget", () => {
 		render(<UploadWidget host={host(null)} loadCore={() => Promise.resolve()} />);
 		await screen.findByRole("heading", { name: "Link unavailable" });
 	});
+
+	it("an empty FileList switches the picker to single-file mode without redeeming", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		const input = (await screen.findByLabelText(
+			"Drop files here or choose files",
+		)) as HTMLInputElement;
+		expect(input.multiple).toBe(true);
+		fireEvent.change(input, { target: { files: [] } });
+		expect(input.multiple).toBe(false);
+		expect(screen.getByText(/one at a time/u)).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("single-file mode carries into the shared uploader after the first file", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify(session), { status: 200 })),
+		);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		const first = await screen.findByLabelText("Drop files here or choose files");
+		fireEvent.change(first, { target: { files: [] } });
+		await choose();
+		await screen.findByRole("heading", { name: /Uploading to Notes/u });
+		const next = screen.queryByLabelText("Drop files here or choose files") as HTMLInputElement;
+		expect(next.multiple).toBe(false);
+	});
 });

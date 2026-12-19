@@ -6,7 +6,7 @@ import { heading } from "@/lib/ui-classes";
 import { wireLinkSession } from "./link-session";
 import { connectHost, type HostBridge, type HostLink } from "./mcp-app";
 import { type LinkSession, redeem } from "./redeem";
-import { Uploader } from "./uploader";
+import { FilePicker, Uploader } from "./uploader";
 
 type Phase =
 	| { s: "waiting" }
@@ -52,6 +52,8 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 	const { t } = useT();
 	const host = useMemo(() => given ?? connectHost(), [given]);
 	const [phase, setPhase] = useState<Phase>({ s: "waiting" });
+	// Kept here so the uploader that replaces the picker starts in the same mode.
+	const [single, setSingle] = useState(false);
 
 	useEffect(() => {
 		let live = true;
@@ -121,7 +123,7 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 
 	switch (phase.s) {
 		case "uploading":
-			return <Uploader session={phase.session} initialFiles={phase.files} />;
+			return <Uploader session={phase.session} initialFiles={phase.files} initialSingle={single} />;
 		case "waiting":
 		case "opening":
 			return (
@@ -156,15 +158,11 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 		default:
 			return (
 				<main className="mx-auto max-w-xl space-y-4 p-4">
-					<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
-						{t("Drop files here or choose files")}
-						<input
-							type="file"
-							multiple
-							className="mt-2 block w-full"
-							onChange={(e) => onDrop.current(Array.from(e.target.files ?? []))}
-						/>
-					</label>
+					<FilePicker
+						single={single}
+						onSingle={() => setSingle(true)}
+						onFiles={(files) => onDrop.current(files)}
+					/>
 					<p>
 						<OpenLink host={host} url={phase.link.url} />
 					</p>

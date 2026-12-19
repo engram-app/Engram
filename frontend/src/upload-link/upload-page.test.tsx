@@ -1,7 +1,13 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetRedeem } from "./redeem";
 import UploadPage from "./upload-page";
+import { Uploader } from "./uploader";
+
+vi.mock("./upload-file", async (orig) => ({
+	...(await orig<typeof import("./upload-file")>()),
+	uploadIntoFolder: vi.fn(async (file: File) => ({ name: file.name })),
+}));
 
 const session = {
 	session_token: "eul_x",
@@ -53,5 +59,64 @@ describe("UploadPage redeem", () => {
 				"This link was already used or has expired. Ask the assistant for a new one.",
 			),
 		);
+	});
+});
+
+describe("Uploader picker", () => {
+	const input = () => screen.getByLabelText("Drop files here or choose files") as HTMLInputElement;
+	const pick = (...names: string[]) =>
+		fireEvent.change(input(), { target: { files: names.map((n) => new File(["hi"], n)) } });
+	const listed = () =>
+		Array.from(document.querySelectorAll("ol > li"), (li) => li.textContent?.replace(/\d+$/u, ""));
+
+	it("a normal multi-select stays multiple and shows no hint", async () => {
+		render(<Uploader session={session} />);
+		const picker = input();
+		expect(picker.multiple).toBe(true);
+		pick("a.txt", "b.txt");
+		await waitFor(() => expect(listed()).toHaveLength(2));
+		expect(picker.multiple).toBe(true);
+		expect(screen.queryByText(/one at a time/u)).toBeNull();
+	});
+
+	it("an empty FileList switches to single-file mode with a hint", () => {
+		render(<Uploader session={session} />);
+		fireEvent.change(input(), { target: { files: [] } });
+		expect(input().multiple).toBe(false);
+		expect(screen.getByText(/one at a time/u)).toBeTruthy();
+	});
+
+	it("files added one at a time accumulate", async () => {
+		render(<Uploader session={session} />);
+		fireEvent.change(input(), { target: { files: [] } });
+		pick("a.txt");
+		await waitFor(() => expect(listed()).toEqual(["a.txt"]));
+		pick("b.txt");
+		await waitFor(() => expect(listed()).toEqual(["a.txt", "b.txt"]));
+		expect(input().multiple).toBe(false);
+	});
+
+	it("keeps the link's file cap in single mode", async () => {
+		render(<Uploader session={{ ...session, max_files: 1 }} />);
+		fireEvent.change(input(), { target: { files: [] } });
+		pick("a.txt");
+		await waitFor(() => expect(listed()).toHaveLength(1));
+		pick("b.txt");
+		await waitFor(() =>
+			expect(screen.getAllByRole("alert")[0]?.textContent).toMatch(/over this link/u),
+		);
+		expect(listed()).toEqual(["a.txt"]);
+	});
+
+	it("keeps the link's byte cap in single mode", async () => {
+		render(<Uploader session={{ ...session, max_bytes: 3 }} />);
+		fireEvent.change(input(), { target: { files: [] } });
+		pick("a.txt");
+		await waitFor(() => expect(listed()).toHaveLength(1));
+		pick("b.txt");
+		await waitFor(() =>
+			expect(screen.getAllByRole("alert")[0]?.textContent).toMatch(/over this link/u),
+		);
+		expect(listed()).toEqual(["a.txt"]);
 	});
 });
