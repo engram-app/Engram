@@ -966,21 +966,36 @@ export async function fetchAttachmentBlob(path: string, opts?: DownloadOpts): Pr
 	}
 }
 
-/** Whether this page can send part PUTs to the store at `origin` (no path).
- *  The probe has a part PUT's shape (method, checksum header, no credentials),
- *  so the browser runs the same CORS preflight and CSP `connect-src` check.
- *  It is unsigned and aimed at the bucket root, so the store refuses it (403)
- *  and writes nothing; any answer at all means the transport works. For a
- *  caller that must not spend what it cannot get back (the MCP Apps widget's
- *  single-use link). `""`, a store without presigned URLs: nothing to check. */
-export async function canReachStorage(origin: string): Promise<boolean> {
-	if (!origin) {
+/** How long the storage probe may take before the caller falls back. A
+ *  preflight plus one refused PUT is two round trips; a stalled connection
+ *  would otherwise hold the caller until the browser gives up (minutes). */
+export const STORAGE_PROBE_TIMEOUT_MS = 3000;
+
+/** Whether this page can send part PUTs to the store. `probeUrl` is the
+ *  presigned bucket root (`https://host/bucket/`): presigned URLs are path
+ *  style, and the store applies the bucket's CORS rules only to requests
+ *  under the bucket's path, so a probe of the bare endpoint origin always
+ *  fails its preflight. The probe has a part PUT's shape (method, checksum
+ *  header, no credentials), so the browser runs the same CORS preflight and
+ *  CSP `connect-src` check. It is unsigned and aimed at the bucket itself
+ *  (a CreateBucket, which an anonymous caller can never perform), so the
+ *  store refuses it (403) and writes nothing; any answer at all means the
+ *  transport works. No answer within STORAGE_PROBE_TIMEOUT_MS counts as a
+ *  failure. For a caller that must not spend what it cannot get back (the
+ *  MCP Apps widget's single-use link). `""`, a store without presigned
+ *  URLs: nothing to check. */
+export async function canReachStorage(probeUrl: string): Promise<boolean> {
+	if (!probeUrl) {
 		return true;
 	}
+	const ctl = new AbortController();
+	const timer = setTimeout(() => ctl.abort(), STORAGE_PROBE_TIMEOUT_MS);
 	try {
-		await storage("PUT", `${origin}/`, { [CHECKSUM_HEADER]: EMPTY_SHA256 }, undefined);
+		await storage("PUT", probeUrl, { [CHECKSUM_HEADER]: EMPTY_SHA256 }, undefined, ctl.signal);
 		return true;
 	} catch {
 		return false;
+	} finally {
+		clearTimeout(timer);
 	}
 }

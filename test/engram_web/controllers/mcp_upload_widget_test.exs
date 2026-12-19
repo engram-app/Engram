@@ -144,22 +144,28 @@ defmodule EngramWeb.McpUploadWidgetTest do
     end
 
     # The page probes the store's CORS before it spends the single-use token
-    # (an S3 CORS failure after redeem would leave a dead link), so it needs
-    # the presigned-URL origin from the server, from config like the API base.
-    test "the storage origin meta is filled from the store's presign origin",
+    # (an S3 CORS failure after redeem would leave a dead link). Presigned
+    # URLs are path style, and S3 applies a bucket's CORS rules only to
+    # requests under that bucket's path: a probe of the bare endpoint origin
+    # gets a 403 preflight with no CORS headers, so it would always fail.
+    # The page needs the bucket root, from config like the API base.
+    test "the storage probe meta is filled with the presigned bucket root",
          %{conn: conn} do
       prior = Application.get_env(:engram, :storage)
       on_exit(fn -> Application.put_env(:engram, :storage, prior) end)
+      prior_bucket = Application.get_env(:engram, :storage_bucket)
+      on_exit(fn -> Application.put_env(:engram, :storage_bucket, prior_bucket) end)
+      Application.put_env(:engram, :storage_bucket, "probe-bucket")
 
       dir = Path.join(System.tmp_dir!(), "mcp-app-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
       html = Path.join(dir, "upload.html")
-      script = ~s[<script type="module">if(o!=="__ENGRAM_STORAGE_ORIGIN__")p(o);</script>]
+      script = ~s[<script type="module">if(o!=="__ENGRAM_STORAGE_PROBE__")p(o);</script>]
 
       File.write!(
         html,
         ~s(<!doctype html><meta name="engram-api-base" content="__ENGRAM_API_BASE__">) <>
-          ~s(<meta name="engram-storage-origin" content="__ENGRAM_STORAGE_ORIGIN__">) <>
+          ~s(<meta name="engram-storage-probe" content="__ENGRAM_STORAGE_PROBE__">) <>
           script <> "<main></main>"
       )
 
@@ -169,13 +175,13 @@ defmodule EngramWeb.McpUploadWidgetTest do
       Application.put_env(:engram, :storage, Engram.Storage.S3)
       [s3] = rpc(conn, "resources/read", %{"uri" => @uri})["result"]["contents"]
       origin = Engram.Storage.S3.presign_origin()
-      assert s3["text"] =~ ~s(name="engram-storage-origin" content="#{origin}")
+      assert s3["text"] =~ ~s(name="engram-storage-probe" content="#{origin}/probe-bucket/")
       assert s3["text"] =~ script
 
       # A store without presigned URLs: empty, so the page has nothing to probe.
       Application.put_env(:engram, :storage, Engram.Storage.InMemory)
       [db] = rpc(conn, "resources/read", %{"uri" => @uri})["result"]["contents"]
-      assert db["text"] =~ ~s(name="engram-storage-origin" content="")
+      assert db["text"] =~ ~s(name="engram-storage-probe" content="")
     end
 
     test "resources/list carries the widget entry", %{conn: conn} do

@@ -21,9 +21,9 @@ interface WidgetProps {
 	host?: HostBridge;
 	/** Test seam: loads the engram_core WASM (rejects when it cannot run). */
 	loadCore?: () => Promise<unknown>;
-	/** The store's presigned-URL origin (the served page's meta), probed for
+	/** The store's presigned bucket root (the served page's meta), probed for
 	 *  CORS before the token is spent; "" when the store does not presign. */
-	storageOrigin?: string;
+	storageProbe?: string;
 }
 
 /** The plain /upload link. Hosts often block navigation from their sandbox,
@@ -48,7 +48,7 @@ function OpenLink({ host, url }: { host: HostBridge; url: string }) {
  *  `connect-src` for part PUTs, the API's CORS preflight, which fails before
  *  the redeem is sent), so each of those leaves the plain link, which still
  *  works. A redeemed token cannot fall back: the link is then spent. */
-function UploadWidget({ host: given, loadCore = segmentCore, storageOrigin = "" }: WidgetProps) {
+function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }: WidgetProps) {
 	const { t } = useT();
 	const host = useMemo(() => given ?? connectHost(), [given]);
 	const [phase, setPhase] = useState<Phase>({ s: "waiting" });
@@ -75,7 +75,7 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageOrigin = "" 
 				() => true,
 				() => false,
 			),
-			canReachStorage(storageOrigin),
+			canReachStorage(storageProbe),
 		]);
 		if (!ready.every(Boolean)) {
 			setPhase({ s: "fallback", link });

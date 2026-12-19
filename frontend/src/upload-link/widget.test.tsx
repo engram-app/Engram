@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { STORAGE_PROBE_TIMEOUT_MS } from "@/api/attachment-transfer";
 import type { HostBridge, HostLink } from "./mcp-app";
 import { UploadWidget } from "./widget";
 
-const STORE = "https://bucket.s3.amazonaws.com";
+// The served probe URL: presigned URLs are path style, so the bucket root.
+const STORE = "https://s3.us-east-1.amazonaws.com/engram-bucket/";
 const LINK: HostLink = { token: "eup_tok", url: "https://app.engram.page/upload#eup_tok" };
 
 const session = {
@@ -88,13 +90,41 @@ describe("UploadWidget", () => {
 				: Promise.resolve(new Response(JSON.stringify(session), { status: 200 })),
 		);
 		vi.stubGlobal("fetch", fetchMock);
-		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageOrigin={STORE} />);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageProbe={STORE} />);
 		await choose();
 		await screen.findByRole("alert");
 		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
 			LINK.url,
 		);
 		expect(fetchMock.mock.calls.some(([url]) => url.includes("/upload-links/redeem"))).toBe(false);
+	});
+
+	it("storage probe hangs: falls back within the probe timeout, token unspent", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			// A black-holed connection: no answer until the request is aborted.
+			const fetchMock = vi.fn(
+				(url: string, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) => {
+						if (!url.startsWith(STORE)) {
+							reject(new Error(`unexpected fetch ${url}`));
+						}
+						init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+					}),
+			);
+			vi.stubGlobal("fetch", fetchMock);
+			render(
+				<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageProbe={STORE} />,
+			);
+			await choose();
+			await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+			expect(fetchMock.mock.calls[0]?.[0]).toBe(STORE);
+			await vi.advanceTimersByTimeAsync(STORAGE_PROBE_TIMEOUT_MS);
+			await screen.findByRole("alert");
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("probes the store with a part PUT's shape before it redeems", async () => {
@@ -105,11 +135,11 @@ describe("UploadWidget", () => {
 				: new Response('{"error":"link_unavailable"}', { status: 410 }),
 		);
 		vi.stubGlobal("fetch", fetchMock);
-		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageOrigin={STORE} />);
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} storageProbe={STORE} />);
 		await choose();
 		await screen.findByRole("heading", { name: "Link unavailable" });
 		const [probeUrl, probe] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-		expect(probeUrl).toBe(`${STORE}/`);
+		expect(probeUrl).toBe(STORE);
 		expect(probe).toMatchObject({ method: "PUT", credentials: "omit" });
 		expect(Object.keys(probe.headers ?? {})).toEqual(["x-amz-checksum-sha256"]);
 		expect(fetchMock.mock.calls[1]?.[0]).toContain("/upload-links/redeem");

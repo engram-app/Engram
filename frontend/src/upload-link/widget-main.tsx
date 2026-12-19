@@ -22,10 +22,11 @@ const apiBase = meta("engram-api-base");
 if (apiBase && apiBase !== API_BASE_PLACEHOLDER) {
 	setApiBase(apiBase);
 }
-// The store's presigned-URL origin, probed before the token is spent; empty
-// when the store does not presign (or the page was served unfilled).
-const servedStorage = meta("engram-storage-origin");
-const storageOrigin = /^https?:\/\/[^/]+$/u.test(servedStorage) ? servedStorage : "";
+// The store's presigned bucket root (`https://host/bucket/`), probed before
+// the token is spent; empty when the store does not presign (or the page was
+// served unfilled).
+const servedProbe = meta("engram-storage-probe");
+const storageProbe = /^https?:\/\/[^/?#]+\/[^/?#]+\/$/u.test(servedProbe) ? servedProbe : "";
 
 // A host's CSP may refuse WebAssembly: the core then reports
 // SegmentCoreUnavailable and the widget offers the plain link.
@@ -37,6 +38,6 @@ setSealWorkerFactory(() => null);
 reportSize();
 createRoot(document.body).render(
 	<StrictMode>
-		<UploadWidget storageOrigin={storageOrigin} />
+		<UploadWidget storageProbe={storageProbe} />
 	</StrictMode>,
 );
