@@ -496,7 +496,9 @@ defmodule Engram.ReleaseTest do
       def query!("SELECT EXISTS" <> _, [_role]), do: %{rows: [[true]]}
 
       def query!("ALTER ROLE" <> _ = sql, []) do
-        raise Postgrex.Error,
+        # The struct as Postgrex returns it from a query (exception/1 would
+        # drop :query, the field that carries the verifier into the message).
+        raise %Postgrex.Error{
           query: sql,
           postgres: %{
             code: :insufficient_privilege,
@@ -504,6 +506,7 @@ defmodule Engram.ReleaseTest do
             severity: "ERROR",
             message: "permission denied to alter role"
           }
+        }
       end
     end
 
