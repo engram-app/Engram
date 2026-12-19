@@ -169,5 +169,21 @@ defmodule Engram.Search.FusionTest do
           ],
           do: assert(Fusion.shape(q) == :natural, q)
     end
+
+    # Sentence punctuation is prose: a question typed as a sentence (MCP
+    # agents send many) must not fuse at the exact weight (4x the keyword
+    # leg's natural weight) because of its full stop or colon.
+    test "a word's closing sentence punctuation does not make it an identifier" do
+      for q <- [
+            "how do I keep my notes in sync across devices.",
+            "Meeting notes: budget review",
+            "what did we decide about pricing?",
+            "notes from the offsite (planning)"
+          ],
+          do: assert(Fusion.shape(q) == :natural, q)
+
+      for q <- ["open postgresql.conf.", "where is lib/engram/search.ex?", "set TERMS_VERSION."],
+          do: assert(Fusion.shape(q) == :exact, q)
+    end
   end
 end
