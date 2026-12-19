@@ -71,7 +71,7 @@ defmodule Engram.Workers.ReconcileNotePayloads do
   alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -353,20 +353,24 @@ defmodule Engram.Workers.ReconcileNotePayloads do
     ids = Enum.map(notes, &Ecto.UUID.dump!(&1.id))
     hashes = Enum.map(notes, &Indexing.identity_hash/1)
 
-    {:ok, {_, _}} =
+    {:ok, _} =
       Repo.with_tenant(user_id, fn ->
-        from(n in Note,
-          join:
-            h in fragment(
-              "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS h(id, hash)",
-              ^ids,
-              ^hashes
-            ),
-          on: n.id == h.id,
-          where: n.kind == "note" and is_nil(n.payload_hash),
-          update: [set: [payload_hash: h.hash]]
-        )
-        |> Repo.update_all([])
+        r =
+          from(n in Note,
+            join:
+              h in fragment(
+                "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS h(id, hash)",
+                ^ids,
+                ^hashes
+              ),
+            on: n.id == h.id,
+            where: n.kind == "note" and is_nil(n.payload_hash),
+            update: [set: [payload_hash: h.hash]]
+          )
+          |> Repo.update_all([])
+
+        _ = IndexState.sync!(Enum.map(notes, & &1.id))
+        r
       end)
 
     :ok

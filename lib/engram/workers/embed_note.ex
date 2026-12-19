@@ -51,6 +51,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Jobs
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Rebuild
   alias Engram.Repo
@@ -759,7 +760,7 @@ defmodule Engram.Workers.EmbedNote do
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
         _ =
-          Repo.update_all(from(n in Note, where: n.id == ^note.id),
+          IndexState.update_all(from(n in Note, where: n.id == ^note.id),
             set: budget_park_set(note, need, note.embed_budget_next)
           )
 
@@ -892,7 +893,7 @@ defmodule Engram.Workers.EmbedNote do
     {:ok, count} =
       Repo.with_tenant(note.user_id, fn ->
         {count, _} =
-          Repo.update_all(park_query,
+          IndexState.update_all(park_query,
             set: [embed_retry_after: retry_after, embed_budget_parked: nil]
           )
 
@@ -1420,12 +1421,16 @@ defmodule Engram.Workers.EmbedNote do
         |> Repo.update_all([])
       end)
 
-    if count == 0 do
-      Logger.debug(
-        "embed_hash stamp skipped (concurrent edit)",
-        Metadata.with_category(:debug, :search, note_id: note.id)
-      )
-    end
+    :ok =
+      if count > 0 do
+        {:ok, :ok} = Repo.with_tenant(note.user_id, fn -> IndexState.sync!([note.id]) end)
+        :ok
+      else
+        Logger.debug(
+          "embed_hash stamp skipped (concurrent edit)",
+          Metadata.with_category(:debug, :search, note_id: note.id)
+        )
+      end
 
     parked? = count > 0 and Keyword.get(set, :embed_budget_parked) == true
     if parked?, do: :ok = back_off_stale_park(note, stamped)
@@ -1458,7 +1463,7 @@ defmodule Engram.Workers.EmbedNote do
 
       {:ok, {_, _}} =
         Repo.with_tenant(note.user_id, fn ->
-          Repo.update_all(from(n in Note, where: n.id == ^note.id),
+          IndexState.update_all(from(n in Note, where: n.id == ^note.id),
             set: [embed_retry_after: until]
           )
         end)

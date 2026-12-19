@@ -26,6 +26,7 @@ defmodule Engram.Indexing do
   alias Engram.Notes.FieldCatalog
   alias Engram.Notes.FlatFields
   alias Engram.Notes.FrontmatterKeys
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Notes.NoteAttr
   alias Engram.Notes.OkfFields
@@ -222,7 +223,7 @@ defmodule Engram.Indexing do
             with :ok <- purge_stale_index(note) do
               Repo.with_tenant!(note.user_id, fn ->
                 {_, _} =
-                  Repo.update_all(
+                  IndexState.update_all(
                     from(n in Note,
                       where:
                         n.id == ^note.id and n.kind == "note" and
@@ -1365,8 +1366,10 @@ defmodule Engram.Indexing do
               Map.get(prepared, :keyword_pending)
             )
 
-          with {:ok, tier} <- Map.fetch(prepared, :index_tier),
-               do: stamp_index_tier(note, tier, Map.get(prepared, :chunk_count))
+          case Map.fetch(prepared, :index_tier) do
+            {:ok, tier} -> :ok = stamp_index_tier(note, tier, Map.get(prepared, :chunk_count))
+            :error -> :ok
+          end
 
           # The version only when every point was written this pass (none
           # reused): a reused point may predate `n`, and is the backfill's.
@@ -1425,7 +1428,7 @@ defmodule Engram.Indexing do
   # matches nothing in the common case.
   defp clear_rebuild_paid(%{note: note}) do
     {_, _} =
-      Repo.update_all(
+      IndexState.update_all(
         from(n in Note,
           where: n.kind == "note" and n.id == ^note.id and not is_nil(n.rebuild_paid_at)
         ),
@@ -1441,7 +1444,7 @@ defmodule Engram.Indexing do
   # version only when every point was written this pass (`all_written?`).
   defp stamp_identity_hash(note, hash, all_written?) do
     {_, _} =
-      Repo.update_all(
+      IndexState.update_all(
         from(n in Note,
           where: n.kind == "note" and n.id == ^note.id,
           where: is_nil(n.payload_hash) or n.payload_hash != ^hash
@@ -1562,9 +1565,12 @@ defmodule Engram.Indexing do
         :ok
 
       {^expected, _} ->
-        Repo.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
-          set: [index_tier: tier, chunk_count: chunk_count]
-        )
+        {_, _} =
+          IndexState.update_all(from(n in Note, where: n.id == ^note.id and n.kind == "note"),
+            set: [index_tier: tier, chunk_count: chunk_count]
+          )
+
+        :ok
 
       nil ->
         :ok
@@ -1946,7 +1952,7 @@ defmodule Engram.Indexing do
         {n, _} =
           Note
           |> where([n], n.id in ^batch)
-          |> repo.update_all(set: [embed_hash: nil])
+          |> IndexState.update_all([set: [embed_hash: nil]], repo)
 
         acc + n
       end)
@@ -2527,7 +2533,7 @@ defmodule Engram.Indexing do
         with {:ok, _vectors} = ok <- retained_or_embed(retained, dense?, plan, texts, opts) do
           {:ok, _} =
             Repo.with_tenant(note.user_id, fn ->
-              Repo.update_all(from(n in Note, where: n.kind == "note" and n.id == ^note.id),
+              IndexState.update_all(from(n in Note, where: n.kind == "note" and n.id == ^note.id),
                 set: [rebuild_paid_at: DateTime.utc_now()]
               )
             end)
@@ -4497,6 +4503,124 @@ defmodule Engram.Indexing do
   end
 
   defp stamp_flat_fields(_prepared), do: :ok
+
+  @doc """
+  Rebuilds `note_attrs` of revived notes (a restore chunk, a resurrect) from
+  their decrypted `content`, in the caller's tenant transaction (E-F5).
+  Trashing a note drops its attrs (SQL phase 2, T3), so a revival must not
+  wait for the re-embed pass: filters would miss the note until then.
+
+  Same extraction as an index pass, batched: the frontmatter keys are
+  resolved and locked once for the whole list, and the notes' rows are
+  replaced with one delete and one insert, so the cost is constant in the
+  list's length. A pass that follows finds the rows equal.
+  A key the daily reaper deleted since it was resolved drops only that
+  value from that note (logged by note id) instead of rolling the chunk back;
+  the re-embed pass writes it. `{:error, _}` (no DEK) leaves all to the pass.
+  """
+  @spec rebuild_note_attrs(Engram.Accounts.User.t(), [map()]) :: :ok | {:error, term()}
+  def rebuild_note_attrs(user, notes) when is_list(notes) do
+    notes = Enum.filter(notes, &is_binary(Map.get(&1, :content)))
+
+    if notes == [] do
+      :ok
+    else
+      with {:ok, dek} <- Crypto.get_dek(user),
+           {:ok, filter_key} <- Crypto.dek_filter_key(user) do
+        flats = Enum.map(notes, &{&1, FlatFields.extract(&1.content, filter_key)})
+        names = Enum.reduce(flats, %{}, fn {_, flat}, acc -> Map.merge(acc, flat.names) end)
+        {key_ids, _skipped} = FrontmatterKeys.resolve(user.id, dek, names)
+
+        rows_by_note =
+          Map.new(flats, fn {note, flat} ->
+            {note.id, FlatFields.attr_rows(FlatFields.put_key_ids(flat, key_ids), note)}
+          end)
+
+        write_attr_rows(user.id, notes, held_attr_rows(user.id, rows_by_note))
+      end
+    end
+  end
+
+  # Locks every user key the rows name (one statement) and drops the rows of
+  # a key that is gone.
+  @doc false
+  def held_attr_rows(user_id, rows_by_note) do
+    ids =
+      for(
+        {_, rows} <- rows_by_note,
+        %{key_id: id} <- rows,
+        id >= FrontmatterKeys.first_user_id(),
+        uniq: true,
+        do: id
+      )
+      |> Enum.sort()
+
+    held =
+      if ids == [],
+        do: MapSet.new(),
+        else:
+          from(k in Engram.Notes.FrontmatterKey,
+            where: k.user_id == ^user_id and k.key_id in ^ids,
+            order_by: k.key_id,
+            select: k.key_id,
+            lock: "FOR KEY SHARE"
+          )
+          |> Repo.all()
+          |> MapSet.new()
+
+    Map.new(rows_by_note, fn {note_id, rows} ->
+      {kept, gone} =
+        Enum.split_with(rows, &(&1.key_id < FrontmatterKeys.first_user_id() or &1.key_id in held))
+
+      if gone != [] do
+        Logger.warning(
+          "restore attrs: frontmatter key gone, value skipped",
+          Metadata.with_category(:warning, :search,
+            user_id: user_id,
+            note_id: note_id,
+            skipped: length(gone)
+          )
+        )
+      end
+
+      {note_id, kept}
+    end)
+  end
+
+  # Not `ON CONFLICT DO NOTHING`: before T3 a trash keeps the rows, and a
+  # resurrect can bring new frontmatter, so an existing row may be stale
+  # (an old value at the same `key_id`/`ord`, or a key the new text dropped).
+  defp write_attr_rows(_user_id, notes, rows_by_note), do: replace_note_attrs(notes, rows_by_note)
+
+  @doc """
+  Replaces the `note_attrs` of `notes` with `rows_by_note` (note id => rows;
+  a missing id leaves that note with none): one DELETE for the whole list,
+  then the inserts in `@insert_batch` chunks, so the cost is constant in the
+  list's length. Evicts the field catalog of each touched vault when a row
+  changed. Runs in the caller's tenant transaction. Shared by revivals and
+  DEK rotation.
+  """
+  @spec replace_note_attrs([map()], %{optional(Ecto.UUID.t()) => [map()]}) :: :ok
+  def replace_note_attrs([], _rows_by_note), do: :ok
+
+  def replace_note_attrs(notes, rows_by_note) do
+    ids = Enum.map(notes, & &1.id)
+    {deleted, _} = Repo.delete_all(from(a in NoteAttr, where: a.note_id in ^ids))
+    rows = Enum.flat_map(notes, &Map.get(rows_by_note, &1.id, []))
+
+    inserted =
+      rows
+      |> Enum.chunk_every(@insert_batch)
+      |> Enum.map(fn chunk -> elem(Repo.insert_all(NoteAttr, chunk), 0) end)
+      |> Enum.sum()
+
+    :ok =
+      if deleted + inserted > 0,
+        do: notes |> Enum.map(& &1.vault_id) |> Enum.uniq() |> Enum.each(&FieldCatalog.evict/1),
+        else: :ok
+
+    :ok
+  end
 
   # The stored dates follow the frontmatter this pass indexed. A date
   # backfill that reached the note before its index pass (a previous

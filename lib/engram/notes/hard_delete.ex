@@ -29,6 +29,7 @@ defmodule Engram.Notes.HardDelete do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.{Note, NoteBody, Revision}
   alias Engram.Repo
   alias Engram.Search.NameTerms
@@ -173,7 +174,7 @@ defmodule Engram.Notes.HardDelete do
 
     {_, _} =
       from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}) and n.kind == "note")
-      |> Repo.update_all(set: @strip)
+      |> IndexState.update_all(set: @strip)
 
     {ids, blob_keys}
   end

@@ -69,6 +69,7 @@ defmodule Engram.Rebuild do
   alias Engram.EmbedModels
   alias Engram.KeywordIndex
   alias Engram.Logger.Metadata
+  alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Parsers.Markdown
   alias Engram.Rebuild.{Manifest, ManifestVault}
@@ -734,7 +735,7 @@ defmodule Engram.Rebuild do
         Note
         |> where([n], n.kind == "note" and n.id == ^note.id)
         |> where(^same_content)
-        |> Repo.update_all(
+        |> IndexState.update_all(
           set: [embed_retry_after: Engram.Workers.EmbedNote.parked_until_edited()]
         )
       end)

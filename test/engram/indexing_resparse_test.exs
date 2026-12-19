@@ -251,6 +251,28 @@ defmodule Engram.IndexingResparseTest do
              Engram.KeywordIndex.version()
   end
 
+  # A9 dual write: the stamp reaches `note_index_state` itself, not only
+  # through the `notes_sync_index_state` trigger (off here; DDL rolls back with
+  # the sandbox).
+  test "the job's keyword version stamp writes the state row too", ctx do
+    %{user: user, note: note} = ctx
+
+    Repo.update_all(from(n in Notes.Note, where: n.id == ^note.id), [set: [keyword_version: nil]],
+      skip_tenant_check: true
+    )
+
+    Repo.query!("ALTER TABLE notes DISABLE TRIGGER notes_sync_index_state")
+
+    assert :ok =
+             perform_job(Engram.Workers.RefreshKeywordVectors, %{
+               note_id: note.id,
+               user_id: user.id
+             })
+
+    assert Repo.get!(Engram.Notes.NoteIndexState, note.id, skip_tenant_check: true).keyword_version ==
+             Engram.KeywordIndex.version()
+  end
+
   # A DEK rotation's flip (or a payload-drift heal) clears `keyword_version`
   # while this job's resparse is in flight: those points were just encoded
   # under the retired filter key. Stamping over the NULL would keep them on

@@ -1355,6 +1355,17 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert Enum.find(rows, &(&1.key_id == FrontmatterKeys.named_id(:status))).h ==
                FilterId.value_hmac(new_fk, "draft")
     end
+
+    # The batch's rows go in through the shared replace (one insert per
+    # batch), not one INSERT per note: 200 round trips on a full batch.
+    test "note_attrs rewrite is one insert per batch, not per note", %{user: user} do
+      {:ok, queries} =
+        Engram.QueryRecorder.record(fn -> UserDekRotation.rotate_user(user.id) end)
+
+      me = self()
+      inserts = Enum.filter(queries, &(&1.pid == me and &1.sql =~ ~r/^INSERT INTO "note_attrs"/))
+      assert length(inserts) == 1
+    end
   end
 
   describe "rotate_user/1 — attachments sweep" do

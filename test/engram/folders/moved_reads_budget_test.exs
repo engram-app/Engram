@@ -22,8 +22,11 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
   # a live note keyed at the target, so a taken path is refused before the
   # write.
   # The same: +1 per new folder level only while the stop is inert.
-  @resurrect 26
-  @restore 53
+  # +1 each for the revival's `note_attrs` replace (#3067): one DELETE per
+  # revived batch (a resurrect, a restore chunk), not per note, so an old
+  # value the trash kept cannot outlive new frontmatter.
+  @resurrect 27
+  @restore 54
 
   setup do
     # Fresh node caches (as query_budget_test.exs), so the warm-up refills

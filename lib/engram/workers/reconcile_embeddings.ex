@@ -69,7 +69,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Indexing
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.{ChunkPoint, Note, NoteIndexState}
+  alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -432,43 +432,49 @@ defmodule Engram.Workers.ReconcileEmbeddings do
         # nested-loop semi join that re-ran the sorted subquery per outer row,
         # O(N^2): 15 s for 1,205 notes, past the checkout deadline, every tick.
         {_count, rows} =
-          from(n in Note, as: :note)
-          |> with_cte("reconcile_eligible", as: ^eligible, materialized: true)
-          |> join(:inner, [n], e in "reconcile_eligible", on: field(e, :id) == n.id)
-          |> where([n], n.kind == "note")
-          # The columns `EmbedNote.version_stale?/2` reads, to route each note,
-          # and the owner's plan for its model term.
-          |> select([n], %{
-            id: n.id,
-            user_id: n.user_id,
-            embed_hash: n.embed_hash,
-            content_hash: n.content_hash,
-            dense_indexed_hash: n.dense_indexed_hash,
-            chunker_version: n.chunker_version,
-            embed_model: n.embed_model,
-            updated_at: n.updated_at,
-            chunk_count: n.chunk_count,
-            paid: exists(paid)
-          })
-          # Clears the budget-park flag with it: the #897 backoff must hold for
-          # this note even for a paying user, or a crash mid-embed re-selects it
-          # every tick. Except a Free park let through only for its version
-          # (#2197, content unchanged): it keeps its flag, so it stays in the
-          # queue; the backoff stamp alone keeps the version arm from
-          # re-selecting it. A paid owner's park is cleared just below.
-          |> update([n],
-            set: [
-              embed_retry_after: ^backoff_until,
-              embed_budget_parked:
-                fragment(
-                  "CASE WHEN ? IS DISTINCT FROM ? THEN NULL ELSE ? END",
-                  n.embed_hash,
-                  n.content_hash,
-                  n.embed_budget_parked
-                )
-            ]
+          IndexState.mirror(
+            repo,
+            fn ->
+              from(n in Note, as: :note)
+              |> with_cte("reconcile_eligible", as: ^eligible, materialized: true)
+              |> join(:inner, [n], e in "reconcile_eligible", on: field(e, :id) == n.id)
+              |> where([n], n.kind == "note")
+              # The columns `EmbedNote.version_stale?/2` reads, to route each note,
+              # and the owner's plan for its model term.
+              |> select([n], %{
+                id: n.id,
+                user_id: n.user_id,
+                embed_hash: n.embed_hash,
+                content_hash: n.content_hash,
+                dense_indexed_hash: n.dense_indexed_hash,
+                chunker_version: n.chunker_version,
+                embed_model: n.embed_model,
+                updated_at: n.updated_at,
+                chunk_count: n.chunk_count,
+                paid: exists(paid)
+              })
+              # Clears the budget-park flag with it: the #897 backoff must hold for
+              # this note even for a paying user, or a crash mid-embed re-selects it
+              # every tick. Except a Free park let through only for its version
+              # (#2197, content unchanged): it keeps its flag, so it stays in the
+              # queue; the backoff stamp alone keeps the version arm from
+              # re-selecting it. A paid owner's park is cleared just below.
+              |> update([n],
+                set: [
+                  embed_retry_after: ^backoff_until,
+                  embed_budget_parked:
+                    fragment(
+                      "CASE WHEN ? IS DISTINCT FROM ? THEN NULL ELSE ? END",
+                      n.embed_hash,
+                      n.content_hash,
+                      n.embed_budget_parked
+                    )
+                ]
+              )
+              |> repo.update_all([])
+            end,
+            fn {_, rows} -> Enum.map(rows, & &1.id) end
           )
-          |> repo.update_all([])
 
         :ok = clear_paid_parks(repo, rows)
         rows
@@ -664,8 +670,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
       ids ->
         {_, _} =
-          repo.update_all(from(n in Note, where: n.kind == "note" and n.id in ^ids),
-            set: [embed_budget_parked: nil]
+          IndexState.update_all(
+            from(n in Note, where: n.kind == "note" and n.id in ^ids),
+            [set: [embed_budget_parked: nil]],
+            repo
           )
 
         :ok
@@ -739,9 +747,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
           |> oldest_ids(limit)
 
         {_count, found} =
-          from(n in Note, where: n.kind == "note" and n.id in subquery(eligible))
-          |> select([n], {n.id, n.user_id})
-          |> repo.update_all(set: [embed_retry_after: backoff_until])
+          IndexState.mirror(
+            repo,
+            fn ->
+              from(n in Note, where: n.kind == "note" and n.id in subquery(eligible))
+              |> select([n], {n.id, n.user_id})
+              |> repo.update_all(set: [embed_retry_after: backoff_until])
+            end,
+            fn {_, found} -> Enum.map(found, &elem(&1, 0)) end
+          )
 
         found
       end
@@ -1262,6 +1276,8 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       )
       |> Repo.update_all([])
 
+    _ = IndexState.sync!(stamped)
+
     # Floor-tier notes still holding full rows: this tick's, and any whose
     # job was lost.
     unfloored =
@@ -1381,7 +1397,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     backoff_until = DateTime.add(DateTime.utc_now(), backoff_seconds(), :second)
 
     {_, _} =
-      Repo.update_all(from(n in Note, where: n.id in ^ids and n.kind == "note"),
+      IndexState.update_all(from(n in Note, where: n.id in ^ids and n.kind == "note"),
         set: [embed_retry_after: backoff_until]
       )
 
@@ -1806,12 +1822,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       # every tick once its job is discarded. Success stamps
       # `keyword_version`, so a healthy note never comes back.
       {_count, found} =
-        from(n in Note, where: n.kind == "note" and n.id in subquery(eligible))
-        |> select([n], {n.id, n.user_id})
-        # Clears the budget-park flag too, as the embed sweep's stamp does: a
-        # parked note of a paying user stays eligible through the cooldown
-        # filter otherwise, and every page would return it again.
-        |> repo.update_all(set: [embed_retry_after: backoff_until, embed_budget_parked: nil])
+        IndexState.mirror(
+          repo,
+          fn ->
+            from(n in Note, where: n.kind == "note" and n.id in subquery(eligible))
+            |> select([n], {n.id, n.user_id})
+            # Clears the budget-park flag too, as the embed sweep's stamp does: a
+            # parked note of a paying user stays eligible through the cooldown
+            # filter otherwise, and every page would return it again.
+            |> repo.update_all(set: [embed_retry_after: backoff_until, embed_budget_parked: nil])
+          end,
+          fn {_, found} -> Enum.map(found, &elem(&1, 0)) end
+        )
 
       found
     end

@@ -34,6 +34,7 @@ defmodule Engram.Workers.HealKeyAliases do
   alias Engram.Crypto.RotationGate
   alias Engram.DataMigrations.IndexVersions
   alias Engram.Notes
+  alias Engram.Notes.IndexState
 
   alias Engram.Notes.{
     FlatFields,
@@ -162,7 +163,7 @@ defmodule Engram.Workers.HealKeyAliases do
     okf = Map.merge(okf, Notes.Note.effective_dates(Map.merge(Map.from_struct(note), okf)))
 
     Repo.with_tenant!(note.user_id, fn ->
-      Repo.update_all(cas(note), set: Map.to_list(okf))
+      IndexState.update_all(cas(note), set: Map.to_list(okf))
     end)
 
     RebuildStaleNote.enqueue_reread(note.id, note.user_id)
@@ -170,7 +171,7 @@ defmodule Engram.Workers.HealKeyAliases do
 
   defp stamp(note) do
     Repo.with_tenant!(note.user_id, fn ->
-      Repo.update_all(cas(note), set: [key_alias_version: KeyAliases.version()])
+      IndexState.update_all(cas(note), set: [key_alias_version: KeyAliases.version()])
     end)
   end
 
