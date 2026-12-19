@@ -1278,6 +1278,9 @@ export default {
 	"Link unavailable": "링크를 사용할 수 없습니다",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"이 링크는 이미 사용되었거나 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Drop files here or choose files": "파일을 여기에 드래그하거나 파일을 선택하세요",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"기기는 한 번에 하나의 파일만 선택할 수 있습니다. 파일을 하나씩 추가하세요.",
 	"This browser cannot prepare uploads.": "이 브라우저는 업로드를 준비할 수 없습니다.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 다시 요청하세요.",
@@ -1292,7 +1295,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"{vault} / {folder}에 업로드 중 (소유자: {owner})",
 	"Uploading to {vault} (owner {owner})": "{vault}에 업로드 중 (소유자: {owner})",
-	"Drop files here or choose files": "파일을 여기에 드래그하거나 파일을 선택하세요",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files}개의 파일이 남았고, {bytes}개가 아직 업로드되지 않았습니다. 링크 만료 예정: {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

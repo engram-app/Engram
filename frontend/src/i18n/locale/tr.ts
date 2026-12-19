@@ -1305,6 +1305,9 @@ export default {
 	"Link unavailable": "Bağlantı kullanılamıyor",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Bu bağlantı zaten kullanılmış veya süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"Drop files here or choose files": "Dosyaları buraya sürükleyin veya dosyaları seçin",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Cihazınız aynı anda yalnızca bir dosya seçebilir. Dosyaları tek tek ekleyin.",
 	"This browser cannot prepare uploads.": "Bu tarayıcı yüklemeleri hazırlayamaz.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Bu bağlantıdan yapılan yüklemeler durduruldu. Asistanınızdan tekrar isteyin.",
@@ -1319,7 +1322,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"{vault} / {folder} adresine yükleniyor (sahibi {owner})",
 	"Uploading to {vault} (owner {owner})": "{vault} üzerine yükleniyor (sahibi {owner})",
-	"Drop files here or choose files": "Dosyaları buraya sürükleyin veya dosyaları seçin",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} dosya ve {bytes} kalan. Bağlantı {when} içinde geçerli.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

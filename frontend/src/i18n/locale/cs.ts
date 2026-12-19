@@ -1386,6 +1386,9 @@ export default {
 	"Link unavailable": "Odkaz není dostupný",
 	"This link was already used or has expired. Ask the assistant for a new one.":
 		"Tento odkaz byl již použit nebo vypršel. Požádejte asistenta o nový.",
+	"Drop files here or choose files": "Přetáhněte soubory sem nebo vyberte soubory",
+	"Your device can only pick one file at a time. Add files one at a time.":
+		"Vaše zařízení může vybrat pouze jeden soubor najednou. Přidávejte soubory postupně.",
 	"This browser cannot prepare uploads.": "Tento prohlížeč nemůže připravit nahrávání.",
 	"Uploads from this link stopped. Ask the assistant again.":
 		"Nahrávání z tohoto odkazu bylo zastaveno. Zeptejte se asistenta znovu.",
@@ -1400,7 +1403,6 @@ export default {
 	"Uploading to {vault} / {folder} (owner {owner})":
 		"Nahrává se do {vault} / {folder} (vlastník {owner})",
 	"Uploading to {vault} (owner {owner})": "Nahrávání do {vault} (vlastník {owner})",
-	"Drop files here or choose files": "Přetáhněte soubory sem nebo vyberte soubory",
 	"{files} files and {bytes} left. Link expires {when}.":
 		"{files} souborů a {bytes} zbývá. Odkaz vyprší {when}.",
 	"{count} files added to {folder}. You can close this tab and tell the assistant.": {

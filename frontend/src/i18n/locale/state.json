@@ -731,10 +731,7 @@
 	},
 	"vi": {
 		"translator": "231582ae",
-		"failed": {
-			"These {count} files would share a name with others in {folder}": "2026-12-19",
-			"{folder} already has files with these {count} names": "2026-12-19"
-		},
+		"failed": {},
 		"one": {
 			"{count} days remaining in your free trial.": "{count} day remaining in your free trial.",
 			"{count} notes have keyword search only, until {date}.": "{count} note has keyword search only, until {date}.",
@@ -764,7 +761,9 @@
 			"Copy {count} wikilinks": "Copy wikilink",
 			"Delete {count} items": "Delete {count} item",
 			"Delete {count} items?": "Delete {count} item?",
-			"Delete {path}/ and {count} items?": "Delete {path}/ and {count} item?"
+			"Delete {path}/ and {count} items?": "Delete {path}/ and {count} item?",
+			"{folder} already has files with these {count} names": "{folder} already has a file with this name",
+			"These {count} files would share a name with others in {folder}": "This file would share a name with another in {folder}"
 		},
 		"glossary": {
 			"Note": "Ghi chú",
