@@ -108,4 +108,31 @@ defmodule Engram.Email.ResendTest do
     assert log =~ "error_name=validation_error"
     refute log =~ "someone@example.com"
   end
+
+  # #3117: a 429 burst logged at error paged the error-rate alert.
+  test "a rate-limit 429 logs at warning, a quota 429 at error", %{calls: calls} do
+    stub(calls, 429, %{"name" => "rate_limit_exceeded", "message" => "Too many requests."})
+    log = capture_log([level: :warning], fn -> send!() end)
+    assert log =~ "[warning]"
+    refute log =~ "[error]"
+
+    stub(calls, 429, %{"name" => "daily_quota_exceeded", "message" => "Daily quota."})
+    assert capture_log(fn -> send!() end) =~ "[error]"
+  end
+
+  test "an idempotency key is sent as the Idempotency-Key header", %{calls: calls} do
+    test_pid = self()
+
+    Req.Test.stub(Resend, fn conn ->
+      Agent.update(calls, &(&1 + 1))
+      send(test_pid, {:key, Plug.Conn.get_req_header(conn, "idempotency-key")})
+      Req.Test.json(conn, %{"id" => "abc"})
+    end)
+
+    assert :ok = Resend.send("someone@example.com", "S", "<p>hi</p>", idempotency_key: "k-1")
+    assert_receive {:key, ["k-1"]}
+
+    assert :ok = send!()
+    assert_receive {:key, []}
+  end
 end
