@@ -343,6 +343,12 @@ defmodule Engram.KeywordStore.TantivySearchTest do
   # its full leg timeout. After `breaker_failures` slow legs in a row the
   # next search must not call kwsearch nor wait for it at all.
   describe "kwsearch breaker open" do
+    # A search that waits for kwsearch takes at least @breaker_timeout_ms, so
+    # "no wait" is asserted well under it. At 300 ms with a 250 ms bound, a
+    # loaded arm64 runner ran the dense-only path in 251 ms and failed (#3089).
+    @breaker_timeout_ms 1_000
+    @no_wait_us div(@breaker_timeout_ms * 1_000 * 3, 4)
+
     setup %{kw: kw, dense: dense} do
       test_pid = self()
 
@@ -350,14 +356,14 @@ defmodule Engram.KeywordStore.TantivySearchTest do
         url: "http://localhost:#{kw.port}",
         allow_http: true,
         token_keys: [@key],
-        timeout_ms: 300,
+        timeout_ms: @breaker_timeout_ms,
         breaker_failures: 2,
         breaker_open_ms: 60_000
       )
 
       Bypass.stub(kw, "POST", "/search", fn conn ->
         send(test_pid, :kwsearch_called)
-        Process.sleep(1_000)
+        Process.sleep(@breaker_timeout_ms * 2)
         reply(conn, 200, %{"hits" => []})
       end)
 
@@ -386,7 +392,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
       assert {:ok, _} = result
       refute_received :kwsearch_called
-      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+      assert us < @no_wait_us, "an open breaker still waited #{div(us, 1000)} ms"
 
       assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                        %{outcome: :sparse, reason: "breaker_open"}}
@@ -410,7 +416,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
       assert_received {:r, {:ok, _}}
       refute_received :kwsearch_called
-      assert us < 250_000, "an open breaker still waited #{div(us, 1000)} ms"
+      assert us < @no_wait_us, "an open breaker still waited #{div(us, 1000)} ms"
 
       assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                        %{outcome: :dense_only, reason: "breaker_open"}}
