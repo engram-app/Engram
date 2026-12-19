@@ -72,7 +72,7 @@ defmodule Engram.Attachments.UploadLinks do
   def import_max_seconds, do: @import_max_s
   @doc "Most files one link may take."
   def max_files, do: @max_files
-  @doc "Unredeemed live links one user may hold."
+  @doc "Unredeemed live page links, and open imports, one user may hold."
   def max_unredeemed, do: @max_unredeemed
 
   @doc "The session token prefix (`TokenResolver` routes it here)."
@@ -512,7 +512,13 @@ defmodule Engram.Attachments.UploadLinks do
   (`retryable`), takes its new URL and becomes `pending`, and
   `purge_after` moves to now + #{div(@import_max_s, 3600)} h in the same update.
 
-  `{:ok, link, :new | :existing}` or `{:error, :invalid_path | :disabled}`.
+  At most #{@max_unredeemed} imports per user are open (sources not yet
+  dropped) at once: a new row, or a re-run reopening a finished one, past
+  that is `{:error, :too_many_links}`, so a looping agent cannot fill the
+  table or the import queue. A re-run of an open import always answers.
+
+  `{:ok, link, :new | :existing}` or `{:error, :invalid_path | :disabled |
+  :too_many_links}`.
   `opts`: `issuer` (as `mint/4`), `retryable` (the statuses a re-run resets).
   """
   @spec import_link(User.t(), map(), term(), [map()], keyword()) ::
@@ -588,14 +594,30 @@ defmodule Engram.Attachments.UploadLinks do
 
     {:ok, inserted} =
       Repo.with_tenant(user.id, fn ->
-        Repo.insert_all(UploadLink, [row],
-          on_conflict: :nothing,
-          conflict_target: {:unsafe_fragment, "(user_id, files_key) WHERE kind = 'import'"},
-          returning: true
-        )
+        # The per-user cap, under the user's start lock so two calls cannot
+        # both take the last slot.
+        :ok = Uploads.lock_starts!(user)
+
+        if open_imports(user, now) >= @max_unredeemed do
+          # Over the cap, a concurrent call with the same files may still
+          # have created this row: that is a re-run, not new work.
+          existing_import(user, key) || :too_many_links
+        else
+          Repo.insert_all(UploadLink, [row],
+            on_conflict: :nothing,
+            conflict_target: {:unsafe_fragment, "(user_id, files_key) WHERE kind = 'import'"},
+            returning: true
+          )
+        end
       end)
 
     case inserted do
+      :too_many_links ->
+        {:error, :too_many_links}
+
+      %UploadLink{} = link ->
+        {:ok, link, :existing}
+
       {1, [link]} ->
         {:ok, link, :new}
 
@@ -612,9 +634,15 @@ defmodule Engram.Attachments.UploadLinks do
   # `purge_after`, in one update under the row lock.
   defp refresh_import(user, dek, link, files, retryable) do
     now = DateTime.utc_now(:second)
+    # A finished import (its sources dropped) that a re-run reopens is new
+    # work: it counts against the open-import cap. The start lock is taken
+    # before the row lock, the order `Direct.start/4` takes them in.
+    reopens? = is_nil(link.sources_ct)
 
     {:ok, result} =
       Repo.with_tenant(user.id, fn ->
+        :ok = if reopens?, do: Uploads.lock_starts!(user), else: :ok
+
         locked =
           Repo.one(from(l in UploadLink, where: l.id == ^link.id, lock: "FOR UPDATE"))
 
@@ -629,36 +657,59 @@ defmodule Engram.Attachments.UploadLinks do
           end)
           |> MapSet.new()
 
-        if MapSet.size(resettable) == 0 do
-          locked
-        else
-          # The call's own files, every URL fresh: the same ids as the row
-          # (the files key matched), and a finished import's sources were
-          # already dropped, so there is nothing older worth keeping.
-          {ct, nonce} = seal_sources(files, dek, locked.id)
+        cond do
+          MapSet.size(resettable) == 0 ->
+            locked
 
-          reset =
-            Map.new(resettable, fn file_id ->
-              {file_id, Map.put(results[file_id] || %{}, "status", "pending")}
-            end)
+          reopens? and is_nil(locked.sources_ct) and
+              open_imports(user, now) >= @max_unredeemed ->
+            :too_many_links
 
-          {1, [updated]} =
-            Repo.update_all(
-              from(l in UploadLink, where: l.id == ^locked.id, select: l),
-              set: [
-                sources_ct: ct,
-                sources_nonce: nonce,
-                results: Map.merge(results, reset),
-                purge_after: DateTime.add(now, @import_max_s),
-                expires_at: DateTime.add(now, @import_max_s)
-              ]
-            )
+          true ->
+            # The call's own files, every URL fresh: the same ids as the row
+            # (the files key matched), and a finished import's sources were
+            # already dropped, so there is nothing older worth keeping.
+            {ct, nonce} = seal_sources(files, dek, locked.id)
 
-          updated
+            reset =
+              Map.new(resettable, fn file_id ->
+                {file_id, Map.put(results[file_id] || %{}, "status", "pending")}
+              end)
+
+            {1, [updated]} =
+              Repo.update_all(
+                from(l in UploadLink, where: l.id == ^locked.id, select: l),
+                set: [
+                  sources_ct: ct,
+                  sources_nonce: nonce,
+                  results: Map.merge(results, reset),
+                  purge_after: DateTime.add(now, @import_max_s),
+                  expires_at: DateTime.add(now, @import_max_s)
+                ]
+              )
+
+            updated
         end
       end)
 
-    {:ok, result, :existing}
+    case result do
+      :too_many_links -> {:error, :too_many_links}
+      %UploadLink{} = link -> {:ok, link, :existing}
+    end
+  end
+
+  # Imports of `user` still open (sources not yet dropped) and live: what
+  # the per-user cap counts. Through the `user_id` index, as the
+  # unredeemed-link count.
+  defp open_imports(user, now) do
+    Repo.one(
+      from(l in UploadLink,
+        where:
+          l.user_id == ^user.id and l.kind == "import" and not is_nil(l.sources_ct) and
+            l.purge_after > ^now,
+        select: count()
+      )
+    )
   end
 
   @doc "An `import` link of `user` by id, or nil."

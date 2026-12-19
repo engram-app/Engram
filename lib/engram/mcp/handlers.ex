@@ -842,6 +842,14 @@ defmodule Engram.MCP.Handlers do
         {:error, :invalid_path} ->
           ToolError.error(:invalid_path, "folder is not a valid vault folder")
 
+        {:error, :too_many_links} ->
+          ToolError.error(
+            :rate_limited,
+            "Too many chat imports are still running (at most " <>
+              "#{UploadLinks.max_unredeemed()}). Wait for one to finish, then call " <>
+              "import_chat_files again."
+          )
+
         {:error, :disabled} ->
           {:error,
            "Importing chat files is not available on this server. " <> upload_link_pointer()}
