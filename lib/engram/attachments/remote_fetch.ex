@@ -80,7 +80,8 @@ defmodule Engram.Attachments.RemoteFetch do
   #{div(@store_margin_ms, 60_000)} min to store what it pulled. Also the
   job's per-run budget for starting files (`RemoteImport.run/2`).
   """
-  @spec max_deadline_ms() :: pos_integer()
+  # No `@spec`: the body is a constant, so pos_integer() is a dialyzer
+  # `contract_supertype` (as `Engram.Jobs.longest_timeout/0`).
   def max_deadline_ms, do: Engram.Jobs.longest_timeout() - @store_margin_ms
 
   @doc """
