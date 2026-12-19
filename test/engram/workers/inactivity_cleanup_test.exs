@@ -818,5 +818,25 @@ defmodule Engram.Workers.InactivityCleanupTest do
       assert %DateTime{} = Repo.reload!(older).inactivity_warning_60_at
       assert is_nil(Repo.reload!(newer).inactivity_warning_60_at)
     end
+
+    # A returning user keeps both old stamps, so neither rung sweep matches
+    # them again: their final notice comes only from the soft-delete sweep.
+    # A 60-day backlog bigger than the cap must not starve that one either.
+    test "the cap reaches a returning user's final notice before 60-day users" do
+      Engram.ServiceConfig.put_override(:inactivity_email_cap_per_run, 1)
+      [fresh] = idle_users(1, 62)
+      old = DateTime.add(DateTime.utc_now(), -200 * 86_400)
+      returning = insert(:user, inactivity_warning_60_at: old, inactivity_warning_80_at: old)
+      set_last_active(returning.id, 120)
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o -> :ok end)
+
+      LogCapture.with_events(fn -> assert :ok = perform_job(InactivityCleanup, %{}) end)
+
+      reloaded = Repo.reload!(returning)
+      assert is_nil(reloaded.deleted_at)
+      assert DateTime.diff(DateTime.utc_now(), reloaded.inactivity_warning_80_at) < 60
+      assert is_nil(Repo.reload!(fresh).inactivity_warning_60_at)
+    end
   end
 end

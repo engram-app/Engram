@@ -76,12 +76,14 @@ defmodule Engram.Workers.InactivityCleanup do
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     Process.put(@mail_key, new_mail_budget())
-    # The final notice first: it gates the delete, so a 60-day backlog over
-    # the mail cap must not starve it run after run. The rungs are disjoint
-    # by last activity, so the order changes nothing else.
+    # Final notices first: they gate the delete, so a 60-day backlog over the
+    # mail cap must not starve them run after run. The soft-delete sweep also
+    # sends them (a returning user keeps both old stamps, so neither rung
+    # matches them again), so it runs before the 60-day rung too. The rungs
+    # are disjoint by last activity, so the order changes nothing else.
     sweep_80_day_warning()
-    sweep_60_day_warning()
     sweep_soft_delete()
+    sweep_60_day_warning()
     sweep_hard_delete()
     log_deferred()
     :ok
