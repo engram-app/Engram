@@ -174,7 +174,8 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       assert_received {:body, body}
       assert Map.keys(body) |> Enum.sort() == ["gen", "limit", "terms"]
 
-      # Reading gen 2: the pair fields at their weights.
+      # Reading gen 2 (written, so readable): the pair fields at their weights.
+      Engram.ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
       Engram.ServiceConfig.put_override(:kwsearch_read_gen, 2)
 
       search = fn ->

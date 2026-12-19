@@ -21,6 +21,13 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
   Rollout of a new generation: add it to `write_gens`, let the reconcile
   load and verify it (`/rebuilt`), switch `read_gen`, and drop the old one
   from `write_gens` once the new one has served long enough to keep.
+
+  Rollback is `read_gen` alone only while the old generation is still in
+  `write_gens`. Once dropped it is never read (`search_gen/0`): it missed
+  every write since. To bring it back, restart kwsearch without it in
+  `KW_GENERATIONS`, then with it: a generation reopened after a run that did
+  not hold it reloads as a new epoch (`feed::Index::open`), then add it back
+  to `write_gens` and let the reconcile load it before reads move.
   """
 
   alias Engram.ServiceConfig
@@ -52,6 +59,20 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
 
   @spec read_gen() :: pos_integer()
   def read_gen, do: ServiceConfig.get(:kwsearch_read_gen, 1)
+
+  @doc """
+  The generation a search may read: `read_gen/0`, only while it is also
+  written. A generation dropped from `write_gens` gets no feed row and no
+  reconcile walk, yet kwsearch still holds it under its finished epoch, so
+  reading it (a rollback by `read_gen` alone after the old generation was
+  dropped) would serve an index missing every write and delete since. The
+  search falls back instead.
+  """
+  @spec search_gen() :: {:ok, pos_integer()} | {:error, :kwsearch_gen_not_written}
+  def search_gen do
+    gen = read_gen()
+    if gen in write_gens(), do: {:ok, gen}, else: {:error, :kwsearch_gen_not_written}
+  end
 
   @doc """
   The generations the reconcile walks, the read generation first: it is the

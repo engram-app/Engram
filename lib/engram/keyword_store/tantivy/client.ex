@@ -28,16 +28,14 @@ defmodule Engram.KeywordStore.Tantivy.Client do
   @spec search(String.t(), [String.t()], [non_neg_integer()], keyword()) ::
           {:ok, [%{qdrant_id: String.t(), score: float()}]} | {:error, term()}
   def search(user_id, vault_ids, terms, search_opts) do
-    gen = Gens.read_gen()
+    with {:ok, gen} <- Gens.search_gen(),
+         {:ok, req} <- req() do
+      body =
+        %{gen: gen, terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
+        |> Map.merge(Ranking.pair_fields(Keyword.get(search_opts, :pairs), gen))
+        |> put_scope(Keyword.get(search_opts, :note_scope))
 
-    body =
-      %{gen: gen, terms: terms, limit: Keyword.get(search_opts, :limit, 5)}
-      |> Map.merge(Ranking.pair_fields(Keyword.get(search_opts, :pairs), gen))
-      |> put_scope(Keyword.get(search_opts, :note_scope))
-
-    token = Token.search(user_id, vault_ids, signing_key())
-
-    with {:ok, req} <- req() do
+      token = Token.search(user_id, vault_ids, signing_key())
       req |> Req.post(url: "/search", json: body, auth: {:bearer, token}) |> hits()
     end
   end
