@@ -121,5 +121,5 @@ defmodule Engram.Pager do
     end
   end
 
-  defp secret, do: Application.fetch_env!(:engram, EngramWeb.Endpoint)[:secret_key_base]
+  defp secret, do: Engram.KeyRing.secret_key_base()
 end

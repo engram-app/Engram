@@ -291,6 +291,30 @@ defmodule Engram.RuntimeConfig do
     end
   end
 
+  @doc """
+  `SECRET_KEY_BASE_PREVIOUS`, the old `SECRET_KEY_BASE` kept for 30 days
+  after a rotation so checkout tokens a tab minted before it still bind
+  (`Engram.Billing.CheckoutBinding`). Unset or empty is `nil` (staging,
+  self-host, between rotations). Raises under #{@min_secret_bytes} bytes,
+  a typo or placeholder. Not 64: the prod runbook mints SECRET_KEY_BASE
+  with `+/=` stripped, so the old key is often a few bytes short of 64,
+  and refusing it would crash boot mid-rotation.
+  """
+  @spec secret_key_base_previous!(String.t() | nil) :: String.t() | nil
+  def secret_key_base_previous!(value) do
+    case value do
+      blank when blank in [nil, ""] ->
+        nil
+
+      short when byte_size(short) < @min_secret_bytes ->
+        raise "SECRET_KEY_BASE_PREVIOUS must be #{@min_secret_bytes}+ bytes " <>
+                "(the old SECRET_KEY_BASE)"
+
+      previous ->
+        previous
+    end
+  end
+
   # Share of searches whose keyword leg also runs on kwsearch, compared and
   # never served (P2 task 8), as per mille (the runtime override's type,
   # `:keyword_shadow_permille`). 0 (unset) is off.

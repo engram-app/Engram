@@ -1078,6 +1078,15 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
+  # The old SECRET_KEY_BASE for 30 days after a rotation, so checkout tokens a
+  # tab minted before it still bind (Engram.Billing.CheckoutBinding). Unset
+  # (staging, self-host, between rotations): only the current key verifies.
+  config :engram,
+         :secret_key_base_previous,
+         Engram.RuntimeConfig.secret_key_base_previous!(
+           System.get_env("SECRET_KEY_BASE_PREVIOUS")
+         )
+
   config :joken, default_signer: Engram.RuntimeConfig.jwt_secret!(System.get_env("JWT_SECRET"))
 
   config :engram, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")

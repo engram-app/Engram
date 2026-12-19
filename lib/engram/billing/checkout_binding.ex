@@ -18,7 +18,18 @@ defmodule Engram.Billing.CheckoutBinding do
   payload, so it cannot add a token. Mint fresh data with `custom_data/1`
   in a release shell and PATCH it onto the Paddle subscription
   (see `docs/context/paddle-integration.md`).
+
+  Rotating `SECRET_KEY_BASE`: the SPA fetches this token once per page load,
+  so a tab opened before a rotation checks out with a token from the old
+  key. Set `SECRET_KEY_BASE_PREVIOUS` to the old value for one `@max_age`
+  (30 days) after the rotation; `verify/1` tries the current key, then the
+  previous one, with the same max age. Unset, only the current key verifies.
   """
+
+  alias Engram.KeyRing
+  alias Engram.Logger.Metadata
+
+  require Logger
 
   @salt "paddle_checkout"
   # A token is minted when the billing page loads config and is used at
@@ -29,7 +40,7 @@ defmodule Engram.Billing.CheckoutBinding do
   @doc "The `custom_data` map the checkout overlay sends for `user_id`."
   @spec custom_data(Ecto.UUID.t()) :: %{user_id: Ecto.UUID.t(), sig: String.t()}
   def custom_data(user_id) do
-    %{user_id: user_id, sig: Phoenix.Token.sign(EngramWeb.Endpoint, @salt, user_id)}
+    %{user_id: user_id, sig: Phoenix.Token.sign(KeyRing.secret_key_base(), @salt, user_id)}
   end
 
   @doc """
@@ -41,7 +52,12 @@ defmodule Engram.Billing.CheckoutBinding do
   def verify(%{"user_id" => id} = custom_data) when is_binary(id) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
          sig when is_binary(sig) <- custom_data["sig"],
-         {:ok, ^uuid} <- Phoenix.Token.verify(EngramWeb.Endpoint, @salt, sig, max_age: @max_age) do
+         {:ok, ^uuid, key} <- verify_sig(sig) do
+      Logger.info(
+        "checkout_binding_verified key=#{key}",
+        Metadata.with_category(:info, :billing, checkout_binding_key: key)
+      )
+
       {:ok, uuid}
     else
       :error -> :missing
@@ -50,4 +66,16 @@ defmodule Engram.Billing.CheckoutBinding do
   end
 
   def verify(_), do: :missing
+
+  # `:unverified`, not KeyRing's `:error`: `verify/1` reads `:error` as an
+  # uncastable `user_id` (`:missing`).
+  defp verify_sig(sig) do
+    case KeyRing.verify(
+           KeyRing.secret_key_bases(),
+           &Phoenix.Token.verify(&1, @salt, sig, max_age: @max_age)
+         ) do
+      {:ok, _, _} = ok -> ok
+      :error -> :unverified
+    end
+  end
 end
