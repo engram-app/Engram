@@ -712,6 +712,8 @@ defmodule Engram.Release do
     set_engram_maintenance_password(repo)
     Enum.each(@engram_maintenance_grants_sql, &repo.query!(&1, []))
 
+    set_engram_metrics_ro_password(repo)
+
     Enum.each(@engram_key_lookup_sql, &repo.query!(&1, []))
     Enum.each(@engram_sub_lookup_sql, &repo.query!(&1, []))
     :ok
@@ -777,9 +779,25 @@ defmodule Engram.Release do
   def set_engram_maintenance_password(repo),
     do: set_role_password(repo, "engram_maintenance", "ENGRAM_MAINTENANCE_DB_PASSWORD")
 
-  # `role` and `env_var` are compile-time literals from the two wrappers above,
+  # `ALTER ROLE engram_metrics_ro PASSWORD`, from ENGRAM_METRICS_DB_PASSWORD.
+  # Same mechanism; it makes the Alloy pg_stat_statements DSN (METRICS_DB_URL)
+  # rotatable with one SOPS change plus a deploy instead of a bastion session.
+  #
+  # Unlike the two roles above, the app does not CREATE this one: it was made
+  # by hand through the SSM bastion in prod (pg_monitor and the `extensions`
+  # schema grant live there). Staging, dev and self-host have no such role, so
+  # when the variable is set but the role is missing this logs and skips
+  # rather than crashing the boot on `role does not exist`.
+  @doc false
+  def set_engram_metrics_ro_password(repo),
+    do:
+      set_role_password(repo, "engram_metrics_ro", "ENGRAM_METRICS_DB_PASSWORD", :skip_if_missing)
+
+  # `role` and `env_var` are compile-time literals from the wrappers above,
   # never input; the password itself only ever reaches Postgres as a verifier.
-  defp set_role_password(repo, role, env_var) do
+  # `missing` is :alter (the role is created earlier in this boot) or
+  # :skip_if_missing (the role is provisioned outside the app).
+  defp set_role_password(repo, role, env_var, missing \\ :alter) do
     case System.get_env(env_var) do
       nil ->
         :ok
@@ -791,15 +809,48 @@ defmodule Engram.Release do
         :ok
 
       password ->
-        repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
-
-        Logger.info(
-          "#{role} password applied from #{env_var}",
-          Metadata.with_category(:info, :boot, [])
-        )
+        if missing == :skip_if_missing and not role_exists?(repo, role) do
+          Logger.warning(
+            "#{env_var} is set but role #{role} does not exist; password not applied",
+            Metadata.with_category(:warning, :boot, [])
+          )
+        else
+          alter_role_password(repo, role, env_var, password, missing)
+        end
 
         :ok
     end
+  end
+
+  defp alter_role_password(repo, role, env_var, password, :alter) do
+    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
+
+    Logger.info(
+      "#{role} password applied from #{env_var}",
+      Metadata.with_category(:info, :boot, [])
+    )
+  end
+
+  # A role provisioned outside the app is optional to boot: a failed ALTER
+  # (say the master lacks ADMIN OPTION on a role someone else re-created)
+  # must not crash-loop every task over a metrics scrape. The warning goes
+  # through Metadata.safe_reason/1 (severity, SQLSTATE, name): Postgrex.Error's
+  # own message embeds the statement, and so the verifier.
+  defp alter_role_password(repo, role, env_var, password, :skip_if_missing) do
+    alter_role_password(repo, role, env_var, password, :alter)
+  rescue
+    e in Postgrex.Error ->
+      Logger.warning(
+        "#{role} password from #{env_var} not applied: #{Metadata.safe_reason(e)}",
+        Metadata.with_category(:warning, :boot, [])
+      )
+  end
+
+  defp role_exists?(repo, role) do
+    %{rows: [[exists?]]} =
+      repo.query!("SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = $1)", [role])
+
+    exists?
   end
 
   # RFC 5802 / RFC 7677 SCRAM-SHA-256 verifier, in the on-disk shape Postgres

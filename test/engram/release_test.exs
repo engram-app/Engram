@@ -400,6 +400,151 @@ defmodule Engram.ReleaseTest do
     end
   end
 
+  describe "set_engram_metrics_ro_password/1" do
+    # engram_metrics_ro (the Alloy pg_stat_statements scrape role) is created
+    # by hand through the bastion in prod only. Staging and self-host have no
+    # such role and no ENGRAM_METRICS_DB_PASSWORD, so both "unset" and "role
+    # absent" must be silent no-ops rather than a boot crash.
+
+    setup do
+      on_exit(fn -> System.delete_env("ENGRAM_METRICS_DB_PASSWORD") end)
+      :ok
+    end
+
+    defp create_metrics_ro do
+      Repo.query!(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'engram_metrics_ro') " <>
+          "THEN CREATE ROLE engram_metrics_ro LOGIN; END IF; END $$;"
+      )
+    end
+
+    defp metrics_verifier do
+      %{rows: [[v]]} =
+        Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_metrics_ro'")
+
+      v
+    end
+
+    # The password a stored verifier encodes, checked by rebuilding the
+    # verifier with its own salt: equal means the same password still logs in.
+    defp encodes?(stored, password) do
+      ["SCRAM-SHA-256", _iterations, salt_b64 | _] = String.split(stored, ["$", ":"])
+      Release.scram_verifier(password, Base.decode64!(salt_b64)) == stored
+    end
+
+    test "unset and EMPTY are no-ops" do
+      create_metrics_ro()
+      before = metrics_verifier()
+
+      System.delete_env("ENGRAM_METRICS_DB_PASSWORD")
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "")
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+
+      assert metrics_verifier() == before
+    end
+
+    test "unset does not even need the role to exist (staging, self-host)" do
+      Repo.query!("DROP ROLE IF EXISTS engram_metrics_ro")
+      System.delete_env("ENGRAM_METRICS_DB_PASSWORD")
+
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+    end
+
+    test "set but role absent skips instead of crashing the boot, and creates nothing" do
+      Repo.query!("DROP ROLE IF EXISTS engram_metrics_ro")
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "metrics-plaintext-marker")
+
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+
+      assert %{rows: [[0]]} =
+               Repo.query!(
+                 "SELECT count(*)::int FROM pg_roles WHERE rolname = 'engram_metrics_ro'"
+               )
+    end
+
+    test "applies a SCRAM verifier to engram_metrics_ro, never the plaintext, and leaves the other roles alone" do
+      create_metrics_ro()
+
+      Repo.query!(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'engram_app') " <>
+          "THEN CREATE ROLE engram_app NOINHERIT LOGIN; END IF; END $$;"
+      )
+
+      %{rows: [[app_before]]} =
+        Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_app'")
+
+      password = "metrics-plaintext-marker"
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", password)
+
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+
+      stored = metrics_verifier()
+      assert stored =~ "SCRAM-SHA-256$4096:"
+      refute stored =~ password
+      assert encodes?(stored, password)
+
+      assert %{rows: [[^app_before]]} =
+               Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_app'")
+    end
+
+    # A repo whose ALTER ROLE fails the way Postgres does when the master
+    # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
+    # (and so the verifier) carried in the error, as Postgrex does.
+    defmodule AlterFailsRepo do
+      def query!("SELECT EXISTS" <> _, [_role]), do: %{rows: [[true]]}
+
+      def query!("ALTER ROLE" <> _ = sql, []) do
+        # The struct as Postgrex returns it from a query (exception/1 would
+        # drop :query, the field that carries the verifier into the message).
+        raise %Postgrex.Error{
+          query: sql,
+          postgres: %{
+            code: :insufficient_privilege,
+            pg_code: "42501",
+            severity: "ERROR",
+            message: "permission denied to alter role"
+          }
+        }
+      end
+    end
+
+    test "an ALTER failure on the optional role warns and never fails boot or logs the verifier" do
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "metrics-plaintext-marker")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.set_engram_metrics_ro_password(AlterFailsRepo)
+        end)
+
+      assert log =~ "engram_metrics_ro"
+      assert log =~ "42501"
+      # Rendered by the shared Postgrex.Error redactor (severity, SQLSTATE,
+      # name), the same shape every other boot and job error logs.
+      assert log =~
+               Engram.Logger.Metadata.safe_reason(%Postgrex.Error{
+                 postgres: %{severity: "ERROR", pg_code: "42501", code: :insufficient_privilege}
+               })
+
+      refute log =~ "SCRAM-SHA-256"
+      refute log =~ "metrics-plaintext-marker"
+    end
+
+    test "an unchanged password stays valid across boots; a new one replaces it" do
+      create_metrics_ro()
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "stable-value")
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+      assert encodes?(metrics_verifier(), "stable-value")
+
+      System.put_env("ENGRAM_METRICS_DB_PASSWORD", "rotated-value")
+      assert :ok = Release.set_engram_metrics_ro_password(Repo)
+      assert encodes?(metrics_verifier(), "rotated-value")
+      refute encodes?(metrics_verifier(), "stable-value")
+    end
+  end
+
   describe "do_prepare_database/1 boot DDL" do
     # rollback-compat (ci/rollback-compat/ddl-log.sh) logs NEW's boot DDL with
     # event triggers and subtracts what every boot logs, read from NEW's own
