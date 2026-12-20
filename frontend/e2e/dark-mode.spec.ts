@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createVault, registerAndLogin, signIn } from "./support/api";
+import { createVault, expectVaultHome, registerAndLogin, signIn } from "./support/api";
 
 function testEmail(label: string) {
 	return `e2e-theme-${Date.now()}-${label}@test.com`;
@@ -18,7 +18,7 @@ test.describe("Dark mode", () => {
 		// "/" redirects to the active vault (/v/:slug) after the vault list loads,
 		// remounting the rail. Wait for that settle before opening the menu, or
 		// the redirect detaches the open dropdown mid-click.
-		await expect(page).toHaveURL(/\/v\/[^/]+/u);
+		await expectVaultHome(page);
 
 		// ThemeToggle now lives inside the rail's account popover (UserMenu).
 		// Trigger = avatar button labelled "User menu". The three theme options
@@ -64,7 +64,7 @@ test.describe("Dark mode", () => {
 		const ctx = await browser.newContext({ colorScheme: "dark" });
 		const page = await ctx.newPage();
 		await signIn(page, email);
-		await expect(page).toHaveURL("/");
+		await expectVaultHome(page);
 
 		// First-paint check: with empty storage (system) + colorScheme dark, html should have .dark.
 		await expect(page.locator("html")).toHaveClass(/dark/u);
