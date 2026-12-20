@@ -15,7 +15,10 @@ test.describe("Dark mode", () => {
 		const email = testEmail("menu");
 		await registerUser(baseURL!, email);
 		await signIn(page, email);
-		await expect(page).toHaveURL("/");
+		// "/" redirects to the active vault (/v/:slug) after the vault list loads,
+		// remounting the rail. Wait for that settle before opening the menu, or
+		// the redirect detaches the open dropdown mid-click.
+		await expect(page).toHaveURL(/\/v\/[^/]+/u);
 
 		// ThemeToggle now lives inside the rail's account popover (UserMenu).
 		// Trigger = avatar button labelled "User menu". The three theme options
