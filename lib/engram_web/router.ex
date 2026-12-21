@@ -104,7 +104,8 @@ defmodule EngramWeb.Router do
 
   # As above, plus an upload-link session (`Engram.Attachments.UploadLinks`).
   # Only for the three direct upload routes that declare
-  # `token_surface: :upload_link`.
+  # `token_surface: :upload_link` (`POST /logs` declares it too, and has no
+  # `RequireSession`).
   pipeline :require_session_allow_upload_link do
     plug EngramWeb.Plugs.RequireSession,
       allow_api_key: true,
@@ -734,7 +735,9 @@ defmodule EngramWeb.Router do
   scope "/api", EngramWeb do
     pipe_through [:api, EngramWeb.Plugs.ClientLogsThrottle, :authed_api] ++ @vault_tail
 
-    post "/logs", LogsController, :ingest
+    # Also open to an upload-link session: the MCP Apps widget's warn/error
+    # lines (#3120). Write only; `GET /logs` does not declare the surface.
+    post "/logs", LogsController, :ingest, private: %{token_surface: :upload_link}
   end
 
   # Vault-scoped authenticated endpoints (VaultPlug resolves current_vault)
@@ -855,7 +858,7 @@ defmodule EngramWeb.Router do
       # only, never the MCP token surface (an agent cannot run the client
       # crypto), so an OAuth grant is refused 403. The `:upload_link` surface
       # also admits an upload-link session (spec 2026-12-18 section 4.4):
-      # these three routes, and no other, declare it.
+      # these three routes and `POST /logs`, and no other, declare it.
       scope "/" do
         pipe_through :require_session_allow_upload_link
 

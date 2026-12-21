@@ -17,7 +17,8 @@ defmodule EngramWeb.UploadLinkRoutesTest do
   @allowed [
     {:post, "/api/attachment-uploads/direct"},
     {:post, "/api/attachment-uploads/complete"},
-    {:post, "/api/attachment-uploads/:id/part-urls"}
+    {:post, "/api/attachment-uploads/:id/part-urls"},
+    {:post, "/api/logs"}
   ]
 
   setup do
@@ -118,11 +119,38 @@ defmodule EngramWeb.UploadLinkRoutesTest do
       assert conn.status == 404
     end
 
+    # The upload widget's warn/error lines (#3120): write only, `GET /api/logs`
+    # is in the 401 sweep below.
+    test "writes client logs for the link's vault, under the line budget", ctx do
+      previous = Application.fetch_env(:engram, :client_log_line_budget_override)
+      Application.put_env(:engram, :client_log_line_budget_override, 1)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:engram, :client_log_line_budget_override, v)
+          :error -> Application.delete_env(:engram, :client_log_line_budget_override)
+        end
+      end)
+
+      session = session!(ctx.conn, ctx.link_token)
+      line = %{"level" => "error", "category" => "upload", "message" => "widget failed"}
+
+      post_log = fn vault ->
+        build_conn()
+        |> as(session, vault)
+        |> post("/api/logs", %{"logs" => [line]})
+      end
+
+      assert post_log.(ctx.other).status == 404
+      assert %{"ok" => true, "count" => 1} = json_response(post_log.(ctx.vault), 200)
+      assert %{"count" => 0, "throttled" => true} = json_response(post_log.(ctx.vault), 200)
+    end
+
     test "is 401 on every other authenticated route in the router", ctx do
       session = session!(ctx.conn, ctx.link_token)
       routes = authed_routes()
 
-      # The three allowed routes are authenticated routes too: the filter
+      # The allowed routes are authenticated routes too: the filter
       # below is not vacuous.
       for allowed <- @allowed, do: assert(allowed in routes, "#{inspect(allowed)} not found")
       assert length(routes) > 50
