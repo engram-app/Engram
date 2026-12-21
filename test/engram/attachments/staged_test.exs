@@ -14,6 +14,7 @@ defmodule Engram.Attachments.StagedTest do
   use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
+  import Engram.Test.RandomText
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -54,11 +55,8 @@ defmodule Engram.Attachments.StagedTest do
 
   # ── The agent ──────────────────────────────────────────────────────
 
-  # Compressible but not degenerate, so every segment really compresses.
-  defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
-
   # Two full parts and a tail: over the single-request limit (11,000,000).
-  defp big, do: text(2 * @part + 12_345)
+  defp big, do: random_text(2 * @part + 12_345)
 
   defp parts(bytes), do: for(<<p::binary-size(@part) <- bytes>>, do: p) ++ tail(bytes)
 
@@ -253,7 +251,7 @@ defmodule Engram.Attachments.StagedTest do
 
   describe "start" do
     test "a file the single request takes is refused", %{user: user, vault: vault} do
-      small = text(EngramWeb.BodyLimits.max_bytes())
+      small = random_text(EngramWeb.BodyLimits.max_bytes())
 
       assert {:ok, [{:error, :use_single_request}]} =
                start(user, vault, item(small, "a.csv", %{"part_sha256" => []}))
@@ -319,7 +317,7 @@ defmodule Engram.Attachments.StagedTest do
       assert first.upload_id == cid
       assert Repo.aggregate(Upload, :count, skip_tenant_check: true) == 1
 
-      other = text(2 * @part + 1)
+      other = random_text(2 * @part + 1)
 
       assert {:ok, [{:error, :upload_id_conflict}]} =
                start(user, vault, item(other, "a.csv", %{"client_upload_id" => cid}))

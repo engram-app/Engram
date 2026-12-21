@@ -6,6 +6,8 @@ defmodule Engram.Attachments.SniffTest do
   """
   use ExUnit.Case, async: true
 
+  import Engram.Test.RandomText
+
   alias Engram.Attachments.Sniff
 
   @executables %{
@@ -31,6 +33,19 @@ defmodule Engram.Attachments.SniffTest do
     for head <- ["%PDF-1.7\n", <<0x89, "PNG\r\n", 0x1A, "\n">>, "hello world", "", "M", "#"] do
       refute Sniff.executable?(head), inspect(head)
     end
+  end
+
+  # #3119: bare base64 starts with "MZ" once in 4,096 draws, so a random test
+  # body was refused as a Windows executable at random.
+  test "a random_text body never reads as an executable or a known type" do
+    raw = Base.decode64!("MZ" <> String.duplicate("A", 98))
+    body = random_text(100, raw)
+
+    assert Sniff.executable?(Base.encode64(raw))
+    refute Sniff.executable?(body)
+    assert Sniff.mime(body) == nil
+    assert byte_size(body) == 100
+    assert Enum.map([0, 1, 5, 6], &byte_size(random_text(&1))) == [0, 1, 5, 6]
   end
 
   test "text is valid UTF-8 without NUL" do
