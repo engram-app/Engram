@@ -240,6 +240,29 @@ impl<T: Copy> Adjacent<T> {
     }
 }
 
+/// A word longer than this (in chars) forms no word pair: a hash, a base64
+/// run or a URL piece is never half of a phrase anyone types, and each such
+/// pair is a term of its own (kwsearch gen 2, index shrink 2026-12-20).
+pub const PAIR_WORD_MAX_CHARS: usize = 24;
+
+/// The English stopword list, one word a line. `Engram.KeywordIndex.Stopwords`
+/// reads the same file.
+const STOPWORDS_EN: &str = include_str!("stopwords_en.txt");
+
+static STOPWORDS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+    std::sync::LazyLock::new(|| STOPWORDS_EN.split_whitespace().collect());
+
+/// Does the adjacent pair `a b` (phrase forms) earn a pair term? Not when
+/// both words are stopwords ("of the": thousands of postings, no phrase
+/// signal) or either word is longer than `PAIR_WORD_MAX_CHARS`. Documents
+/// and queries apply it alike (`count_terms`, `phrase_pairs`), so a skipped
+/// pair is never searched for. Numbers keep their pairs: dropping them cost
+/// exact-phrase queries (versions, dates) on the held-out set.
+pub fn pair_kept(a: &str, b: &str) -> bool {
+    let long = |w: &str| w.chars().nth(PAIR_WORD_MAX_CHARS).is_some();
+    !(long(a) || long(b) || STOPWORDS.contains(a) && STOPWORDS.contains(b))
+}
+
 /// A raw token's phrase form: its stem when it has one, else itself.
 pub fn phrase_form<'s>(token: &'s str, stemmable: bool, lang: Option<&str>) -> Cow<'s, str> {
     match stemmable.then(|| stem_of(token, lang)).flatten() {
@@ -261,6 +284,7 @@ pub fn phrase_pairs(text: &str, lang: Option<&str>) -> Vec<(String, String)> {
         .iter()
         .enumerate()
         .filter_map(|(i, (_, stemmable))| adj.next(i, *stemmable))
+        .filter(|&(a, b)| pair_kept(&forms[a].0, &forms[b].0))
         .map(|(a, b)| (forms[a].0.clone(), forms[b].0.clone()))
         .collect()
 }

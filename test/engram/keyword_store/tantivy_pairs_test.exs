@@ -34,8 +34,9 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       [v2] = Native.keyword_feed_terms([@doc_text], @key, :en, v2: true)
 
       %{flags: 0, pairs: pairs} = sections(v2)
-      # run-shoe, shoe-for, for-trail, trail-run, run-in, in-the, the-rain.
-      assert length(pairs) == 7
+      # run-shoe, shoe-for, for-trail, trail-run, run-in, the-rain; in-the
+      # is two stopwords, so no pair (`tokenizer::pair_kept`).
+      assert length(pairs) == 6
       assert Ranking.v1_of(v2) == v1
     end
 
@@ -85,7 +86,7 @@ defmodule Engram.KeywordStore.TantivyPairsTest do
       [v1] = Native.keyword_feed_terms([@doc_text], @key, :en)
 
       [{"p", %{1 => ^v1, 2 => v2}}] = Tantivy.feed_terms([%{id: "p", text: @doc_text}], key)
-      assert length(sections(v2).pairs) == 7
+      assert length(sections(v2).pairs) == 6
 
       # A column the sparse encode already counted (v2) splits the same way.
       [{"q", %{1 => ^v1, 2 => ^v2}}] = Tantivy.feed_terms([%{id: "q", terms: v2}], key)

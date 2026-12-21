@@ -765,7 +765,7 @@ fn markers_expire_once_the_watermark_passes() {
     let markers = |s: &Shard| {
         s.reader
             .searcher()
-            .doc_freq(&tantivy::Term::from_field_text(s.f.mnote, &id(&u(3))))
+            .doc_freq(&s.f.id_term(s.f.mnote, &u(3)))
             .unwrap()
     };
     assert_eq!(
@@ -879,12 +879,8 @@ fn purge_removes_a_deleted_users_terms_from_disk() {
         }
         apply_all(&s, &r.out); // one segment per round
     }
-    let prefix = id(&gone).into_bytes();
-    let has = |terms: &[Vec<u8>]| {
-        terms
-            .iter()
-            .any(|t| t.windows(prefix.len()).any(|w| w == prefix.as_slice()))
-    };
+    let f = s.f;
+    let has = |terms: &[Vec<u8>]| holds_user(f, terms, &gone);
     assert!(has(&segment_terms_and_orphans(dir.path()).0));
     let mut r = Rows {
         seq: 1000,
@@ -910,9 +906,44 @@ fn purge_removes_a_deleted_users_terms_from_disk() {
         orphans.is_empty(),
         "files of merged-away segments left: {orphans:?}"
     );
-    assert!(terms
-        .iter()
-        .any(|t| t.windows(32).any(|w| w == id(&kept).as_bytes())));
+    assert!(holds_user(f, &terms, &kept));
+}
+
+/// Does any of `terms` carry `user`'s id, in any form the shard's layout
+/// writes it (an id term, or a body or pair term's user prefix)?
+fn holds_user(f: crate::shard::F, terms: &[Vec<u8>], user: &Uuid) -> bool {
+    let contains = |t: &[u8], m: &[u8]| t.windows(m.len()).any(|w| w == m);
+    terms.iter().any(|t| match f.layout {
+        crate::shard::Layout::Hex => contains(t, id(user).as_bytes()),
+        // Raw id bytes (vault, unote), a base32 id, or a base32 term whose
+        // first 16 decoded bytes are the user id (no shorter text prefix
+        // holds all 128 bits).
+        crate::shard::Layout::Packed => {
+            contains(t, user.as_bytes())
+                || t.as_slice() == crate::shard::b32(user.as_bytes()).as_bytes()
+                || (t.len() == 32 && b32_decode(t).get(..16) == Some(user.as_bytes().as_slice()))
+        }
+    })
+}
+
+/// Inverse of `shard::b32`; a byte that is no digit decodes as 0.
+fn b32_decode(s: &[u8]) -> Vec<u8> {
+    let (mut acc, mut bits, mut out) = (0u32, 0u32, Vec::new());
+    for &c in s {
+        let v = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'v' => c - b'a' + 10,
+            _ => 0,
+        };
+        acc = (acc << 5) | u32::from(v);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
 }
 
 // Boot restore: the deletion log removes docs a restored snapshot still
@@ -1453,7 +1484,7 @@ fn run_property(seed: u64) {
             eprintln!("DUP {} x{n}", fnv(p.as_bytes()) as u16);
         }
     }
-    let want: BTreeMap<Uuid, u64> = truth.iter().map(|(p, t)| (*p, fnv(&t.2))).collect();
+    let want: BTreeMap<Uuid, u64> = truth.iter().map(|(p, t)| (*p, s.f.crc_of(&t.2))).collect();
     assert_eq!(got.len(), s.dump().len(), "seed {seed}: duplicate docs");
     if trace {
         for p in got.keys().filter(|p| !want.contains_key(p)) {
@@ -1615,7 +1646,7 @@ fn note_markers_outlive_the_watermark_for_the_bulk_window() {
     let markers = || {
         s.reader
             .searcher()
-            .doc_freq(&tantivy::Term::from_field_text(s.f.mnote, &id(&note)))
+            .doc_freq(&s.f.id_term(s.f.mnote, &note))
             .unwrap()
     };
     assert_eq!(markers(), 1);
@@ -1878,7 +1909,7 @@ fn a_rekey_purges_old_key_terms_from_disk() {
     s.commit((2, 2), 0, NOW, TTL).unwrap();
     assert_eq!(s.rekey_at(), Some(NOW));
     assert_eq!(points(&s).len(), 21);
-    let old = crate::shard::tok(&user, old_dim).into_bytes();
+    let old = s.f.term_text(&user, old_dim).into_bytes();
     let has_old = |d: &Path| {
         segment_terms_and_orphans(d)
             .0
@@ -3389,9 +3420,10 @@ fn gen_1_keeps_its_schema_and_ignores_pairs() {
     let s = Shard::open(dir.path(), WriterPool::unbounded()).unwrap();
     assert_eq!(ask(&s, quoted(&[100], 2.0)), plain);
     // A new gen 2 index has the pair and merged body fields, last, and no
-    // heading field (quality gate 2026-12-18: it hurt at every weight).
+    // heading field (quality gate 2026-12-18: it hurt at every weight). Its
+    // vault is one column (schema v5), so no `vh` / `vl`.
     assert_eq!(
-        names(&crate::shard::schema_for(2).0)[23..],
+        names(&crate::shard::schema_for(2).0)[21..],
         ["tp", "lenp", "stokens_p", "tm"]
     );
 }
@@ -3518,4 +3550,339 @@ fn gen_1_takes_the_body_stretch() {
         score_of(&ranked(&s, &a, &v, &[1], Rank::default()), plain),
         bm25(1, 2, 2, 10, 20.0)
     ));
+}
+
+/// Every byte a shard's segments hold, as one FNV-1a 64 over its segment
+/// files in extension order (`.idx`, `.term`, `.fast`, ...). The JSON
+/// files (Tantivy's meta with random segment ids, our commit payload) are
+/// left out: they name segments, they do not hold the index.
+fn segment_bytes_digest(dir: &Path) -> u64 {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?.to_string();
+            let ext = name.split_once('.')?.1.to_string();
+            (!ext.ends_with("json") && !ext.ends_with("lock") && name.len() > 32)
+                .then(|| (ext, std::fs::read(&p).unwrap()))
+        })
+        .collect();
+    files.sort();
+    let mut all = Vec::new();
+    for (ext, bytes) in files {
+        all.extend_from_slice(ext.as_bytes());
+        all.extend_from_slice(&bytes);
+    }
+    fnv(&all)
+}
+
+// Gen 1 stays byte-identical across the gen-2 format changes (schema v5):
+// a fixed gen 1 load must write exactly the segment bytes it wrote before
+// them (golden taken on main at 07ab4a408), and its schema exactly the
+// JSON it had. A rollback binary reads it unchanged.
+#[test]
+fn gen_1_segment_bytes_are_golden() {
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 1, WriterPool::unbounded()).unwrap();
+    let body = |i: u32| BTreeMap::from([(i, 1), (i + 1, 2), (0xdead_beef, 1)]);
+    let rows: Vec<Row> = (1..=6)
+        .map(|i| {
+            up(
+                i,
+                u(1),
+                u(2),
+                u(20 + i as u64 % 2),
+                u(100 + i as u64),
+                &body(i as u32),
+            )
+        })
+        .collect();
+    apply_all(&s, &rows);
+    s.close_writer();
+    drop(s);
+    assert_eq!(
+        serde_json::to_string(&crate::shard::schema_for(1).0).unwrap(),
+        GEN1_SCHEMA_JSON
+    );
+    assert_eq!(segment_bytes_digest(dir.path()), GEN1_SEGMENT_DIGEST);
+}
+
+const GEN1_SEGMENT_DIGEST: u64 = 0x9591_7034_af57_94a4;
+const GEN1_SCHEMA_JSON: &str = concat!(
+    "[",
+    r#"{"name":"t","type":"text","options":{"indexing":{"record":"freq","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"point","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"note","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"vault","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"user","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"unote","type":"bytes","options":{"indexed":true,"fieldnorms":true,"fast":false,"stored":false}}"#,
+    ",",
+    r#"{"name":"ph","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"pl","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"len","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"crc","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"vh","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"vl","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"mnote","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"muser","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"mvault","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"stamp","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"mhaskeep","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"mkeep","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"mexp","type":"u64","options":{"indexed":true,"fieldnorms":true,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"mat","type":"u64","options":{"indexed":true,"fieldnorms":true,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"suser","type":"text","options":{"indexing":{"record":"basic","fieldnorms":true,"tokenizer":"raw"},"stored":false,"fast":false}}"#,
+    ",",
+    r#"{"name":"sdocs","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    ",",
+    r#"{"name":"stokens","type":"u64","options":{"indexed":false,"fieldnorms":false,"fast":true,"stored":false}}"#,
+    "]"
+);
+
+// Gen 2 (schema v5) stores each term machine-shaped: the user id's 16
+// bytes then the term id big-endian, in base32 (32 ASCII bytes, hex took
+// 40, and pairs make most terms unique). Base32 keeps byte order, so one user's terms stay
+// one contiguous range of the term dictionary.
+#[test]
+fn gen_2_terms_are_packed_base32() {
+    use crate::shard::packed_term;
+    let user = Uuid::from_u128(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
+    assert_eq!(
+        packed_term(&user, 0xdead_beef),
+        "04hkaps9lf6uvvmsnac7cl1i23farfnf"
+    );
+    assert_eq!(
+        crate::shard::b32(user.as_bytes()),
+        "04hkaps9lf6uvvmsnac7cl1i20"
+    );
+    assert_eq!(crate::shard::b32(&[]), "");
+    assert_eq!(crate::shard::b32(&[0xff]), "vs");
+    assert_eq!(
+        b32_decode(packed_term(&user, 7).as_bytes())[..16],
+        *user.as_bytes()
+    );
+    // Order: term ids, then users, compare as their packed forms do.
+    assert!(packed_term(&user, 1) < packed_term(&user, 2));
+    assert!(packed_term(&user, u32::MAX) < packed_term(&Uuid::from_u128(user.as_u128() + 1), 0));
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 2, WriterPool::unbounded()).unwrap();
+    apply_all(
+        &s,
+        &[up_v2(
+            1,
+            user,
+            u(2),
+            u(10),
+            &[(0xdead_beef, 2)],
+            &[(0x0102_0304, 1)],
+        )],
+    );
+    let searcher = s.reader.searcher();
+    let seg = &searcher.segment_readers()[0];
+    for (field, want) in [(s.f.t, 0xdead_beef), (s.f.tp.unwrap(), 0x0002_0304)] {
+        let inv = seg.inverted_index(field).unwrap();
+        let mut stream = inv.terms().stream().unwrap();
+        let mut got = Vec::new();
+        while stream.advance() {
+            got.push(stream.key().to_vec());
+        }
+        assert_eq!(got, vec![packed_term(&user, want).into_bytes()]);
+    }
+    let hits = s
+        .search(
+            &user,
+            &[u(2)],
+            SearchTerms::terms(&[0xdead_beef]),
+            None,
+            &[],
+            10,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+}
+
+// Gen 2 ids are base32 text (the vault raw bytes), and only the scored fields keep
+// fieldnorms (one byte per doc per field otherwise, for every doc of the
+// segment). The vault is one dictionary-encoded column, not two u64
+// halves.
+#[test]
+fn gen_2_ids_are_base32_and_only_scored_fields_keep_norms() {
+    use tantivy::schema::FieldType;
+    let (schema, _) = crate::shard::schema_for(2);
+    let ids = [
+        "point", "note", "user", "mnote", "muser", "mvault", "mkeep", "suser",
+    ];
+    for (_, e) in schema.fields() {
+        let ft = e.field_type();
+        assert_eq!(
+            ft.has_fieldnorms(),
+            ["t", "tm", "tp"].contains(&e.name()),
+            "fieldnorms of {}",
+            e.name()
+        );
+        if ids.contains(&e.name()) {
+            let FieldType::Str(o) = ft else {
+                panic!("{} is text", e.name())
+            };
+            let ix = o.get_indexing_options().unwrap();
+            assert_eq!(
+                ix.index_option(),
+                tantivy::schema::IndexRecordOption::Basic,
+                "{}",
+                e.name()
+            );
+        }
+    }
+    assert!(schema.get_field("vh").is_err() && schema.get_field("vl").is_err());
+    for name in ["vault", "unote"] {
+        let ft = schema
+            .get_field_entry(schema.get_field(name).unwrap())
+            .field_type();
+        assert!(matches!(ft, FieldType::Bytes(_)), "{name} is bytes");
+    }
+    assert!(schema
+        .get_field_entry(schema.get_field("vault").unwrap())
+        .is_fast());
+}
+
+// A segment of markers and stats only has no vault value, in the vault
+// column of either layout: a search and a notes page over it find nothing
+// and do not fail, both as it was flushed and after a purge merged it.
+#[test]
+fn a_shard_left_with_markers_only_still_answers() {
+    for gen in [1, 2] {
+        let dir = tmp();
+        let s = Shard::open_gen(dir.path(), gen, WriterPool::unbounded()).unwrap();
+        let (user, vault, note) = (u(1), u(2), u(3));
+        let empty = |s: &Shard, at: &str| {
+            let hits = s
+                .search(&user, &[vault], SearchTerms::terms(&[7]), None, &[], 10)
+                .unwrap_or_else(|e| panic!("gen {gen} search, {at}: {e}"));
+            assert!(hits.is_empty(), "gen {gen}, {at}");
+            let page = s
+                .note_digests(&user, None, None, 10)
+                .unwrap_or_else(|e| panic!("gen {gen} notes, {at}: {e}"));
+            assert!(page.is_empty(), "gen {gen}, {at}");
+        };
+        let mut r = Rows::new();
+        let (v, n) = (Some(vault), Some(note));
+        r.push(1, 2, user, kwfeed::UPSERT, v, n, Some(u(4)), 1, None);
+        r.out.iter_mut().for_each(|r| to_gen(r, gen));
+        apply_all(&s, &r.out);
+        assert_eq!(points(&s).len(), 1, "gen {gen}: the chunk landed");
+        let mut r = Rows {
+            seq: 10,
+            out: vec![],
+        };
+        r.push(3, 4, user, kwfeed::DELETE_NOTE, v, n, None, 9, None);
+        r.out.iter_mut().for_each(|r| to_gen(r, gen));
+        apply_all(&s, &r.out);
+        empty(&s, "flushed");
+        s.purge(MB).unwrap();
+        s.commit((10, 1001), 11, NOW, TTL).unwrap();
+        empty(&s, "purged");
+    }
+}
+
+// A pair keeps only `PAIR_HASH_BITS` of its id on disk (index shrink
+// 2026-12-22), on both sides: a query's full id still finds the doc's
+// pair, two pairs of one bucket are one term with their counts summed, and
+// a query holding both sends one clause, not a doubled boost. Body terms
+// keep all 32 bits.
+#[test]
+fn a_pair_is_stored_and_searched_by_its_bucket() {
+    use crate::shard::{pair_bucket, PAIR_HASH_BITS};
+    let (a, b) = (0x0102_0304, 0x0102_0304 ^ (1 << PAIR_HASH_BITS));
+    assert_eq!(pair_bucket(a), pair_bucket(b));
+    assert_ne!(pair_bucket(a), pair_bucket(a ^ (1 << (PAIR_HASH_BITS - 1))));
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 2, WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let body = [(a, 1), (b, 1)];
+    apply_all(
+        &s,
+        &[
+            up_v2(1, user, vault, u(10), &body, &[(a, 1), (b, 2)]),
+            up_v2(2, user, vault, u(11), &body, &[(9, 3)]),
+        ],
+    );
+    let searcher = s.reader.searcher();
+    let freq = |f, t: u32| {
+        let term = tantivy::Term::from_field_text(f, &s.f.term_text(&user, t));
+        searcher.doc_freq(&term).unwrap()
+    };
+    assert_eq!((freq(s.f.t, a), freq(s.f.t, b)), (2, 2));
+    assert_eq!(freq(s.f.tp.unwrap(), pair_bucket(a)), 1);
+    let ask = |pairs: &[u32]| {
+        s.search(
+            &user,
+            &[vault],
+            SearchTerms::terms(&[a]).with_pairs(quoted(pairs, 2.0)),
+            None,
+            &[],
+            10,
+        )
+        .unwrap()
+    };
+    assert_eq!(ask(&[a])[0].0, u(10));
+    assert!(ask(&[a])[0].1 > ask(&[])[0].1);
+    assert_eq!(ask(&[a, b]), ask(&[a]), "one bucket, one clause");
+}
+
+// Buckets collide, so a doc can hold a query pair's bucket and none of its
+// words: it is no result, even when it would outrank every real one. A doc
+// that holds a word keeps its place, in the plain and the merged body.
+#[test]
+fn a_doc_matching_only_a_pair_bucket_is_no_result() {
+    let dir = tmp();
+    let s = Shard::open_gen(dir.path(), 2, WriterPool::unbounded()).unwrap();
+    let (user, vault) = (u(1), u(2));
+    let stray = 77 ^ (1 << crate::shard::PAIR_HASH_BITS);
+    let merged = Row {
+        terms: Some(kwfeed::pack_v2(true, vec![(6, 1)], vec![(77, 1)])),
+        ..up_v2(4, user, vault, u(13), &[], &[])
+    };
+    apply_all(
+        &s,
+        &[
+            up_v2(1, user, vault, u(10), &[(5, 1)], &[(8, 1)]),
+            up_v2(2, user, vault, u(11), &[(900, 1)], &[(stray, 4)]),
+            up_v2(3, user, vault, u(12), &[(6, 1)], &[(9, 1)]),
+            merged,
+        ],
+    );
+    let q = SearchTerms::terms(&[5, 6]).with_pairs(quoted(&[77], 9.0));
+    let mut got: Vec<Uuid> = s
+        .search(&user, &[vault], q, None, &[], 10)
+        .unwrap()
+        .iter()
+        .map(|h| h.0)
+        .collect();
+    assert_eq!(got[0], u(13));
+    got.sort();
+    assert_eq!(got, [u(10), u(12), u(13)]);
+    assert_eq!(
+        s.search(&user, &[vault], q, None, &[], 1).unwrap()[0].0,
+        u(13)
+    );
 }

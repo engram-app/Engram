@@ -865,8 +865,12 @@ fn verify() {
             e.1 += len;
             m
         });
+    // Every shard of a generation has one layout; its crc is the one to
+    // compare against (`F::crc_of`).
+    let mut layout = None;
     for i in 0..SHARDS {
         let s = Shard::open(&shard_dir(i), WriterPool::unbounded()).unwrap();
+        layout = Some(s.f);
         for (p, _len, crc) in s.dump() {
             if seen.insert(p, crc).is_some() {
                 dups += 1;
@@ -882,7 +886,10 @@ fn verify() {
         .query("SELECT point_id, terms FROM truth_chunks", &[])
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), fnv(r.get::<_, &[u8]>(1))))
+        .map(|r| {
+            let col = r.get::<_, &[u8]>(1);
+            (r.get(0), layout.map_or_else(|| fnv(col), |f| f.crc_of(col)))
+        })
         .collect();
     let missing = truth.keys().filter(|p| !seen.contains_key(p)).count();
     let extra = seen.keys().filter(|p| !truth.contains_key(p)).count();
