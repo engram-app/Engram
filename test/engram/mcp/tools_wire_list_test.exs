@@ -46,6 +46,7 @@ defmodule Engram.MCP.ToolsWireListTest do
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     with_staging_bucket()
+    with_file_hosts(["files.oaiusercontent.com"])
     refute "import_chat_files" in names.()
 
     Engram.ServiceConfig.put_override(:mcp_file_params, true)
@@ -65,19 +66,28 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
   end
 
-  test "the probe is listed only until the download hosts are configured" do
+  test "the probe is listed until the download hosts are set, then the import" do
+    names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     Engram.ServiceConfig.put_override(:mcp_file_params, true)
     with_staging_bucket()
-    prev = Application.get_env(:engram, :openai_file_hosts)
-    on_exit(fn -> Application.put_env(:engram, :openai_file_hosts, prev) end)
 
-    Application.put_env(:engram, :openai_file_hosts, [])
-    assert "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+    # No hosts: every pull would be refused, so the import is not offered
+    # (a model would call it and fail); only the probe is.
+    with_file_hosts([])
+    assert "probe_chat_files" in names.()
+    refute "import_chat_files" in names.()
 
     Application.put_env(:engram, :openai_file_hosts, ["files.oaiusercontent.com"])
-    refute "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+    refute "probe_chat_files" in names.()
+    assert "import_chat_files" in names.()
+  end
+
+  defp with_file_hosts(hosts) do
+    prev = Application.get_env(:engram, :openai_file_hosts)
+    Application.put_env(:engram, :openai_file_hosts, hosts)
+    on_exit(fn -> Application.put_env(:engram, :openai_file_hosts, prev) end)
   end
 
   defp with_staging_bucket do
