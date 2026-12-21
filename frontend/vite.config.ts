@@ -203,6 +203,15 @@ export default defineConfig({
 	// The v3 sealing worker (src/api/v3-seal-client.ts) is a module Worker:
 	// emit it as ES so it can share chunks with the app.
 	worker: { format: "es" },
+	// Scan only the app's own page for deps to pre-bundle. Vite's default scans
+	// every *.html, which includes the MCP upload widget (src/upload-link/
+	// widget.html): its `virtual:engram-core-wasm` import only resolves under
+	// vite.widget.config.ts, and one unresolved import makes Vite skip the
+	// WHOLE scan. Deps were then found at runtime, and each late find answers
+	// "504 Outdated Optimize Dep" and full-reloads the page mid-use (the
+	// dark-mode e2e sign-in that lost its session, #3121). The CI e2e step
+	// fails if "Failed to run dependency scan" comes back.
+	optimizeDeps: { entries: ["index.html"] },
 	build: {
 		outDir: "../priv/static/app",
 		emptyOutDir: true,
