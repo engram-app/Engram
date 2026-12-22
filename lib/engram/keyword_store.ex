@@ -173,12 +173,14 @@ defmodule Engram.KeywordStore do
   point, and (feed on) the feed's term counts to write in the chunk-row
   transaction (`in_commit/3`). Tokenizing runs here, before that
   transaction, so it holds no row lock. `key` is nil while the feed is off.
+  `refeed`: points the pass keeps whose feed doc may hold other text; the
+  sparse store never sees them.
   """
-  @spec index(scope(), [entry()], FeedKey.t() | nil) ::
+  @spec index(scope(), [entry()], FeedKey.t() | nil, [entry()]) ::
           {:ok, %{point_id() => map()}, term()} | {:error, term()}
-  def index(scope, entries, key) do
+  def index(scope, entries, key, refeed \\ []) do
     with {:ok, vectors} <- if(entries == [], do: {:ok, %{}}, else: impl().index(scope, entries)) do
-      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries, key))}
+      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries ++ refeed, key))}
     end
   end
 

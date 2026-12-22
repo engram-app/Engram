@@ -16,6 +16,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
   import Mox
 
   alias Engram.Indexing
+  alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Digest
   alias Engram.Maintenance.Cursor
   alias Engram.Notes
@@ -253,7 +254,9 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     # checksum), and splitting the note by today's rules gives other groups.
     test "renamed, with no stored checksum: covered for free, every section findable",
          %{note: note, path: path} = ctx do
-      Repo.update_all(from(c in ChunkPoint, where: c.note_id == ^note.id), [set: [slice_sum: nil]],
+      Repo.update_all(
+        from(c in ChunkPoint, where: c.note_id == ^note.id),
+        [set: [slice_sum: nil]],
         skip_tenant_check: true
       )
 
@@ -409,7 +412,156 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
 
     defp hold!(ctx, note, points),
       do: Agent.update(ctx.held, &Map.put(&1, note.id, {ctx.vault.id, points}))
+  end
 
+  # Rename (no fingerprint fits), cover, rename back (they fit again), edit:
+  # the index pass keeps points the cover gave other text.
+  describe "a covered note edited later" do
+    for {sections, words} <- [{40, 2_200}, {150, 400}] do
+      @tag timeout: 300_000
+      test "#{sections} sections of #{words} words: every point ends with its own text, once",
+           ctx do
+        {sections, words} = {unquote(sections), unquote(words)}
+        path = "Work/A fairly long file name for a very big plan.md"
+
+        content =
+          Enum.map_join(1..sections, "\n\n", fn i ->
+            "## S#{i}\n\n" <> Enum.map_join(1..words, " ", &"s#{i}x#{&1}")
+          end)
+
+        note = ctx |> put(path, content) |> embed!(ctx)
+        legacy = groups(content, path, legacy: true)
+        pre_r3c_rows!(ctx, note, legacy)
+        legacy_fingerprints!(ctx, note, legacy)
+
+        {:ok, _} = Notes.rename_note(ctx.user, ctx.vault, path, "Work/Other.md")
+        covered = docs(note, ctx)
+        assert Enum.any?(covered, & &1[:covered]), "HARNESS: nothing covered"
+        # Every row holds only text of the sections its offsets span.
+        spans =
+          Map.new(rows(note, ctx), fn {_hmac, id, {_, from, to}, _sum} -> {id, {from, to}} end)
+
+        for %{id: id} = doc <- covered, {from, to} = spans[id] do
+          assert words([doc]) -- words(binary_part(content, from, to - from)) == []
+        end
+
+        assert words(content) -- words(covered) == []
+        index = terms(note, ctx)
+
+        {:ok, _} = Notes.rename_note(ctx.user, ctx.vault, "Work/Other.md", path)
+        {index, first} = edit!(ctx, note, path, content <> "\n\n## Last\n\nbrandnew", index)
+
+        now = docs(note, ctx)
+        refute Enum.any?(now, & &1[:covered])
+        assert words(content) -- words(now) == []
+        assert index == terms(note, ctx)
+
+        # Once: all of the note's docs (at most its points cap), then only what
+        # an edit changes.
+        assert first == length(now) and first <= @cap
+        edited = content <> "\n\n## Last\n\nbrandnew again"
+        {index, second} = edit!(ctx, note, path, edited, index)
+        assert second in 1..3
+        assert index == terms(note, ctx)
+      end
+    end
+
+    # While the rebuild is on, a pass that keeps points keeps the old stamp.
+    test "a chunker 4 note, rebuild on: all of it on the first edit, then what changed", ctx do
+      content = Enum.map_join(1..20, "\n\n", &"## S#{&1}\n\nS#{&1} #{@pad}")
+      note = ctx |> put("Iron.md", content) |> embed!(ctx)
+      index = terms(note, ctx)
+      {index, 1} = edit!(ctx, note, "Iron.md", content <> "\n\n## Two\n\nTwo #{@pad}", index)
+
+      # As chunker 4 left it: its stamp, and no checksums (they came with 5).
+      Repo.update_all(
+        from(n in Engram.Notes.Note, where: n.id == ^note.id),
+        [set: [chunker_version: 4]],
+        skip_tenant_check: true
+      )
+
+      Repo.update_all(
+        from(c in ChunkPoint, where: c.note_id == ^note.id),
+        [set: [slice_sum: nil]],
+        skip_tenant_check: true
+      )
+
+      ServiceConfig.put_override(:index_rebuild, "on")
+
+      Repo.query!("""
+      INSERT INTO rebuild_ledger (id, budget_tokens, spent_tokens, updated_at)
+      VALUES (true, 1000000, 0, now())
+      ON CONFLICT (id) DO UPDATE SET halted_at = NULL, budget_tokens = 1000000, spent_tokens = 0
+      """)
+
+      Engram.Cache.clear_local(:rebuild)
+      assert Engram.Rebuild.mode() == :on, "HARNESS: rebuild not on"
+
+      {index, 21} = edit!(ctx, note, "Iron.md", content <> "\n\n## Three\n\nX #{@pad}", index)
+      assert Engram.Fixtures.raw_note!(note.id).chunker_version == 4
+      {index, 1} = edit!(ctx, note, "Iron.md", content <> "\n\n## Four\n\nY #{@pad}", index)
+      assert Engram.Fixtures.raw_note!(note.id).chunker_version == 4
+      assert index == terms(note, ctx)
+    end
+
+    defp rows(note, ctx), do: Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+
+    defp docs(note, ctx) do
+      {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows(note, ctx))
+      docs
+    end
+
+    # What a bulk load would put in kwsearch now, by point.
+    defp terms(note, ctx) do
+      {:ok, docs, key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows(note, ctx))
+      docs |> Tantivy.feed_terms(key) |> Map.new()
+    end
+
+    # Edits and indexes the note; `index` after the feed's rows, and how many
+    # docs they carried.
+    defp edit!(ctx, note, path, content, index) do
+      Repo.query!("DELETE FROM keyword_feed")
+      _ = put(ctx, path, content)
+      embed!(note, ctx)
+
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT point_id, terms FROM keyword_feed WHERE note_id = $1 AND terms IS NOT NULL",
+          [Ecto.UUID.dump!(note.id)]
+        )
+
+      fed = Map.new(rows, fn [id, terms] -> {Ecto.UUID.load!(id), terms} end)
+      {index |> Map.merge(fed) |> Map.take(points(note)), map_size(fed)}
+    end
+
+    defp words(docs) when is_list(docs),
+      do: docs |> Enum.map_join("\n", &IO.iodata_to_binary(Map.get(&1, :text, ""))) |> words()
+
+    defp words(text), do: ~r/s\d+x\d+/ |> Regex.scan(text) |> List.flatten() |> Enum.uniq()
+
+    # The fingerprints that release wrote, and no checksum.
+    defp legacy_fingerprints!(ctx, note, legacy) do
+      {:ok, key} =
+        Engram.Crypto.dek_content_hash_key(Repo.reload!(ctx.user, skip_tenant_check: true))
+
+      for g <- legacy do
+        kind =
+          if Markdown.dense_kind?(g.kind),
+            do: "dense:#{Indexing.embed_model()}/embed_text\n",
+            else: "sparse\n"
+
+        kind = if Map.get(g, :merged, false), do: "merged/" <> kind, else: kind
+        text = IO.iodata_to_binary(g.context_text)
+        input = "#{byte_size(text)}:" <> text <> IO.iodata_to_binary(g.embed_text)
+        [hmac] = Engram.Native.hmac_hex_many(key, kind, [input])
+
+        Repo.update_all(
+          from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == ^g.position),
+          [set: [context_hmac: hmac, slice_sum: nil]],
+          skip_tenant_check: true
+        )
+      end
+    end
   end
 
   test "an edited note waiting for its own index pass is counted, not queued", ctx do

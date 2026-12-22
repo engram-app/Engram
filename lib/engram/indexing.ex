@@ -3015,10 +3015,22 @@ defmodule Engram.Indexing do
       dense?: dense?,
       reused_point_ids: reused,
       legacy_reused: legacy,
+      refeed?: legacy > 0 or maybe_covered?(rows),
       retitled: retitled_chunks(entries, rows, reused, content_key, note, dense?),
       stale_point_ids: Enum.map(existing, fn {_h, id, _t} -> id end) -- reused
     }
   end
+
+  # Whether a bulk load may have fed one of `rows` text other than its own
+  # (`cover_rows/3`): only a row it could not tie to a chunk, so one of a note
+  # with a row missing its checksum (or, in `plan_chunks/5`, matched by pre-R3c
+  # inputs). Its reused points are then fed again. Once per note: this pass
+  # writes every row's checksum and today's fingerprint. Not by the chunker
+  # stamp: checksums came with chunker 5, so a row an older one cut has none,
+  # and while a rebuild is `on` a pass keeps an old stamp (`Rebuild.pass_stamp/2`),
+  # which would feed the whole note on every edit.
+  defp maybe_covered?(rows),
+    do: Enum.any?(rows, fn {_hmac, id, _tokens, _members, sum} -> id != nil and sum == nil end)
 
   # The chunks this pass re-embeds ONLY because their title or heading prefix
   # moved (Engram#2655, by design): the text is the text a stored row was
@@ -3913,10 +3925,11 @@ defmodule Engram.Indexing do
     do: hash != nil and hash == indexed
 
   # A doc for every row outside `matched`, from the chunks outside it. The
-  # content is the one the rows were indexed from, so the row a chunk goes to
-  # (`covering/2`) held that text, whatever its checksum says. A row no chunk
-  # goes to gets an empty doc, as a seed section does: kwsearch's point set
-  # has to equal the chunk rows.
+  # content is the one the rows were indexed from, so the note's words are all
+  # there; which row held which piece of a split section is a guess
+  # (`shared_out/2`), corrected by the next index pass that keeps the row
+  # (`maybe_covered?/1`). A row no chunk goes to gets an empty doc, as a seed
+  # section does: kwsearch's point set has to equal the chunk rows.
   defp cover_rows(rows, chunks, matched) do
     {done_chunks, done_ids} = Enum.unzip(matched)
     done_ids = MapSet.new(done_ids)
@@ -3935,22 +3948,37 @@ defmodule Engram.Indexing do
         members =
           chunks
           |> Enum.reject(&MapSet.member?(done, &1.position))
-          |> Enum.group_by(&covering(spans, &1))
+          # A group no row matched is not how the rows were cut: its pieces.
+          |> Enum.flat_map(&Map.get(&1, :members, [&1]))
+          |> shared_out(spans)
 
         for {_from, _to, _position, id} <- spans,
             do: %{id: id, covered: true} |> Map.merge(members_entry(Map.get(members, id, [])))
     end
   end
 
-  # The first row whose offsets hold `chunk`, else the last that starts at or
-  # before it, else the first: no chunk is left out.
-  defp covering([{_, _, _, first} | _] = spans, %{char_start: s, char_end: e}) do
-    holds = Enum.find(spans, fn {from, to, _, _} -> from <= s and e <= to end)
+  # `%{row id => its chunks}`. A chunk goes to a row whose offsets hold it. The
+  # pieces of a split section share its offsets, so several rows can: they get
+  # the pieces in order, in even runs. Held by none, it goes to the last row
+  # that starts at or before it, else to the first: no chunk is left out.
+  defp shared_out(chunks, [{_, _, _, first} | _] = spans) do
+    chunks
+    |> Enum.chunk_by(&{&1.char_start, &1.char_end})
+    |> Enum.flat_map(fn [%{char_start: s, char_end: e} | _] = pieces ->
+      holders = for {from, to, _, id} <- spans, from <= s and e <= to, do: id
 
-    case holds || spans |> Enum.take_while(&(elem(&1, 0) <= s)) |> List.last() do
-      {_, _, _, id} -> id
-      nil -> first
-    end
+      holders =
+        case {holders, spans |> Enum.take_while(&(elem(&1, 0) <= s)) |> List.last()} do
+          {[_ | _], _} -> holders
+          {[], {_, _, _, id}} -> [id]
+          {[], nil} -> [first]
+        end
+
+      ids = List.to_tuple(holders)
+      n = length(pieces)
+      Enum.with_index(pieces, &{elem(ids, div(&2 * tuple_size(ids), n)), &1})
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   # What `members` feed as one doc: each its own `keyword_entry/3`, so a seed
@@ -4291,8 +4319,13 @@ defmodule Engram.Indexing do
         fn {entry, point_id}, pending -> build_entry(entry, {ctx, point_id}, pending) end
       )
 
+    refeed =
+      if key != nil and Map.get(plan, :refeed?, false),
+        do: for({:reuse, c, id, _tokens} <- plan.entries, do: keyword_entry(%{id: id}, c, nil)),
+        else: []
+
     with {:ok, built, pending} <-
-           keyword_index(note, built, key),
+           keyword_index(note, built, key, refeed),
          {:ok, prepared} <- prepared_map(note, plan, built, dek, note_payload, rebuild?, flat),
          do: {:ok, Map.put(prepared, :keyword_pending, pending)}
   end
@@ -4303,12 +4336,13 @@ defmodule Engram.Indexing do
   #
   # `keyed` = {filter_key, language}: a store that keeps raw term counts
   # re-tokenizes the text under the same key. In memory only, never logged.
-  defp keyword_index(note, built, key) do
+  # `refeed`: entries of reused points, for the feed alone (`maybe_covered?/1`).
+  defp keyword_index(note, built, key, refeed) do
     entries =
       for %{point: %{id: id}, sparse: s, chunk: c} = b <- built,
           do: feed_entry(%{id: id, sparse: s}, c, key, Map.get(b, :terms))
 
-    with {:ok, vectors, pending} <- KeywordStore.index(keyword_scope(note), entries, key) do
+    with {:ok, vectors, pending} <- KeywordStore.index(keyword_scope(note), entries, key, refeed) do
       {:ok, Enum.map(built, &merge_keyword_vectors(&1, vectors)), pending}
     end
   end
@@ -4328,7 +4362,8 @@ defmodule Engram.Indexing do
   # `WelcomeNote.seed_chunk?/1`); a floor point holding one feeds only its
   # other members' text (`floor_plan/2`); anything else feeds its terms
   # (`terms`, already counted by the sparse encode) or its text. It reads
-  # only the chunk, so a reused point is never stale: no re-feed.
+  # only the chunk, so a reused point is never stale: no re-feed, except where
+  # a bulk load covered its row with other text (`maybe_covered?/1`).
   #
   # Every non-empty entry also carries whether the chunk is merged
   # (`:merged`), which a v2 generation indexes in its own field. A v1 feed
