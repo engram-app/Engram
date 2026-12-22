@@ -78,12 +78,19 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
     %{col: col, bare: bare} = ctx
     assert Qdrant.probe_keyword_vector(col)
     assert {:ok, [_ | _]} = Qdrant.sparse_search(col, @sparse, @opts)
-    assert sparse_disk_bytes(col) > 0
+    before = sparse_disk_bytes(col)
+    assert before > 0
 
     assert :ok = drop(col)
 
     refute Qdrant.keyword_vector?(col)
     assert sparse_disk_bytes(col) == 0
+
+    # CI prints no test names: this line in its log shows the test ran.
+    IO.puts(
+      "keyword vector drop on Qdrant #{Qdrant.server_version()}: #{before} -> 0 sparse bytes on disk"
+    )
+
     assert (info(col)["config"]["params"]["sparse_vectors"] || %{}) == %{}
 
     # No point goes, not even one whose only vector was the dropped one

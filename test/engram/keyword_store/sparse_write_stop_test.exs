@@ -431,6 +431,21 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       refute_receive {:probed, _}, 50
       send(held, :go)
     end
+
+    # At shutdown Oban's jobs outlive the task supervisor: an index pass
+    # that asks then must not fail after paying for its embed.
+    test "with no task supervisor it keeps the last answer and says so" do
+      sup = Engram.TaskSupervisor
+      Engram.Cache.clear_local(:qdrant_keyword_vector)
+      :ok = Supervisor.terminate_child(Engram.Supervisor, sup)
+      on_exit(fn -> Supervisor.restart_child(Engram.Supervisor, sup) end)
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log = ExUnit.CaptureLog.capture_log(fn -> assert Qdrant.keyword_vector?() end)
+      assert log =~ "keyword vector check not started"
+    end
   end
 
   describe "drop_sparse_vectors/2" do

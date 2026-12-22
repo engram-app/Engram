@@ -119,17 +119,34 @@ defmodule Engram.Vector.Qdrant do
     if ServiceConfig.get(:qdrant_keyword_probe, true) do
       {known, read_at} = last_keyword_vector(col)
 
-      if read_at == nil or now_ms() - read_at >= @keyword_probe_ms do
-        # Marked read before the task starts, so the next caller starts none.
-        _ = put_keyword_vector(col, known)
-
-        _ =
-          Task.Supervisor.start_child(Engram.TaskSupervisor, fn -> probe_keyword_vector(col) end)
-      end
+      _ =
+        if read_at == nil or now_ms() - read_at >= @keyword_probe_ms do
+          # Marked read before the task starts, so the next caller starts none.
+          _ = put_keyword_vector(col, known)
+          start_keyword_probe(col)
+        end
 
       known
     else
       true
+    end
+  end
+
+  # `BoundedTask`, not a bare `start_child`, which raises in the caller once
+  # the task supervisor is gone: at shutdown Oban's jobs outlive it, and a
+  # job would fail after paying for its embed. Not started = asked again in a
+  # minute, on the last answer until then. One runs at a time in practice; a
+  # task killed mid-run keeps its slot, hence a few.
+  defp start_keyword_probe(col) do
+    case Engram.BoundedTask.start(:qdrant_keyword_probe, 5, fn -> probe_keyword_vector(col) end) do
+      :ok ->
+        :ok
+
+      :busy ->
+        Logger.info(
+          "qdrant keyword vector check not started",
+          Metadata.with_category(:info, :search, reason: :busy)
+        )
     end
   end
 
