@@ -52,12 +52,18 @@ function UploadPage() {
 				) : load.status === "failed" ? (
 					<>
 						<UploadHeader
-							title={load.reason === "network" ? t("Can't reach Engram") : t("Link unavailable")}
+							title={
+								load.reason === "unavailable" ? t("Link unavailable") : t("Can't reach Engram")
+							}
 						/>
 						<p role="alert" className={cn(destructiveAlert, "text-foreground")}>
-							{load.reason === "network"
-								? t("Check your connection, then open the link again.")
-								: t("This link was already used or has expired. Ask the assistant for a new one.")}
+							{load.reason === "busy"
+								? t("Too many tries. Wait a minute and reload.")
+								: load.reason === "network"
+									? t("Check your connection, then open the link again.")
+									: t(
+											"This link was already used or has expired. Ask the assistant for a new one.",
+										)}
 						</p>
 					</>
 				) : (

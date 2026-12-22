@@ -25,3 +25,6 @@
 html {
 	font-family: var(--host-font, system-ui, sans-serif);
 }
+body {
+	padding: var(--safe-top, 0) var(--safe-right, 0) var(--safe-bottom, 0) var(--safe-left, 0);
+}

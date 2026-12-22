@@ -1,25 +1,25 @@
 import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DirectFallback } from "@/api/attachment-transfer";
-import { ApiError, LimitExceededError } from "@/api/client";
 import { isBlockedFileName } from "@/api/server-features";
 import { Button } from "@/components/ui/button";
 import { UploadRow } from "@/components/upload-row";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
-import { SegmentCoreUnavailable } from "@/lib/engram-core";
 import { intlLocale } from "@/lib/intl-locale";
 import { destructiveAlert } from "@/lib/ui-classes";
 import { cn } from "@/lib/utils";
 import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
-import { isNotePath, uploadFailure } from "@/viewer/attachment-upload/upload-failure";
 import { ChatPicker, SavesTo, useTouch } from "./chat-parts";
 import { Destination } from "./destination";
-import { linkExpiry, nearLimit } from "./link-facts";
+import { IDLE_MINUTES, linkExpiry, nearLimit } from "./link-facts";
+import { isLost, linkFailure } from "./link-failure";
+import type { HostBridge } from "./mcp-app";
+import { isNoteName } from "./names";
 import type { LinkSession } from "./redeem";
-import { isExists, uploadIntoFolder } from "./upload-file";
+import { steadily } from "./steady-upload";
+import { uploadIntoFolder } from "./upload-file";
 import { ScrollingList, ShortList } from "./upload-list";
 import { FilePicker, UploadHeader } from "./upload-parts";
 
@@ -34,6 +34,8 @@ interface Row {
 	name: string;
 	error?: UIText;
 	retry?: boolean;
+	/** The connection is lost and another try follows. */
+	waiting?: boolean;
 }
 
 /** Refused files named one by one; the rest are a count. */
@@ -51,14 +53,6 @@ function fileKey(file: File): string {
 	return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
 }
 
-interface Settled {
-	text: UIText;
-	/** The link itself is finished: nothing after this can upload. */
-	stop?: boolean;
-	/** Sending the same file again can work. */
-	retry?: boolean;
-}
-
 interface UploaderProps {
 	session: LinkSession;
 	/** The widget's picker already fell back to one file at a time. */
@@ -68,6 +62,29 @@ interface UploaderProps {
 	initialFiles?: File[];
 	/** The in-chat box: its own small layout, nothing of the page's card. */
 	compact?: boolean;
+	/** The chat the box is in. */
+	host?: HostBridge;
+	/** Files saved through this link so far, after each one. */
+	onSaved?: (files: number) => void;
+}
+
+/** What the assistant is told, in English like the tool's own results. */
+function savedReport(folder: string, names: string[]): string {
+	const files = names.length === 1 ? "1 file" : `${names.length} files`;
+	const place = folder ? `the folder "${folder}"` : "the top folder";
+	return `I uploaded ${files} to ${place} of my Engram vault: ${names.join(", ")}`;
+}
+
+/** Closing or reloading loses the single-use session, so the browser asks. */
+function useLeaveWarning(on: boolean) {
+	useEffect(() => {
+		if (!on) {
+			return;
+		}
+		const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", ask);
+		return () => window.removeEventListener("beforeunload", ask);
+	}, [on]);
 }
 
 /** The upload form for a redeemed link session, shared by the /upload page
@@ -78,6 +95,8 @@ function Uploader({
 	initialFiles,
 	initialSingle = false,
 	compact = false,
+	host,
+	onSaved,
 }: UploaderProps) {
 	const { t, tn, renderedLocale } = useT();
 	const locale = intlLocale(renderedLocale);
@@ -89,6 +108,7 @@ function Uploader({
 	const [stopped, setStopped] = useState(false);
 	const [overLimit, setOverLimit] = useState(false);
 	const [rejected, setRejected] = useState<UIText[]>([]);
+	const [told, setTold] = useState(false);
 	const [single, setSingle] = useState(initialSingle);
 
 	const done = rows.filter((r) => r.state === "done");
@@ -100,46 +120,34 @@ function Uploader({
 	const patch = (id: number, change: Partial<Row>) =>
 		setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
 
-	function failure(e: unknown): Settled {
-		if (
-			e instanceof SegmentCoreUnavailable ||
-			(e instanceof DirectFallback && e.cause instanceof SegmentCoreUnavailable)
-		) {
-			return { text: t("This browser cannot prepare uploads."), stop: true };
-		}
-		if (e instanceof DirectFallback) {
-			return {
-				text: t("Uploads from this link stopped. Ask the assistant for a new one."),
-				stop: true,
-			};
-		}
-		if (isExists(e)) {
-			return { text: t("A file with this name and five numbered copies already exist.") };
-		}
-		if (e instanceof LimitExceededError || (e instanceof ApiError && e.status === 415)) {
-			return { text: uploadFailure(e, t).text };
-		}
-		if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-			return { text: t("This link expired. Ask the assistant for a new one."), stop: true };
-		}
-		if (isNotePath(e)) {
-			return { text: t("Markdown and canvas files are notes, not attachments.") };
-		}
-		return { text: t("Upload failed."), retry: true };
-	}
+	// Names in the vault, over all batches: each model update replaces the last.
+	const saved = useRef<string[]>([]);
 
 	async function run(list: Row[]) {
 		setBusy(true);
+		setTold(false);
 		setBatch((n) => n + 1);
+		// Once a file used up its tries, the next ones get one each until
+		// something works again.
+		let down = false;
+		const before = saved.current.length;
 		for (const row of list) {
 			patch(row.id, { state: "uploading", sent: 0, error: undefined });
 			try {
-				const { name } = await uploadIntoFolder(row.file, folder, {
-					onProgress: (sent) => patch(row.id, { sent }),
-				});
+				const { name } = await steadily(
+					() =>
+						uploadIntoFolder(row.file, folder, {
+							onProgress: (sent) => patch(row.id, { sent }),
+						}),
+					{ tries: down ? 1 : undefined, onWait: (waiting) => patch(row.id, { waiting }) },
+				);
+				down = false;
 				patch(row.id, { state: "done", sent: row.file.size, name });
+				saved.current.push(name);
+				onSaved?.(saved.current.length);
 			} catch (e) {
-				const { text, stop, retry } = failure(e);
+				down = isLost(e);
+				const { text, stop, retry } = linkFailure(e, t);
 				patch(row.id, { state: "failed", error: stop ? t("Not uploaded") : text, retry });
 				if (stop) {
 					setStopped(true);
@@ -148,8 +156,13 @@ function Uploader({
 				}
 			}
 		}
+		if (saved.current.length > before) {
+			host?.updateContext(savedReport(folder, saved.current));
+		}
 		setBusy(false);
 	}
+
+	useLeaveWarning(busy);
 
 	function accept(files: File[]) {
 		const bad: UIText[] = [];
@@ -170,6 +183,12 @@ function Uploader({
 			seen.add(key);
 			if (isBlockedFileName(file.name)) {
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
+			} else if (isNoteName(file.name)) {
+				bad.push(
+					t("{name}: notes can't be uploaded here. Ask the assistant to save it as a note.", {
+						name: file.name,
+					}),
+				);
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
 				over = true;
 				bad.push(t("{name}: over this link's limit.", { name: file.name }));
@@ -236,6 +255,9 @@ function Uploader({
 			case "failed":
 				return r.error ?? t("Upload failed.");
 			case "uploading":
+				if (r.waiting) {
+					return t("Waiting for your connection…");
+				}
 				return r.sent >= r.file.size ? t("Finishing…") : t("Uploading…");
 			default:
 				return stopped ? t("Not uploaded") : t("Waiting");
@@ -299,6 +321,11 @@ function Uploader({
 	if (compact) {
 		const place = folder.split("/").filter(Boolean).at(-1) ?? session.vault.name;
 		const failed = busy ? [] : rows.filter(canRetry);
+		const canTell = settled && done.length > 0 && !told && host?.canMessage() === true;
+		const tell = () => {
+			setTold(true);
+			host?.message(savedReport(folder, saved.current)).then(setTold);
+		};
 		return (
 			<>
 				{announced}
@@ -328,6 +355,10 @@ function Uploader({
 						failed.length > 0 ? (
 							<Button type="button" size={touch ? "lg" : "sm"} onClick={() => retry(failed)}>
 								{t("Try again")}
+							</Button>
+						) : canTell ? (
+							<Button type="button" size={touch ? "lg" : "sm"} onClick={tell}>
+								{t("Tell the assistant")}
 							</Button>
 						) : null
 					}
@@ -362,7 +393,7 @@ function Uploader({
 							) : (
 								<SavesTo folder={folder} />
 							)}
-							<ShortList items={items} />
+							<ShortList items={items} maxHeight={host?.maxHeight()} />
 							{showLimits && !stopped ? <p className="text-muted-foreground">{limits}</p> : null}
 						</>
 					) : null}
@@ -393,8 +424,9 @@ function Uploader({
 				) : (
 					<>
 						<p className="text-foreground text-sm">
-							{t("This link works until {when}.", {
+							{t("This link works until {when}, or {minutes} minutes without activity.", {
 								when: linkExpiry(session.session_expires_at, locale),
+								minutes: IDLE_MINUTES,
 							})}
 						</p>
 						<p className="wrap-anywhere text-muted-foreground text-sm">

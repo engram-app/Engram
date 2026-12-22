@@ -13,6 +13,8 @@ const HOST_TOKENS = {
 	"--font-sans": "--host-font",
 } as const;
 
+const SIDES = ["top", "right", "bottom", "left"] as const;
+
 /** Follows the chat host's light or dark theme, and the system's until (or
  *  unless) the host names one. */
 export function followHostTheme() {
@@ -38,6 +40,14 @@ export function followHostTheme() {
 			if (theme === "light" || theme === "dark") {
 				choice = theme;
 				paint();
+			}
+			const insets: unknown = Reflect.get(context, "safeAreaInsets");
+			for (const side of SIDES) {
+				const px: unknown = isObject(insets) ? Reflect.get(insets, side) : undefined;
+				if (typeof px === "number") {
+					// widget.css pads the body by these.
+					root.style.setProperty(`--safe-${side}`, `${px}px`);
+				}
 			}
 			const styles: unknown = Reflect.get(context, "styles");
 			const variables: unknown = isObject(styles) ? Reflect.get(styles, "variables") : undefined;

@@ -60,4 +60,12 @@ describe("followHostTheme", () => {
 		expect(root.style.getPropertyValue("--host-font")).toBe("Host Sans");
 		expect(root.style.getPropertyValue("--primary")).toBe("");
 	});
+
+	it("keeps clear of the host's safe areas", () => {
+		const { apply } = followHostTheme();
+		apply({ safeAreaInsets: { top: 0, right: 4, bottom: 34, left: "x" } });
+		expect(root.style.getPropertyValue("--safe-bottom")).toBe("34px");
+		expect(root.style.getPropertyValue("--safe-right")).toBe("4px");
+		expect(root.style.getPropertyValue("--safe-left")).toBe("");
+	});
 });

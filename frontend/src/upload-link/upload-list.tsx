@@ -12,6 +12,9 @@ interface ListItem {
 }
 
 const ROWS_IN_CHAT = 5;
+/** A chat row's height, and the most the box has around the rows. */
+const CHAT_ROW_PX = 50;
+const CHAT_REST_PX = 180;
 const PRIORITY = { uploading: 0, failed: 1, queued: 2, done: 3 } as const;
 
 /** Keys that scroll a focused list. */
@@ -86,31 +89,40 @@ function ScrollingList({ items, batch }: { items: ListItem[]; batch: number }) {
 }
 
 /** The chat box's list. Chat hosts rule out scrolling inside a card, so a long
- *  list shows the rows that matter now and a button for the rest. */
-function ShortList({ items }: { items: ListItem[] }) {
+ *  list shows the rows that matter now and a button for the rest; a count
+ *  instead when the host's `maxHeight` has no room for them. */
+function ShortList({ items, maxHeight }: { items: ListItem[]; maxHeight?: number }) {
 	const { tn } = useT();
 	const touch = useTouch();
 	const [all, setAll] = useState(false);
+	const room =
+		maxHeight === undefined
+			? items.length
+			: Math.max(1, Math.floor((maxHeight - CHAT_REST_PX) / CHAT_ROW_PX));
+	const canExpand = room >= items.length;
 	const picked = new Set(
 		[...items]
 			.sort((a, b) => PRIORITY[a.state] - PRIORITY[b.state] || a.id - b.id)
-			.slice(0, all ? items.length : ROWS_IN_CHAT)
+			.slice(0, all && canExpand ? items.length : Math.min(ROWS_IN_CHAT, room))
 			.map((i) => i.id),
 	);
 	const hidden = items.length - picked.size;
+	const rest = tn({ one: "{count} more file", other: "{count} more files" }, hidden);
 	return (
 		<>
 			<ol className="divide-y divide-border">
 				{items.filter((i) => picked.has(i.id)).map((i) => i.row)}
 			</ol>
-			{hidden > 0 ? (
+			{hidden > 0 && !canExpand ? (
+				<p className="text-center text-muted-foreground">{rest}</p>
+			) : hidden > 0 ? (
 				<Button
 					type="button"
 					variant="ghost"
 					size={touch ? "lg" : "sm"}
 					onClick={() => setAll(true)}
 				>
-					{tn({ one: "{count} more file", other: "{count} more files" }, hidden)}
+					{rest}
 				</Button>
 			) : null}
 		</>

@@ -2,10 +2,12 @@ import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { canReachStorage } from "@/api/attachment-transfer";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
+import type { UIText } from "@/i18n/ui-text";
 import { segmentCore } from "@/lib/engram-core";
 import { formatBytes } from "@/viewer/attachment-preview";
 import { ChatBox, ChatPicker } from "./chat-parts";
 import { nearLimit } from "./link-facts";
+import { type LinkMemory, linkMemory } from "./link-memory";
 import { wireLinkSession } from "./link-session";
 import { connectHost, type HostBridge, type HostLink } from "./mcp-app";
 import { type LinkSession, redeem } from "./redeem";
@@ -14,10 +16,38 @@ import { Uploader } from "./uploader";
 type Phase =
 	| { s: "waiting" }
 	| { s: "unavailable" }
-	| { s: "ready"; link: HostLink }
+	| { s: "cancelled" }
+	| { s: "expired" }
+	| { s: "used"; files: number }
+	| { s: "ready"; link: HostLink; busy?: boolean }
 	| { s: "opening"; link: HostLink }
 	| { s: "fallback"; link: HostLink }
-	| { s: "uploading"; session: LinkSession; files: File[] };
+	| { s: "uploading"; session: LinkSession; files: File[]; memory: LinkMemory };
+
+/** Where a box starts: a chat shows the same tool result again when reopened,
+ *  long after the link expired or was used. */
+async function firstPhase(link: HostLink | "cancelled" | null): Promise<Phase> {
+	if (link === null) {
+		return { s: "unavailable" };
+	}
+	if (link === "cancelled") {
+		return { s: "cancelled" };
+	}
+	const files = (await linkMemory(link.token)).saved();
+	if (files !== null) {
+		return { s: "used", files };
+	}
+	return Date.parse(link.expiresAt ?? "") < Date.now() ? { s: "expired" } : { s: "ready", link };
+}
+
+/** One short line, for every state with nothing to do in the box. */
+function Said({ children }: { children: UIText }) {
+	return (
+		<p role="alert" className="text-foreground">
+			{children}
+		</p>
+	);
+}
 
 interface WidgetProps {
 	/** Test seam: the host connection. */
@@ -30,12 +60,12 @@ interface WidgetProps {
 }
 
 /** The plain /upload link. Hosts often block navigation from their sandbox,
- *  so it asks the host first (`ui/open-link`) and opens a window otherwise. */
+ *  so it goes through the host. */
 function OpenLink({ host, url }: { host: HostBridge; url: string }) {
 	const { t } = useT();
 	const open = (e: MouseEvent<HTMLAnchorElement>) => {
 		e.preventDefault();
-		host.openLink(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
+		host.openLink(url);
 	};
 	return (
 		<a
@@ -66,9 +96,9 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 
 	useEffect(() => {
 		let live = true;
-		host.link.then((link) => {
+		host.link.then(firstPhase).then((first) => {
 			if (live) {
-				setPhase(link ? { s: "ready", link } : { s: "unavailable" });
+				setPhase(first);
 			}
 		});
 		return () => {
@@ -94,11 +124,19 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 		}
 		const r = await redeem(link.token);
 		if (!r.ok) {
-			setPhase(r.reason === "network" ? { s: "fallback", link } : { s: "unavailable" });
+			setPhase(
+				r.reason === "busy"
+					? { s: "ready", link, busy: true }
+					: r.reason === "network"
+						? { s: "fallback", link }
+						: { s: "unavailable" },
+			);
 			return;
 		}
+		const memory = await linkMemory(link.token);
+		memory.save(0);
 		wireLinkSession(r.session);
-		setPhase({ s: "uploading", session: r.session, files });
+		setPhase({ s: "uploading", session: r.session, files, memory });
 	}
 
 	// Until the uploader mounts (it has its own).
@@ -117,6 +155,8 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 						initialFiles={phase.files}
 						initialSingle={single}
 						compact
+						host={host}
+						onSaved={phase.memory.save}
 					/>
 				</ChatBox>
 			);
@@ -134,17 +174,41 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 		case "unavailable":
 			return (
 				<ChatBox title={t("Link unavailable")}>
-					<p role="alert" className="text-foreground">
+					<Said>
 						{t("This link was already used or has expired. Ask the assistant for a new one.")}
-					</p>
+					</Said>
+				</ChatBox>
+			);
+		case "cancelled":
+			return (
+				<ChatBox title={t("Link unavailable")}>
+					<Said>{t("No upload box was made. Ask again.")}</Said>
+				</ChatBox>
+			);
+		case "expired":
+			return (
+				<ChatBox title={t("Link unavailable")}>
+					<Said>{t("This upload link has expired. Ask for a new one.")}</Said>
+				</ChatBox>
+			);
+		case "used":
+			return (
+				<ChatBox title={t("Link unavailable")}>
+					<Said>
+						{tn(
+							{
+								one: "This upload link was already used. {count} file was saved.",
+								other: "This upload link was already used. {count} files were saved.",
+							},
+							phase.files,
+						)}
+					</Said>
 				</ChatBox>
 			);
 		case "fallback":
 			return (
 				<ChatBox title={t("Upload files to Engram")}>
-					<p role="alert" className="text-foreground">
-						{t("Uploads can't run in this chat.")}
-					</p>
+					<Said>{t("Uploads can't run in this chat.")}</Said>
 					<OpenLink host={host} url={phase.link.url} />
 				</ChatBox>
 			);
@@ -152,6 +216,7 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 			const { folder, maxFiles, maxBytes, url } = phase.link;
 			return (
 				<ChatBox title={t("Upload files to Engram")}>
+					{phase.busy ? <Said>{t("Too many tries. Wait a minute and try again.")}</Said> : null}
 					<ChatPicker
 						zone
 						dragging={dragging}

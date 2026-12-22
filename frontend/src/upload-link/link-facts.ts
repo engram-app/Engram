@@ -9,6 +9,10 @@ function linkExpiry(iso: string, locale?: string): string {
 	}).format(at);
 }
 
+/** A redeemed session ends after this long without a request (the server's
+ *  `UploadLinks.session_idle_seconds`). */
+const IDLE_MINUTES = 30;
+
 const FEW_FILES = 5;
 const LOW_BYTES = 0.2;
 
@@ -17,4 +21,4 @@ function nearLimit(filesLeft: number, bytesLeft: number, maxBytes: number): bool
 	return filesLeft <= FEW_FILES || bytesLeft < maxBytes * LOW_BYTES;
 }
 
-export { linkExpiry, nearLimit };
+export { IDLE_MINUTES, linkExpiry, nearLimit };

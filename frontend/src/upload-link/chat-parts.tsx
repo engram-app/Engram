@@ -2,7 +2,7 @@
 // only the drop zone or the files, one line of text and at most two actions at
 // the bottom. The /upload page (upload-parts.tsx) keeps the full card.
 import { Upload } from "lucide-react";
-import { type ReactNode, useId, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useT } from "@/i18n/locale-provider";
@@ -16,10 +16,40 @@ function useTouch(): boolean {
 	return useMediaQuery("(pointer: coarse)");
 }
 
+/** When the focused control goes away (the picker, once files are chosen),
+ *  focus moves to the box's new content instead of the chat's start. */
+function useFocusKept(box: RefObject<HTMLElement | null>) {
+	useEffect(() => {
+		const el = box.current;
+		if (!el) {
+			return;
+		}
+		let last: Element | null = null;
+		const onFocus = (e: FocusEvent) => {
+			last = e.target instanceof Element ? e.target : null;
+		};
+		const observer = new MutationObserver(() => {
+			const { activeElement } = document;
+			if (last && !last.isConnected && (!activeElement || activeElement === document.body)) {
+				last = null;
+				el.focus();
+			}
+		});
+		el.addEventListener("focusin", onFocus);
+		observer.observe(el, { childList: true, subtree: true });
+		return () => {
+			el.removeEventListener("focusin", onFocus);
+			observer.disconnect();
+		};
+	}, [box]);
+}
+
 /** The box: no border (the host draws one) and a hidden title. */
 function ChatBox({ title, children }: { title: UIText; children: ReactNode }) {
+	const box = useRef<HTMLElement>(null);
+	useFocusKept(box);
 	return (
-		<main className="flex flex-col gap-1.5 p-2 text-sm">
+		<main ref={box} tabIndex={-1} className="flex flex-col gap-1.5 p-2 text-sm outline-none">
 			<h1 className="sr-only">{title}</h1>
 			{children}
 		</main>

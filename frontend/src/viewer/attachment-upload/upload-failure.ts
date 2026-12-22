@@ -32,8 +32,12 @@ export function uploadFailure(err: unknown, t: Translate): UploadFailure {
 				return { text: t("This file is over your plan's size limit."), upgradeReason: err.reason };
 			case "attachments_quota_exceeded":
 				return { text: t("Your storage is full."), upgradeReason: err.reason };
+			case "link_files":
+			case "link_bytes":
+				// The upload link's own cap, which no plan raises.
+				return { text: t("This link's limit is reached. Ask the assistant for a new one.") };
 			default:
-				return { text: t("Upgrade required"), upgradeReason: err.reason };
+				return { text: t("This file can't be uploaded."), upgradeReason: err.reason };
 		}
 	}
 	if (isApi(err) && err.status === 415) {

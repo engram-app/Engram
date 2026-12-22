@@ -13,3 +13,8 @@ export function suffixedName(name: string, n: number): string {
 export function linkPath(folder: string, name: string): string {
 	return folder ? `${folder}/${name}` : name;
 }
+
+/** A note, which goes through the note tools and never lands as a file. */
+export function isNoteName(name: string): boolean {
+	return /\.md$/iu.test(name.trimEnd());
+}

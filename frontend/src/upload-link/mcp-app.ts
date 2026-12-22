@@ -2,7 +2,11 @@
 // for the upload widget: JSON-RPC 2.0 over postMessage with the host that
 // renders `ui://engram/upload` in an iframe. Only what the widget needs:
 // `ui/initialize` (+ `ui/notifications/initialized`), the tool result that
-// carries the link, `ui/open-link` for the fallback and a size hint.
+// carries the link, `ui/open-link` for the fallback, what was saved
+// (`ui/update-model-context`, `ui/message`) and a size hint. How a host says it
+// takes those two (`hostCapabilities.updateModelContext`, `.message`) and the
+// array form of `content` are not in the dated spec text; they are in the
+// project's published types (ext-apps `src/spec.types.ts`), which hosts run.
 //
 // Messages go to `window.parent` with target origin "*": the host's sandbox
 // origin differs per host and is not known in advance. Nothing posted is a
@@ -12,7 +16,7 @@
 import { isObject } from "../lib/is-object";
 
 const PROTOCOL_VERSION = "2026-01-26";
-const OPEN_LINK_TIMEOUT_MS = 3000;
+const METHOD_NOT_FOUND = -32_601;
 const LINK_META = "engram.page/upload_link";
 
 /** The upload link the host handed over in `create_upload_link`'s result. */
@@ -25,25 +29,39 @@ interface HostLink {
 	folder?: string;
 	maxFiles?: number;
 	maxBytes?: number;
+	/** Until when the link can be opened. */
+	expiresAt?: string;
 }
 
 interface HostBridge {
-	/** Resolves with the link once the host sends the tool result; null when
-	 *  this page is not inside a host at all. */
-	link: Promise<HostLink | null>;
-	/** Ask the host to open `url` (hosts often block a plain navigation from
-	 *  the sandbox). Rejects when the host refuses or does not answer. */
-	openLink: (url: string) => Promise<void>;
+	/** Resolves once the host sends the tool's outcome: the link, "cancelled"
+	 *  when the tool made none, or null when this page is not inside a host. */
+	link: Promise<HostLink | "cancelled" | null>;
+	/** Opens `url` through the host, whose answer (it may ask the user) is
+	 *  final; in a window only when the host does not open links. */
+	openLink: (url: string) => void;
+	/** The host takes `message`. */
+	canMessage: () => boolean;
+	/** Sends a chat message as the user; false when it was not sent. Only ever
+	 *  on a click. */
+	message: (text: string) => Promise<boolean>;
+	/** Tells the model something for its next turn (replaces the last one),
+	 *  where the host supports that. */
+	updateContext: (text: string) => void;
+	/** The tallest the host lets this box be, when it said. */
+	maxHeight: () => number | undefined;
 	dispose: () => void;
 }
 
+const field = (v: unknown, key: string): unknown => (isObject(v) ? Reflect.get(v, key) : undefined);
+
 function str(v: unknown, key: string): string | undefined {
-	const value: unknown = isObject(v) ? Reflect.get(v, key) : undefined;
+	const value = field(v, key);
 	return typeof value === "string" ? value : undefined;
 }
 
 function num(v: unknown, key: string): number | undefined {
-	const value: unknown = isObject(v) ? Reflect.get(v, key) : undefined;
+	const value = field(v, key);
 	return typeof value === "number" ? value : undefined;
 }
 
@@ -66,6 +84,7 @@ function linkFromResult(result: unknown): HostLink | null {
 				folder: str(content, "folder"),
 				maxFiles: num(content, "max_files"),
 				maxBytes: num(content, "max_bytes"),
+				expiresAt: str(content, "expires_at"),
 			}
 		: null;
 }
@@ -74,6 +93,10 @@ interface Pending {
 	resolve: (v: unknown) => void;
 	reject: (e: Error) => void;
 }
+
+const openWindow = (win: Window, url: string) => {
+	win.open(url, "_blank", "noopener,noreferrer");
+};
 
 /** `onContext` gets the host's context (theme, colors) at the start and on
  *  every change. */
@@ -84,15 +107,21 @@ function connectHost(
 	if (win.parent === win) {
 		return {
 			link: Promise.resolve(null),
-			openLink: () => Promise.reject(new Error("no host")),
+			openLink: (url) => openWindow(win, url),
+			canMessage: () => false,
+			message: () => Promise.resolve(false),
+			updateContext: () => undefined,
+			maxHeight: () => undefined,
 			dispose: () => undefined,
 		};
 	}
 
 	let nextId = 1;
 	const pending = new Map<number, Pending>();
-	let resolveLink: (link: HostLink | null) => void = () => undefined;
-	const link = new Promise<HostLink | null>((resolve) => {
+	let capabilities: unknown;
+	let maxHeight: number | undefined;
+	let resolveLink: (link: HostLink | "cancelled") => void = () => undefined;
+	const link = new Promise<HostLink | "cancelled">((resolve) => {
 		resolveLink = resolve;
 	});
 
@@ -105,6 +134,15 @@ function connectHost(
 			pending.set(id, { resolve, reject });
 			post({ id, method, params });
 		});
+
+	/** A host's context, whole or only what changed. */
+	const takeContext = (context: unknown) => {
+		const box = field(context, "containerDimensions");
+		if (isObject(box)) {
+			maxHeight = num(box, "maxHeight") ?? num(box, "height");
+		}
+		onContext(context);
+	};
 
 	const onMessage = (e: MessageEvent) => {
 		if (e.source !== win.parent || !isObject(e.data) || Reflect.get(e.data, "jsonrpc") !== "2.0") {
@@ -124,13 +162,18 @@ function connectHost(
 			}
 			return;
 		}
-		if (method === "ui/notifications/tool-result") {
-			const found = linkFromResult(Reflect.get(msg, "params"));
-			if (found) {
-				resolveLink(found);
-			}
+		if (method !== undefined && (typeof id === "number" || typeof id === "string")) {
+			post(
+				method === "ping" || method === "ui/resource-teardown"
+					? { id, result: {} }
+					: { id, error: { code: METHOD_NOT_FOUND, message: "Method not found" } },
+			);
+		} else if (method === "ui/notifications/tool-result") {
+			resolveLink(linkFromResult(Reflect.get(msg, "params")) ?? "cancelled");
+		} else if (method === "ui/notifications/tool-cancelled") {
+			resolveLink("cancelled");
 		} else if (method === "ui/notifications/host-context-changed") {
-			onContext(Reflect.get(msg, "params"));
+			takeContext(Reflect.get(msg, "params"));
 		}
 	};
 	win.addEventListener("message", onMessage);
@@ -141,7 +184,8 @@ function connectHost(
 		appCapabilities: {},
 	}).then(
 		(result) => {
-			onContext(isObject(result) ? Reflect.get(result, "hostContext") : undefined);
+			capabilities = field(result, "hostCapabilities");
+			takeContext(field(result, "hostContext"));
 			post({ method: "ui/notifications/initialized", params: {} });
 		},
 		// A host that refuses initialize still may send the result; the
@@ -149,31 +193,34 @@ function connectHost(
 		() => undefined,
 	);
 
-	const openLink = (url: string) =>
-		new Promise<void>((resolve, reject) => {
-			const timer = setTimeout(
-				() => reject(new Error("open-link timed out")),
-				OPEN_LINK_TIMEOUT_MS,
-			);
-			request("ui/open-link", { url }).then(
-				(result) => {
-					clearTimeout(timer);
-					if (isObject(result) && Reflect.get(result, "isError") === true) {
-						reject(new Error("host refused open-link"));
-					} else {
-						resolve();
-					}
-				},
-				(e: Error) => {
-					clearTimeout(timer);
-					reject(e);
-				},
-			);
-		});
+	const can = (capability: string) => isObject(field(capabilities, capability));
+	const text = (value: string) => [{ type: "text", text: value }];
 
 	return {
 		link,
-		openLink,
+		openLink(url) {
+			if (can("openLinks")) {
+				// Declined or failed: the host has told the user.
+				request("ui/open-link", { url }).catch(() => undefined);
+			} else {
+				openWindow(win, url);
+			}
+		},
+		canMessage: () => can("message"),
+		message: (value) =>
+			can("message")
+				? request("ui/message", { role: "user", content: text(value) }).then(
+						(result) => field(result, "isError") !== true,
+						() => false,
+					)
+				: Promise.resolve(false),
+		updateContext(value) {
+			if (can("updateModelContext")) {
+				// Refused: the user can still tell the assistant.
+				request("ui/update-model-context", { content: text(value) }).catch(() => undefined);
+			}
+		},
+		maxHeight: () => maxHeight,
 		dispose: () => win.removeEventListener("message", onMessage),
 	};
 }

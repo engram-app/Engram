@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError } from "@/api/client";
+import type { HostBridge } from "./mcp-app";
 import { resetRedeem } from "./redeem";
 import { uploadIntoFolder } from "./upload-file";
 import UploadPage from "./upload-page";
@@ -71,6 +73,20 @@ describe("UploadPage redeem", () => {
 				"This link was already used or has expired. Ask the assistant for a new one.",
 			),
 		);
+	});
+});
+
+describe("UploadPage rate limit", () => {
+	it("says to wait, and a reload still has the token", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("{}", { status: 429 })),
+		);
+		render(<UploadPage />);
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"Too many tries. Wait a minute and reload.",
+		);
+		expect(window.location.hash).toBe("#linktoken123");
 	});
 });
 
@@ -258,7 +274,7 @@ describe("Uploader states", () => {
 		render(<Uploader session={session} />);
 		pick(file("a.txt"), file("b.txt"));
 		expect((await screen.findByRole("alert")).textContent).toBe(
-			"This link expired. Ask the assistant for a new one.",
+			"This link expired or was turned off. Ask the assistant for a new one.",
 		);
 		expect(screen.getAllByText("Not uploaded")).toHaveLength(2);
 		expect(screen.queryByRole("button", { name: "Add more files" })).toBe(null);
@@ -410,5 +426,132 @@ describe("the page and the in-chat box stay apart", () => {
 		]);
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		await screen.findByText("3 files saved to b");
+	});
+});
+
+describe("Uploader when things go wrong", () => {
+	const upload = vi.mocked(uploadIntoFolder);
+	const roomy = { ...session, max_files: 50, max_bytes: 1e6 };
+	const lost = () =>
+		new DirectFallback("storage PUT transport", { cause: new TypeError("Failed to fetch") });
+	const pick = (...names: string[]) =>
+		fireEvent.change(screen.getByLabelText("Choose files"), {
+			target: { files: names.map((n) => new File(["hi"], n)) },
+		});
+	const chat = (more: Partial<HostBridge> = {}): HostBridge => ({
+		link: Promise.resolve(null),
+		openLink: vi.fn(),
+		canMessage: () => true,
+		message: vi.fn(() => Promise.resolve(true)),
+		updateContext: vi.fn(),
+		maxHeight: () => undefined,
+		dispose: vi.fn(),
+		...more,
+	});
+
+	beforeEach(() => {
+		upload.mockClear();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("a connection that stays lost fails that file and carries on with the rest", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		upload.mockImplementation(async (file: File) => {
+			if (file.name === "a.txt") {
+				throw lost();
+			}
+			return { name: file.name };
+		});
+		render(<Uploader session={roomy} />);
+		pick("a.txt", "b.txt");
+		await screen.findByText(/Waiting for your connection/u);
+		await vi.advanceTimersByTimeAsync(120_000);
+		await screen.findByRole("heading", { name: "1 of 2 files saved" });
+		expect(screen.getByText("Connection lost.")).toBeTruthy();
+		upload.mockImplementation(async (file: File) => ({ name: file.name }));
+		fireEvent.click(screen.getByRole("button", { name: "Try again: a.txt" }));
+		await screen.findByRole("heading", { name: "2 files saved" });
+	});
+
+	it("warns before the page closes, only while files upload", async () => {
+		const leaving = () => {
+			const e = new Event("beforeunload", { cancelable: true });
+			window.dispatchEvent(e);
+			return e.defaultPrevented;
+		};
+		let finish: () => void = () => undefined;
+		upload.mockImplementationOnce(
+			(file: File) =>
+				new Promise((resolve) => {
+					finish = () => resolve({ name: file.name });
+				}),
+		);
+		render(<Uploader session={roomy} />);
+		expect(leaving()).toBe(false);
+		pick("a.txt");
+		await waitFor(() => expect(leaving()).toBe(true));
+		act(() => finish());
+		await screen.findByRole("heading", { name: "1 file saved" });
+		expect(leaving()).toBe(false);
+	});
+
+	it("refuses note files before upload", async () => {
+		render(<Uploader session={roomy} />);
+		pick("Plan.MD", "a.txt");
+		await screen.findByRole("heading", { name: "1 file saved" });
+		expect(screen.getByRole("alert").textContent).toBe(
+			"Plan.MD: notes can't be uploaded here. Ask the assistant to save it as a note.",
+		);
+		expect(upload).toHaveBeenCalledTimes(1);
+	});
+
+	it("says the session also ends when idle", () => {
+		render(<Uploader session={roomy} />);
+		expect(
+			screen.getByText(/^This link works until .+, or 30 minutes without activity\.$/u),
+		).toBeTruthy();
+	});
+
+	it("tells the model what was saved after each batch, and the chat only on click", async () => {
+		const host = chat();
+		render(<Uploader session={{ ...roomy, folder: "a/b" }} compact host={host} />);
+		pick("a.txt");
+		const tell = await screen.findByRole("button", { name: "Tell the assistant" });
+		expect(host.updateContext).toHaveBeenLastCalledWith(expect.stringMatching(/a\/b.*a\.txt/su));
+		pick("b.txt");
+		await screen.findByText("2 files saved to b");
+		expect(host.updateContext).toHaveBeenLastCalledWith(expect.stringMatching(/a\.txt.*b\.txt/su));
+		expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+			"Tell the assistant",
+			"Add more files",
+		]);
+		expect(host.message).not.toHaveBeenCalled();
+		expect(tell).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Tell the assistant" }));
+		expect(host.message).toHaveBeenCalledTimes(1);
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Tell the assistant" })).toBe(null),
+		);
+	});
+
+	it("no button to tell the assistant when the host cannot take a message", async () => {
+		render(<Uploader session={roomy} compact host={chat({ canMessage: () => false })} />);
+		pick("a.txt");
+		await screen.findByRole("button", { name: "Add more files" });
+		expect(screen.queryByRole("button", { name: "Tell the assistant" })).toBe(null);
+	});
+
+	it.each([
+		["no maximum", undefined, "button"],
+		["room for all", 900, "button"],
+		["too small for all", 450, "count"],
+	])("%s: the rest of a long list", async (_name, max, as) => {
+		const host = chat({ maxHeight: () => max });
+		render(<Uploader session={roomy} compact host={host} />);
+		pick(...Array.from({ length: 9 }, (_, i) => `${i}.txt`));
+		const rest = await screen.findByText("4 more files");
+		expect(rest.tagName).toBe(as === "button" ? "BUTTON" : "P");
 	});
 });
