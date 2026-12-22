@@ -105,10 +105,23 @@ defmodule Engram.Notes.CanvasShapeTest do
   end
 
   # Prod's setting (`HISTORY_RECORDING` unset).
-  defp history_off! do
-    previous = Application.get_env(:engram, :history_recording)
-    Application.put_env(:engram, :history_recording, false)
-    on_exit(fn -> Application.put_env(:engram, :history_recording, previous) end)
+  defp history_off!, do: app_env!(:history_recording, false)
+
+  # The heal switch as a real room reads it: the registry's supervisor starts
+  # the room, so a `ServiceConfig.put_override/2` of the test process, which
+  # only its `$callers` descendants see, never reaches it.
+  defp heal_switch!(on?), do: app_env!(:canvas_shape_heal, on?)
+
+  defp app_env!(key, value) do
+    previous = Application.fetch_env(:engram, key)
+    Application.put_env(:engram, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:engram, key, old)
+        :error -> Application.delete_env(:engram, key)
+      end
+    end)
   end
 
   defp nodes(text), do: text |> Jason.decode!() |> Map.fetch!("nodes") |> Enum.map(& &1["id"])
@@ -531,7 +544,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   # #3136: a device opens the canvas above, sees no board and adds a card.
   describe "opening a canvas whose board only the stored body holds" do
     setup %{user: u, vault: v} do
-      ServiceConfig.put_override(:canvas_shape_heal, true)
+      heal_switch!(true)
       note = write(u, v, "open.canvas", @json)
       put_state!(u, note.id, CrdtBridge.new_doc())
       on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
@@ -650,7 +663,7 @@ defmodule Engram.Notes.CanvasShapeTest do
     end
 
     test "the switch off: the room is left as it was", %{user: u, note: note} do
-      ServiceConfig.put_override(:canvas_shape_heal, false)
+      heal_switch!(false)
 
       assert shown(open(u, note)) == []
       refute_received {:canvas_healed, _, _}
