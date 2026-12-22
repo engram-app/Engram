@@ -1070,7 +1070,8 @@ jobs:
           wait "$pid_test" || rc_test=$?
           echo "::group::Compile :dev output";  cat "$RUNNER_TEMP/compile-dev.log";  echo "::endgroup::"
           echo "::group::Compile :test output"; cat "$RUNNER_TEMP/compile-test.log"; echo "::endgroup::"
-          [ "$rc_dev" -eq 0 ] && [ "$rc_test" -eq 0 ]
+          # Not `[ dev ] && [ test ]`: set -e ignores a failure left of `&&`.
+          if [ "$rc_dev" -ne 0 ] || [ "$rc_test" -ne 0 ]; then exit 1; fi
           ci/bin/test-nif save "$RUNNER_TEMP/priv-test"
 
   version-check:

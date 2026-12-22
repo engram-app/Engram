@@ -20,9 +20,28 @@ rm -rf priv-test
 ok "restore puts :test's library over :dev's" grep -qx test priv/native/engram_native.so
 ok "its mtime is kept" test "$(stat -c %Y priv/native/engram_native.so)" = 1700000000
 
-restores=$(grep -c 'key: ${{ needs.prebuild-mix.outputs.build-test-key }}' "$WF" || true)
-puts=$(grep -c 'run: ci/bin/test-nif restore priv$' "$WF" || true)
-ok "each of the $restores jobs restoring the :test cache puts it back ($puts)" test "$restores" = "$puts"
+python3 - "$WF" > "$T/compile.sh" <<'PY' || fail=1
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+bad = 0
+for name, job in jobs.items():
+    steps = job.get("steps", [])
+    cache = [i for i, s in enumerate(steps) if "prebuild-mix.outputs.build-test-key" in str(s.get("with", {}).get("key"))]
+    put = [i for i, s in enumerate(steps) if s.get("run") == "ci/bin/test-nif restore priv"]
+    if cache or put:
+        good = len(cache) == len(put) == 1 and put[0] > cache[0]
+        bad += not good
+        print(f"{'ok' if good else 'FAIL'}: {name} puts the :test NIF back after its cache restore", file=sys.stderr)
+run = next(s for s in jobs["prebuild-mix"]["steps"] if str(s.get("name", "")).startswith("Compile :dev"))["run"]
+print("rc_dev=$1 rc_test=$2; ci() { :; }")
+print(run[run.index('if [ "$rc_dev" -ne 0 ] || [ "$rc_test" -ne 0 ]'):].replace("ci/bin/test-nif", ":"))
+sys.exit(bool(bad))
+PY
+verdict() { local rc=0; bash -eo pipefail "$T/compile.sh" "$1" "$2" || rc=$?; [ "$rc" = "$3" ]; }
+export RUNNER_TEMP="$T"
+ok "both compiles green pass prebuild-mix" verdict 0 0 0
+ok "a failed :dev compile fails prebuild-mix" verdict 1 0 1
+ok "a failed :test compile fails prebuild-mix" verdict 0 1 1
 ok "prebuild-mix saves it" grep -q 'ci/bin/test-nif save "$RUNNER_TEMP/priv-test"' "$WF"
 ok "prebuild-mix starts from it" grep -q 'ci/bin/test-nif restore "$RUNNER_TEMP/priv-test"' "$WF"
 exit "$fail"
