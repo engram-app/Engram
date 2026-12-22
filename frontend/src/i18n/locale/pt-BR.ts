@@ -467,6 +467,8 @@ export default {
 	"Payment due {date}": "Pagamento pendente {date}",
 	"Next billing {date}": "Próxima fatura {date}",
 	Clear: "Limpar",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Enviando {name}",
 	"Search vaults": "Buscar cofres",
 	Read: "Ler",
 	Write: "Escrever",
@@ -1342,41 +1344,96 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: escuro",
 	"Theme: system": "Tema: sistema",
-	"Opening your upload link...": "Abrindo seu link de upload...",
-	"Link unavailable": "Link indisponível",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Este link já foi usado ou expirou. Peça ao assistente um novo.",
-	"Drop files here or choose files": "Arraste arquivos aqui ou escolha arquivos",
+	"Saves to {place}": "Salva em {place}",
+	"Saves to your vault": "Salva no seu cofre",
+	"Drop to upload": "Arraste para enviar",
+	"Drop files here": "Arraste arquivos aqui",
+	"Choose files": "Escolher arquivos",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Seu dispositivo só pode selecionar um arquivo por vez. Adicione os arquivos um por um.",
+	"Vault:": "Cofre:",
+	"Path:": "Caminho:",
 	"This browser cannot prepare uploads.": "Este navegador não consegue preparar uploads.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Os uploads deste link foram interrompidos. Peça ao assistente novamente.",
+	"This file is too big to upload.": "Este arquivo é muito grande para enviar.",
+	"Connection lost.": "Conexão perdida.",
 	"A file with this name and five numbered copies already exist.":
 		"Um arquivo com este nome e cinco cópias numeradas já existe.",
-	"Over the limit for this account.": "Ultrapassou o limite para esta conta.",
-	"This link expired. Ask the assistant for a new one.":
-		"Este link expirou. Peça ao assistente um novo.",
-	"Markdown and canvas files are notes, not attachments.":
-		"Arquivos Markdown e canvas são notas, não anexos.",
+	"This account is suspended. Contact support.":
+		"Esta conta está suspensa. Entre em contato com o suporte.",
+	"This vault is read-only for this link.": "Este cofre é somente leitura para este link.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Este link expirou ou foi desativado. Peça ao assistente um novo.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"O envio através deste link foi interrompido. Peça ao assistente um novo link.",
 	"Upload failed.": "Upload falhou.",
+	"{count} more files": {
+		one: "{count} arquivo a mais",
+		many: "{count} arquivos a mais",
+		other: "Mais {count} arquivos",
+	},
+	"Opening your upload link...": "Abrindo seu link de upload...",
+	"Link unavailable": "Link indisponível",
+	"Can't reach Engram": "Não foi possível acessar Engram",
+	"Too many tries. Wait a minute and reload.": "Muitas tentativas. Espere um minuto e recarregue.",
+	"Check your connection, then open the link again.":
+		"Verifique sua conexão e tente abrir o link novamente.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Este link já foi usado ou expirou. Peça ao assistente um novo.",
+	"Tap to choose files": "Toque para escolher arquivos",
+	"Not uploaded": "Não enviado",
 	"{name}: this file type is not allowed.": "{name}: este tipo de arquivo não é permitido.",
+	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
+		"{name}: as notas não podem ser enviadas aqui. Peça ao assistente para salvar como uma nota.",
 	"{name}: over this link's limit.": "{name}: ultrapassou o limite deste link.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Enviando para {vault} / {folder} (dono {owner})",
-	"Uploading to {vault} (owner {owner})": "Enviando para {vault} (dono {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} arquivos e {bytes} restantes. O link expira em {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "{count} arquivo adicionado a {folder}. Você pode fechar esta aba e avisar o assistente.",
-		many: "{count} arquivos adicionados a {folder}. Você pode fechar esta aba e avisar o assistente.",
-		other:
-			"{count} arquivos adicionados a {folder}. Você pode fechar esta aba e avisar o assistente.",
+	"{files} and {bytes} left": "Restam {files} e {bytes}",
+	"{done} of {total} files saved": "{done} de {total} arquivos salvos",
+	Saved: "Salvo",
+	"Saved as {name}": "Salvo como {name}",
+	"Waiting for your connection…": "Aguardando sua conexão…",
+	"Finishing…": "Finalizando…",
+	"Uploading…": "Enviando…",
+	Waiting: "Aguardando",
+	"Try again: {name}": "Tentar novamente: {name}",
+	"Add more files": "Adicionar mais arquivos",
+	"Tell the assistant": "Diga ao assistente",
+	"{done} of {total} files saved to {place}": "{done} de {total} arquivos salvos em {place}",
+	"Upload a file to": "Enviar um arquivo para",
+	"Upload files to": "Enviar arquivos para",
+	"Tell the assistant you are done, or add more files.":
+		"Informe ao assistente que você terminou, ou adicione mais arquivos.",
+	"Tell the assistant you are done.": "Informe ao assistente que você terminou.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Este link funciona até {when}, ou {minutes} minutos sem atividade.",
+	"Vault owner: {owner}": "Proprietário do Cofre: {owner}",
+	"{count} files saved": {
+		one: "{count} arquivo salvo",
+		many: "{count} arquivos salvos",
+		other: "{count} arquivos salvos",
+	},
+	"{count} more files refused.": {
+		one: "Mais {count} arquivo recusado.",
+		many: "Mais {count} de arquivos rejeitados.",
+		other: "Mais {count} arquivos foram rejeitados.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} arquivo salvo em {place}",
+		many: "{count} arquivos salvos em {place}",
+		other: "{count} arquivos salvos em {place}",
 	},
 	"Open upload page": "Abrir página de upload",
+	"Upload files to Engram": "Faça upload de arquivos para o Engram",
 	"Waiting for the assistant...": "Aguardando o assistente...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Uploads não podem ser feitos nesta conversa. Abra a página de upload.",
+	"No upload box was made. Ask again.": "A caixa de upload não foi criada. Tente novamente.",
+	"This upload link has expired. Ask for a new one.":
+		"Este link de upload expirou. Solicite um novo.",
+	"Uploads can't run in this chat.": "Uploads não podem ser executados neste chat.",
+	"Too many tries. Wait a minute and try again.":
+		"Muitas tentativas. Espere um minuto e tente novamente.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Este link de upload já foi usado. {count} arquivo foi salvo.",
+		many: "Este link de upload já foi usado. {count} arquivos foram salvos.",
+		other: "Este link de upload já foi usado. {count} arquivos foram salvos.",
+	},
 	"Click to rename": "Clique para renomear",
 	"File details": "Detalhes do arquivo",
 	Size: "Tamanho",
@@ -1428,15 +1485,12 @@ export default {
 		many: "Carregados {count} arquivos",
 		other: "Carregados {count} arquivos",
 	},
-	"Uploading…": "Enviando…",
 	"Waiting to retry": "Aguardando para tentar novamente",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "desconhecido",
 	"Upload attachments": "Enviar anexos",
 	"No folders yet. Files go to the top of your vault.":
 		"Ainda não há pastas. Os arquivos vão para o topo do seu cofre.",
-	"Uploading {name}": "Enviando {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "desconhecido",
 	"Upload more": "Enviar mais",
 	Upload: "Enviar",
 	"Upgrade to upload attachments": "Faça upgrade para enviar anexos",
@@ -1444,7 +1498,9 @@ export default {
 	"This file is over your plan's size limit.":
 		"Este arquivo excede o limite de tamanho do seu plano.",
 	"Your storage is full.": "Seu armazenamento está cheio.",
-	"Upgrade required": "Upgrade necessário",
+	"This link's limit is reached. Ask the assistant for a new one.":
+		"O limite deste link foi atingido. Peça ao assistente um novo.",
+	"This file can't be uploaded.": "Este arquivo não pode ser carregado.",
 	"Executable files don't sync.": "Arquivos executáveis não são sincronizados.",
 	"Upload failed. Try again.": "Envio falhou. Tente novamente.",
 	"{name}: {reason}": "{name}: {reason}",

@@ -450,6 +450,8 @@ export default {
 	"Payment due {date}": "支払い期日 {date}",
 	"Next billing {date}": "次回の請求 {date}",
 	Clear: "消去",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "{name} のアップロード中",
 	"Search vaults": "保管庫を検索",
 	Read: "閲覧",
 	Write: "編集権限",
@@ -1295,39 +1297,80 @@ export default {
 	"Theme: light": "テーマ: 明るい",
 	"Theme: dark": "テーマ: 濃い",
 	"Theme: system": "テーマ: システム",
-	"Opening your upload link...": "アップロードリンクを開いています...",
-	"Link unavailable": "リンクが利用できません",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"このリンクは既に使用済み、または期限切れです。アシスタントに新しいものを依頼してください。",
-	"Drop files here or choose files": "ここにファイルをドラッグするか、ファイルを選択してください",
+	"Saves to {place}": "{place} に保存",
+	"Saves to your vault": "保管庫に保存",
+	"Drop to upload": "ドラッグしてアップロード",
+	"Drop files here": "ここにファイルをドラッグ",
+	"Choose files": "ファイルを選択",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"デバイスは一度に1つのファイルしか選択できません。ファイルを1つずつ追加してください。",
+	"Vault:": "保管庫:",
+	"Path:": "パス:",
 	"This browser cannot prepare uploads.": "このブラウザではアップロードができません。",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"このリンクからのアップロードは停止しました。アシスタントに再度依頼してください。",
+	"This file is too big to upload.": "ファイルが大きすぎてアップロードできません。",
+	"Connection lost.": "接続が失われました。",
 	"A file with this name and five numbered copies already exist.":
 		"同じ名前のファイルが5つ既に存在します。",
-	"Over the limit for this account.": "このアカウントの制限を超えています。",
-	"This link expired. Ask the assistant for a new one.":
-		"このリンクは期限切れです。アシスタントに新しいものを依頼してください。",
-	"Markdown and canvas files are notes, not attachments.":
-		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
+	"This account is suspended. Contact support.":
+		"このアカウントは停止されています。サポートにお問い合わせください。",
+	"This vault is read-only for this link.": "この保管庫は、このリンクでは読み取り専用です。",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"このリンクは期限切れ、または無効になっています。アシスタントに新しいものを要求してください。",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"このリンクからのアップロードは停止しました。アシスタントに新しいものを依頼してください。",
 	"Upload failed.": "アップロードに失敗しました。",
+	"{count} more files": { other: "{count} 個のファイルを追加" },
+	"Opening your upload link...": "アップロードリンクを開いています...",
+	"Link unavailable": "リンクが利用できません",
+	"Can't reach Engram": "Engram に接続できません",
+	"Too many tries. Wait a minute and reload.":
+		"試行回数が多すぎます。少し待ってから再読み込みしてください。",
+	"Check your connection, then open the link again.": "接続を確認し、再度リンクを開いてください。",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"このリンクは既に使用済み、または期限切れです。アシスタントに新しいものを依頼してください。",
+	"Tap to choose files": "ファイルを選択",
+	"Not uploaded": "アップロードされていません",
 	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
+	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
+		"{name}: ここにはノートとして保存できません。アシスタントにノートとして保存するように指示してください。",
 	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"{vault} / {folder} にアップロード中 (所有者: {owner})",
-	"Uploading to {vault} (owner {owner})": "{vault} へのアップロード中 (所有者: {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} 個のファイルが残っており、{bytes} 個が残っています。リンクの有効期限は {when} です。",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		other:
-			"{folder} に {count} 個のファイルが追加されました。このタブを閉じ、アシスタントに指示してください。",
-	},
+	"{files} and {bytes} left": "{files} と {bytes} 残り",
+	"{done} of {total} files saved": "{total} 個のファイルのうち、{done} 個が保存されました",
+	Saved: "保存済み",
+	"Saved as {name}": "{name} として保存",
+	"Waiting for your connection…": "接続を待機中…",
+	"Finishing…": "処理中…",
+	"Uploading…": "アップロード中…",
+	Waiting: "待機中",
+	"Try again: {name}": "再試行: {name}",
+	"Add more files": "ファイルを追加",
+	"Tell the assistant": "アシスタントに指示",
+	"{done} of {total} files saved to {place}":
+		"{place} に {total} 個のファイルを {done} 個保存しました",
+	"Upload a file to": "へのファイルアップロード",
+	"Upload files to": "へのファイルアップロード",
+	"Tell the assistant you are done, or add more files.":
+		"アシスタントに完了したことを伝え、またはファイルをさらに追加してください。",
+	"Tell the assistant you are done.": "アシスタントに完了したことを伝えてください。",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"このリンクは{when}まで有効です。または、{minutes}分間操作がない場合。",
+	"Vault owner: {owner}": "保管庫の所有者: {owner}",
+	"{count} files saved": { other: "{count} 個のファイルが保存されました" },
+	"{count} more files refused.": { other: "{count} 個のファイルは拒否されました。" },
+	"{count} files saved to {place}": { other: "{count} 個のファイルが {place} に保存されました" },
 	"Open upload page": "アップロード画面を開く",
+	"Upload files to Engram": "ファイルを Engram にアップロードします",
 	"Waiting for the assistant...": "アシスタントの待機中...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"このチャット内でのアップロードはできません。アップロード画面を開いてください。",
+	"No upload box was made. Ask again.":
+		"アップロードボックスが作成されませんでした。再度お試しください。",
+	"This upload link has expired. Ask for a new one.":
+		"このアップロードリンクは期限切れです。新しいものを要求してください。",
+	"Uploads can't run in this chat.": "このチャットではアップロードできません。",
+	"Too many tries. Wait a minute and try again.":
+		"試行回数が上限を超えました。1分待ってから再度お試しください。",
+	"This upload link was already used. {count} files were saved.": {
+		other: "このアップロードリンクはすでに使用されています。{count}個のファイルが保存されました。",
+	},
 	"Click to rename": "名前を変更するにはクリック",
 	"File details": "ファイルの詳細",
 	Size: "サイズ",
@@ -1373,22 +1416,21 @@ export default {
 		other: "{folder} に{count}つのファイルをアップロードしました",
 	},
 	"Uploaded {count} files": { other: "{count}つのファイルをアップロードしました" },
-	"Uploading…": "アップロード中…",
 	"Waiting to retry": "再試行を待機中",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "不明",
 	"Upload attachments": "添付ファイルをアップロード",
 	"No folders yet. Files go to the top of your vault.":
 		"まだフォルダはありません。ファイルは保管庫の一番上に表示されます。",
-	"Uploading {name}": "{name} のアップロード中",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "不明",
 	"Upload more": "さらにアップロード",
 	Upload: "アップロード",
 	"Upgrade to upload attachments": "添付ファイルをアップロードするには、アップグレードしてください",
 	"Free tier: text files only": "無料版：テキストファイルのみ",
 	"This file is over your plan's size limit.": "このファイルは、プランのサイズ制限を超えています。",
 	"Your storage is full.": "ストレージ容量がいっぱいです。",
-	"Upgrade required": "アップグレードが必要です",
+	"This link's limit is reached. Ask the assistant for a new one.":
+		"このリンクの使用回数制限に達しました。アシスタントに新しいものを要求してください。",
+	"This file can't be uploaded.": "このファイルはアップロードできません。",
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",
 	"{name}: {reason}": "{name}: {reason}",

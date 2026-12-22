@@ -454,6 +454,8 @@ export default {
 	"Payment due {date}": "Bayaran perlu {date}",
 	"Next billing {date}": "Bayaran seterusnya {date}",
 	Clear: "Kosongkan",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Memuat naik {name}",
 	"Search vaults": "Cari peti nota",
 	Read: "Baca",
 	Write: "Tulis",
@@ -1299,39 +1301,79 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
-	"Opening your upload link...": "Membuka pautan muat naik anda...",
-	"Link unavailable": "Pautan tidak tersedia",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Pautan ini telah digunakan atau tamat tempoh. Minta pembantu untuk pautan baru.",
-	"Drop files here or choose files": "Seret fail di sini atau pilih fail",
+	"Saves to {place}": "Simpan ke {place}",
+	"Saves to your vault": "Simpan ke peti nota anda",
+	"Drop to upload": "Seret untuk memuat naik",
+	"Drop files here": "Seret fail di sini",
+	"Choose files": "Pilih fail",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Peranti anda hanya boleh memilih satu fail pada satu masa. Tambahkan fail satu persatu.",
+	"Vault:": "Peti Nota:",
+	"Path:": "Laluan:",
 	"This browser cannot prepare uploads.": "Penyemak imbas ini tidak dapat menyediakan muat naik.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Muat naik dari pautan ini telah dihentikan. Minta pembantu sekali lagi.",
+	"This file is too big to upload.": "Fail ini terlalu besar untuk dimuat naik.",
+	"Connection lost.": "Sambungan terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"Fail dengan nama ini dan lima salinan bernombor sudah wujud.",
-	"Over the limit for this account.": "Melebihi had untuk akaun ini.",
-	"This link expired. Ask the assistant for a new one.":
-		"Pautan ini telah tamat tempoh. Minta pembantu untuk pautan baru.",
-	"Markdown and canvas files are notes, not attachments.":
-		"Fail Markdown dan kanvas ialah nota, bukan lampiran.",
+	"This account is suspended. Contact support.": "Akaun ini telah ditangguhkan. Hubungi sokongan.",
+	"This vault is read-only for this link.": "Peti nota ini hanya boleh dibaca melalui pautan ini.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Pautan ini telah tamat tempoh atau telah dimatikan. Minta pembantu untuk pautan baru.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Pemulihan fail dari pautan ini telah dihentikan. Tanya pembantu untuk pautan baru.",
 	"Upload failed.": "Muat naik gagal.",
+	"{count} more files": { other: "{count} fail lagi" },
+	"Opening your upload link...": "Membuka pautan muat naik anda...",
+	"Link unavailable": "Pautan tidak tersedia",
+	"Can't reach Engram": "Tidak dapat mencapai Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Terlalu banyak percubaan. Tunggu sebentar dan muat semula.",
+	"Check your connection, then open the link again.":
+		"Semak sambungan anda, kemudian buka pautan itu sekali lagi.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Pautan ini telah digunakan atau tamat tempoh. Minta pembantu untuk pautan baru.",
+	"Tap to choose files": "Ketik untuk memilih fail",
+	"Not uploaded": "Belum dimuat naik",
 	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
+	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
+		"{name}: nota tidak boleh dimuat naik di sini. Minta pembantu untuk menyimpannya sebagai nota.",
 	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Memuat naik ke {vault} / {folder} (pemilik {owner})",
-	"Uploading to {vault} (owner {owner})": "Sedang memuat naik ke {vault} (pemilik {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} fail dan {bytes} ruang tinggal. Pautan tamat pada {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		other:
-			"{count} fail ditambahkan ke {folder}. Anda boleh menutup tab ini dan memberitahu pembantu.",
-	},
+	"{files} and {bytes} left": "{files} dan {bytes} lagi",
+	"{done} of {total} files saved": "{done} daripada {total} fail telah disimpan",
+	Saved: "Disimpan",
+	"Saved as {name}": "Disimpan sebagai {name}",
+	"Waiting for your connection…": "Menunggu sambungan anda…",
+	"Finishing…": "Selesai…",
+	"Uploading…": "Sedang memuat naik…",
+	Waiting: "Menunggu",
+	"Try again: {name}": "Cuba lagi: {name}",
+	"Add more files": "Tambahkan lebih banyak fail",
+	"Tell the assistant": "Beritahu pembantu",
+	"{done} of {total} files saved to {place}":
+		"{done} daripada {total} fail telah disimpan ke {place}",
+	"Upload a file to": "Muat naik fail ke",
+	"Upload files to": "Muat naik fail ke",
+	"Tell the assistant you are done, or add more files.":
+		"Beritahu pembantu bahawa anda sudah selesai, atau tambahkan lebih banyak fail.",
+	"Tell the assistant you are done.": "Beritahu pembantu bahawa anda sudah selesai.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Pautan ini berfungsi sehingga {when}, atau {minutes} minit tanpa aktiviti.",
+	"Vault owner: {owner}": "Pemilik peti nota: {owner}",
+	"{count} files saved": { other: "{count} fail disimpan" },
+	"{count} more files refused.": { other: "{count} fail lagi ditolak." },
+	"{count} files saved to {place}": { other: "{count} fail disimpan ke dalam {place}" },
 	"Open upload page": "Buka halaman muat naik",
+	"Upload files to Engram": "Muat naik fail ke Engram",
 	"Waiting for the assistant...": "Menunggu pembantu...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Muat naik tidak boleh dijalankan dalam tetingkap ini. Buka halaman muat naik.",
+	"No upload box was made. Ask again.": "Kotak muat naik tidak dibuat. Tanya sekali lagi.",
+	"This upload link has expired. Ask for a new one.":
+		"Pautan muat naik ini telah tamat tempoh. Minta yang baharu.",
+	"Uploads can't run in this chat.": "Muat naik tidak boleh dijalankan dalam perbualan ini.",
+	"Too many tries. Wait a minute and try again.":
+		"Terlalu banyak percubaan. Tunggu satu minit dan cuba lagi.",
+	"This upload link was already used. {count} files were saved.": {
+		other: "Pautan muat naik ini telah digunakan. {count} fail telah disimpan.",
+	},
 	"Click to rename": "Klik untuk menukar nama",
 	"File details": "Butiran fail",
 	Size: "Saiz",
@@ -1374,22 +1416,21 @@ export default {
 	"Uploaded {name}": "Telah dimuat naik {name}",
 	"Uploaded {count} files to {folder}": { other: "Dimuat naik {count} fail ke {folder}" },
 	"Uploaded {count} files": { other: "Dimuat naik {count} fail" },
-	"Uploading…": "Sedang memuat naik…",
 	"Waiting to retry": "Menunggu untuk cuba semula",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "tidak diketahui",
 	"Upload attachments": "Muat naik lampiran",
 	"No folders yet. Files go to the top of your vault.":
 		"Tiada folder lagi. Fail akan berada di bahagian atas peti nota anda.",
-	"Uploading {name}": "Memuat naik {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "tidak diketahui",
 	"Upload more": "Muat naik lebih banyak",
 	Upload: "Muat naik",
 	"Upgrade to upload attachments": "Tingkatkan untuk memuat naik lampiran",
 	"Free tier: text files only": "Pakej percuma: hanya fail teks",
 	"This file is over your plan's size limit.": "Fail ini melebihi had saiz langganan anda.",
 	"Your storage is full.": "Ruang penyimpanan anda sudah penuh.",
-	"Upgrade required": "Peningkatan diperlukan",
+	"This link's limit is reached. Ask the assistant for a new one.":
+		"Had pautan ini telah dicapai. Minta pembantu untuk mendapatkan yang baharu.",
+	"This file can't be uploaded.": "Fail ini tidak boleh dimuat naik.",
 	"Executable files don't sync.": "Fail boleh laksana tidak akan disegerakkan.",
 	"Upload failed. Try again.": "Muat naik gagal. Cuba lagi.",
 	"{name}: {reason}": "{name}: {reason}",
