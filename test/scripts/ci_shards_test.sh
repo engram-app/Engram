@@ -4,7 +4,8 @@
 # Every ExUnit partition must run exactly once, on both CPUs, and the required
 # `unit-tests` check must go red when a shard does. A shard missing from the
 # matrix would otherwise drop its tests with every check green. The same for
-# the e2e shards, whose collectors keep the names the prod release gate reads.
+# the e2e shards, whose collectors keep the names the prod release gate reads,
+# and the vitest shards behind `frontend-lint`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +47,27 @@ expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a me
 for job in ("exunit", "lint"):
     save = next(s for s in jobs[job]["steps"] if str(s.get("name", "")).startswith("Save deps"))
     expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
+
+# The SPA suite: `frontend-lint` collects the `frontend-shard` matrix.
+fe, fec = jobs["frontend-shard"], jobs["frontend-lint"]
+n = int(fe["env"]["SHARDS"])
+expect(fe["strategy"]["matrix"] == {"shard": list(range(1, n + 1))}, f"frontend matrix is 1..SHARDS ({n})")
+vitest = [s for s in fe["steps"] if "bun run test" in str(s.get("run", ""))]
+expect(len(vitest) == 1 and '"--shard=${{ matrix.shard }}/$SHARDS"' in vitest[0]["run"],
+       "vitest splits by matrix.shard over SHARDS")
+expect("matrix.shard" not in vitest[0]["if"], "every frontend shard runs vitest")
+fe_skip = "github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'"
+expect(fe["if"] == fe_skip, "frontend-shard skips only on dispatch or a marker hit")
+expect(fec["if"] == "${{ !cancelled() && " + fe_skip + " }}",
+       "frontend-lint runs (and fails) when a shard failed, instead of skipping")
+expect('"${{ needs.frontend-shard.result }}" = success' in fec["steps"][0]["run"],
+       "frontend-lint fails unless every shard succeeded")
+expect(fec["outputs"]["ran"] == "${{ " + " && ".join(
+    f"needs.frontend-shard.outputs.ran{i} == 'true'" for i in range(1, n + 1)) + " }}",
+    "the frontend-lint marker needs every shard to have run")
+guard = next(s for s in fe["steps"] if s.get("id") == "guard")["run"]
+expect(sorted(fe["outputs"]) == [f"ran{i}" for i in range(1, n + 1)]
+       and 'echo "ran${{ matrix.shard }}=true"' in guard, "each shard reports its own `ran`")
 
 for suite in ("e2e-clerk", "e2e-crdt"):
     shard, collect = jobs[suite + "-shard"], jobs[suite]

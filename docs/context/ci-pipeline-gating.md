@@ -63,7 +63,7 @@ e2e matrix.
 | `unit-tests` | `mix test` — includes the CRDT head-consistency property test (deterministic convergence proof) |
 | `native` | Rust checks for native/: rustfmt, two release clippy passes, cargo tests + benches, wasm32 no-import guard. Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
 | `lint` | format + credo + compile-warnings-as-errors |
-| `frontend-lint` | SPA build/lint + legal-manifest hash (skipped on cross-repo dispatch) |
+| `frontend-shard` / `frontend-lint` | SPA build/lint + legal-manifest hash, vitest in 2 shards; `frontend-lint` collects them (skipped on cross-repo dispatch) |
 | `e2e-lint` | lint of the e2e harness |
 | `storage-database` | storage + DB-layer tests |
 | `static-checks` | dialyzer / static analysis |
@@ -109,7 +109,7 @@ an e2e suite that waited for lint finished last.
   `ci/bin/exunit-plan --refresh <logs>`. `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
-- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
+- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-shard`, `frontend-lint`, and the
   small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
@@ -154,7 +154,7 @@ internally decides a flaky e2e is a `::warning::` while a red unit-test is
 
 `ci`'s `needs` (verified 2026-12-21): `[fingerprint, prebuild-ci-image,
 version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates,
-lint, frontend-lint, e2e-lint, storage-database, migration-gates,
+lint, frontend-shard, frontend-lint, e2e-lint, storage-database, migration-gates,
 static-checks, record-gates]` (the last for its timing, not its result). It exits non-zero if a
 **deterministic** need failed, if `fingerprint` itself did not succeed (every
 gate skipped, nothing verified), or if `e2e-target-suite` is set (a targeted

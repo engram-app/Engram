@@ -4840,8 +4840,8 @@ jobs:
         working-directory: e2e
         run: python3 -m ruff check --output-format=github .
 
-  frontend-lint:
-    name: frontend lint+types+unit
+  frontend-shard:
+    name: frontend shard (${{ matrix.shard }})
     # Skip on cross-repo plugin dispatch — the plugin cannot regress the SPA.
     # Fingerprinted: skips when this exact frontend/ + email-strings content
     # already passed (any branch, incl. the squash-merge to main).
@@ -4851,9 +4851,19 @@ jobs:
     # are for e2e. `record-gates` saves the marker.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      # Every red test in one run, not only the first shard's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SHARDS: "2"  # length of matrix.shard; ci_shards_test.sh pins it
+    # One key per shard: each runs the guard itself, and `origin/main` can move
+    # between them. Matrix outputs merge by key.
     outputs:
-      ran: ${{ steps.guard.outputs.skip != 'true' }}
-    # The full SPA PR gate, one bun install:
+      ran1: ${{ steps.guard.outputs.ran1 }}
+      ran2: ${{ steps.guard.outputs.ran2 }}
+    # The full SPA PR gate; shard 1 also runs the static checks:
     #   - Biome lint + format check (`bun run ci` → `biome ci .`) with
     #     --error-on-warnings, so every enabled rule and any format drift
     #     fails the PR. The ruleset is curated max-strict with a ratchet
@@ -4876,6 +4886,7 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             echo "On main — running lint unconditionally."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch origin main --depth=50 >/dev/null 2>&1 || true
@@ -4890,6 +4901,7 @@ jobs:
           else
             echo "frontend/ changed — running lint."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Resolve latest ourselves for the same reason as static-checks above: a
@@ -4921,7 +4933,7 @@ jobs:
       # (oven-sh/bun#18411). It only takes effect while the lockfile stays
       # portable, which is exactly what this step enforces.
       - name: No private-registry URLs in bun.lock
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -4938,7 +4950,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Biome check (lint + format, --error-on-warnings)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run ci
 
@@ -4948,7 +4960,7 @@ jobs:
       # these runners don't have — bun run executes the local bin under bun,
       # the same mechanism deploy-frontend's build:saas already relies on.
       - name: Typecheck (tsc --noEmit)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run tsc --noEmit
 
@@ -4969,7 +4981,7 @@ jobs:
         working-directory: frontend
         run: |
           echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg)"
-          bun run test --maxWorkers=3
+          bun run test --maxWorkers=3 "--shard=${{ matrix.shard }}/$SHARDS"
 
       # Dockerfile:42-46 exists so self-host images never carry the SaaS
       # PostHog token. That's a comment, not an enforcement — this proves it
@@ -4992,7 +5004,7 @@ jobs:
       # third-party SDK's own source, not a real leak. The key is the actual
       # secret and the only thing that turns that inert code live.
       - name: Self-host bundle carries no PostHog key leakage, initial JS under budget
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -5012,7 +5024,20 @@ jobs:
           # stays under budget (scripts/check-bundle-budget.ts).
           bun scripts/check-bundle-budget.ts "$OUT"
 
-
+  # Keeps the name the two shards replaced, so the required check is unchanged.
+  frontend-lint:
+    name: frontend lint+types+unit
+    needs: [fingerprint, frontend-shard]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ran: ${{ needs.frontend-shard.outputs.ran1 == 'true' && needs.frontend-shard.outputs.ran2 == 'true' }}
+    steps:
+      - name: Every frontend shard passed
+        run: |
+          echo "frontend-shard=${{ needs.frontend-shard.result }}"
+          [ "${{ needs.frontend-shard.result }}" = success ]
 
   e2e-browser-shard:
     # The Playwright suite, one worker per machine (playwright.config.ts: two
@@ -5279,7 +5304,7 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too. record-gates: see that job.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-shard, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
     runs-on: ubuntu-24.04
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
@@ -5356,6 +5381,7 @@ jobs:
             "exunit:${{ needs.exunit.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "db-gates:${{ needs.db-gates.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
+            "frontend-shard:${{ needs.frontend-shard.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
             "storage-database:${{ needs.storage-database.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-storage-database == 'true' || needs.prebuild-ci-image.result == 'skipped' }}" \

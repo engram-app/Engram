@@ -93,7 +93,7 @@ for job in ("e2e-clerk-shard", "e2e-crdt-shard", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
-for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
+for job in ("lint", "db-gates", "frontend-shard", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
     expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
 
