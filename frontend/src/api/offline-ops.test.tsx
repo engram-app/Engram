@@ -5,8 +5,9 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IndexeddbPersistence } from "y-indexeddb";
 import * as syncProtocol from "y-protocols/sync";
-import { Doc, encodeStateAsUpdate } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
 import { englishT } from "@/i18n/translate";
 import { type CrdtOp, CrdtOpQueue } from "../crdt/op-queue";
 import { CrdtOpQueueController } from "../crdt/op-queue-controller";
@@ -17,7 +18,18 @@ import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
 import { ApiError } from "./client";
 import type { VaultTree } from "./queries";
-import { useCreateNote, useDeleteNote, useNote, useRenameNote, useVaultNotes } from "./queries";
+import {
+	useBatchDeleteNotes,
+	useBatchMoveNotes,
+	useCreateNote,
+	useDeleteFolder,
+	useDeleteNote,
+	useDuplicateNote,
+	useNote,
+	useRenameNote,
+	useVaultNotes,
+} from "./queries";
+import { requestVaultId } from "./request-vault";
 
 // #3223: what a user does without a connection must reach the server later. The
 // hooks, connection wiring, op queue, saved queue and local document store are
@@ -41,6 +53,10 @@ const h = vi.hoisted(() => ({
 	hold: new Set<string>(),
 	refuse: new Map<string, string>(),
 	toast: vi.fn(),
+	/** Whole-list reads, REST deletes with their vault, and a held source read. */
+	treeReads: 0,
+	deletes: [] as string[],
+	source: Promise.resolve(),
 }));
 const server = h.server as Map<string, Row>;
 
@@ -140,9 +156,17 @@ vi.mock("@/lib/notify", () => ({ notify: { error: h.toast, success: vi.fn() } })
 vi.mock("./client", async () => ({
 	...(await vi.importActual<object>("./client")),
 	api: {
+		del: async (path: string) => {
+			h.deletes.push(`${requestVaultId()} ${path}`);
+		},
 		get: async (path: string) => {
 			const [, id] = path.split("/notes/by-id/");
+			if (id === undefined && path.startsWith("/notes/")) {
+				await h.source;
+				return { id: "src", path: "src.md", content: "Its text" };
+			}
 			if (id === undefined) {
+				h.treeReads += 1;
 				return tree();
 			}
 			const row = server.get(id);
@@ -194,6 +218,10 @@ async function openPage({ noteId = null as string | null, userId = "u" } = {}) {
 			create: useCreateNote(),
 			del: useDeleteNote(),
 			rename: useRenameNote(),
+			move: useBatchMoveNotes(),
+			batchDelete: useBatchDeleteNotes(),
+			duplicate: useDuplicateNote(),
+			deleteFolder: useDeleteFolder(),
 			notes: useVaultNotes(),
 			note: useNote(noteId),
 		}),
@@ -206,6 +234,7 @@ async function openPage({ noteId = null as string | null, userId = "u" } = {}) {
 	await settle();
 	return {
 		result,
+		qc,
 		list: () => qc.getQueryData<VaultTree>(["vault-tree", vaultId])?.notes.map((n) => n.path),
 		connect: async () => {
 			onlineManager.setOnline(true);
@@ -242,6 +271,7 @@ beforeEach(() => {
 	h.pushes.length = 0;
 	h.hold.clear();
 	h.refuse.clear();
+	h.deletes.length = 0;
 	h.toast.mockClear();
 });
 afterEach(() => {
@@ -744,4 +774,230 @@ it("sends nothing into a dropped connection, where it would go out unchecked lat
 	put("old", "old.md", "2027-02-02T00:00:00Z", server.get("old")?.doc);
 	await page.connect();
 	expect(server.has("old")).toBe(true);
+});
+
+/** The user switches vault. The page and its React Query client live on. */
+async function switchVault(page: Page, vault: string) {
+	disconnectChannel();
+	vaultId = vault;
+	h.joins.length = 0;
+	act(() => setActiveVaultId(vault));
+	await connectChannel({
+		userId: "u",
+		vaultId: vault,
+		getToken: async () => "tok",
+		queryClient: page.qc,
+		t: englishT,
+	});
+}
+const renameOld = (page: Page) =>
+	page.result.current.rename.mutate({ id: "old", old_path: "old.md", new_path: "mine.md" });
+const moveOld = (page: Page) =>
+	page.result.current.move.mutate({ ids: ["old"], target_folder: "Dir", paths: { old: "old.md" } });
+
+describe.each([
+	{ what: "rename", run: renameOld, target: "mine.md" },
+	{ what: "move", run: moveOld, target: "Dir/old.md" },
+])("a $what made while the browser is offline", ({ run, target }) => {
+	it("stays in its own vault, and is made there later", async () => {
+		const mine = vaultId;
+		put("old", "old.md");
+		onlineManager.setOnline(false);
+		const page = await openPage();
+		act(() => run(page));
+		await settle();
+		await switchVault(page, "vault-B");
+		await page.connect();
+		expect(creates()).toEqual([]);
+		await switchVault(page, mine);
+		await page.connect();
+		expect(server.get("old")?.path).toBe(target);
+	});
+
+	it("does not undo a newer rename", async () => {
+		put("old", "old.md");
+		const page = await openPage();
+		await page.connect();
+		act(() => h.drops.at(-1)?.());
+		act(() => onlineManager.setOnline(false));
+		act(() => run(page));
+		await settle();
+		later(60);
+		put("old", "newer.md");
+		await page.connect();
+		expect(server.get("old")?.path).toBe("newer.md");
+	});
+});
+
+it("rename then delete while the browser is offline: the note is deleted", async () => {
+	put("old", "old.md");
+	onlineManager.setOnline(false);
+	const page = await openPage();
+	act(() => renameOld(page));
+	await settle();
+	act(() => page.result.current.del.mutate({ id: "old", path: "mine.md" }));
+	await settle();
+	await page.connect();
+	// A rename let go after the delete would be sent on the next tick.
+	await act(() => new Promise<void>((r) => setTimeout(r, 5500)));
+	expect(server.size).toBe(0);
+}, 20_000);
+
+it("a folder deleted while the browser is offline is deleted in its own vault only", async () => {
+	const mine = vaultId;
+	onlineManager.setOnline(false);
+	const page = await openPage();
+	act(() => page.result.current.deleteFolder.mutate({ path: "Archive" }));
+	await settle();
+	expect(h.deletes).toEqual([]);
+	await switchVault(page, "vault-B");
+	await page.connect();
+	expect(h.deletes).toEqual([`${mine} /folders/Archive?recursive=true`]);
+});
+
+it("a copy does not land in the vault the user switched to meanwhile", async () => {
+	put("src", "src.md");
+	const page = await openPage();
+	await page.connect();
+	let read: () => void = () => undefined;
+	h.source = new Promise<void>((r) => {
+		read = r;
+	});
+	act(() => page.result.current.duplicate.mutate({ src_path: "src.md", new_path: "copy.md" }));
+	await settle();
+	await switchVault(page, "vault-B");
+	await page.connect();
+	read();
+	await settle();
+	expect(creates()).toEqual([]);
+	expect(h.toast).toHaveBeenCalledTimes(1);
+});
+
+it("a late delete goes by what the user had seen, not by what synced in since", async () => {
+	const page = await openPage();
+	await createAndType(page);
+	await page.connect();
+	act(() => h.drops.at(-1)?.());
+	act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+	await settle();
+	const row = server.get(NEW());
+	row?.doc.getText("content").insert(0, "Theirs. ");
+	// The open note catches up first when the connection is back.
+	applyUpdate((await openDoc(NEW()))?.doc as Doc, encodeStateAsUpdate(row?.doc as Doc), "test");
+	put(NEW(), "Untitled.md", "2027-03-01T00:00:00Z", row?.doc);
+	await page.connect();
+	expect(text(NEW())).toBe("Theirs. One. Two. Three.");
+	expect(h.toast).toHaveBeenCalledTimes(1);
+});
+
+it("an empty new note whose create was never answered can be deleted", async () => {
+	const page = await openPage();
+	act(() => page.result.current.create.mutate({ folder: "", id: NEW() }));
+	await settle();
+	await openDoc(NEW());
+	h.hold.add("crdt_create");
+	await page.connect();
+	put(NEW(), "Untitled.md");
+	act(() => h.drops.at(-1)?.());
+	act(() => creates()[0]?.reply("timeout"));
+	await settle();
+	h.hold.clear();
+	act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+	await settle();
+	await page.connect();
+	expect(server.size).toBe(0);
+	expect(h.toast).not.toHaveBeenCalled();
+});
+
+it("deleting 50 notes does not read the whole list 50 times", async () => {
+	const ids = Array.from({ length: 50 }, (_, i) => `n${i}`);
+	for (const id of ids) {
+		put(id, `${id}.md`);
+	}
+	const page = await openPage();
+	await page.connect();
+	h.treeReads = 0;
+	act(() => page.result.current.batchDelete.mutate({ ids }));
+	await act(() => vi.waitFor(() => expect(server.size).toBe(0), 15_000));
+	await settle();
+	expect(h.treeReads).toBeLessThan(4);
+}, 20_000);
+
+it("two unsent notes get two names at once", async () => {
+	const page = await openPage();
+	act(() => page.result.current.create.mutate({ folder: "", id: NEW() }));
+	await settle();
+	act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
+	await settle();
+	expect(page.list()?.sort()).toEqual(["Untitled 1.md", "Untitled.md"]);
+	await page.connect();
+	expect(creates()).toHaveLength(2);
+});
+
+it("after an upgrade, an accepted new note wakes the ones that waited", async () => {
+	const page = await openPage();
+	h.refuse.set("crdt_create", "notes_cap_reached");
+	act(() => page.result.current.create.mutate({ folder: "", id: NEW() }));
+	await settle();
+	await page.connect();
+	h.refuse.clear();
+	act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
+	await act(() => vi.waitFor(() => expect(server.size).toBe(2), 8000));
+}, 20_000);
+
+describe("another tab", () => {
+	it("typed into the same unsent note and closed: its text is sent too", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		const doc = new Doc();
+		const theirs = new IndexeddbPersistence(`engram-crdt/${NEW()}`, doc);
+		await theirs.whenSynced;
+		doc.getText("content").insert(0, "Tab two. ");
+		await settle();
+		await theirs.destroy();
+		await page.connect();
+		expect(text(NEW())).toContain("Tab two. ");
+		expect(text(NEW())).toContain("One. Two. Three.");
+	});
+
+	it("made the note and closed before its text was sent: this one sends it", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		closeDoc(NEW());
+		const other = createIndexedDbPersister("u", vaultId);
+		const [made] = await other.load();
+		put(NEW(), "Untitled.md");
+		await other.save([{ ...(made as CrdtOp), id: "text-op", kind: "text", genesis: undefined }]);
+		await page.connect();
+		expect(text(NEW())).toBe("One. Two. Three.");
+	});
+
+	it("of the previous version neither reads nor wipes what this one saved", async () => {
+		const store = async (run: (s: IDBObjectStore) => IDBRequest) => {
+			const db = await new Promise<IDBDatabase>((resolve) => {
+				const req = indexedDB.open("engram-crdt-queue", 1);
+				req.onsuccess = () => resolve(req.result);
+			});
+			const req = run(db.transaction("ops", "readwrite").objectStore("ops"));
+			await new Promise((resolve) => {
+				req.onsuccess = resolve;
+			});
+			db.close();
+			return req.result as unknown;
+		};
+		const page = await openPage();
+		await createAndType(page);
+		expect(await store((s) => s.get(`u:${vaultId}`))).toBeUndefined();
+		await store((s) => s.put([], `u:${vaultId}`)); // it saves its own, empty list
+		await page.connect();
+		expect(text(NEW())).toBe("One. Two. Three.");
+
+		// What it had saved itself is taken over, once.
+		page.close();
+		const old = { id: "o", kind: "create", docId: OTHER, payload: { path: "Theirs.md" } };
+		await store((s) => s.put([{ ...old, enqueuedAt: Date.now(), attempts: 0 }], `u:${vaultId}`));
+		await (await openPage()).connect();
+		expect(server.get(OTHER)?.path).toBe("Theirs.md");
+		expect(await store((s) => s.get(`u:${vaultId}`))).toBeUndefined();
+	});
 });

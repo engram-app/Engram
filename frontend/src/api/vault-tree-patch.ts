@@ -130,12 +130,22 @@ export function applyHeldOps(tree: VaultTree, ops: readonly CrdtOp[]): VaultTree
 	return next;
 }
 
-/** `path`, or the next free name beside it ("Trip 1.md"). `path` itself counts
- *  as taken: the server just said so, and the tree may not know yet. */
-export function nextFreePath(tree: VaultTree | undefined, path: string): string {
+/** File names used in `folder` by any note but `ownId`, whose own row must not
+ *  bump the name it is getting. Unsent notes count: they will need their names. */
+export function takenNames(
+	tree: VaultTree | undefined,
+	folder: string,
+	ownId: string,
+): Set<string> {
+	const others = (tree?.notes ?? []).filter((n) => n.id !== ownId && dirOf(n.path) === folder);
+	return new Set(others.map((n) => baseOf(n.path)));
+}
+
+/** The next free name beside `path` ("Trip 1.md"). `path` itself counts as
+ *  taken: the server just said so, and the tree may not know yet. */
+export function nextFreePath(tree: VaultTree | undefined, path: string, ownId: string): string {
 	const dir = dirOf(path);
-	const beside = (tree?.notes ?? []).filter((n) => dirOf(n.path) === dir);
-	const taken = new Set([baseOf(path), ...beside.map((n) => baseOf(n.path))]);
+	const taken = takenNames(tree, dir, ownId).add(baseOf(path));
 	return joinPath(dir, collideBump(taken, baseOf(path)));
 }
 

@@ -125,6 +125,27 @@ export class CrdtManager {
 		return this.docs.has(this.docId(noteId));
 	}
 
+	/** The note's doc if it is open. */
+	liveDoc(noteId: string): Y.Doc | undefined {
+		return this.docs.get(this.docId(noteId))?.doc;
+	}
+
+	/** Bring what other tabs stored for an open note into its doc. */
+	async pullStored(noteId: string): Promise<void> {
+		if (!this.hasDoc(noteId)) {
+			return;
+		}
+		const stored = new Y.Doc();
+		const persistence = new IndexeddbPersistence(CRDT_IDB_PREFIX + this.docId(noteId), stored);
+		await persistence.whenSynced;
+		const update = Y.encodeStateAsUpdate(stored);
+		await persistence.destroy();
+		stored.destroy();
+		if (this.hasDoc(noteId)) {
+			await this.applyRemoteUpdate(noteId, update);
+		}
+	}
+
 	closeDoc(noteId: string): void {
 		const id = this.docId(noteId);
 		const e = this.docs.get(id);

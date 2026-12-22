@@ -68,16 +68,19 @@ export interface CrdtOpQueueControllerDeps {
 	/** An op that waited was already handled by another tab: not sent. */
 	onHandledElsewhere?: (op: CrdtOp) => void;
 	/** An op reached the server. */
-	onDelivered?: (op: CrdtOp) => void;
+	onDelivered?: (op: CrdtOp, claimed: boolean) => void;
 	/** Another note took a new note's path: the next one to try. Without this the
 	 *  caller gets the other note's id. */
-	nextPath?: (path: string) => string;
+	nextPath?: (path: string, docId: string) => string;
 	/** A new note or a delete keeps failing and keeps being retried. */
 	onStuck?: (op: CrdtOp) => void;
 	/** The server will not take a new note or its text. It stays queued. */
 	onRefused?: (op: CrdtOp, reason: string) => void;
 	serverRow?: (docId: string) => Promise<ServerRow | null>;
-	stateVector?: (docId: string) => Promise<string | null>;
+	/** Not a promise if the note is open, so later edits cannot get in. */
+	stateVector?: (docId: string) => string | null | Promise<string | null>;
+	/** A pass over the queue ended. */
+	onFlushed?: () => void;
 	/** A transient plan-limit block — surface once (upgrade toast). */
 	onLimitSurfaced: (op: CrdtOp, reason: string) => void;
 	persister: Persister;
@@ -94,6 +97,7 @@ export class CrdtOpQueueController {
 	private readonly onDelivered: CrdtOpQueueControllerDeps["onDelivered"];
 	private readonly nextPath: CrdtOpQueueControllerDeps["nextPath"];
 	private readonly scope: string | undefined;
+	private readonly stateVector: CrdtOpQueueControllerDeps["stateVector"];
 	/** The op being sent, so its ack can be matched to it. */
 	private sending: CrdtOp | null = null;
 	private readonly mintId: () => string;
@@ -108,6 +112,7 @@ export class CrdtOpQueueController {
 		this.onDelivered = deps.onDelivered;
 		this.nextPath = deps.nextPath;
 		this.scope = deps.scope;
+		this.stateVector = deps.stateVector;
 		this.mintId = deps.mintId;
 		this.now = deps.now ?? (() => Date.now());
 		this.tickMs = deps.tickMs ?? TICK_MS;
@@ -145,8 +150,17 @@ export class CrdtOpQueueController {
 			send: async (op) => {
 				// The tab that sent it first may have renamed or deleted the note since.
 				if (op.held && (await this.persister.takenOver(op.id))) {
-					this.settleResolve(op.docId, op.kind === "delete" ? { doc_id: op.docId } : op.docId);
-					deps.onHandledElsewhere?.(op);
+					// It may have left the next step, e.g. the note's text, and be gone.
+					const next = await this.persister.adopt(op.docId);
+					if (this.isCurrent(op)) {
+						this.settleResolve(op.docId, op.kind === "delete" ? { doc_id: op.docId } : op.docId);
+						deps.onHandledElsewhere?.(op);
+						if (next) {
+							const fresh = { enqueuedAt: this.now(), attempts: 0, held: true };
+							this.queue.follow({ ...next, ...fresh, scope: this.scope });
+							this.kickAfterFlush();
+						}
+					}
 					return "ok"; // remove from the queue
 				}
 				this.sending = op;
@@ -155,6 +169,7 @@ export class CrdtOpQueueController {
 			now: this.now,
 			options: deps.queueOptions,
 			onStuck: deps.onStuck,
+			onFlushed: deps.onFlushed,
 			// It stays queued with nothing more to wait for: free the caller.
 			onRest: (op) => this.settleReject(op.docId, new CrdtOpError(OP_SAVED, opEvent(op))),
 			onDrop: (op, reason) => {
@@ -181,6 +196,7 @@ export class CrdtOpQueueController {
 			this.refuse(this.refusedReason);
 		}
 		this.tickTimer = setInterval(() => this.kickTick(), this.tickMs);
+		this.kickTick(); // the join may have come first
 	}
 
 	/** Drive a flush, swallowing errors — retries resume on the next tick. */
@@ -269,7 +285,8 @@ export class CrdtOpQueueController {
 		row?: { path: string; updated_at: string },
 	): Promise<{ doc_id: string }> {
 		const payload = row ? { path: row.path } : {};
-		return this.enqueue({ kind: "delete", docId, payload, seen: row?.updated_at }, (v) => {
+		const spec = { kind: "delete" as const, docId, payload, seen: row?.updated_at };
+		return this.enqueue({ ...spec, ...this.whatUserHas(docId) }, (v) => {
 			if (typeof v !== "object" || v === null || !("doc_id" in v) || typeof v.doc_id !== "string") {
 				throw new CrdtOpError("bad_ack", `crdt_op:${docId}`);
 			}
@@ -277,11 +294,38 @@ export class CrdtOpQueueController {
 		});
 	}
 
+	/** The state vector for a delete being made now. A note that is not open is
+	 *  read from disk, and the op gets it a moment later. */
+	private whatUserHas(docId: string): Pick<CrdtOp, "baseSv"> {
+		const sv = this.stateVector?.(docId);
+		if (!(sv instanceof Promise)) {
+			return { baseSv: sv };
+		}
+		sv.then(
+			(baseSv) => {
+				const op = this.queue.all().find((o) => o.docId === docId && o.kind === "delete");
+				if (op && op.baseSv === undefined) {
+					op.baseSv = baseSv;
+					this.queue.touch();
+				}
+			},
+			() => {
+				// unreadable now: it is read again when the op is sent
+			},
+		);
+		return {};
+	}
+
+	/** A pass over the queue is running. */
+	isSending(): boolean {
+		return this.queue.isFlushing();
+	}
+
 	// `parse` is what makes the deferred map monomorphic: it holds
 	// Deferred<unknown>, and each caller says how to turn an ack into its own T.
 	// A malformed ack rejects the op instead of resolving it with a wrong shape.
 	private enqueue<T>(
-		spec: Pick<CrdtOp, "kind" | "docId" | "payload" | "genesis" | "from" | "seen">,
+		spec: Pick<CrdtOp, "kind" | "docId" | "payload" | "genesis" | "from" | "seen" | "baseSv">,
 		parse: (v: unknown) => T,
 	): Promise<T> {
 		if (this.refusedReason !== null) {
@@ -329,8 +373,8 @@ export class CrdtOpQueueController {
 	private delivered(value: unknown): void {
 		const op = this.sending;
 		if (op && this.isCurrent(op)) {
-			this.settleResolve(op.docId, value);
-			this.onDelivered?.(op);
+			const claimed = this.settleResolve(op.docId, value);
+			this.onDelivered?.(op, claimed);
 			this.queueText(op);
 		}
 	}
@@ -370,7 +414,7 @@ export class CrdtOpQueueController {
 			this.queue.enqueue({
 				...op,
 				id: this.mintId(),
-				payload: { path: this.nextPath(path) },
+				payload: { path: this.nextPath(path, op.docId) },
 				attempts: op.attempts + 1,
 			});
 			this.kickAfterFlush();
@@ -378,12 +422,12 @@ export class CrdtOpQueueController {
 		return true;
 	}
 
-	private settleResolve(docId: string, value: unknown): void {
+	/** False when no caller waits for `docId`. */
+	private settleResolve(docId: string, value: unknown): boolean {
 		const d = this.deferreds.get(docId);
-		if (d) {
-			this.deferreds.delete(docId);
-			d.resolve(value);
-		}
+		this.deferreds.delete(docId);
+		d?.resolve(value);
+		return d !== undefined;
 	}
 
 	/** False when no caller waits for `docId`. */

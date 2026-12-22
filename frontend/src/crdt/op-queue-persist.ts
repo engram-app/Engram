@@ -110,6 +110,31 @@ function merge(
 	});
 }
 
+/** Put an earlier version's list in front of ours, in ONE transaction. */
+function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const transaction = db.transaction(STORE, "readwrite");
+		const store = transaction.objectStore(STORE);
+		const old = store.get(oldKey);
+		old.onsuccess = () => {
+			const ops = savedOps(old.result);
+			if (ops.length === 0) {
+				return;
+			}
+			const ours = store.get(key);
+			ours.onsuccess = () => {
+				const saved = savedOps(ours.result);
+				const ids = new Set(saved.map((op) => op.id));
+				store.put([...ops.filter((op) => !ids.has(op.id)), ...saved], key);
+				store.delete(oldKey);
+			};
+		};
+		transaction.oncomplete = () => resolve();
+		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
+	});
+}
+
 /** Whether some saved queue holds the create of this note: the server does not
  *  have it because it was never sent. */
 export function isUnsentNote(noteId: string): Promise<boolean> {
@@ -128,6 +153,8 @@ export interface Persister {
 	save(ops: CrdtOp[]): Promise<void>;
 	/** Whether another tab sent, replaced or dropped an op this one saved. */
 	takenOver(opId: string): Promise<boolean>;
+	/** What is saved for a note now, by any tab. From here on it is ours too. */
+	adopt(docId: string): Promise<CrdtOp | undefined>;
 	clear(): Promise<void>;
 }
 
@@ -137,7 +164,11 @@ export interface Persister {
  * across contexts.
  */
 export function createIndexedDbPersister(userId: string, vaultId: string): Persister {
-	const key = `${userId}:${vaultId}`;
+	// Earlier versions kept the list under `user:vault`, wrote it whole and read
+	// every op but a create as a delete. A tab of one can still be open, so this
+	// format has its own key.
+	const oldKey = `${userId}:${vaultId}`;
+	const key = `v2:${oldKey}`;
 	/** Every op this tab has loaded or saved. */
 	const known = new Set<string>();
 	// One save at a time, so each sees what the one before it wrote.
@@ -147,6 +178,7 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 	return {
 		load(): Promise<CrdtOp[]> {
 			return withDb<CrdtOp[]>([], async (db) => {
+				await adoptOldList(db, oldKey, key);
 				const ops = await read(db);
 				for (const op of ops) {
 					known.add(op.id);
@@ -159,6 +191,14 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 			return known.has(opId)
 				? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
 				: false;
+		},
+		async adopt(docId: string): Promise<CrdtOp | undefined> {
+			const ops = await withDb<CrdtOp[]>([], read);
+			const op = ops.find((o) => o.docId === docId);
+			if (op) {
+				known.add(op.id);
+			}
+			return op;
 		},
 		save(ops: CrdtOp[]): Promise<void> {
 			saving = saving.then(() =>

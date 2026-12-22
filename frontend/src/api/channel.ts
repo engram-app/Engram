@@ -39,6 +39,7 @@ import {
 	toastJoinRefused,
 } from "./crdt-ops";
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
+import { requestVaultId } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
 import { makeServerRow } from "./server-row";
 import { createUserSocket } from "./user-socket";
@@ -88,6 +89,8 @@ const connectionCreatedListeners = new Set<(p: ConnectionCreatedPayload) => void
 // — issue #1030. Instantiated per connection; ops issued while the topic isn't
 // joined are held and delivered on reconnect instead of being dropped.
 let opQueue: CrdtOpQueueController | null = null;
+/** The vault `crdtChannel` and `opQueue` belong to. */
+let crdtVaultId: string | null = null;
 
 // Bumped by disconnectChannel (which connectChannel calls at entry, and which
 // also runs on effect teardown / vault switch). connectChannel captures it
@@ -127,6 +130,15 @@ let lastForcedMintAt = Number.NEGATIVE_INFINITY;
 // silently times out ~10s later; gating on status returns null instead, which
 // the durable op queue (#1030) treats as "hold and retry" — so a send issued
 // before the room is joined is buffered, not lost.
+/** Refuse an op made for another vault than the connected one: during a switch
+ *  the two differ for a moment. */
+function assertVault(event: string): void {
+	const wanted = requestVaultId();
+	if (wanted !== null && crdtVaultId !== null && wanted !== crdtVaultId) {
+		throw new CrdtOpError("vault_switched", event);
+	}
+}
+
 function joinedCrdtChannel(): PushChannel | null {
 	return getCrdtSyncStatus() === "synced" ? crdtChannel : null;
 }
@@ -780,6 +792,7 @@ export async function connectChannel({
 				});
 		},
 	});
+	crdtVaultId = vaultId;
 	const crdtTopic = `crdt:${userId}:${vaultId}`;
 	// client_type gates server-side rename link-rewrites (engram#648 Phase 2):
 	// "web" means the server rewrites [[wikilinks]] on our renames; Obsidian
@@ -802,6 +815,15 @@ export async function connectChannel({
 		waitMs: 0,
 		maxWaitMs: 0,
 	});
+	// Once per pass, however many ops it has: the list is the whole vault.
+	let listStale = false;
+	const refreshList = () => {
+		if (opQueue?.isSending()) {
+			listStale = true;
+		} else {
+			refreshTree.schedule();
+		}
+	};
 	opQueue = new CrdtOpQueueController({
 		scope: `${userId}:${vaultId}`,
 		channel: () => {
@@ -824,7 +846,7 @@ export async function connectChannel({
 		},
 		serverRow: (id) => serverRow(id),
 		stateVector: localStateVector,
-		nextPath: (path) => nextFreePath(readTree(), path),
+		nextPath: (path, id) => nextFreePath(readTree(), path, id),
 		remapId: () => {
 			// no-op: the calling mutation swaps the optimistic id for the settled
 			// server id (adopt included) via the promise this returns.
@@ -841,7 +863,7 @@ export async function connectChannel({
 							}),
 				);
 			}
-			refreshTree.schedule();
+			refreshList();
 		},
 		// After a reload no mutation waits for the op, so its message comes from here.
 		onUnclaimedDrop: (op) =>
@@ -855,14 +877,21 @@ export async function connectChannel({
 				}),
 				{ id: `op-refused-${op.docId}` },
 			);
-			refreshTree.schedule();
+			refreshList();
 		},
-		onHandledElsewhere: () => refreshTree.schedule(),
-		onDelivered: (op) => {
-			refreshTree.schedule();
+		onHandledElsewhere: () => refreshList(),
+		onDelivered: (op, claimed) => {
 			if (op.kind === "text") {
 				// Its body may have been read before the text was there.
 				queryClient.invalidateQueries({ queryKey: ["note", vaultId, op.docId] });
+			} else if (!claimed) {
+				refreshList(); // a waiting mutation refreshes the list itself
+			}
+		},
+		onFlushed: () => {
+			if (listStale) {
+				listStale = false;
+				refreshTree.schedule();
 			}
 		},
 		onStuck: (op) => {
@@ -953,21 +982,25 @@ export async function connectChannel({
  * delivered on reconnect, not dropped. Falls back to a direct (reject-fast) send
  * only when no connection/queue exists.
  */
-export function crdtCreateNote(
+export async function crdtCreateNote(
 	docId: string,
 	path: string,
 	what: CreateKind = {},
 ): Promise<string> {
-	return opQueue
+	assertVault("crdt_create");
+	return await (opQueue
 		? opQueue.enqueueCreate(docId, path, what)
-		: sendCrdtCreate(joinedCrdtChannel(), docId, path);
+		: sendCrdtCreate(joinedCrdtChannel(), docId, path));
 }
 
-export function crdtDeleteNote(
+export async function crdtDeleteNote(
 	docId: string,
 	row?: { path: string; updated_at: string },
 ): Promise<{ doc_id: string }> {
-	return opQueue ? opQueue.enqueueDelete(docId, row) : sendCrdtDelete(joinedCrdtChannel(), docId);
+	assertVault("crdt_delete");
+	return await (opQueue
+		? opQueue.enqueueDelete(docId, row)
+		: sendCrdtDelete(joinedCrdtChannel(), docId));
 }
 
 /**
@@ -991,6 +1024,7 @@ export async function crdtCreateNoteWithContent(
 	if (!path.endsWith(".md")) {
 		throw new CrdtOpError("not_markdown", "crdt_create");
 	}
+	assertVault("crdt_create");
 	const b64 = buildGenesisFrame(markdown);
 	const res = await sendCrdtCreateWithContent(joinedCrdtChannel(), docId, path, b64);
 	// ADOPT guard: unlike a bare crdt_create (adopt-safe — no content to lose),

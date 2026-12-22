@@ -1,11 +1,11 @@
 import { track } from "../analytics/track";
 import { rlog } from "../observability/remote-log";
 import { scrubUrl } from "../sentry";
-import { getActiveVaultId } from "./active-vault";
 import { sleep } from "./backoff";
 import { getApiBase, joinApiUrl } from "./base";
 import { getDeviceId } from "./device-id";
 import { type NetworkContext, networkContext, offlineMark } from "./network-context";
+import { requestVaultId } from "./request-vault";
 
 // Module-level token getter — set by AuthTokenProvider component
 let tokenGetter: (() => Promise<string | null>) | null = null;
@@ -184,6 +184,7 @@ async function authFetch(
 ): Promise<Response> {
 	// Before the first await: only the synchronous part of a queryFn is inside it.
 	const queryAttempt = currentQueryAttempt;
+	const vaultId = requestVaultId();
 	const headers = new Headers(options.headers);
 	// Per send, not per request: a busy resend can come up to a minute later,
 	// past a session token's lifetime. The getter returns a cached token while
@@ -201,7 +202,6 @@ async function authFetch(
 	if (!headers.has("Content-Type")) {
 		headers.set("Content-Type", "application/json");
 	}
-	const vaultId = getActiveVaultId();
 	if (vaultId !== null) {
 		headers.set("X-Vault-ID", String(vaultId));
 	}

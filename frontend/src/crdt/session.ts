@@ -4,7 +4,8 @@ import { toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
 import { CrdtChannel, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
-import { CrdtManager } from "./manager";
+import { knownCrdtDbs } from "./idb-registry";
+import { CRDT_IDB_PREFIX, CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
 
 interface Session {
@@ -450,7 +451,9 @@ export async function openDoc(
 
 /** All the text this browser has of a note the server just made, as one sync
  *  frame; null if there is none. An open note also starts its live sync. */
-export function newNoteFrame(noteId: string): Promise<{ b64: string; gen: number } | null> {
+export async function newNoteFrame(noteId: string): Promise<{ b64: string; gen: number } | null> {
+	// Another tab may have had it open too, and be closed by now.
+	await session?.manager.pullStored(noteId);
 	return readLocalDoc(noteId, (s, doc) => {
 		if (s.openNoteIds.has(noteId)) {
 			s.enrollment.reset(noteId);
@@ -462,12 +465,16 @@ export function newNoteFrame(noteId: string): Promise<{ b64: string; gen: number
 	});
 }
 
-/** What this browser has seen of a note, or null if it never held its text. */
-export function localStateVector(noteId: string): Promise<string | null> {
-	return readLocalDoc(noteId, (_s, doc) => {
-		const sv = Y.encodeStateVector(doc);
-		return sv.length > 1 ? toB64(sv) : null;
-	});
+/** What this browser has seen of a note's text, or null if it never held it. An
+ *  open note answers at once; another is read from disk. */
+export function localStateVector(noteId: string): string | null | Promise<string | null> {
+	const live = session?.manager.liveDoc(noteId);
+	if (live) {
+		return toB64(Y.encodeStateVector(live));
+	}
+	return knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)
+		? readLocalDoc(noteId, (_s, doc) => toB64(Y.encodeStateVector(doc)))
+		: null;
 }
 
 export function closeDoc(noteId: string): void {

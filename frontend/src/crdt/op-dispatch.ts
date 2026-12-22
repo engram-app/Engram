@@ -47,14 +47,14 @@ async function judgeLate(
 		if (!row) {
 			return { do: "done" };
 		}
-		if (row.updated_at === op.seen) {
-			return { do: "send" };
-		}
-		// Changed since the list was read, maybe only by this user's own typing.
-		// The server can tell: it refuses if it holds an edit not seen here.
-		const baseSv = await hooks.stateVector?.(op.docId);
 		op.payload = { path: opPath(op) ?? row.path };
-		return baseSv ? { do: "send", baseSv } : { do: "stale" };
+		// The server can tell best: it refuses if it holds an edit not in `baseSv`.
+		// That is what the user had when deleting, not what has synced in since.
+		const baseSv = op.baseSv === undefined ? await hooks.stateVector?.(op.docId) : op.baseSv;
+		if (baseSv) {
+			return { do: "send", baseSv };
+		}
+		return { do: row.updated_at === op.seen ? "send" : "stale" };
 	}
 	if (!row) {
 		// Saved by a version that marked neither new notes nor old paths.
@@ -111,7 +111,7 @@ export interface CrdtSendHooks {
 	serverRow?: (docId: string) => Promise<ServerRow | null>;
 	/** What this browser has seen of the note's text (a base64 state vector), or
 	 *  null if it never had the text. */
-	stateVector?: (docId: string) => Promise<string | null>;
+	stateVector?: (docId: string) => string | null | Promise<string | null>;
 	/** A create acked: serverId is AUTHORITATIVE (differs on ADOPT). Resolves the
 	 *  caller's promise + remaps the cache id. A throw here is swallowed — the
 	 *  row already exists, the create must not retry. */

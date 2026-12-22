@@ -17,6 +17,7 @@ const memPersister = (): Persister => {
 			ops = o;
 		},
 		takenOver: async () => false,
+		adopt: async () => undefined,
 		clear: async () => {
 			ops = [];
 		},
@@ -344,4 +345,49 @@ describe("CrdtOpQueueController: a burst of deletes", () => {
 			expect(onDropSurfaced).not.toHaveBeenCalled();
 		},
 	);
+});
+
+// The vault changes while the queue waits for its own saved list. Only the
+// comparison with the channel in use catches that.
+it("sends nothing on the channel of the vault that came after", async () => {
+	let scope = "u:A";
+	const sent: string[] = [];
+	let open: () => void = () => undefined;
+	const gate = new Promise<void>((r) => {
+		open = r;
+	});
+	const queue = new CrdtOpQueueController({
+		scope: "u:A",
+		channel: () => ({
+			scope,
+			crdtCreate: async (id) => {
+				sent.push(`${scope}/${id}`);
+				return id;
+			},
+			crdtDelete: async (id) => ({ doc_id: id }),
+		}),
+		remapId: () => undefined,
+		onDropSurfaced: () => undefined,
+		onLimitSurfaced: () => undefined,
+		persister: {
+			load: async () => [],
+			save: async () => undefined,
+			takenOver: async () => {
+				await gate;
+				return false;
+			},
+			adopt: async () => undefined,
+			clear: async () => undefined,
+		},
+		mintId: () => "op1",
+	});
+	await queue.start();
+	queue.enqueueCreate("n", "n.md", { genesis: true }).catch(() => undefined);
+	const run = queue.joined();
+	await Promise.resolve();
+	queue.stop();
+	scope = "u:B";
+	open();
+	await run;
+	expect(sent).toEqual([]);
 });

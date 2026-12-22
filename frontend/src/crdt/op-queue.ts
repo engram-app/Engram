@@ -76,6 +76,9 @@ export interface CrdtOp {
 	from?: string[];
 	/** Delete only: the note's `updated_at` in the user's list. */
 	seen?: string;
+	/** Delete only: the note's text as this browser had it when the user deleted
+	 *  it (a base64 state vector). Null: it never had the text. */
+	baseSv?: string | null;
 	/** The op waited: for a connection, for a reload, or for long. */
 	held?: boolean;
 }
@@ -144,6 +147,8 @@ export interface CrdtOpQueueDeps {
 	onDrop?: (op: CrdtOp, reason: DropReason) => void;
 	/** A `mustDeliver` op used up `maxAttempts` and keeps retrying. */
 	onStuck?: (op: CrdtOp) => void;
+	/** A pass over the queue ended. */
+	onFlushed?: () => void;
 	/** The op stays queued but is not retried before the next connection. */
 	onRest?: (op: CrdtOp) => void;
 	random?: () => number;
@@ -188,6 +193,7 @@ export class CrdtOpQueue {
 	private readonly onDrop?: (op: CrdtOp, reason: DropReason) => void;
 	private readonly onStuck?: (op: CrdtOp) => void;
 	private readonly onRest?: (op: CrdtOp) => void;
+	private readonly onFlushed?: () => void;
 	private readonly random: () => number;
 	private readonly opts: CrdtOpQueueOptions;
 
@@ -202,6 +208,7 @@ export class CrdtOpQueue {
 		this.onDrop = deps.onDrop;
 		this.onStuck = deps.onStuck;
 		this.onRest = deps.onRest;
+		this.onFlushed = deps.onFlushed;
 		this.random = deps.random ?? Math.random;
 		this.heldSince = deps.now();
 		this.opts = { ...DEFAULT_OPTIONS, ...deps.options };
@@ -295,6 +302,16 @@ export class CrdtOpQueue {
 		}
 		this.makeRoom();
 		this.entries.set(op.docId, { op, nextAttemptAt: 0 });
+	}
+
+	/** Write the pending ops again: one was changed in place. */
+	touch(): void {
+		this.schedulePersist();
+	}
+
+	/** A pass is running, so `onFlushed` is still to come. */
+	isFlushing(): boolean {
+		return this.flushing;
 	}
 
 	/** Channel joined: flush all held ops FIFO, retrying failures via backoff.
@@ -422,6 +439,7 @@ export class CrdtOpQueue {
 			}
 		} finally {
 			this.flushing = false;
+			this.onFlushed?.();
 		}
 	}
 
@@ -442,8 +460,8 @@ export class CrdtOpQueue {
 		const result = await this.send(entry.op);
 		if (result === "ok") {
 			this.failures = 0;
-			if (entry.op.kind === "delete") {
-				this.wake("limit"); // a note less: a new one may fit now
+			if (entry.op.kind === "delete" || entry.op.genesis) {
+				this.wake("limit"); // there is room, or the plan changed
 			}
 		}
 		// The op may have been superseded/evicted while send was in flight; only
