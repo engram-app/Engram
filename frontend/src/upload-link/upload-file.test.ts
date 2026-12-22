@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { UploadOpts } from "../api/attachment-transfer";
 import { ApiError } from "../api/client";
 import { suffixedName } from "./names";
-import { isResumable, uploadIntoFolder } from "./upload-file";
+import { isResumable } from "./unfinished";
+import { uploadIntoFolder } from "./upload-file";
 
 const exists = () => new ApiError(409, "exists", undefined, "exists");
 const file = new File(["x"], "report.final.pdf");

@@ -4,7 +4,8 @@ import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError } from "@/api/client";
 import type { HostBridge } from "./mcp-app";
 import { resetRedeem } from "./redeem";
-import { isResumable, uploadIntoFolder } from "./upload-file";
+import { isResumable } from "./unfinished";
+import { uploadIntoFolder } from "./upload-file";
 import UploadPage from "./upload-page";
 import { Uploader } from "./uploader";
 
@@ -14,6 +15,9 @@ vi.mock("../theme/theme-toggle", () => ({ default: () => null }));
 vi.mock("./upload-file", async (orig) => ({
 	...(await orig<typeof import("./upload-file")>()),
 	uploadIntoFolder: vi.fn(async (file: File) => ({ name: file.name })),
+}));
+vi.mock("./unfinished", async (orig) => ({
+	...(await orig<typeof import("./unfinished")>()),
 	isResumable: vi.fn(() => false),
 }));
 

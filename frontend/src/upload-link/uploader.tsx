@@ -19,7 +19,8 @@ import type { HostBridge } from "./mcp-app";
 import { isNoteName, quotedName } from "./names";
 import type { LinkSession } from "./redeem";
 import { steadily } from "./steady-upload";
-import { isResumable, uploadIntoFolder } from "./upload-file";
+import { isResumable } from "./unfinished";
+import { uploadIntoFolder } from "./upload-file";
 import { ScrollingList, ShortList } from "./upload-list";
 import { FilePicker, UploadHeader } from "./upload-parts";
 
