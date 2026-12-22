@@ -1310,6 +1310,8 @@ export default {
 	"Over the limit for this account.": "このアカウントの制限を超えています。",
 	"This link expired. Ask the assistant for a new one.":
 		"このリンクは期限切れです。アシスタントに新しいものを依頼してください。",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
 	"Upload failed.": "アップロードに失敗しました。",
 	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
 	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
@@ -1665,8 +1667,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"両方を残し、ファイル名に数字を追加して移動します。",
 	"Keep both": "両方を保持します",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} には、これらの {count} という名前のファイルが既に存在します",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 個のファイル名が、{folder} で既に使われています",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "これらの {count} ファイルは、{folder} 内の他のファイルと同じ名前になります",

@@ -116,7 +116,8 @@ defmodule EngramWeb.Plugs.Auth do
   # MCP clients to make with the same token, and the read-only download
   # `get_attachment_download_target` points at. Route privates are set before pipelines run; the controller is not.
   defp surface(%{private: %{token_surface: :mcp}}), do: :mcp
-  # The three direct upload routes an upload-link session may reach.
+  # The routes an upload-link session may reach: the three direct uploads and
+  # the client log ingest.
   defp surface(%{private: %{token_surface: :upload_link}}), do: :upload_link
   defp surface(_conn), do: :rest
 

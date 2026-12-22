@@ -1213,8 +1213,9 @@ jobs:
     if: |
       github.event_name == 'schedule'
       || github.event.inputs.task == 'native-deep'
-    # verify.yml native's pool, flags and per-VM target dir, so the build is
-    # warm: a cold release build was 1-6 of the old jobs' 3-10 minutes.
+    # verify.yml native-tests' flags, in a per-VM target dir only this job
+    # fills: the first run on a VM after a lockfile or toolchain change
+    # builds cold (1-6 min of the 12 below).
     runs-on: [self-hosted, linux, x64, isolated, heavy]
     timeout-minutes: 15
     permissions:
@@ -1224,7 +1225,7 @@ jobs:
 
       - &rust-toolchain
         name: Rust toolchain (native/ NIFs)
-        # Same install as verify.yml native: rustup in the runner home,
+        # Self-hosted, so not .github/actions/native-rust: rustup in the runner home,
         # once per VM, at the pinned version, under flock.
         run: |
           mkdir -p "$HOME/.cargo"
@@ -1304,6 +1305,7 @@ jobs:
     needs:
       - when
       - e2e-orphans
+      - staging-clerk-reap
       - obsidian-update
       - plan-triage
       - frontend-major-updates

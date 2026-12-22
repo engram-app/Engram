@@ -306,9 +306,7 @@ defmodule Engram.Folders.Wire do
   # A trailing slash keeps a folder named like a note off the plugin's CRDT
   # branch (`isCrdtEligiblePath` matches the extension).
   defp nudge_path(path) do
-    if path |> String.downcase() |> String.ends_with?([".md", ".canvas"]),
-      do: path <> "/",
-      else: path
+    if PathSanitizer.note_file?(path), do: path <> "/", else: path
   end
 
   # op_id is client-supplied: logged only when it is a short string.

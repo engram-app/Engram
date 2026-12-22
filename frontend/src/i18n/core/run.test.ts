@@ -9,13 +9,13 @@ import {
 } from "./core";
 import { type RunIo, type RunOptions, run } from "./run";
 
-type Code = "de" | "fr" | "vi" | "ru";
+type Code = "de" | "fr" | "id" | "ru";
 const profile: Profile<Code> = {
 	subject: "a test app",
 	specs: {
 		de: { name: "German", tone: "du", formal: /\bSie\b/u },
 		fr: { name: "French", tone: "tu" },
-		vi: { name: "Vietnamese", tone: "bạn" },
+		id: { name: "Indonesian", tone: "Anda" },
 		ru: { name: "Russian", tone: "вы" },
 	},
 	brands: ["Engram"],
@@ -30,16 +30,22 @@ const DE: Record<string, string> = {
 	"Delete this note now": "Lösche diese Notiz jetzt",
 	"conflicts need resolution": "Konflikte lösen",
 	"Sync {0}": "{0} synchronisieren",
-	"2 files": "2 Dateien",
+	"22 files": "22 Dateien",
 	"1 file": "1 Datei",
 	"1 note": "Eine Notiz",
-	"2 notes": "2 Notizen",
-	"{0} files": "{0} tệp",
+	"22 notes": "22 Notizen",
+	"{0} files": "{0} berkas",
 	"Copied wikilink": "Скопирована вики-ссылка",
 	"Copied 21 wikilinks": "Скопирована 21 вики-ссылка",
-	"Copied 2 wikilinks": "Скопировано 2 вики-ссылки",
-	"Copied 5 wikilinks": "Скопировано 5 вики-ссылок",
-	"Copied 1.5 wikilinks": "Скопировано 1,5 вики-ссылки",
+	"Copied 22 wikilinks": "Скопировано 22 вики-ссылки",
+	"Copied 25 wikilinks": "Скопировано 25 вики-ссылок",
+	// What translategemma did with these (2026-12-21): a small number spelled out,
+	// and a fraction of a file read as its size.
+	"These 21 files": "Эти 21 файл",
+	"These 2 files": "Эти два файла",
+	"These 22 files": "Эти 22 файла",
+	"These 25 files": "Эти 25 файлов",
+	"These 1.5 files": "Эти файлы размером 1.5 МБ",
 };
 
 function fakeOllama(digest = "sha256:aaa") {
@@ -272,11 +278,12 @@ describe("run", () => {
 	});
 
 	it("translates a single-form language's plural with {count} as a placeholder", async () => {
-		const h = harness({ vi: {} });
+		// Not vi: ICU 79 gives it a `one`, so it is single-form only on older runtimes.
+		const h = harness({ id: {} });
 		await run(
-			opts([{ key: "{count} files", plural: { one: "{count} file" } }], h.io, { targets: ["vi"] }),
+			opts([{ key: "{count} files", plural: { one: "{count} file" } }], h.io, { targets: ["id"] }),
 		);
-		expect(h.files.vi).toEqual({ "{count} files": { other: "{count} tệp" } });
+		expect(h.files.id).toEqual({ "{count} files": { other: "{count} berkas" } });
 	});
 
 	it("translates `one` from the counted form where it also covers 21", async () => {
@@ -291,6 +298,23 @@ describe("run", () => {
 			other: "Скопировано {count} вики-ссылки",
 		});
 		expect(h.state().ru?.failed).toEqual({});
+	});
+
+	it("fills every ru form when the model spells small numbers out", async () => {
+		const ollama = fakeOllama();
+		const h = harness({ ru: {} }, {}, { fetch: ollama.fetch });
+		const entry = { key: "These {count} files", plural: { one: "This file" } };
+		await run(opts([entry], h.io, { targets: ["ru"] }));
+		expect(h.files.ru?.["These {count} files"]).toEqual({
+			one: "Эти {count} файл",
+			few: "Эти {count} файла",
+			many: "Эти {count} файлов",
+			// Fractions only: never shown for a count, so it repeats `few`.
+			other: "Эти {count} файла",
+		});
+		expect(h.state().ru?.failed).toEqual({});
+		// The repeated form costs no request.
+		expect(ollama.prompts).toHaveLength(3);
 	});
 
 	it("does not reuse a bot entry that only carried main's old value over", async () => {

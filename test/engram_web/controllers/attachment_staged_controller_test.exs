@@ -9,6 +9,8 @@ defmodule EngramWeb.AttachmentStagedControllerTest do
   # async: false: the staging bucket is application env.
   use EngramWeb.ConnCase, async: false
 
+  import Engram.Test.RandomText
+
   alias Engram.ServiceConfig
   alias Engram.Storage.InMemory
 
@@ -37,7 +39,7 @@ defmodule EngramWeb.AttachmentStagedControllerTest do
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user}
   end
 
-  defp bytes, do: :crypto.strong_rand_bytes(div(3 * (@part + 4 * @mib), 4)) |> Base.encode64()
+  defp bytes, do: random_text(@part + 4 * @mib)
 
   defp parts(b), do: for(<<p::binary-size(@part) <- b>>, do: p) ++ tail(b)
 

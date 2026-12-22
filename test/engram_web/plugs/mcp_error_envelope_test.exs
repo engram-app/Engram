@@ -38,6 +38,16 @@ defmodule EngramWeb.Plugs.McpErrorEnvelopeTest do
       assert decoded(send_through(426, original))["error"]["data"] == original
     end
 
+    test "drops the checkout link and keeps the rest of the body" do
+      sent = %{
+        "error" => "account_suspended",
+        "resume_url" => "https://app.example/resume",
+        "upgrade_url" => "https://app.example/#settings/billing"
+      }
+
+      assert decoded(send_through(402, sent))["error"]["data"] == Map.delete(sent, "upgrade_url")
+    end
+
     test "prefers a message the refusing plug wrote itself" do
       conn = send_through(403, %{"error" => "onboarding_required", "message" => "Go here: /x"})
 

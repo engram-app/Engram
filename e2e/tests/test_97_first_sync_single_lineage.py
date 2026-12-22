@@ -46,7 +46,7 @@ from helpers.seed_probe import arm_seeds, read_seeds
 from helpers.vault import write_note
 
 NOTE_COUNT = 15
-# Must stay well under pytest.ini's 180s timeout. Equal to it, the loop
+# Must stay well under pytest.ini's 600s timeout. Equal to it, the loop
 # can never reach its own assertion — pytest-timeout kills the test first
 # and reports a generic timeout instead of "converged only N/M".
 CONVERGE_BOUND_S = 90

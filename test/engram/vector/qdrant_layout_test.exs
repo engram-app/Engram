@@ -31,6 +31,21 @@ defmodule Engram.Vector.QdrantLayoutTest do
     })
   end
 
+  # Qdrant refuses a PATCH naming a vector the collection does not have, and
+  # that refusal would take the dense group's settings in the same request
+  # with it (docs/context/qdrant-keyword-vector-drop.md).
+  test "diff/2 never PATCHes a dropped keyword vector, and still PATCHes dense" do
+    desired = QdrantLayout.desired(@v1192)
+    assert Map.has_key?(QdrantLayout.diff(@prod_info["config"], desired), "sparse_vectors")
+
+    for sparse <- [%{}, nil] do
+      config = put_in(@prod_info["config"], ["params", "sparse_vectors"], sparse)
+      diff = QdrantLayout.diff(config, desired)
+      refute Map.has_key?(diff, "sparse_vectors")
+      assert Map.has_key?(diff, "vectors")
+    end
+  end
+
   describe "applied_limits/2" do
     test "reads the limits Qdrant enforces, only for guards the version honours" do
       strict = %{

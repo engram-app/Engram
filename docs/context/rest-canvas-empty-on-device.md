@@ -61,6 +61,10 @@ node through the room, and the REST JSON is gone from the user's point of view.
   "" is rebuilt from the doc on read until a checkpoint stores it.
 - Heal: `CanvasHeal` on bind and the `CanvasShape` sweep, both behind
   `canvas_shape_heal` (default OFF), each after a history snapshot.
+  They also seed a doc that never held an op from a board only the stored
+  body has (`body_seeded`, #3136): a card added to that blank-looking canvas
+  replaced the board. A board the user emptied keeps its ops, so it is not
+  seeded.
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.
 - A blind (no `base_hash`) MCP or API-key write to an existing canvas is

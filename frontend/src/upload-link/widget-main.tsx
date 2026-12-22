@@ -33,7 +33,7 @@ const storageProbe = /^https?:\/\/[^/?#]+\/[^/?#]+\/$/u.test(servedProbe) ? serv
 const wasm = Uint8Array.from(atob(wasmBase64), (c) => c.charCodeAt(0));
 setSegmentCoreBytes(wasm);
 // The seal worker is a separate file the sandbox cannot load; seal on the page.
-setSealWorkerFactory(() => null);
+setSealWorkerFactory(null);
 
 reportSize();
 createRoot(document.body).render(

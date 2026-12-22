@@ -1247,6 +1247,8 @@ export default {
 		"已存在同名文件及其五个编号副本。",
 	"Over the limit for this account.": "已超出此账户的限制。",
 	"This link expired. Ask the assistant for a new one.": "此链接已过期。请向助手询问新的链接。",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown 和 canvas 文件是笔记，不是附件。",
 	"Upload failed.": "上传失败。",
 	"{name}: this file type is not allowed.": "{name}: 这种文件类型不允许。",
 	"{name}: over this link's limit.": "{name}: 超过此链接的限制。",
@@ -1593,8 +1595,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"保留两者，并在名称后添加数字以进行移动。",
 	"Keep both": "保持两者",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} 已经存在名为 {count} 的文件",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 个文件名称与 {folder} 中已有的名称重复",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "这些 {count} 文件会与 {folder} 中的其他文件同名",

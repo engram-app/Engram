@@ -12,10 +12,10 @@ defmodule EngramWeb.Plugs.CORS do
   Config `:mcp_app_origins` (env `MCP_APP_ORIGINS`, empty by default) lists
   the sandbox origins MCP Apps hosts render the upload widget under (exact or
   `https://*.domain`, matched by `EngramWeb.OriginMatch`). Such an Origin is
-  echoed ONLY on the four upload-link routes (`link_route?/2`); everywhere
+  echoed ONLY on the upload-link routes (`link_route?/2`); everywhere
   else it gets the first-allowlist answer like any unknown origin. This is
   hygiene, not the control: CORS binds browsers only, and an upload-link
-  session token resolves on its three routes and nowhere else
+  session token resolves on its own routes and nowhere else
   (`Engram.Auth.TokenResolver`). Spec 2026-12-18 section 6.2.
   """
 
@@ -151,9 +151,9 @@ defmodule EngramWeb.Plugs.CORS do
   defp request_method(conn), do: conn.method
 
   @doc """
-  Whether `method` and `path_info` name one of the four upload-link routes:
-  `POST /api/upload-links/redeem` and the three `token_surface:
-  :upload_link` routes. Pinned against `Router.__routes__/0` by
+  Whether `method` and `path_info` name one of the upload-link routes:
+  `POST /api/upload-links/redeem` and the `token_surface: :upload_link`
+  routes (three direct uploads and the log ingest). Pinned against `Router.__routes__/0` by
   `CORSAppOriginsTest`. Runs after `HostRewrite`, so `api.*` paths already
   carry their `/api` prefix.
   """
@@ -162,5 +162,6 @@ defmodule EngramWeb.Plugs.CORS do
   def link_route?("POST", ["api", "attachment-uploads", "direct"]), do: true
   def link_route?("POST", ["api", "attachment-uploads", "complete"]), do: true
   def link_route?("POST", ["api", "attachment-uploads", _id, "part-urls"]), do: true
+  def link_route?("POST", ["api", "logs"]), do: true
   def link_route?(_method, _path_info), do: false
 end

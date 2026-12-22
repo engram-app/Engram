@@ -80,7 +80,7 @@ wrapping it:
 | `SEARCH_TIMEOUT` | **60s** |
 | non-search MCP (`MCP_TIMEOUT`) | 30s |
 | caller poll windows (`test_67`, `test_77`) | 90s |
-| pytest-timeout per test (`e2e/pytest.ini`) | 180s |
+| pytest-timeout per test (`e2e/pytest.ini`) | 600s |
 
 `test_budget_nests_between_server_ceiling_and_caller_deadlines` asserts the
 ordering and reads the 45s out of `ollama.ex` rather than hardcoding it, and

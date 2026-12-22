@@ -7,6 +7,7 @@ import type { UIText } from "@/i18n/ui-text";
 import { SegmentCoreUnavailable } from "@/lib/engram-core";
 import { heading } from "@/lib/ui-classes";
 import { formatBytes } from "@/viewer/attachment-preview";
+import { isNotePath } from "@/viewer/attachment-upload/upload-failure";
 import type { LinkSession } from "./redeem";
 import { isExists, uploadIntoFolder } from "./upload-file";
 
@@ -121,6 +122,12 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 		}
 		if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
 			return { text: t("This link expired. Ask the assistant for a new one."), stop: true };
+		}
+		if (isNotePath(e)) {
+			return {
+				text: t("Markdown and canvas files are notes, not attachments."),
+				stop: false,
+			};
 		}
 		return { text: t("Upload failed."), stop: false };
 	}

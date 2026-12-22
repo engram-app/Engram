@@ -126,8 +126,8 @@ reads only `prod.exs`.
 ## Fingerprints, not an ignore list
 
 Findings are pinned in `.sobelow-skips` by **fingerprint**
-(`check,file:line,hash`), generated with `mix sobelow --mark-skip-all`. CI and the
-pre-push hook both run:
+(`check,file:line,hash`), generated with `mix sobelow --mark-skip-all`. CI
+runs (the pre-push hook no longer does):
 
 ```
 mix sobelow --exit low --skip
@@ -218,20 +218,16 @@ only, not that the existing skips are still justified.
 
 ## Operational gotchas
 
-- **`.sobelow-skips` must be registered in THREE places**, or a stale green can
+- **`.sobelow-skips` must be registered in TWO places**, or a stale green can
   be replayed over a changed skip list:
   - `lint-config` in `ci/fingerprint/groups.sh`. **This is the one that gates
     the lint job**: `skip-lint` comes from `job_groups lint`, not `BACKEND_HASH`.
   - `BACKEND_HASH` inputs in `.github/workflows/verify.yml`
-  - `ELIXIR_AFFECTING_REGEX` in `.githooks/pre-push`
 
   Also add a row to the `PAIRS` table in `ci/fingerprint/test/groups_test.sh`, or
   the static assertion cannot catch the omission. An unregistered input lets a
   skips-only PR hit an existing `ci-lint:<hash>` marker and skip sobelow
   entirely. See [ci-fingerprint-markers.md](ci-fingerprint-markers.md).
-
-- **CI and the pre-push hook invoke sobelow separately** and must carry identical
-  flags. Change one, change both.
 
 - **Sobelow 0.15.0 auto-reads `.sobelow-conf`.** No `--config` flag is needed.
 
