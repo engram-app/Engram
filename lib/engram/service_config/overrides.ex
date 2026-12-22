@@ -318,6 +318,18 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
     # row on self-host.
     body_from_state: :db_fallback,
+    # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
+    # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
+    # self-host. Without these the flags parser dropped them as unknown.
+    kwsearch_write_gens: :db_fallback,
+    kwsearch_read_gen: :db_fallback,
+    kwsearch_w_quoted_pct: :db_fallback,
+    kwsearch_w_adjacent_pct: :db_fallback,
+    kwsearch_merged_avg_pct: :db_fallback,
+    kwsearch_body_avg_pct: :db_fallback,
+    fusion_rrf_k: :db_fallback,
+    fusion_keyword_weight_pct: :db_fallback,
+    fusion_exact_keyword_weight_pct: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,
