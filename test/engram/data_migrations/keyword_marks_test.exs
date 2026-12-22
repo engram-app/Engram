@@ -133,6 +133,7 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
           msg = IO.iodata_to_binary(msg),
           msg =~ "keyword marks walk" do
         assert meta.loki_ship, "the line does not reach Loki"
+        send(self(), {:left_ids, meta[:note_ids]})
         msg
       end
 
@@ -260,6 +261,9 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
 
     line = "keyword marks walk done: checked=2 marked=0 left=1 edited=0"
     assert {{:more, [left: 1]}, [^line]} = pass()
+    # By id, or nobody could find the note that holds the line over 0.
+    left = to_string(note.id)
+    assert_received {:left_ids, ^left}
     # No second walk: the number of notes checked stays.
     assert {{:more, [left: 1]}, [^line]} = pass()
     refute 0 in sums(note)
@@ -295,15 +299,33 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
     assert versions() == after_first
   end
 
-  test "off with the repair's switch, and nothing to do without the feed", ctx do
+  test "off with the repair's switch, then runs once it is on", ctx do
     {note, _hmac} = covered!(ctx, "Iron.md")
 
     ServiceConfig.put_override(:keyword_reconcile, false)
     assert DataMigrationsRunner.run(KeywordMarks) == :skipped
     refute marked?(note)
 
+    ServiceConfig.put_override(:keyword_reconcile, true)
+    assert DataMigrationsRunner.run(KeywordMarks) == :done
+    assert marked?(note)
+  end
+
+  test "without the feed it stays open, never stuck, and runs once the feed is on", ctx do
+    {note, _hmac} = covered!(ctx, "Iron.md")
+
     ServiceConfig.put_override(:keyword_feed, false)
-    assert KeywordMarks.run_pass() == :done
+    assert DataMigrationsRunner.run(KeywordMarks) == :more
     refute marked?(note)
+
+    long_ago = DateTime.add(DateTime.utc_now(), -30, :day)
+    entry = from(e in DataMigrations.Entry, where: e.name == ^KeywordMarks.name())
+    assert {1, _} = Repo.update_all(entry, set: [opened_at: long_ago])
+    assert DataMigrationsRunner.run(KeywordMarks) == :more
+    assert DateTime.diff(DateTime.utc_now(), Repo.one!(entry).opened_at) < 60
+
+    ServiceConfig.put_override(:keyword_feed, true)
+    assert DataMigrationsRunner.run(KeywordMarks) == :done
+    assert marked?(note)
   end
 end

@@ -30,7 +30,9 @@ defmodule Engram.DataMigrations.KeywordMarks do
   Blind spot: a covered note edited before the walk reached it looks like any
   other note once its index pass ran, so it is not found and not counted.
 
-  Off with `keyword_reconcile`, as the repair is.
+  Off with `keyword_reconcile`, as the repair is. While the feed is off a pass
+  reads nothing and the ledger stays open (turning the feed on does not reload
+  kwsearch by itself). The first hourly run after both are on starts the walk.
   """
   @behaviour Engram.DataMigration
 
@@ -38,6 +40,7 @@ defmodule Engram.DataMigrations.KeywordMarks do
   alias Engram.Backfill.TenantScan
   alias Engram.Crypto.RotationGate
   alias Engram.DataMigration
+  alias Engram.DataMigrations
   alias Engram.KeywordStore
   alias Engram.KeywordStore.Tantivy.Bulk
   alias Engram.Maintenance.Cursor
@@ -53,6 +56,8 @@ defmodule Engram.DataMigrations.KeywordMarks do
   @read_bytes 8_000_000
   # More unreadable notes than this is a fault to look at, not a list to keep.
   @max_left 500
+  # Ids a closing line names; the stored cursor holds them all.
+  @log_left 50
   @start %{"checked" => 0, "marked" => 0, "edited" => 0, "left" => []}
 
   @impl true
@@ -70,9 +75,13 @@ defmodule Engram.DataMigrations.KeywordMarks do
   @doc false
   @spec run_pass(keyword()) :: :done | {:more, keyword()}
   def run_pass(opts) do
-    # Without the feed nothing was ever covered, and turning it on loads
-    # kwsearch anew with this release's marks.
-    if KeywordStore.feed?(), do: pass(opts), else: :done
+    if KeywordStore.feed?() do
+      pass(opts)
+    else
+      # Waiting, not stuck: a self-host may never turn the feed on.
+      :ok = DataMigrations.hold_clock(name())
+      {:more, blocked: :feed_off}
+    end
   end
 
   defp pass(opts) do
@@ -130,7 +139,8 @@ defmodule Engram.DataMigrations.KeywordMarks do
 
       cond do
         length(left) > @max_left ->
-          {:stop, state, :too_many_left}
+          # Not stored, so the next pass reads this page again; logged whole.
+          {:stop, %{state | "left" => left}, :too_many_left}
 
         # After the read, so every pass moves on by at least one.
         System.monotonic_time(:millisecond) >= limits.until ->
@@ -218,15 +228,22 @@ defmodule Engram.DataMigrations.KeywordMarks do
     end
   end
 
-  # In the message, counts only. "done" with left=0 is what a keyword read
-  # switch waits for.
+  # Counts in the message, and the notes left by id: one that never reads keeps
+  # `left` over 0, so it has to be findable. "done" with left=0 is what a
+  # keyword read switch waits for.
   defp log(how, state) do
     Logger.info(
       "keyword marks walk #{how}: checked=#{state["checked"]} marked=#{state["marked"]} " <>
         "left=#{length(state["left"])} edited=#{state["edited"]}",
-      DataMigration.progress_metadata([])
+      DataMigration.progress_metadata(left_ids(state["left"]))
     )
   end
+
+  defp left_ids([]), do: []
+
+  # One string: every formatter prints it (the text one drops lists).
+  defp left_ids(left),
+    do: [note_ids: left |> Enum.take(-@log_left) |> Enum.map_join(" ", &List.last/1)]
 
   defp put(state, changes) do
     state = Map.merge(state, changes)
