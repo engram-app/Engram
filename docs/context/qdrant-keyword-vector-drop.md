@@ -19,6 +19,12 @@ Flag `keyword_sparse_write` (boolean, default true = written). It is ignored
 unless `KeywordStore.read/0` is `:tantivy`, so the store that searches read is
 always written. Self-host (no kwsearch feed) is never affected.
 
+**Before setting it on prod: set `KEYWORD_READ=tantivy` in the prod env**
+(engram-infra `main/envs/prod/kwsearch.tf`; unset on 2026-12-22, own yes, it
+restarts the tasks) and check that every task runs with it. A node that has not
+loaded its flags yet reads the env default. Unset means `sparse`: such a node
+searches Qdrant and silently misses every note written since the stop.
+
 What it covers: every keyword write goes through `KeywordStore.index/3` (each
 index pass: new notes, edits, imports, first sync, reconcile re-embeds, the
 version rebuild, floor and merged notes) or `KeywordStore.upsert/3`
@@ -57,7 +63,11 @@ shadow compare stops too.
    note of a user whose DEK was rotated since (their old vectors are under the
    retired key and match nothing). $0 at Voyage. It starts by itself at the next
    `ReconcileEmbeddings` run (every 3 hours, and at boot); `kick/0` there starts
-   it now. Pace: about 7,800 notes in 15 minutes with the disk gate open
+   it now, but ONLY once `sparse_written?/0` is true on every task (each polls
+   the flag every 60 s). A task with the old flag still skips writes, and it
+   caches "already marked" for 30 s (`:sparse_gap_marked`), so a note it stamps
+   right after the kick can be left with nothing asking for its refresh. Step 3
+   finds such a note. Pace: about 7,800 notes in 15 minutes with the disk gate open
    (2026-10-30).
 3. Only when `Engram.DataMigrations.IndexVersions.run_pass()` answers `:done`
    (read only; `:more` = notes left), move `keyword_read`. Still `:more` with no
