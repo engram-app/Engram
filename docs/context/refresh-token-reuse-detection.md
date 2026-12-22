@@ -62,17 +62,27 @@ decides under the same per-user lock:
 | any | absent or malformed | as before the field existed (never a 400: plugins read it as a sign-out) |
 | live | unknown | rotate; the child is stored under `next` |
 | revoked | live, same family | **the repeat**: new access token, same `next`, nothing written, until cleanup deletes `old` (7 days) |
-| unknown, or cleaned up (7 days) | stored | the old rules for `next` alone: it rotates, the server mints the child |
+| unknown, or cleaned up (7 days) | any | refused, nothing changed: only `old` says whose request this is |
 | revoked | unknown | the old rules: child under `next` inside the leeway, breach past it |
+| live | stored, same family | the old rules for `old` alone: it rotates, the server mints the child |
 | revoked | revoked, same family | the old rules for `old` alone |
-| any | another family, `next == old`, expired, or `old` still live | refused, nothing changed, nothing killed |
+| revoked | live but expired, same family | refused, nothing changed, nothing killed |
+| any | another family or user, or `next == old` | refused, nothing changed, nothing killed |
+
+`device_flow_test.exs` holds the full table: every state of `old` against every
+state of `next` ("pair: old ..., next ...").
 
 - **The theft check is not weaker.** `old` alone behaves as before and the
   leeway stays 30 s. The repeat needs `next`, and whoever holds `next` can
   already refresh with it.
-- **An unknown `old` must rotate `next`, never repeat.** A repeat leaves no
-  trace, so a stolen live token plus a made-up `old` would mint access tokens
-  for 90 days without the reuse that exposes a thief.
+- **`next` never identifies the owner.** Anyone with a copy of the settings can
+  store a pending `next` in their own account. If an unknown `old` fell back to
+  `next`'s owner, the device would be signed in to that account. The price: a
+  device offline for more than 7 days with a lost reply signs in again.
+- **A live `old` always rotates when `next` is from its own family.** A refusal
+  leaves no trace, so a thief holding a live token and an older one could repeat
+  the request until the device rotates, land inside the leeway and keep a
+  branch of their own that no reuse ever exposes.
 - **What the repeat does give away:** someone holding both tokens can ask again
   without rotating, so until `old` is cleaned up (7 days) they are only noticed
   if they ask again after the real device rotated `next`.

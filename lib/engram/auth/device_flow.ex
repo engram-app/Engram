@@ -264,7 +264,8 @@ defmodule Engram.Auth.DeviceFlow do
   `next_refresh_token` is the next token as chosen, and already saved, by the
   client. When the reply is lost, the client sends the same pair again and gets
   the same `next` back (#3236), until cleanup deletes the old row a week after
-  its rotation; from then on `next` is refreshed like a token sent alone.
+  its rotation; from then on the pair is refused, like any unknown token.
+  `next` never proves who is asking: the owner comes from the old token alone.
   Anything malformed counts as absent: the server mints the next token.
   """
   def refresh_access_token(raw_refresh_token, next_refresh_token \\ nil) do
@@ -272,8 +273,9 @@ defmodule Engram.Auth.DeviceFlow do
     next = client_token(next_refresh_token)
 
     # The owner, unlocked, only to take their lock; everything that decides is
-    # re-read under it. The old row may already be cleaned up: then `next`'s.
-    case token_owner(token_hash) || (next && token_owner(hash_token(next))) do
+    # re-read under it. Never `next`'s owner: anyone can store a token they
+    # copied in their own account, and would sign this device in to it.
+    case token_owner(token_hash) do
       nil ->
         {:error, :invalid_refresh_token}
 
@@ -282,7 +284,7 @@ defmodule Engram.Auth.DeviceFlow do
         # only once the family's delete has committed.
         case Repo.transaction_after_commit(fn ->
                RefreshLeeway.lock_user!(user_id)
-               classify_refresh(user_id, token_hash, next, DateTime.utc_now())
+               classify_refresh(token_hash, next, DateTime.utc_now())
              end) do
           {:ok, result} -> result
           # `next` was taken (`create_refresh_token/5`): nothing was written.
@@ -310,11 +312,12 @@ defmodule Engram.Auth.DeviceFlow do
 
   # Runs under `RefreshLeeway.lock_user!/1`, so no revoke of this user's
   # tokens can commit between this read and the child insert.
-  defp classify_refresh(_user_id, token_hash, nil, now), do: rotate(token_hash, nil, now)
+  defp classify_refresh(token_hash, nil, now), do: rotate(token_hash, nil, now)
 
   # The client named its next token (#3236). Whether `next` is already stored
-  # tells a first send from the repeat of one whose reply was lost.
-  defp classify_refresh(user_id, token_hash, next, now) do
+  # tells a first send from the repeat of one whose reply was lost. Apart from
+  # that repeat, no `next` gets more out of `old` than `old` sent alone.
+  defp classify_refresh(token_hash, next, now) do
     next_hash = hash_token(next)
     states = token_states([token_hash, next_hash])
 
@@ -323,16 +326,12 @@ defmodule Engram.Auth.DeviceFlow do
       _ when next_hash == token_hash ->
         {:error, :invalid_refresh_token}
 
+      # `old` was deleted while this waited for the lock.
+      {nil, _} ->
+        {:error, :invalid_refresh_token}
+
       {_, nil} ->
         rotate(token_hash, next, now)
-
-      # `old` was cleaned up a week after its rotation, or never existed: it
-      # proves nothing, so `next` gets exactly the rules of a token sent alone.
-      # It must rotate. Answering without a rotation would let a stolen live
-      # token plus any made-up `old` mint access tokens for its 90 days with no
-      # reuse to detect. Only under its own owner's lock.
-      {nil, %{user_id: ^user_id}} ->
-        rotate(next_hash, nil, now)
 
       # `next` is the live successor of a replaced `old`: this rotation is
       # done, only its reply was lost. Ends when cleanup deletes `old`, a week
@@ -340,13 +339,15 @@ defmodule Engram.Auth.DeviceFlow do
       {%{revoked_at: %DateTime{}, family_id: fid} = old, %{revoked_at: nil, family_id: fid}} ->
         repeat_reply(old, next_hash, next, now)
 
-      # Both replaced: `next` was used since, so the pair proves no more than
-      # `old` alone.
-      {%{revoked_at: %DateTime{}, family_id: fid}, %{family_id: fid}} ->
+      # Any other pair from one sign-in proves no more than `old` alone, so it
+      # gets the same rules. A live `old` must rotate: a refusal would let a
+      # thief ask again and again unseen, until the device rotates `old` and
+      # the same request lands inside the leeway.
+      {%{family_id: fid}, %{family_id: fid}} ->
         rotate(token_hash, nil, now)
 
-      # Another sign-in's token, or a pair no client can hold. Refused without
-      # a kill: it is no evidence that `old` was stolen.
+      # Another sign-in's token. Refused without a kill: it is no evidence that
+      # `old` was stolen.
       _ ->
         {:error, :invalid_refresh_token}
     end
@@ -357,7 +358,7 @@ defmodule Engram.Auth.DeviceFlow do
   defp token_states(hashes) do
     from(rt in DeviceRefreshToken,
       where: rt.token_hash in ^hashes,
-      select: {rt.token_hash, map(rt, [:user_id, :family_id, :revoked_at])}
+      select: {rt.token_hash, map(rt, [:family_id, :revoked_at])}
     )
     # Not a tenant table: no RLS (see `cleanup_expired/0`).
     |> Repo.all()

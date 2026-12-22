@@ -742,7 +742,9 @@ defmodule Engram.Auth.DeviceFlowTest do
       end
     end
 
-    test "the pair still answers after cleanup deleted the old row, by rotating next" do
+    # More than a week offline with a lost reply is a new sign-in: an unknown
+    # `old` cannot prove who sent it.
+    test "the pair is refused once cleanup deleted the old row" do
       d = fresh_device()
       next = next_token()
       {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
@@ -750,43 +752,53 @@ defmodule Engram.Auth.DeviceFlowTest do
       DeviceFlow.cleanup_expired()
       assert row(d.old) == nil
 
-      assert {:ok, reply} = DeviceFlow.refresh_access_token(d.old, next)
-      assert reply.refresh_token != next
-      assert %{revoked_at: nil, family_id: family_id} = row(reply.refresh_token)
-      assert family_id == d.family_id
-      assert %DateTime{} = row(next).revoked_at
-      # Neither half alone gains anything from the other being unknown.
-      assert {:error, :invalid_refresh_token} =
-               DeviceFlow.refresh_access_token(d.old, next_token())
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, next) end)
+      assert {:ok, _} = DeviceFlow.refresh_access_token(next)
     end
 
-    # A thief holding only the live token must not get access tokens without a
-    # rotation: the rotation is what exposes them when the real device returns.
-    test "a stolen live token behind a made-up old one rotates, so its reuse is detected" do
+    test "a stolen live token behind a made-up old one is refused and changes nothing" do
       d = fresh_device()
+      refute_changes(fn -> DeviceFlow.refresh_access_token(next_token(), d.old) end)
+    end
 
-      assert {:ok, thief} = DeviceFlow.refresh_access_token(next_token(), d.old)
-      assert thief.refresh_token != d.old
-      assert %DateTime{} = row(d.old).revoked_at
+    test "a replaced token behind a made-up old one is refused and changes nothing" do
+      d = fresh_device()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next_token())
+      age_family(d.family_id, 31)
+      refute_changes(fn -> DeviceFlow.refresh_access_token(next_token(), d.old) end)
+    end
+
+    # A copy of the settings holds a `next` the server has not stored yet. Its
+    # holder stores it in their own account and waits for `old` to disappear.
+    test "a next planted in another account never signs the device in to it" do
+      victim = fresh_device()
+      thief = fresh_device()
+      planted = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(thief.old, planted)
+
+      from(rt in DeviceRefreshToken, where: rt.family_id == ^victim.family_id)
+      |> Repo.delete_all(skip_tenant_check: true)
+
+      refute_changes(fn -> DeviceFlow.refresh_access_token(victim.old, planted) end)
+    end
+
+    # The holder of a live token and an older one of the same sign-in. A refusal
+    # that writes nothing would let them ask until the device rotates.
+    test "a stolen live token with an older one as next rotates, so its reuse is detected" do
+      d = fresh_device()
+      {:ok, %{refresh_token: live}} = DeviceFlow.refresh_access_token(d.old)
+
+      assert {:ok, thief} = DeviceFlow.refresh_access_token(live, d.old)
+      assert thief.refresh_token not in [live, d.old]
+      assert %DateTime{} = row(live).revoked_at
       age_family(d.family_id, 31)
 
       # The real device comes back with its own next token: breach.
       assert {:error, :invalid_refresh_token} =
-               DeviceFlow.refresh_access_token(d.old, next_token())
+               DeviceFlow.refresh_access_token(live, next_token())
 
       assert {:error, :invalid_refresh_token} =
                DeviceFlow.refresh_access_token(thief.refresh_token)
-
-      assert all_rows() == []
-    end
-
-    test "a replaced token behind a made-up old one past the window is a breach" do
-      d = fresh_device()
-      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next_token())
-      age_family(d.family_id, 31)
-
-      assert {:error, :invalid_refresh_token} =
-               DeviceFlow.refresh_access_token(next_token(), d.old)
 
       assert all_rows() == []
     end
@@ -883,13 +895,152 @@ defmodule Engram.Auth.DeviceFlowTest do
     end
 
     # No client gets here: the pair is always (replaced, live) or (x, unknown).
-    test "a live old with a next already in its family is refused and changes nothing" do
+    test "a live old with a next already in its family rotates like old alone" do
       d = fresh_device()
       {:ok, a} = DeviceFlow.refresh_access_token(d.old)
       {:ok, b} = DeviceFlow.refresh_access_token(d.old)
 
-      refute_changes(fn -> DeviceFlow.refresh_access_token(a.refresh_token, b.refresh_token) end)
-      refute_changes(fn -> DeviceFlow.refresh_access_token(a.refresh_token, d.old) end)
+      assert {:ok, c} = DeviceFlow.refresh_access_token(a.refresh_token, b.refresh_token)
+      assert c.refresh_token not in [a.refresh_token, b.refresh_token]
+      assert %DateTime{} = row(a.refresh_token).revoked_at
+      assert row(b.refresh_token).revoked_at == nil
+    end
+
+    # Every pair. `absent` is `old` sent alone, the only thing servers before
+    # #3236 looked at. No token of a dead family is live, so that pair is absent.
+    #
+    #   :mints_own / :mints_next - a new token, the server's or `next`; a live
+    #                              `old` is replaced
+    #   :repeats                 - `next` again, nothing written
+    #   :refused                 - 401, nothing written
+    #   :breach                  - 401, the sign-in is deleted
+    nexts = [:absent, :unknown, :live, :replaced, :same, :other_family, :other_user]
+
+    outcomes = [
+      unknown: ~w(refused refused refused refused refused refused refused)a,
+      live: ~w(mints_own mints_next mints_own mints_own refused refused refused)a,
+      replaced_inside: ~w(mints_own mints_next repeats mints_own refused refused refused)a,
+      replaced_past: ~w(breach breach repeats breach refused refused refused)a,
+      expired: ~w(refused refused refused refused refused refused refused)a,
+      expired_replaced: ~w(refused refused repeats refused refused refused refused)a,
+      dead_family: ~w(refused refused impossible refused refused refused refused)a
+    ]
+
+    pairs =
+      for {old, row} <- outcomes,
+          {next, outcome} <- Enum.zip(nexts, row),
+          outcome != :impossible,
+          do: {old, next, outcome}
+
+    @pairs pairs
+
+    for {old, next, outcome} <- pairs do
+      test "pair: old #{old}, next #{next}: #{outcome}" do
+        {family_id, old, next} = stored_pair(unquote(old), unquote(next))
+        before = all_rows()
+        result = DeviceFlow.refresh_access_token(old, next)
+        assert_outcome(unquote(outcome), result, before, family_id, old, next)
+      end
+    end
+
+    # Reads the table above, so a changed row cannot quietly hand out more.
+    test "no next gets tokens that old alone does not, apart from the repeat" do
+      alone = for {old, :absent, outcome} <- @pairs, into: %{}, do: {old, outcome}
+
+      for {old, next, outcome} <- @pairs, outcome in [:mints_own, :mints_next] do
+        assert alone[old] == :mints_own, "old #{old}, next #{next}"
+      end
+
+      assert for({old, next, :repeats} <- @pairs, do: {old, next}) ==
+               [replaced_inside: :live, replaced_past: :live, expired_replaced: :live]
+    end
+
+    defp stored_pair(old_state, next_state) do
+      user = insert(:user)
+      owner = %{user: user, vault: insert(:vault, user: user), family_id: Ecto.UUID.generate()}
+
+      # The rotation's successor: what keeps a family with a replaced token live.
+      if old_state != :dead_family, do: store(owner, [])
+
+      old =
+        case old_state do
+          :unknown -> next_token()
+          :live -> store(owner, [])
+          :replaced_inside -> store(owner, revoked_at: ago(1))
+          :replaced_past -> store(owner, revoked_at: ago(35))
+          :expired -> store(owner, expires_at: ago(60))
+          :expired_replaced -> store(owner, expires_at: ago(60), revoked_at: ago(120))
+          :dead_family -> store(owner, revoked_at: ago(1))
+        end
+
+      next =
+        case next_state do
+          :absent -> nil
+          :unknown -> next_token()
+          :live -> store(owner, [])
+          :replaced -> store(owner, revoked_at: ago(1))
+          :same -> old
+          :other_family -> store(%{owner | family_id: Ecto.UUID.generate()}, [])
+          :other_user -> fresh_device().old
+        end
+
+      {owner.family_id, old, next}
+    end
+
+    defp store(owner, attrs) do
+      raw = next_token()
+
+      insert(
+        :device_refresh_token,
+        Map.merge(
+          Map.put(owner, :token_hash, Engram.Crypto.sha256_hex(raw)),
+          Map.new(attrs)
+        )
+      )
+
+      raw
+    end
+
+    defp ago(seconds),
+      do: DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.truncate(:second)
+
+    defp assert_outcome(:refused, result, before, _family_id, _old, _next) do
+      assert result == {:error, :invalid_refresh_token}
+      assert all_rows() == before
+    end
+
+    defp assert_outcome(:breach, result, before, family_id, _old, _next) do
+      assert result == {:error, :invalid_refresh_token}
+      assert all_rows() == Enum.reject(before, &(&1.family_id == family_id))
+    end
+
+    defp assert_outcome(:repeats, result, before, _family_id, _old, next) do
+      assert {:ok, %{refresh_token: ^next}} = result
+      assert all_rows() == before
+    end
+
+    defp assert_outcome(minted, result, before, family_id, old, next) do
+      assert {:ok, %{refresh_token: raw}} = result
+
+      if minted == :mints_next,
+        do: assert(raw == next),
+        else: assert(raw not in [old, next])
+
+      child = row(raw)
+      assert %{revoked_at: nil, family_id: ^family_id} = child
+      assert %DateTime{} = row(old).revoked_at
+
+      # Nothing else changed: no other row, and a replaced `old` keeps its time.
+      old_hash = Engram.Crypto.sha256_hex(old)
+      rest = Enum.reject(all_rows(), &(&1.id == child.id))
+
+      for {was, is} <- Enum.zip(before, rest) do
+        if was.token_hash == old_hash and was.revoked_at == nil,
+          do: assert(%{is | revoked_at: nil} == was),
+          else: assert(is == was)
+      end
+
+      assert length(rest) == length(before)
     end
 
     test "an expired next is refused and changes nothing" do
