@@ -12,8 +12,11 @@ defmodule Engram.Crypto.RotationLock do
   hands back the saved key. `dek_rotation_progress.slice` numbers the runs,
   and only the run holding the current number may finish.
 
-  A run is live while its heartbeat is under 10 minutes old. `pause/2` clears
-  the heartbeat, so the next run need not wait.
+  A run is live while its heartbeat is under 10 minutes old; `hold/3` renews
+  it for as long as the run's process lives. `pause/2` clears it, so the next
+  run need not wait. A run that only looked dead (its node was cut off from
+  the database) cannot write after a takeover: inside `hold/3` every tenant
+  transaction first checks that the run still holds the rotation.
 
   While a key is saved, `dek_rotation_locked_at` holds a date far in the
   future. Releases before this one take over a lock older than 10 minutes,
@@ -33,10 +36,14 @@ defmodule Engram.Crypto.RotationLock do
   alias Engram.Accounts.User
   alias Engram.Attachments.Attachment
   alias Engram.Crypto.RotationProgress
+  alias Engram.Logger.Metadata
   alias Engram.Notes.Revisions
   alias Engram.Repo
 
+  require Logger
+
   @stale_after_seconds 10 * 60
+  @heartbeat_ms 60_000
 
   # `dek_rotation_locked_at` while a key is saved (moduledoc).
   @locked_until ~U[9999-12-31 00:00:00.000000Z]
@@ -91,6 +98,53 @@ defmodule Engram.Crypto.RotationLock do
     # for the NOTIFY. Write gates read the lock fresh (RotationGate.check/1).
     Engram.Accounts.evict_user(user_id)
     result
+  end
+
+  @doc """
+  Runs `fun`, the sweeps of run `slice`, renewing the heartbeat meanwhile.
+  Every tenant transaction this process opens for the user in `fun` calls
+  `assert_held!/2` first (`Engram.Repo`), so no sweep can leave it out.
+  """
+  @spec hold(Ecto.UUID.t(), pos_integer(), (-> result)) :: result when result: term()
+  def hold(user_id, slice, fun) do
+    beater = start_heartbeat(user_id, slice)
+    Process.put(:engram_dek_rotation_run, {user_id, slice})
+
+    try do
+      fun.()
+    after
+      Process.delete(:engram_dek_rotation_run)
+      stop_heartbeat(beater)
+    end
+  end
+
+  @doc """
+  Raises `RotationTakenOverError` unless run `slice` holds the rotation, and
+  keeps it so until the caller's transaction ends: a takeover locks the user
+  row `FOR UPDATE`, which waits for this `FOR KEY SHARE`. Two statements,
+  because the second must see what committed while the first waited.
+  """
+  @spec assert_held!(Ecto.UUID.t(), pos_integer()) :: :ok
+  def assert_held!(user_id, slice) do
+    _ =
+      Repo.one(from(u in User, where: u.id == ^user_id, select: u.id, lock: "FOR KEY SHARE"),
+        skip_tenant_check: true
+      )
+
+    if Repo.exists?(progress(user_id, slice)),
+      do: :ok,
+      else: raise(Engram.Crypto.RotationTakenOverError)
+  end
+
+  @doc "Renews run `slice`'s heartbeat. False: the run no longer holds the rotation."
+  @spec beat(Ecto.UUID.t(), pos_integer()) :: boolean()
+  def beat(user_id, slice) do
+    {count, _} =
+      Repo.with_tenant!(user_id, fn ->
+        Repo.update_all(progress(user_id, slice), set: [heartbeat_at: DateTime.utc_now()])
+      end)
+
+    count == 1
   end
 
   @doc """
@@ -174,6 +228,49 @@ defmodule Engram.Crypto.RotationLock do
   end
 
   # ── private ─────────────────────────────────────────────────────────────
+
+  # Linked, so a killed run (an Oban timeout kills without cleanup) takes its
+  # heartbeat with it.
+  defp start_heartbeat(user_id, slice) do
+    every = Application.get_env(:engram, :dek_rotation_heartbeat_ms, @heartbeat_ms)
+    {:ok, pid} = Task.start_link(fn -> heartbeat_loop(user_id, slice, every) end)
+    pid
+  end
+
+  defp heartbeat_loop(user_id, slice, every) do
+    receive do
+      :stop -> :ok
+    after
+      every -> if try_beat(user_id, slice), do: heartbeat_loop(user_id, slice, every)
+    end
+  end
+
+  # A failed beat must not take the run down: ten in a row have to fail before
+  # anyone may take over, and the run then stops at its next transaction.
+  defp try_beat(user_id, slice) do
+    beat(user_id, slice)
+  rescue
+    e ->
+      Logger.warning(
+        "T3.7 rotation heartbeat failed",
+        Metadata.with_category(:warning, :crypto,
+          user_id: user_id,
+          message: Metadata.safe_reason(e)
+        )
+      )
+
+      true
+  end
+
+  # Waits for a beat in flight, which would otherwise land after `pause/2`.
+  defp stop_heartbeat(pid) do
+    ref = Process.monitor(pid)
+    send(pid, :stop)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    end
+  end
 
   defp lock_user(user_id) do
     Repo.one(from(u in User, where: u.id == ^user_id, lock: "FOR UPDATE"),

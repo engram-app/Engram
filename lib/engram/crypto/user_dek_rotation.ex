@@ -126,6 +126,10 @@ defmodule Engram.Crypto.UserDekRotation do
           err
         end
       rescue
+        # Not a crash: the run that took over does the rest.
+        Engram.Crypto.RotationTakenOverError ->
+          {:error, :rotation_taken_over}
+
         e ->
           Logger.error(
             "T3.7 rotate_user crashed",
@@ -246,25 +250,10 @@ defmodule Engram.Crypto.UserDekRotation do
 
     with {:ok, old_dek} <- Crypto.get_dek(user),
          {:ok, new_dek} <- Crypto.open_pending_dek(user),
-         new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek),
-         # Folders before notes: the order a pre-D trigger needed, kept.
-         :ok <- sweep_folders(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_notes(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- enqueue_crdt_head_rewarm(user),
-         :ok <- sweep_vaults(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_vault_index_states(user, old_dek, new_dek, new_dek_version),
-         :ok <- sweep_vault_index_update_log(user, old_dek, new_dek, new_dek_version),
-         :ok <- sweep_attachments(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_attachment_uploads(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_note_links(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_slice_sums(user, old_dek, new_dek),
-         :ok <- Engram.Indexing.VectorCache.rotate(to_string(user_id), old_dek, new_dek),
-         :ok <- sweep_frontmatter_keys(user, old_dek, new_dek, new_filter_key),
-         :ok <- resync_note_attrs(user, new_dek, new_filter_key),
-         # `name_terms` dims are keyed like the sparse dims: rewritten under the
-         # new key (Postgres only), after the sweeps re-keyed the name hmacs.
-         :ok <- NameTerms.resync(user.id, new_dek, new_filter_key, Engram.Notes.Note),
-         :ok <- NameTerms.resync(user.id, new_dek, new_filter_key, Folder),
+         :ok <-
+           RotationLock.hold(user_id, slice, fn ->
+             run_sweeps(user, old_dek, new_dek, new_dek_version)
+           end),
          {:ok, guard} <- final_flip(user, slice, new_dek_version) do
       # The index is derived data, so it never fails the rotation: see
       # `post_flip_index_repairs/3`. The DB-only remap goes first, while few
@@ -286,6 +275,30 @@ defmodule Engram.Crypto.UserDekRotation do
       :ok
     else
       {:error, _} = err -> err
+    end
+  end
+
+  defp run_sweeps(%User{id: user_id} = user, old_dek, new_dek, new_dek_version) do
+    new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
+
+    # Folders before notes: the order a pre-D trigger needed, kept.
+    with :ok <- sweep_folders(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- sweep_notes(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- enqueue_crdt_head_rewarm(user),
+         :ok <- sweep_vaults(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- sweep_vault_index_states(user, old_dek, new_dek, new_dek_version),
+         :ok <- sweep_vault_index_update_log(user, old_dek, new_dek, new_dek_version),
+         :ok <- sweep_attachments(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- sweep_attachment_uploads(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- sweep_note_links(user, old_dek, new_dek, new_filter_key, new_dek_version),
+         :ok <- sweep_slice_sums(user, old_dek, new_dek),
+         :ok <- Engram.Indexing.VectorCache.rotate(to_string(user_id), old_dek, new_dek),
+         :ok <- sweep_frontmatter_keys(user, old_dek, new_dek, new_filter_key),
+         :ok <- resync_note_attrs(user, new_dek, new_filter_key),
+         # `name_terms` dims are keyed like the sparse dims: rewritten under the
+         # new key (Postgres only), after the sweeps re-keyed the name hmacs.
+         :ok <- NameTerms.resync(user_id, new_dek, new_filter_key, Engram.Notes.Note) do
+      NameTerms.resync(user_id, new_dek, new_filter_key, Folder)
     end
   end
 
@@ -2135,41 +2148,36 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   defp rewrap_index_state(row, user_id, old_dek, new_dek, new_dek_version) do
-    # AAD binds to the vault and does NOT change across a rotation — only the
+    # AAD binds to the vault and does NOT change across a rotation, only the
     # key does. Reusing it on both sides is what keeps the row bound to its vault.
     aad = Crypto.aad_for_row(:vault_index_states, :state, row.vault_id)
+    failed = "T3.7 sweep_vault_index_states: decrypt failed under both old and new DEK"
 
-    case Envelope.decrypt(row.state_ciphertext, row.state_nonce, old_dek, aad) do
+    # Do NOT skip an unreadable row: left under the old dek it would stop
+    # decrypting once that key is retired, silently, long after this rotation
+    # "succeeded".
+    case try_rewrap(row.state_ciphertext, row.state_nonce, old_dek, new_dek, aad, aad,
+           table: :vault_index_states,
+           phase: :sweep_vault_index_states,
+           log: failed,
+           log_meta: [user_id: user_id, row_id: row.vault_id],
+           on_both_failed: {:raise, "#{failed} vault_id=#{row.vault_id}"}
+         ) do
+      :already_rotated ->
+        :ok
+
       {:ok, plaintext} ->
         {ct, nonce} = Envelope.encrypt(plaintext, new_dek, aad)
 
-        case from(s in Engram.Notes.VaultIndexState, where: s.vault_id == ^row.vault_id)
-             |> Repo.update_all(
-               [set: [state_ciphertext: ct, state_nonce: nonce, dek_version: new_dek_version]],
-               skip_tenant_check: true
-             ) do
-          {1, _} ->
-            :ok
+        # The caller holds the row `FOR UPDATE`, so it cannot be gone.
+        {1, _} =
+          from(s in Engram.Notes.VaultIndexState, where: s.vault_id == ^row.vault_id)
+          |> Repo.update_all(
+            [set: [state_ciphertext: ct, state_nonce: nonce, dek_version: new_dek_version]],
+            skip_tenant_check: true
+          )
 
-          {0, _} ->
-            Logger.error(
-              "T3.7 sweep_vault_index_states: row vanished during rotation",
-              Metadata.with_category(:error, :crypto,
-                user_id: user_id,
-                table: :vault_index_states,
-                row_id: row.vault_id,
-                phase: :sweep_vault_index_states
-              )
-            )
-
-            raise "T3.7 sweep_vault_index_states: row vanished mid-rotation vault_id=#{row.vault_id}"
-        end
-
-      :error ->
-        # Do NOT skip: a row left under the old dek is a row that stops
-        # decrypting the moment the old key is retired, and it would do so
-        # silently, long after this rotation "succeeded".
-        raise "T3.7 sweep_vault_index_states: decrypt failed vault_id=#{row.vault_id}"
+        :ok
     end
   end
 

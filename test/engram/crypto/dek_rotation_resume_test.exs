@@ -8,10 +8,24 @@ defmodule Engram.Crypto.DekRotationResumeTest do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Accounts.User
+  alias Engram.Attachments.Uploads
   alias Engram.Crypto
-  alias Engram.Crypto.{RotationLock, UserDekRotation}
+  alias Engram.Crypto.{Envelope, RotationLock, RotationTakenOverError, UserDekRotation}
+  alias Engram.Indexing
+  alias Engram.Indexing.VectorCache
+  alias Engram.Links.NoteLink
   alias Engram.Notes
+
+  alias Engram.Notes.{
+    ChunkPoint,
+    FlatFields,
+    FrontmatterKeys,
+    VaultIndexState,
+    VaultIndexUpdateLog
+  }
+
   alias Engram.Repo
+  alias Engram.Workers.ExtractNoteLinks
 
   setup do
     Engram.ServiceConfig.put_override(:legacy_filter_fields, false)
@@ -75,6 +89,129 @@ defmodule Engram.Crypto.DekRotationResumeTest do
              Notes.get_note(fresh, vault, "Folder/Kept.md")
   end
 
+  defp stale_heartbeat?(user) do
+    [[_slice, at]] = progress(user)
+    DateTime.diff(DateTime.utc_now(), at, :second) > 600
+  end
+
+  defp eventually(check, tries \\ 100) do
+    cond do
+      check.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(10) && eventually(check, tries - 1)
+    end
+  end
+
+  # A row in every table the sweeps write, sealed or keyed under the old key.
+  defp seed_every_table!(user, vault) do
+    {:ok, dek} = Crypto.get_dek(user)
+    {:ok, target} = Notes.get_note(user, vault, "Folder/Kept.md")
+
+    {:ok, _} =
+      Notes.upsert_note(
+        user,
+        vault,
+        %{"path" => "Links.md", "content" => "---\nmood: calm\n---\n\nsee [[Kept]]"},
+        actor: "api"
+      )
+
+    {:ok, source} = Notes.get_note(user, vault, "Links.md")
+    :ok = Oban.Testing.perform_job(ExtractNoteLinks, %{"note_id" => source.id}, repo: Repo)
+    _ = Engram.Fixtures.v1_attachment!(user, vault, "file.bin", "file bytes")
+    {:ok, _} = Uploads.start(user, vault, %{path: "up.txt", size_bytes: 10, mtime: 1.0})
+
+    digest = :crypto.strong_rand_bytes(32)
+    key = VectorCache.key_for_digest(Crypto.dek_content_hash_key_from_bytes(dek), digest)
+    vector = <<0.5::float-32-little, 0.25::float-32-little>>
+    :ok = VectorCache.put_many(user.id, target.id, dek, [{key, digest, vector}])
+
+    # What the indexing pass writes: the key dictionary, and one chunk row
+    # whose checksum is that of an empty slice.
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    flat = FlatFields.extract("---\nmood: calm\n---\n", filter_key)
+    {_ids, 0} = FrontmatterKeys.resolve(user.id, dek, flat.names)
+
+    _ = Engram.Fixtures.insert_chunk!(user, target, Ecto.UUID.generate())
+    floor = Indexing.text_sum(Crypto.dek_content_hash_key_from_bytes(dek), "")
+
+    {1, _} =
+      Repo.update_all(
+        from(c in ChunkPoint, where: c.note_id == ^target.id),
+        [set: [slice_sum: floor]],
+        skip_tenant_check: true
+      )
+
+    {state_ct, state_nonce} =
+      Envelope.encrypt("state", dek, Crypto.aad_for_row(:vault_index_states, :state, vault.id))
+
+    log_id = Ecto.UUID.generate()
+
+    {log_ct, log_nonce} =
+      Envelope.encrypt("tail", dek, Crypto.aad_for_row(:vault_index_update_log, :update, log_id))
+
+    Repo.with_tenant!(user.id, fn ->
+      Repo.insert!(
+        %VaultIndexState{
+          vault_id: vault.id,
+          user_id: user.id,
+          state_ciphertext: state_ct,
+          state_nonce: state_nonce
+        },
+        on_conflict: :replace_all,
+        conflict_target: :vault_id
+      )
+
+      Repo.insert!(%VaultIndexUpdateLog{
+        id: log_id,
+        vault_id: vault.id,
+        user_id: user.id,
+        update_ciphertext: log_ct,
+        update_nonce: log_nonce,
+        inserted_at: DateTime.utc_now()
+      })
+    end)
+  end
+
+  defp links(user) do
+    Repo.with_tenant!(user.id, fn ->
+      [_ | _] =
+        Repo.all(
+          from(l in NoteLink, order_by: l.id, select: {l.id, l.dek_version, l.target_text_nonce})
+        )
+    end)
+  end
+
+  defp assert_seeded_readable(user, vault) do
+    {:ok, dek} = Crypto.get_dek(row(user))
+
+    {state, logs} =
+      Repo.with_tenant!(user.id, fn ->
+        {Repo.get!(VaultIndexState, vault.id), Repo.all(VaultIndexUpdateLog)}
+      end)
+
+    aad = Crypto.aad_for_row(:vault_index_states, :state, vault.id)
+    assert {:ok, "state"} = Envelope.decrypt(state.state_ciphertext, state.state_nonce, dek, aad)
+
+    for log <- logs do
+      aad = Crypto.aad_for_row(:vault_index_update_log, :update, log.id)
+      assert {:ok, _} = Envelope.decrypt(log.update_ciphertext, log.update_nonce, dek, aad)
+    end
+
+    {sums, keys} =
+      Repo.with_tenant!(user.id, fn ->
+        {Repo.all(from(c in ChunkPoint, select: c.slice_sum)), FrontmatterKeys.all(user.id)}
+      end)
+
+    assert sums == [Indexing.text_sum(Crypto.dek_content_hash_key_from_bytes(dek), "")]
+    assert {:ok, "mood"} in Enum.map(keys, &FrontmatterKeys.name(&1, dek))
+
+    assert {:ok, %{content: content}} = Notes.get_note(row(user), vault, "Links.md")
+    assert content =~ "see [[Kept]]"
+
+    assert {:ok, %{content: "file bytes"}} =
+             Engram.Fixtures.get_attachment(row(user), vault, "file.bin")
+  end
+
   describe "stopped after the start" do
     test "the rerun finishes under the saved key", %{user: user, vault: vault} do
       {_run, sealed, dek} = start!(user)
@@ -102,38 +239,143 @@ defmodule Engram.Crypto.DekRotationResumeTest do
     end
   end
 
+  # One stop per swept table: a trigger fails the first write to it, so every
+  # table swept before it is under the new key. `on` is the write the sweep makes.
   describe "stopped halfway through the sweeps" do
-    # `vaults` is swept after folders and notes, so those are under the new
-    # key when it fails.
-    setup do
+    setup %{user: user, vault: vault} do
+      seed_every_table!(user, vault)
+
       Repo.query!("""
       CREATE FUNCTION stop_rotation() RETURNS trigger LANGUAGE plpgsql AS
       $$ BEGIN RAISE EXCEPTION 'stopped by the test'; END $$
       """)
 
-      Repo.query!(
-        "CREATE TRIGGER stop_rotation BEFORE UPDATE ON vaults " <>
-          "FOR EACH ROW EXECUTE FUNCTION stop_rotation()"
-      )
-
       :ok
     end
 
-    test "the rerun reads the converted rows and finishes", %{user: user, vault: vault} do
-      assert_raise Postgrex.Error, ~r/stopped by the test/, fn ->
-        UserDekRotation.rotate_user(user.id)
+    for {table, on} <- [
+          {"folders", "UPDATE"},
+          {"notes", "UPDATE"},
+          {"vaults", "UPDATE"},
+          {"vault_index_states", "UPDATE"},
+          {"vault_index_update_log", "UPDATE"},
+          {"attachments", "UPDATE"},
+          {"attachment_uploads", "UPDATE"},
+          {"note_links", "UPDATE"},
+          {"chunk_points", "UPDATE"},
+          {"embedding_cache", "INSERT"},
+          {"frontmatter_keys", "UPDATE"},
+          {"note_attrs", "INSERT OR DELETE OR UPDATE"},
+          {"name_terms", "INSERT OR DELETE OR UPDATE"}
+        ] do
+      test "at #{table}: the rerun reads the converted rows and finishes", ctx do
+        %{user: user, vault: vault} = ctx
+
+        Repo.query!(
+          "CREATE TRIGGER stop_rotation BEFORE #{unquote(on)} ON #{unquote(table)} " <>
+            "FOR EACH ROW EXECUTE FUNCTION stop_rotation()"
+        )
+
+        assert_raise Postgrex.Error, ~r/stopped by the test/, fn ->
+          UserDekRotation.rotate_user(user.id)
+        end
+
+        stopped = row(user)
+        assert stopped.dek_rotation_locked_at
+        assert stopped.encrypted_dek == user.encrypted_dek
+
+        Repo.query!("DROP TRIGGER stop_rotation ON #{unquote(table)}")
+        # At once: a run that reported its own failure is known to be over.
+        assert :ok = UserDekRotation.rotate_user(user.id)
+
+        assert_finished_and_readable(user, vault)
+        assert row(user).encrypted_dek == stopped.encrypted_dek_pending
+        assert_seeded_readable(user, vault)
+      end
+    end
+  end
+
+  describe "a run that was taken over" do
+    test "writes nothing more and leaves the rotation to the other run", ctx do
+      %{user: user, vault: vault} = ctx
+      {%{slice: 1}, _sealed, _dek} = start!(user)
+      :ok = RotationLock.pause(user.id, 1)
+      {:ok, %{slice: 2}} = RotationLock.acquire(user.id, nil)
+
+      assert_raise RotationTakenOverError, fn ->
+        RotationLock.hold(user.id, 1, fn ->
+          Repo.with_tenant!(user.id, fn -> flunk("the transaction must not run") end)
+        end)
       end
 
-      stopped = row(user)
-      assert stopped.dek_rotation_locked_at
-      assert stopped.encrypted_dek == user.encrypted_dek
+      # The block is over: this process's own later transactions are not checked.
+      assert :ok = Repo.with_tenant!(user.id, fn -> :ok end)
 
-      Repo.query!("DROP TRIGGER stop_rotation ON vaults")
-      # At once: a run that reported its own failure is known to be over.
+      :ok = RotationLock.pause(user.id, 2)
       assert :ok = UserDekRotation.rotate_user(user.id)
-
       assert_finished_and_readable(user, vault)
-      assert row(user).encrypted_dek == stopped.encrypted_dek_pending
+    end
+
+    test "in the middle of its sweeps: stops, and another run finishes", ctx do
+      %{user: user, vault: vault} = ctx
+      seed_every_table!(user, vault)
+      links = links(user)
+
+      # Every sweep's first write to `vaults` moves the slice on, as a
+      # takeover committed just before the next transaction would.
+      Repo.query!("""
+      CREATE FUNCTION take_over() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN
+        UPDATE dek_rotation_progress SET slice = slice + 1, heartbeat_at = NULL
+        WHERE user_id = NEW.user_id;
+        RETURN NEW;
+      END $$
+      """)
+
+      Repo.query!(
+        "CREATE TRIGGER take_over BEFORE UPDATE ON vaults " <>
+          "FOR EACH ROW EXECUTE FUNCTION take_over()"
+      )
+
+      assert {:error, :rotation_taken_over} = UserDekRotation.rotate_user(user.id)
+      assert row(user).encrypted_dek == user.encrypted_dek
+      assert [[2, nil]] = progress(user)
+      # Swept after `vaults`: the refused flip alone would leave these changed.
+      assert links(user) == links
+
+      Repo.query!("DROP TRIGGER take_over ON vaults")
+      assert :ok = UserDekRotation.rotate_user(user.id)
+      assert_finished_and_readable(user, vault)
+    end
+  end
+
+  describe "heartbeat" do
+    setup do
+      Application.put_env(:engram, :dek_rotation_heartbeat_ms, 10)
+      on_exit(fn -> Application.delete_env(:engram, :dek_rotation_heartbeat_ms) end)
+    end
+
+    test "is renewed while the sweeps run, and stops with them", %{user: user} do
+      {%{slice: 1}, _sealed, _dek} = start!(user)
+      set_heartbeat!(user, 11 * 60)
+
+      RotationLock.hold(user.id, 1, fn ->
+        assert eventually(fn -> not stale_heartbeat?(user) end)
+      end)
+
+      set_heartbeat!(user, 11 * 60)
+      Process.sleep(50)
+      assert stale_heartbeat?(user)
+    end
+
+    test "of a run taken over does not touch the other run's", %{user: user} do
+      {%{slice: 1}, _sealed, _dek} = start!(user)
+      :ok = RotationLock.pause(user.id, 1)
+      {:ok, %{slice: 2}} = RotationLock.acquire(user.id, nil)
+      set_heartbeat!(user, 11 * 60)
+
+      refute RotationLock.beat(user.id, 1)
+      assert stale_heartbeat?(user)
     end
   end
 

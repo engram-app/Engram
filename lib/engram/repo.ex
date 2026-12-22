@@ -609,6 +609,12 @@ defmodule Engram.Repo do
 
           if gated? and List.last(row), do: raise(Engram.Crypto.RotationInProgressError)
 
+          # A key rotation's sweeps: stop if another run took over.
+          case Process.get(:engram_dek_rotation_run) do
+            {^uuid, slice} -> Engram.Crypto.RotationLock.assert_held!(uuid, slice)
+            _ -> :ok
+          end
+
           result = fun.()
 
           # A block nested in a plain `Repo.transaction` joins the outer

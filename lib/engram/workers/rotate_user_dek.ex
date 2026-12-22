@@ -23,7 +23,9 @@ defmodule Engram.Workers.RotateUserDek do
     it converted.
   - `{:discard, :rotation_disabled}`: `DEK_ROTATION_ENABLED` is not `true`
     (#3198); nothing was read or written
-  - `{:snooze, 60}` — another rotation is in progress, or attachment verifies
+  - `{:discard, :rotation_taken_over}`: another run holds the rotation by now
+    and finishes it
+  - `{:snooze, 60}`: another rotation is in progress, or attachment verifies
     are pending (`RotationLock.acquire/2`); retry in 60 s
   - `:ok` after `Engram.Rebuild.hold/1`: the v5 rebuild is `on`; nothing
     written, a held copy runs once it is off
@@ -75,6 +77,11 @@ defmodule Engram.Workers.RotateUserDek do
       # a queued job must not start a rotation by itself afterwards.
       {:error, :rotation_disabled} ->
         {:discard, :rotation_disabled}
+
+      # Another run holds the rotation and finishes it. A retry of this job
+      # would start a second rotation once that one is done.
+      {:error, :rotation_taken_over} ->
+        {:discard, :rotation_taken_over}
 
       # No retry helps: a person must first rewrap or restore them (#1713).
       {:error, :drift_copies_held} ->
