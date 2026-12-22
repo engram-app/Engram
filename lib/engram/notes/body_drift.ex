@@ -98,6 +98,18 @@ defmodule Engram.Notes.BodyDrift do
     end
   end
 
+  @doc """
+  Whether `projected`, a canvas doc's projection, has no card and no edge:
+  the blank canvas, or top-level keys (`metadata`) alone. The projection
+  writes its keys first, then `nodes` and `edges`, so such a text ends as the
+  blank canvas does. No parse: every canvas read asks.
+  """
+  @spec no_board?(String.t()) :: boolean()
+  def no_board?(projected) do
+    "{" <> ending = blank_canvas()
+    String.ends_with?(projected, ending)
+  end
+
   # An empty board however it is written: no text, or a JSON object whose
   # only keys are `nodes` and `edges`, both empty.
   defp blank_board?(stored) do

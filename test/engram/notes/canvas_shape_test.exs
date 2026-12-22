@@ -493,6 +493,19 @@ defmodule Engram.Notes.CanvasShapeTest do
       end
     end
 
+    # Such a doc may already be stored (the pre-F4 checkpoint saved the doc and
+    # left the body). Its read must not give a rename the empty board.
+    test "a stored doc of top-level keys only: read and renamed without losing it",
+         %{user: u, vault: v, id: id} do
+      doc = CrdtBridge.new_doc()
+      :ok = CanvasCodec.seed_into(doc, ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]}))
+      put_state!(u, id, doc)
+
+      assert nodes(get!(u, v, "B/only.canvas").content) == ["n1", "n2"]
+      assert {:ok, _} = Notes.rename_note(u, v, "B/only.canvas", "B/moved.canvas")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+    end
+
     test "top-level keys still save on a canvas with no board", %{user: u, vault: v} do
       history_off!()
       board = &~s({"metadata":{"version":"#{&1}"},"nodes":[],"edges":[]})

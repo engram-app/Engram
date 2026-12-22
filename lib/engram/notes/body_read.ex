@@ -97,7 +97,7 @@ defmodule Engram.Notes.BodyRead do
   defp from_state(note, dek) do
     case derive(note, dek) do
       {:ok, text, :canvas} ->
-        if text == BodyDrift.blank_canvas(),
+        if BodyDrift.no_board?(text),
           do: blank_canvas(note, text, dek),
           else: derived(note, text, :canvas)
 
