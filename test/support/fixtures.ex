@@ -270,13 +270,14 @@ defmodule Engram.Fixtures do
     folders = opts |> Keyword.get(:folders, []) |> Enum.map(&Ecto.UUID.dump!/1)
 
     # The record is built once a row (LATERAL): `(f(r)).*` calls `f` once
-    # for every column.
+    # for every column. The id names `g`, or Postgres builds one record for
+    # all `n` copies when nothing else in it does.
     Repo.query!(
       """
       INSERT INTO #{table}
       SELECT c.* FROM #{table} r, generate_series(1, $2::int) g,
         LATERAL jsonb_populate_record(r,
-          jsonb_build_object('id', uuidv7())
+          jsonb_build_object('id', CASE WHEN g > 0 THEN uuidv7() END)
           || CASE WHEN $5::boolean
                THEN jsonb_build_object('path_hmac',
                  '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex'))

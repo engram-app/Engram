@@ -53,4 +53,25 @@ defmodule Engram.FixturesBulkTest do
     for {user, vault} <- tenants,
         do: assert(row("vaults", "id", vault.id, [])["user_id"] == user.id)
   end
+
+  test "clones: each its own id, and its own path only when asked", ctx do
+    {:ok, user} = Engram.Crypto.ensure_user_dek(ctx.user)
+    note = Fixtures.insert_note!(user, ctx.bulk, %{path: "a.md"})
+    dead = %{"deleted_at" => "now"}
+
+    for {opts, paths} <- [{[], 1}, {[fresh_path: true], 4}] do
+      Repo.query!("DELETE FROM notes WHERE vault_id = $1 AND id <> $2", [
+        Ecto.UUID.dump!(ctx.bulk.id),
+        Ecto.UUID.dump!(note.id)
+      ])
+
+      :ok = Fixtures.clone_row!("notes", note.id, 3, dead, opts)
+
+      assert %{rows: [[4, ^paths]]} =
+               Repo.query!(
+                 "SELECT count(DISTINCT id), count(DISTINCT path_hmac) FROM notes WHERE vault_id = $1",
+                 [Ecto.UUID.dump!(ctx.bulk.id)]
+               )
+    end
+  end
 end
