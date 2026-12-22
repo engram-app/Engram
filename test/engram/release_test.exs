@@ -588,6 +588,72 @@ defmodule Engram.ReleaseTest do
     end
   end
 
+  # Prod's `public` was recreated by the PG18 wipe with `GRANT ALL ... TO
+  # engram_app`, so the app role could create objects there (#3097). A fresh
+  # test database grants it no CREATE: rebuild prod's ACL first.
+  describe "do_prepare_database/1 app role CREATE on public (#3097)" do
+    setup do
+      Repo.query!("GRANT ALL ON SCHEMA public TO engram_app")
+      Repo.query!("GRANT CREATE ON SCHEMA public TO PUBLIC")
+      :ok
+    end
+
+    defp create_as_app(table) do
+      {:error, result} =
+        Repo.transaction(fn ->
+          Repo.query!("SET LOCAL ROLE engram_app")
+          Repo.rollback(Repo.query("CREATE TABLE public.#{table} (id int)"))
+        end)
+
+      result
+    end
+
+    defp schema_create?(role),
+      do:
+        Repo.query!("SELECT has_schema_privilege($1, 'public', 'CREATE')", [role]).rows ==
+          [[true]]
+
+    test "revokes it from engram_app and PUBLIC, idempotently" do
+      assert {:ok, _} = create_as_app("planted_before")
+
+      assert :ok = Release.do_prepare_database(Repo)
+      assert :ok = Release.do_prepare_database(Repo)
+
+      assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
+               create_as_app("planted_after")
+
+      refute schema_create?("public")
+      assert schema_create?("engram_analytics_owner")
+
+      assert [[true]] =
+               Repo.query!("SELECT has_schema_privilege('engram_app', 'public', 'USAGE')").rows
+    end
+
+    test "the app role keeps temp tables" do
+      assert :ok = Release.do_prepare_database(Repo)
+
+      assert {:error, {:ok, _}} =
+               Repo.transaction(fn ->
+                 Repo.query!("SET LOCAL ROLE engram_app")
+                 Repo.rollback(Repo.query("CREATE TEMP TABLE scratch_3097 (id int)"))
+               end)
+    end
+
+    # A single-login self-host may name its owner `engram_app`: revoking there
+    # would break its own migrations.
+    test "leaves CREATE alone when engram_app is the role running the step" do
+      Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
+
+      Repo.transaction(fn ->
+        Repo.query!("SET LOCAL ROLE engram_app")
+        Release.revoke_app_schema_create(Repo)
+        Repo.query!("RESET ROLE")
+      end)
+
+      assert schema_create?("engram_app")
+    end
+  end
+
   describe "prepare_kwsearch_feed/1" do
     # Inside the sandbox transaction: CREATE ROLE and CREATE POLICY roll back
     # with the test, so nothing leaks into the shared cluster.

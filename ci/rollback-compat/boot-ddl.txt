@@ -13,6 +13,8 @@ ALTER DEFAULT PRIVILEGES -
 ALTER DEFAULT PRIVILEGES -
 # engram_analytics_owner: schema CREATE.
 GRANT -
+# engram_app and PUBLIC: no CREATE on the schema.
+REVOKE -
 # engram_maintenance: schema USAGE, all tables, all sequences, and default
 # privileges on tables and sequences.
 GRANT -

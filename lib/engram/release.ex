@@ -175,6 +175,22 @@ defmodule Engram.Release do
     "GRANT engram_analytics_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;"
   ]
 
+  # The app role runs DML only, so it gets no CREATE on `public`, where the
+  # owner's objects live (#3097: prod's PG18 wipe ran `GRANT ALL ON SCHEMA
+  # public TO engram_app`). PUBLIC too, which a database upgraded from before
+  # PG15 still grants. Temp tables are unaffected (pg_temp). Skipped when the
+  # connecting role IS engram_app (a single-login install that owns its own
+  # schema). A role with no right to revoke gets a warning, not an error.
+  @revoke_app_schema_create_sql """
+  DO $$
+  BEGIN
+    IF current_user <> 'engram_app' THEN
+      REVOKE CREATE ON SCHEMA public FROM engram_app, PUBLIC;
+    END IF;
+  END
+  $$;
+  """
+
   # The role `Accounts.validate_api_key/1` switches to for its tenant-less
   # key_hash lookup (#1867). The #1867 contract migration scopes
   # `api_keys_discovery` TO it, so plain engram_app with no tenant sees zero
@@ -707,6 +723,7 @@ defmodule Engram.Release do
     repo.query!(@default_priv_sequences_sql, [])
 
     Enum.each(@engram_analytics_owner_sql, &repo.query!(&1, []))
+    revoke_app_schema_create(repo)
 
     repo.query!(@create_engram_maintenance_role_sql, [])
     set_engram_maintenance_password(repo)
@@ -718,6 +735,10 @@ defmodule Engram.Release do
     Enum.each(@engram_sub_lookup_sql, &repo.query!(&1, []))
     :ok
   end
+
+  @doc false
+  # Public only so it can be tested as another role; not an API.
+  def revoke_app_schema_create(repo), do: repo.query!(@revoke_app_schema_create_sql, [])
 
   # `ALTER ROLE engram_app PASSWORD`, from ENGRAM_APP_DB_PASSWORD.
   # Public only so it can be tested against a real connection; not an API.
