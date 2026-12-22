@@ -440,6 +440,24 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     assert Cursor.get(@cursor)["snapshot"]["scanned"] == 0
   end
 
+  test "a start count that gave up waiting for a quiet database is not a pass" do
+    flag(true)
+    FakePressure.set(%{xact_s: 400})
+    capture_log(fn -> assert {:snooze, _} = Run.run(begin_wait_ms: 0, hop_ms: -1, hold_ms: 1) end)
+    FakePressure.reset()
+
+    # Across the stored JSON, to the ending the pass is read from.
+    log = capture_log(fn -> assert :ok = Run.run() end)
+    assert log =~ ~r/counted_under_pressure=1.* body drift audit done/
+    assert_received {:audit, %{completed: 1, counted_under_pressure: 1, unmet: 0}}
+
+    flag(false)
+    assert :ok = Run.run()
+    flag(true)
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1, counted_under_pressure: 0}}
+  end
+
   # A node that just booted serves an empty flags map: reading it as "off"
   # would forget a run (or re-run a finished one) on every deploy.
   test "a node whose flags have not loaded touches nothing" do

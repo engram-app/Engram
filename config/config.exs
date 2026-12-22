@@ -466,6 +466,7 @@ config :logger, :default_formatter,
     # and test output. Prod was unaffected (all_except, see config/prod.exs).
     :cimd_host,
     :classes,
+    :counted_under_pressure,
     :clerk_user_id,
     :client_id,
     :client_version,

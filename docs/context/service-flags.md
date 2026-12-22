@@ -53,7 +53,7 @@ flip PR.
   `frontmatter_lost_number_text`, `frontmatter_lost_other_text` (below), `errors`
   and `null_state_with_content` 0; the same gates over the trashed notes
   (`trashed_unexplained`, `trashed_null_state_with_content`, ...) 0;
-  `unmet` 0, with `total` not 0. (`unreadable` and
+  `unmet` and `counted_under_pressure` 0, with `total` not 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
   explained mismatches.) Up to 20 notes per failing gate log
   `body drift audit mismatch` with `note_hmac` and the gate as `reason`.
@@ -77,8 +77,9 @@ flip PR.
   reached it, or missed; below 0, committed late) run it again. (A note created
   in the 5 minutes before the start is walked, but in neither number.)
 - The start count waits up to 10 minutes for a quiet database. A run that
-  logged `body drift audit counted under pressure` gave up waiting: its `unmet`
-  proves nothing, run it again.
+  gave up waiting has `counted_under_pressure` 1 (and logged `body drift audit
+  counted under pressure`): its `unmet` proves nothing, so it is a fail. Run it
+  again.
 - `scanned` against `live`, and `trashed_scanned` plus `trashed_no_body` against
   `trashed_total`, are for orientation only: a note counts where it was when it
   was read, the totals are taken at the end, so they differ by what was

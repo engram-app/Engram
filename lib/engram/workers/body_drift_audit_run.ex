@@ -48,7 +48,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
   the four `frontmatter_lost_*`, `errors` (unreadable) and
   `null_state_with_content` 0, the same gates with `trashed_` in front 0, and
-  `unmet` 0 (every note there at the start was met). A result without the
+  `unmet` and `counted_under_pressure` 0 (every note there at the start was
+  met, and that count can be trusted). A result without the
   `trashed_*` counts is an older build's and proves nothing about the trash
   (not enough to drop `content_ct`). Each of those gates logs its first notes
   as `body drift audit mismatch`, HMAC'd.
@@ -89,7 +90,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
     do:
-      ~w(total total_end met unmet gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
+      ~w(total total_end met unmet counted_under_pressure gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
          not_projectable empty canvas_blank_with_body frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors

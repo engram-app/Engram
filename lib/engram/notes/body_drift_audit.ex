@@ -84,8 +84,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     * below 0: a note was committed long after its `created_at`: run it again.
 
   The start count waits for a quiet database, 10 minutes at most. A run that
-  logged `body drift audit counted under pressure` gave up waiting, so such a
-  late commit may hide a miss: its `unmet` proves nothing, run it again.
+  gave up waiting has `counted_under_pressure` 1 (and logged `body drift audit
+  counted under pressure`): such a late commit may hide a miss, so its `unmet`
+  proves nothing. It must be 0 too; run it again.
 
   A note that fails a gate logs one `body drift audit mismatch` warning
   (`note_hmac`, `reason`: the gate, `trashed_` in front for a trashed note),
@@ -222,6 +223,8 @@ defmodule Engram.Notes.BodyDriftAudit do
       cutoff: nil,
       # Until when the start count waits for a quiet database.
       begin_by: nil,
+      # 1 when it gave up waiting: `unmet` then proves nothing.
+      counted_under_pressure: 0,
       total: 0,
       met_total: 0,
       total_end: 0,
@@ -283,7 +286,7 @@ defmodule Engram.Notes.BodyDriftAudit do
           Metadata.with_category(:warning, :data, reason: reason)
         )
 
-        {:ok, count_start(opts, acc)}
+        {:ok, %{count_start(opts, acc) | counted_under_pressure: 1}}
     end
   end
 
@@ -731,7 +734,7 @@ defmodule Engram.Notes.BodyDriftAudit do
                frontmatter_lost_comment frontmatter_lost_repeated_key
                frontmatter_lost_number_text frontmatter_lost_other_text)a
   # Of the whole walk, not of live or trashed notes.
-  @walk ~w(live gone met total met_total total_end)a
+  @walk ~w(live gone met total met_total total_end counted_under_pressure)a
   @trashed_only ~w(no_body total)a
   @tail ~w(matched mismatched unexplained)a
 
@@ -830,6 +833,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       total_end: snapshot["total_end"],
       met: snapshot["met"],
       unmet: unmet(snapshot),
+      counted_under_pressure: snapshot["counted_under_pressure"],
       gone: snapshot["gone"],
       live: snapshot["live"]
     ] ++
