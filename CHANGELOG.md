@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.119.1](https://github.com/engram-app/Engram/compare/0.119.0...0.119.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* stop Vite dep scan skip in e2e dev server ([#3121](https://github.com/engram-app/Engram/issues/3121)) ([263a8a3](https://github.com/engram-app/Engram/commit/263a8a365aa16baf734e9eac22f23640b0c29dd7))
+
 ## [0.119.0](https://github.com/engram-app/Engram/compare/0.118.0...0.119.0) (2026-12-19)
 
 
