@@ -27,12 +27,13 @@ defmodule Engram.TenantScopeLintTest do
   @files ~w(engram/notes.ex engram/vaults.ex engram/attachments.ex)
 
   # A raw tenant predicate: `<binding>.user_id == ^...` (or the Ecto
-  # dynamic-field spelling `field(x, :user_id) == ^...`). The leading `.`
-  # keeps doc-prose mentions of "user_id == ^user_id" from tripping the lint.
-  # KNOWN LIMITATION: a `dynamic/2` fragment or reversed operands
-  # (`^x == n.user_id`) would evade the regex — neither spelling exists in
-  # these files today; extend the pattern if one appears.
-  @raw_predicate ~r/(\.\s*user_id|field\(\s*\w+\s*,\s*:user_id\s*\))\s*==\s*\^/
+  # dynamic-field spelling `field(x, :user_id) == ^...`), or the column handed
+  # to a one-line `fragment(...)`, as `Notes.scoped_id/3` checks it. The
+  # leading `.` keeps doc-prose mentions of "user_id == ^user_id" from
+  # tripping the lint.
+  # KNOWN LIMITATION: reversed operands (`^x == n.user_id`) or a fragment
+  # split over lines would evade the regex; extend it if one appears.
+  @raw_predicate ~r/(\.\s*user_id|field\(\s*\w+\s*,\s*:user_id\s*\))\s*==\s*\^|fragment\(.*\.\s*user_id\b/
 
   # The scope helpers themselves — the one place the raw predicate lives.
   @helper_head ~r/^defp?\s+scoped/
@@ -84,6 +85,13 @@ defmodule Engram.TenantScopeLintTest do
              Enum.map_join(offenders, "\n", fn {file, line_no, head, line} ->
                "#{file}:#{line_no} (in `#{head}`): #{String.trim(line)}"
              end)
+  end
+
+  test "the pattern sees a tenant check written as a fragment" do
+    line = ~S|where: fragment("(? = ?) IS TRUE", n.user_id, type(^user.id, Ecto.UUID))|
+    assert line =~ @raw_predicate
+    assert "where: n.user_id == ^user.id" =~ @raw_predicate
+    refute "select: n.user_id" =~ @raw_predicate
   end
 
   # Walks the file line by line, tracking the enclosing `def`/`defp` head so

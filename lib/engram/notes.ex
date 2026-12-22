@@ -221,6 +221,44 @@ defmodule Engram.Notes do
   end
 
   @doc """
+  The one live row with `id`, if it is `user`'s and in `vault`: the rows of
+  `scoped_live/2` with that id. A lookup by id composes from here, never from
+  `scoped_live/2`.
+
+  The tenant is checked as `(column = value) IS TRUE`, which no index can
+  serve, so `notes_pkey` drives the read once `notes` has statistics (a new
+  database has none until its first ANALYZE). As plain equalities they
+  offer every `(user_id, vault_id, ...)` and `(vault_id, ...)` index, which
+  ties with the primary key at an estimated one row and then reads the whole
+  vault: in a generic plan (an average vault), and in a CUSTOM plan of a vault
+  no ANALYZE has seen, which is every first sync. So running it unnamed
+  (`Engram.Notes.Keys.lookup?/1`) would not help.
+  `docs/context/notes-generic-plan-mis-pick.md`, sixth instance.
+  """
+  @spec scoped_live_id(map(), map() | term(), Ecto.UUID.t()) :: Ecto.Query.t()
+  def scoped_live_id(user, vault, id) do
+    from(n in scoped_id(user, vault, id), where: is_nil(n.deleted_at))
+  end
+
+  # `scoped_live_id/3` with tombstones: the rows of `scoped/2` with that id.
+  # A nil tenant raises, as `==` does: `(column = NULL) IS TRUE` would answer
+  # "not found".
+  defp scoped_id(%{id: user_id}, vault, id) when is_binary(user_id) do
+    from(n in Note,
+      where: n.id == ^id,
+      where: fragment("(? = ?) IS TRUE", n.user_id, type(^user_id, Ecto.UUID)),
+      where: ^checked_in_vault(vault)
+    )
+  end
+
+  # `vault_id == ^vault_id` as a check on a row read by id, never an index
+  # condition (`scoped_live_id/3`).
+  defp checked_in_vault(%{id: vault_id}), do: checked_in_vault(vault_id)
+
+  defp checked_in_vault(vault_id) when is_binary(vault_id),
+    do: dynamic([n], fragment("(? = ?) IS TRUE", n.vault_id, type(^vault_id, Ecto.UUID)))
+
+  @doc """
   Task 11.3: everything a search hit shows, from Postgres, keyed by the hits'
   point ids: the hit's vault (from its note), its display text and heading,
   and the note's display fields. ONE query for the hits (`chunk_points`, joined
@@ -1472,8 +1510,8 @@ defmodule Engram.Notes do
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
     query =
-      from(n in scoped_live(user, vault),
-        where: n.id == ^note_id and n.kind == "note",
+      from(n in scoped_live_id(user, vault, note_id),
+        where: n.kind == "note",
         where: ^dynamic(^mtime_changed or ^ctime_changed),
         update: [set: ^set]
       )
@@ -1786,9 +1824,8 @@ defmodule Engram.Notes do
     if is_nil(Ecto.Changeset.get_field(changeset, :path_hmac)) do
       ours_query =
         from(n in exclude(lookup_query, :where),
-          where:
-            n.id == ^note_id and n.content_nonce == ^ours and
-              n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id)
+          where: n.id == ^note_id and n.content_nonce == ^ours,
+          where: ^checked_in_vault(Ecto.Changeset.get_field(changeset, :vault_id))
         )
 
       Repo.one(ours_query) || Repo.one(lookup_query) || name_holder(lookup_query, changeset)
@@ -5151,7 +5188,7 @@ defmodule Engram.Notes do
   def authoritative_doc(user, %Note{} = note) do
     # The caller's row may predate a checkpoint, so read the snapshot again,
     # with the tail, in one statement (with_tail/1).
-    query = from(n in Note, where: n.id == ^note.id and n.vault_id == ^note.vault_id)
+    query = from(n in Note, where: n.id == ^note.id, where: ^checked_in_vault(note.vault_id))
 
     case Repo.with_tenant(user.id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end) do
       {:ok, {%Note{} = fresh, tail}} -> authority(user, decrypt_or_raise!(fresh, user), tail)
@@ -5457,7 +5494,7 @@ defmodule Engram.Notes do
   """
   @spec note_in_vault?(map(), Ecto.UUID.t(), Ecto.UUID.t()) :: boolean()
   def note_in_vault?(user, vault_id, note_id) do
-    query = from(n in scoped_live(user, vault_id), where: n.id == ^note_id)
+    query = scoped_live_id(user, vault_id, note_id)
 
     case Repo.with_tenant(user.id, fn -> Repo.exists?(query) end) do
       {:ok, exists?} -> exists?
@@ -5477,8 +5514,7 @@ defmodule Engram.Notes do
           {:ok, String.t() | nil} | {:error, :not_found}
   def live_note_path(user, vault, note_id) do
     query =
-      from(n in scoped_live(user, vault),
-        where: n.id == ^note_id,
+      from(n in scoped_live_id(user, vault, note_id),
         select:
           {struct(n, ^Location.select_fields()), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
       )
@@ -5520,7 +5556,7 @@ defmodule Engram.Notes do
   # folder marker).
   defp fetch_note_by_id(user, vault, id, fields) when is_binary(id) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      base = from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+      base = from(n in scoped_live_id(user, vault, id), where: n.kind == "note")
 
       query =
         case fields do
@@ -5572,7 +5608,7 @@ defmodule Engram.Notes do
   def note_id_exists?(user, vault, id) when is_binary(id) do
     {:ok, found} =
       Repo.with_tenant(user.id, fn ->
-        Repo.exists?(from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note"))
+        Repo.exists?(from(n in scoped_live_id(user, vault, id), where: n.kind == "note"))
       end)
 
     found
@@ -5599,7 +5635,7 @@ defmodule Engram.Notes do
   @spec live_id?(Engram.Accounts.User.t(), map(), Ecto.UUID.t()) :: boolean()
   def live_id?(user, vault, id) do
     Repo.with_tenant!(user.id, fn ->
-      Repo.exists?(from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note"))
+      Repo.exists?(from(n in scoped_live_id(user, vault, id), where: n.kind == "note"))
     end)
   end
 
@@ -6536,7 +6572,7 @@ defmodule Engram.Notes do
       fn ->
         Repo.with_tenant!(user.id, fn ->
           query =
-            from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+            from(n in scoped_live_id(user, vault, id), where: n.kind == "note")
             |> select([n], struct(n, ^@note_core_fields))
 
           with %Note{} = note <- Repo.one(query),
@@ -6615,7 +6651,7 @@ defmodule Engram.Notes do
   """
   @spec change_by_id(map(), map(), String.t()) :: map() | nil
   def change_by_id(user, vault, id) do
-    base = from(n in feed_rows(user, vault), where: n.id == ^id)
+    base = feed_rows(scoped_id(user, vault, id))
 
     case serve_feed(user, vault, base, 1, :all, page_max_bytes(), nil) do
       {[change], _} -> change
@@ -7224,8 +7260,10 @@ defmodule Engram.Notes do
 
   # The rows the op-log feed serves: every note row with a seq except folder
   # rows. One definition for the page and for its head (`feed_head_seq/2`).
-  defp feed_rows(user, vault),
-    do: from(n in scoped(user, vault), where: not is_nil(n.seq) and n.kind != "folder")
+  defp feed_rows(user, vault), do: feed_rows(scoped(user, vault))
+
+  defp feed_rows(query),
+    do: from(n in query, where: not is_nil(n.seq) and n.kind != "folder")
 
   @doc """
   The highest seq `list_changes_by_seq/4` can serve, or 0. Lower than the
