@@ -5562,19 +5562,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      - name: Set up Docker Buildx
+      - name: Buildx + GHCR login
         if: steps.version.outputs.decision == 'build'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: ./.github/actions/ghcr-buildx
         with:
-          driver: docker-container
-
-      - name: Login to GHCR
-        if: steps.version.outputs.decision == 'build'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -5775,21 +5767,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver: docker-container
-
-      - name: Image name
+      - name: Buildx, image name, GHCR login
         id: name
-        run: echo "ghcr_image=$(bash ci/bin/ghcr-image)" >> "$GITHUB_OUTPUT"
-
-      - name: Login to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: ./.github/actions/ghcr-buildx
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # A GHCR tag, not the GitHub cache: there each main push added ~1.2 GB
       # and pushed the test caches out of its 10 GB.

@@ -96,7 +96,7 @@ ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/ca
 
 WORKDIR /app
 
-# The NIF's crates.io builds (~95 s), keyed only on the manifests, lockfile and
+# The NIF's crates.io builds (50-80 s), keyed only on the manifests, lockfile and
 # toolchain: a change to our Rust sources, mix.exs or config reuses this layer.
 # Same cargo profile and package as Rustler's build, or it would reuse nothing.
 # Cargo needs every workspace member to exist, so they are built as empty

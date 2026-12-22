@@ -117,12 +117,14 @@ if [ "$got" = "ghcr.io/engram-app/engram" ]; then
 else
   echo "FAIL ci/bin/ghcr-image printed '$got', want ghcr.io/engram-app/engram"; fail=1
 fi
-if grep -nE 'ghcr\.io/\$' "$WF" "$ACTION"; then
+SETUP="$ROOT/.github/actions/ghcr-buildx/action.yml"
+if grep -nE 'ghcr\.io/\$' "$WF" "$ACTION" "$SETUP"; then
   echo "FAIL GHCR image name spelled inline; use ci/bin/ghcr-image"; fail=1
-elif grep -q 'ci/bin/ghcr-image' <<<"$build_job" && grep -q 'ci/bin/ghcr-image' "$ACTION"; then
+elif grep -q 'ci/bin/ghcr-image' <<<"$build_job" && grep -q 'ci/bin/ghcr-image' "$SETUP" \
+  && grep -q 'uses: ./.github/actions/ghcr-buildx' "$ACTION"; then
   echo "ok   both image halves name GHCR via ci/bin/ghcr-image"
 else
-  echo "FAIL build-and-publish-image and the arm64 action must both call ci/bin/ghcr-image"; fail=1
+  echo "FAIL build-and-publish-image and the arm64 action must both use ci/bin/ghcr-image"; fail=1
 fi
 
 # ---- build speed: what the publish waits for, what a layer is keyed on ------
@@ -150,6 +152,10 @@ expect(len(release) == 3 and not any("cache-to" in w for w in release),
        "neither release build exports the layer cache (the mirror would wait for it)")
 
 cache = jobs.get("export-image-cache", {})
+image_steps = [jobs["build-and-publish-image"]["steps"], action["runs"]["steps"], cache.get("steps", [])]
+expect(all([s["uses"] for s in steps if re.search("ghcr-buildx|setup-buildx", s.get("uses", ""))]
+           == ["./.github/actions/ghcr-buildx"] for steps in image_steps),
+       "every release image build sets up buildx and GHCR through the one shared action")
 cb = (builds(cache.get("steps", [])) or [{}])[0]
 expect(cb.get("outputs") == "type=cacheonly" and "mode=max" in cb.get("cache-to", "")
        and "ignore-error=true" in cb.get("cache-to", ""),
