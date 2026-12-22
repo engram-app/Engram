@@ -594,6 +594,11 @@ defmodule Engram.ReleaseTest do
   # engram_app`, so the app role could create objects there (#3097). A fresh
   # test database grants it no CREATE: rebuild prod's ACL first.
   describe "do_prepare_database/1 app role CREATE on public (#3097)" do
+    defmodule FailingCheckRepo do
+      def query!(sql, params), do: Engram.Repo.query!(sql, params)
+      def query(_sql, _params), do: {:error, %RuntimeError{message: "check blew up"}}
+    end
+
     setup do
       Repo.query!("GRANT ALL ON SCHEMA public TO engram_app")
       Repo.query!("GRANT CREATE ON SCHEMA public TO PUBLIC")
@@ -607,6 +612,57 @@ defmodule Engram.ReleaseTest do
       do:
         Repo.query!("SELECT has_schema_privilege($1, 'public', 'CREATE')", [role]).rows ==
           [[true]]
+
+    defp grant_database_create(role) do
+      [[database]] = Repo.query!("SELECT quote_ident(current_database())").rows
+      Repo.query!("GRANT CREATE ON DATABASE #{database} TO #{role}")
+    end
+
+    defp database_create?(role),
+      do:
+        Repo.query!("SELECT has_database_privilege($1, current_database(), 'CREATE')", [role]).rows ==
+          [[true]]
+
+    defp boot_log do
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok = Release.do_prepare_database(Repo)
+      end)
+    end
+
+    test "revokes CREATE on the database from engram_app" do
+      grant_database_create("engram_app")
+
+      log = boot_log()
+
+      refute database_create?("engram_app")
+      refute log =~ "can still create objects"
+    end
+
+    test "logs database CREATE the app role holds only through SET ROLE" do
+      Repo.query!("CREATE ROLE release_test_database_creator")
+      grant_database_create("release_test_database_creator")
+
+      Repo.query!(
+        "GRANT release_test_database_creator TO engram_app WITH INHERIT FALSE, SET TRUE"
+      )
+
+      assert boot_log() =~ "engram_app can still create objects (database CREATE)"
+    end
+
+    test "logs schema ownership, which a revoke does not remove" do
+      Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
+
+      assert boot_log() =~ "engram_app can still create objects (schema ownership)"
+    end
+
+    test "a failed check warns and does not stop boot" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.revoke_app_schema_create(FailingCheckRepo)
+        end)
+
+      assert log =~ "could not check engram_app's create rights: check blew up"
+    end
 
     test "revokes it from engram_app and PUBLIC, idempotently" do
       assert {:returned, _} = create_as_app("planted_before")

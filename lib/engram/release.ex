@@ -175,8 +175,8 @@ defmodule Engram.Release do
     "GRANT engram_analytics_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;"
   ]
 
-  # The app role runs DML only, so it gets no CREATE on `public`, where the
-  # owner's objects live (#3097: prod's PG18 wipe ran `GRANT ALL ON SCHEMA
+  # The app role runs DML only, so it gets no CREATE on `public` or on the
+  # database. `public` is where the owner's objects live (#3097: prod's PG18 wipe ran `GRANT ALL ON SCHEMA
   # public TO engram_app`). PUBLIC too, which a database upgraded from before
   # PG15 still grants. Temp tables are unaffected (pg_temp). Skipped when the
   # connecting role IS engram_app (a single-login install that owns its own
@@ -187,6 +187,7 @@ defmodule Engram.Release do
   BEGIN
     IF current_user <> 'engram_app' THEN
       REVOKE CREATE ON SCHEMA public FROM engram_app, PUBLIC;
+      EXECUTE format('REVOKE CREATE ON DATABASE %I FROM engram_app', current_database());
     END IF;
   END
   $$;
@@ -206,8 +207,11 @@ defmodule Engram.Release do
     CASE WHEN pg_has_role('engram_app',
       (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'), 'MEMBER')
     THEN 'schema ownership' END,
-    CASE WHEN has_database_privilege('engram_app', current_database(), 'CREATE')
-    THEN 'database CREATE' END
+    CASE WHEN EXISTS (
+      SELECT FROM pg_roles r
+      WHERE pg_has_role('engram_app', r.oid, 'MEMBER')
+        AND has_database_privilege(r.oid, current_database(), 'CREATE')
+    ) THEN 'database CREATE' END
   ], NULL)
   WHERE current_user <> 'engram_app'
   """
@@ -757,22 +761,28 @@ defmodule Engram.Release do
     :ok
   end
 
-  # Revokes, then checks: an error line (alertable) names what is left. It never
-  # fails boot, since the app itself works the same with the extra right.
+  # Revokes, then checks: an error line (it pages) names what is left. The check
+  # never fails boot, since the app itself works the same with the extra right.
   # Public only so it can be tested as another role; not an API.
   @doc false
   def revoke_app_schema_create(repo) do
     repo.query!(@revoke_app_schema_create_sql, [])
 
-    case repo.query!(@app_create_left_sql, []).rows do
-      [[[_ | _] = left]] ->
+    case repo.query(@app_create_left_sql, []) do
+      {:ok, %{rows: [[[_ | _] = left]]}} ->
         Logger.error(
           "engram_app can still create objects (#{Enum.join(left, ", ")}); revoke it as the owner",
           Metadata.with_category(:error, :boot, [])
         )
 
-      _none_or_skipped ->
+      {:ok, _none_or_skipped} ->
         :ok
+
+      {:error, error} ->
+        Logger.warning(
+          "could not check engram_app's create rights: #{Exception.message(error)}",
+          Metadata.with_category(:warning, :boot, [])
+        )
     end
 
     :ok
