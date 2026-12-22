@@ -82,6 +82,19 @@ plt = next((s for s in jobs["lint"]["steps"] if s.get("name") == "Save Dialyzer 
 expect("!cancelled()" in plt["if"] and "steps.dialyzer-result.outcome == 'success'" in plt["if"],
        "a red lint check does not throw away the Dialyzer PLT")
 
+
+# What a new branch starts from. A push to main skips the jobs that save these,
+# so its own job must, under the exact paths and keys the gate jobs restore.
+warm = jobs["warm-hosted-caches"]
+expect(warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'", "caches are warmed on every push to main")
+expect(sorted((r["env"], r["arch"]) for r in warm["strategy"]["matrix"]["include"]) == [("dev", "x86"), ("test", "arm64"), ("test", "x86")],
+       "every build the gate restores is warmed")
+step = lambda job, name: next((s.get("with", {}) for s in jobs[job]["steps"] if s.get("name") == name), None)
+expect(step("lint", "Restore Dialyzer PLT") and step("warm-hosted-caches", "Restore Dialyzer PLT") == step("lint", "Restore Dialyzer PLT"),
+       "lint restores the PLT that main warmed")
+expect(step("warm-hosted-caches", "Save deps + _build")["path"].replace("${{ matrix.env }}", "dev") == step("lint", "Save deps + _build/dev")["path"],
+       "the warmed build holds what lint saves")
+expect("warm-hosted-caches" not in jobs["ci"]["needs"], "warming gates nothing")
 finish("shards")
 PY
 

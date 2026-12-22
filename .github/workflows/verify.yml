@@ -5044,7 +5044,8 @@ jobs:
         include:
           - {suite: local-1, args: "--project=local --shard=1/2"}
           - {suite: local-2, args: "--project=local --shard=2/2"}
-          - {suite: other, args: "--project=ios --project=lighthouse --project=clerk"}
+          - {suite: clerk, args: "--project=clerk"}
+          - {suite: ios-lighthouse, args: "--project=ios --project=lighthouse"}
     env:
       LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
       PG_CONTAINER: pg-browser
@@ -5148,13 +5149,11 @@ jobs:
       # reports a layout shift production never has. The other specs use Vite
       # and are unaffected. Self-host shape, to match the `local` project.
       #
-      # Writing priv/static/app here is safe for the [clerk] project in this
-      # same job: it runs against its own Vite dev server, never this bundle.
       # Plain `vite build`, not build:selfhost: the legal-manifest and tsc
       # checks it chains are already gated in frontend-lint, and no PostHog
       # key is set in this job for its key-clearing to matter.
       - name: Build SPA for the Lighthouse spec
-        if: matrix.suite == 'other'
+        if: matrix.suite == 'ios-lighthouse'
         working-directory: frontend
         run: |
           bunx vite build --mode selfhost
@@ -5186,12 +5185,12 @@ jobs:
           PW_CLERK_VITE_PORT: ${{ steps.ports.outputs.pw_clerk_vite_port }}
           # Set only where the [clerk] tests run: with it, playwright.config.ts
           # boots a second Phoenix and Vite.
-          VITE_CLERK_PUBLISHABLE_KEY: ${{ matrix.suite == 'other' && secrets.VITE_CLERK_PUBLISHABLE_KEY || '' }}
-          E2E_CLERK_SECRET_KEY: ${{ matrix.suite == 'other' && secrets.E2E_CLERK_SECRET_KEY || '' }}
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ matrix.suite == 'clerk' && secrets.VITE_CLERK_PUBLISHABLE_KEY || '' }}
+          E2E_CLERK_SECRET_KEY: ${{ matrix.suite == 'clerk' && secrets.E2E_CLERK_SECRET_KEY || '' }}
           SUITE_ARGS: ${{ matrix.args }}
           SUITE: ${{ matrix.suite }}
-          CLERK_JWKS_URL: ${{ matrix.suite == 'other' && secrets.CLERK_JWKS_URL || '' }}
-          CLERK_ISSUER: ${{ matrix.suite == 'other' && secrets.CLERK_ISSUER || '' }}
+          CLERK_JWKS_URL: ${{ matrix.suite == 'clerk' && secrets.CLERK_JWKS_URL || '' }}
+          CLERK_ISSUER: ${{ matrix.suite == 'clerk' && secrets.CLERK_ISSUER || '' }}
           # The per-locale i18n specs (all locales x 3 specs, ~45+ tests, 7-9
           # min) run on the nightly only: not on PR/main pushes and not on the
           # release-v* gate's force_full dispatch (too slow for every release).
@@ -6382,6 +6381,68 @@ jobs:
           PR_NUMBER: ${{ steps.open-pr.outputs.pull-request-number }}
         run: |
           gh pr merge --auto --squash --repo engram-app/engram-infra "$PR_NUMBER"
+
+  # Every branch's first build starts from main's hosted caches, and a push to
+  # main rarely builds: its markers were recorded on the PR. Without this, a
+  # mix.lock change left them missing until the nightly, and each new branch
+  # compiled from scratch (about 3 min a job, 2026-12-22). Gates nothing.
+  warm-hosted-caches:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: warm hosted caches (${{ matrix.env }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {env: dev, arch: x86}
+          - {env: test, arch: x86}
+          - {env: test, arch: arm64}
+    env:
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # hosted-mix needs last-commit times
+
+      - name: Compiled mix
+        id: mix
+        uses: ./.github/actions/hosted-mix
+        with:
+          mix-env: ${{ matrix.env }}
+
+      - name: Save deps + _build
+        if: steps.mix.outputs.save == 'true'
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            deps
+            _build/${{ matrix.env }}
+            priv/native
+          key: ${{ steps.mix.outputs.cache-key }}
+
+      # Same path and key as the lint job's PLT steps.
+      - name: Restore Dialyzer PLT
+        id: plt
+        if: matrix.env == 'dev'
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-${{ hashFiles('mix.lock') }}
+          restore-keys: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-
+
+      - name: Build Dialyzer PLT
+        if: matrix.env == 'dev' && steps.plt.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p priv/plts
+          mix dialyzer --plt
+
+      - name: Save Dialyzer PLT
+        if: matrix.env == 'dev' && steps.plt.outputs.cache-hit != 'true'
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ steps.plt.outputs.cache-primary-key }}
 
   # Submit the Hex SBOM to GitHub's dependency-submission API after merge.
   # GitHub's static mix.lock parser silently fails on this repo (verified
