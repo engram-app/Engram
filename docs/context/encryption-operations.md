@@ -489,26 +489,21 @@ If the rotation crashed mid-attachment (BEAM died between the S3 PUT and the sec
 
 Stale-lock takeover (after 10 min) is REFUSED in this state — `acquire/1` returns `{:error, :half_state_pending}`, the worker discards `:half_state_pending`, the Mix task exits with code 5. This is intentional: a fresh rotation would generate a different DEK and corrupt the half-rotated S3 blobs irreversibly.
 
-Recovery steps:
+Notes and folders are converted before attachments, so they are already under the lost key too. **Do not clear the lock or `dek_version_pending` and do not run the rotation again:** that unlocks an account whose notes can't be read.
 
-1. Identify the half-rotated attachments:
+Recovery:
+
+1. Leave the user locked, so nothing new is written.
+2. List the half-rotated attachments, for the record:
 
        SELECT id, vault_id, storage_key, dek_version, dek_version_pending FROM attachments
         WHERE user_id = :user_id AND dek_version_pending IS NOT NULL;
 
-2. For each `storage_key`, restore the previous version from S3 versioning (the version BEFORE the failed PUT). The AWS S3 console exposes the version history.
+3. Restore the user's data from the database snapshot taken before the rotation, as for any other interrupted run (see "Folder rows" above). The lock and `dek_version_pending` come back as they were before it.
+4. The rotation also overwrote stored files (attachments in the v1 format), not only the half-rotated ones. The restored rows need the versions from before the rotation: bring those back from S3 versioning.
+5. Check that the user's notes and attachments open before telling them it is fixed.
 
-3. Once all S3 blobs are restored, clear the pending column and the user lock in one transaction:
-
-       BEGIN;
-       UPDATE attachments SET dek_version_pending = NULL
-         WHERE user_id = :user_id AND dek_version_pending IS NOT NULL;
-       UPDATE users SET dek_rotation_locked_at = NULL WHERE id = :user_id;
-       COMMIT;
-
-4. Re-run the rotation. Since the S3 blobs are now back at the pre-rotation state and `dek_version` was never bumped on those rows, the sweep proceeds normally under a fresh DEK.
-
-If S3 versioning is not available or the restore fails, the data is lost — the only recourse is to delete the affected attachment rows and notify the user. There is no way to recover the in-flight DEK from a dead BEAM heap.
+Without a snapshot, what was already converted is lost: there is no way to recover the new key from a dead process.
 
 ---
 

@@ -41,7 +41,9 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
     before you know which (runbook T3.7.4, pre-rotation check 1)
   - `3` — user not found
   - `4` — FATAL: user deleted during rotation; data state may be inconsistent — investigate before retry
-  - `5` — FATAL: prior rotation crashed mid-attachment with non-null `dek_version_pending`; restore S3 blobs from versioning + clear pending state + clear lock manually before retry
+  - `5`: FATAL: prior rotation crashed mid-attachment with non-null `dek_version_pending`;
+    notes and folders are already under a lost key. Do not clear the lock or
+    retry: restore the database snapshot (runbook, "Half-state recovery")
   - `6` — attachment verifies are pending (direct-to-S3 uploads); the rotation
     waits for them. Retry in a minute; after 10 minutes the user's direct
     uploads drain to the server route so they finish.
@@ -92,7 +94,7 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         IO.puts(
           :stderr,
           "ERROR: lock held: another rotation is running or was cut off; do not retry before " <>
-            "you know which (T3.7.4 in docs/context/encryption-operations.md)"
+            "you know which (section T3.7.4 of the encryption operations runbook)"
         )
 
         exit({:shutdown, 2})
@@ -113,7 +115,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         IO.puts(
           :stderr,
           "FATAL: prior rotation crashed mid-attachment with non-null dek_version_pending; " <>
-            "restore S3 blobs from versioning + clear pending state + clear lock manually before retry"
+            "notes and folders are already under a lost key. Do not clear the lock or retry: restore " <>
+            "the database snapshot (Half-state recovery in the encryption operations runbook)"
         )
 
         exit({:shutdown, 5})
@@ -122,8 +125,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         IO.puts(
           :stderr,
           "ERROR: refused, nothing changed: DEK rotation is off because an interrupted run loses " <>
-            "data (#3198). Before setting DEK_ROTATION_ENABLED, read T3.7.4 in " <>
-            "docs/context/encryption-operations.md"
+            "data (#3198). Before setting DEK_ROTATION_ENABLED, read section T3.7.4 of the " <>
+            "encryption operations runbook"
         )
 
         exit({:shutdown, 8})
