@@ -22,7 +22,7 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
 PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" "$ROOT" <<'PY'
 import os, subprocess, sys, tempfile, yaml
-from verify_wf import expect, finish, render
+from verify_wf import context, expect, finish, job_result, render
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 root = sys.argv[2]
@@ -125,6 +125,19 @@ for job in ("prebuild-ci-image", "prebuild-mix", "e2e-clerk-shard", "e2e-crdt-sh
             "headless-protocol", "storage-database", "migration-gates"):
     limit = jobs[job].get("timeout-minutes")
     expect(isinstance(limit, int) and limit <= 45, f"{job} has a time limit of at most 45 min (got {limit})")
+# A job cut by its limit reports `cancelled`, not `failure` (run 51064526605).
+# With no image the e2e suites must not take the heavy runners, and their skip
+# must not reach the plugin PR as a green backend/e2e status.
+report = jobs["report-e2e-to-plugin"]
+results = next(st["env"]["RESULTS"] for st in report["steps"] if "RESULTS" in st.get("env", {}))
+for bad in ("failure", "cancelled"):
+    ctx = context(jobs, "repository_dispatch", "refs/heads/main")
+    ctx["needs"]["prebuild-ci-image"]["result"] = bad
+    for job in ("e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "headless-protocol"):
+        ctx["needs"][job]["result"] = job_result(jobs[job], ctx)
+        expect(ctx["needs"][job]["result"] == "skipped", f"{job} skips when the CI image build is {bad}")
+    expect("prebuild-ci-image" in report["needs"] and bad in render(results, ctx).split(),
+           f"the plugin status is red when the CI image build is {bad}")
 # Builds on one daemon share a running step, so the step needs its own limit.
 builds = [l for l in open(os.path.join(root, "Dockerfile")) if "bun run build:" in l and not l.startswith("#")]
 expect(builds and all(l.count("bun run build:") == l.count("timeout -k 10 300 bun run build:") for l in builds),
