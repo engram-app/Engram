@@ -51,6 +51,8 @@ export interface CrdtOpQueueControllerDeps {
 	onDropSurfaced: (op: CrdtOp, reason: DropReason | "terminal" | "stale") => void;
 	/** A dropped op that no caller waits for (restored after a reload). */
 	onUnclaimedDrop?: (op: CrdtOp) => void;
+	/** A restored op was already handled by another tab, so it was not sent. */
+	onHandledElsewhere?: (op: CrdtOp) => void;
 	/** An op reached the server. */
 	onDelivered?: (op: CrdtOp) => void;
 	/** Another note took a new note's path: the next one to try. Without this the
@@ -74,6 +76,9 @@ export class CrdtOpQueueController {
 	private readonly persister: Persister;
 	private readonly onDelivered: CrdtOpQueueControllerDeps["onDelivered"];
 	private readonly nextPath: CrdtOpQueueControllerDeps["nextPath"];
+	/** Ids of ops that came from the saved queue. The tab that made one may still
+	 *  be open, and may have sent, renamed or deleted that note since. */
+	private readonly restored = new Set<string>();
 	/** The op being sent, so its ack can be matched to it. */
 	private sending: CrdtOp | null = null;
 	private readonly mintId: () => string;
@@ -119,7 +124,11 @@ export class CrdtOpQueueController {
 
 		const send = makeCrdtOpSend(hooks);
 		this.queue = new CrdtOpQueue({
-			send: (op) => {
+			send: async (op) => {
+				if (this.restored.has(op.id) && !(await this.persister.has(op.id))) {
+					deps.onHandledElsewhere?.(op);
+					return "ok"; // remove from the queue
+				}
 				this.sending = op;
 				return send(op);
 			},
@@ -140,7 +149,11 @@ export class CrdtOpQueueController {
 
 	/** Load persisted ops, wire persistence, and start the retry ticker. */
 	async start(): Promise<void> {
-		this.queue.load(await this.persister.load());
+		const saved = await this.persister.load();
+		for (const op of saved) {
+			this.restored.add(op.id);
+		}
+		this.queue.load(saved);
 		this.queue.setPersist((ops) => this.persister.save(ops));
 		// A refusal that landed while the load was in flight cleared an empty
 		// queue; apply it to what the load just restored, now that persist is wired.

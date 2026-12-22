@@ -48,6 +48,18 @@ describe("createIndexedDbPersister", () => {
 		expect(await p.load()).toEqual([]);
 	});
 
+	it("leaves another tab's ops alone, and sees when they are gone", async () => {
+		const a = createIndexedDbPersister("u1", "v1");
+		const b = createIndexedDbPersister("u1", "v1");
+		await Promise.all([a.load(), b.load()]);
+		await Promise.all([a.save([op("a")]), b.save([op("b")])]);
+		expect((await a.load()).map((o) => o.docId).sort()).toEqual(["a", "b"]);
+		expect(await a.has("op-b")).toBe(true);
+		await b.save([]);
+		expect(await a.has("op-b")).toBe(false);
+		expect(await a.has("op-a")).toBe(true);
+	});
+
 	it("clear() removes the persisted queue", async () => {
 		const p = createIndexedDbPersister("u1", "v1");
 		await p.save([op("a")]);

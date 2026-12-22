@@ -831,6 +831,7 @@ export async function connectChannel({
 				notify.error(t("Delete failed."));
 			}
 		},
+		onHandledElsewhere: () => refreshTree.schedule(),
 		onDelivered: (op) => {
 			if (op.genesis) {
 				syncNewNote(op.docId).catch((err: unknown) =>

@@ -16,6 +16,7 @@ const memPersister = (): Persister => {
 		save: async (o) => {
 			ops = o;
 		},
+		has: async (id) => ops.some((o) => o.id === id),
 		clear: async () => {
 			ops = [];
 		},

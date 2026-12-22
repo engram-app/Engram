@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as syncProtocol from "y-protocols/sync";
 import { Doc } from "yjs";
 import { englishT } from "@/i18n/translate";
+import type { CrdtOp } from "../crdt/op-queue";
+import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import { closeDoc, openDoc } from "../crdt/session";
 import { fromB64, toB64 } from "../lib/base64";
 import { setActiveVaultId } from "./active-vault";
@@ -310,4 +312,47 @@ it("creates nothing for a note that was deleted before it was sent", async () =>
 	expect(server.size).toBe(0);
 	expect(page.list()).toEqual([]);
 	expect(h.toast).not.toHaveBeenCalled();
+});
+
+// Two tabs share one saved queue. The second tab is played by its own persister.
+describe("two tabs without a connection", () => {
+	const newId = (n: number) => `0190bbbb-0000-7000-8000-00000000000${n}`;
+	const openSaved = () => createIndexedDbPersister("u", vaultId);
+	const create = (n: number, path: string): CrdtOp => ({
+		id: `op-${n}`,
+		kind: "create",
+		docId: newId(n),
+		payload: { path },
+		genesis: true,
+		enqueuedAt: Date.now(),
+		attempts: 0,
+	});
+
+	it("keeps the notes of both when one reloads", async () => {
+		const other = openSaved();
+		await other.load();
+		let page = await openPage();
+		await createAndType(page);
+		await other.save([create(1, "Other.md")]); // the second tab saves after us
+		page.close();
+		page = await openPage();
+		expect(page.list()?.sort()).toEqual(["Other.md", "Untitled.md"]);
+		await page.connect();
+		expect([...server.values()].map((r) => r.path).sort()).toEqual(["Other.md", "Untitled.md"]);
+		expect(text(NEW())).toBe("One. Two. Three.");
+		expect(await openSaved().load()).toEqual([]);
+	});
+
+	it("does not bring back a note the other tab has since deleted", async () => {
+		const other = openSaved();
+		await other.load();
+		await other.save([create(1, "Other.md")]);
+		const page = await openPage(); // restores the other tab's create
+		expect(page.list()).toEqual(["Other.md"]);
+		await other.save([]); // sent, then deleted, over there
+		await page.connect();
+		expect(server.size).toBe(0);
+		expect(page.list()).toEqual([]);
+		expect(h.toast).not.toHaveBeenCalled();
+	});
 });
