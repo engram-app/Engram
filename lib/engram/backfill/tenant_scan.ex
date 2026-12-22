@@ -140,13 +140,13 @@ defmodule Engram.Backfill.TenantScan do
   BY id LIMIT page`, the primary key), so a walk over every user holds one
   page, not one list of every user (12-03 audit F7: 1M users would be a
   1M-element list per hourly run). Each page is its own statement, read
-  when the walk reaches it.
+  when the walk reaches it. `last`: resume after that user id.
   """
-  @spec stream_user_ids() :: Enumerable.t()
-  def stream_user_ids do
+  @spec stream_user_ids(:start | Ecto.UUID.t()) :: Enumerable.t()
+  def stream_user_ids(last \\ :start) do
     page = Application.get_env(:engram, :tenant_scan_user_page, @user_page)
 
-    :start
+    last
     |> Stream.unfold(fn
       :done ->
         nil

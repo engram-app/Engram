@@ -126,6 +126,54 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     )
   end
 
+  @doc """
+  Marks, among `note_ids` of `user`, the notes with a covered row that has no
+  mark yet: an older release covered it (`Engram.DataMigrations.KeywordMarks`).
+  Pushes nothing. `edited`: notes with a row that matches nothing because
+  their own index pass is due; `left`: the ids that could not be read, or
+  that changed since the read. `read`: a `read/2` already done, for the tests.
+  """
+  @spec mark(map(), [String.t()], map() | nil) :: %{
+          marked: non_neg_integer(),
+          edited: non_neg_integer(),
+          left: [String.t()]
+        }
+  def mark(user, note_ids, read \\ nil) do
+    user_id = to_string(user.id)
+    read = read || read(user_id, note_ids)
+    read = %{read | notes: decrypted(user, read.notes)}
+    found = Enum.group_by(note_ids, &mark_note(user, &1, read))
+
+    %{
+      marked: length(Map.get(found, :marked, [])),
+      edited: length(Map.get(found, :edited, [])),
+      left: Map.get(found, :left, [])
+    }
+  end
+
+  defp mark_note(user, id, read) do
+    rows = Map.get(read.rows, id, [])
+
+    with {:ok, decrypted} <- Map.fetch(read.notes, id),
+         {:ok, note} <- decrypted,
+         {:ok, docs, _key} <- docs(note, user, rows) do
+      sums = Map.new(rows, fn {_hmac, point, _place, sum} -> {point, sum} end)
+      covered = for %{id: point, covered: true} <- docs, do: point
+      unmarked? = Enum.any?(covered, &(not ChunkRows.refeeds?(Map.fetch!(sums, &1))))
+
+      cond do
+        not unmarked? and length(docs) < length(rows) -> :edited
+        not unmarked? -> :fine
+        mark_covered(to_string(user.id), %{note: id, covered: covered}, read) == :ok -> :marked
+        true -> :left
+      end
+    else
+      # Gone or trashed.
+      :error -> :fine
+      _unreadable -> :left
+    end
+  end
+
   # One update per note with a covered row (none, for almost every note).
   defp mark_covered(_user_id, %{covered: []}, _read), do: :ok
 

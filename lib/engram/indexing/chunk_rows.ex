@@ -47,6 +47,13 @@ defmodule Engram.Indexing.ChunkRows do
   def covered_sum, do: @covered_sum
 
   @doc """
+  Whether a row with this `slice_sum` already makes the note's next index pass
+  feed the points it keeps again: marked, or without a checksum.
+  """
+  @spec refeeds?(integer() | nil) :: boolean()
+  def refeeds?(sum), do: sum in [nil, @covered_sum]
+
+  @doc """
   Marks the rows of `note` (decrypted, as the bulk load read it) that got
   covering text, given as `{point_id, slice_sum}` as read, so the note's next
   index pass feeds the points it keeps again (`Indexing.keyword_docs/3`).
@@ -60,7 +67,7 @@ defmodule Engram.Indexing.ChunkRows do
   @spec mark_covered!(Ecto.UUID.t(), Note.t(), [{Ecto.UUID.t(), integer() | nil}]) ::
           :ok | :changed
   def mark_covered!(user_id, note, rows) do
-    case Enum.reject(rows, fn {_id, sum} -> sum in [nil, @covered_sum] end) do
+    case Enum.reject(rows, fn {_id, sum} -> refeeds?(sum) end) do
       [] ->
         :ok
 
