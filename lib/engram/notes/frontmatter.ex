@@ -278,16 +278,19 @@ defmodule Engram.Notes.Frontmatter do
   @spec dropped_text(String.t(), String.t()) ::
           nil | :comment | :repeated_key | :number_text | :other_text
   def dropped_text(block, emitted) do
-    with {:ok, pairs} <- raw_pairs(block) do
-      cond do
-        more_marks?(block, pairs, ~r/#/, ~r/#|\\(?:x|u00|U000000)23/) -> :comment
-        lossy_repeat?(pairs) -> :repeated_key
-        number_respelled?(block, pairs, emitted) -> :number_text
-        more_marks?(block, pairs, @node_mark, @node_mark) -> :other_text
-        true -> nil
-      end
-    else
+    case raw_pairs(block) do
+      {:ok, pairs} -> dropped_text(block, pairs, emitted)
       :error -> :other_text
+    end
+  end
+
+  defp dropped_text(block, pairs, emitted) do
+    cond do
+      more_marks?(block, pairs, ~r/#/, ~r/#|\\(?:x|u00|U000000)23/) -> :comment
+      lossy_repeat?(pairs) -> :repeated_key
+      number_respelled?(block, pairs, emitted) -> :number_text
+      more_marks?(block, pairs, @node_mark, @node_mark) -> :other_text
+      true -> nil
     end
   end
 
@@ -330,8 +333,13 @@ defmodule Engram.Notes.Frontmatter do
         false
 
       odd ->
-        kept = with {:ok, pairs} <- raw_pairs(emitted), do: odd_numbers(emitted, pairs)
-        kept == :error or Enum.any?(odd, &(&1 not in kept))
+        case raw_pairs(emitted) do
+          {:ok, pairs} ->
+            not MapSet.subset?(MapSet.new(odd), MapSet.new(odd_numbers(emitted, pairs)))
+
+          :error ->
+            true
+        end
     end
   end
 
