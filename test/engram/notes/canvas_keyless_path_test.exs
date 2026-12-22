@@ -62,8 +62,8 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
   end
 
   # A drifted canvas: its body holds `@board`, its doc shows `shown`, and one
-  # tail row makes the feed rebuild it.
-  defp assert_no_card_missing(user, vault, shown) do
+  # tail row that adds no card.
+  defp drifted!(user, vault, shown) do
     canvas = write!(user, vault, "Board.canvas", @board)
     doc = Yex.Doc.new()
     :ok = CrdtBridge.ingest_for(doc, shown, "Board.canvas")
@@ -71,6 +71,11 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, canvas.id)
     Fixtures.write_note_body!(canvas.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
     tail!(user, vault, canvas.id, state)
+    canvas
+  end
+
+  defp assert_no_card_missing(user, vault, shown) do
+    canvas = drifted!(user, vault, shown)
 
     {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
 
@@ -99,6 +104,17 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
 
     assert Enum.sort(linked(user, canvas.id)) == ["Later", "Target"]
+  end
+
+  # The body is still encrypted on the row the job reads.
+  test "a tail that adds no card to a doc with none keeps the stored board's links",
+       %{user: user, vault: vault} do
+    write!(user, vault, "Target.md", "# t")
+    canvas = drifted!(user, vault, ~s({"nodes":[],"edges":[]}))
+
+    assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
+
+    assert linked(user, canvas.id) == ["Target"]
   end
 
   # Cost: the type comes from the row's own name, so a markdown note with no
