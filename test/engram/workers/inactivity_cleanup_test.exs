@@ -816,6 +816,78 @@ defmodule Engram.Workers.InactivityCleanupTest do
       assert deleted.() == 5
     end
 
+    # Someone who comes back while the sweep works through the page it already
+    # read must be neither warned (the stamp would count as the final notice of
+    # their next idle period) nor deleted.
+    test "a user who returns after the page was read is not warned" do
+      [first, second] = for days <- [66, 65], do: hd(idle_users(1, days))
+      test_pid = self()
+
+      stub(Engram.Email.ProviderMock, :send, fn to, _s, _h, _o ->
+        set_last_active(second.id, 0)
+        send(test_pid, {:mailed, to})
+        :ok
+      end)
+
+      InactivityCleanup.__sweep_60__()
+
+      assert_received {:mailed, to}
+      assert to == first.email
+      refute_received {:mailed, _}
+      assert is_nil(Repo.reload!(second).inactivity_warning_60_at)
+    end
+
+    test "a user who returns after the page was read is not deleted" do
+      [first, second] =
+        for days <- [96, 95] do
+          user = final_noticed_user()
+          set_last_active(user.id, days)
+          user
+        end
+
+      Engram.KeywordStoreRecorder.install(
+        on_call: fn
+          :delete_user, _ -> set_last_active(second.id, 0)
+          _, _ -> :ok
+        end
+      )
+
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
+
+      assert Repo.reload!(first).deleted_at
+      assert is_nil(Repo.reload!(second).deleted_at)
+    end
+
+    test "idle paid users cost no query each" do
+      count = fn n ->
+        for user <- idle_users(n, 120),
+            do: insert(:subscription, user: user, tier: "pro", status: "active")
+
+        {_, queries} =
+          Engram.QueryRecorder.record(fn -> InactivityCleanup.__sweep_soft__() end)
+
+        me = self()
+        Enum.count(queries, &(&1.pid == me))
+      end
+
+      Application.put_env(:engram, :inactivity_page_size, 50)
+      assert count.(2) == count.(8)
+    end
+
+    # A row comparison is an index range only when both columns are the index's
+    # own table's. With `users.id` in it every page re-read all earlier ones.
+    # The SQL, not the plan: three test rows never make the planner choose it.
+    test "a later page compares its cursor on usage_meters columns only" do
+      idle_users(3)
+
+      {_, queries} = Engram.QueryRecorder.record(fn -> InactivityCleanup.__sweep_60__() end)
+
+      assert Enum.any?(
+               queries,
+               &(&1.sql =~ ~r/\((\w+)\."last_active_at", \1\."user_id"\) > \(/)
+             )
+    end
+
     test "the hard-delete rung reads a page at a time and stops at the delete cap" do
       Engram.ServiceConfig.put_override(:inactivity_delete_cap_per_run, 3)
       users = soft_deleted_users(5)
