@@ -335,7 +335,8 @@ defmodule Engram.Notes.Frontmatter do
     end
   end
 
-  # The source of each number not written as a plain integer. A top-level
+  # The source of each number not written as a plain integer, the one spelling
+  # known to stay; only the emit itself says how it writes any other. A top-level
   # number key keeps its spelling (`key_name/2`); a nested one is saved as text.
   defp odd_numbers(block, pairs) do
     lines = source_lines(block)
@@ -356,7 +357,7 @@ defmodule Engram.Notes.Frontmatter do
   # a type that did not would land here, and be gated too.)
   defp odd_numbers_in(node, lines) do
     source = source_word(lines, elem(node, 3), [" ", "\t", ",", "]", "}"])
-    if source == inspect(term(node)), do: [], else: [source]
+    if source =~ ~r/\A(?:0|-?[1-9]\d*)\z/, do: [], else: [source]
   end
 
   # Every key and scalar as text, repeats included.
