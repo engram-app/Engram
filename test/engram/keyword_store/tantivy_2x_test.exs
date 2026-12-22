@@ -3,9 +3,9 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
   The kwsearch docs of notes cut at the 2x chunk sizes (chunker 6, `chunk_2x`)
   and of notes moving there from 1x. A bulk load covers a row it cannot tie
   to a chunk with the note's own text (`Engram.Indexing.keyword_docs/3`), and
-  the next index pass sends a kept row again. For both, whatever the sizes:
+  the next index pass that keeps such a row sends its doc again. For both:
   every word of the note is in some doc, no doc holds another section's text,
-  and the re-send happens once per old note.
+  and each doc is sent once.
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
@@ -48,12 +48,13 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts -> embed.(texts) end)
 
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
-    %{user: user, vault: insert(:vault, user: user), content: content()}
+    %{user: user, vault: insert(:vault, user: user)}
   end
 
-  for flag <- [true, false] do
-    test "a 2x note's unmatched rows are covered by their own section (chunk_2x now #{flag})",
-         %{content: content} = ctx do
+  for shape <- [:split, :merged], flag <- [true, false] do
+    test "a 2x note's unmatched rows are covered by their own section (#{shape}, chunk_2x now #{flag})",
+         ctx do
+      content = content(unquote(shape))
       chunk_2x!()
       note = put(ctx, content)
       index!(ctx, note)
@@ -68,68 +69,87 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     end
   end
 
-  test "an edit takes a 1x note to 2x: kept rows are sent again, once",
-       %{content: content} = ctx do
-    note = put(ctx, content)
-    index!(ctx, note)
-    assert chunker(note) == 5
-    _ = unmatch!(note)
-    # What a bulk load put in kwsearch before the switch.
-    assert_own_words(ctx, note, docs(ctx, note), content)
-    held = terms(ctx, note)
+  # An old note is one with a row whose checksum is missing: its kept rows may
+  # hold covering text. Any other note's kept rows are right already, so the
+  # move to 2x sends only the rows it cut anew.
+  for shape <- [:split, :merged], old? <- [true, false] do
+    @tag timeout: 300_000
+    test "an edit takes a 1x note to 2x: each doc is sent once (#{shape}, old: #{old?})", ctx do
+      content = content(unquote(shape))
+      note = put(ctx, content)
+      index!(ctx, note)
+      assert chunker(note) == 5
+      if unquote(old?), do: unmatch!(note)
+      # What a bulk load put in kwsearch before the switch.
+      assert_own_words(ctx, note, docs(ctx, note), content)
+      held = terms(ctx, note)
 
-    chunk_2x!()
-    edited = content <> "\n\n## Last\n\n" <> words_of(90, 1..200)
-    {held, sent} = edit!(ctx, note, edited, held)
-    assert chunker(note) == 6
+      chunk_2x!()
+      edited = content <> "\n\n## Last\n\n" <> words_of(990, 1..200)
+      {now_held, sent} = edit!(ctx, note, edited, held)
+      assert chunker(note) == 6
 
-    now = docs(ctx, note)
-    refute Enum.any?(now, & &1[:covered])
-    assert_own_words(ctx, note, now, edited)
-    # Every row of the note once, and kwsearch then holds each row's own text.
-    assert sent == length(now)
-    assert held == terms(ctx, note)
+      now = docs(ctx, note)
+      refute Enum.any?(now, & &1[:covered])
+      assert_own_words(ctx, note, now, edited)
+      ids = now |> Enum.map(& &1.id) |> Enum.sort()
+      kept = Enum.filter(ids, &is_map_key(held, &1))
+      assert kept != [], "HARNESS: the move kept no row"
+      assert sent == if(unquote(old?), do: ids, else: ids -- kept)
+      # kwsearch then holds each row's own text.
+      assert now_held == terms(ctx, note)
 
-    edited = edited <> " " <> words_of(91, 1..5)
-    {held, sent} = edit!(ctx, note, edited, held)
-    assert sent in 1..3
-    assert held == terms(ctx, note)
+      edited = edited <> " " <> words_of(991, 1..5)
+      {held, sent} = edit!(ctx, note, edited, now_held)
+      assert length(sent) in 1..3
+      assert held == terms(ctx, note)
 
-    # A budget halt drops the target to 5; the 2x note is not an old one.
-    assert Rebuild.debit(2_000_000) == :halt
-    edited = edited <> " " <> words_of(92, 1..5)
-    {held, sent} = edit!(ctx, note, edited, held)
-    assert chunker(note) == 6
-    assert sent in 1..3
-    assert held == terms(ctx, note)
+      # A budget halt drops the target to 5; the 2x note is not an old one.
+      assert Rebuild.debit(2_000_000) == :halt
+      edited = edited <> " " <> words_of(992, 1..5)
+      {held, sent} = edit!(ctx, note, edited, held)
+      assert chunker(note) == 6
+      assert length(sent) in 1..3
+      assert held == terms(ctx, note)
+    end
   end
 
-  test "the rebuild pass takes a 1x note to 2x: every row is sent, once",
-       %{content: content} = ctx do
-    note = put(ctx, content)
-    index!(ctx, note)
-    _ = unmatch!(note)
-    held = terms(ctx, note)
+  # The pass writes every point anew, so every doc goes, old note or not.
+  for old? <- [true, false] do
+    test "the rebuild pass takes a 1x note to 2x: every doc is sent once (old: #{old?})", ctx do
+      content = content(:split)
+      note = put(ctx, content)
+      index!(ctx, note)
+      if unquote(old?), do: unmatch!(note)
+      held = terms(ctx, note)
 
-    chunk_2x!()
-    {held, sent} = fed(ctx, note, held, fn -> index!(ctx, note) end)
-    assert chunker(note) == 6
+      chunk_2x!()
+      {held, sent} = fed(ctx, note, held, fn -> index!(ctx, note) end)
+      assert chunker(note) == 6
 
-    now = docs(ctx, note)
-    refute Enum.any?(now, & &1[:covered])
-    assert_own_words(ctx, note, now, content)
-    assert sent == length(now)
-    assert held == terms(ctx, note)
+      now = docs(ctx, note)
+      refute Enum.any?(now, & &1[:covered])
+      assert_own_words(ctx, note, now, content)
+      assert sent == now |> Enum.map(& &1.id) |> Enum.sort()
+      assert held == terms(ctx, note)
 
-    assert {^held, 0} = fed(ctx, note, held, fn -> index!(ctx, note) end)
+      assert {^held, []} = fed(ctx, note, held, fn -> index!(ctx, note) end)
+    end
   end
 
   # Sections of several sizes: some split in pieces that all carry the
   # section's offsets, some whole at 2x and split at 1x. A word names its
   # section, and holds no digit (the chunker reads those as data).
-  defp content do
+  defp content(:split) do
     Enum.map_join(1..12, "\n\n", fn s ->
       "## Part #{letters(s)}\n\n" <> words_of(s, 1..Enum.at([200, 450, 1_200], rem(s, 3)))
+    end)
+  end
+
+  # More sections than a note may hold points: rows are merged groups.
+  defp content(:merged) do
+    Enum.map_join(1..300, "\n\n", fn s ->
+      "## Part #{letters(s)}\n\n" <> words_of(s, 1..180)
     end)
   end
 
@@ -221,7 +241,8 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     end)
   end
 
-  # `held` after the feed rows `fun` writes, and how many docs they carried.
+  # `held` after the feed rows `fun` writes, and the point ids they carried
+  # (one per row, so a doc sent twice is in the list twice).
   defp fed(ctx, note, held, fun) do
     Repo.query!("DELETE FROM keyword_feed")
     fun.()
@@ -233,6 +254,8 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
       )
 
     now = for {_hmac, id, _place, _sum} <- rows(ctx, note), do: to_string(id)
-    {held |> Map.merge(Map.new(rows, &List.to_tuple/1)) |> Map.take(now), length(rows)}
+
+    {held |> Map.merge(Map.new(rows, &List.to_tuple/1)) |> Map.take(now),
+     rows |> Enum.map(&hd/1) |> Enum.sort()}
   end
 end
