@@ -63,6 +63,8 @@ defmodule Engram.Attachments.RemoteImport do
   require Logger
 
   @max_files 20
+  # Most field names `shape/1` records.
+  @max_shape_names 40
   @max_file_id_bytes 256
   @max_name_bytes 255
   @snooze_s 30
@@ -111,7 +113,8 @@ defmodule Engram.Attachments.RemoteImport do
         items
         |> Enum.flat_map(&field_shapes/1)
         |> Enum.uniq()
-        |> Enum.sort(),
+        |> Enum.sort()
+        |> Enum.take(@max_shape_names),
       hosts:
         items
         |> Enum.flat_map(fn
@@ -126,21 +129,24 @@ defmodule Engram.Attachments.RemoteImport do
   def shape(files), do: %{items: 0, fields: ["files:#{json_type(files)}"], hosts: []}
 
   defp field_shapes(%{} = item) do
-    Enum.map(item, fn
+    item
+    |> Enum.take(@max_shape_names)
+    |> Enum.map(fn
       {"download_url", url} when is_binary(url) ->
         uri = URI.parse(url)
 
         params =
           (uri.query || "")
-          |> URI.query_decoder()
-          |> Enum.map(&elem(&1, 0))
+          |> String.split("&", parts: 13)
           |> Enum.take(12)
-          |> Enum.join(",")
+          |> Enum.map_join(",", &param_name/1)
 
-        "download_url:#{uri.scheme}://#{uri.host} params=[#{params}] len=#{bucket(byte_size(url))}"
+        scheme = if uri.scheme in ~w(http https), do: uri.scheme, else: "<other>"
+
+        "download_url:#{scheme}://#{host(url)} params=[#{params}] len=#{bucket(byte_size(url))}"
 
       {key, value} ->
-        "#{key}:#{json_type(value)}"
+        "#{safe_name(key)}:#{json_type(value)}"
     end)
   end
 
@@ -159,7 +165,25 @@ defmodule Engram.Attachments.RemoteImport do
   defp bucket(n) when n <= 2048, do: "<=2048"
   defp bucket(_n), do: ">2048"
 
-  defp host(url), do: url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+  # Names and hosts come from the caller, so only a plain, short one is
+  # recorded; anything else (a URL or a token used as a name) is "<other>".
+  defp safe_name(name),
+    do: if(name =~ ~r/\A[A-Za-z_][A-Za-z0-9_-]{0,31}\z/, do: name, else: "<other>")
+
+  # `?TOKEN` has no `=`: it is a value, not a name.
+  defp param_name(""), do: ""
+
+  defp param_name(pair) do
+    case String.split(pair, "=", parts: 2) do
+      [name, _value] -> safe_name(name)
+      _ -> "<other>"
+    end
+  end
+
+  defp host(url) do
+    host = url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+    if host =~ ~r/\A[a-z0-9.-]{1,253}\z/, do: host, else: "<other>"
+  end
 
   @doc """
   Records a `files` argument's shape (`shape/1`) to telemetry

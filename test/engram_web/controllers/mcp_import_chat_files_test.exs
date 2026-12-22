@@ -145,6 +145,23 @@ defmodule EngramWeb.McpImportChatFilesTest do
     end
   end
 
+  test "the recorded shape never carries a caller's value or an unbounded name" do
+    for item <- [
+          %{"https://files.example/raw?sig=SECRET" => 1},
+          %{"download_url" => "https://h/?sig-SECRET"},
+          %{"download_url" => "SECRET:x"},
+          %{String.duplicate("k", 100_000) => 1},
+          Map.new(1..5_000, &{"k#{&1}", 1}),
+          %{"download_url" => "https://h/?%FF=1"}
+        ] do
+      shape = Engram.Attachments.RemoteImport.shape([item])
+      text = Enum.join(shape.fields ++ shape.hosts, ";")
+      refute String.downcase(text) =~ "secret"
+      assert byte_size(text) < 4_000
+      assert String.valid?(text)
+    end
+  end
+
   test "the probe stores and fetches nothing, and records only shape and host",
        %{conn: conn} do
     Application.put_env(:engram, :openai_file_hosts, [])
