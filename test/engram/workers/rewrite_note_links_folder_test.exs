@@ -446,6 +446,39 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     assert big - small <= 2, "#{big} queries for 10 targets vs #{small} for 2"
   end
 
+  # 1,000 links into a just-moved folder, all written after the rename, so each
+  # is "newer" (#3155). The old name is asked about once per page, and only
+  # when a link would change.
+  for {label, prefix, checks} <- [{"bare", "", 0}, {"path", "docs/", 1}] do
+    test "#{label} links written after a folder move: a constant number of queries", ctx do
+      %{user: user} = ctx
+
+      run = fn n ->
+        vault = insert(:vault, user: user)
+        seed_folder!(user, vault, "docs", n)
+        {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
+        [job] = all_enqueued(worker: RewriteNoteLinks, args: %{"vault_id" => vault.id})
+        text = Enum.map_join(1..n, " ", &"[[#{unquote(prefix)}n#{&1}]]")
+        seed_source!(user, vault, "Index.md", text)
+
+        {_, queries} =
+          Engram.QueryRecorder.record(fn -> perform_job(RewriteNoteLinks, job.args) end)
+
+        queries
+      end
+
+      trashed = fn queries -> Enum.count(queries, &(&1.sql =~ ~r/content_hash" != ''/)) end
+
+      # Warm the key caches first.
+      _ = run.(2)
+      small = run.(10)
+      big = run.(1_000)
+
+      assert {trashed.(small), trashed.(big)} == {unquote(checks), unquote(checks)}
+      assert length(big) - length(small) <= 2, "#{length(big)} vs #{length(small)} queries"
+    end
+  end
+
   test "a malformed or keyless folder entry is skipped, logged and counted once per walk", ctx do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 2)

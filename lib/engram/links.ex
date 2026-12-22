@@ -52,6 +52,7 @@ defmodule Engram.Links do
   alias Engram.Links.NoteLink
   alias Engram.Links.Parser
   alias Engram.Logger.DecryptFailure
+  alias Engram.Notes.HardDelete
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -295,31 +296,68 @@ defmodule Engram.Links do
     basenames
   end
 
-  @doc """
-  Whether a `kind` row other than `except_id` holding this basename was deleted
-  (or renamed away, which leaves a tombstone) at or after `since`.
-  """
-  @spec basename_deleted_since?(
-          map(),
-          map(),
-          :note | :attachment,
-          binary(),
-          binary(),
-          DateTime.t()
-        ) :: boolean()
-  def basename_deleted_since?(user, vault, kind, basename_hmac, except_id, since) do
-    schema = if kind == :note, do: Note, else: Attachment
+  # The most rows the "was the name taken and freed" read looks at. Above it the
+  # answer is `:unknown` and the caller treats every name as taken.
+  @deleted_names_limit 1_000
 
-    Repo.with_tenant!(user.id, fn ->
-      Repo.exists?(
-        from(r in schema,
-          where:
-            r.user_id == ^user.id and r.vault_id == ^vault.id and r.deleted_at >= ^since and
-              r.basename_hmac == ^basename_hmac and r.id != ^except_id
-        )
-      )
-    end)
+  @doc """
+  `{basename_hmac, id}` of the `kind` rows of this vault deleted at or after
+  `since`, or `:unknown` when more than `:link_deleted_names_limit` (1,000)
+  rows would have to be read. A read bounded by that limit on an existing
+  index, whatever the vault's size (docs/context/link-rewrite-link-age.md).
+
+  Notes: the user's trashed notes since then, `notes_trashed_user_deleted_at`.
+  Attachments have no index by deletion time, so: the vault's newest changes by
+  `seq`, which must reach back to before `since`.
+  """
+  @spec names_deleted_since(map(), map(), :note | :attachment, DateTime.t()) ::
+          [{binary(), binary()}] | :unknown
+  def names_deleted_since(user, vault, :note, since) do
+    limit = deleted_names_limit()
+
+    rows =
+      Repo.with_tenant!(user.id, fn ->
+        HardDelete.user_trashed()
+        |> where([n], n.user_id == ^user.id and n.deleted_at >= ^since)
+        |> order_by([n], n.deleted_at)
+        |> limit(^(limit + 1))
+        |> select([n], {n.basename_hmac, n.id, n.vault_id})
+        |> Repo.all()
+      end)
+
+    if length(rows) > limit,
+      do: :unknown,
+      else: for({hmac, id, vault_id} <- rows, vault_id == vault.id, do: {hmac, id})
   end
+
+  def names_deleted_since(user, vault, :attachment, since) do
+    limit = deleted_names_limit()
+    # The column keeps whole seconds; rounding down only finds more.
+    since = DateTime.truncate(since, :second)
+
+    rows =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(a in Attachment,
+            where: a.user_id == ^user.id and a.vault_id == ^vault.id and not is_nil(a.seq),
+            order_by: [desc: a.seq, desc: a.id],
+            limit: ^(limit + 1),
+            select: {a.basename_hmac, a.id, a.deleted_at, a.updated_at}
+          )
+        )
+      end)
+
+    if length(rows) > limit and DateTime.compare(elem(List.last(rows), 3), since) != :lt do
+      :unknown
+    else
+      for {hmac, id, %DateTime{} = at, _} <- rows,
+          DateTime.compare(at, since) != :lt,
+          do: {hmac, id}
+    end
+  end
+
+  defp deleted_names_limit,
+    do: Application.get_env(:engram, :link_deleted_names_limit, @deleted_names_limit)
 
   @doc """
   `replace_links_basenames/4`, also saying whether the stored edges changed
@@ -497,7 +535,9 @@ defmodule Engram.Links do
   defp last_write_at(user, vault, note_id) do
     Repo.one(
       from(n in Note,
-        where: n.id == ^note_id and n.user_id == ^user.id and n.vault_id == ^vault.id,
+        where:
+          n.kind == "note" and n.id == ^note_id and n.user_id == ^user.id and
+            n.vault_id == ^vault.id,
         select:
           type(
             fragment(

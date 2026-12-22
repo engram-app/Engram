@@ -259,6 +259,21 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       end
     end
 
+    test "too many deletes to read: every name counts as taken", ctx do
+      %{user: user, vault: vault} = ctx
+      Application.put_env(:engram, :link_deleted_names_limit, 0)
+      on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Unrelated.md", "x")
+      :ok = Notes.delete_note(user, vault, "Unrelated.md")
+      source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]]"
+    end
+
     test "an old link survives later writes to its note that keep it", ctx do
       %{user: user, vault: vault} = ctx
       write!(user, vault, "Inbox.md", "# old")

@@ -20,15 +20,39 @@ rewritten (issue 3155).
 ## "Taken since the rename": what is seen
 
 - Held now: a live row with the basename.
-- Taken and freed: a tombstone deleted at or after `renamed_at` (delete, or a
-  REST/MCP rename), or a rewrite job for that basename (a web rename that moved
-  the row in place).
+- Taken and freed: a note or attachment deleted at or after `renamed_at`, or a
+  rewrite job for that basename (a REST/MCP or web rename of the other row).
 - **Not seen**, so newer links are rewritten as before: the new row was renamed
   in place by the Obsidian plugin, restored under another name, or purged from
-  the trash, all before the job ran.
+  the trash, or was a note deleted before any content reached the server, all
+  before the job ran.
 
 A link typed before the new note exists (`[[Inbox]]`, then create `Inbox`) is
 rewritten while the name is free, as before this rule.
+
+Deleting an old `[[Inbox]]` and typing it again in the same note, meant for the
+new note, keeps the old link's time and is rewritten.
+
+## What the check costs
+
+Asked only when a newer link would really change, once per page of 100 linking
+notes for all of the page's targets. Three reads, none growing with the vault:
+
+- Notes: the user's deletes since `renamed_at`
+  (`notes_trashed_user_deleted_at`), at most 1,000 rows.
+- Attachments: the vault's newest 1,000 changes
+  (`attachments_vault_id_seq_id_index`).
+- Jobs: this vault's rewrite jobs (`args @> {"rewrite_vault": ...}` on
+  `oban_jobs_args_index`), so bounded by job retention, not by other accounts.
+
+Over 1,000 deletes (notes) or changes (attachments) since the rename, every name
+counts as taken and newer links stay as typed. A job runs within seconds to 10
+minutes of its rename, so an ordinary vault stays far below that. It no longer
+suffices if users who bulk-delete during a rename report offline links left
+behind.
+
+Jobs queued before this shipped have no `rewrite_vault` key, so neither lookup
+sees them; gone once they have run.
 
 ## Left unchanged on purpose (the safe side)
 
@@ -57,7 +81,7 @@ rewrite pass.
 Both rename jobs may still be waiting, in either order. The later rename changes
 only links written after the earlier one (`earlier_renames/2`), so each link
 follows its own note. One `oban_jobs` read per page of 100 linking notes, over
-the vault's waiting rewrite jobs.
+the vault's rewrite jobs.
 
 Still left as typed or taken by the later note: a note holding the same spelling
 for both notes (which copy meant which is unknown), and two same-named notes at

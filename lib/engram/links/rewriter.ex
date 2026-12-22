@@ -131,30 +131,27 @@ defmodule Engram.Links.Rewriter do
         user |> pre_rename_candidates(vault, target) |> Links.index_candidate_sets()
       end)
 
+    # Links that already read as the new text are dropped first (idempotent
+    # no-op), so a page with nothing to change never asks whether the old name
+    # was taken. Compared against the RAW span (not the decoded target) because
+    # that is what gets spliced: a markdown occurrence is percent-encoded here.
     winners =
-      Enum.filter(occurrences, fn occ ->
-        Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
-      end)
+      for occ <- occurrences,
+          Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates),
+          replacement = replacement_target(occ, target),
+          occ.target_raw != replacement,
+          do: Map.put(occ, :replacement, replacement)
 
     winners
     |> by_age(occurrences, user, candidates, target)
-    |> Enum.flat_map(fn occ ->
-      replacement = replacement_target(occ, target)
-
-      # Already the new text — idempotent no-op. Compared against the RAW
-      # span (not the decoded target) because that is what gets spliced:
-      # for a markdown occurrence both sides are percent-encoded here.
-      if occ.target_raw == replacement,
-        do: [],
-        else: [
-          %{
-            rel_start: occ.target_start,
-            len: occ.target_len,
-            old: occ.target_raw,
-            new: replacement,
-            respelled: {occ.target, decoded(occ.form, replacement)}
-          }
-        ]
+    |> Enum.map(fn occ ->
+      %{
+        rel_start: occ.target_start,
+        len: occ.target_len,
+        old: occ.target_raw,
+        new: occ.replacement,
+        respelled: {occ.target, decoded(occ.form, occ.replacement)}
+      }
     end)
   end
 
