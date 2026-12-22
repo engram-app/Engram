@@ -94,6 +94,8 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     end
   end
 
+  @reused_name_left [:engram, :links, :rewrite, :reused_name_left]
+
   # #3155: a rename job can run long after its rename. It changes only links
   # first written before the rename (`Engram.Links.LinkAge`).
   describe "a link is rewritten only if it is older than the rename" do
@@ -193,6 +195,34 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       run!(job)
 
       assert authoritative!(user, after_.id) == "[[Inbox]]"
+    end
+
+    test "a link left because another note took the name is counted and logged", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Inbox.md", "# new")
+      source = seed_source!(user, vault, "After.md", "[[Inbox]] [[Inbox]]")
+
+      ref = :telemetry_test.attach_event_handlers(self(), [@reused_name_left])
+      log = ExUnit.CaptureLog.capture_log(fn -> run!(job) end)
+
+      assert_received {@reused_name_left, ^ref, %{count: 2}, _}
+      assert log =~ "another note now holds"
+      refute log =~ "Inbox"
+      refute log =~ source.id
+    end
+
+    test "a newer link is not counted while the name is free", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      seed_source!(user, vault, "After.md", "[[Inbox]]")
+
+      ref = :telemetry_test.attach_event_handlers(self(), [@reused_name_left])
+      run!(job)
+
+      refute_received {@reused_name_left, ^ref, _, _}
     end
 
     test "an old link survives later writes to its note that keep it", ctx do

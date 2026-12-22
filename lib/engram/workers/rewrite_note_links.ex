@@ -378,7 +378,11 @@ defmodule Engram.Workers.RewriteNoteLinks do
          {:ok, target} <- build_target(user, vault, kind, target_id, old_path) do
       ids = Rewriter.source_note_ids(user, vault, old_basename_hmac, cursor, batch_size)
 
-      older = user |> Rewriter.linked_basenames(vault, ids, [old_basename_hmac]) |> Rewriter.older_links()
+      older =
+        user
+        |> Rewriter.linked_basenames(vault, ids, [old_basename_hmac])
+        |> Rewriter.older_links()
+
       since = earlier_renames(args, [old_path_hmac_b64])[old_path_hmac_b64]
       rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args, since)}))
       continue(args, ids, batch_size)

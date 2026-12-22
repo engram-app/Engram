@@ -120,6 +120,8 @@ defmodule Engram.PromEx.Indexing do
   oldest due `:indexing` job's wait, and
   `engram_prom_ex_indexing_link_rewrite_held_total{reason}` counts rewrite pages
   held by database pressure.
+  `engram_prom_ex_indexing_link_rewrite_reused_name_left_total` counts links a
+  rename left as typed because another note took the old name since (#3155).
 
   Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`/`:trigger`
   (closed enums) and `:http_status` (an HTTP status). NEVER add note_id, user_id, or vault_id.
@@ -131,6 +133,7 @@ defmodule Engram.PromEx.Indexing do
 
   @link_rewrite_failed_event [:engram, :links, :rewrite, :failed]
   @link_rewrite_held_event [:engram, :links, :rewrite, :held]
+  @link_rewrite_reused_event [:engram, :links, :rewrite, :reused_name_left]
   @queue_age_event [:engram, :indexing, :queue_age]
   @stale_points_leaked_event [:engram, :indexing, :stale_points_leaked]
   @rebuild_halted_event [:engram, :rebuild, :halted]
@@ -378,6 +381,12 @@ defmodule Engram.PromEx.Indexing do
             "Link-rewrite pages snoozed because the database was under pressure, by " <>
               "Throttle.pressure/0 reason.",
           tags: [:reason]
+        ),
+        sum(
+          metric_prefix ++ [:link_rewrite, :reused_name_left, :total],
+          event_name: @link_rewrite_reused_event,
+          measurement: :count,
+          description: "Links newer than a rename, left as typed: another note holds the name."
         ),
         sum(
           metric_prefix ++ [:stale_points_leaked, :total],

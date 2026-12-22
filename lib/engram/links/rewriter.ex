@@ -49,6 +49,7 @@ defmodule Engram.Links.Rewriter do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Location, as: AttLocation
+  alias Engram.Crypto.HMAC
   alias Engram.{Crypto, Repo}
   alias Engram.Links
   alias Engram.Links.LinkAge
@@ -130,12 +131,16 @@ defmodule Engram.Links.Rewriter do
         user |> pre_rename_candidates(vault, target) |> Links.index_candidate_sets()
       end)
 
-    occurrences
-    |> older_only(user, target)
-    |> Enum.filter(fn occ ->
-      Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
-    end)
-    |> Enum.flat_map(fn occ ->
+    winners =
+      Enum.filter(occurrences, fn occ ->
+        Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
+      end)
+
+    older = MapSet.new(older_only(occurrences, user, target), & &1.target_start)
+    {kept, newer} = Enum.split_with(winners, &MapSet.member?(older, &1.target_start))
+    :ok = report_reused_name(length(newer), candidates, target)
+
+    Enum.flat_map(kept, fn occ ->
       replacement = replacement_target(occ, target)
 
       # Already the new text — idempotent no-op. Compared against the RAW
@@ -163,6 +168,30 @@ defmodule Engram.Links.Rewriter do
   end
 
   defp older_only(occurrences, _user, _target), do: occurrences
+
+  # How often a rename job meets a reused name (#3155): links newer than the
+  # rename, while another row holds the old basename. Counted per pass, so a
+  # link left by the walk is counted again by its sweep. Hashed ids, no names.
+  defp report_reused_name(0, _candidates, _target), do: :ok
+
+  defp report_reused_name(count, candidates, %{source_note_id: source_id} = target) do
+    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+
+    if Enum.any?(holders, fn {id, _path} -> id != target.id end) do
+      :telemetry.execute([:engram, :links, :rewrite, :reused_name_left], %{count: count}, %{})
+
+      Logger.warning(
+        "link rewrite left links whose name another note now holds",
+        Metadata.with_category(:warning, :sync,
+          note_id: HMAC.hash_id(source_id),
+          target_id: HMAC.hash_id(target.id),
+          total_count: count
+        )
+      )
+    end
+
+    :ok
+  end
 
   defp decoded(:markdown, replacement), do: URI.decode(replacement)
   defp decoded(_form, replacement), do: replacement

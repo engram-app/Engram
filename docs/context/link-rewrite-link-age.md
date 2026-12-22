@@ -27,6 +27,12 @@ The link stays as typed, possibly dangling. It is never pointed somewhere else.
   the deploy. Rows from before the deploy are older than any later rename, so no
   backfill is needed.
 
+## How often it happens
+
+`engram_prom_ex_indexing_link_rewrite_reused_name_left_total` and the Loki line
+"link rewrite left links whose name another note now holds" (hashed ids), per
+rewrite pass.
+
 ## Two notes that held one path in turn
 
 Both rename jobs may still be waiting, in either order. The later rename changes
