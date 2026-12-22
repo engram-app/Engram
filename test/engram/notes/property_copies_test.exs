@@ -452,11 +452,20 @@ defmodule Engram.Notes.PropertyCopiesTest do
           assert(Frontmatter.keep_unchanged("p: .5\n", "x: #{text}\n", "p: '.5'\n") == "p: .5\n")
   end
 
-  test "a block over the size limit is taken as sent" do
-    big = &("p: #{&1}\n" <> String.duplicate("# c\n", &2))
-    keep = &Frontmatter.keep_unchanged(big.(".5", &1), big.(".5", &1), "p: '.5'\n")
-    assert keep.(1_000) == big.("'.5'", 1_000)
-    assert keep.(17_000) == big.(".5", 17_000)
+  test "a block over 16 KB is taken as sent" do
+    # `bytes` long, the served and the sent one alike.
+    block = &("p: .5\n#" <> String.duplicate("c", &1 - 8) <> "\n")
+    keep = &Frontmatter.keep_unchanged(block.(&1), block.(&1), "p: '.5'\n")
+
+    assert byte_size(block.(16_384)) == 16_384
+    assert "p: '.5'\n#c" <> _ = keep.(16_384)
+    assert keep.(16_385) == block.(16_385)
+
+    # Any of the three over it.
+    long = block.(16_385)
+    assert Frontmatter.keep_unchanged("p: .5\n", long, "p: '.5'\n") == "p: .5\n"
+    ours = String.replace(long, ".5", "'.5'")
+    assert Frontmatter.keep_unchanged("p: .5\n", "p: .5\n", ours) == "p: .5\n"
   end
 
   # Shapes of one property: `{spelling served, spelling of ours, sure?}`. `sure`

@@ -605,7 +605,7 @@ defmodule Engram.Notes.Frontmatter do
 
   # A block over this is taken as sent: the check reads every line, inside the
   # write's transaction.
-  @keep_max_bytes 64 * 1024
+  @keep_max_bytes 16 * 1024
 
   # One line each, nothing that can go on in the next one or point elsewhere: a
   # quoted text that ends where it began, a flat list, or a plain text. No
