@@ -180,7 +180,8 @@ defmodule Engram.Release do
   # public TO engram_app`). PUBLIC too, which a database upgraded from before
   # PG15 still grants. Temp tables are unaffected (pg_temp). Skipped when the
   # connecting role IS engram_app (a single-login install that owns its own
-  # schema). A role with no right to revoke gets a warning, not an error.
+  # schema). A role with no right to revoke gets only a Postgres warning, which
+  # nothing logs, so `revoke_app_schema_create/1` checks the outcome.
   @revoke_app_schema_create_sql """
   DO $$
   BEGIN
@@ -189,6 +190,26 @@ defmodule Engram.Release do
     END IF;
   END
   $$;
+  """
+
+  # What still lets engram_app create objects the owner could resolve, after the
+  # revoke above. By membership too: `has_schema_privilege` on a NOINHERIT role
+  # ignores the roles it may SET. CREATE on the database counts because a schema
+  # named after the owner comes before `public` in the default search_path.
+  @app_create_left_sql """
+  SELECT array_remove(ARRAY[
+    CASE WHEN EXISTS (
+      SELECT FROM pg_roles r
+      WHERE pg_has_role('engram_app', r.oid, 'MEMBER')
+        AND has_schema_privilege(r.oid, 'public', 'CREATE')
+    ) THEN 'schema CREATE' END,
+    CASE WHEN pg_has_role('engram_app',
+      (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'), 'MEMBER')
+    THEN 'schema ownership' END,
+    CASE WHEN has_database_privilege('engram_app', current_database(), 'CREATE')
+    THEN 'database CREATE' END
+  ], NULL)
+  WHERE current_user <> 'engram_app'
   """
 
   # The role `Accounts.validate_api_key/1` switches to for its tenant-less
@@ -736,9 +757,26 @@ defmodule Engram.Release do
     :ok
   end
 
-  @doc false
+  # Revokes, then checks: an error line (alertable) names what is left. It never
+  # fails boot, since the app itself works the same with the extra right.
   # Public only so it can be tested as another role; not an API.
-  def revoke_app_schema_create(repo), do: repo.query!(@revoke_app_schema_create_sql, [])
+  @doc false
+  def revoke_app_schema_create(repo) do
+    repo.query!(@revoke_app_schema_create_sql, [])
+
+    case repo.query!(@app_create_left_sql, []).rows do
+      [[[_ | _] = left]] ->
+        Logger.error(
+          "engram_app can still create objects (#{Enum.join(left, ", ")}); revoke it as the owner",
+          Metadata.with_category(:error, :boot, [])
+        )
+
+      _none_or_skipped ->
+        :ok
+    end
+
+    :ok
+  end
 
   # `ALTER ROLE engram_app PASSWORD`, from ENGRAM_APP_DB_PASSWORD.
   # Public only so it can be tested against a real connection; not an API.

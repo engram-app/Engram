@@ -12,6 +12,8 @@ defmodule Engram.ReleaseTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RlsCase, only: [as_prod_role: 1, as_prod_role_committing: 1]
+
   alias Engram.Release
   alias Engram.Repo
 
@@ -598,15 +600,8 @@ defmodule Engram.ReleaseTest do
       :ok
     end
 
-    defp create_as_app(table) do
-      {:error, result} =
-        Repo.transaction(fn ->
-          Repo.query!("SET LOCAL ROLE engram_app")
-          Repo.rollback(Repo.query("CREATE TABLE public.#{table} (id int)"))
-        end)
-
-      result
-    end
+    defp create_as_app(table),
+      do: as_prod_role(fn -> Repo.query!("CREATE TABLE public.#{table} (id int)") end)
 
     defp schema_create?(role),
       do:
@@ -614,12 +609,12 @@ defmodule Engram.ReleaseTest do
           [[true]]
 
     test "revokes it from engram_app and PUBLIC, idempotently" do
-      assert {:ok, _} = create_as_app("planted_before")
+      assert {:returned, _} = create_as_app("planted_before")
 
       assert :ok = Release.do_prepare_database(Repo)
       assert :ok = Release.do_prepare_database(Repo)
 
-      assert {:error, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
+      assert {:raised, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
                create_as_app("planted_after")
 
       refute schema_create?("public")
@@ -632,11 +627,48 @@ defmodule Engram.ReleaseTest do
     test "the app role keeps temp tables" do
       assert :ok = Release.do_prepare_database(Repo)
 
-      assert {:error, {:ok, _}} =
-               Repo.transaction(fn ->
-                 Repo.query!("SET LOCAL ROLE engram_app")
-                 Repo.rollback(Repo.query("CREATE TEMP TABLE scratch_3097 (id int)"))
-               end)
+      assert {:returned, _} =
+               as_prod_role(fn -> Repo.query!("CREATE TEMP TABLE scratch_3097 (id int)") end)
+    end
+
+    # Postgres only warns when the connecting role may not revoke, so boot has
+    # to look at the outcome and say so.
+    test "logs an error when the connecting role cannot revoke" do
+      Repo.query!("CREATE ROLE release_test_no_grant_option")
+      Repo.query!("GRANT USAGE ON SCHEMA public TO release_test_no_grant_option")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Repo.transaction(fn ->
+            Repo.query!("SET LOCAL ROLE release_test_no_grant_option")
+            assert :ok = Release.revoke_app_schema_create(Repo)
+            Repo.query!("RESET ROLE")
+          end)
+        end)
+
+      assert schema_create?("engram_app")
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+    end
+
+    test "logs an error when the app role may SET a role that has CREATE" do
+      Repo.query!("GRANT engram_analytics_owner TO engram_app WITH INHERIT FALSE, SET TRUE")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.do_prepare_database(Repo)
+        end)
+
+      refute schema_create?("engram_app")
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+    end
+
+    test "logs nothing once the right is gone" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.do_prepare_database(Repo)
+        end)
+
+      refute log =~ "can still create objects"
     end
 
     # A single-login self-host may name its owner `engram_app`: revoking there
@@ -644,11 +676,7 @@ defmodule Engram.ReleaseTest do
     test "leaves CREATE alone when engram_app is the role running the step" do
       Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
 
-      Repo.transaction(fn ->
-        Repo.query!("SET LOCAL ROLE engram_app")
-        Release.revoke_app_schema_create(Repo)
-        Repo.query!("RESET ROLE")
-      end)
+      assert :ok = as_prod_role_committing(fn -> Release.revoke_app_schema_create(Repo) end)
 
       assert schema_create?("engram_app")
     end

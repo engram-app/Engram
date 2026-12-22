@@ -71,7 +71,7 @@ reject ddl_log_expect "one index and a GRANT, NEW with six baseline GRANTs" 'CRE
 cd "$ROOT"
 export NEW_REF=HEAD
 if git cat-file -e "HEAD:$ddl_boot_baseline_path" 2>/dev/null; then
-  bad=$(ddl_boot_baseline | grep -vxE 'GRANT -|ALTER DEFAULT PRIVILEGES -' || true)
-  [ -z "$bad" ] || die "boot-ddl.txt has a line that is not a baseline GRANT or ALTER DEFAULT PRIVILEGES: $bad"
+  bad=$(ddl_boot_baseline | grep -vxE '(GRANT|REVOKE|ALTER DEFAULT PRIVILEGES) -' || true)
+  [ -z "$bad" ] || die "boot-ddl.txt has a line that is not a baseline GRANT, REVOKE or ALTER DEFAULT PRIVILEGES: $bad"
   echo "ok: the real boot-ddl.txt parses"
 fi
