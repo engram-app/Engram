@@ -1,6 +1,6 @@
 # The canonical frontmatter block: one Rust serializer
 
-_Last verified: 2026-12-17 (#3036)_
+_Last verified: 2026-12-21 (#3036, quoted keys)_
 
 ## Where it lives
 - `native/engram_core/src/frontmatter_emit.rs`: `emit(order, value, raw)`, `emit_key`, `unique_keys`, `erlang_float`. Pure, no deps, so the plugin can run it as wasm32.
@@ -18,6 +18,12 @@ _Last verified: 2026-12-17 (#3036)_
 
 ## Repeated keys in a block
 Repeated top-level keys keep the FIRST value and position: YamlElixir (yamerl) does this, and the Rust fast-path parser (`engram_native/src/yaml.rs`) now does too. Before #3036 the fast path returned None for them, so `chunker.rs` `props()` read no values and a properties-only note with duplicated keys was embedded on its head alone.
+
+## Reading a block: keys, order and values from ONE parse
+A key missing from `frontmatter_order` is never written back, so a second reading of the key lines is data loss. Until 2026-12-21 the server, the plugin and the web app each took the order from the regex `^([^\s:][^:]*):`, which skipped `"yes": 1`, `'2024': x`, `a : 1`, indented and flow blocks. Our own emit quotes `yes`, `2024` or `a: b`, so a note lost such a key on its second save, with no quoting by the user.
+- Fast path `yaml.rs` returns keys and values together (quoted keys included). Fallback `Frontmatter.parse_yaml/1` reads yamerl's nodes, which keep order and position; YamlElixir's maps do not.
+- A number or boolean key is a property named by its source spelling (`1.50`). A null, list or map key, `1` beside `"1"`, or a second YAML document (`...`) keeps the whole block as text.
+- A stored value with no place in the order is a lost property's last copy: a save that lacks it keeps it (`CrdtBridge.apply_frontmatter`). A key IN the order and missing from the text is a real delete. Compaction rebuilds from text, so it still drops these.
 
 ## Cost of a format-only change
 A pass over a note whose text changed only in frontmatter format sends nothing to Voyage: body chunk fingerprints exclude byte offsets, and the raw frontmatter chunk is keyword-only (BM25, computed locally). The properties-only dense chunk reads parsed values, so it is unchanged too. Pinned by "a frontmatter format-only change" in `test/engram/indexing_chunk_reuse_test.exs`.

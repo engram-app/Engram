@@ -13,6 +13,7 @@ defmodule Engram.Notes.CrdtBridge do
   (spec §12a contract 4). NEVER use the `y_ex` default (`:bytes`).
   """
 
+  alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Native
   alias Engram.Notes.CanvasCodec
@@ -302,6 +303,10 @@ defmodule Engram.Notes.CrdtBridge do
   """
   @spec merge_opts(term()) :: keyword()
   def merge_opts(path), do: [lf_view: markdown_path?(path), shape: shape(path)]
+
+  @doc "`merge_opts/1` for a known note, whose HMAC a refused ingest logs."
+  @spec merge_opts(term(), String.t()) :: keyword()
+  def merge_opts(path, note_id), do: [log_id: note_id] ++ merge_opts(path)
 
   @doc """
   Ingest whole-file `text` into `doc` by `path`'s shape (`merge_opts/1`),
@@ -621,7 +626,7 @@ defmodule Engram.Notes.CrdtBridge do
     {fm_block, body} = Frontmatter.split(plaintext)
 
     {order, values, raws, body} =
-      case fm_block && Frontmatter.parse_for_ingest(fm_block) do
+      case fm_block && parse_block(fm_block, opts) do
         # Degraded keys are stored out of band (raws) so emit re-renders them
         # verbatim (nothing lost). :error means no frontmatter, malformed, or a
         # degraded key whose raw span can't be captured losslessly -> keep the
@@ -635,11 +640,44 @@ defmodule Engram.Notes.CrdtBridge do
     :ok
   end
 
+  # The one frontmatter read of every writer here.
+  defp parse_block(fm_block, opts),
+    do: fm_block |> Frontmatter.parse_for_ingest() |> whole_or_error(opts)
+
+  @doc false
+  # The last check before a doc changes: every parsed key must be both in the
+  # order and stored (value or raw span), since a key missing from either is
+  # dropped from the note on the next projection. A mismatch is a parser bug:
+  # `:error` keeps the block as text, so nothing is lost.
+  def whole_or_error({:ok, order, values, raws} = parsed, opts) do
+    stored = Map.keys(values) ++ Map.keys(raws)
+    odd = Enum.uniq((order -- stored) ++ (stored -- order))
+
+    if odd == [] do
+      parsed
+    else
+      note_id = opts[:log_id]
+
+      Logger.error(
+        "frontmatter keys do not match their order, block kept as text",
+        Metadata.with_category(:error, :sync,
+          note_hmac: note_id && HMAC.hash_id(note_id),
+          key_count: length(odd)
+        )
+      )
+
+      :error
+    end
+  end
+
+  def whole_or_error(:error, _opts), do: :error
+
   @doc """
   Heal a doc that violates the frontmatter invariant. If the body `Y.Text`
-  starts with a frontmatter fence, lift its keys into `Y.Map` (Y.Map wins on
-  a key collision; fence-only keys are appended to the order array) and strip
-  the fence from the body. Loops so stacked fences fully heal in one call.
+  starts with a frontmatter fence, lift its keys into `Y.Map` (a property the
+  note already shows wins on a key collision; the others are appended to the
+  order array) and strip the fence from the body. Loops so stacked fences
+  fully heal in one call.
 
   Also runs the line-ending heal (`heal_line_endings/1`). Runs on every room
   open, unconditionally: an old plugin can write CRs or a body fence back
@@ -652,13 +690,13 @@ defmodule Engram.Notes.CrdtBridge do
   Idempotent: a doc whose body has no CR and no leading fence, or whose top
   block is not valid map YAML, is left unchanged and mints no ops.
   """
-  @spec normalize_doc(Yex.Doc.t()) :: :ok
-  def normalize_doc(%Yex.Doc{} = doc) do
+  @spec normalize_doc(Yex.Doc.t(), keyword()) :: :ok
+  def normalize_doc(%Yex.Doc{} = doc, opts \\ []) do
     # One transaction: a heal of N CRs is one update (one tail row, one
     # broadcast) instead of N.
     Yex.Doc.transaction(doc, fn ->
       heal_cr(doc)
-      lift_fences(doc)
+      lift_fences(doc, opts)
     end)
   end
 
@@ -715,7 +753,7 @@ defmodule Engram.Notes.CrdtBridge do
     end
   end
 
-  defp lift_fences(doc) do
+  defp lift_fences(doc, opts) do
     body = body_of(doc)
 
     case Frontmatter.split(body) do
@@ -728,7 +766,7 @@ defmodule Engram.Notes.CrdtBridge do
         # rather than dropped. :error (non-map YAML, or a degraded span that
         # can't be captured losslessly) leaves the doc untouched -> no strip,
         # no data loss.
-        case Frontmatter.parse_for_ingest(fm_block) do
+        case parse_block(fm_block, opts) do
           {:ok, order, values, raws} ->
             map = Yex.Doc.get_map(doc, @frontmatter_name)
             raw_map = Yex.Doc.get_map(doc, @raw_frontmatter_name)
@@ -737,17 +775,24 @@ defmodule Engram.Notes.CrdtBridge do
             existing_raw = Yex.Map.to_map(raw_map)
             existing_order = Yex.Array.to_list(arr)
 
-            # Y.Map wins: only lift keys not already present (in either store).
+            # A property the note shows wins: only lift the others. A stored
+            # value with no place in the order is not shown, so the fence's
+            # own value replaces it: the fence text is about to be deleted.
             new_keys =
               Enum.reject(order, fn k ->
-                Map.has_key?(existing, k) or Map.has_key?(existing_raw, k)
+                k in existing_order and
+                  (Map.has_key?(existing, k) or Map.has_key?(existing_raw, k))
               end)
 
             Enum.each(new_keys, fn k ->
-              cond do
-                Map.has_key?(values, k) -> Yex.Map.set(map, k, Map.fetch!(values, k))
-                Map.has_key?(raws, k) -> Yex.Map.set(raw_map, k, Map.fetch!(raws, k))
-                true -> :ok
+              case values do
+                %{^k => value} ->
+                  Yex.Map.set(map, k, value)
+                  # A raw span would win over the value (`Frontmatter.emit/3`).
+                  if Map.has_key?(existing_raw, k), do: Yex.Map.delete(raw_map, k)
+
+                _ ->
+                  Yex.Map.set(raw_map, k, Map.fetch!(raws, k))
               end
             end)
 
@@ -770,7 +815,7 @@ defmodule Engram.Notes.CrdtBridge do
 
             # The body may now begin with another fence (stacked); heal again.
             # Terminates: each pass strips one fence so the body strictly shrinks.
-            lift_fences(doc)
+            lift_fences(doc, opts)
 
           :error ->
             # Malformed or non-map YAML at the top: not real frontmatter. Leave as-is.
@@ -780,14 +825,18 @@ defmodule Engram.Notes.CrdtBridge do
   end
 
   defp apply_frontmatter(doc, order, values, raws) do
-    upsert_map(Yex.Doc.get_map(doc, @frontmatter_name), values)
-    upsert_map(Yex.Doc.get_map(doc, @raw_frontmatter_name), raws)
-
-    # Replace the order array wholesale (small list; simplest correct form),
-    # and only when it changed: a repeated ingest of the same text mints no ops.
     arr = Yex.Doc.get_array(doc, @order_name)
     current = Yex.Array.to_list(arr)
 
+    # A stored key the text lacks was deleted only if the note showed it, so
+    # only if it is in the order. One in neither was dropped from the order by
+    # the old key-line regexes (here, plugin, web): its value is the last copy.
+    shown = MapSet.new(current ++ order)
+    upsert_map(Yex.Doc.get_map(doc, @frontmatter_name), values, shown)
+    upsert_map(Yex.Doc.get_map(doc, @raw_frontmatter_name), raws, shown)
+
+    # Replace the order array wholesale (small list; simplest correct form),
+    # and only when it changed: a repeated ingest of the same text mints no ops.
     if current != order do
       if current != [], do: Yex.Array.delete_range(arr, 0, length(current))
       if order != [], do: Yex.Array.insert_list(arr, 0, order)
@@ -796,9 +845,9 @@ defmodule Engram.Notes.CrdtBridge do
     :ok
   end
 
-  # Converge a Y.Map to `desired`: upsert changed keys, delete keys no longer
-  # present. Used for both the good-value map and the out-of-band raw map.
-  defp upsert_map(map, desired) do
+  # Converge a Y.Map to `desired`: upsert changed keys, delete `shown` keys no
+  # longer present. Used for the good-value map and the out-of-band raw map.
+  defp upsert_map(map, desired, shown) do
     current = Yex.Map.to_map(map)
 
     Enum.each(desired, fn {k, v} ->
@@ -806,7 +855,7 @@ defmodule Engram.Notes.CrdtBridge do
     end)
 
     Enum.each(Map.keys(current), fn k ->
-      unless Map.has_key?(desired, k), do: Yex.Map.delete(map, k)
+      if k in shown and not Map.has_key?(desired, k), do: Yex.Map.delete(map, k)
     end)
 
     :ok

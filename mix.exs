@@ -106,6 +106,9 @@ defmodule Engram.MixProject do
 
       # YAML parsing and generation for frontmatter codec
       {:yaml_elixir, "~> 2.11"},
+      # yaml_elixir's parser, called directly by Notes.Frontmatter: its nodes
+      # still have the key order that a YamlElixir map has lost.
+      {:yamerl, "~> 0.10"},
       # Test-only: the oracle the canonical Rust emit is diffed against
       # (frontmatter_canonical_test.exs). Prod renders in Rust (#3036).
       {:ymlr, "~> 5.1", only: :test},
