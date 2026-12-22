@@ -87,7 +87,8 @@ defmodule Engram.MCP.Tools do
   # additive (it overwrites, removes, renames or moves) or a send that cannot
   # be taken back: OpenAI's plugin guidelines 6.3, where being undoable does
   # not make a write non-destructive. No tool is `openWorldHint`: every one stays inside the
-  # caller's own vaults, or (`send_feedback`) reaches only the Engram team. A tool missing here crashes `list/0`, which is the point.
+  # caller's own vaults, or (`send_feedback`) reaches only the Engram team.
+  # A tool missing here crashes `list/0`, which is the point.
   # Each value: {title, readOnlyHint, destructiveHint, idempotentHint}.
   @annotations %{
     "list_vaults" => {"List Vaults", true, false, true},
