@@ -200,6 +200,11 @@ defmodule Engram.Notes.CanvasHeal do
          :canvas_blank_with_body <- BodyDrift.classify(BodyDrift.blank_canvas(), stored, :canvas),
          seed = CrdtBridge.seed_doc(),
          :ok <- CanvasCodec.seed_into(seed, stored),
+         # `nodes` twice, the first empty: the seed holds none of the cards, and
+         # would mark the doc as seeded.
+         true <-
+           not BodyDrift.no_board?(CanvasCodec.project(seed)) or
+             BodyDrift.canvas_data(stored) != :repeated_key,
          {:ok, update} <- Yex.encode_state_as_update(seed) do
       if snapshot_fun().(raw) == :ok and Yex.apply_update(doc, update) == :ok,
         do: :healed,

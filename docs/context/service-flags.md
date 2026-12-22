@@ -41,7 +41,7 @@ stored body holds (`Engram.Notes.DriftedBody`). A failed copy refuses the save:
 watch `engram_prom_ex_notes_drifted_body_total{result="failed"}`.
 
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
-`Engram.Notes.BodyDriftAudit` over every live note once per flip
+`Engram.Notes.BodyDriftAudit` over every note, live and trashed, once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
 :37, except 10:37 UTC, which is the daily reindex's). A deploy or restart
 resumes it; `false` or absent stops it after the note in hand, forgets its
@@ -61,16 +61,80 @@ flip PR.
   `..._body_audit_started_at_unix` is later than your flip: a second worker
   node can still report an earlier run.
 - Pass, all of: completed; `unexplained`, `tail_unexplained`,
-  `canvas_blank_with_body` (the board is only in the stored body), `errors`
-  and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
-  created or trashed during the run, and neither 0. (`unreadable` and
+  `canvas_blank_with_body` (the board is only in the stored body),
+  `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
+  `frontmatter_lost_number_text`, `frontmatter_lost_other_text` (below), `errors`
+  and `null_state_with_content` 0; the same gates over the trashed notes
+  (`trashed_unexplained`, `trashed_null_state_with_content`, ...) 0;
+  `unmet` and `counted_under_pressure` 0, with `total` not 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
-  explained mismatches.)
+  explained mismatches.) Up to 20 notes per failing gate log
+  `body drift audit mismatch` with `note_hmac` and the gate as `reason`.
+- Why a note differs is in that same line, as a fixed name and counts, never
+  its text, ids or keys: `drift_reason` (each name: `Engram.Notes.DriftReason`),
+  `only_in_body` and `only_in_state` (cards and edges, or lines, one side
+  lacks), `nodes_*`, `edges_*` and `*_bytes` per side, `keys_only` (the state
+  holds top-level keys and no card) and `device_empty` (a device shows that
+  canvas with no card today). `created` is `before_2026_12` or `since_2026_12`.
+- Every unexplained note is counted by why, past the logged ones too:
+  `drift_reasons` in the `done` line (`kind.reason.age=count`, adding up to
+  `unexplained` plus `tail_unexplained`), `reasons` in the saved row, and
+  `engram_prom_ex_notes_body_audit_unexplained_by_reason{scope,kind,reason,age}`.
+  The log takes 20 notes per reason, 200 for a text note or a canvas with cards
+  only in the stored body.
+- `at_risk`: notes a save may drop something of, since only the stored body holds
+  it. It errs high: all of the body must provably be in the CRDT copy, in the same
+  order, for a note not to count. At risk, not lost: what a user deleted before the body caught up looks the
+  same. Of them, `canvas_board_only_in_body` (no card in the CRDT copy;
+  `canvas_board_beside_keys` with top-level keys there),
+  `canvas_cards_only_in_body` (the CRDT copy lacks some) and
+  `property_only_in_body` (`property_and_text_differ`: the other text differs
+  too). `properties_only_in_body` less `properties_unshown` is how many properties
+  the next save removes for good. `properties_unreadable`: notes whose properties
+  cannot be compared. Each also as `trashed_*`; none is a gate of its own, each
+  such note already fails one.
+- A canvas with the same data in other JSON is `canvas_format_only`, no gate.
+  `canvas_shown_empty`: canvases with cards that a device shows with none.
+  With `canvas_shape_heal` off it is the only count of a board the state holds
+  just as old text.
+- The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
+  stored YAML holds text the CRDT does not. `comment`: a `#` comment.
+  `repeated_key`: a key, at any depth, repeated with another value (the first
+  one won). `number_text`: a number written with other characters than ours,
+  which for a version, a postcode or an id is the value (`1.10` became `1.1`,
+  `01234` became `1234`). `other_text`: an anchor, an alias or a tag, or a block
+  the check cannot read (over 32 KB), so loss is possible, not proven. Quotes,
+  spacing, list style and the spelling of null, true and false are
+  `frontmatter_format_only`, no gate. Dates and times are text to our parser,
+  so theirs never changes.
+- A `done` line without the `frontmatter_lost_*` or the `trashed_*` counts is
+  NOT a pass: an older build wrote it. Without `trashed_scanned` the
+  trash was never read, and a restored note's only text can be in `content_ct`: not enough to stop writing or drop it (Engram#3039).
+- `unmet` is the coverage gate: the notes that existed when the run began
+  (`total`) less those of them the one walk met. 0 proves none was missed.
+  Anything but 0 is a fail. Above `total` less `total_end`, a note was missed
+  for certain: find out why. Otherwise (deleted for good before the walk
+  reached it, or missed; below 0, committed late) run it again. (A note created
+  in the 5 minutes before the start is walked, but in neither number.)
+- The start count waits up to 10 minutes for a quiet database. A run that
+  gave up waiting has `counted_under_pressure` 1 (and logged `body drift audit
+  counted under pressure`): its `unmet` proves nothing, so it is a fail. Run it
+  again.
+- `scanned` against `live`, and `trashed_scanned` plus `trashed_no_body` against
+  `trashed_total`, are for orientation only: a note counts where it was when it
+  was read, the totals are taken at the end, so they differ by what was
+  created, trashed, restored or deleted during the run.
+- Changed with the trashed counts: a live note deleted for good during the run
+  counts only as `gone`. Before, it was in `scanned` and failed `errors`. The
+  other live counts mean what they did, so they compare with an older run's.
+- Deploying a build with newer gates while the flag is on drops the older
+  build's row (`re-armed`, or `stopped` with `result=older_build`) and starts
+  the audit again with no new flip. During a rolling deploy that can repeat
+  until the last old node is gone. Read-only, but judge only the last `done`.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
-  compared) + `tail_only` + `not_projectable` + `empty` +
-  `null_state_with_content` + `errors`. Trashed notes are not
-  scanned at all.
+  compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
+  `null_state_with_content` + `errors`; the same for `trashed_*`.
 
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read
