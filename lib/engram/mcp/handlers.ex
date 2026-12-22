@@ -231,7 +231,8 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("list_folders", user, vault, _args) do
-    {:ok, folders} = all_folders(user, vault)
+    {:ok, counts} = all_folders(user, vault)
+    folders = Enum.sort(counts)
 
     text =
       if folders == [] do
@@ -239,8 +240,8 @@ defmodule Engram.MCP.Handlers do
       else
         ["| Folder | Notes |", "|--------|-------|"]
         |> Kernel.++(
-          Enum.map(folders, fn f ->
-            "| #{folder_label(f.folder)} | #{f.count} |"
+          Enum.map(folders, fn {folder, count} ->
+            "| #{folder_label(folder)} | #{count} |"
           end)
         )
         |> Enum.join("\n")
@@ -250,7 +251,7 @@ defmodule Engram.MCP.Handlers do
     # it is the value a client passes back to list_folder, and "(root)" is not
     # a folder. The label stays in the text rendering only.
     structured =
-      Enum.map(folders, &%{"folder" => &1.folder || "", "count" => &1.count})
+      Enum.map(folders, fn {folder, count} -> %{"folder" => folder, "count" => count} end)
 
     {:ok, text, %{"folders" => structured}}
   end
@@ -2032,26 +2033,32 @@ defmodule Engram.MCP.Handlers do
   defp folder_label(folder) when folder in ["", nil], do: "(root)"
   defp folder_label(folder), do: folder
 
-  # Every folder of the vault with the notes directly inside it, sorted by
-  # path: the folders that hold a note (or were created on purpose), those that
-  # hold an attachment, and every ancestor of either. The one list behind
-  # `list_folders` and `list_folder`, so they agree. A folder without notes of
-  # its own counts 0, which is what listing its notes returns. The root is
-  # here only when it holds notes.
+  # Every folder of the vault, `%{path => notes directly inside}`: the folders
+  # that hold a note (or were created on purpose), those that hold an
+  # attachment, and every ancestor of either. The one map behind `list_folders`
+  # and `list_folder`, so they agree. A folder without notes of its own counts
+  # 0, which is what listing its notes returns. The root ("") is here only when
+  # it holds notes.
   defp all_folders(user, vault) do
     with {:ok, counted} <- Notes.list_folders_with_counts(user, vault),
          {:ok, attachment_folders} <- Engram.Attachments.list_folders(user, vault) do
       counts = Map.new(counted, &{&1.folder || "", &1.count})
+      paths = Map.keys(counts) ++ attachment_folders
 
-      folders =
-        (Map.keys(counts) ++ attachment_folders)
-        |> Enum.flat_map(&[&1 | Rows.prefixes(&1)])
-        |> Enum.uniq()
-        |> Enum.sort()
-        |> Enum.map(&%{folder: &1, count: Map.get(counts, &1, 0)})
-
-      {:ok, folders}
+      {:ok, Enum.reduce(paths, counts, &put_with_ancestors/2)}
     end
+  end
+
+  # Climbs only to the first folder already there (its own ancestors are added
+  # on its own turn), so the whole map costs one step per folder, not one per
+  # folder and depth: this runs on every call, cached reads or not.
+  defp put_with_ancestors("", counts), do: counts
+
+  defp put_with_ancestors(path, counts) do
+    counts = Map.put_new(counts, path, 0)
+    parent = Rows.parent_path(path)
+
+    if is_map_key(counts, parent), do: counts, else: put_with_ancestors(parent, counts)
   end
 
   # Direct subfolders of `folder`, or every descendant when `recursive?`, out
@@ -2059,10 +2066,13 @@ defmodule Engram.MCP.Handlers do
   defp subfolders(all_folders, folder, recursive?) do
     prefix = if folder == "", do: "", else: folder <> "/"
 
-    for %{folder: path, count: count} <- all_folders,
-        path != "" and path != folder and String.starts_with?(path, prefix),
-        recursive? or not String.contains?(String.replace_prefix(path, prefix, ""), "/"),
-        do: %{"folder" => path, "count" => count}
+    rows =
+      for {path, count} <- all_folders,
+          path != "" and path != folder and String.starts_with?(path, prefix),
+          recursive? or not String.contains?(String.replace_prefix(path, prefix, ""), "/"),
+          do: %{"folder" => path, "count" => count}
+
+    Enum.sort_by(rows, & &1["folder"])
   end
 
   defp format_search_result(r, i, names) do
