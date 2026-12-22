@@ -1334,11 +1334,16 @@ export default {
 		"이 링크는 {when}까지 유효하거나, 활동이 없을 경우 {minutes}분 후에 만료됩니다.",
 	"Vault owner: {owner}": "보관함 소유자: {owner}",
 	"Try all again": "모두 다시 시도",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "파일 {count}개를 건너뛰었습니다: 목록의 파일과 이름과 크기가 같습니다.",
+	},
 	"{count} files saved": { other: "{count}개의 파일 저장됨" },
 	"{count} more files refused.": { other: "{count}개의 파일 더 거부됨." },
 	"{count} files saved to {place}": { other: "{count}개의 파일이 {place}에 저장되었습니다" },
 	"Open upload page": "업로드 페이지 열기",
 	"Upload files to Engram": "파일을 Engram에 업로드합니다",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"아직 어시스턴트를 기다리는 중입니다. 아무 일도 일어나지 않으면 다시 요청하세요.",
 	"Waiting for the assistant...": "비서 연결 중...",
 	"No upload box was made. Ask again.": "업로드 박스가 생성되지 않았습니다. 다시 시도해 주세요.",
 	"This upload link has expired. Ask for a new one.":

@@ -1410,6 +1410,11 @@ export default {
 		"Questo link funziona fino a {when}, oppure per {minutes} minuti di inattività.",
 	"Vault owner: {owner}": "Proprietario del vault: {owner}",
 	"Try all again": "Riprova tutti",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} file saltato: nome e dimensione identici a uno nella lista.",
+		many: "{count} file saltati: nomi e dimensioni identici a quelli nella lista.",
+		other: "{count} file saltati: nomi e dimensioni identici ai file nella lista.",
+	},
 	"{count} files saved": {
 		one: "{count} file salvato",
 		many: "{count} file salvati",
@@ -1427,6 +1432,8 @@ export default {
 	},
 	"Open upload page": "Apri la pagina di caricamento",
 	"Upload files to Engram": "Carica i file in Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Ancora in attesa dell'assistente. Se non succede nulla, riprova.",
 	"Waiting for the assistant...": "In attesa dell'assistente...",
 	"No upload box was made. Ask again.": "Non è stato creato alcun box di caricamento. Riprova.",
 	"This upload link has expired. Ask for a new one.":

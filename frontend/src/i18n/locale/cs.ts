@@ -1446,6 +1446,12 @@ export default {
 		"Tento odkaz platí do {when} nebo {minutes} minut bez aktivity.",
 	"Vault owner: {owner}": "Vlastník trezoru: {owner}",
 	"Try all again": "Zkusit vše znovu",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} soubor přeskočen: stejný název a velikost jako jeden v seznamu.",
+		few: "{count} soubory byly přeskočeny: stejné názvy a velikosti jako soubory v seznamu.",
+		many: "{count} souborů přeskočeno: stejné názvy a velikosti jako soubory v seznamu.",
+		other: "{count} souborů přeskočeno: stejné názvy a velikosti jako soubory v seznamu.",
+	},
 	"{count} files saved": {
 		one: "{count} soubor uložen",
 		few: "{count} soubory uloženo",
@@ -1466,6 +1472,8 @@ export default {
 	},
 	"Open upload page": "Otevřít stránku pro nahrávání",
 	"Upload files to Engram": "Nahrajte soubory do Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Stále čekám na asistenta. Pokud se nic nestane, zeptejte se znovu.",
 	"Waiting for the assistant...": "Čekání na asistenta...",
 	"No upload box was made. Ask again.":
 		"Nebyla vytvořena žádná možnost nahrávání. Zkuste to znovu.",

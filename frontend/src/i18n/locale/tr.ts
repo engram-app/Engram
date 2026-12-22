@@ -1362,6 +1362,10 @@ export default {
 		"Bu bağlantı, {when} tarihine kadar veya {minutes} dakika işlem yapılmaması durumunda geçerlidir.",
 	"Vault owner: {owner}": "Kasa sahibi: {owner}",
 	"Try all again": "Tümünü yeniden dene",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} dosya atlandı: listedekiyle aynı isim ve boyutta.",
+		other: "{count} dosya atlandı: listedeki dosyalarla aynı isim ve boyutta.",
+	},
 	"{count} files saved": { one: "{count} dosya kaydedildi", other: "{count} dosya kaydedildi" },
 	"{count} more files refused.": {
 		one: "{count} dosya daha reddedildi.",
@@ -1373,6 +1377,8 @@ export default {
 	},
 	"Open upload page": "Yükleme sayfasını aç",
 	"Upload files to Engram": "Dosyaları Engram üzerine yükleyin",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Asistan hâlâ bekleniyor. Bir şey olmazsa tekrar isteyin.",
 	"Waiting for the assistant...": "Asistanın yüklenmesini bekliyor.",
 	"No upload box was made. Ask again.": "Yükleme alanı oluşturulmadı. Lütfen tekrar deneyin.",
 	"This upload link has expired. Ask for a new one.":

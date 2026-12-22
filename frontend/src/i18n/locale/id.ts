@@ -1353,11 +1353,16 @@ export default {
 		"Tautan ini berfungsi hingga {when}, atau {minutes} menit tanpa aktivitas.",
 	"Vault owner: {owner}": "Pemilik Vault: {owner}",
 	"Try all again": "Coba semua lagi",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "{count} berkas dilewati: nama dan ukuran sama dengan berkas dalam daftar.",
+	},
 	"{count} files saved": { other: "{count} berkas disimpan" },
 	"{count} more files refused.": { other: "{count} file lagi ditolak." },
 	"{count} files saved to {place}": { other: "{count} berkas disimpan ke {place}" },
 	"Open upload page": "Buka halaman unggah",
 	"Upload files to Engram": "Unggah berkas ke Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Masih menunggu asisten. Jika tidak terjadi apa-apa, coba lagi.",
 	"Waiting for the assistant...": "Menunggu asisten...",
 	"No upload box was made. Ask again.": "Kotak unggah tidak dibuat. Coba lagi.",
 	"This upload link has expired. Ask for a new one.":

@@ -1292,11 +1292,16 @@ export default {
 		"此連結有效至 {when}，或 {minutes} 分鐘未使用。",
 	"Vault owner: {owner}": "儲存庫擁有者：{owner}",
 	"Try all again": "全部重試",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "{count} 個檔案已跳過：與列表中檔案名稱和大小相同。",
+	},
 	"{count} files saved": { other: "已儲存 {count} 個檔案" },
 	"{count} more files refused.": { other: "{count} 個檔案同步失敗。" },
 	"{count} files saved to {place}": { other: "{count} 個檔案已儲存到 {place}" },
 	"Open upload page": "開啟上傳頁面",
 	"Upload files to Engram": "上傳檔案到 Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"仍在等待助理。如果沒有反應，請再次詢問。",
 	"Waiting for the assistant...": "等待助理...",
 	"No upload box was made. Ask again.": "未建立上傳按鈕。請再次詢問。",
 	"This upload link has expired. Ask for a new one.": "此上傳連結已過期。請要求新的連結。",

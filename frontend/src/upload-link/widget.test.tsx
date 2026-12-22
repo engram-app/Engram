@@ -100,7 +100,7 @@ describe("UploadWidget", () => {
 		);
 	});
 
-	it("a host that never sends a result: the wait ends, and a late link still opens", async () => {
+	it("a host that sends no result for long: says what to do, and a late link still opens", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
 			let send: (link: HostLink) => void = () => undefined;
@@ -110,7 +110,9 @@ describe("UploadWidget", () => {
 			show(host(LINK, { link }));
 			expect(screen.getByRole("status").textContent).toBe("Waiting for the assistant...");
 			await act(() => vi.advanceTimersByTimeAsync(30_000));
-			expect(screen.getByRole("alert").textContent).toBe("No upload box was made. Ask again.");
+			expect(screen.getByRole("status").textContent).toBe(
+				"Still waiting for the assistant. If nothing happens, ask again.",
+			);
 			send(LINK);
 			await screen.findByRole("button", { name: "Choose files" });
 		} finally {

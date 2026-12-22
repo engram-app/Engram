@@ -14,7 +14,7 @@ import { type LinkSession, redeem } from "./redeem";
 import { Uploader } from "./uploader";
 
 type Phase =
-	| { s: "waiting" }
+	| { s: "waiting"; long?: boolean }
 	| { s: "unavailable" }
 	| { s: "cancelled" }
 	| { s: "expired" }
@@ -49,8 +49,9 @@ function Said({ children }: { children: UIText }) {
 	);
 }
 
-/** How long a box waits for the host's tool result. The link only comes with
- *  it, so there is no upload page to open instead. */
+/** After this long without the host's tool result, the box says what to do if
+ *  none comes. Only that: the user may still be asked to allow the tool, and no
+ *  host message says so (`tool-input` can come before the answer). */
 const HOST_WAIT_MS = 30_000;
 
 interface WidgetProps {
@@ -100,8 +101,7 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 
 	useEffect(() => {
 		let live = true;
-		// Some hosts never send the result. One that is only late still wins.
-		const silent = setTimeout(() => setPhase({ s: "cancelled" }), HOST_WAIT_MS);
+		const silent = setTimeout(() => setPhase({ s: "waiting", long: true }), HOST_WAIT_MS);
 		host.link.then(firstPhase).then((first) => {
 			clearTimeout(silent);
 			if (live) {
@@ -174,7 +174,9 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 				<ChatBox title={t("Upload files to Engram")}>
 					<p role="status" className="text-muted-foreground">
 						{phase.s === "waiting"
-							? t("Waiting for the assistant...")
+							? phase.long
+								? t("Still waiting for the assistant. If nothing happens, ask again.")
+								: t("Waiting for the assistant...")
 							: t("Opening your upload link...")}
 					</p>
 				</ChatBox>

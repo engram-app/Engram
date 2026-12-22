@@ -1289,11 +1289,16 @@ export default {
 		"此链接有效至 {when}，或 {minutes} 分钟无操作。",
 	"Vault owner: {owner}": "仓库所有者: {owner}",
 	"Try all again": "全部重试",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "跳过 {count} 个文件：与列表中文件名称和大小相同。",
+	},
 	"{count} files saved": { other: "已保存 {count} 个文件" },
 	"{count} more files refused.": { other: "{count} 个文件同步失败。" },
 	"{count} files saved to {place}": { other: "{count} 个文件已保存到 {place}" },
 	"Open upload page": "打开上传页面",
 	"Upload files to Engram": "上传文件到 Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"仍在等待助手。如果没反应，请重试。",
 	"Waiting for the assistant...": "等待助手...",
 	"No upload box was made. Ask again.": "未创建上传框。请重试。",
 	"This upload link has expired. Ask for a new one.": "此上传链接已过期。请请求新的链接。",

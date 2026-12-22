@@ -909,11 +909,30 @@ async function uploadV3(
 	}
 }
 
+/** The file is still the one its stored parts came from: a browser refuses to
+ *  read a File that changed on disk. Old and new parts must never mix. */
+async function sameFile(file: File, resume: UploadResume): Promise<boolean> {
+	const { size, lastModified } = resume.of ?? file;
+	if (size !== file.size || lastModified !== file.lastModified) {
+		return false;
+	}
+	try {
+		await file.slice(0, 1).arrayBuffer();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Goes on with the upload a lost connection left, or null when there is none
  *  to go on with (the server dropped its session, or it goes v2). */
-async function resumed(opts: UploadOpts): Promise<UploadResult | null> {
+async function resumed(file: File, opts: UploadOpts): Promise<UploadResult | null> {
 	const { resume } = opts;
 	if (!resume?.again) {
+		return null;
+	}
+	if (!(await sameFile(file, resume))) {
+		resume.again = undefined;
 		return null;
 	}
 	try {
@@ -1009,6 +1028,8 @@ export interface UploadOpts {
 export interface UploadResume {
 	/** Set while there is something to go on with. */
 	again?: (opts: UploadOpts) => Promise<UploadResult | null>;
+	/** The file as it was then. */
+	of?: { size: number; lastModified: number };
 }
 
 export interface DownloadOpts {
@@ -1038,14 +1059,17 @@ export async function directUpload(
 ): Promise<UploadResult> {
 	const { resume } = opts;
 	try {
-		const result = (await resumed(opts)) ?? (await newUpload(file, path, opts));
+		const result = (await resumed(file, opts)) ?? (await newUpload(file, path, opts));
 		if (resume) {
 			resume.again = undefined;
 		}
 		return result;
 	} catch (e) {
-		if (resume && !resumable(e)) {
-			resume.again = undefined;
+		if (resume) {
+			resume.of = { size: file.size, lastModified: file.lastModified };
+			if (!resumable(e)) {
+				resume.again = undefined;
+			}
 		}
 		throw e;
 	}

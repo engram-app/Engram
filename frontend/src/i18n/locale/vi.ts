@@ -1359,11 +1359,16 @@ export default {
 		"Liên kết này có hiệu lực đến {when}, hoặc {minutes} phút nếu không có hoạt động.",
 	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
 	"Try all again": "Thử lại tất cả",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "{count} tệp bị bỏ qua: cùng tên và kích thước với các tệp trong danh sách.",
+	},
 	"{count} files saved": { other: "{count} tệp đã lưu" },
 	"{count} more files refused.": { other: "{count} tệp tin khác bị từ chối." },
 	"{count} files saved to {place}": { other: "{count} tệp đã lưu vào {place}" },
 	"Open upload page": "Mở trang tải lên",
 	"Upload files to Engram": "Tải lên tệp vào Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Vẫn đang chờ trợ lý. Nếu không có gì xảy ra, hãy thử lại.",
 	"Waiting for the assistant...": "Đang chờ trợ lý...",
 	"No upload box was made. Ask again.": "Không có hộp tải lên nào được tạo. Hãy thử lại.",
 	"This upload link has expired. Ask for a new one.":

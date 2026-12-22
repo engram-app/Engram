@@ -1391,6 +1391,10 @@ export default {
 		"Dieser Link ist gültig bis {when} oder {minutes} Minuten ohne Aktivität.",
 	"Vault owner: {owner}": "Vault-Besitzer: {owner}",
 	"Try all again": "Alle erneut versuchen",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} Datei übersprungen: gleicher Name und Größe wie eine in der Liste.",
+		other: "{count} Dateien übersprungen: gleicher Name und Größe wie Dateien in der Liste.",
+	},
 	"{count} files saved": { one: "{count} Datei gespeichert", other: "{count} Dateien gespeichert" },
 	"{count} more files refused.": {
 		one: "{count} weitere Datei abgelehnt.",
@@ -1402,6 +1406,8 @@ export default {
 	},
 	"Open upload page": "Upload-Seite öffnen",
 	"Upload files to Engram": "Dateien zu Engram hochladen",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Warte noch auf den Assistenten. Wenn nichts passiert, frage erneut.",
 	"Waiting for the assistant...": "Warte auf den Assistenten...",
 	"No upload box was made. Ask again.":
 		"Es wurde kein Upload-Feld erstellt. Bitte versuche es erneut.",

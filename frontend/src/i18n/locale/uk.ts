@@ -1462,6 +1462,12 @@ export default {
 		"Цей посилання працює до {when} або {minutes} хвилин без активності.",
 	"Vault owner: {owner}": "Власник сховища: {owner}",
 	"Try all again": "Повторити всі",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "Пропущено {count} файл: ті самі назви та розміри, що й у списку.",
+		few: "Пропущено {count} файли: ті самі назви та розміри, що й у списку.",
+		many: "Пропущено {count} файлів: ті самі назви та розміри, що й у списку.",
+		other: "{count} файлів пропущено: ті самі назви та розміри, що й у списку.",
+	},
 	"{count} files saved": {
 		one: "{count} файл збережено",
 		few: "{count} файли збережено",
@@ -1482,6 +1488,8 @@ export default {
 	},
 	"Open upload page": "Відкрити сторінку завантаження",
 	"Upload files to Engram": "Завантажте файли в Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Все ще чекаємо на асистента. Якщо нічого не відбувається, спробуйте ще раз.",
 	"Waiting for the assistant...": "Очікування асистента...",
 	"No upload box was made. Ask again.":
 		"Не вдалося створити поле для завантаження. Спробуйте ще раз.",

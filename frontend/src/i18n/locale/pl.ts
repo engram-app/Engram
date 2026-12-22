@@ -1449,6 +1449,12 @@ export default {
 		"Ten link działa do {when}, lub przez {minutes} minut bez aktywności.",
 	"Vault owner: {owner}": "Właściciel sejfu: {owner}",
 	"Try all again": "Ponów wszystkie",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "Pominięto {count} plik: ta sama nazwa i rozmiar co plik na liście.",
+		few: "Pominięto {count} pliki: takie same nazwy i rozmiary jak pliki na liście.",
+		many: "Pominięto {count} plików: takie same nazwy i rozmiary jak pliki na liście.",
+		other: "Pominięto {count} pliku: takie same nazwy i rozmiary jak pliki na liście.",
+	},
 	"{count} files saved": {
 		one: "{count} plik zapisany",
 		few: "{count} pliki zapisane",
@@ -1469,6 +1475,8 @@ export default {
 	},
 	"Open upload page": "Otwórz stronę przesyłania",
 	"Upload files to Engram": "Prześlij pliki do Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Nadal czekam na asystenta. Jeśli nic się nie dzieje, spróbuj ponownie.",
 	"Waiting for the assistant...": "Czekam na asystenta...",
 	"No upload box was made. Ask again.": "Nie utworzono pola do przesyłania. Spróbuj ponownie.",
 	"This upload link has expired. Ask for a new one.":

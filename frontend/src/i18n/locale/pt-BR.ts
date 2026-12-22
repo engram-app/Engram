@@ -1405,6 +1405,11 @@ export default {
 		"Este link funciona até {when}, ou {minutes} minutos sem atividade.",
 	"Vault owner: {owner}": "Proprietário do Cofre: {owner}",
 	"Try all again": "Tentar todos novamente",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} arquivo ignorado: mesmo nome e tamanho dos arquivos na lista.",
+		many: "{count} arquivos ignorados: mesmos nomes e tamanhos dos arquivos na lista.",
+		other: "{count} arquivos ignorados: mesmos nomes e tamanhos dos arquivos na lista.",
+	},
 	"{count} files saved": {
 		one: "{count} arquivo salvo",
 		many: "{count} arquivos salvos",
@@ -1422,6 +1427,8 @@ export default {
 	},
 	"Open upload page": "Abrir página de upload",
 	"Upload files to Engram": "Faça upload de arquivos para o Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Ainda aguardando o assistente. Se nada acontecer, tente novamente.",
 	"Waiting for the assistant...": "Aguardando o assistente...",
 	"No upload box was made. Ask again.": "A caixa de upload não foi criada. Tente novamente.",
 	"This upload link has expired. Ask for a new one.":

@@ -26,7 +26,7 @@ export function isNoteName(name: string): boolean {
 /** A file or folder name for a text a model reads: anyone can have chosen it,
  *  so it is quoted, on one line, without control or invisible characters. */
 export function quotedName(name: string): string {
-	const chars = Array.from(name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").replaceAll('"', "'"));
+	const chars = Array.from(name.replace(/[\p{C}\p{Zl}\p{Zp}\p{DI}]/gu, "").replaceAll('"', "'"));
 	const short =
 		chars.length > QUOTED_MAX
 			? [...chars.slice(0, QUOTED_MAX - QUOTED_TAIL - 1), "…", ...chars.slice(-QUOTED_TAIL)]

@@ -11,7 +11,7 @@ import { destructiveAlert } from "@/lib/ui-classes";
 import { cn } from "@/lib/utils";
 import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
-import { ChatPicker, SavesTo, useFocusKept, useTouch } from "./chat-parts";
+import { ChatPicker, HeldButton, SavesTo, useFocusKept, useTouch } from "./chat-parts";
 import { Destination } from "./destination";
 import { IDLE_MINUTES, linkExpiry, nearLimit } from "./link-facts";
 import { isLost, linkFailure } from "./link-failure";
@@ -210,10 +210,12 @@ function Uploader({
 		// A failed one picked again goes on in its own row, with its first File.
 		const listed = new Map(rows.map((r) => [fileKey(r.file), r]));
 		const seen = new Set<string>();
+		let skipped = 0;
 		for (const file of files) {
 			const key = fileKey(file);
 			const row = listed.get(key);
 			if (seen.has(key) || (row && row.state !== "failed")) {
+				skipped += 1;
 				continue;
 			}
 			seen.add(key);
@@ -246,6 +248,17 @@ function Uploader({
 					});
 				}
 			}
+		}
+		if (skipped > 0) {
+			bad.unshift(
+				tn(
+					{
+						one: "{count} file skipped: same name and size as one in the list.",
+						other: "{count} files skipped: same names and sizes as files in the list.",
+					},
+					skipped,
+				),
+			);
 		}
 		setRejected(bad);
 		setOverLimit(over);
@@ -338,16 +351,15 @@ function Uploader({
 				pct={r.file.size > 0 ? Math.floor((r.sent / r.file.size) * 100) : undefined}
 			>
 				{!compact && canRetry(r) ? (
-					<Button
-						type="button"
+					<HeldButton
 						variant="outline"
 						size={touch ? "lg" : "sm"}
-						disabled={busy}
+						held={busy}
 						aria-label={t("Try again: {name}", { name: r.file.name })}
 						onClick={() => start([r])}
 					>
 						{t("Try again")}
-					</Button>
+					</HeldButton>
 				) : null}
 			</UploadRow>
 		),

@@ -612,6 +612,34 @@ describe("an upload resumed after a lost connection", () => {
 		expect(fake.sessions.size).toBe(2);
 	});
 
+	test.each([
+		["can no longer be read", true, {}],
+		["has another time", false, { lastModified: { value: 5 } }],
+	])("a file that %s starts over, never mixed with old parts", async (_name, broken, change) => {
+		const back = losePart(2);
+		const resume: UploadResume = {};
+		const f = file(2 * PART + 5);
+		await expect(directUpload(f, "big.bin", { ...opts, resume })).rejects.toThrow();
+		back();
+		const slice = f.slice.bind(f);
+		let reads = 0;
+		Object.defineProperties(f, {
+			...change,
+			slice: {
+				value: (from: number, to: number) => {
+					reads++;
+					if (broken && reads === 1) {
+						throw new DOMException("changed", "NotReadableError");
+					}
+					return slice(from, to);
+				},
+			},
+		});
+		await directUpload(f, "big.bin", { ...opts, resume });
+		expect(fake.sessions.size).toBe(2);
+		expect(fake.puts).toEqual([1, 1, 2, 3]);
+	});
+
 	test("storage trouble at the save keeps the session", async () => {
 		const resume: UploadResume = {};
 		fake.onComplete = () => ({ uploads: [{ status: 503, error: "storage_unavailable" }] });

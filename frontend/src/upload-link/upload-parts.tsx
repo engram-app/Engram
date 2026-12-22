@@ -1,12 +1,11 @@
 import { Check, Upload } from "lucide-react";
 import { type ReactNode, type Ref, useId, useRef } from "react";
-import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
 import { heading } from "@/lib/ui-classes";
 import { cn } from "@/lib/utils";
-import { useTouch } from "./chat-parts";
+import { HeldButton, useTouch } from "./chat-parts";
 import { FileInput, type FileInputProps } from "./file-input";
 
 interface HeaderProps {
@@ -95,16 +94,15 @@ function FilePicker({ zone, dragging, limits, label, after, children, ...input }
 			{label || after ? (
 				<footer className="flex gap-3">
 					{label ? (
-						<Button
-							type="button"
+						<HeldButton
 							variant={after ? "outline" : "default"}
 							size={touch ? "lg" : "default"}
-							disabled={input.disabled}
+							held={input.disabled}
 							onClick={() => ref.current?.click()}
 							className="flex-1"
 						>
 							{label}
-						</Button>
+						</HeldButton>
 					) : null}
 					{after}
 				</footer>

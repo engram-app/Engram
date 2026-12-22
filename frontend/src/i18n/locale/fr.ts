@@ -1413,6 +1413,11 @@ export default {
 		"Ce lien fonctionne jusqu'à {when}, ou pendant {minutes} minutes sans activité.",
 	"Vault owner: {owner}": "Propriétaire du coffre : {owner}",
 	"Try all again": "Réessayer tout",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} fichier ignoré : même nom et taille que les fichiers de la liste.",
+		many: "{count} fichiers ignorés : mêmes noms et tailles que les fichiers de la liste.",
+		other: "{count} fichiers ignorés : mêmes noms et tailles que les fichiers de la liste.",
+	},
 	"{count} files saved": {
 		one: "{count} fichier enregistré",
 		many: "{count} de fichiers sauvegardés",
@@ -1430,6 +1435,8 @@ export default {
 	},
 	"Open upload page": "Ouvrir la page de téléchargement",
 	"Upload files to Engram": "Télécharge des fichiers vers Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Toujours en attente de l'assistant. Si rien ne se passe, redemandez.",
 	"Waiting for the assistant...": "En attente de l'assistant...",
 	"No upload box was made. Ask again.": "Aucune boîte de téléchargement n'a été créée. Redemande.",
 	"This upload link has expired. Ask for a new one.":

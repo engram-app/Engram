@@ -1415,6 +1415,11 @@ export default {
 		"Este enlace funciona hasta {when}, o {minutes} minutos sin actividad.",
 	"Vault owner: {owner}": "Propietario de la bóveda: {owner}",
 	"Try all again": "Reintentar todos",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "{count} archivo omitido: mismo nombre y tamaño que uno en la lista.",
+		many: "{count} archivos omitidos: nombres y tamaños iguales a los de la lista.",
+		other: "{count} archivos omitidos: mismos nombres y tamaños que los archivos de la lista.",
+	},
 	"{count} files saved": {
 		one: "{count} archivo guardado",
 		many: "{count} archivos guardados",
@@ -1432,6 +1437,8 @@ export default {
 	},
 	"Open upload page": "Abrir página de subida",
 	"Upload files to Engram": "Sube archivos a Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Todavía esperando al asistente. Si no ocurre nada, vuelve a intentarlo.",
 	"Waiting for the assistant...": "Esperando al asistente...",
 	"No upload box was made. Ask again.": "No se creó ninguna caja de subida. Inténtalo de nuevo.",
 	"This upload link has expired. Ask for a new one.":

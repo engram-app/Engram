@@ -1355,11 +1355,16 @@ export default {
 		"このリンクは{when}まで有効です。または、{minutes}分間操作がない場合。",
 	"Vault owner: {owner}": "保管庫の所有者: {owner}",
 	"Try all again": "すべて再試行",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "{count} 個のファイルはスキップされました: リスト内のファイルと同じ名前とサイズです。",
+	},
 	"{count} files saved": { other: "{count} 個のファイルが保存されました" },
 	"{count} more files refused.": { other: "{count} 個のファイルは拒否されました。" },
 	"{count} files saved to {place}": { other: "{count} 個のファイルが {place} に保存されました" },
 	"Open upload page": "アップロード画面を開く",
 	"Upload files to Engram": "ファイルを Engram にアップロードします",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"アシスタントの応答を待っています。もし何も起こらなければ、再度お試しください。",
 	"Waiting for the assistant...": "アシスタントの待機中...",
 	"No upload box was made. Ask again.":
 		"アップロードボックスが作成されませんでした。再度お試しください。",

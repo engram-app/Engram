@@ -1468,6 +1468,12 @@ export default {
 		"Эта ссылка действительна до {when} или {minutes} минут бездействия.",
 	"Vault owner: {owner}": "Владелец хранилища: {owner}",
 	"Try all again": "Повторить все",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		one: "Пропущено {count} файл: те же имена и размеры, что и у файлов в списке.",
+		few: "Пропущено {count} файла: те же имена и размеры, что и у файлов в списке.",
+		many: "Пропущено {count} файлов: те же имена и размеры, что и у файлов в списке.",
+		other: "{count} файлов пропущено: совпадает имя и размер с файлами в списке.",
+	},
 	"{count} files saved": {
 		one: "{count} файл сохранено",
 		few: "{count} файла сохранены",
@@ -1488,6 +1494,8 @@ export default {
 	},
 	"Open upload page": "Открыть страницу загрузки",
 	"Upload files to Engram": "Загрузить файлы в Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"По-прежнему ожидаем ответа от ассистента. Если ничего не происходит, попробуйте ещё раз.",
 	"Waiting for the assistant...": "Ожидание помощника...",
 	"No upload box was made. Ask again.": "Окно загрузки не создано. Попробуйте ещё раз.",
 	"This upload link has expired. Ask for a new one.":

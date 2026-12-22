@@ -2,7 +2,14 @@
 // only the drop zone or the files, one line of text and at most two actions at
 // the bottom. The /upload page (upload-parts.tsx) keeps the full card.
 import { Upload } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useId, useRef } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useT } from "@/i18n/locale-provider";
@@ -14,6 +21,23 @@ import { FileInput, type FileInputProps } from "./file-input";
 /** 44 px buttons under a finger, compact ones under a pointer. */
 function useTouch(): boolean {
 	return useMediaQuery("(pointer: coarse)");
+}
+
+interface HeldButtonProps extends ComponentProps<typeof Button> {
+	/** Off for now, but it keeps focus, which `disabled` would drop. */
+	held?: boolean;
+}
+
+function HeldButton({ held, onClick, className, ...props }: HeldButtonProps) {
+	return (
+		<Button
+			type="button"
+			aria-disabled={held || undefined}
+			onClick={held ? undefined : onClick}
+			className={cn("aria-disabled:pointer-events-none aria-disabled:opacity-50", className)}
+			{...props}
+		/>
+	);
 }
 
 /** When the focused control goes away (the picker once files are chosen, a
@@ -118,16 +142,15 @@ function ChatPicker({
 					>
 						{dragging ? t("Drop to upload") : t("Drop files here")}
 					</label>
-					<Button
-						type="button"
+					<HeldButton
 						size={touch ? "lg" : "default"}
-						disabled={input.disabled}
+						held={input.disabled}
 						onClick={open}
 						className="relative px-4"
 					>
 						<Upload aria-hidden="true" data-icon="inline-start" />
 						{t("Choose files")}
-					</Button>
+					</HeldButton>
 					{folder === undefined ? null : <SavesTo folder={folder} />}
 					{limits ? <p className="relative text-muted-foreground">{limits}</p> : null}
 				</section>
@@ -153,4 +176,4 @@ function ChatPicker({
 	);
 }
 
-export { ChatBox, ChatPicker, SavesTo, useFocusKept, useTouch };
+export { ChatBox, ChatPicker, HeldButton, SavesTo, useFocusKept, useTouch };

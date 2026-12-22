@@ -1359,11 +1359,16 @@ export default {
 		"Pautan ini berfungsi sehingga {when}, atau {minutes} minit tanpa aktiviti.",
 	"Vault owner: {owner}": "Pemilik peti nota: {owner}",
 	"Try all again": "Cuba semua sekali lagi",
+	"{count} files skipped: same names and sizes as files in the list.": {
+		other: "{count} fail dilangkau: nama dan saiznya sama dengan fail dalam senarai.",
+	},
 	"{count} files saved": { other: "{count} fail disimpan" },
 	"{count} more files refused.": { other: "{count} fail lagi ditolak." },
 	"{count} files saved to {place}": { other: "{count} fail disimpan ke dalam {place}" },
 	"Open upload page": "Buka halaman muat naik",
 	"Upload files to Engram": "Muat naik fail ke Engram",
+	"Still waiting for the assistant. If nothing happens, ask again.":
+		"Masih menunggu pembantu. Jika tiada apa yang berlaku, cuba lagi.",
 	"Waiting for the assistant...": "Menunggu pembantu...",
 	"No upload box was made. Ask again.": "Kotak muat naik tidak dibuat. Tanya sekali lagi.",
 	"This upload link has expired. Ask for a new one.":
