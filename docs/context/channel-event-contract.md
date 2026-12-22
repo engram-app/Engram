@@ -70,6 +70,7 @@ client that ignores the two fields sees no change.
 |-------|---------|------|---------|
 | `note_changed` (upsert) | `{event_type: "upsert", id, path, vault_id, content?, content_hash, title, folder, tags, mtime, updated_at, version, seq}` | After a single-note upsert by ANY device | Real-time sync notification |
 | `note_changed` (delete) | `{event_type: "delete", path, vault_id, folder, id?, seq?, device_id?}` | After a delete/rename-away | Tombstone notification |
+| `crdt_room_closed` (`crdt:`, one client, not a broadcast) | `{doc_id}` | The server stopped sending this client a note's live changes: idle drain or room death (#3190) | Answer the next `crdt_doc_ready` for that note with a STEP1. Old clients ignore it |
 
 `seq` (additive, #609 / Engram-obsidian#642) is the committed seq of the write
 the event announces: the upserted row's, or for a delete the tombstone's (a
