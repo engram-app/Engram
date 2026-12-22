@@ -254,6 +254,25 @@ defmodule Engram.Notes.DriftedBodyTest do
       assert {:keep, _, _} = DriftedBody.check(%{raw(u, id) | path: nil}, state, u, key)
     end
 
+    # `ReencodeEnvelopes` gives the body a new nonce and moves nothing the
+    # save's fence compares, so the save still replaces it.
+    test "a body re-encoded after the save read its row", %{user: u, vault: v} do
+      id = make(u, v, "r.md", @text, @drifted)
+      read = raw(u, id)
+      {:ok, state} = Crypto.decrypt_crdt_state(read, u)
+      {:ok, key} = Crypto.dek_content_hash_key(u)
+      drift!(u, id, @drifted)
+      now = raw(u, id)
+      assert now.content_nonce != read.content_nonce
+      assert {now.seq, now.crdt_state_nonce} == {read.seq, read.crdt_state_nonce}
+
+      assert {:keep, kept, _} = DriftedBody.check(read, state, u, key)
+      assert kept.content_nonce == now.content_nonce
+
+      # A save that committed in between moved the fence: nothing to keep.
+      assert DriftedBody.check(%{read | seq: read.seq - 1}, state, u, key) == :clean
+    end
+
     test "a stored body nobody can decrypt is kept and blocks nothing", %{user: u, vault: v} do
       id = make(u, v, "u.md", @text, @drifted)
       junk = :crypto.strong_rand_bytes(64)

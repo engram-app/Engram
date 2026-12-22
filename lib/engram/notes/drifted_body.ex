@@ -44,6 +44,8 @@ defmodule Engram.Notes.DriftedBody do
 
   @event [:engram, :notes, :drifted_body]
   @stored_body [:content_ciphertext, :content_nonce, :dek_version]
+  # What `PreImageFence` compares.
+  @fence [:seq, :crdt_state_nonce]
 
   @type verdict :: :clean | {:keep, Note.t(), String.t() | nil}
 
@@ -84,18 +86,18 @@ defmodule Engram.Notes.DriftedBody do
   defp compare(note, text, kind, user, key) do
     if stored?(note, text, key),
       do: :clean,
-      else: compare_read(note, with_stored_body(note), text, kind, user, key)
+      else: compare_read(note, read_body(note, @fence ++ @stored_body), text, kind, user, key)
   end
 
-  # Another save replaced the body since `note` was read (every write of it
-  # takes a fresh nonce). That save kept what had to be kept, and this one
-  # misses its fence: copying the new body would keep text nobody lost.
-  defp compare_read(%Note{content_nonce: read}, %Note{content_nonce: now}, _, _, _, _)
-       when is_binary(read) and read != now,
-       do: :clean
-
-  defp compare_read(_note, stored, text, kind, user, key),
-    do: compare_stored(stored, text, kind, user, key)
+  # Another save committed since `note` was read. It kept what had to be kept,
+  # and this one misses its fence: copying the new body would keep text nobody
+  # lost. Only what the fence compares says so: a re-encode gives the body a
+  # new nonce and moves neither, and this save still replaces that body.
+  defp compare_read(note, now, text, kind, user, key) do
+    if now != nil and Map.take(now, @fence) == Map.take(note, @fence),
+      do: note |> put_body(now) |> compare_stored(text, kind, user, key),
+      else: :clean
+  end
 
   defp compare_stored(%Note{content_ciphertext: ct} = note, text, kind, user, key)
        when is_binary(ct) do
@@ -160,9 +162,14 @@ defmodule Engram.Notes.DriftedBody do
   """
   @spec with_stored_body(Note.t()) :: Note.t()
   def with_stored_body(%Note{} = note) do
-    case Repo.with_tenant!(note.user_id, fn -> NoteBody.get(note.id, @stored_body) end) do
-      %Note{} = row -> struct!(note, Map.take(row, @stored_body))
+    case read_body(note, @stored_body) do
+      %Note{} = row -> put_body(note, row)
       nil -> note
     end
   end
+
+  defp read_body(note, fields),
+    do: Repo.with_tenant!(note.user_id, fn -> NoteBody.get(note.id, fields) end)
+
+  defp put_body(note, row), do: struct!(note, Map.take(row, @stored_body))
 end
