@@ -13,6 +13,8 @@ defmodule Engram.Notes.LocationTest do
   # async: false: the ledger answer is a node-wide cache entry.
   use Engram.DataCase, async: false
 
+  import Engram.Test.RandomText
+
   alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Notes
@@ -84,10 +86,6 @@ defmodule Engram.Notes.LocationTest do
       dump(folder_id(user, vault, folder))
     ])
   end
-
-  # Incompressible, so its stored size is its length.
-  defp random_text(n),
-    do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
 
   defp got_ids(user, vault, paths) do
     for {p, fetch} <- Notes.get_notes_within(user, vault, paths, 10_000_000), into: %{} do

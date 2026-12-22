@@ -10,6 +10,7 @@ defmodule EngramWeb.AttachmentDirectV3ControllerTest do
   use EngramWeb.ConnCase, async: false
 
   import Ecto.Query
+  import Engram.Test.RandomText
   import ExUnit.CaptureLog
 
   alias Engram.Accounts
@@ -31,8 +32,6 @@ defmodule EngramWeb.AttachmentDirectV3ControllerTest do
     lift_api_rps_cap!(user)
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user, vault: vault}
   end
-
-  defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
 
   defp sealed_v3(bytes) do
     key = SegmentedCipher.new_file_key()
@@ -123,7 +122,7 @@ defmodule EngramWeb.AttachmentDirectV3ControllerTest do
        %{conn: conn} do
     ServiceConfig.put_override(:attachments_v3, true)
     # A six-digit sealed length no other number in the log is likely to equal.
-    file = sealed_v3(text(200_000))
+    file = sealed_v3(random_text(200_000))
     [len] = file.lens
 
     log =
@@ -197,7 +196,7 @@ defmodule EngramWeb.AttachmentDirectV3ControllerTest do
   test "per-file bad_segment_plan (400) and format_unsupported (409, formats [2])",
        %{conn: conn} do
     ServiceConfig.put_override(:attachments_v3, true)
-    file = sealed_v3(text(100))
+    file = sealed_v3(random_text(100))
     bad = item_v3(file, "a.json", %{"sealed_lens" => [1]})
 
     assert %{"uploads" => [%{"status" => 400, "error" => "bad_segment_plan"} = refusal]} =
