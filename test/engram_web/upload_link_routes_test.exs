@@ -7,10 +7,13 @@ defmodule EngramWeb.UploadLinkRoutesTest do
   """
   use EngramWeb.ConnCase, async: false
 
+  import Ecto.Query
   import ExUnit.CaptureLog
 
   alias Engram.Attachments.SegmentedCipher
+  alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
+  alias Engram.Repo
   alias Engram.ServiceConfig
 
   # The only routes that declare `token_surface: :upload_link`.
@@ -144,6 +147,31 @@ defmodule EngramWeb.UploadLinkRoutesTest do
       assert post_log.(ctx.other).status == 404
       assert %{"ok" => true, "count" => 1} = json_response(post_log.(ctx.vault), 200)
       assert %{"count" => 0, "throttled" => true} = json_response(post_log.(ctx.vault), 200)
+
+      # Exactly one row: the owner's, in the link's vault.
+      assert {:ok, [row]} = Engram.Logs.list_logs(ctx.user)
+      assert row.user_id == ctx.user.id
+      assert row.vault_id == ctx.vault.id
+      assert row.message == "widget failed"
+    end
+
+    test "an expired session writes no client logs", ctx do
+      session = session!(ctx.conn, ctx.link_token)
+
+      {1, _} =
+        Repo.update_all(
+          from(l in UploadLink, where: l.user_id == ^ctx.user.id),
+          [set: [session_expires_at: DateTime.add(DateTime.utc_now(:second), -1)]],
+          skip_tenant_check: true
+        )
+
+      conn =
+        build_conn()
+        |> as(session, ctx.vault)
+        |> post("/api/logs", %{"logs" => [%{"level" => "error", "message" => "late"}]})
+
+      assert conn.status == 401
+      assert {:ok, []} = Engram.Logs.list_logs(ctx.user)
     end
 
     test "is 401 on every other authenticated route in the router", ctx do
