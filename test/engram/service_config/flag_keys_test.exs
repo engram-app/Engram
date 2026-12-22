@@ -136,7 +136,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   # new typed key must be a flag key, or be listed here as DB-only on purpose.
   @db_only ~w(attachment_name_key_max_fixed attachment_write_stop backfill_max_queue_ms
               backfill_max_xact_s embed_daily_ceiling file_times_backfill folder_post_filter_ids
-              inactivity_delete_grace_days inactivity_email_cap_per_run inactivity_soft_delete
+              inactivity_delete_cap_per_run inactivity_delete_grace_days
+              inactivity_email_cap_per_run inactivity_soft_delete
               index_rebuild keyword_reconcile keyword_refresh keyword_refresh_backlog
               keyword_shadow_permille link_rewrite name_terms_backfill_max_rows
               name_terms_backfill_writes_per_s name_terms_folder_slots name_terms_folder_weight_pct
