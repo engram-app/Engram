@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, `keyword_read`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `keyword_read`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -26,6 +26,25 @@ as a DB override (`Overrides.validate/2`).
 canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
+
+`body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
+`Engram.Notes.BodyDriftAudit` over every live note once per flip
+(`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
+:37). A deploy or restart resumes it; `false` or absent stops it between
+pages, forgets its progress and re-arms it. To run it again after a finished
+run, leave the flag off past :37 first.
+
+- Loki: `{service_name="engram", env="prod"} |= "body drift audit"`. Expect
+  `started`, `progress` every 1,000 notes, then `done` with
+  `result=completed` (or `stopped` with `result=flag_off`). `started` with
+  neither ending: still running, or it died. `started` and the ending carry
+  `run_id` and `started_at`, so two runs cannot be confused (in Prometheus:
+  `..._body_audit_started_at_unix`).
+- Prometheus: `max(engram_prom_ex_notes_body_audit_completed)` is 1 once it
+  finished; only then read `..._body_audit_{compared,matched,mismatched,unexplained,errors,null_state_with_content}`.
+- Pass: completed, `unexplained` 0 and `errors` 0 (`unreadable` in the log
+  line; `error_reasons` says why, `classes` counts the explained mismatches,
+  `null_state` is `null_state_with_content`).
 
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read

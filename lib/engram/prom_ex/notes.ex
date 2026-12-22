@@ -61,6 +61,11 @@ defmodule Engram.PromEx.Notes do
       (`Engram.Notes.BodyRead`): `source="state"` derived from the CRDT
       state, `source="stored"` fell back to `content_ct`, by reason.
 
+    * `[:engram, :notes, :body_audit]`: the flag-run full body audit's
+      cumulative counts and `completed` (0 or 1), no metadata
+      (`Engram.Workers.BodyDriftAuditRun`), after every hop, and hourly from
+      the stored result once done.
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
@@ -76,6 +81,9 @@ defmodule Engram.PromEx.Notes do
       `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
     * `engram_prom_ex_notes_trash_purge_failed_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_shadow_total`: tags `[:class, :kind, :tail]`.
+    * `engram_prom_ex_notes_body_audit_<count>` (gauges), one per
+      `BodyDriftAuditRun.measurements/0`: no tags. A result counts only where
+      `engram_prom_ex_notes_body_audit_completed` is 1.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
 
@@ -98,6 +106,7 @@ defmodule Engram.PromEx.Notes do
   @link_resolve_event [:engram, :links, :resolve]
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
+  @body_audit_event [:engram, :notes, :body_audit]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
   @body_read_event [:engram, :notes, :body_read]
 
@@ -187,8 +196,21 @@ defmodule Engram.PromEx.Notes do
           description: "CRDT rows the text derive refused or skipped, by reason.",
           tags: [:reason]
         )
+        | body_audit_gauges(metric_prefix)
       ]
     )
+  end
+
+  defp body_audit_gauges(metric_prefix) do
+    for key <- Engram.Workers.BodyDriftAuditRun.measurements() do
+      last_value(
+        metric_prefix ++ [:body_audit, key],
+        event_name: @body_audit_event,
+        measurement: key,
+        description:
+          "Flag-run body audit, cumulative: #{key}. Valid once body_audit_completed is 1."
+      )
+    end
   end
 end
 
