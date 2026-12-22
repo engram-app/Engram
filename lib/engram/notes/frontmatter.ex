@@ -90,13 +90,25 @@ defmodule Engram.Notes.Frontmatter do
   defp read_yaml(block) when byte_size(block) > @yaml_max_bytes, do: :error
 
   defp read_yaml(block) do
-    case yaml_documents(block) do
+    case not flow_alias?(block) and yaml_documents(block) do
       [] -> {:ok, [], []}
       [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> {:ok, [], []}
       [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> read_pairs(pairs, block)
       # Not a map, or several documents (`...`): one of them would be lost.
       _ -> :error
     end
+  end
+
+  # yamerl reads an alias of a flow collection (`a: &x [p, q]`, `b: *x`) as
+  # the collection's first item, so `b` would be saved as `p`.
+  defp flow_alias?(block) do
+    names = fn regex -> regex |> Regex.scan(block, capture: :all_but_first) |> MapSet.new() end
+
+    String.contains?(block, "&") and String.contains?(block, "*") and
+      not MapSet.disjoint?(
+        names.(~r/&([^\s,\[\]{}]+)\s+(?:!\S*\s+)?[\[{]/),
+        names.(~r/\*([^\s,\[\]{}]+)/)
+      )
   end
 
   # yamerl throws on bad YAML and can raise on hostile input; either way the
@@ -108,8 +120,22 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   defp read_pairs(pairs, block) do
-    lines = block |> String.split(["\r\n", "\n", "\r"]) |> List.to_tuple()
+    # Codepoints by line and column: each key is looked up in O(its length).
+    # Walking its line instead took 18 s on a 30 KB one-line `{1: a, 2: a}`.
+    lines =
+      block
+      |> String.split(["\r\n", "\n", "\r"])
+      |> Enum.map(&(&1 |> String.codepoints() |> List.to_tuple()))
+      |> List.to_tuple()
 
+    # Not one odd key: its name would hold a value, and names are stored in
+    # the plaintext `parse_reason`.
+    if Enum.any?(pairs, fn {key, _} -> joined_lines?(key, lines) end),
+      do: :error,
+      else: read_keys(pairs, lines)
+  end
+
+  defp read_keys(pairs, lines) do
     {entries, odd} =
       Enum.reduce(pairs, {[], []}, fn {key, value}, {entries, odd} ->
         case key_name(key, lines) do
@@ -143,18 +169,38 @@ defmodule Engram.Notes.Frontmatter do
 
   defp key_name({type, _, _, at, value}, lines)
        when type in [:yamerl_int, :yamerl_float, :yamerl_bool] do
-    [source | _] =
-      lines
-      |> elem(at[:line] - 1)
-      |> String.codepoints()
-      |> Enum.drop(at[:column] - 1)
-      |> Enum.join()
-      |> String.split([":", " ", "\t", ",", "}"], parts: 2)
-
+    source = source_word(elem(lines, at[:line] - 1), at[:column] - 1)
     if source =~ ~r/\A[\w.+-]+\z/, do: source, else: to_string(value)
   end
 
   defp key_name(_key, _lines), do: nil
+
+  # The source from `from` up to what can end a plain number or boolean.
+  defp source_word(line, from) do
+    from
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.take_while(&(&1 < tuple_size(line)))
+    |> Stream.map(&elem(line, &1))
+    |> Enum.take_while(&(&1 not in [":", " ", "\t", ",", "}"]))
+    |> Enum.join()
+  end
+
+  # yamerl reads `date:2024` above `b: 1` as ONE key, `date:2024 b`, where
+  # YAML (and the plugin and web parsers) see an error. Such a plain key is
+  # not on its line as spelled; a quoted or `|` key may differ from its source.
+  defp joined_lines?({:yamerl_str, _, _, at, text}, lines) do
+    line = elem(lines, at[:line] - 1)
+    from = at[:column] - 1
+
+    String.contains?(text, " ") and from < tuple_size(line) and
+      elem(line, from) not in ["\"", "'", "|", ">"] and
+      text
+      |> String.codepoints()
+      |> Enum.with_index(from)
+      |> Enum.any?(fn {char, i} -> i >= tuple_size(line) or elem(line, i) != char end)
+  end
+
+  defp joined_lines?(_key, _lines), do: false
 
   # A yamerl node as a plain term, as YamlElixir maps it (the first of a
   # repeated key wins), except that `<<` keeps its name: YamlElixir numbers

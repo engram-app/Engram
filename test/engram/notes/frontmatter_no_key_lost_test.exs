@@ -95,12 +95,48 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
           "null: x\na: 1\n",
           "[a, b]: 1\na: 1\n",
           "1: a\n\"1\": b\n",
-          "a: 1.5\n...\nb: 2\n"
+          "a: 1.5\n...\nb: 2\n",
+          # A missing space: yamerl joins the lines into one key.
+          "date:2024\nb: 1\n",
+          # yamerl reads this alias as the list's first item.
+          "a: &x [p, q]\nb: *x\n",
+          "a: &x {p: 1}\nb: *x\n"
         ] do
       doc = ingested(note(block))
       assert CrdtBridge.frontmatter_of(doc) == {[], %{}}
       assert CrdtBridge.project_doc(doc) == note(block)
     end
+  end
+
+  test "a key joined from two lines is invalid YAML, its value never reported" do
+    assert Frontmatter.parse("date:2024\nb: 1\n") == :error
+    # The same shapes spelled as YAML allows are read.
+    assert {:ok, ["a b", "c d"], _, _} = Frontmatter.parse("a b : 1\n'c d' : 2\n")
+  end
+
+  test "an alias of a block collection or a scalar is read, and a lone & or * is text" do
+    assert {:ok, ["a", "b"], %{"b" => ~s(["p"])}, _} =
+             Frontmatter.parse_for_ingest("a: &x\n  - p\nb: *x\n")
+
+    assert {:ok, ["a", "b"], %{"b" => ~s("p")}, _} =
+             Frontmatter.parse_for_ingest("a: &x p\nb: *x\n")
+
+    assert {:ok, ["a", "b"], _, _} =
+             Frontmatter.parse_for_ingest("a: 'R&D [x]'\nb: 1.5 * 2\n")
+  end
+
+  test "number keys on one long line cost no more than text keys" do
+    block = fn prefix -> "{" <> Enum.map_join(1..1500, ", ", &"#{prefix}#{&1}: a") <> "}\n" end
+
+    work = fn block ->
+      {:reductions, before} = Process.info(self(), :reductions)
+      assert {:ok, keys, _, _} = Frontmatter.parse_for_ingest_yaml(block)
+      assert length(keys) == 1500
+      {:reductions, later} = Process.info(self(), :reductions)
+      later - before
+    end
+
+    assert work.(block.("")) < 2 * work.(block.("k"))
   end
 
   property "the keys in are the keys out, on both parsers" do
