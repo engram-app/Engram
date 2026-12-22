@@ -109,6 +109,7 @@ defmodule EngramWeb.McpUploadWidgetTest do
       assert content["uri"] == @uri
       assert content["mimeType"] == @mime
       assert content["text"] =~ "<main>"
+      assert content["_meta"]["ui"]["domain"] == EngramWeb.FrontendUrl.base()
       domains = content["_meta"]["ui"]["csp"]["connectDomains"]
       assert EngramWeb.ApiUrl.base() in domains
       assert Enum.all?(domains, &String.match?(&1, ~r{\Ahttps?://[^/]+\z}))

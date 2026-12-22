@@ -89,13 +89,15 @@ defmodule Engram.MCP.Tools do
 
   # MCP tool annotations, keyed by tool name. The Claude and ChatGPT app
   # directories reject a server without them, and clients use `readOnlyHint` to
-  # skip the confirmation prompt. `destructive` = overwrites or removes content
-  # the user wrote. No tool is `openWorldHint`: every one stays inside the
+  # skip the confirmation prompt. `destructive` = any write that is not purely
+  # additive (it overwrites, removes, renames or moves) or a send that cannot
+  # be taken back: OpenAI's plugin guidelines 6.3, where being undoable does
+  # not make a write non-destructive. No tool is `openWorldHint`: every one stays inside the
   # caller's own vaults. A tool missing here crashes `list/0`, which is the point.
   # Each value: {title, readOnlyHint, destructiveHint, idempotentHint}.
   @annotations %{
     "list_vaults" => {"List Vaults", true, false, true},
-    "send_feedback" => {"Send Feedback", false, false, false},
+    "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
     "list_tags" => {"List Tags", true, false, true},
@@ -112,11 +114,11 @@ defmodule Engram.MCP.Tools do
     "edit_note" => {"Edit Note", false, true, false},
     "patch_note" => {"Find and Replace in Note", false, true, false},
     "update_section" => {"Replace Note Section", false, true, true},
-    "rename_note" => {"Rename Note", false, false, false},
-    "rename_folder" => {"Rename Folder", false, false, false},
+    "rename_note" => {"Rename Note", false, true, false},
+    "rename_folder" => {"Rename Folder", false, true, false},
     "delete_note" => {"Delete Note", false, true, true},
     "delete_folder" => {"Delete Folder", false, true, true},
-    "move_attachment" => {"Move Attachment", false, false, false},
+    "move_attachment" => {"Move Attachment", false, true, false},
     "delete_attachment" => {"Delete Attachment", false, true, true},
     # Undoes a delete; brings back only what that delete removed, and a repeat
     # restores nothing more. Writes vault data, so not read-only.

@@ -87,6 +87,8 @@ defmodule Engram.MCP.Resources do
                      "connectDomains" => Enum.uniq([api | EngramWeb.CSP.storage_origins()]),
                      "resourceDomains" => []
                    },
+                   # ChatGPT requires the app's own origin to submit a UI.
+                   "domain" => EngramWeb.FrontendUrl.base(),
                    "prefersBorder" => true
                  }
                }
