@@ -757,18 +757,12 @@ jobs:
             echo "::warning::No registry — $IMAGE stays local to this runner"
           fi
 
-  # Compile Elixir code ONCE in both :dev and :test envs, cache deps and
-  # _build artifacts. Downstream jobs (unit-tests, lint, e2e-browser) all
-  # do their own `mix compile` today — three redundant compiles of the
-  # same 143 source files. This job front-loads the work and exports
-  # cache keys; downstream jobs restore via actions/cache before any mix
-  # command, making compile incremental (or instant on cache hit).
+  # Compiles :dev and :test once for the LAN jobs that still run mix there
+  # (migration-gates, huge-notes, pg-repack): they restore its S3 caches. The
+  # GitHub-hosted jobs compile through .github/actions/hosted-mix instead.
   prebuild-mix:
     needs: fingerprint
-    # Consumed by unit-tests, lint, e2e-browser — all backend-only and skipped
-    # on plugin dispatch. NOT fingerprint-gated: unit-tests/lint always run
-    # (they're fast + cheap to recompile), and they hard-`needs` this job, so
-    # a skipped prebuild would drag them into skip. e2e-browser stays gated.
+    # Not fingerprint-gated: migration-gates always runs and `needs` it.
     if: github.event_name != 'repository_dispatch'
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
@@ -5196,8 +5190,8 @@ jobs:
           E2E_CLERK_SECRET_KEY: ${{ matrix.suite == 'other' && secrets.E2E_CLERK_SECRET_KEY || '' }}
           SUITE_ARGS: ${{ matrix.args }}
           SUITE: ${{ matrix.suite }}
-          CLERK_JWKS_URL: ${{ secrets.CLERK_JWKS_URL }}
-          CLERK_ISSUER: ${{ secrets.CLERK_ISSUER }}
+          CLERK_JWKS_URL: ${{ matrix.suite == 'other' && secrets.CLERK_JWKS_URL || '' }}
+          CLERK_ISSUER: ${{ matrix.suite == 'other' && secrets.CLERK_ISSUER || '' }}
           # The per-locale i18n specs (all locales x 3 specs, ~45+ tests, 7-9
           # min) run on the nightly only: not on PR/main pushes and not on the
           # release-v* gate's force_full dispatch (too slow for every release).
