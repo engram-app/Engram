@@ -286,6 +286,8 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
     foreign_body!(note)
 
     Repo.query!("CREATE ROLE r8c_migrator NOSUPERUSER NOBYPASSRLS NOINHERIT")
+    # Named grants only, as on prod (`Engram.ProdShape`).
+    Repo.query!("GRANT USAGE ON SCHEMA public TO r8c_migrator")
 
     Repo.query!(
       "GRANT SELECT, INSERT, UPDATE ON users, notes, note_bodies, note_index_state TO r8c_migrator"
@@ -534,6 +536,8 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
     # RLS binds it. `maintenance?` adds what lets it see every tenant.
     defp migrator!(maintenance?) do
       Repo.query!("CREATE ROLE #{@migrator} NOSUPERUSER NOBYPASSRLS NOINHERIT")
+      # Named grants only, as on prod (`Engram.ProdShape`).
+      Repo.query!("GRANT USAGE ON SCHEMA public TO #{@migrator}")
 
       Repo.query!(
         "GRANT SELECT, INSERT, UPDATE ON users, notes, note_bodies, note_index_state TO #{@migrator}"

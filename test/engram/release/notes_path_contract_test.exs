@@ -186,6 +186,8 @@ defmodule Engram.Release.NotesPathContractTest do
   end
 
   test "a write after the drop fires the rewritten trigger" do
+    # The trigger derives `path_id` from a path, which only a keyed row has.
+    Engram.Fixtures.keyed_writes!()
     note = committed_note!("A/x.md")
     assert [{"notes_path_contract", :done}] = run()
 
