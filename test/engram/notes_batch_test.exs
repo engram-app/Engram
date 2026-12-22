@@ -816,7 +816,6 @@ defmodule Engram.NotesBatchSetBasedTest do
       assert {:error, :batch_too_large} = Notes.batch_move_notes(user, vault, ids, {:path, "X"})
     end
 
-    @tag timeout: 120_000
     test "rename_folder handles >500-row cascades (rows + tombstones)", %{
       user: user,
       vault: vault

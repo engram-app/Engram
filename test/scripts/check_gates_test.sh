@@ -97,6 +97,26 @@ sys.exit(1 if missing else 0)
 PY
 echo "ok: every arm64 check is a ci gate"
 
+# The native marker skips both CPUs, so both must have passed to write it.
+python3 - "$WF" <<'PY' || fail "the native marker can be written without a green arm64 leg"
+import sys, yaml
+rg = yaml.safe_load(open(sys.argv[1]))["jobs"]["record-gates"]
+step = next(s for s in rg["steps"] if "record native" in str(s.get("run", "")))
+both = {f"needs.{j}.result == 'success'" for j in ("native", "native-arm64")}
+sys.exit(0 if set(step["if"].split(" && ")) == both and "native-arm64" in rg["needs"] else 1)
+PY
+echo "ok: the native marker needs both CPUs green"
+
+# cargo skips a crate whose sources are older than its cached build.
+python3 - "$ROOT/.github/actions/native-arm64/action.yml" <<'PY' || fail "native-arm64 can test a cached build of older sources"
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+restore = next(i for i, s in enumerate(steps) if "cache/restore" in s.get("uses", ""))
+touch = "git ls-files -z native test/support/fixtures | xargs -0 touch"
+sys.exit(0 if any(s.get("run") == touch and "if" not in s for s in steps[restore + 1:]) else 1)
+PY
+echo "ok: native-arm64 rebuilds the workspace crates after a restore"
+
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mutant() { # mutant <label> <python replace-expr on s>
   python3 -c "import sys; s=open(sys.argv[1]).read(); n=$2; assert n!=s, 'mutation did not apply'; open(sys.argv[2],'w').write(n)" "$WF" "$TMP/m.yml"

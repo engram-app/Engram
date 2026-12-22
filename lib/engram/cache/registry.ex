@@ -344,7 +344,7 @@ defmodule Engram.Cache.Registry do
     },
     %{
       name: :released_index_claims,
-      ttl: if(Mix.env() == :test, do: 3_000, else: 3_600_000),
+      ttl: 3_600_000,
       cache_nil: false,
       evict_match: :key,
       pg_channel: nil

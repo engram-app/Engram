@@ -1784,7 +1784,6 @@ defmodule Engram.AttachmentsTest do
       assert {:ok, 0} = Attachments.delete_folder(user, vault, "Nope")
     end
 
-    @tag timeout: 120_000
     test "cascades a folder larger than the 500-path batch cap", %{user: user, vault: vault} do
       # batch_delete/3 rejects >500 paths ({:error, :batch_too_large}) — a
       # REQUEST-boundary guard. The folder cascade is server-internal and

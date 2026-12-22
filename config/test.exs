@@ -14,6 +14,10 @@ config :engram, Engram.Native, features: ["test-hooks"]
 # The RateLimitTest validates the 10-req limit explicitly, with per-test resets.
 config :engram, :rate_limit_override, 10_000
 
+# bcrypt's cheapest cost. At the default (12) one hash takes ~290 ms on CI, in
+# the setup of every password test. Only here: bcrypt_test_cost_test.exs.
+config :bcrypt_elixir, log_rounds: 4
+
 # The S3 name reads run as in prod, where the `note_name` ledger is done
 # (`Engram.Notes.Location.on?/0`). A test of the fallback puts a per-process
 # `ServiceConfig.put_override(:name_reads_ledger, :read)`: the ledger row,
@@ -125,6 +129,9 @@ config :engram, :setup_token_on_boot, false
 config :engram,
        Engram.Repo,
        pool: Ecto.Adapters.SQL.Sandbox,
+       # ExUnit's own timeout (test_helper.exs, or a test's tag) ends a hung
+       # test. The default 120 s here would take the connection away first.
+       ownership_timeout: :infinity,
        # A DIFFERENT mechanism from pool_size (config/runtime.exs), and the pool_size
        # knob cannot help it: processes a test spawns do not take their own
        # connection, they share the OWNER's single checked-out one. So a batch

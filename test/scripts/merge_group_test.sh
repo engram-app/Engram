@@ -104,18 +104,40 @@ def open_prs_guarded(run):
 expect(open_prs_guarded(vstep["run"]),
        "open-PR migration-version scan is skipped on merge_group")
 
-# 10. The evaluator itself must model GitHub's implicit success(): a job
-#     whose `if:` has no status function is skipped when any job it needs
-#     did not succeed. Without that, a change that skips prebuild-mix on
-#     merge_group would read as "migration-gates runs" here while GitHub
-#     skips it, and `ci` ejects every queue entry.
+# 10. prebuild-mix compiles on our own runners, so it runs only for a branch
+#     that changed a migration (plus its rarer users). migration-gates still
+#     runs either way: skipped, `ci` would eject every queue entry.
 import copy
-mutant = copy.deepcopy(jobs)
-mutant["prebuild-mix"]["if"] = "github.event_name != 'merge_group'"
-mq = context(mutant, "merge_group", QUEUE_REF)
-for name in ["migration-gates"]:
-    expect(mq["needs"][name]["result"] == "skipped",
-           f"self-test: '{name}' skips when the prebuild-mix it needs skips (implicit success())")
+def migration_run(jobs, event, ref, migrations):
+    # `context` answers "false" for every fingerprint output; patch the one
+    # job output that decides this, through the expression that exposes it.
+    j = copy.deepcopy(jobs)
+    for d in j.values():
+        for key in ("if", "runs-on"):
+            if isinstance(d.get(key), str):
+                d[key] = d[key].replace("needs.fingerprint.outputs.migrations", f"'{migrations}'")
+    return j, context(j, event, ref)
+
+for event, ref in (("merge_group", QUEUE_REF), ("push", "refs/heads/feat/example")):
+    for migrations, prebuild, hosted in (("false", False, True), ("true", True, False), ("", True, False)):
+        j, ctx = migration_run(jobs, event, ref, migrations)
+        what = f"{event}, migrations={migrations!r}"
+        expect(job_runs("prebuild-mix", ctx) == prebuild, f"prebuild-mix {'runs' if prebuild else 'skips'} on {what}")
+        expect(job_runs("migration-gates", ctx), f"migration-gates runs on {what}")
+        labels = ev(j["migration-gates"]["runs-on"], ctx)
+        expect(("ubuntu-24.04" in labels) == hosted and ("self-hosted" in labels) != hosted,
+               f"migration-gates runner on {what}: {labels}")
+
+# A failed or cancelled compile is never read as a skip.
+for bad in ("failure", "cancelled"):
+    for migrations in ("true", "false"):
+        j, ctx = migration_run(jobs, "merge_group", QUEUE_REF, migrations)
+        ctx["needs"]["prebuild-mix"]["result"] = bad
+        expect(not ev(j["migration-gates"]["if"], ctx), f"migration-gates waits on a {bad} prebuild-mix (migrations={migrations})")
+
+# Its other users still get it.
+for event, ref in (("push", "refs/heads/main"), ("schedule", "refs/heads/main")):
+    expect(job_runs("prebuild-mix", migration_run(jobs, event, ref, "false")[1]), f"prebuild-mix runs on {event} {ref}")
 
 # 11. Check 9 must read code, not prose: a comment that mentions
 #     merge_group cannot stand in for the guard itself.

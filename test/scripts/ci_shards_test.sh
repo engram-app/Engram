@@ -4,7 +4,8 @@
 # Every ExUnit partition must run exactly once, on both CPUs, and the required
 # `unit-tests` check must go red when a shard does. A shard missing from the
 # matrix would otherwise drop its tests with every check green. The same for
-# the e2e shards, whose collectors keep the names the prod release gate reads.
+# the e2e shards, whose collectors keep the names the prod release gate reads,
+# and the vitest shards behind `frontend-lint`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +47,27 @@ expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a me
 for job in ("exunit", "lint"):
     save = next(s for s in jobs[job]["steps"] if str(s.get("name", "")).startswith("Save deps"))
     expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
+
+# The SPA suite: `frontend-lint` collects the `frontend-shard` matrix.
+fe, fec = jobs["frontend-shard"], jobs["frontend-lint"]
+n = int(fe["env"]["SHARDS"])
+expect(fe["strategy"]["matrix"] == {"shard": list(range(1, n + 1))}, f"frontend matrix is 1..SHARDS ({n})")
+vitest = [s for s in fe["steps"] if "bun run test" in str(s.get("run", ""))]
+expect(len(vitest) == 1 and '"--shard=${{ matrix.shard }}/$SHARDS"' in vitest[0]["run"],
+       "vitest splits by matrix.shard over SHARDS")
+expect("matrix.shard" not in vitest[0]["if"], "every frontend shard runs vitest")
+fe_skip = "github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'"
+expect(fe["if"] == fe_skip, "frontend-shard skips only on dispatch or a marker hit")
+expect(fec["if"] == "${{ !cancelled() && " + fe_skip + " }}",
+       "frontend-lint runs (and fails) when a shard failed, instead of skipping")
+expect('"${{ needs.frontend-shard.result }}" = success' in fec["steps"][0]["run"],
+       "frontend-lint fails unless every shard succeeded")
+expect(fec["outputs"]["ran"] == "${{ " + " && ".join(
+    f"needs.frontend-shard.outputs.ran{i} == 'true'" for i in range(1, n + 1)) + " }}",
+    "the frontend-lint marker needs every shard to have run")
+guard = next(s for s in fe["steps"] if s.get("id") == "guard")["run"]
+expect(sorted(fe["outputs"]) == [f"ran{i}" for i in range(1, n + 1)]
+       and 'echo "ran${{ matrix.shard }}=true"' in guard, "each shard reports its own `ran`")
 
 for suite in ("e2e-clerk", "e2e-crdt"):
     shard, collect = jobs[suite + "-shard"], jobs[suite]
@@ -134,10 +156,11 @@ cat > "$TMP/bin/mix" <<'SH'
 for f in "$@"; do case "$f" in *_test.exs) echo "$MIX_TEST_PARTITION $f" >> "$RAN" ;; esac; done
 [ "$MIX_TEST_PARTITION" != "${FAIL_PARTITION:-}" ]
 SH
-chmod +x "$TMP/bin/mix"
+printf '#!/bin/sh\necho "$*" >> "$RAN.db"\n' > "$TMP/bin/docker"
+chmod +x "$TMP/bin/mix" "$TMP/bin/docker"
 shard() { # <shard>
   (cd "$TMP" && PATH="$TMP/bin:$PATH" RAN="$TMP/ran" SHARDS=5 PER_SHARD=3 PARTITION_MEMORY=2g \
-    GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
+    DATABASE_URL=postgresql://h/engram_test PG_CONTAINER=pg GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
 }
 fail() { echo "FAIL: $1"; exit 1; }
 
@@ -147,6 +170,9 @@ for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions 
   fail "shards 1-5 together run every test file exactly once"
 [ "$(cut -d' ' -f1 "$TMP/ran" | sort -un | wc -l)" = 15 ] || fail "all 15 partitions run"
 echo "ok: shards 1-5 run every test file exactly once"
+[ "$(grep -c 'CREATE DATABASE' "$TMP/ran.db")" = 10 ] && grep -q '"engram_test6" TEMPLATE "engram_test4"' "$TMP/ran.db" ||
+  fail "each shard copies its first partition's database to its other two"
+echo "ok: a shard migrates once and copies"
 
 "$ROOT/ci/bin/exunit-plan" --summary 24 | awk '{ n = $4; if (min == "" || n < min) min = n; if (n > max) max = n } END { exit !(min > 0 && max <= 2 * min) }' ||
   fail "the real timings parse, and no partition gets over twice the files of another"
