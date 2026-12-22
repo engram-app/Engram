@@ -42,7 +42,8 @@ defmodule Engram.Notes.BodyRead do
     * `:derive_failed`: the derive refused the state (`CrdtText` already
       warns and counts the bad row).
 
-  The last three also log one warning with the note id as an HMAC digest.
+  `:no_kind`, `:state_decrypt` and `:derive_failed` also log one warning with
+  the note id as an HMAC digest.
   Never note text, titles or paths.
 
   ## Output
@@ -117,17 +118,16 @@ defmodule Engram.Notes.BodyRead do
   end
 
   # A doc with no board may stand beside a real one that only `content_ct`
-  # holds: that body is the note (`Notes.doc_text/3`'s rule), and a rename or
-  # move writes back what it reads. An empty stored body leaves the doc's
-  # empty board.
+  # holds: that body is the note, and a rename or move writes back what it
+  # reads.
   defp blank_canvas(note, text, dek) do
-    case Crypto.decrypt_stored_content(note, dek) do
-      {:ok, %{content: stored}} when stored in [nil, ""] ->
-        derived(note, text, :canvas)
-
-      other ->
+    with {:ok, %{content: stored}} = kept <- Crypto.decrypt_stored_content(note, dek) do
+      if BodyDrift.board_lost?(text, stored || "") do
         emit(:stored, :blank_canvas, :canvas)
-        other
+        kept
+      else
+        derived(note, text, :canvas)
+      end
     end
   end
 

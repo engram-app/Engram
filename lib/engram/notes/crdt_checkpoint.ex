@@ -24,7 +24,6 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   alias Engram.Notes.{
     BodyDrift,
-    CanvasCodec,
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
@@ -664,33 +663,11 @@ defmodule Engram.Notes.CrdtCheckpoint do
          false <- CrdtBridge.seeded?(doc),
          {:ok, %Note{content: stored}} <-
            note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
-         true <- board_lost?(text, stored || "") do
+         true <- BodyDrift.board_lost?(text, stored || "") do
       {:skip, :board_only_in_body}
     else
       {:error, _} = err -> err
       _ -> :ok
-    end
-  end
-
-  # Whether storing `text`, a board with no card or edge, would drop the one
-  # `stored` holds. A doc can hold top-level keys and no board (a device saved
-  # its blank-looking canvas with a `metadata` key): that text is not the blank
-  # canvas, so `BodyDrift` calls it `:unexplained`, and the stored board decides.
-  defp board_lost?(text, stored) do
-    case BodyDrift.classify(text, stored, :canvas) do
-      :canvas_blank_with_body -> true
-      :unexplained -> holds_board?(stored)
-      _ -> false
-    end
-  end
-
-  # Text that is not a canvas counts: a write of it keeps its bytes only there
-  # (`Notes.doc_text/3`).
-  defp holds_board?(stored) do
-    case CanvasCodec.parse(stored) do
-      {:ok, %{nodes: [], edges: []}} -> false
-      {:ok, _} -> true
-      :error -> String.trim(stored) != ""
     end
   end
 
