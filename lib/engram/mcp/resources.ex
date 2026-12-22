@@ -88,7 +88,11 @@ defmodule Engram.MCP.Resources do
                      "resourceDomains" => []
                    },
                    "prefersBorder" => true
-                 }
+                 },
+                 # ChatGPT needs the app's origin to submit a UI. Not
+                 # `ui.domain`: Claude checks that key against its own sandbox
+                 # host and shows an error in place of the widget.
+                 "openai/widgetDomain" => EngramWeb.FrontendUrl.base()
                }
              }
            ]

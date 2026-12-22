@@ -16,9 +16,10 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
                 suggest_folder get_note get_notes get_attachment_download_target
                 probe_chat_files)
 
-  # Overwrites or removes content the user wrote.
+  # Not purely additive (overwrites, removes, renames, moves), or a send that
+  # cannot be taken back (OpenAI plugin guidelines 6.3).
   @destructive ~w(write_note edit_note patch_note update_section delete_note delete_folder
-                  delete_attachment)
+                  delete_attachment rename_note rename_folder move_attachment send_feedback)
 
   test "every tool declares a title and all four hints" do
     for tool <- Tools.all_callable() do
@@ -37,7 +38,7 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
     end
   end
 
-  test "tools that overwrite or delete content are marked destructive" do
+  test "tools whose effect is not purely additive are marked destructive" do
     for tool <- Tools.all_callable() do
       assert tool.annotations["destructiveHint"] == tool.name in @destructive,
              "#{tool.name} destructiveHint is wrong"

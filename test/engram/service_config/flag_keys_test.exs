@@ -81,6 +81,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.KeywordStore.read() == :sparse
   end
 
+  test "the keyword write stop is a typed flag key with a DB fallback, default on" do
+    assert {:ok, :keyword_sparse_write} = Overrides.flag_key("keyword_sparse_write")
+    refute :keyword_sparse_write in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_sparse_write, false)
+    assert {:error, _} = Overrides.validate(:keyword_sparse_write, "off")
+    assert Engram.KeywordStore.sparse_written?()
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()
@@ -136,7 +144,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   # new typed key must be a flag key, or be listed here as DB-only on purpose.
   @db_only ~w(attachment_name_key_max_fixed attachment_write_stop backfill_max_queue_ms
               backfill_max_xact_s embed_daily_ceiling file_times_backfill folder_post_filter_ids
-              inactivity_delete_grace_days inactivity_email_cap_per_run inactivity_soft_delete
+              inactivity_delete_cap_per_run inactivity_delete_grace_days
+              inactivity_email_cap_per_run inactivity_soft_delete
               index_rebuild keyword_reconcile keyword_refresh keyword_refresh_backlog
               keyword_shadow_permille link_rewrite name_terms_backfill_max_rows
               name_terms_backfill_writes_per_s name_terms_folder_slots name_terms_folder_weight_pct

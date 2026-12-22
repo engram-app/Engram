@@ -62,6 +62,33 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
   end
 
+  test "no tool text compares plans or pitches an upgrade" do
+    # The Anthropic and OpenAI directories bar tools that promote a product.
+    # The whole tool, so schema text counts too.
+    for t <- Tools.wire_list(fn _name -> true end) do
+      text = Jason.encode!(t)
+      refute text =~ ~r/\b(Free|Starter|Pro) (plan|tier)s?\b|\bon (Free|Starter|Pro)\b/, t["name"]
+
+      refute text =~ ~r/\b(paid (plans?|tiers?)|upgrade (your|to)|settings\/billing)\b/i,
+             t["name"]
+    end
+  end
+
+  test "every ChatGPT file param declares the file object ChatGPT requires" do
+    # ChatGPT's tool scan rejects a missing or renamed property.
+    tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
+    assert Enum.sort(Enum.map(tools, & &1["name"])) == ~w(import_chat_files probe_chat_files)
+
+    for tool <- tools, param <- tool["_meta"]["openai/fileParams"] do
+      item = tool["inputSchema"]["properties"][param]["items"]
+
+      assert item["properties"] |> Map.keys() |> Enum.sort() ==
+               ~w(download_url file_id file_name mime_type)
+
+      assert Enum.sort(item["required"]) == ~w(download_url file_id)
+    end
+  end
+
   test "the probe is listed until the download hosts are set, then the import" do
     names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
