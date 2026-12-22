@@ -10692,8 +10692,7 @@ defmodule Engram.Notes do
 
           new_path =
             if note.kind != "folder",
-              do:
-                new_note_folder <> String.slice(note.path, String.length(note.folder)..-1//1)
+              do: new_note_folder <> String.slice(note.path, String.length(note.folder)..-1//1)
 
           {note, note.path, new_path, new_note_folder}
         end)
@@ -12693,8 +12692,7 @@ defmodule Engram.Notes do
     current = current_rows(Enum.map(unbound, fn {n, _, _} -> n.id end))
 
     %{
-      marker:
-        Enum.map(markers, fn {n, _, folder} -> marker_row(user, formats[n.id], folder) end),
+      marker: Enum.map(markers, fn {n, _, folder} -> marker_row(user, formats[n.id], folder) end),
       v2:
         Enum.map(bound, fn {n, path, folder} ->
           {n.id, phase_b_path_folder_for(user, formats[n.id], path, folder)}

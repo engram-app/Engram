@@ -145,6 +145,7 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
 
     :ok
   end
+
   defp keyless_v1!(u, v) do
     :ok = Engram.KeylessNotes.install_shape!()
     note = Fixtures.insert_note!(u, v, %{path: "A/n.md", content: "body"})
@@ -202,7 +203,6 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
       assert {:ok, %{content: "edited"}} = Notes.get_note(u, v, "B/n.md")
     end
   end
-
 end
 
 defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do

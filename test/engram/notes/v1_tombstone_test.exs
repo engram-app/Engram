@@ -99,8 +99,13 @@ defmodule Engram.Notes.V1TombstoneTest do
 
       {:ok, _} = unquote(rename).(u, v, "M", "N")
 
-      assert {:ok, %{folder: "N"}} =
-               Crypto.maybe_decrypt_note_fields(Fixtures.raw_note!(marker.id), u)
+      # A marker stores only its folder name, sealed in the row's own format.
+      row = Fixtures.raw_note!(marker.id)
+      aad = Crypto.row_aad(:notes, :folder, row.id, row.dek_version)
+      {:ok, dek} = Crypto.get_dek(u)
+
+      assert {:ok, "N"} =
+               Crypto.Envelope.decrypt(row.folder_ciphertext, row.folder_nonce, dek, aad)
 
       assert ["N"] = u |> Notes.list_folder_markers(v) |> Enum.map(& &1.folder)
     end
