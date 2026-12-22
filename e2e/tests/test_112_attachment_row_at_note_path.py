@@ -165,7 +165,7 @@ def _repoint_to_note_path(vault_id: str, staging: str, path: str, announce: bool
         f"seq = Engram.Vaults.next_seq!({vid}); "
         f"{{:ok, ref}} = Engram.Folders.Rows.ensure(u, {vid}, "
         f"Engram.Notes.Helpers.extract_folder({new})); "
-        f"cols = Engram.Attachments.path_attrs(dek, att, {new}, "
+        f"cols = Engram.Attachments.path_attrs(dek, Engram.Crypto.RowFormat.fresh(att.id), {new}, "
         f"{{hmac.({new}), hmac.(Engram.Links.basename_key({new}))}}); "
         "ref_cols = Map.new(Engram.Folders.Rows.attachment_ref(ref, cols.path_nonce)); "
         "changes = cols |> Map.merge(ref_cols) |> Map.put(:seq, seq); "

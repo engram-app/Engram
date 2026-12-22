@@ -191,7 +191,10 @@ defmodule Engram.Crypto.AadRebind do
     legacy_version = Crypto.row_version_legacy()
 
     rows =
-      from(n in Note, where: n.user_id == ^user_id and n.dek_version == ^legacy_version)
+      from(n in Note,
+        where: n.user_id == ^user_id and n.dek_version == ^legacy_version,
+        order_by: n.id
+      )
       |> NoteBody.select_note()
       |> Repo.all()
 
@@ -236,7 +239,26 @@ defmodule Engram.Crypto.AadRebind do
   decrypt.
   """
   @spec rebind_note(Note.t(), binary()) :: :ok | :stale | {:error, term()}
-  def rebind_note(%Note{id: id} = note, dek) do
+  def rebind_note(%Note{id: id}, dek) do
+    legacy = Crypto.row_version_legacy()
+
+    # Locked, then read: a delete can write a path between the caller's read
+    # and this one, and the rebind must seal what the row holds now.
+    held =
+      from(n in Note,
+        where: n.id == ^id and n.dek_version == ^legacy,
+        lock: "FOR UPDATE",
+        select: n.id
+      )
+      |> Repo.one()
+
+    case held && Repo.one(NoteBody.select_note(from(n in Note, where: n.id == ^id))) do
+      nil -> :stale
+      note -> rebind_locked(note, dek)
+    end
+  end
+
+  defp rebind_locked(%Note{id: id} = note, dek) do
     with {:ok, content} <- decrypt_legacy(note.content_ciphertext, note.content_nonce, dek),
          {:ok, title} <- decrypt_legacy(note.title_ciphertext, note.title_nonce, dek),
          {:ok, path} <- decrypt_legacy(note.path_ciphertext, note.path_nonce, dek),
@@ -265,26 +287,31 @@ defmodule Engram.Crypto.AadRebind do
 
       legacy_version = Crypto.row_version_legacy()
 
+      sealed = [
+        content_nonce: content_n,
+        title_ciphertext: title_ct,
+        title_nonce: title_n,
+        path_ciphertext: path_ct,
+        path_nonce: path_n,
+        folder_ciphertext: folder_ct,
+        folder_nonce: folder_n,
+        tags_ciphertext: tags_ct,
+        tags_nonce: tags_n
+      ]
+
+      # A column the row does not hold is left out of the write.
+      set =
+        Enum.reject(sealed, fn {_column, value} -> is_nil(value) end) ++
+          [
+            dek_version: @target_version,
+            # Bound now, so it is NoteMeta's work: re-derive its title,
+            # tags and links (see `hand_to_note_meta/0`).
+            meta_version: nil
+          ] ++ name_keys
+
       {count, _} =
         from(n in Note, where: n.id == ^id and n.dek_version == ^legacy_version)
-        |> Repo.update_all(
-          set:
-            [
-              content_nonce: content_n,
-              title_ciphertext: title_ct,
-              title_nonce: title_n,
-              path_ciphertext: path_ct,
-              path_nonce: path_n,
-              folder_ciphertext: folder_ct,
-              folder_nonce: folder_n,
-              tags_ciphertext: tags_ct,
-              tags_nonce: tags_n,
-              dek_version: @target_version,
-              # Bound now, so it is NoteMeta's work: re-derive its title,
-              # tags and links (see `hand_to_note_meta/0`).
-              meta_version: nil
-            ] ++ name_keys
-        )
+        |> Repo.update_all(set: set)
 
       if count == 1 do
         _ = NoteBody.put!({id, content_ciphertext: content_ct, content_nonce: content_n})

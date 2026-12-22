@@ -15,6 +15,7 @@ defmodule Engram.Notes do
   alias Engram.Crypto.NameKeys
   alias Engram.Crypto.PathCrypto
   alias Engram.Crypto.RotationGate
+  alias Engram.Crypto.RowFormat
   alias Engram.FileTime
   alias Engram.Indexing.ChunkRows
   alias Engram.Jobs
@@ -1981,7 +1982,13 @@ defmodule Engram.Notes do
               n.id == ^row.id and is_nil(n.deleted_at) and n.path_hmac == ^row.path_hmac and
                 n.folder_ref_id == ^row.folder_ref_id
           ),
-          set: phase_b_path_folder_for(user, row, shown, Helpers.extract_folder(shown))
+          set:
+            phase_b_path_folder_for(
+              user,
+              RowFormat.lock_one(Note, row),
+              shown,
+              Helpers.extract_folder(shown)
+            )
         )
 
       if freed == 1, do: :freed, else: :none
@@ -6580,7 +6587,8 @@ defmodule Engram.Notes do
     now = DateTime.utc_now()
     seq = Engram.Vaults.next_seq!(vault.id)
     note = %{note | path: path}
-    keyed = keyless_cols(user, note)
+    formats = RowFormat.lock(Note, [note])
+    keyed = keyless_cols(user, note, formats)
 
     {updated, _} =
       from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
@@ -6604,7 +6612,7 @@ defmodule Engram.Notes do
     if updated == 0 do
       :absent
     else
-      [note] = repath_shown!(user, [note], seq, now)
+      [note] = repath_shown!(user, [note], formats, seq, now)
       finish_tombstone(user, vault, path, note, Keyword.put(opts, :seq, seq))
     end
   end
@@ -6867,7 +6875,7 @@ defmodule Engram.Notes do
     live_ids = Enum.map(notes, & &1.id)
 
     # Release M: a note with no stored path (release N's shape) is
-    # tombstoned at its shown path (`keyless_cols/2`); its index job names
+    # tombstoned at its shown path (`keyless_cols/3`); its index job names
     # that path's key.
     keyless = keyless_shown(user, notes)
 
@@ -6886,6 +6894,7 @@ defmodule Engram.Notes do
     now = DateTime.utc_now()
 
     notes = Enum.map(notes, &%{&1 | path: keyless[&1.id] || &1.path})
+    formats = RowFormat.lock(Note, notes)
     {bare, keyed} = Enum.split_with(notes, &(&1.kind == "note" and is_nil(&1.path_hmac)))
 
     # One shared timestamp for every tombstone — the seq feed orders by
@@ -6908,7 +6917,7 @@ defmodule Engram.Notes do
     # (one per such note, none before release N).
     {updated, bare} =
       Enum.reduce(bare, {updated, []}, fn note, {count, acc} ->
-        cols = keyless_cols(user, note)
+        cols = keyless_cols(user, note, formats)
 
         {n, _} =
           from(n in Note, where: n.id == ^note.id and is_nil(n.deleted_at))
@@ -6923,17 +6932,17 @@ defmodule Engram.Notes do
     # In a vault holding a folder moved without a cascade only (the probe
     # rode the read): their shown paths (`Location.put_paths/3`), written to
     # the rows that sat under such a folder.
-    notes = if moved?, do: repath_batch!(user, notes, seq, now), else: notes
+    notes = if moved?, do: repath_batch!(user, notes, formats, seq, now), else: notes
 
     # After the vault lock (canonical order: vaults, then usage_meters).
     :ok = UsageMeters.dec_notes_count(user.id, updated)
     {:ok, %{deleted: updated, notes: notes, seq: seq}}
   end
 
-  defp repath_batch!(user, notes, seq, now) do
+  defp repath_batch!(user, notes, formats, seq, now) do
     shown = notes |> decrypt_or_raise!(user) |> then(&Location.put_paths(user, &1))
     path_of = Map.new(shown, &{&1.id, &1.path})
-    repath_shown!(user, Enum.map(notes, &%{&1 | path: path_of[&1.id]}), seq, now)
+    repath_shown!(user, Enum.map(notes, &%{&1 | path: path_of[&1.id]}), formats, seq, now)
   end
 
   defp after_batch_delete(_user, _vault, [], _seq, _opts), do: :ok
@@ -10504,7 +10513,7 @@ defmodule Engram.Notes do
   end
 
   # Per-class column sets for the folder-rename batch UPDATE. Each list MUST
-  # equal the keys the matching kw builder returns (marker_folder_cols /
+  # equal the keys the matching kw builder returns (marker_row /
   # phase_b_path_folder_for / full_aad_bound_kw), plus the `folder_ref_id` the
   # cascade adds for notes (markers have no reference) — values are fetched
   # from the kw by these names when the VALUES rows are built.
@@ -10560,9 +10569,9 @@ defmodule Engram.Notes do
   # just those rows, at the delete's seq, in the delete's transaction, and
   # returns `rows` with the new columns merged (so a later decrypt reads the
   # shown path). `rows` carry their shown `path` and stored `path_hmac`.
-  defp repath_shown!(_user, [], _seq, _now), do: []
+  defp repath_shown!(_user, [], _formats, _seq, _now), do: []
 
-  defp repath_shown!(user, rows, seq, now) do
+  defp repath_shown!(user, rows, formats, seq, now) do
     {:ok, fk} = Crypto.dek_filter_key(user)
 
     kws =
@@ -10571,7 +10580,13 @@ defmodule Engram.Notes do
           into: %{},
           do:
             {row.id,
-             phase_b_path_folder_for(user, row, path, Helpers.extract_folder(path), :keyed)}
+             phase_b_path_folder_for(
+               user,
+               formats[row.id],
+               path,
+               Helpers.extract_folder(path),
+               :keyed
+             )}
 
     :ok = BulkRename.update!(Enum.to_list(kws), @repath_cols, seq, now)
     Enum.map(rows, &if(kw = kws[&1.id], do: Map.merge(&1, Map.new(kw)), else: &1))
@@ -10586,16 +10601,16 @@ defmodule Engram.Notes do
   # keyless note with no shown path (its chain will not resolve) is
   # tombstoned at its name under the root (`Location.tombstone_path/2`), so
   # it stays removable (review of eeecf151e).
-  defp keyless_cols(user, %{kind: "note", path_hmac: nil, path: path} = row) do
+  defp keyless_cols(user, %{kind: "note", path_hmac: nil, path: path} = row, formats) do
     path = path || Location.tombstone_path(user, row)
 
     Keyword.take(
-      phase_b_path_folder_for(user, row, path, Helpers.extract_folder(path), :keyed),
+      phase_b_path_folder_for(user, formats[row.id], path, Helpers.extract_folder(path), :keyed),
       @repath_cols
     )
   end
 
-  defp keyless_cols(_user, _row), do: []
+  defp keyless_cols(_user, _row, _formats), do: []
 
   # `%{id => shown path}` for the keyless rows of `notes` (undecrypted
   # rows): one decrypt and one chain read, none when no row is keyless.
@@ -10629,7 +10644,7 @@ defmodule Engram.Notes do
 
   # `{rows, cols}` statements for `delete_scanned`: the keyed rows in chunks
   # of `@rename_update_chunk` with no extra columns, each keyless row alone
-  # with its path columns (`keyless_cols/2`).
+  # with its path columns (`keyless_cols/3`).
   defp tombstone_chunks(matches) do
     {keyed, bare} = Enum.split_with(matches, fn {_row, cols} -> cols == [] end)
 
@@ -10870,6 +10885,7 @@ defmodule Engram.Notes do
                   Enum.map(rows, fn {id, kw} -> {id, [{:folder_ref_id, ref_of[id]} | kw]} end)
                 end
 
+                marker_rows = marker_rows ++ legacy_marker_rows(user, grouped)
                 marker_rows = merge_landed_markers!(user, vault, marker_rows, seq, now)
                 BulkRename.update!(marker_rows, @marker_rename_cols, seq, now)
                 BulkRename.update!(with_ref.(v2_rows), @v2_rename_cols, seq, now)
@@ -11056,14 +11072,16 @@ defmodule Engram.Notes do
     |> Enum.map(fn {note, _old_path, new_path, new_note_folder, new_title} ->
       case note.kind do
         "folder" ->
-          {ct, nonce, hmac} =
-            marker_folder_cols(user, note, new_note_folder)
-
-          {:marker, {note.id, [folder_ciphertext: ct, folder_nonce: nonce, folder_hmac: hmac]}}
+          # A legacy marker may be upgraded before the write: it is sealed
+          # under the vault lock (`legacy_marker_rows/2`).
+          if Crypto.aad_bound?(note.dek_version),
+            do: {:marker, marker_row(user, RowFormat.fresh(note.id), new_note_folder)},
+            else: {:legacy_marker, {note, new_note_folder}}
 
         _ ->
           if note.dek_version == Crypto.row_version_aad_bound() do
-            {:v2, {note.id, phase_b_path_folder_for(user, note, new_path, new_note_folder)}}
+            format = RowFormat.fresh(note.id)
+            {:v2, {note.id, phase_b_path_folder_for(user, format, new_path, new_note_folder)}}
           else
             {:v1,
              {note.id,
@@ -11219,8 +11237,9 @@ defmodule Engram.Notes do
           seq = Engram.Vaults.next_seq!(vault.id)
           placed_ok = placed_now(dek, vault.id, matches)
           # Release M: a note with no stored path gets its shown path's
-          # columns IN its tombstone statement (`keyless_cols/2`).
-          matches = Enum.map(matches, &{&1, keyless_cols(user, &1)})
+          # columns IN its tombstone statement (`keyless_cols/3`).
+          formats = RowFormat.lock(Note, matches)
+          matches = Enum.map(matches, &{&1, keyless_cols(user, &1, formats)})
 
           # Chunked for the reason `@rename_update_chunk` already documents in
           # this module: each statement binds its rows' ids AND their fence
@@ -11254,7 +11273,8 @@ defmodule Engram.Notes do
           matches = Enum.map(matches, fn {row, cols} -> Map.merge(row, Map.new(cols)) end)
 
           # Each deleted note's tombstone at its shown path (the scan's).
-          _ = repath_shown!(user, Enum.filter(matches, &MapSet.member?(deleted, &1.id)), seq, now)
+          gone = Enum.filter(matches, &MapSet.member?(deleted, &1.id))
+          _ = repath_shown!(user, gone, formats, seq, now)
 
           # A deleted marker's folder is no longer explicit, whatever happens
           # to its row (a row kept for content written meanwhile, or a caller
@@ -12661,7 +12681,7 @@ defmodule Engram.Notes do
         else:
           phase_b_path_folder_for(
             user,
-            %{id: note_id, dek_version: Crypto.row_version_aad_bound()},
+            RowFormat.fresh(note_id),
             path,
             folder,
             row
@@ -12676,16 +12696,25 @@ defmodule Engram.Notes do
       ]
   end
 
-  # A folder marker's rewritten folder envelope, in the row's own format (a
-  # legacy marker has no AAD and its `dek_version` is not bumped here), with
+  # A folder marker's rewritten folder envelope, in the row's own format, with
   # its `folder_hmac`. No content, title, path or tags: markers have none.
-  defp marker_folder_cols(user, marker, folder) do
+  defp marker_row(user, %RowFormat{} = format, folder) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    aad = Crypto.row_aad(:notes, :folder, marker.id, marker.dek_version)
-    {ct, nonce} = Envelope.encrypt(folder, dek, aad)
+    {ct, nonce} = Envelope.encrypt(folder, dek, RowFormat.aad(format, :notes, :folder))
 
-    {ct, nonce, Crypto.hmac_field(filter_key, folder)}
+    {format.id,
+     [
+       folder_ciphertext: ct,
+       folder_nonce: nonce,
+       folder_hmac: Crypto.hmac_field(filter_key, folder)
+     ]}
+  end
+
+  defp legacy_marker_rows(user, grouped) do
+    markers = Map.get(grouped, :legacy_marker, [])
+    formats = RowFormat.lock(Note, Enum.map(markers, &elem(&1, 0)))
+    Enum.map(markers, fn {note, folder} -> marker_row(user, formats[note.id], folder) end)
   end
 
   # T3.6 — full re-encrypt of every encrypted column on a note, with row-id
@@ -12737,7 +12766,7 @@ defmodule Engram.Notes do
         folder_nonce: folder_n,
         # A note carries no folder hash (release Q2): nothing at or above the
         # rollback floor reads one; its folder is its `folder_ref_id`. A
-        # marker keeps its hash (`marker_folder_cols/3`).
+        # marker keeps its hash (`marker_row/3`).
         folder_hmac: nil,
         tags_ciphertext: tags_ct,
         tags_nonce: tags_n,
@@ -12750,23 +12779,15 @@ defmodule Engram.Notes do
   # rename paths that don't change tags — preserves the existing tags_hmac /
   # tags_ciphertext on the row.
   # `row`: `:live`, or `:keyed` (always stores its path, `path_kw/5`).
-  # `note`: the row being rewritten (`id`, `dek_version`). Its other envelopes
-  # are not rewritten, so these keep its format: a legacy row has no AAD, and
-  # one AAD-bound envelope on it would make the whole row unreadable.
-  defp phase_b_path_folder_for(user, note, path, folder, row \\ :live) do
+  # `format`: how the row being rewritten is sealed (`RowFormat`). Its other
+  # envelopes are not rewritten, so these keep it.
+  defp phase_b_path_folder_for(user, %RowFormat{} = format, path, folder, row \\ :live) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    folder_aad = Crypto.row_aad(:notes, :folder, note.id, note.dek_version)
+    folder_aad = RowFormat.aad(format, :notes, :folder)
     {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad)
 
-    path_kw(
-      dek,
-      filter_key,
-      note.id,
-      path,
-      row,
-      Crypto.row_aad(:notes, :path, note.id, note.dek_version)
-    ) ++
+    path_kw(dek, filter_key, format.id, path, row, RowFormat.aad(format, :notes, :path)) ++
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,

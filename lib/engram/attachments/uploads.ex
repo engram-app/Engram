@@ -25,6 +25,7 @@ defmodule Engram.Attachments.Uploads do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
+  alias Engram.Crypto.RowFormat
   alias Engram.Links
   alias Engram.Logger.Metadata
   alias Engram.Notes.PathSanitizer
@@ -912,11 +913,14 @@ defmodule Engram.Attachments.Uploads do
              |> Map.merge(pending_attrs(up))
              |> Map.merge(format_attrs(up))
              |> then(&Format.row_attrs(up.format, &1, user, vault))
-             |> then(fn attrs ->
-               row = Map.put(attrs, :id, id)
-               hmacs = {up.path_hmac, basename_hmac}
-               Map.merge(attrs, Attachments.path_attrs(dek, row, path, hmacs))
-             end)}
+             |> Map.merge(
+               Attachments.path_attrs(
+                 dek,
+                 RowFormat.fresh(id),
+                 path,
+                 {up.path_hmac, basename_hmac}
+               )
+             )}
           end
       end,
       # An upload link's session never replaces a live file (spec

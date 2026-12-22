@@ -717,7 +717,8 @@ defmodule Engram.Fixtures do
       {Engram.Crypto.hmac_field(filter_key, path),
        Engram.Crypto.hmac_field(filter_key, Engram.Links.basename_key(path))}
 
-    cols = Attachments.path_attrs(dek, att, path, hmacs)
+    format = Engram.Crypto.RowFormat.fresh(att.id)
+    cols = Attachments.path_attrs(dek, format, path, hmacs)
 
     Repo.with_tenant!(user.id, fn ->
       _ = Engram.Vaults.lock_seq!(vault.id)

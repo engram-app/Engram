@@ -22,6 +22,7 @@ defmodule Engram.Attachments do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
+  alias Engram.Crypto.RowFormat
   alias Engram.Folders.Drift
   alias Engram.Folders.Rows
   alias Engram.Links
@@ -871,7 +872,8 @@ defmodule Engram.Attachments do
 
     with :ok <- freed do
       basename = Crypto.hmac_field(fk, Links.basename_key(shown))
-      cols = dek |> path_attrs(row, shown, {hmac, basename}) |> Map.to_list()
+      format = RowFormat.lock_one(Attachment, row)
+      cols = dek |> path_attrs(format, shown, {hmac, basename}) |> Map.to_list()
 
       # Fenced on what was read: a writer that moved the row in between wins.
       {n, _} =
@@ -1841,9 +1843,11 @@ defmodule Engram.Attachments do
             # Repoint the live row: re-encrypt path under the SAME id-AAD (id is
             # unchanged, so the AAD bind is unchanged), recompute path_hmac, bump
             # updated_at + seq. storage_key + blob untouched.
+            format = RowFormat.lock_one(Attachment, live)
+
             path_cols =
               dek
-              |> path_attrs(live, new_path, {new_hmac, new_basename_hmac})
+              |> path_attrs(format, new_path, {new_hmac, new_basename_hmac})
               |> Map.to_list()
 
             %{path_ciphertext: path_ct, path_nonce: path_n} = Map.new(path_cols)
@@ -1944,7 +1948,7 @@ defmodule Engram.Attachments do
 
     Attachment.changeset(
       %Attachment{id: tomb_id},
-      path_attrs(dek, new_row(tomb_id), old_path, {old_hmac, old_basename_hmac})
+      path_attrs(dek, RowFormat.fresh(tomb_id), old_path, {old_hmac, old_basename_hmac})
       |> Map.merge(%{
         content_hash: live.content_hash,
         content_hash_version: live.content_hash_version,
@@ -2197,6 +2201,8 @@ defmodule Engram.Attachments do
     {:ok, refs} =
       Rows.ensure_all(user, vault.id, Enum.map(moving, &Helpers.extract_folder(&1.new_path)))
 
+    formats = RowFormat.lock(Attachment, Map.values(live))
+
     moved =
       moving
       |> Enum.with_index(last_seq - n + 1)
@@ -2205,7 +2211,7 @@ defmodule Engram.Attachments do
 
         path_cols =
           dek
-          |> path_attrs(att, item.new_path, {item.new_hmac, item.new_basename_hmac})
+          |> path_attrs(formats[att.id], item.new_path, {item.new_hmac, item.new_basename_hmac})
           |> Map.to_list()
 
         cols =
@@ -3756,7 +3762,7 @@ defmodule Engram.Attachments do
         content
         |> Map.merge(%{wrapped_file_key: wrapped, file_key_nonce: key_nonce})
         |> v2_row_attrs(user, vault)
-        |> Map.merge(path_attrs(dek, new_row(att_id), path, hmacs))
+        |> Map.merge(path_attrs(dek, RowFormat.fresh(att_id), path, hmacs))
 
       {:ok, attrs}
     end
@@ -3794,20 +3800,17 @@ defmodule Engram.Attachments do
     end
   end
 
-  # A row this write creates, or rewrites whole (`Format.row_attrs/4`).
-  defp new_row(id), do: %{id: id, dek_version: Crypto.row_version_aad_bound()}
-
   @doc false
-  # The path columns of an attachment row: ciphertext in the row's own format
-  # (`row`: `id`, `dek_version`; a move rewrites nothing else, and its content
-  # envelope follows the same field), the
+  # The path columns of an attachment row: ciphertext sealed as `format` says
+  # (`RowFormat`: a move rewrites nothing else, and the content envelope
+  # follows the same field), the
   # lookup HMACs, the link-resolution keys and the row's own name
   # (`Engram.Notes.Name.keys/6`, O(1) folder rename plan S2). The one place an
   # attachment path is written: create, upload, move, folder move and the
   # move's tombstone all build their path columns here.
-  @spec path_attrs(binary(), map(), String.t(), {binary(), binary()}) :: map()
-  def path_attrs(dek, %{id: att_id, dek_version: version}, path, {path_hmac, basename_hmac}) do
-    path_aad = Crypto.row_aad(:attachments, :path, att_id, version)
+  @spec path_attrs(binary(), RowFormat.t(), String.t(), {binary(), binary()}) :: map()
+  def path_attrs(dek, %RowFormat{id: att_id} = format, path, {path_hmac, basename_hmac}) do
+    path_aad = RowFormat.aad(format, :attachments, :path)
     {path_ct, path_n} = Envelope.encrypt(path, dek, path_aad)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
