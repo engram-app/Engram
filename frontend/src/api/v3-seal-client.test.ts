@@ -204,6 +204,13 @@ describe("on the page when a worker cannot run", () => {
 		expect(onPage).toHaveBeenCalledTimes(1);
 	});
 
+	// The upload widget: its sandbox cannot load a worker, so nothing is broken.
+	test("page sealing by choice (null) is not logged as a broken worker", async () => {
+		setSealWorkerFactory(null);
+		expect(await sealedLensOff(core, new Blob([text(1000)]))).toHaveLength(1);
+		expect(warns).toEqual([]);
+	});
+
 	test("a worker without its wasm core: the page seals, and no worker is tried again", async () => {
 		const made = installWorker(() => Promise.reject(new Error("CSP")));
 		const onPage = vi.spyOn(core, "v3SealedLen");

@@ -1287,7 +1287,7 @@ if config_env() == :prod do
          Engram.RuntimeConfig.csv_list(System.get_env("MCP_GATEWAY_ORIGINS"))
 
   # MCP Apps host sandbox origins the upload widget runs under (exact or
-  # `https://*.domain`). Read only by Plugs.CORS, and only on the four
+  # `https://*.domain`). Read only by Plugs.CORS, and only on the
   # upload-link routes. Unset → [] → no change in behavior. Spec 2026-12-18
   # section 6.2; add a host only after its probe row passes.
   config :engram,
