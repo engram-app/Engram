@@ -3779,6 +3779,13 @@ jobs:
       - name: e2e job summary self-check
         run: bash test/scripts/e2e_job_summary_test.sh
 
+      - name: hosted Obsidian trial self-check
+        # It gates nothing, records nothing, stays off the LAN and ends by itself.
+        run: |
+          bash test/scripts/obsidian_hosted_trial_test.sh
+          bash test/scripts/obsidian_hosted_settings_test.sh
+          bash test/scripts/obsidian_trial_plan_test.sh
+
       - name: main push e2e self-check
         # e2e skips after a merge, but not on nightly or the release gate.
         run: bash test/scripts/main_push_e2e_test.sh
