@@ -74,7 +74,7 @@ defmodule Engram.Notes.NoteBody do
 
   import Ecto.Query
 
-  alias Engram.Notes.Note
+  alias Engram.Notes.{BodyStamp, Note}
   alias Engram.Repo
 
   @primary_key {:note_id, :binary_id, autogenerate: false}
@@ -545,8 +545,10 @@ defmodule Engram.Notes.NoteBody do
     end
   end
 
-  # `BodyStamp.merged_bytes/0`, as a literal. Reads the varlena header only.
-  defp stamped, do: dynamic([note_body: b], fragment("octet_length(?) = 26", b.content_ct))
+  # Reads the varlena header only.
+  @stamped_bytes BodyStamp.merged_bytes()
+  defp stamped,
+    do: dynamic([note_body: b], fragment("octet_length(?) = ?", b.content_ct, ^@stamped_bytes))
 
   @doc """
   `crdt_head` as `fields([:crdt_head])` reads it, for a whole-vault read

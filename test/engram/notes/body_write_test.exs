@@ -431,7 +431,7 @@ defmodule Engram.Notes.BodyWriteTest do
   end
 
   describe "the stamp" do
-    test "round-trips, and the SQL literal and size function agree with it" do
+    test "round-trips, and the SQL size function agrees with it" do
       nonce = <<1>> <> :crypto.strong_rand_bytes(12)
       ct = :crypto.strong_rand_bytes(70_016)
       stamp = BodyStamp.new(:text, ct, nonce)
@@ -440,7 +440,7 @@ defmodule Engram.Notes.BodyWriteTest do
       assert BodyStamp.stored_bytes(stamp) == byte_size(ct)
       merged = Envelope.merge(nonce, stamp)
       assert byte_size(merged) == BodyStamp.merged_bytes()
-      # `NoteBody.stamped/0` and migration 20261221180000 name it as 26.
+      # Migration 20261221180000 names it as 26.
       assert BodyStamp.merged_bytes() == 26
 
       assert %{rows: [[70_000, 0, 1]]} =
@@ -448,6 +448,22 @@ defmodule Engram.Notes.BodyWriteTest do
                  "SELECT note_body_payload_bytes($1), note_body_payload_bytes($2), note_body_payload_bytes($3)",
                  [merged, :binary.copy(<<1>>, 29), :binary.copy(<<1>>, 30)]
                )
+    end
+
+    test "every sealed body, the empty one included, is longer than a stamp", %{user: u} do
+      stamp = BodyStamp.new(:text, <<0::128>>, :crypto.strong_rand_bytes(13))
+      assert byte_size(stamp) < Envelope.tag_bytes()
+
+      for text <- ["", "a", String.duplicate("a", 5_000)] do
+        id = Ecto.UUID.generate()
+        {:ok, enc} = Crypto.encrypt_note_fields(%{content: text}, u, id)
+
+        assert byte_size(enc.content_ciphertext) >= Envelope.tag_bytes()
+        refute BodyStamp.stamped?(enc.content_ciphertext)
+
+        assert byte_size(Envelope.merge(enc.content_nonce, enc.content_ciphertext)) >
+                 BodyStamp.merged_bytes()
+      end
     end
 
     test "a real envelope or no body is never one" do

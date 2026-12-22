@@ -432,6 +432,23 @@ B3 to B2, a lost flags file or a self-host install with no flags file must
 not read the NULL column. The rollback-compat run for B3 to B2 runs B2 with
 no flags file.
 
+**Deviations, decided 2026-12-21 (#3038), over the B3 row and the NULL
+wording above:**
+
+- **A marker, not NULL.** B3 writes a 13-byte marker where the ciphertext
+  would be (`Engram.Notes.BodyStamp`, its one definition). 0.119.0 (B2)
+  reads a NULL body as "not loaded" and shows a blank note, even with
+  `body_from_state` on. It cannot decrypt the marker, so with the flag off
+  it returns an error, and with it on it derives the right text. The marker
+  is shorter than the 16-byte AEAD tag, so no real body can be taken for one.
+- **The derive stays behind `body_from_state`**, and the write stop has its
+  own switch, `body_write_stop` (default off, no effect unless
+  `body_from_state` is on). Rows with a marker read from the state whatever
+  the flags say.
+- **Rollback floor: B3's own release, not B2.** Raise it before
+  `body_write_stop` is turned on. On B2 a DEK rotation raises on a marked
+  row and version history skips it.
+
 The B4 drop does not trust the prod audit alone: self-host installs jump
 releases and never run it. The drop migration runs a ledger check on that
 install first (0 live projectable notes with NULL `crdt_ct`, no tail and a

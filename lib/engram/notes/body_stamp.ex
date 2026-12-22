@@ -64,8 +64,10 @@ defmodule Engram.Notes.BodyStamp do
 
   @doc """
   `octet_length(content_ct)` of a stamped row, below the 29 bytes of the
-  shortest real envelope. `Engram.Notes.NoteBody` and the migration name it
-  as a literal.
+  shortest real envelope (a 13-byte nonce field and the 16-byte tag, for
+  empty text), so no note body can be read as a stamp. This module defines
+  the stamp for all Elixir code; only migration 20261221180000 repeats the
+  length, and a test holds the two together.
   """
   # No @spec: literal body, as `Envelope.tag_bytes/0`.
   def merged_bytes, do: @nonce_field + 5 + @salt
