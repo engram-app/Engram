@@ -1256,6 +1256,7 @@ mod tests {
             writer_idle: std::time::Duration::from_secs(30),
             tomb_ttl_s: 86_400,
             purge_after_s: 86_400,
+            stop: Default::default(),
         }
     }
 
@@ -1629,5 +1630,28 @@ mod tests {
         round(&a, &after_resume(&a, &all), true);
         assert_ne!(a.index.epoch(2), e2);
         assert!(a.index.epoch(2).rebuilding);
+    }
+
+    // A stop (SIGTERM) in a round leaves it between two shards: what is not
+    // committed yet stays with the feed, and the next start replays it.
+    #[tokio::test]
+    async fn a_stopped_round_is_replayed_by_the_next_start() {
+        let dir = crate::shard_tests::tmp();
+        let (a, _r) = app(dir.path());
+        let before = a.index.resume();
+        let rows = txn_every_shard(4, &[1]);
+        let last = rows.last().map(|r| (r.xid, r.seq)).unwrap();
+        let cfg = feed_cfg();
+        cfg.stop.set();
+        assert!(!crate::feed::apply_round(
+            &a.index, &cfg, &a.stats, &rows, last, 0, 0
+        ));
+        assert_eq!(a.stats.commits.load(Relaxed), 0);
+        drop((a, _r));
+        let (a, _r) = app(dir.path());
+        assert_eq!(a.index.resume(), before);
+        round(&a, &after_resume(&a, &rows), true);
+        let docs: u64 = a.index.all().map(|s| s.live_docs()).sum();
+        assert_eq!(docs, rows.len() as u64);
     }
 }

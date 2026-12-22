@@ -35,6 +35,12 @@ It is public (no secret). Bake it into the AMI or fetch it in the SSM deploy com
 
 The heap is a ceiling, not an allocation: a writer's segment arena exists only while it holds uncommitted docs, and the feed loop commits each shard right after applying it, so steady-state indexing memory is about one writer's heap (plus a concurrent `/bulk`).
 
+## Stopping (SIGTERM, SIGINT)
+
+`native/kwsearch/src/stop.rs`. The listener closes at once, so a health check or search gets a refused connection and the app falls back without waiting for a timeout. Requests in flight get 5 s; the feed loop stops between two shards; the process exits 0, at the latest 8 s after the signal. Keep any supervisor's kill timeout above 8 s (docker's default is 10 s, systemd's 90 s).
+
+A kill at any moment loses nothing acknowledged. Each shard commit is one atomic Tantivy commit whose payload carries that shard's feed cursor, and the resume point (`held`, then `round`) is saved only after every shard of the round committed. A cut round is replayed from `held`, and each shard skips what it already has. `/bulk` answers only after its commit.
+
 ## Generations (a new format builds beside the served one)
 
 `KW_GENERATIONS` lists the index sets this node holds (`1`, or `1,2` while a new format loads). `KW_READ_GEN` (default 1, must be listed) is the generation `/health` and the unlabelled `kwsearch_up`, `kwsearch_rebuilding` and `kwsearch_epoch_started_seconds` describe, so the fallback-alert gate on `kwsearch_rebuilding` never mutes or fires for a generation that is only loading. `/health?gen=N` asks about one generation. Per generation: `kwsearch_gen_rebuilding{gen}`, `kwsearch_gen_epoch_started_seconds{gen}`, `kwsearch_gen_bytes{gen}` (disk), `kwsearch_gen_searches_total{gen}` (shows a read switch), `kwsearch_gen_rebuilt_total{gen}`; load progress is `kwsearch_docs{gen="2"}` against `kwsearch_docs{gen="1"}`. `GET /cursor` adds `gens` (each generation's epoch and state). The app side: `Engram.KeywordStore.Tantivy.Gens` (`:kwsearch_write_gens`, `:kwsearch_read_gen`). Both generations apply every feed round, so writer time per round and disk roughly double while two are held; page cache is shared, so the served generation's cache hit rate drops during a load (watch gen 1 p95).
