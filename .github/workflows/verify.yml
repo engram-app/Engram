@@ -125,9 +125,8 @@ env:
   # pull-through proxy on :5000 — that's a MITM cache and cannot accept
   # pushes. See engram-infra#321 for the long diagnosis. Hard-coded at
   # workflow level so every job — including JIT/ephemeral isolated
-  # runners that never ran setup-runner.sh — gets the value. The
-  # fingerprint marker store (ci-pass / ci-e2e-pass tags) requires it;
-  # downstream callers (line ~929, ~2165) used to tolerate unset via shell
+  # runners that never ran setup-runner.sh — gets the value. Downstream
+  # callers used to tolerate unset via shell
   # fallback to Docker Hub — that fallback path is now dead.
   LOCAL_REGISTRY: "10.0.20.214:5001"
   # Qdrant image for every CI Qdrant: unit-tests' container and the per-stack
@@ -207,7 +206,10 @@ jobs:
     # This lets a plugin-only change (same backend, different plugin SHA) miss the
     # e2e cache and re-run integration, while still hitting the backend cache so
     # pure backend jobs skip.
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read  # pass markers (ci/fingerprint/store.sh)
     outputs:
       backend-hash: ${{ steps.compute.outputs.backend-hash }}
       e2e-hash: ${{ steps.compute.outputs.e2e-hash }}
@@ -265,6 +267,8 @@ jobs:
       bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
       # Runner pool for prebuild-mix and lint: see the `mix-pool` step below.
       mix-pool: ${{ steps.mix-pool.outputs.mix-pool }}
+      # 'false' only when this branch surely changed no migration.
+      migrations: ${{ steps.migrations.outputs.changed }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -290,6 +294,16 @@ jobs:
           repositories: Engram-obsidian
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # changed-migrations needs the merge-base with main
+
+      # Before any `--depth=1` fetch of main below: that makes main shallow.
+      - name: Does this branch change a migration?
+        id: migrations
+        run: |
+          changed=true
+          if files=$(ci/bin/changed-migrations ACMR) && [ -z "$files" ]; then changed=false; fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
       - name: Compute CI image tag
         id: image-tag
@@ -415,27 +429,12 @@ jobs:
           echo "Backend fingerprint: $BACKEND_HASH"
           echo "E2E fingerprint:     $E2E_HASH (backend + plugin $PLUGIN_SHA)"
 
-      # Marker store = FastRaid local Docker registry (LOCAL_REGISTRY), NOT
-      # actions/cache. actions/cache scopes entries to the writing ref +
-      # default branch, so a PR run's marker (saved on `feat/foo`) was NEVER
-      # visible to the subsequent `main` push triggered by squash-merge —
-      # the merge re-ran full CI even though content was unchanged. The
-      # registry is ref-agnostic: a GET against /v2/ci-pass/manifests/<hash>
-      # returns the manifest regardless of which branch pushed the tag.
-      #
-      # No auth — registry is insecure HTTP, intra-LAN only, already trusted
-      # by every runner's docker daemon (.github/setup-runner.sh).
-      #
-      # PROBE: GET the manifest body (not HEAD) and validate it parses as
-      # a Docker manifest (top-level `schemaVersion` key present). The
-      # FastRaid registry was previously found to return HTTP 200 for
-      # every path under /v2/ci-pass/manifests/, so a HEAD-only probe
-      # produced a universal false-positive cache hit. See engram-app/
-      # Engram#470 for the diagnostic that proved it.
+      # Pass markers: ci/fingerprint/store.sh. Any lookup error is a miss.
       - name: Look up prior backend pass
         id: backend-lookup
         env:
           BACKEND_HASH: ${{ steps.compute.outputs.backend-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Force-full override: a `[ci-full]` tag in the HEAD commit message, or
           # the workflow_dispatch force_full input, bypasses the fingerprint so a
@@ -446,15 +445,8 @@ jobs:
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — fingerprint short-circuit disabled"
-            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          BODY=$(curl -s --max-time 5 \
-            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-            "http://${LOCAL_REGISTRY}/v2/ci-pass/manifests/${BACKEND_HASH}" || true)
-          if printf '%s' "$BODY" | jq -e 'type=="object" and has("schemaVersion")' >/dev/null 2>&1; then
+          . ci/fingerprint/store.sh
+          if marker_has ci-pass "$BACKEND_HASH"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
@@ -464,6 +456,7 @@ jobs:
         id: e2e-lookup
         env:
           E2E_HASH: ${{ steps.compute.outputs.e2e-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Force-full override (see backend-lookup): [ci-full] tag or the
           # force_full dispatch input bypasses the e2e fingerprint too.
@@ -472,14 +465,8 @@ jobs:
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          BODY=$(curl -s --max-time 5 \
-            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-            "http://${LOCAL_REGISTRY}/v2/ci-e2e-pass/manifests/${E2E_HASH}" || true)
-          if printf '%s' "$BODY" | jq -e 'type=="object" and has("schemaVersion")' >/dev/null 2>&1; then
+          . ci/fingerprint/store.sh
+          if marker_has ci-e2e-pass "$E2E_HASH"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
@@ -496,12 +483,11 @@ jobs:
         id: skips
         env:
           PLUGIN_SHA: ${{ steps.plugin-sha.outputs.sha }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Resolve the BEAM tag (mirrors prebuild-mix) so OTP/Elixir changes bust hashes.
-          OTP=$(erl -eval 'io:format("~s",[erlang:system_info(otp_release)]),halt()' -noshell)
-          ERTS=$(erl -eval 'io:format("~s",[erlang:system_info(version)]),halt()' -noshell)
-          ELX=$(elixir --short-version)
-          export BEAM_TAG="otp${OTP}-erts${ERTS}-elx${ELX}"
+          # The toolchain is the pinned MIX_BUILDER_IMAGE digest plus
+          # ci/mix-builder, both in the ci-meta group. This runner has no erl.
+          export BEAM_TAG=builder-image
           # IS_MAIN is tracked separately from is-full. main is no longer a
           # "full run": the marker store is content-addressed and ref-agnostic
           # precisely so a squash-merge (same tree, new SHA) can reuse the
@@ -783,19 +769,22 @@ jobs:
             echo "::warning::No registry — $IMAGE stays local to this runner"
           fi
 
-  # Compile Elixir code ONCE in both :dev and :test envs, cache deps and
-  # _build artifacts. Downstream jobs (unit-tests, lint, e2e-browser) all
-  # do their own `mix compile` today — three redundant compiles of the
-  # same 143 source files. This job front-loads the work and exports
-  # cache keys; downstream jobs restore via actions/cache before any mix
-  # command, making compile incremental (or instant on cache hit).
+  # Compiles :dev and :test once for the LAN jobs that still run mix there
+  # (migration-gates, huge-notes, pg-repack): they restore its S3 caches. The
+  # GitHub-hosted jobs compile through .github/actions/hosted-mix instead.
   prebuild-mix:
     needs: fingerprint
-    # Consumed by unit-tests, lint, e2e-browser — all backend-only and skipped
-    # on plugin dispatch. NOT fingerprint-gated: unit-tests/lint always run
-    # (they're fast + cheap to recompile), and they hard-`needs` this job, so
-    # a skipped prebuild would drag them into skip. e2e-browser stays gated.
-    if: github.event_name != 'repository_dispatch'
+    # Only when something below restores its caches; the nightly keeps main's
+    # warm. Not on a main push: `ci`, and so every publish, waited for it
+    # there. It used to run on every push and queue commit, and one took 366 s
+    # on a busy FastRaid runner for a 16 s check (2026-12-22).
+    if: >-
+      github.event_name != 'repository_dispatch' &&
+      (needs.fingerprint.outputs.migrations != 'false' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.huge || inputs.pg_repack)) ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[huge]') ||
+      contains(github.event.head_commit.message, '[pg-repack]'))))
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
     env:
@@ -1054,8 +1043,10 @@ jobs:
           # copies raced on a cold _build: :test saw the file missing, took
           # rustler's forced-rebuild path, and that path passes `--cfg` to
           # `cargo rustc`, which cargo rejects. :test gets its own copy of
-          # priv/ (4 MB); :dev's .so in the real priv/ is what gets cached.
+          # priv/ (4 MB); :dev's .so in the real priv/ is what gets cached, so
+          # ci/bin/test-nif keeps :test's inside _build/test.
           rm -rf "$RUNNER_TEMP/priv-test" && cp -a priv "$RUNNER_TEMP/priv-test"
+          ci/bin/test-nif restore "$RUNNER_TEMP/priv-test"
           run_mix test "mix compile --warnings-as-errors --no-deps-check" "-v $RUNNER_TEMP/priv-test:/app/priv" >"$RUNNER_TEMP/compile-test.log" 2>&1 &
           pid_test=$!
           # Capture exit codes WITHOUT aborting under `set -e`. A bare
@@ -1068,14 +1059,16 @@ jobs:
           wait "$pid_test" || rc_test=$?
           echo "::group::Compile :dev output";  cat "$RUNNER_TEMP/compile-dev.log";  echo "::endgroup::"
           echo "::group::Compile :test output"; cat "$RUNNER_TEMP/compile-test.log"; echo "::endgroup::"
-          [ "$rc_dev" -eq 0 ] && [ "$rc_test" -eq 0 ]
+          # Not `[ dev ] && [ test ]`: set -e ignores a failure left of `&&`.
+          if [ "$rc_dev" -ne 0 ] || [ "$rc_test" -ne 0 ]; then exit 1; fi
+          ci/bin/test-nif save "$RUNNER_TEMP/priv-test"
 
   version-check:
     # Skip on Dependabot PRs — they can't bump app version, and the `ci`
     # aggregate already treats `skipped` as OK for version-check.
     needs: fingerprint
     if: github.event_name == 'push' && github.ref != 'refs/heads/main' && github.actor != 'dependabot[bot]'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1094,7 +1087,7 @@ jobs:
           fi
           echo "mix.exs version $BRANCH_VERSION is valid semver — release-please owns bumps, no per-PR bump required."
 
-  e2e-clerk:
+  e2e-clerk-shard:
     # Clerk-auth E2E suite: the Obsidian plugin↔backend contract tests PLUS
     # tests/api_only/ (absorbed from the deleted e2e-api job — same Clerk
     # stack, one bring-up instead of two; the api_only step runs right after
@@ -1117,15 +1110,9 @@ jobs:
     # suites per VM, the wait was dropped. If rotating-victim timing flakes
     # return, fix it at the pool level — e2e-dedicated runner capacity in the
     # homelab runner_vm role — do NOT re-add scheduling needs here.)
-    # lint: a red lint stops all four e2e suites (e2e-clerk, e2e-crdt,
-    # e2e-browser, headless-protocol) before they spend heavy runner time on a
-    # PR that cannot merge anyway. This does delay e2e start until
-    # prebuild-mix + lint finish (~5 min on average, up to ~8, measured over
-    # 12 runs 2026-12-06), and the CI slot is held that much longer; a
-    # fingerprint-skipped or repository_dispatch-skipped
-    # lint still lets e2e run (`needs.lint.result != 'failure'`, not
-    # `== 'success'`).
-    needs: [fingerprint, prebuild-ci-image, lint]
+    # Not lint: waiting for it added 3-9 min to every e2e run, to save the
+    # ~1 in 8 runs where lint is red (measured 2026-12-21).
+    needs: [fingerprint, prebuild-ci-image]
     # e2e-clerk is the plugin↔backend contract test. Skip when:
     #   - the exact (backend, plugin) pair has already passed (cache hit), OR
     #   - this is a Dependabot PR (needs Clerk + App secrets that GitHub doesn't
@@ -1145,20 +1132,27 @@ jobs:
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
     # needed ~5 concurrent heavies. This hardware cap replaces the per-ref
     # concurrency group that used to serialize this suite with e2e-crdt.
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    name: e2e-clerk-shard (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
 
     env:
-      CI_PROJECT: engram-ci-${{ github.run_id }}-obsidian
-      QDRANT_COLLECTION: ci_test_${{ github.run_id }}_obsidian
-      MARKER_PREFIX: /tmp/ci-${{ github.run_id }}-obsidian
-      E2E_VAULT_PREFIX: /tmp/e2e-vault-${{ github.run_id }}-obsidian
-      E2E_CONFIG_PREFIX: /tmp/e2e-obsidian-config-${{ github.run_id }}-obsidian
+      E2E_SHARD: ${{ matrix.shard }}  # also scopes this shard's test users (conftest _JOB_ID)
+      E2E_SHARDS: "3"
+      CI_PROJECT: engram-ci-${{ github.run_id }}-obsidian-s${{ matrix.shard }}
+      QDRANT_COLLECTION: ci_test_${{ github.run_id }}_obsidian_s${{ matrix.shard }}
+      MARKER_PREFIX: /tmp/ci-${{ github.run_id }}-obsidian-s${{ matrix.shard }}
+      E2E_VAULT_PREFIX: /tmp/e2e-vault-${{ github.run_id }}-obsidian-s${{ matrix.shard }}
+      E2E_CONFIG_PREFIX: /tmp/e2e-obsidian-config-${{ github.run_id }}-obsidian-s${{ matrix.shard }}
       ENGRAM_CI_IMAGE: ${{ needs.prebuild-ci-image.outputs.image || needs.fingerprint.outputs.image }}
 
     steps:
@@ -1430,19 +1424,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -1474,18 +1458,13 @@ jobs:
           # compose labels landed.
           grep 'engram-ci.runner=' "${MARKER_PREFIX}-stack.log" || true
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || exit 1
 
       # test_88_mcp_conformance shells out to the pinned @mcpjam/cli via npx,
       # so the API-only tier now needs node. The test ASSERTS npx is present
@@ -1502,6 +1481,7 @@ jobs:
       # -k pattern, even on [e2e: clerk/...] targeted runs).
       # ------------------------------------------------------------------
       - name: "Run API-only tests"
+        if: matrix.shard == 1
         working-directory: e2e
         run: |
           # The direct-to-S3 test (test_111) seals AES-GCM client-side.
@@ -1559,7 +1539,7 @@ jobs:
       # Guards helper logic like the Clerk session-create retry budget (#869).
       # !cancelled(): keep this guard's signal even if the api step failed.
       - name: "Harness unit tests"
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         working-directory: e2e/unit
         run: |
           python3 -c "import cryptography" 2>/dev/null || \
@@ -1597,10 +1577,19 @@ jobs:
           # template-interpolated into this script — no command-injection surface.
           E2E_K="${E2E_PATTERN:-}"
           K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
-          python3 -m pytest tests/ --ignore=tests/api_only/ --ignore=tests/crdt/ \
+          # 120 = seconds of API-only and harness tests shard 1 also runs.
+          FILES=$(python3 scripts/shard_tests.py tests "$E2E_SHARD" "$E2E_SHARDS" 120)
+          echo "$FILES"
+          rc=0
+          # shellcheck disable=SC2086  # one word per file, no spaces in names
+          python3 -m pytest $FILES \
             "${K_ARGS[@]}" \
             -n "${E2E_WORKERS:-1}" --dist=loadfile \
-            -v --timeout=600 -p no:cacheprovider --no-header
+            -v --timeout=600 -p no:cacheprovider --no-header || rc=$?
+          # Exit 5 = no test collected: normal for a targeted run whose pattern
+          # matches nothing in this shard, a failure on a full run.
+          [ "$rc" -eq 5 ] && [ -n "$E2E_K" ] && rc=0
+          exit "$rc"
         env:
           E2E_PATTERN: ${{ needs.fingerprint.outputs.e2e-target-pattern }}
           ENGRAM_API_URL: http://localhost:${{ steps.ports.outputs.engram_port }}/api
@@ -1708,7 +1697,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-debug-${{ github.sha }}
+          name: ci-debug-${{ github.sha }}-s${{ matrix.shard }}
           path: ci-artifacts/
           retention-days: 7
 
@@ -1753,19 +1742,35 @@ jobs:
           rm -rf ci-artifacts/
           find /tmp -maxdepth 1 -name '.ff*.node' -mmin +60 -delete 2>/dev/null || true
 
-      # Seed this job's fingerprint marker the moment it is green, so a merge
-      # right after `ci` passes leaves main nothing to redo. (A single
-      # record-job-markers job used to wait for every e2e suite; merging or
-      # cancelling before e2e finished recorded nothing and main re-ran it
-      # all.) Invariants: see the hash-* outputs of the fingerprint job.
+
+
+  # One verdict and one marker for the e2e-clerk shards, under the name the
+  # release gate (deploy-prod.yml), the flake ledger and record-pass read.
+  e2e-clerk:
+    needs: [fingerprint, prebuild-ci-image, e2e-clerk-shard]
+    # Same condition as the shards, so it skips only when they do.
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass marker
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        run: |
+          echo "shards=${{ needs.e2e-clerk-shard.result }}"
+          [ "${{ needs.e2e-clerk-shard.result }}" = success ]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Record pass marker
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-clerk }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-clerk
 
-
-  e2e-crdt:
+  e2e-crdt-shard:
     # Local-auth E2E suite: tests/crdt/ (spec §12a, Obsidian/Xvfb/CDP machinery
     # cloned from e2e-clerk) PLUS tests/api_only/ (absorbed from the deleted
     # e2e-local job — same local-auth stack, so one bring-up instead of two;
@@ -1785,7 +1790,7 @@ jobs:
     # consumes only prebuild-ci-image.outputs.image, so prebuild-mix is dropped
     # from needs (see e2e-clerk's comment for the why). lint: same red-lint
     # stop as e2e-clerk.
-    needs: [fingerprint, prebuild-ci-image, lint]
+    needs: [fingerprint, prebuild-ci-image]
     # Per-job skip (skip-e2e-crdt): same group as e2e-clerk; forced false on full runs.
     # Accepts BOTH the `crdt` and `local` targeted-e2e suites — each targets one
     # of this job's two pytest steps; the non-targeted step skips.
@@ -1793,17 +1798,24 @@ jobs:
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    name: e2e-crdt-shard (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     env:
+      E2E_SHARD: ${{ matrix.shard }}  # also scopes this shard's test users (conftest _JOB_ID)
+      E2E_SHARDS: "2"
       # Distinct project name so containers/volumes never collide with
       # e2e-clerk's engram-ci-<run_id> stack.
-      CI_PROJECT: engram-ci-crdt-${{ github.run_id }}
-      QDRANT_COLLECTION: ci_crdt_${{ github.run_id }}
-      MARKER_PREFIX: /tmp/ci-crdt-${{ github.run_id }}
-      E2E_VAULT_PREFIX: /tmp/e2e-crdt-vault-${{ github.run_id }}
-      E2E_CONFIG_PREFIX: /tmp/e2e-crdt-obsidian-config-${{ github.run_id }}
+      CI_PROJECT: engram-ci-crdt-${{ github.run_id }}-s${{ matrix.shard }}
+      QDRANT_COLLECTION: ci_crdt_${{ github.run_id }}_s${{ matrix.shard }}
+      MARKER_PREFIX: /tmp/ci-crdt-${{ github.run_id }}-s${{ matrix.shard }}
+      E2E_VAULT_PREFIX: /tmp/e2e-crdt-vault-${{ github.run_id }}-s${{ matrix.shard }}
+      E2E_CONFIG_PREFIX: /tmp/e2e-crdt-obsidian-config-${{ github.run_id }}-s${{ matrix.shard }}
       ENGRAM_CI_IMAGE: ${{ needs.prebuild-ci-image.outputs.image || needs.fingerprint.outputs.image }}
 
     steps:
@@ -2053,19 +2065,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -2093,18 +2095,13 @@ jobs:
             echo "CI stack timed out (5 min). Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
           fi
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || echo "::warning::no embeddings; tests that search may fail"
 
       # ------------------------------------------------------------------
       # Local-auth API tests (absorbed from the deleted e2e-local job).
@@ -2113,7 +2110,7 @@ jobs:
       # the local-auth API path is backend-internal) and on [e2e: crdt/...].
       # ------------------------------------------------------------------
       - name: "Run local-auth API tests"
-        if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.e2e-target-suite != 'crdt'
+        if: matrix.shard == 1 && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.e2e-target-suite != 'crdt'
         working-directory: e2e
         env:
           ENGRAM_API_URL: http://localhost:${{ steps.ports.outputs.engram_port }}/api
@@ -2185,7 +2182,16 @@ jobs:
           # template-interpolated into this script — no command-injection surface.
           E2E_K="${E2E_PATTERN:-}"
           K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
-          python3 -m pytest tests/crdt/ "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header
+          # 12 = seconds of local-auth API tests shard 1 also runs.
+          FILES=$(python3 scripts/shard_tests.py tests/crdt "$E2E_SHARD" "$E2E_SHARDS" 12)
+          echo "$FILES"
+          rc=0
+          # shellcheck disable=SC2086  # one word per file, no spaces in names
+          python3 -m pytest $FILES "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header || rc=$?
+          # Exit 5 = no test collected: normal for a targeted run whose pattern
+          # matches nothing in this shard, a failure on a full run.
+          [ "$rc" -eq 5 ] && [ -n "$E2E_K" ] && rc=0
+          exit "$rc"
         env:
           E2E_PATTERN: ${{ needs.fingerprint.outputs.e2e-target-pattern }}
           ENGRAM_API_URL: http://localhost:${{ steps.ports.outputs.engram_port }}/api
@@ -2244,7 +2250,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-crdt-debug-${{ github.sha }}
+          name: ci-crdt-debug-${{ github.sha }}-s${{ matrix.shard }}
           path: ci-artifacts/
           retention-days: 7
 
@@ -2290,12 +2296,6 @@ jobs:
           find /tmp -maxdepth 1 -name '.ff*.node' -mmin +60 -delete 2>/dev/null || true
 
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-crdt }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-crdt
 
   # REPORT-ONLY (intentionally NOT in the required `ci` aggregate gate below).
   # This tier boots the REAL plugin SyncEngine against the REAL backend over
@@ -2312,6 +2312,32 @@ jobs:
   # ci-ledger. Flip only once green with zero infra-only reds (docker --wait /
   # docker pull / bun install --frozen-lockfile).
 
+  # One verdict and one marker for the e2e-crdt shards, under the name the
+  # release gate (deploy-prod.yml), the flake ledger and record-pass read.
+  e2e-crdt:
+    needs: [fingerprint, prebuild-ci-image, e2e-crdt-shard]
+    # Same condition as the shards, so it skips only when they do.
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass marker
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        run: |
+          echo "shards=${{ needs.e2e-crdt-shard.result }}"
+          [ "${{ needs.e2e-crdt-shard.result }}" = success ]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Record pass marker
+        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-crdt }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-crdt
+
   headless-protocol:
     # Headless PROTOCOL tier (e2e/headless/): real plugin SyncEngine vs the real
     # backend over real WebSockets, event barriers, no wall-clock waits. Mirrors
@@ -2320,10 +2346,10 @@ jobs:
     # ENGRAM_PLUGIN_SRC) into a bun process. Same local-auth stack, so it rides
     # the skip-e2e-crdt fingerprint signal. Minutes-bounded (each scenario < 1s).
     # lint: same red-lint stop as e2e-clerk.
-    needs: [fingerprint, prebuild-ci-image, lint]
+    needs: [fingerprint, prebuild-ci-image]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.lint.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 8
     env:
       CI_PROJECT: engram-ci-headless-${{ github.run_id }}
@@ -2619,7 +2645,7 @@ jobs:
               # hands over the CI-built bytes, for boxes that cannot run a
               # wasm32 release build themselves.
               cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
-              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body
+              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body fm_emit
               git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
                 || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
             ' "$SDK" || rc=$?
@@ -2658,12 +2684,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
 
   # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
   # (Graviton) and the self-host image is multi-arch. Same crates, same
@@ -2673,87 +2693,105 @@ jobs:
   # GitHub-hosted ON PURPOSE: our runner pools are all x86 VMs, emulating
   # arm64 under QEMU would cost 5-10x the CPU on the shared boxes, and the
   # standard `ubuntu-24.04-arm` runner is free for public repositories (this
-  # one is). Not gated on skip-native: that marker is recorded by the x86 job
-  # alone, so keying on it could skip this leg after an arm-only failure.
+  # one is). Shares the `native` skip: record-gates writes that marker only when
+  # this leg passed too, so an arm-only failure is never skipped later.
   # Skipped on the main push like image-arm64: the merge-queue run already
   # proved this exact tree, and on main `ci` should not wait on a cold build.
   native-arm64:
     needs: fingerprint
-    if: github.event_name != 'repository_dispatch' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (native/ rust-toolchain.toml pin)
-        working-directory: native
-        run: |
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          command -v rustup >/dev/null || {
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+      - uses: ./.github/actions/native-arm64
 
       - name: Rust unit tests on arm64 (native/ NIFs)
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         working-directory: native
-        run: |
-          test "$(uname -m)" = aarch64
-          cargo test --workspace --release --locked --all-features
+        run: cargo test --workspace --release --locked --all-features
 
-  # The whole ExUnit suite again, natively on arm64, because prod Fargate runs
-  # arm64 (Graviton). Proves the BEAM and the Rust NIFs behave the same off
-  # x86. That includes the byte-for-byte goldens (chunker, cache digest,
-  # envelope, frontmatter, keyword tokens, lang detect): they were generated on
-  # x86 and are committed under test/support/fixtures, so arm-only drift in
-  # chunking, hashing or encoding fails here as a diff. They run FIRST under
-  # their own step name so the check names the drift instead of burying it in
-  # a partition log.
-  #
-  # Same setup as unit-tests (postgres 18.4 + Qdrant CI pin, 3 partitions,
-  # --warnings-as-errors) except: no prebuild-mix caches (x86 BEAM files), no
-  # engram-mix-builder prebuild caches (x86), no LAN registry or Hex mirror (a
-  # GitHub-hosted runner cannot reach the LAN), and no Qdrant 1.18.3
-  # self-host pin pass (version-blind to the CPU; x86 covers it).
-  #
-  # A `ci` gate (needs + check-gates, same skip rule as image-arm64): prod web
-  # and worker move to arm64 Fargate (engram-infra#2128), so an arm-only
-  # ExUnit break must block the merge, not surface in prod.
-  arm64-exunit:
-    needs: fingerprint
-    if: github.event_name != 'repository_dispatch' && github.event_name != 'schedule' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+  # Main is the only place that saves native-arm64's cache: every branch and
+  # queue run can read main's, and GitHub holds 10 GB for the whole repo.
+  warm-native-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: native
+        uses: ./.github/actions/native-arm64
+
+      - name: Build the tests
+        if: steps.native.outputs.cache-hit != 'true'
+        working-directory: native
+        run: cargo test --workspace --release --locked --all-features --no-run
+
+      - name: Save crates.io builds
+        if: steps.native.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: ${{ steps.native.outputs.cache-key }}
+
+  # The whole ExUnit suite, on x86 and natively on arm64 (prod Fargate web and
+  # worker move to arm64, engram-infra#2128). The byte-for-byte goldens
+  # (chunker, cache digest, envelope, frontmatter, keyword tokens, lang detect)
+  # were generated on x86 and are committed under test/support/fixtures, so
+  # arm-only drift in chunking, hashing or encoding fails here as a diff.
+  #
+  # GitHub-hosted: free on a public repo, one job per VM, and it leaves the
+  # heavy LAN runners to the e2e suites. The cost is no LAN: no prebuild-mix
+  # caches, registry or Hex mirror, so each shard builds from its own cache.
+  #
+  # `unit-tests` collects the shards. Its skip rule must match this one.
+  exunit:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'
+    name: exunit (${{ matrix.arch }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    strategy:
+      # Every red test in one run, not only the first shard's.
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       MIX_ENV: test
-      PARTITIONS: "3"
+      SHARDS: "8"  # length of matrix.shard; ci_shards_test.sh pins it
+      PER_SHARD: "3"
+      PG_CONTAINER: pg
+      # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition that
+      # outgrows it fails alone, named in its log (#2876). Measured peak 1.8 GB
+      # with 3 partitions; smaller partitions hold less.
+      PARTITION_MEMORY: 2g
       HEX_MIRROR: https://repo.hex.pm
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
+      # Opts the `:qdrant_integration` tests in (test_helper.exs).
       QDRANT_INTEGRATION: "1"
       QDRANT_EXPECT_VERSION: "1.19.2"
+      # 127.0.0.1, not localhost: the container publishes on IPv4 and the BEAM
+      # would try ::1 first.
       QDRANT_URL: http://127.0.0.1:6333
       DATABASE_URL: postgresql://engram:engram@127.0.0.1:5432/engram_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # hosted-mix needs last-commit times
 
-      # The SAME trixie/OpenSSL 3.5 builder image prebuild-mix pins (read from
-      # that job, one source), arm64 variant, with Rust inside. A bare setup-beam
-      # toolchain links Ubuntu's OpenSSL 3.0 and fails the ML-KEM TLS tests, which
-      # is a toolchain gap, not the arm CPU: prod runs the trixie image.
-      - name: Containerized mix (same builder image as prebuild-mix)
-        run: |
-          IMG=$(sed -n 's/^ *MIX_BUILDER_IMAGE: "\(.*\)"$/\1/p' .github/workflows/verify.yml | head -1)
-          test -n "$IMG"
-          docker pull -q "$IMG" >/dev/null
-          bash ci/mix-builder/setup.sh "$IMG"
+      - name: Compiled mix (:test)
+        id: mix
+        uses: ./.github/actions/hosted-mix
+        with:
+          mix-env: test
 
       - name: Start postgres and qdrant
         run: |
-          test "$(uname -m)" = aarch64
           ci/bin/ci-postgres-run -d --name pg -e POSTGRES_USER=engram -e POSTGRES_PASSWORD=engram \
             -e POSTGRES_DB=engram_test -p 127.0.0.1:5432:5432 \
             --tmpfs /var/lib/postgresql \
@@ -2770,61 +2808,33 @@ jobs:
           docker logs pg | tail -20; docker logs qdrant | tail -20
           exit 1
 
-      - uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      - name: Run Elixir unit tests
+        run: ci/bin/exunit-shard "${{ matrix.shard }}"
+
+      - name: Qdrant log after a test failure
+        if: failure()
+        run: |
+          docker ps -a --format '{{.Names}} {{.Status}}'
+          # The whole run, not a tail: a stall is diagnosed from the request
+          # timings before it. Actix ends each request line with its seconds.
+          docker logs qdrant > qdrant.log 2>&1 || true
+          echo "::group::Qdrant requests over 1 s, warnings and errors"
+          awk '/HTTP\/1\.1"/ && $NF ~ /^[0-9.]+$/ && $NF + 0 >= 1.0' qdrant.log || true
+          grep -E ' (WARN|ERROR) ' qdrant.log || true
+          echo "::endgroup::"
+          tail -50 qdrant.log
+
+      # One shard per CPU saves: all of them build the same tree.
+      - name: Save deps + _build/test
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.mix.outcome == 'success' && steps.mix.outputs.save == 'true' }}
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: |
             deps
             _build/test
-          key: arm64-exunit-${{ runner.arch }}-${{ hashFiles('mix.lock', 'native/Cargo.lock', 'ci/mix-builder/Dockerfile') }}
-          restore-keys: |
-            arm64-exunit-${{ runner.arch }}-
-
-      - name: Fetch and compile (incl. Rust NIF, native arm64)
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: |
-          mix deps.get --only test
-          mix compile
-
-      - name: Migrate one DB per partition
-        run: |
-          for p in $(seq 1 "$PARTITIONS"); do
-            MIX_TEST_PARTITION=$p mix do ecto.create + engram.prepare_database + ecto.migrate
-          done
-
-      # Byte-for-byte goldens committed from x86: chunking, hashing (cache
-      # digest), envelope crypto, frontmatter, keyword tokens, lang detect.
-      - name: Determinism goldens (x86-generated, compared on arm64)
-        env:
-          MIX_TEST_PARTITION: "1"
-        run: |
-          mix test --warnings-as-errors \
-            test/engram/native/chunker_test.exs \
-            test/engram/native/cache_digest_test.exs \
-            test/engram/native/frontmatter_split_test.exs \
-            test/engram/native/frontmatter_parse_test.exs \
-            test/engram/native/keyword_encode_test.exs \
-            test/engram/native/yjs_root_inserts_test.exs \
-            test/engram/native/yjs_merge_golden_test.exs \
-            test/engram/crypto/envelope_golden_test.exs \
-            test/engram/keyword_index/lang_detect_test.exs
-
-      - name: Run Elixir unit tests on arm64
-        run: |
-          pids=()
-          for p in $(seq 1 "$PARTITIONS"); do
-            MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
-            pids+=($!)
-          done
-          rc=0
-          for i in "${!pids[@]}"; do
-            p=$((i + 1))
-            wait "${pids[$i]}" || { rc=1; echo "::error::test partition $p failed"; }
-            echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
-          done
-          [ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
-          exit "$rc"
+            priv/native
+          key: ${{ steps.mix.outputs.cache-key }}
 
   kwsearch-arm64-main:
     # Every main commit's kwsearch arm64 binary, for the S3 publish below.
@@ -2833,7 +2843,9 @@ jobs:
     # over. A release tag points at a main commit, so its binary is the one
     # at kwsearch/<that sha>/. Off until infra sets KWSEARCH_S3_BUCKET.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.KWSEARCH_S3_BUCKET != ''
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    # GitHub-hosted: it held a heavy runner on every merge, up to 10 min after
+    # queueing for one, while PRs waited for the same pool.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2850,6 +2862,22 @@ jobs:
             "$HOME/.cargo/bin/rustup" target add --toolchain "$0" aarch64-unknown-linux-gnu
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Zig, cargo-zigbuild and the compiled crates. Saved once per lockfile
+      # and script version; our own crates rebuild on top of it.
+      - name: Cache the cross toolchain and crates
+        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            ~/.cache/engram-zig-*
+            ~/.cache/engram-cargo-zigbuild-*
+            ~/.cache/engram-kwsearch-arm64-target
+          key: kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
+
+      # As .github/actions/native-arm64: cargo compares mtimes, so a cache an
+      # overlapping older run saved must never pass for this commit's binary.
+      - name: Make the sources newer than the restored builds
+        run: git ls-files -z native | xargs -0 touch
 
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
@@ -2898,46 +2926,29 @@ jobs:
           done
           echo "::notice::kwsearch $(cut -d' ' -f1 kwsearch.sha256) -> s3://$BUCKET/kwsearch/$GITHUB_SHA/"
 
-  unit-tests:
-    needs: [fingerprint, prebuild-mix]
-    # Skip on cross-repo plugin dispatch — plugin can't regress backend ExUnit.
-    # Per-job fingerprint skip (skip-unit-tests) is safe here even though a coarse
-    # cache-hit was historically NOT trusted (it once let a Repo-crashing test
-    # ride a green on main): a ci-unit-tests marker means the WHOLE suite passed
-    # for this exact elixir-src+test+priv+openapi+squawk-config content — every
-    # run is a full `mix test` (the PR-only `--stale` narrowing was removed for
-    # exactly this reason), and `record()` refuses to seed off a failed or
-    # skipped job. So a skip here is a replay of a full pass on identical
-    # content, on main as much as on a PR. Content that MISSED still runs.
+  # Schema, migration and OpenAPI gates that need a migrated DB, plus the
+  # Qdrant-backed files on the self-host pin. Apart from the ExUnit run, so
+  # they do not wait for it. GitHub-hosted, like exunit, and shares its cache.
+  db-gates:
+    needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'
-    # `heavy` (2 runners per VM): this job saturates a VM's CPU for minutes.
-    # On a generic runner it can land NEXT TO two heavy e2e suites and starve
-    # their 30s delivery budgets (#355; observed again 2026-07-15: unit-tests
-    # 12.8min vs ~4, dialyzer BEAM crash, test_34/test_edit_after_discovery
-    # timeouts — all in one fully-parallel run). Pinning every CPU hog to the
-    # heavy slots caps co-tenancy at 2 hogs per VM in hardware; excess jobs
-    # queue for a free slot instead of degrading a busy VM.
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
     env:
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
       PG_CONTAINER: engram-unit-test-${{ github.run_id }}
       QDRANT_CONTAINER: engram-unit-test-qdrant-${{ github.run_id }}
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          clean: false  # Preserve _build/ and deps/ for incremental compilation
+          fetch-depth: 0  # hosted-mix needs last-commit times
+
+      - name: Compiled mix (:test)
+        uses: ./.github/actions/hosted-mix
+        with:
+          mix-env: test
 
       - name: Start ephemeral postgres
         id: pg
@@ -2974,189 +2985,20 @@ jobs:
           echo "pg_port=$PG_PORT" >> "$GITHUB_OUTPUT"
           echo "Postgres on port $PG_PORT (container: $PG_CONTAINER)"
 
-      # Real Qdrant for the `:qdrant_integration` tests. Those tests existed
-      # but NO job ever set QDRANT_INTEGRATION=1, so they had never run in CI
-      # — and the bug class they catch (prod's Qdrant Cloud enforces strict
-      # mode, which 400s a filter on an un-indexed payload field; see #1609)
-      # is invisible to the Bypass suites, which answer 200 to anything.
-      # Ephemeral + random port, same pattern and port-race retry as postgres.
-      - name: Start ephemeral qdrant
-        id: qdrant
-        run: |
-          docker rm -f "$QDRANT_CONTAINER" 2>/dev/null || true
-
-          if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            QDRANT_IMAGE="${LOCAL_REGISTRY}/${CI_QDRANT_IMAGE}"
-            docker pull "$QDRANT_IMAGE" 2>/dev/null || QDRANT_IMAGE="$CI_QDRANT_IMAGE"
-          else
-            QDRANT_IMAGE="$CI_QDRANT_IMAGE"
-          fi
-
-          # Bind IPv4 explicitly. With a bare `-p 0:6333` docker publishes on
-          # 0.0.0.0 only, while the BEAM resolves `localhost` to ::1 first and
-          # gets ECONNREFUSED — curl falls back to IPv4 and hides it, so the
-          # readiness probe passed while every test failed to connect.
-          # Storage on tmpfs: the tests need no durability, and on the shared
-          # runner disk each fsync-bound payload-index build swung 0.1 to 15 s
-          # with host IO, which spent the 60 s test budget in setup (#2064).
-          ci/bin/ci-docker-run-retry -d --name "$QDRANT_CONTAINER" -p 127.0.0.1:0:6333 \
-            --tmpfs /qdrant/storage:rw,size=2g --tmpfs /qdrant/snapshots:rw,size=256m \
-            "$QDRANT_IMAGE"
-
-          # `awk -F: '{print $NF}'`, not `cut -d: -f2`: an IPv6 mapping line
-          # ([::]:32768) has several colons and would yield an empty port.
-          QDRANT_PORT=$(docker port "$QDRANT_CONTAINER" 6333/tcp | head -1 | awk -F: '{print $NF}')
-          echo "qdrant_port=$QDRANT_PORT" >> "$GITHUB_OUTPUT"
-          echo "Qdrant on port $QDRANT_PORT (container: $QDRANT_CONTAINER)"
-
-          # Probe the SAME address the tests use, or it proves nothing.
-          for i in $(seq 1 30); do
-            if curl -sf --max-time 2 "http://127.0.0.1:${QDRANT_PORT}/healthz" > /dev/null 2>&1; then
-              echo "Qdrant ready"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::Qdrant did not become ready in 30s"
-          docker logs "$QDRANT_CONTAINER" 2>&1 | tail -20
-          exit 1
-
-      # The container answered healthz and was still present at teardown, yet
-      # every test got econnrefused minutes later, so it went away in between
-      # and `docker rm -fv` destroyed the evidence. Capture state + logs at the
-      # moment it matters instead of guessing again.
-      - name: Qdrant state before tests
-        run: |
-          docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$QDRANT_CONTAINER"
-          docker port "$QDRANT_CONTAINER" 6333/tcp
-          curl -sS -o /dev/null -w 'healthz=%{http_code}\n' --max-time 5 \
-            "http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}/healthz"
-          docker logs --tail 20 "$QDRANT_CONTAINER" 2>&1 || true
-
-      # Restore deps + _build/test compiled by `prebuild-mix`. Cache keys
-      # are pinned via the prebuild-mix job's outputs, so this restore
-      # matches exactly what was just compiled — `mix test` reuses the
-      # BEAM files instead of recompiling.
-      - name: Restore deps cache
-        id: cache-deps
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: deps
-          key: ${{ needs.prebuild-mix.outputs.deps-key }}
-          restore-keys: |
-            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
-
-      - name: Restore _build/test cache
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: |
-            _build/test
-            priv/native
-          key: ${{ needs.prebuild-mix.outputs.build-test-key }}
-          restore-keys: |
-            ${{ needs.prebuild-mix.outputs.build-test-restore }}
-
-      - name: Containerized mix (reuse the prebuilt _build)
-        # prebuild-mix compiles at /app inside engram-mix-builder:ci. Bare-metal
-        # mix here sees a different project root and OTP patch, so it threw the
-        # restored _build away and recompiled everything plus the Rust NIF. This
-        # puts ci/bin/mix (same image, same /app mount) first on PATH.
-        # See docs/context/ci-mix-compile-cache-runner-path.md.
-        run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
-
-      - name: Fetch deps (if missing or lockfile changed)
-        # Don't gate on `[ -d deps ]` — actions/cache's `restore-keys`
-        # fallback can populate deps/ from a stale cache when the
-        # exact-key match fails (any lockfile change). Use the cache
-        # step's `cache-hit` output, which is 'true' only on exact
-        # match; restore-keys partial hits leave it ''.
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: mix deps.get --only test
-
-      - name: Run Elixir unit tests
+      - name: Migrate the test DB
         env:
           DATABASE_URL: postgresql://engram:engram@localhost:${{ steps.pg.outputs.pg_port }}/engram_test
-          # Opts the `:qdrant_integration` tests in (test_helper.exs excludes
-          # them otherwise) and points them at the ephemeral container.
-          QDRANT_INTEGRATION: "1"
-          # 127.0.0.1, not localhost: the container publishes on IPv4 and the
-          # BEAM would try ::1 first.
-          QDRANT_URL: http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}
-          QDRANT_EXPECT_VERSION: "1.19.2"
-          PARTITIONS: "3"
-          # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition
-          # that outgrows it fails alone, named in its log, instead of the
-          # VM's OOM killer taking down whichever runner it picks (#2876).
-          # Measured peak after #2938: 1.32 GB (p3, cgroup 1.24 GB); 2g keeps
-          # ~50% headroom and frees ~6 GB per job for more heavy slots.
-          PARTITION_MEMORY: 2g
+          MIX_ENV: test
+          MIX_TEST_PARTITION: "1"  # suffixes the database name: engram_test1
         run: |
           for i in $(seq 1 30); do
-            if docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1; then
-              echo "Test DB ready"
-              break
-            fi
+            docker exec "$PG_CONTAINER" pg_isready -U engram > /dev/null 2>&1 && break
+            [ "$i" = 30 ] && { echo "::error::postgres not ready in 30s"; exit 1; }
             sleep 1
           done
-          # One DB per partition (config/test.exs appends MIX_TEST_PARTITION to
-          # the URL). Sequential: the first iteration also does the compile.
-          for p in $(seq 1 "$PARTITIONS"); do
-            # Idempotent cluster bootstrap (engram_app role + DEFAULT
-            # PRIVILEGES). Must run BEFORE migrate — baseline migration's
-            # structure dump references engram_app in GRANT statements.
-            # Mirrors prod entrypoint.sh ordering.
-            MIX_TEST_PARTITION=$p MIX_ENV=test mix do ecto.create + engram.prepare_database + ecto.migrate
-          done
-          # --warnings-as-errors treats compile-time warnings in test files
-          # (unused aliases, unused vars, etc.) as fatal. Lib warnings are
-          # already gated by `mix compile --warnings-as-errors` in the lint
-          # job; this extends the same bar to test/**.
-          # No --slowest: it implies --trace, which runs EVERY test serially
-          # (async ones included, the log showed max_cases: 1). For timings,
-          # run `mix test --slowest 20` locally.
-          #
-          # ALWAYS the whole suite. This used to run `mix test --stale` on PRs
-          # and the full suite only on main ("a mis-narrowed --stale set on a
-          # PR is caught at merge"). That premise died when main stopped being
-          # a forced full run: a ci-unit-tests marker has to mean "the WHOLE
-          # suite passed for this content hash", or main skipping on it would
-          # ship a merge no full run ever validated.
-          #
-          # Measured before removing: --stale runs came in at 4.1-5.3m against
-          # 5.0-5.8m for full, and one --stale run took 8.6m — LONGER than full.
-          # The suite is compile- and DB-setup-bound, not test-execution-bound
-          # (same reason --slowest exists), so --stale bought ~1min while
-          # costing the correctness premise of the entire marker system. The
-          # marker skip now saves far more than --stale ever did, because it
-          # skips the compile too.
-          #
-          # Partitioned: 388 test files are async: false, so a single BEAM spent
-          # ~370s of a ~465s run executing them one at a time. N BEAMs on N DBs
-          # run N sync modules at once. Logs are printed per partition on exit.
-          pids=()
-          for p in $(seq 1 "$PARTITIONS"); do
-            MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p mix test --warnings-as-errors --partitions "$PARTITIONS" > "partition-$p.log" 2>&1 &
-            pids+=($!)
-          done
-          rc=0
-          for i in "${!pids[@]}"; do
-            p=$((i + 1))
-            prc=0; wait "${pids[$i]}" || prc=$?
-            if [ "$prc" -eq 137 ]; then
-              rc=1; echo "::error::test partition $p was SIGKILLed (exit 137): over its $PARTITION_MEMORY cap, the VM OOM killer, or a cancel; its last tests are at the end of its log"
-            elif [ "$prc" -ne 0 ]; then
-              rc=1; echo "::error::test partition $p failed"
-            fi
-            echo "::group::partition $p"; cat "partition-$p.log"; echo "::endgroup::"
-          done
-          # Per-partition memory (Engram.Test.MemoryWatch): the peak line, plus
-          # one line per 256 MB step above 1 GB naming what was running.
-          { echo "### Test partition memory (cap $PARTITION_MEMORY each)"; echo '```'
-            grep -h '^MEMWATCH' partition-*.log || echo "no MEMWATCH lines"
-            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Failures again, outside the collapsed groups.
-          [ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
-          exit "$rc"
+          # prepare_database (engram_app role + DEFAULT PRIVILEGES) runs BEFORE
+          # migrate: the baseline dump references engram_app in its GRANTs.
+          mix do ecto.create + engram.prepare_database + ecto.migrate
 
       # The self-host compose pins Qdrant 1.18.3 (docker-compose.yml) while
       # SaaS and the suite above run 1.19.2, and a self-host upgrade boots the
@@ -3195,24 +3037,6 @@ jobs:
             test/engram/search_integration_test.exs \
             test/engram/indexing_floor_test.exs \
             test/engram/notes/rest_write_interleave_test.exs
-
-      - name: Qdrant state after a test failure
-        if: failure()
-        run: |
-          docker ps -a --filter "name=$QDRANT_CONTAINER" --format '{{.Names}} {{.Status}}'
-          docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' "$QDRANT_CONTAINER" || true
-          curl -sS -o /dev/null -w 'healthz=%{http_code}\n' --max-time 5 \
-            "http://127.0.0.1:${{ steps.qdrant.outputs.qdrant_port }}/healthz" || echo "curl failed too"
-          # The whole run, not a tail: a stall is diagnosed from the request
-          # timings before it. Actix ends each request line with its seconds.
-          docker logs "$QDRANT_CONTAINER" > qdrant.log 2>&1 || true
-          echo "::group::Qdrant requests over 1 s (whole run)"
-          awk '/HTTP\/1\.1"/ && $NF ~ /^[0-9.]+$/ && $NF + 0 >= 1.0' qdrant.log || true
-          echo "::endgroup::"
-          echo "::group::Qdrant warnings and errors (whole run)"
-          grep -E ' (WARN|ERROR) ' qdrant.log || true
-          echo "::endgroup::"
-          tail -50 qdrant.log
 
       - name: OpenAPI spec drift gate
         env:
@@ -3297,28 +3121,36 @@ jobs:
         if: always()
         run: docker rm -fv "$PG_CONTAINER" 2>/dev/null || true
 
-      - name: Stop ephemeral qdrant
-        if: always()
-        run: docker rm -fv "$QDRANT_CONTAINER" 2>/dev/null || true
-
       - name: Clean temp files
         if: always()
         run: find /tmp -maxdepth 1 -name '.ff*.node' -mmin +60 -delete 2>/dev/null || true
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-unit-tests }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record unit-tests
 
+  # The required check (ruleset protect-main) for the exunit shards and
+  # db-gates. It RUNS and fails when either is not green: GitHub counts a
+  # skipped required check as passed.
+  #
+  # Skip on cross-repo plugin dispatch: plugin can't regress backend ExUnit.
+  # The marker means the WHOLE suite passed on both CPUs for this exact
+  # elixir-src+test+priv+openapi+squawk-config content, so a later skip replays
+  # a full pass, on main as much as on a PR. `record-gates` saves it when this job is green.
+  unit-tests:
+    needs: [fingerprint, exunit, db-gates]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every shard and db-gates passed
+        run: |
+          echo "exunit=${{ needs.exunit.result }} db-gates=${{ needs.db-gates.result }}"
+          [ "${{ needs.exunit.result }}" = success ] && [ "${{ needs.db-gates.result }}" = success ]
 
   # The huge-note matrix (test/engram/indexing_huge_notes_test.exs, `@tag
   # :huge`): 1, 3 MB and the 10 MiB note-size cap (no bigger note can be
   # stored), too slow for every push. Nightly and on `gh workflow run
   # verify.yml -f huge=true`: all sizes. On a push whose HEAD commit says
   # `[huge]`: 1 and 3 MB only. Any other dispatch (the release e2e gate in
-  # deploy-prod.yml, which reads only e2e-* conclusions) skips it.
+  # deploy-prod.yml, which reads e2e-* and unit-tests) skips it.
   # 324 cases, 3 s, 6 s and ~25 s a case at 1, 3 and 10 MB: ~1.2 h serial,
   # so they are split round-robin over 5 shards (`@tag shard:`), one per
   # heavy runner, each its own BEAM and Postgres.
@@ -3380,6 +3212,9 @@ jobs:
           key: ${{ needs.prebuild-mix.outputs.build-test-key }}
           restore-keys: |
             ${{ needs.prebuild-mix.outputs.build-test-restore }}
+
+      - name: Put the :test NIF back
+        run: ci/bin/test-nif restore priv
 
       - name: Containerized mix (reuse the prebuilt _build)
         run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
@@ -3477,6 +3312,9 @@ jobs:
           restore-keys: |
             ${{ needs.prebuild-mix.outputs.build-test-restore }}
 
+      - name: Put the :test NIF back
+        run: ci/bin/test-nif restore priv
+
       - name: Containerized mix with the pg_repack client
         run: |
           builder=$(bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}")
@@ -3536,7 +3374,7 @@ jobs:
     # fingerprint skip (skip-storage-database = elixir-src+migrations+docker-image;
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3664,16 +3502,10 @@ jobs:
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-storage-database }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record storage-database
 
 
   lint:
-    needs: [fingerprint, prebuild-mix]
+    needs: fingerprint
     # Skip on cross-repo plugin dispatch — plugin can't regress backend lints.
     # Per-job fingerprint skip (skip-lint) is safe even though a coarse cache-hit
     # was historically NOT trusted (it once let credo/sobelow regressions merge):
@@ -3686,70 +3518,29 @@ jobs:
     # verdict), which no content hash can model — the 06:00 nightly is a
     # genuine full run and bounds that exposure at 24h.
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-lint != 'true'
-    # Same pool as prebuild-mix (fingerprint's mix-pool). Dialyzer is CPU and
-    # memory hungry only on a cold PLT; it crashed the BEAM in the 2026-07-15
-    # run as a co-tenant of unit-tests and e2e, which the `light` pool never
-    # hosts. A warm-cache lint (median 1.4 min) is not worth a heavy slot.
-    runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
+    # GitHub-hosted: Dialyzer took 407 s median on FastRaid (`light`), and on
+    # the `heavy` hosts this gate would queue behind the e2e shards.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          clean: false  # Preserve _build/ and deps/ for incremental compilation
+          fetch-depth: 0  # hosted-mix needs last-commit times
 
-      # Restore prebuild-mix caches. deps + _build/dev populate ahead of
-      # any mix command, so the redundant compile + deps.get is skipped
-      # below. The Compile step then becomes a fast --warnings-as-errors
-      # re-validation (no --force; cache was built warnings-clean).
-      - name: Restore deps cache
-        id: cache-deps
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      - name: Compiled mix (:dev)
+        id: mix
+        uses: ./.github/actions/hosted-mix
         with:
-          path: deps
-          key: ${{ needs.prebuild-mix.outputs.deps-key }}
-          restore-keys: |
-            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
+          mix-env: dev
 
-      - name: Restore _build/dev cache
+      - name: Restore Dialyzer PLT
+        id: plt
         uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: |
-            _build/dev
-            priv/native
-          key: ${{ needs.prebuild-mix.outputs.build-dev-key }}
-          restore-keys: |
-            ${{ needs.prebuild-mix.outputs.build-dev-restore }}
-
-      - name: Containerized mix (reuse the prebuilt _build)
-        # prebuild-mix compiles at /app inside engram-mix-builder:ci. Bare-metal
-        # mix here sees a different project root and OTP patch, so it threw the
-        # restored _build away and recompiled everything plus the Rust NIF. This
-        # puts ci/bin/mix (same image, same /app mount) first on PATH.
-        # See docs/context/ci-mix-compile-cache-runner-path.md.
-        run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
-
-      - name: Fetch deps (if missing or lockfile changed)
-        # Don't gate on `[ -d deps ]` — actions/cache's `restore-keys`
-        # fallback can populate deps/ from a stale cache when the
-        # exact-key match fails (any lockfile change). Use the cache
-        # step's `cache-hit` output, which is 'true' only on exact
-        # match; restore-keys partial hits leave it ''.
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: mix deps.get
-
-      - name: Cache Dialyzer PLT
-        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: priv/plts
-          key: ${{ runner.os }}-dialyzer-v2-${{ needs.prebuild-mix.outputs.beam-tag }}-${{ hashFiles('mix.lock') }}
-          restore-keys: ${{ runner.os }}-dialyzer-v2-${{ needs.prebuild-mix.outputs.beam-tag }}-
+          key: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-${{ hashFiles('mix.lock') }}
+          restore-keys: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-
 
       # ── Quality gates ──
       # Phase 1: all checks informational (continue-on-error: true).
@@ -3790,6 +3581,16 @@ jobs:
         # already compiled with --warnings-as-errors. This re-runs as a
         # safety net (incremental no-op when nothing changed).
         run: mix compile --warnings-as-errors
+
+      - name: Start Dialyzer (background)
+        # The longest check here: run it beside the others. The "Dialyzer" step
+        # below waits for it and reports it.
+        id: dialyzer
+        run: |
+          mkdir -p priv/plts
+          rm -f "$RUNNER_TEMP/dialyzer.rc"
+          nohup bash -c 'rc=0; mix dialyzer --quiet || rc=$?; echo "$rc" > "$RUNNER_TEMP/dialyzer.rc"' \
+            > "$RUNNER_TEMP/dialyzer.log" 2>&1 < /dev/null &
 
       - name: Credo (strict)
         run: mix credo --strict
@@ -3936,17 +3737,88 @@ jobs:
           PY
 
       - name: Dialyzer
+        id: dialyzer-result
+        # Also after another check failed, so one run reports every finding.
+        if: ${{ !cancelled() && steps.dialyzer.outcome == 'success' }}
+        timeout-minutes: 20
         run: |
-          mkdir -p priv/plts
-          mix dialyzer --quiet
+          until [ -s "$RUNNER_TEMP/dialyzer.rc" ]; do sleep 1; done
+          cat "$RUNNER_TEMP/dialyzer.log"
+          exit "$(cat "$RUNNER_TEMP/dialyzer.rc")"
 
+      # Not the one-step cache action: it saves only when the whole job is
+      # green, so a red Credo made the next push build the PLT again (4 min).
+      - name: Save Dialyzer PLT
+        if: ${{ !cancelled() && steps.dialyzer-result.outcome == 'success' && steps.plt.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ steps.plt.outputs.cache-primary-key }}
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
+      - name: Save deps + _build/dev
+        if: ${{ !cancelled() && steps.mix.outcome == 'success' && steps.mix.outputs.save == 'true' }}
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            deps
+            _build/dev
+            priv/native
+          key: ${{ steps.mix.outputs.cache-key }}
+
+  # Fingerprint markers for the gates. Only this job and the e2e collectors may
+  # write packages: a build script or npm package in `native` or a shard must
+  # not hold that token. Apart from record-pass, which waits for e2e. `ci`
+  # waits for this (not for its result): a merge that beat the markers would
+  # rerun these gates on main, where one flake blocks the image.
+  record-gates:
+    needs: [fingerprint, lint, frontend-lint, unit-tests, native, native-arm64, storage-database]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.native.result == 'success' || needs.storage-database.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass markers (ci/fingerprint/store.sh)
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Record lint
+        if: needs.lint.result == 'success'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-lint }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record lint
+
+      - name: Record unit-tests
+        if: needs.unit-tests.result == 'success'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-unit-tests }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record unit-tests
+
+      # `ran`: the job's path guard can skip every check and still be green.
+      - name: Record frontend-lint
+        if: needs.frontend-lint.result == 'success' && needs.frontend-lint.outputs.ran == 'true'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-frontend-lint }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
+
+      # Both CPUs: the marker skips both jobs.
+      - name: Record native
+        if: needs.native.result == 'success' && needs.native-arm64.result == 'success'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
+
+      - name: Record storage-database
+        if: needs.storage-database.result == 'success'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-storage-database }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record storage-database
 
   # ── Hygiene checks (folded from lint.yml + frontend-audit.yml) ──
   # Run on every trigger except cross-repo plugin dispatch (plugin
@@ -3959,7 +3831,6 @@ jobs:
   # `needs:` — preserves their pre-fold "informational, not required"
   # protection-rule semantic. Promote to required by adding to the
   # aggregator + updating ruleset 16309248.
-
   static-checks:
     name: static checks
     # One runner slot for the small independent gates that used to be five
@@ -3972,7 +3843,8 @@ jobs:
     #     there; create-github-app-token ERRORS rather than skips, and
     #     Dependabot never touches legal docs)
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
@@ -3987,6 +3859,10 @@ jobs:
           # check + the audit path-filter guard). depth=50 is plenty for
           # PR-sized diffs and avoids the full clone cost.
           fetch-depth: 50
+
+      # The self-checks parse this workflow with PyYAML.
+      - name: PyYAML is available
+        run: python3 -c 'import yaml' || python3 -m pip install --quiet --break-system-packages pyyaml==6.0.3
 
       - name: Forbid TODO*.md files
         run: |
@@ -4066,6 +3942,8 @@ jobs:
           bash test/scripts/tag_message_test.sh
           bash test/scripts/check_floor_tag_on_main_test.sh
           bash test/scripts/deploy_prod_floor_wiring_test.sh
+          bash test/scripts/release_gate_verdict_test.sh
+          bash test/scripts/marker_store_test.sh
           # cron.yml's cargo audit needs a warm index or skips yanked crates.
           bash test/scripts/cargo_audit_index_test.sh
 
@@ -4133,7 +4011,9 @@ jobs:
       - name: _build cache key scoping self-check
         # Guards ci/bin/build-cache-keys: prefix restores may only reuse main or
         # the PR's own branch (#2827).
-        run: bash test/scripts/build_cache_keys_test.sh
+        run: |
+          bash test/scripts/build_cache_keys_test.sh
+          bash test/scripts/test_nif_test.sh
 
       - name: Release image publish verdict self-check
         # Guards ci/bin/image-publish-verdict: deploy-prod.yml must not pin a
@@ -4170,6 +4050,19 @@ jobs:
       - name: runner pool self-check
         # Short jobs off `heavy`, CPU hogs on it (fingerprint's mix-pool).
         run: bash test/scripts/runner_pool_test.sh
+
+      - name: Migration detection self-test
+        run: bash test/scripts/changed_migrations_test.sh
+
+      - name: CI shards self-check
+        # Every partition runs once per CPU, and each collector goes red with a shard.
+        run: bash test/scripts/ci_shards_test.sh
+
+      - name: embedder wait self-check
+        run: bash test/scripts/wait_embedder_test.sh
+
+      - name: pre-push hook self-check
+        run: bash test/scripts/pre_push_hook_test.sh
 
       - name: main push e2e self-check
         # e2e skips after a merge, but not on nightly or the release gate.
@@ -4342,6 +4235,7 @@ jobs:
           HOME: ${{ runner.temp }}
         with:
           bun-version: ${{ steps.bun.outputs.version }}
+          no-cache: true  # the cache upload took 1-5 min (github-cache-upload-cliff.md)
 
       # Guard the HOME override above: if someone drops it, setup-bun goes back
       # to rewriting the shared binary and this fails before anything else does.
@@ -4462,10 +4356,16 @@ jobs:
     # the queue commit always sits on top of main's tip, so a PR queued
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    # prebuild-mix skips itself when no migration changed. A failed one skips
+    # this job, and `ci` counts that as red.
+    if: >-
+      ${{ !cancelled() && needs.fingerprint.result == 'success' &&
+      ((github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group') &&
+      (needs.prebuild-mix.result == 'success' || needs.prebuild-mix.result == 'skipped') }}
     # Not `light`: on a migration PR the N-1 compat step compiles the app and
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
-    runs-on: [self-hosted, linux, x64, isolated]
+    # Without a migration only git and bash checks run: any GitHub VM will do.
+    runs-on: ${{ fromJSON(needs.fingerprint.outputs.migrations == 'false' && '["ubuntu-24.04"]' || '["self-hosted", "linux", "x64", "isolated"]') }}
     needs: [fingerprint, prebuild-mix]
     permissions:
       contents: read
@@ -4498,20 +4398,7 @@ jobs:
       - name: Detect migration touches
         id: detect
         run: |
-          # Fetch main FULLY (checkout is fetch-depth:0). The previous
-          # `--depth=1` left main shallow, so `origin/main...HEAD` couldn't
-          # resolve a merge-base and `git diff` fell back to the empty tree —
-          # making EVERY file (incl. all existing migrations) look added, so
-          # the gates ran on non-migration PRs. Compute the base
-          # explicitly and fail loud if it can't, rather than guessing. (#718)
-          git fetch -q origin main
-          base=$(git merge-base FETCH_HEAD HEAD)
-          if [ -z "$base" ]; then
-            echo "::error::Could not compute merge-base with origin/main — cannot determine migration touches."
-            exit 1
-          fi
-          changed=$(git diff --name-only --diff-filter=ACMR \
-            "$base" HEAD -- 'priv/repo/migrations/*.exs')
+          changed=$(ci/bin/changed-migrations ACMR)
           if [ -z "$changed" ]; then
             echo "touches=false" >> "$GITHUB_OUTPUT"
             echo "No migration changes on this branch - migration gates skipped."
@@ -4526,8 +4413,7 @@ jobs:
             # bodies cut out (an additive migration's reversal is not a drop),
             # case-insensitive so a raw `DROP COLUMN` in execute/1 is seen, and
             # a `*_drops.exs` name always counts.
-            added=$(git diff --name-only --diff-filter=A \
-              "$base" HEAD -- 'priv/repo/migrations/*.exs')
+            added=$(ci/bin/changed-migrations A)
             drops=false
             for f in $added; do
               case "$f" in *_drops.exs) drops=true ;; esac
@@ -4944,7 +4830,7 @@ jobs:
     # Skip on cross-repo plugin dispatch — the plugin cannot regress the
     # Python harness.
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: ubuntu-24.04
     # The e2e/ tree had no lint step at all (#946), so dead imports and unused
     # bindings shipped unnoticed — including two isolation tests that captured
     # an attacker's HTTP status and never asserted on it.
@@ -4988,15 +4874,30 @@ jobs:
         working-directory: e2e
         run: python3 -m ruff check --output-format=github .
 
-  frontend-lint:
-    name: frontend lint+types+unit
+  frontend-shard:
+    name: frontend shard (${{ matrix.shard }})
     # Skip on cross-repo plugin dispatch — the plugin cannot regress the SPA.
     # Fingerprinted: skips when this exact frontend/ + email-strings content
     # already passed (any branch, incl. the squash-merge to main).
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
-    # The full SPA PR gate, one bun install:
+    # GitHub-hosted: vitest took 8 min on FastRaid (`light`), and the `heavy` hosts
+    # are for e2e. `record-gates` saves the marker.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      # Every red test in one run, not only the first shard's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SHARDS: "2"  # length of matrix.shard; ci_shards_test.sh pins it
+    # One key per shard: each runs the guard itself, and `origin/main` can move
+    # between them. Matrix outputs merge by key.
+    outputs:
+      ran1: ${{ steps.guard.outputs.ran1 }}
+      ran2: ${{ steps.guard.outputs.ran2 }}
+    # The full SPA PR gate; shard 1 also runs the static checks:
     #   - Biome lint + format check (`bun run ci` → `biome ci .`) with
     #     --error-on-warnings, so every enabled rule and any format drift
     #     fails the PR. The ruleset is curated max-strict with a ratchet
@@ -5019,6 +4920,7 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             echo "On main — running lint unconditionally."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch origin main --depth=50 >/dev/null 2>&1 || true
@@ -5033,6 +4935,7 @@ jobs:
           else
             echo "frontend/ changed — running lint."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Resolve latest ourselves for the same reason as static-checks above: a
@@ -5051,6 +4954,7 @@ jobs:
           HOME: ${{ runner.temp }}
         with:
           bun-version: ${{ steps.bun.outputs.version }}
+          no-cache: true  # the cache upload took 1-5 min (github-cache-upload-cliff.md)
 
       # A lockfile resolved on a machine with a global `registry=` bakes that
       # LAN host into every tarball URL, which works for us and is unusable
@@ -5063,7 +4967,7 @@ jobs:
       # (oven-sh/bun#18411). It only takes effect while the lockfile stays
       # portable, which is exactly what this step enforces.
       - name: No private-registry URLs in bun.lock
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -5077,10 +4981,10 @@ jobs:
       - name: Install frontend deps
         if: steps.guard.outputs.skip != 'true'
         working-directory: frontend
-        run: bun install --frozen-lockfile --registry http://10.0.20.214:4873
+        run: bun install --frozen-lockfile
 
       - name: Biome check (lint + format, --error-on-warnings)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run ci
 
@@ -5090,7 +4994,7 @@ jobs:
       # these runners don't have — bun run executes the local bin under bun,
       # the same mechanism deploy-frontend's build:saas already relies on.
       - name: Typecheck (tsc --noEmit)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run tsc --noEmit
 
@@ -5111,7 +5015,7 @@ jobs:
         working-directory: frontend
         run: |
           echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg)"
-          bun run test --maxWorkers=3
+          bun run test --maxWorkers=3 "--shard=${{ matrix.shard }}/$SHARDS"
 
       # Dockerfile:42-46 exists so self-host images never carry the SaaS
       # PostHog token. That's a comment, not an enforcement — this proves it
@@ -5134,7 +5038,7 @@ jobs:
       # third-party SDK's own source, not a real leak. The key is the actual
       # secret and the only thing that turns that inert code live.
       - name: Self-host bundle carries no PostHog key leakage, initial JS under budget
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -5154,79 +5058,73 @@ jobs:
           # stays under budget (scripts/check-bundle-budget.ts).
           bun scripts/check-bundle-budget.ts "$OUT"
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk). Only when
-      # the job actually ran its checks (the path guard can skip them all).
-      - name: Record pass marker
-        if: success() && steps.guard.outputs.skip != 'true' && github.event_name != 'schedule'
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-frontend-lint }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
+  # Keeps the name the two shards replaced, so the required check is unchanged.
+  frontend-lint:
+    name: frontend lint+types+unit
+    needs: [fingerprint, frontend-shard]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ran: ${{ needs.frontend-shard.outputs.ran1 == 'true' && needs.frontend-shard.outputs.ran2 == 'true' }}
+    steps:
+      - name: Every frontend shard passed
+        run: |
+          echo "frontend-shard=${{ needs.frontend-shard.result }}"
+          [ "${{ needs.frontend-shard.result }}" = success ]
 
-
-  e2e-browser:
-    # Runs in parallel with the Obsidian suites on a `heavy` runner (max 2
-    # heavy suites per VM — see the e2e-clerk runs-on comment). The old
-    # needs-chain serialization behind clerk+crdt (#355) is retired: with two
-    # runner VMs there are enough heavy slots for all three suites at once.
-    # Needs-set matches e2e-clerk (see its needs comment: shared set = one
-    # run-graph cluster of the e2e family). This suite consumes prebuild-mix
-    # (boots Phoenix from _build); prebuild-ci-image is unconsumed here, so it
-    # is not in needs (waiting on it cost 1.5-5 min of wall-clock per PR).
-    # lint: same red-lint stop as e2e-clerk. lint SKIPS on a fingerprint
-    # marker hit, and a skipped need would auto-skip this job under the
-    # implicit success(), so the `if:` uses !cancelled() and restates the old
-    # implicit check for fingerprint + prebuild-mix explicitly (on
-    # repository_dispatch prebuild-mix skips and this suite must skip too).
-    needs: [fingerprint, prebuild-mix, lint]
-    # Skip on cross-repo plugin dispatch — Playwright targets backend's React
-    # frontend, which the plugin (separate repo) cannot affect.
-    # Also skip via the per-job fingerprint (skip-e2e-browser =
-    # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
+  e2e-browser-shard:
+    # The Playwright suite, one worker per machine (playwright.config.ts: two
+    # specs on one machine starve each other and flake), so it is split over
+    # machines. GitHub-hosted: on `heavy` it queued 10 min to run for 7
+    # (2026-12-22). ci_shards_test.sh checks that the args below cover every
+    # project in playwright.config.ts. `e2e-browser` collects the shards.
+    needs: fingerprint
+    # Skip on cross-repo plugin dispatch: Playwright targets the backend's
+    # React frontend, which the plugin cannot affect.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && needs.lint.result != 'failure' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
-
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: local-1, args: "--project=local --shard=1/2"}
+          - {suite: local-2, args: "--project=local --shard=2/2"}
+          - {suite: clerk, args: "--project=clerk"}
+          - {suite: ios-lighthouse, args: "--project=ios --project=lighthouse"}
     env:
-      PG_CONTAINER: engram-e2e-browser-${{ github.run_id }}
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
+      PG_CONTAINER: pg-browser
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          clean: false
+          fetch-depth: 0  # hosted-mix needs last-commit times
 
-      # Restore prebuild-mix caches so `mix phx.server` (spawned by
-      # Playwright's webServer config) reuses compiled BEAM files
-      # instead of recompiling at boot.
-      - name: Restore deps cache
-        id: cache-deps
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      # Playwright's webServer runs `mix phx.server` from this build. `lint`
+      # saves the cache it starts from.
+      - name: Compiled mix (:dev)
+        uses: ./.github/actions/hosted-mix
         with:
-          path: deps
-          key: ${{ needs.prebuild-mix.outputs.deps-key }}
-          restore-keys: |
-            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
+          mix-env: dev
 
-      - name: Restore _build/dev cache
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      - name: Resolve latest bun version
+        id: bun
+        uses: ./.github/actions/resolve-bun-version
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          path: |
-            _build/dev
-            priv/native
-          key: ${{ needs.prebuild-mix.outputs.build-dev-key }}
-          restore-keys: |
-            ${{ needs.prebuild-mix.outputs.build-dev-restore }}
+          bun-version: ${{ steps.bun.outputs.version }}
+          no-cache: true  # the cache upload took 1-5 min (github-cache-upload-cliff.md)
+
+      - name: Install frontend deps + Playwright
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright install chromium
 
       - name: Allocate dynamic ports
         id: ports
@@ -5257,18 +5155,9 @@ jobs:
       - name: Start ephemeral postgres
         id: pg
         run: |
-          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            PG_IMAGE="${LOCAL_REGISTRY}/postgres:18.4"
-            docker pull "$PG_IMAGE" 2>/dev/null || PG_IMAGE="postgres:18.4"
-          else
-            PG_IMAGE="postgres:18.4"
-          fi
-          # Retry on ephemeral-port race with sibling runners (see unit-tests).
           # Private network: Phoenix runs in the mix builder container (ci/bin/mix)
           # and reaches postgres as `pg` here; the host (db-cleanup.ts) keeps
           # using the published port.
-          docker network rm "$PG_CONTAINER-net" 2>/dev/null || true
           ci/bin/ci-docker network create "$PG_CONTAINER-net" >/dev/null
           echo "MIXW_NETWORK=$PG_CONTAINER-net" >> "$GITHUB_ENV"
           echo "MIXW_DATABASE_URL=postgresql://engram:engram@pg:5432/engram_dev" >> "$GITHUB_ENV"
@@ -5283,28 +5172,11 @@ jobs:
             --health-timeout 3s \
             --health-retries 10 \
             --tmpfs /var/lib/postgresql \
-            "$PG_IMAGE"
+            postgres:18.4
           PG_PORT=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)
           echo "pg_port=$PG_PORT" >> "$GITHUB_OUTPUT"
           echo "Postgres on port $PG_PORT"
           ci/bin/ci-docker show-labels "$PG_CONTAINER"
-
-      - name: Containerized mix (reuse the prebuilt _build)
-        # Same as unit-tests/lint: mix (including Playwright's `mix phx.server`
-        # webServers) runs in the prebuild-mix image at /app, so the restored
-        # _build is used instead of recompiled. MIXW_NETWORK (set above) makes
-        # ci/bin/mix publish $PORT, which a host-network container can't do
-        # under rootless docker. See docs/context/ci-mix-compile-cache-runner-path.md.
-        run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
-
-      - name: Fetch deps (if missing or lockfile changed)
-        # Don't gate on `[ -d deps ]` — actions/cache's `restore-keys`
-        # fallback can populate deps/ from a stale cache when the
-        # exact-key match fails (any lockfile change). Use the cache
-        # step's `cache-hit` output, which is 'true' only on exact
-        # match; restore-keys partial hits leave it ''.
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: mix deps.get
 
       - name: Wait for DB + ecto setup
         env:
@@ -5321,27 +5193,18 @@ jobs:
           mix engram.prepare_database
           mix ecto.migrate
 
-      - name: Install frontend deps + Playwright
-        working-directory: frontend
-        run: |
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun install --frozen-lockfile --registry http://10.0.20.214:4873
-          bunx playwright install chromium
-
       # e2e/lighthouse.spec.ts audits the PRODUCTION bundle Phoenix serves at
       # `/` (priv/static/app): the Vite dev server injects CSS from JS and
       # reports a layout shift production never has. The other specs use Vite
       # and are unaffected. Self-host shape, to match the `local` project.
       #
-      # Writing priv/static/app here is safe for the [clerk] project in this
-      # same job: it runs against its own Vite dev server, never this bundle.
       # Plain `vite build`, not build:selfhost: the legal-manifest and tsc
       # checks it chains are already gated in frontend-lint, and no PostHog
       # key is set in this job for its key-clearing to matter.
       - name: Build SPA for the Lighthouse spec
+        if: matrix.suite == 'ios-lighthouse'
         working-directory: frontend
         run: |
-          export PATH="$HOME/.bun/bin:$PATH"
           bunx vite build --mode selfhost
 
       - name: Run Playwright tests
@@ -5369,10 +5232,14 @@ jobs:
           PW_LOCAL_VITE_PORT: ${{ steps.ports.outputs.pw_local_vite_port }}
           PW_CLERK_BACKEND_PORT: ${{ steps.ports.outputs.pw_clerk_backend_port }}
           PW_CLERK_VITE_PORT: ${{ steps.ports.outputs.pw_clerk_vite_port }}
-          VITE_CLERK_PUBLISHABLE_KEY: ${{ secrets.VITE_CLERK_PUBLISHABLE_KEY }}
-          E2E_CLERK_SECRET_KEY: ${{ secrets.E2E_CLERK_SECRET_KEY }}
-          CLERK_JWKS_URL: ${{ secrets.CLERK_JWKS_URL }}
-          CLERK_ISSUER: ${{ secrets.CLERK_ISSUER }}
+          # Set only where the [clerk] tests run: with it, playwright.config.ts
+          # boots a second Phoenix and Vite.
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ matrix.suite == 'clerk' && secrets.VITE_CLERK_PUBLISHABLE_KEY || '' }}
+          E2E_CLERK_SECRET_KEY: ${{ matrix.suite == 'clerk' && secrets.E2E_CLERK_SECRET_KEY || '' }}
+          SUITE_ARGS: ${{ matrix.args }}
+          SUITE: ${{ matrix.suite }}
+          CLERK_JWKS_URL: ${{ matrix.suite == 'clerk' && secrets.CLERK_JWKS_URL || '' }}
+          CLERK_ISSUER: ${{ matrix.suite == 'clerk' && secrets.CLERK_ISSUER || '' }}
           # The per-locale i18n specs (all locales x 3 specs, ~45+ tests, 7-9
           # min) run on the nightly only: not on PR/main pushes and not on the
           # release-v* gate's force_full dispatch (too slow for every release).
@@ -5380,9 +5247,14 @@ jobs:
           E2E_ALL_LOCALES: ${{ github.event_name == 'schedule' && '1' || '' }}
           CI: "true"
         run: |
-          export PATH="$HOME/.bun/bin:$PATH"
           set -o pipefail
-          bunx playwright test 2>&1 | tee "$RUNNER_TEMP/playwright.log"
+          # Without the credentials the [clerk] tests skip themselves and pass.
+          if [ "$SUITE" = clerk ] && { [ -z "$VITE_CLERK_PUBLISHABLE_KEY" ] || [ -z "$E2E_CLERK_SECRET_KEY" ]; }; then
+            echo "::error::Clerk credentials are missing: the [clerk] tests would be skipped"
+            exit 1
+          fi
+          # shellcheck disable=SC2086  # SUITE_ARGS is a list of flags
+          bunx playwright test $SUITE_ARGS 2>&1 | tee "$RUNNER_TEMP/playwright.log"
           # A skipped Vite dep scan means deps are found mid-test, and each
           # find full-reloads the page (#3121). Fail loudly instead of flaking.
           if grep -q "Failed to run dependency scan" "$RUNNER_TEMP/playwright.log"; then
@@ -5394,30 +5266,37 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-artifacts-${{ github.sha }}
+          name: playwright-artifacts-${{ matrix.suite }}-${{ github.sha }}
           path: |
             frontend/playwright-report/
             frontend/test-results/
           retention-days: 7
 
-      - name: Tear down
-        if: always()
+  e2e-browser:
+    needs: [fingerprint, e2e-browser-shard]
+    # Same condition as the shards, so it skips only when they do. The release
+    # gate (deploy-prod.yml) reads this job's name.
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass marker
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
         run: |
-          # Phoenix containers Playwright failed to stop (a SIGKILLed docker CLI
-          # leaves its container running).
-          docker ps -aq --filter "label=engram-mixw=${{ github.run_id }}-${{ github.job }}" | xargs -r docker rm -f >/dev/null 2>&1 || true
-          docker rm -fv "$PG_CONTAINER" 2>/dev/null || true
-          docker network rm "$PG_CONTAINER-net" 2>/dev/null || true
-          find /tmp -maxdepth 1 -name '.ff*.node' -mmin +60 -delete 2>/dev/null || true
+          echo "shards=${{ needs.e2e-browser-shard.result }}"
+          [ "${{ needs.e2e-browser-shard.result }}" = success ]
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
       - name: Record pass marker
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         # This marker covers English. The per-locale specs run only on the
         # nightly, which bypasses markers, so it can never skip them there.
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-browser }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-browser
 
   # #360 — prove the legal hashes agree across all three repos. The per-repo
@@ -5458,9 +5337,9 @@ jobs:
     # "e2e passed".
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
-    # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, arm64-exunit, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    # `ci` now waits for that build too. record-gates: see that job.
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-shard, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
+    runs-on: ubuntu-24.04
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
       # cron.yml sparse checkout on this runner would otherwise hide ci/bin.
@@ -5531,10 +5410,12 @@ jobs:
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
-            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
-            "arm64-exunit:${{ needs.arm64-exunit.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "exunit:${{ needs.exunit.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
+            "db-gates:${{ needs.db-gates.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
+            "frontend-shard:${{ needs.frontend-shard.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
             "storage-database:${{ needs.storage-database.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-storage-database == 'true' || needs.prebuild-ci-image.result == 'skipped' }}" \
@@ -5553,7 +5434,7 @@ jobs:
   ledger-append:
     if: always() && github.event_name == 'schedule'
     needs: [e2e-clerk, e2e-crdt, e2e-browser, headless-protocol]
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     permissions:
       contents: write
       issues: write   # auto-open/close a flaky-suite issue when a suite crosses the threshold
@@ -5597,18 +5478,19 @@ jobs:
 
           # Per-suite job duration from the Actions API (not exposed to a
           # downstream job otherwise). One list call for all three suites —
-          # well under the default 30-per-page, no pagination needed.
-          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs") || JOBS_JSON='{"jobs":[]}'
+          # 100 per page: a nightly has over 30 jobs.
+          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100") || JOBS_JSON='{"jobs":[]}'
 
           LINES=$(mktemp)
           for pair in "e2e-clerk:$EC" "e2e-crdt:$ED" "e2e-browser:$EB" "headless-protocol:$HP"; do
             suite="${pair%%:*}"
             result=$(norm_result "${pair#*:}")
             dur=$(printf '%s' "$JOBS_JSON" | jq -r --arg n "$suite" '
-              [.jobs[] | select(.name==$n)][0] |
-              if .started_at and .completed_at then
-                (((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)) | floor)
-              else 0 end') || dur=0
+              # The slowest shard, for a suite split over "<suite>-shard (N)" jobs.
+              [.jobs[] | select(.name==$n or (.name | startswith($n + "-shard"))) |
+               select(.started_at and .completed_at) |
+               (.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)] |
+              max // 0 | floor') || dur=0
             jq -nc --arg date "$DATE" --arg sha "$SHA" --arg run_id "$RUN_ID" \
                    --arg suite "$suite" --arg result "$result" --argjson duration_s "${dur:-0}" \
               '{date:$date, sha:$sha, workflow_run_id:$run_id, suite:$suite, result:$result, duration_s:$duration_s}' \
@@ -5734,34 +5616,21 @@ jobs:
   record-pass:
     if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass markers (ci/fingerprint/store.sh)
     steps:
-      # Markers live in LOCAL_REGISTRY (FastRaid 10.0.20.214:5001) as tiny
-      # `FROM scratch` images, NOT actions/cache — see fingerprint job for
-      # the ref-scoping bug that motivated the switch. A scratch image with
-      # a single file is ~few KB; the registry GCs orphan blobs but keeps
-      # tagged manifests indefinitely, so a stale marker only consumes the
-      # one referenced blob until a periodic prune job (out of scope).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Save backend marker to registry
         if: github.event_name != 'repository_dispatch'
         env:
           BACKEND_HASH: ${{ needs.fingerprint.outputs.backend-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — backend marker not saved"
-            exit 0
-          fi
-          TAG="${LOCAL_REGISTRY}/ci-pass:${BACKEND_HASH}"
-          WORKDIR=$(mktemp -d)
-          echo "passed at $(date -u +%FT%TZ) on ${GITHUB_SHA}" > "${WORKDIR}/marker.txt"
-          cat > "${WORKDIR}/Dockerfile" <<'EOF'
-          FROM scratch
-          COPY marker.txt /marker.txt
-          EOF
-          docker build -t "$TAG" "$WORKDIR" >/dev/null
-          docker push "$TAG"
-          rm -rf "$WORKDIR"
-          echo "::notice::Saved backend marker $TAG"
+          . ci/fingerprint/store.sh
+          marker_put ci-pass "$BACKEND_HASH" || echo "::warning::backend marker not saved"
 
       # The e2e-hash marker lets a later run skip e2e-clerk, so e2e-clerk must
       # have actually RUN green here, and no other suite may have failed. `ci`
@@ -5775,29 +5644,16 @@ jobs:
           && !contains(fromJSON('["failure","cancelled"]'), needs.e2e-browser.result)
         env:
           E2E_HASH: ${{ needs.fingerprint.outputs.e2e-hash }}
-          PLUGIN_SHA: ${{ needs.fingerprint.outputs.plugin-sha }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — e2e marker not saved"
-            exit 0
-          fi
-          TAG="${LOCAL_REGISTRY}/ci-e2e-pass:${E2E_HASH}"
-          WORKDIR=$(mktemp -d)
-          echo "passed at $(date -u +%FT%TZ) on ${GITHUB_SHA} (plugin ${PLUGIN_SHA})" > "${WORKDIR}/marker.txt"
-          cat > "${WORKDIR}/Dockerfile" <<'EOF'
-          FROM scratch
-          COPY marker.txt /marker.txt
-          EOF
-          docker build -t "$TAG" "$WORKDIR" >/dev/null
-          docker push "$TAG"
-          rm -rf "$WORKDIR"
-          echo "::notice::Saved e2e marker $TAG"
+          . ci/fingerprint/store.sh
+          marker_put ci-e2e-pass "$E2E_HASH" || echo "::warning::e2e marker not saved"
 
 
   report-e2e-to-plugin:
     if: always() && github.event_name == 'repository_dispatch'
     needs: [e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     steps:
       - name: Generate App token
         id: app-token
@@ -5865,7 +5721,11 @@ jobs:
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
     environment: release  # release credentials; admits main + release-v* only
-    runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
+    # GitHub-hosted, like its arm64 twin: on our heavy pool it waited 2.5 to
+    # 8 min for a runner on each merge (2026-12-22), and staging waited
+    # with it. It also pushes from GitHub's network, not our ~1 MB/s uplink.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
     # job-level here): don't cancel an in-flight push — every main commit
     # gets its own `sha-` tag in ECR + (when bumped) its own semver in
@@ -5895,17 +5755,6 @@ jobs:
       contents: read
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # need tags for `git describe --exact-match` (vtag)
@@ -5960,10 +5809,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      # Host daemon on the runner has Docker 29's containerd-snapshotter enabled,
-      # whose push client hits GHCR with `405 Not Allowed` on /blobs/uploads/.
-      # docker-container driver runs buildkit in an isolated container with its
-      # own push path, sidestepping the host daemon entirely.
       - name: Set up Docker Buildx
         if: steps.version.outputs.decision == 'build'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -5977,53 +5822,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Local FS cache on the self-hosted runner — bounded by disk speed
-      # instead of GHCR latency. The old registry cache fetched every layer
-      # over HTTPS on every build; local cache is ~10× faster for cache hits.
-      # Pre-fold, ECR built without this cache (cold every time); ECR push
-      # now benefits from the same warm layers GHCR has used since #391.
-      #
-      # On runs-on/cache (LAN MinIO), NOT actions/cache, for exactly the
-      # reason deps/_build moved there (see "Cache deps/" above). This
-      # export is ~1.15GB at mode=max. The GitHub cache backend restored it
-      # at ~13 MB/s but SAVED at ~1.4 MB/s from these runners, and the save
-      # fires only when the key misses, so the cost was invisible on a
-      # normal merge and 14 MINUTES of post-step upload on any push that
-      # touched Dockerfile/mix.lock/bun.lock. The old note here carved buildx
-      # out of the MinIO migration as a "separate Docker-layer concern", but
-      # the bottleneck was never the content, it was the uplink: same bytes,
-      # same ~10 Mbps ceiling. Restore AND save must move together (an S3
-      # save paired with a GitHub restore is a guaranteed miss); they are the
-      # same action plus its post step, so swapping the `uses:` moves both.
-      # NOT /tmp: on the self-hosted runners /tmp is a 4GB RAM-backed tmpfs,
-      # and this scheme deliberately holds TWO copies of a ~1.2GB cache at
-      # once (src + dest, swapped after the build). Add the ~600MB of bunx /
-      # node-compile caches other jobs leave in /tmp and the export ran out of
-      # space mid-push: "no space left on device" AFTER 89s of pushing layers,
-      # which cancels the whole build. The root filesystem had 35GB free the
-      # entire time. RUNNER_TEMP is on that disk, and — being per-runner —
-      # it also stops two concurrent image builds on one VM from sharing a
-      # single fixed cache path.
-      #
-      # runner.temp, not runner.workspace: the latter is undocumented (the
-      # runner context exposes name/os/arch/temp/tool_cache/debug/environment)
-      # and an empty expansion here would silently aim the cache at /buildx-cache.
-      # This job only runs on a main PUSH, so it cannot be proven on the PR —
-      # which is exactly when you take the documented spelling. On these
-      # runners RUNNER_TEMP is <runner>/_work/_temp: per-runner, and on the
-      # ext4 root with 34GB free.
-      - name: Restore buildx cache
-        if: steps.version.outputs.decision == 'build'
-        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: ${{ runner.temp }}/buildx-cache
-          # v2: the cached archive records the absolute path it was saved
-          # from, so moving off /tmp needs a new key rather than a restore
-          # that half-lands. Costs exactly one cold build.
-          key: buildx-v2-${{ runner.os }}-${{ hashFiles('Dockerfile', 'mix.lock', 'frontend/bun.lock') }}
-          restore-keys: |
-            buildx-v2-${{ runner.os }}-
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -6041,8 +5839,11 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          cache-from: type=local,src=${{ runner.temp }}/buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
+          # One GHCR tag, overwritten by each build, as buildcache-arm64 is. A
+          # failed export must not fail a publish. No HEX_MIRROR: it is a LAN
+          # address, and the Dockerfile falls back to repo.hex.pm.
+          cache-from: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64
+          cache-to: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64,mode=max,image-manifest=true,ignore-error=true
           # By digest, untagged: see "NO tags here" above.
           outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
@@ -6071,17 +5872,6 @@ jobs:
             # bundle no longer carries a DSN, so it emits no events, and
             # uploading its source maps would spend the token on artifacts
             # nothing will ever match. Both halves move to the SaaS build.
-            HEX_MIRROR=${{ env.HEX_MIRROR }}
-
-      # Atomically swap new cache over old. actions/cache@v6 has no built-in
-      # rotation; without this step the cache grows unbounded across runs.
-      - name: Rotate buildx cache
-        if: steps.version.outputs.decision == 'build' && always()
-        run: |
-          if [ -d "${{ runner.temp }}/buildx-cache-new" ]; then
-            rm -rf "${{ runner.temp }}/buildx-cache"
-            mv "${{ runner.temp }}/buildx-cache-new" "${{ runner.temp }}/buildx-cache"
-          fi
 
       # Lift SENTRY_AUTH_TOKEN into a step output so the next two steps
       # can gate on it. GH Actions doesn't allow the `secrets` context in
@@ -6168,9 +5958,9 @@ jobs:
   #                        would delay every staging and prod publish.
   # mirror-image-to-ecr joins the two digests into one index.
   #
-  # The buildx layer cache is the GitHub cache (type=gha). Only main writes
-  # it, so PRs read main's warm cache without each adding its own ~1 GB entry
-  # to the repo's 10 GB cache budget.
+  # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
+  # has its own, `buildcache-amd64`). Only main writes
+  # it; PRs read it.
   image-arm64:
     needs: fingerprint
     if: |
@@ -6204,7 +5994,6 @@ jobs:
         uses: ./.github/actions/arm64-image
         with:
           push: "true"
-          cache-to: type=gha,scope=image-arm64,mode=max
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # ---------------------------------------------------------------------------
@@ -6576,6 +6365,70 @@ jobs:
         run: |
           gh pr merge --auto --squash --repo engram-app/engram-infra "$PR_NUMBER"
 
+  # Every branch's first build starts from main's hosted caches, and a push to
+  # main rarely builds: its markers were recorded on the PR. Without this, a
+  # mix.lock change left them missing until the nightly, and each new branch
+  # compiled from scratch (about 3 min a job, 2026-12-22). Gates nothing.
+  warm-hosted-caches:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: warm hosted caches (${{ matrix.env }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {env: dev, arch: x86}
+          - {env: test, arch: x86}
+          - {env: test, arch: arm64}
+    env:
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # hosted-mix needs last-commit times
+
+      - name: Compiled mix
+        id: mix
+        uses: ./.github/actions/hosted-mix
+        with:
+          mix-env: ${{ matrix.env }}
+
+      - name: Save deps + _build
+        if: steps.mix.outputs.save == 'true'
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            deps
+            _build/${{ matrix.env }}
+            priv/native
+          key: ${{ steps.mix.outputs.cache-key }}
+
+      # Same path and key as the lint job's PLT steps.
+      - name: Restore Dialyzer PLT
+        id: plt
+        if: matrix.env == 'dev'
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-${{ hashFiles('mix.lock') }}
+          restore-keys: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-
+
+      - name: Build Dialyzer PLT
+        if: matrix.env == 'dev' && steps.plt.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p priv/plts
+          mix dialyzer --plt
+
+      - name: Save Dialyzer PLT
+        if: matrix.env == 'dev' && steps.plt.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ steps.plt.outputs.cache-primary-key }}
+
   # Submit the Hex SBOM to GitHub's dependency-submission API after merge.
   # GitHub's static mix.lock parser silently fails on this repo (verified
   # 2026-05-22: the repo's SBOM contained 0 `pkg:hex` packages despite 200+
@@ -6598,7 +6451,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     permissions:
       contents: write
     steps:
@@ -6779,7 +6632,7 @@ jobs:
   alert-ci-failure:
     if: always() && needs.ci.result == 'failure' && (github.ref == 'refs/heads/main' || github.event_name == 'schedule')
     needs: [ci]
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     # Without a cap a hung step would hold the alert for the 6 h default.
     timeout-minutes: 10
     # actions: read lets GITHUB_TOKEN list this run's jobs and fetch job logs.

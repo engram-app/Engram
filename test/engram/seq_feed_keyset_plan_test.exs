@@ -6,14 +6,16 @@ defmodule Engram.SeqFeedKeysetPlanTest do
   # comparison `(seq, id) > ($s, $i)` is an index range on (vault_id, seq, id).
   use Engram.DataCase, async: true
 
+  import Engram.Fixtures, only: [insert_built!: 1]
+
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
 
   setup do
     user = insert(:user)
     vault = insert(:vault, user: user)
-    for _ <- 1..200, do: insert(:note, user: user, vault: vault)
-    for _ <- 1..200, do: insert(:attachment, user: user, vault: vault)
+    insert_built!(build_list(200, :note, user: user, vault: vault))
+    insert_built!(build_list(200, :attachment, user: user, vault: vault))
     %{user: user, vault: vault}
   end
 

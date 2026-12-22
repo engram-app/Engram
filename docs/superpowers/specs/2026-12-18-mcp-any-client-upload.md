@@ -27,7 +27,7 @@ fallback for the one above it:
 |---|---|---|
 | D1 | **One scope primitive, `Engram.Attachments.UploadLinks`.** A link row holds vault, destination folder prefix, max total bytes, max file count, expiry, the issuing credential, and live counters. L1 and L2 redeem it from a browser; L3 creates one of kind `import` as the authorization envelope of a pull. Every layer's upload goes through the same scope check inside `Direct.start/4`. | 4 |
 | D2 | **Two secrets, never the OAuth token.** The link token (in the URL fragment, maybe in a chat transcript) is single-use: redeeming it once returns a session token that lives only in the page's memory. A leaked link is dead after the first open. | 4.3 |
-| D3 | **The session token reaches exactly three routes**: direct `start`, `part-urls`, `complete`. It resolves only on routes that declare `token_surface: :upload_link`; every other route answers 401 for it. | 4.4 |
+| D3 | **The session token reaches exactly four routes**: direct `start`, `part-urls`, `complete`, and the write-only `POST /logs` (#3120). It resolves only on routes that declare `token_surface: :upload_link`; every other route answers 401 for it. | 4.4 |
 | D4 | **No new crypto and no DEK in the browser.** L1 and L2 reuse the existing client-sealed flow: the browser generates the per-file key, seals, PUTs to S3; the server wraps the key under the vault DEK at start, as today (`direct.ex:363, 719`). Nothing plaintext reaches S3. | 5 |
 | D5 | **Link uploads never overwrite.** A path that already holds a live attachment is refused `exists`; the page renames to `name (1).ext` and retries. A leaked link can add files, never replace or read them. | 4.5 |
 | D6 | **L2 is the L1 page in a different shell**, one Vite entry built twice (page and single-file widget). The widget's CORS origins are honoured only on the four link routes, never API-wide. If the host blocks WebAssembly or the CORS preflight fails, the widget shows the L1 link. | 6 |
@@ -219,16 +219,17 @@ leveled API key) minted before the change still resolves after it, and
 each site's new raw value keeps today's length (43 characters plus prefix;
 32 for the setup token).
 
-### 4.4 The session credential reaches three routes
+### 4.4 The session credential reaches four routes
 
 - `TokenResolver.resolve/2` gains one clause: an `eul_` token resolves only
   on surface `:upload_link`, to `{:ok, user, {:upload_link, link}}`, after
   checking `session_expires_at`, idle (`last_used_at`, bumped at most once
   a minute) and the issuer (as in redeem). On `:rest` and `:mcp` it is
   `{:error, :invalid_token}`.
-- `:upload_link` is `:rest` plus link tokens. Exactly three routes declare
+- `:upload_link` is `:rest` plus link tokens. Exactly four routes declare
   it: `POST /attachment-uploads/direct`, `POST /attachment-uploads/complete`,
-  `POST /attachment-uploads/:id/part-urls`. `download-targets` does not (it
+  `POST /attachment-uploads/:id/part-urls`, and `POST /logs` (#3120: the
+  widget's client logs, write only, under the caller's log line budget). `download-targets` does not (it
   is a read; its own scope, router.ex:836-841).
 - `Plugs.Auth` assigns `:upload_link`; `Permissions.vault_scope/1` returns
   `[{link.vault_id, :write}]` for it, so `VaultPlug` refuses any other
@@ -417,7 +418,8 @@ The allowlist (7.3) is seeded from it.
 
 - Tool `import_chat_files`, ChatGPT-only by metadata:
   `_meta: {"openai/fileParams": ["files"]}`, input `files` (array, 1 to
-  20, items `{download_url, file_id, name?, mime_type?}` per the probe),
+  20, items `{download_url, file_id, file_name?, mime_type?}`: ChatGPT
+  needs these exact names declared),
   `folder`, `vault_id`. Not read-only. Other hosts list it but cannot fill
   `files` from chat; the description says so and points to
   `create_upload_link`.
@@ -472,7 +474,7 @@ The allowlist (7.3) is seeded from it.
    The cap is `min(Billing.cap(user, :max_file_bytes), link bytes left)`
    and is enforced on bytes actually streamed, so a missing or lying
    length cannot pass it.
-5. Name and type: `name` arg, else `Content-Disposition` filename, else
+5. Name and type: `file_name` arg, else `Content-Disposition` filename, else
    `file_id`; basename only, sanitized like any attachment path. The first
    bytes are sniffed (8.3) before anything is stored.
 6. Up to `BodyLimits.max_bytes` (11,000,000): buffer, then
@@ -606,7 +608,7 @@ buffer or one 8 MiB part plus Mint buffers.
 | Threat | Control |
 |---|---|
 | Link leaks (shared chat, screenshot, transcript export) | single use; 15 min to redeem; after redeem the URL is dead (D2); write-only and no-overwrite (D5), so a thief can add at most the link's remaining files and bytes into one folder, never read, list or replace |
-| Session token leaks | lives only in page memory and `Authorization`; reaches three routes in one vault and folder; idle 30 min, absolute 6 h; dies with the issuing grant or key |
+| Session token leaks | lives only in page memory and `Authorization`; reaches three upload routes in one vault and folder, and log writes in that vault; idle 30 min, absolute 6 h; dies with the issuing grant or key |
 | Replay of redeem | `FOR UPDATE` + `redeemed_at IS NULL`; a race loses with `410` |
 | Replay of start/complete | existing idempotency by `client_upload_id`; counters reserve once |
 | Scope escalation: other vault | `VaultPlug` against `[{vault, :write}]` |
@@ -706,7 +708,7 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 **Primitive (P0)**
 - Redeem once: `200`; second redeem `410`; expired `410`; revoked grant
   `410`; unknown `410` with the same body (fails today: no route).
-- Session token on each of the three direct routes works; on every other
+- Session token on each of the three direct routes and `POST /logs` works; on every other
   route in `Router.__routes__()` it is `401` (route-table test; fails if a
   future route forgets the surface rule).
 - Wrong `X-Vault-ID` `403`; path outside folder `403
@@ -740,7 +742,7 @@ TDD; each test fails before its code. Targeted runs locally, full suite on CI.
 **L2 (P3, P4)**
 - `resources/read ui://engram/upload` returns the mime and CSP; flag off
   refuses it.
-- CORS: an `MCP_APP_ORIGINS` origin is echoed on the four link routes and
+- CORS: an `MCP_APP_ORIGINS` origin is echoed on the link routes and
   NOT on `/api/notes` or `/api/mcp` (fails today).
 - Matrix rows of 6.5, recorded in the PR.
 

@@ -815,35 +815,43 @@ defmodule Engram.Release do
             Metadata.with_category(:warning, :boot, [])
           )
         else
-          alter_role_password(repo, role, env_var, password, missing)
+          apply_role_password(repo, role, env_var, password, missing)
         end
 
         :ok
     end
   end
 
-  defp alter_role_password(repo, role, env_var, password, :alter) do
-    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
+  # :alter raises, so boot still fails on a role the app needs. A role
+  # provisioned outside the app (:skip_if_missing) is optional to boot: a
+  # failed ALTER (say the master lacks ADMIN OPTION on a role someone else
+  # re-created) must not crash-loop every task over a metrics scrape.
+  defp apply_role_password(repo, role, env_var, password, missing) do
+    case alter_role_password(repo, role, password) do
+      :ok ->
+        Logger.info(
+          "#{role} password applied from #{env_var}",
+          Metadata.with_category(:info, :boot, [])
+        )
 
-    Logger.info(
-      "#{role} password applied from #{env_var}",
-      Metadata.with_category(:info, :boot, [])
-    )
+      {:error, reason} ->
+        message = "#{role} password from #{env_var} not applied: #{reason}"
+
+        if missing == :alter, do: raise(message)
+
+        Logger.warning(message, Metadata.with_category(:warning, :boot, []))
+    end
   end
 
-  # A role provisioned outside the app is optional to boot: a failed ALTER
-  # (say the master lacks ADMIN OPTION on a role someone else re-created)
-  # must not crash-loop every task over a metrics scrape. The warning goes
-  # through Metadata.safe_reason/1 (severity, SQLSTATE, name): Postgrex.Error's
-  # own message embeds the statement, and so the verifier.
-  defp alter_role_password(repo, role, env_var, password, :skip_if_missing) do
-    alter_role_password(repo, role, env_var, password, :alter)
+  # Postgrex.Error's own message embeds the statement, and so the verifier:
+  # only Metadata.safe_reason/1 (severity, SQLSTATE, name) leaves here. The
+  # caller raises outside this rescue so nothing of the original travels with
+  # it. `log: false` keeps Ecto's query log off the statement.
+  defp alter_role_password(repo, role, password) do
+    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [], log: false)
+    :ok
   rescue
-    e in Postgrex.Error ->
-      Logger.warning(
-        "#{role} password from #{env_var} not applied: #{Metadata.safe_reason(e)}",
-        Metadata.with_category(:warning, :boot, [])
-      )
+    e in Postgrex.Error -> {:error, Metadata.safe_reason(e)}
   end
 
   defp role_exists?(repo, role) do

@@ -30,7 +30,7 @@ defmodule Engram.Workers.RefreshKeywordVectorsPacingTest do
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
     # The token bucket and the gate verdict are node-wide: leave neither spent.
-    on_exit(&EngramWeb.RateLimiter.reset_buckets!/0)
+    on_exit(&EngramWeb.RateLimiter.clear_buckets!/0)
     Engram.Cache.clear_local(:rebuild)
     on_exit(fn -> Engram.Cache.clear_local(:rebuild) end)
     bypass = Bypass.open()

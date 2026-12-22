@@ -310,6 +310,19 @@ def test_username_is_stable_for_same_email(monkeypatch: pytest.MonkeyPatch) -> N
 # --- shared e2e email builder -------------------------------------------------
 # Clerk 422 form_param_format_invalid (param email_address) on local parts > 64.
 
+@pytest.mark.parametrize(("job", "shard"), [("e2e-clerk-shard", "1"), ("e2e-crdt-shard", "2")])
+def test_a_shards_email_fits_and_is_its_own(job, shard):
+    scope = clerk_mod.job_scope(job, shard)
+    ts = f"20261016082322730191r389999999999j{scope}w12"
+    email = clerk_mod.e2e_email("sync", ts)
+    assert email.startswith("e2e-sync-") and ts in email
+    assert scope != clerk_mod.job_scope(job, "3")
+
+
+def test_an_unsharded_job_keeps_its_name():
+    assert clerk_mod.job_scope("e2e-browser", "") == "e2e-browser"
+
+
 _LONG_TS = "20261016082322730191r389999999999j" + "e2e-clerk" + "w12"  # 12-digit run id
 
 

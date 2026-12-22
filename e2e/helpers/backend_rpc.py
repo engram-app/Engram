@@ -13,7 +13,7 @@ import os
 import shlex
 import subprocess
 
-CI_ENGRAM_CONTAINER = os.environ.get("CI_ENGRAM_CONTAINER", "engram-engram-1")
+CI_ENGRAM_CONTAINER = os.environ.get("CI_ENGRAM_CONTAINER", "engram-ci-engram-1")
 # Staging runs only (`ENGRAM_E2E_TARGET=staging`): the backend container is on
 # another host, reached as `ssh <E2E_RPC_SSH> docker exec ...` (FastRaid,
 # docs/context/fastraid-deploy.md). Unset in CI: a local docker exec.
@@ -27,7 +27,11 @@ def _rpc_argv(expr: str) -> list[str]:
     return ["ssh", "-o", "BatchMode=yes", E2E_RPC_SSH, shlex.join(argv)]
 
 
-def backend_rpc(expr: str, timeout: int = 20) -> str:
+# Each call boots an Erlang VM, which took over 20 s on a loaded runner (#3171).
+RPC_TIMEOUT_S = 90
+
+
+def backend_rpc(expr: str, timeout: int = RPC_TIMEOUT_S) -> str:
     """Evaluate `expr` on the running backend node; returns stdout.
 
     Raises on a non-zero exit so a mis-staged test fails loudly at the stage

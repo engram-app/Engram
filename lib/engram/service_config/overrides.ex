@@ -76,6 +76,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
     # the feed is on; kwsearch errors fall back to the sparse store.
     keyword_read: {:enum, ~w(sparse tantivy)},
+    # false stops the Qdrant keyword vector writes; ignored unless reads are
+    # `tantivy` (`Engram.KeywordStore.sparse_written?/0`).
+    keyword_sparse_write: :boolean,
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
@@ -135,6 +138,8 @@ defmodule Engram.ServiceConfig.Overrides do
     inactivity_delete_grace_days: {:integer, 0..365},
     # Most notices one sweep run mails (#3117, default 1,000); the rest wait a day.
     inactivity_email_cap_per_run: {:integer, 0..100_000},
+    # Most accounts each delete rung removes per run (default 1,000); 0 stops both.
+    inactivity_delete_cap_per_run: {:integer, 0..100_000},
     # The `NoteMeta` migration's kill switch (title/tags/links rule heal), default off.
     note_meta_backfill: :boolean,
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
@@ -258,6 +263,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # 1,000 for the derived-text shadow compare. Default 0: off (the kill
     # switch). Metrics only, never changes a read.
     body_shadow_permille: {:integer, 0..1000},
+    # The one-off full body audit (`Engram.Workers.BodyDriftAuditRun`),
+    # flags-only, default OFF: `true` runs it once, `false` or absent stops a
+    # running one after the note in hand and re-arms it.
+    body_drift_audit: :boolean,
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
@@ -287,6 +296,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # a reviewed flags PR (with its revert PR) moves prod and staging reads to
     # kwsearch; self-host never runs kwsearch.
     keyword_read: :db_fallback,
+    # The Qdrant keyword write stop, default true (written): a reviewed flags
+    # PR on prod and staging, once reads are proven on kwsearch.
+    keyword_sparse_write: :db_fallback,
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
@@ -324,6 +336,18 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
     # row on self-host.
     body_from_state: :db_fallback,
+    # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
+    # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
+    # self-host. Without these the flags parser dropped them as unknown.
+    kwsearch_write_gens: :db_fallback,
+    kwsearch_read_gen: :db_fallback,
+    kwsearch_w_quoted_pct: :db_fallback,
+    kwsearch_w_adjacent_pct: :db_fallback,
+    kwsearch_merged_avg_pct: :db_fallback,
+    kwsearch_body_avg_pct: :db_fallback,
+    fusion_rrf_k: :db_fallback,
+    fusion_keyword_weight_pct: :db_fallback,
+    fusion_exact_keyword_weight_pct: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,
@@ -334,6 +358,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_repack: :flags_only,
     reindex_c3: :flags_only,
     index_window_abort: :flags_only,
+    body_drift_audit: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,

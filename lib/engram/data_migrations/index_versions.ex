@@ -19,6 +19,7 @@ defmodule Engram.DataMigrations.IndexVersions do
   alias Engram.Backfill.IdWindows
   alias Engram.DataMigrations
   alias Engram.Indexing
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Notes.Note
   alias Engram.Rebuild
   alias Engram.Repo
@@ -223,10 +224,12 @@ defmodule Engram.DataMigrations.IndexVersions do
   @doc """
   Notes whose keyword vectors predate the target keyword version (the pin
   until `INDEX_REBUILD=on`, then `KeywordIndex.version/0`). A newer stamp
-  counts as current, for the same rollback reason as the chunker.
+  counts as current, for the same rollback reason as the chunker. While the
+  sparse writes are stopped, so does a feed-only stamp
+  (`Engram.KeywordStore.SparseGap`).
   `{chunker, keyword}` defaults to `Rebuild.target_versions/0`.
   """
   def keyword_stale_dynamic({_chunker, version} \\ Rebuild.target_versions()) do
-    dynamic([n], is_nil(n.keyword_version) or n.keyword_version < ^version)
+    SparseGap.stale_dynamic(version)
   end
 end

@@ -1316,6 +1316,8 @@ export default {
 	"Over the limit for this account.": "Bu hesap için sınır aşıldı.",
 	"This link expired. Ask the assistant for a new one.":
 		"Bu bağlantının süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown ve canvas dosyaları, ek değil, notlardır.",
 	"Upload failed.": "Yükleme başarısız oldu.",
 	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
 	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",
@@ -1685,9 +1687,9 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"İsimlerine sayı ekleyerek ikisini de taşıyın.",
 	"Keep both": "İkisini de koru",
-	"{folder} already has files with these {count} names": {
-		one: '"{folder}" zaten bu ada sahip bir dosyaya sahip',
-		other: "{folder} zaten bu {count} ada sahip dosyalara sahip",
+	"{count} files have names already used in {folder}": {
+		one: '"{folder}" için zaten aynı isimde bir dosya var',
+		other: "{count} dosyanın adı, {folder} içinde zaten kullanılmış",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Bu dosya, {folder} içindeki başka bir dosyanın adını paylaşır",

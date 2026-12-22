@@ -1397,6 +1397,8 @@ export default {
 	"Over the limit for this account.": "Překročeno limit pro tento účet.",
 	"This link expired. Ask the assistant for a new one.":
 		"Tento odkaz vypršel. Požádejte asistenta o nový.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky a ne přílohy.",
 	"Upload failed.": "Nahrávání selhalo.",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
@@ -1792,11 +1794,11 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Zachovejte oba a přesouvejte je přidáním čísla do názvu.",
 	"Keep both": "Udržujte obojí",
-	"{folder} already has files with these {count} names": {
+	"{count} files have names already used in {folder}": {
 		one: "{folder} již obsahuje soubor se stejným názvem",
-		few: "{folder} již obsahuje soubory s těmito {count} názvy",
-		many: "{folder} již obsahuje soubory s názvy {count}",
-		other: "{folder} již obsahuje soubory s těmito {count} názvy",
+		few: "{count} soubory mají názvy, které již byly použity v {folder}",
+		many: "{count} soubory mají názvy, které již byly použity v {folder}",
+		other: "{count} souborů má názvy, které již byly použity v {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Tento soubor by měl stejný název jako jiný v {folder}",

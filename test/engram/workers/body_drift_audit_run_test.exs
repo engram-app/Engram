@@ -1,0 +1,385 @@
+defmodule Engram.Workers.BodyDriftAuditRunTest do
+  @moduledoc """
+  The flag-run full body audit (Engram#3035): off does nothing, on runs once
+  fleet-wide, off mid-run stops between pages, and a restart resumes with no
+  note counted twice.
+
+  async: false: the audit reads every tenant's notes, and the flags source and
+  the pressure reading are node-wide.
+  """
+  use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import Engram.ServiceFlagsHelpers
+  import ExUnit.CaptureLog
+
+  alias Engram.Crypto
+  alias Engram.Maintenance.Cursor
+  alias Engram.Notes
+  alias Engram.Notes.CrdtRegistry
+  alias Engram.ServiceConfig
+  alias Engram.Test.FakePressure
+  alias Engram.Workers.BodyDriftAuditRun, as: Run
+
+  @cursor "body_drift_audit"
+  @event [:engram, :notes, :body_audit]
+  @derive_event [:engram, :nif, :call, :stop]
+  # One note per hop: `stop?` is asked after each page.
+  @one_page [batch: 1, pause_ms: 0, hop_ms: -1]
+
+  setup do
+    user = insert(:user)
+    {:ok, user} = Crypto.ensure_user_dek(user)
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "AuditRun", Ecto.UUID.generate())
+
+    ids =
+      for i <- 1..3 do
+        {:ok, note} =
+          Notes.upsert_note(user, vault, %{path: "Secret/#{i}.md", content: "private #{i}\n"},
+            actor: "api"
+          )
+
+        on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+        CrdtRegistry.terminate_room(note.id)
+        note.id
+      end
+
+    # The run's lines are :info; the test env logs warnings only.
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+
+    handler = {__MODULE__, make_ref()}
+    :ok = :telemetry.attach(handler, @event, &__MODULE__.forward/4, self())
+
+    on_exit(fn ->
+      :telemetry.detach(handler)
+      FakePressure.reset()
+    end)
+
+    %{user: user, vault: vault, ids: Enum.sort(ids)}
+  end
+
+  def forward(_event, counts, _meta, pid), do: send(pid, {:audit, counts})
+
+  defp flag(value), do: ServiceConfig.put_override(:body_drift_audit, value)
+  defp state, do: (Cursor.get(@cursor) || %{})["state"]
+
+  # Runs `fun` in the scanning process on every derived note.
+  defp on_derive(fun) do
+    handler = {__MODULE__, :derive, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        @derive_event,
+        fn _event, _measurements, meta, _config -> if meta.nif == :crdt_text, do: fun.() end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    handler
+  end
+
+  test "flag off: no scan, no row, no metric" do
+    log = capture_log(fn -> assert :ok = perform_job(Run, %{}) end)
+
+    refute log =~ "body drift audit"
+    assert Cursor.get(@cursor) == nil
+    refute_received {:audit, _}
+  end
+
+  test "flag on: one run, counts only, then ticks only repeat the result", %{ids: ids} do
+    flag(true)
+    log = capture_log(fn -> assert :ok = perform_job(Run, %{}) end)
+
+    assert log =~ "body drift audit started"
+    assert log =~ "body drift audit done"
+    refute log =~ "private"
+    refute log =~ "Secret"
+    for id <- ids, do: refute(log =~ id)
+
+    assert_received {:audit, %{completed: 0, compared: 0}}
+
+    assert_received {:audit,
+                     %{
+                       completed: 1,
+                       compared: 3,
+                       matched: 3,
+                       mismatched: 0,
+                       unexplained: 0,
+                       errors: 0,
+                       null_state_with_content: 0
+                     } = result}
+
+    assert state() == "done"
+
+    # Another node's tick, or the next hour's.
+    parent = self()
+    on_derive(fn -> send(parent, :scanned) end)
+    log = capture_log(fn -> assert :ok = perform_job(Run, %{}) end)
+    refute log =~ "body drift audit"
+    assert_received {:audit, ^result}
+    refute_received :scanned
+  end
+
+  test "drift and unreadable notes reach the metrics", %{user: user, ids: [drifted, bad, _]} do
+    {:ok, enc} = Crypto.encrypt_note_fields(%{content: "SECRET drift\n"}, user, drifted)
+
+    Engram.Fixtures.write_note_body!(drifted,
+      content_ciphertext: enc.content_ciphertext,
+      content_nonce: enc.content_nonce
+    )
+
+    Engram.Fixtures.write_note_body!(bad,
+      crdt_state_ciphertext: :crypto.strong_rand_bytes(48),
+      crdt_state_nonce: :crypto.strong_rand_bytes(12)
+    )
+
+    flag(true)
+
+    # Over hops, so the labels cross the stored JSON too.
+    assert {:snooze, _} = Run.run(@one_page)
+    assert {:snooze, _} = Run.run(@one_page)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    refute log =~ "SECRET"
+
+    assert_received {:audit, %{completed: 1, compared: 2, matched: 1, unexplained: 1, errors: 1}}
+
+    assert %{"classes" => %{"unexplained" => 1}, "errors" => %{"decrypt" => 1}} =
+             Cursor.get(@cursor)["snapshot"]
+  end
+
+  test "every live note is accounted for next to the live total",
+       %{user: user, vault: vault, ids: [no_state, _, _]} do
+    {:ok, other} =
+      Notes.upsert_note(user, vault, %{path: "Secret/data.txt", content: "raw\n"}, actor: "api")
+
+    on_exit(fn -> CrdtRegistry.terminate_room(other.id) end)
+
+    Engram.Fixtures.write_note_body!(no_state, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+
+    flag(true)
+    # Over a hop, so the new counts cross the stored JSON too.
+    assert {:snooze, _} = Run.run(@one_page)
+    assert_received {:audit, %{completed: 0, live: 0, scanned: 1}}
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "live=4"
+    assert_received {:audit, %{completed: 1} = r}
+    assert %{live: 4, scanned: 4, compared: 2, not_projectable: 1} = r
+    assert r.null_state_with_content == 1
+
+    assert r.scanned ==
+             r.compared + r.tail + r.tail_only + r.not_projectable + r.empty +
+               r.null_state_with_content + r.errors
+  end
+
+  # `BodyRead` reads the state alone, tail or not, so both of these would
+  # change or lose text once `content_ct` goes: neither may read as a pass.
+  test "drift under a tail and a board only in the stored body reach the metrics",
+       %{user: user, vault: vault, ids: [tailed, _, _]} do
+    seal = fn id, text ->
+      {:ok, enc} = Crypto.encrypt_note_fields(%{content: text}, user, id)
+
+      Engram.Fixtures.write_note_body!(id,
+        content_ciphertext: enc.content_ciphertext,
+        content_nonce: enc.content_nonce
+      )
+    end
+
+    seal.(tailed, "SECRET drift\n")
+
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.insert!(%Engram.Notes.CrdtUpdateLog{
+          note_id: tailed,
+          user_id: user.id,
+          vault_id: vault.id,
+          update_ciphertext: :crypto.strong_rand_bytes(32),
+          update_nonce: :crypto.strong_rand_bytes(12),
+          inserted_at: DateTime.utc_now()
+        })
+      end)
+
+    {:ok, board} =
+      Notes.upsert_note(
+        user,
+        vault,
+        %{path: "Secret/b.canvas", content: ~s({"nodes":[],"edges":[]})},
+        actor: "api"
+      )
+
+    on_exit(fn -> CrdtRegistry.terminate_room(board.id) end)
+    CrdtRegistry.terminate_room(board.id)
+
+    seal.(
+      board.id,
+      ~s({"nodes":[{"id":"a","type":"text","text":"x","x":0,"y":0}],"edges":[]})
+    )
+
+    flag(true)
+    # Over a hop, so both counts cross the stored JSON.
+    assert {:snooze, _} = Run.run(@one_page)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "tail_unexplained=1"
+    assert log =~ "canvas_blank_with_body=1"
+
+    assert_received {:audit,
+                     %{
+                       completed: 1,
+                       unexplained: 0,
+                       tail: 1,
+                       tail_unexplained: 1,
+                       canvas_blank_with_body: 1
+                     }}
+  end
+
+  test "flag off and the hop's end both stop inside a page, losing no note" do
+    flag(true)
+    # The default page holds all three notes.
+    assert {:snooze, _} = Run.run(hop_ms: -1)
+    assert %{"scanned" => 1} = Cursor.get(@cursor)["snapshot"]
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1, compared: 3, live: 3}}
+
+    flag(false)
+    assert :ok = Run.run()
+    flag(true)
+    on_derive(fn -> flag(false) end)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+    assert log =~ "body drift audit stopped"
+    assert log =~ "scanned=1"
+    assert Cursor.get(@cursor) == nil
+  end
+
+  test "flag off after a finished run says it re-armed and withdraws the result" do
+    flag(true)
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1}}
+
+    flag(false)
+    assert capture_log(fn -> assert :ok = Run.run() end) =~ "body drift audit re-armed"
+    assert_received {:audit, %{completed: 0, compared: 3}}
+    refute_received {:audit, %{completed: 1}}
+  end
+
+  test "a second node cannot queue a second run, even while the first executes" do
+    assert {:ok, %{conflict?: false, id: id}} = Oban.insert(Run.new(%{}))
+    assert {:ok, %{conflict?: true, id: ^id}} = Oban.insert(Run.new(%{}))
+
+    Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [state: "executing"])
+    assert {:ok, %{conflict?: true, id: ^id}} = Oban.insert(Run.new(%{}))
+  end
+
+  test "flag off mid-run stops before the next page and re-arms" do
+    flag(true)
+    on_derive(fn -> flag(false) end)
+
+    log = capture_log(fn -> assert :ok = Run.run(batch: 1, pause_ms: 0) end)
+
+    assert log =~ "body drift audit stopped"
+    refute log =~ "body drift audit done"
+    assert_received {:audit, %{completed: 0, compared: 1}}
+    refute_received {:audit, %{completed: 1}}
+    assert Cursor.get(@cursor) == nil
+  end
+
+  test "flag off between hops drops the progress, and the next flip starts over" do
+    flag(true)
+    assert {:snooze, _} = Run.run(@one_page)
+    assert state() == "running"
+
+    flag(false)
+    assert capture_log(fn -> assert :ok = Run.run() end) =~ "body drift audit stopped"
+    assert Cursor.get(@cursor) == nil
+
+    flag(true)
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1, compared: 3}}
+  end
+
+  test "off then on after a finished run starts a fresh full run with its own id" do
+    flag(true)
+    assert :ok = Run.run()
+    first = Cursor.get(@cursor)
+
+    flag(false)
+    assert :ok = Run.run()
+    assert Cursor.get(@cursor) == nil
+
+    flag(true)
+    parent = self()
+    on_derive(fn -> send(parent, :scanned) end)
+    # Over a hop, so the id is seen to survive a resume.
+    assert {:snooze, _} = Run.run(@one_page)
+    %{"run_id" => id, "started_at" => at} = Cursor.get(@cursor)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    second = Cursor.get(@cursor)
+    assert %{"state" => "done", "run_id" => ^id, "started_at" => ^at} = second
+    assert id != first["run_id"]
+    assert second["snapshot"]["compared"] == 3
+    for _ <- 1..3, do: assert_received(:scanned)
+
+    assert log =~ "run_id=#{id}"
+    assert log =~ "started_at=#{at |> DateTime.from_unix!() |> DateTime.to_iso8601()}"
+    refute log =~ first["run_id"]
+    assert_received {:audit, %{completed: 1, compared: 3, started_at_unix: ^at}}
+  end
+
+  test "a hop killed half way resumes from the last snapshot, counting each note once",
+       %{ids: [first | _]} do
+    flag(true)
+    assert {:snooze, _} = Run.run(@one_page)
+    assert Cursor.get(@cursor)["snapshot"]["last_id"] == first
+
+    # The node dies while the second hop scans.
+    handler = on_derive(fn -> Process.exit(self(), :kill) end)
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.put(:"$callers", [parent])
+        Run.run(batch: 1, pause_ms: 0)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+    :telemetry.detach(handler)
+
+    assert %{"state" => "running", "snapshot" => %{"compared" => 1, "last_id" => ^first}} =
+             Cursor.get(@cursor)
+
+    log = capture_log(fn -> assert :ok = Run.run() end)
+    refute log =~ "body drift audit started"
+    assert log =~ "body drift audit done"
+    assert_received {:audit, %{completed: 1, compared: 3, matched: 3}}
+  end
+
+  test "database pressure holds the hop, and never past its time" do
+    flag(true)
+    FakePressure.set(%{queue_ms: 10_000})
+
+    assert {:snooze, _} = Run.run(hop_ms: -1, hold_ms: 1)
+    assert Cursor.get(@cursor)["snapshot"]["scanned"] == 0
+  end
+
+  # A node that just booted serves an empty flags map: reading it as "off"
+  # would forget a run (or re-run a finished one) on every deploy.
+  test "a node whose flags have not loaded touches nothing" do
+    flag(true)
+    assert {:snooze, _} = Run.run(@one_page)
+    running = Cursor.get(@cursor)
+
+    use_source({:file, "/nonexistent/service_flags.json"})
+    flag(false)
+    assert {:snooze, _} = Run.run()
+    assert Cursor.get(@cursor) == running
+
+    Cursor.put(@cursor, %{running | "state" => "done"})
+    assert :ok = Run.run()
+    assert state() == "done"
+  end
+end
