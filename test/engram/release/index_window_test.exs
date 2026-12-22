@@ -116,7 +116,7 @@ defmodule Engram.Release.IndexWindowTest do
   # A run cancelled for real: the abort flag goes on once the build's invalid
   # copy exists, the step's switch staying true. The holder also blocks the
   # final drop, so the copy survives.
-  defp run_cancelled(conn) do
+  defp run_cancelled(conn, opts \\ []) do
     building? = fn ->
       Postgrex.query!(
         conn,
@@ -125,7 +125,38 @@ defmodule Engram.Release.IndexWindowTest do
       ).rows != [[0]]
     end
 
-    run([@step], flag: flags(fn -> true end, building?))
+    run([@step], [flag: flags(fn -> true end, building?)] ++ opts)
+  end
+
+  # Ends the holder's transaction once the build's copy exists and no REINDEX
+  # is running any more.
+  defp release_after_cancel(conn) do
+    # A transaction keeps its first view of pg_stat_activity otherwise.
+    Postgrex.query!(conn, "SELECT pg_stat_clear_snapshot()", [])
+
+    %{rows: [[cancelled]]} =
+      Postgrex.query!(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM pg_class WHERE relname ~ '^note_attrs.*_ccnew') AND NOT EXISTS " <>
+          "(SELECT 1 FROM pg_stat_activity WHERE datname = current_database() " <>
+          "AND state = 'active' AND query LIKE 'REINDEX INDEX CONCURRENTLY%')",
+        []
+      )
+
+    if cancelled do
+      Postgrex.query!(conn, "ROLLBACK", [])
+    else
+      Process.sleep(20)
+      release_after_cancel(conn)
+    end
+  end
+
+  # Runs inside `unboxed/1`.
+  defp mark_valid(index, valid) do
+    Repo.query!(
+      "UPDATE pg_index SET indisvalid = $2 WHERE indexrelid = to_regclass($1::text)",
+      ["public." <> index, valid]
+    )
   end
 
   test "C3 is exactly the six planned indexes" do
@@ -327,15 +358,98 @@ defmodule Engram.Release.IndexWindowTest do
       for name <- [other | copies] do
         Repo.query!("CREATE INDEX #{name} ON note_links (id)")
 
-        Repo.query!(
-          "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1::text)",
-          ["public." <> name]
-        )
+        mark_valid(name, false)
       end
     end)
 
     capture_log(fn -> assert run([]) == [] end)
     assert unboxed(&invalid/0) == [other]
+  end
+
+  test "a cancelled run drops its own invalid copy before it ends" do
+    before = filenodes()
+
+    while_locked("note_attrs", fn conn ->
+      # Lets go of the table only once the build is cancelled, so the run's
+      # last drop can finish and no later run is needed.
+      release = Task.async(fn -> release_after_cancel(conn) end)
+
+      log =
+        capture_log(fn ->
+          assert run_cancelled(conn, cleanup_lock_ms: 20_000) == [{@step, {:error, :abort_flag}}]
+        end)
+
+      Task.await(release, 30_000)
+      assert log =~ "dropped invalid note_attrs_vault_id_key_id_h_index_ccnew"
+    end)
+
+    assert unboxed(&invalid/0) == []
+    assert filenodes() == before
+  end
+
+  test "cleanup and build each run under their own lock and statement limits" do
+    test = self()
+
+    limits = fn phase ->
+      %{rows: [[lock, statement]]} =
+        Repo.query!(
+          "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+        )
+
+      send(test, {phase, lock, statement})
+    end
+
+    # Both seams run on the run's own session: the step's first flag read
+    # follows the cleanup, the second disk check follows the first build. The
+    # long tick keeps the watcher, a process without that session, from reading.
+    step = fn ->
+      limits.(:flag)
+      true
+    end
+
+    free = fn ->
+      limits.(:disk)
+      {:ok, 100 * @gib}
+    end
+
+    assert run([@step], flag: flags(step), free_bytes: free, tick_ms: 60_000) ==
+             [{@step, :done}]
+
+    assert_received {:flag, "300ms", "2min"}
+    assert_received {:disk, "300ms", "2min"}
+    assert_received {:disk, "5min", "30min"}
+  end
+
+  test "an index the catalog calls invalid after its build keeps the ledger open" do
+    [first | _] = @indexes
+
+    on_exit(fn ->
+      unboxed(fn ->
+        Repo.query!("DROP EVENT TRIGGER IF EXISTS index_window_test_invalid")
+        Repo.query!("DROP FUNCTION IF EXISTS public.index_window_test_invalid()")
+        mark_valid(first, true)
+      end)
+    end)
+
+    unboxed(fn ->
+      Repo.query!("""
+      CREATE FUNCTION public.index_window_test_invalid() RETURNS event_trigger
+      LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'public.#{first}'::regclass;
+      END $$
+      """)
+
+      Repo.query!(
+        "CREATE EVENT TRIGGER index_window_test_invalid ON ddl_command_end " <>
+          "WHEN TAG IN ('REINDEX') EXECUTE FUNCTION public.index_window_test_invalid()"
+      )
+    end)
+
+    capture_log(fn ->
+      assert run([@step]) == [{@step, {:error, {:not_valid, first}}}]
+    end)
+
+    assert ledger() == []
   end
 
   test "a leftover that cannot be dropped stops the run before a new build" do
