@@ -60,15 +60,16 @@ vault-scoped REST request made with a personal API key that answers below 400
 UI (Clerk), the plugin (device token, or an API key on a request carrying
 `X-Plugin-Version`), sockets, and account/billing routes. From 75% of the cap
 (45 of 60) every successful MCP result carries one extra text block with the
-calls left and an upgrade link (`DailyBudget.near_cap_notice/1`), so the model
-warns the user before the wall. `/billing/usage` reports `interactions`
+calls left and the reset time (`DailyBudget.near_cap_notice/1`), so the user
+can be warned before the wall. `/billing/usage` reports `interactions`
 (`used`, `limit`, `resets_at`). `ai_searches_per_day` (Free 50) counts embed
 searches only, so a search spends from both.
 
-Upgrade links in MCP text carry `?src=mcp` (refusals) or `?src=mcp_warn` (the
-near-cap block), before the `#settings/billing` fragment
-(`LimitCopy.upgrade_url/1`); the web app reads it as `checkout_opened.source`.
-The REST 402 `upgrade_url` stays untagged.
+MCP output never pitches an upgrade or links to checkout: the Anthropic and
+OpenAI app directories bar tools that promote a product. State the limit and
+the reset time only. The REST 402 keeps `upgrade_url`
+(`LimitCopy.upgrade_url/0`); `McpErrorEnvelope` drops it. The web app still
+reads `?src=mcp` and `?src=mcp_warn`, because old chats contain those links.
 
 ### `ai_searches_per_day` detail
 

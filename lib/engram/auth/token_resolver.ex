@@ -36,7 +36,8 @@ defmodule Engram.Auth.TokenResolver do
   # `:upload_link` is `:rest` plus upload-link session tokens (`eul_`,
   # `Engram.Attachments.UploadLinks`): such a token resolves ONLY there, to
   # `{:ok, user, {:upload_link, link}}`; on `:rest` and `:mcp` it is
-  # `{:error, :invalid_token}`. Exactly three routes declare that surface.
+  # `{:error, :invalid_token}`. The three direct upload routes and
+  # `POST /api/logs` declare that surface.
   @spec resolve(any(), :rest | :mcp | :upload_link) ::
           {:ok, Accounts.User.t()}
           | {:ok, Accounts.User.t(), Accounts.ApiKey.t()}

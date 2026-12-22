@@ -15,7 +15,7 @@ defmodule EngramWeb.CrdtChannelTest do
     EngramWeb.RateLimiter.reset_buckets!()
 
     on_exit(fn ->
-      EngramWeb.RateLimiter.reset_buckets!()
+      EngramWeb.RateLimiter.clear_buckets!()
     end)
 
     user = insert(:user)
@@ -2098,7 +2098,7 @@ defmodule EngramWeb.CrdtChannelTest do
 
       on_exit(fn ->
         Application.delete_env(:engram, :crdt_hs_rate_limit_override)
-        EngramWeb.RateLimiter.reset_buckets!()
+        EngramWeb.RateLimiter.clear_buckets!()
       end)
 
       EngramWeb.RateLimiter.reset_buckets!()
@@ -2614,7 +2614,7 @@ defmodule EngramWeb.CrdtChannelTest do
 
       on_exit(fn ->
         Application.delete_env(:engram, :crdt_hs_rate_limit_override)
-        EngramWeb.RateLimiter.reset_buckets!()
+        EngramWeb.RateLimiter.clear_buckets!()
       end)
 
       EngramWeb.RateLimiter.reset_buckets!()
@@ -3628,7 +3628,7 @@ defmodule EngramWeb.CrdtChannelTest do
 
       on_exit(fn ->
         Application.delete_env(:engram, :crdt_msg_rate_limit_override)
-        EngramWeb.RateLimiter.reset_buckets!()
+        EngramWeb.RateLimiter.clear_buckets!()
       end)
     end
 
@@ -3884,7 +3884,7 @@ defmodule EngramWeb.CrdtChannelTest do
       on_exit(fn ->
         Application.delete_env(:engram, :crdt_msg_rate_limit_override)
         Application.delete_env(:engram, :crdt_hs_rate_limit_override)
-        EngramWeb.RateLimiter.reset_buckets!()
+        EngramWeb.RateLimiter.clear_buckets!()
       end)
     end
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import os
 
+import pytest
+
 # The reaper lives in e2e/scripts/ (not a package); load it by path.
 _spec = importlib.util.spec_from_file_location(
     "cleanup_qdrant_collections",
@@ -73,3 +75,32 @@ def test_main_refuses_without_qdrant_url(monkeypatch):
     monkeypatch.setattr(reaper, "list_collections", lambda *a: calls.append(a) or [])
     assert reaper.main() == 1
     assert calls == []
+
+
+class _FlakySession:
+    def __init__(self, failures):
+        self.failures, self.calls = failures, 0
+
+    def get(self, _url, timeout):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise reaper.requests.ConnectTimeout("busy")
+        resp = reaper.requests.Response()
+        resp.status_code = 200
+        resp._content = b'{"result": {"collections": [{"name": "ci_crdt_1"}]}}'
+        return resp
+
+
+def test_listing_retries_a_busy_host(monkeypatch):
+    pauses = []
+    monkeypatch.setattr(reaper.time, "sleep", pauses.append)
+    assert reaper.list_collections(_FlakySession(2), "http://q") == ["ci_crdt_1"]
+    assert pauses == [10, 30]
+
+
+def test_listing_still_fails_when_the_host_stays_down(monkeypatch):
+    monkeypatch.setattr(reaper.time, "sleep", lambda _s: None)
+    session = _FlakySession(99)
+    with pytest.raises(reaper.requests.ConnectTimeout):
+        reaper.list_collections(session, "http://q")
+    assert session.calls == 4

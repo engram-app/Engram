@@ -34,7 +34,7 @@ describe("RemoteLogBuffer", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.url).toBe("https://api.example/api/logs");
+		expect(calls[0]?.url).toBe("https://api.example/logs");
 		const headers = calls[0]?.init.headers as Record<string, string>;
 		expect(headers.Authorization).toBe("Bearer tok");
 		expect(headers["X-Vault-ID"]).toBe("v-1");

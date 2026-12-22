@@ -193,9 +193,11 @@ defmodule Engram.Notes.CrdtPersistence do
 
             path = doc_path(note, user)
             markdown? = path == :unknown or CrdtBridge.markdown_path?(path)
-            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc)
+            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc, log_id: note_id)
             # F4: a canvas room the pre-codec REST path filled as text heals
-            # here, behind its kill switch (`CanvasHeal`, default off).
+            # here, and one whose board only the stored body holds is seeded
+            # from it (#3136, the one exception to the NOTE above), both behind
+            # one kill switch (`CanvasHeal`, default off).
             _ =
               if CrdtBridge.shape(path) == :canvas, do: CanvasHeal.heal_bound(user, note_id, doc)
 

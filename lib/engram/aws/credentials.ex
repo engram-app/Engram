@@ -30,7 +30,10 @@ defmodule Engram.Aws.Credentials do
 
   @doc """
   The ex_aws default credential chain, minus Pod Identity when it is not
-  configured. ex_aws caches nothing for an unconfigured `:pod_identity`
+  configured, and minus the `AWS_*` env vars when they are set but hold no
+  key. ex_aws takes the first link that is not nil, so an empty string wins
+  over the task role and signs with an empty key; a secret set without a key
+  id replaces the role's own secret. ex_aws caches nothing for an unconfigured `:pod_identity`
   link, so each lookup through it is a `GenServer.call` into
   `ExAws.Config.AuthCache` (two per AWS request), serialized node-wide and
   queued behind that process's task-role refresh HTTP call. A static key
@@ -40,11 +43,19 @@ defmodule Engram.Aws.Credentials do
   def ex_aws_chain(getenv) do
     roles = if pod_identity?(getenv), do: [:pod_identity, :instance_role], else: [:instance_role]
 
-    [
-      access_key_id: [{:system, "AWS_ACCESS_KEY_ID"} | roles],
-      secret_access_key: [{:system, "AWS_SECRET_ACCESS_KEY"} | roles]
-    ]
+    if keyless_env?(getenv) do
+      [access_key_id: roles, secret_access_key: roles]
+    else
+      [
+        access_key_id: [{:system, "AWS_ACCESS_KEY_ID"} | roles],
+        secret_access_key: [{:system, "AWS_SECRET_ACCESS_KEY"} | roles]
+      ]
+    end
   end
+
+  @doc "True when env var `name` holds a key: set and not empty."
+  @spec env_key?(String.t(), (String.t() -> String.t() | nil)) :: boolean()
+  def env_key?(name, getenv \\ &System.get_env/1), do: present?(getenv.(name))
 
   @doc "Credential source ex_aws uses for `service` (`:s3`, `:kms`)."
   @spec source(atom(), (String.t() -> String.t() | nil)) :: source()
@@ -80,6 +91,11 @@ defmodule Engram.Aws.Credentials do
 
     present?(scoped[key]) or present?(Application.get_env(:ex_aws, key)) or
       present?(getenv.(env))
+  end
+
+  defp keyless_env?(getenv) do
+    not env_key?("AWS_ACCESS_KEY_ID", getenv) and
+      Enum.any?(~w(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY), &(getenv.(&1) != nil))
   end
 
   defp pod_identity?(getenv), do: Enum.all?(@pod_identity_envs, &present?(getenv.(&1)))

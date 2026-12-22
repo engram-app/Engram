@@ -1,5 +1,6 @@
 import { type BrowserContext, test as base, expect, type Page } from "@playwright/test";
-import { createVault, noteUrlRe, PASS, registerAndLogin } from "./api";
+import { createVault, noteUrlRe, PASS, registerAndLogin, renameFolder, upsertNote } from "./api";
+import { untilFolderRenameAccepted } from "./folder-renames";
 
 // Two signed-in browser contexts (tabs A and B) shared by every test in a
 // worker. Registering a user and driving the sign-in form twice cost ~20s of
@@ -23,6 +24,8 @@ interface WorkerFixtures {
 	account: Account;
 	ctxA: BrowserContext;
 	ctxB: BrowserContext;
+	/** Request it in any test that renames a folder holding notes. */
+	folderRenames: undefined;
 }
 interface TestFixtures {
 	token: string;
@@ -72,6 +75,19 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 			await ctx.close();
 		},
 		{ scope: "worker" },
+	],
+	folderRenames: [
+		async ({ account }, use, workerInfo) => {
+			const baseURL = workerInfo.project.use.baseURL!;
+			const token = await registerAndLogin(baseURL, account.email);
+			// A vault of its own, with a note: an empty folder is never refused.
+			const { id } = await createVault(baseURL, token, `rename-probe-${Date.now()}`);
+			await upsertNote(baseURL, token, id, "Probe/note.md", "probe\n");
+			await untilFolderRenameAccepted(() => renameFolder(baseURL, token, id, "Probe", "Probed"));
+			await use(undefined);
+		},
+		// Its own budget, so the wait never eats the requesting test's 30 s.
+		{ scope: "worker", timeout: 200_000 },
 	],
 	// Fresh per test: access tokens live 15 min (lib/engram/token.ex), a worker
 	// can outlast that. registerAndLogin is idempotent (a 422 re-register is fine).

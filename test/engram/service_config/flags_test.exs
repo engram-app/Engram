@@ -52,6 +52,13 @@ defmodule Engram.ServiceConfig.FlagsTest do
       assert ServiceConfig.get(:client_logs_stop_writes, :default) == true
     end
 
+    test "an empty document counts as loaded; no read yet does not" do
+      use_source({:file, "/nonexistent/service_flags.json"})
+      refute Flags.loaded?()
+      capture_log(fn -> start_flags(%{}) end)
+      assert Flags.loaded?()
+    end
+
     test "with flags loaded, a non-flag key keeps its DB row; the file cannot set it" do
       :ok = ServiceConfig.override(:index_rebuild, "dry_run", by: "t")
 
@@ -562,6 +569,23 @@ defmodule Engram.ServiceConfig.FlagsTest do
       # The failed GET dropped the session: the next poll starts a new one.
       poll()
       assert {"POST", "/configurationsessions", _} = agent |> requests() |> Enum.at(4)
+    end
+
+    test "credentials unavailable (ex_aws's cache exits): last good kept, no crash",
+         %{source: source} do
+      stub_appconfig([~s({"canvas_shape_heal": true})])
+      pid = start_supervised!({Flags, source})
+      :sys.get_state(Flags)
+
+      opts = Application.get_env(:engram, :service_flags_req_options)
+      exits = Keyword.put(opts, :aws_sigv4, {Kernel, :exit, [:credentials_cache_down]})
+      Application.put_env(:engram, :service_flags_req_options, exits)
+
+      log = capture_log(fn -> poll() end)
+
+      assert Process.whereis(Flags) == pid
+      assert Flags.current() == %{canvas_shape_heal: true}
+      assert count(log, "service flags source unreachable") == 1
     end
   end
 end

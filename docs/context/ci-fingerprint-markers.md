@@ -17,15 +17,17 @@ rebases and squashes.
 
 `ci/fingerprint/compute.sh` maps each job to a **superset** of groups and
 hashes them together into one `job_hash`. When a job passes, it pushes an
-empty image tagged `ci-<job>:<hash>` to the FastRaid registry
-(`ci/fingerprint/record.sh`). A later run that computes the same hash finds
+empty image tagged `<job>-<hash>` to `ghcr.io/engram-app/engram-ci-markers`
+(`ci/fingerprint/record.sh`, `store.sh`). A later run that computes the same hash finds
 the marker and skips the job.
 
-The store is the **FastRaid Docker registry, not `actions/cache`** — chosen
-deliberately, because `actions/cache` scopes entries to the writing ref, so a
+The store is a **registry, not `actions/cache`**, because `actions/cache` scopes entries to the writing ref, so a
 PR's marker would be invisible to the `main` push that squash-merges it. The
 registry is ref-agnostic: a squash-merge preserves the tree, so main computes
-the same hash and replays the branch's proof.
+the same hash and replays the branch's proof. It moved from the FastRaid
+registry to GHCR so that `fingerprint` can run on GitHub's runners. A lookup
+that fails for any reason is a miss: the job runs. A job that records needs
+`packages: write` and `MARKER_TOKEN` (`runner_pool_test.sh` checks both).
 
 ## THE INVARIANT
 

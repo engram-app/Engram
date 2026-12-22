@@ -907,7 +907,6 @@ defmodule Engram.LinksTest do
   end
 
   describe "replace_links/4 statement sizing" do
-    @tag timeout: 120_000
     test "a note with more links than one statement can bind still persists all of them",
          %{user: user, vault: vault} do
       source = Engram.Fixtures.insert_note!(user, vault, %{path: "MOC.md"})

@@ -653,6 +653,13 @@ defmodule Engram.MCP.Handlers do
       {:error, {:extension_not_allowed, ext}} ->
         {:error, "Executable file type not allowed: #{ext}"}
 
+      {:error, :note_path} ->
+        ToolError.error(
+          :note_path,
+          Engram.Attachments.note_path_message() <>
+            " Use create_note or write_note for #{new_path}."
+        )
+
       {:error, :invalid_path} ->
         ToolError.error(
           :invalid_path,
@@ -682,11 +689,19 @@ defmodule Engram.MCP.Handlers do
 
         case Engram.Attachments.delete_attachment_reporting(user, vault, raw, op_id: op) do
           :deleted ->
+            # An undo leaves one at a note's path in the trash
+            # (`Attachments.plan_restore/4`), so no undo is offered.
+            restorable? = Engram.Attachments.note_path_gate(path) == :ok
+
             deleted_result(
               user,
-              "Attachment deleted: #{path}",
+              "Attachment deleted: #{path}" <>
+                if(restorable?,
+                  do: "",
+                  else: "\nIt cannot be restored: " <> Engram.Attachments.note_path_message()
+                ),
               %{"path" => path, "deleted" => true},
-              true,
+              restorable?,
               op
             )
 
@@ -731,7 +746,7 @@ defmodule Engram.MCP.Handlers do
         ToolError.error(
           :notes_cap_exceeded,
           "notes_cap: restoring would pass your plan's limit of #{limit} notes. Delete " <>
-            "notes or upgrade, then restore again."
+            "notes, then restore again."
         )
 
       {:error, {:limit_reached, key, limit, _current}} ->
@@ -827,7 +842,7 @@ defmodule Engram.MCP.Handlers do
              RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
         names = Map.new(files, &{&1["file_id"], &1["name"]})
         statuses = await_import(user, vault, link, files)
-        import_reply(args["folder"], files, names, statuses)
+        import_reply(import_folder(user, link, args["folder"]), files, names, statuses)
       else
         {:error, {:invalid, field}} ->
           ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
@@ -886,7 +901,7 @@ defmodule Engram.MCP.Handlers do
     types =
       if Engram.Billing.attachments_all_types?(user),
         do: "any file type except executables (.exe, .sh, .dmg and similar)",
-        else: "text/* only on this plan; images, PDFs, audio and video need a paid plan"
+        else: "text/* only on this plan; no images, PDFs, audio or video"
 
     multipart? = Engram.Storage.adapter().multipart?()
     staged? = multipart? and Direct.staged_offered?()
@@ -954,6 +969,7 @@ defmodule Engram.MCP.Handlers do
        allowed:   #{types}
 
      A 402 response means a plan limit was hit; the body names which one.
+     422 note_path: .md and .canvas files are notes; use create_note or write_note instead.
      """,
      %{
        "url" => "#{base}/api/attachments",
@@ -2186,8 +2202,8 @@ defmodule Engram.MCP.Handlers do
       {:error, {:notes_cap_reached, limit, _count}} ->
         ToolError.error(
           :notes_cap_exceeded,
-          "notes_cap: your plan's limit of #{limit} notes is reached. Delete notes or " <>
-            "upgrade to add more."
+          "notes_cap: your plan's limit of #{limit} notes is reached. Delete notes " <>
+            "to add more."
         )
 
       {:error, %Ecto.Changeset{errors: errors}} when is_list(errors) ->
@@ -2209,8 +2225,8 @@ defmodule Engram.MCP.Handlers do
   @doc false
   # The one MCP refusal for a spent daily budget: search_notes and
   # suggest_folder (`ai_searches_per_day`) and the controller's tools/call gate
-  # (`interactions_per_day`). The copy (cap, reset, what still works, upgrade
-  # link) is `Engram.DailyBudget.message/2`, the one owner of daily-budget
+  # (`interactions_per_day`). The copy (cap, reset, what still works)
+  # is `Engram.DailyBudget.message/2`, the one owner of daily-budget
   # wording; the meter's key rides in `_meta` (`ToolError.limit_refusal/2`).
   @spec budget_refusal(Engram.DailyBudget.meter(), integer()) ::
           {:error, {:rate_limited, String.t(), ToolError.meta()}}
@@ -2295,8 +2311,8 @@ defmodule Engram.MCP.Handlers do
   # into the response. Replaces four `inspect(reason)`-into-the-body sites.
   # Every delete tool's result: the payload plus the undo handle (#609). An
   # absent delete removed nothing, so it has nothing to undo.
-  defp deleted_result(user, text, payload, removed?, op) do
-    if removed? do
+  defp deleted_result(user, text, payload, restorable?, op) do
+    if restorable? do
       until = Engram.Folders.restorable_until(user)
 
       {:ok,
@@ -3102,6 +3118,17 @@ defmodule Engram.MCP.Handlers do
     end)
   end
 
+  # Where the files really go: the same files called again with another folder
+  # are the same import, still into the first one.
+  defp import_folder(user, link, requested) do
+    with {:error, _} <- UploadLinks.folder(user, link),
+         {:error, _} <- UploadLinks.clean_folder(requested) do
+      ""
+    else
+      {:ok, folder} -> folder
+    end
+  end
+
   defp import_reply(folder, files, names, by_id) do
     alias Engram.Attachments.RemoteImport
 
@@ -3113,7 +3140,6 @@ defmodule Engram.MCP.Handlers do
 
     done? = Enum.all?(rows, &RemoteImport.terminal?(&1["status"]))
     stored = Enum.count(rows, &RemoteImport.success?(&1["status"]))
-    folder = if is_binary(folder), do: folder, else: ""
 
     lines =
       Enum.map(rows, fn r ->
@@ -3140,10 +3166,14 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("pending"), do: "importing"
   defp import_status_text("waiting"), do: "queued behind other large uploads"
   defp import_status_text("exists"), do: "not saved: a file with that name already exists"
+
+  defp import_status_text("note_path"),
+    do: "not saved: .md and .canvas files are notes; use create_note or write_note"
+
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),
-    do: "refused: this plan stores text files only (upgrade for images, PDFs and media)"
+    do: "refused: this plan stores text files only, not images, PDFs or media"
 
   defp import_status_text("too_large"), do: "refused: larger than the plan's file size limit"
 

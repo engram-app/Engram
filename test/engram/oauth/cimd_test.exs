@@ -1004,6 +1004,8 @@ defmodule Engram.OAuth.CimdTest do
     # A per-host bucket alone is useless against an attacker who varies the host,
     # which is exactly the amplification case, so a global bucket has to exist too.
     test "a global budget bounds fetches across all hosts" do
+      # 70 fetches must fit in one window, also on a slow runner.
+      EngramWeb.RateLimiter.reset_buckets!(9_000)
       stub(FetcherMock, :fetch, fn url -> {:ok, %{document() | "client_id" => url}} end)
 
       results =

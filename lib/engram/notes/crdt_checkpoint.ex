@@ -23,6 +23,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
+    BodyDrift,
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
@@ -589,6 +590,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     with {:ok, union_doc} <- union_with_row_state(note, live_state, user),
          text = CrdtBridge.project(union_doc, note.path),
          :ok <- ensure_projection_safe(note, union_doc, text),
+         :ok <- ensure_board_kept(note, union_doc, text, user),
          {:ok, raw_state} <- encode(union_doc),
          :ok <- emit_doc_stats(union_doc, raw_state, text),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(raw_state, user, note_id),
@@ -641,6 +643,44 @@ defmodule Engram.Notes.CrdtCheckpoint do
   end
 
   defp ensure_projection_safe(_note, _doc, _text), do: :ok
+
+  # A canvas whose board is only in the stored body (`BodyDrift`
+  # `:canvas_blank_with_body`): the doc never held it, so its empty projection
+  # is not an edit and must not replace the only copy. The row's own state
+  # tells it from a board the user emptied: that state still held the board
+  # at the last checkpoint, or `CanvasHeal` seeded the board and the user
+  # emptied it then (`BodyDrift.never_held_board?/2`). "No board" is asked of the
+  # projections (`BodyDrift.no_board?/1`), so top-level keys count as none
+  # wherever the doc holds them, the old `content` text included. The stored
+  # body is read only when neither the union doc nor the row's state has a
+  # board and the row's hash is not this text's (a DEK rotation leaves the
+  # hash on the old key, so the hash alone cannot decide).
+  defp ensure_board_kept(%Note{} = note, doc, text, user) do
+    with true <- CrdtBridge.shape(note.path) == :canvas and BodyDrift.no_board?(text),
+         {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- note.content_hash == Crypto.hmac_content_hash(key, text),
+         {:ok, state} <- Crypto.decrypt_crdt_state(note, user),
+         true <- BodyDrift.never_held_board?(doc, state),
+         {:ok, %Note{content: stored}} <-
+           note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
+         true <- BodyDrift.board_lost?(text, stored || "") do
+      {:skip, :board_only_in_body}
+    else
+      {:error, _} = err -> err
+      _ -> :ok
+    end
+  end
+
+  # `row_fields/1` leaves the stored body out while history is not recording
+  # (the prod default), and a body that was never fetched reads as an empty
+  # one. Read here, with the nonce and key version that open it.
+  @stored_body [:content_ciphertext, :content_nonce, :dek_version]
+  defp with_stored_body(%Note{} = note) do
+    case NoteBody.get(note.id, @stored_body) do
+      %Note{} = row -> struct!(note, Map.take(row, @stored_body))
+      nil -> note
+    end
+  end
 
   # Non-projectable checkpoint (`CrdtBridge.projectable?/1` false: neither
   # markdown nor canvas; a canvas projects through its codec in the markdown

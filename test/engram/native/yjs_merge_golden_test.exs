@@ -1,6 +1,6 @@
 defmodule Engram.Native.YjsMergeGoldenTest do
   # Byte-for-byte CRDT merge output against an x86-generated golden. Runs on
-  # both architectures (arm64-exunit in CI), so a yrs encoding difference off
+  # both architectures (`exunit` in CI), so a yrs encoding difference off
   # x86 fails here instead of corrupting a synced note.
   use ExUnit.Case, async: true
 

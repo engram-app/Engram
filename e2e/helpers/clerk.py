@@ -52,6 +52,13 @@ _CLERK_TEST_TAG = "+clerk_test"
 _EMAIL_LOCAL_MAX = 64  # RFC 5321; Clerk 422s form_param_format_invalid beyond it
 
 
+def job_scope(job: str, shard: str) -> str:
+    """The job part of an e2e email. Matrix shards share GITHUB_JOB, so the
+    shard number joins it, and the shared words go: ``e2e-clerk-shard`` + 1 is
+    ``clerk1``. The full name would push `e2e_email` past 64 characters."""
+    return job.removeprefix("e2e-").removesuffix("-shard") + shard if shard else job
+
+
 def e2e_email(label: str, ts: str, domain: str = "example.com") -> str:
     """Build an e2e Clerk test email whose local part is <= 64 chars.
 

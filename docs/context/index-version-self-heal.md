@@ -126,6 +126,10 @@ chunking before it is expensive: bundle boundary changes into one bump.
 
 ## A newer stamp is current
 
+A NEGATIVE `keyword_version` (`-4`) is encoding 4 in the kwsearch feed only: its
+sparse write was skipped (`Engram.KeywordStore.SparseGap`,
+`qdrant-keyword-vector-drop.md`).
+
 `chunker_version` and `keyword_version` are compared with `<`, not `!=`
 (`IndexVersions.stale_dynamic/0`, `keyword_stale_dynamic/0`,
 `EmbedNote.version_stale?/1`). A release that meets a note stamped by a NEWER

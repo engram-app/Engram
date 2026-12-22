@@ -17,14 +17,10 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "create_upload_link" in Enum.map(snapshot, & &1["name"])
   end
 
-  test "wire_list/0 renders every listed tool with string keys and no handler" do
-    # Dark tools are listed only with their flag on: turn it on so every tool
-    # in the catalog must appear.
-    Engram.ServiceConfig.put_override(:direct_attachments, true)
-    Engram.ServiceConfig.put_override(:mcp_upload_links, true)
-    Engram.ServiceConfig.put_override(:mcp_file_params, true)
-    with_staging_bucket()
-    wire = Tools.wire_list()
+  test "wire_list renders every tool in the catalog with string keys and no handler" do
+    # Accept every name: the import and its probe are never listed together,
+    # so no flag state lists the whole catalog.
+    wire = Tools.wire_list(fn _name -> true end)
 
     assert length(wire) == length(Tools.list())
 
@@ -46,6 +42,7 @@ defmodule Engram.MCP.ToolsWireListTest do
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     with_staging_bucket()
+    with_file_hosts(["files.oaiusercontent.com"])
     refute "import_chat_files" in names.()
 
     Engram.ServiceConfig.put_override(:mcp_file_params, true)
@@ -65,19 +62,55 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
   end
 
-  test "the probe is listed only until the download hosts are configured" do
+  test "no tool text compares plans or pitches an upgrade" do
+    # The Anthropic and OpenAI directories bar tools that promote a product.
+    # The whole tool, so schema text counts too.
+    for t <- Tools.wire_list(fn _name -> true end) do
+      text = Jason.encode!(t)
+      refute text =~ ~r/\b(Free|Starter|Pro) (plan|tier)s?\b|\bon (Free|Starter|Pro)\b/, t["name"]
+
+      refute text =~ ~r/\b(paid (plans?|tiers?)|upgrade (your|to)|settings\/billing)\b/i,
+             t["name"]
+    end
+  end
+
+  test "every ChatGPT file param declares the file object ChatGPT requires" do
+    # ChatGPT's tool scan rejects a missing or renamed property.
+    tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
+    assert Enum.sort(Enum.map(tools, & &1["name"])) == ~w(import_chat_files probe_chat_files)
+
+    for tool <- tools, param <- tool["_meta"]["openai/fileParams"] do
+      item = tool["inputSchema"]["properties"][param]["items"]
+
+      assert item["properties"] |> Map.keys() |> Enum.sort() ==
+               ~w(download_url file_id file_name mime_type)
+
+      assert Enum.sort(item["required"]) == ~w(download_url file_id)
+    end
+  end
+
+  test "the probe is listed until the download hosts are set, then the import" do
+    names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
     Engram.ServiceConfig.put_override(:mcp_upload_links, true)
     Engram.ServiceConfig.put_override(:mcp_file_params, true)
     with_staging_bucket()
-    prev = Application.get_env(:engram, :openai_file_hosts)
-    on_exit(fn -> Application.put_env(:engram, :openai_file_hosts, prev) end)
 
-    Application.put_env(:engram, :openai_file_hosts, [])
-    assert "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+    # No hosts: every pull would be refused, so the import is not offered
+    # (a model would call it and fail); only the probe is.
+    with_file_hosts([])
+    assert "probe_chat_files" in names.()
+    refute "import_chat_files" in names.()
 
     Application.put_env(:engram, :openai_file_hosts, ["files.oaiusercontent.com"])
-    refute "probe_chat_files" in Enum.map(Tools.wire_list(), & &1["name"])
+    refute "probe_chat_files" in names.()
+    assert "import_chat_files" in names.()
+  end
+
+  defp with_file_hosts(hosts) do
+    prev = Application.get_env(:engram, :openai_file_hosts)
+    Application.put_env(:engram, :openai_file_hosts, hosts)
+    on_exit(fn -> Application.put_env(:engram, :openai_file_hosts, prev) end)
   end
 
   defp with_staging_bucket do

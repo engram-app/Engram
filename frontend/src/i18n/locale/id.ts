@@ -1309,6 +1309,8 @@ export default {
 	"Over the limit for this account.": "Melebihi batas untuk akun ini.",
 	"This link expired. Ask the assistant for a new one.":
 		"Tautan ini telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"Markdown and canvas files are notes, not attachments.":
+		"File Markdown dan kanvas adalah catatan, bukan lampiran.",
 	"Upload failed.": "Unggahan gagal.",
 	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
 	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",
@@ -1661,8 +1663,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Simpan keduanya dan pindahkan dengan menambahkan angka ke nama.",
 	"Keep both": "Pertahankan keduanya",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} sudah memiliki berkas dengan nama {count} tersebut",
+	"{count} files have names already used in {folder}": {
+		other: "{count} berkas memiliki nama yang sudah digunakan di {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "File-file {count} ini akan memiliki nama yang sama dengan yang lain di {folder}",

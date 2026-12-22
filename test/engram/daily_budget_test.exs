@@ -19,7 +19,6 @@ defmodule Engram.DailyBudgetTest do
   """
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.Billing.LimitCopy
   alias Engram.DailyBudget
   alias Engram.Search
   alias Engram.ServiceConfig
@@ -128,7 +127,7 @@ defmodule Engram.DailyBudgetTest do
         end
       end
 
-      test "#{meter}: the refusal copy carries the cap, the reset and the upgrade link" do
+      test "#{meter}: the refusal copy carries the cap and the reset, and no upgrade pitch" do
         msg = DailyBudget.message(@meter, 7)
 
         # The model relays this text to the user: no internal limit key in it.
@@ -137,7 +136,7 @@ defmodule Engram.DailyBudgetTest do
         # A pattern, not `reset_phrase/0` again: the hour count can tick
         # between the two reads at the top of an hour.
         assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
-        assert msg =~ LimitCopy.upgrade_url(:mcp)
+        refute msg =~ ~r/upgrad|starter|paid|https?:/i
       end
     end
   end
@@ -271,7 +270,7 @@ defmodule Engram.DailyBudgetTest do
       assert notice["type"] == "text"
       assert notice["text"] =~ "15 of 60 tool calls left today"
       assert notice["text"] =~ "00:00 UTC"
-      assert notice["text"] =~ "src=mcp_warn"
+      refute notice["text"] =~ ~r/upgrad|starter|paid|https?:/i
 
       spend(user, 14)
       assert [%{"text" => last}] = mcp(api)["content"] -- base["content"]
@@ -286,28 +285,7 @@ defmodule Engram.DailyBudgetTest do
     end
   end
 
-  describe "upgrade link source" do
-    test "src joins the query before the #settings/billing fragment" do
-      prior = Application.get_env(:engram, :upgrade_url)
-      Application.put_env(:engram, :upgrade_url, "https://app.example/#settings/billing")
-      on_exit(fn -> Application.put_env(:engram, :upgrade_url, prior) end)
-
-      assert LimitCopy.upgrade_url(:mcp) == "https://app.example/?src=mcp#settings/billing"
-      assert LimitCopy.upgrade_url(:mcp_warn) =~ "?src=mcp_warn#settings/billing"
-      assert LimitCopy.upgrade_url(nil) == "https://app.example/#settings/billing"
-      assert DailyBudget.message(:interactions_per_day, 60) =~ "?src=mcp#"
-      assert DailyBudget.message(:ai_searches_per_day, 50) =~ "?src=mcp#"
-    end
-
-    test "no URL configured (self-host): the sentence just ends" do
-      prior = Application.get_env(:engram, :upgrade_url)
-      Application.put_env(:engram, :upgrade_url, nil)
-      on_exit(fn -> Application.put_env(:engram, :upgrade_url, prior) end)
-
-      assert LimitCopy.upgrade_url(:mcp) == nil
-      assert LimitCopy.upgrade_tail(:mcp) == "."
-    end
-
+  describe "upgrade link" do
     test "the REST 402 upgrade_url stays untagged", %{api: api, user: user} do
       set_cap(user, :interactions_per_day, 0)
 

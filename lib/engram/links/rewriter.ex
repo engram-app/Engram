@@ -78,7 +78,7 @@ defmodule Engram.Links.Rewriter do
   @start_cursor "00000000-0000-0000-0000-000000000000"
   @walk_batch 100
 
-  @note_exts ~w(.md .canvas)
+  @note_exts Engram.Notes.PathSanitizer.note_extensions()
 
   @doc """
   Plan the target-segment edits for one source note.

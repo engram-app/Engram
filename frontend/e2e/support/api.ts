@@ -100,6 +100,26 @@ export async function createFolder(
 	}
 }
 
+// Returns the raw response: a refusal (503 on a fresh database) is an answer
+// the caller handles, not a setup failure.
+export function renameFolder(
+	baseURL: string,
+	token: string,
+	vaultId: string,
+	oldPath: string,
+	newPath: string,
+): Promise<Response> {
+	return fetch(`${baseURL}/api/folders/rename`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${token}`,
+			"X-Vault-Id": String(vaultId),
+		},
+		body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+	});
+}
+
 // Matches "the browser is on this note's page". Notes are served at
 // /v/:vaultSlug/:noteId and specs do not know the slug, so the slug segment
 // stays a wildcard -- but the /v/ prefix is pinned deliberately.
