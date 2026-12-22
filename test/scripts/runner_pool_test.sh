@@ -12,6 +12,9 @@
 #   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
 #     shards, see ci_shards_test.sh), the x86 Rust jobs, fingerprint and the
 #     marker jobs run on GitHub-hosted VMs.
+#   - LAN jobs a PR or the merge queue waits for have a time limit, and the
+#     web build in the Dockerfile has its own (#3219).
+#   - LAN jobs that compile a throwaway NIF use hosted-mix's Rust profile.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -19,7 +22,7 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 
 PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" "$ROOT" <<'PY'
 import os, subprocess, sys, tempfile, yaml
-from verify_wf import expect, finish, render
+from verify_wf import context, expect, finish, job_result, render
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 root = sys.argv[2]
@@ -116,6 +119,39 @@ for job, d in jobs.items():
         expect(d.get("permissions", {}).get("packages") == "write", f"{job} may write markers")
         expect(all("MARKER_TOKEN" in st.get("env", {}) for st in writes), f"{job} passes the token to every marker write")
 expect(not [j for j, d in jobs.items() if "light" in d["runs-on"]], "no job is pinned to `light` (prebuild-mix may choose it)")
+
+# GitHub's default limit is 6 h: a hung build held the queue for 28 min (#3219).
+for job in ("prebuild-ci-image", "prebuild-mix", "e2e-clerk-shard", "e2e-crdt-shard",
+            "headless-protocol", "storage-database", "migration-gates"):
+    limit = jobs[job].get("timeout-minutes")
+    expect(isinstance(limit, int) and limit <= 45, f"{job} has a time limit of at most 45 min (got {limit})")
+# A job cut by its limit reports `cancelled`, not `failure` (run 51064526605).
+# With no image the e2e suites must not take the heavy runners, and their skip
+# must not reach the plugin PR as a green backend/e2e status.
+report = jobs["report-e2e-to-plugin"]
+results = next(st["env"]["RESULTS"] for st in report["steps"] if "RESULTS" in st.get("env", {}))
+for bad in ("failure", "cancelled"):
+    ctx = context(jobs, "repository_dispatch", "refs/heads/main")
+    ctx["needs"]["prebuild-ci-image"]["result"] = bad
+    for job in ("e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "headless-protocol"):
+        ctx["needs"][job]["result"] = job_result(jobs[job], ctx)
+        expect(ctx["needs"][job]["result"] == "skipped", f"{job} skips when the CI image build is {bad}")
+    expect("prebuild-ci-image" in report["needs"] and bad in render(results, ctx).split(),
+           f"the plugin status is red when the CI image build is {bad}")
+# Builds on one daemon share a running step, so the step needs its own limit.
+builds = [l for l in open(os.path.join(root, "Dockerfile")) if "bun run build:" in l and not l.startswith("#")]
+expect(builds and all(l.count("bun run build:") == l.count("timeout -k 10 300 bun run build:") for l in builds),
+       "every web build in the Dockerfile has a time limit")
+
+hosted = yaml.safe_load(open(os.path.join(root, ".github/actions/hosted-mix/action.yml")))
+hosted_env = next(s["env"] for s in hosted["runs"]["steps"] if s.get("id") == "compile")
+profile = {k: v for k, v in hosted_env.items() if k.startswith("CARGO_PROFILE_")}
+expect(len(profile) == 2, f"hosted-mix sets the Rust profile (got {profile})")
+for job in ("prebuild-mix", "migration-gates"):
+    got = {k: v for k, v in jobs[job].get("env", {}).items() if k.startswith("CARGO_PROFILE_")}
+    expect(got == profile, f"{job} builds the NIF with hosted-mix's profile (got {got})")
+run = next(s["run"] for s in jobs["prebuild-mix"]["steps"] if "run_mix()" in str(s.get("run", "")))
+expect(all(f"-e {k} " in run for k in profile), "prebuild-mix passes the profile into its container")
 
 finish("runner-pool")
 PY

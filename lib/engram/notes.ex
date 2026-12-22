@@ -6955,7 +6955,7 @@ defmodule Engram.Notes do
   end
 
   defp repath_batch!(user, notes, seq, now) do
-    shown = notes |> decrypt_or_raise!(user) |> then(&Location.put_paths(user, &1))
+    shown = notes |> decrypt_stored!(user) |> then(&Location.put_paths(user, &1))
     path_of = Map.new(shown, &{&1.id, &1.path})
     repath_shown!(user, Enum.map(notes, &%{&1 | path: path_of[&1.id]}), seq, now)
   end
@@ -7749,6 +7749,15 @@ defmodule Engram.Notes do
       end
 
     {decrypted, budget_cut} = decrypt_within_budget(page, user, fields, max_bytes)
+    # One folder read for the page, before anything looks at a path (the
+    # stale resolution below picks its notes by extension).
+    # `with_paths/2` after it: a names ledger reopened between the page's two
+    # `Location.on?/0` checks leaves a keyless page with no chains, and a row
+    # served with no path is one the cursor passes. No statement when every
+    # row has a path.
+    decrypted =
+      user |> Location.put_paths(decrypted, chains) |> then(&Location.with_paths(user, &1))
+
     has_more = has_more or budget_cut
 
     # #1339: `notes.content` is a FAÇADE that materializes at checkpoint, so a
@@ -7872,7 +7881,7 @@ defmodule Engram.Notes do
     {kept, _used, cut} =
       Enum.reduce_while(page, {[], 0, false}, fn row, {acc, used, _cut} ->
         # Single-struct clause: no per-row telemetry. One event per page below.
-        note = decrypt_or_raise!(row, user)
+        note = decrypt_stored!(row, user)
         size = byte_size(note.content || "")
 
         if acc != [] and used + size > max_bytes,
@@ -7897,7 +7906,7 @@ defmodule Engram.Notes do
   end
 
   defp decrypt_within_budget(page, user, _fields, _max_bytes),
-    do: {decrypt_or_raise!(page, user), false}
+    do: {decrypt_stored!(page, user), false}
 
   # Default ceiling on the note content one catch-up page may carry. 4 MB keeps
   # a typical vault a single page (a 316-note real vault measured 1.5 MB) while
@@ -8438,7 +8447,14 @@ defmodule Engram.Notes do
     # pool-exhaustion shape in
     # `../engram-workspace/docs/context/crdt-sync-pool-exhaustion-loop-2026-07-09.md`.
     raw_by_id = Map.new(fresh_rows, &{&1.id, &1})
-    fresh_by_id = Map.new(decrypt_or_raise!(fresh_rows, user), &{&1.id, &1})
+    # A row still under the name and folder the page saw is at the page's
+    # path. Only one that moved since is read again.
+    fresh_by_id =
+      fresh_rows
+      |> decrypt_stored!(user)
+      |> Enum.map(&at_page_path(&1, by_id[&1.id]))
+      |> then(&Location.with_paths(user, &1))
+      |> Map.new(&{&1.id, &1})
 
     Enum.reduce(Map.keys(raw_by_id), %{}, fn id, acc ->
       case Map.fetch(fresh_by_id, id) do
@@ -8458,6 +8474,15 @@ defmodule Engram.Notes do
       end
     end)
   end
+
+  defp at_page_path(
+         %{path: nil, folder_ref_id: ref, name_ciphertext: name} = fresh,
+         %{folder_ref_id: ref, name_ciphertext: name, path: path}
+       )
+       when is_binary(path),
+       do: Location.found_at(fresh, path)
+
+  defp at_page_path(fresh, _page), do: fresh
 
   # Every path returns a NOTE — the freshly-read one, with `content` replaced by
   # the resolved body where there was one to resolve. Returning the whole row
@@ -9376,7 +9401,9 @@ defmodule Engram.Notes do
         {notes, Location.page_chains(rows, notes)}
       end)
 
-    {:ok, Location.put_paths(user, decrypt_or_raise!(notes, user), chains)}
+    # `with_paths/2`: as in `serve_feed/7`.
+    shown = Location.put_paths(user, decrypt_stored!(notes, user), chains)
+    {:ok, Location.with_paths(user, shown)}
   end
 
   @doc """
@@ -9444,7 +9471,7 @@ defmodule Engram.Notes do
         # concatenated pages.
         notes =
           page
-          |> decrypt_or_raise!(user)
+          |> decrypt_stored!(user)
           |> then(&Location.put_paths(user, &1, chains))
           |> Enum.sort_by(& &1.title)
 
@@ -10457,7 +10484,7 @@ defmodule Engram.Notes do
     # a folder moved without a cascade (S5) the stored path is the old one,
     # and filtering on it would drop the very notes this op must move or
     # delete.
-    real = Location.put_paths(user, decrypt_or_raise!(real, user), chains)
+    real = Location.put_paths(user, decrypt_stored!(real, user), chains)
 
     rows =
       (Enum.map(markers, &hydrate_folder_marker(&1, dek)) ++ real)
@@ -12146,7 +12173,7 @@ defmodule Engram.Notes do
   #   raw rows for an id, hash or existence check; it never decrypts, so
   #   no path is shown from it.
   defp decrypt_at(note, user, path),
-    do: note |> decrypt_or_raise!(user) |> Location.found_at(path)
+    do: note |> decrypt_stored!(user) |> Location.found_at(path)
 
   # Phase B.3: decryption MUST raise on failure. Returning the un-decrypted
   # struct (with virtual path/folder/tags = nil) silently serializes
@@ -12159,29 +12186,31 @@ defmodule Engram.Notes do
   # Release M: a note with no stored path (release N's shape) comes back
   # with its derived path (`Location.with_keyless_path/3`, `with_paths/2`), so every
   # read here that shows, compares or re-writes a path has one; a note with
-  # a stored path costs nothing more.
-  defp decrypt_or_raise!(%Note{} = note, user) do
-    case Crypto.maybe_decrypt_note_fields(note, user) do
-      {:ok, decrypted} ->
-        Location.with_keyless_path(user, decrypted)
+  # a stored path costs nothing more. A read that places its notes itself
+  # (`Location.put_paths/3`, `found_at/2`) takes `decrypt_stored!/2` instead,
+  # or the folders are walked once per note (#3202).
+  defp decrypt_or_raise!(%Note{} = note, user),
+    do: Location.with_keyless_path(user, decrypt_stored!(note, user))
 
-      {:error, reason} ->
-        raise_undecryptable!(note, user, reason)
+  defp decrypt_or_raise!(notes, user) when is_list(notes),
+    do: Location.with_paths(user, decrypt_stored!(notes, user))
+
+  # Decrypted with the path the row stores: nil for a keyless one.
+  defp decrypt_stored!(%Note{} = note, user) do
+    case Crypto.maybe_decrypt_note_fields(note, user) do
+      {:ok, decrypted} -> decrypted
+      {:error, reason} -> raise_undecryptable!(note, user, reason)
     end
   end
 
-  defp decrypt_or_raise!(notes, user) when is_list(notes) do
+  defp decrypt_stored!(notes, user) when is_list(notes) do
     notes
     |> Crypto.decrypt_notes_batch(user)
     |> Enum.zip(notes)
     |> Enum.map(fn
-      {{:ok, decrypted}, _note} ->
-        decrypted
-
-      {{:error, reason}, note} ->
-        raise_undecryptable!(note, user, reason)
+      {{:ok, decrypted}, _note} -> decrypted
+      {{:error, reason}, note} -> raise_undecryptable!(note, user, reason)
     end)
-    |> then(&Location.with_paths(user, &1))
   end
 
   # The text a rename writes back under the row's new AAD: the stored body,
