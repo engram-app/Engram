@@ -167,9 +167,7 @@ defmodule Engram.DailyBudget do
   def near_cap_notice(user) do
     with {left, limit} when limit > 0 <- peek(user, :interactions_per_day),
          true <- limit - left >= ceil(limit * @warn_used_ratio) do
-      "Pass this on to the user: Engram Free: #{left} of #{limit} tool calls left today " <>
-        "(resets 00:00 UTC). If the user asks, Starter removes the daily limit" <>
-        LimitCopy.upgrade_tail(:mcp_warn)
+      "Engram: #{left} of #{limit} tool calls left today (resets 00:00 UTC)."
     else
       _ -> nil
     end
@@ -177,24 +175,23 @@ defmodule Engram.DailyBudget do
 
   @doc """
   The refusal text a model relays to the user, built on `LimitCopy` (cap,
-  reset time, upgrade link). The search copy also names what still works, so
-  a model does not report the whole vault as locked.
+  reset time). The search copy also names what still works, so a model does
+  not report the whole vault as locked. No upgrade pitch or link: the
+  Anthropic and OpenAI directories bar tools that promote a product.
   """
   @spec message(meter(), integer()) :: String.t()
   def message(:ai_searches_per_day, cap) do
     "Daily limit of #{cap} searches reached on the Free plan. " <>
       "Do not retry search until the counter resets at #{LimitCopy.reset_phrase()}. " <>
       "Still available now: get_notes, list_folder, list_tags, list_fields, and every " <>
-      "write tool. Tell the user they can upgrade for unlimited search" <>
-      LimitCopy.upgrade_tail(:mcp)
+      "write tool."
   end
 
   def message(:interactions_per_day, cap) do
     "The Free plan allows #{cap} Engram tool calls a day " <>
       "(every read, list, write and search counts) and you have used them all. " <>
       "Do not retry until the counter resets at #{LimitCopy.reset_phrase()}. " <>
-      "Tell the user their notes are safe and unchanged, and that upgrading removes the " <>
-      "daily limit" <> LimitCopy.upgrade_tail(:mcp)
+      "The user's notes are safe and unchanged."
   end
 
   # Reported here, at the one funnel, so every transport's refusal counts.
