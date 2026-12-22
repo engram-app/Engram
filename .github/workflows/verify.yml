@@ -774,13 +774,13 @@ jobs:
   # GitHub-hosted jobs compile through .github/actions/hosted-mix instead.
   prebuild-mix:
     needs: fingerprint
-    # Only when something below restores its caches, or on main to keep them
-    # warm. It used to run on every push and queue commit, and one took 366 s
+    # Only when something below restores its caches; the nightly keeps main's
+    # warm. Not on a main push: `ci`, and so every publish, waited for it
+    # there. It used to run on every push and queue commit, and one took 366 s
     # on a busy FastRaid runner for a 16 s check (2026-12-22).
     if: >-
       github.event_name != 'repository_dispatch' &&
       (needs.fingerprint.outputs.migrations != 'false' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && (inputs.huge || inputs.pg_repack)) ||
       (github.event_name == 'push' && (contains(github.event.head_commit.message, '[huge]') ||
@@ -2843,7 +2843,9 @@ jobs:
     # over. A release tag points at a main commit, so its binary is the one
     # at kwsearch/<that sha>/. Off until infra sets KWSEARCH_S3_BUCKET.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.KWSEARCH_S3_BUCKET != ''
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    # GitHub-hosted: it held a heavy runner on every merge, up to 10 min after
+    # queueing for one, while PRs waited for the same pool.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2860,6 +2862,22 @@ jobs:
             "$HOME/.cargo/bin/rustup" target add --toolchain "$0" aarch64-unknown-linux-gnu
           ' "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Zig, cargo-zigbuild and the compiled crates. Saved once per lockfile
+      # and script version; our own crates rebuild on top of it.
+      - name: Cache the cross toolchain and crates
+        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            ~/.cache/engram-zig-*
+            ~/.cache/engram-cargo-zigbuild-*
+            ~/.cache/engram-kwsearch-arm64-target
+          key: kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
+
+      # As .github/actions/native-arm64: cargo compares mtimes, so a cache an
+      # overlapping older run saved must never pass for this commit's binary.
+      - name: Make the sources newer than the restored builds
+        run: git ls-files -z native | xargs -0 touch
 
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
@@ -5703,7 +5721,11 @@ jobs:
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
     environment: release  # release credentials; admits main + release-v* only
-    runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
+    # GitHub-hosted, like its arm64 twin: on our heavy pool it waited 2.5 to
+    # 8 min for a runner on each merge (2026-12-22), and staging waited
+    # with it. It also pushes from GitHub's network, not our ~1 MB/s uplink.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
     # job-level here): don't cancel an in-flight push — every main commit
     # gets its own `sha-` tag in ECR + (when bumped) its own semver in
@@ -5733,17 +5755,6 @@ jobs:
       contents: read
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # need tags for `git describe --exact-match` (vtag)
@@ -5798,10 +5809,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      # Host daemon on the runner has Docker 29's containerd-snapshotter enabled,
-      # whose push client hits GHCR with `405 Not Allowed` on /blobs/uploads/.
-      # docker-container driver runs buildkit in an isolated container with its
-      # own push path, sidestepping the host daemon entirely.
       - name: Set up Docker Buildx
         if: steps.version.outputs.decision == 'build'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -5815,53 +5822,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Local FS cache on the self-hosted runner — bounded by disk speed
-      # instead of GHCR latency. The old registry cache fetched every layer
-      # over HTTPS on every build; local cache is ~10× faster for cache hits.
-      # Pre-fold, ECR built without this cache (cold every time); ECR push
-      # now benefits from the same warm layers GHCR has used since #391.
-      #
-      # On runs-on/cache (LAN MinIO), NOT actions/cache, for exactly the
-      # reason deps/_build moved there (see "Cache deps/" above). This
-      # export is ~1.15GB at mode=max. The GitHub cache backend restored it
-      # at ~13 MB/s but SAVED at ~1.4 MB/s from these runners, and the save
-      # fires only when the key misses, so the cost was invisible on a
-      # normal merge and 14 MINUTES of post-step upload on any push that
-      # touched Dockerfile/mix.lock/bun.lock. The old note here carved buildx
-      # out of the MinIO migration as a "separate Docker-layer concern", but
-      # the bottleneck was never the content, it was the uplink: same bytes,
-      # same ~10 Mbps ceiling. Restore AND save must move together (an S3
-      # save paired with a GitHub restore is a guaranteed miss); they are the
-      # same action plus its post step, so swapping the `uses:` moves both.
-      # NOT /tmp: on the self-hosted runners /tmp is a 4GB RAM-backed tmpfs,
-      # and this scheme deliberately holds TWO copies of a ~1.2GB cache at
-      # once (src + dest, swapped after the build). Add the ~600MB of bunx /
-      # node-compile caches other jobs leave in /tmp and the export ran out of
-      # space mid-push: "no space left on device" AFTER 89s of pushing layers,
-      # which cancels the whole build. The root filesystem had 35GB free the
-      # entire time. RUNNER_TEMP is on that disk, and — being per-runner —
-      # it also stops two concurrent image builds on one VM from sharing a
-      # single fixed cache path.
-      #
-      # runner.temp, not runner.workspace: the latter is undocumented (the
-      # runner context exposes name/os/arch/temp/tool_cache/debug/environment)
-      # and an empty expansion here would silently aim the cache at /buildx-cache.
-      # This job only runs on a main PUSH, so it cannot be proven on the PR —
-      # which is exactly when you take the documented spelling. On these
-      # runners RUNNER_TEMP is <runner>/_work/_temp: per-runner, and on the
-      # ext4 root with 34GB free.
-      - name: Restore buildx cache
-        if: steps.version.outputs.decision == 'build'
-        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: ${{ runner.temp }}/buildx-cache
-          # v2: the cached archive records the absolute path it was saved
-          # from, so moving off /tmp needs a new key rather than a restore
-          # that half-lands. Costs exactly one cold build.
-          key: buildx-v2-${{ runner.os }}-${{ hashFiles('Dockerfile', 'mix.lock', 'frontend/bun.lock') }}
-          restore-keys: |
-            buildx-v2-${{ runner.os }}-
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -5879,8 +5839,11 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          cache-from: type=local,src=${{ runner.temp }}/buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
+          # One GHCR tag, overwritten by each build, as buildcache-arm64 is. A
+          # failed export must not fail a publish. No HEX_MIRROR: it is a LAN
+          # address, and the Dockerfile falls back to repo.hex.pm.
+          cache-from: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64
+          cache-to: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64,mode=max,image-manifest=true,ignore-error=true
           # By digest, untagged: see "NO tags here" above.
           outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
@@ -5909,17 +5872,6 @@ jobs:
             # bundle no longer carries a DSN, so it emits no events, and
             # uploading its source maps would spend the token on artifacts
             # nothing will ever match. Both halves move to the SaaS build.
-            HEX_MIRROR=${{ env.HEX_MIRROR }}
-
-      # Atomically swap new cache over old. actions/cache@v6 has no built-in
-      # rotation; without this step the cache grows unbounded across runs.
-      - name: Rotate buildx cache
-        if: steps.version.outputs.decision == 'build' && always()
-        run: |
-          if [ -d "${{ runner.temp }}/buildx-cache-new" ]; then
-            rm -rf "${{ runner.temp }}/buildx-cache"
-            mv "${{ runner.temp }}/buildx-cache-new" "${{ runner.temp }}/buildx-cache"
-          fi
 
       # Lift SENTRY_AUTH_TOKEN into a step output so the next two steps
       # can gate on it. GH Actions doesn't allow the `secrets` context in
@@ -6006,7 +5958,8 @@ jobs:
   #                        would delay every staging and prod publish.
   # mirror-image-to-ecr joins the two digests into one index.
   #
-  # The buildx layer cache is the GHCR tag `buildcache-arm64`. Only main writes
+  # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
+  # has its own, `buildcache-amd64`). Only main writes
   # it; PRs read it.
   image-arm64:
     needs: fingerprint

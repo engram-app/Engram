@@ -136,8 +136,14 @@ for bad in ("failure", "cancelled"):
         expect(not ev(j["migration-gates"]["if"], ctx), f"migration-gates waits on a {bad} prebuild-mix (migrations={migrations})")
 
 # Its other users still get it.
-for event, ref in (("push", "refs/heads/main"), ("schedule", "refs/heads/main")):
-    expect(job_runs("prebuild-mix", migration_run(jobs, event, ref, "false")[1]), f"prebuild-mix runs on {event} {ref}")
+expect(job_runs("prebuild-mix", migration_run(jobs, "schedule", "refs/heads/main", "false")[1]), "prebuild-mix runs on the nightly")
+
+# After a merge nothing that staging waits for may queue for our own runners,
+# and `ci` (which every publish needs) must not wait for a LAN compile.
+main_ctx = migration_run(jobs, "push", "refs/heads/main", "false")[1]
+expect(not job_runs("prebuild-mix", main_ctx), "prebuild-mix does not run on a main push")
+for name in ("build-and-publish-image", "publish-image-arm64", "mirror-image-to-ecr", "bump-staging", "kwsearch-arm64-main"):
+    expect("self-hosted" not in jobs[name]["runs-on"], f"{name} is GitHub-hosted")
 
 # 11. Check 9 must read code, not prose: a comment that mentions
 #     merge_group cannot stand in for the guard itself.
