@@ -54,8 +54,10 @@ defmodule Engram.Attachments.RemoteImport do
   alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
+  alias Engram.Crypto
   alias Engram.Logger.Metadata
   alias Engram.Notes.PathSanitizer
+  alias Engram.Repo
   alias Engram.Storage
   alias Engram.Storage.MimeWhitelist
   alias Engram.Workers.ImportRemoteAttachments
@@ -250,7 +252,9 @@ defmodule Engram.Attachments.RemoteImport do
   defp cast_file(%{"download_url" => url, "file_id" => id} = file)
        when is_binary(url) and is_binary(id) and id != "" and
               byte_size(id) <= @max_file_id_bytes do
-    with :ok <- refused(RemoteFetch.validate(url)),
+    # Postgres cannot store a NUL in the results jsonb.
+    with :ok <- if(String.contains?(id, <<0>>), do: {:error, {:invalid, :file_id}}, else: :ok),
+         :ok <- refused(RemoteFetch.validate(url)),
          {:ok, name} <- optional_string(file["file_name"], :file_name),
          {:ok, mime} <- optional_string(file["mime_type"], :mime_type) do
       {:ok, %{"download_url" => url, "file_id" => id, "name" => name, "mime_type" => mime}}
@@ -279,14 +283,22 @@ defmodule Engram.Attachments.RemoteImport do
   @spec start(User.t(), map(), term(), [map()], keyword()) ::
           {:ok, UploadLink.t()} | {:error, term()}
   def start(user, vault, folder, files, opts \\ []) do
+    # The DEK first: a KMS call must not run inside the transaction.
     with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
-         {:ok, link, _} <-
-           UploadLinks.import_link(user, vault, folder, files,
-             issuer: opts[:issuer],
-             retryable: @retryable
-           ) do
-      :ok = enqueue(link)
-      {:ok, link}
+         {:ok, user} <- Crypto.ensure_user_dek(user),
+         {:ok, _dek} <- Crypto.get_dek(user) do
+      # The row and its job commit together: a row with no job would hold one
+      # of the user's import slots until it is purged.
+      Repo.with_tenant!(user.id, fn ->
+        with {:ok, link, _} <-
+               UploadLinks.import_link(user, vault, folder, files,
+                 issuer: opts[:issuer],
+                 retryable: @retryable
+               ) do
+          :ok = enqueue(link)
+          {:ok, link}
+        end
+      end)
     end
   end
 

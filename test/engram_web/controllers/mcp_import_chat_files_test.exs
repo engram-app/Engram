@@ -107,13 +107,45 @@ defmodule EngramWeb.McpImportChatFilesTest do
     assert [_] = all_enqueued(worker: ImportRemoteAttachments)
   end
 
+  test "the same files with another folder report where they really went", %{conn: conn} do
+    call = fn folder ->
+      conn
+      |> recycle()
+      |> call_tool("import_chat_files", %{"folder" => folder, "files" => files(2)})
+      |> json_response(200)
+      |> get_in(["result", "structuredContent", "folder"])
+    end
+
+    assert call.("Inbox") == "Inbox"
+    assert call.("Archive") == "Inbox"
+  end
+
+  test "a job that cannot be enqueued leaves no import row behind", %{conn: conn} do
+    Repo.query!("""
+    ALTER TABLE oban_jobs ADD CONSTRAINT no_import_jobs
+    CHECK (worker <> 'Engram.Workers.ImportRemoteAttachments') NOT VALID
+    """)
+
+    capture_log(fn ->
+      body =
+        conn
+        |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
+        |> json_response(200)
+
+      assert body["result"]["isError"]
+    end)
+
+    assert Repo.all(UploadLink, skip_tenant_check: true) == []
+  end
+
   test "21 files, a missing file_id or an off-list host are refused, nothing created",
        %{conn: conn} do
     for files <- [
           files(21),
           [%{"download_url" => "https://#{@host}/x"}],
           [%{"download_url" => "https://evil.example.com/x", "file_id" => "a"}],
-          [%{"download_url" => "http://#{@host}/x", "file_id" => "a"}]
+          [%{"download_url" => "http://#{@host}/x", "file_id" => "a"}],
+          [%{"download_url" => "https://#{@host}/x", "file_id" => "a" <> <<0>>}]
         ] do
       body =
         conn

@@ -827,7 +827,7 @@ defmodule Engram.MCP.Handlers do
              RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
         names = Map.new(files, &{&1["file_id"], &1["name"]})
         statuses = await_import(user, vault, link, files)
-        import_reply(args["folder"], files, names, statuses)
+        import_reply(import_folder(user, link, args["folder"]), files, names, statuses)
       else
         {:error, {:invalid, field}} ->
           ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
@@ -3102,6 +3102,17 @@ defmodule Engram.MCP.Handlers do
     end)
   end
 
+  # Where the files really go: the same files called again with another folder
+  # are the same import, still into the first one.
+  defp import_folder(user, link, requested) do
+    with {:error, _} <- UploadLinks.folder(user, link),
+         {:error, _} <- UploadLinks.clean_folder(requested) do
+      ""
+    else
+      {:ok, folder} -> folder
+    end
+  end
+
   defp import_reply(folder, files, names, by_id) do
     alias Engram.Attachments.RemoteImport
 
@@ -3113,7 +3124,6 @@ defmodule Engram.MCP.Handlers do
 
     done? = Enum.all?(rows, &RemoteImport.terminal?(&1["status"]))
     stored = Enum.count(rows, &RemoteImport.success?(&1["status"]))
-    folder = if is_binary(folder), do: folder, else: ""
 
     lines =
       Enum.map(rows, fn r ->
