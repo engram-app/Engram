@@ -35,8 +35,13 @@ defmodule Engram.Release.IndexWindow do
 
   A REINDEX that dies leaves an INVALID `<index>_ccnew<n>` (or
   `_ccold<n>`, after its swap) that every write still maintains. Each run
-  drops those first and last; if the first drop fails nothing is built. The
-  original index stays valid and in use throughout.
+  lists the invalid copies first and last (`leftover copies ours=... other=...`)
+  and drops only its own: the index's ledger row is opened right before its
+  build, so a copy is ours only while that row is open. Any other copy is left
+  alone, and that index is not built until someone has looked at it. If the
+  first drop fails nothing is built. A run with no steps, before any build,
+  therefore changes nothing. The original index stays valid and in use
+  throughout.
 
   The run holds the repack's lock (`NotesRepack.with_lock/2`): it never
   overlaps a repack, and a deploy with pending migrations is refused while it
@@ -201,6 +206,7 @@ defmodule Engram.Release.IndexWindow do
 
   defp reindex(repo, index, flag, opts) do
     with {:ok, before} <- existing_size(repo, index),
+         :ok <- no_copies(repo, index),
          {:ok, free} <- NotesRepack.ensure_disk(before, opts),
          :ok <- may_start(flag, opts) do
       log(:info, "reindex started index=#{index} bytes=#{before} free_bytes=#{free}")
@@ -212,6 +218,8 @@ defmodule Engram.Release.IndexWindow do
 
   defp build(repo, index, before, flag, opts) do
     started = now()
+    # From here on an invalid copy of this index is ours (`cleanup/2`).
+    _ = DataMigrations.note_open(ledger(index), @version)
     repo.query!("SET lock_timeout = #{@build_lock_ms}")
     repo.query!("SET statement_timeout = #{@build_statement_ms}")
 
@@ -317,13 +325,25 @@ defmodule Engram.Release.IndexWindow do
     :error
   end
 
-  # Drops the invalid copies a dead REINDEX of any index here left behind.
+  # Lists the invalid copies of the indexes here and drops those a dead build
+  # of this command left behind.
   defp cleanup(repo, opts) do
     statement_ms = Keyword.get(opts, :cleanup_statement_ms, @cleanup_statement_ms)
     repo.query!("SET lock_timeout = #{Keyword.get(opts, :cleanup_lock_ms, @cleanup_lock_ms)}")
     repo.query!("SET statement_timeout = #{statement_ms}")
 
-    for index <- @c3_indexes, copy <- invalid_copies(repo, index) do
+    {ours, other} =
+      @c3_indexes
+      |> Enum.flat_map(fn index ->
+        ours? = DataMigrations.open?(ledger(index), @version)
+        Enum.map(invalid_copies(repo, index), &{ours?, &1})
+      end)
+      |> Enum.split_with(&elem(&1, 0))
+
+    level = if ours == [] and other == [], do: :info, else: :warning
+    log(level, "leftover copies ours=#{names(ours)} other=#{names(other)}")
+
+    for {_, copy} <- ours do
       repo.query!("DROP INDEX CONCURRENTLY IF EXISTS public.#{copy}", [], timeout: :infinity)
       log(:warning, "dropped invalid #{copy}")
     end
@@ -331,6 +351,18 @@ defmodule Engram.Release.IndexWindow do
     :ok
   rescue
     e -> abort({:cleanup, Metadata.safe_reason(e)})
+  end
+
+  defp names([]), do: "none"
+  defp names(copies), do: Enum.map_join(copies, ",", &elem(&1, 1))
+
+  # The first cleanup dropped ours, so a copy still here is someone else's.
+  # Building now would make it look like ours afterwards.
+  defp no_copies(repo, index) do
+    case invalid_copies(repo, index) do
+      [] -> :ok
+      [copy | _] -> {:error, {:copy_not_ours, copy}}
+    end
   end
 
   defp invalid_copies(repo, index) do

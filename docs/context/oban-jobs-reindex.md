@@ -102,6 +102,9 @@ has its own flags-only switch (default off) and ledger, in this order:
 
 For every step:
 
+- Rehearsal: `index_window_check: true` starts a run with no steps. Only the
+  engram-infra workflow reads it; the key is registered so the app does not
+  log it as unknown.
 - Abort: `index_window_abort: true`. It wins over the step's switch. The run
   reads both before each step and index and every 10 s, cancels the build and
   drops the invalid copy. The flag itself needs infra CI first. It is its own
@@ -113,7 +116,10 @@ For every step:
 - An index counts as done only if the catalog says it is valid. One that did
   not shrink is done with a warning (`reindex did not shrink`).
 - A task that died leaves an invalid copy; the next run drops it before it
-  builds, also a run with no steps selected.
+  builds, also a run with no steps selected. Only copies of an index whose
+  ledger row is open (this command started its build) are dropped. Any other
+  is logged (`leftover copies ours=... other=...`), kept, and stops that
+  index's build (`copy_not_ours`).
 - It holds the repack's lock, so a deploy with pending migrations is refused
   until it ends.
 - Loki: `|= "index_window"`.

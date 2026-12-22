@@ -256,6 +256,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # Stops every `IndexWindow` step, whatever its own switch says. A key of
     # its own so the abort PR never touches the trigger PR's lines.
     index_window_abort: :boolean,
+    index_window_check: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -383,6 +384,7 @@ defmodule Engram.ServiceConfig.Overrides do
     reindex_c3: :flags_only,
     index_key_swap: :flags_only,
     index_window_abort: :flags_only,
+    index_window_check: :flags_only,
     body_drift_audit: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
