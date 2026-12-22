@@ -475,6 +475,102 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       refute_received {:rebuilt, _}
     end
 
+    # Engram#3157: notes an older release could not repair must not wait out
+    # the day the last walk of that release started.
+    test "a release that repairs more checks at once, once: not on a restart or a later deploy",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      kwsearch(kw, [listed(a, vault)])
+      epoch = %{id: "e1", rebuilding: false}
+      old = %{"target" => "e1:1", "mode" => "diff", "skipped" => 0, "done_at" => 1_000}
+      :ok = Cursor.put("keyword_reconcile", old)
+
+      assert ReconcileKeywordIndex.run(epoch, 1_060) == :done
+
+      # The other node, a restart, the next deploy: the finished walk is
+      # stored, nothing in memory.
+      assert ReconcileKeywordIndex.run(epoch, 1_060) == :idle
+      assert ReconcileKeywordIndex.run(epoch, 1_060 + 86_000) == :idle
+      assert ReconcileKeywordIndex.run(epoch, 1_060 + 86_400) == :done
+    end
+
+    test "a walk the older release left midway is finished, then checked once more",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      kwsearch(kw, [listed(a, vault)])
+      epoch = %{id: "e1", rebuilding: false}
+
+      :ok =
+        Cursor.put("keyword_reconcile", %{"target" => "e1:1", "mode" => "diff", "skipped" => 0})
+
+      assert ReconcileKeywordIndex.run(epoch, 1_000) == :done
+      assert ReconcileKeywordIndex.run(epoch, 1_060) == :done
+      assert ReconcileKeywordIndex.run(epoch, 1_120) == :idle
+    end
+
+    test "a walk that repaired repeats about hourly, 3 times in a row, then daily",
+         %{kw: kw, user: user, vault: vault} do
+      _ = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      epoch = %{id: "e1", rebuilding: false}
+      :ok = Cursor.put("keyword_reconcile", %{"target" => "e1:1", "done_at" => 0})
+      # kwsearch never holds the note: every walk repairs it.
+      kwsearch(kw)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert ReconcileKeywordIndex.run(epoch, 100) == :done
+        assert ReconcileKeywordIndex.run(epoch, 100 + 3_200) == :idle
+
+        for n <- 1..3, do: assert(ReconcileKeywordIndex.run(epoch, 100 + n * 3_600) == :done)
+
+        last = 100 + 3 * 3_600
+        assert ReconcileKeywordIndex.run(epoch, last + 3_600) == :idle
+
+        # Still broken a day later: daily, no new row of repeats.
+        assert ReconcileKeywordIndex.run(epoch, last + 86_400) == :done
+        assert ReconcileKeywordIndex.run(epoch, last + 86_400 + 3_600) == :idle
+
+        # A clean walk ends the row; the next repair may repeat again.
+        a =
+          Repo.one!(from(n in Engram.Notes.Note, where: n.user_id == ^user.id),
+            skip_tenant_check: true
+          )
+
+        kwsearch(kw, [listed(a, vault)])
+        clean = last + 2 * 86_400
+        assert ReconcileKeywordIndex.run(epoch, clean) == :done
+        assert ReconcileKeywordIndex.run(epoch, clean + 3_600) == :idle
+
+        kwsearch(kw)
+        assert ReconcileKeywordIndex.run(epoch, clean + 86_400) == :done
+        assert ReconcileKeywordIndex.run(epoch, clean + 86_400 + 3_600) == :done
+      end)
+    end
+
+    test "a push kwsearch refused as stale is no reason to repeat",
+         %{kw: kw, user: user, vault: vault} do
+      _ = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      kwsearch(kw, [], %{"epoch" => "e1", "rebuilding" => false}, 200, 200, :stale)
+      epoch = %{id: "e1", rebuilding: false}
+      :ok = Cursor.put("keyword_reconcile", %{"target" => "e1:1", "done_at" => 0})
+
+      assert ReconcileKeywordIndex.run(epoch, 100) == :done
+      assert [_ | _] = pushed_notes()
+      assert ReconcileKeywordIndex.run(epoch, 100 + 3_600) == :idle
+    end
+
+    test "switched off, neither the release check nor a repeat runs",
+         %{kw: kw, user: user, vault: vault} do
+      _ = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      kwsearch(kw, [], %{"epoch" => "e1", "rebuilding" => false})
+      old = %{"target" => "e1:1", "done_at" => System.system_time(:second)}
+      :ok = Cursor.put("keyword_reconcile", old)
+      ServiceConfig.put_override(:keyword_reconcile, false)
+
+      assert :ok = perform_job(ReconcileKeywordIndex, %{})
+      assert pushed_notes() == []
+      assert Cursor.get("keyword_reconcile") == old
+    end
+
     test "kwsearch still rebuilding after a finished walk gets a new full walk, not a bare rebuilt (M4)",
          %{kw: kw, user: user, vault: vault} do
       _ = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
@@ -728,6 +824,33 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
 
       kwsearch(kw)
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      assert [%{"docs" => docs}] = pushed_notes()
+      assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
+      assert Enum.all?(docs, &(&1["terms_b64"] == ""))
+    end
+
+    test "rows that match no chunk are covered without seed text", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
+
+      Repo.query!(
+        "UPDATE chunk_points SET context_hmac = 'unknown', slice_sum = 1 WHERE note_id = $1",
+        [Ecto.UUID.dump!(note.id)]
+      )
+
+      Repo.query!("UPDATE notes SET embed_hash = content_hash WHERE id = $1", [
+        Ecto.UUID.dump!(note.id)
+      ])
+
+      kwsearch(kw)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      end)
+
       assert [%{"docs" => docs}] = pushed_notes()
       assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
       assert Enum.all?(docs, &(&1["terms_b64"] == ""))

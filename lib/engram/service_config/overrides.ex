@@ -313,6 +313,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # MCP staged uploads: a reviewed flags PR (with its revert PR) on prod
     # and staging, a DB row on self-host.
     mcp_staged_uploads: :db_fallback,
+    # The kwsearch reconcile's off switch (`ReconcileKeywordIndex.enabled?/0`),
+    # default on: a reviewed flags PR stops the repair on prod and staging.
+    keyword_reconcile: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.

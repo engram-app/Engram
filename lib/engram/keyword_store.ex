@@ -37,18 +37,21 @@ defmodule Engram.KeywordStore do
   store only, exactly as before the seam. All of them read through
   `Engram.ServiceConfig` (per-process overridable in tests).
 
-  ## kwsearch down (`search/2`)
+  ## kwsearch down
 
-  While reads are `:tantivy`, a keyword-mode search whose kwsearch leg is
-  down, times out or is rebuilding (it answers 503 `not_ready` until
-  rebuilt) reads the sparse store instead, because it is still written
-  (`sparse_written?/0`). It counts `[:engram, :search, :keyword_fallback]`
-  with `outcome: :sparse` and a bounded `reason`, the alert's signal. Once
-  sparse writes stop there is nothing to fall back to: `search/2` returns
-  `{:error, :keyword_degraded}`, which the REST API answers 503
-  `keyword_search_unavailable` and MCP as the same copy
+  While reads are `:tantivy`, a search whose kwsearch leg is down, times out
+  or is rebuilding (it answers 503 `not_ready` until rebuilt) reads the
+  sparse store for that leg instead, because it is still written
+  (`sparse_written?/0`, the one switch: `on_down/2`). It counts
+  `[:engram, :search, :keyword_fallback]` with a bounded `reason`, the
+  alert's signal, and `outcome: :sparse` (keyword mode) or `:hybrid_sparse`.
+
+  Once sparse writes stop there is nothing to fall back to. A keyword-mode
+  `search/2` returns `{:error, :keyword_degraded}`, which the REST API
+  answers 503 `keyword_search_unavailable` and MCP as the same copy
   (`Engram.Search.keyword_unavailable_message/0`). Hybrid never fails on
-  kwsearch: it goes dense-only either way (`Tantivy.hybrid_legs/3`).
+  kwsearch: it goes dense-only (`outcome: :dense_only`), as it also does
+  when the sparse leg fails too (`Tantivy.hybrid_legs/4`).
 
   ## The sparse store is colocated
 
@@ -230,16 +233,18 @@ defmodule Engram.KeywordStore do
   point, and (feed on) the feed's term counts to write in the chunk-row
   transaction (`in_commit/3`). Tokenizing runs here, before that
   transaction, so it holds no row lock. `key` is nil while the feed is off.
+  `refeed`: points the pass keeps whose feed doc may hold other text; the
+  sparse store never sees them.
   """
-  @spec index(scope(), [entry()], FeedKey.t() | nil) ::
+  @spec index(scope(), [entry()], FeedKey.t() | nil, [entry()]) ::
           {:ok, %{point_id() => map()}, term()} | {:error, term()}
-  def index(scope, entries, key) do
+  def index(scope, entries, key, refeed \\ []) do
     with {:ok, vectors} <-
            if(entries != [] and sparse_written?(),
              do: impl().index(scope, entries),
              else: {:ok, %{}}
            ) do
-      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries, key))}
+      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries ++ refeed, key))}
     end
   end
 
@@ -314,8 +319,7 @@ defmodule Engram.KeywordStore do
 
     case counted_read() do
       :tantivy ->
-        on_down = if sparse_written?(), do: fn -> impl().search(sparse, search_opts) end
-        Tantivy.search(sparse, search_opts, on_down)
+        Tantivy.search(sparse, search_opts, on_down(sparse, search_opts))
 
       :sparse ->
         impl().search(sparse, search_opts)
@@ -326,16 +330,36 @@ defmodule Engram.KeywordStore do
           {:ok, [map()]} | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
-    reader(counted_read()).hybrid_search(dense, sparse, search_opts)
+
+    case counted_read() do
+      :tantivy ->
+        Tantivy.hybrid_search(dense, sparse, search_opts, hybrid_on_down(sparse, search_opts))
+
+      :sparse ->
+        impl().hybrid_search(dense, sparse, search_opts)
+    end
   end
 
   @spec hybrid_legs(term(), KeywordIndex.sparse(), keyword()) ::
           {:ok, [[map()]]} | {:error, term()}
-  def hybrid_legs(dense, sparse, search_opts),
-    do: reader(counted_read()).hybrid_legs(dense, sparse, search_opts)
+  def hybrid_legs(dense, sparse, search_opts) do
+    case counted_read() do
+      :tantivy ->
+        Tantivy.hybrid_legs(dense, sparse, search_opts, hybrid_on_down(sparse, search_opts))
 
-  defp reader(:tantivy), do: Tantivy
-  defp reader(:sparse), do: impl()
+      :sparse ->
+        impl().hybrid_legs(dense, sparse, search_opts)
+    end
+  end
+
+  # The read that answers for a failed kwsearch leg, or nil once sparse
+  # writes stop: the one place that turns the fallback off, for every mode.
+  defp on_down(sparse, search_opts),
+    do: if(sparse_written?(), do: fn -> impl().search(sparse, search_opts) end)
+
+  # A hybrid leg carries no vectors: the fusion attaches them.
+  defp hybrid_on_down(sparse, search_opts),
+    do: on_down(sparse, Keyword.put(search_opts, :with_vector, false))
 
   # One event per keyword read, by the store `read/0` resolved to (a node
   # with the feed off reads sparse whatever `keyword_read` says): which
