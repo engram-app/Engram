@@ -267,7 +267,8 @@ defmodule Engram.Attachments.Direct do
       assembled; complete it;
     * `{:committed, att}`: a retried start of a completed session;
     * `{:error, reason}`: this file refused (`:via_server` with the flag
-      off, `:direct_refused_unverified`, a plan or quota refusal,
+      off, `:direct_refused_unverified`, `:note_path` (a new file at a
+      note's path), a plan or quota refusal,
       `:bad_segment_plan`, `{:format_unsupported, why}` for a new v3 file
       the write flag, the verify lane or the hourly budget refuses, ...).
 
@@ -686,7 +687,8 @@ defmodule Engram.Attachments.Direct do
         {:error, :exists}
 
       true ->
-        {:new, Map.put(r, :existing, existing)}
+        with :ok <- Attachments.note_path_gate(r.path, existing),
+             do: {:new, Map.put(r, :existing, existing)}
     end
   end
 
@@ -1463,7 +1465,9 @@ defmodule Engram.Attachments.Direct do
             terminal(user, vault, up, {:error, :exists})
 
           :changed ->
-            :changed
+            with :ok <-
+                   terminal(user, vault, up, Attachments.note_path_gate(path, existing)),
+                 do: :changed
         end
       end
     end
@@ -1507,6 +1511,10 @@ defmodule Engram.Attachments.Direct do
 
       # An upload link's session over a file written since start.
       {:error, :exists} = err ->
+        terminal(user, vault, up, err)
+
+      # The row it was replacing at a note's path was deleted since start.
+      {:error, :note_path} = err ->
         terminal(user, vault, up, err)
 
       {:error, :rotation_in_progress} ->

@@ -558,6 +558,43 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  An attachment at a note's path, as rows stored before
+  `Engram.Attachments.note_path_gate/2` are: written through
+  `upsert_attachment/3` at a sibling `.txt` path, then its path columns
+  rewritten the way a move writes them. Returns the row with `path` set.
+  """
+  def note_path_attachment!(user, vault, path, content \\ "old") do
+    import Ecto.Query, only: [from: 2]
+    alias Engram.Attachments
+    alias Engram.Folders.Rows
+
+    user = with_dek(user)
+
+    {:ok, att} =
+      Attachments.upsert_attachment(user, vault, %{path: path <> ".txt", content: content})
+
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+
+    hmacs =
+      {Engram.Crypto.hmac_field(filter_key, path),
+       Engram.Crypto.hmac_field(filter_key, Engram.Links.basename_key(path))}
+
+    cols = Attachments.path_attrs(dek, att.id, path, hmacs)
+
+    Repo.with_tenant!(user.id, fn ->
+      _ = Engram.Vaults.lock_seq!(vault.id)
+      {:ok, ref} = Rows.ensure(user, vault.id, Engram.Notes.Helpers.extract_folder(path))
+      set = Map.to_list(cols) ++ Rows.attachment_ref(ref, cols.path_nonce)
+
+      {1, _} =
+        Repo.update_all(from(a in Attachments.Attachment, where: a.id == ^att.id), set: set)
+    end)
+
+    %{Repo.get!(Attachments.Attachment, att.id, skip_tenant_check: true) | path: path}
+  end
+
+  @doc """
   `Engram.Attachments.get_attachment/3` with a format-v2 row's content read
   into a binary, as format v1 returns it. Every server-route write is v2
   since #2896, so a test that compares bytes reads them through here. The

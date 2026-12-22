@@ -2,6 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { ApiError, LimitExceededError } from "@/api/client";
 import { captureServerFeatures, resetServerFeatures } from "@/api/server-features";
 import { englishT } from "@/i18n/translate";
+import { uploadFailure } from "./upload-failure";
 import { uploadFilesTo, withoutBlocked } from "./upload-files";
 
 const toastError = vi.fn();
@@ -70,6 +71,17 @@ test("a dropped executable toasts that executables don't sync", async () => {
 	const upload = vi.fn().mockRejectedValue(new ApiError(415, "extension_not_allowed"));
 	await uploadFilesTo({ upload, existing: [], files: [f("a.exe")], folder: "", t: englishT });
 	expect(toastError).toHaveBeenCalledWith("a.exe: Executable files don't sync.");
+});
+
+test("a note path refusal says what the file is, and offers no retry", async () => {
+	const refusal = new ApiError(422, "note_path");
+	const upload = vi.fn().mockRejectedValue(refusal);
+	await uploadFilesTo({ upload, existing: [], files: [f("a.md")], folder: "", t: englishT });
+	expect(upload).toHaveBeenCalledTimes(1);
+	expect(toastError).toHaveBeenCalledWith(
+		"a.md: Markdown and canvas files are notes, not attachments.",
+	);
+	expect(uploadFailure(refusal, englishT).retry).toBeUndefined();
 });
 
 test("a network failure toasts Upload failed. Try again.", async () => {

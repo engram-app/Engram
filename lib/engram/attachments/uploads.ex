@@ -74,6 +74,7 @@ defmodule Engram.Attachments.Uploads do
              {:extension_not_allowed, String.t()}
              | :invalid_mime
              | :invalid_path
+             | :note_path
              | {:too_large, integer()}
              | {:storage_cap_reached, integer(), integer()}
              | :too_many_uploads
@@ -101,6 +102,7 @@ defmodule Engram.Attachments.Uploads do
          path_hmac = Crypto.hmac_field(filter_key, path),
          :ok <- Attachments.settle(user, vault, [path]),
          existing = Attachments.fetch_existing(user, vault.id, path_hmac),
+         :ok <- Attachments.note_path_gate(path, existing),
          # Early refusal before the multipart starts; authoritative under the
          # lock at the insert.
          :ok <- check_capacity(user, existing, req.size_bytes) do
@@ -494,13 +496,16 @@ defmodule Engram.Attachments.Uploads do
           other -> other
         end
 
-      # A quota refusal is not retryable with this file: drop it. A stale
+      # A quota or note-path refusal is not retryable: drop it. A stale
       # base_hash (#2163) keeps the session: it is assembled, so the client
       # can complete it again with the current hash without re-uploading.
       # An abandoned one expires like any other open session.
       _ =
-        with {:error, {:storage_cap_reached, _, _}} <- result,
-             do: drop(user, vault, up)
+        case result do
+          {:error, {:storage_cap_reached, _, _}} -> drop(user, vault, up)
+          {:error, :note_path} -> drop(user, vault, up)
+          _ -> :ok
+        end
 
       result
     else

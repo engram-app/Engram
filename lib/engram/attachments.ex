@@ -77,6 +77,30 @@ defmodule Engram.Attachments do
   end
 
   @doc """
+  Refuses to put an attachment at a note's path (`PathSanitizer.note_file?/1`):
+  a syncing client writes an attachment's bytes straight over the local file
+  at its path, so one at `todo.md` replaces the user's note.
+
+  The one rule for every write that would create an attachment at a path:
+  uploads on every route (early, and under the path lock in `commit_row/8`)
+  and moves. `existing` is the live row already at the path, if any: a row
+  stored there before this rule can still be healed or replaced. A folder
+  rename is not gated, so such a row cannot block it.
+  """
+  @spec note_path_gate(String.t(), Attachment.t() | nil) :: :ok | {:error, :note_path}
+  def note_path_gate(path, existing \\ nil)
+
+  def note_path_gate(path, nil),
+    do: if(PathSanitizer.note_file?(path), do: {:error, :note_path}, else: :ok)
+
+  def note_path_gate(_path, %Attachment{}), do: :ok
+
+  @doc "What a user or an agent is told for a `:note_path` refusal."
+  @spec note_path_message() :: String.t()
+  def note_path_message,
+    do: "Markdown (.md) and canvas (.canvas) files are notes and cannot be stored as attachments."
+
+  @doc """
   The plan gates one attachment write of `mime` must pass, in every caller
   (REST, plugin, web, MCP, workers): attachments on the plan, then the
   text-only gate. Runs before `MimeWhitelist.check/2`, so a text-only user
@@ -148,6 +172,7 @@ defmodule Engram.Attachments do
          # starve the whole API). The locked transaction below re-checks
          # `existing` and repairs the rare race.
          existing0 = fetch_existing(user, vault.id, path_hmac),
+         :ok <- note_path_gate(path, existing0),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user),
          content_hash = content_hash(content_key, SegmentedCipher.plaintext_digest([plaintext])),
          # Re-offering bytes the server already holds is a no-op. Returning the
@@ -456,6 +481,9 @@ defmodule Engram.Attachments do
            # retryable conflict, and the retry's pre-lock settle already
            # finds it in place.
            :ok <- settle_unchanged(user, vault, path),
+           # The authoritative check: a session opened before this rule, or
+           # over a row deleted since, would create the row here.
+           :ok <- note_path_gate(path, existing),
            # Under the locks and before anything is written: a row committed
            # after a DEK rotation's sweep went by would stay under the
            # retiring key.
@@ -1750,7 +1778,7 @@ defmodule Engram.Attachments do
     # read as "you cannot rename a folder". Gate the user-initiated entry
     # points (`move_attachment/4`, `batch_move/4`); leave the cascade alone.
     with :ok <- Billing.check_feature(user, :attachments_enabled),
-         :ok <- check_move_target(new_path) do
+         :ok <- check_move_target(old_path, new_path) do
       do_move_attachment(user, vault, old_path, new_path)
     end
   end
@@ -1760,9 +1788,15 @@ defmodule Engram.Attachments do
   # Folder renames (`rename_folder/4`) keep every basename and so cannot
   # change an extension; they stay ungated, like the plan gate above.
   # The path rules (`PathSanitizer.check/1`) too: a move writes a path.
-  defp check_move_target(new_path) do
+  # A note's path is refused as for an upload (`note_path_gate/2`), except a
+  # move of a row onto itself, which writes nothing.
+  defp check_move_target(old_path, new_path) do
     clean = PathSanitizer.sanitize(new_path)
-    with :ok <- PathSanitizer.check(clean), do: MimeWhitelist.check(nil, clean)
+
+    with :ok <- PathSanitizer.check(clean),
+         :ok <- MimeWhitelist.check(nil, clean) do
+      if clean == PathSanitizer.sanitize(old_path), do: :ok, else: note_path_gate(clean)
+    end
   end
 
   defp do_move_attachment(user, vault, old_path, new_path) do
@@ -2275,11 +2309,12 @@ defmodule Engram.Attachments do
     |> Map.merge(%{created_at: now, updated_at: now})
   end
 
-  # nil when the pair's target passes the blocklist (`Enum.find_value/3`).
+  # nil when the pair's target passes the move gates (`Enum.find_value/3`).
   # A batch keeps basenames, so this refuses only a file stored while the
-  # bypass was on; refused all-or-nothing, like the rest of the batch.
-  defp blocked_target({_old, new_path}) do
-    case check_move_target(new_path) do
+  # bypass was on, or at a note's path before `note_path_gate/2`; refused
+  # all-or-nothing, like the rest of the batch.
+  defp blocked_target({old_path, new_path}) do
+    case check_move_target(old_path, new_path) do
       :ok -> nil
       err -> err
     end

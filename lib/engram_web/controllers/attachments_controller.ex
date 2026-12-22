@@ -350,6 +350,9 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
 
+      {:error, :note_path} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, :note_path)
+
       # The path was rewritten under us on every retry (Attachments'
       # reprepare loop): 409 via the fallback, the client retries.
       {:error, :conflict} = error ->
@@ -401,6 +404,9 @@ defmodule EngramWeb.AttachmentsController do
 
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
+
+      {:error, :note_path} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, :note_path)
 
       {:error, reason} = error when reason in [:conflict, :not_found, :invalid_path] ->
         error
@@ -462,6 +468,9 @@ defmodule EngramWeb.AttachmentsController do
 
       {:error, {:extension_not_allowed, ext}} ->
         conn |> put_status(415) |> json(%{error: "extension_not_allowed", extension: ext})
+
+      {:error, :note_path} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, :note_path)
 
       {:error, _} = error ->
         error

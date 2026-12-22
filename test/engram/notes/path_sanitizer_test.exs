@@ -514,4 +514,14 @@ defmodule Engram.Notes.PathSanitizerTest do
       refute PathSanitizer.under?("", "")
     end
   end
+
+  describe "note_file?/1" do
+    test "markdown and canvas, in any case and behind trailing dots or spaces" do
+      for p <- ["a.md", "x/A.MD", "b.canvas", "b.Canvas", "a.md.", "a.md . "],
+          do: assert(PathSanitizer.note_file?(p), p)
+
+      for p <- ["a.txt", "a.md.png", "a.mdx", "a.md/b.png", "md", "a.base", ""],
+          do: refute(PathSanitizer.note_file?(p), p)
+    end
+  end
 end

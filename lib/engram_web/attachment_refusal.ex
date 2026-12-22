@@ -9,6 +9,7 @@ defmodule EngramWeb.AttachmentRefusal do
   Bodies never carry a storage key, an S3 upload id or a presigned URL.
   """
 
+  alias Engram.Attachments
   alias EngramWeb.LimitResponse
   alias EngramWeb.Plugs.RotationLockCheck
 
@@ -37,6 +38,12 @@ defmodule EngramWeb.AttachmentRefusal do
     do: {415, %{error: "extension_not_allowed", extension: ext}, []}
 
   def reply(_user, :invalid_path), do: {422, %{error: "invalid_path"}, []}
+
+  # A `.md` or `.canvas` path (`Attachments.note_path_gate/2`): final, no
+  # retry or other upload route can store it.
+  def reply(_user, :note_path),
+    do: {422, %{error: "note_path", message: Attachments.note_path_message()}, []}
+
   def reply(_user, :invalid_mime), do: {422, %{error: "invalid_mime_type"}, []}
   def reply(_user, :mtime_out_of_range), do: {422, %{error: "mtime is out of range"}, []}
 

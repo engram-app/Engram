@@ -653,6 +653,12 @@ defmodule Engram.MCP.Handlers do
       {:error, {:extension_not_allowed, ext}} ->
         {:error, "Executable file type not allowed: #{ext}"}
 
+      {:error, :note_path} ->
+        ToolError.error(
+          :note_path,
+          "#{Engram.Attachments.note_path_message()} Use create_note or write_note for #{new_path}."
+        )
+
       {:error, :invalid_path} ->
         ToolError.error(
           :invalid_path,
@@ -954,6 +960,7 @@ defmodule Engram.MCP.Handlers do
        allowed:   #{types}
 
      A 402 response means a plan limit was hit; the body names which one.
+     422 note_path: .md and .canvas files are notes; use create_note or write_note instead.
      """,
      %{
        "url" => "#{base}/api/attachments",
@@ -3140,6 +3147,10 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("pending"), do: "importing"
   defp import_status_text("waiting"), do: "queued behind other large uploads"
   defp import_status_text("exists"), do: "not saved: a file with that name already exists"
+
+  defp import_status_text("note_path"),
+    do: "not saved: .md and .canvas files are notes; use create_note or write_note"
+
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),
