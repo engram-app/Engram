@@ -1,7 +1,7 @@
 defmodule Engram.Workers.BodyDriftAuditRun do
   @moduledoc """
-  Runs the read-only `Engram.Notes.BodyDriftAudit` over every live note,
-  then every trashed note with a stored body, once
+  Runs the read-only `Engram.Notes.BodyDriftAudit` over every note, live
+  and trashed, once
   per flip of the flags-only `body_drift_audit` key (Engram#3035): prod has no
   rpc access, so a reviewed flags PR is the trigger. Default off.
 
@@ -47,11 +47,11 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   ending, and `body_audit_completed` 0 (or no series). It passed when it
   completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
   the four `frontmatter_lost_*`, `errors` (unreadable) and
-  `null_state_with_content` 0 and `scanned` matching `live`, and the same
-  gates with `trashed_` in front 0 with `trashed_scanned` not below
-  `trashed_total`. A result without the `trashed_*` counts is an older build's
-  and proves nothing about the trash (not enough to drop `content_ct`). Each of those
-  gates logs its first notes as `body drift audit mismatch`, HMAC'd.
+  `null_state_with_content` 0, the same gates with `trashed_` in front 0, and
+  `unmet` 0 (every note there at the start was met). A result without the
+  `trashed_*` counts is an older build's and proves nothing about the trash
+  (not enough to drop `content_ct`). Each of those gates logs its first notes
+  as `body drift audit mismatch`, HMAC'd.
 
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
   """
@@ -78,7 +78,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
 
   # `trashed_<name>`: the same count over the trashed notes.
   @trashed Map.new(
-             ~w(scanned total unexplained tail_unexplained canvas_blank_with_body
+             ~w(scanned total no_body unexplained tail_unexplained canvas_blank_with_body
                 frontmatter_lost_comment frontmatter_lost_repeated_key
                 frontmatter_lost_number_text frontmatter_lost_other_text
                 null_state_with_content errors)a,
@@ -88,7 +88,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   @doc "The measurements of `[:engram, :notes, :body_audit]`, each a gauge."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
-    do: ~w(live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
+    do:
+      ~w(total total_end met unmet gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
          not_projectable empty canvas_blank_with_body frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors
@@ -232,6 +233,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
     :telemetry.execute(@event, counts, %{})
   end
 
+  defp count(snapshot, :unmet), do: BodyDriftAudit.unmet(snapshot)
   defp count(snapshot, :errors), do: BodyDriftAudit.errors(snapshot)
   defp count(snapshot, :tail), do: BodyDriftAudit.tail(snapshot)
   defp count(snapshot, :tail_unexplained), do: BodyDriftAudit.tail_unexplained(snapshot)

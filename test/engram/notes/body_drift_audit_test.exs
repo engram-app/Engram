@@ -222,7 +222,10 @@ defmodule Engram.Notes.BodyDriftAuditTest do
 
   # A restore reads the stored body, so the trash is gated like a live note.
   describe "trashed notes" do
-    test "are walked after the live ones and counted apart", %{user: user, vault: vault} do
+    # Counts the notes this test just made in the coverage numbers.
+    @now [pause_ms: 0, settle_s: 0]
+
+    test "are counted apart from the live ones", %{user: user, vault: vault} do
       note(user, vault, "T/Live.md", "live\n")
       note(user, vault, "T/Dead.md", "dead\n")
       trash!(user, vault, "T/Dead.md")
@@ -261,17 +264,17 @@ defmodule Engram.Notes.BodyDriftAuditTest do
                BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
     end
 
-    test "already stripped have nothing to lose and are not walked",
+    test "already stripped have nothing to lose and count as no_body",
          %{user: user, vault: vault} do
       n = note(user, vault, "T/Purged.md", "purged\n")
       trash!(user, vault, "T/Purged.md")
       strip!(user, n.id)
 
-      assert {:ok, %{trashed: %{total: 0, scanned: 0, gone: 0}}} =
+      assert {:ok, %{trashed: %{total: 1, scanned: 0, no_body: 1}}} =
                BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
     end
 
-    test "stripped or deleted for good between the page and the read are gone, not errors",
+    test "stripped or deleted for good between the page and the read are no errors",
          %{user: user, vault: vault} do
       ids =
         for i <- 1..3 do
@@ -288,9 +291,11 @@ defmodule Engram.Notes.BodyDriftAuditTest do
         delete_row!(deleted)
       end)
 
-      assert {:ok, %{trashed: trashed}} = BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
-      assert %{scanned: 1, matched: 1, gone: 2, total: 1, errors: errors} = trashed
-      assert errors == %{}
+      assert {:ok, %{met: 3, gone: 1, errors: errors, trashed: trashed}} =
+               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+
+      assert %{scanned: 1, matched: 1, no_body: 1, total: 2} = trashed
+      assert {errors, trashed.errors} == {%{}, %{}}
     end
 
     test "a live note deleted for good mid-run is gone too", %{user: user, vault: vault} do
@@ -304,43 +309,77 @@ defmodule Engram.Notes.BodyDriftAuditTest do
       assert errors == %{}
     end
 
-    test "trashed after their walk began are not in the total", %{user: user, vault: vault} do
-      note(user, vault, "T/Early.md", "early\n")
-      note(user, vault, "T/Late.md", "late\n")
-      trash!(user, vault, "T/Early.md")
+    # Met once, wherever it is when it is read (review of 6166ec37c).
+    test "a note restored or trashed during the run is still scanned, once",
+         %{user: user, vault: vault} do
+      ids = for i <- 1..4, do: note(user, vault, "Q/#{i}.md", "n#{i}\n").id
+      [_first, restored, trashed, _last] = Enum.sort(ids)
+      move!(restored, DateTime.utc_now())
 
-      # The live note derives first, the trashed one second.
-      calls = :counters.new(1, [])
-
-      on_derive(fn ->
-        :counters.add(calls, 1, 1)
-        if :counters.get(calls, 1) == 2, do: trash!(user, vault, "T/Late.md")
+      once_on_derive(fn ->
+        move!(restored, nil)
+        move!(trashed, DateTime.utc_now())
       end)
 
-      assert {:ok, %{live: 1, scanned: 1, trashed: %{total: 1, scanned: seen}}} =
-               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
-
-      assert seen >= 1
+      assert {:ok, r} = BodyDriftAudit.run([user_id: user.id, batch: 1] ++ @now)
+      assert %{met: 4, scanned: 3, live: 3, trashed: %{scanned: 1, total: 1}} = r
+      assert %{total: 4, met_total: 4, total_end: 4} = r
     end
 
-    test "limit runs on into the trash, and trashed_after_id resumes there",
+    test "a note restored after every live note was read is still scanned",
          %{user: user, vault: vault} do
-      note(user, vault, "R/Live.md", "live\n")
+      note(user, vault, "Q/Live.md", "live\n")
 
       ids =
         for i <- 1..2 do
-          n = note(user, vault, "R/#{i}.md", "n#{i}\n")
-          trash!(user, vault, "R/#{i}.md")
+          n = note(user, vault, "Q/#{i}.md", "n#{i}\n")
+          trash!(user, vault, "Q/#{i}.md")
           n.id
         end
 
-      [a, b] = Enum.sort(ids)
+      [_first, restored] = Enum.sort(ids)
+      on_nth_derive(2, fn -> move!(restored, nil) end)
 
-      assert {:ok, %{scanned: 1, live: 1, trashed: %{scanned: 1, last_id: ^a, total: 0}}} =
+      assert {:ok, r} = BodyDriftAudit.run(user_id: user.id, batch: 1, pause_ms: 0)
+      assert r.scanned + r.trashed.scanned == 3
+    end
+
+    test "limit and after_id resume across live and trashed notes",
+         %{user: user, vault: vault} do
+      ids = for i <- 1..3, do: note(user, vault, "R/#{i}.md", "n#{i}\n").id
+      [_a, b, c] = Enum.sort(ids)
+      move!(b, DateTime.utc_now())
+
+      assert {:ok, %{scanned: 1, last_id: ^b, trashed: %{scanned: 1}}} =
                BodyDriftAudit.run(user_id: user.id, limit: 2, pause_ms: 0)
 
-      assert {:ok, %{scanned: 0, trashed: %{scanned: 1, last_id: ^b}}} =
-               BodyDriftAudit.run(user_id: user.id, trashed_after_id: a, pause_ms: 0)
+      assert {:ok, %{scanned: 1, last_id: ^c, trashed: %{scanned: 0}}} =
+               BodyDriftAudit.run(user_id: user.id, after_id: b, pause_ms: 0)
+    end
+
+    # `unmet`: `total` less `met_total`.
+    test "a note deleted for good after it was met cannot hide one that was not",
+         %{user: user, vault: vault} do
+      ids = for i <- 1..3, do: note(user, vault, "U/#{i}.md", "n#{i}\n").id
+      [first, _second, never_met] = Enum.sort(ids)
+
+      # The third goes before its page, the first after it was met: counts
+      # taken at the end alone would agree.
+      on_nth_derive(2, fn ->
+        delete_row!(first)
+        delete_row!(never_met)
+      end)
+
+      assert {:ok, %{total: 3, met_total: 2, total_end: 1}} =
+               BodyDriftAudit.run([user_id: user.id, batch: 1] ++ @now)
+    end
+
+    test "a note created during the run is in no coverage number", %{user: user, vault: vault} do
+      note(user, vault, "U/Old.md", "old\n")
+      once_on_derive(fn -> note(user, vault, "U/New.md", "new\n") end)
+
+      assert {:ok, %{total: 1, met_total: 1, total_end: 1, live: 2}} =
+               BodyDriftAudit.run([user_id: user.id, batch: 1] ++ @now)
     end
 
     defp trash!(user, vault, path), do: :ok = Notes.delete_note(user, vault, path)
@@ -352,12 +391,21 @@ defmodule Engram.Notes.BodyDriftAuditTest do
       {1, _} = Repo.delete_all(from(n in Note, where: n.id == ^id), skip_tenant_check: true)
     end
 
-    defp once_on_derive(fun) do
+    defp move!(id, deleted_at) do
+      {1, _} =
+        Repo.update_all(from(n in Note, where: n.id == ^id), [set: [deleted_at: deleted_at]],
+          skip_tenant_check: true
+        )
+    end
+
+    defp once_on_derive(fun), do: on_nth_derive(1, fun)
+
+    defp on_nth_derive(nth, fun) do
       calls = :counters.new(1, [])
 
       on_derive(fn ->
         :counters.add(calls, 1, 1)
-        if :counters.get(calls, 1) == 1, do: fun.()
+        if :counters.get(calls, 1) == nth, do: fun.()
       end)
     end
 

@@ -189,17 +189,19 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     Engram.Fixtures.write_note_body!(only, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
 
     flag(true)
-    # The live note, then one trashed note: the second hop stops in the trash.
+    # One note a hop: both groups and the coverage cross the stored JSON.
+    assert {:snooze, _} = Run.run([settle_s: 0] ++ @one_page)
+    assert_received {:audit, %{completed: 0, met: 0, unmet: 0}}
+    assert_received {:audit, %{completed: 0, met: 1, unmet: 2, trashed_total: 0}}
     assert {:snooze, _} = Run.run(@one_page)
-    assert {:snooze, _} = Run.run(@one_page)
-    assert_received {:audit, %{completed: 0, scanned: 1, trashed_scanned: 0}}
-    assert_received {:audit, %{completed: 0, scanned: 1, trashed_scanned: 1, trashed_total: 0}}
+    assert_received {:audit, %{completed: 0, met: 2, unmet: 1}}
     log = capture_log(fn -> assert :ok = Run.run() end)
 
     assert log =~ "trashed_scanned=2"
     assert log =~ "trashed_total=2"
     assert_received {:audit, %{completed: 1} = r}
     assert %{live: 1, scanned: 1, null_state_with_content: 0, errors: 0} = r
+    assert %{total: 3, total_end: 3, met: 3, unmet: 0, gone: 0} = r
 
     assert %{
              trashed_total: 2,
@@ -305,7 +307,7 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     capture_log(fn -> assert :ok = Run.run() end)
     row = Cursor.get(@cursor)
 
-    for lacks <- ["frontmatter_lost_comment", "trashed"],
+    for lacks <- ["frontmatter_lost_comment", "trashed", "met_total"],
         {state, line} <- [{"done", "re-armed"}, {"running", "result=older_build"}] do
       old = Map.update!(row, "snapshot", &Map.delete(&1, lacks))
       :ok = Cursor.put(@cursor, %{old | "state" => state})
