@@ -19,6 +19,7 @@ defmodule Engram.DeviceRefreshRaceTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.Auth.{DeviceFlow, DeviceRefreshToken, RefreshLeeway}
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
 
   setup do
@@ -168,7 +169,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   # #3236: a send and its own retry with the client-chosen next token. One
   # rotates, the other is its repeat: one child, no fork, no unique violation.
   test "two concurrent sends of one pair leave a single live token", ctx do
-    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    next = OneTimeToken.raw(prefix: "engram_rt_")
     holder = hold_row_lock(ctx.raw)
 
     refreshes =
@@ -184,7 +185,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   end
 
   test "disconnect racing a repeat of the pair leaves no live token", ctx do
-    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    next = OneTimeToken.raw(prefix: "engram_rt_")
     {:ok, _} = DeviceFlow.refresh_access_token(ctx.raw, next)
     holder = hold_row_lock(next)
 
@@ -203,7 +204,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   # Another user is not behind this user's lock, so only the unique index
   # decides. Losing must refuse, not raise (500), and must not cost `old`.
   test "another user storing the same next first: refused, the old token stays live", ctx do
-    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    next = OneTimeToken.raw(prefix: "engram_rt_")
     other = other_user()
 
     holder =
@@ -228,7 +229,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   # `old` is deleted while the refresh waits for its owner's lock. `next` is
   # another user's, whose lock was not taken: it must not be rotated.
   test "old deleted before the lock: another user's next is left alone", ctx do
-    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    next = OneTimeToken.raw(prefix: "engram_rt_")
     other = other_user()
 
     token =
