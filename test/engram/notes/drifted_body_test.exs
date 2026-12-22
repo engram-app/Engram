@@ -335,6 +335,11 @@ defmodule Engram.Notes.DriftedBodyTest do
       id = make(u, v, "k.md", @text, @drifted)
       save(u, v, id, &type/1)
       assert revisions(u, id) == []
+
+      # Off covers the row nobody could judge, too.
+      assert DriftedBody.unjudged(raw(u, id)) == :clean
+      ServiceConfig.put_override(:drifted_body_copy, true)
+      assert {:keep, _, _} = DriftedBody.unjudged(raw(u, id))
     end
   end
 

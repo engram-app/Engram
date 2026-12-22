@@ -4237,7 +4237,7 @@ defmodule Engram.Notes do
     else
       true -> :clean
       # The merge read both a moment ago: refuse nothing, keep the body.
-      _ -> {:keep, DriftedBody.with_stored_body(existing), existing.content_hash}
+      _ -> DriftedBody.unjudged(existing)
     end
   end
 

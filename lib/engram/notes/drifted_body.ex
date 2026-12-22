@@ -62,10 +62,17 @@ defmodule Engram.Notes.DriftedBody do
 
     # Any other file keeps no text of its own in step with the state: its
     # checkpoint never writes the body.
-    if kind != nil and ServiceConfig.get(:drifted_body_copy, true) != false,
+    if kind != nil and on?(),
       do: compare(note, shown(note, state, kind), kind, user, key),
       else: :clean
   end
+
+  defp on?, do: ServiceConfig.get(:drifted_body_copy, true) != false
+
+  @doc "The verdict for a row whose state or key could not be read: keep its body."
+  @spec unjudged(Note.t()) :: verdict()
+  def unjudged(%Note{} = note),
+    do: if(on?(), do: {:keep, with_stored_body(note), note.content_hash}, else: :clean)
 
   defp kind(nil), do: :unknown
   defp kind(path), do: CrdtText.kind(path)
