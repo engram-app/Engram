@@ -694,7 +694,8 @@ config :mime, :types, %{
 # needing to remember the flag.
 #
 # Matching is String.contains?/2 on the KEY (phoenix/logger.ex), not equality,
-# so each entry is a substring: "token" covers access_token / refresh_token,
+# so each entry is a substring: "token" covers access_token / refresh_token /
+# next_refresh_token,
 # and "code" covers device_code / user_code / code_verifier / code_challenge.
 # The RFC 8628 device code redeems into both tokens, so it is a bearer
 # credential in its own right for its 300s life — an earlier version of this

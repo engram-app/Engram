@@ -159,4 +159,39 @@ defmodule Engram.DeviceRefreshRaceTest do
     assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
     assert live(ctx.family_id) >= 1
   end
+
+  # #3236: a send and its own retry with the client-chosen next token. One
+  # rotates, the other is its repeat: one child, no fork, no unique violation.
+  test "two concurrent sends of one pair leave a single live token", ctx do
+    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    holder = hold_row_lock(ctx.raw)
+
+    refreshes =
+      for _ <- 1..2, do: async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+
+    await_lock_waiters(2)
+    send(holder.pid, :commit)
+    Task.await(holder)
+
+    results = Task.await_many(refreshes, 20_000)
+    assert Enum.all?(results, &match?({:ok, %{refresh_token: ^next}}, &1)), inspect(results)
+    assert live(ctx.family_id) == 1
+  end
+
+  test "disconnect racing a repeat of the pair leaves no live token", ctx do
+    next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+    {:ok, _} = DeviceFlow.refresh_access_token(ctx.raw, next)
+    holder = hold_row_lock(next)
+
+    revoke = async_real(fn -> revoke(:disconnect, ctx) end)
+    await_lock_waiters(1)
+    repeat = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    await_lock_waiters(2)
+
+    send(holder.pid, :commit)
+    Task.await(holder)
+    Task.await(revoke, 20_000)
+    assert {:error, :invalid_refresh_token} = Task.await(repeat, 20_000)
+    assert live(ctx.family_id) == 0
+  end
 end

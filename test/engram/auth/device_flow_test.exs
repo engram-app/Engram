@@ -632,6 +632,292 @@ defmodule Engram.Auth.DeviceFlowTest do
     end
   end
 
+  # #3236: the reply to a rotation is lost, so the plugin holds only the
+  # replaced token. It picked the next token itself and saved it first, so it
+  # sends the same pair again and the server recognises its own rotation.
+  describe "refresh_access_token/2, client-chosen next token (#3236)" do
+    defp next_token, do: Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+
+    defp fresh_device do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+      row = row(tokens.refresh_token)
+      %{user: user, vault: vault, family_id: row.family_id, old: tokens.refresh_token}
+    end
+
+    defp row(raw) do
+      Repo.get_by(DeviceRefreshToken, [token_hash: Engram.Crypto.sha256_hex(raw)],
+        skip_tenant_check: true
+      )
+    end
+
+    # Every column of every row: "changed nothing" means equal before and after.
+    defp all_rows do
+      from(rt in DeviceRefreshToken, order_by: rt.id)
+      |> Repo.all(skip_tenant_check: true)
+      |> Enum.map(&Map.take(&1, DeviceRefreshToken.__schema__(:fields)))
+    end
+
+    defp age_family(family_id, seconds) do
+      stale = DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.truncate(:second)
+
+      from(rt in DeviceRefreshToken,
+        where: rt.family_id == ^family_id and not is_nil(rt.revoked_at)
+      )
+      |> Repo.update_all([set: [revoked_at: stale]], skip_tenant_check: true)
+    end
+
+    defp refute_changes(fun) do
+      before = all_rows()
+      assert {:error, :invalid_refresh_token} = fun.()
+      assert all_rows() == before
+    end
+
+    test "a live token rotates into the token the client chose" do
+      d = fresh_device()
+      next = next_token()
+
+      assert {:ok, %{refresh_token: ^next} = reply} = DeviceFlow.refresh_access_token(d.old, next)
+      assert is_binary(reply.access_token)
+      assert reply.expires_in == Engram.Token.ttl_seconds()
+      assert %{revoked_at: nil, family_id: family_id, label: label} = row(next)
+      assert family_id == d.family_id
+      assert label == row(d.old).label
+      assert %DateTime{} = row(d.old).revoked_at
+      assert {:ok, _} = DeviceFlow.refresh_access_token(next)
+    end
+
+    malformed = [
+      {"nil", nil},
+      {"empty", ""},
+      {"no prefix", String.duplicate("A", 43)},
+      {"another prefix", "engram_xx_" <> String.duplicate("A", 43)},
+      {"too short", "engram_rt_" <> String.duplicate("A", 42)},
+      {"too long", "engram_rt_" <> String.duplicate("A", 44)},
+      {"padded", "engram_rt_" <> String.duplicate("A", 43) <> "="},
+      {"standard alphabet", "engram_rt_" <> String.duplicate("A", 42) <> "+"},
+      {"an integer", 7},
+      {"a map", Macro.escape(%{"a" => "b"})},
+      {"a list", ["engram_rt_" <> String.duplicate("A", 43)]}
+    ]
+
+    for {name, value} <- malformed do
+      test "a malformed next (#{name}) is ignored: the server mints its own" do
+        d = fresh_device()
+        next = unquote(value)
+
+        assert {:ok, reply} = DeviceFlow.refresh_access_token(d.old, next)
+        assert reply.refresh_token != next
+        assert String.starts_with?(reply.refresh_token, "engram_rt_")
+        assert {:ok, _} = DeviceFlow.refresh_access_token(reply.refresh_token)
+      end
+    end
+
+    for {name, seconds} <- [{"at once", 0}, {"after 31 s", 31}, {"after 6 days", 6 * 86_400}] do
+      test "the same pair again #{name}: same next, no row written, no breach" do
+        d = fresh_device()
+        next = next_token()
+        {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+        age_family(d.family_id, unquote(seconds))
+        before = all_rows()
+
+        log =
+          ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+            for _ <- 1..2 do
+              assert {:ok, %{refresh_token: ^next, access_token: access}} =
+                       DeviceFlow.refresh_access_token(d.old, next)
+
+              assert {:ok, claims} = Engram.Accounts.verify_jwt(access)
+              assert claims["dfid"] == d.family_id
+              assert claims["user_id"] == d.user.id
+            end
+          end)
+
+        refute log =~ "reuse detected"
+        assert all_rows() == before
+        assert {:ok, _} = DeviceFlow.refresh_access_token(next)
+      end
+    end
+
+    test "the pair still answers after cleanup deleted the old row" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      age_family(d.family_id, 8 * 86_400)
+      DeviceFlow.cleanup_expired()
+      assert row(d.old) == nil
+
+      assert {:ok, %{refresh_token: ^next}} = DeviceFlow.refresh_access_token(d.old, next)
+      assert [%{revoked_at: nil}] = all_rows()
+      # Neither half alone gains anything from the other being unknown.
+      assert {:error, :invalid_refresh_token} =
+               DeviceFlow.refresh_access_token(d.old, next_token())
+    end
+
+    test "the old token alone after 31 s still ends the sign-in" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      age_family(d.family_id, 31)
+
+      assert {:error, :invalid_refresh_token} = DeviceFlow.refresh_access_token(d.old)
+      assert all_rows() == []
+      assert {:error, :invalid_refresh_token} = DeviceFlow.refresh_access_token(d.old, next)
+    end
+
+    test "a replaced token with an unknown next: a child inside the window, stored under next" do
+      d = fresh_device()
+      {:ok, first} = DeviceFlow.refresh_access_token(d.old)
+      next = next_token()
+
+      assert {:ok, %{refresh_token: ^next}} = DeviceFlow.refresh_access_token(d.old, next)
+      assert row(next).family_id == d.family_id
+      assert row(first.refresh_token).revoked_at == nil
+    end
+
+    test "a replaced token with an unknown next past the window is a breach" do
+      d = fresh_device()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old)
+      age_family(d.family_id, 31)
+
+      assert {:error, :invalid_refresh_token} =
+               DeviceFlow.refresh_access_token(d.old, next_token())
+
+      assert all_rows() == []
+    end
+
+    test "both tokens replaced: a breach past the window" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      {:ok, _} = DeviceFlow.refresh_access_token(next)
+      age_family(d.family_id, 31)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :invalid_refresh_token} = DeviceFlow.refresh_access_token(d.old, next)
+        end)
+
+      assert log =~ "device refresh-token reuse detected"
+      assert all_rows() == []
+    end
+
+    test "both tokens replaced inside the window: a server-minted child, as the old one alone" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      {:ok, _} = DeviceFlow.refresh_access_token(next)
+
+      assert {:ok, reply} = DeviceFlow.refresh_access_token(d.old, next)
+      assert reply.refresh_token not in [d.old, next]
+    end
+
+    test "next equal to old is refused and changes nothing" do
+      d = fresh_device()
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, d.old) end)
+      assert {:ok, current} = DeviceFlow.refresh_access_token(d.old)
+
+      # Also once `old` was replaced, where `old` alone would be a breach.
+      age_family(d.family_id, 31)
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, d.old) end)
+      assert {:ok, _} = DeviceFlow.refresh_access_token(current.refresh_token)
+    end
+
+    for state <- [:live, :replaced] do
+      test "a next owned by another user is refused and kills nothing (old #{state})" do
+        d = fresh_device()
+        other = fresh_device()
+        if unquote(state) == :replaced, do: DeviceFlow.refresh_access_token(d.old, next_token())
+        age_family(d.family_id, 31)
+
+        refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, other.old) end)
+      end
+
+      test "a next from another sign-in of the same user is refused (old #{state})" do
+        d = fresh_device()
+        {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+        {:ok, _} = DeviceFlow.authorize_device(auth.user_code, d.user, d.vault.id)
+        {:ok, other} = DeviceFlow.exchange_device_code(auth.device_code)
+        if unquote(state) == :replaced, do: DeviceFlow.refresh_access_token(d.old, next_token())
+        age_family(d.family_id, 31)
+
+        refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, other.refresh_token) end)
+      end
+    end
+
+    # No client gets here: the pair is always (replaced, live) or (x, unknown).
+    test "a live old with a next already in its family is refused and changes nothing" do
+      d = fresh_device()
+      {:ok, a} = DeviceFlow.refresh_access_token(d.old)
+      {:ok, b} = DeviceFlow.refresh_access_token(d.old)
+
+      refute_changes(fn -> DeviceFlow.refresh_access_token(a.refresh_token, b.refresh_token) end)
+      refute_changes(fn -> DeviceFlow.refresh_access_token(a.refresh_token, d.old) end)
+    end
+
+    test "an expired next is refused and changes nothing" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+
+      row(next)
+      |> Ecto.Changeset.change(expires_at: past)
+      |> Repo.update!(skip_tenant_check: true)
+
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, next) end)
+    end
+
+    test "Disconnect between the two sends: the repeat is refused" do
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      :ok = Engram.Connections.revoke_device_family(d.user.id, d.family_id)
+
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, next) end)
+    end
+
+    test "Disconnect before the first send arrives: refused, nothing minted" do
+      d = fresh_device()
+      :ok = Engram.Connections.revoke_device_family(d.user.id, d.family_id)
+      refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, next_token()) end)
+    end
+
+    for field <- [:deleted_at, :suspended_at] do
+      test "a #{field} user's repeat is refused and changes nothing" do
+        d = fresh_device()
+        next = next_token()
+        {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+
+        d.user
+        |> Ecto.Changeset.change(%{unquote(field) => DateTime.utc_now()})
+        |> Repo.update!(skip_tenant_check: true)
+
+        refute_changes(fn -> DeviceFlow.refresh_access_token(d.old, next) end)
+      end
+    end
+
+    test "a repeat is counted, tagged by whether the window alone would have saved it" do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [[:engram, :auth, :device_refresh_repeat]])
+
+      d = fresh_device()
+      next = next_token()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      refute_received {_, ^ref, _, _}
+
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      assert_received {_, ^ref, %{count: 1}, %{leeway: :inside}}
+
+      age_family(d.family_id, 31)
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
+      assert_received {_, ^ref, %{count: 1}, %{leeway: :past}}
+    end
+  end
+
   describe "plugin_connected onboarding hook" do
     test "records plugin_connected on successful exchange" do
       user = insert(:user)

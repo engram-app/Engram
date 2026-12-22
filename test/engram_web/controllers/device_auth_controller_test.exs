@@ -349,5 +349,69 @@ defmodule EngramWeb.DeviceAuthControllerTest do
 
       assert json_response(after_breach, 401)
     end
+
+    # #3236: the plugin saves its next token first, so a lost reply is a repeat.
+    test "adopts next_refresh_token and answers the same pair again past the window",
+         %{conn: conn} do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+      next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+      pair = %{refresh_token: tokens.refresh_token, next_refresh_token: next}
+
+      first = conn |> post("/api/auth/token/refresh", pair) |> json_response(200)
+      assert first["refresh_token"] == next
+
+      stale = DateTime.utc_now() |> DateTime.add(-3600, :second) |> DateTime.truncate(:second)
+
+      Repo.update_all(
+        from(rt in DeviceRefreshToken, where: not is_nil(rt.revoked_at)),
+        [set: [revoked_at: stale]],
+        skip_tenant_check: true
+      )
+
+      again = conn |> post("/api/auth/token/refresh", pair) |> json_response(200)
+      assert again["refresh_token"] == next
+      assert again |> Map.keys() |> Enum.sort() == ~w(access_token expires_in refresh_token)
+    end
+
+    # Shipped plugins read a 400 as a final sign-out.
+    test "a malformed next_refresh_token is ignored, never a 400", %{conn: conn} do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+
+      Enum.reduce(["nope", 7, %{"a" => 1}, nil], tokens.refresh_token, fn next, old ->
+        resp =
+          conn
+          |> post("/api/auth/token/refresh", %{refresh_token: old, next_refresh_token: next})
+          |> json_response(200)
+
+        assert "engram_rt_" <> _ = resp["refresh_token"]
+        resp["refresh_token"]
+      end)
+    end
+
+    test "next_refresh_token is filtered from logged params, metadata and Sentry" do
+      secret = "engram_rt_NEXTSECRET"
+
+      refute inspect(Phoenix.Logger.filter_values(%{"next_refresh_token" => secret})) =~ secret
+
+      event = %{level: :info, msg: {:string, "x"}, meta: %{next_refresh_token: secret}}
+      refute inspect(Engram.Logger.RedactFilter.filter(event, [])) =~ secret
+
+      sentry =
+        Engram.Sentry.Scrubber.scrub(%Sentry.Event{
+          event_id: "e",
+          timestamp: "t",
+          extra: %{next_refresh_token: secret, nested: %{"next_refresh_token" => secret}}
+        })
+
+      refute inspect(sentry) =~ secret
+    end
   end
 end
