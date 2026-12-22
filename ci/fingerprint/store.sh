@@ -1,6 +1,7 @@
 # ci/fingerprint/store.sh: where pass markers live. Source it.
 #   marker_has <name> <hash>   0 when that pass is recorded; any error is a miss,
-#                              so an outage runs the job instead of skipping it
+#                              so an outage runs the job instead of skipping it.
+#                              So is a pass older than MARKER_MAX_DAYS
 #   marker_put <name> <hash>   record it; 1 when the registry refused
 #
 # One GHCR package, tag <name>-<hash>, readable from GitHub's runners and ours,
@@ -8,6 +9,9 @@
 # curl, not docker: no daemon or login state needed.
 # Env: MARKER_TOKEN (packages: read, write to record), MARKER_STORE to override.
 MARKER_STORE="${MARKER_STORE:-https://ghcr.io/engram-app/engram-ci-markers}"
+# MUST stay below the CI images' 15 days (ci/prune-ci-registry.sh): a pass that
+# outlives its image makes CI skip the build, then fail pulling it.
+MARKER_MAX_DAYS=14
 _MARKER_TYPE=application/vnd.oci.image.manifest.v1+json
 
 _marker_host() { local rest="${MARKER_STORE#*://}"; echo "${MARKER_STORE%%://*}://${rest%%/*}"; }
@@ -34,7 +38,10 @@ marker_has() {
     "$(_marker_host)/v2/$(_marker_repo)/manifests/$1-$2" 2>/dev/null) || return 1
   # The body must BE a manifest: a registry that answered 200 to every path once
   # made everything a hit (Engram#470).
-  jq -e 'type == "object" and has("schemaVersion")' >/dev/null 2>&1 <<<"$body"
+  jq -e --argjson days "$MARKER_MAX_DAYS" '
+    type == "object" and has("schemaVersion") and
+    (.annotations["org.opencontainers.image.created"] | fromdate) > now - $days * 86400
+  ' >/dev/null 2>&1 <<<"$body"
 }
 
 marker_put() {
@@ -55,7 +62,7 @@ marker_put() {
   manifest=$(jq -nc --arg d "$digest" --arg t "$_MARKER_TYPE" --arg run "${GITHUB_RUN_ID:-}" --arg sha "${GITHUB_SHA:-}" '
     {mediaType: "application/vnd.oci.empty.v1+json", digest: $d, size: 2} as $blob |
     {schemaVersion: 2, mediaType: $t, artifactType: "application/vnd.engram.ci-marker", config: $blob, layers: [$blob],
-     annotations: {"org.opencontainers.image.source": "https://github.com/engram-app/Engram", "engram.run": $run, "engram.sha": $sha}}') || return 1
+     annotations: {"org.opencontainers.image.source": "https://github.com/engram-app/Engram", "org.opencontainers.image.created": (now | todate), "engram.run": $run, "engram.sha": $sha}}') || return 1
   _marker_curl "$bearer" -f -o /dev/null -X PUT -H "Content-Type: $_MARKER_TYPE" \
     --data-binary "$manifest" "$api/manifests/$1-$2"
 }

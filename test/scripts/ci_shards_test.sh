@@ -12,8 +12,8 @@ WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
-import sys, yaml
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" "$ROOT" <<'PY'
+import re, sys, yaml
 from verify_wf import expect, finish
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
@@ -60,6 +60,23 @@ for suite in ("e2e-clerk", "e2e-crdt"):
     recorders = [j for j, d in jobs.items()
                  if any(f"record.sh record {suite}" in str(s.get("run", "")) for s in d.get("steps", []))]
     expect(recorders == [suite], f"only {suite} records its marker (got {recorders})")
+
+shard, collect = jobs["e2e-browser-shard"], jobs["e2e-browser"]
+args = [row["args"].split() for row in shard["strategy"]["matrix"]["include"]]
+ran = {}
+for row in args:
+    part = next((a.split("=")[1] for a in row if a.startswith("--shard=")), "1/1")
+    for a in row:
+        if a.startswith("--project="):
+            ran.setdefault(a.split("=")[1], []).append(part)
+config = open(sys.argv[2] + "/frontend/playwright.config.ts").read()
+projects = set(re.findall(r'^\t\t\tname: "([^"]+)"', config, re.M))
+expect(projects and set(ran) == projects, f"the browser shards run every Playwright project {sorted(projects)} (got {sorted(ran)})")
+for project, parts in ran.items():
+    n = int(parts[0].split("/")[1])
+    expect(sorted(parts) == [f"{i}/{n}" for i in range(1, n + 1)], f"[{project}] runs parts 1..{n} once each (got {parts})")
+expect(collect["if"] == shard["if"], "e2e-browser skips exactly when its shards do")
+expect('"${{ needs.e2e-browser-shard.result }}" = success' in collect["steps"][0]["run"], "e2e-browser fails unless every shard succeeded")
 
 plt = next((s for s in jobs["lint"]["steps"] if s.get("name") == "Save Dialyzer PLT"), {"if": ""})
 expect("!cancelled()" in plt["if"] and "steps.dialyzer-result.outcome == 'success'" in plt["if"],
@@ -111,6 +128,10 @@ for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions 
   fail "shards 1-5 together run every test file exactly once"
 [ "$(cut -d' ' -f1 "$TMP/ran" | sort -un | wc -l)" = 15 ] || fail "all 15 partitions run"
 echo "ok: shards 1-5 run every test file exactly once"
+
+"$ROOT/ci/bin/exunit-plan" --summary 24 | awk '{ n = $4; if (min == "" || n < min) min = n; if (n > max) max = n } END { exit !(min > 0 && max <= 2 * min) }' ||
+  fail "the real timings parse, and no partition gets over twice the files of another"
+echo "ok: the 24 real partitions are alike in file count"
 
 # The plan over a tree of its own: unknown and deleted files, and bad input.
 mkdir -p "$TMP/tree/ci/bin" "$TMP/tree/test/a"; cp "$ROOT/ci/bin/exunit-plan" "$TMP/tree/ci/bin/"

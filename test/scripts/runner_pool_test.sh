@@ -89,7 +89,7 @@ for job in ("prebuild-mix",):
         got = pool(job, mix_pool)
         expect(got == mix_pool, f"{job} runs on mix-pool={mix_pool} (got {got})")
 
-for job in ("e2e-clerk-shard", "e2e-crdt-shard", "e2e-browser", "native"):
+for job in ("e2e-clerk-shard", "e2e-crdt-shard", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
@@ -99,11 +99,15 @@ for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", 
 
 # Every run waits for `fingerprint`: on our runners it queued up to 22 min
 # (2026-12-22). The pass markers it reads are on GHCR for that reason.
-for job in ("fingerprint", "record-gates", "record-pass"):
+for job in ("fingerprint", "record-gates", "record-pass", "e2e-clerk", "e2e-crdt", "e2e-browser", "e2e-browser-shard"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted")
-for job in ("storage-database", "headless-protocol", "e2e-clerk", "e2e-crdt"):
+for job in ("storage-database", "headless-protocol"):
     expect(jobs[job]["runs-on"] == ["self-hosted", "linux", "x64", "isolated"], f"{job} takes any idle LAN runner")
 expect(jobs["fingerprint"].get("permissions", {}).get("packages") == "read", "fingerprint can read the markers")
+# The token is job-wide: a job that also runs build scripts or npm packages
+# would hand them the right to overwrite the published image or a marker.
+writers = {j for j, d in jobs.items() if any("record.sh record" in str(st.get("run", "")) for st in d.get("steps", []))}
+expect(writers == {"record-gates", "e2e-clerk", "e2e-crdt", "e2e-browser"}, f"only the small jobs record markers (got {sorted(writers)})")
 for job, d in jobs.items():
     # A write without either only warns, and then nothing is ever skipped.
     writes = [st for st in d.get("steps", []) if "record.sh record" in str(st.get("run", "")) or "marker_put" in str(st.get("run", ""))]

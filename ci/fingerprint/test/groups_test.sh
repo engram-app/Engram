@@ -62,7 +62,9 @@ PAIRS
 
 # SOURCE SCAN: a tracked file that lib/, config/ or test/ names in a string must
 # be in the unit-tests hash. An edit to one that is not replays an old pass.
-# Sees "a/b.json", "../../a/b.json" and Path.join([.., "a", "b.json"]).
+# Sees "a/b.json", "../../a/b.json", "#{root}/a/b.json", ~s(a/b.json), ~w(a/b
+# c/d) and Path.join([.., "a", "b.json"]). It cannot see a path assembled from
+# variables or nested joins.
 unit_paths=""
 for g in $(job_groups unit-tests); do unit_paths="$unit_paths $(group_paths "$g")"; done
 python3 - $unit_paths <<'PY' || fail=1
@@ -80,6 +82,10 @@ for src in tracked:
         continue
     text = open(src, encoding="utf-8", errors="ignore").read()
     names = set(re.findall(r'"([^"\s]+)"', text))
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    names |= set(re.findall(r"#\{[^}]*\}/([\w./@-]+)", code))
+    for sigil in re.findall(r"~[sSwW][(\[{|\"]([^)\]}|\"]*)", code):
+        names |= set(sigil.split())
     for joined in re.findall(r"Path\.join\(\[([^\]]*)\]", text):
         names.add("/".join(re.findall(r'"([^"]+)"', joined)))
     for name in names:

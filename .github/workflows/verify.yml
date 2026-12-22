@@ -125,9 +125,8 @@ env:
   # pull-through proxy on :5000 — that's a MITM cache and cannot accept
   # pushes. See engram-infra#321 for the long diagnosis. Hard-coded at
   # workflow level so every job — including JIT/ephemeral isolated
-  # runners that never ran setup-runner.sh — gets the value. The
-  # fingerprint marker store (ci-pass / ci-e2e-pass tags) requires it;
-  # downstream callers (line ~929, ~2165) used to tolerate unset via shell
+  # runners that never ran setup-runner.sh — gets the value. Downstream
+  # callers used to tolerate unset via shell
   # fallback to Docker Hub — that fallback path is now dead.
   LOCAL_REGISTRY: "10.0.20.214:5001"
   # Qdrant image for every CI Qdrant: unit-tests' container and the per-stack
@@ -1751,7 +1750,7 @@ jobs:
     needs: [fingerprint, prebuild-ci-image, e2e-clerk-shard]
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
-    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write  # pass marker
@@ -2334,7 +2333,7 @@ jobs:
     needs: [fingerprint, prebuild-ci-image, e2e-crdt-shard]
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write  # pass marker
@@ -2523,9 +2522,6 @@ jobs:
     # `heavy`: two release-mode clippy builds plus release tests saturate CPU
     # on a cold target dir (same rationale as unit-tests).
     runs-on: [self-hosted, linux, x64, isolated, heavy]
-    permissions:
-      contents: read
-      packages: write  # pass marker
     timeout-minutes: 45
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
@@ -2703,13 +2699,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
-          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
 
   # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
   # (Graviton) and the self-host image is multi-arch. Same crates, same
@@ -3145,7 +3134,7 @@ jobs:
   # stored), too slow for every push. Nightly and on `gh workflow run
   # verify.yml -f huge=true`: all sizes. On a push whose HEAD commit says
   # `[huge]`: 1 and 3 MB only. Any other dispatch (the release e2e gate in
-  # deploy-prod.yml, which reads only e2e-* conclusions) skips it.
+  # deploy-prod.yml, which reads e2e-* and unit-tests) skips it.
   # 324 cases, 3 s, 6 s and ~25 s a case at 1, 3 and 10 MB: ~1.2 h serial,
   # so they are split round-robin over 5 shards (`@tag shard:`), one per
   # heavy runner, each its own BEAM and Postgres.
@@ -3370,9 +3359,6 @@ jobs:
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
-    permissions:
-      contents: read
-      packages: write  # pass marker
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3500,13 +3486,6 @@ jobs:
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
-      - name: Record pass marker
-        if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
-        env:
-          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-storage-database }}
-          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record storage-database
 
 
   lint:
@@ -3772,13 +3751,14 @@ jobs:
             priv/native
           key: ${{ steps.mix.outputs.cache-key }}
 
-  # Fingerprint markers for lint, frontend-lint and unit-tests. Apart from
-  # record-pass, which waits for e2e. `ci`
+  # Fingerprint markers for the gates. Only this job and the e2e collectors may
+  # write packages: a build script or npm package in `native` or a shard must
+  # not hold that token. Apart from record-pass, which waits for e2e. `ci`
   # waits for this (not for its result): a merge that beat the markers would
   # rerun these gates on main, where one flake blocks the image.
   record-gates:
-    needs: [fingerprint, lint, frontend-lint, unit-tests]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
+    needs: [fingerprint, lint, frontend-lint, unit-tests, native, storage-database]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.native.result == 'success' || needs.storage-database.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -3809,6 +3789,20 @@ jobs:
           MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
 
+      - name: Record native
+        if: needs.native.result == 'success'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
+
+      - name: Record storage-database
+        if: needs.storage-database.result == 'success'
+        env:
+          MARKER_HASH: ${{ needs.fingerprint.outputs.hash-storage-database }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record storage-database
+
   # ── Hygiene checks (folded from lint.yml + frontend-audit.yml) ──
   # Run on every trigger except cross-repo plugin dispatch (plugin
   # can't regress backend hygiene). NOT gated on backend-cache-hit
@@ -3820,7 +3814,6 @@ jobs:
   # `needs:` — preserves their pre-fold "informational, not required"
   # protection-rule semantic. Promote to required by adding to the
   # aggregator + updating ruleset 16309248.
-
   static-checks:
     name: static checks
     # One runner slot for the small independent gates that used to be five
@@ -4871,7 +4864,7 @@ jobs:
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'
     # GitHub-hosted: vitest took 8 min on FastRaid (`light`), and the `heavy` hosts
-    # are for e2e. `record-gates` saves the marker (the registry is LAN-only).
+    # are for e2e. `record-gates` saves the marker.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -5037,73 +5030,57 @@ jobs:
 
 
 
-  e2e-browser:
-    # Runs in parallel with the Obsidian suites on a `heavy` runner (max 2
-    # heavy suites per VM — see the e2e-clerk runs-on comment). The old
-    # needs-chain serialization behind clerk+crdt (#355) is retired: with two
-    # runner VMs there are enough heavy slots for all three suites at once.
-    # Needs-set matches e2e-clerk (see its needs comment: shared set = one
-    # run-graph cluster of the e2e family). This suite consumes prebuild-mix
-    # (boots Phoenix from _build); prebuild-ci-image is unconsumed here, so it
-    # is not in needs (waiting on it cost 1.5-5 min of wall-clock per PR).
-    # lint: same red-lint stop as e2e-clerk. lint SKIPS on a fingerprint
-    # marker hit, and a skipped need would auto-skip this job under the
-    # implicit success(), so the `if:` uses !cancelled() and restates the old
-    # implicit check for fingerprint + prebuild-mix explicitly (on
-    # repository_dispatch prebuild-mix skips and this suite must skip too).
-    needs: [fingerprint, prebuild-mix]
-    # Skip on cross-repo plugin dispatch — Playwright targets backend's React
-    # frontend, which the plugin (separate repo) cannot affect.
-    # Also skip via the per-job fingerprint (skip-e2e-browser =
-    # docker-image+elixir-src+e2e-harness+frontend; forced false on full runs).
+  e2e-browser-shard:
+    # The Playwright suite, one worker per machine (playwright.config.ts: two
+    # specs on one machine starve each other and flake), so it is split over
+    # machines. GitHub-hosted: on `heavy` it queued 10 min to run for 7
+    # (2026-12-22). ci_shards_test.sh checks that the args below cover every
+    # project in playwright.config.ts. `e2e-browser` collects the shards.
+    needs: fingerprint
+    # Skip on cross-repo plugin dispatch: Playwright targets the backend's
+    # React frontend, which the plugin cannot affect.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
-    permissions:
-      contents: read
-      packages: write  # pass marker
-
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: local-1, args: "--project=local --shard=1/2"}
+          - {suite: local-2, args: "--project=local --shard=2/2"}
+          - {suite: other, args: "--project=ios --project=lighthouse --project=clerk"}
     env:
-      PG_CONTAINER: engram-e2e-browser-${{ github.run_id }}
+      LOCAL_REGISTRY: ""  # hosted: the LAN registry is unreachable
+      PG_CONTAINER: pg-browser
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          clean: false
+          fetch-depth: 0  # hosted-mix needs last-commit times
 
-      # Restore prebuild-mix caches so `mix phx.server` (spawned by
-      # Playwright's webServer config) reuses compiled BEAM files
-      # instead of recompiling at boot.
-      - name: Restore deps cache
-        id: cache-deps
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      # Playwright's webServer runs `mix phx.server` from this build. `lint`
+      # saves the cache it starts from.
+      - name: Compiled mix (:dev)
+        uses: ./.github/actions/hosted-mix
         with:
-          path: deps
-          key: ${{ needs.prebuild-mix.outputs.deps-key }}
-          restore-keys: |
-            mix-deps-${{ needs.prebuild-mix.outputs.beam-tag }}-
+          mix-env: dev
 
-      - name: Restore _build/dev cache
-        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      - name: Resolve latest bun version
+        id: bun
+        uses: ./.github/actions/resolve-bun-version
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          path: |
-            _build/dev
-            priv/native
-          key: ${{ needs.prebuild-mix.outputs.build-dev-key }}
-          restore-keys: |
-            ${{ needs.prebuild-mix.outputs.build-dev-restore }}
+          bun-version: ${{ steps.bun.outputs.version }}
+          no-cache: true  # the cache upload took 1-5 min (github-cache-upload-cliff.md)
+
+      - name: Install frontend deps + Playwright
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright install chromium
 
       - name: Allocate dynamic ports
         id: ports
@@ -5134,18 +5111,9 @@ jobs:
       - name: Start ephemeral postgres
         id: pg
         run: |
-          docker rm -f "$PG_CONTAINER" 2>/dev/null || true
-          if [ -n "${LOCAL_REGISTRY:-}" ]; then
-            PG_IMAGE="${LOCAL_REGISTRY}/postgres:18.4"
-            docker pull "$PG_IMAGE" 2>/dev/null || PG_IMAGE="postgres:18.4"
-          else
-            PG_IMAGE="postgres:18.4"
-          fi
-          # Retry on ephemeral-port race with sibling runners (see unit-tests).
           # Private network: Phoenix runs in the mix builder container (ci/bin/mix)
           # and reaches postgres as `pg` here; the host (db-cleanup.ts) keeps
           # using the published port.
-          docker network rm "$PG_CONTAINER-net" 2>/dev/null || true
           ci/bin/ci-docker network create "$PG_CONTAINER-net" >/dev/null
           echo "MIXW_NETWORK=$PG_CONTAINER-net" >> "$GITHUB_ENV"
           echo "MIXW_DATABASE_URL=postgresql://engram:engram@pg:5432/engram_dev" >> "$GITHUB_ENV"
@@ -5160,28 +5128,11 @@ jobs:
             --health-timeout 3s \
             --health-retries 10 \
             --tmpfs /var/lib/postgresql \
-            "$PG_IMAGE"
+            postgres:18.4
           PG_PORT=$(docker port "$PG_CONTAINER" 5432/tcp | head -1 | cut -d: -f2)
           echo "pg_port=$PG_PORT" >> "$GITHUB_OUTPUT"
           echo "Postgres on port $PG_PORT"
           ci/bin/ci-docker show-labels "$PG_CONTAINER"
-
-      - name: Containerized mix (reuse the prebuilt _build)
-        # Same as unit-tests/lint: mix (including Playwright's `mix phx.server`
-        # webServers) runs in the prebuild-mix image at /app, so the restored
-        # _build is used instead of recompiled. MIXW_NETWORK (set above) makes
-        # ci/bin/mix publish $PORT, which a host-network container can't do
-        # under rootless docker. See docs/context/ci-mix-compile-cache-runner-path.md.
-        run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
-
-      - name: Fetch deps (if missing or lockfile changed)
-        # Don't gate on `[ -d deps ]` — actions/cache's `restore-keys`
-        # fallback can populate deps/ from a stale cache when the
-        # exact-key match fails (any lockfile change). Use the cache
-        # step's `cache-hit` output, which is 'true' only on exact
-        # match; restore-keys partial hits leave it ''.
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: mix deps.get
 
       - name: Wait for DB + ecto setup
         env:
@@ -5198,13 +5149,6 @@ jobs:
           mix engram.prepare_database
           mix ecto.migrate
 
-      - name: Install frontend deps + Playwright
-        working-directory: frontend
-        run: |
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun install --frozen-lockfile --registry http://10.0.20.214:4873
-          bunx playwright install chromium
-
       # e2e/lighthouse.spec.ts audits the PRODUCTION bundle Phoenix serves at
       # `/` (priv/static/app): the Vite dev server injects CSS from JS and
       # reports a layout shift production never has. The other specs use Vite
@@ -5216,9 +5160,9 @@ jobs:
       # checks it chains are already gated in frontend-lint, and no PostHog
       # key is set in this job for its key-clearing to matter.
       - name: Build SPA for the Lighthouse spec
+        if: matrix.suite == 'other'
         working-directory: frontend
         run: |
-          export PATH="$HOME/.bun/bin:$PATH"
           bunx vite build --mode selfhost
 
       - name: Run Playwright tests
@@ -5246,8 +5190,12 @@ jobs:
           PW_LOCAL_VITE_PORT: ${{ steps.ports.outputs.pw_local_vite_port }}
           PW_CLERK_BACKEND_PORT: ${{ steps.ports.outputs.pw_clerk_backend_port }}
           PW_CLERK_VITE_PORT: ${{ steps.ports.outputs.pw_clerk_vite_port }}
-          VITE_CLERK_PUBLISHABLE_KEY: ${{ secrets.VITE_CLERK_PUBLISHABLE_KEY }}
-          E2E_CLERK_SECRET_KEY: ${{ secrets.E2E_CLERK_SECRET_KEY }}
+          # Set only where the [clerk] tests run: with it, playwright.config.ts
+          # boots a second Phoenix and Vite.
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ matrix.suite == 'other' && secrets.VITE_CLERK_PUBLISHABLE_KEY || '' }}
+          E2E_CLERK_SECRET_KEY: ${{ matrix.suite == 'other' && secrets.E2E_CLERK_SECRET_KEY || '' }}
+          SUITE_ARGS: ${{ matrix.args }}
+          SUITE: ${{ matrix.suite }}
           CLERK_JWKS_URL: ${{ secrets.CLERK_JWKS_URL }}
           CLERK_ISSUER: ${{ secrets.CLERK_ISSUER }}
           # The per-locale i18n specs (all locales x 3 specs, ~45+ tests, 7-9
@@ -5257,9 +5205,14 @@ jobs:
           E2E_ALL_LOCALES: ${{ github.event_name == 'schedule' && '1' || '' }}
           CI: "true"
         run: |
-          export PATH="$HOME/.bun/bin:$PATH"
           set -o pipefail
-          bunx playwright test 2>&1 | tee "$RUNNER_TEMP/playwright.log"
+          # Without the credentials the [clerk] tests skip themselves and pass.
+          if [ "$SUITE" = other ] && { [ -z "$VITE_CLERK_PUBLISHABLE_KEY" ] || [ -z "$E2E_CLERK_SECRET_KEY" ]; }; then
+            echo "::error::Clerk credentials are missing: the [clerk] tests would be skipped"
+            exit 1
+          fi
+          # shellcheck disable=SC2086  # SUITE_ARGS is a list of flags
+          bunx playwright test $SUITE_ARGS 2>&1 | tee "$RUNNER_TEMP/playwright.log"
           # A skipped Vite dep scan means deps are found mid-test, and each
           # find full-reloads the page (#3121). Fail loudly instead of flaking.
           if grep -q "Failed to run dependency scan" "$RUNNER_TEMP/playwright.log"; then
@@ -5271,24 +5224,30 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-artifacts-${{ github.sha }}
+          name: playwright-artifacts-${{ matrix.suite }}-${{ github.sha }}
           path: |
             frontend/playwright-report/
             frontend/test-results/
           retention-days: 7
 
-      - name: Tear down
-        if: always()
+  e2e-browser:
+    needs: [fingerprint, e2e-browser-shard]
+    # Same condition as the shards, so it skips only when they do. The release
+    # gate (deploy-prod.yml) reads this job's name.
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass marker
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
         run: |
-          # Phoenix containers Playwright failed to stop (a SIGKILLed docker CLI
-          # leaves its container running).
-          docker ps -aq --filter "label=engram-mixw=${{ github.run_id }}-${{ github.job }}" | xargs -r docker rm -f >/dev/null 2>&1 || true
-          docker rm -fv "$PG_CONTAINER" 2>/dev/null || true
-          docker network rm "$PG_CONTAINER-net" 2>/dev/null || true
-          find /tmp -maxdepth 1 -name '.ff*.node' -mmin +60 -delete 2>/dev/null || true
+          echo "shards=${{ needs.e2e-browser-shard.result }}"
+          [ "${{ needs.e2e-browser-shard.result }}" = success ]
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Seed this job's marker as soon as it is green (see e2e-clerk).
       - name: Record pass marker
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         # This marker covers English. The per-locale specs run only on the

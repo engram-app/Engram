@@ -56,6 +56,9 @@ check 0 "a recorded pass is a hit" marker_has lint aaa
 check 0 "recording it again works" marker_put lint aaa
 check 1 "another hash is a miss" marker_has lint bbb
 check 1 "another job is a miss" marker_has unit-tests aaa
+MARKER_MAX_DAYS=0 check 1 "a pass past its age limit is a miss" marker_has lint aaa
+images=$(sed -n 's/^KEEP_DAYS="${KEEP_DAYS:-\([0-9]*\)}"$/\1/p' ci/prune-ci-registry.sh)
+check 0 "a pass expires before the image it vouches for" test "$MARKER_MAX_DAYS" -lt "$((images + 1))"
 MARKER_TOKEN=ro check 0 "a read-only token reads" marker_has lint aaa
 MARKER_TOKEN=ro check 1 "a read-only token cannot record" marker_put lint ccc
 MARKER_TOKEN='' check 1 "no token is a miss" marker_has lint aaa

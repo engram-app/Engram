@@ -25,6 +25,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 TIMINGS = ROOT / "ci" / "exunit-timings.tsv"
 # Async tests share the machine with the other partitions: about two at a time.
 ASYNC_SHARE = 0.5
+# Loading a file and its setup_all are not in the recorded time. Without a cost
+# of their own, all the 0 ms files land in one partition (356 against 40).
+FILE_MS = 100
 
 
 def files():
@@ -39,7 +42,7 @@ def timings():
 def plan(total):
     known = timings()
     default = statistics.median(known.values()) if known else 1
-    weight = {f: known.get(f, default) for f in files()}
+    weight = {f: known.get(f, default) + FILE_MS for f in files()}
     load, parts = [0] * total, [[] for _ in range(total)]
     for f in sorted(weight, key=lambda f: (-weight[f], f)):
         i = min(range(total), key=lambda i: (load[i], i))
