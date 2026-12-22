@@ -298,17 +298,22 @@ defmodule Engram.NotesGenericPlanTest do
     # Names only: the note is found by the id its name key resolves to, so the
     # outer read is a lookup by id too. Before a create that id is NULL, and a
     # vault-led index still read every note to find nothing. Once per create,
-    # so a first sync's reads grew with the square of the vault.
+    # so a first sync's reads grew with the square of the vault. Keyed, so it
+    # always runs unnamed (`plan_of/2` fails if not) and only its custom plan
+    # counts: the generic one can read the vault for the name key itself.
     test "the lookup by path, with and without a note there", %{user: u, vaults: vaults} do
       assert Notes.Location.names_only?()
       by_path = ~r/^SELECT .*FROM "notes" AS n0.*name_key/s
 
       for {shape, v} <- vaults do
-        assert_pkey!(u, shape, by_path, fn -> genesis!(u, v) end)
+        assert_pkey!(u, shape, by_path, fn -> genesis!(u, v) end, [:custom])
 
         # In the root, and in a folder with no row yet (walked in the statement).
-        for path <- ["None.md", "No/Folder.md"],
-            do: assert_pkey!(u, shape, by_path, fn -> refute Notes.note_exists?(u, v, path) end)
+        for path <- ["None.md", "No/Folder.md"] do
+          missing = fn -> refute Notes.note_exists?(u, v, path) end
+          plan_of(missing, by_path)
+          assert_pkey!(u, shape, by_path, missing, [:custom])
+        end
       end
     end
 
@@ -368,17 +373,18 @@ defmodule Engram.NotesGenericPlanTest do
       note
     end
 
-    # The statements of `fun` matching `pattern`, as engram_app: both plans
-    # read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
+    # The statements of `fun` matching `pattern`, as engram_app: the plans of
+    # `modes` read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
     # vault walk is over 100 buffers here; the largest right plan is 16.
-    defp assert_pkey!(u, shape, pattern, fun) do
+    defp assert_pkey!(u, shape, pattern, fun, modes \\ [:custom, :generic]) do
       {_, queries} = Engram.QueryRecorder.record(fun)
       me = self()
       sent = Enum.filter(queries, &(&1.pid == me and &1.sql =~ pattern))
       assert sent != [], "#{shape}: no statement matched #{inspect(pattern)}"
 
       for %{sql: sql, params: params} <- sent,
-          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
+          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params),
+          mode in modes do
         diag = "#{shape} vault, #{mode} plan\n#{sql}\n#{plan}"
 
         scans =
