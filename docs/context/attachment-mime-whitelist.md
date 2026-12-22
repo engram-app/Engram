@@ -22,6 +22,16 @@ Why a blocklist: an allowlist silently failed legitimate vault files and an atta
 
 Double-click executables only: source languages (`.js`, `.py`) are NOT blocked. The earlier MIME allowlist (which refused `.zip`, `.epub`, fonts, unknown types) was removed because it silently failed legitimate vault files.
 
+### Note paths (`.md`, `.canvas`)
+
+A second, separate refusal: `Attachments.note_path_gate/1` answers `:note_path` (HTTP 422 `{"error": "note_path", "message": ...}`) for every attachment write at a note's path. A device writes an attachment's bytes over the local file at its path, so one at `todo.md` replaces the user's note. The self-host bypass does not waive it.
+
+- Any case, Unicode look-alikes and ignorable characters, and behind trailing dots or spaces (`PathSanitizer.note_file?/1`): some filesystem resolves each to `todo.md`.
+- Checked at the start of every upload route and on user moves, and again at the commit, so a session opened earlier cannot write the row.
+- Rows already stored at such a path still read, delete and move away. They accept no write, not even their own bytes: every write announces an upsert, which released plugins download over the note.
+- Undoing a delete leaves such a row in the trash (`skipped`, reason `note_path`) and restores the rest. Folder renames are not gated, so such a row cannot block one.
+- Do not clean these rows up with a delete: current plugins trash the local note on the delete event.
+
 ### Self-host operator knob
 
 - `ATTACHMENT_MIME_BYPASS=true` - disables the extension blocklist. A `mime_type` with CR, LF or NUL is still refused (422 `invalid_mime_type`). Use case: internal tool distribution from a self-hosted vault. Default off; SaaS does not set it. (`ATTACHMENT_MIME_ALLOWLIST_EXTRA` no longer exists.)

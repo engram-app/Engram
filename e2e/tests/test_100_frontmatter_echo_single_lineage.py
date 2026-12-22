@@ -53,7 +53,7 @@ from helpers.quiescence import await_indexed_change, await_quiescent, indexed_mt
 from helpers.room_probe import arm_room_starts, read_room_starts
 from helpers.vault import write_note
 
-# Must stay well under pytest.ini's 180s timeout. Equal to it, the loop
+# Must stay well under pytest.ini's 600s timeout. Equal to it, the loop
 # can never reach its own assertion — pytest-timeout kills the test first
 # and reports a generic timeout instead of "converged only N/M".
 CONVERGE_BOUND_S = 90

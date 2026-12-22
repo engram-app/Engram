@@ -299,7 +299,8 @@ defmodule Engram.PromEx.Search do
           metric_prefix ++ [:keyword_reconcile_unmatched, :total],
           event_name: @keyword_unmatched_event,
           measurement: :notes,
-          description: "Pushed notes with a stored chunk that matches no current one, by outcome.",
+          description:
+            "Pushed notes with a stored chunk that matches no current one, by outcome.",
           tags: [:outcome]
         ),
         sum(

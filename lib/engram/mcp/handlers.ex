@@ -653,6 +653,13 @@ defmodule Engram.MCP.Handlers do
       {:error, {:extension_not_allowed, ext}} ->
         {:error, "Executable file type not allowed: #{ext}"}
 
+      {:error, :note_path} ->
+        ToolError.error(
+          :note_path,
+          Engram.Attachments.note_path_message() <>
+            " Use create_note or write_note for #{new_path}."
+        )
+
       {:error, :invalid_path} ->
         ToolError.error(
           :invalid_path,
@@ -682,11 +689,19 @@ defmodule Engram.MCP.Handlers do
 
         case Engram.Attachments.delete_attachment_reporting(user, vault, raw, op_id: op) do
           :deleted ->
+            # An undo leaves one at a note's path in the trash
+            # (`Attachments.plan_restore/4`), so no undo is offered.
+            restorable? = Engram.Attachments.note_path_gate(path) == :ok
+
             deleted_result(
               user,
-              "Attachment deleted: #{path}",
+              "Attachment deleted: #{path}" <>
+                if(restorable?,
+                  do: "",
+                  else: "\nIt cannot be restored: " <> Engram.Attachments.note_path_message()
+                ),
               %{"path" => path, "deleted" => true},
-              true,
+              restorable?,
               op
             )
 
@@ -954,6 +969,7 @@ defmodule Engram.MCP.Handlers do
        allowed:   #{types}
 
      A 402 response means a plan limit was hit; the body names which one.
+     422 note_path: .md and .canvas files are notes; use create_note or write_note instead.
      """,
      %{
        "url" => "#{base}/api/attachments",
@@ -2295,8 +2311,8 @@ defmodule Engram.MCP.Handlers do
   # into the response. Replaces four `inspect(reason)`-into-the-body sites.
   # Every delete tool's result: the payload plus the undo handle (#609). An
   # absent delete removed nothing, so it has nothing to undo.
-  defp deleted_result(user, text, payload, removed?, op) do
-    if removed? do
+  defp deleted_result(user, text, payload, restorable?, op) do
+    if restorable? do
       until = Engram.Folders.restorable_until(user)
 
       {:ok,
@@ -3150,6 +3166,10 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("pending"), do: "importing"
   defp import_status_text("waiting"), do: "queued behind other large uploads"
   defp import_status_text("exists"), do: "not saved: a file with that name already exists"
+
+  defp import_status_text("note_path"),
+    do: "not saved: .md and .canvas files are notes; use create_note or write_note"
+
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),

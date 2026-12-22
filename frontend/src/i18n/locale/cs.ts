@@ -1397,6 +1397,8 @@ export default {
 	"Over the limit for this account.": "Překročeno limit pro tento účet.",
 	"This link expired. Ask the assistant for a new one.":
 		"Tento odkaz vypršel. Požádejte asistenta o nový.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky a ne přílohy.",
 	"Upload failed.": "Nahrávání selhalo.",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",

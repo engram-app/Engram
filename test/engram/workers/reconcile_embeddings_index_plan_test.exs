@@ -21,6 +21,8 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
+  import Engram.Fixtures, only: [insert_built!: 1, insert_tenants!: 1]
+
   alias Engram.DataMigrations
   alias Engram.DataMigrations.IndexVersions
   alias Engram.Notes.Note
@@ -47,12 +49,7 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
     vault = insert(:vault, user: user)
     note = insert(:note, user: user, vault: vault, embed_hash: nil)
 
-    insert_list(@indexed, :note,
-      user: user,
-      vault: vault,
-      embed_hash: @done,
-      dense_indexed_hash: @done
-    )
+    insert_built!(indexed(@indexed, user, vault))
 
     tick = DateTime.new!(Date.utc_today(), ~T[03:57:00])
 
@@ -165,27 +162,22 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
     user = insert(:user)
     vaults = insert_list(2, :vault, user: user)
 
-    for vault <- vaults,
-        do:
-          insert_list(@indexed, :note,
-            user: user,
-            vault: vault,
-            embed_hash: @done,
-            dense_indexed_hash: @done
-          )
-
-    for _ <- 1..@small_vaults do
-      other = insert(:user)
-
-      insert(:note,
-        user: other,
-        vault: insert(:vault, user: other),
-        embed_hash: @done,
-        dense_indexed_hash: @done
-      )
-    end
+    owners = List.duplicate(user, 2) |> Enum.zip(vaults)
+    big = Enum.flat_map(owners, fn {u, v} -> indexed(@indexed, u, v) end)
+    small = Enum.flat_map(insert_tenants!(@small_vaults), fn {u, v} -> indexed(1, u, v) end)
+    insert_built!(big ++ small)
 
     {user, vaults}
+  end
+
+  # `n` built notes with nothing left to embed.
+  defp indexed(n, user, vault) do
+    build_list(n, :note,
+      user: user,
+      vault: vault,
+      embed_hash: @done,
+      dense_indexed_hash: @done
+    )
   end
 
   # `notes` is read through `notes_pkey` and no other notes index: any other
@@ -233,48 +225,41 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
     # An empty bucket: the sweep's backstop wake leaves the parks parked.
     insert(:user_limit_override, user: user, key: "embed_token_bucket", value: %{"v" => 0})
 
-    insert_list(@indexed, :note,
-      user: user,
-      vault: vault,
-      embed_hash: @done,
-      dense_indexed_hash: @done
-    )
+    insert_built!(indexed(@indexed, user, vault))
 
     parked =
-      insert_list(@indexed, :note,
-        user: user,
-        vault: vault,
-        embed_hash: @done,
-        dense_indexed_hash: nil,
-        embed_budget_parked: true,
-        embed_budget_parked_at: DateTime.utc_now(),
-        embed_retry_after: EmbedNote.parked_until_edited()
+      insert_built!(
+        build_list(@indexed, :note,
+          user: user,
+          vault: vault,
+          embed_hash: @done,
+          dense_indexed_hash: nil,
+          embed_budget_parked: true,
+          embed_budget_parked_at: DateTime.utc_now(),
+          embed_retry_after: EmbedNote.parked_until_edited()
+        )
       )
 
     # Floor-tier notes: content unchanged, no dense vectors by design. In v2,
     # not in v3, and never due.
     floors =
-      insert_list(@indexed, :note,
-        user: user,
-        vault: vault,
-        embed_hash: @done,
-        dense_indexed_hash: nil,
-        index_tier: "floor"
+      insert_built!(
+        build_list(@indexed, :note,
+          user: user,
+          vault: vault,
+          embed_hash: @done,
+          dense_indexed_hash: nil,
+          index_tier: "floor"
+        )
       )
 
     due = insert(:note, user: user, vault: vault, embed_hash: nil)
 
     # Other tenants' indexed notes: a table of many vaults, as prod's is.
-    for _ <- 1..@other_tenants do
-      other = insert(:user)
-
-      insert_list(20, :note,
-        user: other,
-        vault: insert(:vault, user: other),
-        embed_hash: @done,
-        dense_indexed_hash: @done
-      )
-    end
+    @other_tenants
+    |> insert_tenants!()
+    |> Enum.flat_map(fn {u, v} -> indexed(20, u, v) end)
+    |> insert_built!()
 
     # Only this test's rows: earlier tests in the partition leave dead pages
     # that flipped this plan to a seq scan on CI (QueryPlan.generic_plan/2).
@@ -297,22 +282,20 @@ defmodule Engram.Workers.ReconcileEmbeddingsIndexPlanTest do
       refute plan =~ ~r/notes_reconcile_due(_v2)?\b/, plan
     end
 
-    refute_enqueued(worker: EmbedNote, args: %{"note_id" => hd(floors).id})
+    refute_enqueued(worker: EmbedNote, args: %{"note_id" => hd(floors)})
 
     # The parks were never stamped: no sweep picked them.
-    ids = Enum.map(parked, & &1.id)
-
     assert [EmbedNote.parked_until_edited()] ==
              Repo.all(
                from(n in Note,
-                 where: n.id in ^ids,
+                 where: n.id in ^parked,
                  distinct: true,
                  select: n.embed_retry_after
                ),
                skip_tenant_check: true
              )
 
-    refute_enqueued(worker: EmbedNote, args: %{"note_id" => hd(ids)})
+    refute_enqueued(worker: EmbedNote, args: %{"note_id" => hd(parked)})
   end
 
   # The index leaves a park out only while its content is unchanged: an

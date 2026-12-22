@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Both release clippy passes over native/, for the gate (native-tests) and the
+# main cache it restores (warm-native), so the two cannot drift. Default
+# features too: `test-hooks` is off in the prod build, so code that only breaks
+# without it is invisible to --all-features.
+set -euo pipefail
+
+cd "$(dirname "$0")/../../native"
+cargo clippy --workspace --release --locked --all-targets -- -D warnings
+cargo clippy --workspace --release --locked --all-targets --all-features -- -D warnings

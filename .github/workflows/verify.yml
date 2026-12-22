@@ -267,6 +267,8 @@ jobs:
       bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
       # Runner pool for prebuild-mix and lint: see the `mix-pool` step below.
       mix-pool: ${{ steps.mix-pool.outputs.mix-pool }}
+      # 'false' only when this branch surely changed no migration.
+      migrations: ${{ steps.migrations.outputs.changed }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -292,6 +294,16 @@ jobs:
           repositories: Engram-obsidian
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # changed-migrations needs the merge-base with main
+
+      # Before any `--depth=1` fetch of main below: that makes main shallow.
+      - name: Does this branch change a migration?
+        id: migrations
+        run: |
+          changed=true
+          if files=$(ci/bin/changed-migrations ACMR) && [ -z "$files" ]; then changed=false; fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
       - name: Compute CI image tag
         id: image-tag
@@ -762,8 +774,17 @@ jobs:
   # GitHub-hosted jobs compile through .github/actions/hosted-mix instead.
   prebuild-mix:
     needs: fingerprint
-    # Not fingerprint-gated: migration-gates always runs and `needs` it.
-    if: github.event_name != 'repository_dispatch'
+    # Only when something below restores its caches; the nightly keeps main's
+    # warm. Not on a main push: `ci`, and so every publish, waited for it
+    # there. It used to run on every push and queue commit, and one took 366 s
+    # on a busy FastRaid runner for a 16 s check (2026-12-22).
+    if: >-
+      github.event_name != 'repository_dispatch' &&
+      (needs.fingerprint.outputs.migrations != 'false' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.huge || inputs.pg_repack)) ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[huge]') ||
+      contains(github.event.head_commit.message, '[pg-repack]'))))
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
     env:
@@ -1403,19 +1424,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -1447,18 +1458,13 @@ jobs:
           # compose labels landed.
           grep 'engram-ci.runner=' "${MARKER_PREFIX}-stack.log" || true
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || exit 1
 
       # test_88_mcp_conformance shells out to the pinned @mcpjam/cli via npx,
       # so the API-only tier now needs node. The test ASSERTS npx is present
@@ -2059,19 +2065,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -2099,18 +2095,13 @@ jobs:
             echo "CI stack timed out (5 min). Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
           fi
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || echo "::warning::no embeddings; tests that search may fail"
 
       # ------------------------------------------------------------------
       # Local-auth API tests (absorbed from the deleted e2e-local job).
@@ -2497,53 +2488,25 @@ jobs:
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
 
-  native:
-    # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
-    # wasm_guard): rustfmt, both release clippy passes, the Rust-only tests and
-    # benches, and the wasm32 no-host-imports guard. Split out of unit-tests
-    # so an Elixir-only change does not re-run them (~0.5-2.5 min of a heavy
-    # runner per unit-tests run) and a Rust-only failure is named on its own.
-    # Independent of `mix test`: mix runs in the mix-builder container, which
-    # restores priv/native from the prebuild-mix cache and, on a stale NIF,
-    # rebuilds it with the image's own Rust (ci/mix-builder/Dockerfile; ci/bin/mix
-    # drops the host CARGO_HOME/RUSTUP_HOME). It never sees this job's
-    # toolchain or CARGO_TARGET_DIR (runner $HOME). Gated
-    # by `ci` (check-gates below), so it is required wherever `ci` is.
-    # Fingerprint group `native` = native/ + the test/support/fixtures goldens
-    # the Rust tests include_str!.
+  # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
+  # wasm_guard), in two parallel halves collected by `native`. Split out of
+  # unit-tests so an Elixir-only change does not re-run them and a Rust-only
+  # failure is named on its own. Independent of `mix test`: mix loads the NIF
+  # its own jobs build. GitHub-hosted: on the heavy runners this gate waited
+  # minutes for a slot and finished last (2026-12-22).
+  #
+  # Fingerprint group `native` = native/ + the test/support/fixtures goldens
+  # the Rust tests include_str!. Both halves skip exactly when `native` does.
+  native-tests:
+    # rustfmt, both release clippy passes, the Rust-only tests and benches.
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
-    # `heavy`: two release-mode clippy builds plus release tests saturate CPU
-    # on a cold target dir (same rationale as unit-tests).
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected: removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (native/ NIFs)
-        # rustup into the runner user's home, once per VM, at the version
-        # native/rust-toolchain.toml pins, with the wasm32 target for the
-        # engram_core guard below. Under flock: the runners on one VM share
-        # ~/.rustup, and rustup is not safe to run concurrently.
-        run: |
-          mkdir -p "$HOME/.cargo"
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
-          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
-            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --target aarch64-unknown-linux-gnu --no-self-update
-            # toolchain install skips targets on an already-installed toolchain.
-            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" wasm32-unknown-unknown aarch64-unknown-linux-gnu
-          ' "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/native-rust
 
       - name: Rust lint + unit tests (native/ NIFs)
         # rustfmt and clippy (-D warnings) gate first, then the Rust-only
@@ -2554,18 +2517,11 @@ jobs:
         # and Dependabot auto-merges grouped cargo bumps. One Cargo
         # workspace (native/): engram_core and engram_native.
         # Release for the timing asserts, without LTO (that is for the
-        # shipped .so). The target dir persists per VM; cargo locks it.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        # shipped .so): the action above sets the profile.
         working-directory: native
         run: |
-          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
           cargo fmt --all --check
-          # Default features too: `test-hooks` is off in the prod build, so
-          # code that only breaks without it is invisible to --all-features.
-          cargo clippy --workspace --release --locked --all-targets -- -D warnings
-          cargo clippy --workspace --release --locked --all-targets --all-features -- -D warnings
+          ../ci/bin/native-clippy
           cargo test --workspace --release --locked --all-features
           # Keyword encode throughput and peak (ns/byte, bytes) in the log,
           # for before/after reads on native perf PRs. Seconds; it asserts no
@@ -2585,6 +2541,26 @@ jobs:
           # agreement with the replaced hex lingua NIF, per sample size.
           cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
 
+  # The wasm32 builds and the arm64 kwsearch binary: release-profile builds
+  # with their own toolchains.
+  native-cross:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - &cross-toolchain
+        name: Rust toolchain (wasm32 and aarch64 targets)
+        # Not .github/actions/native-rust: its profile overrides would change
+        # the committed wasm and the shipped kwsearch binary.
+        run: |
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          # toolchain install skips targets on an already-installed toolchain.
+          rustup target add --toolchain "$RUST_VERSION" wasm32-unknown-unknown aarch64-unknown-linux-gnu
+
       - name: engram_core links for wasm32 with no host imports (native/)
         # The plugin and web app will run native/engram_core as wasm32, so a
         # dependency or an API that cannot target it must fail here, and so
@@ -2595,73 +2571,45 @@ jobs:
         # on any import (and on a missing export, so the check cannot pass on
         # an empty module).
         # ring and zstd compile C, which for wasm32 needs a clang with the
-        # wasm backend; the runner user has no sudo for a distro clang. So:
-        # the pinned wasi-sdk release (clang + llvm-ar), sha256-checked,
-        # unpacked once per VM into the runner home under flock (as rustup
-        # above), renamed into place only when complete, and any other
-        # version's copy removed (each is ~0.6 GB). The wasm32 target comes
-        # from the toolchain step.
+        # wasm backend: the pinned wasi-sdk release (clang + llvm-ar),
+        # sha256-checked, unpacked where engram_wasm/build.sh looks for it.
         env:
           WASI_SDK_VERSION: "34.0"
           WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
         working-directory: native
         run: |
-          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
-          mkdir -p "$HOME/.cache"
-          LOCK="$HOME/.cache/.engram-wasi-sdk.lock"
           # A fresh cargo fingerprint skips the compile, so check the target
           # is really installed for the pinned toolchain.
           grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)"
-          # Exclusive lock: install + prune. Shared lock: the build, so a job
-          # pinned to another version cannot prune this SDK mid-build. flock
-          # cannot downgrade, so there is a gap between the two; if the SDK
-          # vanished in it the build section exits 99 and we retry. Any other
-          # failure (rc != 99) fails the step.
-          for attempt in 1 2 3; do
-            flock "$LOCK" sh -ec '
-              if [ ! -x "$0/bin/clang" ]; then
-                f="$RUNNER_TEMP/wasi-sdk.tar.gz"
-                curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
-                  "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
-                echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
-                rm -rf "$0.partial" && mkdir -p "$0.partial"
-                tar -xzf "$f" -C "$0.partial" --strip-components=1
-                rm -f "$f"
-                mv "$0.partial" "$0"
-              fi
-              for old in "$HOME"/.cache/engram-wasi-sdk-*; do
-                [ "$old" = "$0" ] || rm -rf "$old"
-              done
-            ' "$SDK"
-            rc=0
-            flock -s "$LOCK" sh -ec '
-              [ -x "$0/bin/clang" ] || exit 99
-              export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
-              "$CC_wasm32_unknown_unknown" --version | head -1
-              export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
-              # Same remapped flags as engram_wasm/build.sh, so both wasm32
-              # builds share one fingerprint in the shared target dir.
-              export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
-              export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
-              cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
-              python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
-              # The web app runs native/engram_core through native/engram_wasm,
-              # committed as frontend/src/wasm/engram_core.wasm (bun-only
-              # builders need no Rust). Rebuild it byte-reproducibly, fail on
-              # any host import, and fail if the committed bytes differ.
-              engram_wasm/build.sh
-              # Kept for the upload step below: a stale-module failure then
-              # hands over the CI-built bytes, for boxes that cannot run a
-              # wasm32 release build themselves.
-              cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
-              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body fm_emit
-              git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
-                || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
-            ' "$SDK" || rc=$?
-            [ "$rc" -eq 99 ] || exit "$rc"
-          done
-          # Three attempts all lost the SDK to a concurrent prune.
-          exit 99
+          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
+          f="$RUNNER_TEMP/wasi-sdk.tar.gz"
+          curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+          echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
+          mkdir -p "$SDK"
+          tar -xzf "$f" -C "$SDK" --strip-components=1
+          rm -f "$f"
+          export CC_wasm32_unknown_unknown="$SDK/bin/clang" AR_wasm32_unknown_unknown="$SDK/bin/llvm-ar"
+          "$CC_wasm32_unknown_unknown" --version | head -1
+          export CARGO_TARGET_DIR="$PWD/target"
+          # Same remapped flags as engram_wasm/build.sh, so both wasm32
+          # builds share one fingerprint in the target dir.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
+          export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
+          cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
+          python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
+          # The web app runs native/engram_core through native/engram_wasm,
+          # committed as frontend/src/wasm/engram_core.wasm (bun-only
+          # builders need no Rust). Rebuild it byte-reproducibly, fail on
+          # any host import, and fail if the committed bytes differ.
+          engram_wasm/build.sh
+          # Kept for the upload step below: a stale-module failure then
+          # hands over the CI-built bytes, for boxes that cannot run a
+          # wasm32 release build themselves.
+          cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
+          python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body fm_emit
+          git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
+            || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
 
       - name: Upload the CI-built engram_core.wasm
         # Only when the step above failed (stale module or import check):
@@ -2675,6 +2623,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Zig, cargo-zigbuild and the compiled crates, as kwsearch-arm64-main
+      # saved them. Only main saves.
+      - name: Restore the cross toolchain and crates
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: &kwsearch-paths |
+            ~/.cache/engram-zig-*
+            ~/.cache/engram-cargo-zigbuild-*
+            ~/.cache/engram-kwsearch-arm64-target
+          key: &kwsearch-key kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
+          restore-keys: kwsearch-arm64-
+
+      # As .github/actions/native-rust: cargo compares mtimes, so a cache an
+      # overlapping older run saved must never pass for this commit's binary.
+      - &kwsearch-touch
+        name: Make the sources newer than the restored builds
+        run: git ls-files -z native | xargs -0 touch
+
       - name: kwsearch arm64 release binary (native/kwsearch)
         # The prod keyword server runs this binary as a systemd service on an
         # arm64 AL2023 host (no Docker). Built here, before the pass marker,
@@ -2684,6 +2650,9 @@ jobs:
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
       - name: Upload kwsearch arm64 binary
+        # Not on the main push: kwsearch-arm64-main uploads the same name in that
+        # run, and the second upload of a name fails the job.
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
@@ -2693,47 +2662,85 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The required x86 Rust verdict: `ci` and record-gates read only this job.
+  native:
+    needs: [fingerprint, native-tests, native-cross]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        run: |
+          echo "native-tests=${{ needs.native-tests.result }} native-cross=${{ needs.native-cross.result }}"
+          [ "${{ needs.native-tests.result }}" = success ] && [ "${{ needs.native-cross.result }}" = success ]
 
   # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
   # (Graviton) and the self-host image is multi-arch. Same crates, same
-  # --all-features test set as `native`; lint, benches and the wasm guard stay
+  # --all-features test set as `native-tests`; lint, benches and the wasm guard stay
   # x86-only (they do not depend on the host CPU).
   #
   # GitHub-hosted ON PURPOSE: our runner pools are all x86 VMs, emulating
   # arm64 under QEMU would cost 5-10x the CPU on the shared boxes, and the
   # standard `ubuntu-24.04-arm` runner is free for public repositories (this
-  # one is). Not gated on skip-native: that marker is recorded by the x86 job
-  # alone, so keying on it could skip this leg after an arm-only failure.
+  # one is). Shares the `native` skip: record-gates writes that marker only when
+  # this leg passed too, so an arm-only failure is never skipped later.
   # Skipped on the main push like image-arm64: the merge-queue run already
   # proved this exact tree, and on main `ci` should not wait on a cold build.
   native-arm64:
     needs: fingerprint
-    if: github.event_name != 'repository_dispatch' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (native/ rust-toolchain.toml pin)
-        working-directory: native
-        run: |
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          command -v rustup >/dev/null || {
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+      - uses: ./.github/actions/native-rust
 
       - name: Rust unit tests on arm64 (native/ NIFs)
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         working-directory: native
-        run: |
-          test "$(uname -m)" = aarch64
-          cargo test --workspace --release --locked --all-features
+        run: cargo test --workspace --release --locked --all-features
+
+  # Main is the only place that saves native-rust's caches: every branch and
+  # queue run can read main's, and GitHub holds 10 GB for the whole repo.
+  warm-native:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: warm native (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: native
+        uses: ./.github/actions/native-rust
+
+      - name: Build clippy's dependency metadata
+        if: matrix.arch == 'x86' && steps.native.outputs.cache-hit != 'true'
+        run: ci/bin/native-clippy
+
+      - name: Build the tests
+        if: steps.native.outputs.cache-hit != 'true'
+        working-directory: native
+        run: cargo test --workspace --release --locked --all-features --no-run
+
+      # Our own crates always rebuild, so caching them only costs space.
+      - name: Drop the workspace crates from the cache
+        if: steps.native.outputs.cache-hit != 'true'
+        working-directory: native
+        run: cargo clean --release $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "-p", .name')
+
+      - name: Save crates.io builds
+        if: steps.native.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: ${{ steps.native.outputs.cache-key }}
 
   # The whole ExUnit suite, on x86 and natively on arm64 (prod Fargate web and
   # worker move to arm64, engram-infra#2128). The byte-for-byte goldens
@@ -2762,6 +2769,7 @@ jobs:
       MIX_ENV: test
       SHARDS: "8"  # length of matrix.shard; ci_shards_test.sh pins it
       PER_SHARD: "3"
+      PG_CONTAINER: pg
       # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition that
       # outgrows it fails alone, named in its log (#2876). Measured peak 1.8 GB
       # with 3 partitions; smaller partitions hold less.
@@ -2834,28 +2842,30 @@ jobs:
 
   kwsearch-arm64-main:
     # Every main commit's kwsearch arm64 binary, for the S3 publish below.
-    # Its own build: on main the `native` job is usually skipped (the PR's
+    # Its own build: on main the `native` jobs are usually skipped (the PR's
     # pass marker covers the same content), so it has no artifact to hand
     # over. A release tag points at a main commit, so its binary is the one
     # at kwsearch/<that sha>/. Off until infra sets KWSEARCH_S3_BUCKET.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.KWSEARCH_S3_BUCKET != ''
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
+    # GitHub-hosted: it held a heavy runner on every merge, up to 10 min after
+    # queueing for one, while PRs waited for the same pool.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (aarch64 target)
-        # Same install and lock as the `native` job's toolchain step.
-        run: |
-          mkdir -p "$HOME/.cargo"
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
-          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
-            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --target aarch64-unknown-linux-gnu --no-self-update
-            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" aarch64-unknown-linux-gnu
-          ' "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - *cross-toolchain
+
+      # Zig, cargo-zigbuild and the compiled crates. Saved once per lockfile
+      # and script version; our own crates rebuild on top of it. native-cross
+      # restores it.
+      - name: Cache the cross toolchain and crates
+        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: *kwsearch-paths
+          key: *kwsearch-key
+
+      - *kwsearch-touch
 
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
@@ -3746,12 +3756,12 @@ jobs:
           key: ${{ steps.mix.outputs.cache-key }}
 
   # Fingerprint markers for the gates. Only this job and the e2e collectors may
-  # write packages: a build script or npm package in `native` or a shard must
+  # write packages: a build script or npm package in the `native` jobs or a shard must
   # not hold that token. Apart from record-pass, which waits for e2e. `ci`
   # waits for this (not for its result): a merge that beat the markers would
   # rerun these gates on main, where one flake blocks the image.
   record-gates:
-    needs: [fingerprint, lint, frontend-lint, unit-tests, native, storage-database]
+    needs: [fingerprint, lint, frontend-lint, unit-tests, native, native-arm64, storage-database]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.native.result == 'success' || needs.storage-database.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -3783,8 +3793,9 @@ jobs:
           MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
 
+      # Both CPUs: the marker skips both jobs.
       - name: Record native
-        if: needs.native.result == 'success'
+        if: needs.native.result == 'success' && needs.native-arm64.result == 'success'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
           MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -4028,9 +4039,18 @@ jobs:
         # Short jobs off `heavy`, CPU hogs on it (fingerprint's mix-pool).
         run: bash test/scripts/runner_pool_test.sh
 
+      - name: Migration detection self-test
+        run: bash test/scripts/changed_migrations_test.sh
+
       - name: CI shards self-check
         # Every partition runs once per CPU, and each collector goes red with a shard.
         run: bash test/scripts/ci_shards_test.sh
+
+      - name: embedder wait self-check
+        run: bash test/scripts/wait_embedder_test.sh
+
+      - name: pre-push hook self-check
+        run: bash test/scripts/pre_push_hook_test.sh
 
       - name: main push e2e self-check
         # e2e skips after a merge, but not on nightly or the release gate.
@@ -4324,10 +4344,16 @@ jobs:
     # the queue commit always sits on top of main's tip, so a PR queued
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    # prebuild-mix skips itself when no migration changed. A failed one skips
+    # this job, and `ci` counts that as red.
+    if: >-
+      ${{ !cancelled() && needs.fingerprint.result == 'success' &&
+      ((github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group') &&
+      (needs.prebuild-mix.result == 'success' || needs.prebuild-mix.result == 'skipped') }}
     # Not `light`: on a migration PR the N-1 compat step compiles the app and
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
-    runs-on: [self-hosted, linux, x64, isolated]
+    # Without a migration only git and bash checks run: any GitHub VM will do.
+    runs-on: ${{ fromJSON(needs.fingerprint.outputs.migrations == 'false' && '["ubuntu-24.04"]' || '["self-hosted", "linux", "x64", "isolated"]') }}
     needs: [fingerprint, prebuild-mix]
     permissions:
       contents: read
@@ -4360,20 +4386,7 @@ jobs:
       - name: Detect migration touches
         id: detect
         run: |
-          # Fetch main FULLY (checkout is fetch-depth:0). The previous
-          # `--depth=1` left main shallow, so `origin/main...HEAD` couldn't
-          # resolve a merge-base and `git diff` fell back to the empty tree —
-          # making EVERY file (incl. all existing migrations) look added, so
-          # the gates ran on non-migration PRs. Compute the base
-          # explicitly and fail loud if it can't, rather than guessing. (#718)
-          git fetch -q origin main
-          base=$(git merge-base FETCH_HEAD HEAD)
-          if [ -z "$base" ]; then
-            echo "::error::Could not compute merge-base with origin/main — cannot determine migration touches."
-            exit 1
-          fi
-          changed=$(git diff --name-only --diff-filter=ACMR \
-            "$base" HEAD -- 'priv/repo/migrations/*.exs')
+          changed=$(ci/bin/changed-migrations ACMR)
           if [ -z "$changed" ]; then
             echo "touches=false" >> "$GITHUB_OUTPUT"
             echo "No migration changes on this branch - migration gates skipped."
@@ -4388,8 +4401,7 @@ jobs:
             # bodies cut out (an additive migration's reversal is not a drop),
             # case-insensitive so a raw `DROP COLUMN` in execute/1 is seen, and
             # a `*_drops.exs` name always counts.
-            added=$(git diff --name-only --diff-filter=A \
-              "$base" HEAD -- 'priv/repo/migrations/*.exs')
+            added=$(ci/bin/changed-migrations A)
             drops=false
             for f in $added; do
               case "$f" in *_drops.exs) drops=true ;; esac
@@ -4659,7 +4671,7 @@ jobs:
       # Both the previous release and this branch compile `Engram.Native`, a
       # rustler crate: without cargo the compile dies on `:enoent` and every
       # migration PR fails here. The toolchain step above only runs when the
-      # drop-reference check does. Same flock'd per-VM rustup as the native job.
+      # drop-reference check does. rustup under flock: the runners on one VM share it.
       - name: Rust toolchain for N-1 compat (native/ NIFs)
         if: steps.n1-gate.outputs.proceed == 'true' && steps.prev.outputs.proceed == 'true'
         run: |
@@ -4850,8 +4862,8 @@ jobs:
         working-directory: e2e
         run: python3 -m ruff check --output-format=github .
 
-  frontend-lint:
-    name: frontend lint+types+unit
+  frontend-shard:
+    name: frontend shard (${{ matrix.shard }})
     # Skip on cross-repo plugin dispatch — the plugin cannot regress the SPA.
     # Fingerprinted: skips when this exact frontend/ + email-strings content
     # already passed (any branch, incl. the squash-merge to main).
@@ -4861,9 +4873,19 @@ jobs:
     # are for e2e. `record-gates` saves the marker.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      # Every red test in one run, not only the first shard's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SHARDS: "2"  # length of matrix.shard; ci_shards_test.sh pins it
+    # One key per shard: each runs the guard itself, and `origin/main` can move
+    # between them. Matrix outputs merge by key.
     outputs:
-      ran: ${{ steps.guard.outputs.skip != 'true' }}
-    # The full SPA PR gate, one bun install:
+      ran1: ${{ steps.guard.outputs.ran1 }}
+      ran2: ${{ steps.guard.outputs.ran2 }}
+    # The full SPA PR gate; shard 1 also runs the static checks:
     #   - Biome lint + format check (`bun run ci` → `biome ci .`) with
     #     --error-on-warnings, so every enabled rule and any format drift
     #     fails the PR. The ruleset is curated max-strict with a ratchet
@@ -4886,6 +4908,7 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             echo "On main — running lint unconditionally."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch origin main --depth=50 >/dev/null 2>&1 || true
@@ -4900,6 +4923,7 @@ jobs:
           else
             echo "frontend/ changed — running lint."
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "ran${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Resolve latest ourselves for the same reason as static-checks above: a
@@ -4931,7 +4955,7 @@ jobs:
       # (oven-sh/bun#18411). It only takes effect while the lockfile stays
       # portable, which is exactly what this step enforces.
       - name: No private-registry URLs in bun.lock
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -4948,7 +4972,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Biome check (lint + format, --error-on-warnings)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run ci
 
@@ -4958,7 +4982,7 @@ jobs:
       # these runners don't have — bun run executes the local bin under bun,
       # the same mechanism deploy-frontend's build:saas already relies on.
       - name: Typecheck (tsc --noEmit)
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: bun run tsc --noEmit
 
@@ -4979,7 +5003,7 @@ jobs:
         working-directory: frontend
         run: |
           echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg)"
-          bun run test --maxWorkers=3
+          bun run test --maxWorkers=3 "--shard=${{ matrix.shard }}/$SHARDS"
 
       # Dockerfile:42-46 exists so self-host images never carry the SaaS
       # PostHog token. That's a comment, not an enforcement — this proves it
@@ -5002,7 +5026,7 @@ jobs:
       # third-party SDK's own source, not a real leak. The key is the actual
       # secret and the only thing that turns that inert code live.
       - name: Self-host bundle carries no PostHog key leakage, initial JS under budget
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && matrix.shard == 1
         working-directory: frontend
         run: |
           set -euo pipefail
@@ -5022,7 +5046,20 @@ jobs:
           # stays under budget (scripts/check-bundle-budget.ts).
           bun scripts/check-bundle-budget.ts "$OUT"
 
-
+  # Keeps the name the two shards replaced, so the required check is unchanged.
+  frontend-lint:
+    name: frontend lint+types+unit
+    needs: [fingerprint, frontend-shard]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ran: ${{ needs.frontend-shard.outputs.ran1 == 'true' && needs.frontend-shard.outputs.ran2 == 'true' }}
+    steps:
+      - name: Every frontend shard passed
+        run: |
+          echo "frontend-shard=${{ needs.frontend-shard.result }}"
+          [ "${{ needs.frontend-shard.result }}" = success ]
 
   e2e-browser-shard:
     # The Playwright suite, one worker per machine (playwright.config.ts: two
@@ -5289,7 +5326,7 @@ jobs:
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
     # `ci` now waits for that build too. record-gates: see that job.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-shard, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
     runs-on: ubuntu-24.04
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a
@@ -5361,11 +5398,12 @@ jobs:
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
-            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "exunit:${{ needs.exunit.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "db-gates:${{ needs.db-gates.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "lint:${{ needs.lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-lint == 'true' }}" \
+            "frontend-shard:${{ needs.frontend-shard.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "frontend-lint:${{ needs.frontend-lint.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-frontend-lint == 'true' }}" \
             "e2e-lint:${{ needs.e2e-lint.result }}:${{ github.event_name == 'repository_dispatch' }}" \
             "storage-database:${{ needs.storage-database.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-storage-database == 'true' || needs.prebuild-ci-image.result == 'skipped' }}" \
@@ -5671,7 +5709,11 @@ jobs:
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
     environment: release  # release credentials; admits main + release-v* only
-    runs-on: [self-hosted, linux, x64, isolated, heavy]  # CPU/IO-heavy build+publish: prefer SlowRaid (bringup #15)
+    # GitHub-hosted, like its arm64 twin: on our heavy pool it waited 2.5 to
+    # 8 min for a runner on each merge (2026-12-22), and staging waited
+    # with it. It also pushes from GitHub's network, not our ~1 MB/s uplink.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     # Inherited from the pre-fold build-ecr.yml (workflow-level there;
     # job-level here): don't cancel an in-flight push — every main commit
     # gets its own `sha-` tag in ECR + (when bumped) its own semver in
@@ -5701,17 +5743,6 @@ jobs:
       contents: read
 
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          # `git sparse-checkout disable` does not clear stale skip-worktree
-          # bits on the index, so we nuke .git on detected leak to force a
-          # fresh clone via the next actions/checkout step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected — removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # need tags for `git describe --exact-match` (vtag)
@@ -5766,10 +5797,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      # Host daemon on the runner has Docker 29's containerd-snapshotter enabled,
-      # whose push client hits GHCR with `405 Not Allowed` on /blobs/uploads/.
-      # docker-container driver runs buildkit in an isolated container with its
-      # own push path, sidestepping the host daemon entirely.
       - name: Set up Docker Buildx
         if: steps.version.outputs.decision == 'build'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -5783,53 +5810,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Local FS cache on the self-hosted runner — bounded by disk speed
-      # instead of GHCR latency. The old registry cache fetched every layer
-      # over HTTPS on every build; local cache is ~10× faster for cache hits.
-      # Pre-fold, ECR built without this cache (cold every time); ECR push
-      # now benefits from the same warm layers GHCR has used since #391.
-      #
-      # On runs-on/cache (LAN MinIO), NOT actions/cache, for exactly the
-      # reason deps/_build moved there (see "Cache deps/" above). This
-      # export is ~1.15GB at mode=max. The GitHub cache backend restored it
-      # at ~13 MB/s but SAVED at ~1.4 MB/s from these runners, and the save
-      # fires only when the key misses, so the cost was invisible on a
-      # normal merge and 14 MINUTES of post-step upload on any push that
-      # touched Dockerfile/mix.lock/bun.lock. The old note here carved buildx
-      # out of the MinIO migration as a "separate Docker-layer concern", but
-      # the bottleneck was never the content, it was the uplink: same bytes,
-      # same ~10 Mbps ceiling. Restore AND save must move together (an S3
-      # save paired with a GitHub restore is a guaranteed miss); they are the
-      # same action plus its post step, so swapping the `uses:` moves both.
-      # NOT /tmp: on the self-hosted runners /tmp is a 4GB RAM-backed tmpfs,
-      # and this scheme deliberately holds TWO copies of a ~1.2GB cache at
-      # once (src + dest, swapped after the build). Add the ~600MB of bunx /
-      # node-compile caches other jobs leave in /tmp and the export ran out of
-      # space mid-push: "no space left on device" AFTER 89s of pushing layers,
-      # which cancels the whole build. The root filesystem had 35GB free the
-      # entire time. RUNNER_TEMP is on that disk, and — being per-runner —
-      # it also stops two concurrent image builds on one VM from sharing a
-      # single fixed cache path.
-      #
-      # runner.temp, not runner.workspace: the latter is undocumented (the
-      # runner context exposes name/os/arch/temp/tool_cache/debug/environment)
-      # and an empty expansion here would silently aim the cache at /buildx-cache.
-      # This job only runs on a main PUSH, so it cannot be proven on the PR —
-      # which is exactly when you take the documented spelling. On these
-      # runners RUNNER_TEMP is <runner>/_work/_temp: per-runner, and on the
-      # ext4 root with 34GB free.
-      - name: Restore buildx cache
-        if: steps.version.outputs.decision == 'build'
-        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
-        with:
-          path: ${{ runner.temp }}/buildx-cache
-          # v2: the cached archive records the absolute path it was saved
-          # from, so moving off /tmp needs a new key rather than a restore
-          # that half-lands. Costs exactly one cold build.
-          key: buildx-v2-${{ runner.os }}-${{ hashFiles('Dockerfile', 'mix.lock', 'frontend/bun.lock') }}
-          restore-keys: |
-            buildx-v2-${{ runner.os }}-
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -5847,8 +5827,11 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          cache-from: type=local,src=${{ runner.temp }}/buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
+          # One GHCR tag, overwritten by each build, as buildcache-arm64 is. A
+          # failed export must not fail a publish. No HEX_MIRROR: it is a LAN
+          # address, and the Dockerfile falls back to repo.hex.pm.
+          cache-from: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64
+          cache-to: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64,mode=max,image-manifest=true,ignore-error=true
           # By digest, untagged: see "NO tags here" above.
           outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
@@ -5877,17 +5860,6 @@ jobs:
             # bundle no longer carries a DSN, so it emits no events, and
             # uploading its source maps would spend the token on artifacts
             # nothing will ever match. Both halves move to the SaaS build.
-            HEX_MIRROR=${{ env.HEX_MIRROR }}
-
-      # Atomically swap new cache over old. actions/cache@v6 has no built-in
-      # rotation; without this step the cache grows unbounded across runs.
-      - name: Rotate buildx cache
-        if: steps.version.outputs.decision == 'build' && always()
-        run: |
-          if [ -d "${{ runner.temp }}/buildx-cache-new" ]; then
-            rm -rf "${{ runner.temp }}/buildx-cache"
-            mv "${{ runner.temp }}/buildx-cache-new" "${{ runner.temp }}/buildx-cache"
-          fi
 
       # Lift SENTRY_AUTH_TOKEN into a step output so the next two steps
       # can gate on it. GH Actions doesn't allow the `secrets` context in
@@ -5974,9 +5946,9 @@ jobs:
   #                        would delay every staging and prod publish.
   # mirror-image-to-ecr joins the two digests into one index.
   #
-  # The buildx layer cache is the GitHub cache (type=gha). Only main writes
-  # it, so PRs read main's warm cache without each adding its own ~1 GB entry
-  # to the repo's 10 GB cache budget.
+  # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
+  # has its own, `buildcache-amd64`). Only main writes
+  # it; PRs read it.
   image-arm64:
     needs: fingerprint
     if: |
@@ -6010,7 +5982,6 @@ jobs:
         uses: ./.github/actions/arm64-image
         with:
           push: "true"
-          cache-to: type=gha,scope=image-arm64,mode=max
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # ---------------------------------------------------------------------------

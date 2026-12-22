@@ -54,6 +54,9 @@ defmodule EngramWeb.AttachmentStagedController do
       bad_request: {"`use_single_request`", "application/json", Schemas.MessageError},
       payment_required: {"Plan, size or quota", "application/json", Schemas.LimitError},
       conflict: @unavailable,
+      unprocessable_entity:
+        {"`invalid_request`, `invalid_path`, `invalid_mime_type`, or `note_path`: `.md` and " <>
+           "`.canvas` files are notes, not attachments", "application/json", Schemas.Error},
       too_many_requests: {"`too_many_uploads`", "application/json", Schemas.Error},
       service_unavailable: {"`rotation_in_progress`", "application/json", Schemas.MessageError},
       bad_gateway: {"Storage backend failure", "application/json", Schemas.MessageError}

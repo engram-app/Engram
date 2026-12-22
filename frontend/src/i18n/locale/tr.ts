@@ -1316,6 +1316,8 @@ export default {
 	"Over the limit for this account.": "Bu hesap için sınır aşıldı.",
 	"This link expired. Ask the assistant for a new one.":
 		"Bu bağlantının süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown ve canvas dosyaları, ek değil, notlardır.",
 	"Upload failed.": "Yükleme başarısız oldu.",
 	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
 	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",

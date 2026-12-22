@@ -51,7 +51,11 @@ defmodule Engram.PagerTest do
       scope = Pager.scope(:folder_notes, @a, @v)
       cursor = Pager.encode(scope, "k")
 
-      flipped = binary_part(cursor, 0, byte_size(cursor) - 2) <> "xx"
+      # The third character from the end carries six whole signature bits. The
+      # last ones may be padding bits, and a fixed value can equal the original.
+      at = byte_size(cursor) - 3
+      <<head::binary-size(^at), c, tail::binary>> = cursor
+      flipped = head <> if(c == ?A, do: "B", else: "A") <> tail
       assert {:error, :invalid_cursor} = Pager.decode(scope, flipped)
       assert {:error, :invalid_cursor} = Pager.decode(scope, binary_part(cursor, 0, 10))
       assert {:error, :invalid_cursor} = Pager.decode(scope, String.duplicate("a", 600))

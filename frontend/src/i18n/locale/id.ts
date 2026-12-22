@@ -1309,6 +1309,8 @@ export default {
 	"Over the limit for this account.": "Melebihi batas untuk akun ini.",
 	"This link expired. Ask the assistant for a new one.":
 		"Tautan ini telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"Markdown and canvas files are notes, not attachments.":
+		"File Markdown dan kanvas adalah catatan, bukan lampiran.",
 	"Upload failed.": "Unggahan gagal.",
 	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
 	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",

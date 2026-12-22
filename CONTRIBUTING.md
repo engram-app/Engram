@@ -71,7 +71,7 @@ without Docker — i.e. you're hacking on the app itself.
 mix deps.get
 make dev-db-up                  # Postgres :5433 + Qdrant :6334 (Docker)
 mix ecto.setup                  # create DB + migrations + seeds
-bash scripts/install-hooks.sh   # one-time: enables pre-push version check
+bash scripts/install-hooks.sh   # one-time: enables the pre-push format + credo check
 ```
 
 ### Configure
@@ -140,5 +140,4 @@ See `docs/context/testing-strategy.md` for the full testing strategy and
   `mix sobelow --exit low --skip`. Dialyzer runs in CI.
 - Tests added for new behavior. See `docs/context/testing-strategy.md`.
 - Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, ...).
-- `mix.exs` `version:` bumped if the change is user-visible (pre-push hook
-  enforces this).
+- No `mix.exs` `version:` bump: release-please owns it.

@@ -1411,6 +1411,8 @@ export default {
 	"Over the limit for this account.": "Досягнуто ліміт для цього облікового запису.",
 	"This link expired. Ask the assistant for a new one.":
 		"Термін дії цього посилання закінчився. Попросіть асистента надати вам нове.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файли Markdown та canvas – це замітка, а не вкладення.",
 	"Upload failed.": "Завантаження не вдалося.",
 	"{name}: this file type is not allowed.": "{name}: цей тип файлу заборонено.",
 	"{name}: over this link's limit.": "{name}: перевищено ліміт для цього посилання.",

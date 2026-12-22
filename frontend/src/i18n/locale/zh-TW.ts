@@ -1249,6 +1249,8 @@ export default {
 		"已存在同名檔案，且有五個編號副本。",
 	"Over the limit for this account.": "已超過此帳戶的限制。",
 	"This link expired. Ask the assistant for a new one.": "此連結已過期。請向助理詢問新的連結。",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown 和 Canvas 檔案是筆記，不是附件。",
 	"Upload failed.": "上傳失敗。",
 	"{name}: this file type is not allowed.": "{name}: 此檔案類型不受支援。",
 	"{name}: over this link's limit.": "{name}: 已超過此連結的限制。",

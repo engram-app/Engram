@@ -121,9 +121,11 @@ defmodule Engram.FoldersRestoreOpTest do
 
   @tag timeout: 300_000
   test "restores a chunked delete of more than 1,000 items", %{user: user, vault: vault} do
-    for i <- 1..1_001, do: put_att(user, vault, "Big/a#{i}.png")
+    atts = for i <- 1..1_001, do: %{path: "Big/a#{i}.png"}
+    Engram.Fixtures.insert_attachments!(user, vault, atts, placed: true)
     # Past the 100-note restore chunk.
-    for i <- 1..120, do: put_note(user, vault, "Big/n#{i}.md")
+    Engram.Fixtures.insert_notes!(user, vault, for(i <- 1..120, do: %{path: "Big/n#{i}.md"}))
+    :ok = Engram.Fixtures.name_notes!(user, vault)
     op = Ecto.UUID.generate()
 
     {:ok, %{notes: 120, attachments: 1_001}} =

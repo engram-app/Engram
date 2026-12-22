@@ -18,6 +18,7 @@ defmodule Engram.NotesVaultLivePlanTest do
   # Not async: the ALTER TABLE locks `notes` until the sandbox rolls back.
   use Engram.DataCase, async: false
 
+  alias Engram.Fixtures
   alias Engram.QueryPlan
 
   @moduletag timeout: 180_000
@@ -42,20 +43,16 @@ defmodule Engram.NotesVaultLivePlanTest do
     vault = insert(:vault, user: user)
 
     row = fn attrs ->
-      insert(
+      build(
         :note,
-        [
-          user: user,
-          vault: vault,
-          path_hmac: :crypto.strong_rand_bytes(32),
-          basename_hmac: :crypto.strong_rand_bytes(32)
-        ] ++ attrs
+        [user: user, vault: vault, basename_hmac: :crypto.strong_rand_bytes(32)] ++ attrs
       )
     end
 
-    for _ <- 1..@live, do: row.([])
-    for _ <- 1..@trashed, do: row.(deleted_at: DateTime.utc_now())
-    for _ <- 1..@other_vaults, do: copy_vault(vault)
+    live = for _ <- 1..@live, do: row.([])
+    trashed = for _ <- 1..@trashed, do: row.(deleted_at: DateTime.utc_now())
+    Fixtures.insert_built!(live ++ trashed)
+    Fixtures.copy_vault!(vault, @other_vaults)
 
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
@@ -78,31 +75,6 @@ defmodule Engram.NotesVaultLivePlanTest do
       """)
 
     MapSet.new(List.flatten(rows))
-  end
-
-  defp copy_vault(vault) do
-    other = insert(:user)
-    to = insert(:vault, user: other)
-
-    %{rows: cols} =
-      Repo.query!("""
-      SELECT quote_ident(column_name) FROM information_schema.columns
-      WHERE table_name = 'notes' AND is_generated = 'NEVER'
-        AND column_name NOT IN ('id', 'user_id', 'vault_id', 'folder_ref_id')
-      """)
-
-    cols = Enum.map_join(cols, ", ", &hd/1)
-
-    # A live copy names the other vault's root row (`notes_live_folder_ref_check`).
-    Engram.FolderRows.insert_placeholder_root!(to.id)
-
-    Repo.query!(
-      "INSERT INTO notes (id, user_id, vault_id, folder_ref_id, #{cols}) " <>
-        "SELECT gen_random_uuid(), $1, $2, " <>
-        "CASE WHEN kind = 'note' AND deleted_at IS NULL THEN $2::uuid END, #{cols} " <>
-        "FROM notes WHERE vault_id = $3",
-      [Ecto.UUID.dump!(other.id), Ecto.UUID.dump!(to.id), Ecto.UUID.dump!(vault.id)]
-    )
   end
 
   # The custom plan as `role` (tenant set for `engram_app`), seq scans off:

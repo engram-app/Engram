@@ -18,46 +18,44 @@ defmodule Engram.NoteLinksTargetIndexPlanTest do
     target = insert(:note, user: user, vault: vault)
     attachment = insert(:attachment, user: user, vault: vault)
 
-    for n <- 1..300 do
-      source = insert(:note, user: user, vault: vault)
+    sources = Engram.Fixtures.insert_built!(build_list(300, :note, user: user, vault: vault))
 
-      # A few resolved edges among many dangling ones, as in a real vault.
-      {note_id, att_id} =
-        case rem(n, 30) do
-          0 -> {target.id, nil}
-          1 -> {nil, attachment.id}
-          _ -> {nil, nil}
-        end
-
-      link =
-        Repo.insert!(
-          %NoteLink{
-            user_id: user.id,
-            vault_id: vault.id,
-            source_note_id: source.id,
-            target_text_ciphertext: "x",
-            target_text_nonce: "n",
-            target_basename_hmac: :crypto.strong_rand_bytes(32),
-            link_type: "wikilink",
-            position: 0
-          },
-          skip_tenant_check: true
-        )
-
-      # The schema no longer maps the target columns (they are dropped once no
-      # release reads them), so the resolved ones are set in SQL.
-      if note_id || att_id do
-        Repo.query!(
-          "UPDATE note_links SET target_note_id = $1, target_attachment_id = $2 WHERE id = $3",
-          [dump(note_id), dump(att_id), dump(link.id)]
-        )
+    links =
+      for source_id <- sources do
+        %NoteLink{
+          id: Ecto.UUID.generate(),
+          user_id: user.id,
+          vault_id: vault.id,
+          source_note_id: source_id,
+          target_text_ciphertext: "x",
+          target_text_nonce: "n",
+          target_basename_hmac: :crypto.strong_rand_bytes(32),
+          link_type: "wikilink",
+          position: 0
+        }
       end
+
+    ids = Engram.Fixtures.insert_built!(links)
+
+    # A few resolved edges among many dangling ones, as in a real vault: one
+    # in 30 to the note, one in 30 to the attachment. The schema no longer
+    # maps the target columns (they are dropped once no release reads them),
+    # so they are set in SQL.
+    for {column, target_id, first} <- [
+          {"target_note_id", target.id, 29},
+          {"target_attachment_id", attachment.id, 0}
+        ] do
+      resolved = ids |> Enum.drop(first) |> Enum.take_every(30) |> Enum.map(&dump/1)
+
+      Repo.query!("UPDATE note_links SET #{column} = $1 WHERE id = ANY($2)", [
+        dump(target_id),
+        resolved
+      ])
     end
 
     :ok
   end
 
-  defp dump(nil), do: nil
   defp dump(id), do: Ecto.UUID.dump!(id)
 
   defp plan(sql), do: QueryPlan.generic_plan(sql, analyze: ["note_links"], bitmapscan: false)

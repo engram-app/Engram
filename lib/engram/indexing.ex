@@ -3959,8 +3959,8 @@ defmodule Engram.Indexing do
   end
 
   @doc "Whether `note`'s chunk rows were built from its current content."
-  @spec content_indexed?(map()) :: boolean()
-  def content_indexed?(%{content_hash: hash, embed_hash: indexed}),
+  @spec content_indexed?(Note.t()) :: boolean()
+  def content_indexed?(%Note{content_hash: hash, embed_hash: indexed}),
     do: hash != nil and hash == indexed
 
   # A doc for every row outside `matched`, from the chunks outside it. The

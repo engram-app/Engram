@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Prints the migrations this branch changed since it left main, one per line.
+# One source for both users in verify.yml: fingerprint (does the LAN need a
+# compiled mix?) and migration-gates (which checks apply?).
+#
+# Needs a checkout with fetch-depth 0. A shallow main has no merge-base with
+# HEAD, and a diff against nothing lists every migration (#718), so a missing
+# merge-base is an error, never an answer.
+#
+# Usage: ci/bin/changed-migrations <git diff filter, e.g. ACMR or A>
+set -euo pipefail
+
+git fetch -q origin main
+if ! base=$(git merge-base FETCH_HEAD HEAD); then
+  echo "::error::No merge-base with origin/main: cannot tell which migrations changed." >&2
+  exit 1
+fi
+git diff --name-only --diff-filter="${1:?diff filter}" "$base" HEAD -- 'priv/repo/migrations/*.exs'

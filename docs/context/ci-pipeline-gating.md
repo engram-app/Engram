@@ -61,9 +61,9 @@ e2e matrix.
 |---|---|
 | `version-check` | mix.exs is valid semver (branches only; skipped on main / dependabot) |
 | `unit-tests` | `mix test` — includes the CRDT head-consistency property test (deterministic convergence proof) |
-| `native` | Rust checks for native/: rustfmt, two release clippy passes, cargo tests + benches, wasm32 no-import guard. Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
+| `native` | Collects `native-tests` (rustfmt, two release clippy passes, cargo tests + benches) and `native-cross` (wasm32 no-import guard, committed wasm rebuild, kwsearch arm64 binary). Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
 | `lint` | format + credo + compile-warnings-as-errors |
-| `frontend-lint` | SPA build/lint + legal-manifest hash (skipped on cross-repo dispatch) |
+| `frontend-shard` / `frontend-lint` | SPA build/lint + legal-manifest hash, vitest in 2 shards; `frontend-lint` collects them (skipped on cross-repo dispatch) |
 | `e2e-lint` | lint of the e2e harness |
 | `storage-database` | storage + DB-layer tests |
 | `static-checks` | dialyzer / static analysis |
@@ -84,7 +84,7 @@ e2e matrix.
 |---|---|
 | `fingerprint` | Hashes inputs → emits cache-hit signals + `is-full`; decides which jobs skip |
 | `prebuild-ci-image` | Builds/loads the shared engram CI docker image |
-| `prebuild-mix` | Builds/caches mix deps + `_build` |
+| `prebuild-mix` | Builds/caches mix deps + `_build` for the LAN mix jobs. Runs only when the branch changed a migration (`ci/bin/changed-migrations`), nightly, or for `huge-notes`/`pg-repack`. Without a migration it skips and `migration-gates` runs on a GitHub VM |
 | `ci` | **The single required aggregate** — normalizes skipped jobs, fails on any deterministic red, downgrades e2e to `::warning::` |
 | `record-pass` / each job's "Record pass marker" step | Persist green fingerprints so an identical/no-op push short-circuits next time |
 | `report-e2e-to-plugin` | Posts the `backend/e2e` cross-repo status to a plugin PR (see "two-repo entanglement") |
@@ -109,8 +109,8 @@ an e2e suite that waited for lint finished last.
   `ci/bin/exunit-plan --refresh <logs>`. `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
-- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
-  small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
+- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-shard`, `frontend-lint`, the release image build, `kwsearch-arm64-main`, and the
+  `native` jobs, the small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
   for `prebuild-mix`. `record-gates` saves their markers on GHCR
@@ -126,10 +126,14 @@ an e2e suite that waited for lint finished last.
   specs on one machine starve each other. `e2e-browser` collects them.
 - **e2e does not wait for `lint`.** It did from 2026-12-06, to save the
   ~1 in 8 runs where lint is red, at 3-9 min on every other run.
-- **`heavy`** is for e2e and `native`. One run's e2e fills 6 heavy runners;
-  with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
-  use, which leaves 4. One gate shares the pool: `native`, which runs only
-  when `native/` changed, so a Rust PR can wait behind another run's e2e.
+- **`heavy`** is for e2e. One run's e2e fills 6 heavy runners; with several runs
+  active, e2e queues. `gamingpc-*` is off while the PC is in use, which leaves 4.
+- **The `native` jobs left `heavy` on 2026-12-22**: they run under 2 min but
+  waited 4-5 min for a slot and finished the gate last. `native-tests` and
+  `native-arm64` restore crates.io builds that `warm-native` saves on main
+  (`.github/actions/native-rust`); `native-cross` restores the cache of
+  `kwsearch-arm64-main`, which runs only while `KWSEARCH_S3_BUCKET` is set
+  (unset, the cross build is always cold).
 - **Any LAN runner** (no weight label): `storage-database`,
   `headless-protocol`. They need the LAN registry or stack,
   not a host. `fingerprint` left the LAN: it waited 14-22 min there on
@@ -154,7 +158,7 @@ internally decides a flaky e2e is a `::warning::` while a red unit-test is
 
 `ci`'s `needs` (verified 2026-12-21): `[fingerprint, prebuild-ci-image,
 version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates,
-lint, frontend-lint, e2e-lint, storage-database, migration-gates,
+lint, frontend-shard, frontend-lint, e2e-lint, storage-database, migration-gates,
 static-checks, record-gates]` (the last for its timing, not its result). It exits non-zero if a
 **deterministic** need failed, if `fingerprint` itself did not succeed (every
 gate skipped, nothing verified), or if `e2e-target-suite` is set (a targeted

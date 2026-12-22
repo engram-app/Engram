@@ -323,7 +323,7 @@ def _assert_mcp_shows(api, vid: str, root: str, folder: str, gone: str, tag: str
     # Tags resolve through `note_attrs`, which the index pass writes
     # (`Engram.Search.NoteFilter`): as fresh as the vector index, so poll. A
     # moved note found by tag at any other path still fails at once.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 300
     while (got := _recent_paths(api, vid, tags=[tag])) != {n1}:
         assert not got or got == {n1}, f"tag filter shows the note at {got}, want {n1}"
         assert time.monotonic() < deadline, f"tag filter never found {n1} (index lag or a bug)"

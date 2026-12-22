@@ -7,11 +7,11 @@
 #   - prebuild-mix follows fingerprint's mix-pool: `light` when the
 #     _build cache is warm (ci/bin/mix-pool), `heavy` when it may compile
 #     cold: NIF without a passing marker, changed mix.lock, full run.
-#   - native and the e2e suites stay on `heavy`.
+#   - the e2e suites stay on `heavy`.
 #   - every other LAN job takes any idle runner, `light` or `heavy`.
 #   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
-#     shards, see ci_shards_test.sh), fingerprint and the marker jobs run on
-#     GitHub-hosted VMs.
+#     shards, see ci_shards_test.sh), the x86 Rust jobs, fingerprint and the
+#     marker jobs run on GitHub-hosted VMs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -89,11 +89,12 @@ for job in ("prebuild-mix",):
         got = pool(job, mix_pool)
         expect(got == mix_pool, f"{job} runs on mix-pool={mix_pool} (got {got})")
 
-for job in ("e2e-clerk-shard", "e2e-crdt-shard", "native"):
+for job in ("e2e-clerk-shard", "e2e-crdt-shard"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
-for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
+for job in ("lint", "db-gates", "frontend-shard", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks",
+            "native-tests", "native-cross", "native"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
     expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
 

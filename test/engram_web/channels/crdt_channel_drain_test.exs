@@ -27,7 +27,7 @@ defmodule EngramWeb.CrdtChannelDrainTest do
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
-    on_exit(fn -> EngramWeb.RateLimiter.reset_buckets!() end)
+    on_exit(fn -> EngramWeb.RateLimiter.clear_buckets!() end)
 
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})

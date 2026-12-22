@@ -1346,6 +1346,8 @@ export default {
 	"Over the limit for this account.": "Limit für dieses Konto überschritten.",
 	"This link expired. Ask the assistant for a new one.":
 		"Dieser Link ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown- und Canvas-Dateien sind Notizen, keine Anhänge.",
 	"Upload failed.": "Upload fehlgeschlagen.",
 	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
 	"{name}: over this link's limit.": "{name}: Limit für diesen Link überschritten.",

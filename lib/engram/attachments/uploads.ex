@@ -74,6 +74,7 @@ defmodule Engram.Attachments.Uploads do
              {:extension_not_allowed, String.t()}
              | :invalid_mime
              | :invalid_path
+             | :note_path
              | {:too_large, integer()}
              | {:storage_cap_reached, integer(), integer()}
              | :too_many_uploads
@@ -90,6 +91,7 @@ defmodule Engram.Attachments.Uploads do
          mime = req[:mime_type] || MimeWhitelist.detect_mime(path),
          :ok <- Attachments.plan_gate(user, mime),
          :ok <- MimeWhitelist.check(mime, path),
+         :ok <- Attachments.note_path_gate(path),
          :ok <- Attachments.validate_size(req.size_bytes, user),
          {:ok, part_size, part_count} <- layout(req.size_bytes),
          true <- Storage.adapter().multipart?() || {:error, :multipart_unsupported},
@@ -494,13 +496,16 @@ defmodule Engram.Attachments.Uploads do
           other -> other
         end
 
-      # A quota refusal is not retryable with this file: drop it. A stale
+      # A quota or note-path refusal is not retryable: drop it. A stale
       # base_hash (#2163) keeps the session: it is assembled, so the client
       # can complete it again with the current hash without re-uploading.
       # An abandoned one expires like any other open session.
       _ =
-        with {:error, {:storage_cap_reached, _, _}} <- result,
-             do: drop(user, vault, up)
+        case result do
+          {:error, {:storage_cap_reached, _, _}} -> drop(user, vault, up)
+          {:error, :note_path} -> drop(user, vault, up)
+          _ -> :ok
+        end
 
       result
     else
@@ -831,7 +836,9 @@ defmodule Engram.Attachments.Uploads do
     with :ok <- Attachments.rotation_gate(user, up.dek_version),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user),
-         {:ok, path} <- decrypt_path(up, dek) do
+         {:ok, path} <- decrypt_path(up, dek),
+         # Before the identical-bytes answer, which never reaches commit_row.
+         :ok <- Attachments.note_path_gate(path) do
       write_attachment(user, vault, up, path, {dek, filter_key}, file_key, hash, opts)
     end
   end

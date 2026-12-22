@@ -11,14 +11,14 @@ defmodule EngramWeb.SyncManifestRlsPlanTest do
   # Not async: ALTER TABLE statistics and the v5 CHECK swap.
   use EngramWeb.ConnCase, async: false
 
-  alias Engram.{KeylessNotes, Notes, QueryPlan, QueryRecorder, Repo}
+  alias Engram.{Fixtures, KeylessNotes, Notes, QueryPlan, QueryRecorder, Repo}
 
   setup %{conn: conn} do
     :ok = KeylessNotes.install_shape!()
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
 
-    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    {:ok, user} = Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user, is_default: true)
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
@@ -30,13 +30,10 @@ defmodule EngramWeb.SyncManifestRlsPlanTest do
       Notes.upsert_note(user, vault, %{"path" => "A/n.md", "content" => "n"}, actor: "api")
 
     :ok = KeylessNotes.keyless!(bare.id)
-    for _ <- 1..300, do: insert(:note, user: user, vault: vault)
 
-    for _ <- 1..3 do
-      other = insert(:user)
-      v = insert(:vault, user: other)
-      for _ <- 1..300, do: insert(:note, user: other, vault: v)
-    end
+    [{user, vault} | Fixtures.insert_tenants!(3)]
+    |> Enum.flat_map(fn {u, v} -> build_list(300, :note, user: u, vault: v) end)
+    |> Fixtures.insert_built!()
 
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user, vault: vault}
   end
@@ -94,7 +91,7 @@ defmodule EngramWeb.SyncManifestRlsPlanTest do
   test "the keyless probe reads one notes_path_live entry under RLS, flat in vault size", ctx do
     before = plans(ctx)
 
-    for _ <- 1..1_200, do: insert(:note, user: ctx.user, vault: ctx.vault)
+    Fixtures.insert_built!(build_list(1_200, :note, user: ctx.user, vault: ctx.vault))
     later = plans(ctx)
 
     for {mode, plan} <- [custom: later.custom, generic: later.generic] do

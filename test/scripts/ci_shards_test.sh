@@ -4,7 +4,8 @@
 # Every ExUnit partition must run exactly once, on both CPUs, and the required
 # `unit-tests` check must go red when a shard does. A shard missing from the
 # matrix would otherwise drop its tests with every check green. The same for
-# the e2e shards, whose collectors keep the names the prod release gate reads.
+# the e2e shards, whose collectors keep the names the prod release gate reads,
+# and the vitest shards behind `frontend-lint`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +47,27 @@ expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a me
 for job in ("exunit", "lint"):
     save = next(s for s in jobs[job]["steps"] if str(s.get("name", "")).startswith("Save deps"))
     expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
+
+# The SPA suite: `frontend-lint` collects the `frontend-shard` matrix.
+fe, fec = jobs["frontend-shard"], jobs["frontend-lint"]
+n = int(fe["env"]["SHARDS"])
+expect(fe["strategy"]["matrix"] == {"shard": list(range(1, n + 1))}, f"frontend matrix is 1..SHARDS ({n})")
+vitest = [s for s in fe["steps"] if "bun run test" in str(s.get("run", ""))]
+expect(len(vitest) == 1 and '"--shard=${{ matrix.shard }}/$SHARDS"' in vitest[0]["run"],
+       "vitest splits by matrix.shard over SHARDS")
+expect("matrix.shard" not in vitest[0]["if"], "every frontend shard runs vitest")
+fe_skip = "github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-frontend-lint != 'true'"
+expect(fe["if"] == fe_skip, "frontend-shard skips only on dispatch or a marker hit")
+expect(fec["if"] == "${{ !cancelled() && " + fe_skip + " }}",
+       "frontend-lint runs (and fails) when a shard failed, instead of skipping")
+expect('"${{ needs.frontend-shard.result }}" = success' in fec["steps"][0]["run"],
+       "frontend-lint fails unless every shard succeeded")
+expect(fec["outputs"]["ran"] == "${{ " + " && ".join(
+    f"needs.frontend-shard.outputs.ran{i} == 'true'" for i in range(1, n + 1)) + " }}",
+    "the frontend-lint marker needs every shard to have run")
+guard = next(s for s in fe["steps"] if s.get("id") == "guard")["run"]
+expect(sorted(fe["outputs"]) == [f"ran{i}" for i in range(1, n + 1)]
+       and 'echo "ran${{ matrix.shard }}=true"' in guard, "each shard reports its own `ran`")
 
 for suite in ("e2e-clerk", "e2e-crdt"):
     shard, collect = jobs[suite + "-shard"], jobs[suite]
@@ -104,26 +126,52 @@ expect("warm-hosted-caches" not in jobs["ci"]["needs"], "warming gates nothing")
 finish("shards")
 PY
 
-# hosted-mix's save rule: once per branch, always on the nightly, never where
-# no other ref can read the cache.
+# hosted-mix's save rule: once per ref, again after a big recompile, always on
+# the nightly, never where no other ref can read the cache.
 python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/save.sh" <<'PY'
 import sys, yaml
-print(next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "save")["run"])
+steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+ids = [s.get("id") for s in steps]
+assert ids.index("compile") < ids.index("save"), "the save rule needs the compile's file count"
+print(next(s for s in steps if s.get("id") == "save")["run"])
 PY
-while read -r event matched key want; do
+# The count it reads: the compile step's own last three lines on compiler output.
+python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/count.sh" <<'PY'
+import sys, yaml
+run = next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "compile")["run"]
+print("\n".join(run.splitlines()[-3:]))
+PY
+count() {
+  printf '%s\n' "$1" > "$TMP/compile.log"
+  got=$(RUNNER_TEMP=$TMP GITHUB_OUTPUT=/dev/stdout bash -eo pipefail "$TMP/count.sh")
+  [ "$got" = "files=$2
+rust=$3" ] || { echo "FAIL: '$1' should give files=$2 rust=$3, got: $got"; exit 1; }
+  echo "ok: counts $2 compiled files, rust=$3"
+}
+count "Compiling 799 files (.ex)
+Compiling lib/engram/a.ex (it's taking more than 10s)" 799 false
+count "Compiling 77 files (.ex)
+Compiling crate engram_native in release mode (native/engram_native)" 77 true
+count "Compiling 1 file (.ex)" 1 false
+count "" 0 false
+while read -r event matched key compiled rust want; do
   [ "$matched" = none ] && matched=""
-  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
+  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key COMPILED=$compiled RUST=$rust GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
   case "$got" in
-    *"save=$want") echo "ok: $event after '${matched}' saves=$want" ;;
+    *"save=$want") echo "ok: $event after '${matched}', $compiled files, rust=$rust, saves=$want" ;;
     *) echo "FAIL: $event after '${matched}' should give save=$want, got: $got"; exit 1 ;;
   esac
 done <<'CASES'
-push none k-b1-2 true
-push k-main-1 k-b1-2 true
-push k-b1-1 k-b1-2 false
-schedule k-main-1 k-main-2 true
-merge_group none k-b2-1 false
-workflow_dispatch none k-b3-1 false
+push none k-b1-2 799 false true
+push k-main-1 k-b1-2 5 false true
+push k-b1-1 k-b1-2 38 false false
+push k-b1-1 k-b1-2 796 false true
+push k-main-1 k-main-2 38 false false
+push k-main-1 k-main-2 799 false true
+push k-main-1 k-main-2 77 true true
+schedule k-main-1 k-main-2 0 false true
+merge_group none k-b2-1 799 true false
+workflow_dispatch none k-b3-1 799 true false
 CASES
 
 # exunit-shard with a fake `mix`: the partitions it runs, and its exit code.
@@ -134,10 +182,11 @@ cat > "$TMP/bin/mix" <<'SH'
 for f in "$@"; do case "$f" in *_test.exs) echo "$MIX_TEST_PARTITION $f" >> "$RAN" ;; esac; done
 [ "$MIX_TEST_PARTITION" != "${FAIL_PARTITION:-}" ]
 SH
-chmod +x "$TMP/bin/mix"
+printf '#!/bin/sh\necho "$*" >> "$RAN.db"\n' > "$TMP/bin/docker"
+chmod +x "$TMP/bin/mix" "$TMP/bin/docker"
 shard() { # <shard>
   (cd "$TMP" && PATH="$TMP/bin:$PATH" RAN="$TMP/ran" SHARDS=5 PER_SHARD=3 PARTITION_MEMORY=2g \
-    GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
+    DATABASE_URL=postgresql://h/engram_test PG_CONTAINER=pg GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
 }
 fail() { echo "FAIL: $1"; exit 1; }
 
@@ -147,6 +196,9 @@ for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions 
   fail "shards 1-5 together run every test file exactly once"
 [ "$(cut -d' ' -f1 "$TMP/ran" | sort -un | wc -l)" = 15 ] || fail "all 15 partitions run"
 echo "ok: shards 1-5 run every test file exactly once"
+[ "$(grep -c 'CREATE DATABASE' "$TMP/ran.db")" = 10 ] && grep -q '"engram_test6" TEMPLATE "engram_test4"' "$TMP/ran.db" ||
+  fail "each shard copies its first partition's database to its other two"
+echo "ok: a shard migrates once and copies"
 
 "$ROOT/ci/bin/exunit-plan" --summary 24 | awk '{ n = $4; if (min == "" || n < min) min = n; if (n > max) max = n } END { exit !(min > 0 && max <= 2 * min) }' ||
   fail "the real timings parse, and no partition gets over twice the files of another"

@@ -1417,6 +1417,8 @@ export default {
 	"Over the limit for this account.": "Превышен лимит для этой учётной записи.",
 	"This link expired. Ask the assistant for a new one.":
 		"Эта ссылка истекла. Попросите у ассистента новую.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файлы Markdown и canvas — это заметки, а не вложения.",
 	"Upload failed.": "Загрузка не удалась.",
 	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
 	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",

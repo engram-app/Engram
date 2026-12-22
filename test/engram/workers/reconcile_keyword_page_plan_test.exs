@@ -32,11 +32,15 @@ defmodule Engram.Workers.ReconcileKeywordPagePlanTest do
         {other, insert(:vault, user: other)}
       end
 
-    notes =
-      for _ <- 1..@per_tenant do
-        for {other, other_vault} <- others, do: insert(:note, user: other, vault: other_vault)
-        insert(:note, user: user, vault: vault)
-      end
+    # Round-robin over the tenants, this user last in each round.
+    tenants = others ++ [{user, vault}]
+
+    ids =
+      Engram.Fixtures.insert_built!(
+        for _ <- 1..@per_tenant, {u, v} <- tenants, do: build(:note, user: u, vault: v)
+      )
+
+    notes = Enum.take_every(Enum.drop(ids, @tenants), @tenants + 1)
 
     for t <- ~w(notes note_bodies),
         do: Repo.query!("ALTER TABLE #{t} ALTER COLUMN user_id SET (n_distinct = 40)")
@@ -65,7 +69,7 @@ defmodule Engram.Workers.ReconcileKeywordPagePlanTest do
 
   test "a page is driven by (user, id after the cursor), not a walk from the start",
        %{user: user, notes: notes} do
-    cursor = notes |> Enum.map(& &1.id) |> Enum.sort() |> Enum.at(9)
+    cursor = notes |> Enum.sort() |> Enum.at(9)
     %{custom: custom, generic: generic} = plans(user, cursor, 20)
 
     for plan <- [custom, generic] do
@@ -92,9 +96,9 @@ defmodule Engram.Workers.ReconcileKeywordPagePlanTest do
        %{user: user, notes: notes} do
     trashed = Enum.at(notes, 10)
 
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(trashed.id)])
+    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(trashed)])
 
-    live = notes |> List.delete(trashed) |> Enum.map(& &1.id) |> Enum.sort()
+    live = notes |> List.delete(trashed) |> Enum.sort()
 
     walked =
       Stream.unfold(nil, fn
