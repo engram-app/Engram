@@ -912,7 +912,11 @@ defmodule Engram.Attachments.Uploads do
              |> Map.merge(pending_attrs(up))
              |> Map.merge(format_attrs(up))
              |> then(&Format.row_attrs(up.format, &1, user, vault))
-             |> Map.merge(Attachments.path_attrs(dek, id, path, {up.path_hmac, basename_hmac}))}
+             |> then(fn attrs ->
+               row = Map.put(attrs, :id, id)
+               hmacs = {up.path_hmac, basename_hmac}
+               Map.merge(attrs, Attachments.path_attrs(dek, row, path, hmacs))
+             end)}
           end
       end,
       # An upload link's session never replaces a live file (spec

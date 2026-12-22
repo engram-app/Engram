@@ -66,6 +66,19 @@ defmodule Engram.Notes.V1TombstoneTest do
     assert_restores(u, v, op, "B/n.md")
   end
 
+  test "rebinding a legacy note with no stored path", %{user: u, vault: v} do
+    note = keyless_v1_note!(u, v)
+    {:ok, dek} = Crypto.get_dek(u)
+
+    assert :ok =
+             Engram.Repo.with_tenant!(u.id, fn ->
+               Engram.Crypto.AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
+             end)
+
+    assert Fixtures.raw_note!(note.id).dek_version == 2
+    assert {:ok, %{content: "body"}} = Notes.get_note(u, v, "A/n.md")
+  end
+
   test "a rename of a legacy folder marker", %{user: u, vault: v} do
     {:ok, marker} = Notes.create_folder_marker(u, v, "M")
     {:ok, dek} = Crypto.get_dek(u)

@@ -594,7 +594,7 @@ defmodule Engram.Notes do
 
   The encrypted folder name lives in `folder_ciphertext` / `folder_nonce`
   using the same row-id-bound AAD anchor existing notes already use
-  (`row_aad(:notes, :folder, id, dek_version)`). No new crypto surface.
+  (`Crypto.row_aad(:notes, :folder, id, dek_version)`). No new crypto surface.
   """
   @spec create_folder_marker(map(), map(), String.t()) ::
           {:ok, Note.t() | %{id: Ecto.UUID.t(), folder: String.t()}} | {:error, term()}
@@ -946,7 +946,7 @@ defmodule Engram.Notes do
   end
 
   defp marker_folder(%Note{} = marker, dek) do
-    folder_aad = row_aad(:notes, :folder, marker.id, marker.dek_version)
+    folder_aad = Crypto.row_aad(:notes, :folder, marker.id, marker.dek_version)
     Envelope.decrypt(marker.folder_ciphertext, marker.folder_nonce, dek, folder_aad)
   end
 
@@ -8629,7 +8629,7 @@ defmodule Engram.Notes do
         finish = fn rows ->
           rows
           |> Enum.map(fn {id, dv, ct, nonce} ->
-            decrypt_envelope!(ct, nonce, dek, row_aad(:notes, :type, id, dv))
+            decrypt_envelope!(ct, nonce, dek, Crypto.row_aad(:notes, :type, id, dv))
             |> OkfFields.normalize_type()
           end)
           |> Enum.uniq()
@@ -9002,7 +9002,7 @@ defmodule Engram.Notes do
     sets
     |> Enum.reduce(%{}, fn {{id, dv, ct, nonce}, notes}, acc ->
       # A record's fields skip Ecto's type casting, so the uuid is raw bytes.
-      aad = row_aad(:notes, :tags, Ecto.UUID.load!(id), dv)
+      aad = Crypto.row_aad(:notes, :tags, Ecto.UUID.load!(id), dv)
 
       decrypt_envelope!(ct, nonce, dek, aad)
       |> TagsTerm.decode!()
@@ -9219,7 +9219,7 @@ defmodule Engram.Notes do
         # counted), as the listing leaves it out: the rest of the vault keeps
         # being served.
         %{id: id, dv: dv, ct: ct, nonce: nonce, count: count}, memo ->
-          case Envelope.decrypt(ct, nonce, dek, row_aad(:notes, :folder, id, dv)) do
+          case Envelope.decrypt(ct, nonce, dek, Crypto.row_aad(:notes, :folder, id, dv)) do
             {:ok, folder} -> {[{folder, count}], memo}
             :error -> {[], Map.update(memo, :undecryptable, 1, &(&1 + 1))}
           end
@@ -9266,7 +9266,12 @@ defmodule Engram.Notes do
          true <- depth < WalkSql.max_depth() do
       case parent_path(row, by_id, dek, memo, depth) do
         {:ok, parent_path, memo} ->
-          case Envelope.decrypt(row.ct, row.nonce, dek, row_aad(:folders, :name, id, row.dv)) do
+          case Envelope.decrypt(
+                 row.ct,
+                 row.nonce,
+                 dek,
+                 Crypto.row_aad(:folders, :name, id, row.dv)
+               ) do
             {:ok, name} ->
               path = if parent_path, do: parent_path <> "/" <> name, else: name
               {:ok, path, Map.put(memo, id, {:ok, path})}
@@ -10315,7 +10320,7 @@ defmodule Engram.Notes do
       for(%{vault_id: vid} = r <- rows, vid == vault.id, do: {r.id, r.dv, r.ct, r.nonce})
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.reduce({[], 0}, fn {id, dv, ct, nonce}, {placed, bad} ->
-        case Envelope.decrypt(ct, nonce, dek, row_aad(:notes, :folder, id, dv)) do
+        case Envelope.decrypt(ct, nonce, dek, Crypto.row_aad(:notes, :folder, id, dv)) do
           {:ok, folder} -> {[{id, folder} | placed], bad}
           :error -> {placed, bad + 1}
         end
@@ -12188,16 +12193,6 @@ defmodule Engram.Notes do
     end
   end
 
-  # T3.6 — AAD constructor for aggregation queries that select raw
-  # (id, dek_version, ct, nonce) tuples. Returns the row-id-bound AAD for
-  # AAD-bound rows (v ≥ 2) and `<<>>` for legacy rows.
-  defp row_aad(table, column, id, dek_version)
-       when is_integer(dek_version) and dek_version >= 2 do
-    Crypto.aad_for_row(table, column, id)
-  end
-
-  defp row_aad(_table, _column, _id, _dek_version), do: <<>>
-
   defp validate_path(nil),
     do:
       {:error, Note.changeset(%Note{}, %{}) |> Ecto.Changeset.add_error(:path, "can't be blank")}
@@ -12687,7 +12682,7 @@ defmodule Engram.Notes do
   defp marker_folder_cols(user, marker, folder) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    aad = row_aad(:notes, :folder, marker.id, marker.dek_version)
+    aad = Crypto.row_aad(:notes, :folder, marker.id, marker.dek_version)
     {ct, nonce} = Envelope.encrypt(folder, dek, aad)
 
     {ct, nonce, Crypto.hmac_field(filter_key, folder)}
@@ -12761,7 +12756,7 @@ defmodule Engram.Notes do
   defp phase_b_path_folder_for(user, note, path, folder, row \\ :live) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    folder_aad = row_aad(:notes, :folder, note.id, note.dek_version)
+    folder_aad = Crypto.row_aad(:notes, :folder, note.id, note.dek_version)
     {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad)
 
     path_kw(
@@ -12770,7 +12765,7 @@ defmodule Engram.Notes do
       note.id,
       path,
       row,
-      row_aad(:notes, :path, note.id, note.dek_version)
+      Crypto.row_aad(:notes, :path, note.id, note.dek_version)
     ) ++
       [
         folder_ciphertext: folder_ct,

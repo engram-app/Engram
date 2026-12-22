@@ -242,20 +242,26 @@ defmodule Engram.Crypto.AadRebind do
          {:ok, path} <- decrypt_legacy(note.path_ciphertext, note.path_nonce, dek),
          {:ok, folder} <- decrypt_legacy(note.folder_ciphertext, note.folder_nonce, dek),
          {:ok, tags_bin} <- decrypt_legacy(note.tags_ciphertext, note.tags_nonce, dek) do
-      {content_ct, content_n} =
-        Envelope.encrypt(content, dek, Crypto.aad_for_row(:notes, :content, id))
+      {content_ct, content_n} = rebind(content, dek, :content, id)
+      {title_ct, title_n} = rebind(title, dek, :title, id)
+      {path_ct, path_n} = rebind(path, dek, :path, id)
+      {folder_ct, folder_n} = rebind(folder, dek, :folder, id)
+      {tags_ct, tags_n} = rebind(tags_bin, dek, :tags, id)
 
-      {title_ct, title_n} =
-        Envelope.encrypt(title, dek, Crypto.aad_for_row(:notes, :title, id))
-
-      {path_ct, path_n} =
-        Envelope.encrypt(path, dek, Crypto.aad_for_row(:notes, :path, id))
-
-      {folder_ct, folder_n} =
-        Envelope.encrypt(folder, dek, Crypto.aad_for_row(:notes, :folder, id))
-
-      {tags_ct, tags_n} =
-        Envelope.encrypt(tags_bin, dek, Crypto.aad_for_row(:notes, :tags, id))
+      # A note with no stored path (release N) has its name already, stamped
+      # on the name's own nonce: nothing here touches it.
+      name_keys =
+        if path,
+          do:
+            Engram.Notes.Name.keys(
+              :notes,
+              dek,
+              Crypto.dek_filter_key_from_bytes(dek),
+              id,
+              path,
+              path_n
+            ),
+          else: []
 
       legacy_version = Crypto.row_version_legacy()
 
@@ -277,15 +283,7 @@ defmodule Engram.Crypto.AadRebind do
               # Bound now, so it is NoteMeta's work: re-derive its title,
               # tags and links (see `hand_to_note_meta/0`).
               meta_version: nil
-            ] ++
-              Engram.Notes.Name.keys(
-                :notes,
-                dek,
-                Crypto.dek_filter_key_from_bytes(dek),
-                id,
-                path,
-                path_n
-              )
+            ] ++ name_keys
         )
 
       if count == 1 do
@@ -402,6 +400,12 @@ defmodule Engram.Crypto.AadRebind do
       :ok
     end
   end
+
+  # A column the row does not hold stays empty.
+  defp rebind(nil, _dek, _column, _id), do: {nil, nil}
+
+  defp rebind(plain, dek, column, id),
+    do: Envelope.encrypt(plain, dek, Crypto.aad_for_row(:notes, column, id))
 
   defp decrypt_legacy(nil, _nonce, _dek), do: {:ok, nil}
   defp decrypt_legacy(_ct, nil, _dek), do: {:ok, nil}
