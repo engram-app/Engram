@@ -559,7 +559,7 @@ defmodule Engram.Fixtures do
 
   @doc """
   An attachment at a note's path, as rows stored before
-  `Engram.Attachments.note_path_gate/2` are: written through
+  `Engram.Attachments.note_path_gate/1` are: written through
   `upsert_attachment/3` at a sibling `.txt` path, then its path columns
   rewritten the way a move writes them. Returns the row with `path` set.
   """
@@ -592,6 +592,29 @@ defmodule Engram.Fixtures do
     end)
 
     %{Repo.get!(Attachments.Attachment, att.id, skip_tenant_check: true) | path: path}
+  end
+
+  @doc """
+  Writes the open upload session `id` to `path`. Every start refuses a
+  note's path, so this is a session opened there before that rule.
+  """
+  def repoint_upload!(user, id, path) do
+    import Ecto.Query, only: [from: 2]
+
+    user = with_dek(user)
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+    {ct, nonce} = Envelope.encrypt(path, dek, Engram.Attachments.Uploads.path_aad(id))
+    hmac = Engram.Crypto.hmac_field(filter_key, path)
+
+    {1, _} =
+      Repo.update_all(
+        from(u in Engram.Attachments.Upload, where: u.id == ^id),
+        [set: [path_ciphertext: ct, path_nonce: nonce, path_hmac: hmac]],
+        skip_tenant_check: true
+      )
+
+    :ok
   end
 
   @doc """

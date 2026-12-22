@@ -30,10 +30,13 @@ defmodule EngramWeb.AttachmentsController do
       "Uploads an attachment to the vault's storage backend. Send the raw bytes as " <>
         "`application/octet-stream` with `path`, `mtime` and optional `mime_type` in the query " <>
         "string, or (legacy) base64 JSON. Attachments are a paid-tier feature (402 on Free, which " <>
-        "is also limited to text MIME types), any file type is accepted except executables, whose extension returns 415 " <>
-        "(`extension_not_allowed`), the file must be within the per-plan size and total-quota limits (402), a raw body " <>
+        "is also limited to text MIME types), any file type is accepted except executables, " <>
+        "whose extension returns 415 (`extension_not_allowed`), and notes (`.md`, `.canvas`), " <>
+        "whose path returns 422 (`note_path`), " <>
+        "the file must be within the per-plan size and total-quota limits (402), a raw body " <>
         "over the request ceiling returns 413, a raw body that stalls returns 408, a non-numeric " <>
-        "`mtime`, or a `mime_type` with illegal bytes (`invalid_mime_type`), returns 422, and a storage backend failure returns 502. " <>
+        "`mtime`, or a `mime_type` with illegal bytes (`invalid_mime_type`), returns 422, " <>
+        "and a storage backend failure returns 502. " <>
         "An optional `base_hash` (the `content_hash` you last read) makes the write compare-and-swap: " <>
         "if the attachment changed since, it returns 409 `version_conflict` with the current attachment.",
     tags: ["Attachments"],
@@ -93,8 +96,8 @@ defmodule EngramWeb.AttachmentsController do
       unsupported_media_type:
         {"Executable extension not allowed", "application/json", Schemas.MimeRejected},
       unprocessable_entity:
-        {"Missing/invalid content, or invalid mime_type", "application/json",
-         Schemas.MessageError},
+        {"Missing/invalid content, invalid mime_type, or `note_path`: `.md` and `.canvas` " <>
+           "files are notes, not attachments", "application/json", Schemas.MessageError},
       bad_gateway: {"Storage backend failure", "application/json", Schemas.MessageError}
     ]
   )
@@ -152,7 +155,8 @@ defmodule EngramWeb.AttachmentsController do
         |> put_status(415)
         |> json(%{error: "extension_not_allowed", extension: ext})
 
-      {:error, reason} when reason in [:attachments_disabled, :attachment_must_be_text] ->
+      {:error, reason}
+      when reason in [:attachments_disabled, :attachment_must_be_text, :note_path] ->
         EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
     end
   end
@@ -369,7 +373,8 @@ defmodule EngramWeb.AttachmentsController do
     description:
       "Moves the attachment from `old_path` to `new_path`. Requires a plan with attachments " <>
         "enabled (402 otherwise). Returns 404 when the source is missing, 409 when the target " <>
-        "path already exists, and 415 when the new path has an executable extension.",
+        "path already exists, 415 when the new path has an executable extension, and 422 " <>
+        "`note_path` when it is a note's (`.md` or `.canvas`).",
     tags: ["Attachments"],
     request_body: {"Old + new path", "application/json", Schemas.RenameRequest, required: true},
     responses: [
@@ -378,6 +383,9 @@ defmodule EngramWeb.AttachmentsController do
         {"Attachments require a paid plan", "application/json", Schemas.LimitError},
       not_found: {"No such attachment", "application/json", Schemas.MessageError},
       conflict: {"Target exists", "application/json", Schemas.MessageError},
+      unprocessable_entity:
+        {"`invalid_path`, or `note_path`: the new path is a note's (`.md` or `.canvas`)",
+         "application/json", Schemas.MessageError},
       unsupported_media_type:
         {"New path has an executable extension", "application/json", Schemas.MimeRejected}
     ]
@@ -434,7 +442,9 @@ defmodule EngramWeb.AttachmentsController do
       unsupported_media_type:
         {"An item has an executable extension (stored while the self-host bypass was on)",
          "application/json", Schemas.MimeRejected},
-      unprocessable_entity: {"Target path cleans to nothing", "application/json", Schemas.Error}
+      unprocessable_entity:
+        {"Target path cleans to nothing, or `note_path`: an item is stored at a note's path " <>
+           "(`.md` or `.canvas`)", "application/json", Schemas.Error}
     ]
   )
 
@@ -1039,8 +1049,11 @@ defmodule EngramWeb.AttachmentsController do
   # The upload's path rules, then its type gate: the order the context
   # (`Attachments.upsert_attachment/3`) applies them in.
   defp upload_gate(mime, path) do
-    with :ok <- path |> PathSanitizer.sanitize() |> PathSanitizer.check(),
-         do: MimeWhitelist.check(mime, path)
+    clean = PathSanitizer.sanitize(path)
+
+    with :ok <- PathSanitizer.check(clean),
+         :ok <- MimeWhitelist.check(mime, path),
+         do: Attachments.note_path_gate(clean)
   end
 
   @doc false

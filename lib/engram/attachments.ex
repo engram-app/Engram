@@ -81,19 +81,16 @@ defmodule Engram.Attachments do
   a syncing client writes an attachment's bytes straight over the local file
   at its path, so one at `todo.md` replaces the user's note.
 
-  The one rule for every write that would create an attachment at a path:
-  uploads on every route (early, and under the path lock in `commit_row/8`)
-  and moves. `existing` is the live row already at the path, if any: a row
-  stored there before this rule can still be healed or replaced. A folder
-  rename is not gated, so such a row cannot block it.
+  The one rule for every write to a path: uploads on every route (at the
+  start, and again at the commit for a session opened before this rule) and
+  moves. A row stored there before the rule gets no exception, not even for
+  the bytes it holds: every write announces an upsert, which devices then
+  download over the note. Such a row still reads and deletes, and a folder
+  rename is not gated, so it cannot block one.
   """
-  @spec note_path_gate(String.t(), Attachment.t() | nil) :: :ok | {:error, :note_path}
-  def note_path_gate(path, existing \\ nil)
-
-  def note_path_gate(path, nil),
+  @spec note_path_gate(String.t()) :: :ok | {:error, :note_path}
+  def note_path_gate(path),
     do: if(PathSanitizer.note_file?(path), do: {:error, :note_path}, else: :ok)
-
-  def note_path_gate(_path, %Attachment{}), do: :ok
 
   @doc "What a user or an agent is told for a `:note_path` refusal."
   @spec note_path_message() :: String.t()
@@ -157,6 +154,7 @@ defmodule Engram.Attachments do
          :ok <- PathSanitizer.check(path),
          :ok <- plan_gate(user, explicit_mime || MimeWhitelist.detect_mime(path)),
          :ok <- MimeWhitelist.check(explicit_mime || MimeWhitelist.detect_mime(path), path),
+         :ok <- note_path_gate(path),
          :ok <- validate_size(byte_size(plaintext), user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          # Before any key is derived: commit_row/8 refuses if a rotation
@@ -172,7 +170,6 @@ defmodule Engram.Attachments do
          # starve the whole API). The locked transaction below re-checks
          # `existing` and repairs the rare race.
          existing0 = fetch_existing(user, vault.id, path_hmac),
-         :ok <- note_path_gate(path, existing0),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user),
          content_hash = content_hash(content_key, SegmentedCipher.plaintext_digest([plaintext])),
          # Re-offering bytes the server already holds is a no-op. Returning the
@@ -461,7 +458,8 @@ defmodule Engram.Attachments do
       # The cap check (a user-wide SUM) is serialized by the per-user quota
       # lock, so it runs BEFORE the vault row lock that every writer of the
       # vault waits on.
-      with :ok <- rotation_gate(user, dek_version, false),
+      with :ok <- note_path_gate(path),
+           :ok <- rotation_gate(user, dek_version, false),
            :ok <- base_hash_gate(existing, path, opts[:base_hash], opts[:content_hash]),
            :write <- own_write(existing, opts),
            # After `own_write/2`, on its `:write` branch only: a live row that
@@ -481,9 +479,6 @@ defmodule Engram.Attachments do
            # retryable conflict, and the retry's pre-lock settle already
            # finds it in place.
            :ok <- settle_unchanged(user, vault, path),
-           # The authoritative check: a session opened before this rule, or
-           # over a row deleted since, would create the row here.
-           :ok <- note_path_gate(path, existing),
            # Under the locks and before anything is written: a row committed
            # after a DEK rotation's sweep went by would stay under the
            # retiring key.
@@ -1788,7 +1783,7 @@ defmodule Engram.Attachments do
   # Folder renames (`rename_folder/4`) keep every basename and so cannot
   # change an extension; they stay ungated, like the plan gate above.
   # The path rules (`PathSanitizer.check/1`) too: a move writes a path.
-  # A note's path is refused as for an upload (`note_path_gate/2`), except a
+  # A note's path is refused as for an upload (`note_path_gate/1`), except a
   # move of a row onto itself, which writes nothing.
   defp check_move_target(old_path, new_path) do
     clean = PathSanitizer.sanitize(new_path)
@@ -2311,7 +2306,7 @@ defmodule Engram.Attachments do
 
   # nil when the pair's target passes the move gates (`Enum.find_value/3`).
   # A batch keeps basenames, so this refuses only a file stored while the
-  # bypass was on, or at a note's path before `note_path_gate/2`; refused
+  # bypass was on, or at a note's path before `note_path_gate/1`; refused
   # all-or-nothing, like the rest of the batch.
   defp blocked_target({old_path, new_path}) do
     case check_move_target(old_path, new_path) do
@@ -3053,6 +3048,7 @@ defmodule Engram.Attachments do
   The attachments half of `Engram.Folders.restore_op/3`, read-only: the rows
   op `op_id` tombstoned in this vault, split into what can come back and what
   is skipped (`:path_taken` when a live attachment holds the path,
+  `:note_path` when it sits at a note's path (`note_path_gate/1`),
   `:expired` when deleted before `cutoff`, past trash retention).
 
   Refuses with `{:error, {:limit_reached, :attachment_bytes_cap, limit,
@@ -3084,6 +3080,10 @@ defmodule Engram.Attachments do
           &Map.merge(&1, Map.take(by_id[&1.id], [:path_hmac, :path_nonce]))
         )
 
+      # Reviving one announces an upsert over the note (`note_path_gate/1`):
+      # it stays in the trash and the rest of the undo goes on.
+      {note_paths, metas} = Enum.split_with(metas, &(note_path_gate(&1.path) != :ok))
+
       taken = held_paths(user, vault, metas)
       {taken, free} = Enum.split_with(metas, &MapSet.member?(taken, &1.path))
       bytes = free |> Enum.map(& &1.size_bytes) |> Enum.sum()
@@ -3095,6 +3095,7 @@ defmodule Engram.Attachments do
              attachments: free,
              skipped:
                Enum.map(taken, &%{path: &1.path, kind: "attachment", reason: :path_taken}) ++
+                 Enum.map(note_paths, &%{path: &1.path, kind: "attachment", reason: :note_path}) ++
                  Enum.map(expired, &%{id: &1.id, kind: "attachment", reason: :expired})
            }}
 

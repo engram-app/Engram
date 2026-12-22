@@ -267,7 +267,7 @@ defmodule Engram.Attachments.Direct do
       assembled; complete it;
     * `{:committed, att}`: a retried start of a completed session;
     * `{:error, reason}`: this file refused (`:via_server` with the flag
-      off, `:direct_refused_unverified`, `:note_path` (a new file at a
+      off, `:direct_refused_unverified`, `:note_path` (a file at a
       note's path), a plan or quota refusal,
       `:bad_segment_plan`, `{:format_unsupported, why}` for a new v3 file
       the write flag, the verify lane or the hourly budget refuses, ...).
@@ -630,6 +630,7 @@ defmodule Engram.Attachments.Direct do
 
     with :ok <- Attachments.plan_gate(user, mime),
          :ok <- MimeWhitelist.check(mime, r.path),
+         :ok <- Attachments.note_path_gate(r.path),
          :ok <- Attachments.validate_size(r.size_bytes, user),
          :ok <- in_link_folder(scope, r.path) do
       {:ok, Map.merge(r, %{mime_type: mime, path_hmac: Crypto.hmac_field(filter_key, r.path)})}
@@ -687,8 +688,7 @@ defmodule Engram.Attachments.Direct do
         {:error, :exists}
 
       true ->
-        with :ok <- Attachments.note_path_gate(r.path, existing),
-             do: {:new, Map.put(r, :existing, existing)}
+        {:new, Map.put(r, :existing, existing)}
     end
   end
 
@@ -1445,6 +1445,7 @@ defmodule Engram.Attachments.Direct do
     with :ok <- terminal(user, vault, up, Uploads.quota(user, vault, up)),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, path} <- Uploads.decrypt_path(up, dek),
+         :ok <- terminal(user, vault, up, Attachments.note_path_gate(path)),
          :ok <- Attachments.settle(user, vault, [path]) do
       existing = Attachments.fetch_existing(user, vault.id, up.path_hmac)
 
@@ -1465,9 +1466,7 @@ defmodule Engram.Attachments.Direct do
             terminal(user, vault, up, {:error, :exists})
 
           :changed ->
-            with :ok <-
-                   terminal(user, vault, up, Attachments.note_path_gate(path, existing)),
-                 do: :changed
+            :changed
         end
       end
     end
@@ -1513,7 +1512,7 @@ defmodule Engram.Attachments.Direct do
       {:error, :exists} = err ->
         terminal(user, vault, up, err)
 
-      # The row it was replacing at a note's path was deleted since start.
+      # A session opened at a note's path before that was refused.
       {:error, :note_path} = err ->
         terminal(user, vault, up, err)
 

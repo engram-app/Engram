@@ -240,12 +240,13 @@ defmodule Engram.Notes.PathSanitizer do
 
   @doc """
   Whether a file at `path` is a note (markdown or canvas) on some device.
-  Any case and any trailing dots or spaces: macOS and Windows resolve
-  `Todo.MD`, and Windows `todo.md.`, to the file `todo.md`.
+  Judged as `check/1` judges a segment (case, Unicode compatibility forms,
+  characters HFS+ ignores), and behind trailing dots or spaces: some
+  filesystem resolves each of those to the file `todo.md`.
   """
   @spec note_file?(String.t()) :: boolean()
   def note_file?(path) when is_binary(path) do
-    path |> trim_windows() |> String.downcase() |> String.ends_with?(@note_extensions)
+    path |> canonical_segment() |> trim_windows() |> String.ends_with?(@note_extensions)
   end
 
   # Windows drops trailing dots and spaces when it resolves a name.

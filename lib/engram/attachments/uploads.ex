@@ -91,6 +91,7 @@ defmodule Engram.Attachments.Uploads do
          mime = req[:mime_type] || MimeWhitelist.detect_mime(path),
          :ok <- Attachments.plan_gate(user, mime),
          :ok <- MimeWhitelist.check(mime, path),
+         :ok <- Attachments.note_path_gate(path),
          :ok <- Attachments.validate_size(req.size_bytes, user),
          {:ok, part_size, part_count} <- layout(req.size_bytes),
          true <- Storage.adapter().multipart?() || {:error, :multipart_unsupported},
@@ -102,7 +103,6 @@ defmodule Engram.Attachments.Uploads do
          path_hmac = Crypto.hmac_field(filter_key, path),
          :ok <- Attachments.settle(user, vault, [path]),
          existing = Attachments.fetch_existing(user, vault.id, path_hmac),
-         :ok <- Attachments.note_path_gate(path, existing),
          # Early refusal before the multipart starts; authoritative under the
          # lock at the insert.
          :ok <- check_capacity(user, existing, req.size_bytes) do
@@ -836,7 +836,9 @@ defmodule Engram.Attachments.Uploads do
     with :ok <- Attachments.rotation_gate(user, up.dek_version),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user),
-         {:ok, path} <- decrypt_path(up, dek) do
+         {:ok, path} <- decrypt_path(up, dek),
+         # Before the identical-bytes answer, which never reaches commit_row.
+         :ok <- Attachments.note_path_gate(path) do
       write_attachment(user, vault, up, path, {dek, filter_key}, file_key, hash, opts)
     end
   end

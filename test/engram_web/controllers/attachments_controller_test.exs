@@ -414,6 +414,15 @@ defmodule EngramWeb.AttachmentsControllerTest do
       |> assert_note_path_refused()
     end
 
+    test "a raw body at a note path is refused before it is read", %{conn: conn} do
+      # Read, or its length judged, this would be a 413.
+      conn
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put_req_header("content-length", "50000000")
+      |> post("/api/attachments?path=todo.md&mtime=1", "# todo")
+      |> assert_note_path_refused()
+    end
+
     test "a rename onto a note path is refused 422 note_path",
          %{conn: conn, user: user, vault: vault} do
       {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "x"})

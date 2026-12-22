@@ -380,6 +380,18 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert [%{"status" => "committed"}] = RemoteImport.status(user, vault, link)
     end
 
+    test "a note path refused at the seal is reported as note_path", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      link = start!(user, vault, [file("big", "big.csv")])
+      assert :ok = run(link, port)
+
+      assert [job] = all_enqueued(worker: SealAttachment)
+      :ok = Engram.Fixtures.repoint_upload!(user, job.args["upload_id"], "Inbox/big.md")
+      assert :ok = perform_job(SealAttachment, job.args)
+
+      assert [%{"status" => "note_path"}] = RemoteImport.status(user, vault, link)
+    end
+
     test "large files need mcp_staged_uploads", %{user: user, vault: vault} do
       ServiceConfig.put_override(:mcp_staged_uploads, false)
       port = host(%{"/big" => ok(random_text(12 * @mib))})

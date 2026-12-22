@@ -116,6 +116,19 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     assert msg =~ "notes_cap"
   end
 
+  test "deleting an attachment at a note's path offers no undo", %{user: user, vault: vault} do
+    Engram.Fixtures.note_path_attachment!(user, vault, "todo.md")
+
+    assert {:ok, text, %{"deleted" => true, "delete_op_id" => nil, "restorable_until" => nil}} =
+             Handlers.handle("delete_attachment", user, vault, %{"path" => "todo.md"})
+
+    assert text =~ "cannot be restored"
+    refute text =~ "restore_deleted"
+
+    {:ok, tool} = Tools.get("restore_deleted")
+    assert tool.description =~ "attachment stored under a .md or .canvas name"
+  end
+
   test "restore_deleted is a non-destructive, idempotent write tool" do
     assert {:ok, tool} = Tools.get("restore_deleted")
     assert tool.annotations["readOnlyHint"] == false

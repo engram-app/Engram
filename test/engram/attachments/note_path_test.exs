@@ -1,9 +1,9 @@
 defmodule Engram.Attachments.NotePathTest do
   @moduledoc """
-  No write creates an attachment at a note's path (`note_path_gate/2`): a
+  No write puts an attachment at a note's path (`note_path_gate/1`): a
   device writes an attachment's bytes over the local file at its path, so
   one at `todo.md` replaces the user's note. Rows stored there before the
-  rule stay readable, healable, movable and deletable.
+  rule still read, delete and move away, and take no write.
 
   The ChatGPT import is covered in `Engram.Attachments.RemoteImportTest`.
   """
@@ -19,7 +19,9 @@ defmodule Engram.Attachments.NotePathTest do
   alias Engram.Attachments.Upload
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
+  alias Engram.Folders
   alias Engram.MCP.Handlers
+  alias Engram.Notes
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage.InMemory
@@ -160,43 +162,47 @@ defmodule Engram.Attachments.NotePathTest do
     end
   end
 
-  # A session open at a note path (over a legacy row, or from before the
-  # rule) must not create the row once the path is free.
-  describe "a session already open is refused at its commit, and ends" do
-    setup %{user: user, vault: vault} do
-      legacy!(user, vault, "todo.md")
-      %{free!: fn -> :ok = Attachments.delete_attachment(user, vault, "todo.md") end}
+  describe "a session opened before the rule is refused at its commit, and ends" do
+    # "old" is what the live row holds: identical bytes get no exception.
+    test "chunked, new bytes or the ones the row holds", %{user: user, vault: vault} do
+      before = legacy!(user, vault, "todo.md", "old")
+
+      for bytes <- ["new", "old"] do
+        {:ok, up} = Uploads.start(user, vault, %{path: "t.txt", size_bytes: 3, mtime: 1.0})
+        {:ok, _} = Uploads.put_part(user, vault, up.id, 1, bytes)
+        :ok = Engram.Fixtures.repoint_upload!(user, up.id, "todo.md")
+
+        assert {:error, :note_path} = Uploads.complete(user, vault, up.id), bytes
+        refute session(up.id)
+      end
+
+      assert_unchanged(before)
     end
 
-    test "chunked", %{user: user, vault: vault, free!: free!} do
-      {:ok, up} = Uploads.start(user, vault, %{path: "todo.md", size_bytes: 3, mtime: 1.0})
-      {:ok, _} = Uploads.put_part(user, vault, up.id, 1, "new")
-      free!.()
+    test "direct, new bytes or the ones the row holds", %{user: user, vault: vault} do
+      before = legacy!(user, vault, "todo.md", "old")
 
-      assert {:error, :note_path} = Uploads.complete(user, vault, up.id)
-      refute session(up.id)
-      refute live?(user, vault, "todo.md")
+      for bytes <- ["new", "old"] do
+        {part, item} = sealed_item("t.txt", bytes)
+        {:ok, [{:ok, %{urls: [%{url: url}]}}]} = Direct.start(user, vault, [item])
+        {:ok, _} = InMemory.put_presigned(url, part)
+        id = item["client_upload_id"]
+        :ok = Engram.Fixtures.repoint_upload!(user, id, "todo.md")
+
+        assert {:error, :note_path} = direct_complete(user, vault, id, bytes), bytes
+        refute session(id)
+      end
+
+      assert_unchanged(before)
     end
 
-    test "direct", %{user: user, vault: vault, free!: free!} do
-      {part, item} = sealed_item("todo.md", "new")
-      {:ok, [{:ok, %{urls: [%{url: url}]}}]} = Direct.start(user, vault, [item])
-      {:ok, _} = InMemory.put_presigned(url, part)
-      free!.()
-
-      id = item["client_upload_id"]
-      assert {:error, :note_path} = direct_complete(user, vault, id, "new")
-      refute session(id)
-      refute live?(user, vault, "todo.md")
-    end
-
-    test "staged: the seal job ends it, no retry", %{user: user, vault: vault, free!: free!} do
+    test "staged: the seal job ends it, no retry", %{user: user, vault: vault} do
       bytes = random_text(@part + 3_000_000)
       <<p1::binary-size(@part), p2::binary>> = bytes
       sums = for p <- [p1, p2], do: Base.encode64(:crypto.hash(:sha256, p))
 
       item = %{
-        "path" => "todo.md",
+        "path" => "t.txt",
         "size_bytes" => byte_size(bytes),
         "mtime" => 1.0,
         "part_sha256" => sums
@@ -209,7 +215,7 @@ defmodule Engram.Attachments.NotePathTest do
           do: {:ok, _} = InMemory.put_presigned(url, Enum.at([p1, p2], n - 1))
 
       assert {:ok, {:sealing, _}} = Direct.complete_staged(user, vault, id)
-      free!.()
+      :ok = Engram.Fixtures.repoint_upload!(user, id, "todo.md")
 
       [job] = all_enqueued(worker: SealAttachment, args: %{"upload_id" => id})
       assert :ok = perform_job(SealAttachment, job.args)
@@ -244,11 +250,48 @@ defmodule Engram.Attachments.NotePathTest do
       assert live?(user, vault, "b/todo.md")
     end
 
-    test "heals: the same bytes rewrite a missing blob",
-         %{user: user, vault: vault, att: %{id: id} = att} do
-      :ok = InMemory.delete(att.storage_key)
-      assert {:ok, %{id: ^id} = healed} = upsert(user, vault, "a/todo.md", "old")
-      assert healed.storage_key != att.storage_key
+    test "accepts no write: not new bytes, not its own, not for a lost blob",
+         %{user: user, vault: vault, att: att} do
+      assert {:error, :note_path} = upsert(user, vault, "a/todo.md", "new")
+      assert {:error, :note_path} = upsert(user, vault, "a/todo.md", "old")
+      _ = InMemory.delete(att.storage_key)
+      assert {:error, :note_path} = upsert(user, vault, "a/todo.md", "old")
+
+      {_part, item} = sealed_item("a/todo.md", "new")
+      assert {:ok, [{:error, :note_path}]} = Direct.start(user, vault, [item])
+
+      assert {:error, :note_path} =
+               Uploads.start(user, vault, %{path: "a/todo.md", size_bytes: 3, mtime: 1.0})
+
+      assert_unchanged(att)
     end
+
+    test "stays in the trash when its folder's delete is undone; the rest comes back",
+         %{user: user, vault: vault, att: att} do
+      {:ok, _} = upsert(user, vault, "a/pic.png", "png")
+
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{path: "a/todo.md", content: "x"}, actor: "api")
+
+      op_id = Ecto.UUID.generate()
+
+      assert {:ok, %{notes: 1, attachments: 2}} =
+               Folders.delete(user, vault, "a", recursive: true, op_id: op_id)
+
+      assert {:ok, restored} = Folders.restore_op(user, vault, op_id)
+      assert %{notes: 1, attachments: 1, skipped: [skipped]} = restored
+      assert %{path: "a/todo.md", kind: "attachment", reason: :note_path} = skipped
+
+      assert live?(user, vault, "a/pic.png")
+      refute live?(user, vault, "a/todo.md")
+      assert %{deleted_at: %DateTime{}} = Repo.get!(Attachment, att.id, skip_tenant_check: true)
+      assert {:ok, %{id: id}} = Notes.get_note(user, vault, "a/todo.md")
+      assert id == note.id
+    end
+  end
+
+  defp assert_unchanged(%{id: id} = before) do
+    now = Repo.get!(Attachment, id, skip_tenant_check: true)
+    assert {now.storage_key, now.seq} == {before.storage_key, before.seq}
   end
 end

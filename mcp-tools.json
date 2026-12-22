@@ -1381,7 +1381,7 @@
       "outputSchema": {
         "properties": {
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1450,7 +1450,7 @@
             "type": "integer"
           },
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1561,7 +1561,7 @@
       "outputSchema": {
         "properties": {
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1599,7 +1599,7 @@
         "readOnlyHint": false,
         "title": "Restore Deleted"
       },
-      "description": "Undo a delete_note, delete_folder or delete_attachment call: pass the delete_op_id it returned and everything that call removed comes back at its old path, while still in trash. An item whose path is now taken by another file, or whose trash window has passed, is skipped and listed. Safe to repeat: a second call restores nothing more. Refused if restoring would pass a plan limit.",
+      "description": "Undo a delete_note, delete_folder or delete_attachment call: pass the delete_op_id it returned and everything that call removed comes back at its old path, while still in trash. An item whose path is now taken by another file, or whose trash window has passed, is skipped and listed, as is an attachment stored under a .md or .canvas name. Safe to repeat: a second call restores nothing more. Refused if restoring would pass a plan limit.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1641,7 +1641,7 @@
             "type": "string"
           },
           "skipped": {
-            "description": "Items not restored and why: path_taken (another file holds the path), expired (past trash retention), unavailable (attachment bytes already reaped), changed (the item changed since the delete), conflict (a file left under a moved folder holds the path; retry), unreadable",
+            "description": "Items not restored and why: path_taken (another file holds the path), expired (past trash retention), unavailable (attachment bytes already reaped), changed (the item changed since the delete), conflict (a file left under a moved folder holds the path; retry), note_path (an attachment stored under a .md or .canvas name), unreadable",
             "items": {
               "properties": {
                 "id": {
@@ -1684,7 +1684,7 @@
         "readOnlyHint": false,
         "title": "Get Attachment Upload Target"
       },
-      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
+      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables; .md and .canvas are notes, use create_note or write_note). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
