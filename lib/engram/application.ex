@@ -453,6 +453,9 @@ defmodule Engram.Application do
       # (admission), and each Qdrant request inside one (Qdrant's search pool).
       {Engram.Search.Gate, kind: :admission},
       Engram.Search.Gate,
+      # Bounds concurrent folder creates, which hold a connection each while
+      # they queue on the vault row.
+      Engram.Folders.CreateGate,
       # Pyroscope continuous CPU profiler. Returns nil when GRAFANA_PYROSCOPE_URL
       # is unset (dev, test, self-host), and Enum.reject below filters it out.
       pyroscope_child(),
