@@ -104,6 +104,14 @@ async def test_create_race_adopts_winner_and_receives(vault_a, vault_b, cdp_a, c
     await await_quiescent(cdp_a, api_sync, kick=False, caught_up=False)
     wait_until_settled(api_sync, path, (vault_a, vault_b))
 
+    # A's own text survives the race: in the note, or in a conflict copy beside
+    # it when the API's text won (Engram-obsidian#804: it vanished silently).
+    # Name no texts in the failure.
+    mine = f"plugin-content-{unique}"
+    folder = (vault_a / path).parent
+    holders = [p.name for p in folder.glob("*.md") if mine in p.read_text(encoding="utf-8")]
+    assert holders, "A's text is in no file: neither the note nor a conflict copy"
+
     # THE incident pin: A's receive path must be alive after the race. Before
     # plugin #197 the loser kept its dead local mint, so this API edit would
     # announce under the winner id and never materialize on A (delivery
