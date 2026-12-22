@@ -1464,6 +1464,12 @@ if config_env() == :prod do
   config :engram, :history_recording, System.get_env("HISTORY_RECORDING", "false") == "true"
 end
 
+# Per-user DEK rotation is refused unless this is exactly `true`: an
+# interrupted run cannot be finished yet and loses the new key (#3198).
+if System.get_env("DEK_ROTATION_ENABLED") == "true" do
+  config :engram, :dek_rotation_enabled, true
+end
+
 if gap = System.get_env("HISTORY_SESSION_GAP_MINUTES") do
   minutes = String.to_integer(gap)
 

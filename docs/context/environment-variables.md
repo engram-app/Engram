@@ -183,6 +183,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `ENCRYPTION_MASTER_KEY_VERSION` | `1` | Master key version. |
 | `DEK_CACHE_TTL_MS` | `3600000` (1h) | DEK cache TTL. |
 | `BOOT_CANARY_ENABLED` | on | `false` disables the boot canary during master-key rotation window. See `encryption-operations.md`. |
+| `DEK_ROTATION_ENABLED` | off | Only `true` allows a per-user DEK rotation. Off because an interrupted run cannot be finished and loses the new key (#3198). See `encryption-operations.md`. |
 | `AWS_KMS_KEY_ID` |, (required if `KEY_PROVIDER=aws_kms`) | KMS CMK id. |
 | `AWS_REGION` |, (required for KMS; also S3 region fallback) | AWS region. |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | unset | Static KMS creds; unset on ECS → task role. |

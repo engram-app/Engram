@@ -383,6 +383,10 @@ The orchestrator chooses the new dek_version internally (`current + 1`). Operato
 - Telemetry `[:engram, :crypto, :previous_fallback_hit]` with `status: :failed` for a single `user_id` (suggests the user's wrapped DEK was tampered — investigate before rotating).
 - A successful unauthorized decrypt on Qdrant payloads from an external IP (storage-layer leak indicator).
 
+### Rotation is off by default
+
+Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true`. Reason: a run that stops halfway loses the new key, and with it every row it already converted (#3198). Switching it on needs the owner's yes and a database snapshot first. The Mix task exits 8; the worker discards its job, so a queued job does not start by itself once the switch is on. Unset the variable again after the rotation.
+
 ### Pre-rotation checks
 
 1. Confirm no other rotation is in flight for this user:

@@ -46,6 +46,7 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
     uploads drain to the server route so they finish.
   - `7` — refused, nothing changed: the user has `origin = 'drift'` history
     versions, which a rotation would make unreadable (#1713).
+  - `8`: refused, nothing changed: `DEK_ROTATION_ENABLED` is not `true` (#3198).
 
   ## After a rotation
 
@@ -114,6 +115,15 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         )
 
         exit({:shutdown, 5})
+
+      {:error, :rotation_disabled} ->
+        IO.puts(
+          :stderr,
+          "ERROR: refused, nothing changed: rotation is off because an interrupted run cannot " <>
+            "be finished (#3198); DEK_ROTATION_ENABLED=true switches it on"
+        )
+
+        exit({:shutdown, 8})
 
       {:error, :drift_copies_held} ->
         IO.puts(
