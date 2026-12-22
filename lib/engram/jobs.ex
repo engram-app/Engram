@@ -270,6 +270,12 @@ defmodule Engram.Jobs do
       states: [:available, :scheduled]
     ],
     Engram.Workers.RotateUserDek => [keys: [:user_id], states: :incomplete],
+    # The standby's: an `executing` job may be a dead one (`queue_resume/2`).
+    {Engram.Workers.RotateUserDek, :resume} => [
+      keys: [:user_id],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     Engram.Workers.RotateUserMasterKey => [keys: [:user_id, :target_version], states: :incomplete],
     Engram.Workers.RotationTextGuard => [
       keys: [:user_id, :dek_version],

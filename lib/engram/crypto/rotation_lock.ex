@@ -64,6 +64,9 @@ defmodule Engram.Crypto.RotationLock do
   `sealed`, and `run.cursor` the position the stopped run saved
   (`save_position!/3`). `sealed` may be nil when a saved key was seen before the call.
 
+  With `sealed` nil it only resumes (`{:error, :nothing_to_resume}`). `on_lock`
+  runs in the same transaction, once the lock is taken.
+
   Waits for pending attachment verifies (#2896): a verify job compares a
   hash made under the current DEK, so a rotation landing under it would
   brand a correct file failed. While the user has any row with
@@ -75,24 +78,29 @@ defmodule Engram.Crypto.RotationLock do
   row first or is refused afterwards. The drift copy check needs the same
   order (`DriftedBody.keep/1` holds the user row).
   """
-  @spec acquire(Ecto.UUID.t(), binary() | nil) ::
+  @spec acquire(Ecto.UUID.t(), binary() | nil, (-> :ok)) ::
           {:ok, run()}
           | {:error,
              :rotation_in_progress
              | :not_found
              | :half_state_pending
              | :verify_pending
-             | :drift_copies_held}
-  def acquire(user_id, sealed) when is_binary(user_id) do
+             | :drift_copies_held
+             | :nothing_to_resume}
+  def acquire(user_id, sealed, on_lock \\ fn -> :ok end) when is_binary(user_id) do
     # A refusal is a value, not a rollback: it wrote nothing, or only the
     # drain clock, which must commit.
     {:ok, result} =
       Repo.transaction(fn ->
-        case lock_user(user_id) do
-          nil -> {:error, :not_found}
-          %User{encrypted_dek_pending: nil} = user -> start(user, sealed)
-          %User{} = user -> resume(user)
-        end
+        result =
+          case lock_user(user_id) do
+            nil -> {:error, :not_found}
+            %User{encrypted_dek_pending: nil} = user -> start(user, sealed)
+            %User{} = user -> resume(user)
+          end
+
+        if match?({:ok, _}, result), do: :ok = on_lock.()
+        result
       end)
 
     # Post-commit: evict now so cached-user readers on this node do not wait
@@ -105,16 +113,27 @@ defmodule Engram.Crypto.RotationLock do
   Runs `fun`, the sweeps of run `slice`, renewing the heartbeat meanwhile.
   Every tenant transaction this process opens for the user in `fun` calls
   `assert_held!/2` first (`Engram.Repo`), so no sweep can leave it out.
+
+  With `slice_ms`, raises `RotationSliceOverError` once that long has passed
+  or this node is stopping (a deploy: the job then ends inside Oban's grace
+  and the next node goes on at once), at the start of the first transaction after a saved position: never inside a
+  batch, nor between a file's upload and its row. So every slice moves the
+  position by at least one batch, however short it is.
   """
-  @spec hold(Ecto.UUID.t(), pos_integer(), (-> result)) :: result when result: term()
-  def hold(user_id, slice, fun) do
+  @spec hold(Ecto.UUID.t(), pos_integer(), non_neg_integer() | nil, (-> result)) :: result
+        when result: term()
+  def hold(user_id, slice, slice_ms \\ nil, fun) do
+    deadline = slice_ms && System.monotonic_time(:millisecond) + slice_ms
     beater = start_heartbeat(user_id, slice)
     Process.put(:engram_dek_rotation_run, {user_id, slice})
+    Process.put(:engram_dek_rotation_deadline, deadline)
 
     try do
       fun.()
     after
       Process.delete(:engram_dek_rotation_run)
+      Process.delete(:engram_dek_rotation_deadline)
+      Process.delete(:engram_dek_rotation_saved)
       stop_heartbeat(beater)
     end
   end
@@ -127,8 +146,12 @@ defmodule Engram.Crypto.RotationLock do
   @spec save_position!(Ecto.UUID.t(), pos_integer(), map()) :: :ok
   def save_position!(user_id, slice, %{} = cursor) do
     case Repo.update_all(progress(user_id, slice), set: [cursor: cursor]) do
-      {1, _} -> :ok
-      {0, _} -> raise Engram.Crypto.RotationTakenOverError
+      {1, _} ->
+        Process.put(:engram_dek_rotation_saved, true)
+        :ok
+
+      {0, _} ->
+        raise Engram.Crypto.RotationTakenOverError
     end
   end
 
@@ -145,9 +168,16 @@ defmodule Engram.Crypto.RotationLock do
         skip_tenant_check: true
       )
 
-    if Repo.exists?(progress(user_id, slice)),
-      do: :ok,
-      else: raise(Engram.Crypto.RotationTakenOverError)
+    if not Repo.exists?(progress(user_id, slice)), do: raise(Engram.Crypto.RotationTakenOverError)
+
+    saved? = Process.get(:engram_dek_rotation_saved)
+    deadline = Process.get(:engram_dek_rotation_deadline)
+
+    if saved? && deadline &&
+         (System.monotonic_time(:millisecond) >= deadline or Engram.Drainer.draining?()),
+       do: raise(Engram.Crypto.RotationSliceOverError)
+
+    :ok
   end
 
   @doc "Renews run `slice`'s heartbeat. False: the run no longer holds the rotation."
@@ -159,6 +189,26 @@ defmodule Engram.Crypto.RotationLock do
       end)
 
     count == 1
+  end
+
+  @doc "Whether the user has a rotation that started and is not finished."
+  @spec pending?(Ecto.UUID.t()) :: boolean()
+  def pending?(user_id) do
+    Repo.exists?(from(u in User, where: u.id == ^user_id and not is_nil(u.encrypted_dek_pending)),
+      skip_tenant_check: true
+    )
+  end
+
+  @doc """
+  At most `limit` users with an unfinished rotation. Served by the partial
+  index `users_dek_pending`, empty but for them.
+  """
+  @spec pending_user_ids(pos_integer()) :: [Ecto.UUID.t()]
+  def pending_user_ids(limit) do
+    Repo.all(
+      from(u in User, where: not is_nil(u.encrypted_dek_pending), limit: ^limit, select: u.id),
+      skip_tenant_check: true
+    )
   end
 
   @doc """
@@ -303,9 +353,9 @@ defmodule Engram.Crypto.RotationLock do
     struct!(user, changes)
   end
 
-  # The saved key was seen before the call and is gone: that rotation just
-  # finished, and this caller did not ask for another.
-  defp start(_user, nil), do: {:error, :rotation_in_progress}
+  # Asked to resume only, or the saved key seen before the call is gone: that
+  # rotation has finished, and the caller did not ask for another.
+  defp start(_user, nil), do: {:error, :nothing_to_resume}
 
   defp start(%User{dek_rotation_locked_at: %DateTime{} = at}, _sealed),
     do: {:error, if(stale?(at), do: :half_state_pending, else: :rotation_in_progress)}

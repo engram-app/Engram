@@ -305,6 +305,32 @@ defmodule Engram.Crypto.DekRotationResumeTest do
 
   # A row already converted is made unreadable before the rerun: a sweep that
   # went over it again would raise, so finishing proves it did not.
+  describe "in slices" do
+    test "a rotation cut after every batch reads the same at the end", ctx do
+      seed_every_table!(ctx.user, ctx.vault)
+
+      slices =
+        Enum.reduce_while(1..500, 0, fn n, _ ->
+          case UserDekRotation.rotate_user(ctx.user.id, slice_ms: 0) do
+            :slice_over -> {:cont, n}
+            :ok -> {:halt, n}
+          end
+        end)
+
+      # One per table at least, and it ended by itself.
+      assert slices in 13..499
+      assert_finished_and_readable(ctx.user, ctx.vault)
+      assert_seeded_readable(ctx.user, ctx.vault)
+    end
+
+    test "a slice that ends leaves the lock and frees the run at once", %{user: user} do
+      assert :slice_over = UserDekRotation.rotate_user(user.id, slice_ms: 0)
+      assert row(user).encrypted_dek_pending
+      assert row(user).dek_rotation_locked_at
+      assert [[1, nil]] = progress(user)
+    end
+  end
+
   describe "the saved position" do
     setup do
       prev = Application.get_env(:engram, UserDekRotation, [])

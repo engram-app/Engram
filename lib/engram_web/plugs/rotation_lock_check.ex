@@ -21,6 +21,10 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
 
   def init(opts), do: opts
 
+  # An assistant reads this out to the user (`McpErrorEnvelope`).
+  @message "Your vault is temporarily locked while its encryption key is replaced. " <>
+             "Your notes are safe. Try again in a minute."
+
   # Direct complete answers a rotation per file, with whether S3 already
   # assembled it (#2896 M-1: an assembled file must retry complete, never
   # fall back to the server route), so it takes no whole-request 503. Safe:
@@ -118,5 +122,6 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
   the rotation refusal per item inside a batch (`EngramWeb.AttachmentRefusal`).
   """
   @spec reply() :: {503, map(), [{String.t(), String.t()}]}
-  def reply, do: {503, %{error: "rotation_in_progress"}, [{"retry-after", "60"}]}
+  def reply,
+    do: {503, %{error: "rotation_in_progress", message: @message}, [{"retry-after", "60"}]}
 end

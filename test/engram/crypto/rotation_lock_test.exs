@@ -85,7 +85,7 @@ defmodule Engram.Crypto.RotationLockTest do
   end
 
   test "no saved key and none given starts nothing", %{user: user} do
-    assert {:error, :rotation_in_progress} = RotationLock.acquire(user.id, nil)
+    assert {:error, :nothing_to_resume} = RotationLock.acquire(user.id, nil)
     refute RotationLock.locked?(user.id)
   end
 

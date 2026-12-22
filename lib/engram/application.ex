@@ -572,6 +572,8 @@ defmodule Engram.Application do
 
   @impl true
   def prep_stop(state) do
+    Engram.Drainer.mark_draining()
+
     # Only drain when actually clustered (SaaS prod). Peer disconnect happens
     # in stop/1 — AFTER the endpoint's socket/HTTP drain — so WS clients on
     # the dying node keep cross-node fan-out until they've reconnected away.

@@ -67,9 +67,16 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
       """,
       "GRANT SELECT, INSERT, UPDATE, DELETE ON dek_rotation_progress TO engram_app"
     ])
+
+    # Read by the cron that restarts a rotation. Empty but for those users.
+    execute """
+    CREATE INDEX CONCURRENTLY IF NOT EXISTS users_dek_pending
+      ON users (id) WHERE encrypted_dek_pending IS NOT NULL
+    """
   end
 
   def down do
+    execute "DROP INDEX CONCURRENTLY IF EXISTS users_dek_pending"
     execute "DROP TABLE IF EXISTS dek_rotation_progress"
     execute "ALTER TABLE users DROP CONSTRAINT IF EXISTS users_dek_pending_locked"
 

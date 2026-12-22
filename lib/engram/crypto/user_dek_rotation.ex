@@ -75,10 +75,18 @@ defmodule Engram.Crypto.UserDekRotation do
 
   @batch_size 200
 
-  @type rotate_result :: :ok | {:error, term()}
+  @type rotate_result :: :ok | :slice_over | {:error, term()}
 
-  @spec rotate_user(String.t() | User.t()) :: rotate_result()
-  def rotate_user(user_or_id) do
+  @doc """
+  Rotates the user's key, or resumes the rotation that stopped. Options:
+
+    * `:slice_ms` stops after about that long and returns `:slice_over`; the
+      next call goes on from there. Default: runs to the end.
+    * `:resume_only` never starts a rotation: `{:error, :nothing_to_resume}`.
+    * `:on_lock` runs in the transaction that takes the lock.
+  """
+  @spec rotate_user(String.t() | User.t(), keyword()) :: rotate_result()
+  def rotate_user(user_or_id, opts \\ []) do
     user_id =
       case user_or_id do
         %User{id: id} -> id
@@ -90,7 +98,7 @@ defmodule Engram.Crypto.UserDekRotation do
     started_at = System.monotonic_time()
 
     try do
-      result = do_rotate(user_id)
+      result = do_rotate(user_id, opts)
       emit_telemetry(user_id, result, MigrationRunner.duration_us_since(started_at))
       result
     rescue
@@ -104,11 +112,12 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp do_rotate(user_id) do
+  defp do_rotate(user_id, opts) do
     with :ok <- refuse_unless_enabled(),
          {:ok, user} <- load_user(user_id),
-         {:ok, sealed} <- new_key_unless_saved(user),
-         {:ok, %{slice: slice, user: user} = run} <- RotationLock.acquire(user_id, sealed) do
+         {:ok, sealed} <- if(opts[:resume_only], do: {:ok, nil}, else: new_key_unless_saved(user)),
+         {:ok, %{slice: slice, user: user} = run} <-
+           RotationLock.acquire(user_id, sealed, Keyword.get(opts, :on_lock, fn -> :ok end)) do
       # T3.7 (#1092): with the lock held, no new crdt: socket can join
       # (RotationGate on join). Drain the ones already open so live WS clients
       # stop writing/encrypting mid-rotation — they reconnect and hit the join
@@ -121,7 +130,7 @@ defmodule Engram.Crypto.UserDekRotation do
       # :throw bypass neither the structured log nor the pause. The user stays
       # locked: the rows are under two keys until a rerun finishes.
       try do
-        with {:error, _} = err <- run_phases(run, new_dek_version) do
+        with {:error, _} = err <- run_phases(run, new_dek_version, opts[:slice_ms]) do
           :ok = RotationLock.pause(user_id, slice)
           err
         end
@@ -129,6 +138,10 @@ defmodule Engram.Crypto.UserDekRotation do
         # Not a crash: the run that took over does the rest.
         Engram.Crypto.RotationTakenOverError ->
           {:error, :rotation_taken_over}
+
+        Engram.Crypto.RotationSliceOverError ->
+          :ok = RotationLock.pause(user_id, slice)
+          :slice_over
 
         e ->
           Logger.error(
@@ -225,6 +238,10 @@ defmodule Engram.Crypto.UserDekRotation do
   defp enqueue_crdt_head_rewarm(%User{id: user_id}) do
     Engram.Workers.BackfillCrdtHead.enqueue_user(user_id)
   rescue
+    # The run ends here: the next one enqueues it.
+    e in [Engram.Crypto.RotationSliceOverError, Engram.Crypto.RotationTakenOverError] ->
+      reraise e, __STACKTRACE__
+
     e ->
       Logger.error(
         "T3.7 crdt_head re-warm enqueue failed",
@@ -245,11 +262,15 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp run_phases(%{user: %User{id: user_id} = user, slice: slice} = run, new_dek_version) do
+  defp run_phases(
+         %{user: %User{id: user_id} = user, slice: slice} = run,
+         new_dek_version,
+         slice_ms
+       ) do
     with {:ok, old_dek} <- Crypto.get_dek(user),
          {:ok, new_dek} <- Crypto.open_pending_dek(user),
          :ok <-
-           RotationLock.hold(user_id, slice, fn ->
+           RotationLock.hold(user_id, slice, slice_ms, fn ->
              run_sweeps(run, old_dek, new_dek, new_dek_version)
            end),
          {:ok, guard} <- final_flip(user, slice, new_dek_version) do
@@ -2825,6 +2846,10 @@ defmodule Engram.Crypto.UserDekRotation do
       %{user_id: user_id, status: :ok}
     )
   end
+
+  # Neither a finished rotation nor a failed one.
+  defp emit_telemetry(_user_id, :slice_over, _duration_us), do: :ok
+  defp emit_telemetry(_user_id, {:error, :nothing_to_resume}, _duration_us), do: :ok
 
   defp emit_telemetry(user_id, {:error, reason}, duration_us) do
     label = classify_reason(reason)
