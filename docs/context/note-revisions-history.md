@@ -29,9 +29,8 @@ A lost fence may leave its copy behind: the retry finds it by content hash.
 
 - **Retention (#1712) must skip `origin = "drift"`.** Nothing prunes history
   today, so a copy lives until its note is hard-deleted.
-- **DEK rotation (#1713) does not rewrap history yet.** After a user's DEK is
-  rotated his copies cannot be read, and the prod switch does not protect
-  these: check for them before a rotation.
+- **DEK rotation (#1713) does not rewrap history yet**, so a user's rotation
+  is refused (`:drift_copies_held`) while he has such a copy.
 - Nothing reads history back yet (#1711): a restore is by hand.
 
 ## The outbox

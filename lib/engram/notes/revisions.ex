@@ -141,6 +141,11 @@ defmodule Engram.Notes.Revisions do
       :failed
   end
 
+  @doc "Whether the user has a copy `keep_drifted/2` made. In the user's tenant."
+  @spec drift_copies?(Ecto.UUID.t()) :: boolean()
+  def drift_copies?(user_id),
+    do: Repo.exists?(from(r in Revision, where: r.user_id == ^user_id and r.origin == "drift"))
+
   defp in_history?(_note_id, nil), do: false
 
   defp in_history?(note_id, hash) do
