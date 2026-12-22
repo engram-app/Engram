@@ -60,16 +60,16 @@ defmodule Engram.ServiceConfig.FlagsTest do
     end
 
     test "with flags loaded, a non-flag key keeps its DB row; the file cannot set it" do
-      :ok = ServiceConfig.override(:index_rebuild, "dry_run", by: "t")
+      :ok = ServiceConfig.override(:keyword_refresh, false, by: "t")
 
       log =
         capture_log(fn ->
-          start_flags(%{"canvas_shape_heal" => true, "index_rebuild" => "on"})
+          start_flags(%{"canvas_shape_heal" => true, "keyword_refresh" => true})
         end)
 
       assert Flags.current() == %{canvas_shape_heal: true}
-      assert ServiceConfig.get(:index_rebuild, "off") == "dry_run"
-      assert log =~ ~s(service flag rejected key="index_rebuild" (unknown key\))
+      assert ServiceConfig.get(:keyword_refresh, true) == false
+      assert log =~ ~s(service flag rejected key="keyword_refresh" (unknown key\))
     end
 
     test "a DB row under a flag key logs one warning per key while a source is configured" do

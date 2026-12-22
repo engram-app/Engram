@@ -74,6 +74,20 @@ defmodule Engram.Maintenance.Cursor do
     n == 1
   end
 
+  @doc "Replaces `old` by `new` in one statement, only while `name` still holds `old`; true when it did."
+  @spec swap(String.t(), map(), map()) :: boolean()
+  def swap(name, %{} = old, %{} = new) do
+    {n, _} =
+      Repo.update_all(
+        from(c in "maintenance_cursors",
+          where: c.name == ^name and c.cursor == type(^old, :map)
+        ),
+        set: [cursor: new, updated_at: DateTime.utc_now()]
+      )
+
+    n == 1
+  end
+
   @doc """
   `put/2` when a run filled its cap (`size == cap`, more may follow), else
   `reset/1` (the run reached the end).

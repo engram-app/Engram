@@ -9,6 +9,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
+  import Engram.ServiceFlagsHelpers
   import Mox
 
   alias Engram.Crypto
@@ -357,6 +358,51 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       assert Cursor.get("keyword:sparse_gap") == nil
     end
 
+    # A restart during the stop: jobs run before the flags reader's first load,
+    # so the boot sweep reads the default, "written".
+    test "a boot sweep before the flags load keeps the marker, and the undo still heals", ctx do
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+      skipped = write(ctx, @content)
+      :ok = embed(ctx, skipped)
+      assert stamp(skipped) == -target()
+      marker = Cursor.get("keyword:sparse_gap")
+      assert marker
+      Repo.delete_all(Oban.Job)
+
+      use_source({:file, "/nonexistent.json"})
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert :ok = perform_job(ReconcileEmbeddings, %{})
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      # The flags load (the stop), then the undo.
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      ExUnit.CaptureLog.capture_log(fn -> start_flags(%{}) end)
+      Repo.delete_all(Oban.Job)
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert swept() == [skipped.id]
+      assert :ok = refresh(ctx, skipped)
+      assert IndexVersions.run_pass() == :done
+    end
+
+    # A sweep that ran just before such a restart left the note a cooldown and
+    # no refresh. The check must not close before the cooldown ends.
+    test "a note in a cooldown at the undo is refreshed by a later plain run", ctx do
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+      note = write(ctx, @content)
+      :ok = embed(ctx, note)
+      Repo.delete_all(Oban.Job)
+      cooldown = "UPDATE notes SET embed_retry_after = now() + $1::int * interval '1 minute'"
+      Repo.query!(cooldown, [30])
+
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert swept() == []
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+
+      Repo.query!(cooldown, [-1])
+      Repo.delete_all(Oban.Job)
+      assert swept() == [note.id]
+    end
+
     test "an edit after the stop does not vouch for the points it kept", ctx do
       note = write(ctx, @content)
       :ok = embed(ctx, note)
@@ -645,12 +691,12 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     end
 
     test "what a node answers its peers: 1 only when it neither reads nor writes them" do
-      assert KeywordStore.sparse_unused() == 1
+      assert KeywordStore.sparse_quiet() == 1
       ServiceConfig.put_override(:keyword_sparse_write, true)
-      assert KeywordStore.sparse_unused() == 0
+      assert KeywordStore.sparse_quiet() == 0
       ServiceConfig.put_override(:keyword_sparse_write, false)
       ServiceConfig.put_override(:keyword_read, :sparse)
-      assert KeywordStore.sparse_unused() == 0
+      assert KeywordStore.sparse_quiet() == 0
     end
 
     test "refuses a collection that is not idle and healthy", ctx do

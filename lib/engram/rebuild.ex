@@ -87,6 +87,7 @@ defmodule Engram.Rebuild do
   alias Engram.Rebuild.{Manifest, ManifestVault}
   alias Engram.Repo
   alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.{Flags, Overrides}
   alias Engram.UsageMeters
   alias Engram.Vector.Qdrant
   alias EngramWeb.RateLimiter
@@ -144,7 +145,7 @@ defmodule Engram.Rebuild do
 
   @spec mode() :: mode()
   def mode do
-    case ServiceConfig.get(:index_rebuild, "off") do
+    case switch() do
       "dry_run" -> :dry_run
       "on" -> on_mode()
       _off -> :off
@@ -152,6 +153,19 @@ defmodule Engram.Rebuild do
   end
 
   defp on_mode, do: if(halted?(), do: :off, else: :on)
+
+  # The setting. Where a flags file owns it, `on` counts at the 2x chunker only
+  # when that file says `on`: a file that turns on `chunk_2x` without
+  # `index_rebuild` would otherwise fall back to the env's `on` (prod's, left
+  # from the v5 pass) and could start a paid pass nobody approved.
+  defp switch do
+    value = ServiceConfig.get(:index_rebuild, "off")
+
+    if value == "on" and Markdown.two_x?() and Overrides.managed?(:index_rebuild) and
+         Flags.fetch(:index_rebuild) != {:ok, "on"},
+       do: "off",
+       else: value
+  end
 
   @doc "`{chunker, keyword}` floor `off` and `dry_run` target before any newer pass completes: prod's pre-v5 stamps."
   # No `@spec`, as `build_versions/0`.
@@ -529,9 +543,13 @@ defmodule Engram.Rebuild do
   2026-11-03: the 5/5 pass closed on 11-01, the switch stayed `on`, and 801
   bulk repaths sat `suspended` (stale search paths) with nothing to free
   them. A pass that reopens (`IndexVersions`) holds again.
+
+  Before this node's flags are loaded it holds too: the hourly release
+  landing in a boot would read the defaults (no 2x, so a finished pass) and
+  free the rotations a running 2x pass keeps out.
   """
   @spec holding?() :: boolean()
-  def holding?, do: ServiceConfig.get(:index_rebuild, "off") == "on" and not pass_done?()
+  def holding?, do: not Flags.settled?() or (switch() == "on" and not pass_done?())
 
   # THIS build's pass: its chunker and keyword versions, the current embed
   # model and the migration version. Not `newest_completed/0` (it ignores the
@@ -886,6 +904,7 @@ defmodule Engram.Rebuild do
       |> Enum.sum()
 
     budget = div(@budget_pct * est + 99, 100)
+    :ok = pin_switch()
 
     {_, _} =
       Repo.insert_all(
@@ -899,6 +918,12 @@ defmodule Engram.Rebuild do
     {:ok, ledger().budget_tokens}
   end
 
+  # Before a budget exists: 0.124.0 and older read the switch from its DB row,
+  # and prod's said `on`. With a budget sealed, a rollback to one of them would
+  # start paying. The row says `dry_run` from here on, whatever the flags say
+  # later, so such a rollback stops the pass instead.
+  defp pin_switch, do: Overrides.pin_for_rollback(:index_rebuild, "dry_run")
+
   @doc """
   The operator's lever: sets the pass budget and clears a halt; what was
   spent stays, unless the ledger is an older pass's, which is dropped first.
@@ -907,6 +932,7 @@ defmodule Engram.Rebuild do
   @spec set_budget(non_neg_integer()) :: :ok
   def set_budget(tokens) when is_integer(tokens) and tokens >= 0 do
     :ok = drop_old_pass()
+    :ok = pin_switch()
 
     {1, _} =
       Repo.insert_all(
@@ -963,6 +989,16 @@ defmodule Engram.Rebuild do
     )
     |> Repo.one()
   end
+
+  @doc """
+  What a pass with this budget is estimated to cost in dollars: the budget
+  without its spare, at the voyage-4-large price it counts in.
+  """
+  @spec estimate_usd(non_neg_integer() | nil) :: float() | nil
+  def estimate_usd(nil), do: nil
+
+  def estimate_usd(budget),
+    do: Float.round(budget * 100 / @budget_pct * EmbedModels.price("voyage-4-large") / 1.0e12, 2)
 
   @doc "Whether a budget was sealed for this build's chunker (or a newer one)."
   @spec sealed?() :: boolean()

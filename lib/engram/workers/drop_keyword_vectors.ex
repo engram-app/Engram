@@ -1,0 +1,237 @@
+defmodule Engram.Workers.DropKeywordVectors do
+  @moduledoc """
+  Deletes the stored keyword vectors (`KeywordStore.drop_sparse_vectors/2`)
+  once, when the reviewed flags file orders it: prod has no rpc access. NO
+  UNDO. Runbook: `docs/context/qdrant-keyword-vector-drop.md`.
+
+  ## What starts it
+
+  Both flags of `Engram.KeywordStore.DropOrder`, read from the LOADED flags
+  only: no env value, DB row or default can order a drop, and a node that has
+  not loaded its flags does nothing. The cron entry runs every 10 minutes on a
+  worker node:
+
+    1. First tick with both flags and every check passed: `armed`, one log line.
+    2. A tick at least 9 minutes later checks everything again, logs what it is
+       about to delete, stores `called`, and sends the one request.
+
+  Taking either flag away before that request cancels it: the flags are read
+  again right before it. After it nothing does. The vector store has one
+  operation for this and no way to stop it halfway, so the request finishes on
+  the server even if this node dies. Meanwhile keyword searches read kwsearch
+  and never this vector; meaning searches share the segments being changed and
+  can be slower.
+
+  ## What refuses it
+
+  A wrong collection name, a backup time over a day old, a last kwsearch repair
+  walk that repaired or skipped anything (or none in 26 hours, or one running),
+  any node that still reads or writes the vectors or does not answer, and a
+  collection that is not idle and healthy. Refused is not failed: the next
+  tick looks again. Everything but the last starts the wait over.
+
+  ## Once
+
+  The state is one `Engram.Maintenance.Cursor` row, moved to `called` by a
+  compare-and-swap BEFORE the request, so a second node, a rescued job or a
+  restart cannot send another:
+
+    * `called`, vector gone: the request worked, whoever died. Now `done`.
+    * `called`, vector still there: it failed, or has not finished. Never sent
+      again under the same order; a new `backup_at` is a new order.
+    * `done` is final. No flag, revert or restart leaves it.
+  """
+  use Oban.Worker,
+    queue: :maintenance,
+    max_attempts: 1,
+    unique: Engram.Jobs.unique(__MODULE__)
+
+  alias Engram.DataMigration
+  alias Engram.KeywordStore
+  alias Engram.KeywordStore.DropOrder
+  alias Engram.Logger.Metadata
+  alias Engram.Maintenance.Cursor
+  alias Engram.ServiceConfig.Flags
+  alias Engram.Vector.Qdrant
+  alias Engram.Workers.ReconcileKeywordIndex
+
+  require Logger
+
+  @cursor "keyword_vector_drop"
+  @wait_s 9 * 60
+  # The daily walk plus slack.
+  @max_walk_age_s 26 * 3600
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.minutes(4)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{}), do: run()
+
+  @doc false
+  # Options: `:now` (a DateTime), and those of `KeywordStore.drop_sparse_vectors/2`.
+  @spec run(keyword()) :: :ok
+  def run(opts \\ []) do
+    {now, opts} = Keyword.pop_lazy(opts, :now, &DateTime.utc_now/0)
+    step(Cursor.get(@cursor), ordered(), now, opts)
+  end
+
+  # `{order, raw}` when both flags are loaded and agree. `raw`, the flag's own
+  # map, is what the row remembers: another backup makes it another order.
+  defp ordered do
+    with true <- Flags.configured?() and Flags.loaded?(),
+         {:ok, raw} <- Flags.fetch(:keyword_vector_drop),
+         {:ok, order} <- DropOrder.parse(raw),
+         {:ok, confirm} <- Flags.fetch(:keyword_vector_drop_confirm),
+         true <- DropOrder.confirms?(confirm, order) do
+      {order, raw}
+    else
+      _ -> nil
+    end
+  end
+
+  defp step(%{"state" => "done"}, _ordered, _now, _opts), do: :ok
+  defp step(%{"state" => "called"} = row, ordered, now, _opts), do: resolve(row, ordered, now)
+  defp step(nil, nil, _now, _opts), do: :ok
+
+  defp step(%{"state" => "armed"} = row, nil, _now, _opts) do
+    if Cursor.reset_if(@cursor, row), do: info("cancelled", [])
+    :ok
+  end
+
+  defp step(%{"state" => "armed", "order" => raw} = row, {order, raw}, now, opts) do
+    case blocked(order, now) do
+      nil -> if waited?(row, now), do: drop(row, order, now, opts), else: :ok
+      reason -> disarm(row, reason)
+    end
+  end
+
+  # Not armed yet, or armed for another order.
+  defp step(_row, {order, raw}, now, _opts) do
+    case blocked(order, now) do
+      nil -> arm(order, raw, now)
+      reason -> refused(reason)
+    end
+  end
+
+  defp waited?(row, now), do: DateTime.to_unix(now) - row["at"] >= @wait_s
+
+  defp arm(order, raw, now) do
+    :ok =
+      Cursor.put(@cursor, %{"state" => "armed", "order" => raw, "at" => DateTime.to_unix(now)})
+
+    info("armed: runs in about 10 minutes unless either flag is removed", about(order))
+  end
+
+  defp blocked(order, now) do
+    cond do
+      order.collection != Qdrant.collection_name() -> :other_collection
+      not DropOrder.fresh_backup?(order, now) -> :backup_not_recent
+      KeywordStore.sparse_written?() -> :sparse_store_in_use
+      true -> walk_blocked(ReconcileKeywordIndex.last_walk(), now)
+    end
+  end
+
+  defp walk_blocked(nil, _now), do: :no_finished_repair_walk
+
+  defp walk_blocked(walk, now) do
+    cond do
+      DateTime.to_unix(now) - walk.done_at > @max_walk_age_s -> :repair_walk_too_old
+      walk.repaired > 0 or walk.skipped > 0 -> :repair_walk_not_clean
+      true -> nil
+    end
+  end
+
+  defp drop(row, order, now, opts) do
+    called = Map.merge(row, %{"state" => "called", "at" => DateTime.to_unix(now)})
+
+    result =
+      KeywordStore.drop_sparse_vectors(
+        order.collection,
+        Keyword.put(opts, :before_delete, &before_delete(&1, row, called, order))
+      )
+
+    case {result, Cursor.get(@cursor)} do
+      {:ok, state} ->
+        done(state, "dropped")
+
+      {{:error, reason}, %{"state" => "called"}} ->
+        error("request failed, outcome read at the next run", reason: safe(reason))
+
+      # Refused before the request. A busy collection keeps its place.
+      {{:error, {:not_settled, _, _} = reason}, _} ->
+        refused(reason)
+
+      {{:error, reason}, _} ->
+        disarm(row, reason)
+    end
+  end
+
+  # The last moment: every check has passed and the request is next.
+  defp before_delete(info, row, called, order) do
+    cond do
+      match?({^order, _}, ordered()) == false ->
+        {:error, :cancelled}
+
+      not Cursor.swap(@cursor, row, called) ->
+        {:error, :lost_the_row}
+
+      true ->
+        info(
+          "deleting the stored keyword vectors, no undo",
+          about(order) ++ [total_count: info["points_count"]]
+        )
+    end
+  end
+
+  # A request was sent and nobody recorded how it ended.
+  defp resolve(row, ordered, now) do
+    case Qdrant.keyword_vector_stored(row["order"]["collection"]) do
+      {:ok, false} -> done(row, "found gone")
+      {:ok, true} -> unfinished(row, ordered, now)
+      {:error, reason} -> refused(reason)
+    end
+  end
+
+  defp unfinished(%{"order" => raw} = row, {_order, new}, now) when new != raw do
+    if waited?(row, now) and Cursor.reset_if(@cursor, row),
+      do: info("the last request did not take effect; a new order starts over", []),
+      else: :ok
+  end
+
+  defp unfinished(_row, _ordered, _now),
+    do: error("the request was sent but the vectors are still there; needs a new backup_at", [])
+
+  defp done(row, how) do
+    :ok = Cursor.put(@cursor, Map.put(row || %{}, "state", "done"))
+    info("done", result: how)
+  end
+
+  defp disarm(row, reason) do
+    _ = Cursor.reset_if(@cursor, row)
+    refused(reason)
+  end
+
+  defp refused(reason), do: info("refused, looks again in 10 minutes", reason: safe(reason))
+
+  defp about(order) do
+    [
+      collection: order.collection,
+      backup: order.backup,
+      backup_at: DateTime.to_iso8601(order.backup_at)
+    ]
+  end
+
+  # A node name holds a private address; the reason's own name is enough.
+  defp safe(reason) when is_atom(reason), do: reason
+  defp safe({reason, _node}) when is_atom(reason), do: reason
+  defp safe({:not_settled, _status, _optimizer}), do: :not_settled
+  defp safe({status, _body}) when is_integer(status), do: "http #{status}"
+  defp safe(reason), do: Metadata.safe_reason(reason)
+
+  defp info(what, fields),
+    do: Logger.info("keyword vector drop #{what}", DataMigration.progress_metadata(fields))
+
+  defp error(what, fields),
+    do: Logger.error("keyword vector drop #{what}", Metadata.with_category(:error, :data, fields))
+end

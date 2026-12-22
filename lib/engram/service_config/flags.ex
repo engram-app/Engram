@@ -57,6 +57,7 @@ defmodule Engram.ServiceConfig.Flags do
   @flags_key {__MODULE__, :flags}
   @paused_key {__MODULE__, :paused}
   @poll_ms 60_000
+  @await_step_ms 200
   @max_paused 1000
   @max_body FileSource.max_bytes()
   # Hashed ids named in one change line; the counts carry the rest.
@@ -80,6 +81,31 @@ defmodule Engram.ServiceConfig.Flags do
   """
   @spec loaded?() :: boolean()
   def loaded?, do: :persistent_term.get(@flags_key, nil) != nil
+
+  @doc """
+  Whether a flag key's value on this node is the real one: its flags are
+  loaded, or it has no source to load. A job that would destroy or start
+  something on a DEFAULT asks this first: jobs run before the reader's first
+  load at boot.
+  """
+  @spec settled?() :: boolean()
+  def settled?, do: not configured?() or loaded?()
+
+  @doc "Waits for `settled?/0`, at most `timeout_ms`; whether it is."
+  @spec await_settled(non_neg_integer()) :: boolean()
+  def await_settled(timeout_ms) do
+    cond do
+      settled?() ->
+        true
+
+      timeout_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@await_step_ms)
+        await_settled(timeout_ms - @await_step_ms)
+    end
+  end
 
   @spec fetch(atom()) :: {:ok, term()} | :error
   def fetch(key), do: Map.fetch(current(), key)

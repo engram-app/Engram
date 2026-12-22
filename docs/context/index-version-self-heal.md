@@ -372,7 +372,8 @@ edits) never reads it.
 The two knobs are runtime overrides too, same command shape:
 `override(:keyword_refresh_backlog, 0..1_000_000)` (0 also stops the sweep
 queueing, but leaves queued jobs running) and
-`override(:rebuild_max_disk_percent, 1..100)` (also gates the v5 rebuild).
+`override(:rebuild_max_disk_percent, 1..100)` (also gates the rebuild). On prod and
+staging the disk percent is a service flag instead and the override is refused.
 The gate verdict is cached 30 s per node, so a disk-percent change lands
 within 15 s + 30 s. `Engram.ServiceConfig.list()` shows what is set. Self-host
 leaves all three unset: the defaults (on, 10,000, 75) apply.
@@ -388,8 +389,26 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
   the chunker a budget was sealed for (NULL is 5). While it is not the
   build's, `Rebuild.mode/0` reads `off` and the target stays the last
   completed pass.
-- **Order:** `INDEX_REBUILD=dry_run`, then `chunk_2x`, then wait for the dry
-  run to seal (it first drops the old manifest, pins and ledger), then `on`.
+- **Order on prod and staging, all flags** (`service-flags.md`), one PR each:
+  1. `chunk_2x: true` with `index_rebuild: "dry_run"` in the SAME file (a node
+     loads all keys or none), and `rebuild_report: true`. The dry run drops the
+     old manifest, pins and ledger, then seals: two sweeps, 3 to 6 hours.
+  2. Read `rebuild report` in Loki: every node `mode=dry_run`, `sealed=true`,
+     `skipped=0` (skipped notes count as free), `estimate_usd` as approved.
+  3. `index_rebuild: "on"`: the paid pass.
+  4. Pause: `rebuild_max_disk_percent: 1` (within a minute and a half). Stop:
+     `index_rebuild: "off"`. Done: `index_rebuild: "off"`, keep `chunk_2x`.
+- **Nothing is paid for on a default.** A pass needs a budget sealed for chunker
+  6, and at `chunk_2x` the `on` must come from the flags file itself: a DB row
+  or env `on` (both left from the v5 pass on prod) reads as off, and so does a
+  node whose flags are not loaded. The flag beats the DB row everywhere.
+- **The DB row** `index_rebuild` is ignored on prod and staging, but 0.124.0 and
+  older read only it. So the seal first sets it to `dry_run`
+  (`Overrides.pin_for_rollback/2`): a rollback before the seal finds no 2x
+  budget and spends nothing, one after it reads `dry_run` and stops the pass.
+  Raising the floor first (`qdrant-keyword-vector-drop.md`, step 4) blocks both.
+- **No flag raises a budget.** A pass halted at its budget needs `set_budget/1`,
+  which prod has no route to: turn it `off`, then a new dry run.
 - **An index pass** cuts at the target version and stamps what it cut. **A
   reader of stored points** (search text, keyword feed, resparse, key
   rotation) cuts at the note's own `chunker_version`. Give a new caller of
@@ -402,7 +421,7 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
   (`Markdown.max_chunk/1`: the search window, the recap token estimate), never
   from the flag, which a rollback turns off while v6 notes remain.
 - **Rollback:** before the pass, anything goes. During or after it: turn
-  `INDEX_REBUILD` off, **leave `chunk_2x` on**, and stay on a release that has
+  `index_rebuild` off, **leave `chunk_2x` on**, and stay on a release that has
   chunker 6 (`priv/release_floor`); notes at 6 then stay at 6 when edited.
   With `chunk_2x` off they stay valid (`<`, not `!=`) and keep their text, but
   an edit re-cuts that note at v5 and pays for its resized chunks.

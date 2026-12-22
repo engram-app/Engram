@@ -192,6 +192,23 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     end
   end
 
+  @doc """
+  The last finished walk of the generation searches read, or nil while none
+  has finished or one is running. `repaired` counts live notes and leftovers
+  of deleted ones alike.
+  """
+  @spec last_walk() ::
+          %{done_at: integer(), repaired: non_neg_integer(), skipped: non_neg_integer()} | nil
+  def last_walk do
+    case Cursor.get(cursor_name(%{gen: Gens.read_gen()})) do
+      %{"done_at" => at, "mode" => mode} = walk when is_integer(at) and mode in ~w(diff verify) ->
+        %{done_at: at, repaired: walk["repaired"] || 0, skipped: walk["skipped"] || 0}
+
+      _none_or_running ->
+        nil
+    end
+  end
+
   # A side load (not the read generation) verifies before it says rebuilt.
   defp verify?(epoch), do: gen(epoch) != Gens.read_gen()
 

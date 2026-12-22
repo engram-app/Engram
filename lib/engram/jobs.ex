@@ -84,6 +84,14 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
+    # One at a time fleet-wide, `executing` included; the worker's stored
+    # state is what makes the drop itself run once.
+    Engram.Workers.DropKeywordVectors => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
+    Engram.Workers.RebuildReport => [period: 600, states: :incomplete],
     Engram.Workers.BookkeepingCanary => [period: 3000, states: :incomplete],
     Engram.Workers.BookkeepingDrain => [period: 600, states: :incomplete],
     Engram.Workers.CancelReasonMarker => [
