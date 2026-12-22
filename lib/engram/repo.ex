@@ -470,11 +470,12 @@ defmodule Engram.Repo do
                   "set_config('role', 'engram_app', true)"
   @request_bounds ", set_config('statement_timeout', $2, true), " <>
                     "set_config('lock_timeout', $3, true)"
-  @rotation_locked ", (SELECT dek_rotation_locked_at IS NOT NULL " <>
-                     "FROM users WHERE id = $1::uuid)"
+  # Takes the shared write lock, then reads the rotation's state: see the
+  # function's migration for why that needs a function.
+  @dek_gate ", g.open, g.locked, g.generation FROM dek_write_gate(($1::text)::uuid) AS g"
   @tenant_enter_bounded @tenant_enter <> @request_bounds
-  @tenant_enter_gated @tenant_enter <> @rotation_locked
-  @tenant_enter_gated_bounded @tenant_enter_bounded <> @rotation_locked
+  @tenant_enter_gated @tenant_enter <> @dek_gate
+  @tenant_enter_gated_bounded @tenant_enter_bounded <> @dek_gate
 
   @doc """
   Sets the server-side bounds every later tenant transaction in this process
@@ -591,9 +592,11 @@ defmodule Engram.Repo do
           # Superusers bypass RLS even with FORCE — the role drop scopes
           # enforcement to this transaction.
           #
-          # Under `RotationGate.gated/1` the same statement also reads the
-          # user's DEK rotation lock (a primary-key probe), so a write learns
-          # of a lock taken on another node without a separate round trip.
+          # Under `RotationGate.gated/1` the same statement also takes the
+          # user's shared write lock and reads their DEK rotation's state (a
+          # primary-key probe), so a write learns of a rotation on another
+          # node without a separate round trip, and holds one off until it
+          # commits.
           # `users` carries no RLS, so the role drop does not hide the row.
           gated? = Process.get(:engram_write_gate, false)
 
@@ -607,7 +610,7 @@ defmodule Engram.Repo do
 
           %{rows: [row]} = enter_tenant(uuid, gated?)
 
-          if gated? and List.last(row), do: raise(Engram.Crypto.RotationInProgressError)
+          if gated?, do: Engram.Crypto.RotationGate.entered!(uuid, Enum.take(row, -3))
 
           # A key rotation's sweeps: stop if another run took over.
           case Process.get(:engram_dek_rotation_run) do
@@ -651,6 +654,7 @@ defmodule Engram.Repo do
       )
     after
       Process.delete(:engram_tenant)
+      Process.delete(:engram_dek_gate)
     end
   end
 

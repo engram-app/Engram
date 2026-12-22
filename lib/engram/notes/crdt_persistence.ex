@@ -34,7 +34,7 @@ defmodule Engram.Notes.CrdtPersistence do
 
   import Ecto.Query
   alias Engram.{Accounts, Crypto, Native, Repo}
-  alias Engram.Crypto.HMAC
+  alias Engram.Crypto.{HMAC, RotationGate, RotationInProgressError}
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -298,13 +298,10 @@ defmodule Engram.Notes.CrdtPersistence do
   end
 
   defp append_update_checked(state, update, doc, user, note_id, vault_id, user_id) do
+    row_id = UUIDv7.generate()
+
     with :ok <- append_fault(),
-         {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(update, user, note_id) do
-      row_id = UUIDv7.generate()
-
-      {:ok, seq} =
-        Repo.with_tenant(user_id, fn -> append_row(row_id, state, ct, nonce) end)
-
+         {:ok, seq} <- sealed_append(update, user, row_id, state) do
       if seq == :lineage_moved, do: lineage_moved!(note_id, state)
 
       # The id is now in the room's doc AND durably in the tail, so a
@@ -442,6 +439,18 @@ defmodule Engram.Notes.CrdtPersistence do
   SELECT seq, EXISTS (SELECT 1 FROM head_reset), EXISTS (SELECT 1 FROM appended)
   FROM notes WHERE id = $2
   """
+
+  # Gated: a frame can arrive after a key rotation took the lock and before
+  # its disconnect closes the socket. Refused like any failed append, so the
+  # client is not acknowledged, keeps the edit and sends it again.
+  defp sealed_append(update, user, row_id, %{user_id: user_id, note_id: note_id} = state) do
+    RotationGate.gated(fn ->
+      with {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(update, user, note_id),
+           do: Repo.with_tenant(user_id, fn -> append_row(row_id, state, ct, nonce) end)
+    end)
+  rescue
+    RotationInProgressError -> {:error, :rotation_in_progress}
+  end
 
   defp append_row(
          row_id,

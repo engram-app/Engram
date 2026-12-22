@@ -136,9 +136,9 @@ defmodule Engram.Workers.RotateUserDek do
           true -> snooze(user_id, attempt, :rotation_in_progress)
         end
 
-      # `RotationLock.acquire/2` waits for them; the drain bounds the wait.
-      {:error, :verify_pending} ->
-        snooze(user_id, attempt, :verify_pending)
+      # `RotationLock.acquire/3` waits for them; the drain bounds the wait.
+      {:error, reason} when reason in [:verify_pending, :writes_running] ->
+        snooze(user_id, attempt, reason)
 
       # No Qdrant clause: the point sweeps run after the flip and never fail
       # the rotation. The retry resumes under the key this run saved.

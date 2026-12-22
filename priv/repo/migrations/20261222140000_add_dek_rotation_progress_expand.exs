@@ -68,6 +68,22 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
       "GRANT SELECT, INSERT, UPDATE, DELETE ON dek_rotation_progress TO engram_app"
     ])
 
+    # The shared lock every gated write takes, then the rotation's state. In one
+    # plain statement the state would be read with a snapshot taken BEFORE the
+    # lock, and miss a rotation that committed in between. In a VOLATILE
+    # function each statement has its own snapshot, and it stays one round trip.
+    # The key is `RotationGate.write_lock_id/1`, hashed as `Repo.advisory_lock!/1`.
+    execute """
+    CREATE OR REPLACE FUNCTION dek_write_gate(
+      uid uuid, OUT open boolean, OUT locked boolean, OUT generation bigint
+    ) LANGUAGE plpgsql VOLATILE AS $$
+    BEGIN
+      open := pg_try_advisory_xact_lock_shared(hashtextextended('dek_writes:' || uid::text, 0));
+      SELECT u.dek_rotation_locked_at IS NOT NULL, u.dek_generation
+        INTO locked, generation FROM public.users u WHERE u.id = uid;
+    END $$
+    """
+
     # Read by the cron that restarts a rotation. Empty but for those users.
     execute """
     CREATE INDEX CONCURRENTLY IF NOT EXISTS users_dek_pending
@@ -76,6 +92,7 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
   end
 
   def down do
+    execute "DROP FUNCTION IF EXISTS dek_write_gate(uuid)"
     execute "DROP INDEX CONCURRENTLY IF EXISTS users_dek_pending"
     execute "DROP TABLE IF EXISTS dek_rotation_progress"
     execute "ALTER TABLE users DROP CONSTRAINT IF EXISTS users_dek_pending_locked"

@@ -298,9 +298,9 @@ defmodule Engram.Crypto do
   def get_dek(%User{id: user_id} = user) do
     mark_sensitive()
 
-    case DekCache.get(user_id) do
-      {:ok, dek} ->
-        {:ok, dek}
+    case DekCache.fetch(user_id) do
+      {:ok, dek, generation} ->
+        loaded(user_id, dek, generation)
 
       :miss ->
         load_dek(user, @dek_load_retries)
@@ -313,12 +313,18 @@ defmodule Engram.Crypto do
   # holder, so contention never turns into competing unwraps.
   defp load_dek(user, retries) do
     case DekCache.claim_or_await(user.id) do
-      {:ok, dek} -> {:ok, dek}
+      {:ok, dek, generation} -> loaded(user.id, dek, generation)
       {:error, _} = err -> err
       {:claimed, token} -> load_claimed(user, token)
       :retry when retries > 0 -> load_dek(user, retries - 1)
       :retry -> {:error, :dek_load_contended}
     end
+  end
+
+  # A gated write is refused if the key moved since (`RotationGate`).
+  defp loaded(user_id, dek, generation) do
+    :ok = Engram.Crypto.RotationGate.key_loaded(user_id, generation)
+    {:ok, dek}
   end
 
   # Claim BEFORE reading the blob: a flip that commits after the read
@@ -347,23 +353,26 @@ defmodule Engram.Crypto do
   # final flip, and unwrapping that retired blob would put the old DEK back
   # into DekCache for its whole TTL. One query per DekCache miss (hourly).
   # A struct with no row (built, never inserted) keeps its own blob.
-  defp wrapped_dek(%User{id: user_id, encrypted_dek: blob, dek_version: version}) do
+  defp wrapped_dek(%User{id: user_id} = user) do
     case Engram.Repo.one(
-           from(u in User, where: u.id == ^user_id, select: {u.encrypted_dek, u.dek_version}),
+           from(u in User,
+             where: u.id == ^user_id,
+             select: {u.encrypted_dek, u.dek_version, u.dek_generation}
+           ),
            skip_tenant_check: true
          ) do
-      nil -> {blob, version}
+      nil -> {user.encrypted_dek, user.dek_version, user.dek_generation}
       fresh -> fresh
     end
   end
 
-  defp unwrap_and_cache(_user_id, _token, {nil, _version}), do: {:error, :no_dek}
+  defp unwrap_and_cache(_user_id, _token, {nil, _version, _generation}), do: {:error, :no_dek}
 
-  defp unwrap_and_cache(user_id, token, {blob, dek_version}) do
+  defp unwrap_and_cache(user_id, token, {blob, dek_version, generation}) do
     with {:ok, dek, source_provider} <- unwrap_blob(user_id, blob, dek_version) do
-      _ = DekCache.put_if_claimed(user_id, token, dek)
+      _ = DekCache.put_if_claimed(user_id, token, dek, nil, generation)
       maybe_enqueue_lazy_migration(user_id, source_provider)
-      {:ok, dek}
+      loaded(user_id, dek, generation)
     end
   end
 

@@ -2366,6 +2366,34 @@ defmodule EngramWeb.CrdtChannelTest do
       push(socket, "crdt_msg", %{"doc_id" => note_id, "b64" => Base.encode64(frame)})
     end
 
+    # The rotation has the lock, and its disconnect has not reached the socket.
+    test "an edit that meets a key rotation is refused, and lands when sent again", ctx do
+      %{socket: socket, user: user, vault: vault, note: note} = ctx
+      _ = handshake_room(socket, note.id)
+      frame = delta_frame(socket, note.id, "TYPED-")
+
+      {:ok, sealed, _dek} =
+        Engram.Crypto.KeyProvider.Local.rotate_dek(user.encrypted_dek, %{user_id: user.id})
+
+      {:ok, %{slice: slice}} = Engram.Crypto.RotationLock.acquire(user.id, sealed)
+
+      ref = push_edit(socket, note.id, frame)
+      assert_reply ref, :error, %{reason: "room_unavailable"}, 3000
+
+      :ok = Engram.Crypto.RotationLock.pause(user.id, slice)
+      assert :ok = Engram.Crypto.UserDekRotation.rotate_user(user.id)
+
+      # The client kept the edit and sends it again on its next connection.
+      rotated = Repo.get!(Engram.Accounts.User, user.id, skip_tenant_check: true)
+      CrdtRegistry.terminate_room(note.id)
+      again = join_second(rotated, vault)
+      ref = push_edit(again, note.id, frame)
+      assert_reply ref, :ok, %{}, 3000
+
+      assert rotated.encrypted_dek != user.encrypted_dek
+      assert durable_text(rotated, vault, note.id) == "TYPED-base"
+    end
+
     test "a failed append is not acked, whichever socket confirms first", ctx do
       %{socket: socket, user: user, vault: vault, note: note} = ctx
       other = join_second(user, vault)

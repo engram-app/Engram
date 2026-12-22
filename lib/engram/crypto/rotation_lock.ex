@@ -35,7 +35,7 @@ defmodule Engram.Crypto.RotationLock do
 
   alias Engram.Accounts.User
   alias Engram.Attachments.Attachment
-  alias Engram.Crypto.RotationProgress
+  alias Engram.Crypto.{RotationGate, RotationProgress}
   alias Engram.Logger.Metadata
   alias Engram.Notes.Revisions
   alias Engram.Repo
@@ -86,17 +86,20 @@ defmodule Engram.Crypto.RotationLock do
              | :half_state_pending
              | :verify_pending
              | :drift_copies_held
-             | :nothing_to_resume}
+             | :nothing_to_resume
+             | :writes_running}
   def acquire(user_id, sealed, on_lock \\ fn -> :ok end) when is_binary(user_id) do
     # A refusal is a value, not a rollback: it wrote nothing, or only the
     # drain clock, which must commit.
     {:ok, result} =
       Repo.transaction(fn ->
         result =
-          case lock_user(user_id) do
-            nil -> {:error, :not_found}
-            %User{encrypted_dek_pending: nil} = user -> start(user, sealed)
-            %User{} = user -> resume(user)
+          with :ok <- wait_for_writes(user_id) do
+            case lock_user(user_id) do
+              nil -> {:error, :not_found}
+              %User{encrypted_dek_pending: nil} = user -> start(user, sealed)
+              %User{} = user -> resume(user)
+            end
           end
 
         if match?({:ok, _}, result), do: :ok = on_lock.()
@@ -333,6 +336,38 @@ defmodule Engram.Crypto.RotationLock do
 
     receive do
       {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    end
+  end
+
+  @write_wait_ms 5_000
+
+  # Until every write that passed `RotationGate.gated/1` has committed. The
+  # waiting request keeps new ones out, so a busy user cannot starve it. Before
+  # the user's row: a write may update that row while it holds the lock. In a
+  # savepoint, so a timeout leaves the caller's transaction usable.
+  defp wait_for_writes(user_id) do
+    ms = Application.get_env(:engram, :dek_rotation_write_wait_ms, @write_wait_ms)
+    %{rows: [[before]]} = Repo.query!("SELECT current_setting('lock_timeout')")
+    _ = Repo.query!("SELECT set_config('lock_timeout', $1, true)", ["#{ms}ms"])
+
+    result =
+      Repo.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [RotationGate.write_lock_id(user_id)],
+        mode: :savepoint
+      )
+
+    _ = Repo.query!("SELECT set_config('lock_timeout', $1, true)", [before])
+
+    case result do
+      {:ok, _} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} ->
+        {:error, :writes_running}
+
+      {:error, e} ->
+        raise e
     end
   end
 

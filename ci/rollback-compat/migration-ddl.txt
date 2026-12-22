@@ -273,4 +273,5 @@
 20261222140000 CREATE POLICY tenant_isolation_dek_rotation_progress on public.dek_rotation_progress
 20261222140000 CREATE POLICY maintenance_all on public.dek_rotation_progress
 20261222140000 GRANT -
+20261222140000 CREATE FUNCTION public.dek_write_gate(uuid)
 20261222140000 CREATE INDEX public.users_dek_pending

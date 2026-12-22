@@ -95,7 +95,7 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
     Process.put(:engram_write_gate, true)
 
     register_before_send(conn, fn conn ->
-      Process.delete(:engram_write_gate)
+      RotationGate.close()
 
       if match?(%RotationInProgressError{}, conn.assigns[:reason]) and
            get_resp_header(conn, "retry-after") == [],
