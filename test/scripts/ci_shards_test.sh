@@ -126,26 +126,48 @@ expect("warm-hosted-caches" not in jobs["ci"]["needs"], "warming gates nothing")
 finish("shards")
 PY
 
-# hosted-mix's save rule: once per branch, always on the nightly, never where
-# no other ref can read the cache.
+# hosted-mix's save rule: once per ref, again after a big recompile, always on
+# the nightly, never where no other ref can read the cache.
 python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/save.sh" <<'PY'
 import sys, yaml
-print(next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "save")["run"])
+steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+ids = [s.get("id") for s in steps]
+assert ids.index("compile") < ids.index("save"), "the save rule needs the compile's file count"
+print(next(s for s in steps if s.get("id") == "save")["run"])
 PY
-while read -r event matched key want; do
+# The count it reads: the compile step's own last two lines on compiler output.
+python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/count.sh" <<'PY'
+import sys, yaml
+run = next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "compile")["run"]
+print("\n".join(run.splitlines()[-2:]))
+PY
+count() {
+  printf '%s\n' "$1" > "$TMP/compile.log"
+  got=$(RUNNER_TEMP=$TMP GITHUB_OUTPUT=/dev/stdout bash -eo pipefail "$TMP/count.sh")
+  [ "$got" = "files=$2" ] || { echo "FAIL: '$1' should count $2, got: $got"; exit 1; }
+  echo "ok: counts $2 compiled files"
+}
+count "Compiling 799 files (.ex)
+Compiling lib/engram/a.ex (it's taking more than 10s)" 799
+count "Compiling 1 file (.ex)" 1
+count "" 0
+while read -r event matched key compiled want; do
   [ "$matched" = none ] && matched=""
-  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
+  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key COMPILED=$compiled GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
   case "$got" in
-    *"save=$want") echo "ok: $event after '${matched}' saves=$want" ;;
+    *"save=$want") echo "ok: $event after '${matched}', $compiled files, saves=$want" ;;
     *) echo "FAIL: $event after '${matched}' should give save=$want, got: $got"; exit 1 ;;
   esac
 done <<'CASES'
-push none k-b1-2 true
-push k-main-1 k-b1-2 true
-push k-b1-1 k-b1-2 false
-schedule k-main-1 k-main-2 true
-merge_group none k-b2-1 false
-workflow_dispatch none k-b3-1 false
+push none k-b1-2 799 true
+push k-main-1 k-b1-2 5 true
+push k-b1-1 k-b1-2 38 false
+push k-b1-1 k-b1-2 796 true
+push k-main-1 k-main-2 38 false
+push k-main-1 k-main-2 799 true
+schedule k-main-1 k-main-2 0 true
+merge_group none k-b2-1 799 false
+workflow_dispatch none k-b3-1 799 false
 CASES
 
 # exunit-shard with a fake `mix`: the partitions it runs, and its exit code.
