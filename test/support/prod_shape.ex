@@ -21,10 +21,7 @@ defmodule Engram.ProdShape do
   def apply!(repo) do
     repo.query!("REVOKE ALL ON SCHEMA public FROM PUBLIC")
 
-    repo.query!(
-      "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} " <>
-        NotesPathExpand.unique_on()
-    )
+    :ok = recontract!(repo, NotesPathExpand)
 
     floors = Application.fetch_env!(:engram, :contract_floors)
     Application.put_env(:engram, :contract_floors, :assume)
@@ -59,6 +56,15 @@ defmodule Engram.ProdShape do
   Idempotent. `repo` must be outside the sandbox (CONCURRENTLY).
   """
   @spec recontract!(module(), module()) :: :ok
+  def recontract!(repo, NotesPathExpand) do
+    repo.query!(
+      "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} " <>
+        NotesPathExpand.unique_on()
+    )
+
+    :ok
+  end
+
   def recontract!(repo, NotesPathContract),
     do: Enum.each(NotesPathContract.statements(), &repo.query!/1)
 

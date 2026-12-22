@@ -15,7 +15,9 @@ defmodule Engram.Release.NotesPathExpandTest do
   """
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Not `:mid_upgrade_shape`: its index drop locks `notes` in the sandbox, and
+  # `reset!/0` drops the same index from outside it.
+  setup do: Engram.Fixtures.keyed_writes!()
 
   import Engram.ServiceFlagsHelpers, only: [use_source: 1]
   import ExUnit.CaptureLog
@@ -67,7 +69,9 @@ defmodule Engram.Release.NotesPathExpandTest do
              {"notes_manifest_name_build", :done}
            ]
 
-    unboxed(fn -> Repo.query!("DROP INDEX IF EXISTS notes_name_live") end)
+    # Prod has the guard built, and every later module relies on it: without
+    # it a second live note at one folder and name is accepted.
+    unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
   end
 
   setup do
