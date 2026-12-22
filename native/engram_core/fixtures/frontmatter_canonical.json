@@ -326,5 +326,25 @@
       "title": "\"T\""
     },
     "block": "title: T\n"
+  },
+  {
+    "name": "a multi-line string whose first text line is indented is double-quoted",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f"
+    ],
+    "values": {
+      "a": "\"  one\\ntwo\\n\"",
+      "b": "\"\\n  one\\ntwo\"",
+      "c": "\"  say \\\"hi\\\"\\n\\tback\\\\slash\\n \"",
+      "d": "[\"  one\\ntwo\",{\"k\":\" one\\ntwo\"}]",
+      "e": "\"one\\n  two\\n\"",
+      "f": "\"\\tone\\ntwo\""
+    },
+    "block": "a: \"  one\\ntwo\\n\"\nb: \"\\n  one\\ntwo\"\nc: \"  say \\\"hi\\\"\\n\\tback\\\\slash\\n \"\nd:\n  - \"  one\\ntwo\"\n  - k: \" one\\ntwo\"\ne: |\n  one\n    two\nf: |-\n  \tone\n  two\n"
   }
 ]

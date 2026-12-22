@@ -26,9 +26,12 @@
 //! than `MAX_DEPTH` is not JSON (Ymlr has no limit), and a map key holding a
 //! line break is double-quoted with YAML escapes (Ymlr writes Elixir's
 //! `inspect/1` of it, which for a key with control chars is a `<<9, ...>>`
-//! byte list, not YAML). Outside those, the
-//! output equals Ymlr byte for byte; `content_hash` is taken over it, so the
-//! backend test diffs it against Ymlr on generated input.
+//! byte list, not YAML). One more fixes a Ymlr bug: a multi-line string whose
+//! first non-empty line starts with a space is double-quoted (#3140), because
+//! a literal block without an indentation indicator loses that space or does
+//! not parse. Outside those, the output equals Ymlr byte for byte;
+//! `content_hash` is taken over it, so the backend test diffs it against Ymlr
+//! on generated input.
 
 /// Deeper JSON is treated as a plain string. Bounds the recursion of both
 /// the decoder and the render (a NIF runs on a scheduler's stack).
@@ -561,6 +564,14 @@ fn double_quoted(out: &mut String, s: &str, escape_breaks: bool) {
     out.push('"');
 }
 
+/// Whether a literal block would misread `s`: a YAML reader takes the block's
+/// indent from its first non-empty line, so a space there counts as indent.
+/// Not `|2`: the `yaml` npm package (plugin, web) misreads that when the last
+/// line is only spaces, and double quotes read back everywhere.
+fn block_loses_indent(s: &str) -> bool {
+    s.trim_start_matches('\n').starts_with(' ')
+}
+
 /// `Ymlr.Encode.encode_binary/2`. `level` None: a map key.
 fn string(out: &mut String, s: &str, level: Option<usize>) {
     if s.len() <= 5 && EXACT_SINGLE.contains(&s) {
@@ -597,6 +608,7 @@ fn string(out: &mut String, s: &str, level: Option<usize>) {
         (Quote::Double, _) => double_quoted(out, s, false),
         // A multi-line map key: Ymlr writes it as an escaped string.
         (Quote::Multiline, None) => double_quoted(out, s, true),
+        (Quote::Multiline, Some(_)) if block_loses_indent(s) => double_quoted(out, s, true),
         (Quote::Multiline, Some(level)) => {
             let level = level.max(1);
             out.push_str(if s.ends_with("\n\n") {
@@ -893,6 +905,19 @@ mod tests {
                 "a key with no value or raw is dropped",
                 s(&["title", "missing"]),
                 m(&[("title", r#""T""#)]),
+                none(),
+            ),
+            (
+                "a multi-line string whose first text line is indented is double-quoted",
+                s(&["a", "b", "c", "d", "e", "f"]),
+                m(&[
+                    ("a", r#""  one\ntwo\n""#),
+                    ("b", r#""\n  one\ntwo""#),
+                    ("c", r#""  say \"hi\"\n\tback\\slash\n ""#),
+                    ("d", r#"["  one\ntwo",{"k":" one\ntwo"}]"#),
+                    ("e", r#""one\n  two\n""#),
+                    ("f", r#""\tone\ntwo""#),
+                ]),
                 none(),
             ),
         ]
