@@ -154,6 +154,12 @@ mine, main = cache("native-cross"), cache("kwsearch-arm64-main")
 expect("cache/restore@" in mine.get("uses", ""), "native-cross only restores")
 expect({k: mine.get("with", {}).get(k) for k in ("path", "key")} == {k: main["with"][k] for k in ("path", "key")},
        "native-cross restores what kwsearch-arm64-main saves")
+
+# Artifact names are unique per run: on a main push that does not skip native,
+# both jobs uploading one name fails whichever comes second.
+up = next(s for s in cross["steps"] if s.get("with", {}).get("name") == "kwsearch-aarch64-linux-gnu")
+expect("refs/heads/main" in up.get("if", "") and "!(" in up["if"],
+       "native-cross leaves the kwsearch artifact to kwsearch-arm64-main on main")
 finish("native-collector")
 PY
 
