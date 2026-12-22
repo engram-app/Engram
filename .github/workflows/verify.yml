@@ -619,6 +619,10 @@ jobs:
        || (github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.backend-cache-hit != 'true'))
       && !(needs.fingerprint.outputs.bot-pr == 'true' && needs.fingerprint.outputs.skip-storage-database == 'true')
     runs-on: [self-hosted, linux, x64, isolated]
+    # Slowest good build on 2026-12-22 was 507 s. Without a limit a hung web
+    # build held the merge queue for 28 min (#3219). Leaves room for one hung
+    # attempt (cut at 5 min in the Dockerfile) plus a full rebuild.
+    timeout-minutes: 25
     outputs:
       image: ${{ steps.tag.outputs.image }}
     steps:
@@ -787,7 +791,12 @@ jobs:
       contains(github.event.head_commit.message, '[pg-repack]'))))
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
+    timeout-minutes: 30
     env:
+      # As in .github/actions/hosted-mix: a NIF that never ships skips the full
+      # release profile (~320 s of this job on a Rust change). runner_pool_test.sh keeps them equal.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # Same builder image the release Dockerfile pins (ELIXIR_VERSION/OTP_VERSION
       # ARGs). `mix deps.get`/`mix compile` run INSIDE this image, bind-mounted
       # at a fixed /app, instead of bare-metal on the host — see the
@@ -1019,6 +1028,8 @@ jobs:
               -e MIX_ENV="$1" \
               -e CI="${CI:-}" \
               -e HEX_MIRROR="${HEX_MIRROR:-}" \
+              -e CARGO_PROFILE_RELEASE_LTO \
+              -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS \
               "$MIX_BUILDER_TAG" \
               sh -c "$2"
           }
@@ -1139,6 +1150,7 @@ jobs:
     # needed ~5 concurrent heavies. This hardware cap replaces the per-ref
     # concurrency group that used to serialize this suite with e2e-crdt.
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
     name: e2e-clerk-shard (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -1800,6 +1812,7 @@ jobs:
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
     name: e2e-crdt-shard (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -3094,6 +3107,7 @@ jobs:
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    timeout-minutes: 20
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -4097,11 +4111,16 @@ jobs:
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
     # Without a migration only git and bash checks run: any GitHub VM will do.
     runs-on: ${{ fromJSON(needs.fingerprint.outputs.migrations == 'false' && '["ubuntu-24.04"]' || '["self-hosted", "linux", "x64", "isolated"]') }}
+    timeout-minutes: 30
     needs: [fingerprint, prebuild-mix]
     permissions:
       contents: read
       pull-requests: read
     env:
+      # As in .github/actions/hosted-mix: a NIF that never ships skips the full
+      # release profile (the N-1 build compiles the old one from scratch). runner_pool_test.sh keeps them equal.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # `gh` resolves the target repo from `git remote -v` when no repo is
       # given. Our self-hosted runners set a system-wide
       #   url.<lan-git-cache>/engram-app/.insteadOf https://github.com/engram-app/
