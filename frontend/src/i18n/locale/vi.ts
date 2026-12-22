@@ -1337,6 +1337,9 @@ export default {
 	"Tap to choose files": "Nhấn để chọn tệp",
 	"Not uploaded": "Chưa tải lên",
 	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Các tệp Markdown và canvas là ghi chú, không phải tệp đính kèm.",
 	"{name}: over this link's limit.": "{name}: vượt quá giới hạn của liên kết này.",
 	"{files} and {bytes} left": "Còn lại {files} và {bytes}",
 	"{done} of {total} files saved": "Đã lưu {done} trong số {total} tệp",
@@ -1359,8 +1362,8 @@ export default {
 		"Liên kết này có hiệu lực đến {when}, hoặc {minutes} phút nếu không có hoạt động.",
 	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
 	"Try all again": "Thử lại tất cả",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "{count} tệp bị bỏ qua: cùng tên và kích thước với các tệp trong danh sách.",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
 	},
 	"{count} files saved": { other: "{count} tệp đã lưu" },
 	"{count} more files refused.": { other: "{count} tệp tin khác bị từ chối." },
@@ -1441,7 +1444,6 @@ export default {
 	"This file can't be uploaded.": "Không thể tải lên tệp này.",
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Tệp quá lớn",
 	"Not enough storage": "Không đủ dung lượng",
 	"There isn't enough room left on your {plan} plan for this file.":

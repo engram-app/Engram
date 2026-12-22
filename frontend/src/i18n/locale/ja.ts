@@ -1332,6 +1332,9 @@ export default {
 	"Tap to choose files": "ファイルを選択",
 	"Not uploaded": "アップロードされていません",
 	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
 	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
 	"{files} and {bytes} left": "{files} と {bytes} 残り",
 	"{done} of {total} files saved": "{total} 個のファイルのうち、{done} 個が保存されました",
@@ -1354,9 +1357,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"このリンクは{when}まで有効です。または、{minutes}分間操作がない場合。",
 	"Vault owner: {owner}": "保管庫の所有者: {owner}",
-	"Try all again": "すべて再試行",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "{count} 個のファイルはスキップされました: リスト内のファイルと同じ名前とサイズです。",
+	"Try all again": "もう一度すべてを試してください",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other:
+			"{count} 個のファイルは追加されませんでした。同じ名前とサイズのファイルがすでにリストに存在します。",
 	},
 	"{count} files saved": { other: "{count} 個のファイルが保存されました" },
 	"{count} more files refused.": { other: "{count} 個のファイルは拒否されました。" },
@@ -1438,7 +1442,6 @@ export default {
 	"This file can't be uploaded.": "このファイルはアップロードできません。",
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "ファイルが大きすぎます",
 	"Not enough storage": "ストレージ容量が不足しています",
 	"There isn't enough room left on your {plan} plan for this file.":

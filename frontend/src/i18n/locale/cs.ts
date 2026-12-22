@@ -1424,6 +1424,9 @@ export default {
 	"Tap to choose files": "Klepněte pro výběr souborů",
 	"Not uploaded": "Nenahráno",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky, nikoli přílohy.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
 	"{files} and {bytes} left": "Zbývá {files} a {bytes}",
 	"{done} of {total} files saved": "Uloženo {done} ze {total} souborů",
@@ -1446,11 +1449,11 @@ export default {
 		"Tento odkaz platí do {when} nebo {minutes} minut bez aktivity.",
 	"Vault owner: {owner}": "Vlastník trezoru: {owner}",
 	"Try all again": "Zkusit vše znovu",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} soubor přeskočen: stejný název a velikost jako jeden v seznamu.",
-		few: "{count} soubory byly přeskočeny: stejné názvy a velikosti jako soubory v seznamu.",
-		many: "{count} souborů přeskočeno: stejné názvy a velikosti jako soubory v seznamu.",
-		other: "{count} souborů přeskočeno: stejné názvy a velikosti jako soubory v seznamu.",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} soubor nebyl přidán: již je v seznamu se stejným názvem a velikostí.",
+		few: "{count} soubory nebyly přidány: již jsou v seznamu se stejnými názvy a velikostmi.",
+		many: "{count} soubory nebyly přidány: již jsou v seznamu se stejnými názvy a velikostmi.",
+		other: "{count} souborů nebylo přidáno: již jsou v seznamu se stejnými názvy a velikostmi.",
 	},
 	"{count} files saved": {
 		one: "{count} soubor uložen",
@@ -1557,7 +1560,6 @@ export default {
 	"This file can't be uploaded.": "Tento soubor nelze nahrát.",
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Soubory jsou příliš velké",
 	"Not enough storage": "Nedostatek místa",
 	"There isn't enough room left on your {plan} plan for this file.":

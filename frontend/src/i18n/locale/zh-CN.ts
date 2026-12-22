@@ -1268,6 +1268,9 @@ export default {
 	"Tap to choose files": "点击选择文件",
 	"Not uploaded": "未上传",
 	"{name}: this file type is not allowed.": "{name}: 这种文件类型不允许。",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown 和 canvas 文件是笔记，不是附件。",
 	"{name}: over this link's limit.": "{name}: 超过此链接的限制。",
 	"{files} and {bytes} left": "剩余 {files} 个，{bytes} 个",
 	"{done} of {total} files saved": "已保存 {done} 个，共 {total} 个文件",
@@ -1288,9 +1291,9 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"此链接有效至 {when}，或 {minutes} 分钟无操作。",
 	"Vault owner: {owner}": "仓库所有者: {owner}",
-	"Try all again": "全部重试",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "跳过 {count} 个文件：与列表中文件名称和大小相同。",
+	"Try all again": "重新尝试所有操作",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other: "{count} 文件未添加：已存在同名同大小的文件。",
 	},
 	"{count} files saved": { other: "已保存 {count} 个文件" },
 	"{count} more files refused.": { other: "{count} 个文件同步失败。" },
@@ -1364,7 +1367,6 @@ export default {
 	"This file can't be uploaded.": "无法上传此文件。",
 	"Executable files don't sync.": "可执行文件不进行同步。",
 	"Upload failed. Try again.": "上传失败。请重试。",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "文件过大",
 	"Not enough storage": "存储空间不足",
 	"There isn't enough room left on your {plan} plan for this file.":

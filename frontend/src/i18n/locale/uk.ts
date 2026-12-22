@@ -1440,6 +1440,9 @@ export default {
 	"Tap to choose files": "Натисніть, щоб вибрати файли",
 	"Not uploaded": "Не завантажено",
 	"{name}: this file type is not allowed.": "{name}: цей тип файлу заборонено.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файли Markdown та canvas – це замітки, а не вкладення.",
 	"{name}: over this link's limit.": "{name}: перевищено ліміт для цього посилання.",
 	"{files} and {bytes} left": "Залишилося {files} з {bytes}",
 	"{done} of {total} files saved": "Збережено {done} з {total} файлів",
@@ -1461,12 +1464,12 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Цей посилання працює до {when} або {minutes} хвилин без активності.",
 	"Vault owner: {owner}": "Власник сховища: {owner}",
-	"Try all again": "Повторити всі",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "Пропущено {count} файл: ті самі назви та розміри, що й у списку.",
-		few: "Пропущено {count} файли: ті самі назви та розміри, що й у списку.",
-		many: "Пропущено {count} файлів: ті самі назви та розміри, що й у списку.",
-		other: "{count} файлів пропущено: ті самі назви та розміри, що й у списку.",
+	"Try all again": "Спробуйте ще раз",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} файл не додано: вже є у списку з такими ж назвами та розмірами.",
+		few: "{count} файли не додано: вони вже є у списку з такими ж назвами та розмірами.",
+		many: "{count} файлів не додано: вони вже є у списку з такими ж назвами та розмірами.",
+		other: "{count} файли не додано: вони вже є у списку з такими ж назвами та розмірами.",
 	},
 	"{count} files saved": {
 		one: "{count} файл збережено",
@@ -1574,7 +1577,6 @@ export default {
 	"This file can't be uploaded.": "Цей файл неможливо завантажити.",
 	"Executable files don't sync.": "Виконані файли не синхронізуються.",
 	"Upload failed. Try again.": "Помилка завантаження. Спробуйте ще раз.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Файли занадто великі",
 	"Not enough storage": "Недостатньо місця для зберігання",
 	"There isn't enough room left on your {plan} plan for this file.":

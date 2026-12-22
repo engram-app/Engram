@@ -1369,6 +1369,9 @@ export default {
 	"Tap to choose files": "Tippen, um Dateien auszuwählen",
 	"Not uploaded": "Nicht hochgeladen",
 	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown- und Canvas-Dateien sind Notizen, keine Anhänge.",
 	"{name}: over this link's limit.": "{name}: Limit für diesen Link überschritten.",
 	"{files} and {bytes} left": "{files} und {bytes} übrig",
 	"{done} of {total} files saved": "{done} von {total} Dateien gespeichert",
@@ -1390,10 +1393,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Dieser Link ist gültig bis {when} oder {minutes} Minuten ohne Aktivität.",
 	"Vault owner: {owner}": "Vault-Besitzer: {owner}",
-	"Try all again": "Alle erneut versuchen",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} Datei übersprungen: gleicher Name und Größe wie eine in der Liste.",
-		other: "{count} Dateien übersprungen: gleicher Name und Größe wie Dateien in der Liste.",
+	"Try all again": "Versuche es noch einmal",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} Datei nicht hinzugefügt: bereits mit demselben Namen und der gleichen Größe in der Liste.",
+		other: "{count} Dateien nicht hinzugefügt: bereits mit gleichen Namen und Größen in der Liste.",
 	},
 	"{count} files saved": { one: "{count} Datei gespeichert", other: "{count} Dateien gespeichert" },
 	"{count} more files refused.": {
@@ -1487,7 +1490,6 @@ export default {
 	"This file can't be uploaded.": "Diese Datei kann nicht hochgeladen werden.",
 	"Executable files don't sync.": "Ausführbare Dateien werden nicht synchronisiert.",
 	"Upload failed. Try again.": "Upload fehlgeschlagen. Versuche es erneut.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Dateien zu groß",
 	"Not enough storage": "Nicht genügend Speicherplatz",
 	"There isn't enough room left on your {plan} plan for this file.":

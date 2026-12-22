@@ -1393,6 +1393,9 @@ export default {
 	"Tap to choose files": "Toca para elegir archivos",
 	"Not uploaded": "No subido",
 	"{name}: this file type is not allowed.": "{name}: este tipo de archivo no está permitido.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Los archivos Markdown y canvas son notas, no adjuntos.",
 	"{name}: over this link's limit.": "{name}: has superado el límite de este enlace.",
 	"{files} and {bytes} left": "Quedan {files} y {bytes}",
 	"{done} of {total} files saved": "{done} de {total} archivos guardados",
@@ -1414,11 +1417,11 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este enlace funciona hasta {when}, o {minutes} minutos sin actividad.",
 	"Vault owner: {owner}": "Propietario de la bóveda: {owner}",
-	"Try all again": "Reintentar todos",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} archivo omitido: mismo nombre y tamaño que uno en la lista.",
-		many: "{count} archivos omitidos: nombres y tamaños iguales a los de la lista.",
-		other: "{count} archivos omitidos: mismos nombres y tamaños que los archivos de la lista.",
+	"Try all again": "Inténtalo de nuevo",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} archivo no añadido: ya está en la lista con el mismo nombre y tamaño.",
+		many: "{count} archivos no añadidos: ya están en la lista con los mismos nombres y tamaños.",
+		other: "{count} archivos no añadidos: ya están en la lista con los mismos nombres y tamaños.",
 	},
 	"{count} files saved": {
 		one: "{count} archivo guardado",
@@ -1520,7 +1523,6 @@ export default {
 	"This file can't be uploaded.": "Este archivo no se puede subir.",
 	"Executable files don't sync.": "Los archivos ejecutables no se sincronizan.",
 	"Upload failed. Try again.": "Error al subir. Inténtalo de nuevo.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Archivos demasiado grandes",
 	"Not enough storage": "Espacio de almacenamiento insuficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

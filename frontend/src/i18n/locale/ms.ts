@@ -1336,6 +1336,9 @@ export default {
 	"Tap to choose files": "Ketik untuk memilih fail",
 	"Not uploaded": "Belum dimuat naik",
 	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Fail Markdown dan kanvas ialah nota, bukan lampiran.",
 	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
 	"{files} and {bytes} left": "{files} dan {bytes} lagi",
 	"{done} of {total} files saved": "{done} daripada {total} fail telah disimpan",
@@ -1358,9 +1361,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Pautan ini berfungsi sehingga {when}, atau {minutes} minit tanpa aktiviti.",
 	"Vault owner: {owner}": "Pemilik peti nota: {owner}",
-	"Try all again": "Cuba semua sekali lagi",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "{count} fail dilangkau: nama dan saiznya sama dengan fail dalam senarai.",
+	"Try all again": "Cuba sekali lagi",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other:
+			"{count} fail tidak ditambahkan: sudah ada dalam senarai dengan nama dan saiz yang sama.",
 	},
 	"{count} files saved": { other: "{count} fail disimpan" },
 	"{count} more files refused.": { other: "{count} fail lagi ditolak." },
@@ -1438,7 +1442,6 @@ export default {
 	"This file can't be uploaded.": "Fail ini tidak boleh dimuat naik.",
 	"Executable files don't sync.": "Fail boleh laksana tidak akan disegerakkan.",
 	"Upload failed. Try again.": "Muat naik gagal. Cuba lagi.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Fail terlalu besar",
 	"Not enough storage": "Kekurangan ruang penyimpanan",
 	"There isn't enough room left on your {plan} plan for this file.":

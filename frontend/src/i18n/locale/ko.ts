@@ -1311,6 +1311,9 @@ export default {
 	"Tap to choose files": "파일을 선택하려면 탭하세요",
 	"Not uploaded": "업로드되지 않음",
 	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"마크다운 및 캔버스 파일은 첨부 파일이 아닌 노트입니다.",
 	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
 	"{files} and {bytes} left": "{files}개, {bytes}개 남음",
 	"{done} of {total} files saved": "{total}개 중 {done}개 저장됨",
@@ -1333,9 +1336,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"이 링크는 {when}까지 유효하거나, 활동이 없을 경우 {minutes}분 후에 만료됩니다.",
 	"Vault owner: {owner}": "보관함 소유자: {owner}",
-	"Try all again": "모두 다시 시도",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "파일 {count}개를 건너뛰었습니다: 목록의 파일과 이름과 크기가 같습니다.",
+	"Try all again": "다시 시도해 보세요",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other:
+			"{count} 파일이 추가되지 않았습니다: 동일한 이름과 크기를 가진 파일이 이미 목록에 있습니다.",
 	},
 	"{count} files saved": { other: "{count}개의 파일 저장됨" },
 	"{count} more files refused.": { other: "{count}개의 파일 더 거부됨." },
@@ -1343,7 +1347,7 @@ export default {
 	"Open upload page": "업로드 페이지 열기",
 	"Upload files to Engram": "파일을 Engram에 업로드합니다",
 	"Still waiting for the assistant. If nothing happens, ask again.":
-		"아직 어시스턴트를 기다리는 중입니다. 아무 일도 일어나지 않으면 다시 요청하세요.",
+		"여전히 비서가 연결 중입니다. 아무 일도 일어나지 않으면 다시 시도해 주세요.",
 	"Waiting for the assistant...": "비서 연결 중...",
 	"No upload box was made. Ask again.": "업로드 박스가 생성되지 않았습니다. 다시 시도해 주세요.",
 	"This upload link has expired. Ask for a new one.":
@@ -1414,7 +1418,6 @@ export default {
 	"This file can't be uploaded.": "이 파일을 업로드할 수 없습니다.",
 	"Executable files don't sync.": "실행 파일은 동기화되지 않습니다.",
 	"Upload failed. Try again.": "업로드 실패. 다시 시도하세요.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "파일 크기가 너무 큽니다",
 	"Not enough storage": "저장 공간이 부족합니다",
 	"There isn't enough room left on your {plan} plan for this file.":

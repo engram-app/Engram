@@ -1383,6 +1383,9 @@ export default {
 	"Tap to choose files": "Toque para escolher arquivos",
 	"Not uploaded": "Não enviado",
 	"{name}: this file type is not allowed.": "{name}: este tipo de arquivo não é permitido.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Arquivos Markdown e canvas são notas, não anexos.",
 	"{name}: over this link's limit.": "{name}: ultrapassou o limite deste link.",
 	"{files} and {bytes} left": "Restam {files} e {bytes}",
 	"{done} of {total} files saved": "{done} de {total} arquivos salvos",
@@ -1404,11 +1407,11 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este link funciona até {when}, ou {minutes} minutos sem atividade.",
 	"Vault owner: {owner}": "Proprietário do Cofre: {owner}",
-	"Try all again": "Tentar todos novamente",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} arquivo ignorado: mesmo nome e tamanho dos arquivos na lista.",
-		many: "{count} arquivos ignorados: mesmos nomes e tamanhos dos arquivos na lista.",
-		other: "{count} arquivos ignorados: mesmos nomes e tamanhos dos arquivos na lista.",
+	"Try all again": "Tente tudo novamente",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} arquivo não adicionado: já está na lista com o mesmo nome e tamanho.",
+		many: "{count} arquivos não adicionados: já estão na lista com os mesmos nomes e tamanhos.",
+		other: "{count} arquivos não adicionados: já estão na lista com os mesmos nomes e tamanhos.",
 	},
 	"{count} files saved": {
 		one: "{count} arquivo salvo",
@@ -1510,7 +1513,6 @@ export default {
 	"This file can't be uploaded.": "Este arquivo não pode ser carregado.",
 	"Executable files don't sync.": "Arquivos executáveis não são sincronizados.",
 	"Upload failed. Try again.": "Envio falhou. Tente novamente.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Arquivos muito grandes",
 	"Not enough storage": "Espaço de armazenamento insuficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

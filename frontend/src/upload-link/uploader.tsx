@@ -253,8 +253,8 @@ function Uploader({
 			bad.unshift(
 				tn(
 					{
-						one: "{count} file skipped: same name and size as one in the list.",
-						other: "{count} files skipped: same names and sizes as files in the list.",
+						one: "{count} file not added: already in the list with the same name and size.",
+						other: "{count} files not added: already in the list with the same names and sizes.",
 					},
 					skipped,
 				),

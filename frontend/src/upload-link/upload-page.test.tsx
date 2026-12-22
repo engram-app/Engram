@@ -167,7 +167,7 @@ describe("Uploader picker", () => {
 		await waitFor(() => expect(input().disabled).toBe(false));
 		expect(listed()).toEqual(["a.txt"]);
 		expect(screen.getByRole("alert").textContent).toBe(
-			"1 file skipped: same name and size as one in the list.",
+			"1 file not added: already in the list with the same name and size.",
 		);
 		expect(uploadIntoFolder).toHaveBeenCalledTimes(1);
 	});

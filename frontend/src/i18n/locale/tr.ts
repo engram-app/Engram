@@ -1339,6 +1339,9 @@ export default {
 	"Tap to choose files": "Dosya seçmek için dokunun",
 	"Not uploaded": "Yüklenmedi",
 	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown ve canvas dosyaları, ekler değil, notlardır.",
 	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",
 	"{files} and {bytes} left": "{files} ve {bytes} dosya kaldı",
 	"{done} of {total} files saved": "{total} dosyanın {done} tanesi kaydedildi",
@@ -1361,10 +1364,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Bu bağlantı, {when} tarihine kadar veya {minutes} dakika işlem yapılmaması durumunda geçerlidir.",
 	"Vault owner: {owner}": "Kasa sahibi: {owner}",
-	"Try all again": "Tümünü yeniden dene",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} dosya atlandı: listedekiyle aynı isim ve boyutta.",
-		other: "{count} dosya atlandı: listedeki dosyalarla aynı isim ve boyutta.",
+	"Try all again": "Her şeyi tekrar deneyin",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} dosya eklenemedi: Aynı isim ve boyutta zaten listede.",
+		other: "{count} dosya eklenemedi: Aynı isim ve boyutlara sahip dosyalar zaten listede.",
 	},
 	"{count} files saved": { one: "{count} dosya kaydedildi", other: "{count} dosya kaydedildi" },
 	"{count} more files refused.": {
@@ -1378,7 +1381,7 @@ export default {
 	"Open upload page": "Yükleme sayfasını aç",
 	"Upload files to Engram": "Dosyaları Engram üzerine yükleyin",
 	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Asistan hâlâ bekleniyor. Bir şey olmazsa tekrar isteyin.",
+		"Asistan hala yükleniyor. Bir şey olmazsa, tekrar deneyin.",
 	"Waiting for the assistant...": "Asistanın yüklenmesini bekliyor.",
 	"No upload box was made. Ask again.": "Yükleme alanı oluşturulmadı. Lütfen tekrar deneyin.",
 	"This upload link has expired. Ask for a new one.":
@@ -1452,7 +1455,6 @@ export default {
 	"This file can't be uploaded.": "Bu dosya yüklenemiyor.",
 	"Executable files don't sync.": "Çalıştırılabilir dosyalar senkronize edilmiyor.",
 	"Upload failed. Try again.": "Yükleme başarısız oldu. Lütfen tekrar deneyin.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Dosyalar çok büyük",
 	"Not enough storage": "Yeterli depolama alanı yok",
 	"There isn't enough room left on your {plan} plan for this file.":

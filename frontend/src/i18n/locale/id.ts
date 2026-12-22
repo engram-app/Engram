@@ -1331,6 +1331,9 @@ export default {
 	"Tap to choose files": "Ketuk untuk memilih file",
 	"Not uploaded": "Belum diunggah",
 	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"File Markdown dan kanvas adalah catatan, bukan lampiran.",
 	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",
 	"{files} and {bytes} left": "Tersisa {files} dari {bytes}",
 	"{done} of {total} files saved": "{done} dari {total} file telah disimpan",
@@ -1352,9 +1355,10 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Tautan ini berfungsi hingga {when}, atau {minutes} menit tanpa aktivitas.",
 	"Vault owner: {owner}": "Pemilik Vault: {owner}",
-	"Try all again": "Coba semua lagi",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		other: "{count} berkas dilewati: nama dan ukuran sama dengan berkas dalam daftar.",
+	"Try all again": "Coba lagi semuanya",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other:
+			"{count} berkas tidak ditambahkan: sudah ada dalam daftar dengan nama dan ukuran yang sama.",
 	},
 	"{count} files saved": { other: "{count} berkas disimpan" },
 	"{count} more files refused.": { other: "{count} file lagi ditolak." },
@@ -1432,7 +1436,6 @@ export default {
 	"This file can't be uploaded.": "File ini tidak dapat diunggah.",
 	"Executable files don't sync.": "File yang dapat dieksekusi tidak disinkronkan.",
 	"Upload failed. Try again.": "Unggah gagal. Coba lagi.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Berkas terlalu besar",
 	"Not enough storage": "Ruang penyimpanan tidak cukup",
 	"There isn't enough room left on your {plan} plan for this file.":

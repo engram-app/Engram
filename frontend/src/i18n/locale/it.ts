@@ -1388,6 +1388,9 @@ export default {
 	"Tap to choose files": "Tocca per scegliere i file",
 	"Not uploaded": "Non caricato",
 	"{name}: this file type is not allowed.": "{name}: questo tipo di file non è consentito.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"I file Markdown e canvas sono note, non allegati.",
 	"{name}: over this link's limit.": "{name}: superato il limite di questo link.",
 	"{files} and {bytes} left": "Rimangono {files} e {bytes}",
 	"{done} of {total} files saved": "Salvati {done} di {total} file",
@@ -1409,11 +1412,11 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Questo link funziona fino a {when}, oppure per {minutes} minuti di inattività.",
 	"Vault owner: {owner}": "Proprietario del vault: {owner}",
-	"Try all again": "Riprova tutti",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} file saltato: nome e dimensione identici a uno nella lista.",
-		many: "{count} file saltati: nomi e dimensioni identici a quelli nella lista.",
-		other: "{count} file saltati: nomi e dimensioni identici ai file nella lista.",
+	"Try all again": "Riprova tutto",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} file non aggiunto: già presente nella lista con lo stesso nome e dimensione.",
+		many: "{count} file non aggiunti: già presenti nella lista con gli stessi nomi e dimensioni.",
+		other: "{count} file non aggiunti: già presenti nella lista con gli stessi nomi e dimensioni.",
 	},
 	"{count} files saved": {
 		one: "{count} file salvato",
@@ -1513,7 +1516,6 @@ export default {
 	"This file can't be uploaded.": "Questo file non può essere caricato.",
 	"Executable files don't sync.": "I file eseguibili non vengono sincronizzati.",
 	"Upload failed. Try again.": "Errore durante il caricamento. Riprova.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "File troppo grandi",
 	"Not enough storage": "Spazio di archiviazione insufficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

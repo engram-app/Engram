@@ -1427,6 +1427,9 @@ export default {
 	"Tap to choose files": "Dotknij, aby wybrać pliki",
 	"Not uploaded": "Nie przesłano",
 	"{name}: this file type is not allowed.": "{name}: ten typ pliku nie jest dozwolony.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Pliki Markdown i canvas to notatki, a nie załączniki.",
 	"{name}: over this link's limit.": "{name}: przekroczono limit tego linku.",
 	"{files} and {bytes} left": "Pozostało {files} z {bytes}",
 	"{done} of {total} files saved": "Zapisano {done} z {total} plików",
@@ -1448,12 +1451,13 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Ten link działa do {when}, lub przez {minutes} minut bez aktywności.",
 	"Vault owner: {owner}": "Właściciel sejfu: {owner}",
-	"Try all again": "Ponów wszystkie",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "Pominięto {count} plik: ta sama nazwa i rozmiar co plik na liście.",
-		few: "Pominięto {count} pliki: takie same nazwy i rozmiary jak pliki na liście.",
-		many: "Pominięto {count} plików: takie same nazwy i rozmiary jak pliki na liście.",
-		other: "Pominięto {count} pliku: takie same nazwy i rozmiary jak pliki na liście.",
+	"Try all again": "Spróbuj jeszcze raz",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} plik nie dodano: już znajduje się na liście o tej samej nazwie i rozmiarze.",
+		few: "{count} pliki nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
+		many: "{count} plików nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
+		other:
+			"{count} pliki nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
 	},
 	"{count} files saved": {
 		one: "{count} plik zapisany",
@@ -1559,7 +1563,6 @@ export default {
 	"This file can't be uploaded.": "Ten plik nie może być przesłany.",
 	"Executable files don't sync.": "Pliki wykonywalne nie są synchronizowane.",
 	"Upload failed. Try again.": "Wgranie nie powiodło się. Spróbuj ponownie.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Pliki za duże",
 	"Not enough storage": "Za mało miejsca",
 	"There isn't enough room left on your {plan} plan for this file.":

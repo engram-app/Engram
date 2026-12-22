@@ -1446,6 +1446,9 @@ export default {
 	"Tap to choose files": "Нажмите для выбора файлов",
 	"Not uploaded": "Не загружено",
 	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файлы Markdown и canvas — это заметки, а не вложения.",
 	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",
 	"{files} and {bytes} left": "Осталось {files} из {bytes}",
 	"{done} of {total} files saved": "Сохранено {done} из {total} файлов",
@@ -1467,12 +1470,12 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Эта ссылка действительна до {when} или {minutes} минут бездействия.",
 	"Vault owner: {owner}": "Владелец хранилища: {owner}",
-	"Try all again": "Повторить все",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "Пропущено {count} файл: те же имена и размеры, что и у файлов в списке.",
-		few: "Пропущено {count} файла: те же имена и размеры, что и у файлов в списке.",
-		many: "Пропущено {count} файлов: те же имена и размеры, что и у файлов в списке.",
-		other: "{count} файлов пропущено: совпадает имя и размер с файлами в списке.",
+	"Try all again": "Попробуйте ещё раз",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} файл не добавлен: уже есть в списке с такими же именами и размерами.",
+		few: "{count} файла не добавлены: уже есть в списке с такими же именами и размерами.",
+		many: "{count} файлов не добавлены: они уже есть в списке с такими же именами и размерами.",
+		other: "{count} файла не добавлены: уже есть в списке с такими же именами и размерами.",
 	},
 	"{count} files saved": {
 		one: "{count} файл сохранено",
@@ -1578,7 +1581,6 @@ export default {
 	"This file can't be uploaded.": "Этот файл нельзя загрузить.",
 	"Executable files don't sync.": "Исполняемые файлы не синхронизируются.",
 	"Upload failed. Try again.": "Ошибка при отправке. Попробуйте еще раз.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Файлы слишком большие",
 	"Not enough storage": "Недостаточно места",
 	"There isn't enough room left on your {plan} plan for this file.":

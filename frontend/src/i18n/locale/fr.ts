@@ -1390,6 +1390,9 @@ export default {
 	"Tap to choose files": "Appuie pour choisir les fichiers",
 	"Not uploaded": "Non téléchargé",
 	"{name}: this file type is not allowed.": "{name}: ce type de fichier n'est pas autorisé.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Les fichiers Markdown et les fichiers canvas sont des notes, pas des pièces jointes.",
 	"{name}: over this link's limit.": "{name}: dépassement de la limite de ce lien.",
 	"{files} and {bytes} left": "{files} et {bytes} restants",
 	"{done} of {total} files saved": "{done} fichiers sur {total} sauvegardés",
@@ -1413,10 +1416,11 @@ export default {
 		"Ce lien fonctionne jusqu'à {when}, ou pendant {minutes} minutes sans activité.",
 	"Vault owner: {owner}": "Propriétaire du coffre : {owner}",
 	"Try all again": "Réessayer tout",
-	"{count} files skipped: same names and sizes as files in the list.": {
-		one: "{count} fichier ignoré : même nom et taille que les fichiers de la liste.",
-		many: "{count} fichiers ignorés : mêmes noms et tailles que les fichiers de la liste.",
-		other: "{count} fichiers ignorés : mêmes noms et tailles que les fichiers de la liste.",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} fichier non ajouté : déjà présent dans la liste avec les mêmes noms et tailles.",
+		many: "{count} fichiers non ajoutés : déjà présents dans la liste avec les mêmes noms et tailles.",
+		other:
+			"{count} fichiers non ajoutés : déjà présents dans la liste avec les mêmes noms et tailles.",
 	},
 	"{count} files saved": {
 		one: "{count} fichier enregistré",
@@ -1518,7 +1522,6 @@ export default {
 	"This file can't be uploaded.": "Ce fichier ne peut pas être téléchargé.",
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Fichiers trop volumineux",
 	"Not enough storage": "Espace de stockage insuffisant",
 	"There isn't enough room left on your {plan} plan for this file.":
