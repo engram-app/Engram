@@ -142,17 +142,24 @@ async def reload_rejoined(cdp) -> None:
 
 
 def wait_write_stop_on(timeout: float = 90) -> None:
-    """The ledger is filled by DataMigrationsRunner, whose `@reboot` cron entry
-    fires on the first full minute after boot, up to 60 s in. A shard can get
-    here sooner (run 50967268489: gave up 7 s before that minute)."""
     deadline = time.monotonic() + timeout
     while not write_stop_on():
         assert time.monotonic() < deadline, (
             "precondition: Engram.Folders.WriteStop.on?() never read true "
-            "(rollback floor, note_name ledger or fleet readiness), so the server "
-            "refuses folder moves and no uncascaded read path is exercised"
+            "(note_name ledger), so the server refuses folder moves and no "
+            "uncascaded read path is exercised"
         )
-        time.sleep(1)
+        time.sleep(0.5)
+
+
+def finish_boot_migrations() -> None:
+    """Run DataMigrationsRunner now instead of at its `@reboot` cron tick (the
+    first full minute after boot), then wait until folders can move. The job is
+    unique, so a tick that lands meanwhile adds no second one."""
+    if write_stop_on():
+        return
+    backend_rpc("{:ok, _} = Oban.insert(Engram.Workers.DataMigrationsRunner.new(%{}))")
+    wait_write_stop_on()
 
 
 # -- server oracles -----------------------------------------------------------
