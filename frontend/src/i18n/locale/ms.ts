@@ -1665,8 +1665,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Simpan kedua-duanya dan pindahkan dengan menambahkan nombor pada nama.",
 	"Keep both": "Kekalkan keduanya",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} sudah mempunyai fail dengan nama {count} tersebut",
+	"{count} files have names already used in {folder}": {
+		other: "{count} fail mempunyai nama yang sudah digunakan dalam {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "Fail-fail {count} ini akan berkongsi nama dengan fail lain dalam {folder}",

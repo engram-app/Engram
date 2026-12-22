@@ -1814,11 +1814,17 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Сохраните оба файла и переместите их, добавив номер к имени.",
 	"Keep both": "Сохраняйте оба",
+	"{count} files have names already used in {folder}": {
+		one: "{count} файл имеет имена, уже используемые в {folder}",
+		few: "{count} файла имеют имена, уже используемые в {folder}",
+		many: "{count} файлов имеют имена, уже используемые в {folder}",
+		other: "{count} файла имеют имена, уже используемые в {folder}",
+	},
 	"These {count} files would share a name with others in {folder}": {
-		one: "Эти {count} файла будут иметь такое же имя, как и другие в {folder}",
-		few: "Эти {count} файла будут иметь такое же имя, как и другие в {folder}",
+		one: "Эти {count} файла имели бы такое же имя, как и другие в {folder}",
+		few: "Эти {count} файла имели бы такое же имя, как и другие в {folder}",
 		many: "Эти {count} файлов будут иметь такое же имя, как и другие в {folder}",
-		other: "Эти файлы размером {count} МБ будут иметь такое же имя, как и другие в {folder}",
+		other: "Эти {count} файла имели бы такое же имя, как и другие в {folder}",
 	},
 	"Rename file": "Переименовать файл",
 	"Rename folder": "Переименовать папку",

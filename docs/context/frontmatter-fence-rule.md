@@ -11,6 +11,8 @@ _Last verified: 2026-11-11 (PR #2564, issue #1884)_
 ## Why the web app is TS, not wasm
 A wasm build of the Rust rule was tried and dropped (PR #2564 review). The only web caller is genesis, a TS fallback would still have to exist (no WebAssembly, CSP), so wasm bought no single source of truth: only a committed binary, a CI rebuild step, `'wasm-unsafe-eval'` in the CSP, and a bug (`TextDecoder` strips a leading BOM by default, so a BOM right after a fence vanished). The shared fixture table is what keeps the copies equal. Revisit only if a web caller needs Rust-only behaviour.
 
+This applies to the fence split only. The web app now loads `engram_core.wasm` anyway (attachment formats), and the canonical block writer runs through it (#3036, `canonical-frontmatter.md`).
+
 ## The rule
 - Open: byte 0, a line that is exactly `---`, LF or CRLF.
 - Close: the first later line that is `---` plus optional spaces/tabs, then LF, CRLF or end of text. `---foo`, `----` and `---` plus other whitespace (U+180E) do not close.

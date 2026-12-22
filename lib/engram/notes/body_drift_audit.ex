@@ -27,11 +27,21 @@ defmodule Engram.Notes.BodyDriftAudit do
       `mismatch_ids` lists the first #{100} as HMAC digests.
     * `tail`: notes with state AND update-log rows. The stored body lags the
       tail by design, so these compare the state-only text and count apart
-      (`matched`, `mismatched`, `unexplained`).
+      (`matched`, `mismatched`, `unexplained`). A checkpoint writes both
+      columns together, so `tail.unexplained` is drift too: it must be 0.
+    * `canvas_blank_with_body`: notes, tail or not, whose board is only in
+      `content_ct`. Explained, but dropping `content_ct` would lose the
+      board, so it must be 0 too.
     * `tail_only`: no state, tail rows (genesis inserts, #1339): nothing to
       compare until a checkpoint.
     * `null_state_with_content`: live projectable notes with no state, no
       tail and a non-empty body. Must be 0 before the read switch (item 6).
+    * `not_projectable` / `empty`: live notes with nothing to compare (kept in
+      `content_ct`, or no state and no body).
+    * `live`: every live note, counted on its own once the walk reached the
+      end (0 before). Each scanned note is in exactly one of `compared`,
+      `tail`, `tail_only`, `not_projectable`, `empty`,
+      `null_state_with_content` and `errors`; `scanned` below `live` is a gap.
     * `errors`: reason => count (`:decrypt`, `:unsafe`, `:undecodable`,
       `:owner_missing`, `:error` for a raise).
     * `decode`: per size bucket, derive time p50/p99/max (log2 bins, so the
@@ -42,7 +52,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   `pause_ms:` (default #{50}), and before each page
   `Engram.Backfill.Throttle.pressure/0` (pool queue, long transactions)
   holds the run until the database is quiet. Writes nothing, starts no room
-  or job. Run it on a WORKER node through the maintenance repo:
+  or job. Run it on a WORKER node through the maintenance repo. Prod has no
+  rpc access: there the `body_drift_audit` flag runs it
+  (`Engram.Workers.BodyDriftAuditRun`, in hops through `advance/2`). Where
+  there is a shell:
 
       bin/engram rpc 'Engram.Notes.BodyDriftAudit.run() |> IO.inspect(limit: :infinity)'
       bin/engram rpc 'Engram.Notes.BodyDriftAudit.run(limit: 5000, after_id: "<last_id>") |> IO.inspect()'
@@ -54,6 +67,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   alias Engram.Backfill.Throttle
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
+  alias Engram.DataMigration
   alias Engram.Logger.Metadata
   alias Engram.Notes.{BodyDrift, BodyShadow, CrdtText, CrdtUpdateLog, Location, Note}
   alias Engram.Notes.{NoteBody, NoteScan}
@@ -65,6 +79,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   @pause_ms 50
   @hold_ms 5_000
   @progress_every 1_000
+  @count_timeout_ms 60_000
   # Hashed ids kept (and logged) for root-causing; the count is exact anyway.
   @max_mismatch_ids 100
 
@@ -82,8 +97,15 @@ defmodule Engram.Notes.BodyDriftAudit do
   the next. Options: `batch:`, `pause_ms:`, `hold_ms:` (wait while the
   database is under pressure), `progress_every:`.
   """
-  @spec run(keyword()) :: {:ok, map()} | {:error, :no_maintenance_repo}
+  # No @spec: dialyzer's :underspecs flags `{:ok, map()}` against the result map.
   def run(opts \\ []) do
+    with {:ok, {status, acc}} <- scan(opts, empty(), Keyword.get(opts, :after_id)) do
+      log_summary(snapshot(acc), if(status == :walked, do: :completed, else: :limited))
+      {:ok, finish(acc)}
+    end
+  end
+
+  defp scan(opts, acc, after_id) do
     with :ok <- NoteScan.guard() do
       # Every note is compared here; its reads are not shadow samples.
       :ok = BodyShadow.skip_in_this_process()
@@ -94,14 +116,41 @@ defmodule Engram.Notes.BodyDriftAudit do
         :telemetry.attach(handler, [:engram, :nif, :call, :stop], &__MODULE__.peak_handler/4, me)
 
       try do
-        result = walk(opts, empty(), Keyword.get(opts, :after_id), Keyword.get(opts, :limit))
-        log_summary(result)
-        {:ok, finish(result)}
+        {:ok, walk(opts, acc, after_id, Keyword.get(opts, :limit))}
       after
         _ = :telemetry.detach(handler)
       end
     end
   end
+
+  @doc """
+  The snapshot of a run that has scanned nothing, for `advance/2`.
+  """
+  @spec new() :: map()
+  def new, do: snapshot(empty())
+
+  @doc """
+  One hop of a resumable run: scans on from `snapshot` (first `new/0`) and
+  returns the new cumulative snapshot, a small JSON map of counts plus the raw
+  `last_id` cursor (to store, never to log). `:walked` means every live note
+  was scanned; `:stopped` that a hook ended the hop first.
+
+  Hooks, both 0-arity: `continue?:` is asked before each page, both after
+  each NOTE (100 large notes can outlast a hop, a deploy's grace and the job
+  timeout; a hop still scans at least one note), and both while the pressure
+  gate holds. Otherwise the options of `run/1`.
+  """
+  @spec advance(map(), keyword()) ::
+          {:walked | :stopped, map()} | {:error, :no_maintenance_repo}
+  def advance(snapshot, opts \\ []) do
+    acc = restore(snapshot)
+
+    with {:ok, {status, acc}} <- scan(opts, acc, acc.last_id), do: {status, snapshot(acc)}
+  end
+
+  @doc "The summary line of a run that scanned every live note."
+  @spec log_completed(map(), keyword()) :: :ok
+  def log_completed(snapshot, extra \\ []), do: log_summary(snapshot, :completed, extra)
 
   @doc false
   # Records the native peak of this process's crdt_text calls (telemetry
@@ -126,6 +175,10 @@ defmodule Engram.Notes.BodyDriftAudit do
       tail: %{matched: 0, mismatched: 0, unexplained: 0},
       tail_only: 0,
       null_state_with_content: 0,
+      not_projectable: 0,
+      empty: 0,
+      live: 0,
+      canvas_blank_with_body: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{},
@@ -133,26 +186,52 @@ defmodule Engram.Notes.BodyDriftAudit do
     }
   end
 
-  defp walk(_opts, acc, _after_id, 0), do: acc
+  # `{:walked, acc}` past the last note, `{:stopped, acc}` when the limit or
+  # a hook of `advance/2` ended the walk first.
+  defp walk(_opts, acc, _after_id, 0), do: {:stopped, acc}
 
   defp walk(opts, acc, after_id, limit) do
-    hold(opts)
+    if asked?(opts, :continue?, true) and hold(opts) == :ok,
+      do: walk_page(opts, acc, after_id, limit),
+      else: {:stopped, acc}
+  end
+
+  defp walk_page(opts, acc, after_id, limit) do
     batch = NoteScan.positive(opts, :batch, @batch)
     batch = if limit, do: min(batch, limit), else: batch
 
     case page(opts, after_id, batch) do
       [] ->
-        acc
+        {:walked, %{acc | live: count_live(opts)}}
 
       rows ->
-        acc = Enum.reduce(rows, acc, &tally(&1, &2, opts))
-        Process.sleep(Keyword.get(opts, :pause_ms, @pause_ms))
-        walk(opts, acc, acc.last_id, limit && limit - length(rows))
+        case tally_page(rows, acc, opts) do
+          {:stopped, acc} ->
+            {:stopped, acc}
+
+          {:page_done, acc} ->
+            Process.sleep(Keyword.get(opts, :pause_ms, @pause_ms))
+            walk(opts, acc, acc.last_id, limit && limit - length(rows))
+        end
     end
   end
 
+  # `last_id` moves with every note, so stopping inside a page loses nothing.
+  defp tally_page(rows, acc, opts) do
+    Enum.reduce_while(rows, {:page_done, acc}, fn row, {_, acc} ->
+      acc = tally(row, acc, opts)
+
+      if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
+        do: {:cont, {:page_done, acc}},
+        else: {:halt, {:stopped, acc}}
+    end)
+  end
+
+  defp asked?(opts, hook, default), do: Keyword.get(opts, hook, fn -> default end).()
+
   # Before each page: wait while the app pool queues or a long transaction
-  # is open (the same gate as every paced backfill).
+  # is open (the same gate as every paced backfill). `:stop` when a hook ends
+  # the hop meanwhile.
   defp hold(opts) do
     case Throttle.pressure() do
       nil ->
@@ -165,8 +244,23 @@ defmodule Engram.Notes.BodyDriftAudit do
         )
 
         Process.sleep(Keyword.get(opts, :hold_ms, @hold_ms))
-        hold(opts)
+
+        if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
+          do: hold(opts),
+          else: :stop
     end
+  end
+
+  defp live_notes(opts) do
+    query = from(n in Note, where: n.kind == "note" and is_nil(n.deleted_at))
+    if id = opts[:user_id], do: where(query, [n], n.user_id == ^id), else: query
+  end
+
+  # One O(live notes) count per finished walk, never per page.
+  defp count_live(opts) do
+    Repo.cross_tenant(fn ->
+      Repo.maintenance().aggregate(live_notes(opts), :count, timeout: @count_timeout_ms)
+    end)
   end
 
   # One keyset page of `{user, vault, note_id, has_tail}` off the maintenance
@@ -174,15 +268,13 @@ defmodule Engram.Notes.BodyDriftAudit do
   # presence in batched reads, never one per note.
   defp page(opts, after_id, batch) do
     query =
-      from(n in Note,
-        where: n.kind == "note" and is_nil(n.deleted_at),
+      from(n in live_notes(opts),
         order_by: n.id,
         limit: ^batch,
         select: {n.user_id, n.vault_id, n.id}
       )
 
     query = if after_id, do: where(query, [n], n.id > ^after_id), else: query
-    query = if id = opts[:user_id], do: where(query, [n], n.user_id == ^id), else: query
 
     rows = NoteScan.owned(query)
     ids = Enum.map(rows, &elem(&1, 2))
@@ -273,8 +365,11 @@ defmodule Engram.Notes.BodyDriftAudit do
     }
 
     case o.class do
-      c when c in [:other, :empty] ->
-        acc
+      :other ->
+        bump(acc, :not_projectable)
+
+      :empty ->
+        bump(acc, :empty)
 
       :tail_only ->
         %{acc | tail_only: acc.tail_only + 1}
@@ -283,16 +378,26 @@ defmodule Engram.Notes.BodyDriftAudit do
         %{acc | null_state_with_content: acc.null_state_with_content + 1}
 
       c ->
-        acc |> timing(o) |> outcome(c, o, note_id)
+        acc |> timing(o) |> stored_only(c) |> outcome(c, o, note_id)
     end
   end
 
-  defp outcome(acc, class, %{tail?: true}, _note_id) do
+  # The board is only in `content_ct`: counted with or without a tail.
+  defp stored_only(acc, :canvas_blank_with_body), do: bump(acc, :canvas_blank_with_body)
+  defp stored_only(acc, _class), do: acc
+
+  defp outcome(acc, class, %{tail?: true} = o, note_id) do
     tail =
       case class do
-        :match -> Map.update!(acc.tail, :matched, &(&1 + 1))
-        :unexplained -> acc.tail |> bump(:mismatched) |> bump(:unexplained)
-        _explained -> bump(acc.tail, :mismatched)
+        :match ->
+          bump(acc.tail, :matched)
+
+        :unexplained ->
+          :ok = warn_mismatch(acc.tail.unexplained, o, HMAC.hash_id(note_id))
+          acc.tail |> bump(:mismatched) |> bump(:unexplained)
+
+        _explained ->
+          bump(acc.tail, :mismatched)
       end
 
     %{acc | tail: tail}
@@ -317,17 +422,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp unexplained(acc, o, note_id) do
     hashed = HMAC.hash_id(note_id)
 
-    if acc.unexplained < @max_mismatch_ids do
-      Logger.warning(
-        "body drift audit mismatch",
-        Metadata.with_category(:warning, :data,
-          note_hmac: hashed,
-          kind: o.kind,
-          size_bucket: o.bucket
-        )
-        |> Metadata.ship_to_loki()
-      )
-    end
+    :ok = warn_mismatch(acc.unexplained, o, hashed)
 
     %{
       acc
@@ -339,6 +434,21 @@ defmodule Engram.Notes.BodyDriftAudit do
             else: acc.mismatch_ids
           )
     }
+  end
+
+  # `seen`: how many of its kind (tail or not) were logged before it.
+  defp warn_mismatch(seen, _o, _hashed) when seen >= @max_mismatch_ids, do: :ok
+
+  defp warn_mismatch(_seen, o, hashed) do
+    Logger.warning(
+      "body drift audit mismatch",
+      Metadata.with_category(:warning, :data,
+        note_hmac: hashed,
+        kind: o.kind,
+        size_bucket: o.bucket
+      )
+      |> Metadata.ship_to_loki()
+    )
   end
 
   defp timing(acc, %{us: us, peak: peak, bucket: bucket, clients: clients}) do
@@ -415,30 +525,93 @@ defmodule Engram.Notes.BodyDriftAudit do
     Enum.find_value(@client_buckets, "1000+", fn {max, name} -> if n <= max, do: name end)
   end
 
+  # The resumable part of the accumulator: every count the summary line and
+  # the metrics report. Timings, kinds and the hashed id list are `run/1`'s
+  # alone (an unexplained id is logged when it is found).
+  @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
+               not_projectable empty live canvas_blank_with_body)a
+  @tail ~w(matched mismatched unexplained)a
+
+  defp snapshot(acc) do
+    acc
+    |> Map.take(@counters)
+    |> Map.new(fn {key, n} -> {to_string(key), n} end)
+    |> Map.merge(%{
+      "tail" => by_label(acc.tail),
+      "classes" => by_label(acc.classes),
+      "errors" => by_label(acc.errors),
+      "last_id" => acc.last_id
+    })
+  end
+
+  defp restore(snapshot) do
+    empty()
+    |> Map.merge(Map.new(@counters, &{&1, Map.fetch!(snapshot, to_string(&1))}))
+    |> Map.merge(%{
+      tail: Map.new(@tail, &{&1, Map.fetch!(snapshot["tail"], to_string(&1))}),
+      # Labels stay strings: `by_label/1` merges them with this hop's atoms.
+      classes: snapshot["classes"],
+      errors: snapshot["errors"],
+      last_id: snapshot["last_id"]
+    })
+  end
+
+  defp by_label(counts) do
+    Enum.reduce(counts, %{}, fn {label, n}, acc ->
+      Map.update(acc, to_string(label), n, &(&1 + n))
+    end)
+  end
+
   defp progress(acc) do
     Logger.info(
       "body drift audit progress",
-      Metadata.with_category(:info, :data, counts(acc)) |> Metadata.ship_to_loki()
+      DataMigration.progress_metadata(counts(snapshot(acc)))
     )
   end
 
-  defp log_summary(acc) do
+  defp log_summary(snapshot, result, extra \\ []) do
     Logger.info(
       "body drift audit done",
-      Metadata.with_category(:info, :data, counts(acc)) |> Metadata.ship_to_loki()
+      DataMigration.progress_metadata([result: result] ++ counts(snapshot) ++ extra)
     )
   end
 
-  defp counts(acc) do
+  @doc "A snapshot's counts as log metadata: numbers, class names and an HMAC'd cursor."
+  @spec counts(map()) :: keyword()
+  def counts(snapshot) do
     [
-      scanned: acc.scanned,
-      compared: acc.compared,
-      mismatched: acc.mismatched,
-      unexplained: acc.unexplained,
-      tail_mismatched: acc.tail.mismatched,
-      null_state: acc.null_state_with_content,
-      unreadable: Enum.sum(Map.values(acc.errors)),
-      last_id_hmac: acc.last_id && HMAC.hash_id(acc.last_id)
+      live: snapshot["live"],
+      scanned: snapshot["scanned"],
+      compared: snapshot["compared"],
+      matched: snapshot["matched"],
+      mismatched: snapshot["mismatched"],
+      unexplained: snapshot["unexplained"],
+      tail_matched: snapshot["tail"]["matched"],
+      tail_mismatched: snapshot["tail"]["mismatched"],
+      tail_unexplained: tail_unexplained(snapshot),
+      tail_only: snapshot["tail_only"],
+      not_projectable: snapshot["not_projectable"],
+      empty: snapshot["empty"],
+      null_state: snapshot["null_state_with_content"],
+      canvas_blank_with_body: snapshot["canvas_blank_with_body"],
+      unreadable: errors(snapshot),
+      classes: labels(snapshot["classes"]),
+      error_reasons: labels(snapshot["errors"]),
+      last_id_hmac: snapshot["last_id"] && HMAC.hash_id(snapshot["last_id"])
     ]
   end
+
+  @doc "How many notes of a snapshot could not be read."
+  # No @spec: dialyzer types the sum of an untyped map's values as `number()`.
+  def errors(snapshot), do: snapshot["errors"] |> Map.values() |> Enum.sum()
+
+  @doc "How many notes had update-log rows on top of their state (compared apart)."
+  # No @spec, same reason as `errors/1`.
+  def tail(%{"tail" => tail}), do: tail["matched"] + tail["mismatched"]
+
+  @doc "How many of those mismatch with no known cause."
+  @spec tail_unexplained(map()) :: non_neg_integer()
+  def tail_unexplained(%{"tail" => tail}), do: tail["unexplained"]
+
+  defp labels(counts), do: Enum.map_join(Enum.sort(counts), " ", fn {k, n} -> "#{k}=#{n}" end)
 end

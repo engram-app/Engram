@@ -4,8 +4,9 @@ import { LOCALES, type Locale } from "@/i18n/locales";
 import type { MsgKey } from "@/i18n/ui-text";
 import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
+import type { FrontmatterEmit } from "../lib/engram-core";
 import { coerceValue, type PropertyType } from "../viewer/property-types";
-import { emitFrontmatter, uniqueKeys } from "./frontmatter-codec";
+import { type ParsedFrontmatter, parseFrontmatter, uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
 	text: "",
@@ -22,7 +23,7 @@ const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
  * Checking `values` alone is NOT enough: a DEGRADED key — one whose YAML we
  * could not model, kept verbatim — lives in `order` and the raw map and
  * deliberately never appears in `values`. Waving one of those through puts the
- * name in `order` twice, and since `emitFrontmatter` gives raws precedence the
+ * name in `order` twice, and since the emitter gives raws precedence the
  * other property's value stops being emitted at all. That corruption then
  * materialises and syncs out to the vault.
  */
@@ -36,6 +37,27 @@ function positionsOf(order: Y.Array<string>, key: string): number[] {
 
 function isTaken(doc: Y.Doc, key: string): boolean {
 	return frontmatterMaps(doc).values.has(key) || rawMap(doc).has(key);
+}
+
+/** The order after an edit: the text's own when the user changed it, minus
+ *  keys gone from the doc, plus keys that arrived since `base`. */
+function nextOrder(
+	current: string[],
+	parsed: ParsedFrontmatter,
+	base: ParsedFrontmatter | null,
+	live: (key: string) => boolean,
+): string[] {
+	if (base === null) {
+		return parsed.order;
+	}
+	if (
+		base.order.length === parsed.order.length &&
+		base.order.every((k, i) => k === parsed.order[i])
+	) {
+		return current;
+	}
+	const known = new Set([...parsed.order, ...base.order]);
+	return [...parsed.order.filter(live), ...current.filter((k) => !known.has(k))];
 }
 
 // The named fields' localized key names (translategemma, locale/keys/*.json): the
@@ -370,48 +392,91 @@ export function readRaws(doc: Y.Doc): Record<string, string> {
 }
 
 /** Emit the frontmatter block (inner YAML, no fences) from the live maps. */
-export function emitFrontmatterText(doc: Y.Doc): string {
+export function emitFrontmatterText(doc: Y.Doc, emit: FrontmatterEmit): string {
 	const { values } = frontmatterMaps(doc);
 	const valuesRec: Record<string, string> = {};
 	values.forEach((v, k) => {
 		valuesRec[k] = v;
 	});
-	return emitFrontmatter(keyOrder(doc), valuesRec, readRaws(doc));
+	return emit(keyOrder(doc), valuesRec, readRaws(doc));
+}
+
+/**
+ * The emitted block read back: what an edit of that text starts from. When one
+ * degraded span is no YAML the block cannot be read whole, so each property is
+ * read alone; an unreadable one gets "" (never JSON), so fixing it is a change.
+ */
+export function readEmitted(doc: Y.Doc, emit: FrontmatterEmit): ParsedFrontmatter {
+	const whole = parseFrontmatter(emitFrontmatterText(doc, emit));
+	if (whole !== null) {
+		return whole;
+	}
+	const { values } = frontmatterMaps(doc);
+	const raws = rawMap(doc);
+	const entries = keyOrder(doc).flatMap((key): [string, string][] => {
+		const value = values.get(key);
+		const raw = raws.get(key);
+		const block = emit(
+			[key],
+			value === undefined ? {} : { [key]: value },
+			raw === undefined ? {} : { [key]: raw },
+		);
+		const one = parseFrontmatter(block);
+		return one === null ? [[key, ""]] : Object.entries(one.values);
+	});
+	return { order: entries.map(([key]) => key), values: Object.fromEntries(entries) };
 }
 
 /**
  * Apply a parsed frontmatter block to the Y.Map with a MINIMAL per-key diff, in
- * one transaction. `parsed.values` are canonical-JSON strings (from
- * parseFrontmatter) and are stored as-is — do NOT re-JSON.stringify. A concurrent
- * pill edit to an untouched key is never clobbered; keys held in frontmatter_raw
- * are preserved. Types are left to the pills.
+ * one transaction. `parsed.values` are JSON strings (from parseFrontmatter) and
+ * are stored as-is, do NOT re-JSON.stringify.
+ *
+ * `base` is the block the text was edited from. A key that reads the same in
+ * both was not touched: its stored value stays (reading the emitted text back
+ * can change it: the text ".5" is written plain and reads as a number), and a
+ * property another client changed, added or removed meanwhile is not undone.
+ * For the same reason a value with no order entry is never taken for removed: it
+ * is in no `base`, and is often the last copy of a dropped property (Engram#3139).
+ * Null when there is no base: every key counts as touched.
+ *
+ * Keys held in frontmatter_raw are preserved unless touched. Types are left to the pills.
  */
 export function applyParsedFrontmatter(
 	doc: Y.Doc,
-	parsed: { order: string[]; values: Record<string, string> },
+	parsed: ParsedFrontmatter,
+	base: ParsedFrontmatter | null = null,
 ): void {
 	const { values, order } = frontmatterMaps(doc);
 	const raws = rawMap(doc);
 	doc.transact(() => {
-		for (const key of Object.keys(parsed.values)) {
-			const next = parsed.values[key]!;
-			if (values.get(key) !== next) {
+		for (const [key, next] of Object.entries(parsed.values)) {
+			const touched = !(base && Object.hasOwn(base.values, key) && base.values[key] === next);
+			if (touched && values.get(key) !== next) {
 				values.set(key, next);
 			}
+			// The user rewrote a degraded key: its raw span would win over the edit.
+			if (touched && base) {
+				raws.delete(key);
+			}
 		}
-		for (const key of [...values.keys()]) {
-			if (!(key in parsed.values || raws.has(key))) {
+		const removed = (key: string) =>
+			!Object.hasOwn(parsed.values, key) && (base === null || Object.hasOwn(base.values, key));
+		for (const key of [...values.keys(), ...raws.keys()]) {
+			// With a base the user saw the degraded key and took it out. A span left
+			// behind would keep its name taken.
+			if (removed(key) && (base !== null || !raws.has(key))) {
 				values.delete(key);
+				raws.delete(key);
 			}
 		}
 		// Compared as readers see it: a duplicate alone is not a change to write.
 		const current = keyOrder(doc);
-		const changed =
-			current.length !== parsed.order.length || current.some((k, i) => k !== parsed.order[i]);
-		if (changed) {
+		const next = nextOrder(current, parsed, base, (key) => values.has(key) || raws.has(key));
+		if (current.length !== next.length || current.some((k, i) => k !== next[i])) {
 			order.delete(0, order.length);
-			if (parsed.order.length > 0) {
-				order.insert(0, parsed.order);
+			if (next.length > 0) {
+				order.insert(0, next);
 			}
 		}
 	});

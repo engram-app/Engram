@@ -1,15 +1,17 @@
 //! `Frontmatter.parse/1` for the common shape of a frontmatter block, ported
-//! as rules (like meta.rs), not a YAML parser. The definition stays
-//! YamlElixir (yamerl, core schema): this module only answers when it is sure
-//! of yamerl's result, and returns None for anything else so the caller falls
-//! back to YamlElixir. Pinned by test/engram/native/frontmatter_parse_test.exs,
-//! which diffs both on generated blocks.
+//! as rules (like meta.rs), not a YAML parser. The definition stays yamerl
+//! (core schema, `Frontmatter.parse_yaml/1`): this module only answers when it
+//! is sure of yamerl's result, and returns None for anything else so the
+//! caller falls back to it. Pinned by
+//! test/engram/native/frontmatter_parse_test.exs, which diffs both on
+//! generated blocks.
 //!
-//! Accepted: column-0 `key: value` lines, where the value is a one-line plain,
-//! single- or double-quoted scalar, a one-line flow list of such scalars, or
-//! empty (null, or a block list of one-line scalars below it); blank and
-//! comment lines. Everything else (nested maps, block or multi-line scalars,
-//! anchors, tags, floats, directives, tabs, CR) is None.
+//! Accepted: column-0 `key: value` lines, where the key is plain or quoted and
+//! the value is a one-line plain, single- or double-quoted scalar, a one-line
+//! flow list of such scalars, or empty (null, or a block list of one-line
+//! scalars below it); blank and comment lines. Everything else (nested maps,
+//! block or multi-line scalars, anchors, tags, floats, directives, tabs, CR)
+//! is None.
 //!
 //! A repeated key keeps its first value and position, as YamlElixir does
 //! (yamerl keeps the first) and as the canonical emit dedupes the key order
@@ -40,10 +42,8 @@ pub fn parse(block: &str) -> Option<Vec<(String, String)>> {
         if line.starts_with(' ') || line.starts_with("---") || line.starts_with("...") {
             return None;
         }
-        let colon = line.find(':')?;
-        let key = &line[..colon];
-        let rest = &line[colon + 1..];
-        if !(rest.is_empty() || rest.starts_with(' ')) || !plain_key(key) {
+        let (key, rest) = key(line)?;
+        if !(rest.is_empty() || rest.starts_with(' ')) {
             return None;
         }
         let value = rest.trim_start_matches(' ');
@@ -57,8 +57,8 @@ pub fn parse(block: &str) -> Option<Vec<(String, String)>> {
         };
         // The later value of a repeated key is parsed (it must still be a
         // shape these rules read) and dropped: the first one wins.
-        if seen.insert(key) {
-            out.push((key.to_string(), json));
+        if seen.insert(key.clone()) {
+            out.push((key, json));
         }
     }
     Some(out)
@@ -77,9 +77,22 @@ fn skippable(line: &str) -> bool {
     t.is_empty() || t.starts_with('#')
 }
 
-/// A key the rules can read: plain, a string under the core schema, not the
-/// `<<` merge key, short enough to be an implicit key, and found by
-/// `top_level_key_order/2`'s `^([^\s:][^:]*):` exactly as written.
+/// A line's key as text and what follows its colon. A quoted key is the
+/// string it spells, whatever it holds (`"yes"`, `'2024'`, `"a: b"`), which
+/// is also how the canonical emit writes any key that needs quotes.
+fn key(line: &str) -> Option<(String, &str)> {
+    if line.starts_with(['"', '\'']) {
+        let (text, rest) = quoted(line)?;
+        let rest = rest.strip_prefix(':')?;
+        let readable = !text.is_empty() && text != "<<" && line.len() - rest.len() <= 512;
+        return readable.then_some((text, rest));
+    }
+    let (key, rest) = line.split_once(':')?;
+    plain_key(key).then(|| (key.to_string(), rest))
+}
+
+/// An unquoted key the rules can read: a string under the core schema, not
+/// the `<<` merge key, short enough to be an implicit key.
 fn plain_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 512
@@ -377,6 +390,34 @@ mod tests {
         );
         // The later value must still be a shape these rules read.
         assert_eq!(parse("a: 1\na:\n  b: c\n"), None);
+    }
+
+    #[test]
+    fn a_quoted_key_is_the_text_it_spells() {
+        let b = "\"yes\": 1\n'2024': x\n\"a: b\": 2\n'it''s': 3\n\"q\\\"\\u00e9\":\n  - y\nt: 4\n";
+        assert_eq!(
+            parse(b),
+            kv(&[
+                ("yes", "1"),
+                ("2024", "\"x\""),
+                ("a: b", "2"),
+                ("it's", "3"),
+                ("q\"é", "[\"y\"]"),
+                ("t", "4"),
+            ])
+        );
+        // The same property quoted and plain: the first wins.
+        assert_eq!(parse("a: 1\n\"a\": 2\n"), kv(&[("a", "1")]));
+        for b in [
+            "\"a\" : 1\n",
+            "\"a\":1\n",
+            "\"\": 1\n",
+            "'<<': 1\n",
+            "\"a: 1\n",
+            "\"a\"\n",
+        ] {
+            assert_eq!(parse(b), None, "{b:?}");
+        }
     }
 
     #[test]

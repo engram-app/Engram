@@ -52,6 +52,13 @@ defmodule Engram.ServiceConfig.FlagsTest do
       assert ServiceConfig.get(:client_logs_stop_writes, :default) == true
     end
 
+    test "an empty document counts as loaded; no read yet does not" do
+      use_source({:file, "/nonexistent/service_flags.json"})
+      refute Flags.loaded?()
+      capture_log(fn -> start_flags(%{}) end)
+      assert Flags.loaded?()
+    end
+
     test "with flags loaded, a non-flag key keeps its DB row; the file cannot set it" do
       :ok = ServiceConfig.override(:index_rebuild, "dry_run", by: "t")
 
