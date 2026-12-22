@@ -152,7 +152,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `KWSEARCH_CA_FILE` | unset | CA bundle the kwsearch listener certificate must chain to (`verify_peer`). Ignored when `KWSEARCH_CA_PEM` is set. |
 | `KWSEARCH_CA_PEM` | unset | The same CA as inline PEM (for a secret injected as env, e.g. ECS `secrets`); wins over `KWSEARCH_CA_FILE`. A value holding no certificate refuses to boot. Public cert, not secret, but usually stored beside the token keys. |
 | `KWSEARCH_TOKEN_KEYS` |, (required with `KEYWORD_FEED=on`) | HMAC keys for the per-request kwsearch tokens: `current` or `current,next` during a rotation. Secret. |
-| `KWSEARCH_TIMEOUT_MS` | `1000` | kwsearch search receive timeout; past it hybrid search goes dense-only. |
+| `KWSEARCH_TIMEOUT_MS` | `1000` | kwsearch search receive timeout; past it a search reads the sparse store for its keyword leg (hybrid goes dense-only only if that fails too). |
 | `KWSEARCH_BREAKER_FAILURES` | `5` | kwsearch legs in a row that time out, 5xx, 429 or fail to connect before the circuit breaker opens (`KeywordStore.Tantivy.Breaker`). |
 | `KWSEARCH_BREAKER_OPEN_MS` | `30000` | How long the open breaker skips kwsearch (searches go straight to the fallback) before one probe leg. |
 | `KWSEARCH_FEED_MAX_AGE_H` | `48` | Hard maximum age of a `keyword_feed` row (`TrimKeywordFeed`). The F2 horizon, confirmed by Todd 2026-11-26 (applied rows go after 10 minutes). |

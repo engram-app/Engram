@@ -27,7 +27,10 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
       tombstone in kwsearch.
 
   A note that is gone or trashed when read is pushed with an empty point set
-  (the reconcile's orphan repair); one never seen anywhere is skipped. Every
+  (the reconcile's orphan repair); one never seen anywhere is skipped. A
+  chunk row that matches none of the note's chunks is covered by the text no
+  row matched (`Indexing.keyword_docs/3`); an edited note's stays in `keep`
+  with no doc until its own pass. `Tantivy.Unmatched` counts both. Every
   query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
@@ -35,6 +38,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Client
+  alias Engram.KeywordStore.Tantivy.Unmatched
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
@@ -81,6 +85,8 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         end
       end)
 
+    :ok = report_unmatched(user, notes, read.notes)
+
     notes
     |> Enum.reverse()
     |> Enum.flat_map(&parts/1)
@@ -101,6 +107,16 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
           {:halt, error}
       end
     end)
+  end
+
+  defp report_unmatched(user, notes, decrypted) do
+    Unmatched.report(
+      user,
+      for %{note: id, unmatched: n} when n > 0 <- notes do
+        {:ok, note} = Map.fetch!(decrypted, id)
+        {note, n}
+      end
+    )
   end
 
   @doc """
@@ -163,7 +179,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   end
 
   defp gone(nil, _base), do: :skip
-  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
+  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: [], unmatched: 0})}
 
   defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
@@ -174,6 +190,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
+         unmatched: length(keep) - Enum.count(docs, &(not is_map_key(&1, :covered))),
          docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else

@@ -222,6 +222,45 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       assert Enum.all?(points, &(&1["id"] in fed_point_ids(note)))
     end
 
+    # A row without a checksum may have been covered with other text, so its
+    # kept point is fed again (`Indexing`, Engram#3157): to kwsearch alone.
+    test "kept points fed again reach kwsearch only and leave the stamp alone", ctx do
+      pad = String.duplicate("filler words here ", 40)
+      content = Enum.map_join(~w(Alpha Beta Gamma), "\n\n", &"## #{&1}\n\n#{&1} #{pad}")
+
+      [old, current] =
+        for path <- ["old.md", "current.md"] do
+          note = write(ctx, content, path)
+          assert :ok = embed(ctx, note)
+          note
+        end
+
+      Repo.query!("UPDATE chunk_points SET slice_sum = NULL WHERE note_id = $1", [
+        Ecto.UUID.dump!(old.id)
+      ])
+
+      clear_feed()
+
+      [{old_sent, old_kept}, {_sent, current_kept}] =
+        for {note, path} <- [{old, "old.md"}, {current, "current.md"}] do
+          before = stored_point_ids(note)
+          _ = sent()
+          write(ctx, content <> "\n\n## Delta\n\nDelta #{pad}", path)
+          assert :ok = embed(ctx, note)
+          {points, []} = sent()
+          assert Enum.all?(points, &(Map.keys(&1["vector"]) == ["dense"]))
+          {Enum.map(points, & &1["id"]), Enum.filter(before, &(&1 in stored_point_ids(note)))}
+        end
+
+      assert length(old_kept) == 3
+      refute Enum.any?(old_kept, &(&1 in old_sent))
+      assert fed_point_ids(old) == stored_point_ids(old)
+      refute Enum.any?(current_kept, &(&1 in fed_point_ids(current)))
+      refute_received {:keyword_store, :index, _}
+      assert stamp(old) == stamp(current)
+      assert stamp(old) < 0
+    end
+
     # OrphanSweep re-indexes a note whose chunk rows name a point Qdrant does
     # not hold, so a keyword-only chunk keeps its point, with no vector.
     test "a keyword-only chunk still gets its point, with an empty vector map", ctx do
