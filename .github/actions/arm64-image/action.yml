@@ -52,12 +52,9 @@ runs:
         provenance: false
         sbom: false
         tags: engram:arm64-smoke
+        # Read only: verify.yml's export-image-cache writes it. The package is
+        # public, so PRs (forks too) read it without a login.
         cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-arm64
-        # One GHCR tag, overwritten by main. In the GitHub cache each main push
-        # added ~1.2 GB and pushed the test caches out of its 10 GB. The package
-        # is public, so PRs (forks too) read it without a login. A failed export
-        # must not fail a publish.
-        cache-to: ${{ inputs.push == 'true' && format('type=registry,ref={0}:buildcache-arm64,mode=max,image-manifest=true,ignore-error=true', steps.name.outputs.ghcr_image) || '' }}
         build-args: |
           VITE_GIT_SHA=${{ github.sha }}
           RELEASE_SHA=${{ github.sha }}

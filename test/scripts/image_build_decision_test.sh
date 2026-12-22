@@ -125,4 +125,67 @@ else
   echo "FAIL build-and-publish-image and the arm64 action must both call ci/bin/ghcr-image"; fail=1
 fi
 
+# ---- build speed: what the publish waits for, what a layer is keyed on ------
+python3 - "$ROOT" <<'PY' || fail=1
+import re, sys, tomllib, yaml
+from pathlib import Path
+
+root = Path(sys.argv[1])
+bad = 0
+def expect(ok, msg):
+    global bad
+    print(("ok   " if ok else "FAIL ") + msg)
+    bad |= not ok
+
+jobs = yaml.safe_load((root / ".github/workflows/verify.yml").read_text())["jobs"]
+action = yaml.safe_load((root / ".github/actions/arm64-image/action.yml").read_text())
+def builds(steps):
+    return [s["with"] for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+def args(w):
+    lines = (l.strip() for l in w["build-args"].splitlines())
+    return sorted(l for l in lines if l and not l.startswith("#"))
+
+release = builds(jobs["build-and-publish-image"]["steps"]) + builds(action["runs"]["steps"])
+expect(len(release) == 3 and not any("cache-to" in w for w in release),
+       "neither release build exports the layer cache (the mirror would wait for it)")
+
+cache = jobs.get("export-image-cache", {})
+cb = (builds(cache.get("steps", [])) or [{}])[0]
+expect(cb.get("outputs") == "type=cacheonly" and "mode=max" in cb.get("cache-to", "")
+       and "ignore-error=true" in cb.get("cache-to", ""),
+       "export-image-cache writes only the cache")
+expect({m["arch"] for m in cache.get("strategy", {}).get("matrix", {}).get("include", [])} == {"amd64", "arm64"},
+       "export-image-cache covers amd64 and arm64")
+expect(cache.get("continue-on-error") is True, "a failed cache export does not fail the run")
+waits = [n for n, j in jobs.items() if "export-image-cache" in str(j.get("needs", ""))]
+expect(cache and not waits, f"no job waits for export-image-cache {waits}")
+expect(cache.get("if") == jobs["publish-image-arm64"]["if"], "export-image-cache runs when the image builds do")
+# A differing build arg changes the layer keys, so the cache would never hit.
+expect(cb and all(args(w) == args(cb) for w in release), "cache and release builds take the same build args")
+
+# The crates.io layer: keyed on manifests only, and it leaves no workspace
+# crate behind (cargo compares mtimes, so a leftover stub could look fresh).
+df = re.sub(r"\\\n\s*", " ", re.sub(r"^\s*#.*\n", "", (root / "Dockerfile").read_text(), flags=re.M))
+odd = [l[:60] for l in df.splitlines() if l.strip() and not re.match(r"(ARG|FROM|ENV|WORKDIR|COPY|RUN|USER|EXPOSE|ENTRYPOINT|CMD) ", l)]
+expect(not odd, f"every Dockerfile line is an instruction {odd}")
+deps = df[df.index(" AS deps\n"):df.index("FROM ${DEPS_IMAGE} AS builder")]
+builder = df[df.index("FROM ${DEPS_IMAGE} AS builder"):]
+copies = re.findall(r"^COPY (native\S*(?: native\S*)*) native\S*$", deps, flags=re.M)
+srcs = {p for c in copies for p in c.split()}
+members = tomllib.loads((root / "native/Cargo.toml").read_text())["workspace"]["members"]
+want = {"native/Cargo.toml", "native/Cargo.lock", "native/rust-toolchain.toml"} | {f"native/{m}/Cargo.toml" for m in members}
+expect(srcs == want, f"deps stage copies exactly the native manifests (diff: {sorted(srcs ^ want)})")
+names = {m: tomllib.loads((root / f"native/{m}/Cargo.toml").read_text())["package"]["name"] for m in members}
+expect(all(k == v for k, v in names.items()), "each native/ directory is named after its crate (the stub cleanup relies on it)")
+run = next((l for l in deps.splitlines() if l.startswith("RUN") and "-p engram_native" in l), "")
+tail = run.partition("-p engram_native")[2]
+expect('find target -name "*${m%/*}*" -prune -exec rm -rf {} +' in tail and "rm -rf */src" in tail,
+       "stub sources and every stub artifact are deleted in the layer that built them")
+expect("mix.exs" not in deps[:deps.index("-p engram_native")], "a version bump does not rebuild the crates.io layer")
+real = builder.find("COPY native native")
+expect(0 <= real < builder.find("mix compile --force"), "the shipped NIF is built from the real sources")
+expect("grep -q nif_init priv/native/engram_native.so" in builder, "the build fails if the NIF is a stub")
+sys.exit(bad)
+PY
+
 exit "$fail"
