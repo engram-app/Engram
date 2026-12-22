@@ -2,7 +2,7 @@ import { defaultKeymap } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
 import { Annotation, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useT } from "@/i18n/locale-provider";
 import { type ParsedFrontmatter, parseFrontmatter } from "../../crdt/frontmatter-codec";
@@ -67,7 +67,10 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		};
 	}, []);
 
-	useEffect(() => {
+	// Layout, not passive: leaving the page destroys the doc in the page's own
+	// effect cleanup, which React runs before a child's. The save on close has to
+	// come before that, or it is written to a dead doc and never sent.
+	useLayoutEffect(() => {
 		const parent = hostRef.current;
 		if (!parent || typeof emit !== "function") {
 			return;

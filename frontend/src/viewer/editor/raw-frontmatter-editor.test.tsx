@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { act, cleanup, render } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { parseFrontmatter } from "../../crdt/frontmatter-codec";
@@ -235,6 +236,27 @@ describe("RawFrontmatterEditor", () => {
 		const { container, unmount } = await mount(doc);
 		type(container, "a: 2\n");
 		unmount();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "2" });
+	});
+
+	test("an edit still waiting is sent when the page closes the doc on its way out", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a"], { a: "1" });
+		// As NotePage does: its cleanup destroys the doc, and a parent's runs first.
+		function Page() {
+			useEffect(() => () => doc.destroy(), []);
+			return <RawFrontmatterEditor doc={doc} />;
+		}
+		const { container, unmount } = render(<Page />);
+		await act(async () => {
+			await frontmatterEmitter();
+		});
+		const sent = vi.fn();
+		doc.on("update", sent);
+		type(container, "a: 2\n");
+		unmount();
+		settle();
+		expect(sent).toHaveBeenCalledTimes(1);
 		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "2" });
 	});
 
