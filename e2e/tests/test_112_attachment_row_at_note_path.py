@@ -174,9 +174,8 @@ def _delete_note_without_a_trace(api, path: str) -> None:
     note_id = api.wait_for_note_id(path)
     assert api.delete_note(path) == 200
     api.wait_for_note_gone(path)
-    # chunks has no cascade; the other child tables do.
+    # Every child table cascades.
     gone = psql_one(
-        f"DELETE FROM chunks WHERE note_id = '{note_id}'; "
         f"DELETE FROM notes WHERE id = '{note_id}' RETURNING id",
         "drop tombstone",
     )
