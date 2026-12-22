@@ -162,8 +162,10 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
       # which no parser reads as a key: the block then stays text.
       |> filter(&(not String.starts_with?(&1, ":")))
 
-    check all keys <- uniq_list_of(key, min_length: 1, max_length: 5),
-              value <- member_of(["1", "1.5", ~s("x"), ~s(["a"]), ~s({"b":1})]) do
+    check all(
+            keys <- uniq_list_of(key, min_length: 1, max_length: 5),
+            value <- member_of(["1", "1.5", ~s("x"), ~s(["a"]), ~s({"b":1})])
+          ) do
       block = Frontmatter.emit(keys, Map.new(keys, &{&1, value}))
       assert {:ok, ^keys, _, _} = Frontmatter.parse_for_ingest(block)
       assert {:ok, ^keys, _, _} = Frontmatter.parse_for_ingest_yaml(block)
