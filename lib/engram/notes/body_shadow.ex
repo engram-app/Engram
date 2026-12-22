@@ -151,8 +151,8 @@ defmodule Engram.Notes.BodyShadow do
   end
 
   defp derive_classify(kind, state, content, note_id) do
-    case CrdtText.derive(state, [], kind, note_id: note_id) do
-      {:ok, text, _clients} -> BodyDrift.classify(text, content, kind)
+    case BodyDrift.derive_classify(kind, state, content, note_id) do
+      {:ok, class, _text, _clients} -> class
       {:error, reason} -> reason
     end
   end
