@@ -42,6 +42,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
   end
 
+  test "the leftover count's switch is a flags-only boolean, default off" do
+    assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
+    assert :body_audit_leftovers in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_audit_leftovers, true)
+    assert {:error, _} = Overrides.validate(:body_audit_leftovers, "on")
+    assert Engram.ServiceConfig.get(:body_audit_leftovers, false) == false
+  end
+
   test "release P retired the name_reads kill switch" do
     refute :name_reads in Overrides.flag_keys()
   end

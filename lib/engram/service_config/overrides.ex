@@ -281,6 +281,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default OFF: `true` runs it once, `false` or absent stops a
     # running one after the note in hand and re-arms it.
     body_drift_audit: :boolean,
+    # Whether that audit also counts leftover properties
+    # (`Engram.Notes.LeftoverProperties`), flags-only, default OFF. Turning it
+    # on starts the audit over; off never does.
+    body_audit_leftovers: :boolean,
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
@@ -386,6 +390,7 @@ defmodule Engram.ServiceConfig.Overrides do
     index_window_abort: :flags_only,
     index_window_check: :flags_only,
     body_drift_audit: :flags_only,
+    body_audit_leftovers: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,
