@@ -90,6 +90,7 @@ defmodule Engram.PromEx.Search do
   @keyword_breaker_event [:engram, :search, :keyword_breaker]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
+  @keyword_unmatched_event [:engram, :keyword_reconcile, :unmatched]
   @feed_trim_event [:engram, :keyword_feed, :trim]
   @hit_dropped_event [:engram, :search, :hit_dropped]
   @text_missing_event [:engram, :search, :text_missing]
@@ -217,7 +218,8 @@ defmodule Engram.PromEx.Search do
           tags: [:store, :reason]
         ),
         # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed, timed out
-        # or was rebuilding: hybrid went dense-only (`outcome: :dense_only`),
+        # or was rebuilding: hybrid took the sparse store's keyword
+        # leg (`outcome: :hybrid_sparse`) or went dense-only (`:dense_only`),
         # a keyword search read the sparse store instead (`:sparse`), or,
         # with sparse writes stopped, returned an error (`:keyword_degraded`,
         # a 503 to the caller). Bounded reasons (`status_503`, `:timeout`).
@@ -289,6 +291,17 @@ defmodule Engram.PromEx.Search do
           measurement: :notes,
           description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
           tags: [:mode]
+        ),
+        # Pushed notes with a chunk row that got no doc, by what was done
+        # about it (`Tantivy.Unmatched`: `reindex`, `tried`, `capped`,
+        # `edited`). `tried` or `capped` staying above 0 is a note that will
+        # not heal by itself.
+        sum(
+          metric_prefix ++ [:keyword_reconcile_unmatched, :total],
+          event_name: @keyword_unmatched_event,
+          measurement: :notes,
+          description: "Pushed notes with a stored chunk kwsearch got no doc for, by outcome.",
+          tags: [:outcome]
         ),
         sum(
           metric_prefix ++ [:keyword_reconcile_skipped, :total],

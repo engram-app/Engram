@@ -27,7 +27,9 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
       tombstone in kwsearch.
 
   A note that is gone or trashed when read is pushed with an empty point set
-  (the reconcile's orphan repair); one never seen anywhere is skipped. Every
+  (the reconcile's orphan repair); one never seen anywhere is skipped. A
+  chunk row the note's content yields no text for stays in the note's `keep`
+  with no doc, and `Tantivy.Unmatched` counts it and queues a re-index. Every
   query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
@@ -35,6 +37,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Client
+  alias Engram.KeywordStore.Tantivy.Unmatched
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
@@ -81,6 +84,8 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         end
       end)
 
+    :ok = handle_unmatched(user_id, notes, read.notes)
+
     notes
     |> Enum.reverse()
     |> Enum.flat_map(&parts/1)
@@ -101,6 +106,19 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
           {:halt, error}
       end
     end)
+  end
+
+  # The pushed notes with a chunk row that got no doc, against the rest.
+  defp handle_unmatched(user_id, notes, decrypted) do
+    {short, whole} = Enum.split_with(notes, &(length(&1.docs) < length(&1.keep)))
+
+    short =
+      Map.new(short, fn %{note: id} = n ->
+        {:ok, note} = Map.fetch!(decrypted, id)
+        {id, {note, length(n.keep) - length(n.docs)}}
+      end)
+
+    Unmatched.handle(user_id, short, Enum.map(whole, & &1.note))
   end
 
   @doc """
