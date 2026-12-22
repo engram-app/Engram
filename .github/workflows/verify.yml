@@ -619,6 +619,10 @@ jobs:
        || (github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.backend-cache-hit != 'true'))
       && !(needs.fingerprint.outputs.bot-pr == 'true' && needs.fingerprint.outputs.skip-storage-database == 'true')
     runs-on: [self-hosted, linux, x64, isolated]
+    # Without a limit a hung web build held the merge queue for 28 min (#3219).
+    # Room for the slowest checkout (1059 s) and build (545 s) seen on
+    # 2026-12-22 plus one hung attempt (cut at 5 min in the Dockerfile).
+    timeout-minutes: 35
     outputs:
       image: ${{ steps.tag.outputs.image }}
     steps:
@@ -787,7 +791,13 @@ jobs:
       contains(github.event.head_commit.message, '[pg-repack]'))))
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
+    # A good run took 1398 s on 2026-12-22 (1059 s of it a slow checkout).
+    timeout-minutes: 45
     env:
+      # As in .github/actions/hosted-mix: a NIF that never ships skips the full
+      # release profile (~320 s of this job on a Rust change). runner_pool_test.sh keeps them equal.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # Same builder image the release Dockerfile pins (ELIXIR_VERSION/OTP_VERSION
       # ARGs). `mix deps.get`/`mix compile` run INSIDE this image, bind-mounted
       # at a fixed /app, instead of bare-metal on the host — see the
@@ -1019,6 +1029,8 @@ jobs:
               -e MIX_ENV="$1" \
               -e CI="${CI:-}" \
               -e HEX_MIRROR="${HEX_MIRROR:-}" \
+              -e CARGO_PROFILE_RELEASE_LTO \
+              -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS \
               "$MIX_BUILDER_TAG" \
               sh -c "$2"
           }
@@ -1125,20 +1137,22 @@ jobs:
     # content already passed full on main; forced false on full runs.
     # !cancelled(): prebuild-mix SKIPS on repository_dispatch (the plugin e2e
     # trigger — the one event that MUST run this suite), and a skipped need
-    # would otherwise auto-skip this job. A FAILED prebuild is excluded
+    # would otherwise auto-skip this job. A FAILED prebuild (or one cut by its
+    # time limit, which reports `cancelled`) is excluded
     # explicitly (here, e2e-crdt and headless-protocol): with no image the
     # suite only timed out on the stack and reported "INFRA DEAD" (run
     # 39219496355). The red prebuild-ci-image is the real signal.
     # bot-pr: release-please + Dependabot refs, defined once on the fingerprint
     # job (see its `outputs:` for why each is excluded). Same guard on all e2e-*.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(fromJSON('["failure","cancelled"]'), needs.prebuild-ci-image.result) && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     # `heavy` restricts placement to the 2 heavy-labeled runners per VM
     # (fastraid-1/2, slowraid runner-1/2): at most two heavy e2e suites can
     # co-tenant a 14-core VM, which is within budget — the #355 starvation
     # needed ~5 concurrent heavies. This hardware cap replaces the per-ref
     # concurrency group that used to serialize this suite with e2e-crdt.
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
     name: e2e-clerk-shard (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -1749,7 +1763,7 @@ jobs:
   e2e-clerk:
     needs: [fingerprint, prebuild-ci-image, e2e-clerk-shard]
     # Same condition as the shards, so it skips only when they do.
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(fromJSON('["failure","cancelled"]'), needs.prebuild-ci-image.result) && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1798,8 +1812,9 @@ jobs:
     # prebuild-mix skips there and must not auto-skip this suite.
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(fromJSON('["failure","cancelled"]'), needs.prebuild-ci-image.result) && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    timeout-minutes: 45
     name: e2e-crdt-shard (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -2044,7 +2059,7 @@ jobs:
   e2e-crdt:
     needs: [fingerprint, prebuild-ci-image, e2e-crdt-shard]
     # Same condition as the shards, so it skips only when they do.
-    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(fromJSON('["failure","cancelled"]'), needs.prebuild-ci-image.result) && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2075,7 +2090,7 @@ jobs:
     # lint: same red-lint stop as e2e-clerk.
     needs: [fingerprint, prebuild-ci-image]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
-    if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
+    if: ${{ !cancelled() && !contains(fromJSON('["failure","cancelled"]'), needs.prebuild-ci-image.result) && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 8
     env:
@@ -3094,6 +3109,7 @@ jobs:
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    timeout-minutes: 20
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -4097,11 +4113,16 @@ jobs:
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
     # Without a migration only git and bash checks run: any GitHub VM will do.
     runs-on: ${{ fromJSON(needs.fingerprint.outputs.migrations == 'false' && '["ubuntu-24.04"]' || '["self-hosted", "linux", "x64", "isolated"]') }}
+    timeout-minutes: 30
     needs: [fingerprint, prebuild-mix]
     permissions:
       contents: read
       pull-requests: read
     env:
+      # As in .github/actions/hosted-mix: a NIF that never ships skips the full
+      # release profile (the N-1 build compiles the old one from scratch). runner_pool_test.sh keeps them equal.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # `gh` resolves the target repo from `git remote -v` when no repo is
       # given. Our self-hosted runners set a system-wide
       #   url.<lan-git-cache>/engram-app/.insteadOf https://github.com/engram-app/
@@ -5383,7 +5404,7 @@ jobs:
 
   report-e2e-to-plugin:
     if: always() && github.event_name == 'repository_dispatch'
-    needs: [e2e-clerk, e2e-crdt, e2e-browser]
+    needs: [prebuild-ci-image, e2e-clerk, e2e-crdt, e2e-browser]
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     steps:
       - name: Generate App token
@@ -5399,19 +5420,20 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SHORT_SHA: ${{ github.event.client_payload.plugin_ref }}
-          RESULTS: "${{ needs.e2e-clerk.result }} ${{ needs.e2e-crdt.result }} ${{ needs.e2e-browser.result }}"
+          RESULTS: "${{ needs.prebuild-ci-image.result }} ${{ needs.e2e-clerk.result }} ${{ needs.e2e-crdt.result }} ${{ needs.e2e-browser.result }}"
         run: |
           if [ -z "$SHORT_SHA" ]; then
             echo "No plugin_ref in payload, skipping status report"
             exit 0
           fi
           # Fail only on a genuine failure/cancellation; success/skipped are green.
+          # The image build counts too: when it fails, every suite skips.
           STATE="success"
           DESC="E2E passed (skipped suites = cached pass)"
           for r in $RESULTS; do
             if [ "$r" = "failure" ] || [ "$r" = "cancelled" ]; then
               STATE="failure"
-              DESC="E2E failed (a suite reported $r)"
+              DESC="E2E failed (a job reported $r)"
             fi
           done
           echo "Suite results: $RESULTS -> $STATE"
@@ -5540,19 +5562,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      - name: Set up Docker Buildx
+      - name: Buildx + GHCR login
         if: steps.version.outputs.decision == 'build'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: ./.github/actions/ghcr-buildx
         with:
-          driver: docker-container
-
-      - name: Login to GHCR
-        if: steps.version.outputs.decision == 'build'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -5570,11 +5584,9 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          # One GHCR tag, overwritten by each build, as buildcache-arm64 is. A
-          # failed export must not fail a publish. No HEX_MIRROR: it is a LAN
+          # Read only: export-image-cache writes it. No HEX_MIRROR: it is a LAN
           # address, and the Dockerfile falls back to repo.hex.pm.
           cache-from: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64
-          cache-to: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64,mode=max,image-manifest=true,ignore-error=true
           # By digest, untagged: see "NO tags here" above.
           outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
@@ -5690,8 +5702,8 @@ jobs:
   # mirror-image-to-ecr joins the two digests into one index.
   #
   # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
-  # has its own, `buildcache-amd64`). Only main writes
-  # it; PRs read it.
+  # has its own, `buildcache-amd64`). Only export-image-cache writes them, on
+  # main; PRs read them.
   image-arm64:
     needs: fingerprint
     if: |
@@ -5726,6 +5738,57 @@ jobs:
         with:
           push: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Writes the layer caches both image builds read. The export takes 40-75 s,
+  # and inside those jobs the ECR mirror and staging waited for it. So it is a
+  # second, unpublished build that nothing needs. Overlapping runs are safe:
+  # layers are content-addressed and each tag moves in one write, so the last
+  # writer wins and an older one only costs the next build time.
+  export-image-cache:
+    # Same gate as build-and-publish-image.
+    if: |
+      always()
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'push'
+      && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
+    needs: [fingerprint, ci]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    continue-on-error: true  # a lost cache only slows the next build
+    permissions:
+      contents: read
+      packages: write   # GHCR buildcache-* tags
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Buildx, image name, GHCR login
+        id: name
+        uses: ./.github/actions/ghcr-buildx
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A GHCR tag, not the GitHub cache: there each main push added ~1.2 GB
+      # and pushed the test caches out of its 10 GB.
+      - name: Build and export the layer cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          outputs: type=cacheonly
+          cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,ignore-error=true
+          # Must match both image builds, or their layer keys differ.
+          build-args: |
+            VITE_GIT_SHA=${{ github.sha }}
+            RELEASE_SHA=${{ github.sha }}
 
   # ---------------------------------------------------------------------------
   # ECR half of the publish (#1290).

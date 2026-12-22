@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.124.0](https://github.com/engram-app/Engram/compare/0.123.0...0.124.0) (2026-12-22)
+
+
+### Features
+
+* count leftover properties in the audit ([#3178](https://github.com/engram-app/Engram/issues/3178)) ([6958c24](https://github.com/engram-app/Engram/commit/6958c2493c6720fdfb65c87166d393986494547d))
+
+
+### Bug Fixes
+
+* cap concurrent folder creates per user ([#3220](https://github.com/engram-app/Engram/issues/3220)) ([bcff786](https://github.com/engram-app/Engram/commit/bcff7867ca0e383b591d4a55617c3917a385caff))
+
+
+### Performance Improvements
+
+* one folder walk per page of notes ([#3224](https://github.com/engram-app/Engram/issues/3224)) ([41889af](https://github.com/engram-app/Engram/commit/41889aff6e59f9573186874f755f248285478235))
+* T2a index contract (old indexes, key swaps) ([#3066](https://github.com/engram-app/Engram/issues/3066)) ([e3694e4](https://github.com/engram-app/Engram/commit/e3694e423232653464339bc47dd706d00a73ffc9))
+
 ## [0.123.0](https://github.com/engram-app/Engram/compare/0.122.0...0.123.0) (2026-12-22)
 
 
