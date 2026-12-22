@@ -76,6 +76,10 @@ defmodule Engram.Notes.Frontmatter do
   # in the key count, so the cap bounds them too.
   @yaml_max_bytes 32 * 1024
 
+  @doc "The largest block handed to YamlElixir (bigger blocks are kept as text)."
+  @spec yaml_max_bytes() :: pos_integer()
+  def yaml_max_bytes, do: @yaml_max_bytes
+
   defp read_yaml(block) when byte_size(block) > @yaml_max_bytes, do: :too_large
   defp read_yaml(block), do: YamlElixir.read_from_string(block)
 

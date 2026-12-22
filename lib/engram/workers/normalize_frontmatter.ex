@@ -37,6 +37,15 @@ defmodule Engram.Workers.NormalizeFrontmatter do
       own "still being edited" line, default 5 min);
     * `embed_hash == content_hash`: fully indexed at its current text, so
       carrying the stamp forward is exact.
+  And a property guard right before the write: the stored text and the
+  canonical text must carry identical properties, read straight by
+  YamlElixir (`BodyDrift.same_properties?/2`). The classifier alone is not
+  enough: its parse shares the key order helper that drops quoted and colon
+  keys, so a note whose CRDT lost such a property would classify as format
+  only and the rewrite would delete it from `content_ct` too. A note that
+  fails the guard is left untouched and counted (`props_differ`, HMAC id
+  warned).
+
   A skipped note is picked up by a later run. Everything else (a real
   drift, a canvas, a match) is left alone.
 
@@ -51,6 +60,9 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   same cursor: the notes it already wrote now match and are left alone.
 
   ## Kill switch
+
+  HOLD (recorded on #3065): stays off until the quoted-key fixes are live
+  on all three surfaces (plugin, web, server key order code).
 
   Service flag `:frontmatter_normalize`, default OFF. Off, a job snoozes
   before any read (nothing dropped, the cursor kept). It must stay off until
@@ -226,7 +238,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   @doc """
   Normalizes one note when its stored text differs from its CRDT projection
   only in frontmatter format. Returns `:normalized`, or why it did not
-  (`:match`, `:not_format_only`, `:not_markdown`, `:no_state`, `:stale`,
+  (`:match`, `:not_format_only`, `:props_differ`, `:not_markdown`, `:no_state`, `:stale`,
   `:skipped`, `:decrypt`, `:not_found`). Idempotent: a normalized note
   matches its projection, so a second call is `:match` and writes nothing.
   """
@@ -250,6 +262,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
          true <- is_binary(state) || :no_state,
          {:ok, :frontmatter_format_only, text, _clients} <-
            BodyDrift.derive_classify(:text, state, plain.content || "", note_id),
+         true <- BodyDrift.same_properties?(plain.content || "", text) || props_differ(note_id),
          {:ok, key} <- ok_or(Crypto.dek_content_hash_key(user), :decrypt) do
       write(user, vault, note, state, Crypto.hmac_content_hash(key, text))
     else
@@ -260,6 +273,18 @@ defmodule Engram.Workers.NormalizeFrontmatter do
       {:error, _other} -> :error
       reason when is_atom(reason) -> reason
     end
+  end
+
+  # The property guard failed: the canonical text would change or lose a
+  # property (the quoted-key bug class). Left untouched, counted, and
+  # warned with the HMAC id only.
+  defp props_differ(note_id) do
+    Logger.warning(
+      "frontmatter normalize left a note: properties differ",
+      Metadata.with_category(:warning, :data, note_hmac: HMAC.hash_id(note_id))
+    )
+
+    :props_differ
   end
 
   defp ok_or({:ok, value}, _reason), do: {:ok, value}
@@ -309,9 +334,14 @@ defmodule Engram.Workers.NormalizeFrontmatter do
         phase: phase,
         normalized: counts[:normalized] || 0,
         busy: counts[:busy] || 0,
+        props_differ: counts[:props_differ] || 0,
         unchanged: (counts[:match] || 0) + (counts[:not_format_only] || 0),
         skipped:
-          Enum.sum(Map.values(Map.drop(counts, [:normalized, :busy, :match, :not_format_only]))),
+          Enum.sum(
+            Map.values(
+              Map.drop(counts, [:normalized, :busy, :props_differ, :match, :not_format_only])
+            )
+          ),
         last_id_hmac: last_id && HMAC.hash_id(last_id)
       )
       |> Metadata.ship_to_loki()

@@ -81,6 +81,47 @@ defmodule Engram.Notes.BodyDrift do
     end
   end
 
+  @doc """
+  Whether two note texts carry exactly the same frontmatter properties: the
+  guard a rewrite of stored text runs before it writes (#3065). Each block
+  goes straight to YamlElixir, NOT through `Frontmatter.parse/1`, whose key
+  order helper drops quoted and colon keys (`"a": 1`, `"a:b": 1`): a
+  comparison through it would call two texts equal after one of them lost a
+  property. Keys and values must be identical (`===`, so `1.0` is not `1`
+  and a long integer is not a float). A block that does not parse, or is
+  past `Frontmatter.yaml_max_bytes/0`, is never "the same".
+  """
+  @spec same_properties?(String.t(), String.t()) :: boolean()
+  def same_properties?(a, b) do
+    with {:ok, pa} <- properties(a),
+         {:ok, pb} <- properties(b) do
+      pa === pb
+    else
+      _ -> false
+    end
+  end
+
+  defp properties(text) do
+    case Frontmatter.split(text) do
+      {nil, _body} ->
+        {:ok, %{}}
+
+      {block, _body} when byte_size(block) > 0 ->
+        if byte_size(block) > Frontmatter.yaml_max_bytes() do
+          :error
+        else
+          case YamlElixir.read_from_string(block) do
+            {:ok, map} when is_map(map) -> {:ok, map}
+            {:ok, nil} -> {:ok, %{}}
+            _ -> :error
+          end
+        end
+
+      _ ->
+        {:ok, %{}}
+    end
+  end
+
   @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."
   @spec classify(String.t(), String.t(), :text | :canvas) :: class()
   def classify(text, text, _kind), do: :match

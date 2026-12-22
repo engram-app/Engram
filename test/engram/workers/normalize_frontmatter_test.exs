@@ -14,7 +14,7 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
   alias Engram.Crypto
   alias Engram.Notes
-  alias Engram.Notes.{CrdtRegistry, NoteBody}
+  alias Engram.Notes.{BodyDrift, CrdtRegistry, Frontmatter, NoteBody}
   alias Engram.ServiceConfig
   alias Engram.Workers.NormalizeFrontmatter
 
@@ -75,6 +75,12 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
   defp clear_jobs, do: Repo.delete_all(Oban.Job)
 
   defp enqueued_workers, do: all_enqueued() |> Enum.map(& &1.worker) |> Enum.uniq()
+
+  defp props(text) do
+    {block, _} = Frontmatter.split(text)
+    {:ok, map} = YamlElixir.read_from_string(block)
+    map
+  end
 
   defp on!, do: ServiceConfig.put_override(:frontmatter_normalize, true)
 
@@ -204,6 +210,60 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
     assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :not_format_only
     assert row(user, n.id).content_hash == hash
+  end
+
+  describe "property guard (quoted-key data-loss class)" do
+    test "a lost or changed property is never the same" do
+      base = "---\nb: 2\n---\nx\n"
+      refute BodyDrift.same_properties?("---\n\"a\": 1\nb: 2\n---\nx\n", base)
+      refute BodyDrift.same_properties?("---\n\"a:b\": 1\nb: 2\n---\nx\n", base)
+      refute BodyDrift.same_properties?("---\nn: 1.0\n---\nx\n", "---\nn: 1\n---\nx\n")
+
+      refute BodyDrift.same_properties?(
+               "---\nn: 12345678901234567890\n---\nx\n",
+               "---\nn: 1.2345678901234567e19\n---\nx\n"
+             )
+
+      assert BodyDrift.same_properties?(
+               "---\nb: 2\ntags: [a, c]\nb: 2\n---\nx\n",
+               "---\nb: 2\ntags:\n  - a\n  - c\n---\nx\n"
+             )
+    end
+
+    # Whatever the CRDT ingest does with these shapes, the pass either writes
+    # a text with exactly the same properties or leaves the note untouched.
+    for {label, line} <- [
+          quoted: ~s("quoted key": keep me),
+          colon: ~s("a:b": keep me),
+          long_int: "big: 12345678901234567890",
+          one_point_zero: "ratio: 1.0",
+          point_five: "half: .5"
+        ] do
+      test "never loses a property: #{label}", %{user: user, vault: vault} do
+        on!()
+        original = "---\ntitle: Hi\n#{unquote(line)}\n---\nbody\n"
+        n = note(user, vault, "G/#{unquote(label)}.md", original)
+        old = "---\ntitle: Hi\n#{unquote(line)}\ntitle: Hi\n---\nbody\n"
+        old_hash = old_format!(user, n.id, old)
+
+        outcome =
+          capture_log(fn ->
+            send(self(), {:outcome, NormalizeFrontmatter.normalize_note(user, vault, n.id)})
+          end)
+
+        assert_received {:outcome, result}
+        after_row = row(user, n.id)
+
+        assert props(after_row.content) === props(old),
+               "#{unquote(label)}: properties changed (#{result})"
+
+        if result == :props_differ do
+          assert after_row.content_hash == old_hash
+          assert outcome =~ Engram.Crypto.HMAC.hash_id(n.id)
+          refute outcome =~ "keep me"
+        end
+      end
+    end
   end
 
   test "outside the off-peak window the job snoozes", %{user: user} do
