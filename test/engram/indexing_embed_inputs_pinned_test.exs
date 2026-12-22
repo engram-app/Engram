@@ -34,7 +34,7 @@ defmodule Engram.IndexingEmbedInputsPinnedTest do
 
   # sha256 over the embed inputs and display chunks of @notes, recorded on
   # main at 07ab4a408 (0.119.0).
-  @pinned "PENDING"
+  @pinned "2c52e04a748e27da19c7c3db13345a46c591df585e828c7cb42c9d71b63b90a2"
 
   setup do
     bypass = Bypass.open()
@@ -92,7 +92,11 @@ defmodule Engram.IndexingEmbedInputsPinnedTest do
         [to_string(pos), text, inspect(hp)]
       end)
 
-    [path, drain(), display]
+    embedded = drain()
+    # An empty capture would pin nothing.
+    assert embedded != [] and display != []
+
+    [path, embedded, display]
   end
 
   test "chunk text and dense prefix are byte-identical to main", ctx do
