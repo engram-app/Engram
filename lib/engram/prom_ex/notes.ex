@@ -31,7 +31,7 @@ defmodule Engram.PromEx.Notes do
       trigger it reads zero (the trigger wrote first).
 
     * `[:engram, :notes, :canvas_healed]`: `%{count: 1}`, metadata
-      `%{kind: "text_seeded" | "reprojected", source: "bind" | "sweep"}`. A
+      `%{kind: "text_seeded" | "body_seeded" | "reprojected", source: "bind" | "sweep"}`. A
       `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
 
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
