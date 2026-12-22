@@ -612,23 +612,93 @@ defmodule Engram.Notes.Frontmatter do
 
   Works on the text, so it also covers a line no parser reads. A property
   whose key stands twice, or is spelled another way, is left as written.
+  Comments and blank lines after a property are not part of it.
+
+  The result is then read: unless it holds the properties `block` does, each
+  with its own value or `held`'s, `block` is returned as it came. So a value
+  that goes on at the start of a line, which the cut splits, is never harmed.
   """
   @spec keep_unchanged(String.t(), String.t(), String.t()) :: String.t()
   def keep_unchanged(block, served, held) do
-    [served, held] = Enum.map([served, held], &(&1 |> spans() |> by_key()))
+    [served_spans, held_spans] = Enum.map([served, held], &(&1 |> spans() |> by_key()))
     written = spans(block)
     once = by_key(written)
 
-    Enum.map_join(written, fn span ->
-      with key when is_binary(key) <- span_key(span),
-           %{^key => ^span} <- once,
-           %{^key => ^span} <- served,
-           %{^key => held_span} <- held do
-        held_span
-      else
-        _ -> span
+    respelled =
+      Enum.map_join(written, fn span ->
+        with key when is_binary(key) <- span_key(span),
+             %{^key => ^span} <- once,
+             %{^key => served_span} <- served_spans,
+             %{^key => held_span} <- held_spans,
+             {own, rest} = cut_trail(span),
+             {^own, _} <- cut_trail(served_span) do
+          held_span <> rest
+        else
+          _ -> span
+        end
+      end)
+
+    keys = written |> Enum.map(&span_key/1) |> Enum.reject(&is_nil/1)
+    known? = Enum.all?(Map.keys(served_spans), &is_map_key(held_spans, &1))
+
+    if respelled == block or respelled_only?(respelled, block, held, {length(keys), known?}),
+      do: respelled,
+      else: block
+  end
+
+  # `known?`: the state has every key the cut found in the served block. Asked
+  # where `block` itself cannot be read, so nothing else tells a key from the
+  # inside of a value.
+  defp respelled_only?(respelled, block, held, {key_count, known?}) do
+    with {:ok, order, _, _} = parsed when length(order) == key_count <-
+           parse_for_ingest(respelled),
+         {:ok, _, _, _} = held <- parse_for_ingest(held) do
+      {now, held} = {by_name(parsed), by_name(held)}
+
+      case parse_for_ingest(block) do
+        {:ok, ^order, _, _} = sent ->
+          sent = by_name(sent)
+          Enum.all?(now, fn {k, v} -> v == sent[k] or v == held[k] end)
+
+        {:ok, _other_keys, _, _} ->
+          false
+
+        :error ->
+          known?
       end
-    end)
+    else
+      _ -> false
+    end
+  end
+
+  defp by_name({:ok, _order, values, raws}), do: Map.merge(values, raws)
+
+  # A property's span without the comments and blank lines after it. Those of
+  # a `|` or `>` text can belong to it, so it is not cut.
+  defp cut_trail(span) do
+    if span =~ ~r/[|>][-+0-9]*[ \t]*(#.*)?$/m do
+      {span, ""}
+    else
+      [trail] = Regex.run(~r/(?:(?<=\n)(?:#[^\n]*|[ \t\r]*)(?:\n|\z))*\z/, span)
+      {String.replace_suffix(span, trail, ""), trail}
+    end
+  end
+
+  @doc """
+  Whether two notes' texts hold the same properties with the same values,
+  however spelled. Blocks no parser reads are the same only as text.
+  """
+  @spec same_properties?(String.t(), String.t()) :: boolean()
+  def same_properties?(text, other) do
+    {{block, _}, {other_block, _}} = {split(text), split(other)}
+
+    block == other_block or
+      with {:ok, _, _, _} = one <- parse_for_ingest(block || ""),
+           {:ok, _, _, _} = two <- parse_for_ingest(other_block || "") do
+        by_name(one) == by_name(two)
+      else
+        _ -> false
+      end
   end
 
   @doc """

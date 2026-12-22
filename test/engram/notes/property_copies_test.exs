@@ -244,22 +244,25 @@ defmodule Engram.Notes.PropertyCopiesTest do
     json = Map.new(values, fn {k, v} -> {k, Jason.encode!(v)} end)
     n = put!(user, vault, path, Frontmatter.project(keys, json, body))
     old = "---\n" <> Enum.map_join(values, fn {k, v} -> "#{k}: #{v}\n" end) <> "---\n" <> body
-    {:ok, enc} = Crypto.encrypt_note_fields(%{content: old}, user, n.id)
+    store!(user, n.id, old)
+    {n.id, old}
+  end
+
+  defp store!(user, id, old) do
+    {:ok, enc} = Crypto.encrypt_note_fields(%{content: old}, user, id)
     {:ok, key} = Crypto.dek_content_hash_key(user)
 
-    Engram.Fixtures.write_note_body!(n.id,
+    Engram.Fixtures.write_note_body!(id,
       content_ciphertext: enc.content_ciphertext,
       content_nonce: enc.content_nonce
     )
 
     {1, _} =
       Engram.Repo.update_all(
-        from(x in Notes.Note, where: x.id == ^n.id),
+        from(x in Notes.Note, where: x.id == ^id),
         [set: [content_hash: Crypto.hmac_content_hash(key, old)]],
         skip_tenant_check: true
       )
-
-    {n.id, old}
   end
 
   # The properties as the state holds them, decoded, in order.
@@ -361,6 +364,182 @@ defmodule Engram.Notes.PropertyCopiesTest do
     assert held(u, id) == [{"p", ".5"}]
     {:ok, _} = Notes.upsert_note(u, v, late, actor: "api")
     assert held(u, id) == [{"p", 0.5}]
+  end
+
+  # `doc`: the state's own text. `old`: what is stored and served instead.
+  defp stored_as!(user, vault, path, doc, old) do
+    n = put!(user, vault, path, doc)
+    store!(user, n.id, old)
+    n.id
+  end
+
+  # A value may go on at the start of a line. The cut into properties splits it
+  # there, and putting half of one back would break the block or add a key.
+  test "a value over several lines is never cut", %{user: u, vault: v} do
+    for {{clean, old}, i} <-
+          Enum.with_index([
+            {"p: [a, b]", "p: [a,\nb]"},
+            {"p: [a, b]", "p: [\na, b\n]"},
+            {"p: {a: 1, b: 2}", "p: {a: 1,\nb: 2}"},
+            {~s(p: "a b: c"), ~s(p: "a\nb: c")},
+            {~s(p: "a b c"), ~s(p: "a\nb c")},
+            {"p: [a, b]", "p:\n- a\n- b"},
+            {~s(p: "a\\n# b\\n"), "p: |\n  a\n  # b"},
+            {"p: 1\nq: 1", "p: &x 1\nq: *x"}
+          ]) do
+      path = "M/#{i}.md"
+      text = &"---\n#{&1}\nz: 1\n---\nbody\n"
+      id = stored_as!(u, v, path, text.(clean), text.(old))
+      want = held(u, id)
+      write!(:rest, u, v, path, text.(old) <> "more\n")
+      assert {old, held(u, id)} == {old, want}
+    end
+
+    # A change in the second line is a change.
+    for {{clean, old, new, want}, i} <-
+          Enum.with_index([
+            {~s(p: "a b: c"), ~s(p: "a\nb: c"), ~s(p: "a\nb: d"), "a b: d"},
+            {~s(p: "a b c"), ~s(p: "a\nb c"), ~s(p: "a\nb d"), "a b d"},
+            {"p: [a, b]", "p: [a,\nb]", "p: [a,\nc]", ["a", "c"]}
+          ]) do
+      path = "N/#{i}.md"
+      text = &"---\n#{&1}\nz: 1\n---\nbody\n"
+      id = stored_as!(u, v, path, text.(clean), text.(old))
+      write!(:rest, u, v, path, text.(new))
+      assert held(u, id) == [{"p", want}, {"z", 1}]
+    end
+  end
+
+  test "a comment or blank line after a property does not change it", %{user: u, vault: v} do
+    for {added, i} <- Enum.with_index(["# note\n", "\n", "# a\n\n# b\n"]) do
+      path = "C/#{i}.md"
+      {id, old} = old!(u, v, path, [{"p", ".5"}, {"q", "a\t#x"}])
+      write!(:rest, u, v, path, String.replace(old, "p: .5\n", "p: .5\n" <> added))
+      assert {added, held(u, id)} == {added, [{"p", ".5"}, {"q", "a\t#x"}]}
+    end
+  end
+
+  # With an edit waiting in the update log, reads serve the state's own text.
+  # Taking the quotes away from that is the client's change.
+  test "quotes the client was served and removed stay removed", %{user: u, vault: v} do
+    for door <- [:rest, :mcp] do
+      path = "T/#{door}.md"
+      {id, _old} = old!(u, v, path, [{"p", ".5"}, {"q", "x"}])
+      log_body!(u, v, id, "body\ntyped\n")
+      {:ok, %{content: served, content_hash: base}} = Notes.get_note(u, v, path)
+      assert served =~ "p: '.5'\n"
+      args = %{"path" => path, "content" => String.replace(served, "'.5'", ".5")}
+      args = Map.put(args, "base_hash", base)
+
+      if door == :rest,
+        do: assert({:ok, _} = Notes.upsert_note(u, v, args, actor: "api")),
+        else: mcp!(u, v, "write_note", args)
+
+      assert {door, held(u, id)} == {door, [{"p", 0.5}, {"q", "x"}]}
+    end
+  end
+
+  defp log_body!(user, vault, id, text) do
+    doc = doc_of(user, id)
+    :ok = CrdtBridge.diff_into_text(Yex.Doc.get_text(doc, CrdtBridge.text_name()), text)
+    {:ok, update} = Yex.encode_state_as_update(doc)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, id)
+
+    Engram.Repo.insert!(
+      %Notes.CrdtUpdateLog{
+        note_id: id,
+        user_id: user.id,
+        vault_id: vault.id,
+        update_ciphertext: ct,
+        update_nonce: nonce,
+        inserted_at: DateTime.utc_now()
+      },
+      skip_tenant_check: true
+    )
+  end
+
+  # An agent may write again without a read, with the hash its write returned.
+  # Its own text would now turn the kept property into a number.
+  test "write_note returns no hash when the note kept another value", %{user: u, vault: v} do
+    {id, old} = old!(u, v, "W.md", [{"p", ".5"}])
+    {:ok, %{content_hash: base}} = Notes.get_note(u, v, "W.md")
+
+    write = fn text, base ->
+      Handlers.handle("write_note", u, v, %{
+        "path" => "W.md",
+        "content" => text,
+        "base_hash" => base
+      })
+    end
+
+    {:ok, said, reply} = write.(old <> "first\n", base)
+    assert said =~ "another value than in the text you sent. Read it with get_notes"
+    refute Map.has_key?(reply, "content_hash")
+    assert {:error, _} = write.(old <> "second\n", reply["content_hash"])
+    assert held(u, id) == [{"p", ".5"}]
+
+    {:ok, %{content: now, content_hash: base}} = Notes.get_note(u, v, "W.md")
+    {:ok, _, reply} = write.(now <> "second\n", base)
+    # Only spelled another way (`"x"` is stored as `x`): the hash is there.
+    {:ok, _, reply} = write.(now <> "third\n", reply["content_hash"])
+    respelled = String.replace(now, "p: '.5'", ~s(p: ".5"))
+    {:ok, _, reply} = write.(respelled <> "fourth\n", reply["content_hash"])
+    assert is_binary(reply["content_hash"])
+    assert held(u, id) == [{"p", ".5"}]
+  end
+
+  # The open loss: REST returns the hash all the same, so a client can write its
+  # own text again. The body as it was before both writes stays in history,
+  # with each value as it stood there.
+  test "a REST client writing twice changes the property, history has the old body",
+       %{user: u, vault: v} do
+    for with_hash? <- [true, false] do
+      path = "D/#{with_hash?}.md"
+      {id, old} = old!(u, v, path, [{"p", ".5"}, {"q", "a\t#x"}])
+
+      write = fn text, base ->
+        args = %{"path" => path, "content" => text}
+        args = if with_hash?, do: Map.put(args, "base_hash", base), else: args
+        Notes.upsert_note(u, v, args, actor: "api")
+      end
+
+      {:ok, first} = write.(old <> "first\n", hash_of(u, v, path))
+      assert first.content =~ "p: '.5'\n"
+      assert held(u, id) == [{"p", ".5"}, {"q", "a\t#x"}]
+      assert kept(u, id) == [old]
+
+      {:ok, _} = write.(old <> "first\nsecond\n", first.content_hash)
+      assert held(u, id) == [{"p", 0.5}, {"q", "a"}]
+      assert kept(u, id) == [old]
+    end
+  end
+
+  test "a write whose properties are only spelled another way returns its hash",
+       %{user: u, vault: v} do
+    for {fm, i} <-
+          Enum.with_index([
+            "p:   \"x\"",
+            "p: \"a\\nb\"",
+            "tags: [a,\nb]",
+            "tags:\n- a\n- b",
+            "m: {b: 1, a: .5}",
+            "p: '.5'\n# note\n\nq: 1.0",
+            "p: 2026-12-05\nq: yes\nr: ~\ns:"
+          ]),
+        {tool, args} <- [
+          {"write_note", %{"path" => "H/#{i}.md"}},
+          {"create_note", %{"title" => "H#{i}", "suggested_folder" => "H2"}}
+        ] do
+      text = "---\n#{fm}\n---\nbody\n"
+      {:ok, said, reply} = Handlers.handle(tool, u, v, Map.put(args, "content", text))
+      refute said =~ "another value"
+      assert {tool, fm, reply["content_hash"]} == {tool, fm, hash_of(u, v, reply["path"])}
+    end
+  end
+
+  defp hash_of(user, vault, path) do
+    {:ok, %{content_hash: hash}} = Notes.get_note(user, vault, path)
+    hash
   end
 
   test "the audit counts them apart, as a type change", %{user: u, vault: v} do

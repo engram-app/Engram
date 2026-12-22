@@ -4357,15 +4357,18 @@ defmodule Engram.Notes do
   # base note is merged byte-exact.
   defp maybe_merge_crdt(existing, incoming_content, user, note_id, vault_id, path, merge_doc) do
     incoming = LineEndings.for_path(incoming_content, path)
-    opts = CrdtBridge.merge_opts(path, note_id) ++ served_opt(existing, user, path)
+    opts = CrdtBridge.merge_opts(path, note_id) ++ served_opt(existing, user, path, merge_doc)
     merge_crdt(existing, incoming, user, {note_id, opts}, vault_id, path, merge_doc)
   end
 
   # What a reader was given for this note, for the properties a whole-text
-  # write left alone (`CrdtBridge.ingest_plaintext/3`).
-  defp served_opt(nil, _user, _path), do: []
+  # write left alone (`CrdtBridge.ingest_plaintext/3`). A doc to merge into is
+  # there because the writer saw that doc's own text (`base_merge/5`,
+  # `projection/1`): what it spells another way, it changed.
+  defp served_opt(nil, _user, _path, _merge_doc), do: []
+  defp served_opt(_existing, _user, _path, %Yex.Doc{}), do: []
 
-  defp served_opt(%Note{} = existing, user, path) do
+  defp served_opt(%Note{} = existing, user, path, _merge_doc) do
     served = fn shown ->
       text = DriftedBody.served(existing, shown, user)
       text && LineEndings.for_path(text, path)

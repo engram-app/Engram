@@ -952,7 +952,9 @@ defmodule Engram.MCP.Tools do
       "Hash of exactly the content returned (from a write: of the note as saved, the same " <>
         "hash get_notes returns). Pass it to write_note as base_hash so the write refuses " <>
         "if the note changed since. Null for a section or outline read: the hash would " <>
-        "name the whole note, not the part returned."
+        "name the whole note, not the part returned. Missing after a write that kept " <>
+        "another value for a property than the text you sent: read the note before you " <>
+        "replace it again."
   }
 
   # The optional compare-and-swap guard edit_note and append_to_note take
