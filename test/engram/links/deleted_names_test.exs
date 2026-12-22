@@ -84,11 +84,29 @@ defmodule Engram.Links.DeletedNamesTest do
 
   defp plan(queries, pattern, table) do
     assert [sql] = for(%{sql: sql} <- queries, sql =~ pattern, uniq: true, do: sql)
-    QueryPlan.generic_plan(sql, analyze: [table])
+    QueryPlan.generic_plan(sql, analyze: [table], fresh: true)
+  end
+
+  # `n` more rows of the vault, copies of one attachment as tombstones. On an
+  # empty table every vault_id index costs the same and the pick is arbitrary.
+  defp seed_attachments!(user, vault, n) do
+    row = deleted_attachment!(user, vault, "seed.png")
+
+    Repo.query!(
+      """
+      INSERT INTO attachments
+      SELECT (jsonb_populate_record(a, jsonb_build_object(
+        'id', gen_random_uuid(), 'seq', a.seq + i))).*
+      FROM attachments AS a, generate_series(1, $2) AS i
+      WHERE a.id = $1
+      """,
+      [Ecto.UUID.dump!(row.id), n]
+    )
   end
 
   test "each read is served by its index", ctx do
     %{user: user, vault: vault} = ctx
+    seed_attachments!(user, vault, 3_000)
 
     for {kind, table, pattern, index} <- [
           {:note, "notes", ~r/FROM "notes"/, "notes_trashed_user_deleted_at"},
@@ -100,7 +118,10 @@ defmodule Engram.Links.DeletedNamesTest do
       {_, queries} =
         QueryRecorder.record(fn -> Links.names_deleted_since(user, vault, kind, since) end)
 
-      assert plan(queries, pattern, table) =~ index
+      plan = plan(queries, pattern, table)
+      assert plan =~ index
+      # The attachment read stops at its limit only if the index orders it.
+      if kind == :attachment, do: refute(plan =~ "Sort")
     end
   end
 
