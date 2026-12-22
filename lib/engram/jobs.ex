@@ -78,6 +78,12 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
+    # One run fleet-wide, `executing` included: its hops are one snoozed job.
+    Engram.Workers.BodyDriftAuditRun => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.BookkeepingCanary => [period: 3000, states: :incomplete],
     Engram.Workers.BookkeepingDrain => [period: 600, states: :incomplete],
     Engram.Workers.CancelReasonMarker => [
