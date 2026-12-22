@@ -169,10 +169,10 @@ if config_env() != :test do
              |> Enum.reject(&(&1 == ""))
 
       # Explicit static creds (MinIO, non-AWS S3, self-host) — only set
-      # when STORAGE_ACCESS_KEY_ID is present. On AWS ECS Fargate
+      # when STORAGE_ACCESS_KEY_ID is present and not empty. On AWS ECS Fargate
       # leaving these unset lets ex_aws fall back to the task role via
       # the AWS_CONTAINER_CREDENTIALS_RELATIVE_URI metadata endpoint.
-      if System.get_env("STORAGE_ACCESS_KEY_ID") do
+      if Engram.Aws.Credentials.env_key?("STORAGE_ACCESS_KEY_ID") do
         config :ex_aws,
           access_key_id: System.fetch_env!("STORAGE_ACCESS_KEY_ID"),
           secret_access_key: System.fetch_env!("STORAGE_SECRET_ACCESS_KEY"),
@@ -874,10 +874,10 @@ if config_env() != :test do
     # may have configured above.
     #
     # Explicit static creds (a non-task-role AWS access key for KMS, local
-    # dev) — only set when AWS_ACCESS_KEY_ID is present. On AWS ECS
+    # dev) — only set when AWS_ACCESS_KEY_ID is present and not empty. On AWS ECS
     # Fargate leaving these unset lets ex_aws fall back to the task
     # role via AWS_CONTAINER_CREDENTIALS_RELATIVE_URI.
-    if System.get_env("AWS_ACCESS_KEY_ID") do
+    if Engram.Aws.Credentials.env_key?("AWS_ACCESS_KEY_ID") do
       config :ex_aws, :kms,
         access_key_id: System.fetch_env!("AWS_ACCESS_KEY_ID"),
         secret_access_key: System.fetch_env!("AWS_SECRET_ACCESS_KEY"),
