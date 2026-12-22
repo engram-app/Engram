@@ -24,6 +24,7 @@ defmodule Engram.Notes do
   alias Engram.Notes.IndexState
 
   alias Engram.Notes.{
+    BodyDrift,
     BodyRead,
     BulkRename,
     CanvasCodec,
@@ -4596,13 +4597,15 @@ defmodule Engram.Notes do
     do: CrdtBridge.shape(note.path) == :canvas and note.content in [nil, ""]
 
   # A doc's text for a row whose stored body is `stored`. A canvas doc with
-  # no structure and no text serves the stored body: a write that was not a
-  # canvas (`CrdtBridge` `:opaque`) keeps its bytes only there.
+  # no board serves the stored body when that holds one, or text that is not a
+  # canvas (`CrdtBridge` `:opaque`): its only copy (`BodyDrift.board_lost?/2`,
+  # the rule of the body read and the checkpoint guard).
   defp doc_text(doc, path, stored) do
-    if CrdtBridge.shape(path) == :canvas and CrdtBridge.blank?(doc, path) and
-         stored not in [nil, ""],
-       do: stored,
-       else: CrdtBridge.project(doc, path)
+    text = CrdtBridge.project(doc, path)
+
+    if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || ""),
+      do: stored,
+      else: text
   end
 
   defp rebuilt_note(user, note, tail) do

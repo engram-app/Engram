@@ -113,8 +113,8 @@ defmodule Engram.Notes.BodyDrift do
   @doc """
   Whether taking `projected`, a canvas doc's projection, for the note would
   lose the board only `stored` (`content_ct`) holds. The one rule for the read
-  (`Engram.Notes.BodyRead`) and the checkpoint guard
-  (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
+  (`Engram.Notes.BodyRead`), a doc rebuilt with its tail (`Notes.doc_text/3`)
+  and the checkpoint guard (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
   a write of it keeps its bytes only there (`Notes.doc_text/3`). A projection
   of top-level keys alone is `:unexplained` to `classify/3`, so there the
   stored board decides.

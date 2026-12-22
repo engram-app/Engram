@@ -521,6 +521,49 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert stored_nodes(u, id) == ["n1", "n2"]
     end
 
+    # The pre-codec REST path kept a canvas's JSON in the `content` text. With
+    # top-level keys there and no card, the doc is not `blank?`, but it has no
+    # board either.
+    for state? <- [true, false] do
+      test "top-level keys in the old text never empty it (row state: #{state?})",
+           %{user: u, vault: v, id: id} do
+        history_off!()
+        ServiceConfig.put_override(:body_from_state, false)
+        doc = keys_in_text()
+
+        if unquote(state?),
+          do: put_state!(u, id, doc),
+          else:
+            Engram.Fixtures.write_note_body!(id,
+              crdt_state_ciphertext: nil,
+              crdt_state_nonce: nil
+            )
+
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    test "top-level keys in the old text: moved and edited without losing it",
+         %{user: u, vault: v, id: id} do
+      put_state!(u, id, keys_in_text())
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "B/keys.canvas")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+
+      put_state!(u, id, keys_in_text())
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "B/keys.canvas", edit, actor: "mcp")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert get!(u, v, "B/keys.canvas").content =~ "edited"
+    end
+
+    defp keys_in_text do
+      keys = ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]})
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, keys)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      doc
+    end
+
     test "top-level keys still save on a canvas with no board", %{user: u, vault: v} do
       history_off!()
       board = &~s({"metadata":{"version":"#{&1}"},"nodes":[],"edges":[]})
