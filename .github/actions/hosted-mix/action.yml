@@ -18,8 +18,8 @@ outputs:
   save:
     description: >
       'true' when this run should save. A ref (main too) saves once and later
-      pushes build on that, until one recompiles 100 files or more; the merge
-      queue and dispatches (release tags) never save.
+      pushes build on that, until one recompiles 100 files or more, or the
+      Rust NIF; the merge queue and dispatches (release tags) never save.
       GitHub's cache holds 10 GB for the whole repo.
     value: ${{ steps.save.outputs.save }}
   beam:
@@ -89,10 +89,12 @@ runs:
         mix deps.get
         mix compile --warnings-as-errors 2>&1 | tee "$RUNNER_TEMP/compile.log"
         files=$(sed -n 's/.*Compiling \([0-9]*\) files\{0,1\} (\.ex).*/\1/p' "$RUNNER_TEMP/compile.log" | sort -n | tail -1)
-        echo "files=${files:-0}" >> "$GITHUB_OUTPUT"
+        rust=false; if grep -q '^Compiling crate ' "$RUNNER_TEMP/compile.log"; then rust=true; fi
+        printf 'files=%s\nrust=%s\n' "${files:-0}" "$rust" >> "$GITHUB_OUTPUT"
 
-    # After the compile: a config change recompiles all ~800 files, and until
-    # the ref saves again every later run repeats it, ~100 s each (#3156).
+    # After the compile: a config change recompiles all ~800 files, a Rust
+    # change the NIF, and until the ref saves again every later run repeats
+    # it, ~90 s each (#3156, #3163).
     - name: Decide whether to save
       id: save
       shell: bash
@@ -100,12 +102,13 @@ runs:
         MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
         KEY: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
         COMPILED: ${{ steps.compile.outputs.files }}
+        RUST: ${{ steps.compile.outputs.rust }}
       run: |
         save=true
         case "$GITHUB_EVENT_NAME" in
           merge_group|workflow_dispatch) save=false ;;
           schedule) ;;
-          *) [ -n "$MATCHED" ] && [ "${MATCHED%-*}" = "${KEY%-*}" ] && [ "$COMPILED" -lt 100 ] && save=false ;;
+          *) [ -n "$MATCHED" ] && [ "${MATCHED%-*}" = "${KEY%-*}" ] && [ "$COMPILED" -lt 100 ] && [ "$RUST" != true ] && save=false ;;
         esac
-        echo "restored '${MATCHED:-nothing}', compiled $COMPILED files, save=$save"
+        echo "restored '${MATCHED:-nothing}', compiled $COMPILED files, rust=$RUST, save=$save"
         echo "save=$save" >> "$GITHUB_OUTPUT"
