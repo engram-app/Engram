@@ -123,17 +123,14 @@ defmodule Engram.Workers.QdrantWriteWorkersBackpressureTest do
   test "DeleteNoteIndex snoozes if a delete is ever refused", ctx do
     ctx.refuse.("POST", "/collections/engram_notes/points/delete")
     # Deleted, so the worker's resurrection check lets the delete run.
-    Repo.update_all(
-      from(n in Note, where: n.id == ^ctx.note.id),
-      [set: [deleted_at: DateTime.utc_now()]],
-      skip_tenant_check: true
-    )
+    Engram.Fixtures.trash_notes!(ctx.note.id)
+    trashed = Engram.Fixtures.raw_note!(ctx.note.id)
 
     perform_job(DeleteNoteIndex, %{
       note_id: ctx.note.id,
       user_id: ctx.user.id,
       vault_id: ctx.note.vault_id,
-      path_hmac: Base.encode64(ctx.note.path_hmac)
+      path_hmac: Base.encode64(trashed.path_hmac)
     })
     |> assert_backpressure_snooze(ctx.ref)
   end
@@ -157,17 +154,14 @@ defmodule Engram.Workers.QdrantWriteWorkersBackpressureTest do
     test "DeleteNoteIndex snoozes", ctx do
       ctx.wait_timeout.("POST", "/collections/engram_notes/points/delete")
 
-      Repo.update_all(
-        from(n in Note, where: n.id == ^ctx.note.id),
-        [set: [deleted_at: DateTime.utc_now()]],
-        skip_tenant_check: true
-      )
+      Engram.Fixtures.trash_notes!(ctx.note.id)
+      trashed = Engram.Fixtures.raw_note!(ctx.note.id)
 
       perform_job(DeleteNoteIndex, %{
         note_id: ctx.note.id,
         user_id: ctx.user.id,
         vault_id: ctx.note.vault_id,
-        path_hmac: Base.encode64(ctx.note.path_hmac)
+        path_hmac: Base.encode64(trashed.path_hmac)
       })
       |> assert_wait_snooze()
     end

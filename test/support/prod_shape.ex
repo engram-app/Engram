@@ -52,6 +52,23 @@ defmodule Engram.ProdShape do
   end
 
   @doc """
+  Raises unless `notes_name_live` is still there and valid. Run after the
+  suite: a test that drops it for good leaves every later one accepting a
+  second live note at one folder and name, and nothing else notices.
+  """
+  @spec assert_name_guard!(module()) :: :ok
+  def assert_name_guard!(repo) do
+    case BootStep.index_state(%{repo: repo}, NotesPathExpand.unique_index()) do
+      :valid ->
+        :ok
+
+      state ->
+        raise "a test left #{NotesPathExpand.unique_index()} #{state}: restore it with " <>
+                "Engram.ProdShape.recontract!(repo, Engram.Release.NotesPathExpand)"
+    end
+  end
+
+  @doc """
   Re-applies one contract's DDL after a suite restored the older shape.
   Idempotent. `repo` must be outside the sandbox (CONCURRENTLY).
   """

@@ -13,6 +13,9 @@ defmodule EngramWeb.FolderChainListingTest do
   alias Engram.{FolderRows, Notes, QueryRecorder, Repo}
   alias Engram.Folders.Rows
 
+  # About rows that hold a stored path (moves and drift from before release P).
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   setup :authed_api_conn
 
   setup %{user: user, vault: vault} do

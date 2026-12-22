@@ -45,7 +45,6 @@ defmodule Engram.Release.NotesPathContractTest do
   setup %{restore: restore} do
     # This suite starts from release O's shape, with the columns back.
     unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
-    guard? = index(NotesPathExpand.unique_index()) == :valid
 
     unboxed(fn ->
       Repo.query!(
@@ -74,9 +73,8 @@ defmodule Engram.Release.NotesPathContractTest do
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
       unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathContract) end)
 
-      unless guard?,
-        do:
-          unboxed(fn -> Repo.query!("DROP INDEX IF EXISTS #{NotesPathExpand.unique_index()}") end)
+      # Back, whatever the test dropped: every later module relies on it.
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
 
       clear_ledger!()
       for [n, v] <- found, do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)

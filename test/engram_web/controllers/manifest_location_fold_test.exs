@@ -14,6 +14,9 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # per process; `notes_name_live` is not built, so a test can still make
   # the collision the gate rules out in prod). Notes written here are
   # keyless (N's shape) unless a test closes the gate.
+  # About rows that hold a stored path (moves and drift from before release P).
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   setup %{conn: conn} do
     :ok = Engram.KeylessNotes.install_shape!()
     :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)

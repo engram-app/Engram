@@ -9,6 +9,9 @@ defmodule Engram.Notes.NameKeyTriggerTest do
   alias Engram.Notes
   alias Engram.Repo
 
+  # About rows that hold a stored path (moves and drift from before release P).
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   setup do
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)

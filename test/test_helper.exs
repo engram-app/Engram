@@ -3,6 +3,12 @@
 ExUnit.start(assert_receive_timeout: 2_000, timeout: 180_000)
 Ecto.Adapters.SQL.Sandbox.mode(Engram.Repo, :manual)
 
+ExUnit.after_suite(fn _ ->
+  Ecto.Adapters.SQL.Sandbox.unboxed_run(Engram.Repo, fn ->
+    Engram.ProdShape.assert_name_guard!(Engram.Repo)
+  end)
+end)
+
 # Own the per-process service-config override table on the long-lived suite
 # runner so a finishing async test can't destroy a concurrent test's overrides.
 # See Engram.ServiceConfig.
