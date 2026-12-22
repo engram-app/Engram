@@ -17,7 +17,6 @@ Note: WebSocket/SyncChannel API key restriction is covered by unit tests
 import logging
 import os
 import secrets
-import subprocess
 import time
 
 import pytest
@@ -31,10 +30,9 @@ from helpers.crypto_probe import (
     wait_for_chunks_committed,
     wait_for_qdrant_indexed,
 )
+from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
-
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
 
 API_URL = os.environ.get("ENGRAM_API_URL", "http://localhost:8100/api")
 CLERK_SECRET = os.environ.get("E2E_CLERK_SECRET_KEY", "")
@@ -46,7 +44,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _set_vault_limit(user_id: str, limit: int) -> None:
-    """Insert/update a user_limit_overrides row to set vaults_cap via docker exec SQL."""
+    """Insert/update a user_limit_overrides row to set vaults_cap via SQL."""
     sql = (
         f"INSERT INTO user_limit_overrides "
         f"(user_id, key, value, reason, set_by) "
@@ -54,13 +52,7 @@ def _set_vault_limit(user_id: str, limit: int) -> None:
         f"ON CONFLICT (user_id, key) DO UPDATE SET "
         f"value = '{{\"v\": {limit}}}'::jsonb, set_at = NOW()"
     )
-    result = subprocess.run(
-        ["docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-         "psql", "-U", "engram", "-d", "engram", "-c", sql],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"Failed to set vault limit: {result.stderr}")
+    psql_checked(sql, "Failed to set vault limit")
 
 
 def _register_test_user(ts: int):

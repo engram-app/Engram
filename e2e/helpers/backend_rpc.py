@@ -1,5 +1,5 @@
 """Run Elixir expressions inside the CI backend container via the release's
-`bin/engram rpc` (same docker-exec pattern as crypto_probe's psql probe).
+`bin/engram rpc` (same docker-exec pattern as helpers/sql.py).
 
 Used to stage server-side states a client API cannot reach — e.g. killing a
 CRDT room out from under a connected observer, or flipping a runtime rate
