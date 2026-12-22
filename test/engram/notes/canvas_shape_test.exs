@@ -27,6 +27,8 @@ defmodule Engram.Notes.CanvasShapeTest do
     Revisions
   }
 
+  alias Yex.Sync.SharedDoc
+
   @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
           ~s({"id":"n2","type":"text","text":"world","x":200,"y":0}],) <>
           ~s("edges":[{"id":"e1","fromNode":"n1","toNode":"n2"}]})
@@ -95,7 +97,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   # A bare live room, registered as production rooms are (crdt_deliver_test).
   defp live_room(note_id) do
     {:ok, room} =
-      Yex.Sync.SharedDoc.start(
+      SharedDoc.start(
         [doc_name: note_id, doc_option: %Yex.Doc.Options{offset_kind: :utf16}, auto_exit: false],
         name: CrdtRegistry.global_name(note_id)
       )
@@ -350,7 +352,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"},{"id":"b"}],"edges":[]}))
 
-      assert nodes(CanvasCodec.project(Yex.Sync.SharedDoc.get_doc(room))) == ["a", "b"]
+      assert nodes(CanvasCodec.project(SharedDoc.get_doc(room))) == ["a", "b"]
     end
   end
 
@@ -556,15 +558,15 @@ defmodule Engram.Notes.CanvasShapeTest do
       room
     end
 
-    defp shown(room), do: nodes(CanvasCodec.project(Yex.Sync.SharedDoc.get_doc(room)))
+    defp shown(room), do: nodes(CanvasCodec.project(SharedDoc.get_doc(room)))
 
     defp save(user, note, room) do
-      doc = Yex.Sync.SharedDoc.get_doc(room)
+      doc = SharedDoc.get_doc(room)
       :ok = CrdtCheckpoint.checkpoint(user.id, note.vault_id, note.id, doc)
     end
 
     defp empty_board(room) do
-      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+      SharedDoc.update_doc(room, fn doc ->
         :ok = CanvasCodec.seed_into(doc, ~s({"nodes":[],"edges":[]}))
       end)
     end
@@ -574,7 +576,7 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert shown(room) == ["n1", "n2"]
       assert_received {:canvas_healed, "body_seeded", "bind"}
 
-      Yex.Sync.SharedDoc.update_doc(room, fn doc ->
+      SharedDoc.update_doc(room, fn doc ->
         Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "new", %{"id" => "new", "type" => "text"})
       end)
 
@@ -646,9 +648,9 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert shown(room) == ["n1", "n2"]
 
       {:ok, update} = Yex.encode_state_as_update(device)
-      Yex.Sync.SharedDoc.update_doc(room, &(:ok = Yex.apply_update(&1, update)))
+      SharedDoc.update_doc(room, &(:ok = Yex.apply_update(&1, update)))
 
-      doc = Yex.Sync.SharedDoc.get_doc(room)
+      doc = SharedDoc.get_doc(room)
       assert Yex.Array.to_list(Yex.Doc.get_array(doc, "nodes_order")) == ["n1", "n2"]
       save(u, note, room)
       assert Enum.sort(stored_nodes(u, note.id)) == ["n1", "n2", "new"]
