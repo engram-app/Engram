@@ -126,8 +126,8 @@ jobs:
   #     tag push alone runs nothing and the run conclusion would be green even
   #     on a red e2e. This gate therefore (a) dispatches verify.yml with
   #     `force_full=true` on the tag ref so the fingerprint is bypassed and
-  #     every e2e job actually runs, and (b) reads the INDIVIDUAL e2e-* job
-  #     conclusions (not the run/ci conclusion) to decide pass/fail.
+  #     every e2e job actually runs, and (b) reads the INDIVIDUAL e2e-* and
+  #     unit-tests conclusions (not the run/ci conclusion) to decide pass/fail.
   #   - GITHUB_TOKEN is an explicit exception to Actions' recursion guard for
   #     workflow_dispatch, so `actions: write` lets us kick verify.yml.
   #
@@ -176,7 +176,7 @@ jobs:
           # Re-running this gate after an e2e flake used to dispatch a FRESH full
           # run every time, so a re-run of the flaked e2e job could never count
           # and each retry rolled the dice on every e2e job again. Reuse a
-          # completed dispatch run on this SHA whose three e2e jobs are all green.
+          # completed dispatch run on this SHA whose required jobs are all green.
           # Fence on THIS workflow run's created_at (stable across re-runs), so a
           # rollback tag on an old SHA never reuses last release's run.
           # Best-effort: any lookup error falls through to a fresh dispatch.
@@ -191,9 +191,8 @@ jobs:
             # -f plugin_branch=... on the same SHA must not count.
             actor=$(gh api "repos/${GH_REPO}/actions/runs/${id}" -q '.actor.login' 2>/dev/null || echo "")
             [ "$actor" = "github-actions[bot]" ] || continue
-            green=$(gh run view "$id" --repo "$GH_REPO" --json jobs \
-              -q '[.jobs[] | select(.name|test("^e2e-(clerk|crdt|browser)$")) | select(.conclusion=="success")] | length' 2>/dev/null || echo "")
-            if [ "$green" = "3" ]; then
+            gh run view "$id" --repo "$GH_REPO" --json jobs > candidate.json 2>/dev/null || continue
+            if ci/bin/release-gate-verdict candidate.json; then
               echo "Reusing green verify.yml run ${id} (${TAG}, dispatched by ${actor}) for ${HEAD_SHA}"
               echo "run_id=$id" >> "$GITHUB_OUTPUT"
               exit 0
@@ -251,7 +250,7 @@ jobs:
           echo "::error::verify.yml run ${RUN_ID} did not complete within the gate window — refusing to deploy blind."
           exit 1
 
-      - name: Gate on the full-Obsidian e2e job conclusions
+      - name: Gate on the e2e and unit-test job conclusions
         if: steps.override.outputs.bypass != 'true'
         env:
           RUN_ID: ${{ steps.dispatch.outputs.run_id }}
@@ -260,25 +259,13 @@ jobs:
           run_url="${{ github.server_url }}/${GH_REPO}/actions/runs/${RUN_ID}"
           gh run view "$RUN_ID" --repo "$GH_REPO" --json jobs > jobs.json
 
-          # The `ci` aggregate in verify.yml treats these three as report-only,
-          # so we read their INDIVIDUAL conclusions here. force_full=true made
-          # the fingerprint run them all, so a wholesale skip is itself a bug.
-          echo "::group::e2e job conclusions"
-          jq -r '.jobs[] | select(.name|test("^e2e-(clerk|crdt|browser)$")) | "\(.name)=\(.conclusion)"' jobs.json
-          echo "::endgroup::"
-
-          # force_full=true ran all three, so each MUST be present and == success.
-          # A SKIP (or absence) of any e2e job on a release is by definition a bug,
-          # so assert success explicitly rather than merely "not failed".
-          for job in e2e-clerk e2e-crdt e2e-browser; do
-            concl=$(jq -r --arg j "$job" \
-              '[.jobs[] | select(.name==$j)] | (first | .conclusion) // "absent"' jobs.json)
-            if [ "$concl" != "success" ]; then
-              echo "::error::Release e2e gate: ${job} did not pass (conclusion=${concl}) — refusing to deploy ${TAG}. See ${run_url}"
-              exit 1
-            fi
-          done
-          echo "Full-Obsidian e2e green for ${TAG} — deploy may proceed. Proof: ${run_url}"
+          # `ci` treats e2e as report-only, so read the jobs themselves. The
+          # list and the rule (present and `success`) are in the script.
+          if ! ci/bin/release-gate-verdict jobs.json; then
+            echo "::error::Release gate: a required job did not pass (above) — refusing to deploy ${TAG}. See ${run_url}"
+            exit 1
+          fi
+          echo "Full-Obsidian e2e and unit tests green for ${TAG} — deploy may proceed. Proof: ${run_url}"
 
       # Gate-block is otherwise silent (open-infra-pr is skipped, so its
       # failure() Discord notice never fires). Mirror that notice here.
@@ -293,7 +280,7 @@ jobs:
           set -uo pipefail
           [ -n "$WEBHOOK" ] || { echo "No alerts webhook configured — skipping."; exit 0; }
           CONTENT="**DEPLOY BLOCKED** \`${RELEASE}\`
-          Release e2e gate FAILED — real-app proof is red, prod is NOT moving.
+          Release gate FAILED — e2e or unit tests are red, prod is NOT moving.
           Tagged by ${ACTOR}
           ${RUN_URL}"
           # flags:4 = SUPPRESS_EMBEDS. Discord auto-embeds every URL, so messages
