@@ -14,7 +14,8 @@ Usage: exunit-plan <partition 1..TOTAL> <TOTAL>    the partition's files
        exunit-plan --summary <TOTAL>               expected seconds of each
        exunit-plan --refresh <log>...              rewrite the timings from the
                                                    FILETIME lines of exunit job
-                                                   logs (all shards of one CPU)
+                                                   logs (all shards of a run; with
+                                                   several runs, each file's median)
 """
 import pathlib
 import re
@@ -52,14 +53,20 @@ def plan(total):
 
 
 def refresh(logs):
-    times = {}
+    # A run has each file in one log, so a list holds one time per run. The
+    # median, because one file took 18 to 54 s for the same work (2026-12-22).
+    seen = {}
     for log in logs:
+        one = {}
         text = pathlib.Path(log).read_text(errors="replace")
         for ms, mode, path in re.findall(r"FILETIME (\d+) (sync|async) (\S+)", text):
-            times[path] = times.get(path, 0) + int(ms) * (ASYNC_SHARE if mode == "async" else 1)
+            one[path] = one.get(path, 0) + int(ms) * (ASYNC_SHARE if mode == "async" else 1)
+        for path, ms in one.items():
+            seen.setdefault(path, []).append(ms)
+    times = {path: statistics.median(ms) for path, ms in seen.items()}
     missing = [f for f in files() if f not in times]
     if len(missing) > len(files()) // 10:
-        sys.exit(f"exunit-plan: {len(missing)} files have no time in these logs; pass every shard of one CPU")
+        sys.exit(f"exunit-plan: {len(missing)} files have no time in these logs; pass every shard of a run")
     TIMINGS.write_text("".join(f"{round(ms)}\t{path}\n" for path, ms in sorted(times.items())))
     print(f"{len(times)} files; {len(missing)} without a time")
 

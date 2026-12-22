@@ -34,6 +34,12 @@ defmodule Engram.PromEx.Notes do
       `%{kind: "text_seeded" | "body_seeded" | "reprojected", source: "bind" | "sweep"}`. A
       `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
 
+    * `[:engram, :notes, :drifted_body]`: `%{count: 1}`, metadata `%{result:
+      "kept" | "already" | "full" | "failed", kind: :text | :canvas | :unknown}`. A
+      save found text only the stored body held (`Engram.Notes.DriftedBody`).
+      `failed` refused the save: alert on it. `full` saved without a copy: the
+      note is at its maximum.
+
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
       canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.
 
@@ -82,6 +88,7 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_read_rebuild_total`: no tags.
     * `engram_prom_ex_notes_body_sync_wrote_rows_total`: no tags.
     * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
+    * `engram_prom_ex_notes_drifted_body_total`: tags `[:result, :kind]`.
     * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
     * `engram_prom_ex_notes_link_resolve_decrypts` (histogram) and
       `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
@@ -108,6 +115,7 @@ defmodule Engram.PromEx.Notes do
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
   @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
   @canvas_healed_event [:engram, :notes, :canvas_healed]
+  @drifted_body_event [:engram, :notes, :drifted_body]
   @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
   @link_resolve_event [:engram, :links, :resolve]
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
@@ -187,6 +195,12 @@ defmodule Engram.PromEx.Notes do
           description:
             "Trash purge strips that failed, by reason (raised | index_delete | discarded).",
           tags: [:reason]
+        ),
+        counter(
+          metric_prefix ++ [:drifted_body, :total],
+          event_name: @drifted_body_event,
+          description: "Saves that found text only the stored body held, by result of the copy.",
+          tags: [:result, :kind]
         ),
         counter(
           metric_prefix ++ [:body_shadow, :total],

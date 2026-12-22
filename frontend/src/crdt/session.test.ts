@@ -8,6 +8,7 @@ import {
 	enrollIfLive,
 	getCrdtSyncStatus,
 	handleFrame,
+	handleRoomClosed,
 	installCrdtResyncTriggers,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
@@ -241,6 +242,33 @@ describe("crdt session", () => {
 			enrollIfLive("note-bg2");
 			await Promise.resolve();
 			expect(frames).toHaveLength(0);
+		});
+
+		it("an open doc re-subscribes on the announce after its room closed (#3190)", async () => {
+			const frames: string[] = [];
+			startCrdtSession({ vaultId: "v1", push: (_id, b64) => frames.push(b64) });
+			const handle = await openDoc("note-idle");
+			enroll("note-idle");
+			await vi.waitFor(() => expect(frames).toHaveLength(1));
+			handle!.ytext.insert(0, "typed");
+			await vi.waitFor(() => expect(frames).toHaveLength(2));
+
+			handleRoomClosed("note-idle");
+			enrollIfLive("note-idle"); // crdt_doc_ready for a remote change
+			enrollIfLive("note-idle"); // a second announce adds no handshake
+			await vi.waitFor(() => expect(frames).toHaveLength(3));
+			await new Promise((r) => setTimeout(r, 20));
+			expect(frames).toHaveLength(3);
+			expect(handle!.ytext.toJSON()).toBe("typed");
+			closeDoc("note-idle");
+		});
+
+		it("handleRoomClosed ignores a doc that is not open", async () => {
+			const push = vi.fn();
+			startCrdtSession({ vaultId: "v1", push });
+			handleRoomClosed("note-never-opened");
+			await new Promise((r) => setTimeout(r, 20));
+			expect(push).not.toHaveBeenCalled();
 		});
 
 		it("enrollIfLive enrolls an open doc", async () => {

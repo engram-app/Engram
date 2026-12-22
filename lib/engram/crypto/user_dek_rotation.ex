@@ -17,6 +17,12 @@ defmodule Engram.Crypto.UserDekRotation do
   The rotation lock prevents concurrent calls; a stale lock (> 10 min) is taken
   over automatically.
 
+  ## Refused while the user has drift copies
+
+  `{:error, :drift_copies_held}`: version history is not rewrapped yet (#1713),
+  and an `origin = "drift"` version may be the only copy of its text. Nothing
+  was changed. Rewrap or restore those versions first.
+
   ## Per-row dek_version semantics
 
   Per-row `dek_version` is the **AAD schema version** (1 = legacy empty-AAD,
@@ -51,6 +57,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.Location
   alias Engram.Notes.Name
   alias Engram.Notes.NoteBody
+  alias Engram.Notes.Revisions
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Vector.Qdrant
@@ -90,8 +97,14 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   defp do_rotate(user_id) do
+    # Asked twice: first without the lock, so a refusal never releases a stale
+    # lock (a crashed rotation's) it would have taken over; then under it, for
+    # a copy a save made in between. A locked user makes no more: the lock
+    # waits for a save in flight (`DriftedBody.keep/1` holds the user row).
     with {:ok, user} <- load_user(user_id),
-         {:ok, _locked_at} <- RotationLock.acquire(user_id) do
+         :ok <- refuse_drift_copies(user_id),
+         {:ok, _locked_at} <- RotationLock.acquire(user_id),
+         :ok <- release_if_refused(refuse_drift_copies(user_id), user_id) do
       # T3.7 (#1092): with the lock held, no new crdt: socket can join
       # (RotationGate on join). Drain the ones already open so live WS clients
       # stop writing/encrypting mid-rotation — they reconnect and hit the join
@@ -173,6 +186,22 @@ defmodule Engram.Crypto.UserDekRotation do
       )
 
       :ok
+  end
+
+  # The sweeps do not rewrap `note_revisions` (#1713). A drift copy can be the
+  # only copy of a text the user never deleted (`Engram.Notes.DriftedBody`),
+  # and the flip would make it unreadable for good.
+  defp refuse_drift_copies(user_id) do
+    if Repo.with_tenant!(user_id, fn -> Revisions.drift_copies?(user_id) end),
+      do: {:error, :drift_copies_held},
+      else: :ok
+  end
+
+  defp release_if_refused(:ok, _user_id), do: :ok
+
+  defp release_if_refused(refused, user_id) do
+    :ok = RotationLock.release(user_id)
+    refused
   end
 
   defp load_user(user_id) do

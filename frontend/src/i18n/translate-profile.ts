@@ -224,6 +224,12 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
 		"Names an already-connected device (computer or phone) by the vault it syncs. A noun phrase, not a sentence.",
 	"the device that syncs your '{vault}' vault":
 		"Names an already-connected device (computer or phone) by the vault it syncs. A noun phrase, not a sentence.",
+	// uk gave the neuter word for link a masculine "this" and "new" (2026-12-22).
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Error on an upload page: this one link has taken all the files it allows. Make 'this' and 'new' agree in gender and case with the word for link.",
+	// es read it as "sync all files" (2026-12-22).
+	"Try all files again":
+		"Button next to a list of files whose upload failed: tries every one of them again. Say 'all files'. This is not about syncing or downloading.",
 	// Email strings (priv/i18n/email). zh/ja greeted with a casual "嗨" while the
 	// body used the polite form.
 	"Hi,":

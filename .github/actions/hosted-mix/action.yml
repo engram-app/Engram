@@ -44,10 +44,9 @@ runs:
         HEX_MIRROR: https://repo.hex.pm
       run: |
         set -euo pipefail
-        IMG=$(sed -n 's/^ *MIX_BUILDER_IMAGE: "\(.*\)"$/\1/p' .github/workflows/verify.yml | head -1)
-        test -n "$IMG"
-        docker pull -q "$IMG" >/dev/null
-        bash ci/mix-builder/setup.sh "$IMG"
+        IMG=$(bash ci/bin/mix-builder-image)
+        # Published by verify.yml's publish-mix-builder; built here when missing.
+        MIX_BUILDER_REPO=$(bash ci/bin/ghcr-image) bash ci/mix-builder/setup.sh "$IMG"
         echo "beam=hosted-$(uname -m)-$( (echo "$IMG"; cat ci/mix-builder/Dockerfile) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     # Same key rules as prebuild-mix (own branch, then main, never another

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_PROBE_TIMEOUT_MS } from "@/api/attachment-transfer";
 import { setApiBase } from "@/api/base";
@@ -24,22 +24,31 @@ const session = {
 	session_expires_at: "2026-12-18T20:00:00Z",
 };
 
-function host(link: HostLink | null = LINK): HostBridge {
+function host(
+	link: HostLink | "cancelled" | null = LINK,
+	more: Partial<HostBridge> = {},
+): HostBridge {
 	return {
 		link: Promise.resolve(link),
-		openLink: vi.fn(() => Promise.resolve()),
+		openLink: vi.fn(),
+		canMessage: () => false,
+		message: vi.fn(() => Promise.resolve(true)),
+		updateContext: vi.fn(),
+		maxHeight: () => undefined,
 		dispose: vi.fn(),
+		...more,
 	};
 }
 
 const file = () => new File(["hi"], "a.txt", { type: "text/plain" });
 
 async function choose() {
-	const input = await screen.findByLabelText("Drop files here or choose files");
+	const input = await screen.findByLabelText("Choose files");
 	fireEvent.change(input, { target: { files: [file()] } });
 }
 
 afterEach(() => {
+	localStorage.clear();
 	setApiBase("");
 	vi.unstubAllGlobals();
 });
@@ -49,11 +58,114 @@ describe("UploadWidget", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		await screen.findByLabelText("Drop files here or choose files");
+		await screen.findByLabelText("Choose files");
 		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
 			LINK.url,
 		);
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("says what the link allows from the host's result, before it is redeemed", async () => {
+		const link = { ...LINK, folder: "a/b", maxFiles: 3, maxBytes: 1024 };
+		render(<UploadWidget host={host(link)} loadCore={() => Promise.resolve()} />);
+		await screen.findByText("Saves to a / b");
+		expect(screen.getByText("3 files and 1 kB left")).toBeTruthy();
+	});
+
+	it("ready: only the zone, the button, one line and the link", async () => {
+		const link = { ...LINK, folder: "a/b", maxFiles: 50, maxBytes: 1024 };
+		render(<UploadWidget host={host(link)} loadCore={() => Promise.resolve()} />);
+		await screen.findByText("Saves to a / b");
+		expect(screen.getByRole("main").textContent?.replaceAll("\u00a0", " ")).toBe(
+			"Upload files to EngramDrop files hereChoose filesSaves to a / bOpen upload page",
+		);
+		expect(screen.getByRole("heading").className).toBe("sr-only");
+		expect(document.querySelector("dl")).toBe(null);
+	});
+
+	const redeemed = (answer: () => Response) =>
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) =>
+				url.includes("/upload-links/redeem") ? answer() : new Response("{}", { status: 422 }),
+			),
+		);
+	const show = (h: HostBridge) =>
+		render(<UploadWidget host={h} loadCore={() => Promise.resolve()} />);
+
+	it("a cancelled tool call ends the wait", async () => {
+		show(host("cancelled"));
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"No upload box was made. Ask again.",
+		);
+	});
+
+	it("a host that sends no result for long: says what to do, and a late link still opens", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let send: (link: HostLink) => void = () => undefined;
+			const link = new Promise<HostLink>((resolve) => {
+				send = resolve;
+			});
+			show(host(LINK, { link }));
+			expect(screen.getByRole("status").textContent).toBe("Waiting for your upload link...");
+			await act(() => vi.advanceTimersByTimeAsync(30_000));
+			expect(screen.getByRole("status").textContent).toBe(
+				"Still waiting for your upload link. If none comes, ask the assistant again.",
+			);
+			send(LINK);
+			await screen.findByRole("button", { name: "Choose files" });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a box opened after its link expired says so", async () => {
+		show(host({ ...LINK, expiresAt: "2020-01-01T00:00:00Z" }));
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"This upload link has expired. Ask for a new one.",
+		);
+		expect(screen.queryByLabelText("Choose files")).toBe(null);
+	});
+
+	it("a reopened box says its link was used, not a fresh drop zone", async () => {
+		redeemed(() => new Response(JSON.stringify(session), { status: 200 }));
+		const { unmount } = show(host());
+		await choose();
+		await screen.findByText(/saved to inbox$/u);
+		unmount();
+		show(host());
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"This upload link was already used. 0 files were saved.",
+		);
+		expect(screen.queryByLabelText("Choose files")).toBe(null);
+	});
+
+	it("too many tries: says to wait and keeps the link unspent", async () => {
+		redeemed(() => new Response("{}", { status: 429 }));
+		show(host());
+		await choose();
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"Too many tries. Wait a minute and try again.",
+		);
+		expect(screen.getByLabelText("Choose files")).toBeTruthy();
+		expect(localStorage.length).toBe(0);
+	});
+
+	it("moves focus to the new content when the focused button goes away", async () => {
+		redeemed(() => new Response("{}", { status: 410 }));
+		show(host());
+		const button = await screen.findByRole("button", { name: "Choose files" });
+		button.focus();
+		await choose();
+		await screen.findByRole("heading", { name: "Link unavailable" });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("main")));
+	});
+
+	it("does not take focus when it only loads", async () => {
+		show(host());
+		await screen.findByRole("button", { name: "Choose files" });
+		expect(document.activeElement).toBe(document.body);
 	});
 
 	it("the link opens through the host when it can", async () => {
@@ -175,7 +287,7 @@ describe("UploadWidget", () => {
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes \/ inbox/u });
+		await screen.findByText(/files? saved to inbox$/u);
 		expect(fetchMock.mock.calls[0]?.[0]).toContain("/upload-links/redeem");
 	});
 
@@ -188,9 +300,7 @@ describe("UploadWidget", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		const input = (await screen.findByLabelText(
-			"Drop files here or choose files",
-		)) as HTMLInputElement;
+		const input = (await screen.findByLabelText("Choose files")) as HTMLInputElement;
 		expect(input.multiple).toBe(true);
 		fireEvent.change(input, { target: { files: [] } });
 		expect(input.multiple).toBe(false);
@@ -204,11 +314,11 @@ describe("UploadWidget", () => {
 			vi.fn(async () => new Response(JSON.stringify(session), { status: 200 })),
 		);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		const first = await screen.findByLabelText("Drop files here or choose files");
+		const first = await screen.findByLabelText("Choose files");
 		fireEvent.change(first, { target: { files: [] } });
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes/u });
-		const next = screen.queryByLabelText("Drop files here or choose files") as HTMLInputElement;
+		await screen.findByText(/files? saved to inbox$/u);
+		const next = screen.queryByLabelText("Choose files") as HTMLInputElement;
 		expect(next.multiple).toBe(false);
 	});
 
@@ -223,7 +333,7 @@ describe("UploadWidget", () => {
 		setApiBase("https://engram.example/api");
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes/u });
+		await screen.findByText(/files? saved to inbox$/u);
 		rlog().warn("upload", "boom");
 		await remoteLog.flush();
 

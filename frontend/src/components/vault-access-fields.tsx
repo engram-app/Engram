@@ -1,9 +1,9 @@
 import { Search, X } from "lucide-react";
 import { useId, useState } from "react";
 import { type AccessLevel, type AccessRequest, capLevel } from "@/components/access-level-select";
+import { ListScrollArea } from "@/components/list-scroll-area";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { useVaultSearch, VaultSummary } from "@/components/vault-list";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
@@ -352,15 +352,8 @@ export function VaultAccessFields({
 					) : null}
 					{/* The only part that shrinks. The wrapper keeps about three rows
 					    (17rem with the header and policy), then the card itself scrolls. The overlay scrollbar takes no width,
-					    so the boxes stay lined up with the rows above. The viewport is a
-					    flex child, not `height: 100%`: in a dialog capped only by
-					    max-height the root's height is not definite, so a percentage
-					    resolves to the content and the list spills past the footer. */}
-					<ScrollArea
-						viewportLabel={t("Vaults")}
-						className="flex min-h-0 flex-1 flex-col"
-						viewportClassName="min-h-0 flex-1"
-					>
+					    so the boxes stay lined up with the rows above. */}
+					<ListScrollArea viewportLabel={t("Vaults")}>
 						<ul className={cn("divide-y divide-border", !leveled && "border-border border-t")}>
 							{search.shown.map((v) => {
 								const level = access.levelOf(v.id);
@@ -384,7 +377,7 @@ export function VaultAccessFields({
 								{t("No vaults match \u0022{filter}\u0022.", { filter: search.filter })}
 							</p>
 						) : null}
-					</ScrollArea>
+					</ListScrollArea>
 					{search.needle ? (
 						<p aria-live="polite" className="shrink-0 pt-2 text-muted-foreground text-xs">
 							{t("{count} of {total} selected", { count: reached, total: vaults.length })}
