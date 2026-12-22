@@ -55,6 +55,8 @@ defmodule Engram.Notes.CanvasHeal do
   and the sweep runs no pass. The write and read fixes are not gated.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   alias Engram.Accounts.User
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
@@ -72,8 +74,6 @@ defmodule Engram.Notes.CanvasHeal do
   }
 
   alias Engram.Workers.CheckpointNote
-
-  import Ecto.Query, only: [from: 2]
 
   require Logger
 
